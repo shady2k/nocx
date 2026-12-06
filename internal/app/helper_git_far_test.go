@@ -113,6 +113,27 @@ func TestGitRawRefusalNamesTheFarHelperAxis(t *testing.T) {
 	}
 }
 
+func TestGitCannotBorrowTheInstalledHelpersLeaseForTheSameDestination(t *testing.T) {
+	far, panes, _ := gitFarStand(t, hostmode.Helper)
+	selectGit := helperGitFactory(far, func() *panedriver.Driver { return panes })
+	sess := &gitPaneSession{fakeRemoteSession: &fakeRemoteSession{host: "far.example"}, pane: "pane"}
+
+	panes.SetHelperAxisInstance("installed")
+	panes.BindFrom("installed", sess.PaneID(), "conn")
+	selected := selectGit(sess)
+	if selected.Factory == nil {
+		t.Fatalf("installed route was refused: %+v", selected.Refusal)
+	}
+
+	panes.BindFrom("retained", sess.PaneID(), "conn")
+	refused := selectGit(sess)
+	if refused.Factory != nil || refused.Refusal == nil {
+		t.Fatalf("the retained pane could borrow a serving lease: %+v", refused)
+	}
+	_, _, err := selected.Factory.Open(t.Context(), "/repo")
+	assertGitUnavailable(t, err, farhelper.ReasonConnection, farhelper.ActionNone)
+}
+
 func TestGitAcquiresFarHelperIndependentlyOfHostedShell(t *testing.T) {
 	for _, hosted := range []bool{false, true} {
 		t.Run(map[bool]string{false: "without-hosted-shell", true: "with-hosted-shell"}[hosted], func(t *testing.T) {

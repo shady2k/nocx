@@ -579,7 +579,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'helper.installFailed': 'The nocx helper could not be installed on this host.',
   'helper.execForbidden': 'The host refused to run the nocx helper.',
   'helper.versionMismatch': 'The nocx helper on this host is a different version.',
-  'helper.connection': 'The nocx helper is unavailable while the connection is down.',
+  'helper.connection': 'The nocx helper is unavailable for this connection.',
   'helper.refresh': 'Refresh',
   'helper.hostSettings': 'Host settings',
   'helper.hostSettingsTitle': 'Open the saved connection\u2019s integration method',

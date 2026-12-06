@@ -115,7 +115,7 @@ function sentenceFor(
         'nocx could not confirm what carries this shell, so the helper is not reachable from it.',
       )
     case 'connection':
-      return t('helper.connection', 'The nocx helper is unavailable while the connection is down.')
+      return t('helper.connection', 'The nocx helper is unavailable for this connection.')
   }
 }
 

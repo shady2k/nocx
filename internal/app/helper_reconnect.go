@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/operation/catalog"
 	"github.com/shady2k/nocx/internal/panedriver"
 	"github.com/shady2k/nocx/internal/session"
@@ -28,9 +29,9 @@ func (o *localHelperOpener) registerTargetReconnect(ctx context.Context, paneID 
 	driver := o.paneConnections()
 	if driver != nil {
 		if source := driver.HelperInstance(paneID); source != "" {
-			c := o.transportPeer(source)
-			if c == nil {
-				return helperclient.ErrLost
+			c, err := o.reconnectTransportPeer(ctx, source)
+			if err != nil {
+				return err
 			}
 			return c.RegisterReconnect(ctx, ssh.WireDestination(target), sequence)
 		}
@@ -40,6 +41,41 @@ func (o *localHelperOpener) registerTargetReconnect(ctx context.Context, paneID 
 		return err
 	}
 	return c.RegisterReconnect(ctx, ssh.WireDestination(target), sequence)
+}
+
+// reconnectTransportPeer can recover a subscription carrier, but the
+// reconnect sequence belongs to the daemon that issued it. A restarted
+// daemon at the same generation's endpoint cannot accept that sequence.
+func (o *localHelperOpener) reconnectTransportPeer(ctx context.Context, instance string) (*helperclient.Client, error) {
+	peer := o.transportPeer(instance)
+	if peer != nil {
+		select {
+		case <-peer.Done():
+		default:
+			return peer, nil
+		}
+	}
+	o.mu.Lock()
+	installed := o.lastInstalledTransportInstance == instance || (peer != nil && o.client == peer)
+	o.mu.Unlock()
+	var err error
+	if installed {
+		peer, _, err = o.connect(ctx)
+	} else if peer != nil {
+		peer, err = o.olderTransportClient(ctx, proto.GenerationID(peer.BuildHash()))
+	} else {
+		return nil, helperclient.ErrLost
+	}
+	if err != nil {
+		return nil, err
+	}
+	if peer.InstanceID() != instance {
+		return nil, helperclient.ErrLost
+	}
+	if err = o.adoptConnectionTable(ctx, peer); err != nil && !helperAnswersNoSuchOp(err) {
+		return nil, err
+	}
+	return peer, nil
 }
 
 func (o *localHelperOpener) transportPeer(instance string) *helperclient.Client {

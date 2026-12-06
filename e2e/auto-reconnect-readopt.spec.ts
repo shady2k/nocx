@@ -4,7 +4,7 @@
  */
 import { expect } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
@@ -256,7 +256,7 @@ test('reconnects and reattaches a live pane after backend restart without a clic
   }
 })
 
-function buildPreviousCoordinator(root: string): string {
+function buildPreviousCoordinator(root: string, bindRefusal: string): string {
   const overlay = join(root, 'embed-overlay.json')
   const server = join(root, 'previous-server')
   const platform = process.platform === 'darwin' ? 'darwin' : 'linux'
@@ -265,12 +265,42 @@ function buildPreviousCoordinator(root: string): string {
   const embedded = resolve('internal/helper/deploy/artifacts/bin/local', artifact)
   // Build a distinct artifact for the same helper protocol with the stand's
   // own recipe. The additional tag stamps the variant into Go's build info.
-  execFileSync('make', [
-    'helper-local',
-    `HELPER_LOCAL_DIR=${root}`,
-    `HELPER_LOCAL_TARGETS=${platform}/${arch}`,
-    'HELPER_LOCAL_TAGS=nocx_local_ssh,nocx_dev_bind',
-  ])
+  const connectionSource = resolve('internal/helper/sshsvc/connection.go')
+  const signature =
+    'func (s *Service) connection(ctx context.Context, p proto.ConnectionParams) (proto.ConnectionResult, error) {'
+  const original = readFileSync(connectionSource, 'utf8')
+  if (!original.includes(signature))
+    throw new Error('SSH binding fixture no longer matches its helper op')
+  const switched = join(root, 'connection.go')
+  const sshOverlay = join(root, 'ssh-overlay.json')
+  // Only the old helper's pane bind can be refused. Its SSH transport, the
+  // child's process and the coordinator's normal recovery path all stay real.
+  writeFileSync(
+    switched,
+    original.replace('import (', 'import (\n\t"os"').replace(
+      signature,
+      `${signature}
+    if _, err := os.Stat(${JSON.stringify(bindRefusal)}); p.PaneID != "" && err == nil {
+        return proto.ConnectionResult{}, os.ErrPermission
+    }`,
+    ),
+  )
+  writeFileSync(sshOverlay, JSON.stringify({ Replace: { [connectionSource]: switched } }))
+  execFileSync(
+    'make',
+    [
+      'helper-local',
+      `HELPER_LOCAL_DIR=${root}`,
+      `HELPER_LOCAL_TARGETS=${platform}/${arch}`,
+      'HELPER_LOCAL_TAGS=nocx_local_ssh,nocx_dev_bind',
+    ],
+    {
+      env: {
+        ...process.env,
+        GOFLAGS: [process.env.GOFLAGS, `-overlay=${sshOverlay}`].filter(Boolean).join(' '),
+      },
+    },
+  )
   writeFileSync(overlay, JSON.stringify({ Replace: { [embedded]: join(root, artifact) } }))
   execFileSync('go', [
     'build',
@@ -295,7 +325,8 @@ test('keeps the live SSH process and its command through a helper update', async
   let fixture: SshdFixture | undefined
   let isolatedHome = ''
   try {
-    previous = new VaultBackend(buildPreviousCoordinator(root), home)
+    const bindRefusal = join(root, 'refuse-old-helper-bind')
+    previous = new VaultBackend(buildPreviousCoordinator(root, bindRefusal), home)
     replacement = new VaultBackend(serverBin(), home)
     let endpoint = await previous.start()
     isolatedHome = previous.isolatedHome
@@ -378,15 +409,24 @@ test('keeps the live SSH process and its command through a helper update', async
     await expect.poll(commandRecord).toMatchObject(openRecord)
 
     await previous.crash()
+    writeFileSync(bindRefusal, '')
     endpoint = await replacement.start()
     await page.reload()
-    await expect(head).toHaveAttribute('data-state', 'connected', { timeout: 30_000 })
+    const reconnect = head.getByRole('button', { name: 'Reconnect', exact: true })
+    await expect(reconnect).toBeVisible({ timeout: 45_000 })
+    await expect(restored).toContainText(/could not restore the SSH connection/)
     await expect.poll(async () => (await ticks()).tick).toBeGreaterThan(before.tick)
+    const beforePress = await ticks()
+    expect(beforePress.pid).toBe(before.pid)
+
+    unlinkSync(bindRefusal)
+    await reconnect.click()
+    await expect(head).toHaveAttribute('data-state', 'connected', { timeout: 30_000 })
+    await expect.poll(async () => (await ticks()).tick).toBeGreaterThan(beforePress.tick)
     expect((await ticks()).pid).toBe(before.pid)
     await expect.poll(commandRecord).toMatchObject(openRecord)
     await expect(restored).not.toContainText(/could not restore the SSH connection/)
     await expect(restored.locator('.nocx-unreconciled-notice')).toHaveCount(0)
-    await expect(head.getByRole('button', { name: 'Reconnect', exact: true })).toHaveCount(0)
 
     // Opening the same destination on the newly installed helper must not
     // replace the source the restored pane reads or stop its process.

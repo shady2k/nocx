@@ -2698,14 +2698,18 @@ export class BlockManager {
     this._own(boundary, anchor)
   }
 
-  /** Apply a completion parsed from a recovered OSC 133 stream to a restored
-   *  command block. This is deliberately not a BlockRecord operation: the
-   *  fresh lifecycle domain owns live attempts, while this DOM element is the
-   *  durable entry whose unreconciled presentation the replay adjudicates. */
-  completeRestoredBlock(entryId: string, exitCode: number, durationMs: number | null): boolean {
+  /** Apply a durable completion to a restored command without replacing its body. */
+  completeRestoredBlock(
+    entryId: string,
+    status: 'success' | 'failure' | 'cancelled' | 'unknown',
+    exitCode: number | null,
+    durationMs: number | null,
+  ): boolean {
     const isMatch = (candidate: HTMLElement): boolean =>
       candidate.dataset.restored === 'true' &&
-      candidate.classList.contains('cmd-block-unreconciled') &&
+      (candidate.dataset.restoredStatus === 'unreconciled' ||
+        candidate.dataset.restoredStatus === 'unknown') &&
+      candidate.dataset.restoredStatus !== status &&
       candidate.dataset.entryId === entryId &&
       candidate.dataset.blockKind === 'command'
     let block: HTMLElement | null = null
@@ -2725,7 +2729,6 @@ export class BlockManager {
       if (block) break
     }
     if (!block) return false
-    const status = exitCode === 0 ? 'success' : 'failure'
     block.classList.remove('cmd-block-unreconciled')
     block.dataset.restoredStatus = status
     settleBlockOutcome(block, 'command', durationMs, { status, exitCode })

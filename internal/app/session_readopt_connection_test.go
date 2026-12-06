@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	githost "github.com/shady2k/nocx/internal/git/hostsvc"
 	gitlocal "github.com/shady2k/nocx/internal/git/local"
 	gitregistry "github.com/shady2k/nocx/internal/git/registry"
+	helperclient "github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/endpoint"
 	helperhost "github.com/shady2k/nocx/internal/helper/host"
 	helperlocal "github.com/shady2k/nocx/internal/helper/local"
@@ -411,7 +413,29 @@ func testReadoptConnectionOverTheWire(t *testing.T, requirePress bool) {
 			DialEndpoint: ssh.DialEndpoint{Host: connectionSvc.wantHost, User: "u", Port: 22},
 		})
 	}
-	connectionClient := dialInProcessHelper(t, discardLogger(t), connectionSvc)
+	var connectionClient *helperclient.Client
+	const installedGeneration = "generation-under-test"
+	if requirePress {
+		previous := fakeArtifacts{payload: []byte("helper that owns the recovering shell")}.hash()
+		ep := startFakeLocalEndpointWith(t, endpoint.Dir(home), previous, connectionSvc)
+		seed, err := helperlocal.Open(ctx, helperlocal.Config{
+			Dir: ep.dir, Generation: proto.GenerationID(previous), Log: discardLogger(t),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = seed.Close() }()
+		entry, err := seed.Spawn(ctx, proto.SpawnParams{Cols: 80, Rows: 24})
+		if err != nil {
+			t.Fatal(err)
+		}
+		binding.SessionID = entry.HostSessionID.Session
+		binding.Generation = previous
+		binding.HelperCommand = ""
+		connectionClient = dialInProcessHelper(t, discardLogger(t), &freshHelperConnectionService{})
+	} else {
+		connectionClient = dialInProcessHelper(t, discardLogger(t), connectionSvc)
+	}
 	source := newFarHelperConnections()
 	files, filesErr := fshost.New(fslocal.New(), fshost.JournalConfig{
 		Root: t.TempDir(), Hostname: "fixture", InstanceID: string(second.sess.InstanceID()),
@@ -438,7 +462,7 @@ func testReadoptConnectionOverTheWire(t *testing.T, requirePress bool) {
 	driver.SetHelperSource(paneHelperAxis{reg: far})
 	opener := &localHelperOpener{
 		log: discardLogger(t), registry: second.sess, dir: endpoint.Dir(home),
-		installed: helperlocal.Installed{Binary: "/nonexistent/nocx-helper", Generation: "generation-under-test"},
+		installed: helperlocal.Installed{Binary: "/nonexistent/nocx-helper", Generation: installedGeneration},
 		client:    connectionClient, sshTargets: &recordingResolver{}, paneConns: driver, farConnections: source,
 	}
 	defer opener.close()
@@ -582,9 +606,6 @@ func testReadoptConnectionOverTheWire(t *testing.T, requirePress bool) {
 		if before != 5 {
 			t.Fatalf("binds = %d, want one startup bind and four automatic retries", before)
 		}
-		// The pane owns the retry, including after the installed helper
-		// changes which instance supplies the far-helper axis.
-		driver.SetHelperAxisInstance("replaced-helper")
 		press := callAppWS(t, conn, "pane.reconnect", map[string]any{
 			"paneId": "pane-restored", "connectionEpoch": replayed.ConnectionEpoch,
 		}, 7)
@@ -611,7 +632,7 @@ func testReadoptConnectionOverTheWire(t *testing.T, requirePress bool) {
 		waittest.WaitFor(t, "Reconnect to restore the binding on the same session", func() bool {
 			got := snapshots.last()
 			return got.SessionID == binding.SessionID && got.ConnectionID == "surviving-connection" &&
-				got.Transport.State == "connected" && got.Helper.State == panedriver.HelperServing
+				got.Transport.State == "connected" && got.Helper.State == panedriver.HelperUnavailable
 		})
 		after, err := second.sess.Get(session.ID(binding.SessionID))
 		if err != nil || after != survivor || attempts.Load() != before+2 {
@@ -782,7 +803,7 @@ func TestAPaneReadoptedFromThePreviousHelperGenerationIsConfirmedByItsOwnDaemon(
 	waittest.WaitFor(t, "the restored pane to be confirmed by the daemon that holds it", func() bool {
 		got := snapshots.last()
 		return got.SessionID == binding.SessionID && got.Transport.State == proto.ConnectionConnected &&
-			got.ConnectionID == "surviving-connection"
+			got.ConnectionID == "surviving-connection" && got.Helper.State == panedriver.HelperUnavailable
 	})
 	oldClient, err := opener.readoptTransportClient(ctx, previous)
 	if err != nil {
@@ -799,6 +820,15 @@ func TestAPaneReadoptedFromThePreviousHelperGenerationIsConfirmedByItsOwnDaemon(
 		t.Fatalf("the old helper's table was read %d times, want one", got)
 	}
 	driver.BindFrom(newClient.InstanceID(), "new-pane", "surviving-connection")
+	if _, _, ok := driver.HelperConnection(binding.PaneID); ok {
+		t.Fatal("retained pane can acquire the installed helper's route")
+	}
+	if _, _, ok := driver.HelperConnection("new-pane"); !ok {
+		t.Fatal("new pane lost the installed helper's route")
+	}
+	if _, ok := driver.SessionConnectionID(binding.PaneID, binding.SessionID); ok {
+		t.Fatal("retained pane can acquire the installed helper's Files route")
+	}
 	driver.ApplyFrom(newClient.InstanceID(), proto.ConnectionStateEvent{
 		ConnectionID: "surviving-connection", Seq: 1, State: proto.ConnectionFailed, Cause: "auth-rejected",
 	})
@@ -825,5 +855,95 @@ func TestAPaneReadoptedFromThePreviousHelperGenerationIsConfirmedByItsOwnDaemon(
 	}
 	if id, known := driver.ConnectionID(binding.PaneID); !known || id != "surviving-connection" {
 		t.Fatalf("restored pane connection = %q, known=%v", id, known)
+	}
+}
+
+type recordingReconnectService struct {
+	readoptConnectionService
+	requested atomic.Uint64
+}
+
+func (*recordingReconnectService) Ops() []string {
+	return []string{proto.OpConnections, proto.OpReconnect}
+}
+
+func (s *recordingReconnectService) ParamsSchema(op string) *helperhost.Schema {
+	if op == proto.OpReconnect {
+		return helperhost.SchemaFor(proto.ReconnectParams{})
+	}
+	return s.readoptConnectionService.ParamsSchema(op)
+}
+
+func (s *recordingReconnectService) Call(ctx context.Context, op string, raw json.RawMessage) (any, error) {
+	if op != proto.OpReconnect {
+		return s.readoptConnectionService.Call(ctx, op, raw)
+	}
+	var p proto.ReconnectParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	s.requested.Store(p.ExpectedSeq)
+	return proto.ReconnectResult{Registered: true}, nil
+}
+
+func TestReconnectReopensTheOlderTransportCarrierWithoutChangingDaemon(t *testing.T) {
+	for _, sameDaemon := range []bool{true, false} {
+		name := "same instance"
+		if !sameDaemon {
+			name = "replacement instance"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			dir := endpoint.Dir(storagetest.IsolateWithHome(t))
+			generation := fakeArtifacts{payload: []byte("retained helper transport")}.hash()
+			service := &recordingReconnectService{}
+			startFakeLocalEndpointWith(t, dir, generation, service)
+
+			instance := generation
+			if !sameDaemon {
+				instance = "a previous process at this endpoint"
+			}
+			serverConn, clientConn := net.Pipe()
+			t.Cleanup(func() { _ = serverConn.Close() })
+			peer := helperhost.New(serverConn, serverConn, generation, instance, discardLogger(t))
+			go func() { _ = peer.Serve(ctx) }()
+			carrier, err := helperclient.Dial(ctx, helperclient.Config{
+				Exec: helperclient.NewSocketConn(clientConn), ExpectHash: generation, Log: discardLogger(t),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = carrier.Close() })
+			driver := panedriver.New("coordinator", farHelperTestLogger(t))
+			driver.BindFrom(instance, "pane-restored", "surviving-connection")
+			opener := &localHelperOpener{
+				log: discardLogger(t), dir: dir, paneConns: driver,
+				olderTransport: map[proto.GenerationID]*helperclient.Client{proto.GenerationID(generation): carrier},
+			}
+			defer opener.close()
+			if err = serverConn.Close(); err != nil {
+				t.Fatal(err)
+			}
+			waittest.WaitFor(t, "the old subscription carrier to report loss", func() bool {
+				select {
+				case <-carrier.Done():
+					return true
+				default:
+					return false
+				}
+			})
+
+			const offeredSeq = uint64(17)
+			err = opener.registerTargetReconnect(ctx, "pane-restored", ssh.DialTarget{
+				DialEndpoint: ssh.DialEndpoint{Host: "host.example", User: "u", Port: 22},
+			}, offeredSeq)
+			if sameDaemon {
+				if err != nil || service.requested.Load() != offeredSeq || service.tableReads.Load() != 1 {
+					t.Fatalf("same helper reconnect = %v, seq %d, table reads %d", err, service.requested.Load(), service.tableReads.Load())
+				}
+			} else if !errors.Is(err, helperclient.ErrLost) || service.requested.Load() != 0 {
+				t.Fatalf("replacement helper reconnect = %v, seq %d", err, service.requested.Load())
+			}
+		})
 	}
 }

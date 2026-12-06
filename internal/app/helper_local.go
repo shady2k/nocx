@@ -431,8 +431,9 @@ type localHelperOpener struct {
 	farConnections *farHelperConnections
 	// Each retained client owns a single table subscription. Older daemons
 	// need one even when their individual session attachments come and go.
-	tableReads     map[*helperclient.Client]*connectionTableRead
-	olderTransport map[proto.GenerationID]*helperclient.Client
+	tableReads                     map[*helperclient.Client]*connectionTableRead
+	olderTransport                 map[proto.GenerationID]*helperclient.Client
+	lastInstalledTransportInstance string
 
 	mu sync.Mutex
 	// installed is what App.Start put on this machine, and dir is the
@@ -2411,7 +2412,7 @@ func (o *localHelperOpener) olderTransportClient(ctx context.Context, generation
 	if existing != nil {
 		select {
 		case <-existing.Done():
-			delete(o.olderTransport, generation)
+			// Keep the daemon's identity routable until a new carrier wins.
 			delete(o.tableReads, existing)
 		default:
 			o.mu.Unlock()
@@ -2428,14 +2429,15 @@ func (o *localHelperOpener) olderTransportClient(ctx context.Context, generation
 	}
 	o.mu.Lock()
 	winner := o.olderTransport[generation]
-	if winner == nil {
+	if winner == existing {
 		if o.olderTransport == nil {
 			o.olderTransport = make(map[proto.GenerationID]*helperclient.Client)
 		}
 		o.olderTransport[generation] = c
+		winner = c
 	}
 	o.mu.Unlock()
-	if winner != nil {
+	if winner != c {
 		_ = c.Close()
 		return winner, nil
 	}
@@ -2754,6 +2756,7 @@ func (o *localHelperOpener) dropIfLost(c *helperclient.Client) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.client == c {
+		o.lastInstalledTransportInstance = c.InstanceID()
 		o.client = nil
 		delete(o.tableReads, c)
 		o.connectedAt = time.Time{}

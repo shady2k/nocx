@@ -5416,13 +5416,13 @@ export class TerminalContent extends BasePaneContent {
         'ledger.reconciled',
         (params: unknown) => {
           if ((params as LedgerReconciled | null)?.paneId === this.pane.paneId) {
-            void this._refreshUnreconciledNotice()
+            void this._refreshReconciledBlocks()
           }
         },
       )
       this._restoreRetryUnsub = this.client.onReconnectResult(() => {
         void this.restorePast()
-        void this._refreshUnreconciledNotice()
+        void this._refreshReconciledBlocks()
         // Notifications are not replayed after a socket outage. Refresh every
         // mounted command block from its durable rows so output produced while
         // disconnected is painted even when restorePast has already run.
@@ -8503,7 +8503,6 @@ export class TerminalContent extends BasePaneContent {
     // raises nothing: mountUnreconciledNotice answers null, and the decision
     // lives there so this side is not a second reader of it.
     this._showUnreconciledNotice(blocks)
-    if (noticeRevision !== this._noticeRevision) void this._refreshUnreconciledNotice()
     if (blocks.length === 0) {
       this._pastRestoring = false
       return
@@ -8774,6 +8773,9 @@ export class TerminalContent extends BasePaneContent {
       previousSession: this.session === null || this.session.recovered === null,
     })
     this._pastRestoring = false
+    // A reconciliation may have arrived while the original page was drawing.
+    // Its fresh rows can only settle the blocks once they have been mounted.
+    if (noticeRevision !== this._noticeRevision) void this._refreshReconciledBlocks()
     this._installLazyRows()
     // The past is drawn at its reserve height with the ill-fitting pages
     // empty; the one that is on screen is asked for at the next frame, not at
@@ -8986,21 +8988,29 @@ export class TerminalContent extends BasePaneContent {
     if (this._unreconciledNoticeDispose) this.scheduleLiveResize()
   }
 
-  private async _refreshUnreconciledNotice(): Promise<void> {
+  private async _refreshReconciledBlocks(): Promise<void> {
     const revision = ++this._noticeRevision
+    if (this._disposed || !this._pastRestored || this._pastRestoring || !this.scrollback) return
     const notice = this._unreconciledNoticeDispose
-    if (this._disposed || !notice) return
     try {
       const blocks = await blocksForPane(this.client, this.pane.paneId)
-      if (
-        revision === this._noticeRevision &&
-        !this._disposed &&
-        this._unreconciledNoticeDispose === notice
-      ) {
-        this._showUnreconciledNotice(blocks)
-      }
+      if (revision !== this._noticeRevision || this._disposed || !this.scrollback) return
+      const scrollback = this.scrollback
+      scrollback.holdReaderPlace(() => {
+        for (const { entryId, status, exitCode, durationMs } of blocks) {
+          if (status === 'entered' || status === 'unreconciled') continue
+          const mounted = this._blockIndex.get(entryId)?.element
+          if (
+            mounted?.dataset.restoredStatus !== 'unreconciled' &&
+            mounted?.dataset.restoredStatus !== 'unknown'
+          )
+            continue
+          scrollback.blockManager.completeRestoredBlock(entryId, status, exitCode, durationMs)
+        }
+      })
+      if (notice && this._unreconciledNoticeDispose === notice) this._showUnreconciledNotice(blocks)
     } catch (err) {
-      log.warn('nocx: the restart notice could not be refreshed', {
+      log.warn('nocx: restored command reconciliation could not be refreshed', {
         error: err instanceof Error ? err.message : String(err),
       })
     }

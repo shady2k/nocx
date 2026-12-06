@@ -343,29 +343,39 @@ func (d *Driver) SetAction(fn func(context.Context, string, uint64) error) {
 
 // ConnectionID answers which connection a live pane rides without exposing mutable binding state.
 func (d *Driver) ConnectionID(paneID string) (string, bool) {
-	return d.connectionID(paneID, "")
+	key, ok := d.connectionOf(paneID, "", false)
+	return key.connectionID, ok
 }
 
-// SessionConnectionID returns the connection of the pane's adopted session.
+// SessionConnectionID returns the far-helper route of the pane's adopted session.
 // An older shell on a rebound pane cannot borrow its replacement's route.
 func (d *Driver) SessionConnectionID(paneID, sessionID string) (string, bool) {
 	if sessionID == "" {
 		return "", false
 	}
-	return d.connectionID(paneID, sessionID)
+	key, ok := d.connectionOf(paneID, sessionID, true)
+	return key.connectionID, ok
 }
 
-func (d *Driver) connectionID(paneID, sessionID string) (string, bool) {
+// HelperConnection returns the route and owner of a pane that can use the
+// far-helper registry. Its unqualified connection IDs are local to its owner.
+func (d *Driver) HelperConnection(paneID string) (id, instance string, ok bool) {
+	key, ok := d.connectionOf(paneID, "", true)
+	return key.connectionID, key.instance, ok
+}
+
+func (d *Driver) connectionOf(paneID, sessionID string, forHelper bool) (connectionKey, bool) {
 	if d == nil || paneID == "" {
-		return "", false
+		return connectionKey{}, false
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	b := d.panes[paneID]
-	if b == nil || b.connectionID == "" || (sessionID != "" && b.sessionID != sessionID) {
-		return "", false
+	if b == nil || b.connectionID == "" || (sessionID != "" && b.sessionID != sessionID) ||
+		(forHelper && b.instance != d.helperAxisInstance) {
+		return connectionKey{}, false
 	}
-	return b.connectionID, true
+	return b.connectionKey, true
 }
 
 // HelperInstance answers which helper owns the pane's current transport.
@@ -797,7 +807,9 @@ func (d *Driver) bindLocked(paneID string, key connectionKey, sessionID string) 
 	// pane binding after the decision must learn what it already decided. An
 	// unknown connection keeps the zero reading, which snapshotLocked renders
 	// as starting.
-	if d.helpers != nil && key.instance == d.helperAxisInstance {
+	if key.instance != "" && key.instance != d.helperAxisInstance {
+		c.helper = detachedFarHelper()
+	} else if d.helpers != nil && key.instance == d.helperAxisInstance {
 		if helper, ok := d.helpers.Axis(key.connectionID); ok {
 			c.helper = normalizeHelper(helper)
 		}
@@ -1307,12 +1319,35 @@ func (d *Driver) ShellFailed(ctx context.Context, paneID string, generation uint
 	d.emit(snap)
 }
 
+// detachedFarHelper describes a transport with no far-helper route in this
+// coordinator. A retained SSH shell can still be connected on that transport.
+func detachedFarHelper() Helper {
+	return Helper{State: HelperUnavailable, Reason: "connection", Action: HelperActionNone}
+}
+
 // SetHelperAxisInstance names the installed helper that supplies the far
-// helper axis. Restored panes on older daemons retain their transport facts.
+// helper axis. A previous owner keeps its SSH facts but loses that route.
 func (d *Driver) SetHelperAxisInstance(instance string) {
 	d.mu.Lock()
+	previous := d.helperAxisInstance
+	if previous == instance {
+		d.mu.Unlock()
+		return
+	}
 	d.helperAxisInstance = instance
+	var snaps []Snapshot
+	for key, c := range d.conns {
+		if key.instance == previous && previous != "" {
+			c.helper = detachedFarHelper()
+			for paneID := range c.panes {
+				snaps = append(snaps, d.snapshotLocked(paneID, d.panes[paneID], c))
+			}
+		}
+	}
 	d.mu.Unlock()
+	for _, snap := range snaps {
+		d.emit(snap)
+	}
 }
 
 // ApplyFrom folds one connection observation into every pane bound to it.

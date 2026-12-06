@@ -251,6 +251,9 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		"ledger.query": {
 			[]byte(`{"scope":"everywhere"}`),
 		},
+		"lifecycle.abandonAttempt": {
+			[]byte(`{"attemptId":"att-0123456789abcdef"}`),
+		},
 		"lifecycle.recoverAck": {
 			[]byte(`{"sessionId":"0123456789abcdef0123456789abcdef","episodeId":"rec-0123456789abcdef0123456789abcdef"}`),
 		},

@@ -549,6 +549,9 @@ func (h signalHandlers) answer(ctx context.Context, req jsonrpcRequest, sid sess
 	// this process cannot reach it.
 	outcome := foregroundUnsupported
 	if sg, ok := sess.(runLeaseSession); ok {
+		if settle := h.machine.beginSessionInput(sid); settle != nil {
+			defer settle(true)
+		}
 		// mayHold: this is a PERSON's gesture, answered here, and a Stop
 		// accepted before the command's start is held for it (nocx-zas0d).
 		// Only the Stop path consults it — an interrupt is about the

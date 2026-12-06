@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+
+	"github.com/shady2k/nocx/internal/lifecycle"
+	"github.com/shady2k/nocx/internal/session"
 )
 
 type runAttemptTestConn struct{ name string }
@@ -46,8 +49,8 @@ func TestRunLeaseAttemptBindingKeepsConcurrentRunsDistinct(t *testing.T) {
 			return json.RawMessage(`{}`), nil
 		},
 	}
-	first := &runLease{}
-	second := &runLease{}
+	first := &runLease{sid: "session-A"}
+	second := &runLease{sid: "session-B"}
 	firstIDs := make(chan string, 1)
 	secondIDs := make(chan string, 1)
 	firstKind := kind
@@ -84,7 +87,7 @@ func TestRunLeaseAttemptBindingKeepsConcurrentRunsDistinct(t *testing.T) {
 		t.Fatalf("concurrent run request ids collided: %q", firstID)
 	}
 
-	if broker.bindRunAttempt(firstID, "attempt-foreign", connB) {
+	if bindFixtureRunAttempt(broker, firstID, "attempt-foreign", connB, first.sid) {
 		t.Fatal("connection B bound an attempt to connection A's request")
 	}
 	if _, ok := broker.runAttemptForLease(first); ok {
@@ -93,13 +96,16 @@ func TestRunLeaseAttemptBindingKeepsConcurrentRunsDistinct(t *testing.T) {
 	if _, started, _ := leaseAccounting(first); started {
 		t.Fatal("refused connection bind started accounting")
 	}
-	if !broker.bindRunAttempt(firstID, "attempt-first", connA) {
+	if bindFixtureRunAttempt(broker, firstID, "attempt-wrong-session", connA, second.sid) {
+		t.Fatal("connection A bound its run request to a different session")
+	}
+	if !bindFixtureRunAttempt(broker, firstID, "attempt-first", connA, first.sid) {
 		t.Fatal("connection A could not bind its own run request")
 	}
-	if broker.bindRunAttempt(firstID, "attempt-other", connA) {
+	if bindFixtureRunAttempt(broker, firstID, "attempt-other", connA, first.sid) {
 		t.Fatal("a run request accepted a second attempt binding")
 	}
-	if !broker.bindRunAttempt(secondID, "attempt-second", connB) {
+	if !bindFixtureRunAttempt(broker, secondID, "attempt-second", connB, second.sid) {
 		t.Fatal("connection B could not bind its own run request")
 	}
 	if output, started, reason := leaseAccounting(first); output != 0 || started || reason != "" {
@@ -129,7 +135,7 @@ func TestRunLeaseAttemptBindingKeepsConcurrentRunsDistinct(t *testing.T) {
 	if got, ok := broker.runAttemptForLease(first); !ok || got != "attempt-first" {
 		t.Fatal("run request binding lookup returned the wrong attempt")
 	}
-	if broker.bindRunAttempt("foreign-request", "attempt-foreign", connA) {
+	if bindFixtureRunAttempt(broker, "foreign-request", "attempt-foreign", connA, first.sid) {
 		t.Fatal("a stale request id accepted an attempt binding")
 	}
 	if got := broker.Resolve("test.runResolved", json.RawMessage(`{"requestId":"`+firstID+`"}`), connA); got.Code != 0 {
@@ -165,7 +171,15 @@ func TestRunLeaseAttemptBindingRejectsUncomparableConnection(t *testing.T) {
 		func() []Conn { return []Conn{&runAttemptTestConn{name: "A"}} },
 		func(Conn, string, json.RawMessage) error { return nil },
 	)
-	if broker.bindRunAttempt("request", "attempt", []byte("not-comparable")) {
+	if bindFixtureRunAttempt(broker, "request", "attempt", []byte("not-comparable"), "session-A") {
 		t.Fatal("uncomparable connection accepted an attempt binding")
 	}
+}
+
+// bindFixtureRunAttempt supplies the ID of a fixture already admitted by its kernel.
+func bindFixtureRunAttempt(b *Broker, requestID, attemptID string, conn Conn, sid session.ID) bool {
+	_, err := b.admitRunAttempt(requestID, conn, sid, func() (lifecycle.ExecutionAttempt, error) {
+		return lifecycle.ExecutionAttempt{ID: lifecycle.AttemptID(attemptID)}, nil
+	})
+	return err == nil
 }

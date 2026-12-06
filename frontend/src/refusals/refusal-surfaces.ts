@@ -423,6 +423,7 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
       'ledger.query',
       'ledger.artifact',
       'lifecycle.submitAttempt',
+      'lifecycle.abandonAttempt',
       'lifecycle.recoverAck',
       'host.resolved',
     ],

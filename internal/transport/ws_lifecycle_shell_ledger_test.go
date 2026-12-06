@@ -231,8 +231,11 @@ func TestHistoryOffMidrun_EarlyBindWaitsForShellStart(t *testing.T) {
 	ackEstablishmentFrom(t, pub, lane, h, conn)
 
 	const command = "make watch"
-	got := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, conn, "lifecycle.submitAttempt",
-		lifecycleSubmitParamsFrom(string(h.Domain), command, "assistant"), 41))
+	const request = "early-ledger-bind-run"
+	seedFixtureRun(t, e.ws, sid, request)
+	params := lifecycleSubmitParamsFrom(string(h.Domain), command, "assistant")
+	params["requestId"] = request
+	got := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, conn, "lifecycle.submitAttempt", params, 41))
 	submitGate.waitEntered(t, "app submit")
 	bind := ledgerEnv(sid, got.ID, command, 0)
 	bind["attemptId"] = got.ID

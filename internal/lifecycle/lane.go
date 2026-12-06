@@ -24,7 +24,12 @@ type laneState struct {
 	lifecycle        LifecycleState
 	lifecycleDomain  DomainID
 	lifecycleAttempt AttemptID
-	helloFailures    []time.Time // failed-handshake timestamps (rate limit)
+	// A confirmed prompt may back an unsent submission until later input
+	// or a lifecycle transition makes its readiness uncertain.
+	promptConfirmed bool
+	inputPending    int
+	commandInput    *commandInput
+	helloFailures   []time.Time // failed-handshake timestamps (rate limit)
 	// recoveryNonce is the recovery fence of the lane's most recent domain:
 	// minted at RequestDomain, mirroring the domain record, and surviving
 	// the domain's loss so the lost lane can still publish the expected

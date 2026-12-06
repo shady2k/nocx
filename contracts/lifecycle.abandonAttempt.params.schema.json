@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/lifecycle.abandonAttempt.params.schema.json",
+  "title": "LifecycleAbandonAttemptParams",
+  "description": "The original submission owner guarantees that the accepted attempt never entered its input queue and cannot enter it later.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["attemptId"],
+  "properties": {
+    "attemptId": {
+      "type": "string",
+      "pattern": "^att-[0-9a-f]{16}$"
+    }
+  }
+}

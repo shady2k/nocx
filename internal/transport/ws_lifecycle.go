@@ -188,7 +188,17 @@ func (s *WSServer) RegisterLifecycleLane(lane lifecycle.LaneID, sid session.ID) 
 	if s.lifecycleLanes == nil {
 		s.lifecycleLanes = make(map[lifecycle.LaneID]session.ID)
 	}
+	if old := s.lifecycleLanes[lane]; old != "" && old != sid {
+		s.removeInputLane(old, lane)
+	}
 	s.lifecycleLanes[lane] = sid
+	if s.inputLanes == nil {
+		s.inputLanes = make(map[session.ID]map[lifecycle.LaneID]struct{})
+	}
+	if s.inputLanes[sid] == nil {
+		s.inputLanes[sid] = make(map[lifecycle.LaneID]struct{})
+	}
+	s.inputLanes[sid][lane] = struct{}{}
 	delete(s.pendingLifecycleLanes, lane)
 	cause := s.pendingLifecycleLoss[lane]
 	delete(s.pendingLifecycleLoss, lane)
@@ -206,6 +216,7 @@ func (s *WSServer) unregisterLifecycleLanes(sid session.ID) {
 	for lane, cur := range s.lifecycleLanes {
 		if cur == sid {
 			delete(s.lifecycleLanes, lane)
+			s.removeInputLane(sid, lane)
 		}
 	}
 	delete(s.pendingSessionLoss, sid)
@@ -228,9 +239,54 @@ func (s *WSServer) unregisterLifecycleLanesFor(sess session.Session) {
 	for lane, cur := range s.lifecycleLanes {
 		if cur == sid {
 			delete(s.lifecycleLanes, lane)
+			s.removeInputLane(sid, lane)
 		}
 	}
 	delete(s.pendingSessionLoss, sid)
+}
+
+// removeInputLane updates the input index under lifecycleMu.
+func (s *WSServer) removeInputLane(sid session.ID, lane lifecycle.LaneID) {
+	delete(s.inputLanes[sid], lane)
+	if len(s.inputLanes[sid]) == 0 {
+		delete(s.inputLanes, sid)
+	}
+}
+
+// beginSessionInput fences input whose writer has no exact intent receipt.
+func (s *WSServer) beginSessionInput(sid session.ID) func(bool) {
+	settle := s.beginSessionIntent(sid, lifecycle.OtherInput)
+	if settle == nil {
+		return nil
+	}
+	return func(possiblyWritten bool) {
+		if possiblyWritten {
+			settle(lifecycle.InputUncertain)
+		} else {
+			settle(lifecycle.InputNotWritten)
+		}
+	}
+}
+
+func (s *WSServer) beginSessionIntent(sid session.ID, kind lifecycle.InputKind) func(lifecycle.InputOutcome) {
+	if s.lifecyclePub == nil {
+		return nil
+	}
+	s.lifecycleMu.Lock()
+	lanes := s.inputLanes[sid]
+	settlements := make([]func(lifecycle.InputOutcome), 0, len(lanes))
+	for lane := range lanes {
+		settlements = append(settlements, s.lifecyclePub.BeginInput(lane, kind))
+	}
+	s.lifecycleMu.Unlock()
+	if len(settlements) == 0 {
+		return nil
+	}
+	return func(outcome lifecycle.InputOutcome) {
+		for _, settle := range settlements {
+			settle(outcome)
+		}
+	}
 }
 
 // signalDeliveryFor is what the lifecycle fact publishes about this attempt's
@@ -1059,21 +1115,57 @@ func (s *WSServer) handleLifecycleSubmitAttempt(ctx context.Context, wconn *wsCo
 		_ = r.TryError(req.ID, RPCError{Code: lifecycleSubmitErrorCode(lifecycle.ErrUnknownDomain), Message: lifecycle.ErrUnknownDomain.Error()})
 		return
 	}
-	att, err := s.lifecyclePub.AcceptAttempt(lifecycle.DomainID(params.Domain), params.Command, params.Cwd, params.Host, params.SubmitID, func(att lifecycle.ExecutionAttempt) func(context.Context) {
-		id := string(att.ID)
-		if params.Source == string(content.SourceAssistant) && params.RequestID != "" {
-			if !s.broker.bindRunAttempt(params.RequestID, id, wconn) {
-				log.From(ctx).Warn("lifecycle submit attempt has no authorized live assistant run to bind",
-					"request_id", params.RequestID, "attempt", att.ID)
-			}
-		}
-		projection := &attemptProjection{session: sid, done: make(chan struct{})}
-		s.lifecycleMu.Lock()
+	// The connection state is read before the lane takes its binding locks.
+	// Teardown takes connState.mu before rx.mu.
+	historyGeneration := state.nextGeneration()
+	scope := historyAttemptScope{Source: content.Source(params.Source), Pane: sess.PaneID(), Generation: historyGeneration}
+	projection := &attemptProjection{session: sid, done: make(chan struct{})}
+	register := func(id string) {
 		s.attemptProjections[id] = projection
-		s.historySources[id] = historyAttemptScope{
-			Source: content.Source(params.Source), Pane: sess.PaneID(), Generation: state.nextGeneration(),
+		s.historySources[id] = scope
+	}
+
+	var admit func(func() (lifecycle.ExecutionAttempt, error)) (lifecycle.ExecutionAttempt, error)
+	if params.Source == string(content.SourceAssistant) {
+		rx := s.getRx(sid)
+		_, generation, active := state.activeAt(sid, rx)
+		var subscriberGeneration uint64
+		if rx != nil {
+			rx.mu.Lock()
+			active = active && rx.subscriber == wconn && rx.subState == state
+			subscriberGeneration = rx.subscriberGeneration
+			rx.mu.Unlock()
 		}
-		s.lifecycleMu.Unlock()
+		owner := &unsentAttemptOwner{
+			conn: wconn, rx: rx, generation: generation, subscriberGeneration: subscriberGeneration,
+			session: refOf(sess), lane: dom.Lane,
+		}
+		admit = func(open func() (lifecycle.ExecutionAttempt, error)) (lifecycle.ExecutionAttempt, error) {
+			if !active || rx == nil || s.broker == nil {
+				return lifecycle.ExecutionAttempt{}, lifecycle.ErrNotPromptReady
+			}
+			unlock := s.lockUnsentBinding(owner, state, sid)
+			if unlock == nil {
+				return lifecycle.ExecutionAttempt{}, lifecycle.ErrNotPromptReady
+			}
+			defer unlock()
+			return s.broker.admitRunAttempt(params.RequestID, wconn, sid, func() (lifecycle.ExecutionAttempt, error) {
+				att, err := open()
+				if err == nil {
+					projection.unsent = owner
+					register(string(att.ID))
+				}
+				return att, err
+			})
+		}
+	}
+	att, err := s.lifecyclePub.AcceptAttempt(lifecycle.DomainID(params.Domain), params.Command, params.Cwd, params.Host, params.SubmitID, admit, func(att lifecycle.ExecutionAttempt) func(context.Context) {
+		id := string(att.ID)
+		if admit == nil {
+			s.lifecycleMu.Lock()
+			register(id)
+			s.lifecycleMu.Unlock()
+		}
 		s.blockStream.reserveAttempt(sid, id)
 		client := fmt.Sprint(wconn.id)
 		source := content.Source(params.Source)
@@ -1130,6 +1222,7 @@ func (s *WSServer) submitLifecycleWork(ctx context.Context, lane lifecycle.LaneI
 // holding either the content gate or the lane turn needed to settle it.
 type attemptProjection struct {
 	session session.ID
+	unsent  *unsentAttemptOwner
 	done    chan struct{}
 	once    sync.Once
 	err     error
@@ -1295,6 +1388,9 @@ func (s *WSServer) lifecycleSpecs() []methodSpec {
 	return []methodSpec{
 		reg(sub, catalog.OpLifecycleSubmitAttempt, params(validateLifecycleSubmitAttemptRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
 			return func(ctx context.Context, req jsonrpcRequest) { s.handleLifecycleSubmitAttempt(ctx, w, r, state, req) }
+		}),
+		reg(sub, catalog.OpLifecycleAbandonAttempt, params(validateLifecycleAbandonAttemptRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
+			return func(ctx context.Context, req jsonrpcRequest) { s.handleLifecycleAbandonAttempt(ctx, w, r, state, req) }
 		}),
 		reg(sub, catalog.OpLifecycleRecoverAck, params(validateLifecycleRecoverAckRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
 			return func(_ context.Context, req jsonrpcRequest) { s.handleLifecycleRecoverAck(r, state, req) }

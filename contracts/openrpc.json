@@ -12368,6 +12368,127 @@
       }
     },
     {
+      "name": "lifecycle.abandonAttempt",
+      "params": [
+        {
+          "name": "params",
+          "required": false,
+          "schema": {
+            "$ref": "https://nocx.local/contracts/lifecycle.abandonAttempt.params.schema.json"
+          }
+        }
+      ],
+      "errors": [
+        {
+          "code": -32601,
+          "message": "Method not found",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32602,
+          "message": "Invalid params",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32603,
+          "message": "Internal error",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32005,
+          "message": "This call did not start, or its work reached its declared deadline",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
+          }
+        },
+        {
+          "code": -32005,
+          "message": "This mutation already ran",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
+          }
+        }
+      ],
+      "x-nocx-agent-disposition": "operation-owned",
+      "x-nocx-operation": {
+        "id": "lifecycle.abandonAttempt",
+        "kind": "method",
+        "owner": "request",
+        "phases": [
+          {
+            "name": "run",
+            "resources": [
+              {
+                "kind": "session",
+                "name": "",
+                "mode": "key"
+              }
+            ],
+            "dependencies": [
+              "session",
+              "content"
+            ]
+          }
+        ],
+        "turn": {
+          "millis": 30000,
+          "basis": "read",
+          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+        },
+        "max": {
+          "millis": 30000,
+          "basis": "read",
+          "note": "read: lifecycle record write; no explicit bound today"
+        },
+        "silence": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "answer": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "recovery": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "merge": "none",
+        "waiting": "Withdrawing the unsent command",
+        "row": "past-wait",
+        "expired": "outcome-unknown",
+        "resources": [
+          {
+            "kind": "session",
+            "name": "",
+            "mode": "key"
+          }
+        ],
+        "dependencies": [
+          "session",
+          "content"
+        ],
+        "preempts": []
+      },
+      "result": {
+        "name": "lifecycle.abandonAttemptResult",
+        "schema": {
+          "$ref": "https://nocx.local/contracts/lifecycle.abandonAttempt.schema.json"
+        }
+      }
+    },
+    {
       "name": "lifecycle.recoverAck",
       "params": [
         {
@@ -26369,6 +26490,9 @@
     },
     {
       "$ref": "https://nocx.local/contracts/ledger.query.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/lifecycle.abandonAttempt.schema.json"
     },
     {
       "$ref": "https://nocx.local/contracts/lifecycle.changed.schema.json"

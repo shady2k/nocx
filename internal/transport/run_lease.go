@@ -237,13 +237,6 @@ func (l *runLease) parkedEndPending() bool {
 	return l.parkedEnd != nil
 }
 
-// pinAttempt retains the ID from the broker's authorized binding.
-func (l *runLease) pinAttempt(attempt lifecycle.AttemptID) {
-	l.mu.Lock()
-	l.pinnedAttempt = attempt
-	l.mu.Unlock()
-}
-
 func (l *runLease) boundAttempt() lifecycle.AttemptID {
 	l.mu.Lock()
 	defer l.mu.Unlock()

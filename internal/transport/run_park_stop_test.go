@@ -45,7 +45,7 @@ func newParkedStop(t *testing.T, s *heldStopStand, attempt lifecycle.AttemptID) 
 		t.Fatalf("RequestParkable = %v, want ErrRequestParked", err)
 	}
 	broker.registerRunLease(requestID, lease)
-	if attempt != "" && !broker.bindRunAttempt(requestID, string(attempt), conn) {
+	if attempt != "" && !bindFixtureRunAttempt(broker, requestID, string(attempt), conn, lease.sid) {
 		t.Fatal("the run request refused its own attempt binding")
 	}
 	ws.parkRun(lease.sid, requestID, kind, lease)
@@ -324,7 +324,7 @@ func TestRunLease_EndingsDoNotReadUnboundForeground(t *testing.T) {
 	for _, end := range []string{"timeout", "resumed timeout", "turn cancellation"} {
 		t.Run(end, func(t *testing.T) {
 			lease := s.ws.newRunLease(session.ID(s.sid), RunLeaseConfig{})
-			lease.pinAttempt(original)
+			lease.pinnedAttempt = original
 			lease.submissionDelivered = true
 			run := lease.supervise
 			if end == "resumed timeout" {

@@ -261,6 +261,56 @@ time.
 could cause the shell's own `start` are written to the pty. The lane moves to
 `Running(attempt)`.
 
+An assistant submission may withdraw its reservation with
+`lifecycle.abandonAttempt` on the original authenticated renderer binding. The
+renderer can make this claim only before queueing the first input intent. It
+uses the coordinator's attempt ID even if cancellation preceded the submit
+reply. Withdrawal closes that attempt as unknown, without an exit or a signal.
+The lane can return to an already confirmed prompt if its reservation still
+holds that prompt and no intervening input or lifecycle fact invalidated it.
+Otherwise admission waits for an authenticated shell fact.
+
+**Input admission and the fence.** A renderer's input is admitted against the
+lane's confirmed prompt, and the transport opens a fence around the handoff
+(`beginSessionInput` → `Kernel.BeginInput`): the lane counts the write as
+unresolved until the answer to one question arrives — could this write have
+reached the shell. A write that may have landed (`executed` with bytes written,
+`failed_partial`, `delivery_unknown`, `in_progress`, or any failure of the
+intent call itself, including a cancelled context) invalidates the confirmed
+prompt. A refusal or a final `executed` or `cancelled` receipt with zero bytes
+written preserves that confirmation. The uncertain answer
+is deliberately the invalidating one: `CommitBy` is checked before the payload
+reaches the writer, so a write already begun can land after the deadline, and no
+proof of absence is available. The lane then recovers by itself — the next
+authenticated `prompt_ready` that finds no fence open confirms the prompt again —
+which is why the fence is released on every branch rather than only on a
+conclusive verdict: a fence left open never reopens admission, and every later
+withdrawal then waits for a shell fact that cannot arrive.
+
+For an authorized assistant submission, the coordinator opens the reservation
+while the broker request and its original attachment can still authorize it.
+If withdrawal won, a queued submit receives a refusal before opening an
+attempt. The original renderer can withdraw an admitted attempt by its
+`submitId`-matched lifecycle fact even if the submit reply did not arrive.
+
+A successful Enter receipt can preserve a newer authenticated prompt when the
+assistant's sequential Paste and Enter account for the input and the same
+attempt reported Start, Complete, and a fresh prompt before the receipt. A
+new assistant reservation waits for that receipt. An intervening input or
+binding change breaks the chain. An uncertain receipt still invalidates the
+prompt and requires another authenticated prompt fact.
+
+**Which input paths the fence covers.** It covers the renderer's input paths
+that reach the transport: raw data frames, `session.intent`, and the Stop path
+that writes the interrupt byte. Two app-side writers do not pass through it, and
+are named here rather than half-guarded with a second seam:
+`internal/app/panetyping.go` (`paneInput.Accept` → `EnqueueWrite`) and
+`internal/app/session_keys.go` (`session.keys` → helper `Intent`). Each writes
+into a pane from inside the app, where there is no connection-scoped lane to
+fence; what they can race is the window that already exists between an
+authenticated `prompt_ready` and the first byte, not the withdrawal above, which
+is a renderer claim about a submission it has not queued.
+
 **Shell-originated (start).** Both origins are legitimate, because an
 authenticated `start` is exactly as attributable as an authenticated `complete`:
 

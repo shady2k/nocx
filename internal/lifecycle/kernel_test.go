@@ -146,6 +146,73 @@ func TestAbandonAttempt(t *testing.T) {
 	}
 }
 
+func TestAbandonUnsentAttemptRestoresReservedPrompt(t *testing.T) {
+	for _, scenario := range []string{"confirmed", "withdrawn", "partial input", "uncertain input", "raced prompt", "primed submit", "already started"} {
+		t.Run(scenario, func(t *testing.T) {
+			k, _, _ := newTestKernel()
+			p := &fakePort{}
+			if err := k.BindTransport("T", p); err != nil {
+				t.Fatal(err)
+			}
+			h := establish(t, k, "T", p, "L", nil)
+			if scenario != "withdrawn" {
+				mustIngest(t, k, "T", env("L", h, 2, promptReadyEvt()))
+			}
+			att, err := k.SubmitAttempt(h.Domain, "printf first", "/", "local", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch scenario {
+			case "partial input":
+				k.BeginInput("L", OtherInput)(InputUncertain)
+			case "uncertain input":
+				settle := k.BeginInput("L", OtherInput)
+				t.Cleanup(func() { settle(InputUncertain) })
+			case "raced prompt":
+				mustIngest(t, k, "T", env("L", h, 3, promptReadyEvt()))
+			case "primed submit":
+				mustIngest(t, k, "T", env("L", h, 3, promptReadyEvt()))
+				att, err = k.SubmitAttempt(h.Domain, "printf replacement", "/", "local", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "already started":
+				mustIngest(t, k, "T", env("L", h, 3, startEvt(&att.ID, "printf first")))
+			}
+			if got := k.AbandonUnsentAttempt(att.ID, true); got != (scenario != "already started") {
+				t.Fatalf("abandoned = %t", got)
+			}
+			closed, _ := k.Attempt(att.ID)
+			if scenario == "already started" {
+				if closed.State != AttemptOpen || !closed.Started {
+					t.Fatalf("started attempt was changed: %+v", closed)
+				}
+				return
+			}
+			if closed.State != AttemptUnknown || closed.ExitCode != nil {
+				t.Fatalf("withdrawn attempt = %+v", closed)
+			}
+			next, err := k.SubmitAttempt(h.Domain, "printf next", "/", "local", "")
+			if scenario == "confirmed" {
+				if err != nil {
+					t.Fatalf("second submit on the reserved prompt: %v", err)
+				}
+				if k.AbandonUnsentAttempt(att.ID, true) || mustState(t, k, "L").Attempt != next.ID {
+					t.Fatal("a repeated withdrawal changed the next attempt")
+				}
+				return
+			}
+			if !errors.Is(err, ErrNotPromptReady) {
+				t.Fatalf("submit without confirmed readiness: %v", err)
+			}
+			mustIngest(t, k, "T", env("L", h, 4, promptReadyEvt()))
+			if _, err := k.SubmitAttempt(h.Domain, "printf next", "/", "local", ""); err != nil {
+				t.Fatalf("fresh authenticated prompt did not open admission: %v", err)
+			}
+		})
+	}
+}
+
 // --- desynchronization and the snapshot (decision 7) -------------------------
 
 func TestGapDesynchronizesAndOnlySnapshotRestores(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/monoclock"
 	"github.com/shady2k/nocx/internal/session"
 )
@@ -153,6 +154,24 @@ func (h sessionIntentHandler) handle(ctx context.Context, req jsonrpcRequest) {
 
 	// This is structured intent on the control plane, not PTY bytes. The
 	// helper's runtime encodes it against the program's current modes.
+	kind := lifecycle.OtherInput
+	var subscriberGeneration uint64
+	if rx != nil {
+		rx.mu.Lock()
+		subscriberGeneration = rx.subscriberGeneration
+		if rx.subState == h.state {
+			switch {
+			case p.Kind == "paste":
+				kind = lifecycle.PasteInput
+			case p.Kind == "key" && string(p.Payload) == "enter":
+				kind = lifecycle.EnterInput
+			}
+		}
+	}
+	settle := h.server.beginSessionIntent(sid, kind)
+	if rx != nil {
+		rx.mu.Unlock()
+	}
 	result, err := h.source.Intent(ctx, p.SessionID, proto.IntentParams{
 		Interactive: true,
 		AccessEpoch: p.AccessEpoch,
@@ -161,6 +180,31 @@ func (h sessionIntentHandler) handle(ctx context.Context, req jsonrpcRequest) {
 		Payload:     p.Payload,
 		Framing:     p.Framing,
 	})
+	// THE FENCE CLOSES ON EVERY BRANCH, EXACTLY ONCE (review ALX-2982 item 1).
+	// Leaving it open leaks the counter: `promptConfirmed` then reads the fence
+	// on every later `prompt_ready`, admission never reopens, and the next Stop
+	// of an unsent attempt waits for a shell fact that cannot arrive — the
+	// ALX-2927 hang, back for the rest of the tab's life. So the one question
+	// asked here is "could this intent have put a byte in the shell", and the
+	// only conclusive "no" is the runtime's own word for it.
+	if settle != nil {
+		outcome := lifecycle.InputUncertain
+		if !intentMayHaveWritten(result, err) {
+			outcome = lifecycle.InputNotWritten
+		} else if err == nil && result.State == "executed" && result.BytesWritten > 0 {
+			outcome = lifecycle.InputWritten
+		}
+		if rx != nil {
+			rx.mu.Lock()
+			if rx.subscriberGeneration != subscriberGeneration {
+				outcome = lifecycle.InputUncertain
+			}
+		}
+		settle(outcome)
+		if rx != nil {
+			rx.mu.Unlock()
+		}
+	}
 	if err != nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: fmt.Sprintf("session.intent: %v", err)})
 		return
@@ -187,4 +231,33 @@ func (h sessionIntentHandler) handle(ctx context.Context, req jsonrpcRequest) {
 		return
 	}
 	_ = h.r.TryResult(req.ID, raw)
+}
+
+// intentMayHaveWritten answers the input fence's one question.
+//
+// `settle(true)` is the answer for a byte that may have reached the shell, and
+// it costs only the confirmation of the prompt this intent was admitted on: the
+// next authenticated `prompt_ready` confirms it again, so the fence is
+// self-healing rather than something a caller must prove safe. `settle(false)`
+// is reserved for `refused` and for final receipts that report zero bytes.
+// An executed intent can encode to an empty payload. The helper settles it
+// without offering a write. An error is uncertain by
+// construction: the helper may have taken the payload before the deadline or
+// the connection failed, and `CommitBy` is checked before the payload reaches
+// the writer (commitIntent → writeStart → runWriter → proc.Write), so a write
+// already begun can land after it.
+func intentMayHaveWritten(result proto.IntentResult, err error) bool {
+	if err != nil {
+		return true
+	}
+	switch result.State {
+	case "refused":
+		return false
+	case "cancelled", "executed":
+		return result.BytesWritten != 0
+	default:
+		// failed_partial, delivery_unknown, in_progress, and any
+		// spelling this protocol does not know are all "may have written".
+		return true
+	}
 }

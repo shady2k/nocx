@@ -48,6 +48,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/shady2k/nocx/internal/session"
+
 	"github.com/shady2k/nocx/internal/lifecycle"
 )
 
@@ -508,44 +510,40 @@ func (b *Broker) registerRunLease(requestID string, lease *runLease) {
 	b.runLeases[requestID] = lease
 }
 
-// bindRunAttempt records the lifecycle-owned attempt for its parent request.
-// The lifecycle submit must come from a connection that received this
-// request's notification; knowing a request id alone is not authority to
-// name its attempt. Binding only installs the identity bridge. Output and
-// inactivity accounting starts when the authenticated running fact arrives,
-// not when the renderer opens the app-owned attempt.
-func (b *Broker) bindRunAttempt(requestID, attemptID string, conn Conn) bool {
-	if requestID == "" || attemptID == "" || !comparableConn(conn) {
-		return false
+// admitRunAttempt opens and pins the attempt while the request can still
+// authorize it. Withdrawal and the start of lease cancellation share this
+// interval with admission. open may mutate memory only.
+func (b *Broker) admitRunAttempt(requestID string, conn Conn, sid session.ID, open func() (lifecycle.ExecutionAttempt, error)) (lifecycle.ExecutionAttempt, error) {
+	if requestID == "" || !comparableConn(conn) {
+		return lifecycle.ExecutionAttempt{}, lifecycle.ErrNotPromptReady
 	}
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	p, ok := b.pending[requestID]
-	if !ok || p.recipients == nil {
-		b.mu.Unlock()
-		return false
-	}
-	if _, recipientOK := p.recipients[conn]; !recipientOK {
-		b.mu.Unlock()
-		return false
-	}
-	lease, ok := b.runLeases[requestID]
 	if !ok {
-		b.mu.Unlock()
-		return false
+		return lifecycle.ExecutionAttempt{}, lifecycle.ErrNotPromptReady
 	}
-	if _, ok := b.runAttempts[requestID]; ok {
-		b.mu.Unlock()
-		return false
+	_, recipient := p.recipients[conn]
+	lease := b.runLeases[requestID]
+	if !recipient || lease == nil || lease.sid != sid || b.runAttempts[requestID] != "" {
+		return lifecycle.ExecutionAttempt{}, lifecycle.ErrNotPromptReady
 	}
-	lease.pinAttempt(lifecycle.AttemptID(attemptID))
-	b.runAttempts[requestID] = attemptID
-	b.mu.Unlock()
-	return true
+	lease.mu.Lock()
+	defer lease.mu.Unlock()
+	if lease.done || lease.cancelStarted || lease.firedReason != "" || lease.stopClaimed {
+		return lifecycle.ExecutionAttempt{}, lifecycle.ErrNotPromptReady
+	}
+	att, err := open()
+	if err == nil {
+		lease.pinnedAttempt = att.ID
+		b.runAttempts[requestID] = string(att.ID)
+	}
+	return att, err
 }
 
 // startRunLeaseForAttempt opens output and inactivity accounting for the
 // exact lifecycle attempt named by an authenticated running fact. The
-// request-to-attempt bridge was authorized by bindRunAttempt; this lookup
+// request-to-attempt bridge was authorized by admitRunAttempt; this lookup
 // preserves that identity without inferring a lease from session or timing.
 func (b *Broker) startRunLeaseForAttempt(attemptID string) bool {
 	if attemptID == "" {

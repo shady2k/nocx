@@ -410,7 +410,7 @@ test('keeps the live SSH process and its command through a helper update', async
     await expect(restored.locator('.nocx-unreconciled-notice')).toHaveCount(0)
   } finally {
     replacement?.stop()
-    previous?.stop()
+    previous?.stop({ preserveLogs: false })
     await endDaemonsUnder(isolatedHome)
     if (fixture) await stopSshd(fixture)
     rmSync(root, { recursive: true, force: true })

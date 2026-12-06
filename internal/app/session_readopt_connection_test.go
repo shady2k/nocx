@@ -217,7 +217,6 @@ func TestReadoptRestoresThePaneConnectionForEveryCarrier(t *testing.T) {
 				snapshots := &helperAxisSnapshots{}
 				driver.SetPublisher(snapshots.add)
 				connectionSvc := &readoptConnectionService{refuse: func() bool { return fail }}
-				connectionClient := dialInProcessHelper(t, discardLogger(t), connectionSvc)
 				source := newFarHelperConnections()
 				seams := &gitFarSeams{t: t, peer: helperPeerWithoutSession(t)}
 				far := farhelper.New(farhelper.Config{
@@ -228,18 +227,15 @@ func TestReadoptRestoresThePaneConnectionForEveryCarrier(t *testing.T) {
 				driver.SetHelperSource(paneHelperAxis{reg: far})
 				opener := &localHelperOpener{
 					log: discardLogger(t), registry: second.sess, dir: endpoint.Dir(home),
-					installed: helperlocal.Installed{Binary: "/nonexistent/nocx-helper", Generation: "generation-under-test"},
-					client:    connectionClient, sshTargets: &recordingResolver{}, paneConns: driver, farConnections: source,
+					installed:  helperlocal.Installed{Binary: "/nonexistent/nocx-helper", Generation: "generation-under-test"},
+					sshTargets: &recordingResolver{}, paneConns: driver, farConnections: source,
 				}
 				defer opener.close()
 				pass.local = opener
 				if route == "local-daemon" {
-					// This daemon carries a remote destination; the saved route names it,
-					// while the attachment still rides this machine's endpoint. The
-					// daemon that holds a shell also holds the connection it rides, so
-					// the ssh service is registered on THAT endpoint: the pane's
-					// transport fact can only come from the generation holding it
-					// (nocx-j5e11).
+					// Exercise the installed daemon's normal far-helper axis
+					// when it also holds the shell. The upgrade regression below
+					// gives the holding daemon a different generation.
 					src := fakeArtifacts{payload: syntheticPayload}
 					ep := startFakeLocalEndpointWith(t, endpoint.Dir(home), src.hash(), connectionSvc)
 					seed, err := helperlocal.Open(ctx, helperlocal.Config{Dir: ep.dir, Generation: proto.GenerationID(src.hash()), Log: discardLogger(t)})
@@ -256,6 +252,9 @@ func TestReadoptRestoresThePaneConnectionForEveryCarrier(t *testing.T) {
 					binding.SessionID = entry.HostSessionID.Session
 					binding.Generation = src.hash()
 					binding.HelperCommand = ""
+					opener.installed.Generation = proto.GenerationID(src.hash())
+				} else {
+					opener.client = dialInProcessHelper(t, discardLogger(t), connectionSvc)
 				}
 				if route == "staged-remote" {
 					if err := pass.stageReadopt(ctx, binding); err != nil {
@@ -583,8 +582,8 @@ func testReadoptConnectionOverTheWire(t *testing.T, requirePress bool) {
 		if before != 5 {
 			t.Fatalf("binds = %d, want one startup bind and four automatic retries", before)
 		}
-		// The offer belongs to the pane. A local helper replacement clears its
-		// connection observations and must leave this retry actionable.
+		// The pane owns the retry, including after the installed helper
+		// changes which instance supplies the far-helper axis.
 		driver.SetHelperAxisInstance("replaced-helper")
 		press := callAppWS(t, conn, "pane.reconnect", map[string]any{
 			"paneId": "pane-restored", "connectionEpoch": replayed.ConnectionEpoch,

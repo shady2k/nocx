@@ -232,9 +232,13 @@ func TestReadoptRestoresThePaneConnectionForEveryCarrier(t *testing.T) {
 				pass.local = opener
 				if route == "local-daemon" {
 					// This daemon carries a remote destination; the saved route names it,
-					// while the attachment still rides this machine's endpoint.
+					// while the attachment still rides this machine's endpoint. The
+					// daemon that holds a shell also holds the connection it rides, so
+					// the ssh service is registered on THAT endpoint: the pane's
+					// transport fact can only come from the generation holding it
+					// (nocx-j5e11).
 					src := fakeArtifacts{payload: syntheticPayload}
-					ep := startFakeLocalEndpoint(t, endpoint.Dir(home), src.hash())
+					ep := startFakeLocalEndpointWith(t, endpoint.Dir(home), src.hash(), connectionSvc)
 					seed, err := helperlocal.Open(ctx, helperlocal.Config{Dir: ep.dir, Generation: proto.GenerationID(src.hash()), Log: discardLogger(t)})
 					if err != nil {
 						t.Fatal(err)
@@ -266,19 +270,28 @@ func TestReadoptRestoresThePaneConnectionForEveryCarrier(t *testing.T) {
 				selectGit := helperGitFactory(far, func() *panedriver.Driver { return driver })
 				if fail {
 					// The shell remains available while the pane driver retries
-					// the unconfirmed transport.
+					// the unconfirmed transport. The assertion is on the
+					// recovery snapshot the wait found, not on the last one a
+					// retry may already have replaced.
+					var recovering panedriver.Snapshot
+					waittest.WaitFor(t, "the connection recovery to be published", func() bool {
+						for _, snap := range snapshots.any() {
+							if snap.Transport.State == proto.ConnectionReconnecting &&
+								snap.Helper.Reason == "transport-unverified" {
+								recovering = snap
+								return true
+							}
+						}
+						return false
+					})
 					id, ok := driver.ConnectionID(binding.PaneID)
 					if !ok || id != "unverified:"+binding.SessionID {
 						t.Fatalf("failed binding published %q, known=%v", id, ok)
 					}
-					waittest.WaitFor(t, "the connection recovery to be published", func() bool {
-						return len(snapshots.any()) > 0
-					})
-					got := snapshots.last()
-					if got.SessionID != binding.SessionID || got.Transport.State != proto.ConnectionReconnecting ||
-						got.Helper.State != panedriver.HelperUnavailable || got.Helper.Reason != "transport-unverified" ||
-						got.Reconnect != nil || got.Quality != nil || got.ShellFailure != nil {
-						t.Fatalf("connection recovery = %+v", got)
+					if recovering.SessionID != binding.SessionID ||
+						recovering.Helper.State != panedriver.HelperUnavailable ||
+						recovering.Reconnect != nil || recovering.Quality != nil || recovering.ShellFailure != nil {
+						t.Fatalf("connection recovery = %+v", recovering)
 					}
 					selected := selectGit(sess)
 					if selected.Factory != nil || selected.Refusal == nil || !strings.Contains(selected.Refusal.Message, "connection") {
@@ -641,3 +654,140 @@ func testReadoptConnectionOverTheWire(t *testing.T, requirePress bool) {
 }
 
 var _ helperhost.Service = (*readoptConnectionService)(nil)
+
+// freshHelperConnectionService is the daemon this build installed, met right
+// after an update: it can name the hold a destination's shell will ride, and
+// it has never dialled that destination, so the table it reports is empty.
+//
+// That is the whole of what an update changes for a live pane. The shell and
+// the ssh connection carrying it stay in the PREVIOUS generation's daemon,
+// which is still serving its own socket; the installed one answers every
+// question about the connection except the one that matters.
+type freshHelperConnectionService struct{}
+
+func (*freshHelperConnectionService) Name() string { return proto.ServiceSSH }
+
+func (*freshHelperConnectionService) Ops() []string {
+	return []string{proto.OpConnection, proto.OpConnections}
+}
+
+func (*freshHelperConnectionService) ParamsSchema(op string) *helperhost.Schema {
+	if op == proto.OpConnection {
+		return helperhost.SchemaFor(proto.ConnectionParams{})
+	}
+	return helperhost.SchemaFor(proto.ConnectionsParams{})
+}
+
+func (s *freshHelperConnectionService) Call(_ context.Context, op string, raw json.RawMessage) (any, error) {
+	switch op {
+	case proto.OpConnections:
+		return proto.ConnectionsResult{}, nil
+	case proto.OpConnection:
+		var p proto.ConnectionParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		// The hold is named; nothing has been dialled, so no observation exists.
+		return proto.ConnectionResult{ConnectionID: "surviving-connection"}, nil
+	}
+	return nil, fmt.Errorf("fresh helper: unsupported op %q", op)
+}
+
+var _ helperhost.Service = (*freshHelperConnectionService)(nil)
+
+// TestAPaneReadoptedFromThePreviousHelperGenerationIsConfirmedByItsOwnDaemon is
+// the update scenario of nocx-j5e11, end to end through the readopt pass.
+//
+// A person updates nocx with a live SSH tab. The new build installs a new
+// helper generation and starts it; the previous generation is still serving
+// the socket named after it, still holding the shell AND the ssh connection
+// that carries it. The replacement coordinator re-adopts the shell from that
+// generation — and then has to restore the pane's connection fact.
+//
+// Asking the INSTALLED generation is what produced the owner's screen: it names
+// a connection it never dialled, `RebindReadopt`'s requireFact refuses, five
+// attempts in a row fail, and a red `Failed · could not restore the SSH
+// connection` lands over a terminal that is still drawing htop. The fact
+// exists — in the daemon that holds the shell — so that is who is asked, and
+// the pane comes back confirmed.
+func TestAPaneReadoptedFromThePreviousHelperGenerationIsConfirmedByItsOwnDaemon(t *testing.T) {
+	home := storagetest.IsolateWithHome(t)
+	ctx := t.Context()
+	spawner := &lifecycleSpawner{}
+	svc := helperWithIntegratedShells(t, spawner)
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
+
+	first := newIntegratedCoordinator(t, provider)
+	binding := openHostedFixture(t, first.coordinator, "pane-restored")
+	shell, _ := spawner.theShell(t)
+	shell.drain()
+	shell.send(t, lifecycle.Event{Kind: lifecycle.KindHello, Hello: &lifecycle.Hello{Shell: "bash"}})
+	waittest.WaitFor(t, "initial shell integration", func() bool { return len(first.emitter.any()) > 0 })
+	first.quit()
+
+	second := newIntegratedCoordinator(t, provider)
+	logger := farHelperTestLogger(t)
+	driver := panedriver.New(string(second.sess.InstanceID()), logger)
+	var snapshots helperAxisSnapshots
+	driver.SetPublisher(snapshots.add)
+	source := newFarHelperConnections()
+
+	// The generation that holds the shell and its connection: a real local
+	// daemon with a session and the ssh table that pane rides.
+	previous := fakeArtifacts{payload: []byte("helper generation that holds the shell")}.hash()
+	held := &readoptConnectionService{driver: driver}
+	previousEnd := startFakeLocalEndpointWith(t, endpoint.Dir(home), previous, held)
+	seed, err := helperlocal.Open(ctx, helperlocal.Config{
+		Dir: previousEnd.dir, Generation: proto.GenerationID(previous), Log: discardLogger(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := seed.Spawn(ctx, proto.SpawnParams{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// The generation this build installed: serving, and knowing nothing.
+	installed := fakeArtifacts{payload: []byte("helper generation this build installed")}.hash()
+	fresh := &freshHelperConnectionService{}
+	startFakeLocalEndpointWith(t, endpoint.Dir(home), installed, fresh)
+
+	binding.SessionID = entry.HostSessionID.Session
+	binding.Generation = previous
+	binding.HelperCommand = ""
+
+	adopter := &stubAdopter{}
+	pass := readoptFixture(t, second.coordinator, routesFor(binding), adopter)
+	opener := &localHelperOpener{
+		log: discardLogger(t), registry: second.sess, dir: endpoint.Dir(home),
+		installed:  helperlocal.Installed{Binary: "/nonexistent/nocx-helper", Generation: proto.GenerationID(installed)},
+		sshTargets: &recordingResolver{}, paneConns: driver, farConnections: source,
+	}
+	defer opener.close()
+	pass.local = opener
+
+	inv, err := pass.Readopt(ctx, binding)
+	if err != nil || inv == nil {
+		t.Fatalf("readopt: inventory=%v err=%v", inv, err)
+	}
+	if adopted := adopter.adoptedIDs(); len(adopted) != 1 {
+		t.Fatalf("the shell was not taken back: %v", adopter.failure())
+	}
+
+	waittest.WaitFor(t, "the restored pane to be confirmed by the daemon that holds it", func() bool {
+		got := snapshots.last()
+		return got.SessionID == binding.SessionID && got.Transport.State == proto.ConnectionConnected &&
+			got.ConnectionID == "surviving-connection"
+	})
+	for _, snap := range snapshots.any() {
+		if snap.SessionID == binding.SessionID && snap.Transport.Cause == panedriver.CauseReadoptBind {
+			t.Fatalf("a live shell was reported as a failed restore: %+v", snap)
+		}
+	}
+	if id, known := driver.ConnectionID(binding.PaneID); !known || id != "surviving-connection" {
+		t.Fatalf("restored pane connection = %q, known=%v", id, known)
+	}
+}

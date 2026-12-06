@@ -97,8 +97,17 @@ type fakeLocalEndpoint struct {
 
 func startFakeLocalEndpoint(t *testing.T, dir, generation string) *fakeLocalEndpoint {
 	t.Helper()
+	return startFakeLocalEndpointWith(t, dir, generation)
+}
+
+// startFakeLocalEndpointWith is the same daemon with services a caller adds.
+// A daemon that holds an ssh pane also holds that pane's ssh connection, so a
+// fixture reproducing one registers the connection service here rather than
+// beside the endpoint (nocx-j5e11).
+func startFakeLocalEndpointWith(t *testing.T, dir, generation string, extra ...host.Service) *fakeLocalEndpoint {
+	t.Helper()
 	spawner := &scriptedSpawner{}
-	return startLocalEndpointWith(t, dir, generation, spawner, spawner)
+	return startLocalEndpointWith(t, dir, generation, spawner, spawner, extra...)
 }
 
 // startLocalEndpointWith is the same daemon over a spawner a caller names, so

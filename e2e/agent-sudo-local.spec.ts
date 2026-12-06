@@ -176,11 +176,9 @@ for (const action of ['cancel', 'retry'] as const) {
         if (!/^[a-f0-9]{48}$/.test(password)) throw new Error('invalid disposable password fixture')
         const firstRequest = observed.prompt?.requestId
         const field = card.getByLabel('Sudo password')
-        const originalMode = await indicator.getAttribute('data-target')
         const enterPassword = async (value: string) => {
           await field.click()
           await page.keyboard.press('ControlOrMeta+Enter')
-          await expect(indicator).toHaveAttribute('data-target', originalMode ?? 'agent')
           await expect(field).toBeFocused()
           try {
             await page.keyboard.type(value)

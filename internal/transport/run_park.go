@@ -182,16 +182,18 @@ func (r *parkedRunRegistry) releaseLease(lease *runLease) {
 // selecting on: it withdraws the request and runs the escalation itself.
 func (s *WSServer) parkRun(sid session.ID, requestID string, kind RequestKind, lease *runLease) {
 	p := &parkedRun{sid: sid, requestID: requestID, kind: kind, lease: lease}
-	s.parkedRuns.put(p)
+	// THE ENDING IS INSTALLED BEFORE THE PARK IS PUBLISHED. A ceiling that
+	// fires in the other order finds no parked path, withdraws nothing, and
+	// leaves a park nobody will ever finish — the answer takes it, believes
+	// the ending already withdrew the request, and the broker keeps a bridge
+	// to a lease that no longer has an owner (review finding of nocx-koa81).
 	// The closure holds the LEASE, not a registry key, so an ending never
 	// depends on a lookup that a concurrent continuation may already have
-	// consumed. A ceiling that fires in the instant a "keep waiting" is
-	// taking the run back still withdraws the request and checks whether the
-	// command completed; the continuation then finds the lease already fired and says
-	// so, which is the only outcome either party can honestly report.
+	// consumed.
 	lease.setParkedEnd(func(reason content.TerminationReason) foregroundOutcome {
 		return s.finishParkedRun(requestID, lease, reason)
 	})
+	s.parkedRuns.put(p)
 }
 
 // finishParkedRun withdraws a parked request, disarms the lease and reports
@@ -237,8 +239,15 @@ func (s *WSServer) endParkedRun(ctx context.Context, p *parkedRun, reason conten
 	// lease still holds; the verdict then replaces the evidence-only one.
 	if _, endedElsewhere := p.lease.claimParkedStop(); endedElsewhere {
 		// A bound (wall clock, inactivity, connection loss, turn cancellation)
-		// already ended this run and withdrew the request: this Stop reports
-		// that ending's verdict and writes nothing.
+		// already ended this run: this Stop writes nothing. Withdrawal is
+		// somebody else's only once the bound actually TOOK the parked path;
+		// a bound that fired while that path was still being installed took
+		// nothing, and the cleanup of the published park is ours. Either way
+		// the broker bridge does not outlive the park.
+		if p.lease.parkedEndPending() {
+			leaseErr, _ := s.finishParkedRunDetailed(p.requestID, p.lease, reason)
+			return leaseErr
+		}
 		leaseErr, _ := p.lease.stopError(reason, context.Canceled)
 		return leaseErr
 	}

@@ -28,6 +28,7 @@ func newParkedStop(t *testing.T, s *heldStopStand, attempt lifecycle.AttemptID) 
 	)
 	_, logger := logtest.New(t)
 	ws := &WSServer{broker: broker, lifecyclePub: s.pub, registry: s.ws.registry, log: logger}
+	ws.RegisterLifecycleLane(s.lane, session.ID(s.sid))
 	lease := ws.newRunLease(session.ID(s.sid), RunLeaseConfig{})
 	kind := RequestKind{
 		NotifyMethod:  "test.runRequest",
@@ -89,7 +90,17 @@ func TestRequestRunWait_StopWithoutBoundTargetNeverReadsForeground(t *testing.T)
 			ws, lease, requestID := newParkedStop(t, s, bound)
 			_, err := ws.RequestRunWait(assistant.WithRunWaitSession(t.Context(), s.sid), requestID, assistant.RunStop)
 			leaseErr := leaseErrorOf(t, err)
-			s.recorder.assertNoStopDelivery(t)
+			// THE ONE STATE THAT MAY WRITE, and it must. A stopped attempt that
+			// is open, started and in front is exactly what an addressed Stop
+			// exists for; every other row here is a Stop with nothing it may
+			// address, and a byte there would land in somebody else's line.
+			if state == "started" {
+				if got := s.recorder.interrupts(); got != 1 {
+					t.Fatalf("interrupts=%d, want exactly one byte for a started attempt", got)
+				}
+			} else {
+				s.recorder.assertNoStopDelivery(t)
+			}
 			if leaseErr.EntryID != string(bound) || lease.boundAttempt() != bound {
 				t.Fatalf("lease error names %q and lease names %q, want %q", leaseErr.EntryID, lease.boundAttempt(), bound)
 			}
@@ -238,6 +249,67 @@ func TestRequestRunWait_StopClaimedByAnEndingWritesNothing(t *testing.T) {
 	s.recorder.assertNoStopDelivery(t)
 	if !leaseErr.StopUnconfirmed || leaseErr.StopOutcome != string(foregroundUnreconciled) {
 		t.Fatalf("Stop = %+v, want an unconfirmed ending that wrote nothing", *leaseErr)
+	}
+}
+
+// THE SAME STAND MUST WRITE WHEN THE STOP WINS. Without this control the case
+// above would pass on a server that cannot address an attempt at all — which
+// is exactly how the first version of it proved nothing (review finding of
+// nocx-koa81).
+func TestRequestRunWait_StopThatWinsWritesTheByte(t *testing.T) {
+	s := newHeldStopStand(t)
+	s.establish(t)
+	s.recorder.fakeForeground.Store(true)
+	s.submit(t, 5, "sleep 30")
+	original := lifecycle.AttemptID(s.appAttemptID)
+	s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
+
+	ws, _, requestID := newParkedStop(t, s, original)
+	p, expired, ok := ws.parkedRuns.takeAnswer(requestID, session.ID(s.sid))
+	if !ok || p == nil || expired != nil {
+		t.Fatal("the answer did not take the live park")
+	}
+	leaseErr := ws.endParkedRun(assistant.WithRunWaitSession(t.Context(), s.sid), p, content.TermAgentDeclined)
+	if got := s.recorder.interrupts(); got != 1 {
+		t.Fatalf("interrupts=%d, want one byte for the winning Stop", got)
+	}
+	if leaseErr.StopOutcome != string(foregroundUnreconciled) {
+		t.Fatalf("Stop = %+v, want an unconfirmed ending", *leaseErr)
+	}
+}
+
+// A BOUND THAT FIRED BEFORE THE PARKED PATH WAS INSTALLED TOOK NOTHING, so the
+// answer that takes the park afterwards owes the cleanup. Without it the
+// broker keeps a bridge to a lease nobody owns (review finding of nocx-koa81).
+func TestRequestRunWait_EndingThatPrecededTheParkStillWithdraws(t *testing.T) {
+	s := newHeldStopStand(t)
+	s.establish(t)
+	s.recorder.fakeForeground.Store(true)
+	s.submit(t, 5, "sleep 30")
+	original := lifecycle.AttemptID(s.appAttemptID)
+	s.ingest(t, lifecycleStartEvt(new(s.shellIDFor(1)), "sleep 30"))
+
+	ws, lease, requestID := newParkedStop(t, s, original)
+	// The window this is about: the ending fires while its parked path is not
+	// installed, so nothing is withdrawn; the path is installed afterwards and
+	// the park stays published with an ending already behind it.
+	lease.setParkedEnd(nil)
+	lease.fire(content.TermTimeout)
+	lease.setParkedEnd(func(reason content.TerminationReason) foregroundOutcome {
+		return ws.finishParkedRun(requestID, lease, reason)
+	})
+
+	p, expired, ok := ws.parkedRuns.takeAnswer(requestID, session.ID(s.sid))
+	if !ok || p == nil || expired != nil {
+		t.Fatal("the answer did not take the park the ending left behind")
+	}
+	leaseErr := ws.endParkedRun(assistant.WithRunWaitSession(t.Context(), s.sid), p, content.TermAgentDeclined)
+	s.recorder.assertNoStopDelivery(t)
+	if leaseErr.StopOutcome != string(foregroundUnreconciled) {
+		t.Fatalf("Stop = %+v, want an unconfirmed ending", *leaseErr)
+	}
+	if _, still := ws.broker.runAttemptForLease(lease); still {
+		t.Fatal("the broker bridge outlived a park an ending had already left behind")
 	}
 }
 

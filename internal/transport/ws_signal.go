@@ -472,15 +472,20 @@ func (s *WSServer) interruptAddressedAttempt(ctx context.Context, sid session.ID
 	// confirmation can arrive in either order in the same instant, and a
 	// confirmation that landed after the deadline must never be reported as
 	// the interrupt's own result.
-	deadline := time.Now().Add(grace)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
 	for {
-		if !time.Now().Before(deadline) {
+		if ctx.Err() != nil {
 			return foregroundUnreconciled
 		}
-		if s.attemptCompleted(attempt) {
+		if s.attemptCompleted(attempt) && ctx.Err() == nil {
 			return foregroundDelivered
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return foregroundUnreconciled
+		case <-ticker.C:
+		}
 	}
 }
 

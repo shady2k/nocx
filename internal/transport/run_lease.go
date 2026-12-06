@@ -228,6 +228,15 @@ func (l *runLease) setParkedEnd(end func(reason content.TerminationReason) foreg
 	l.mu.Unlock()
 }
 
+// parkedEndPending reports whether the parked ending is still installed: an
+// ending that has taken it owns the withdrawal, and one that fired before the
+// path was installed owns nothing.
+func (l *runLease) parkedEndPending() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.parkedEnd != nil
+}
+
 // pinAttempt retains the ID from the broker's authorized binding.
 func (l *runLease) pinAttempt(attempt lifecycle.AttemptID) {
 	l.mu.Lock()

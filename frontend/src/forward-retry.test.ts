@@ -17,6 +17,7 @@ function record(port: number): TunnelOpenResult {
     actualBind: { host: '127.0.0.1', port },
     destination: 'host.example:6768',
     scope: 'pane:1',
+    profileId: 'ssh:p1:1',
     caveat: '',
     state: 'running',
     stopReason: null,

@@ -1,4 +1,6 @@
 // The Ports panel reads discovery and the forwarding ledger over the control plane.
+// tunnel.list is asked for ONE saved connection: the ledger answers with that
+// connection's forwards only (nocx-oalo1.21).
 
 import type { TunnelListResult } from './generated/tunnel.list'
 import type { Dispatcher } from './dispatcher'
@@ -10,8 +12,8 @@ import type { PortsVisibleResult } from './generated/ports.visible'
 export class PortsClient {
   constructor(private dispatcher: Dispatcher) {}
 
-  listForwards(): Promise<TunnelListResult> {
-    return this.dispatcher.call<TunnelListResult>('tunnel.list', {})
+  listForwards(profileId: string): Promise<TunnelListResult> {
+    return this.dispatcher.call<TunnelListResult>('tunnel.list', { profileId })
   }
 
   /** The discovery status for one pane. */

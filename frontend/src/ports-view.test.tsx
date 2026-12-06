@@ -64,6 +64,7 @@ const runningRecord = (over: Partial<TunnelOpenResult> = {}): TunnelOpenResult =
   destination: 'host.example:6768',
   caveat: '',
   scope: 'ports:ssh:p1:1',
+  profileId: 'ssh:p1:1',
   state: 'running',
   stopReason: null,
   error: null,

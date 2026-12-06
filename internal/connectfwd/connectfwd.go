@@ -64,6 +64,7 @@ func Replay(
 			Bind:        tunnel.Bind{Host: fs.BindHost, Port: fs.BindPort},
 			Destination: fs.Destination,
 			Scope:       profileID,
+			ProfileID:   profileID,
 			Provenance:  tunnel.ProvenanceProfile,
 		}, conn)
 		if err != nil {

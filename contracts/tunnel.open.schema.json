@@ -12,6 +12,7 @@
     "actualBind",
     "destination",
     "scope",
+    "profileId",
     "caveat",
     "state",
     "stopReason",
@@ -66,6 +67,10 @@
     },
     "scope": {
       "description": "Owner label the renderer attached at open (pane id or profile id). The backend tears the forward down when the pane that opened it disconnects, not by this label.",
+      "type": "string"
+    },
+    "profileId": {
+      "description": "The saved connection (profile id) whose configuration acquired this forward's lease — the forward's connection identity, written where the forward opens. tunnel.list answers only for the connection it is asked about, so a Ports panel never shows, and cannot stop, another connection's forward.",
       "type": "string"
     },
     "caveat": {

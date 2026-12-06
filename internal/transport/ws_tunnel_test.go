@@ -452,14 +452,14 @@ func TestTunnelList_OverTheWireConformsToContract(t *testing.T) {
 		{Direction: "local", BindPort: 0, Destination: destination},
 	})
 	schema := loadSchema(t, "tunnel.list.schema.json")
-	reply := vaultCall(t, h.conn, "tunnel.list", map[string]any{}, 1)
+	reply := vaultCall(t, h.conn, "tunnel.list", map[string]any{"profileId": "ssh:replay:1"}, 1)
 	if reply.Error != nil || string(reply.Result) != `{"forwards":[]}` {
 		t.Fatalf("empty tunnel list: %+v, %s", reply.Error, reply.Result)
 	}
 	validateJSON(t, schema, reply.Result, "empty tunnel list")
 	h.openProfile(t, nil)
 	row := h.waitForTunnels(t, 1)[0]
-	reply = vaultCall(t, h.conn, "tunnel.list", map[string]any{}, 2)
+	reply = vaultCall(t, h.conn, "tunnel.list", map[string]any{"profileId": "ssh:replay:1"}, 2)
 	if reply.Error != nil {
 		t.Fatalf("tunnel.list: %+v", reply.Error)
 	}
@@ -469,16 +469,64 @@ func TestTunnelList_OverTheWireConformsToContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(result.Forwards) != 1 || result.Forwards[0].ID != row.ID ||
-		result.Forwards[0].Destination != destination || result.Forwards[0].State != "running" {
+		result.Forwards[0].Destination != destination || result.Forwards[0].State != "running" ||
+		result.Forwards[0].ProfileID != "ssh:replay:1" {
 		t.Fatalf("tunnel.list did not expose the stored forward: %s", reply.Result)
 	}
 	for _, invalid := range []json.RawMessage{
+		json.RawMessage(`{}`), json.RawMessage(`{"profileId":""}`),
 		json.RawMessage(`{"paneId":"anything"}`), json.RawMessage(`[]`),
 	} {
 		raw := jsonrpcCallWithID(t, h.conn, "tunnel.list", invalid, 3)
 		var response struct{ Error *jsonrpcErrorObj }
 		if err := json.Unmarshal(raw, &response); err != nil || response.Error == nil || response.Error.Code != -32602 {
 			t.Fatalf("tunnel.list(%s) = %s, want -32602", invalid, raw)
+		}
+	}
+}
+
+// TestTunnelList_AnswersOnlyForTheAskedConnection is the over-the-wire check
+// for nocx-oalo1.21: two SSH tabs of ONE window, each with its own stored
+// forward. A ledger read for one tab answers with exactly that tab's forward —
+// never the other's, whose Stop the wrong panel used to offer.
+func TestTunnelList_AnswersOnlyForTheAskedConnection(t *testing.T) {
+	destinationA := startEchoTarget(t)
+	destinationB := startEchoTarget(t)
+	h := newReplayHarness(t, []profile.ForwardSpec{
+		{Direction: "local", BindPort: 0, Destination: destinationA},
+	})
+	h.addProfile(t, "ssh:replay:2", []profile.ForwardSpec{
+		{Direction: "local", BindPort: 0, Destination: destinationB},
+	})
+	h.openProfile(t, nil)
+	h.openProfileID(t, "ssh:replay:2", nil)
+	h.waitForTunnels(t, 2)
+
+	list := func(profileID string) tunnelListResult {
+		t.Helper()
+		reply := vaultCall(t, h.conn, "tunnel.list", map[string]any{"profileId": profileID}, 1)
+		if reply.Error != nil {
+			t.Fatalf("tunnel.list(%s): %+v", profileID, reply.Error)
+		}
+		var out tunnelListResult
+		if err := json.Unmarshal(reply.Result, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	for _, tc := range []struct{ profileID, want string }{
+		{"ssh:replay:1", destinationA},
+		{"ssh:replay:2", destinationB},
+	} {
+		got := list(tc.profileID)
+		if len(got.Forwards) != 1 {
+			t.Fatalf("tunnel.list(%s) = %+v, want exactly this connection's one forward",
+				tc.profileID, got.Forwards)
+		}
+		if got.Forwards[0].Destination != tc.want || got.Forwards[0].ProfileID != tc.profileID {
+			t.Fatalf("tunnel.list(%s) = %+v, want destination %s on that connection",
+				tc.profileID, got.Forwards[0], tc.want)
 		}
 	}
 }
@@ -491,7 +539,7 @@ func TestTunnelList_DTOConformsToContract(t *testing.T) {
 			ID: "forward-1", Direction: "local", Destination: "example.test:22",
 			RequestedBind: tunnelBind{Host: "127.0.0.1"},
 			ActualBind:    tunnelBind{Host: "127.0.0.1", Port: 50022},
-			Scope:         "ports:example", State: "running",
+			Scope:         "ports:example", ProfileID: "ssh:example:1", State: "running",
 		}},
 	} {
 		validateJSON(t, schema, mustMarshal(tunnelListResult{Forwards: forwards}), "tunnel list result")

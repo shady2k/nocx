@@ -83,7 +83,7 @@ function splitUnavailableTarget(target: string): {
 
 /** The panel's entire backend surface, so a test can substitute a fake. */
 export interface PortsPanelServices {
-  listForwards(): Promise<TunnelListResult>
+  listForwards(profileId: string): Promise<TunnelListResult>
   status(paneId: string): Promise<PortsStatusResult>
   sample(paneId: string): Promise<PortsStatusResult>
   pause(paneId: string, paused: boolean): Promise<unknown>
@@ -355,8 +355,15 @@ export function PortsPanel(props: PortsPanelProps) {
   let disposed = false
 
   const refreshForwards = async (pid: string): Promise<void> => {
+    // The ledger is asked for THIS connection's forwards, never the window's:
+    // a forward belongs to the connection that acquired its lease, and one
+    // tab's port list must not offer a Stop for another tab's tunnel
+    // (nocx-oalo1.21). A hand-typed SSH tab has no saved connection, so it
+    // owns no forwards and asks for none.
+    const profile = savedProfileId()
+    if (profile === null) return
     try {
-      const { forwards: records } = await props.services.listForwards()
+      const { forwards: records } = await props.services.listForwards(profile)
       if (disposed || paneId() !== pid || isLocal()) return
       setForwards((prev) => {
         const next = new Map(prev)
@@ -763,7 +770,11 @@ export function PortsPanel(props: PortsPanelProps) {
    *  this replaces (W2). A self-stopped record whose destination a live
    *  forward owns is superseded before this filter sees it (W7): the live
    *  row carries the destination's state, and a second row beside it would
-   *  only offer a Retry that redoes what is already done. */
+   *  only offer a Retry that redoes what is already done.
+   *
+   *  This is not where a forward is matched to its connection: the ledger
+   *  answers only for the connection the panel asked about, so a filter
+   *  here would be a second owner of one question (AD-8, nocx-oalo1.21). */
   const orphanForwards = (): ForwardRecord[] =>
     [...forwards().values()].filter((f) => {
       if (f.state !== 'running' && !isSelfStopped(f)) return false

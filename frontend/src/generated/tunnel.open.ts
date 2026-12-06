@@ -53,6 +53,10 @@ export interface TunnelOpenResult {
    */
   scope: string
   /**
+   * The saved connection (profile id) whose configuration acquired this forward's lease — the forward's connection identity, written where the forward opens. tunnel.list answers only for the connection it is asked about, so a Ports panel never shows, and cannot stop, another connection's forward.
+   */
+  profileId: string
+  /**
    * Success-time bind caution, empty when none applies. Only remote (-R) forwards set it: the requested bind address is not verified — the server may have bound a different address (GatewayPorts) — so a URL built from this forward may only work on the server. Never an error: the forward is running.
    */
   caveat: string

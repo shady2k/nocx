@@ -99,7 +99,7 @@ func (s *WSServer) seamSpecs(sessionGate control.Admission) []methodSpec {
 			h := s.newFsCompleteHandlers(r)
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleFsComplete(ctx, req) }
 		}),
-		regResponder(s.work, catalog.OpTunnelList, noParams(), func(r Responder) handlerFunc {
+		regResponder(s.work, catalog.OpTunnelList, params(validateTunnelListRaw), func(r Responder) handlerFunc {
 			h := tunnelHandlers{ledger: ledger, r: r}
 			return func(_ context.Context, req jsonrpcRequest) { h.handleTunnelList(req) }
 		}),
@@ -330,6 +330,22 @@ func validateTunnelOpenRaw(raw json.RawMessage) string {
 		return fmt.Sprintf("scope exceeds %d characters", maxIDRunes)
 	}
 	return ""
+}
+
+// validateTunnelListRaw is the registered validator for tunnel.list: the
+// profileId names the connection whose forwards are being read, and it is
+// required. A read without it would answer with the whole window's snapshot —
+// the shape that let one SSH tab's forwards appear on another's (nocx-oalo1.21)
+// — so the method refuses it rather than keeping a second, unscoped path.
+func validateTunnelListRaw(raw json.RawMessage) string {
+	var p tunnelListParams
+	if len(raw) == 0 {
+		return "params are required"
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return "params must be a JSON object"
+	}
+	return validateProfileID(p.ProfileID)
 }
 
 // validateTunnelStopRaw is the registered validator for tunnel.stop: the id

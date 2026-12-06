@@ -88,6 +88,7 @@ const runningRecord = (over: Partial<TunnelOpenResult> = {}): TunnelOpenResult =
   destination: 'host.example:6768',
   caveat: '',
   scope: 'ports:ssh:p1:1',
+  profileId: 'ssh:p1:1',
   state: 'running',
   stopReason: null,
   error: null,
@@ -643,6 +644,49 @@ describe('PortsPanel — forwards', () => {
     expect(row.textContent).not.toContain('remote refused the channel')
     expect(screen.getByTestId('ports-retry-forward')).toBeTruthy()
     expect(screen.queryByTestId('stopped-row')).toBeNull()
+  })
+
+  it("shows only its own connection's forwards — another tab's tunnel is not here to stop (nocx-oalo1.21)", async () => {
+    // Two SSH tabs of ONE window, each with its own stored forward. The
+    // ledger answers per connection — tunnel.list takes the profileId — so
+    // the fake service answers the way the backend does: with the rows of the
+    // connection asked about and nothing else.
+    const [pane, setPane] = createSignal('ssh:p1:1')
+    const [profile, setProfile] = createSignal('ssh:p1:1')
+    const rows: Record<string, TunnelOpenResult[]> = {
+      'ssh:p1:1': [runningRecord({ id: 'fwd-a', destination: 'host-a.example:5432' })],
+      'ssh:p2:1': [runningRecord({ id: 'fwd-b', destination: 'host-b.example:5432' })],
+    }
+    const listForwards = vi.fn((profileId: string) =>
+      Promise.resolve({ forwards: rows[profileId] ?? [] }),
+    )
+    const stopForward = vi.fn().mockResolvedValue({
+      ...runningRecord({ id: 'fwd-b' }),
+      state: 'stopped',
+      stopReason: 'user',
+      error: null,
+    })
+    renderPanel(fakeServices({ listForwards, stopForward }), {
+      paneId: pane,
+      savedProfileId: profile,
+    })
+
+    // Tab A asks for A's forwards and shows exactly that row.
+    await waitFor(() => expect(screen.getByText('host-a.example:5432')).toBeTruthy())
+    expect(listForwards).toHaveBeenCalledWith('ssh:p1:1')
+    expect(screen.queryByText('host-b.example:5432')).toBeNull()
+
+    // Switch to tab B: its own row replaces A's, and the only Stop on this
+    // panel addresses B's forward — A's tunnel is not reachable from here.
+    batch(() => {
+      setPane('ssh:p2:1')
+      setProfile('ssh:p2:1')
+    })
+    await waitFor(() => expect(screen.getByText('host-b.example:5432')).toBeTruthy())
+    expect(screen.queryByText('host-a.example:5432')).toBeNull()
+    fireEvent.click(screen.getByTestId('ports-stop'))
+    await waitFor(() => expect(stopForward).toHaveBeenCalledWith('fwd-b'))
+    expect(stopForward).not.toHaveBeenCalledWith('fwd-a')
   })
 
   it('a running forward supersedes an earlier failure for the SAME destination — one orphan row, not two (W7 revision)', async () => {
@@ -1458,14 +1502,18 @@ describe('PortsPanel — the helper axis (nocx-oalo1.13.4)', () => {
     expect(screen.getByTestId('ports-copy')).toBeTruthy()
   })
 
-  it('a running forward on an ad-hoc tab keeps its Stop — only Forward and Retry need a profile', async () => {
-    const record = runningRecord({ id: 'fwd-adhoc', destination: 'host.example:6768' })
-    const stopForward = vi
-      .fn()
-      .mockResolvedValue({ ...record, state: 'stopped', stopReason: 'user', error: null })
+  it("an ad-hoc tab shows no forwards at all — it owns none, and the window's are not its own (nocx-oalo1.21)", async () => {
+    // A hand-typed ssh has no saved connection, so it can never open a
+    // forward (`tunnel.open` is addressed by a profile) and it cannot own
+    // one that a replay or another tab established. Reading the window's
+    // ledger here is how another connection's tunnel used to appear on this
+    // panel with a working Stop (nocx-oalo1.21), so the read does not happen.
+    const record = runningRecord({ id: 'fwd-other', destination: 'host.example:6768' })
+    const listForwards = vi.fn().mockResolvedValue({ forwards: [record] })
+    const stopForward = vi.fn()
     const services = fakeServices({
       status: vi.fn().mockResolvedValue(statusFixture({ listeners: [listenerFixture(6768)] })),
-      listForwards: vi.fn().mockResolvedValue({ forwards: [record] }),
+      listForwards,
       stopForward,
     })
     renderPanel(services, {
@@ -1473,13 +1521,14 @@ describe('PortsPanel — the helper axis (nocx-oalo1.13.4)', () => {
       activeOrigin: () => sshOrigin({ state: 'serving', action: 'none' }),
     })
 
-    await waitFor(() => expect(screen.getByText(/127.0.0.1:6768/)).toBeTruthy())
-    // Stop is addressed by the forward's own id, so it is a working action on
-    // a tab with no host record — and the only way out of a forward whose
-    // target the person can no longer re-open (ALX-1852 r2).
-    fireEvent.click(screen.getByTestId('ports-stop'))
-    await waitFor(() => expect(stopForward).toHaveBeenCalledWith('fwd-adhoc'))
+    // The detected row is still this host's — only forwarding is absent.
+    await waitFor(() => expect(screen.getByText('0.0.0.0:6768')).toBeTruthy())
+    expect(listForwards).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('ports-stop')).toBeNull()
+    expect(screen.queryByTestId('ports-retry-forward')).toBeNull()
+    expect(screen.queryByText('Orphaned forwards')).toBeNull()
     expect(screen.queryByTestId('ports-forward')).toBeNull()
+    expect(stopForward).not.toHaveBeenCalled()
   })
 
   it('a forward the last serving sample owned keeps its Stop when the gate closes', async () => {

@@ -406,7 +406,9 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		"transport.ping": {
 			[]byte(`{}`),
 		},
-		"tunnel.list": {[]byte(`{}`)},
+		"tunnel.list": {
+			[]byte(`{"profileId":"profile-1"}`),
+		},
 		"tunnel.open": {
 			[]byte(`{"profileId":"profile-1","destination":"example.com:22"}`),
 		},

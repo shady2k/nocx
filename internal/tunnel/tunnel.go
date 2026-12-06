@@ -65,7 +65,14 @@ type Spec struct {
 	Bind        Bind   // requested bind; Port 0 allocates (resolved at start)
 	Destination string // "host:port"; empty for dynamic
 	Scope       string // owning tab id or profile id (spec §7 scope/owner)
-	Provenance  Provenance
+	// ProfileID is the saved connection this forward RUNS ON: the profile
+	// whose config acquired its lease, or whose stored forwards were
+	// replayed. It is the forward's connection identity, written where the
+	// forward opens and read where a connection asks for its own forwards
+	// (nocx-oalo1.21) — never re-derived from Scope, which is a display
+	// label that differs between an opened and a replayed forward.
+	ProfileID  string
+	Provenance Provenance
 }
 
 // State is the lifecycle state of a tunnel.
@@ -148,6 +155,7 @@ type Tunnel struct {
 	Bind        Bind // requested bind
 	Destination string
 	Scope       string
+	ProfileID   string
 	Provenance  Provenance
 
 	conn Connector
@@ -200,6 +208,7 @@ func New(spec Spec, conn Connector) (*Tunnel, error) {
 		Bind:        spec.Bind,
 		Destination: spec.Destination,
 		Scope:       spec.Scope,
+		ProfileID:   spec.ProfileID,
 		Provenance:  spec.Provenance,
 		conn:        conn,
 		state:       StateStarting,

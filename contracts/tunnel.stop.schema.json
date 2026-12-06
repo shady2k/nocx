@@ -12,6 +12,7 @@
     "actualBind",
     "destination",
     "scope",
+    "profileId",
     "caveat",
     "state",
     "stopReason",
@@ -63,6 +64,10 @@
     },
     "scope": {
       "description": "Owner label the renderer attached at open.",
+      "type": "string"
+    },
+    "profileId": {
+      "description": "The saved connection (profile id) whose configuration acquired this forward's lease — the forward's connection identity, written where the forward opens. tunnel.list answers only for the connection it is asked about, so a Ports panel never shows, and cannot stop, another connection's forward.",
       "type": "string"
     },
     "caveat": {

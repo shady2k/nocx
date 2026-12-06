@@ -2,8 +2,15 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/tunnel.list.params.schema.json",
   "title": "tunnel.list params",
+  "description": "Params for tunnel.list. The connection is required: this read answers for ONE saved connection, never for the whole window — a window-wide ledger read is how one SSH tab's forwards reached another tab's panel (nocx-oalo1.21).",
   "type": "object",
   "additionalProperties": false,
-  "required": [],
-  "properties": {}
+  "required": ["profileId"],
+  "properties": {
+    "profileId": {
+      "description": "The saved connection whose forwards are being read — the same id the profile's forwards were opened or replayed on.",
+      "type": "string",
+      "minLength": 1
+    }
+  }
 }

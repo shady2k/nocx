@@ -2682,6 +2682,7 @@ func TestWSServer_CreditDropAndReattachKeepsSequence(t *testing.T) {
 type replayHarness struct {
 	ws   *WSServer
 	conn *websocket.Conn
+	ps   *profile.JSONStore
 }
 
 func newReplayHarness(t *testing.T, forwards []profile.ForwardSpec) *replayHarness {
@@ -2715,16 +2716,37 @@ func newReplayHarness(t *testing.T, forwards []profile.ForwardSpec) *replayHarne
 	conn := connectWS(t, ws)
 	t.Cleanup(func() { _ = conn.Close() })
 	t.Cleanup(func() { _ = ws.Stop(ctx) })
-	return &replayHarness{ws: ws, conn: conn}
+	return &replayHarness{ws: ws, conn: conn, ps: ps}
+}
+
+// addProfile stores a second connection with its own stored forwards, so a
+// test can model the two SSH tabs one window holds. Each tab's forwards are
+// replayed on the connection its own profile resolves to.
+func (h *replayHarness) addProfile(t *testing.T, id string, forwards []profile.ForwardSpec) {
+	t.Helper()
+	fwds := forwards
+	if err := h.ps.CreateProfile(profile.SSHProfile{
+		Base:    profile.Base{ID: id, Type: "ssh", Name: id},
+		Options: profile.StoredSSHProfileOptions{Forwards: &fwds},
+	}); err != nil {
+		t.Fatalf("CreateProfile(%s): %v", id, err)
+	}
 }
 
 // openProfile opens the harness profile over the wire and fails the test on
 // an RPC error — the session itself must come up in every scenario here.
 func (h *replayHarness) openProfile(t *testing.T, extra map[string]any) {
 	t.Helper()
+	h.openProfileID(t, "ssh:replay:1", extra)
+}
+
+// openProfileID opens ONE stored connection over the wire — the second tab of
+// a test that models two — and fails on an RPC error.
+func (h *replayHarness) openProfileID(t *testing.T, profileID string, extra map[string]any) {
+	t.Helper()
 	params := map[string]any{
 		"cols": 80, "rows": 24, "xpixel": 0, "ypixel": 0,
-		"kind": "ssh", "profileId": "ssh:replay:1",
+		"kind": "ssh", "profileId": profileID,
 	}
 	for k, v := range extra {
 		params[k] = v

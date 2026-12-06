@@ -86,6 +86,14 @@ type tunnelStopParams struct {
 	ID string `json:"id"`
 }
 
+// tunnelListParams is the payload of the "tunnel.list" RPC call: the saved
+// connection whose forwards are being asked about. It is required — a read
+// with no connection is the whole window's snapshot, which is exactly how one
+// tab's forwards appeared on another tab's panel (nocx-oalo1.21).
+type tunnelListParams struct {
+	ProfileID string `json:"profileId"`
+}
+
 // tunnelBind is an address:port pair on the wire — requested or actual.
 type tunnelBind struct {
 	Host string `json:"host"`
@@ -97,9 +105,10 @@ type tunnelListResult struct {
 }
 
 // tunnelRecord is the full forward record the spec §7 names: direction,
-// requested and actual bind, destination, scope/owner, lifecycle state, stop
-// reason, error — plus the success-time bind caveat only remote (-R)
-// forwards carry. Shared by tunnel.open, tunnel.stop and tunnel.list results.
+// requested and actual bind, destination, scope/owner, the connection it runs
+// on (profileId), lifecycle state, stop reason, error — plus the success-time
+// bind caveat only remote (-R) forwards carry. Shared by tunnel.open,
+// tunnel.stop and tunnel.list results.
 type tunnelRecord struct {
 	ID            string     `json:"id"`
 	Direction     string     `json:"direction"`
@@ -107,6 +116,7 @@ type tunnelRecord struct {
 	ActualBind    tunnelBind `json:"actualBind"`
 	Destination   string     `json:"destination"`
 	Scope         string     `json:"scope"`
+	ProfileID     string     `json:"profileId"`
 	Caveat        string     `json:"caveat"`
 	State         string     `json:"state"`
 	StopReason    *string    `json:"stopReason"`
@@ -125,6 +135,7 @@ func tunnelRecordFrom(t *tunnel.Tunnel) tunnelRecord {
 		ActualBind:    tunnelBind{Host: t.Actual().Host, Port: t.Actual().Port},
 		Destination:   t.Destination,
 		Scope:         t.Scope,
+		ProfileID:     t.ProfileID,
 		Caveat:        t.Caveat(),
 		State:         string(t.State()),
 	}
@@ -153,7 +164,7 @@ type tunnelHandlers struct {
 // handleTunnelOpen establishes one local forward and reports the record.
 //
 //	--> {"jsonrpc":"2.0","id":1,"method":"tunnel.open","params":{"profileId":"ssh:p1:1","port":0,"destination":"db.internal:5432","scope":"pane:1"}}
-//	<-- {"jsonrpc":"2.0","id":1,"result":{"id":"ab12…","direction":"local","requestedBind":{"host":"127.0.0.1","port":0},"actualBind":{"host":"127.0.0.1","port":43210},"destination":"db.internal:5432","scope":"pane:1","state":"running","stopReason":null,"error":null}}
+//	<-- {"jsonrpc":"2.0","id":1,"result":{"id":"ab12…","direction":"local","requestedBind":{"host":"127.0.0.1","port":0},"actualBind":{"host":"127.0.0.1","port":43210},"destination":"db.internal:5432","scope":"pane:1","profileId":"ssh:p1:1","state":"running","stopReason":null,"error":null}}
 //
 // The bind happens before this returns (spec §7.1): EADDRINUSE, an invalid
 // address and a permission error are synchronous, user-visible failures.
@@ -199,6 +210,7 @@ func (h tunnelHandlers) handleTunnelOpen(ctx context.Context, wconn *wsConn, r R
 		Bind:        tunnel.Bind{Host: params.Host, Port: params.Port},
 		Destination: params.Destination,
 		Scope:       params.Scope,
+		ProfileID:   params.ProfileID,
 		Provenance:  tunnel.ProvenanceManual,
 	}, h.connector)
 	if err != nil {
@@ -223,8 +235,26 @@ func (h tunnelHandlers) handleTunnelOpen(ctx context.Context, wconn *wsConn, r R
 	_ = r.TryResult(req.ID, mustMarshal(tunnelRecordFrom(t)))
 }
 
+// handleTunnelList reports the forwards of ONE connection — the profile whose
+// configuration acquired their leases. The read is narrowed here, at the
+// ledger, because the ledger is the one owner of a forward's connection
+// identity; a panel that filtered the whole window's snapshot itself would be
+// a second answer to the same question (AD-8), and would still be handed rows
+// it may not stop.
+//
+//	--> {"jsonrpc":"2.0","id":3,"method":"tunnel.list","params":{"profileId":"ssh:p1:1"}}
+//	<-- {"jsonrpc":"2.0","id":3,"result":{"forwards":[…]}}
 func (h tunnelHandlers) handleTunnelList(req jsonrpcRequest) {
-	_ = h.r.TryResult(req.ID, mustMarshal(tunnelListResult{Forwards: h.ledger.forwardRecords()}))
+	var params tunnelListParams
+	if err := json.Unmarshal(req.Params, &params); err != nil {
+		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params"})
+		return
+	}
+	if params.ProfileID == "" {
+		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: profileId required"})
+		return
+	}
+	_ = h.r.TryResult(req.ID, mustMarshal(tunnelListResult{Forwards: h.ledger.forwardRecords(params.ProfileID)}))
 }
 
 // handleTunnelStop stops one forward by its backend id and reports the
@@ -318,14 +348,21 @@ func (l *tunnelLedger) stopOwner(wc *wsConn) {
 	}
 }
 
-// forwardRecords snapshots the tracked forwards. User-stopped records leave
-// the ledger at stop time; records stopped by transport death stay until
-// stopped or their owning tab closes, so the panel sees the loss.
-func (l *tunnelLedger) forwardRecords() []tunnelRecord {
+// forwardRecords snapshots the tracked forwards OF ONE CONNECTION — the
+// profile that acquired their leases. A forward of another connection is not
+// in the answer, so the panel that renders it cannot stop it either; the
+// narrowing lives here and nowhere else, next to the identity that decides it
+// (nocx-oalo1.21, AD-8). User-stopped records leave the ledger at stop time;
+// records stopped by transport death stay until stopped or their owning tab
+// closes, so the panel sees the loss.
+func (l *tunnelLedger) forwardRecords(profileID string) []tunnelRecord {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	recs := make([]tunnelRecord, 0, len(*l.tunnels))
 	for _, t := range *l.tunnels {
+		if t.ProfileID != profileID {
+			continue
+		}
 		recs = append(recs, tunnelRecordFrom(t))
 	}
 	sort.Slice(recs, func(i, j int) bool { return recs[i].ID < recs[j].ID })

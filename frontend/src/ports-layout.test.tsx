@@ -126,6 +126,7 @@ const forwardedRows: TunnelListResult['forwards'] = [
     destination: '192.0.2.93:9993',
     caveat: '',
     scope: 'ports:ssh:p1:1',
+    profileId: 'ssh:p1:1',
     state: 'running',
     stopReason: null,
     error: null,

@@ -107,15 +107,18 @@ func (r *parkedRunRegistry) put(p *parkedRun) {
 // finished or was stopped" — a claim about a command that may still run. A
 // reader that takes both under one lock can only see the park or its ending,
 // never the gap between them.
-func (r *parkedRunRegistry) takeAnswer(requestID string) (*parkedRun, *expiredParkedRun, bool) {
+func (r *parkedRunRegistry) takeAnswer(requestID string, sid session.ID) (*parkedRun, *expiredParkedRun, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if e, ok := r.expired[requestID]; ok {
+		if sid == "" || e.lease.sid != sid {
+			return nil, nil, false
+		}
 		delete(r.expired, requestID)
 		return nil, e, true
 	}
 	p, ok := r.runs[requestID]
-	if !ok {
+	if !ok || sid == "" || p.sid != sid {
 		return nil, nil, false
 	}
 	delete(r.runs, requestID)
@@ -232,6 +235,13 @@ func (s *WSServer) endParkedRun(ctx context.Context, p *parkedRun, reason conten
 	// that acts (nocx-koa81). It acts BEFORE the park is withdrawn and the
 	// lease disarmed, because the interrupt is addressed to an attempt the
 	// lease still holds; the verdict then replaces the evidence-only one.
+	if _, endedElsewhere := p.lease.claimParkedStop(); endedElsewhere {
+		// A bound (wall clock, inactivity, connection loss, turn cancellation)
+		// already ended this run and withdrew the request: this Stop reports
+		// that ending's verdict and writes nothing.
+		leaseErr, _ := p.lease.stopError(reason, context.Canceled)
+		return leaseErr
+	}
 	outcome := s.interruptAddressedAttempt(ctx, p.sid, p.lease.boundAttempt(), p.lease.cfg.SignalGrace)
 	leaseErr, _ := s.finishParkedRunDetailed(p.requestID, p.lease, reason)
 	leaseErr.StopOutcome = string(outcome)

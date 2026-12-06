@@ -472,7 +472,7 @@ func (s *WSServer) RequestRunWait(ctx context.Context, runID string, decision as
 	// live set and the ended set separately is what let an answer arriving in
 	// the instant between them answer "nothing is waiting here", which the
 	// kernel repeats as "the command finished or was stopped" (ALX-2920).
-	p, expired, ok := s.parkedRuns.takeAnswer(runID)
+	p, expired, ok := s.parkedRuns.takeAnswer(runID, session.ID(assistant.RunWaitSessionFromContext(ctx)))
 	if !ok {
 		return nil, fmt.Errorf("run: %w", assistant.ErrRunNotWaiting)
 	}

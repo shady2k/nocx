@@ -1351,6 +1351,7 @@ func executeRunWait(ctx context.Context, watcher *agenttools.RunWatcher, request
 		return "", errors.New("wait: this run has no waiting command to continue")
 	}
 	ctx = WithRunQuietBound(ctx, secondsToDuration(p.QuietSeconds))
+	ctx = WithRunWaitSession(ctx, sessionID)
 	body, err := runWaiter.RequestRunWait(ctx, p.RunID, decision)
 	if err != nil {
 		return "", err

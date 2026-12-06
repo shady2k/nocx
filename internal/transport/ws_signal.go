@@ -440,10 +440,22 @@ func (s *WSServer) interruptAddressedAttempt(ctx context.Context, sid session.ID
 	if grace <= 0 {
 		grace = defaultRunSignalGrace
 	}
+	// THE REQUEST'S OWN CANCELLATION IS NOT PERMISSION TO WRITE. A Stop whose
+	// caller has already gone away would queue a byte nobody is waiting for,
+	// so it answers unconfirmed without touching the terminal.
+	if ctx.Err() != nil {
+		return foregroundUnreconciled
+	}
 	ctx, cancel := context.WithTimeout(ctx, grace)
 	defer cancel()
 	p := sessionProtectedForeground{ctx: ctx, s: s, sid: sid, sess: sess}
 	if current, ok := p.Attempt(); !ok || current != attempt {
+		// The attempt left the front between the completion read at the top
+		// and this one: a completion that landed in that window is an exact
+		// ending, not an unknown one.
+		if s.attemptCompleted(attempt) {
+			return foregroundNothingRunning
+		}
 		return foregroundUnreconciled
 	}
 	switch p.Interrupt(attempt) {
@@ -455,20 +467,20 @@ func (s *WSServer) interruptAddressedAttempt(ctx context.Context, sid session.ID
 	case interruptRefused:
 		return foregroundUnreconciled
 	}
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
+	// DELIVERED MEANS CONFIRMED BEFORE THE GRACE ENDED. The deadline is read
+	// from the clock rather than from ctx.Done, because ctx.Done and a
+	// confirmation can arrive in either order in the same instant, and a
+	// confirmation that landed after the deadline must never be reported as
+	// the interrupt's own result.
+	deadline := time.Now().Add(grace)
 	for {
+		if !time.Now().Before(deadline) {
+			return foregroundUnreconciled
+		}
 		if s.attemptCompleted(attempt) {
 			return foregroundDelivered
 		}
-		select {
-		case <-ctx.Done():
-			if s.attemptCompleted(attempt) {
-				return foregroundDelivered
-			}
-			return foregroundUnreconciled
-		case <-ticker.C:
-		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

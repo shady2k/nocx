@@ -281,7 +281,11 @@ func tunnelResolveConfig(srv *tunnelTestSSHServer) *ssh.ConnectConfig {
 }
 
 // fixedProfileResolver resolves every non-empty profile id to one host and
-// config — the transport's ProfileResolver seam for tests.
+// config — the transport's ProfileResolver seam for tests. Each call hands out
+// its OWN copy, because the open path writes the resolved config it was given
+// (session_open.go pins the launcher, lifecycle and installer onto it) and a
+// real resolver builds one per profile; sharing one pointer between two tabs of
+// one window is a race the product does not have.
 type fixedProfileResolver struct {
 	host string
 	cfg  *ssh.ConnectConfig
@@ -291,7 +295,8 @@ func (f *fixedProfileResolver) Resolve(profileID string) (string, *ssh.ConnectCo
 	if profileID == "" {
 		return "", nil, fmt.Errorf("no profile id")
 	}
-	return f.host, f.cfg, nil
+	cfg := *f.cfg
+	return f.host, &cfg, nil
 }
 
 // startEchoTarget listens on a loopback port and echoes every accepted

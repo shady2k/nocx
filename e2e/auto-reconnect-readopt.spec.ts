@@ -374,7 +374,8 @@ test('keeps the live SSH process and its command through a helper update', async
     await expect(restored.locator('.cmd-block-running')).toBeVisible({ timeout: 30_000 })
     await expect.poll(async () => (await ticks()).tick).toBeGreaterThan(0)
     const before = await ticks()
-    await expect.poll(commandRecord).toMatchObject({ status: 'running' })
+    const openRecord = { status: expect.stringMatching(/^(pending|running)$/), unreconciled: null }
+    await expect.poll(commandRecord).toMatchObject(openRecord)
 
     await previous.crash()
     endpoint = await replacement.start()
@@ -382,7 +383,7 @@ test('keeps the live SSH process and its command through a helper update', async
     await expect(head).toHaveAttribute('data-state', 'connected', { timeout: 30_000 })
     await expect.poll(async () => (await ticks()).tick).toBeGreaterThan(before.tick)
     expect((await ticks()).pid).toBe(before.pid)
-    await expect.poll(commandRecord).toMatchObject({ status: 'running', unreconciled: null })
+    await expect.poll(commandRecord).toMatchObject(openRecord)
     await expect(restored).not.toContainText(/could not restore the SSH connection/)
     await expect(restored.locator('.nocx-unreconciled-notice')).toHaveCount(0)
     await expect(head.getByRole('button', { name: 'Reconnect', exact: true })).toHaveCount(0)

@@ -365,7 +365,7 @@ func (s *Service) disconnect(p proto.DisconnectParams) (proto.DisconnectResult, 
 // connection and one that reached the table are the same destination, and a
 // second call site for the record would be a second chance to forget.
 func (s *Service) rememberDestination(d proto.SSHDestination) connkey.Key {
-	key := connectionKey(d)
+	key := ssh.ConnectionKey(d)
 	s.mu.Lock()
 	if s.destinations == nil {
 		s.destinations = make(map[string]proto.SSHDestination)
@@ -373,27 +373,6 @@ func (s *Service) rememberDestination(d proto.SSHDestination) connkey.Key {
 	s.destinations[key.ID()] = d
 	s.mu.Unlock()
 	return key
-}
-
-// connectionKey derives the pool/supervisor identity a destination's dial will
-// use. It reads the destination and nothing else: no client configuration, no
-// host-key callback, no credential — those are the dial's, and asking for them
-// here would make naming a connection as expensive and as interruptible as
-// making one.
-func connectionKey(d proto.SSHDestination) connkey.Key {
-	spec := ssh.PooledSpec{
-		Host:     d.Host,
-		Port:     d.Port,
-		User:     d.User,
-		Identity: identityKey(d.Identity),
-	}
-	for _, hop := range d.Jumps {
-		spec.Route = append(spec.Route, ssh.PooledHop{
-			Host: hop.Host, Port: hop.Port, User: hop.User,
-			Identity: identityKey(hop.Identity),
-		})
-	}
-	return spec.Key()
 }
 
 // connectionEvent renders one observation as the wire's payload. Every field

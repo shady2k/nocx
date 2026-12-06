@@ -493,7 +493,7 @@ func (s *Service) probe(ctx context.Context, p proto.ProbeParams) (proto.ProbeRe
 	// through the same asks the destination's is.
 	pool, err := s.client.DialAuth(ctx, ssh.PooledSpec{
 		Host: ep.Host, Port: ep.Port, User: ep.User,
-		Identity: identityKey(p.Destination.Identity),
+		Identity: ssh.WireConnectionIdentity(p.Destination.Identity),
 		Config:   gcfg,
 		Route:    route,
 	})
@@ -756,7 +756,7 @@ func (s *Service) routeOf(ctx context.Context, conn *host.Host, d proto.SSHDesti
 		}
 		route = append(route, ssh.PooledHop{
 			Host: hop.Host, Port: hop.Port, User: hop.User,
-			Identity: identityKey(hop.Identity),
+			Identity: ssh.WireConnectionIdentity(hop.Identity),
 			Config:   cfg,
 		})
 	}

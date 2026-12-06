@@ -452,14 +452,14 @@ func TestTunnelList_OverTheWireConformsToContract(t *testing.T) {
 		{Direction: "local", BindPort: 0, Destination: destination},
 	})
 	schema := loadSchema(t, "tunnel.list.schema.json")
-	reply := vaultCall(t, h.conn, "tunnel.list", map[string]any{}, 1)
+	reply := vaultCall(t, h.conn, "tunnel.list", map[string]any{"connectionId": testConnectionID}, 1)
 	if reply.Error != nil || string(reply.Result) != `{"forwards":[]}` {
 		t.Fatalf("empty tunnel list: %+v, %s", reply.Error, reply.Result)
 	}
 	validateJSON(t, schema, reply.Result, "empty tunnel list")
 	h.openProfile(t, nil)
 	row := h.waitForTunnels(t, 1)[0]
-	reply = vaultCall(t, h.conn, "tunnel.list", map[string]any{}, 2)
+	reply = vaultCall(t, h.conn, "tunnel.list", map[string]any{"connectionId": testConnectionID}, 2)
 	if reply.Error != nil {
 		t.Fatalf("tunnel.list: %+v", reply.Error)
 	}
@@ -469,16 +469,76 @@ func TestTunnelList_OverTheWireConformsToContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(result.Forwards) != 1 || result.Forwards[0].ID != row.ID ||
-		result.Forwards[0].Destination != destination || result.Forwards[0].State != "running" {
+		result.Forwards[0].Destination != destination || result.Forwards[0].State != "running" ||
+		result.Forwards[0].ConnectionID != testConnectionID {
 		t.Fatalf("tunnel.list did not expose the stored forward: %s", reply.Result)
 	}
 	for _, invalid := range []json.RawMessage{
-		json.RawMessage(`{"paneId":"anything"}`), json.RawMessage(`[]`),
+		json.RawMessage(`{}`), json.RawMessage(`{"connectionId":""}`),
+		json.RawMessage(`{"connectionId":"not-a-key"}`),
+		json.RawMessage(`{"profileId":"ssh:replay:1"}`), json.RawMessage(`[]`),
 	} {
 		raw := jsonrpcCallWithID(t, h.conn, "tunnel.list", invalid, 3)
 		var response struct{ Error *jsonrpcErrorObj }
 		if err := json.Unmarshal(raw, &response); err != nil || response.Error == nil || response.Error.Code != -32602 {
 			t.Fatalf("tunnel.list(%s) = %s, want -32602", invalid, raw)
+		}
+	}
+}
+
+// TestTunnelList_AnswersOnlyForTheAskedConnection is the over-the-wire check
+// for nocx-oalo1.21 as the review left it (ALX-3042): ONE profile, TWO live
+// connections. A profile is opened on host A and a stored forward comes up;
+// without closing that tab the profile's address is changed and a second tab
+// opens. The profile id is the same for both — a filter by it would hand the
+// second tab the first one's live forward — so the ledger is asked by
+// connection, and each read answers with its own row.
+func TestTunnelList_AnswersOnlyForTheAskedConnection(t *testing.T) {
+	destinationA := startEchoTarget(t)
+	destinationB := startEchoTarget(t)
+	connectionA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	connectionB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+	h := newReplayHarnessNaming(t, []profile.ForwardSpec{
+		{Direction: "local", BindPort: 0, Destination: destinationA},
+	}, connectionA, connectionB)
+	// First tab: the profile as it stands, one stored forward, connection A.
+	h.openProfile(t, nil)
+	h.waitForTunnels(t, 1)
+	// The profile's address is edited to B — the id does not change — and a
+	// second tab opens: the same profile, a second live connection, whose
+	// replay brings up B's forward.
+	h.setStoredForwards(t, []profile.ForwardSpec{
+		{Direction: "local", BindPort: 0, Destination: destinationB},
+	})
+	h.openProfile(t, nil)
+	h.waitForTunnels(t, 2)
+
+	list := func(connectionID string) tunnelListResult {
+		t.Helper()
+		reply := vaultCall(t, h.conn, "tunnel.list", map[string]any{"connectionId": connectionID}, 1)
+		if reply.Error != nil {
+			t.Fatalf("tunnel.list(%s): %+v", connectionID, reply.Error)
+		}
+		var out tunnelListResult
+		if err := json.Unmarshal(reply.Result, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	for _, tc := range []struct{ connectionID, want string }{
+		{connectionA, destinationA},
+		{connectionB, destinationB},
+	} {
+		got := list(tc.connectionID)
+		if len(got.Forwards) != 1 {
+			t.Fatalf("tunnel.list(%s) = %+v, want exactly this connection's one forward",
+				tc.connectionID, got.Forwards)
+		}
+		if got.Forwards[0].Destination != tc.want || got.Forwards[0].ConnectionID != tc.connectionID {
+			t.Fatalf("tunnel.list(%s) = %+v, want destination %s on that connection",
+				tc.connectionID, got.Forwards[0], tc.want)
 		}
 	}
 }
@@ -491,9 +551,56 @@ func TestTunnelList_DTOConformsToContract(t *testing.T) {
 			ID: "forward-1", Direction: "local", Destination: "example.test:22",
 			RequestedBind: tunnelBind{Host: "127.0.0.1"},
 			ActualBind:    tunnelBind{Host: "127.0.0.1", Port: 50022},
-			Scope:         "ports:example", State: "running",
+			Scope:         "ports:example", ConnectionID: "11111111111111111111111111111111", State: "running",
 		}},
 	} {
 		validateJSON(t, schema, mustMarshal(tunnelListResult{Forwards: forwards}), "tunnel list result")
+	}
+}
+
+// TestTunnelOpen_PinnedToAnotherConnectionIsRefused is the wire half of the
+// review's second path (nocx-oalo1.21, ALX-3042): the panel names the
+// connection it lives on, and an open whose profile now resolves elsewhere is
+// refused with a sentence a person can act on — never a tunnel on a connection
+// the caller is not looking at. Nothing is tracked for it either, so no read
+// can find it later.
+func TestTunnelOpen_PinnedToAnotherConnectionIsRefused(t *testing.T) {
+	h := newTunnelHarness(t, nil)
+	defer h.stop()
+	target := startEchoTarget(t)
+
+	conn := connectWS(t, h.ws)
+	defer func() { _ = conn.Close() }()
+
+	elsewhere := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	_, err := openTunnel(t, conn, map[string]any{
+		"profileId":    "ssh:p1:1",
+		"destination":  target,
+		"connectionId": elsewhere,
+	})
+	if err == nil {
+		t.Fatal("tunnel.open pinned to another connection succeeded, want a refusal")
+	}
+	if !strings.Contains(err.Error(), "different connection") {
+		t.Fatalf("refusal = %q, want the mismatch sentence the panel shows", err)
+	}
+
+	// The refused open left nothing behind — not even a stopped record.
+	reply := vaultCall(t, conn, "tunnel.list", map[string]any{"connectionId": elsewhere}, 2)
+	if reply.Error != nil || string(reply.Result) != `{"forwards":[]}` {
+		t.Fatalf("ledger after a refused pinned open: %+v, %s", reply.Error, reply.Result)
+	}
+
+	// The same open on the connection this tab rides is accepted and names it.
+	rec, err := openTunnel(t, conn, map[string]any{
+		"profileId":    "ssh:p1:1",
+		"destination":  target,
+		"connectionId": testConnectionID,
+	})
+	if err != nil {
+		t.Fatalf("tunnel.open with the matching pin: %v", err)
+	}
+	if rec.ConnectionID != testConnectionID {
+		t.Fatalf("connectionId = %q, want %q", rec.ConnectionID, testConnectionID)
 	}
 }

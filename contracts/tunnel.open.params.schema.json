@@ -29,6 +29,11 @@
     "scope": {
       "type": "string",
       "maxLength": 256
+    },
+    "connectionId": {
+      "description": "The live SSH connection the caller lives on, as AD-4's connection key id (`pane.connection`'s `connectionId`). When present the open is PINNED to it: a profile whose address changed since the tab opened resolves to another connection, and the open is refused instead of creating a forward the caller is not looking at. Absent means the caller names none — a forward opened from the palette has no tab and no connection of its own.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}"
     }
   }
 }

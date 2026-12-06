@@ -1,6 +1,9 @@
 package tunnel
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -24,13 +27,45 @@ type forwardLifecycle struct {
 	doneCh     chan struct{}
 	stopReason StopReason
 	err        error
+	// pin is the connection this forward was required to ride, empty when the
+	// caller named none. See acquireLease.
+	pin string
 }
 
-func newForwardLifecycle() *forwardLifecycle {
+func newForwardLifecycle(pin string) *forwardLifecycle {
 	return &forwardLifecycle{
 		doneCh:  make(chan struct{}),
 		streams: make(map[net.Conn]struct{}),
+		pin:     pin,
 	}
+}
+
+// ErrConnectionMismatch is what a pinned forward answers when its destination
+// resolves to a connection other than the one it was pinned to: the caller's
+// tab is on one connection and the saved profile now leads to another, and the
+// forward is refused rather than opened somewhere the caller is not looking
+// (nocx-oalo1.21, review). The sentence is what a person reads, because the
+// transport carries the error's text to the panel's toast unchanged.
+var ErrConnectionMismatch = errors.New(
+	"this tab is connected to a different connection than the saved profile now resolves to; " +
+		"reopen the tab to forward through the new address")
+
+// acquireLease takes this forward's lease and enforces the pin, in the one
+// place every direction shares: the lease is acquired, asked which connection
+// it rides, and released again when the answer is not the one the caller
+// required — BEFORE any listener exists, so a refused open leaves nothing
+// behind. The identity comes from the lease (ssh.TunnelConn.ConnectionID) and
+// is never recomputed here.
+func acquireLease(ctx context.Context, fl *forwardLifecycle, conn Connector, host string, opts []ssh.ConnectOption) (ssh.TunnelConn, error) {
+	lease, err := conn.TunnelConn(ctx, host, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("tunnel: acquire connection: %w", err)
+	}
+	if fl.pin != "" && lease.ConnectionID() != fl.pin {
+		_ = lease.Close()
+		return nil, ErrConnectionMismatch
+	}
+	return lease, nil
 }
 
 // publish records the lease and listener atomically with a stopped check: if

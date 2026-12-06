@@ -83,12 +83,17 @@ function splitUnavailableTarget(target: string): {
 
 /** The panel's entire backend surface, so a test can substitute a fake. */
 export interface PortsPanelServices {
-  listForwards(): Promise<TunnelListResult>
+  listForwards(profileId: string): Promise<TunnelListResult>
   status(paneId: string): Promise<PortsStatusResult>
   sample(paneId: string): Promise<PortsStatusResult>
   pause(paneId: string, paused: boolean): Promise<unknown>
   visible(paneId: string, visible: boolean): Promise<unknown>
-  openForward(profileId: string, destination: string, port: number): Promise<TunnelOpenResult>
+  openForward(
+    connectionId: string,
+    profileId: string,
+    destination: string,
+    port: number,
+  ): Promise<TunnelOpenResult>
   stopForward(id: string): Promise<TunnelStopResult>
 }
 
@@ -104,8 +109,18 @@ export function createPortsPanelServices(dispatcher: Dispatcher): PortsPanelServ
     sample: ports.sample.bind(ports),
     pause: ports.pause.bind(ports),
     visible: ports.visible.bind(ports),
-    openForward: (profileId, destination, port) =>
-      call('tunnel.open', { profileId, port, destination, scope: `ports:${profileId}` }),
+    // connectionId pins the open to the connection this panel lives on: the
+    // backend refuses to create the forward on another one (its saved profile
+    // may have moved since the tab opened), so a stale tab cannot raise a
+    // tunnel it is not looking at (nocx-oalo1.21, review).
+    openForward: (connectionId, profileId, destination, port) =>
+      call('tunnel.open', {
+        profileId,
+        port,
+        destination,
+        scope: `ports:${profileId}`,
+        connectionId,
+      }),
     stopForward: (id) => call('tunnel.stop', { id }),
   }
 }
@@ -299,6 +314,14 @@ export function PortsPanel(props: PortsPanelProps) {
   const isLocal = () => props.isLocal?.() === true
   const savedProfileId = () => props.savedProfileId?.() ?? null
 
+  /** The LIVE SSH connection this tab rides — AD-4's connection key id, as
+   *  the backend published it on `pane.connection`. It, and not the profile,
+   *  is what the ledger is asked about: a profile is an editable record whose
+   *  id survives an address change, so two tabs of one profile can be two
+   *  connections (review on ALX-3042). Null until the first observation and on
+   *  a local tab; both own no forwards, and the panel then asks for none. */
+  const connectionId = (): string | null => props.activeOrigin()?.connection?.connectionId ?? null
+
   /** The gate, folded once: the panel asks its host nothing while it is
    *  closed (ALX-1852). It decides what may LEAVE, and the observation is the
    *  authority on that — a typed `helper-unavailable` is one answer to one
@@ -355,11 +378,27 @@ export function PortsPanel(props: PortsPanelProps) {
   let disposed = false
 
   const refreshForwards = async (pid: string): Promise<void> => {
+    // The ledger is asked for THIS connection's forwards, never the window's:
+    // a forward belongs to the connection that acquired its lease, and one
+    // tab's port list must not offer a Stop for another tab's tunnel
+    // (nocx-oalo1.21). The identity is the live connection's, so two tabs of
+    // one profile after an address change are answered separately (ALX-3042).
+    // No connection identity — a local tab, or an observation not yet arrived
+    // — owns no forwards, and the panel asks for none.
+    const connection = connectionId()
+    if (connection === null) return
     try {
-      const { forwards: records } = await props.services.listForwards()
-      if (disposed || paneId() !== pid || isLocal()) return
-      setForwards((prev) => {
-        const next = new Map(prev)
+      const { forwards: records } = await props.services.listForwards(connection)
+      // The identity that asked is part of the answer's validity, exactly as
+      // the tab is: a read that left while this panel showed one connection
+      // must not paint its rows over another's (a reconnect under one tab).
+      if (disposed || paneId() !== pid || connectionId() !== connection || isLocal()) return
+      // REPLACED, not merged: the rows a connection shows are exactly what
+      // the ledger says it owns. A merge kept whatever a previous answer — or
+      // an open that turned out to ride another connection — had put in the
+      // map, which is how a foreign row stayed on screen (ALX-3042).
+      setForwards(() => {
+        const next = new Map<string, ForwardRecord>()
         for (const record of records) next.set(record.id, record)
         return next
       })
@@ -406,8 +445,9 @@ export function PortsPanel(props: PortsPanelProps) {
     if (pid === null) return
     await Promise.all([
       // The host is asked only while the axis serves (ALX-1852). The ledger
-      // is the backend's own record and is read either way, so a forward
-      // stays visible and stoppable on a host whose helper is not running.
+      // is the backend's own record — of this CONNECTION's forwards — and is
+      // read either way, so a forward stays visible and stoppable on a host
+      // whose helper is not running.
       //
       // `gate()`, not `gateClosed()`: once a typed refusal has put the panel
       // in its card state, the tick is what carries it back out — asking
@@ -422,6 +462,16 @@ export function PortsPanel(props: PortsPanelProps) {
   // Re-scope: the panel follows the ACTIVE tab. A profile switch discards
   // the previous connection's entire state — a local tab must not keep
   // showing a stale host's ports.
+  // A live connection that changed under one tab — a reconnect to a different
+  // destination — discards the rows it was showing: they were the previous
+  // connection's, and this panel may neither show nor stop them. The pane's own
+  // discovery state is untouched; only ownership moved.
+  createEffect(
+    on(connectionId, () => {
+      setForwards(new Map())
+    }),
+  )
+
   createEffect(
     on(paneId, () => {
       setStatus(null)
@@ -549,7 +599,7 @@ export function PortsPanel(props: PortsPanelProps) {
   // panel that re-asked on every identical refusal would be one request per
   // tick per tab, which is the cost this gate exists to remove.
   createEffect(
-    on([paneId, gateClosed], ([pid]) => {
+    on([paneId, gateClosed, connectionId], ([pid]) => {
       if (pid !== null) void refresh()
     }),
   )
@@ -592,16 +642,35 @@ export function PortsPanel(props: PortsPanelProps) {
   const forward = async (destination: string, port: number): Promise<void> => {
     const pid = paneId()
     const profile = savedProfileId()
-    if (pid === null || profile === null) return
+    // The connection this panel lives on is what the open is pinned to. Its
+    // saved profile may have moved since the tab opened, and the backend then
+    // answers with a refusal instead of a tunnel on a connection nobody here
+    // is looking at (nocx-oalo1.21, review).
+    const connection = connectionId()
+    if (pid === null || profile === null || connection === null) return
     // Bind the service once, here: the retry callback below closes over this
     // and the request only, so it reads no reactive prop when it runs.
     const openOn = props.services.openForward.bind(props.services)
     try {
       const rec = await openForwardWithFallback(
-        (bindPort) => openOn(profile, destination, bindPort),
+        (bindPort) => openOn(connection, profile, destination, bindPort),
         port,
       )
       if (paneId() !== pid) return
+      // A record for another connection is not this panel's to show or to
+      // stop. The pin above makes this unreachable from the backend, and it is
+      // checked here as well because a row on screen IS the Stop button: a
+      // forward this tab does not ride must not become one.
+      if (rec.connectionId !== connection) {
+        showToast({
+          level: 'danger',
+          message: t(
+            'ports.forward.otherConnection',
+            'The saved profile now leads to a different connection, so this tab did not open the forward. Reopen the tab to forward through the new address.',
+          ),
+        })
+        return
+      }
       recordForward(rec)
     } catch (e) {
       if (paneId() === pid) {
@@ -609,7 +678,11 @@ export function PortsPanel(props: PortsPanelProps) {
       }
       return
     }
-    if (paneId() === pid) await refresh(false)
+    // No ledger read here: the open's own record IS the ledger's record (the
+    // backend tracked it before answering), and a read started earlier that
+    // landed now would replace the snapshot with one that does not hold it
+    // yet. The next poll reconciles against the ledger, which is what the
+    // snapshot is for.
   }
 
   const stop = async (id: string): Promise<void> => {
@@ -763,7 +836,11 @@ export function PortsPanel(props: PortsPanelProps) {
    *  this replaces (W2). A self-stopped record whose destination a live
    *  forward owns is superseded before this filter sees it (W7): the live
    *  row carries the destination's state, and a second row beside it would
-   *  only offer a Retry that redoes what is already done. */
+   *  only offer a Retry that redoes what is already done.
+   *
+   *  This is not where a forward is matched to its connection: the ledger
+   *  answers only for the connection the panel asked about, so a filter
+   *  here would be a second owner of one question (AD-8, nocx-oalo1.21). */
   const orphanForwards = (): ForwardRecord[] =>
     [...forwards().values()].filter((f) => {
       if (f.state !== 'running' && !isSelfStopped(f)) return false

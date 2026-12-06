@@ -92,6 +92,16 @@ func (l *lease) destination() proto.SSHDestination {
 	return ssh.WireDestination(l.target)
 }
 
+// ConnectionID names the connection this lease rides — AD-4's key, the value a
+// pane is bound to and the far helper's supervisor keys a connection by. It is
+// derived from the destination resolved once at acquisition, by the same
+// derivation the helper applies to the same wire destination
+// (ssh.ConnectionKey), so a forward records an identity that already exists
+// rather than a second one of its own (nocx-oalo1.21).
+func (l *lease) ConnectionID() string {
+	return l.target.ConnectionKey().ID()
+}
+
 // usability answers whether a new stream may be opened, in the order the
 // interface's own errors require: a lease this caller RELEASED reports the
 // closed error even when the connection also died (closing the last reference

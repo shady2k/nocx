@@ -416,6 +416,18 @@ export function prepare({
   // A version that moved is a publishable change even when the diff carries no
   // product file: 0.8.2 -> 0.9.0 is what the update notice says, and the tree
   // that opens a line is documentation and config only.
+  // THE RELEASE NOTES OF THE VERSION THIS BUILD WOULD PUBLISH ARE THE SAME KIND
+  // OF CHANGE (nocx-nr71z). A stable promotion refuses a candidate whose own
+  // commit has no `docs/release-notes/v<version>.md` and no README status line
+  // naming it (ADR-gvnw2nv8), so a version whose notes merge after its last
+  // product change has no candidate to promote and no way to build one: the
+  // two checks would contradict each other for the whole release. Measured
+  // 2026-12-06 on v0.9.4 — `df4eebd6f` released, `5712fa6d7` its notes, a
+  // documentation-only diff, and two green Nightly runs that answered
+  // `moved:false`. Only the notes file counts, at the version this plan names:
+  // another version's notes and the README line alone stay service files.
+  // ADR-fn39pxmz records the decision and what it leaves unchanged.
+  const notes = `docs/release-notes/v${version}.md`
   // No tag here: the tag numbers the build's own signed instant
   // (buildNumberOf), and that instant is chosen by the build job, so naming it
   // before the build would be a second, guessed answer to the same question.
@@ -424,7 +436,8 @@ export function prepare({
       previous !== sha &&
       (!previous ||
         touchesProduct(files) ||
-        (previousVersion !== null && compareVersions(version, previousVersion) > 0)),
+        (previousVersion !== null && compareVersions(version, previousVersion) > 0) ||
+        files.includes(notes)),
     sha,
     version,
     previous: previous ?? null,

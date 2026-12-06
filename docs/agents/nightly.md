@@ -16,11 +16,16 @@ setting, decided in [ADR-2syp2fpx](../decisions/2syp2fpx-one-cask-and-the-channe
    designated requirement on macOS, inspects the actual zip and AppImage,
    and signs/verifies the manifest and provenance. It still publishes nothing.
 3. After the nightly and promotion PRs are merged, dispatch `nightly.yml` on
-   **main** with `dry-run=false`, `linux-only=false`. It publishes only if
-   product changes exist since the last successful signed nightly. The daily
-   schedule does the same. A branch publication or Linux-only publication is
-   refused by `authorize()` before building. Use the resulting immutable dated
-   tag for promotion; do not run the transitional tag-based release path.
+   **main** with `dry-run=false`, `linux-only=false`. It publishes if product
+   changes exist since the last successful signed nightly, or if this commit
+   brings the release notes of the version it would publish — a promotion reads
+   the README status line and `docs/release-notes/v<version>.md` at the
+   candidate's own commit, so the nightly that carries them is the one that can
+   be promoted ([ADR-fn39pxmz](../decisions/fn39pxmz-a-nightly-publishes-the-release-notes-of-its-version.md)).
+   The daily schedule does the same. A branch publication or Linux-only
+   publication is refused by `authorize()` before building. Use the resulting
+   immutable dated tag for promotion; do not run the transitional tag-based
+   release path.
 
 No notarization is performed: ADR-0003/0052 deliberately use the project's
 certificate, not an Apple Developer ID. The checks verify the code signature,

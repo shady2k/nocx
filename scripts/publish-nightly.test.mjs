@@ -885,6 +885,40 @@ test('prepare distinguishes moved, unchanged, and supporting-only commits', () =
   assert.throws(() => prepare({ ...base, files: [] }), /empty diff/)
 })
 
+// THE NIGHTLY THAT PUBLISHES A VERSION CARRIES THAT VERSION'S RELEASE TEXT
+// (nocx-nr71z). A promotion refuses a candidate whose commit has no
+// `docs/release-notes/v<version>.md` and no README status line naming it at
+// that commit (ADR-gvnw2nv8); a predicate that refused to build for
+// documentation alone left a version whose notes merge last unpromotable.
+// Measured 2026-12-06: `v0.9.4` was released in `df4eebd6f`, its notes merged
+// in `5712fa6d7`, and the diff between them is documentation only — two green
+// Nightly runs answered `moved:false` and no candidate existed to promote.
+test('prepare publishes the release notes of the version it would publish', () => {
+  const base = {
+    sha: 'a'.repeat(40),
+    previous: 'b'.repeat(40),
+    previousVersion: '0.9.1',
+    milestone: PATCH_MILESTONE,
+    milestoneLabels: MILESTONES,
+    tags: ['v0.9.0'],
+  }
+  // The version does not move and nothing product-shaped changed, but the notes
+  // of the version this build would publish arrived: that build has to exist,
+  // or the promotion has no commit to read its release text from.
+  assert.equal(
+    prepare({
+      ...base,
+      files: ['README.md', 'docs/release-notes/v0.9.1.md'],
+    }).moved,
+    true,
+  )
+  // Notes of a version this build is not publishing are service files, and the
+  // README status line alone is not the release's text: the notes file is the
+  // signal, so a docs-only commit that changes neither stays a no-op.
+  assert.equal(prepare({ ...base, files: ['docs/release-notes/v0.9.0.md'] }).moved, false)
+  assert.equal(prepare({ ...base, files: ['README.md', 'docs/a.md'] }).moved, false)
+})
+
 // A VERSION BUMP IS A PUBLISHABLE CHANGE (nocx-as4ky.1). The nightlies that
 // open a milestone change only documentation and config, yet the number a
 // person sees in the update notice moves 0.8.2 -> 0.9.0; a plan that read

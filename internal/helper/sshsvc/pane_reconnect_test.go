@@ -128,7 +128,7 @@ func newReconnectStand(t *testing.T, policy string, panes ...string) *reconnectS
 		if bound != id {
 			t.Fatalf("binding names %q, subscription names %q", bound, id)
 		}
-		r.generations[pane] = r.driver.Bind(pane, id)
+		r.generations[pane] = r.driver.BindFrom(s.peerInstance, pane, id)
 		t.Cleanup(func() { _ = r.client.ReleaseConnection(r.ctx, pane) })
 	}
 	r.connectionID = id

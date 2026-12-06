@@ -18,6 +18,8 @@ import (
 	"github.com/shady2k/nocx/internal/waittest"
 )
 
+const shellRecoveryHelperInstance = "helper"
+
 // A retry must reach the actual hosted-session adoption, not merely acknowledge
 // the button. Registration is a forbidden operation while the socket is healthy.
 type fixcHostedOpener struct {
@@ -27,7 +29,7 @@ type fixcHostedOpener struct {
 }
 
 func (o *fixcHostedOpener) OpenHosted(ctx context.Context, cfg session.Config, _ string) (HostedSessionOpen, bool, error) {
-	generation := o.driver.Bind(cfg.PaneID, "conn-1")
+	generation := o.driver.BindFrom(shellRecoveryHelperInstance, cfg.PaneID, "conn-1")
 	BindPaneConnection(ctx, generation)
 	s, err := o.reg.Adopt(ctx, cfg, o.id, &helperOpenTestChannel{done: make(chan struct{})})
 	if err == nil {
@@ -101,9 +103,11 @@ func TestReplacementShellFailureRetainsActionableRecoveryOnHealthyTransport(t *t
 	}
 	defer func() { _ = reg.EndSession(sharedID) }()
 	state.add(shared)
-	initialBinding := driver.Bind(helperOpenPane, "conn-1")
-	ws.paneRecordOf(helperOpenPane).bindingGeneration = initialBinding
-	driver.ApplyFrom("helper", proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 1, State: proto.ConnectionConnected})
+	initialBinding := driver.BindFrom(shellRecoveryHelperInstance, helperOpenPane, "conn-1")
+	ws.paneMu.Lock()
+	ws.paneRecords[helperOpenPane].bindingGeneration = initialBinding
+	ws.paneMu.Unlock()
+	driver.ApplyFrom(shellRecoveryHelperInstance, proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 1, State: proto.ConnectionConnected})
 	// The bind's own opening (design §5.5) and then the connected observation.
 	_ = readNotification(t, conn, "pane.connection", wantWithin)
 	_ = readNotification(t, conn, "pane.connection", wantWithin)
@@ -143,7 +147,7 @@ func TestReplacementShellFailureRetainsActionableRecoveryOnHealthyTransport(t *t
 	// A retained shell error does not turn a genuinely lost socket into a
 	// shell-only retry: the real transport observation owns that choice.
 	sealed.Store(false)
-	driver.ApplyFrom("helper", proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 2, State: proto.ConnectionEnded, Cause: "lost-link"})
+	driver.ApplyFrom(shellRecoveryHelperInstance, proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 2, State: proto.ConnectionEnded, Cause: "lost-link"})
 	rawLost := readNotification(t, conn, "pane.connection", wantWithin)
 	var lost fixcFailureFrame
 	if err := json.Unmarshal(rawLost, &lost); err != nil {
@@ -153,7 +157,7 @@ func TestReplacementShellFailureRetainsActionableRecoveryOnHealthyTransport(t *t
 	if response.Error == nil || !strings.Contains(response.Error.Message, "healthy shared connection must not be reconnected") {
 		t.Fatalf("genuine transport loss bypassed supervisor: %+v", response)
 	}
-	driver.ApplyFrom("helper", proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 3, State: proto.ConnectionConnected})
+	driver.ApplyFrom(shellRecoveryHelperInstance, proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 3, State: proto.ConnectionConnected})
 	failed = readFailure()
 	response = vaultCall(t, conn, "pane.reconnect", map[string]any{"paneId": helperOpenPane, "connectionEpoch": failed.Epoch}, 402)
 	if response.Error != nil {
@@ -231,9 +235,11 @@ func TestOldReplacementFailureCannotPoisonReusedPane(t *testing.T) {
 	wc := &wsConn{}
 	params := openParams{PaneID: helperOpenPane, Kind: "ssh", ProfileID: "saved", Cols: 80, Rows: 24}
 	ws.bindPane(helperOpenPane, wc, newConnState(), params)
-	initialBinding := driver.Bind(helperOpenPane, "conn-1")
-	ws.paneRecordOf(helperOpenPane).bindingGeneration = initialBinding
-	driver.ApplyFrom("helper", proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 1, State: proto.ConnectionConnected})
+	initialBinding := driver.BindFrom(shellRecoveryHelperInstance, helperOpenPane, "conn-1")
+	ws.paneMu.Lock()
+	ws.paneRecords[helperOpenPane].bindingGeneration = initialBinding
+	ws.paneMu.Unlock()
+	driver.ApplyFrom(shellRecoveryHelperInstance, proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 1, State: proto.ConnectionConnected})
 	result := make(chan error, 1)
 	go func() { result <- ws.ReconnectPane(ctx, helperOpenPane, initialBinding) }()
 	waittest.WaitFor(t, "old replacement reached resolver", func() bool {
@@ -246,7 +252,7 @@ func TestOldReplacementFailureCannotPoisonReusedPane(t *testing.T) {
 	})
 	ws.unbindPane(helperOpenPane)
 	ws.bindPane(helperOpenPane, wc, newConnState(), params)
-	generation := driver.Bind(helperOpenPane, "conn-1")
+	generation := driver.BindFrom(shellRecoveryHelperInstance, helperOpenPane, "conn-1")
 	driver.AdoptSession(helperOpenPane, "conn-1", "new-shell", "instance", generation)
 	unblock()
 	waittest.WaitFor(t, "old replacement finished", func() bool { return len(result) == 1 })
@@ -255,7 +261,7 @@ func TestOldReplacementFailureCannotPoisonReusedPane(t *testing.T) {
 	// failure stored silently as well as one published immediately.
 	observed := make(chan panedriver.Snapshot, 1)
 	driver.SetPublisher(func(s panedriver.Snapshot) { observed <- s })
-	driver.ApplyFrom("helper", proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 2, State: proto.ConnectionConnected})
+	driver.ApplyFrom(shellRecoveryHelperInstance, proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 2, State: proto.ConnectionConnected})
 	snap := <-observed
 	if snap.SessionID != "new-shell" || snap.ShellFailure != nil || snap.Reconnect != nil {
 		t.Fatalf("old failure poisoned new pane: %+v", snap)
@@ -278,17 +284,19 @@ func TestFailedFirstOpenRecoversToFirstOwnedShell(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 	state := newConnState()
 	ws.bindPane(helperOpenPane, soleWSConn(t, ws), state, openParams{PaneID: helperOpenPane, Kind: "ssh", ProfileID: "saved", Cols: 80, Rows: 24})
-	initialBinding := driver.Bind(helperOpenPane, "conn-1")
-	ws.paneRecordOf(helperOpenPane).bindingGeneration = initialBinding
+	initialBinding := driver.BindFrom(shellRecoveryHelperInstance, helperOpenPane, "conn-1")
+	ws.paneMu.Lock()
+	ws.paneRecords[helperOpenPane].bindingGeneration = initialBinding
+	ws.paneMu.Unlock()
 	result := make(chan error, 1)
 	driver.SetAction(func(ctx context.Context, pane string, binding uint64) error {
 		err := ws.ReconnectPane(ctx, pane, binding)
 		result <- err
 		return err
 	})
-	driver.ApplyFrom("helper", proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 1, State: proto.ConnectionFailed, Cause: "auth-rejected"})
-	driver.ApplyFrom("helper", proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 2, State: proto.ConnectionOpening, Stage: "tcp"})
-	driver.ApplyFrom("helper", proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 3, State: proto.ConnectionConnected})
+	driver.ApplyFrom(shellRecoveryHelperInstance, proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 1, State: proto.ConnectionFailed, Cause: "auth-rejected"})
+	driver.ApplyFrom(shellRecoveryHelperInstance, proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 2, State: proto.ConnectionOpening, Stage: "tcp"})
+	driver.ApplyFrom(shellRecoveryHelperInstance, proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 3, State: proto.ConnectionConnected})
 	// The recovered shell is opened UNOWNED and belongs to the pane once a
 	// renderer claims it; this harness has no renderer to claim, so what it can
 	// watch is the shell the opener registered against the pane.

@@ -33,7 +33,7 @@ func (o *fixdHostedOpener) OpenHosted(ctx context.Context, cfg session.Config, _
 	if n > 2 {
 		id = "77777777777777777777777777777779"
 	}
-	g := o.driver.Bind(cfg.PaneID, "conn-1")
+	g := o.driver.BindFrom(shellRecoveryHelperInstance, cfg.PaneID, "conn-1")
 	BindPaneConnection(ctx, g)
 	s, err := o.reg.Adopt(ctx, cfg, id, channel)
 	if err == nil {
@@ -76,8 +76,8 @@ func TestQueuedReplacementCannotCloseNewIndependentShell(t *testing.T) {
 		result <- err
 		return err
 	})
-	driver.ApplyFrom("helper", proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 1, State: proto.ConnectionEnded, Cause: "lost-link"})
-	driver.ApplyFrom("helper", proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 2, State: proto.ConnectionConnected})
+	driver.ApplyFrom(shellRecoveryHelperInstance, proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 1, State: proto.ConnectionEnded, Cause: "lost-link"})
+	driver.ApplyFrom(shellRecoveryHelperInstance, proto.ConnectionStateEvent{ConnectionID: "conn-1", Seq: 2, State: proto.ConnectionConnected})
 	waittest.WaitFor(t, "queued action launched", func() bool {
 		select {
 		case <-entered:

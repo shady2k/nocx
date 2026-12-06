@@ -450,7 +450,11 @@ func TestSwitchToBlocksKeepsTheProvedSessionAndMovesItsBinding(t *testing.T) {
 	if !bound {
 		t.Fatal("the plain shell has no connection binding")
 	}
-	driver.ApplyFrom("", proto.ConnectionStateEvent{
+	client, _, connectErr := stand.opener.connect(context.Background())
+	if connectErr != nil {
+		t.Fatalf("getting the helper that holds the plain shell: %v", connectErr)
+	}
+	driver.ApplyFrom(client.InstanceID(), proto.ConnectionStateEvent{
 		ConnectionID: connectionID, Seq: 1, State: proto.ConnectionConnected, PlainShells: 1,
 	})
 	plainSID := string(plain.Session.ID())

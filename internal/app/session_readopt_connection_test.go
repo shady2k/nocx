@@ -747,8 +747,8 @@ func TestAPaneReadoptedFromThePreviousHelperGenerationIsConfirmedByItsOwnDaemon(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := seed.Close(); err != nil {
-		t.Fatal(err)
+	if closeErr := seed.Close(); closeErr != nil {
+		t.Fatal(closeErr)
 	}
 	// The generation this build installed: serving, and knowing nothing.
 	installed := fakeArtifacts{payload: []byte("helper generation this build installed")}.hash()

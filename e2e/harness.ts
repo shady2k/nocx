@@ -1910,9 +1910,9 @@ export class VaultBackend {
     this.proc = null
   }
 
-  /** Stop the running server. */
-  stop(): void {
-    this.preserveLog()
+  /** Stop the server. Specs exercising secret delivery keep logs in their disposable root. */
+  stop({ preserveLogs = true }: { preserveLogs?: boolean } = {}): void {
+    if (preserveLogs) this.preserveLog()
     if (!this.proc) return
     const p = this.proc
     this.proc = null

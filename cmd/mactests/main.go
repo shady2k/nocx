@@ -55,6 +55,7 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -349,9 +350,11 @@ func listedFiles(dir, goos string, tags []string) (regular []string, tests []str
 	cmd := exec.Command("go", args...) //nolint:gosec // the directory is this repository's own package path, passed by the Makefile from OS_PKG_DIRS
 	cmd.Dir = repoRoot
 	cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0")
-	out, err := cmd.CombinedOutput()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		return nil, nil, fmt.Errorf("go list GOOS=%s ./%s: %w: %s", goos, dir, err, strings.TrimSpace(string(out)))
+		return nil, nil, fmt.Errorf("go list GOOS=%s ./%s: %w: %s", goos, dir, err, strings.TrimSpace(stderr.String()))
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		if line = strings.TrimSpace(line); line == "" {

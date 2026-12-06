@@ -2132,6 +2132,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'ports.copy': 'Копировать',
   'ports.copy.head': 'Копировать',
   'ports.open.head': 'Открыть',
+  'ports.forward.otherConnection':
+    'Сохранённый профиль теперь ведёт на другое соединение, поэтому эта вкладка проброс не открыла. Откройте вкладку заново, чтобы пробросить через новый адрес.',
   'ports.forwarding': 'Пробрасывается {destination} на {host}:{port}',
   'ports.cannotSee.title': 'Не удаётся увидеть порты на {target}',
   'ports.cannotSee.desc':

@@ -36,6 +36,13 @@ import (
 //     about that stream and a forward whose target refused a connection must
 //     not stop.
 type TunnelConn interface {
+	// ConnectionID names the SSH connection this lease rides — AD-4's key as
+	// `connkey.Key.ID()`, which is also the identity a pane is bound to and the
+	// one the far helper's supervisor keys its state by. It is resolved once at
+	// acquisition, from the same destination every channel of this lease goes
+	// to, so a forward's record can name its connection without deriving a
+	// second identity of its own (nocx-oalo1.21).
+	ConnectionID() string
 	// Dial opens a direct-tcpip channel to addr on the FAR side's network.
 	// Each call is an independent channel: one stream failing — a remote
 	// target refusing the connection — never affects the lease or any other

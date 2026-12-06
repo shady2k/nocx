@@ -1899,6 +1899,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'ports.copy': 'Copy',
   'ports.copy.head': 'Copy',
   'ports.open.head': 'Open',
+  'ports.forward.otherConnection':
+    'The saved profile now leads to a different connection, so this tab did not open the forward. Reopen the tab to forward through the new address.',
   'ports.forwarding': 'Forwarding {destination} on {host}:{port}',
   'ports.cannotSee.title': 'Cannot see the ports on {target}',
   'ports.cannotSee.desc':

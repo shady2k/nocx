@@ -69,6 +69,7 @@ const runningRecord = (): TunnelOpenResult => ({
   destination: 'host.example:6768',
   caveat: '',
   scope: 'ports:ssh:p1:1',
+  connectionId: '11111111111111111111111111111111',
   state: 'running',
   stopReason: null,
   error: null,

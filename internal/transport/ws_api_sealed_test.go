@@ -82,6 +82,8 @@ func (c tcpLease) LeaseForProfile(context.Context, string) (ssh.TunnelConn, erro
 	return c, nil
 }
 
+func (c tcpLease) ConnectionID() string { return "11111111111111111111111111111111" }
+
 func (c tcpLease) Dial(addr string) (net.Conn, error) { return net.Dial("tcp", addr) }
 func (c tcpLease) Listen(string) (net.Listener, error) {
 	return nil, fmt.Errorf("this lease forwards nothing")

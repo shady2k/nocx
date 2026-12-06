@@ -349,7 +349,7 @@ func (s *Service) acquirePooled(ctx context.Context, conn *host.Host, d proto.SS
 		Host:     ep.Host,
 		Port:     ep.Port,
 		User:     ep.User,
-		Identity: identityKey(d.Identity),
+		Identity: ssh.WireConnectionIdentity(d.Identity),
 		Config:   cfg,
 		Route:    route,
 		Prepare: func(attemptCtx context.Context) (*gossh.ClientConfig, []ssh.PooledHop, error) {
@@ -681,40 +681,6 @@ func validateTarget(t proto.ChannelTarget) error {
 		return fmt.Errorf("%w: target port %d", errBadChannelParams, t.Port)
 	}
 	return nil
-}
-
-// identityKey is the credential component of a destination's connection
-// identity, and the ONLY place "which principal is this" is decided
-// (nocx-oalo1.4.4). The connection key itself is derived once, in
-// ssh.PooledSpec.Key, from this string plus the endpoint and the route; two
-// derivations of the component would eventually disagree about the one pair of
-// destinations that matters: a stored credential is identified by the
-// COORDINATOR's reference (which is reminted when the material rotates, so a
-// rotated credential cannot reuse a transport authenticated with the old
-// secret), and an inline key by the fingerprint of the public half that rides
-// in the identity — never by a path, which the helper does not have anyway.
-//
-// A KEY identity offers a QUEUE, so the principal it identifies is the whole
-// queue: its fingerprints joined in offer order, which is what makes two
-// coordinators that would offer different keys two different pool entries. An
-// entry whose public half cannot be parsed falls back to its reference, so a
-// malformed entry still separates the entry it stands for rather than
-// collapsing every such destination into one.
-func identityKey(id proto.SSHIdentity) string {
-	if id.Auth == proto.SSHAuthKey {
-		parts := make([]string, 0, len(id.Keys))
-		for _, offer := range id.Keys {
-			if key, err := gossh.ParsePublicKey(offer.PublicKey); err == nil {
-				parts = append(parts, gossh.FingerprintSHA256(key))
-				continue
-			}
-			parts = append(parts, offer.Credential.Ref)
-		}
-		if len(parts) > 0 {
-			return strings.Join(parts, ",")
-		}
-	}
-	return id.CredentialOf().Ref
 }
 
 // classifyChannelError types a channel's failure in the coordinator's own

@@ -23,6 +23,10 @@ type fakeLease struct {
 	once sync.Once
 }
 
+// ConnectionID names the stand's connection: any key id is a connection a
+// forward can be scoped to.
+func (f *fakeLease) ConnectionID() string { return "11111111111111111111111111111111" }
+
 func (f *fakeLease) Dial(string) (net.Conn, error) {
 	return nil, errors.New("dial is not used by these tests")
 }

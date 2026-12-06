@@ -65,7 +65,16 @@ type Spec struct {
 	Bind        Bind   // requested bind; Port 0 allocates (resolved at start)
 	Destination string // "host:port"; empty for dynamic
 	Scope       string // owning tab id or profile id (spec §7 scope/owner)
-	Provenance  Provenance
+	// PinConnectionID is the connection the caller REQUIRES this forward to
+	// ride — AD-4's key id, the one the caller's tab lives on. When it is set
+	// and the destination resolves to another connection, Start refuses before
+	// the listener is bound and nothing is forwarded: a panel that names its
+	// own connection must not open a tunnel on a different one just because
+	// the saved profile moved (nocx-oalo1.21, review). Empty means the caller
+	// names none — a forward opened from the palette, which has no tab and no
+	// connection of its own.
+	PinConnectionID string
+	Provenance      Provenance
 }
 
 // State is the lifecycle state of a tunnel.
@@ -119,9 +128,12 @@ type strategy interface {
 	// an invalid address and a permission error are synchronous,
 	// user-visible failures, never discoveries by a later goroutine. On
 	// success it returns the ACTUAL bind — a requested port 0 is resolved
-	// by the OS and reported, never left as 0. The port is never pre-checked
-	// (TOCTOU); the listen itself is the check.
-	start(ctx context.Context, host string, opts []ssh.ConnectOption) (Bind, error)
+	// by the OS and reported, never left as 0 — and the identity of the
+	// connection its lease rides (ssh.TunnelConn.ConnectionID), which is the
+	// only moment it is known: the lease is acquired inside start, before the
+	// bind. The port is never pre-checked (TOCTOU); the listen itself is the
+	// check.
+	start(ctx context.Context, host string, opts []ssh.ConnectOption) (Bind, string, error)
 	// caveat reports a success-time caution about the bind, empty when none
 	// applies. Only the remote strategy sets one: for a requested
 	// non-loopback bind the tcpip-forward protocol cannot verify what the
@@ -149,6 +161,18 @@ type Tunnel struct {
 	Destination string
 	Scope       string
 	Provenance  Provenance
+	// ConnectionID names the SSH connection this forward RUNS ON — AD-4's key
+	// as `connkey.Key.ID()`, the identity a pane is bound to and the one the
+	// far helper's supervisor keys a connection by. It is answered by the lease
+	// the forward acquired (ssh.TunnelConn.ConnectionID), not by the profile:
+	// a profile id is the key of an EDITABLE record, so two tabs of one
+	// profile whose address changed are two connections under one profile id
+	// (nocx-oalo1.21, review). Stable for the life of the forward, and set
+	// before the tunnel reports running.
+	ConnectionID string
+
+	// pin is Spec.PinConnectionID, kept where Start can enforce it.
+	pin string
 
 	conn Connector
 
@@ -201,6 +225,7 @@ func New(spec Spec, conn Connector) (*Tunnel, error) {
 		Destination: spec.Destination,
 		Scope:       spec.Scope,
 		Provenance:  spec.Provenance,
+		pin:         spec.PinConnectionID,
 		conn:        conn,
 		state:       StateStarting,
 		done:        make(chan struct{}),
@@ -247,7 +272,7 @@ func (t *Tunnel) Start(ctx context.Context, host string, opts ...ssh.ConnectOpti
 		t.mu.Unlock()
 		return fmt.Errorf("tunnel %s: already started (state %s)", t.ID, t.state)
 	}
-	impl, err := strategyFor(t.Direction, t.Bind, t.Destination, t.conn)
+	impl, err := strategyFor(t.Direction, t.Bind, t.Destination, t.conn, t.pin)
 	if err != nil {
 		t.state = StateStopped
 		t.stopReason = StopReasonError
@@ -259,7 +284,7 @@ func (t *Tunnel) Start(ctx context.Context, host string, opts ...ssh.ConnectOpti
 	t.impl = impl
 	t.mu.Unlock()
 
-	actual, err := impl.start(ctx, host, opts)
+	actual, connectionID, err := impl.start(ctx, host, opts)
 	if err != nil {
 		t.mu.Lock()
 		t.state = StateStopped
@@ -272,6 +297,7 @@ func (t *Tunnel) Start(ctx context.Context, host string, opts ...ssh.ConnectOpti
 
 	t.mu.Lock()
 	t.ActualBind = actual
+	t.ConnectionID = connectionID
 	t.caveat = impl.caveat()
 	t.state = StateRunning
 	t.mu.Unlock()
@@ -375,14 +401,14 @@ func (t *Tunnel) Caveat() string {
 // strategyFor picks the strategy behind the AD-8 interface. This is the only
 // place a direction maps to an implementation; the strategies themselves
 // never switch on direction.
-func strategyFor(dir Direction, bind Bind, dest string, conn Connector) (strategy, error) {
+func strategyFor(dir Direction, bind Bind, dest string, conn Connector, pin string) (strategy, error) {
 	switch dir {
 	case DirectionLocal:
-		return newLocal(bind, dest, conn), nil
+		return newLocal(bind, dest, conn, pin), nil
 	case DirectionRemote:
-		return newRemote(bind, dest, conn), nil
+		return newRemote(bind, dest, conn, pin), nil
 	case DirectionDynamic:
-		return newDynamic(bind, conn), nil
+		return newDynamic(bind, conn, pin), nil
 	default:
 		return nil, fmt.Errorf("tunnel: unknown direction %q", dir)
 	}

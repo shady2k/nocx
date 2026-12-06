@@ -282,8 +282,13 @@ import "context"
 // Version 73 adds the readopt-bind failure to pane.connection, so a live
 // restored shell has an actionable connection header if recovery expires.
 // Version 74 adds withdrawal of an accepted, unsent lifecycle attempt.
-// 76 (nocx-j5e11): ledger.reconciled invalidates a pane notice after late replay.
-const ProtocolVersion = 76
+// Version 76 makes a forward carry the connection it runs on and makes
+// tunnel.list answer only for that connection, so the Ports panel of one SSH
+// tab no longer shows — or stops — another tab's forward (nocx-oalo1.21).
+// Version 77 (nocx-j5e11) tells an open window that a late replay settled a
+// carried-over command (ledger.reconciled), so the block is redrawn with its
+// real outcome instead of leaving the restart notice to disappear alone.
+const ProtocolVersion = 77
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

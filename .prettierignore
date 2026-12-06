@@ -1,6 +1,11 @@
 node_modules/
 graphify-out/
 .beads/
+# The agent runtime's own worktree bookkeeping (`.multica/`, git-excluded):
+# written by the daemon on every run, in its own shape, and never ours to
+# format. Like `.beads/` above, prettier walks the filesystem rather than the
+# index, so leaving it out fails the whole-tree check on a file no human wrote.
+.multica/
 dist/
 build/
 frontend/dist/

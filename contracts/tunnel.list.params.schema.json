@@ -2,8 +2,15 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/tunnel.list.params.schema.json",
   "title": "tunnel.list params",
+  "description": "Params for tunnel.list. The connection is required: this read answers for ONE live SSH connection, never for the whole window — a window-wide ledger read is how one SSH tab's forwards reached another tab's panel (nocx-oalo1.21). The value is a connection key id, not a profile id: a profile is an editable record, and two tabs of one profile whose address changed are two connections.",
   "type": "object",
   "additionalProperties": false,
-  "required": [],
-  "properties": {}
+  "required": ["connectionId"],
+  "properties": {
+    "connectionId": {
+      "description": "The live SSH connection whose forwards are being read — the id `pane.connection` publishes, which is AD-4's connection key id.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}"
+    }
+  }
 }

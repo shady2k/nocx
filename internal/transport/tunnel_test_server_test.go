@@ -215,10 +215,28 @@ func tunnelTestConnector(t *testing.T, srv *tunnelTestSSHServer) tunnel.Connecto
 	return &transportTestConnector{t: t, srv: srv}
 }
 
+// tunnelTestConnectorNaming hands out the connection ids it was given, in
+// acquisition order. A test that models two LIVE connections of one profile —
+// connect to A, change the profile's address, connect to B — needs two ids and
+// one profile, which is exactly what a stand can give it: in production the two
+// leases differ because their destinations do, and the id is derived from that.
+func tunnelTestConnectorNaming(t *testing.T, srv *tunnelTestSSHServer, ids ...string) tunnel.Connector {
+	t.Helper()
+	return &transportTestConnector{t: t, srv: srv, ids: ids}
+}
+
 type transportTestConnector struct {
 	t   *testing.T
 	srv *tunnelTestSSHServer
+	// ids are the connection ids this stand reports, in acquisition order.
+	// Empty means one fixed id for every lease.
+	ids []string
 }
+
+// testConnectionID is the id a lease reports when the test named none: the
+// shape `connectionId` carries (32 hex), so a `tunnel.list` read is accepted
+// by the registered validator and by the contract.
+const testConnectionID = "11111111111111111111111111111111"
 
 func (c *transportTestConnector) TunnelConn(ctx context.Context, host string, opts ...ssh.ConnectOption) (ssh.TunnelConn, error) {
 	c.t.Helper()
@@ -242,14 +260,23 @@ func (c *transportTestConnector) TunnelConn(ctx context.Context, host string, op
 		_ = raw.Close()
 		return nil, err
 	}
-	return &transportTestLease{client: gossh.NewClient(clientConn, chans, reqs)}, nil
+	id := testConnectionID
+	if len(c.ids) > 0 {
+		id, c.ids = c.ids[0], c.ids[1:]
+	}
+	return &transportTestLease{client: gossh.NewClient(clientConn, chans, reqs), connectionID: id}, nil
 }
 
 // transportTestLease is the lease that connector answers with: the four
 // methods a forward drives, over the connection this call opened.
 type transportTestLease struct {
-	client *gossh.Client
+	client       *gossh.Client
+	connectionID string
 }
+
+// ConnectionID is the connection this stand models: the id the connector was
+// told to hand out, which a forward record carries.
+func (l *transportTestLease) ConnectionID() string { return l.connectionID }
 
 func (l *transportTestLease) Dial(addr string) (net.Conn, error) { return l.client.Dial("tcp", addr) }
 
@@ -281,7 +308,11 @@ func tunnelResolveConfig(srv *tunnelTestSSHServer) *ssh.ConnectConfig {
 }
 
 // fixedProfileResolver resolves every non-empty profile id to one host and
-// config — the transport's ProfileResolver seam for tests.
+// config — the transport's ProfileResolver seam for tests. Each call hands out
+// its OWN copy, because the open path writes the resolved config it was given
+// (session_open.go pins the launcher, lifecycle and installer onto it) and a
+// real resolver builds one per profile; sharing one pointer between two tabs of
+// one window is a race the product does not have.
 type fixedProfileResolver struct {
 	host string
 	cfg  *ssh.ConnectConfig
@@ -291,7 +322,8 @@ func (f *fixedProfileResolver) Resolve(profileID string) (string, *ssh.ConnectCo
 	if profileID == "" {
 		return "", nil, fmt.Errorf("no profile id")
 	}
-	return f.host, f.cfg, nil
+	cfg := *f.cfg
+	return f.host, &cfg, nil
 }
 
 // startEchoTarget listens on a loopback port and echoes every accepted

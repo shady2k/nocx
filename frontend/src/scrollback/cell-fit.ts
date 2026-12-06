@@ -151,11 +151,15 @@ function verticalMetricsOf(host: HTMLElement): { padY?: number; pitch?: number }
   const witness = signatureWitness(host)
   const pitch = Number.parseFloat(getComputedStyle(witness).getPropertyValue('--term-cell-height'))
   if (!Number.isFinite(pitch) || pitch <= 0) return {}
-  const run = host.ownerDocument.createElement('span')
-  run.textContent = 'M'
-  witness.appendChild(run)
+  // Keep the inline font box in place. Inserting it before every read
+  // dirties layout even when neither the font nor the pitch changed.
+  let run = witness.firstElementChild
+  if (!run) {
+    run = host.ownerDocument.createElement('span')
+    run.textContent = 'M'
+    witness.appendChild(run)
+  }
   const content = run.getBoundingClientRect().height
-  run.remove()
   if (!Number.isFinite(content) || content <= 0) return { pitch }
   return {
     pitch,

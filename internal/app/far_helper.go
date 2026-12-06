@@ -746,9 +746,10 @@ type connectionTableRead struct {
 // adoptConnectionTable reads and subscribes once for each retained client.
 // Waiters share the in-flight snapshot, and a transient refusal allows a later
 // caller to retry. The far-helper decisions read the installed daemon's table.
-func (o *localHelperOpener) adoptConnectionTable(ctx context.Context, c *helperclient.Client, installed bool) error {
+func (o *localHelperOpener) adoptConnectionTable(ctx context.Context, c *helperclient.Client) error {
 	o.mu.Lock()
 	panes, far := o.paneConns, o.farConnections
+	installed := o.client == c
 	if !installed {
 		far = nil
 	}

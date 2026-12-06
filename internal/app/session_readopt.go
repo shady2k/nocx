@@ -1444,7 +1444,7 @@ func (o *localHelperOpener) readoptTransportClient(ctx context.Context, localGen
 	if err != nil {
 		return nil, err
 	}
-	if tableErr := o.adoptConnectionTable(ctx, c, false); tableErr != nil {
+	if tableErr := o.adoptConnectionTable(ctx, c); tableErr != nil {
 		return nil, tableErr
 	}
 	return c, nil

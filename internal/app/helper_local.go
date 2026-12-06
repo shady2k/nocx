@@ -2353,7 +2353,7 @@ func (o *localHelperOpener) connect(ctx context.Context) (*helperclient.Client, 
 			// start the installed generation below.
 			o.dropIfLost(existing)
 		default:
-			_ = o.adoptConnectionTable(ctx, existing, true)
+			_ = o.adoptConnectionTable(ctx, existing)
 			return existing, string(installed.Generation), nil
 		}
 	}
@@ -2382,7 +2382,7 @@ func (o *localHelperOpener) connect(ctx context.Context) (*helperclient.Client, 
 		o.client = c
 		o.connectedAt = time.Now()
 		o.mu.Unlock()
-		_ = o.adoptConnectionTable(ctx, c, true)
+		_ = o.adoptConnectionTable(ctx, c)
 		return c, string(installed.Generation), nil
 	}
 	// A second open raced this one and stored its connection first. The loser
@@ -2393,7 +2393,7 @@ func (o *localHelperOpener) connect(ctx context.Context) (*helperclient.Client, 
 	winner := o.client
 	o.mu.Unlock()
 	_ = c.Close()
-	_ = o.adoptConnectionTable(ctx, winner, true)
+	_ = o.adoptConnectionTable(ctx, winner)
 	return winner, string(installed.Generation), nil
 }
 

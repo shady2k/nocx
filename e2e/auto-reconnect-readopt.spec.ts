@@ -271,21 +271,17 @@ function buildPreviousCoordinator(root: string): string {
     'HELPER_LOCAL_TAGS=nocx_local_ssh,nocx_dev_bind',
   ])
   writeFileSync(overlay, JSON.stringify({ Replace: { [embedded]: join(root, artifact) } }))
-  execFileSync(
-    'go',
-    [
-      'build',
-      '-buildvcs=false',
-      '-overlay',
-      overlay,
-      '-tags',
-      'nocx_dev_bind',
-      '-o',
-      server,
-      './cmd/nocx-server',
-    ],
-    { env: { ...process.env, CGO_ENABLED: '1' } },
-  )
+  execFileSync('go', [
+    'build',
+    '-buildvcs=false',
+    '-overlay',
+    overlay,
+    '-tags',
+    'nocx_dev_bind',
+    '-o',
+    server,
+    './cmd/nocx-server',
+  ])
   return server
 }
 

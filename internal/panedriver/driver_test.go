@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
@@ -1435,6 +1436,38 @@ func TestReadoptRecoveryCannotBindAfterThePaneMoves(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReadoptReconnectDisappearsIfTheShellExitsAfterRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, out := newDriver(t)
+		t.Cleanup(func() { d.PaneClosed("pane-1") })
+		d.SetRetryBackoff(func(int) time.Duration { return 0 })
+
+		done := make(chan struct{})
+		finishShell := sync.OnceFunc(func() { close(done) })
+		defer finishShell()
+		d.RecoverReadoptTransport("pane-1", "session-a", "instance-1", 0, done,
+			func(context.Context, uint64) error { return errors.New("helper unavailable") })
+
+		// Wait for the retry loop to finish its last attempt and either return
+		// or park. Seeing the offer alone would leave its exit handler racing.
+		synctest.Wait()
+		offered := out.last()
+		if offered.Transport.State != proto.ConnectionFailed || offered.Transport.Cause != panedriver.CauseReadoptBind ||
+			offered.Reconnect == nil {
+			t.Fatalf("exhausted recovery did not offer Reconnect: %+v", offered)
+		}
+
+		finishShell()
+		synctest.Wait()
+		got := out.last()
+		if got.SessionID != offered.SessionID || got.ConnectionEpoch <= offered.ConnectionEpoch ||
+			got.Transport.State != proto.ConnectionFailed || got.Transport.Cause != panedriver.CauseReadoptBind ||
+			got.Reconnect != nil {
+			t.Fatalf("shell exit did not publish a newer failure without Reconnect: %+v", got)
+		}
+	})
 }
 
 func TestReadoptRequiresATransportObservation(t *testing.T) {

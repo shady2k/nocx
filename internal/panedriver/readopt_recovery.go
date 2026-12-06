@@ -105,6 +105,15 @@ func (d *Driver) runReadoptRecovery(paneID string, r *readoptRecovery, automatic
 			return
 		}
 	}
+
+	// Keep the automatic recovery alive while Reconnect can still be offered.
+	// Manual attempts reuse this watcher, including after another failed bind.
+	if automatic {
+		select {
+		case <-r.done:
+		case <-r.ctx.Done():
+		}
+	}
 }
 
 func (r *readoptRecovery) wait(delay time.Duration) bool {

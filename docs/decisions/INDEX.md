@@ -261,7 +261,7 @@ was left alone.
 | 8rqfq7r7 | 2026-12-05 | [Every Darwin helper a release ships is signed](8rqfq7r7-every-darwin-helper-a-release-ships-is-signed.md) | Proposed (ALX-2936; the release stages and publishes only signed darwin helpers) |
 | z48fqnay | 2026-12-05 | [The helper keeps crash reports across log rotation](z48fqnay-the-helper-keeps-crash-reports-across-log-rotation.md) | Accepted (ALX-2945, `nocx-myakl`) |
 | fxjk42zw | 2026-12-06 | [Recover the binding of a surviving SSH shell](fxjk42zw-recover-the-binding-of-a-surviving-ssh-shell.md) | Proposed (`nocx-9nn0s`, ALX-2981, protocol 72 → 73) |
-| fn39pxmz | 2026-12-06 | [A nightly publishes the release notes of the version it carries](fn39pxmz-a-nightly-publishes-the-release-notes-of-its-version.md) | Proposed (nocx-nr71z, found while releasing `v0.9.4`; supersedes in part ADR-0097 — the notes of the version being published are a publishable change) |
+| fn39pxmz | 2026-12-06 | [A nightly publishes the release notes of the version it carries](fn39pxmz-a-nightly-publishes-the-release-notes-of-its-version.md) | Accepted (team-lead decision, 2026-12-06, `ALX-3022`; `nocx-nr71z`, found while releasing `v0.9.4`; supersedes in part ADR-0097 — the notes of the version being published are a publishable change) |
 
 ## Adding one
 

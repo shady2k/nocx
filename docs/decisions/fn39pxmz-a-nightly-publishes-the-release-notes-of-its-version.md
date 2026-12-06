@@ -1,7 +1,8 @@
 # ADR-fn39pxmz — A nightly publishes the release notes of the version it carries
 
-- **Status:** Proposed (proposed by DevOPS on 2026-12-06 while releasing `v0.9.4`; the
-  decision is the team lead's, because it narrows ADR-0097's "product code moved" rule)
+- **Status:** Accepted (team-lead decision, 2026-12-06, `ALX-3022`: proposed by DevOPS while
+  releasing `v0.9.4`, accepted because it narrows ADR-0097's "product code moved" rule to one
+  named file rather than widening what a release contains)
 - **Date:** 2026-12-06
 - **Supersedes in part:** [ADR-0097](0097-trunk-based-releases-with-a-nightly-channel.md)'s
   definition of when a nightly builds — "moved means product code moved" now also means

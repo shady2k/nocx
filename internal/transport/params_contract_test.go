@@ -419,11 +419,14 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 			[]byte(`{}`),
 		},
 		"uistate.set": {
-			[]byte(`{"sidebar":{"width":240},"activeTab":"tab-1"}`),
+			[]byte(`{"sidebar":{"width":240},"activeTab":"tab-1","rail":{"modules":[{"id":"services","placement":"rail"}]}}`),
 			// The panel's view and collapse are the TAB's (ADR-x7cvh8e1):
 			// the document carries the width, and a sidebar with no width is
 			// still an ordinary document (the backend clamps 0 to the default).
-			[]byte(`{"sidebar":{},"activeTab":""}`),
+			// The rail is present and EMPTY, which is the untouched default
+			// arrangement (nocx-zs789) — absence is a different thing and is
+			// probed below.
+			[]byte(`{"sidebar":{},"activeTab":"","rail":{"modules":[]}}`),
 		},
 		"uistate.window.get": {
 			[]byte(`{}`),
@@ -934,8 +937,13 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 				[]byte(`{"sessionId":"session-1","agentId":"pi"}`),
 			},
 			"uistate.set": {
-				[]byte(`{"sidebar":{"width":240,"collapsed":false},"activeTab":""}`),
-				[]byte(`{"sidebar":{"width":240,"activeViewId":"ports"},"activeTab":""}`),
+				[]byte(`{"sidebar":{"width":240,"collapsed":false},"activeTab":"","rail":{"modules":[]}}`),
+				[]byte(`{"sidebar":{"width":240,"activeViewId":"ports"},"activeTab":"","rail":{"modules":[]}}`),
+				// A missing rail is not "no modules": it would erase an
+				// arrangement, so both the schema and the decoder refuse it.
+				[]byte(`{"sidebar":{"width":240},"activeTab":""}`),
+				// The placement is a closed set, unlike the width's bounds.
+				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":{"modules":[{"id":"services","placement":"pinned"}]}}`),
 			},
 			// tabs.setPanel's two values are REQUIRED, not defaulted: a missing
 			// `view` decodes as "" and would erase the tab's remembered panel,

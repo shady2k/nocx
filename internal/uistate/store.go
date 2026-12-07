@@ -148,7 +148,7 @@ func (s *Store) SetWindow(w Window) {
 func (s *Store) Layout() Layout {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return Layout{Sidebar: s.state.Sidebar, ActiveTab: s.state.ActiveTab}
+	return Layout{Sidebar: s.state.Sidebar, ActiveTab: s.state.ActiveTab, Rail: s.state.Rail}
 }
 
 // SetLayout records the renderer's half and schedules a write. The sidebar
@@ -156,13 +156,15 @@ func (s *Store) Layout() Layout {
 // the panel could not lay out.
 func (s *Store) SetLayout(l Layout) {
 	l.Sidebar.Width = ClampSidebarWidth(l.Sidebar.Width)
+	l.Rail = SanitiseRail(l.Rail)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state.Sidebar == l.Sidebar && s.state.ActiveTab == l.ActiveTab {
+	if s.state.Sidebar == l.Sidebar && s.state.ActiveTab == l.ActiveTab && EqualRail(s.state.Rail, l.Rail) {
 		return
 	}
 	s.state.Sidebar = l.Sidebar
 	s.state.ActiveTab = l.ActiveTab
+	s.state.Rail = l.Rail
 	s.markDirtyLocked()
 }
 

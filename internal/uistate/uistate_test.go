@@ -3,6 +3,7 @@ package uistate
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -787,4 +788,113 @@ func (f *fakePlacer) position() [2]int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return [2]int{f.x, f.y}
+}
+
+// ── The right rail's arrangement (nocx-zs789) ──────────────────────────
+//
+// Three facts are ours here and each has a way to be wrong: an arrangement is
+// written whole (a pin is a change of one entry and must not lose the rest), an
+// absent arrangement is the DEFAULT and not a broken document, and an entry the
+// store cannot use is dropped alone rather than taking the document with it.
+
+func TestTheRailArrangementSurvivesARestart(t *testing.T) {
+	dir := t.TempDir()
+	want := Rail{Modules: []RailModule{
+		{ID: "services", Placement: RailOnRail},
+		{ID: "logs", Placement: RailHidden},
+		{ID: "docker", Placement: RailInMenu},
+	}}
+
+	first := New(storage.NewDocumentStore(dir), quietLogger())
+	first.SetLayout(Layout{Sidebar: Sidebar{Width: 280}, Rail: want})
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	second := New(storage.NewDocumentStore(dir), quietLogger())
+	defer func() { _ = second.Close() }()
+
+	if got := second.Layout().Rail; !EqualRail(got, want) {
+		t.Fatalf("rail came back as %+v, want %+v (order is the arrangement)", got, want)
+	}
+}
+
+func TestAnAbsentRailIsTheDefaultArrangement(t *testing.T) {
+	// A document written before the rail existed has no `rail` member. That is
+	// an ordinary state (ADR-0048 §4), not an error: reading it must yield the
+	// empty arrangement, which the renderer draws as "every module in the
+	// Server list".
+	dir := t.TempDir()
+	store := storage.NewDocumentStore(dir)
+	doc, err := json.Marshal(Document{SchemaVersion: int(schemaVersion), Sidebar: Sidebar{Width: 260}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Write(DocumentName, json.RawMessage(doc)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	s := New(store, quietLogger())
+	defer func() { _ = s.Close() }()
+
+	got := s.Layout().Rail
+	if got.Modules == nil {
+		t.Fatal("an absent rail read back as nil, want an empty arrangement the wire can carry as []")
+	}
+	if len(got.Modules) != 0 {
+		t.Fatalf("an absent rail read back as %+v, want no modules", got.Modules)
+	}
+}
+
+func TestSanitiseRailDropsUnusableEntriesAlone(t *testing.T) {
+	tooMany := make([]RailModule, 0, MaxRailModules+4)
+	for i := 0; i < MaxRailModules+4; i++ {
+		tooMany = append(tooMany, RailModule{ID: fmt.Sprintf("module-%d", i), Placement: RailInMenu})
+	}
+	cases := map[string]struct {
+		in   Rail
+		want Rail
+	}{
+		"an empty id": {
+			Rail{Modules: []RailModule{{ID: "", Placement: RailOnRail}}},
+			Rail{Modules: []RailModule{}},
+		},
+		"a placement outside the set": {
+			Rail{Modules: []RailModule{{ID: "logs", Placement: "pinned"}}},
+			Rail{Modules: []RailModule{}},
+		},
+		"a duplicate id keeps the first": {
+			Rail{Modules: []RailModule{
+				{ID: "services", Placement: RailHidden},
+				{ID: "services", Placement: RailOnRail},
+			}},
+			Rail{Modules: []RailModule{{ID: "services", Placement: RailHidden}}},
+		},
+		"the bound is enforced, the prefix kept": {
+			Rail{Modules: tooMany},
+			Rail{Modules: tooMany[:MaxRailModules]},
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := SanitiseRail(c.in)
+			if !EqualRail(got, c.want) {
+				t.Fatalf("sanitised to %+v, want %+v", got, c.want)
+			}
+			if got.Modules == nil {
+				t.Fatal("sanitised to nil, want an empty slice the wire carries as []")
+			}
+		})
+	}
+}
+
+func TestEqualRailIsOrderSensitive(t *testing.T) {
+	a := Rail{Modules: []RailModule{{ID: "services", Placement: RailOnRail}, {ID: "logs", Placement: RailHidden}}}
+	b := Rail{Modules: []RailModule{{ID: "logs", Placement: RailHidden}, {ID: "services", Placement: RailOnRail}}}
+	if EqualRail(a, b) {
+		t.Fatal("two arrangements in different orders compared equal, so a reorder would never be written")
+	}
+	if !EqualRail(a, a) {
+		t.Fatal("an arrangement did not equal itself")
+	}
 }

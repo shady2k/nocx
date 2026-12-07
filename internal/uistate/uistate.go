@@ -1,8 +1,12 @@
 // Package uistate owns the state the app must remember WITHOUT being asked:
-// window geometry, the sidebar's width, and which tab is in front. Which
-// PANEL a tab shows is not here — it belongs to the tab, on its layout row
-// (ADR-x7cvh8e1, nocx-ouru5.1.18) — and neither is the rail's collapse, which
-// is that same per-tab fact. It is deliberately not the settings registry — see
+// window geometry, the sidebar's width, which tab is in front, and how the
+// right rail's server modules are arranged. Which PANEL a tab shows is not
+// here — it belongs to the tab, on its layout row (ADR-x7cvh8e1,
+// nocx-ouru5.1.18) — and neither is the rail's collapse, which is that same
+// per-tab fact. The rail ARRANGEMENT is here and not on a tab's row because
+// it is one window's rail, shared by every tab and every connection: pinning
+// a module out is a statement about this window, not about the tab the
+// person happened to be looking at when they pinned it (nocx-zs789). It is deliberately not the settings registry — see
 // docs/decisions/0048-ui-state-is-a-document-not-a-setting.md, which draws the
 // line: a setting is something a user deliberately chooses; UI state is a side
 // effect of using the app.
@@ -84,6 +88,7 @@ type Sidebar struct {
 type Layout struct {
 	Sidebar   Sidebar `json:"sidebar"`
 	ActiveTab string  `json:"activeTab"`
+	Rail      Rail    `json:"rail"`
 }
 
 // Document is the on-disk shape.
@@ -92,6 +97,57 @@ type Document struct {
 	Window        Window  `json:"window"`
 	Sidebar       Sidebar `json:"sidebar"`
 	ActiveTab     string  `json:"activeTab"`
+	Rail          Rail    `json:"rail"`
+}
+
+// RailPlacement says where one server module sits on the window's right rail.
+//
+// A closed set of three, and not two booleans (pinned/hidden): two booleans
+// have a fourth state — pinned AND hidden — that nothing can mean, and a
+// person who produced it would see a module that is on the rail and in no
+// list. The placement makes that state unrepresentable, which is why the
+// customization dialog is one three-state control per module (`nocx-zs789`,
+// ALX-3052's accepted short design).
+type RailPlacement string
+
+const (
+	// RailOnRail is a module pinned out as its own rail button.
+	RailOnRail RailPlacement = "rail"
+	// RailInMenu is a module listed only inside the rail's Server popover —
+	// the default for every module (`RailMenu`).
+	RailInMenu RailPlacement = "menu"
+	// RailHidden is a module the person hid: it is in neither place, and the
+	// customization dialog is the way back.
+	RailHidden RailPlacement = "hidden"
+)
+
+// MaxRailModules bounds the stored arrangement. The set of modules is the
+// frontend's catalogue, not this package's: the document records an
+// arrangement by module id and never claims which ids exist, so a module this
+// build no longer registers is repaired there (ADR-0048 §4) instead of
+// forcing the store to learn a catalogue it does not own. The bound is still
+// ours, because the control plane may not carry an unbounded document.
+const MaxRailModules = 64
+
+// MaxRailModuleIDRunes bounds one module id. Ids are short slugs (`services`);
+// this is generous for anything legitimate and exists for the same reason as
+// MaxRailModules.
+const MaxRailModuleIDRunes = 64
+
+// RailModule is one module's placement. Array order IS the order on the rail
+// and in the list — there is no separate rank, because two places to say where
+// a row goes is exactly how they disagree.
+type RailModule struct {
+	ID        string        `json:"id"`
+	Placement RailPlacement `json:"placement"`
+}
+
+// Rail is the server group of the right rail: an arrangement over module ids.
+// The zero value — no modules — is the DEFAULT arrangement, not a broken one:
+// the frontend draws every module in the Server popover until the person
+// arranges something, and this document then holds only what they changed.
+type Rail struct {
+	Modules []RailModule `json:"modules"`
 }
 
 // Window defaults. The first two are the sizes main.go hardcoded before this
@@ -286,7 +342,58 @@ func sanitise(d Document) Document {
 	if d.Window.Width < 0 || d.Window.Height < 0 {
 		d.Window.Width, d.Window.Height = 0, 0
 	}
+	d.Rail = SanitiseRail(d.Rail)
 	return d
+}
+
+// SanitiseRail repairs an arrangement field by field, the way sanitise repairs
+// the document: an unusable entry is dropped and the rest is kept.
+//
+// It is exported because the wire handler and the store must apply ONE rule —
+// the store on read and on write, the handler not second-guessing it. An id
+// that names no module of this build is NOT dropped here: this package does
+// not know the catalogue, and dropping it would erase a person's arrangement
+// the first time they opened an older build. Only structurally unusable
+// entries go: an empty or over-long id, a placement outside the closed set,
+// a duplicate (first occurrence wins — order is the order), and everything
+// past MaxRailModules.
+func SanitiseRail(rail Rail) Rail {
+	out := make([]RailModule, 0, len(rail.Modules))
+	seen := make(map[string]struct{}, len(rail.Modules))
+	for _, m := range rail.Modules {
+		if len(out) >= MaxRailModules {
+			break
+		}
+		if m.ID == "" || len([]rune(m.ID)) > MaxRailModuleIDRunes {
+			continue
+		}
+		switch m.Placement {
+		case RailOnRail, RailInMenu, RailHidden:
+		default:
+			continue
+		}
+		if _, dup := seen[m.ID]; dup {
+			continue
+		}
+		seen[m.ID] = struct{}{}
+		out = append(out, m)
+	}
+	return Rail{Modules: out}
+}
+
+// EqualRail reports whether two arrangements are the same, element by
+// element and in order. Rail carries a slice, so it is not comparable with
+// `==` and a naive store comparison would miss every change.
+func EqualRail(a, b Rail) bool {
+	if len(a.Modules) != len(b.Modules) {
+		return false
+	}
+	for i := range a.Modules {
+		if a.Modules[i] != b.Modules[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // defaultDocument is what an absent, unreadable or unparseable document
@@ -295,5 +402,6 @@ func defaultDocument() Document {
 	return Document{
 		SchemaVersion: int(schemaVersion),
 		Sidebar:       Sidebar{Width: DefaultSidebarWidth},
+		Rail:          Rail{Modules: []RailModule{}},
 	}
 }

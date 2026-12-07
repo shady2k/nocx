@@ -46,6 +46,7 @@ func (h uiStateHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 			svc.SetLayout(ctx, uistate.Layout{
 				Sidebar:   uistate.Sidebar{Width: p.Sidebar.Width},
 				ActiveTab: p.ActiveTab,
+				Rail:      uistate.Rail{Modules: railModulesFromWire(p.Rail.Modules)},
 			})
 			// The stored value, not the sent one: the width is clamped on the
 			// way in, and a renderer that never learns that holds a number
@@ -86,6 +87,7 @@ func (h uiStateHandlers) handleWindowObserve(ctx context.Context, req jsonrpcReq
 type uiStateLayout struct {
 	Sidebar   uiStateSidebar `json:"sidebar"`
 	ActiveTab string         `json:"activeTab"`
+	Rail      uiStateRail    `json:"rail"`
 }
 
 // uiStateSidebar carries the panel's WIDTH and nothing else: which panel a
@@ -94,16 +96,51 @@ type uiStateSidebar struct {
 	Width int `json:"width"`
 }
 
+// uiStateRail is the right rail's server group: module ids in draw order, each
+// with its placement (nocx-zs789). The backend stores the arrangement without
+// knowing the catalogue — see uistate.Rail — so an id it does not recognise is
+// carried, not judged.
+type uiStateRail struct {
+	Modules []uiStateRailModule `json:"modules"`
+}
+
+type uiStateRailModule struct {
+	ID        string `json:"id"`
+	Placement string `json:"placement"`
+}
+
 type uiStateSetParams struct {
 	Sidebar   uiStateSidebar `json:"sidebar"`
 	ActiveTab string         `json:"activeTab"`
+	Rail      uiStateRail    `json:"rail"`
 }
 
 func wireLayout(l uistate.Layout) uiStateLayout {
 	return uiStateLayout{
 		Sidebar:   uiStateSidebar{Width: l.Sidebar.Width},
 		ActiveTab: l.ActiveTab,
+		Rail:      uiStateRail{Modules: railModulesToWire(l.Rail.Modules)},
 	}
+}
+
+// railModulesToWire always emits an array, never `null`: the schema says
+// `array`, and a nil slice marshals to null — the same class of defect the
+// contracts directory exists to catch (a renderer reading `.length` of null
+// loses the rail, not a field).
+func railModulesToWire(modules []uistate.RailModule) []uiStateRailModule {
+	out := make([]uiStateRailModule, 0, len(modules))
+	for _, m := range modules {
+		out = append(out, uiStateRailModule{ID: m.ID, Placement: string(m.Placement)})
+	}
+	return out
+}
+
+func railModulesFromWire(modules []uiStateRailModule) []uistate.RailModule {
+	out := make([]uistate.RailModule, 0, len(modules))
+	for _, m := range modules {
+		out = append(out, uistate.RailModule{ID: m.ID, Placement: uistate.RailPlacement(m.Placement)})
+	}
+	return out
 }
 
 // maxUIStateIDRunes bounds the free-text field. It is a pane id minted by the
@@ -113,11 +150,50 @@ const maxUIStateIDRunes = 256
 
 func validateUIStateSetRaw(raw json.RawMessage) string {
 	var p uiStateSetParams
-	if msg := decodeObject(raw, &p); msg != "" {
+	// `nonNullable` makes the decoder refuse a null member exactly as the
+	// schema's `type` does: a Go field cannot tell `null` from an absent key,
+	// so without this `{"activeTab":null}` decoded as "" and passed.
+	if msg := decodeObject(raw, &p, "sidebar", "activeTab", "rail"); msg != "" {
 		return msg
+	}
+	// The params schema requires all three members, so the decoder refuses
+	// exactly the same objects. A missing `rail` that decoded as "no modules"
+	// would erase an arrangement the person made; `requireFields` is the one
+	// place that absence is distinguished from an empty value (the same rule
+	// tabs.setPanel follows).
+	if msg := requireFields(raw, "sidebar", "activeTab", "rail"); msg != "" {
+		return msg
+	}
+	// And the schema requires `rail.modules`, one level down, which neither
+	// check above reaches: `rail: {}` and `rail: {"modules":null}` both leave
+	// the slice nil, and the store reads a nil list the same way it reads an
+	// empty one — "hide every module". An empty array is a real value here
+	// (the untouched arrangement), so the nil slice is the absence.
+	if p.Rail.Modules == nil {
+		return "rail.modules is required"
 	}
 	if msg := boundedRunes("activeTab", p.ActiveTab, maxUIStateIDRunes); msg != "" {
 		return msg
+	}
+	if len(p.Rail.Modules) > uistate.MaxRailModules {
+		return "too many rail modules"
+	}
+	for _, m := range p.Rail.Modules {
+		if m.ID == "" {
+			return "a rail module must carry an id"
+		}
+		if msg := boundedRunes("rail module id", m.ID, uistate.MaxRailModuleIDRunes); msg != "" {
+			return msg
+		}
+		switch uistate.RailPlacement(m.Placement) {
+		case uistate.RailOnRail, uistate.RailInMenu, uistate.RailHidden:
+		default:
+			// The placement is a CLOSED set, unlike the width's bounds: there is
+			// no meaningful clamping between three named states, and a value
+			// outside them is a caller that does not know the vocabulary. Say so
+			// rather than storing a module nobody can find.
+			return "unknown rail placement"
+		}
 	}
 	// The width is NOT rejected when out of range: it is clamped by the store,
 	// which is the single owner of that policy. Refusing it here would be a

@@ -2,10 +2,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/uistate.set.params.schema.json",
   "title": "UistateSetParams",
-  "description": "Params for uistate.set. The sidebar carries its WIDTH and nothing else: which panel a tab shows, and whether its rail is collapsed, are facts about the TAB and live on its layout row (ADR-x7cvh8e1). The decoder refuses the old window-wide `collapsed`/`activeViewId` pair, so this schema must refuse them too — a contract that allowed them would promise a shape no build accepts.",
+  "description": "Params for uistate.set. The sidebar carries its WIDTH and nothing else: which panel a tab shows, and whether its rail is collapsed, are facts about the TAB and live on its layout row (ADR-x7cvh8e1). The decoder refuses the old window-wide `collapsed`/`activeViewId` pair, so this schema must refuse them too — a contract that allowed them would promise a shape no build accepts. The rail is the SERVER GROUP's arrangement (nocx-zs789): module ids in draw order with their placements. It is sent whole, like the rest of this document — the renderer merges a change into its mirror and writes the mirror — so an arrangement can never be half-updated by a pin.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["sidebar", "activeTab"],
+  "required": ["sidebar", "activeTab", "rail"],
   "properties": {
     "sidebar": {
       "type": "object",
@@ -21,6 +21,45 @@
     "activeTab": {
       "type": "string",
       "maxLength": 256
+    },
+    "rail": {
+      "$ref": "#/$defs/rail"
+    }
+  },
+  "$defs": {
+    "rail": {
+      "description": "The right rail's server group: module ids in ARRAY ORDER, each with its placement. Order IS the order — there is no second rank field. No modules means the untouched default, where every module of the catalogue sits in the Server list; the catalogue itself is the renderer's, so this document never claims which ids exist.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["modules"],
+      "properties": {
+        "modules": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/railModule"
+          }
+        }
+      }
+    },
+    "railModule": {
+      "description": "One module's placement. The three values are a closed set and not two booleans: 'pinned and hidden' is a state nothing can mean, so the shape forbids it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "placement"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "The module's stable id (`services`). Opaque to the backend: an id the running build does not register is kept, because another build may."
+        },
+        "placement": {
+          "type": "string",
+          "enum": ["rail", "menu", "hidden"],
+          "description": "`rail` is its own button on the rail, `menu` is listed inside the Server popover only, `hidden` is in neither place."
+        }
+      }
     }
   }
 }

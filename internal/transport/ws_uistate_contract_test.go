@@ -26,10 +26,15 @@ func TestUIStateGet_DTOConformsToContract(t *testing.T) {
 		"a fresh profile": {
 			Sidebar:   uiStateSidebar{Width: uistate.DefaultSidebarWidth},
 			ActiveTab: "",
+			Rail:      uiStateRail{Modules: []uiStateRailModule{}},
 		},
 		"a used profile": {
 			Sidebar:   uiStateSidebar{Width: 320},
 			ActiveTab: "pane-7",
+			Rail: uiStateRail{Modules: []uiStateRailModule{
+				{ID: "services", Placement: string(uistate.RailOnRail)},
+				{ID: "logs", Placement: string(uistate.RailHidden)},
+			}},
 		},
 	}
 	for name, dto := range cases {
@@ -48,6 +53,7 @@ func TestUIStateSet_DTOConformsToContract(t *testing.T) {
 	raw, err := json.Marshal(uiStateLayout{
 		Sidebar:   uiStateSidebar{Width: 206},
 		ActiveTab: "pane-1",
+		Rail:      uiStateRail{Modules: []uiStateRailModule{{ID: "services", Placement: "rail"}}},
 	})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -89,6 +95,7 @@ func TestUIStateSet_OverTheWireConformsToContract(t *testing.T) {
 	resp := snippetCall(t, connectWS(t, ws), "uistate.set", map[string]any{
 		"sidebar":   map[string]any{"width": 320},
 		"activeTab": "pane-3",
+		"rail":      map[string]any{"modules": []any{}},
 	}, 1)
 	if resp.Error != nil {
 		t.Fatalf("unexpected error: %+v", resp.Error)
@@ -106,6 +113,10 @@ func TestUIStateSurvivesOverTheWire(t *testing.T) {
 	set := snippetCall(t, connectWS(t, ws), "uistate.set", map[string]any{
 		"sidebar":   map[string]any{"width": 320},
 		"activeTab": "pane-3",
+		"rail": map[string]any{"modules": []any{
+			map[string]any{"id": "services", "placement": "rail"},
+			map[string]any{"id": "logs", "placement": "hidden"},
+		}},
 	}, 1)
 	if set.Error != nil {
 		t.Fatalf("uistate.set: %+v", set.Error)
@@ -120,6 +131,12 @@ func TestUIStateSurvivesOverTheWire(t *testing.T) {
 			Width int `json:"width"`
 		} `json:"sidebar"`
 		ActiveTab string `json:"activeTab"`
+		Rail      struct {
+			Modules []struct {
+				ID        string `json:"id"`
+				Placement string `json:"placement"`
+			} `json:"modules"`
+		} `json:"rail"`
 	}
 	if err := json.Unmarshal(got.Result, &layout); err != nil {
 		t.Fatalf("unmarshal: %v", err)
@@ -129,6 +146,21 @@ func TestUIStateSurvivesOverTheWire(t *testing.T) {
 	}
 	if layout.ActiveTab != "pane-3" {
 		t.Fatalf("activeTab = %q, want pane-3", layout.ActiveTab)
+	}
+	// The arrangement is a RESTART fact: order and placement are what the
+	// next window draws, so the round trip must carry both, not merely the
+	// set of ids (nocx-zs789).
+	want := []struct{ id, placement string }{
+		{"services", "rail"},
+		{"logs", "hidden"},
+	}
+	if len(layout.Rail.Modules) != len(want) {
+		t.Fatalf("rail came back as %+v, want %+v", layout.Rail.Modules, want)
+	}
+	for i, m := range layout.Rail.Modules {
+		if m.ID != want[i].id || m.Placement != want[i].placement {
+			t.Fatalf("rail[%d] = %+v, want %+v", i, m, want[i])
+		}
 	}
 }
 
@@ -142,6 +174,7 @@ func TestUIStateSetAnswersWithTheStoredWidth(t *testing.T) {
 	resp := snippetCall(t, connectWS(t, ws), "uistate.set", map[string]any{
 		"sidebar":   map[string]any{"width": 99999},
 		"activeTab": "",
+		"rail":      map[string]any{"modules": []any{}},
 	}, 1)
 	if resp.Error != nil {
 		t.Fatalf("uistate.set: %+v", resp.Error)

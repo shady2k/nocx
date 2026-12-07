@@ -3,6 +3,7 @@ package uistate
 import (
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -145,10 +146,20 @@ func (s *Store) SetWindow(w Window) {
 }
 
 // Layout reports the renderer's half of the document.
+//
+// The module list is COPIED: the slice is the store's own state, and a caller
+// that appended to what it was handed (the renderer's client mirrors this value
+// and edits a draft from it) would write into the store without a lock, a
+// debounce or a mark-dirty — the one mutation path the store exists to be the
+// only one of.
 func (s *Store) Layout() Layout {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return Layout{Sidebar: s.state.Sidebar, ActiveTab: s.state.ActiveTab}
+	return Layout{
+		Sidebar:   s.state.Sidebar,
+		ActiveTab: s.state.ActiveTab,
+		Rail:      Rail{Modules: slices.Clone(s.state.Rail.Modules)},
+	}
 }
 
 // SetLayout records the renderer's half and schedules a write. The sidebar
@@ -156,13 +167,15 @@ func (s *Store) Layout() Layout {
 // the panel could not lay out.
 func (s *Store) SetLayout(l Layout) {
 	l.Sidebar.Width = ClampSidebarWidth(l.Sidebar.Width)
+	l.Rail = SanitiseRail(l.Rail)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state.Sidebar == l.Sidebar && s.state.ActiveTab == l.ActiveTab {
+	if s.state.Sidebar == l.Sidebar && s.state.ActiveTab == l.ActiveTab && EqualRail(s.state.Rail, l.Rail) {
 		return
 	}
 	s.state.Sidebar = l.Sidebar
 	s.state.ActiveTab = l.ActiveTab
+	s.state.Rail = l.Rail
 	s.markDirtyLocked()
 }
 

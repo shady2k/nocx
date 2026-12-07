@@ -24,7 +24,7 @@
  */
 
 import type { Dispatcher } from './dispatcher'
-import type { UIState, Sidebar } from './generated/uistate'
+import type { UIState, Sidebar, Rail } from './generated/uistate'
 
 export type { UIState }
 
@@ -32,6 +32,11 @@ export type { UIState }
 export interface UIStatePatch {
   sidebar?: Partial<Sidebar>
   activeTab?: string
+  /** The right rail's server arrangement, sent WHOLE (nocx-zs789): a pin
+   *  changes one entry, and the surface has already resolved the list it
+   *  means against its catalogue, so a partial write here would let two
+   *  surfaces each own half of one arrangement. */
+  rail?: Rail
 }
 
 /** The declared defaults, painted before the first `load()` answers and used
@@ -41,6 +46,7 @@ export interface UIStatePatch {
 const DEFAULT_UI_STATE: UIState = {
   sidebar: { width: 240 },
   activeTab: '',
+  rail: { modules: [] },
 }
 
 export class UIStateClient {
@@ -73,6 +79,7 @@ export class UIStateClient {
     const next: UIState = {
       sidebar: { ...this.current.sidebar, ...patch.sidebar },
       activeTab: patch.activeTab ?? this.current.activeTab,
+      rail: patch.rail ?? this.current.rail,
     }
     const stored = await this.dispatcher.call<UIState>('uistate.set', next)
     this.current = stored

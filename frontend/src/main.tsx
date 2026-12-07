@@ -157,6 +157,8 @@ import { mountSnippetAskDialog } from './snippets/snippet-ask-dialog'
 import { NotesClient } from './notes/notes-client'
 import { NotesStore } from './notes/notes-store'
 import { createNotesView } from './notes/notes-view'
+import { ServerRail } from './server/server-rail'
+import type { RailModule } from './generated/uistate'
 import { registerNotesSurface, openNote, createAndOpenNote } from './notes'
 import { isNoteChord } from './notes/chord'
 import { NotifyFeedClient } from './notify/feed-client'
@@ -611,6 +613,14 @@ function main(): void {
   // on the first online lifecycle event.
   let uiState = uiStateClient.state
   let sidebarWidth = clampSidebarWidth(uiState.sidebar.width)
+  // The right rail's server arrangement (nocx-zs789). A signal because three
+  // surfaces write it (the launcher's pin, a pinned button's menu, the
+  // customization dialog) and two draw it; the DOCUMENT is the owner, and
+  // this is the renderer's mirror of what it last answered — the same shape
+  // the sidebar width controller has, and for the same reason.
+  const [railModules, setRailModules] = createSignal<readonly RailModule[]>(
+    uiState.rail?.modules ?? [],
+  )
   const [displayRevision, setDisplayRevision] = createSignal(0)
   const notifyDisplayChange = () => setDisplayRevision((revision) => revision + 1)
   const tabStrip = new HorizontalTabStrip() as HorizontalTabStrip | VerticalTabStrip
@@ -1336,6 +1346,25 @@ function main(): void {
   // persistence seam. Created here at the composition root because all
   // three consume it — the bootstrap value above, the observer below, and
   // mountSidebar, which binds the kit ResizeHandle to it.
+  /** Record a new server arrangement and write the document. The value is
+   *  applied optimistically — a pin is a person's gesture and must be visible
+   *  before a round trip — and a failed write says so instead of silently
+   *  reverting what is on screen (the same seam the panel width uses). */
+  const saveRailLayout = (next: readonly RailModule[]): void => {
+    setRailModules(next)
+    void uiStateClient
+      .save({ rail: { modules: next.map((entry) => ({ ...entry })) } })
+      .catch(() => {
+        showToast({
+          level: 'warning',
+          message: t(
+            'rail.server.saveFailed',
+            'Could not save the rail arrangement — it will not survive a restart',
+          ),
+        })
+      })
+  }
+
   const sidebarWidthCtrl = createSidebarWidthController(sidebarPanel, sidebarWidth, (width) => {
     // The persistence seam (persistSidebarWidth): fire-and-forget, and a
     // failed write surfaces a warning instead of reverting the width or
@@ -1696,6 +1725,21 @@ function main(): void {
         available: () => updateController.state().kind !== 'hidden',
         onActivate: updateController.showOffer,
       },
+      // The activity bar's server group (nocx-zs789). Its arrangement is
+      // drawn from the UI-state document and written back to it; the host is
+      // the ACTIVE tab's, so switching tabs is what the launcher follows.
+      () => (
+        <ServerRail
+          layout={railModules()}
+          onLayoutChange={saveRailLayout}
+          activeMachine={() => {
+            const origin = activeOrigin()
+            if (origin?.kind !== 'ssh') return null
+            return origin.machine ?? origin.host ?? null
+          }}
+          onOpenConnections={() => openSettingsPane().openPage('connections')}
+        />
+      ),
     )
   }
 
@@ -2247,6 +2291,7 @@ function main(): void {
       uiState = uiStateClient.state
       sidebarWidth = clampSidebarWidth(uiState.sidebar.width)
       sidebarWidthCtrl.apply(sidebarWidth)
+      setRailModules(uiState.rail?.modules ?? [])
 
       try {
         const snap = await profileClient.getSnapshot()

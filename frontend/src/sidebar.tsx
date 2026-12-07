@@ -394,6 +394,15 @@ interface SidebarSolidProps {
   views: readonly SidebarViewDescriptor[]
   actions: readonly SidebarAction[]
   indicator?: SidebarIndicator
+  /**
+   * The activity bar's server group (nocx-zs789), when the build has one.
+   *
+   * A COMPONENT rather than a descriptor of server concepts: the bar's job is
+   * to place the group after its views and inside the same keyboard toolbar,
+   * and it must not learn what a module, a host or an arrangement is to do
+   * that. The group brings its own surfaces and its own owner.
+   */
+  server?: Component
   persistence: SidebarPersistence | null
   state: AppState
   storeActions: AppActions
@@ -542,6 +551,14 @@ function SidebarSolid(props: SidebarSolidProps) {
   const handleKeyDown = (e: KeyboardEvent) => {
     const toolbar = props.bar.querySelector('[role="toolbar"]')
     if (!toolbar) return
+    // A portalled descendant is not this toolbar's keyboard. Solid retargets an
+    // event raised inside a `Portal` to the component that rendered it, so the
+    // server group's customization dialog — portalled out of the bar so its
+    // controls are not part of the walk below — still delivered its keys here:
+    // Enter on "Save" was preventDefault'd and a rail button clicked instead,
+    // and the arrows were taken from the dialog's segmented control. The DOM
+    // answers the question the retarget hid, so ask it (nocx-zs789).
+    if (!(e.target instanceof Node) || !toolbar.contains(e.target)) return
     const buttons = [...toolbar.querySelectorAll<HTMLElement>('button')]
     if (buttons.length === 0) return
 
@@ -613,74 +630,87 @@ function SidebarSolid(props: SidebarSolidProps) {
       class="activity-bar"
       onKeyDown={handleKeyDown}
     >
-      {/* Top zone: views */}
-      <div
-        class="activity-bar-zone activity-bar-top"
-        role="group"
-        aria-label={t('sidebar.views', 'Views')}
-      >
-        <For each={props.views}>
-          {(view) => {
-            const status = () => view.status?.() ?? null
-            const count = () => status()?.count ?? 0
-            const progress = () => status()?.progress ?? null
-            /* The name carries the count, because somebody who reaches this
+      {/* Top zone: the views, and below them the server group. The zone is
+          the SCROLLER (a short window scrolls the rail rather than pushing
+          API/Settings off the floor), and it is not itself the Views group:
+          a group is what a screen reader announces as one set, so the server
+          group nested inside it would be read out as side-panel views. Two
+          peers, one above the other, in one scrolling column (nocx-zs789). */}
+      <div class="activity-bar-zone activity-bar-top">
+        <div
+          class="activity-bar-zone activity-bar-views"
+          role="group"
+          aria-label={t('sidebar.views', 'Views')}
+        >
+          <For each={props.views}>
+            {(view) => {
+              const status = () => view.status?.() ?? null
+              const count = () => status()?.count ?? 0
+              const progress = () => status()?.progress ?? null
+              /* The name carries the count, because somebody who reaches this
                button with the keyboard cannot see the badge. */
-            const kind = () => status()?.kind ?? 'running'
-            const label = () =>
-              count() === 0
-                ? view.title()
-                : `${view.title()} — ${tPlural(
-                    COUNT_WORD[kind()].key,
-                    count(),
-                    COUNT_WORD[kind()].english,
-                  )}`
-            return (
-              <IconButton
-                size="lg"
-                selected={
-                  view.id === props.state.sidebar.activeViewId && !props.state.sidebar.collapsed
-                }
-                data-view={view.id}
-                title={label()}
-                ariaLabel={label()}
-                tabIndex={view.id === tabbableId() ? 0 : -1}
-                railIndicator={true}
-                onClick={() => handleViewClick(view)}
-              >
-                <view.icon />
-                {/* Inside the button, not beside it: the button is the
+              const kind = () => status()?.kind ?? 'running'
+              const label = () =>
+                count() === 0
+                  ? view.title()
+                  : `${view.title()} — ${tPlural(
+                      COUNT_WORD[kind()].key,
+                      count(),
+                      COUNT_WORD[kind()].english,
+                    )}`
+              return (
+                <IconButton
+                  size="lg"
+                  selected={
+                    view.id === props.state.sidebar.activeViewId && !props.state.sidebar.collapsed
+                  }
+                  data-view={view.id}
+                  title={label()}
+                  ariaLabel={label()}
+                  tabIndex={view.id === tabbableId() ? 0 : -1}
+                  railIndicator={true}
+                  onClick={() => handleViewClick(view)}
+                >
+                  <view.icon />
+                  {/* Inside the button, not beside it: the button is the
                     positioning context and the only toolbar stop, so a mark
                     drawn on it cannot become a second thing to tab to. Both
                     are pointer-events:none in CSS — the whole button is one
                     target. */}
-                <Show when={count() > 0}>
-                  <span class="activity-bar-badge" data-view-badge={view.id}>
-                    <Badge tone="info" variant="solid">
-                      {count() > 99 ? '99+' : String(count())}
-                    </Badge>
-                  </span>
-                </Show>
-                {/* The guard is on PRESENCE and not on truthiness: zero is a
+                  <Show when={count() > 0}>
+                    <span class="activity-bar-badge" data-view-badge={view.id}>
+                      <Badge tone="info" variant="solid">
+                        {count() > 99 ? '99+' : String(count())}
+                      </Badge>
+                    </span>
+                  </Show>
+                  {/* The guard is on PRESENCE and not on truthiness: zero is a
                     real fraction, and `when={progress()}` would hide the bar
                     for a transfer that has not moved a byte yet. */}
-                <Show when={progress() !== null}>
-                  <span class="activity-bar-progress" data-view-progress={view.id}>
-                    {/* Non-null inside this branch by the guard above, which
+                  <Show when={progress() !== null}>
+                    <span class="activity-bar-progress" data-view-progress={view.id}>
+                      {/* Non-null inside this branch by the guard above, which
                         is what the cast rests on. Deliberately not
                         `progress() ?? 0`: a default painted at the render
                         site is a fraction the view never produced and cannot
                         see. */}
-                    <ProgressBar
-                      value={progress() as number}
-                      ariaLabel={view.title() + ' ' + t('ops.progress.aria', 'progress')}
-                    />
-                  </span>
-                </Show>
-              </IconButton>
-            )
-          }}
-        </For>
+                      <ProgressBar
+                        value={progress() as number}
+                        ariaLabel={view.title() + ' ' + t('ops.progress.aria', 'progress')}
+                      />
+                    </span>
+                  </Show>
+                </IconButton>
+              )
+            }}
+          </For>
+        </div>
+        {/* The server group is the LAST thing in the top zone: below the
+            side-panel views and above the spacer, so API/Settings keep the
+            floor whatever the rail holds (nocx-zs789). It is inside the
+            toolbar's zone, so the roving tabindex walk reaches its buttons
+            with the arrow keys like any other rail control. */}
+        <Show when={props.server}>{(server) => <Dynamic component={server()} />}</Show>
       </div>
 
       {/* Spacer pushes bottom zone to the bottom */}
@@ -760,6 +790,9 @@ function SidebarSolid(props: SidebarSolidProps) {
  *                           renders the kit ResizeHandle and drags resize
  *                           #sidebar.
  * @param indicator          the one optional status beside Settings.
+ * @param server             the activity bar's server group (nocx-zs789), a
+ *                           component the composition root supplies. Absent
+ *                           is a build with no server group at all.
  */
 export function mountSidebar(
   bar: HTMLElement,
@@ -771,6 +804,7 @@ export function mountSidebar(
   getActiveOrigin?: () => ActiveOrigin | null,
   resize?: SidebarWidthController,
   indicator?: SidebarIndicator,
+  server?: Component,
 ): SidebarHandle {
   const activePortsPaneId = getActivePortsPaneId ?? (() => null)
   const activeOrigin = getActiveOrigin ?? (() => null)
@@ -855,6 +889,7 @@ export function mountSidebar(
         views={views}
         actions={actions}
         indicator={indicator}
+        server={server}
         persistence={persistence ?? null}
         state={state}
         storeActions={storeActions}

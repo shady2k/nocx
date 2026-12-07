@@ -263,6 +263,7 @@ was left alone.
 | tjxv83z6 | 2026-12-05 | [A sudo password travels one host-owned ticket and the boundary is the UID](tjxv83z6-a-sudo-password-travels-one-host-owned-ticket-and-the-boundary-is-the-uid.md) | Accepted (owner decision 2026-12-04, `nocx-dks7q`, ALX-2839/ALX-2878; option B, S9 accepted) |
 | fxjk42zw | 2026-12-06 | [Recover the binding of a surviving SSH shell](fxjk42zw-recover-the-binding-of-a-surviving-ssh-shell.md) | Proposed (`nocx-9nn0s`, ALX-2981, protocol 72 → 73) |
 | fn39pxmz | 2026-12-06 | [A nightly publishes the release notes of the version it carries](fn39pxmz-a-nightly-publishes-the-release-notes-of-its-version.md) | Accepted (team-lead decision, 2026-12-06, `ALX-3022`; `nocx-nr71z`, found while releasing `v0.9.4`; supersedes in part ADR-0097 — the notes of the version being published are a publishable change) |
+| xb6w0sjt | 2026-12-07 | [A nightly with no future release publishes nothing rather than failing](xb6w0sjt-a-nightly-with-no-future-release-publishes-nothing.md) | Proposed (`nocx-267w4`, ALX-3066; found releasing `v0.9.6`) |
 
 ## Adding one
 

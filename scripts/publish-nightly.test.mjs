@@ -449,11 +449,62 @@ test('a release strictly newer than the patch milestone fails, it is not a no-op
       tag,
     )
   }
-  // The exact target stays the no-op even beside a newer line's tag.
+  // The exact target stays the no-op even beside an older line's tag.
   assert.throws(
     () => nextVersion(['v0.9.1', 'v0.8.9'], PATCH_MILESTONE, MILESTONES),
     /already released/,
   )
+})
+
+// THE WHOLE TAG LIST IS READ BEFORE THE ANSWER (ALX-3082). `git tag --list
+// --merged` is lexicographic, not ordered by version, so the milestone's own
+// release sits in it beside everything published after it. Answering the exact
+// match on sight swallowed the newer release behind it — measured on `main`
+// after v0.9.6, where `v0.9.1` precedes `v0.9.2` in the same list.
+test('a newer release behind the milestone own tag is not masked by it', () => {
+  const lists = [
+    ['v0.9.0', 'v0.9.1', 'v0.9.2'],
+    ['v0.9.1', 'v0.9.10'],
+    ['v0.9.1', 'v0.10.0'],
+    ['v0.9.1', 'v1.0.0'],
+    // The newer release does not have to come after it either.
+    ['v1.0.0', 'v0.9.1'],
+  ]
+  for (const tags of lists) {
+    assert.throws(
+      () => nextVersion(tags, PATCH_MILESTONE, MILESTONES),
+      /newer than the open patch milestone/,
+      tags.join(','),
+    )
+    // And `prepare` answers the same way rather than a green no-op: nothing
+    // about the defect is administrative.
+    assert.throws(
+      () =>
+        prepare({
+          sha: 'a'.repeat(40),
+          previous: 'b'.repeat(40),
+          previousVersion: '0.9.1',
+          files: ['main.go'],
+          tags,
+          milestone: PATCH_MILESTONE,
+          milestoneLabels: MILESTONES,
+        }),
+      /newer than the open patch milestone/,
+      tags.join(','),
+    )
+  }
+  // Only the exact target, and nothing above it, is the no-op.
+  const idle = prepare({
+    sha: 'a'.repeat(40),
+    previous: 'b'.repeat(40),
+    previousVersion: '0.9.1',
+    files: ['main.go'],
+    tags: ['v0.9.0', 'v0.9.1'],
+    milestone: PATCH_MILESTONE,
+    milestoneLabels: MILESTONES,
+  })
+  assert.equal(idle.moved, false)
+  assert.match(idle.reason, /already released/)
 })
 
 test('the window between a release and the next milestone is a no-op, not a red job', () => {
@@ -493,6 +544,47 @@ test('the window between a release and the next milestone is a no-op, not a red 
     () => prepare({ ...base, milestone: 'v0-8', tags: ['v0.9.0'] }),
     /newer than the open milestone/,
   )
+})
+
+// A NO-OP STILL MAY NOT MOVE THE CHANNEL BACKWARDS (ALX-3082). The patch
+// milestone no-op named no version, so `prepare` accepted a `currentMilestone`
+// rolled back onto an already-released patch even when a newer nightly was
+// already published. The milestone names its release whether or not there is
+// anything to build, so the same floor applies to it.
+test('a no-op that would move the channel backwards fails, it does not publish nothing', () => {
+  const labels = [...MILESTONES, 'v0-9-6']
+  const base = {
+    sha: 'a'.repeat(40),
+    previous: 'b'.repeat(40),
+    files: ['main.go'],
+    milestoneLabels: labels,
+  }
+  // v0.9.6 is out and a 0.10 nightly was already published, then the milestone
+  // was rolled back to v0-9-6 by mistake: 0.9.6 is below what is installed.
+  assert.throws(
+    () =>
+      prepare({
+        ...base,
+        previousVersion: '0.10.0',
+        tags: ['v0.9.5', 'v0.9.6'],
+        milestone: 'v0-9-6',
+      }),
+    /cannot move the channel backwards/,
+  )
+  // The same rollback without a published successor is the ordinary window.
+  const idle = prepare({
+    ...base,
+    previousVersion: '0.9.6',
+    tags: ['v0.9.5', 'v0.9.6'],
+    milestone: 'v0-9-6',
+  })
+  assert.equal(idle.moved, false)
+  assert.match(idle.reason, /already released/)
+  // An absent milestone names no version, so there is nothing to compare: the
+  // channel floor is the version branch's business and this stays a no-op.
+  const absent = prepare({ ...base, previousVersion: '0.10.0', tags: [], milestone: '' })
+  assert.equal(absent.moved, false)
+  assert.match(absent.reason, /no open milestone/)
 })
 
 test('a patch milestone is registered like any other, and its parts are exact', () => {
@@ -536,6 +628,29 @@ test('a missing open milestone is a no-op and a malformed one fails', () => {
       /is not a version label/,
       JSON.stringify(milestone),
     )
+  // `prepare` does not turn them into a no-op either: the whole point of the
+  // distinction is that a malformed config keeps the job red (ALX-3082).
+  for (const milestone of [123, 0, true, false, {}, [], ['v0-9']]) {
+    let thrown = null
+    assert.throws(
+      () =>
+        prepare({
+          sha: 'a'.repeat(40),
+          previous: 'b'.repeat(40),
+          previousVersion: '0.8.1',
+          files: ['main.go'],
+          tags: ['v0.8.0'],
+          milestone,
+          milestoneLabels: MILESTONES,
+        }),
+      (error) => {
+        thrown = error
+        return /is not a version label/.test(error.message)
+      },
+      JSON.stringify(milestone),
+    )
+    assert.equal(thrown.name, 'Error', `${JSON.stringify(milestone)} must not be a no-op`)
+  }
   for (const milestone of [
     'busy-terminal',
     'v0-8-03',
@@ -1158,6 +1273,14 @@ test('the nightly workflow reads the open milestone, its reachable tags, and no 
   assert.match(workflow, /previousVersion = prev\.version/)
   assert.match(workflow, /fetch-tags: true/)
   assert.doesNotMatch(workflow, /readFileSync\('VERSION'/)
+  // A dry run exercises the build path, but only for a plan that named a
+  // version: forcing `moved` out of an empty version hands `release-build.yml`
+  // a release called nothing (ALX-3080, ALX-3082).
+  assert.match(
+    workflow,
+    /if \(process\.env\.DRY_RUN === 'true' && plan\.version\) plan\.moved = true;/,
+  )
+  assert.doesNotMatch(workflow, /if \(process\.env\.DRY_RUN === 'true'\) plan\.moved = true;/)
   // Nightly and promotion must not run at the same time: both are in one
   // concurrency group that queues rather than cancels.
   assert.match(workflow, /concurrency:\s*\n\s*group: nocx-release/)

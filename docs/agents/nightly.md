@@ -87,6 +87,10 @@ milestone at all, and an open patch milestone whose own release is already
 published. A promotion and the opening of the next milestone are two acts, so
 the window between them belongs to the release process, not to a broken tree
 ([ADR-xb6w0sjt](../decisions/xb6w0sjt-a-nightly-with-no-future-release-publishes-nothing.md)).
+The no-op is still refused when it would move the channel backwards: a
+`currentMilestone` rolled back onto an already-released patch milestone names
+that release, and publishing below the last nightly is the same defect there as
+in the version branch.
 Absent is the only shape of "no open milestone": a `currentMilestone` that is
 present but not a string is a broken config, not an absent milestone.
 The nightly still fails rather than guessing when the open milestone is

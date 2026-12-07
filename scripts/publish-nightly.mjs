@@ -19,15 +19,22 @@ const fail = (message) => {
  * state a promotion leaves behind). Both are administrative states the release
  * process itself creates, not a broken tree, so `prepare` answers "nothing to
  * publish" instead of failing the scheduled Nightly (nocx-267w4, ADR-xb6w0sjt).
+ * The version the milestone named travels with the invocation, so `prepare` can
+ * still hold the channel backwards guard over a no-op (ALX-3082).
  * Everything
  * else this module refuses — an unreadable label, a label the gate does not
  * register, a release newer than the open line, a channel that would move
  * backwards — still throws as before.
  */
 export class NoReleaseToBuild extends Error {
-  constructor(message) {
+  /**
+   * `version` is the release the milestone named, `null` when the milestone
+   * itself is absent and therefore names none.
+   */
+  constructor(message, version = null) {
     super(message)
     this.name = 'NoReleaseToBuild'
+    this.version = version
   }
 }
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
@@ -394,23 +401,34 @@ export function nextVersion(tags, milestone, milestoneLabels) {
   }
   if (target !== null) {
     const version = `${major}.${minor}.${target}`
+    // THE WHOLE TAG LIST IS READ BEFORE ANY ANSWER (ALX-3082). A tag list is
+    // lexicographic, not ordered by version, and the milestone's own release
+    // sits in it beside everything published after it: `git tag --list
+    // --merged` on the day after v0.9.1 returns ['v0.9.0','v0.9.1','v0.9.2']
+    // once v0.9.2 shipped. Answering the exact match on sight swallowed the
+    // strictly newer release behind it and turned a rolled-back
+    // `currentMilestone` into a green no-op.
+    let released = null
     for (const { name, parts } of stable) {
-      // The milestone's own release, exactly: the administrative window a
-      // promotion leaves behind, and `prepare` answers it as nothing to publish.
-      if (parts[0] === major && parts[1] === minor && parts[2] === target)
-        throw new NoReleaseToBuild(
-          `release tag ${name} shows patch milestone ${milestone} is already released: a patch milestone names its own release ${version}, so a milestone at or below a reachable release has no version to publish`,
-        )
-      // A release the milestone has already passed is not that window: the
-      // channel is ahead of the label, so no nightly of it can ever be promoted.
       const newer =
         parts[0] > major ||
         (parts[0] === major && (parts[1] > minor || (parts[1] === minor && parts[2] > target)))
+      // A release the milestone has already passed is not the administrative
+      // window: the channel is ahead of the label, so no nightly of it can
+      // ever be promoted. This is a defect in the config and wins over it.
       if (newer)
         fail(
           `release tag ${name} is newer than the open patch milestone ${milestone}: a nightly of that milestone cannot name a lower version`,
         )
+      // The milestone's own release, exactly: the administrative window a
+      // promotion leaves behind, and `prepare` answers it as nothing to publish.
+      if (parts[0] === major && parts[1] === minor && parts[2] === target) released = name
     }
+    if (released !== null)
+      throw new NoReleaseToBuild(
+        `release tag ${released} shows patch milestone ${milestone} is already released: a patch milestone names its own release ${version}, so once that release is published the milestone has no version to build`,
+        version,
+      )
     return version
   }
   let patch = null
@@ -454,6 +472,19 @@ export function prepare({
     // publishes nothing; the misconfigurations below are NOT caught here and
     // keep failing the job.
     if (!(error instanceof NoReleaseToBuild)) throw error
+    // A no-op is still refused when it would move the channel backwards
+    // (ALX-3082): a `currentMilestone` rolled back onto an already-released
+    // patch milestone names that release, and publishing below what a person
+    // has installed is the same defect here as it is in the version branch.
+    // An absent milestone names no version at all, so there is nothing to
+    // compare and nothing to publish below.
+    if (error.version !== null && previousVersion !== null) {
+      versionParts(previousVersion, 'previous nightly version')
+      if (compareVersions(error.version, previousVersion) < 0)
+        fail(
+          `nightly version ${error.version} is lower than the last published nightly ${previousVersion}: a nightly cannot move the channel backwards`,
+        )
+    }
     return {
       moved: false,
       sha,

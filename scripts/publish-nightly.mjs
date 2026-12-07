@@ -18,7 +18,8 @@ const fail = (message) => {
  * milestones), or the patch milestone's own release is already published (the
  * state a promotion leaves behind). Both are administrative states the release
  * process itself creates, not a broken tree, so `prepare` answers "nothing to
- * publish" instead of failing the scheduled Nightly (nocx-267w4). Everything
+ * publish" instead of failing the scheduled Nightly (nocx-267w4, ADR-xb6w0sjt).
+ * Everything
  * else this module refuses — an unreadable label, a label the gate does not
  * register, a release newer than the open line, a channel that would move
  * backwards — still throws as before.

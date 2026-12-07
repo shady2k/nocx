@@ -97,8 +97,13 @@
       },
     ]
 
+    const selected = (config.only || '')
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean)
     const root = document.getElementById('frames')
     for (const variant of variants) {
+      if (selected.length && !selected.includes(variant.id)) continue
       const record = { ...variant, loaded: 0 }
       frames.push(record)
       const url =

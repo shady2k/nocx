@@ -86,6 +86,7 @@ func main() {
 	out := flag.String("out", "", "write the JSON report here as well as to stdout")
 	timeout := flag.Duration("timeout", 90*time.Second, "give up after this long")
 	verbose := flag.Bool("verbose", false, "log the asset server and the window's events")
+	only := flag.String("only", "", "frame only these variant ids, comma separated (default: all)")
 	framebust := flag.Bool("framebust", true, "let the framed page try to navigate this window away (it kills the run when accepted)")
 	flag.Parse()
 
@@ -120,7 +121,7 @@ func main() {
 		result.PanelCSP["other-host"] = cspOther
 	}
 
-	config := fmt.Sprintf(`{"childSameHost":%q,"childOtherHost":%q,"rpc":%q,"framebust":%t}`, childSame, childOther, rpcURL, *framebust)
+	config := fmt.Sprintf(`{"childSameHost":%q,"childOtherHost":%q,"rpc":%q,"framebust":%t,"only":%q}`, childSame, childOther, rpcURL, *framebust, *only)
 
 	parentOrigin := ""
 	parentCSP := parentCSPFor(rpcURL, childSame, childOther)

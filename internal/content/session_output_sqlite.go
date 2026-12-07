@@ -32,22 +32,16 @@ package content
 // it could not classify: the alternative is a cursor it dare not advance,
 // which is the stall this whole feature exists to remove.
 //
-// ── Two kinds of hole, and only one of them is derivable ─────────────────
+// ── Two kinds of hole, kept in stream order ───────────────────────────────
 //
-// A cap eviction is DERIVED from the chunks that are actually there, so it
-// can never drift from them — that has always been true here and still is.
-// A skipped range cannot be derived from anything: the chunk layout of "the
-// cap took these" and "nobody was ever here to offer these" is identical, so
-// the difference lives only in what was recorded at the time (nocx-k6p18.2).
-//
-// So the `gaps` column carries BOTH and is read back as well as written: the
-// entries whose reason is not `cap` are facts nothing can recompute and are
-// carried forward, the cap's own hole is re-derived from the chunks on every
-// write, and the two are merged into one non-overlapping list. Where a cap
-// eviction later spans a skipped range, the skip wins that sub-range and the
-// cap keeps the rest — bytes the store never ingested cannot have been
-// evicted from it, and a single span carrying one reason for both would be
-// the false statement the whole bead exists to remove.
+// The gap list is exactly the complement of the retained chunks in the
+// recording's interval. Skip extends the interval with a reasoned hole;
+// Append extends it with contiguous bytes and adds only the ranges it
+// actually evicts. Neither operation can fill a previously committed hole.
+// Chunk changes and gap metadata commit together, so the list stays exact
+// from the creation of the recording until it is removed. In particular, a
+// skip between two evicted chunks keeps its own reason: those bytes were
+// never here to evict.
 
 import (
 	"context"
@@ -192,14 +186,12 @@ func (s *sqliteContent) skipSessionOutput(ctx context.Context, sessionID string,
 			ErrSessionOutputDiscontinuous, sessionID, row.next, at)
 	}
 
-	recorded, err := sessionOutputRecordedGaps(row.gaps)
+	gaps, err := decodeSessionOutputGaps(row.gaps)
 	if err != nil {
 		return SessionOutputResult{}, err
 	}
-	recorded = append(recorded, Gap{Start: row.next, End: at, Reason: reason})
-	row.next = at
-
-	gaps, truncated, err := sessionOutputGaps(ctx, tx, sessionID, row, recorded)
+	gaps = appendSessionOutputGap(gaps, Gap{Start: row.next, End: at, Reason: reason})
+	encoded, truncated, err := encodeSessionOutputGaps(gaps)
 	if err != nil {
 		return SessionOutputResult{}, err
 	}
@@ -207,7 +199,7 @@ func (s *sqliteContent) skipSessionOutput(ctx context.Context, sessionID string,
 		`UPDATE session_output
 		    SET next_offset = ?, truncated = ?, gaps = ?, updated_at = ?
 		  WHERE session_id = ?`,
-		row.next, truncated, gaps, now, sessionID); updateErr != nil {
+		at, truncated, encoded, now, sessionID); updateErr != nil {
 		return SessionOutputResult{}, fmt.Errorf("content: session output: record a skipped range: %w", updateErr)
 	}
 	if commitErr := txEnd.commit(); commitErr != nil {
@@ -220,14 +212,11 @@ func (s *sqliteContent) skipSessionOutput(ctx context.Context, sessionID string,
 
 // sessionOutputRow is the recording's own row, read at the top of an append.
 type sessionOutputRow struct {
-	first   int64
-	next    int64
-	byteLen int64
-	headEnd int64
-	// gaps is the row's stored gap list, carried in because half of it —
-	// every entry whose reason is not `cap` — cannot be recomputed from the
-	// chunks and must survive the next write.
-	gaps string
+	next      int64
+	byteLen   int64
+	headEnd   int64
+	gaps      string
+	truncated sql.NullString
 }
 
 // appendSessionOutput runs ON the writer goroutine (see run's contract) and
@@ -281,27 +270,27 @@ func (s *sqliteContent) appendSessionOutput(ctx context.Context, in SessionOutpu
 	row.byteLen += int64(len(in.Body))
 	row.next = end
 
-	dropped, err := evictSessionOutput(ctx, tx, in.SessionID, &row, capBytes)
+	dropped, evicted, err := evictSessionOutput(ctx, tx, in.SessionID, &row, capBytes)
 	if err != nil {
 		return SessionOutputResult{}, err
 	}
-
-	// The ranges nobody recorded are carried forward: an append cannot
-	// recompute them and cannot invalidate them either, since a skipped
-	// range lies behind the cursor and nothing will ever be written into it.
-	recorded, err := sessionOutputRecordedGaps(row.gaps)
-	if err != nil {
-		return SessionOutputResult{}, err
-	}
-	gaps, truncated, err := sessionOutputGaps(ctx, tx, in.SessionID, row, recorded)
-	if err != nil {
-		return SessionOutputResult{}, err
+	if len(evicted) != 0 {
+		gaps, err := decodeSessionOutputGaps(row.gaps)
+		if err != nil {
+			return SessionOutputResult{}, err
+		}
+		encoded, truncated, err := encodeSessionOutputGaps(mergeSessionOutputGaps(gaps, evicted))
+		if err != nil {
+			return SessionOutputResult{}, err
+		}
+		row.gaps = encoded
+		row.truncated = truncated
 	}
 	if _, updateErr := tx.ExecContext(ctx,
 		`UPDATE session_output
 		    SET next_offset = ?, byte_len = ?, truncated = ?, gaps = ?, updated_at = ?
 		  WHERE session_id = ?`,
-		row.next, row.byteLen, truncated, gaps, now, in.SessionID); updateErr != nil {
+		row.next, row.byteLen, row.truncated, row.gaps, now, in.SessionID); updateErr != nil {
 		return SessionOutputResult{}, fmt.Errorf("content: session output: update recording: %w", updateErr)
 	}
 	if commitErr := txEnd.commit(); commitErr != nil {
@@ -323,20 +312,20 @@ func (s *sqliteContent) appendSessionOutput(ctx context.Context, in SessionOutpu
 func loadOrCreateSessionOutput(ctx context.Context, tx *sql.Tx, sessionID string, first, headStart, capBytes, now int64) (sessionOutputRow, error) {
 	var row sessionOutputRow
 	err := tx.QueryRowContext(ctx,
-		`SELECT first_offset, next_offset, byte_len, head_end, gaps FROM session_output WHERE session_id = ?`,
-		sessionID).Scan(&row.first, &row.next, &row.byteLen, &row.headEnd, &row.gaps)
+		`SELECT next_offset, byte_len, head_end, gaps, truncated FROM session_output WHERE session_id = ?`,
+		sessionID).Scan(&row.next, &row.byteLen, &row.headEnd, &row.gaps, &row.truncated)
 	if err == nil {
 		return row, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return row, fmt.Errorf("content: session output: read recording: %w", err)
 	}
-	row = sessionOutputRow{first: first, next: first, headEnd: headStart + capBytes/2, gaps: "[]"}
+	row = sessionOutputRow{next: first, headEnd: headStart + capBytes/2, gaps: "[]"}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO session_output
 		    (session_id, first_offset, next_offset, byte_len, head_end, truncated, gaps, started_at, updated_at)
 		 VALUES (?, ?, ?, 0, ?, NULL, '[]', ?, ?)`,
-		sessionID, row.first, row.next, row.headEnd, now, now); err != nil {
+		sessionID, first, row.next, row.headEnd, now, now); err != nil {
 		return row, fmt.Errorf("content: session output: open recording: %w", err)
 	}
 	return row, nil
@@ -372,210 +361,90 @@ func insertSessionOutputChunks(ctx context.Context, tx *sql.Tx, sessionID string
 	return nil
 }
 
-// evictSessionOutput drops the oldest droppable chunks until the recording
-// fits its cap, and returns what that cost. It stops when only head chunks
-// are left: the head is half the cap, so a recording of the head alone is
-// always inside it, and a store that took the head to satisfy a bound would
-// have thrown away the invocation to keep a progress bar.
-func evictSessionOutput(ctx context.Context, tx *sql.Tx, sessionID string, row *sessionOutputRow, capBytes int64) (int64, error) {
+// evictSessionOutput drops the oldest droppable chunks and returns their
+// exact ranges. The primary-key seek starts at the fixed head boundary:
+// insertion splits at headEnd, so every earlier chunk is protected and every
+// chunk at or beyond it is droppable, even after the cap changes.
+func evictSessionOutput(ctx context.Context, tx *sql.Tx, sessionID string, row *sessionOutputRow, capBytes int64) (int64, []Gap, error) {
 	var dropped int64
+	var evicted []Gap
 	for row.byteLen > capBytes {
 		var at, n int64
 		err := tx.QueryRowContext(ctx,
 			`SELECT byte_offset, length(body) FROM session_output_chunks
-			  WHERE session_id = ? AND head = 0 ORDER BY byte_offset LIMIT 1`,
-			sessionID).Scan(&at, &n)
+			  WHERE session_id = ? AND byte_offset >= ? ORDER BY byte_offset LIMIT 1`,
+			sessionID, row.headEnd).Scan(&at, &n)
 		if errors.Is(err, sql.ErrNoRows) {
-			return dropped, nil
+			break
 		}
 		if err != nil {
-			return dropped, fmt.Errorf("content: session output: find the oldest chunk: %w", err)
+			return 0, nil, fmt.Errorf("content: session output: find the oldest chunk: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM session_output_chunks WHERE session_id = ? AND byte_offset = ?`,
 			sessionID, at); err != nil {
-			return dropped, fmt.Errorf("content: session output: drop the oldest chunk: %w", err)
+			return 0, nil, fmt.Errorf("content: session output: drop the oldest chunk: %w", err)
 		}
 		row.byteLen -= n
 		dropped += n
+		evicted = appendSessionOutputGap(evicted, Gap{Start: at, End: at + n, Reason: GapReasonCap})
 	}
-	return dropped, nil
+	return dropped, evicted, nil
 }
 
-// sessionOutputSpan is one half-open byte range [start,end) of the stream.
-type sessionOutputSpan struct {
-	start int64
-	end   int64
-}
-
-// sessionOutputRecordedGaps returns the gaps a row carries that nothing can
-// recompute: the ranges nobody was there to offer. Everything reasoned `cap`
-// is dropped, because the chunks say where the cap's hole is and a stored
-// copy could only ever drift from them.
-func sessionOutputRecordedGaps(encoded string) ([]Gap, error) {
-	if encoded == "" || encoded == "[]" {
+func decodeSessionOutputGaps(encoded string) ([]Gap, error) {
+	if encoded == "[]" {
 		return nil, nil
 	}
-	var all []Gap
-	if err := json.Unmarshal([]byte(encoded), &all); err != nil {
+	var gaps []Gap
+	if err := json.Unmarshal([]byte(encoded), &gaps); err != nil {
 		return nil, fmt.Errorf("content: session output: decode gaps: %w", err)
 	}
-	out := all[:0]
-	for _, g := range all {
-		if g.Reason != GapReasonCap && g.End > g.Start {
-			out = append(out, g)
-		}
-	}
-	return out, nil
+	return gaps, nil
 }
 
-// sessionOutputHoles derives every range inside [first,next) that the
-// recording does not hold, from the chunks that are actually there. Derived,
-// so it cannot drift from them — which is the property that made the old
-// two-aggregate version right and the reason this one replaces it rather
-// than sitting beside it: that version assumed the chunks were contiguous
-// apart from ONE evicted middle, and a skipped range breaks that assumption
-// (head chunks either side of a skip make MAX(head end) jump straight over
-// it, and the hole disappeared).
-//
-// Three sources of a hole, and the middle one is the only one SQLite has to
-// work for: before the first chunk, between two chunks, and after the last.
-func sessionOutputHoles(ctx context.Context, tx *sql.Tx, sessionID string, row sessionOutputRow) ([]sessionOutputSpan, error) {
-	var firstChunk, lastEnd sql.NullInt64
-	if err := tx.QueryRowContext(ctx,
-		`SELECT MIN(byte_offset), MAX(byte_offset + length(body))
-		   FROM session_output_chunks WHERE session_id = ?`, sessionID).
-		Scan(&firstChunk, &lastEnd); err != nil {
-		return nil, fmt.Errorf("content: session output: measure the recording: %w", err)
+func appendSessionOutputGap(gaps []Gap, next Gap) []Gap {
+	if n := len(gaps); n > 0 && gaps[n-1].End == next.Start && gaps[n-1].Reason == next.Reason {
+		gaps[n-1].End = next.End
+		return gaps
 	}
-	if !firstChunk.Valid {
-		// Nothing kept at all. Everything produced is a hole, and a
-		// recording that has produced nothing has no hole either.
-		if row.next > row.first {
-			return []sessionOutputSpan{{start: row.first, end: row.next}}, nil
-		}
-		return nil, nil
-	}
-
-	var holes []sessionOutputSpan
-	if firstChunk.Int64 > row.first {
-		holes = append(holes, sessionOutputSpan{start: row.first, end: firstChunk.Int64})
-	}
-	// LAG rather than reading every chunk row back: the answer is the few
-	// boundaries where one chunk does not touch the next, and at the largest
-	// cap the user can set that would be five hundred rows crossing the
-	// driver on every append to find them.
-	rows, err := tx.QueryContext(ctx,
-		`SELECT prev_end, byte_offset FROM (
-		     SELECT byte_offset,
-		            LAG(byte_offset + length(body)) OVER (ORDER BY byte_offset) AS prev_end
-		       FROM session_output_chunks WHERE session_id = ?
-		   )
-		  WHERE prev_end IS NOT NULL AND byte_offset > prev_end
-		  ORDER BY byte_offset`, sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("content: session output: find the holes: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var span sessionOutputSpan
-		if err := rows.Scan(&span.start, &span.end); err != nil {
-			return nil, fmt.Errorf("content: session output: scan a hole: %w", err)
-		}
-		holes = append(holes, span)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("content: session output: find the holes: %w", err)
-	}
-
-	if row.next > lastEnd.Int64 {
-		holes = append(holes, sessionOutputSpan{start: lastEnd.Int64, end: row.next})
-	}
-	return holes, nil
+	return append(gaps, next)
 }
 
-// attributeSessionOutputGaps names every hole. A range the store was told
-// about is that range's reason; everything else in a hole is the cap, which
-// is the only other thing that can take bytes out of a recording.
-//
-// A recorded range always lies wholly inside a hole — the store cannot hold
-// bytes it was told it never received — so this only ever SPLITS a hole, and
-// the cap keeps whatever is left either side. That is the honest reading of
-// an eviction that later spans a skipped range: the cap took what it had, and
-// it never had the rest.
-//
-// `recorded` must be in stream order and non-overlapping, which is what
-// coalescing below preserves from one write to the next.
-func attributeSessionOutputGaps(holes []sessionOutputSpan, recorded []Gap) []Gap {
-	var out []Gap
-	for _, hole := range holes {
-		cursor := hole.start
-		for _, g := range recorded {
-			if g.End <= cursor || g.Start >= hole.end {
-				continue
-			}
-			start, end := g.Start, g.End
-			if start < cursor {
-				start = cursor
-			}
-			if end > hole.end {
-				end = hole.end
-			}
-			if start > cursor {
-				out = append(out, Gap{Start: cursor, End: start, Reason: GapReasonCap})
-			}
-			out = append(out, Gap{Start: start, End: end, Reason: g.Reason})
-			cursor = end
-		}
-		if cursor < hole.end {
-			out = append(out, Gap{Start: cursor, End: hole.end, Reason: GapReasonCap})
-		}
+// Existing gaps and this transaction's removed chunks are each ordered and
+// cannot overlap: the store did not hold any bytes in the existing gaps.
+func mergeSessionOutputGaps(gaps, evicted []Gap) []Gap {
+	if len(gaps) == 0 {
+		return evicted
 	}
-	// Adjacent ranges with the SAME reason are one range. Two skips with
-	// nothing appended between them are one hole nobody recorded, and
-	// reporting them separately would make the stored list grow with every
-	// coordinator that came and went.
-	merged := out[:0]
-	for _, g := range out {
-		if n := len(merged); n > 0 && merged[n-1].End == g.Start && merged[n-1].Reason == g.Reason {
-			merged[n-1].End = g.End
-			continue
+	merged := make([]Gap, 0, len(gaps)+len(evicted))
+	for _, next := range evicted {
+		for len(gaps) > 0 && gaps[0].Start < next.Start {
+			merged = appendSessionOutputGap(merged, gaps[0])
+			gaps = gaps[1:]
 		}
-		merged = append(merged, g)
+		merged = appendSessionOutputGap(merged, next)
+	}
+	for _, gap := range gaps {
+		merged = appendSessionOutputGap(merged, gap)
 	}
 	return merged
 }
 
-// sessionOutputGaps is what goes into the row: the whole of what is missing,
-// in stream order, each range with the reason that is true of it, plus the
-// PRIMARY reason for the recording as a whole.
-//
-// The primary reason is `cap` whenever the bound evicted anything, because
-// that is the one a user can act on — the knob that dropped those bytes is
-// the knob that would have kept them — and `gap` for a recording holed only
-// by ranges nobody recorded, where no bound acted at all and saying `cap`
-// would name a setting that did nothing.
-func sessionOutputGaps(ctx context.Context, tx *sql.Tx, sessionID string, row sessionOutputRow, recorded []Gap) (string, *string, error) {
-	holes, err := sessionOutputHoles(ctx, tx, sessionID, row)
-	if err != nil {
-		return "", nil, err
-	}
-	gaps := attributeSessionOutputGaps(holes, recorded)
-	if len(gaps) == 0 {
-		return "[]", nil, nil
-	}
+func encodeSessionOutputGaps(gaps []Gap) (string, sql.NullString, error) {
 	body, err := json.Marshal(gaps)
 	if err != nil {
-		return "", nil, err
+		return "", sql.NullString{}, err
 	}
-	trunc := string(TruncGap)
-	for _, g := range gaps {
-		if g.Reason == GapReasonCap {
-			trunc = string(TruncCap)
+	// The cap takes precedence over a skip: it names the setting the user can change.
+	trunc := TruncGap
+	for _, gap := range gaps {
+		if gap.Reason == GapReasonCap {
+			trunc = TruncCap
 			break
 		}
 	}
-	return string(body), &trunc, nil
+	return string(body), sql.NullString{String: string(trunc), Valid: true}, nil
 }
 
 // Read returns everything kept for a session, adjacent chunks joined into

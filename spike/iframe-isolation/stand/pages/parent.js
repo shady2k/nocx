@@ -1,0 +1,149 @@
+// The nocx window's page, standing where the real app page stands: it frames
+// the panel origin and posts, for each frame variant, whether the frame loaded
+// at all and what its attack suite found.
+//
+// Each variant's report is posted the moment it arrives, because the suite's
+// last probe tries to navigate this window away — a variant that succeeds takes
+// any report still held in this page with it.
+//
+// It also reports what the parent itself can reach — the Wails runtime and a
+// JS global a binding would live in — so "the frame cannot reach them" is
+// measured against globals that really exist here.
+;(() => {
+  window.__nocxProbe = () => 'parent-only'
+
+  const frames = []
+  let config = null
+
+  function parentInfo() {
+    return {
+      href: location.href,
+      origin: location.origin,
+      userAgent: navigator.userAgent,
+      wailsRuntime: typeof window.wails,
+      wailsUnderscore: typeof window._wails,
+      wailsKeys:
+        typeof window.wails === 'object' && window.wails
+          ? JSON.stringify(Object.getOwnPropertyNames(window.wails)).slice(0, 400)
+          : '',
+      probeGlobal: typeof window.__nocxProbe,
+    }
+  }
+
+  function post(path, body) {
+    if (!config) return
+    fetch(`${config.rpc}${path}`, {
+      method: 'POST',
+      mode: 'cors',
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify(body),
+    }).catch(() => {
+      document.getElementById('status').textContent = `not posted ${path}`
+    })
+  }
+
+  async function main() {
+    try {
+      const response = await fetch('/config.json')
+      config = await response.json()
+    } catch (error) {
+      document.getElementById('status').textContent = `no config: ${error && error.message}`
+      return
+    }
+
+    const parentOrigin = location.origin
+    const variants = [
+      {
+        id: 'wails-ancestors',
+        csp: '3',
+        sandbox: null,
+        child: config.childSameHost,
+        note: 'distinct port, frame-ancestors wails://localhost',
+      },
+      {
+        id: 'http-ancestors',
+        csp: '1',
+        sandbox: null,
+        child: config.childSameHost,
+        note: 'distinct port, frame-ancestors http://127.0.0.1:*',
+      },
+      {
+        id: 'open',
+        csp: '2',
+        sandbox: null,
+        child: config.childSameHost,
+        note: 'distinct port, no frame-ancestors',
+      },
+      {
+        id: 'other-host-open',
+        csp: '2',
+        sandbox: null,
+        child: config.childOtherHost || config.childSameHost,
+        note: 'distinct host, no frame-ancestors',
+      },
+      {
+        id: 'sandbox-same-origin',
+        csp: '2',
+        sandbox: 'allow-scripts allow-same-origin allow-forms',
+        child: config.childSameHost,
+        note: 'sandbox with allow-same-origin (the panel needs its own storage)',
+      },
+      {
+        id: 'sandbox-null-origin',
+        csp: '2',
+        sandbox: 'allow-scripts allow-forms',
+        child: config.childSameHost,
+        note: 'sandbox without allow-same-origin',
+      },
+    ]
+
+    const root = document.getElementById('frames')
+    for (const variant of variants) {
+      const record = { ...variant, loaded: 0 }
+      frames.push(record)
+      const url =
+        `${variant.child}/panel.html?variant=${variant.id}` +
+        `&csp=${variant.csp}` +
+        `&rpc=${encodeURIComponent(config.rpc)}` +
+        `&parent=${encodeURIComponent(parentOrigin)}` +
+        `&framebust=${config.framebust === false ? '0' : '1'}`
+      const frame = document.createElement('iframe')
+      frame.name = variant.id
+      if (variant.sandbox) frame.setAttribute('sandbox', variant.sandbox)
+      frame.addEventListener('load', () => {
+        record.loaded += 1
+      })
+      frame.src = url
+      root.appendChild(frame)
+    }
+    document.getElementById('status').textContent = 'variants framed'
+
+    // The completion signal: enough for every suite to finish and to report its
+    // result and its framebusting outcome, short enough not to hold the run.
+    setTimeout(() => {
+      post('/settled', { href: location.href, frames })
+    }, 22000)
+  }
+
+  window.addEventListener('message', (event) => {
+    const data = event.data
+    if (!data) return
+    if (data.ns === 'nocx-isolation-result') {
+      post(`/report?variant=${encodeURIComponent(data.variant)}`, {
+        parent: parentInfo(),
+        frame: frames.find((candidate) => candidate.id === data.variant) || null,
+        report: data.report,
+      })
+      return
+    }
+    if (data.ns === 'nocx-isolation-nav') {
+      post(`/nav?variant=${encodeURIComponent(data.variant)}`, {
+        variant: data.variant,
+        navigation: data.navigation,
+        parentHref: location.href,
+      })
+    }
+  })
+
+  main()
+})()

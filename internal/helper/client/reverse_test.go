@@ -133,6 +133,56 @@ func TestAReverseRefusalKeepsItsCode(t *testing.T) {
 	}
 }
 
+func TestReverseRequestEndsWhenTheHelperStopsWaiting(t *testing.T) {
+	started := make(chan struct{})
+	stopped := make(chan struct{})
+	reverse := client.NewReverseRegistry()
+	reverse.Register("coordinator", "echo", func(ctx context.Context, _ json.RawMessage) (any, error) {
+		select {
+		case <-started:
+			return map[string]string{"answer": "connection still usable"}, nil
+		default:
+			close(started)
+			<-ctx.Done()
+			close(stopped)
+			return nil, ctx.Err()
+		}
+	})
+	c := dialReverseTest(t, reverse)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		result <- c.Call(ctx, "reverse-test", "ask", struct{}{}, nil)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reverse handler did not start")
+	}
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("first call = %v, want cancellation", err)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reverse handler kept waiting after the helper withdrew")
+	}
+
+	nextCtx, nextCancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer nextCancel()
+	var out struct {
+		Answer string `json:"answer"`
+	}
+	if err := c.Call(nextCtx, "reverse-test", "ask", struct{}{}, &out); err != nil {
+		t.Fatalf("second call: %v", err)
+	}
+	if out.Answer != "connection still usable" {
+		t.Fatal("the second call did not receive its own answer")
+	}
+}
+
 // TestAReverseRequestIsAnUnexpectedFrameNoLonger is the regression the client's
 // frame switch would otherwise reintroduce silently: an unhandled TypeRequest
 // was logged and DROPPED, and a drop is the one answer that always produces a

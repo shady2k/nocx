@@ -50,6 +50,11 @@ type Response struct {
 	Error  *Error          `json:"error,omitempty"`
 }
 
+// Cancel withdraws a request sent in the same direction as this frame.
+type Cancel struct {
+	ID uint64 `json:"id"`
+}
+
 // Error is the machine-readable half of a refusal. Details carries the
 // structured error when a code needs fields the message cannot round-trip
 // (the git service's ErrConflicted path); it is omitted when absent, so

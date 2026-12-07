@@ -62,8 +62,9 @@ type Host struct {
 	// to the coordinator (Ask, reverse.go), keyed by the ids it minted. It is
 	// the mirror of requests, which holds the cancels the CALLER may send for
 	// the requests this host is serving.
-	reverse    map[uint64]chan proto.Response
-	reverseSeq uint64
+	reverse       map[uint64]chan proto.Response
+	reverseSeq    uint64
+	reverseClosed bool
 
 	// panelWorked records that this connection has asked for work no spawn
 	// explains — a `git` or `fs` request, which is what a pane's panel does on
@@ -787,6 +788,7 @@ func ConnectionFrom(ctx context.Context) any { return ctx.Value(connKey{}) }
 // left alone and runs to completion — that is what Serve then waits for.
 func (h *Host) abandonCancellable() {
 	h.mu.Lock()
+	h.reverseClosed = true
 	pending := make([]*pendingRequest, 0, len(h.requests))
 	for _, entry := range h.requests {
 		pending = append(pending, entry)
@@ -832,9 +834,7 @@ func refusal(svc Service, err error) (string, json.RawMessage) {
 // act on, a no-op looks like success — and the operation runs to
 // completion. Everything else is cancelled.
 func (h *Host) cancel(payload []byte) {
-	var c struct {
-		ID uint64 `json:"id"`
-	}
+	var c proto.Cancel
 	if err := json.Unmarshal(payload, &c); err != nil {
 		h.log.Warn("malformed cancel", "err", err)
 		return

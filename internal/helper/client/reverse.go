@@ -118,15 +118,49 @@ func (c *Client) serveReverse(payload []byte) {
 		c.log.Warn("malformed reverse request", "err", err)
 		return
 	}
-	// Dial is the only constructor (launch.go) and it always mints the
-	// lifetime, so this is never nil: a Client exists only between Dial's first
-	// line and Close.
-	ctx := c.reverseCtx
-	go c.answerReverse(ctx, req)
+	// Register before yielding the reader. The next frame can be a cancel
+	// for this request even if the handler has not been scheduled.
+	c.mu.Lock()
+	if c.reverseStops[req.ID] != nil {
+		c.mu.Unlock()
+		return
+	}
+	ctx, stop := context.WithCancel(c.reverseCtx)
+	if c.reverseStops == nil {
+		c.reverseStops = make(map[uint64]context.CancelFunc)
+	}
+	c.reverseStops[req.ID] = stop
+	c.mu.Unlock()
+	go func() {
+		defer func() {
+			stop()
+			c.mu.Lock()
+			delete(c.reverseStops, req.ID)
+			c.mu.Unlock()
+		}()
+		c.answerReverse(ctx, req)
+	}()
+}
+
+func (c *Client) cancelReverseRequest(payload []byte) {
+	var cancel proto.Cancel
+	if err := json.Unmarshal(payload, &cancel); err != nil {
+		nocxlog.From(c.reverseCtx).Warn("malformed reverse cancel", "err", err)
+		return
+	}
+	c.mu.Lock()
+	stop := c.reverseStops[cancel.ID]
+	c.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
 }
 
 // answerReverse runs one reverse handler and answers it.
 func (c *Client) answerReverse(ctx context.Context, req proto.Request) {
+	if ctx.Err() != nil {
+		return
+	}
 	lg := nocxlog.NewSlogAdapter(c.log).WithContext(ctx).
 		With("id", req.ID, "corr", req.Corr, "op", req.Service+"."+req.Op)
 	lg.Info("reverse request", "service", req.Service, "op", req.Op, "corr", req.Corr) // D26
@@ -135,7 +169,7 @@ func (c *Client) answerReverse(ctx context.Context, req proto.Request) {
 	refuse := func(code, message string) {
 		lg.Warn("coordinator refused a reverse request", "code", code, "message", message)
 		resp.Error = &proto.Error{Code: code, Message: message}
-		c.writeReverse(resp)
+		c.writeReverse(ctx, resp)
 	}
 
 	handler, known := c.cfg.Reverse.lookup(req.Service, req.Op)
@@ -149,6 +183,9 @@ func (c *Client) answerReverse(ctx context.Context, req proto.Request) {
 	}
 
 	result, err := handler(ctx, req.Params)
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		var coded proto.Coded
 		if errors.As(err, &coded) {
@@ -156,7 +193,7 @@ func (c *Client) answerReverse(ctx context.Context, req proto.Request) {
 			if code != "" {
 				lg.Warn("reverse handler refused", "code", code, "error", err)
 				resp.Error = &proto.Error{Code: code, Message: err.Error(), Details: details}
-				c.writeReverse(resp)
+				c.writeReverse(ctx, resp)
 				return
 			}
 		}
@@ -171,7 +208,7 @@ func (c *Client) answerReverse(ctx context.Context, req proto.Request) {
 	}
 	lg.Debug("reverse request ok")
 	resp.Result = raw
-	c.writeReverse(resp)
+	c.writeReverse(ctx, resp)
 }
 
 // writeReverse puts one response frame on the wire. A payload that will not
@@ -179,7 +216,7 @@ func (c *Client) answerReverse(ctx context.Context, req proto.Request) {
 // path is the host's (D14) and a response is not chunked in this direction, so
 // the alternative to refusing is EncodeFrame panicking in the coordinator —
 // which is to say, on a helper's question.
-func (c *Client) writeReverse(resp proto.Response) {
+func (c *Client) writeReverse(ctx context.Context, resp proto.Response) {
 	raw, err := json.Marshal(resp)
 	if err != nil {
 		c.log.Error("marshal reverse response", "err", err)
@@ -198,6 +235,9 @@ func (c *Client) writeReverse(resp proto.Response) {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 	if _, werr := c.conn.Stdin().Write(proto.EncodeFrame(proto.TypeResponse, 0, 0, raw)); werr != nil {
 		c.log.Warn("write reverse response", "err", werr)
 	}

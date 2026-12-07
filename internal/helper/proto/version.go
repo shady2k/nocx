@@ -523,7 +523,8 @@ import "strconv"
 // which is why only a generation that knows the key can be trusted with the
 // rollback — hence the bump.
 // Version 42 adds the local helper's typed system SSH launch to spawn.
-const Version = "42"
+// Version 43 allows a helper to withdraw a pending reverse request.
+const Version = "43"
 
 // FirstLegacyUpdateVersion is v0.8.1’s protocol, the oldest supported by upgrade cleanup.
 const FirstLegacyUpdateVersion = 25

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -24,20 +25,35 @@ type SudoBinding struct {
 }
 
 func (b SudoBinding) normalized() (SudoBinding, bool) {
-	if b.Host == "" || b.Account == "" || b.Port < 1 || b.Port > 65535 ||
-		strings.ContainsFunc(b.Host+b.Account, invalidSudoIdentityRune) ||
-		strings.ContainsAny(b.Host, "@/[]\\") {
+	if b.Account == "" || strings.ContainsFunc(b.Account, invalidSudoIdentityRune) {
 		return SudoBinding{}, false
 	}
-	if addr, err := netip.ParseAddr(b.Host); err == nil {
-		b.Host = addr.String()
-	} else {
-		if strings.Contains(b.Host, ":") {
-			return SudoBinding{}, false
-		}
-		b.Host = strings.ToLower(b.Host)
+	host, ok := normalizedSudoHost(b.Host, b.Port)
+	if !ok {
+		return SudoBinding{}, false
 	}
+	b.Host = host
 	return b, true
+}
+
+// normalizedSudoHost is the one spelling of an SSH endpoint this package
+// accepts, shared by a stored binding and an endpoint lookup so the two can
+// never disagree about the same route. An IPv6 literal is canonicalized, a
+// name is lower-cased, and every other shape (an empty host, an embedded
+// scheme, a user or a port in the host, a bad port, whitespace) is refused.
+func normalizedSudoHost(host string, port int) (string, bool) {
+	if host == "" || port < 1 || port > 65535 ||
+		strings.ContainsFunc(host, invalidSudoIdentityRune) ||
+		strings.ContainsAny(host, "@/[]\\") {
+		return "", false
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.String(), true
+	}
+	if strings.Contains(host, ":") {
+		return "", false
+	}
+	return strings.ToLower(host), true
 }
 
 func invalidSudoIdentityRune(r rune) bool {
@@ -59,6 +75,15 @@ type SudoPasswordApproval struct {
 	revision uint64
 }
 
+// Handle names this exact revision for a caller that has to remember a
+// decision about it — the remote dialog remembers a revision sudo refused so
+// it is not offered again. It is opaque, contains no material, and changes on
+// rotation, which is what makes a refused secret admissible once it is
+// replaced.
+func (a SudoPasswordApproval) Handle() string {
+	return string(a.id) + "\x00" + strconv.FormatUint(a.revision, 10)
+}
+
 // SudoPasswordCandidate performs a catalogue-only lookup. A caller must
 // establish the live endpoint and authentication account before using it.
 func (v *Vault) SudoPasswordCandidate(target SudoBinding) (SudoPasswordApproval, bool) {
@@ -75,6 +100,42 @@ func (v *Vault) SudoPasswordCandidate(target SudoBinding) (SudoPasswordApproval,
 		}
 	}
 	return SudoPasswordApproval{}, false
+}
+
+// SudoPasswordForEndpoint answers the saved sudo password a live SSH endpoint
+// may offer for confirmation. The account is NOT inferred: a row is returned
+// only when exactly one sudo password is bound to this endpoint, and the
+// binding it returns is that row's own — the card shows the stored account as
+// the expectation the person confirms, never as a fact the backend derived
+// (ADR-nh7v6ga1 superseded). Two rows for one endpoint mean two accounts, and
+// choosing one would be a guess, so nothing is offered; the same applies to a
+// route with no row. The lookup reads the catalogue only — no provider is
+// touched and no vault material is read before the person answers.
+func (v *Vault) SudoPasswordForEndpoint(host string, port int) (SudoPasswordApproval, SudoBinding, bool) {
+	host, ok := normalizedSudoHost(host, port)
+	if !ok {
+		return SudoPasswordApproval{}, SudoBinding{}, false
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	var found *SecretRecord
+	for i, record := range v.doc.Secrets {
+		if record.Kind != KindSudoPassword || record.SudoBinding == nil ||
+			record.SudoBinding.Host != host || record.SudoBinding.Port != port ||
+			v.sudoMutationPendingLocked(record.ID) {
+			continue
+		}
+		if found != nil {
+			// A second row for the endpoint is an ambiguous offer, not a
+			// tie to break: the account is what distinguishes them.
+			return SudoPasswordApproval{}, SudoBinding{}, false
+		}
+		found = &v.doc.Secrets[i]
+	}
+	if found == nil {
+		return SudoPasswordApproval{}, SudoBinding{}, false
+	}
+	return SudoPasswordApproval{id: found.ID, revision: found.SudoRevision}, *cloneSudoBinding(found.SudoBinding), true
 }
 
 // GetSudoPassword reads only the exact target and revision that was offered.

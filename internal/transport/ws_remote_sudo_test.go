@@ -7,17 +7,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shady2k/nocx/internal/credential"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/lifecyclepub"
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/sudoask"
+	"github.com/shady2k/nocx/internal/vault"
 )
 
 type remoteSudoTestHost struct {
 	t        *testing.T
 	failOpen bool
+	port     int
 	opened   chan RemoteSudoCallbacks
 	revoked  chan struct{}
 }
@@ -34,7 +37,7 @@ func (h remoteSudoTestHost) OpenRemoteSudo(_ context.Context, _ session.ID, _ li
 	}
 	h.opened <- callbacks
 	return RemoteSudoTicket{
-		Path: "/tmp/remote-ticket/askpass-" + id, Host: "remote.example",
+		Path: "/tmp/remote-ticket/askpass-" + id, Host: "remote.example", Port: h.port,
 		Done: h.t.Context().Done(), Revoke: func() { close(h.revoked) },
 	}, nil
 }
@@ -222,5 +225,244 @@ func TestRemoteSudoCancelRevokesTheTicket(t *testing.T) {
 	}
 	if callbacks.CheckStart(t.Context()) {
 		t.Fatal("the cancelled ticket could open another prompt")
+	}
+}
+
+// fakeSudoPasswordStore answers the transport's Vault seam with a fixed offer.
+// It records which approval was released so the test can prove the card's
+// confirmation is what released it, and nothing else.
+type fakeSudoPasswordStore struct {
+	binding    vault.SudoBinding
+	secret     string
+	releaseErr error
+	releases   int
+	approved   []string
+}
+
+func (f *fakeSudoPasswordStore) SudoPasswordForEndpoint(host string, port int) (vault.SudoPasswordApproval, vault.SudoBinding, bool) {
+	if host != `remote.example` || port != 2222 {
+		return vault.SudoPasswordApproval{}, vault.SudoBinding{}, false
+	}
+	return vault.SudoPasswordApproval{}, f.binding, true
+}
+
+func (f *fakeSudoPasswordStore) GetSudoPassword(_ context.Context, approval vault.SudoPasswordApproval, target vault.SudoBinding) (credential.Secret, error) {
+	f.releases++
+	f.approved = append(f.approved, approval.Handle())
+	if target != f.binding {
+		return credential.Secret{}, errors.New("released for the wrong binding")
+	}
+	if f.releaseErr != nil {
+		return credential.Secret{}, f.releaseErr
+	}
+	return credential.NewSecret(f.secret), nil
+}
+
+func savedSudoStore() *fakeSudoPasswordStore {
+	return &fakeSudoPasswordStore{
+		binding: vault.SudoBinding{Host: "remote.example", Port: 2222, Account: "deploy"},
+		secret:  "stored-sudo-secret", //nolint:gosec // synthetic answer held only by this test
+	}
+}
+
+// raiseRemoteSudoChallenge raises one sudo challenge on an open ticket and
+// returns the answer channel of the waiting Ask.
+func raiseRemoteSudoChallenge(t *testing.T, callbacks RemoteSudoCallbacks, number int) (<-chan []byte, <-chan error) {
+	t.Helper()
+	id, err := sudoask.NewRequestID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	password := make(chan []byte, 1)
+	done := make(chan error, 1)
+	go func() {
+		value, askErr := callbacks.Ask(t.Context(), id, number)
+		password <- value
+		done <- askErr
+	}()
+	return password, done
+}
+
+func readRemoteSudoPrompt(t *testing.T, e *lifecycleTestEnv) sudoPasswordPrompt {
+	t.Helper()
+	raw := readNotification(t, e.conn, sudoPasswordRequested, wantWithin)
+	validateJSON(t, loadSchema(t, "session.sudoPasswordRequested.schema.json"), raw, "remote sudo prompt")
+	var prompt sudoPasswordPrompt
+	if err := json.Unmarshal(raw, &prompt); err != nil {
+		t.Fatal(err)
+	}
+	return prompt
+}
+
+// A stored password turns the first challenge into a confirmation: the card
+// carries the row's account as an expectation, and the material is released
+// only by the person's "saved" answer.
+func TestRemoteSudoOffersAStoredPasswordAndReleasesItOnConfirmation(t *testing.T) {
+	store := savedSudoStore()
+	host := remoteSudoTestHost{t: t, port: 2222, opened: make(chan RemoteSudoCallbacks, 1), revoked: make(chan struct{})}
+	e, pub, lane, domain, _ := openRemoteSudoTestPane(t, host)
+	e.ws.sudoPasswords = store
+	result := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt",
+		lifecycleSubmitParams(string(domain.Domain), "sudo -A id -u"), 61))
+	mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, domain, 3, lifecycleStartEvt(nil, result.SudoLaunchLine)))
+	callbacks := <-host.opened
+	password, done := raiseRemoteSudoChallenge(t, callbacks, 1)
+	prompt := readRemoteSudoPrompt(t, e)
+	if prompt.SavedPassword == nil {
+		t.Fatalf("the card did not offer the stored password: %+v", prompt)
+	}
+	if prompt.SavedPassword.Account != "deploy" || prompt.SavedPassword.Host != "remote.example" || prompt.SavedPassword.Port != 2222 {
+		t.Fatalf("the offer named a row the store did not return: %+v", prompt.SavedPassword)
+	}
+	if prompt.Command != "sudo -A id -u" || prompt.Account != "" {
+		t.Fatalf("the confirmation card lost the command or claimed an account: %+v", prompt)
+	}
+	if store.releases != 0 {
+		t.Fatal("the stored secret was read before the person confirmed")
+	}
+	if reply, _ := callAndReadAll(t, e.conn, "session.sudoPasswordResolved",
+		map[string]any{"requestId": prompt.RequestID, "outcome": "saved"}, 62); reply.Error != nil {
+		t.Fatalf("the confirmation was refused: %+v", reply.Error)
+	}
+	select {
+	case value := <-password:
+		defer clear(value)
+		if string(value) != store.secret {
+			t.Fatal("the confirmed stored secret did not reach the helper")
+		}
+	case <-time.After(wantWithin):
+		t.Fatal("the confirmation did not settle the helper's challenge")
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("the helper refused a confirmed stored password: %v", err)
+	}
+	if store.releases != 1 {
+		t.Fatalf("stored secret reads = %d, want exactly one", store.releases)
+	}
+}
+
+// The owner's third branch: a stored password sudo refuses sends the SAME
+// challenge back as a manual field, the revision is remembered, and the next
+// ticket on that route offers nothing.
+func TestRemoteSudoRefusedStoredPasswordFallsBackToManualEntry(t *testing.T) {
+	store := savedSudoStore()
+	host := remoteSudoTestHost{t: t, port: 2222, opened: make(chan RemoteSudoCallbacks, 1), revoked: make(chan struct{})}
+	e, pub, lane, domain, _ := openRemoteSudoTestPane(t, host)
+	e.ws.sudoPasswords = store
+	result := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt",
+		lifecycleSubmitParams(string(domain.Domain), "sudo -A id -u"), 63))
+	mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, domain, 3, lifecycleStartEvt(nil, result.SudoLaunchLine)))
+
+	callbacks := <-host.opened
+	first, _ := raiseRemoteSudoChallenge(t, callbacks, 1)
+	prompt := readRemoteSudoPrompt(t, e)
+	if prompt.SavedPassword == nil {
+		t.Fatal("the first challenge did not offer the stored password")
+	}
+	callAndReadAll(t, e.conn, "session.sudoPasswordResolved", map[string]any{"requestId": prompt.RequestID, "outcome": "saved"}, 64)
+	select {
+	case value := <-first:
+		clear(value)
+	case <-time.After(wantWithin):
+		t.Fatal("the stored answer did not settle the first challenge")
+	}
+
+	// sudo asks again: the card must ask for manual input itself.
+	second, _ := raiseRemoteSudoChallenge(t, callbacks, 2)
+	again := readRemoteSudoPrompt(t, e)
+	if again.SavedPassword != nil {
+		t.Fatalf("a refused stored password was offered again: %+v", again.SavedPassword)
+	}
+	const typed = "typed-after-refusal" //nolint:gosec // synthetic answer held only by this test
+	callAndReadAll(t, e.conn, "session.sudoPasswordResolved",
+		map[string]any{"requestId": again.RequestID, "outcome": "submit", "password": typed}, 65)
+	select {
+	case value := <-second:
+		defer clear(value)
+		if string(value) != typed {
+			t.Fatal("the manual answer did not reach the helper")
+		}
+	case <-time.After(wantWithin):
+		t.Fatal("the manual fallback did not settle the challenge")
+	}
+	if store.releases != 1 {
+		t.Fatalf("stored secret reads = %d, want the first confirmation only", store.releases)
+	}
+	if !e.ws.sudoRefusals.refused(vault.SudoPasswordApproval{}) {
+		t.Fatal("the refused revision is not remembered")
+	}
+	// The next ticket on the same route must not offer it again.
+	if offer := e.ws.savedSudoOfferFor(RemoteSudoTicket{Host: "remote.example", Port: 2222}); offer != nil {
+		t.Fatal("a later ticket offered the refused revision")
+	}
+}
+
+// A renderer cannot name a stored password the backend never offered on this
+// prompt: the answer is refused and the helper waits for a real one.
+func TestRemoteSudoRefusesAConfirmationItDidNotOffer(t *testing.T) {
+	host := remoteSudoTestHost{t: t, port: 2222, opened: make(chan RemoteSudoCallbacks, 1), revoked: make(chan struct{})}
+	e, pub, lane, domain, _ := openRemoteSudoTestPane(t, host)
+	result := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt",
+		lifecycleSubmitParams(string(domain.Domain), "sudo -A id -u"), 66))
+	mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, domain, 3, lifecycleStartEvt(nil, result.SudoLaunchLine)))
+	callbacks := <-host.opened
+	password, _ := raiseRemoteSudoChallenge(t, callbacks, 1)
+	prompt := readRemoteSudoPrompt(t, e)
+	if prompt.SavedPassword != nil {
+		t.Fatal("a card with no Vault offered a stored password")
+	}
+	reply, _ := callAndReadAll(t, e.conn, "session.sudoPasswordResolved",
+		map[string]any{"requestId": prompt.RequestID, "outcome": "saved"}, 67)
+	if reply.Error == nil {
+		t.Fatal("a confirmation with no offer was accepted")
+	}
+	select {
+	case value := <-password:
+		clear(value)
+		t.Fatal("the refused confirmation released an answer")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// A stored password the backend cannot read (sealed vault, vanished row) is a
+// soft degrade the product shows: the same challenge comes back as a manual
+// field, and the person's answer still reaches sudo.
+func TestRemoteSudoUnreadableStoredPasswordAsksManually(t *testing.T) {
+	store := savedSudoStore()
+	store.releaseErr = vault.ErrVaultSealed
+	host := remoteSudoTestHost{t: t, port: 2222, opened: make(chan RemoteSudoCallbacks, 1), revoked: make(chan struct{})}
+	e, pub, lane, domain, _ := openRemoteSudoTestPane(t, host)
+	e.ws.sudoPasswords = store
+	result := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt",
+		lifecycleSubmitParams(string(domain.Domain), "sudo -A id -u"), 68))
+	mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, domain, 3, lifecycleStartEvt(nil, result.SudoLaunchLine)))
+	callbacks := <-host.opened
+	password, done := raiseRemoteSudoChallenge(t, callbacks, 1)
+	prompt := readRemoteSudoPrompt(t, e)
+	if prompt.SavedPassword == nil {
+		t.Fatal("the card did not offer the stored password")
+	}
+	callAndReadAll(t, e.conn, "session.sudoPasswordResolved", map[string]any{"requestId": prompt.RequestID, "outcome": "saved"}, 69)
+	replacement := readRemoteSudoPrompt(t, e)
+	if replacement.SavedPassword != nil || replacement.RequestID == prompt.RequestID {
+		t.Fatalf("the replacement card did not ask for manual input: %+v", replacement)
+	}
+	if replacement.Command != "sudo -A id -u" {
+		t.Fatalf("the replacement card lost the command: %+v", replacement)
+	}
+	const typed = "typed-on-replacement" //nolint:gosec // synthetic answer held only by this test
+	callAndReadAll(t, e.conn, "session.sudoPasswordResolved",
+		map[string]any{"requestId": replacement.RequestID, "outcome": "submit", "password": typed}, 70)
+	select {
+	case value := <-password:
+		defer clear(value)
+		if string(value) != typed {
+			t.Fatal("the manual answer did not reach the helper")
+		}
+	case <-time.After(wantWithin):
+		t.Fatal("the replacement card did not settle the challenge")
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("the helper refused the manual answer: %v", err)
 	}
 }

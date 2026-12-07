@@ -888,6 +888,20 @@ type farOpenWiring struct {
 	claim string
 }
 
+// openedSSHPort is the port of the route a session config opens. It belongs
+// to the same answer as cfg.Host, which is what makes a saved sudo password
+// matchable to the live endpoint; zero means the config names no port, and a
+// card then offers no stored password rather than guessing a route.
+func openedSSHPort(cfg session.Config) int {
+	if cfg.Remote != nil && cfg.Remote.Port > 0 {
+		return cfg.Remote.Port
+	}
+	if cfg.PlainSSHHostConfig != nil && cfg.PlainSSHHostConfig.Port > 0 {
+		return cfg.PlainSSHHostConfig.Port
+	}
+	return 0
+}
+
 func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, claim string, opts []ssh.ConnectOption, snapshot farhelper.Installed, fingerprint string, w *farOpenWiring) (transport.HostedSessionOpen, bool, error) {
 	// A CANDIDATE IS INVISIBLE UNTIL ITS OPEN WINS (design §5.2). The order
 	// adopts it hidden and publishes it only after the transport accepts the
@@ -897,7 +911,7 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	}
 	opts = append(append([]ssh.ConnectOption(nil), opts...), ssh.WithHostKeyPin(fingerprint))
 	installed := installedHelper{dir: snapshot.Dir, generation: snapshot.Generation, command: deploy.InstalledBinary(snapshot.Dir)}
-	f := &hostedShellBinding{reg: r, sid: session.NewID(), host: cfg.Host, account: accountFromOptions(opts), fp: fingerprint, opts: opts, install: installed}
+	f := &hostedShellBinding{reg: r, sid: session.NewID(), host: cfg.Host, port: openedSSHPort(cfg), account: accountFromOptions(opts), fp: fingerprint, opts: opts, install: installed}
 	h := &hostedShellCarrier{f: f, lanes: r.lanes, log: r.log}
 	endHold := diagnostics.Stage(ctx, diagnostics.StageHold)
 	c, outcome, err := h.connectLocked(ctx)
@@ -1912,9 +1926,13 @@ func (r *helperRegistry) FinishHelpersFor(fp string) {
 
 // hostedShellBinding records the route and install of one hosted shell.
 type hostedShellBinding struct {
-	reg     *helperRegistry
-	sid     session.ID
-	host    string
+	reg  *helperRegistry
+	sid  session.ID
+	host string
+	// port is the SSH port this shell was opened on, kept because a live
+	// sudo challenge may offer a stored password for the exact endpoint and
+	// a route is host AND port, never a profile's display name.
+	port    int
 	account string
 	// fp is the machine's host public-key fingerprint — the consent key —
 	// captured at selection time so the registry can close every live

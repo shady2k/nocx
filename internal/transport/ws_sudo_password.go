@@ -22,6 +22,20 @@ type sudoPasswordPrompt struct {
 	Host      string `json:"host"`
 	Account   string `json:"account,omitempty"`
 	Command   string `json:"command"`
+	// SavedPassword is present only when the backend may release a stored
+	// sudo password for this exact challenge. The account is the stored
+	// row's own binding — the expectation the person confirms, never an
+	// inference about the account sudo is authenticating.
+	SavedPassword *sudoPasswordSavedOffer `json:"savedPassword,omitempty"`
+}
+
+// sudoPasswordSavedOffer names the stored row a card may confirm by metadata
+// only: the material never leaves the backend before the person answers, and
+// then only into the waiting askpass.
+type sudoPasswordSavedOffer struct {
+	Account string `json:"account"`
+	Host    string `json:"host"`
+	Port    int    `json:"port"`
 }
 
 type sudoPasswordClosedParams struct {
@@ -34,14 +48,33 @@ type sudoPasswordPresenter struct {
 }
 
 func (p sudoPasswordPresenter) Present(prompt sudoask.Prompt) error {
-	return p.send(prompt.Plan.Responder, sudoPasswordRequested, mustMarshal(sudoPasswordPrompt{
+	return p.present(prompt, nil)
+}
+
+// presentSaved offers a stored sudo password for confirmation, showing the
+// command the person is about to authorize and the account the row was saved
+// for.
+func (p sudoPasswordPresenter) presentSaved(prompt sudoask.Prompt, saved *savedSudoOffer) error {
+	return p.present(prompt, saved)
+}
+
+func (p sudoPasswordPresenter) present(prompt sudoask.Prompt, saved *savedSudoOffer) error {
+	card := sudoPasswordPrompt{
 		RequestID: prompt.RequestID,
 		AttemptID: prompt.Plan.Attempt,
 		SessionID: prompt.Plan.Session,
 		Host:      prompt.Plan.Host,
 		Account:   prompt.Plan.Account,
 		Command:   prompt.Plan.Command,
-	}))
+	}
+	if saved != nil {
+		card.SavedPassword = &sudoPasswordSavedOffer{
+			Account: saved.binding.Account,
+			Host:    saved.binding.Host,
+			Port:    saved.binding.Port,
+		}
+	}
+	return p.send(prompt.Plan.Responder, sudoPasswordRequested, mustMarshal(card))
 }
 
 func (p sudoPasswordPresenter) Close(requestID, responder string, reason sudoask.Reason) {
@@ -68,7 +101,10 @@ func (s *WSServer) SetSudoPasswordBroker(makeBroker func(sudoask.Presenter) *sud
 type sudoPasswordAnswer struct {
 	requestID string
 	submit    bool
-	password  []byte
+	// saved is the person's confirmation that the stored password the card
+	// offered may be released. It carries no material across the wire.
+	saved    bool
+	password []byte
 }
 
 // decodeSudoPasswordAnswer owns the decoded byte slice until the broker takes
@@ -95,6 +131,10 @@ func decodeSudoPasswordAnswer(raw json.RawMessage) (sudoPasswordAnswer, string) 
 		if len(fields) == 2 {
 			return sudoPasswordAnswer{requestID: requestID}, ""
 		}
+	case "saved":
+		if len(fields) == 2 {
+			return sudoPasswordAnswer{requestID: requestID, saved: true}, ""
+		}
 	case "submit":
 		var password string
 		if len(fields) == 3 && json.Unmarshal(fields["password"], &password) == nil {
@@ -105,7 +145,7 @@ func decodeSudoPasswordAnswer(raw json.RawMessage) (sudoPasswordAnswer, string) 
 			clear(secret)
 		}
 	}
-	return sudoPasswordAnswer{}, "expected submit with a valid password or cancel without a password"
+	return sudoPasswordAnswer{}, "expected submit with a valid password, saved, or cancel without a password"
 }
 
 func validateSudoPasswordAnswer(raw json.RawMessage) string {

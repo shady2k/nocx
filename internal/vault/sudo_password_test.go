@@ -130,3 +130,58 @@ func TestSudoPasswordReadRejectsRotationDuringProviderAccess(t *testing.T) {
 		t.Fatalf("provider result released after rotation: %v", err)
 	}
 }
+
+// The endpoint lookup is what the remote dialog asks. It offers a row only
+// when exactly one sudo password is bound to the live route, returns that
+// row's own account as the expectation to confirm, and reads nothing.
+func TestSudoPasswordForEndpointOffersOnlyAnUnambiguousRow(t *testing.T) {
+	provider := newTestProvider(ProviderSystem)
+	v, _, _ := testVault(t, provider)
+	mustSetup(t, v, "test-pass")
+	binding := SudoBinding{Host: "SSH.Example.test", Port: 2222, Account: "deploy"}
+	if _, err := v.CreateNamed(t.Context(), credential.NewSecret("sudo fixture"),
+		SecretMeta{Kind: KindSudoPassword, SudoBinding: &binding}); err != nil {
+		t.Fatal(err)
+	}
+	for _, probe := range []struct {
+		name string
+		host string
+		port int
+	}{{"another port", "ssh.example.test", 22}, {"another host", "other.example.test", 2222}, {"bad port", "ssh.example.test", 0}} {
+		if _, _, ok := v.SudoPasswordForEndpoint(probe.host, probe.port); ok {
+			t.Fatalf("%s offered a candidate", probe.name)
+		}
+	}
+	var reads int
+	provider.getHook = func() { reads++ }
+	approval, got, ok := v.SudoPasswordForEndpoint("ssh.example.test", 2222)
+	if !ok || got.Account != "deploy" || got.Host != "ssh.example.test" {
+		t.Fatalf("endpoint lookup = %+v ok=%v", got, ok)
+	}
+	if reads != 0 {
+		t.Fatalf("the catalogue lookup read provider material %d times", reads)
+	}
+	if _, err := v.GetSudoPassword(t.Context(), approval, got); err != nil || reads != 1 {
+		t.Fatalf("approved material read: reads=%d err=%v", reads, err)
+	}
+	second := SudoBinding{Host: "ssh.example.test", Port: 2222, Account: "root"}
+	if _, err := v.CreateNamed(t.Context(), credential.NewSecret("root fixture"),
+		SecretMeta{Kind: KindSudoPassword, SudoBinding: &second}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := v.SudoPasswordForEndpoint("ssh.example.test", 2222); ok {
+		t.Fatal("two accounts on one endpoint were offered as one candidate")
+	}
+}
+
+// A plain login password is never a sudo candidate, whatever its endpoint.
+func TestSudoPasswordForEndpointIgnoresTheLoginKind(t *testing.T) {
+	v, _, _ := testVault(t, newTestProvider(ProviderSystem))
+	mustSetup(t, v, "test-pass")
+	if _, err := v.CreateNamed(t.Context(), credential.NewSecret("login fixture"), SecretMeta{Kind: KindPassword}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := v.SudoPasswordForEndpoint("ssh.example.test", 22); ok {
+		t.Fatal("a login password was offered as a saved sudo password")
+	}
+}

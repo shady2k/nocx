@@ -133,6 +133,6 @@ func (r *helperRegistry) OpenRemoteSudo(ctx context.Context, sid session.ID, att
 		return transport.RemoteSudoTicket{}, err
 	}
 	return transport.RemoteSudoTicket{
-		Path: result.AskpassPath, Host: h.f.host, Done: c.Done(), Revoke: revoke,
+		Path: result.AskpassPath, Host: h.f.host, Port: h.f.port, Done: c.Done(), Revoke: revoke,
 	}, nil
 }

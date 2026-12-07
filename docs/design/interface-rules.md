@@ -81,3 +81,27 @@ a tooltip, truncation, or a second consent control.
 Clarified by: ALX-204, following the architect's ALX-18 decision of 2026-11-17T13:49:11Z
 (B2 of ALX-195), for `nocx-oalo1.11.2`. Copy and mock delta:
 [Auto copy](ssh-foundation/host-integration-method-auto-copy.md).
+
+## A rail launcher that opens a tab never hijacks the side panel
+
+A button on `#activitybar` that opens a tab or a transient launcher popover must never expand `#sidebar`, change the active tab's remembered sidebar view, or wear `railIndicator`. `railIndicator` belongs strictly to `#sidebar` views. When customizable launchers can grow past a short window's height, the upper rail scrolls with a fade while global bottom actions (`API`, `Settings`, Update) remain anchored at the floor.
+
+Introduced by: customizable right rail (`ALX-3052`, [spec](server-panel/server-panel-ux.md), [mock](server-panel/server-panel.html), frames 1–2).
+
+## Embedded third-party content never owns trust, identity, or consent
+
+When a tab embeds an external UI (`<iframe>` or dedicated native window), `nocx`'s own trusted chrome owns the bound host identity, live channel status, command/file approval prompts, `sudo` password prompts, component installation/verification, and access revocation. The embedded surface never renders its own server selector, terminal, or privilege modal, and is unmounted immediately on revocation or session loss so no stale control remains clickable.
+
+Introduced by: Server Panel tab (`ALX-3052`, [spec](server-panel/server-panel-ux.md), [mock](server-panel/server-panel.html), frames 3–5).
+
+## A separate security principal says who is asking and where its rules stop
+
+When a non-assistant surface reuses the effect classifier and approval `Prompt`, the prompt names that principal explicitly in its lead sentence and `FactList` (`Server Panel · <Module>`), and states in one muted line that standing rules saved there never grant permissions to the assistant (`pi`) and vice versa.
+
+Introduced by: Server Panel approval boundary (`ALX-3052`, [spec](server-panel/server-panel-ux.md), [mock](server-panel/server-panel.html), frame 4).
+
+## Revoking access states what stopped and leaves the underlying session intact
+
+An explicit **Revoke access** action or closing a panel tab must state both halves of the outcome: pending panel operations are cancelled, already completed actions are not rolled back, and the underlying SSH terminal remains open.
+
+Introduced by: Server Panel revocation (`ALX-3052`, [spec](server-panel/server-panel-ux.md), [mock](server-panel/server-panel.html), frames 3 & 5).

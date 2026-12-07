@@ -1,0 +1,87 @@
+# Spike runner for nocx-lufwk — the iframe/CSP isolation stop condition.
+#
+# Manual only: this workflow exists so the WKWebView half of the spike can be
+# measured on a real macOS runner, and it is never a gate — no required check
+# waits on it and nothing in the product's release path reads it. It is
+# dispatchable because it lives on the default branch, which is what a
+# `workflow_dispatch`-only workflow needs; `spike/iframe-isolation/README.md`
+# says what to run and how to read the report.
+name: spike-iframe-isolation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      # Five cells, written out rather than a cross-product, because each one
+      # answers a different question and three of them need a different frame
+      # set. `slug` names the artifact.
+      #
+      #   wails            the packaged shape, nothing that ends the run
+      #   wails-framebust  the same shape with the top-navigation probe on
+      #   http             the dev-server shape, nothing that ends the run
+      #   http-open        the dev-server shape with the probe on: here the
+      #                    engine itself allows it, so the parent dies and only
+      #                    the `/leave` hit witnesses it
+      #   http-sandbox-same-origin
+      #                    the dev-server shape, top-navigation probe on, only
+      #                    the sandboxed frame framed — the one cell that
+      #                    measures `sandbox` holding `top.location` against an
+      #                    engine that would otherwise allow it
+      matrix:
+        include:
+          - mode: wails
+            framebust: 'true'
+            only: ''
+            slug: -framebust
+          - mode: wails
+            framebust: 'false'
+            only: ''
+            slug: ''
+          - mode: http
+            framebust: 'false'
+            only: ''
+            slug: ''
+          - mode: http
+            framebust: 'true'
+            only: ''
+            slug: -open
+          - mode: http
+            framebust: 'true'
+            only: sandbox-same-origin,sandbox-null-origin
+            slug: -sandbox-same-origin
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26'
+          cache: true
+
+      - name: Build the stand (WKWebView, no build tags)
+        run: go build -o "$RUNNER_TEMP/stand" ./spike/iframe-isolation/stand
+
+      - name: Run the stand
+        run: |
+          set -o pipefail
+          "$RUNNER_TEMP/stand" -mode="${{ matrix.mode }}" \
+            -framebust="${{ matrix.framebust }}" -only="${{ matrix.only }}" -timeout=120s \
+            -out="$RUNNER_TEMP/report-macos-${{ matrix.mode }}${{ matrix.slug }}.json" \
+            | tee "$RUNNER_TEMP/stdout-macos-${{ matrix.mode }}${{ matrix.slug }}.json"
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: macos-report-${{ matrix.mode }}${{ matrix.slug }}
+          path: |
+            ${{ runner.temp }}/report-macos-${{ matrix.mode }}${{ matrix.slug }}.json
+            ${{ runner.temp }}/stdout-macos-${{ matrix.mode }}${{ matrix.slug }}.json
+          if-no-files-found: warn

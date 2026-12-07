@@ -143,6 +143,13 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		"app.diagnostics": {
 			[]byte(`{}`),
 		},
+		// serverpanel.bootstrap takes nothing either (ALX-3108): the nonce is
+		// minted by this process, and the tab's identity is the descriptor the
+		// renderer already holds — a sessionId here would be a second owner of
+		// it.
+		"serverpanel.bootstrap": {
+			[]byte(`{}`),
+		},
 		// operation.outcome asks what became of one mutation identity; the
 		// identity is opaque text with a 128-byte bound (nocx-3an1s.2.11).
 		"operation.outcome": {

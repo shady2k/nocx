@@ -36,8 +36,9 @@ var (
 // List runs one listing pass and answers with the command's exit status and its
 // unparsed text.
 //
-// A host without systemctl is `unavailable`, which the panel reports as "tool
-// missing" — not as a broken helper. A pass that hit its capture bound is
+// A host without systemctl is an ANSWER: the listing ran, the host said 127,
+// and the child draws its own "tool missing" from that. A pass that hit its
+// capture bound, or one whose command did not exit with a status in 0…255, is
 // `failed-transiently`, because a prefix of a table is not a table.
 func List(ctx context.Context, runner portsprobe.Runner, format string) proto.ServicesListResult {
 	if runner == nil {
@@ -53,8 +54,15 @@ func List(ctx context.Context, runner portsprobe.Runner, format string) proto.Se
 	res, err := runner.Run(ctx, portsprobe.Command{Argv: argv})
 	if err != nil {
 		if errors.Is(err, portsprobe.ErrCommandAbsent) {
+			// A host WITHOUT systemctl is an answer, not an outage: the child's own
+			// contract spells it `ok`, exit 127, empty output (docs/panel.md,
+			// ADR-5pfm5ste §5), which is how `systemctl` itself reports a missing
+			// program. `unavailable` means this connection cannot tell, and a host
+			// that plainly lacks the tool is not that.
 			return proto.ServicesListResult{
-				State:  proto.ServicesStateUnavailable,
+				State:  proto.ServicesStateAvailable,
+				Exit:   127,
+				Stdout: "",
 				Detail: "systemctl is not on this host",
 			}
 		}
@@ -67,6 +75,15 @@ func List(ctx context.Context, runner portsprobe.Runner, format string) proto.Se
 		return proto.ServicesListResult{
 			State:  proto.ServicesStateFailedTransiently,
 			Detail: "the listing was longer than the capture bound",
+		}
+	}
+	// A killed command reports -1 on Unix, and the contract's `exit` is
+	// `minimum: 0, maximum: 255`: a status outside that range is a pass that did
+	// not produce an answer, not an exit code to hand over.
+	if res.ExitStatus < 0 || res.ExitStatus > 255 {
+		return proto.ServicesListResult{
+			State:  proto.ServicesStateFailedTransiently,
+			Detail: "the listing did not exit with a status",
 		}
 	}
 	// The exit status is an ANSWER, not a failure: 127 is how a host says it has

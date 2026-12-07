@@ -74,16 +74,35 @@ func TestANonZeroExitIsStillAnAnswer(t *testing.T) {
 	}
 }
 
-func TestAHostWithoutTheToolIsUnavailable(t *testing.T) {
+// A HOST WITHOUT systemctl IS AN ANSWER, NOT AN OUTAGE (docs/panel.md,
+// ADR-5pfm5ste §5): `ok`, exit 127, empty output — the same shape `systemctl`
+// itself would give. `unavailable` is reserved for a pass this connection could
+// not make at all.
+func TestAHostWithoutTheToolAnswers127(t *testing.T) {
 	t.Parallel()
 	got := servicesprobe.List(context.Background(), &fakeRunner{
 		err: errors.Join(portsprobe.ErrCommandAbsent, errors.New("systemctl")),
 	}, "json")
-	if got.State != proto.ServicesStateUnavailable {
-		t.Fatalf("state = %q, want %q", got.State, proto.ServicesStateUnavailable)
+	if got.State != proto.ServicesStateAvailable {
+		t.Fatalf("state = %q, want %q", got.State, proto.ServicesStateAvailable)
 	}
-	if got.Stdout != "" || got.Exit != 0 {
-		t.Fatalf("an unavailable pass carried text or an exit: %+v", got)
+	if got.Exit != 127 || got.Stdout != "" {
+		t.Fatalf("a missing tool answered exit %d with %q, want 127 and no text", got.Exit, got.Stdout)
+	}
+}
+
+// A command killed by a signal reports -1 on Unix, and the contract's `exit` is
+// minimum 0: a status outside that range is a pass that produced no answer.
+func TestAStatusOutsideTheExitRangeIsTransient(t *testing.T) {
+	t.Parallel()
+	got := servicesprobe.List(context.Background(), &fakeRunner{
+		res: &portsprobe.Result{ExitStatus: -1},
+	}, "json")
+	if got.State != proto.ServicesStateFailedTransiently {
+		t.Fatalf("state = %q, want a transient failure", got.State)
+	}
+	if got.Exit != 0 {
+		t.Fatalf("a refused pass carried exit %d", got.Exit)
 	}
 }
 

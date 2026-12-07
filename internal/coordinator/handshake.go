@@ -288,9 +288,7 @@ import "context"
 // Version 77 (nocx-j5e11) tells an open window that a late replay settled a
 // carried-over command (ledger.reconciled), so the block is redrawn with its
 // real outcome instead of leaving the restart notice to disappear alone.
-// Version 78 (nocx-zs789) carries the right rail's server arrangement on
-// uistate idioms — pinned, listed or hidden modules, in draw order — so a pin
-// survives a restart instead of being a fact only the running renderer holds.
+// Version 78 carries helper ABI 43, including reverse request withdrawal.
 const ProtocolVersion = 78
 
 // RequestHello is the request a launcher sends to learn which daemon is

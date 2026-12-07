@@ -10,7 +10,10 @@ on:
   # A `workflow_dispatch`-only workflow is dispatchable from the default branch
   # alone, and this spike never lands on `main`. So the same job also runs on a
   # push that touches the stand, and the matrix measures both parent shapes in
-  # parallel — one artifact per mode.
+  # the two framebusting settings — four jobs, one artifact each. The first
+  # macOS attempt lost evidence twice over: a refused `frame-ancestors` reports
+  # nothing, and a framebusting probe that is accepted navigates the parent away
+  # before it settles. Only the pair of runs can tell those apart.
   push:
     branches: [agent/agent/alx-3085, spike/iframe-isolation-run]
     paths:
@@ -29,6 +32,7 @@ jobs:
       fail-fast: false
       matrix:
         mode: [wails, http]
+        framebust: ['true', 'false']
     steps:
       - uses: actions/checkout@v7
 
@@ -43,15 +47,17 @@ jobs:
       - name: Run the stand
         run: |
           set -o pipefail
-          "$RUNNER_TEMP/stand" -mode="${{ matrix.mode }}" -timeout=120s \
-            -out="$RUNNER_TEMP/report-macos.json" | tee "$RUNNER_TEMP/stdout.json"
+          "$RUNNER_TEMP/stand" -mode="${{ matrix.mode }}" \
+            -framebust="${{ matrix.framebust }}" -timeout=120s \
+            -out="$RUNNER_TEMP/report-macos-${{ matrix.mode }}-${{ matrix.framebust }}.json" \
+            | tee "$RUNNER_TEMP/stdout-${{ matrix.mode }}-${{ matrix.framebust }}.json"
 
       - name: Upload the report
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: macos-report-${{ matrix.mode }}
+          name: macos-report-${{ matrix.mode }}-framebust-${{ matrix.framebust }}
           path: |
-            ${{ runner.temp }}/report-macos.json
-            ${{ runner.temp }}/stdout.json
+            ${{ runner.temp }}/report-macos-${{ matrix.mode }}-${{ matrix.framebust }}.json
+            ${{ runner.temp }}/stdout-${{ matrix.mode }}-${{ matrix.framebust }}.json
           if-no-files-found: warn

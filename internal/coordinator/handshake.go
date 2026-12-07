@@ -297,7 +297,14 @@ import "context"
 // the window frames the server panel from, with the sandbox tokens the frame
 // element must carry. The panel's page is served by that origin, not by the
 // control plane.
-const ProtocolVersion = 80
+// Version 81 (ALX-3134) lets a remote sudo card offer a stored sudo password
+// for confirmation: the request carries the row's binding and the answer may
+// confirm it without carrying any material.
+// Version 82 is 81's surface restated after the two sudo-password contracts
+// were formatted by prettier in the same unmerged branch: the wire a window
+// sends is unchanged, but the bytes this fingerprint reads are, and a golden
+// is never refreshed under the version it was already written for.
+const ProtocolVersion = 82
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

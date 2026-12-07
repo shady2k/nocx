@@ -32,7 +32,7 @@ func silentLanePeer(in io.Reader, _ io.Writer) int {
 // openSilentLane opens one lane on provider and returns it.
 func openSilentLane(t *testing.T, provider *fakeLaneProvider) *fakeLaneConn {
 	t.Helper()
-	if _, err := provider.LaneConn(context.Background(), "host.example",
+	if _, _, err := provider.LaneConn(context.Background(), "host.example",
 		proto.Machine{}, proto.GenerationID(syntheticArtifactHash)); err != nil {
 		t.Fatalf("opening a fake lane: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestALaneOpenedOffTheTestGoroutineIsReportedByItsTest(t *testing.T) {
 		provider := &fakeLaneProvider{owner: t.Name(), peer: silentLanePeer}
 		opened := make(chan *fakeLaneConn, 1)
 		go func() {
-			_, err := provider.LaneConn(context.Background(), "host.example",
+			_, _, err := provider.LaneConn(context.Background(), "host.example",
 				proto.Machine{}, proto.GenerationID(syntheticArtifactHash))
 			if err != nil {
 				t.Errorf("opening a fake lane off this goroutine: %v", err)

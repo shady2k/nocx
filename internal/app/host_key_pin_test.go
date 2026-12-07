@@ -227,7 +227,7 @@ func TestHelperLaneCarriesApprovedHostKeyPin(t *testing.T) {
 	service := &pinWireService{}
 	stand, channels := pinWireStand(t, service)
 	opts := append(session.SSHOptionsFromConfig(stand.sshConfig("helper", nil).Remote), ssh.WithHostKeyPin("SHA256:script"))
-	_, err := channels.LaneConn(context.Background(), "host.example", proto.Machine{}, proto.GenerationID("test"), opts...)
+	_, _, err := channels.LaneConn(context.Background(), "host.example", proto.Machine{}, proto.GenerationID("test"), opts...)
 	if !hostKeyPinMismatch(err) {
 		t.Fatalf("lane refusal: %v", err)
 	}

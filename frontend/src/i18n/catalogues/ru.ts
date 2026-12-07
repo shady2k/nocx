@@ -2456,6 +2456,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'rail.server.dialog.allHidden': 'Все модули скрыты',
   'rail.server.dialog.allHiddenHint':
     'Список «Сервер» скажет об этом и предложит вернуться сюда — скрыть всё не значит запереть себя.',
+  'serverPanel.terminal': 'Терминал',
+  'serverPanel.unavailable': 'Апплет не установлен',
   'rail.server.module.services.title': 'Службы',
   'rail.server.module.services.summary': 'Службы, запущенные на этом хосте',
   'kit.collision.title': 'Файл уже существует',

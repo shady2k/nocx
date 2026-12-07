@@ -2126,6 +2126,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'rail.server.dialog.allHidden': 'Every module is hidden',
   'rail.server.dialog.allHiddenHint':
     'The Server list will say so and offer this dialog back — hiding everything never locks you out.',
+  'serverPanel.terminal': 'Terminal',
+  'serverPanel.unavailable': 'Applet not installed',
   'rail.server.module.services.title': 'Services',
   'rail.server.module.services.summary': 'Services running on this host',
   'kit.collision.title': 'File already exists',

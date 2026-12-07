@@ -74,6 +74,7 @@ export interface ServerRailProps {
   /** The place a person connects from. The rail must offer a way out of its
    *  empty state rather than only naming it. */
   onOpenConnections: () => void
+  onOpenModule?: (id: string) => void
   /** The catalogue. Injectable so a test can hold three modules and prove
    *  reordering; the product passes nothing and gets `SERVER_MODULES`. */
   modules?: readonly ServerModule[]
@@ -311,12 +312,15 @@ export const ServerRail: Component<ServerRailProps> = (props) => {
                     data-server-module={id}
                     title={desc().title()}
                     ariaLabel={desc().title()}
-                    aria-haspopup="dialog"
-                    aria-expanded={launcherOpen() && launcherModule() === id}
-                    tabIndex={-1}
-                    onClick={(event: MouseEvent) =>
-                      openLauncher(event.currentTarget as HTMLElement, id)
+                    aria-haspopup={props.activeMachine() ? undefined : 'dialog'}
+                    aria-expanded={
+                      props.activeMachine() ? undefined : launcherOpen() && launcherModule() === id
                     }
+                    tabIndex={-1}
+                    onClick={(event: MouseEvent) => {
+                      if (props.activeMachine() && props.onOpenModule) props.onOpenModule(id)
+                      else openLauncher(event.currentTarget as HTMLElement, id)
+                    }}
                     onContextMenu={(event: MouseEvent) => {
                       event.preventDefault()
                       setMenu({
@@ -405,10 +409,16 @@ export const ServerRail: Component<ServerRailProps> = (props) => {
                           <span class="server-rail__row-icon" aria-hidden="true">
                             <Dynamic component={desc().icon} />
                           </span>
-                          <span class="server-rail__row-text">
-                            <span class="server-rail__row-title">{desc().title()}</span>
-                            <span class="server-rail__row-summary">{desc().summary()}</span>
-                          </span>
+                          <Button
+                            variant="ghost"
+                            onClick={() => {
+                              closeLauncher()
+                              props.onOpenModule?.(id)
+                            }}
+                          >
+                            {desc().title()}
+                          </Button>
+                          <span class="server-rail__row-summary">{desc().summary()}</span>
                           <IconButton
                             size="xs"
                             data-module-pin={id}

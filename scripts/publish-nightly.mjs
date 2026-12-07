@@ -320,9 +320,13 @@ export function datedNightlyTags(releases) {
  * next patch after the newest tag". A patch milestone is opened to ship one
  * patch and every nightly of it stamps that same number, including the ones
  * built after the previous patch released. The tags stay a guard instead of a
- * source: a reachable stable release at or above the target means the milestone
- * has already shipped (or is older than a release that did), and a nightly that
- * stamped it again could never be promoted, so the plan fails closed.
+ * source, and the two refusals are different states (ALX-3080): a reachable
+ * stable release EXACTLY AT the target means the milestone has already shipped,
+ * which is the administrative window `prepare` answers as "nothing to publish";
+ * a release STRICTLY NEWER than the target is a milestone the channel has
+ * already passed (a rolled-back or stale `currentMilestone`), a defect in the
+ * config, and fails the plan closed. Collapsing the two would let a milestone
+ * one patch behind the newest release publish a nightly nobody can promote.
  *
  * `git describe` is not used: its "nearest tag" is a different policy, and it
  * walks toward a commit rather than answering "which release is the newest".
@@ -348,9 +352,17 @@ export function nextVersion(tags, milestone, milestoneLabels) {
   if (!Array.isArray(tags)) fail('tags must be the tag names reachable from the nightly revision')
   // No open milestone is a state, not a typo: between two milestones the
   // release line has no successor yet, so there is nothing to build towards.
-  if (typeof milestone !== 'string' || milestone === '')
+  // Only an ABSENT value is that state (ALX-3080): a `currentMilestone` that is
+  // present but not a string — `123`, `true`, `{}`, `[]` — is a broken config,
+  // and reading it as "nothing open" would skip the Nightly every day while the
+  // gate goes on refusing the same value.
+  if (milestone === undefined || milestone === null || milestone === '')
     throw new NoReleaseToBuild(
       `no open milestone: a nightly's version comes from the milestone it belongs to, so there is no release to build towards`,
+    )
+  if (typeof milestone !== 'string')
+    fail(
+      `open milestone ${JSON.stringify(milestone)} is not a version label like v0-9: a nightly's version comes from the milestone it belongs to, so no milestone is no version`,
     )
   const label = MILESTONE.exec(milestone)
   if (!label)
@@ -383,12 +395,20 @@ export function nextVersion(tags, milestone, milestoneLabels) {
   if (target !== null) {
     const version = `${major}.${minor}.${target}`
     for (const { name, parts } of stable) {
-      const atOrAbove =
-        parts[0] > major ||
-        (parts[0] === major && (parts[1] > minor || (parts[1] === minor && parts[2] >= target)))
-      if (atOrAbove)
+      // The milestone's own release, exactly: the administrative window a
+      // promotion leaves behind, and `prepare` answers it as nothing to publish.
+      if (parts[0] === major && parts[1] === minor && parts[2] === target)
         throw new NoReleaseToBuild(
           `release tag ${name} shows patch milestone ${milestone} is already released: a patch milestone names its own release ${version}, so a milestone at or below a reachable release has no version to publish`,
+        )
+      // A release the milestone has already passed is not that window: the
+      // channel is ahead of the label, so no nightly of it can ever be promoted.
+      const newer =
+        parts[0] > major ||
+        (parts[0] === major && (parts[1] > minor || (parts[1] === minor && parts[2] > target)))
+      if (newer)
+        fail(
+          `release tag ${name} is newer than the open patch milestone ${milestone}: a nightly of that milestone cannot name a lower version`,
         )
     }
     return version

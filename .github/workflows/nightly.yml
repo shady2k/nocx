@@ -139,7 +139,12 @@ jobs:
                   return nightlyCommit({ sha: commit, subject: subject.join('\t'), pull: pulls[0] });
                 })
             : [];
-          if (process.env.DRY_RUN === 'true') plan.moved = true;
+          // A dry run exercises the build path even when nothing moved, so the
+          // rehearsal is observable. It may not manufacture a build out of a
+          // plan that named no version (ALX-3080): an empty version would reach
+          // release-build.yml as a release called nothing, so the no-op stays a
+          // no-op and the reason is printed with the plan above.
+          if (process.env.DRY_RUN === 'true' && plan.version) plan.moved = true;
           // A null (no previous nightly) is written as an empty output, not as
           // the four characters `null`, which a step would read as a tag.
           for (const [key, value] of Object.entries(plan)) appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value ?? ''}\n`);

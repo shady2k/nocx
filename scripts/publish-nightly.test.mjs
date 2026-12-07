@@ -416,10 +416,44 @@ test('a patch milestone names the patch its nightlies stamp', () => {
 // because the scheduled Nightly meets this state every day between a release
 // and the next milestone opening.
 test('a patch milestone that is already released names no version to build', () => {
-  for (const tag of ['v0.9.1', 'v0.9.2', 'v0.10.0', 'v1.0.0'])
-    assert.throws(() => nextVersion([tag], PATCH_MILESTONE, MILESTONES), /already released/, tag)
+  assert.throws(() => nextVersion(['v0.9.1'], PATCH_MILESTONE, MILESTONES), /already released/)
   // A release below the target is the line the patch milestone follows.
   assert.equal(nextVersion(['v0.9.0'], 'v0-9-2', MILESTONES), '0.9.2')
+})
+
+// ONLY THE MILESTONE'S OWN RELEASE IS THE NO-OP (ALX-3080). A reachable release
+// strictly newer than the patch milestone is a label the channel has already
+// passed — a rolled-back or stale `currentMilestone` — and a nightly of it could
+// never be promoted, so it fails the plan exactly as a newer minor line does.
+// Reading it as "already released" would swallow the defect into a green no-op.
+test('a release strictly newer than the patch milestone fails, it is not a no-op', () => {
+  for (const tag of ['v0.9.2', 'v0.10.0', 'v0.9.10', 'v1.0.0']) {
+    assert.throws(
+      () => nextVersion([tag], PATCH_MILESTONE, MILESTONES),
+      /newer than the open patch milestone/,
+      tag,
+    )
+    // `prepare` does not catch it either: only `NoReleaseToBuild` is a no-op.
+    assert.throws(
+      () =>
+        prepare({
+          sha: 'a'.repeat(40),
+          previous: 'b'.repeat(40),
+          previousVersion: '0.9.1',
+          files: ['main.go'],
+          tags: [tag],
+          milestone: PATCH_MILESTONE,
+          milestoneLabels: MILESTONES,
+        }),
+      /newer than the open patch milestone/,
+      tag,
+    )
+  }
+  // The exact target stays the no-op even beside a newer line's tag.
+  assert.throws(
+    () => nextVersion(['v0.9.1', 'v0.8.9'], PATCH_MILESTONE, MILESTONES),
+    /already released/,
+  )
 })
 
 test('the window between a release and the next milestone is a no-op, not a red job', () => {
@@ -488,11 +522,20 @@ test('prepare derives a patch milestone version and publishes it as a moved vers
   assert.equal(plan.moved, true)
 })
 
-test('a missing or invalid open milestone fails the nightly closed', () => {
+test('a missing open milestone is a no-op and a malformed one fails', () => {
   // The absent cases are `NoReleaseToBuild` — `prepare` answers nothing to
-  // publish — and the rest are defects the plan keeps failing on.
+  // publish — and the rest are defects the plan keeps failing on. A value that
+  // IS present but is not a string is such a defect, not an absent milestone
+  // (ALX-3080): `123`, `true`, `{}`, `[]` would otherwise skip the Nightly for
+  // ever while the gate refused the same `currentMilestone`.
   for (const milestone of [undefined, null, ''])
     assert.throws(() => nextVersion(['v0.8.1'], milestone, MILESTONES), /no open milestone/)
+  for (const milestone of [123, 0, true, false, {}, [], ['v0-9']])
+    assert.throws(
+      () => nextVersion(['v0.8.1'], milestone, MILESTONES),
+      /is not a version label/,
+      JSON.stringify(milestone),
+    )
   for (const milestone of [
     'busy-terminal',
     'v0-8-03',

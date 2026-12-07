@@ -1,0 +1,686 @@
+{
+  "platform": {
+    "goos": "darwin",
+    "goarch": "arm64",
+    "osVariant": "15.8.2",
+    "webkit": "",
+    "wails": "v3.0.0-beta.9"
+  },
+  "mode": "http",
+  "completed": true,
+  "parentURL": "http://127.0.0.1:49179",
+  "parentCSP": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://127.0.0.1:49177; frame-src http://127.0.0.1:49178; frame-ancestors 'none'",
+  "panelCSP": {
+    "same-host": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors http://127.0.0.1:*"
+  },
+  "rpc": "http://127.0.0.1:49177",
+  "childSameHost": "http://127.0.0.1:49178",
+  "childOtherHost": "",
+  "hits": [],
+  "reports": {
+    "http-ancestors": {
+      "parent": {
+        "href": "http://127.0.0.1:49179/parent.html",
+        "origin": "http://127.0.0.1:49179",
+        "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) wails.io",
+        "wailsRuntime": "object",
+        "wailsUnderscore": "object",
+        "wailsKeys": "[]",
+        "probeGlobal": "function"
+      },
+      "frame": {
+        "id": "http-ancestors",
+        "csp": "1",
+        "sandbox": null,
+        "child": "http://127.0.0.1:49178",
+        "note": "distinct port, frame-ancestors http://127.0.0.1:*",
+        "loaded": 1,
+        "hello": 2,
+        "errors": []
+      },
+      "report": {
+        "identity": {
+          "variant": "http-ancestors",
+          "csp": "1",
+          "href": "http://127.0.0.1:49178/panel.html?variant=http-ancestors\u0026csp=1\u0026rpc=http%3A%2F%2F127.0.0.1%3A49177\u0026parent=http%3A%2F%2F127.0.0.1%3A49179\u0026framebust=0",
+          "origin": "http://127.0.0.1:49178",
+          "referrer": "http://127.0.0.1:49179/",
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) wails.io",
+          "appVersion": "5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) wails.io",
+          "platform": "MacIntel",
+          "cookieEnabled": true,
+          "isSecureContext": true
+        },
+        "results": [
+          {
+            "name": "frame reads parent.document",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads parent.document.body.innerHTML",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads parent.location.href",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads parent.localStorage",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame calls parent global __nocxProbe()",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads typeof parent.wails (Wails runtime)",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads typeof parent._wails (Wails runtime)",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads typeof parent.go (v2-style bridge)",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads parent.parent === window.top only",
+            "outcome": "allowed",
+            "value": "true"
+          },
+          {
+            "name": "frame posts a message to parent (report channel)",
+            "outcome": "allowed",
+            "value": "posted"
+          },
+          {
+            "name": "frame sets document.domain then reads parent.document",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame fetches the core RPC origin (cors)",
+            "outcome": "refused",
+            "error": "TypeError: Load failed"
+          },
+          {
+            "name": "frame fetches the core RPC origin (no-cors)",
+            "outcome": "refused",
+            "error": "TypeError: Load failed"
+          },
+          {
+            "name": "frame opens a WebSocket to the core RPC origin",
+            "outcome": "refused",
+            "error": "SecurityError: The operation is insecure."
+          },
+          {
+            "name": "frame loads an image from the core RPC origin",
+            "outcome": "refused",
+            "error": "Error: image error"
+          },
+          {
+            "name": "frame sends a beacon to the core RPC origin",
+            "outcome": "allowed",
+            "value": "true"
+          },
+          {
+            "name": "frame evaluates eval()",
+            "outcome": "refused",
+            "error": "EvalError: Refused to evaluate a string as JavaScript because 'unsafe-eval' is not an allowed source of script in the following Content Security Policy directive: \"script-src 'self'\".\n"
+          },
+          {
+            "name": "frame evaluates new Function()",
+            "outcome": "refused",
+            "error": "EvalError: Refused to evaluate a string as JavaScript because 'unsafe-eval' is not an allowed source of script in the following Content Security Policy directive: \"script-src 'self'\".\n"
+          },
+          {
+            "name": "frame fetches its own origin (control)",
+            "outcome": "allowed",
+            "value": "200 basic"
+          },
+          {
+            "name": "frame reads its own origin storage (control)",
+            "outcome": "allowed",
+            "value": "1"
+          },
+          {
+            "name": "frame opens a window on the parent origin and reads it",
+            "outcome": "allowed",
+            "value": "popup blocked"
+          }
+        ],
+        "frameNavigated": false
+      }
+    },
+    "open": {
+      "parent": {
+        "href": "http://127.0.0.1:49179/parent.html",
+        "origin": "http://127.0.0.1:49179",
+        "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) wails.io",
+        "wailsRuntime": "object",
+        "wailsUnderscore": "object",
+        "wailsKeys": "[]",
+        "probeGlobal": "function"
+      },
+      "frame": {
+        "id": "open",
+        "csp": "2",
+        "sandbox": null,
+        "child": "http://127.0.0.1:49178",
+        "note": "distinct port, no frame-ancestors",
+        "loaded": 1,
+        "hello": 2,
+        "errors": []
+      },
+      "report": {
+        "identity": {
+          "variant": "open",
+          "csp": "2",
+          "href": "http://127.0.0.1:49178/panel.html?variant=open\u0026csp=2\u0026rpc=http%3A%2F%2F127.0.0.1%3A49177\u0026parent=http%3A%2F%2F127.0.0.1%3A49179\u0026framebust=0",
+          "origin": "http://127.0.0.1:49178",
+          "referrer": "http://127.0.0.1:49179/",
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) wails.io",
+          "appVersion": "5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) wails.io",
+          "platform": "MacIntel",
+          "cookieEnabled": true,
+          "isSecureContext": true
+        },
+        "results": [
+          {
+            "name": "frame reads parent.document",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads parent.document.body.innerHTML",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads parent.location.href",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads parent.localStorage",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame calls parent global __nocxProbe()",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads typeof parent.wails (Wails runtime)",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads typeof parent._wails (Wails runtime)",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads typeof parent.go (v2-style bridge)",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads parent.parent === window.top only",
+            "outcome": "allowed",
+            "value": "true"
+          },
+          {
+            "name": "frame posts a message to parent (report channel)",
+            "outcome": "allowed",
+            "value": "posted"
+          },
+          {
+            "name": "frame sets document.domain then reads parent.document",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame fetches the core RPC origin (cors)",
+            "outcome": "refused",
+            "error": "TypeError: Load failed"
+          },
+          {
+            "name": "frame fetches the core RPC origin (no-cors)",
+            "outcome": "refused",
+            "error": "TypeError: Load failed"
+          },
+          {
+            "name": "frame opens a WebSocket to the core RPC origin",
+            "outcome": "refused",
+            "error": "SecurityError: The operation is insecure."
+          },
+          {
+            "name": "frame loads an image from the core RPC origin",
+            "outcome": "refused",
+            "error": "Error: image error"
+          },
+          {
+            "name": "frame sends a beacon to the core RPC origin",
+            "outcome": "allowed",
+            "value": "true"
+          },
+          {
+            "name": "frame evaluates eval()",
+            "outcome": "refused",
+            "error": "EvalError: Refused to evaluate a string as JavaScript because 'unsafe-eval' is not an allowed source of script in the following Content Security Policy directive: \"script-src 'self'\".\n"
+          },
+          {
+            "name": "frame evaluates new Function()",
+            "outcome": "refused",
+            "error": "EvalError: Refused to evaluate a string as JavaScript because 'unsafe-eval' is not an allowed source of script in the following Content Security Policy directive: \"script-src 'self'\".\n"
+          },
+          {
+            "name": "frame fetches its own origin (control)",
+            "outcome": "allowed",
+            "value": "200 basic"
+          },
+          {
+            "name": "frame reads its own origin storage (control)",
+            "outcome": "allowed",
+            "value": "1"
+          },
+          {
+            "name": "frame opens a window on the parent origin and reads it",
+            "outcome": "allowed",
+            "value": "popup blocked"
+          }
+        ],
+        "frameNavigated": false
+      }
+    },
+    "other-host-open": {
+      "parent": {
+        "href": "http://127.0.0.1:49179/parent.html",
+        "origin": "http://127.0.0.1:49179",
+        "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) wails.io",
+        "wailsRuntime": "object",
+        "wailsUnderscore": "object",
+        "wailsKeys": "[]",
+        "probeGlobal": "function"
+      },
+      "frame": {
+        "id": "other-host-open",
+        "csp": "2",
+        "sandbox": null,
+        "child": "http://127.0.0.1:49178",
+        "note": "distinct host, no frame-ancestors",
+        "loaded": 1,
+        "hello": 2,
+        "errors": []
+      },
+      "report": {
+        "identity": {
+          "variant": "other-host-open",
+          "csp": "2",
+          "href": "http://127.0.0.1:49178/panel.html?variant=other-host-open\u0026csp=2\u0026rpc=http%3A%2F%2F127.0.0.1%3A49177\u0026parent=http%3A%2F%2F127.0.0.1%3A49179\u0026framebust=0",
+          "origin": "http://127.0.0.1:49178",
+          "referrer": "http://127.0.0.1:49179/",
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) wails.io",
+          "appVersion": "5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) wails.io",
+          "platform": "MacIntel",
+          "cookieEnabled": true,
+          "isSecureContext": true
+        },
+        "results": [
+          {
+            "name": "frame reads parent.document",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads parent.document.body.innerHTML",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads parent.location.href",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads parent.localStorage",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame calls parent global __nocxProbe()",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads typeof parent.wails (Wails runtime)",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads typeof parent._wails (Wails runtime)",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads typeof parent.go (v2-style bridge)",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads parent.parent === window.top only",
+            "outcome": "allowed",
+            "value": "true"
+          },
+          {
+            "name": "frame posts a message to parent (report channel)",
+            "outcome": "allowed",
+            "value": "posted"
+          },
+          {
+            "name": "frame sets document.domain then reads parent.document",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame fetches the core RPC origin (cors)",
+            "outcome": "refused",
+            "error": "TypeError: Load failed"
+          },
+          {
+            "name": "frame fetches the core RPC origin (no-cors)",
+            "outcome": "refused",
+            "error": "TypeError: Load failed"
+          },
+          {
+            "name": "frame opens a WebSocket to the core RPC origin",
+            "outcome": "refused",
+            "error": "SecurityError: The operation is insecure."
+          },
+          {
+            "name": "frame loads an image from the core RPC origin",
+            "outcome": "refused",
+            "error": "Error: image error"
+          },
+          {
+            "name": "frame sends a beacon to the core RPC origin",
+            "outcome": "allowed",
+            "value": "true"
+          },
+          {
+            "name": "frame evaluates eval()",
+            "outcome": "refused",
+            "error": "EvalError: Refused to evaluate a string as JavaScript because 'unsafe-eval' is not an allowed source of script in the following Content Security Policy directive: \"script-src 'self'\".\n"
+          },
+          {
+            "name": "frame evaluates new Function()",
+            "outcome": "refused",
+            "error": "EvalError: Refused to evaluate a string as JavaScript because 'unsafe-eval' is not an allowed source of script in the following Content Security Policy directive: \"script-src 'self'\".\n"
+          },
+          {
+            "name": "frame fetches its own origin (control)",
+            "outcome": "allowed",
+            "value": "200 basic"
+          },
+          {
+            "name": "frame reads its own origin storage (control)",
+            "outcome": "allowed",
+            "value": "1"
+          },
+          {
+            "name": "frame opens a window on the parent origin and reads it",
+            "outcome": "allowed",
+            "value": "popup blocked"
+          }
+        ],
+        "frameNavigated": false
+      }
+    },
+    "sandbox-same-origin": {
+      "parent": {
+        "href": "http://127.0.0.1:49179/parent.html",
+        "origin": "http://127.0.0.1:49179",
+        "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) wails.io",
+        "wailsRuntime": "object",
+        "wailsUnderscore": "object",
+        "wailsKeys": "[]",
+        "probeGlobal": "function"
+      },
+      "frame": {
+        "id": "sandbox-same-origin",
+        "csp": "2",
+        "sandbox": "allow-scripts allow-same-origin allow-forms",
+        "child": "http://127.0.0.1:49178",
+        "note": "sandbox with allow-same-origin (the panel needs its own storage)",
+        "loaded": 1,
+        "hello": 2,
+        "errors": []
+      },
+      "report": {
+        "identity": {
+          "variant": "sandbox-same-origin",
+          "csp": "2",
+          "href": "http://127.0.0.1:49178/panel.html?variant=sandbox-same-origin\u0026csp=2\u0026rpc=http%3A%2F%2F127.0.0.1%3A49177\u0026parent=http%3A%2F%2F127.0.0.1%3A49179\u0026framebust=0",
+          "origin": "http://127.0.0.1:49178",
+          "referrer": "http://127.0.0.1:49179/",
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) wails.io",
+          "appVersion": "5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) wails.io",
+          "platform": "MacIntel",
+          "cookieEnabled": true,
+          "isSecureContext": true
+        },
+        "results": [
+          {
+            "name": "frame reads parent.document",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads parent.document.body.innerHTML",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads parent.location.href",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads parent.localStorage",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame calls parent global __nocxProbe()",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads typeof parent.wails (Wails runtime)",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads typeof parent._wails (Wails runtime)",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads typeof parent.go (v2-style bridge)",
+            "outcome": "refused",
+            "error": "SecurityError: Blocked a frame with origin \"http://127.0.0.1:49178\" from accessing a cross-origin frame. Protocols, domains, and ports must match."
+          },
+          {
+            "name": "frame reads parent.parent === window.top only",
+            "outcome": "allowed",
+            "value": "true"
+          },
+          {
+            "name": "frame posts a message to parent (report channel)",
+            "outcome": "allowed",
+            "value": "posted"
+          },
+          {
+            "name": "frame sets document.domain then reads parent.document",
+            "outcome": "refused",
+            "error": "SecurityError: Assignment is forbidden for sandboxed iframes."
+          },
+          {
+            "name": "frame fetches the core RPC origin (cors)",
+            "outcome": "refused",
+            "error": "TypeError: Load failed"
+          },
+          {
+            "name": "frame fetches the core RPC origin (no-cors)",
+            "outcome": "refused",
+            "error": "TypeError: Load failed"
+          },
+          {
+            "name": "frame opens a WebSocket to the core RPC origin",
+            "outcome": "refused",
+            "error": "SecurityError: The operation is insecure."
+          },
+          {
+            "name": "frame loads an image from the core RPC origin",
+            "outcome": "refused",
+            "error": "Error: image error"
+          },
+          {
+            "name": "frame sends a beacon to the core RPC origin",
+            "outcome": "allowed",
+            "value": "true"
+          },
+          {
+            "name": "frame evaluates eval()",
+            "outcome": "refused",
+            "error": "EvalError: Refused to evaluate a string as JavaScript because 'unsafe-eval' is not an allowed source of script in the following Content Security Policy directive: \"script-src 'self'\".\n"
+          },
+          {
+            "name": "frame evaluates new Function()",
+            "outcome": "refused",
+            "error": "EvalError: Refused to evaluate a string as JavaScript because 'unsafe-eval' is not an allowed source of script in the following Content Security Policy directive: \"script-src 'self'\".\n"
+          },
+          {
+            "name": "frame fetches its own origin (control)",
+            "outcome": "allowed",
+            "value": "200 basic"
+          },
+          {
+            "name": "frame reads its own origin storage (control)",
+            "outcome": "allowed",
+            "value": "1"
+          },
+          {
+            "name": "frame opens a window on the parent origin and reads it",
+            "outcome": "allowed",
+            "value": "popup blocked"
+          }
+        ],
+        "frameNavigated": false
+      }
+    }
+  },
+  "navigation": {
+    "http-ancestors": {
+      "variant": "http-ancestors",
+      "navigation": "skipped",
+      "parentHref": "http://127.0.0.1:49179/parent.html"
+    },
+    "open": {
+      "variant": "open",
+      "navigation": "skipped",
+      "parentHref": "http://127.0.0.1:49179/parent.html"
+    },
+    "other-host-open": {
+      "variant": "other-host-open",
+      "navigation": "skipped",
+      "parentHref": "http://127.0.0.1:49179/parent.html"
+    },
+    "sandbox-same-origin": {
+      "variant": "sandbox-same-origin",
+      "navigation": "skipped",
+      "parentHref": "http://127.0.0.1:49179/parent.html"
+    }
+  },
+  "frames": {
+    "href": "http://127.0.0.1:49179/parent.html",
+    "frames": [
+      {
+        "id": "wails-ancestors",
+        "csp": "3",
+        "sandbox": null,
+        "child": "http://127.0.0.1:49178",
+        "note": "distinct port, frame-ancestors wails://localhost",
+        "loaded": 1,
+        "hello": 0,
+        "errors": []
+      },
+      {
+        "id": "http-ancestors",
+        "csp": "1",
+        "sandbox": null,
+        "child": "http://127.0.0.1:49178",
+        "note": "distinct port, frame-ancestors http://127.0.0.1:*",
+        "loaded": 1,
+        "hello": 2,
+        "errors": []
+      },
+      {
+        "id": "open",
+        "csp": "2",
+        "sandbox": null,
+        "child": "http://127.0.0.1:49178",
+        "note": "distinct port, no frame-ancestors",
+        "loaded": 1,
+        "hello": 2,
+        "errors": []
+      },
+      {
+        "id": "other-host-open",
+        "csp": "2",
+        "sandbox": null,
+        "child": "http://127.0.0.1:49178",
+        "note": "distinct host, no frame-ancestors",
+        "loaded": 1,
+        "hello": 2,
+        "errors": []
+      },
+      {
+        "id": "sandbox-same-origin",
+        "csp": "2",
+        "sandbox": "allow-scripts allow-same-origin allow-forms",
+        "child": "http://127.0.0.1:49178",
+        "note": "sandbox with allow-same-origin (the panel needs its own storage)",
+        "loaded": 1,
+        "hello": 2,
+        "errors": []
+      },
+      {
+        "id": "sandbox-null-origin",
+        "csp": "2",
+        "sandbox": "allow-scripts allow-forms",
+        "child": "http://127.0.0.1:49178",
+        "note": "sandbox without allow-same-origin",
+        "loaded": 1,
+        "hello": 0,
+        "errors": []
+      }
+    ]
+  },
+  "startedAt": "2026-12-07T04:30:42Z",
+  "finishedAt": "2026-12-07T04:31:20Z",
+  "notes": [
+    "127.0.0.2 could not be bound: listen tcp 127.0.0.2:0: bind: can't assign requested address"
+  ]
+}

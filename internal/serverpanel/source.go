@@ -12,17 +12,18 @@
 // THE PATH IS THE CREDENTIAL. The source binds 127.0.0.1 on an ephemeral port,
 // and nothing is served under any path but the one nonce this process minted
 // for this page load. The nonce is 32 random bytes, it is good for ONE page
-// load, and the RPC it authorises lives for its session and no longer. A
-// case that fails to guess it gets a 404 and no page — which is also what
-// makes "reload the frame without asking for a new bootstrap" a refusal
-// rather than a second chance.
+// load, and the RPC it authorises lives for its session and no longer. A case
+// that fails to guess it gets a 404 and no page — which is also what makes
+// "reload the frame without asking for a new bootstrap" a refusal rather than
+// a second chance.
 package serverpanel
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -56,6 +57,12 @@ const Sandbox = "allow-scripts allow-same-origin allow-forms"
 // refused.
 const sessionTTL = 30 * time.Minute
 
+// maxSessions bounds how many panels one window can hold open. The window
+// opens a tab per (session, module) pair, so several is normal; the cap exists
+// because every live nonce is an authorisation, and an unbounded set of them
+// is an authorisation nobody retires.
+const maxSessions = 16
+
 // The reasons the panel gives instead of an empty frame. The spike's rule is
 // the product rule: a panel that cannot show anything says WHICH thing is
 // missing, because an empty tab reads as "there are no services", which is a
@@ -69,22 +76,9 @@ const (
 	ReasonToolMissing = "tool missing"
 )
 
-// SetReason replaces what the panel's RPC answers with. The transport wires it
-// once the helper probe exists; until then the default is the honest one, not
-// an empty list.
-func (s *Source) SetReason(reason func() string) {
-	if reason == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reason = reason
-}
-
-// Source is the loopback origin: one page, one live bootstrap at a time, and
-// a listener on 127.0.0.1 that nothing outside this machine can reach.
+// Source is the loopback origin: one page, one nonce per page load, and a
+// listener on 127.0.0.1 that nothing outside this machine can reach.
 type Source struct {
-	logger log.Logger
 	page   []byte
 	ln     net.Listener
 	server *http.Server
@@ -92,11 +86,9 @@ type Source struct {
 	mu       sync.Mutex
 	sessions map[string]*session
 	now      func() time.Time
-	reason   func() string
 }
 
 type session struct {
-	origin    string
 	servedAt  time.Time
 	expiresAt time.Time
 }
@@ -105,26 +97,24 @@ type session struct {
 // applet document handed to the frame; it is bytes rather than a path because
 // the panel's page is part of the build, not something the file system is
 // allowed to change under a running process.
-func New(logger log.Logger, page []byte) (*Source, error) {
-	if logger == nil {
-		return nil, errors.New("serverpanel: a logger is required")
-	}
+func New(page []byte) (*Source, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, errors.New("serverpanel: the loopback listener did not open: " + err.Error())
 	}
 	s := &Source{
-		logger:   logger,
 		page:     page,
 		ln:       ln,
 		sessions: make(map[string]*session),
 		now:      time.Now,
-		reason:   func() string { return ReasonHelperRequired },
 	}
 	s.server = &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if serveErr := s.server.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			s.logger.Error("server panel: the loopback source stopped", "error", serveErr.Error())
+			// No request context exists for a listener dying on its own; the
+			// line names the only fact it has.
+			log.From(context.Background()).Error("server panel: the loopback source stopped",
+				"error", serveErr.Error())
 		}
 	}()
 	return s, nil
@@ -137,12 +127,6 @@ func (s *Source) Origin() string {
 	return "http://" + s.ln.Addr().String()
 }
 
-// maxSessions bounds how many panels one window can hold open. The window
-// opens a tab per (session, module) pair, so several is normal; the cap exists
-// because every live nonce is an authorisation, and an unbounded set of them
-// is an authorisation nobody retires.
-const maxSessions = 16
-
 // Bootstrap mints a nonce for one page load and returns the URL to frame.
 //
 // ONE NONCE PER PANEL, NOT ONE PANEL PER WINDOW. Each tab frames its own page
@@ -151,12 +135,13 @@ const maxSessions = 16
 // model that kept only the newest would silently 404 the older tab on its next
 // load. What keeps the set from growing is the session bound: a nonce expires,
 // and the cap evicts the oldest when it is reached.
+//
 // A SOURCE WITH NO PAGE ANSWERS WITH THE REASON, not with a URL to frame: the
-// applet's document arrives with the tab that draws it (PR #1007), and until
-// then the honest answer is the one the panel would show anyway — an empty
-// frame reads as "there are no services", which is a different and wrong
-// answer. So Bootstrap returns a URL when there is a page to serve and a
-// reason when there is not, never both.
+// applet's document arrives with the tab that draws it, and until then the
+// honest answer is the one the panel would show anyway — an empty frame reads
+// as "there are no services", which is a different and wrong answer. So
+// Bootstrap returns a URL when there is a page to serve and a reason when
+// there is not, never both and never neither.
 func (s *Source) Bootstrap() (string, string, error) {
 	if len(s.page) == 0 {
 		return "", ReasonHelperRequired, nil
@@ -183,12 +168,13 @@ func (s *Source) Bootstrap() (string, string, error) {
 		}
 		delete(s.sessions, oldest)
 	}
-	s.sessions[nonce] = &session{origin: s.Origin(), expiresAt: now.Add(sessionTTL)}
+	s.sessions[nonce] = &session{expiresAt: now.Add(sessionTTL)}
 	return s.Origin() + "/" + nonce + "/", "", nil
 }
 
-// Close stops the listener. It is not idempotent-safe by accident: a second
-// call answers the server's own closed error unchanged.
+// Close stops the listener. http.Server.Close is idempotent, so a second call
+// answers nil and closes nothing twice — the shutdown path can call it without
+// remembering whether an earlier return already did.
 func (s *Source) Close() error {
 	return s.server.Close()
 }
@@ -199,7 +185,9 @@ func (s *Source) Close() error {
 func (s *Source) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A request whose Host is not this listener's address did not arrive for
 	// this panel: the nonce is bound to one origin, and a DNS-rebinding style
-	// case that reaches the port under another name gets nothing.
+	// case that reaches the port under another name gets nothing. It is
+	// checked before the nonce is looked at, so a wrong host cannot even test
+	// whether a nonce exists.
 	if r.Host != s.ln.Addr().String() {
 		http.NotFound(w, r)
 		return
@@ -218,22 +206,29 @@ func (s *Source) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Source) servePage(w http.ResponseWriter, r *http.Request, nonce string) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "the panel page is read with GET", http.StatusMethodNotAllowed)
-		return
-	}
+	// The panel is decided FIRST, like the RPC: a POST to an unknown path must
+	// read as 404 and not as "this route exists, try GET".
 	s.mu.Lock()
 	sess, live := s.sessions[nonce]
 	refused := !live || s.now().After(sess.expiresAt) || !sess.servedAt.IsZero()
-	if !refused {
+	consumed := false
+	if !refused && r.Method == http.MethodGet {
+		// GET is the page load, and it spends the nonce. HEAD reads the same
+		// headers without being the page: it must not spend the one load the
+		// tab is owed, or a probe would leave the frame nothing to frame.
 		sess.servedAt = s.now()
+		consumed = true
 	}
 	s.mu.Unlock()
 	if refused {
 		// Indistinguishable from a path that never existed, on purpose: a
 		// refusal that says "already used" tells a case the nonce was real.
 		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "the panel page is read with GET", http.StatusMethodNotAllowed)
 		return
 	}
 	h := w.Header()
@@ -243,11 +238,11 @@ func (s *Source) servePage(w http.ResponseWriter, r *http.Request, nonce string)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodHead {
+	if !consumed {
 		return
 	}
 	if _, err := w.Write(s.page); err != nil {
-		s.logger.Warn("server panel: the page did not reach the frame", "error", err.Error())
+		log.From(r.Context()).Warn("server panel: the page did not reach the frame", "error", err.Error())
 	}
 }
 
@@ -285,10 +280,9 @@ func (s *Source) serveRPC(w http.ResponseWriter, r *http.Request, nonce string) 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	s.mu.Lock()
-	reason := s.reason
-	s.mu.Unlock()
-	if _, err := fmt.Fprintf(w, `{"reason":%q}`, reason()); err != nil {
-		s.logger.Warn("server panel: the RPC answer did not reach the frame", "error", err.Error())
+	if err := json.NewEncoder(w).Encode(struct {
+		Reason string `json:"reason"`
+	}{Reason: ReasonHelperRequired}); err != nil {
+		log.From(r.Context()).Warn("server panel: the RPC answer did not reach the frame", "error", err.Error())
 	}
 }

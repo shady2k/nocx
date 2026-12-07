@@ -1457,12 +1457,23 @@ func New(opts ...Option) (*App, error) {
 	// spike measured (spike/iframe-isolation/RESULTS.md) is the product's and
 	// not a property of the parent page. It is opened here, with the process,
 	// and closed in Shutdown — never per connection.
-	panelSource, panelErr := serverpanel.New(logger, nil)
+	panelSource, panelErr := serverpanel.New(nil)
 	if panelErr != nil {
 		// No request context exists here: the source opens with the process.
 		// The panel's own answer carries the consequence (serverpanel.bootstrap
-		// refuses), so this line is the record and not the report.
+		// answers a wiring error), so this line is the record and not the report.
 		log.From(context.Background()).Warn("server panel unavailable", "reason", panelErr.Error())
+	}
+	// Closed on every path out of New that does NOT hand it to the App: an
+	// early error return would otherwise leave a listener on a port nothing
+	// owns. The flag is set the moment the App takes ownership.
+	panelHandedOver := false
+	if panelSource != nil {
+		defer func() {
+			if !panelHandedOver {
+				_ = panelSource.Close()
+			}
+		}()
 	}
 
 	tpOpts := []transport.WSServerOption{
@@ -1525,8 +1536,6 @@ func New(opts ...Option) (*App, error) {
 		// state, and the composition root is where state becomes a
 		// dependency.
 		transport.WithBuildInfo(version.Info()),
-		// The window asks for a nonce'd URL, and this is the one owner of it.
-		transport.WithServerPanelSource(panelSource),
 		transport.WithHostKeyTruster(&proberAdapter{client: sshClient}),
 		// connections.setIntegrationMethod's helper arm (ADR-0069): the same
 		// consent store the connect-time decision (openHoldingLease) and the
@@ -2212,6 +2221,14 @@ func New(opts ...Option) (*App, error) {
 	tpOpts = append(tpOpts, transport.WithDiagnostics(diag, appDiagnosticsProvider{
 		opener: localOpener, logPath: logFilePath,
 	}))
+	// The window asks for a nonce'd URL, and the composition root is the one
+	// owner of the origin it comes from. WIRED ONLY WHEN IT OPENED: a typed nil
+	// *serverpanel.Source inside the interface is not nil, and the method's own
+	// nil check would miss it — one line here is the difference between a
+	// refusal and a nil dereference.
+	if panelSource != nil {
+		tpOpts = append(tpOpts, transport.WithServerPanelSource(panelSource))
+	}
 	tp := transport.NewWSServer(logger, sess, tpOpts...)
 	tp.SetRemoteSudoHost(helperReg)
 	// A DROPPED SSH CONNECTION COMES BACK INTO THE SAME SHELL, when a far
@@ -2942,6 +2959,9 @@ func New(opts ...Option) (*App, error) {
 	// wire from the shell that reported it (AD-3).
 	tp.SetAttentionActivation(attention)
 
+	// From here the App owns the listener; its Shutdown closes it.
+	panelHandedOver = true
+
 	logger.Info("application initialized")
 	return app, nil
 }
@@ -3502,14 +3522,16 @@ func (a *App) Shutdown(ctx context.Context) {
 	if a.sudoTicketDir != "" {
 		defer func() { _ = os.Remove(a.sudoTicketDir) }()
 	}
-	// After the transport, so no window can still be framing a page.
+	if err := a.Transport.Stop(ctx); err != nil {
+		a.Logger.Error("transport shutdown error", "error", err)
+	}
+	// After the transport, so no window can still be framing a page: closed
+	// before Stop, a bootstrap that slipped through during the stop would hand
+	// the window a URL whose port is already shut.
 	if a.panelSource != nil {
 		if err := a.panelSource.Close(); err != nil {
 			a.Logger.Error("server panel shutdown error", "error", err)
 		}
-	}
-	if err := a.Transport.Stop(ctx); err != nil {
-		a.Logger.Error("transport shutdown error", "error", err)
 	}
 	if a.assistantAgent != nil {
 		if err := a.assistantAgent.Close(ctx); err != nil {

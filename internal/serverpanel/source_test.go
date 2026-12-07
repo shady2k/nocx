@@ -15,15 +15,14 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/serverpanel"
 )
 
 func newSource(t *testing.T, page string) *serverpanel.Source {
 	t.Helper()
-	_, logger := logtest.New(t)
-	src, err := serverpanel.New(logger, []byte(page))
+	src, err := serverpanel.New([]byte(page))
 	if err != nil {
 		t.Fatalf("the loopback source did not open: %v", err)
 	}
@@ -106,6 +105,40 @@ func TestPageArrivesUnderTheMeasuredPolicy(t *testing.T) {
 		if got := resp.Header.Get(header); got != value {
 			t.Errorf("%s = %q, want %q", header, got, value)
 		}
+	}
+}
+
+func TestPolicyIsTheMeasuredStringExactly(t *testing.T) {
+	t.Parallel()
+	// THE LITERAL, not the constant. Comparing the header with serverpanel.Policy
+	// compares a value with itself: it stays green while somebody loosens the
+	// policy, which is the one change this test exists to catch. The string
+	// below is the spike's recommendation, copied by hand
+	// (spike/iframe-isolation/RESULTS.md, "The policy to copy").
+	const measured = "default-src 'none'; script-src 'self'; style-src 'self'; " +
+		"img-src 'self' data:; font-src 'self'; connect-src 'self'; " +
+		"frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'none'; " +
+		"form-action 'none'; frame-ancestors wails://localhost"
+	if serverpanel.Policy != measured {
+		t.Fatalf("the panel policy is not the measured one:\n got: %s\nwant: %s", serverpanel.Policy, measured)
+	}
+	// `allow-top-navigation` is the token that makes framebusting possible in
+	// the dev-server shape; `allow-same-origin` is the one whose absence breaks
+	// the panel's own storage and, on WKWebView, its script.
+	if serverpanel.Sandbox != "allow-scripts allow-same-origin allow-forms" {
+		t.Fatalf("the frame's sandbox is not the measured list: %s", serverpanel.Sandbox)
+	}
+}
+
+func TestThePageIsNotFramedByTheCoresHeaders(t *testing.T) {
+	t.Parallel()
+	src := newSource(t, "<!doctype html>")
+	resp := get(t, bootstrap(t, src))
+	// X-Frame-Options is refused by the spike outright: the frame's permission
+	// is `frame-ancestors`, and a second, narrower header here would deny the
+	// parent the CSP already allows.
+	if got := resp.Header.Get("X-Frame-Options"); got != "" {
+		t.Fatalf("the page carries X-Frame-Options %q, which the spike refuses", got)
 	}
 }
 
@@ -258,17 +291,25 @@ func TestTheCoresRPCPathsAreNotProxiedHere(t *testing.T) {
 	// this origin. There is no proxy behind this handler, and these paths
 	// answer like any other unknown path.
 	for _, path := range []string{"/rpc", "/ws", "/jsonrpc", "/api/rpc"} {
-		resp := get(t, src.Origin()+path)
+		if resp := get(t, src.Origin()+path); resp.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s answered %d, want 404", path, resp.StatusCode)
+		}
+		// The verb is the other half: a method that answered 405 to a POST
+		// would still be telling a frame that the path exists here.
+		resp, err := http.Post(src.Origin()+path, "application/json", strings.NewReader(`{}`)) //nolint:gosec // this source's own origin.
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusNotFound {
-			t.Errorf("%s answered %d, want 404", path, resp.StatusCode)
+			t.Errorf("POST %s answered %d, want 404", path, resp.StatusCode)
 		}
 	}
 }
 
 func TestAClosedSourceServesNothing(t *testing.T) {
 	t.Parallel()
-	_, logger := logtest.New(t)
-	src, err := serverpanel.New(logger, []byte("<!doctype html>"))
+	src, err := serverpanel.New([]byte("<!doctype html>"))
 	if err != nil {
 		t.Fatalf("the loopback source did not open: %v", err)
 	}
@@ -287,8 +328,7 @@ func TestAClosedSourceServesNothing(t *testing.T) {
 
 func TestASourceWithNoPageAnswersWithTheReason(t *testing.T) {
 	t.Parallel()
-	_, logger := logtest.New(t)
-	src, err := serverpanel.New(logger, nil)
+	src, err := serverpanel.New(nil)
 	if err != nil {
 		t.Fatalf("a source opened with no page: %v", err)
 	}
@@ -303,5 +343,94 @@ func TestASourceWithNoPageAnswersWithTheReason(t *testing.T) {
 	}
 	if url != "" || reason != serverpanel.ReasonHelperRequired {
 		t.Fatalf("bootstrap answered (%q, %q), want the reason %q and no URL", url, reason, serverpanel.ReasonHelperRequired)
+	}
+}
+
+func TestHeadDoesNotSpendThePageLoad(t *testing.T) {
+	t.Parallel()
+	src := newSource(t, "<!doctype html>")
+	panel := bootstrap(t, src)
+
+	// A probe reads the headers; the tab is still owed its one page load.
+	req, err := http.NewRequest(http.MethodHead, panel, nil) //nolint:gosec // this source's own origin.
+	if err != nil {
+		t.Fatalf("build the HEAD: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("HEAD: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("HEAD answered %d", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Content-Security-Policy"); got != serverpanel.Policy {
+		t.Fatalf("HEAD came back without the policy: %q", got)
+	}
+	if resp := get(t, panel); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the page was refused after a HEAD: %d — HEAD spent the load", resp.StatusCode)
+	}
+}
+
+func TestTheSessionExpires(t *testing.T) {
+	t.Parallel()
+	src := newSource(t, "<!doctype html>")
+	panel := bootstrap(t, src)
+
+	// Thirty minutes is a bound on a leaked nonce, so it has to fire: a nonce
+	// that outlives its session is an authorisation nothing retires.
+	base := time.Now()
+	serverpanel.SetClock(src, func() time.Time { return base.Add(31 * time.Minute) })
+	if resp := get(t, panel); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("an expired bootstrap answered %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestTheOldestPanelIsEvictedAtTheCap(t *testing.T) {
+	t.Parallel()
+	src := newSource(t, "<!doctype html>")
+	first := bootstrap(t, src)
+	var last string
+	// maxSessions is a bound, not a policy: past it, the oldest authorisation
+	// goes, because a set that only grows is a nonce nobody retires.
+	for range 20 {
+		last = bootstrap(t, src)
+	}
+	if resp := get(t, first); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("the oldest panel survived the cap: %d", resp.StatusCode)
+	}
+	if resp := get(t, last); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the newest panel was evicted instead of the oldest: %d", resp.StatusCode)
+	}
+}
+
+func TestAForeignHostDoesNotSpendTheNonce(t *testing.T) {
+	t.Parallel()
+	src := newSource(t, "<!doctype html>")
+	panel := bootstrap(t, src)
+
+	u, err := url.Parse(panel)
+	if err != nil {
+		t.Fatalf("parse the bootstrap URL: %v", err)
+	}
+	// The same port, another name and another port: both are refusals, and
+	// neither may teach the caller anything about the nonce.
+	for _, host := range []string{"localhost:" + u.Port(), "127.0.0.1:1"} {
+		req, err := http.NewRequest(http.MethodGet, src.Origin()+u.RequestURI(), nil) //nolint:gosec // this source's own origin.
+		if err != nil {
+			t.Fatalf("build the request: %v", err)
+		}
+		req.Host = host
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("request under %s: %v", host, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("Host %s answered %d, want 404", host, resp.StatusCode)
+		}
+	}
+	if resp := get(t, panel); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the real nonce was spent by a foreign host: %d", resp.StatusCode)
 	}
 }

@@ -10,9 +10,9 @@
  */
 
 /**
- * The serverpanel.bootstrap JSON-RPC result is what the renderer frames the server panel from (ALX-3108). The page is served by a loopback origin of its own, under the policy the isolation spike measured (spike/iframe-isolation/RESULTS.md): `frame-ancestors wails://localhost`, `no-store`, and a sandbox token list that keeps the page's own storage and script while refusing it the parent. A URL is good for exactly ONE page load; a reload asks for a new bootstrap. `reason` is present, and `url` absent, when the panel cannot show anything — an empty panel reads as "there are no services", which is a different and wrong answer.
+ * The serverpanel.bootstrap JSON-RPC result is what the renderer frames the server panel from (ALX-3108). The page is served by a loopback origin of its own, under the policy the isolation spike measured (spike/iframe-isolation/RESULTS.md): `frame-ancestors wails://localhost`, `no-store`, and a sandbox token list that keeps the page's own storage and script while refusing it the parent. A URL is good for exactly ONE page load; a reload asks for a new bootstrap. Exactly one of `url` and `reason` is present: `reason` and no `url` when the panel cannot show anything — an empty panel reads as "there are no services", which is a different and wrong answer.
  */
-export interface ServerpanelBootstrap {
+export type ServerpanelBootstrap = {
   /**
    * The nonce'd loopback URL to frame, `http://127.0.0.1:<port>/<nonce>/`. Present unless `reason` is. The nonce is 32 random bytes, it is consumed by the first page load, and it authorises the panel's RPC for its session and no longer.
    */
@@ -25,4 +25,6 @@ export interface ServerpanelBootstrap {
    * Why the panel has nothing to show, as one of the reasons the panel package declares ("helper required", "tool missing"). Present exactly when `url` is absent.
    */
   reason?: 'helper required' | 'tool missing'
+} & {
+  [k: string]: unknown
 }

@@ -17,7 +17,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/serverpanel"
 )
 
@@ -116,8 +116,8 @@ func TestServerpanelBootstrap_NoPageAnswersWithTheReason(t *testing.T) {
 
 func newServerPanelWSServer(t *testing.T, page string) (*WSServer, func()) {
 	t.Helper()
-	logger := log.NewSlogAdapter(nil)
-	source, err := serverpanel.New(logger, []byte(page))
+	_, logger := logtest.New(t)
+	source, err := serverpanel.New([]byte(page))
 	if err != nil {
 		t.Fatalf("server panel source: %v", err)
 	}
@@ -130,5 +130,52 @@ func newServerPanelWSServer(t *testing.T, page string) (*WSServer, func()) {
 	return ws, func() {
 		_ = ws.Stop(ctx)
 		_ = source.Close()
+	}
+}
+
+// A server with no source wired must ANSWER a wiring error, not panic. The
+// interface check has to be on the value that arrives, and the value that
+// arrives when the composition root skipped the option is nil — the difference
+// between "no panel here" and "a typed nil inside a non-nil interface" is
+// exactly the defect a nil check on a concrete type hides.
+func TestServerpanelBootstrap_UnwiredSourceIsARefusal(t *testing.T) {
+	_, logger := logtest.New(t)
+	ws := NewWSServer(logger, newRegWithStub(logger))
+	ctx := t.Context()
+	if err := ws.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = ws.Stop(ctx) }()
+
+	resp := snippetCall(t, connectWS(t, ws), "serverpanel.bootstrap", map[string]any{}, 1)
+	if resp.Error == nil {
+		t.Fatalf("an unwired source answered a result: %s", resp.Result)
+	}
+	if resp.Error.Code != -32603 {
+		t.Fatalf("an unwired source answered %d, want -32603 (internal error)", resp.Error.Code)
+	}
+}
+
+// The schema is a contract with the SERVER, so the shapes the server must never
+// send have to be refused by it. A `dependentRequired` on a field that is
+// already required, plus a `not` that only forbids both at once, would accept
+// `{"sandbox":…}` — an answer with neither a page nor a reason, which is the
+// empty panel this method exists to make impossible.
+func TestServerpanelBootstrapSchema_RefusesNeitherAndBoth(t *testing.T) {
+	schema := loadSchema(t, "serverpanel.bootstrap.schema.json")
+	const sandbox = serverpanel.Sandbox
+
+	cases := map[string]string{
+		"neither a page nor a reason":    `{"sandbox":"` + sandbox + `"}`,
+		"a page and a reason at once":    `{"sandbox":"` + sandbox + `","url":"http://127.0.0.1:1/` + strings.Repeat("a", 64) + `/","reason":"tool missing"}`,
+		"a reason the panel never sends": `{"sandbox":"` + sandbox + `","reason":"because"}`,
+		"a URL that is not the origin":   `{"sandbox":"` + sandbox + `","url":"https://example.com/` + strings.Repeat("a", 64) + `/"}`,
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			if err := validateJSONErr(schema, []byte(raw)); err == nil {
+				t.Fatalf("the schema accepted %s — a shape the server must never send", raw)
+			}
+		})
 	}
 }

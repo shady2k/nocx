@@ -72,6 +72,18 @@ func (s *Source) Bootstrap(ctx context.Context, req Request) (url string, reason
 	return s.launcher.Bootstrap(ctx, req)
 }
 
+// UnavailableReason is the reason NOTHING can be framed on this machine, or ""
+// when a frame is possible. It exists for the case where the transport already
+// knows the frame cannot start for its own reason (no session, no helper
+// connection): "this machine has no davish" is the more actionable of the two
+// answers, and it is a fact about the build, not about the session.
+func (s *Source) UnavailableReason() string {
+	if s == nil || s.launcher == nil || s.launcher.cfg.Binary == "" {
+		return ReasonDavishNotInstalled
+	}
+	return ""
+}
+
 // CloseSession ends the frames of one session; CloseOwner ends the frames one
 // window asked for. They are the two facts the transport knows and the launcher
 // cannot: a session is over, or a window is gone.

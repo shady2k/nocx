@@ -158,9 +158,15 @@ func (h serverPanelHandlers) handleBootstrap(ctx context.Context, w *wsConn, req
 	}
 	connectionID, host, refuse := h.machine.panelTargetFor(w, params.SessionID)
 	if refuse != "" {
-		// The refusal is one of the reasons the contract's enum already carries;
-		// calling Bootstrap without a connection would only make the launcher
-		// restate it, and would start nothing anyway.
+		// The refusal is one of the reasons the contract's enum already carries.
+		// A machine with no davish at all answers THAT first: it is the fact a
+		// person can act on, and the session's own state is not the reason there
+		// is no panel.
+		if reasoner, ok := h.source.(interface{ UnavailableReason() string }); ok {
+			if reason := reasoner.UnavailableReason(); reason != "" {
+				refuse = reason
+			}
+		}
 		_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInfo{Sandbox: serverpanel.Sandbox, Reason: refuse}))
 		return
 	}

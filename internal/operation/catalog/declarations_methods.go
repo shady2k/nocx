@@ -1544,6 +1544,21 @@ var methodDeclarations = []Declaration{
 		none(),
 		MergeSameKey, nil,
 		"Reading the sessions", RowPastWait, ExpiredRetryRead),
+	// serverpanel.bootstrap MINTS, it does not read: it binds nothing new (the
+	// loopback source opened with the process) and returns the one URL the
+	// renderer is allowed to frame, retiring the previous one. Its failure is
+	// not an error the renderer retries — the answer carries the reason the
+	// panel cannot show services — so a retry reads as a fresh bootstrap and
+	// costs nothing but a new nonce.
+	decl("serverpanel.bootstrap", KindMethod, OwnerRequest,
+		[]Phase{ph("run", []Resource{}, []Domain{DomainServer})},
+		d(personTurnMillis, BasisRead, personTurnBasis),
+		d(10000, BasisRead, "read: one nonce drawn in-process and one URL formatted; no host work, no store"),
+		none(),
+		none(),
+		none(),
+		MergeNone, nil,
+		"Opening the server panel", RowPastWait, ExpiredRetryRead),
 	decl("settings.describe", KindMethod, OwnerRequest,
 		[]Phase{ph("run", []Resource{{Kind: ResourceStore, Name: "config", Mode: ModeKey}}, []Domain{DomainConfig, DomainVault})},
 		d(personTurnMillis, BasisRead, personTurnBasis),

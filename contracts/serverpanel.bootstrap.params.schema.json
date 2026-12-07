@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/serverpanel.bootstrap.params.schema.json",
+  "title": "ServerpanelBootstrapParams",
+  "description": "Params for serverpanel.bootstrap. The method takes none: the panel's loopback origin belongs to the window, and the bootstrap mints a nonce for one page load. The session a tab stands for is the tab's identity, decided by the descriptor the renderer already holds — passing it here would make this method a second owner of that identity.",
+  "type": ["object", "null"],
+  "additionalProperties": false,
+  "required": [],
+  "properties": {}
+}

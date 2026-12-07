@@ -1,0 +1,28 @@
+/**
+ * GENERATED FILE — do not edit.
+ *
+ * Source: contracts/serverpanel.bootstrap.schema.json
+ * Regenerate: cd frontend && npm run contracts
+ *
+ * Editing this file is editing the wrong end of the contract. If the renderer
+ * needs a field the wire does not carry, the schema is what has to change, and
+ * then the Go transport has to satisfy it.
+ */
+
+/**
+ * The serverpanel.bootstrap JSON-RPC result is what the renderer frames the server panel from (ALX-3108). The page is served by a loopback origin of its own, under the policy the isolation spike measured (spike/iframe-isolation/RESULTS.md): `frame-ancestors wails://localhost`, `no-store`, and a sandbox token list that keeps the page's own storage and script while refusing it the parent. A URL is good for exactly ONE page load; a reload asks for a new bootstrap. `reason` is present, and `url` absent, when the panel cannot show anything — an empty panel reads as "there are no services", which is a different and wrong answer.
+ */
+export interface ServerpanelBootstrap {
+  /**
+   * The nonce'd loopback URL to frame, `http://127.0.0.1:<port>/<nonce>/`. Present unless `reason` is. The nonce is 32 random bytes, it is consumed by the first page load, and it authorises the panel's RPC for its session and no longer.
+   */
+  url?: string
+  /**
+   * The `sandbox` attribute the frame element carries: `allow-scripts allow-same-origin allow-forms`. Sent rather than spelled by the renderer because it is a measured decision — without `allow-same-origin` the page's own storage and fetches are refused, and on WKWebView its script never runs at all; with no sandbox at all the dev-server shape lets the frame navigate the top window away.
+   */
+  sandbox: string
+  /**
+   * Why the panel has nothing to show, as one of the reasons the panel package declares ("helper required", "tool missing"). Present exactly when `url` is absent.
+   */
+  reason?: 'helper required' | 'tool missing'
+}

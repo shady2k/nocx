@@ -68,6 +68,7 @@ import (
 	"github.com/shady2k/nocx/internal/procwatch"
 	"github.com/shady2k/nocx/internal/profile"
 	"github.com/shady2k/nocx/internal/reveal"
+	"github.com/shady2k/nocx/internal/serverpanel"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/settings"
 	"github.com/shady2k/nocx/internal/shellintegration"
@@ -135,6 +136,11 @@ type App struct {
 	// noteCloser closes the notes database on shutdown; nil when the store
 	// never opened.
 	noteCloser interface{ Close() error }
+	// panelSource is the loopback origin the server panel is framed from
+	// (ALX-3108). It holds a listener, so it is closed with the window that
+	// holds the tabs: no other surface owns it, and a reconnect must not open
+	// a second one.
+	panelSource *serverpanel.Source
 	// contentCloser owns the encrypted store after New opens it.
 	contentCloser interface{ Close() error }
 
@@ -1446,6 +1452,19 @@ func New(opts ...Option) (*App, error) {
 		slogger.Warn("file-manager reveal unavailable", "reason", filesRevealerErr)
 	}
 
+	// THE PANEL'S PAGE IS NOT THIS PROCESS'S TO SERVE FROM ITS OWN ORIGIN
+	// (ALX-3108). The frame is a separate loopback origin, so the isolation the
+	// spike measured (spike/iframe-isolation/RESULTS.md) is the product's and
+	// not a property of the parent page. It is opened here, with the process,
+	// and closed in Shutdown — never per connection.
+	panelSource, panelErr := serverpanel.New(logger, nil)
+	if panelErr != nil {
+		// No request context exists here: the source opens with the process.
+		// The panel's own answer carries the consequence (serverpanel.bootstrap
+		// refuses), so this line is the record and not the report.
+		log.From(context.Background()).Warn("server panel unavailable", "reason", panelErr.Error())
+	}
+
 	tpOpts := []transport.WSServerOption{
 		transport.WithProfileRepository(profileStore),
 		transport.WithBackupService(backupService),
@@ -1506,6 +1525,8 @@ func New(opts ...Option) (*App, error) {
 		// state, and the composition root is where state becomes a
 		// dependency.
 		transport.WithBuildInfo(version.Info()),
+		// The window asks for a nonce'd URL, and this is the one owner of it.
+		transport.WithServerPanelSource(panelSource),
 		transport.WithHostKeyTruster(&proberAdapter{client: sshClient}),
 		// connections.setIntegrationMethod's helper arm (ADR-0069): the same
 		// consent store the connect-time decision (openHoldingLease) and the
@@ -2870,6 +2891,7 @@ func New(opts ...Option) (*App, error) {
 		Credentials:             v,
 		vaultCloser:             v,
 		noteCloser:              noteCloser,
+		panelSource:             panelSource,
 		contentCloser:           contentDB,
 		discoverySched:          discoverySched,
 		gitFactory:              gitFactory,
@@ -3479,6 +3501,12 @@ func (a *App) Shutdown(ctx context.Context) {
 	}
 	if a.sudoTicketDir != "" {
 		defer func() { _ = os.Remove(a.sudoTicketDir) }()
+	}
+	// After the transport, so no window can still be framing a page.
+	if a.panelSource != nil {
+		if err := a.panelSource.Close(); err != nil {
+			a.Logger.Error("server panel shutdown error", "error", err)
+		}
 	}
 	if err := a.Transport.Stop(ctx); err != nil {
 		a.Logger.Error("transport shutdown error", "error", err)

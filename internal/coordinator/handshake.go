@@ -293,7 +293,7 @@ import "context"
 // survives a restart instead of being a fact only the running renderer holds.
 // Version 79 (nocx-jnf99) carries protected submissions and one-use remote
 // sudo prompts. Helper ABI 44 adds reverse request withdrawal and sudo tickets.
-const ProtocolVersion = 79
+const ProtocolVersion = 80
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

@@ -264,6 +264,8 @@ was left alone.
 | fxjk42zw | 2026-12-06 | [Recover the binding of a surviving SSH shell](fxjk42zw-recover-the-binding-of-a-surviving-ssh-shell.md) | Proposed (`nocx-9nn0s`, ALX-2981, protocol 72 → 73) |
 | fn39pxmz | 2026-12-06 | [A nightly publishes the release notes of the version it carries](fn39pxmz-a-nightly-publishes-the-release-notes-of-its-version.md) | Accepted (team-lead decision, 2026-12-06, `ALX-3022`; `nocx-nr71z`, found while releasing `v0.9.4`; supersedes in part ADR-0097 — the notes of the version being published are a publishable change) |
 | xb6w0sjt | 2026-12-07 | [A nightly with no future release publishes nothing rather than failing](xb6w0sjt-a-nightly-with-no-future-release-publishes-nothing.md) | Accepted (team-lead decision, 2026-12-07, `ALX-3080`, `nocx-267w4`; review `ALX-3082` made the no-op read the whole tag list and hold the channel floor; found releasing `v0.9.6`, ALX-3066; supersedes in part ADR-4wzkra75's absent-milestone refusal and ADR-b9thqpb8's tag-at-target refusal) |
+| hwb0xwz0 | 2026-12-07 | [Remote askpass is an explicit invocation](hwb0xwz0-remote-askpass-is-an-explicit-invocation.md) | Accepted (team-lead decision, 2026-12-07, `ALX-3091`; `nocx-jee1.1`) |
+| 07f6fdxw | 2026-12-07 | [Sudo passwords have a separate Vault kind](07f6fdxw-sudo-passwords-have-a-separate-vault-kind.md) | Accepted (team-lead decision, 2026-12-07, `ALX-3091`; `nocx-jee1.1`; extends ADR-0016 and ADR-0017) |
 
 ## Adding one
 

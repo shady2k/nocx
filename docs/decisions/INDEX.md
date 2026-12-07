@@ -266,6 +266,7 @@ was left alone.
 | xb6w0sjt | 2026-12-07 | [A nightly with no future release publishes nothing rather than failing](xb6w0sjt-a-nightly-with-no-future-release-publishes-nothing.md) | Accepted (team-lead decision, 2026-12-07, `ALX-3080`, `nocx-267w4`; review `ALX-3082` made the no-op read the whole tag list and hold the channel floor; found releasing `v0.9.6`, ALX-3066; supersedes in part ADR-4wzkra75's absent-milestone refusal and ADR-b9thqpb8's tag-at-target refusal) |
 | hwb0xwz0 | 2026-12-07 | [Remote askpass is an explicit invocation](hwb0xwz0-remote-askpass-is-an-explicit-invocation.md) | Accepted (team-lead decision, 2026-12-07, `ALX-3091`; `nocx-jee1.1`) |
 | 07f6fdxw | 2026-12-07 | [Sudo passwords have a separate Vault kind](07f6fdxw-sudo-passwords-have-a-separate-vault-kind.md) | Accepted (team-lead decision, 2026-12-07, `ALX-3091`; `nocx-jee1.1`; extends ADR-0016 and ADR-0017) |
+| 5pfm5ste | 2026-12-07 | [The panel's document belongs to davish, and nocx launches it](5pfm5ste-the-panels-document-belongs-to-davish-and-nocx-launches-it.md) | Accepted (team-lead decision, 2026-12-07, `ALX-3120`; measured against `shady2k/davish@feat/extensibility-runner-seam` `25ccd49`; extends ADR-727g63tr; supersedes the page-serving half of `PR #1008` and of the draft `PR #1009`) |
 
 ## Adding one
 

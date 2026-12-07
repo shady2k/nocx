@@ -1,0 +1,166 @@
+/* Server rail — the launcher list and the customization dialog of the right
+   rail's server group (nocx-zs789). Placement of the group itself
+   (`.activity-bar-server`, `.activity-bar-divider`) is the activity bar's and
+   lives in components/sidebar.css; what is here is the CONTENT of the two kit
+   surfaces that group opens.
+
+   Nothing here repaints a kit component: rows are plain identity classes the
+   surface owns, and the controls inside them are kit Buttons, IconButtons and
+   SegmentedControls placed as they come. */
+
+/* ── The launcher's header: the host it is about ───────────────────────── */
+
+.server-rail__host {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  font-family: var(--font-family-ui);
+  font-size: var(--font-size-sm);
+  color: var(--color-text);
+  /* One line, ellipsized: a long `user@host` must never wrap the header into
+     two rows and push the list down (the design's narrow-window state). */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.server-rail__host[data-server-host='none'] {
+  color: var(--color-text-muted);
+}
+
+/* ── The module list ──────────────────────────────────────────────────── */
+
+.server-rail__list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.server-rail__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+
+.server-rail__row:hover {
+  background: var(--color-surface-hover);
+}
+
+.server-rail__row-icon,
+.server-rail__grip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--color-text-dim);
+}
+
+/* The kit's icons are inline `<svg viewBox>` with no size of their own; every
+   slot in this kit says how big its svg is, or WebKit resolves it to zero. */
+.server-rail__row-icon svg,
+.server-rail__grip svg {
+  width: 100%;
+  height: 100%;
+}
+
+.server-rail__row-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.server-rail__row-title {
+  font-family: var(--font-family-ui);
+  font-size: var(--font-size-sm);
+  color: var(--color-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.server-rail__row-summary {
+  font-family: var(--font-family-ui);
+  font-size: var(--font-size-2xs);
+  color: var(--color-text-muted);
+  /* Two lines is the ceiling: a summary that runs longer is a sentence the
+     row is not the place for. */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* ── The customization dialog ─────────────────────────────────────────── */
+
+.server-rail__intro {
+  margin: 0 0 var(--space-3);
+  font-family: var(--font-family-ui);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.server-rail__customize {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.server-rail__customize-row {
+  display: grid;
+  /* grip | icon | text | move | placement */
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--control-radius-sm);
+}
+
+.server-rail__customize-row:hover {
+  background: var(--color-surface-hover);
+}
+
+.server-rail__grip {
+  cursor: grab;
+}
+
+.server-rail__row-order {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* Below 480px the row is two lines: the module on the first, its placement on
+   the second. The design's reason is the Russian labels — «На панели» /
+   «В меню» / «Скрыт» — which must keep whole words rather than wrap or
+   abbreviate inside a squeezed segmented control. */
+@media (max-width: 480px) {
+  .server-rail__customize-row {
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+  }
+
+  .server-rail__customize-row .ui-segmented-control {
+    grid-column: 1 / -1;
+  }
+}
+
+.server-rail__warning {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  font-family: var(--font-family-ui);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}

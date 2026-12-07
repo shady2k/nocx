@@ -15,6 +15,49 @@
   align-items: center;
 }
 
+/* ON A SHORT WINDOW THE TOP ZONE SCROLLS; the bottom zone does not move
+   (nocx-zs789). A rail tall enough for its views is the common case and costs
+   nothing here; the case that must not happen is the server group pushing
+   API/Settings/Update off the floor of the window, where they cannot be
+   reached at all. `min-height: 0` re-arms shrinking inside the flex column so
+   the cap is the window's height and not the content's, and the scrollbar is
+   the platform's own overlay — a rail 56px wide cannot spend 10 of them on a
+   gutter. */
+.activity-bar-top {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.activity-bar-top::-webkit-scrollbar {
+  display: none;
+}
+
+/* ── The server group (nocx-zs789) ─────────────────────────────────────
+   Below the side-panel views and above the spacer: a hairline, then one
+   «Server» launcher and whatever modules the person pinned out. The divider
+   is 24px wide by 1px tall and centred in the rail — the design's separator —
+   and it is a rule with no box of its own, so it reads as a pause in the
+   column rather than as an item.
+
+   These two classes are the activity bar's, not a surface's: they place the
+   group in the shell, and the launcher's CONTENT belongs to
+   styles/surfaces/server-rail.css. */
+.activity-bar-divider {
+  flex: none;
+  width: 24px;
+  height: 1px;
+  margin: var(--space-1) auto;
+  background: var(--color-divider);
+}
+
+.activity-bar-server {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
 /* The spacer is the whole separation between the two zones (nocx-5b3ab). It
    takes every spare pixel of a full-height column, so the views sit on the
    bar's ceiling and the actions on its floor.

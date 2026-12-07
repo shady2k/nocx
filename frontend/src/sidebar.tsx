@@ -394,6 +394,15 @@ interface SidebarSolidProps {
   views: readonly SidebarViewDescriptor[]
   actions: readonly SidebarAction[]
   indicator?: SidebarIndicator
+  /**
+   * The activity bar's server group (nocx-zs789), when the build has one.
+   *
+   * A COMPONENT rather than a descriptor of server concepts: the bar's job is
+   * to place the group after its views and inside the same keyboard toolbar,
+   * and it must not learn what a module, a host or an arrangement is to do
+   * that. The group brings its own surfaces and its own owner.
+   */
+  server?: Component
   persistence: SidebarPersistence | null
   state: AppState
   storeActions: AppActions
@@ -681,6 +690,12 @@ function SidebarSolid(props: SidebarSolidProps) {
             )
           }}
         </For>
+        {/* The server group is the LAST thing in the top zone: below the
+            side-panel views and above the spacer, so API/Settings keep the
+            floor whatever the rail holds (nocx-zs789). It is inside the
+            toolbar's zone, so the roving tabindex walk reaches its buttons
+            with the arrow keys like any other rail control. */}
+        <Show when={props.server}>{(server) => <Dynamic component={server()} />}</Show>
       </div>
 
       {/* Spacer pushes bottom zone to the bottom */}
@@ -760,6 +775,9 @@ function SidebarSolid(props: SidebarSolidProps) {
  *                           renders the kit ResizeHandle and drags resize
  *                           #sidebar.
  * @param indicator          the one optional status beside Settings.
+ * @param server             the activity bar's server group (nocx-zs789), a
+ *                           component the composition root supplies. Absent
+ *                           is a build with no server group at all.
  */
 export function mountSidebar(
   bar: HTMLElement,
@@ -771,6 +789,7 @@ export function mountSidebar(
   getActiveOrigin?: () => ActiveOrigin | null,
   resize?: SidebarWidthController,
   indicator?: SidebarIndicator,
+  server?: Component,
 ): SidebarHandle {
   const activePortsPaneId = getActivePortsPaneId ?? (() => null)
   const activeOrigin = getActiveOrigin ?? (() => null)
@@ -855,6 +874,7 @@ export function mountSidebar(
         views={views}
         actions={actions}
         indicator={indicator}
+        server={server}
         persistence={persistence ?? null}
         state={state}
         storeActions={storeActions}

@@ -98,6 +98,7 @@
 @import './styles/components/tree-row.css';
 @import './styles/components/tree-empty.css';
 @import './styles/components/context-menu.css';
+@import './styles/components/popover.css';
 @import './styles/components/file-viewer.css';
 @import './styles/components/snippets.css';
 @import './styles/components/notes.css';
@@ -131,6 +132,7 @@
 @import './styles/surfaces/git.css';
 @import './styles/surfaces/command-block.css';
 @import './styles/surfaces/composer.css';
+@import './styles/surfaces/server-rail.css';
 
 /* ── App body row: strip | panes | sidebar | activity bar ─────────────── */
 

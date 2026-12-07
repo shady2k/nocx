@@ -1,0 +1,313 @@
+// @vitest-environment jsdom
+/**
+ * ServerRail — the right rail's server group as a person uses it
+ * (nocx-zs789).
+ *
+ * Every test drives the surface a user reaches: the rail button, the pin in
+ * the launcher, the context menu, the customization dialog. The arrangement is
+ * held in a signal by the test because that is the document's role in the
+ * product: the component reports a change and draws whatever it is handed
+ * back, so a "save" here is the signal taking the new value — which is also
+ * what a restart looks like.
+ */
+import { cleanup, fireEvent, render } from '@solidjs/testing-library'
+import { createSignal } from 'solid-js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { clearStack } from '../ui/overlay/stack'
+import { LayersIcon, ServerIcon } from '../ui/icons'
+import type { RailModule } from './rail-layout'
+import type { ServerModule } from './modules'
+import { ServerRail } from './server-rail'
+
+afterEach(() => {
+  cleanup()
+  clearStack()
+})
+
+const MODULES: ServerModule[] = [
+  {
+    id: 'services',
+    title: () => 'Services',
+    summary: () => 'Services running on this host',
+    icon: LayersIcon,
+  },
+  {
+    id: 'logs',
+    title: () => 'Logs',
+    summary: () => 'The host journal',
+    icon: ServerIcon,
+  },
+  {
+    id: 'docker',
+    title: () => 'Docker',
+    summary: () => 'Containers on this host',
+    icon: ServerIcon,
+  },
+]
+
+function rail(): HTMLElement | null {
+  return document.querySelector('[data-server-rail]')
+}
+
+function hub(): HTMLButtonElement {
+  return document.querySelector('[data-server-hub]') as HTMLButtonElement
+}
+
+function pinnedButton(id: string): HTMLButtonElement | null {
+  return document.querySelector(`[data-server-module="${id}"]`)
+}
+
+function launcher(): HTMLElement | null {
+  return document.querySelector('[data-testid="server-launcher"]')
+}
+
+function pinButton(id: string): HTMLButtonElement {
+  return document.querySelector(`[data-module-pin="${id}"]`) as HTMLButtonElement
+}
+
+function customization(): HTMLDialogElement {
+  return document.querySelector('dialog[open]') as HTMLDialogElement
+}
+
+/** Mount the rail over one document-shaped signal. */
+function mount(initial: readonly RailModule[] = [], machine: string | null = 'deploy@prod-eu-1') {
+  const [layout, setLayout] = createSignal<readonly RailModule[]>(initial)
+  const [host, setHost] = createSignal<string | null>(machine)
+  const onOpenConnections = vi.fn()
+  const changes: (readonly RailModule[])[] = []
+  render(() => (
+    <ServerRail
+      layout={layout()}
+      modules={MODULES}
+      activeMachine={() => host()}
+      onOpenConnections={onOpenConnections}
+      onLayoutChange={(next) => {
+        changes.push(next)
+        setLayout(next)
+      }}
+    />
+  ))
+  return { layout, setLayout, setHost, onOpenConnections, changes }
+}
+
+describe('the default rail', () => {
+  it('holds one Server button and no module button until something is pinned', () => {
+    mount()
+    expect(rail()).not.toBeNull()
+    expect(hub()).not.toBeNull()
+    expect(rail()!.querySelectorAll('[data-server-module]')).toHaveLength(0)
+    // And it is the whole server group: the side-panel views are the bar's,
+    // not this component's, so nothing else may appear here.
+    expect(rail()!.querySelectorAll('button')).toHaveLength(1)
+  })
+
+  it('does not put a rail indicator on the group — a module is a tab launcher', () => {
+    mount()
+    expect(hub().getAttribute('data-rail-indicator')).toBeNull()
+  })
+
+  it('draws a stored arrangement on mount, which is what a restart is', () => {
+    // The document says `logs` was pinned out. Nothing here remembers that
+    // between mounts; the second mount sees only the stored value.
+    const first = mount([{ id: 'logs', placement: 'rail' }])
+    expect(pinnedButton('logs')).not.toBeNull()
+    first.setLayout([{ id: 'logs', placement: 'rail' }])
+    cleanup()
+    mount([{ id: 'logs', placement: 'rail' }])
+    expect(pinnedButton('logs')).not.toBeNull()
+    expect(pinnedButton('services')).toBeNull()
+  })
+})
+
+describe('the launcher', () => {
+  it('lists the modules of the active host when Server is activated', () => {
+    mount()
+    fireEvent.click(hub())
+    expect(launcher()).not.toBeNull()
+    expect(document.querySelector('[data-server-host="deploy@prod-eu-1"]')).not.toBeNull()
+    expect(
+      [...document.querySelectorAll('[data-module-row]')].map((r) =>
+        r.getAttribute('data-module-row'),
+      ),
+    ).toEqual(['services', 'logs', 'docker'])
+  })
+
+  it('pins a module out with one click, and the button appears immediately', () => {
+    const { layout, changes } = mount()
+    fireEvent.click(hub())
+    fireEvent.click(pinButton('services'))
+    expect(pinnedButton('services')).not.toBeNull()
+    expect(pinButton('services').getAttribute('aria-pressed')).toBe('true')
+    // The change is written whole: the resolved list, so a module this build
+    // added after the arrangement is kept rather than dropped.
+    expect(changes[changes.length - 1]).toEqual([
+      { id: 'services', placement: 'rail' },
+      { id: 'logs', placement: 'menu' },
+      { id: 'docker', placement: 'menu' },
+    ])
+    expect(layout().find((entry) => entry.id === 'services')?.placement).toBe('rail')
+    // Pinning from the list does not close the launcher: a person pins two
+    // modules without reopening it for the second.
+    expect(launcher()).not.toBeNull()
+  })
+
+  it('unpins with the same control, and the button leaves the rail', () => {
+    mount([{ id: 'services', placement: 'rail' }])
+    fireEvent.click(hub())
+    fireEvent.click(pinButton('services'))
+    expect(pinnedButton('services')).toBeNull()
+    expect(pinButton('services').getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('explains the state without an SSH host and offers the way to connect', () => {
+    const { onOpenConnections } = mount([], null)
+    fireEvent.click(hub())
+    expect(launcher()!.textContent).toContain('No active SSH connection')
+    const connect = [...launcher()!.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Open connections'),
+    )
+    expect(connect).toBeDefined()
+    fireEvent.click(connect!)
+    expect(onOpenConnections).toHaveBeenCalledTimes(1)
+    expect(launcher()).toBeNull()
+  })
+
+  it('offers the way back when every module is hidden', () => {
+    mount(
+      [
+        { id: 'services', placement: 'hidden' },
+        { id: 'logs', placement: 'hidden' },
+        { id: 'docker', placement: 'hidden' },
+      ],
+      'deploy@prod-eu-1',
+    )
+    fireEvent.click(hub())
+    expect(launcher()!.textContent).toContain('All server modules are hidden')
+    // The footer's way into the dialog is present whatever the body says —
+    // hiding everything must never lock the person out of the rail.
+    expect(launcher()!.querySelector('.ui-popover__footer')!.textContent).toContain(
+      'Customize rail…',
+    )
+  })
+})
+
+describe('a pinned button', () => {
+  it('opens the launcher at itself and can be reordered from its menu', () => {
+    mount([
+      { id: 'services', placement: 'rail' },
+      { id: 'logs', placement: 'rail' },
+    ])
+    fireEvent.click(pinnedButton('logs')!)
+    expect(launcher()).not.toBeNull()
+
+    // Move it up. jsdom reports a zero-size box, so the menu is placed at the
+    // clamp's corner; the action is what this asserts, not the geometry.
+    fireEvent.contextMenu(pinnedButton('logs')!)
+    const moveUp = [...document.querySelectorAll('[role="menuitem"]')].find((item) =>
+      item.textContent?.includes('Move up'),
+    )
+    expect(moveUp).toBeDefined()
+    fireEvent.click(moveUp!)
+    expect(
+      document.querySelectorAll('[data-server-module]')[0].getAttribute('data-server-module'),
+    ).toBe('logs')
+  })
+
+  it('carries the actions that remove it from the rail and hide it', () => {
+    const { layout } = mount([{ id: 'services', placement: 'rail' }])
+    fireEvent.contextMenu(pinnedButton('services')!)
+    const labels = [...document.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent)
+    expect(labels).toEqual(['Remove from rail', 'Hide module', 'Customize rail…'])
+    const hide = [...document.querySelectorAll('[role="menuitem"]')].find((i) =>
+      i.textContent?.includes('Hide module'),
+    )!
+    fireEvent.click(hide)
+    expect(pinnedButton('services')).toBeNull()
+    expect(layout().find((entry) => entry.id === 'services')?.placement).toBe('hidden')
+  })
+})
+
+describe('the customization dialog', () => {
+  it('changes a module to Hidden and saves it', () => {
+    const { layout } = mount()
+    fireEvent.click(hub())
+    const customize = [...launcher()!.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Customize rail…'),
+    )!
+    fireEvent.click(customize)
+    const dialog = customization()
+    expect(dialog).not.toBeNull()
+
+    const row = dialog.querySelector('[data-customize-row="logs"]')!
+    const hidden = [...row.querySelectorAll('[role="radio"]')].find(
+      (b) => b.textContent === 'Hidden',
+    )!
+    fireEvent.click(hidden)
+    const save = [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Save')!
+    fireEvent.click(save)
+
+    expect(layout().find((entry) => entry.id === 'logs')?.placement).toBe('hidden')
+    // And the list behind it no longer offers the module.
+    fireEvent.click(hub())
+    expect(document.querySelector('[data-module-row="logs"]')).toBeNull()
+  })
+
+  it('reorders with the keyboard-accessible controls as well as by drag', () => {
+    const { layout } = mount()
+    fireEvent.click(hub())
+    fireEvent.click(
+      [...launcher()!.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('Customize rail…'),
+      )!,
+    )
+    const dialog = customization()
+    fireEvent.click(dialog.querySelector('[data-module-down="services"]')!)
+    expect(
+      [...dialog.querySelectorAll('[data-customize-row]')].map((r) =>
+        r.getAttribute('data-customize-row'),
+      ),
+    ).toEqual(['logs', 'services', 'docker'])
+    fireEvent.click([...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Save')!)
+    expect(layout().map((entry) => entry.id)).toEqual(['logs', 'services', 'docker'])
+  })
+
+  it('resets the draft to the default, and Cancel keeps the stored arrangement', () => {
+    mount([{ id: 'services', placement: 'rail' }])
+    fireEvent.click(hub())
+    fireEvent.click(
+      [...launcher()!.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('Customize rail…'),
+      )!,
+    )
+    const dialog = customization()
+    fireEvent.click(
+      [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Reset to default')!,
+    )
+    expect(
+      dialog.querySelector(
+        '[data-customize-row="services"] .ui-segmented-control [aria-checked="true"]',
+      )?.textContent,
+    ).toBe('In the menu')
+    fireEvent.click([...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Cancel')!)
+    // The rail still draws the stored arrangement; Cancel is not a save.
+    expect(pinnedButton('services')).not.toBeNull()
+  })
+
+  it('says when every module is hidden, so nobody hides their way out of the rail', () => {
+    mount()
+    fireEvent.click(hub())
+    fireEvent.click(
+      [...launcher()!.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('Customize rail…'),
+      )!,
+    )
+    const dialog = customization()
+    for (const id of ['services', 'logs', 'docker']) {
+      const row = dialog.querySelector(`[data-customize-row="${id}"]`)!
+      fireEvent.click(
+        [...row.querySelectorAll('[role="radio"]')].find((b) => b.textContent === 'Hidden')!,
+      )
+    }
+    expect(dialog.textContent).toContain('Every module is hidden')
+  })
+})

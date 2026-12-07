@@ -1295,10 +1295,15 @@ export function makeUIStateBackend(seed?: Partial<UIState>): {
   newClient: () => UIStateClient
   stored: () => UIState
 } {
-  let doc: UIState = {
+  const base: UIState = {
     sidebar: { width: 240 },
     activeTab: '',
-    ...seed,
+    rail: { modules: [] },
+  }
+  let doc: UIState = {
+    sidebar: seed?.sidebar ?? base.sidebar,
+    activeTab: seed?.activeTab ?? base.activeTab,
+    rail: seed?.rail ?? base.rail,
   }
   const dispatcher = {
     call: vi.fn((method: string, params: unknown) => {

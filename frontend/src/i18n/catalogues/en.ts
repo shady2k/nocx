@@ -2077,6 +2077,48 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'sidebar.actions': 'Actions',
   'sidebar.count.running': '{count} running',
   'sidebar.count.unread': '{count} unread',
+  // ── The right rail's server group (nocx-zs789) ──────────────────────────
+  // One «Server» launcher, the modules a person pinned out, and the two
+  // surfaces that arrange them. The module names live here too: a module is
+  // named where it is drawn, and the catalogue is the only place that knows
+  // the set.
+  'rail.server.group': 'Server',
+  'rail.server.hub': 'Server',
+  'rail.server.launcher': 'Server modules',
+  'rail.server.connected': 'Connected',
+  'rail.server.customize': 'Customize rail…',
+  'rail.server.noHost.title': 'No active SSH connection',
+  'rail.server.noHost.description':
+    'Switch to an SSH tab or open a connection to use the Server Panel.',
+  'rail.server.noHost.action': 'Open connections',
+  'rail.server.allHidden.title': 'All server modules are hidden',
+  'rail.server.allHidden.description': 'Show a module again to use it on this host.',
+  'rail.server.pin': 'Pin {module} to the rail',
+  'rail.server.unpin': 'Remove {module} from the rail',
+  'rail.server.saveFailed': 'Could not save the rail arrangement — it will not survive a restart',
+  'rail.server.context.moveUp': 'Move up',
+  'rail.server.context.moveDown': 'Move down',
+  'rail.server.context.unpin': 'Remove from rail',
+  'rail.server.context.hide': 'Hide module',
+  'rail.server.context.reset': 'Reset to default',
+  'rail.server.dialog.title': 'Customize right rail',
+  'rail.server.dialog.description':
+    'Choose what sits on the rail, what stays in the Server list, and what is hidden.',
+  'rail.server.dialog.reset': 'Reset to default',
+  'rail.server.dialog.cancel': 'Cancel',
+  'rail.server.dialog.save': 'Save',
+  'rail.server.dialog.placement.rail': 'On the rail',
+  'rail.server.dialog.placement.menu': 'In the menu',
+  'rail.server.dialog.placement.hidden': 'Hidden',
+  'rail.server.dialog.placementAria': 'Where {module} appears',
+  'rail.server.dialog.moveUp': 'Move {module} up',
+  'rail.server.dialog.moveDown': 'Move {module} down',
+  'rail.server.dialog.drag': 'Drag to reorder',
+  'rail.server.dialog.allHidden': 'Every module is hidden',
+  'rail.server.dialog.allHiddenHint':
+    'The Server list will say so and offer this dialog back — hiding everything never locks you out.',
+  'rail.server.module.services.title': 'Services',
+  'rail.server.module.services.summary': 'Services running on this host',
   'kit.collision.title': 'File already exists',
   'kit.collision.overwrite': 'Overwrite',
   'kit.collision.keepBoth': 'Keep both',

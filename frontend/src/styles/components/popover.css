@@ -1,0 +1,58 @@
+/* Popover — the kit's non-modal panel of content anchored to a control
+   (ui/README table). One identity family: `ui-popover` + `__header/__body/
+   __footer`. The position is set imperatively by the component (left/top from
+   the anchor, clamped through menu-geometry.ts); this file owns what the panel
+   LOOKS like.
+
+   Why a definite width: the kit's rule is that a container declares the size
+   of the content it holds, because a panel that hugs its content redraws at a
+   different width on every change and moves its own controls out from under a
+   pointer reaching for them (Dialog's `max-width` did exactly that). The
+   server launcher's rows are a host, a module title and a summary — one
+   column, and 280px is the width the design asked for. */
+
+.ui-popover {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 280px;
+  max-width: calc(100vw - 16px);
+  /* The same clearance menu-geometry.ts enforces on the corner, so a tall
+     panel scrolls its body instead of running past the window's edge. */
+  max-height: calc(100vh - 16px);
+  padding: var(--space-1);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--control-radius-md);
+  box-shadow: 0 12px 40px color-mix(in srgb, black, transparent 22%);
+  --wails-draggable: no-drag;
+}
+
+/* Hidden until the component has measured the height and placed the corner:
+   `position: fixed` with no `top`/`left` paints at the static origin for one
+   frame, and a panel flashing in the window's corner before it moves reads as
+   a glitch rather than as an opening panel. */
+.ui-popover:not([data-placed='true']) {
+  visibility: hidden;
+}
+
+.ui-popover__header {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-divider);
+  overflow: hidden;
+}
+
+.ui-popover__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.ui-popover__footer {
+  flex: none;
+  padding: var(--space-1);
+  border-top: 1px solid var(--color-divider);
+}

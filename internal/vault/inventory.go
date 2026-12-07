@@ -17,13 +17,14 @@ import (
 // back to the derived label where an owner exists and to the kind otherwise —
 // never blank, never the SecretID.
 type InventoryEntry struct {
-	ID        string `json:"id"`        // renderer-addressable row handle; never a SecretID
-	Name      string `json:"name"`      // the secret's display name, owned by the vault
-	Kind      string `json:"kind"`      // "password" | "key-passphrase" | ...
-	Provider  string `json:"provider"`  // provider tag from the secret reference
-	OwnerID   string `json:"ownerId"`   // credential ID that owns this secret, "" when unowned
-	UsedBy    int    `json:"usedBy"`    // how many profiles reference the owning credential
-	Reachable bool   `json:"reachable"` // whether the provider reports Status().Ready
+	SudoBinding *SudoBinding `json:"sudoBinding,omitempty"`
+	ID          string       `json:"id"`        // renderer-addressable row handle; never a SecretID
+	Name        string       `json:"name"`      // the secret's display name, owned by the vault
+	Kind        string       `json:"kind"`      // "password" | "key-passphrase" | ...
+	Provider    string       `json:"provider"`  // provider tag from the secret reference
+	OwnerID     string       `json:"ownerId"`   // credential ID that owns this secret, "" when unowned
+	UsedBy      int          `json:"usedBy"`    // how many profiles reference the owning credential
+	Reachable   bool         `json:"reachable"` // whether the provider reports Status().Ready
 }
 
 // CredentialInventory contains the metadata needed to derive inventory entries
@@ -163,6 +164,10 @@ func (v *Vault) BuildInventory(ctx context.Context, inputs []CredentialInventory
 			if pending[sr.ref] {
 				continue
 			}
+			record, recorded := recordFor(records, sr.ref)
+			if recorded && record.Kind == KindSudoPassword {
+				continue
+			}
 			referenced[sr.ref] = true
 
 			providerID, err := parseID(sr.ref)
@@ -181,9 +186,9 @@ func (v *Vault) BuildInventory(ctx context.Context, inputs []CredentialInventory
 
 			kind := sr.kind
 			name := ""
-			if rec, ok := recordFor(records, sr.ref); ok {
-				kind = rec.Kind
-				name = rec.Name
+			if recorded {
+				kind = record.Kind
+				name = record.Name
 			}
 			if name == "" {
 				// The name did not land (crash gap, or a pre-ADR secret):
@@ -235,13 +240,14 @@ func (v *Vault) BuildInventory(ctx context.Context, inputs []CredentialInventory
 		}
 
 		entries = append(entries, InventoryEntry{
-			ID:        rowID(rec.ID),
-			Name:      name,
-			Kind:      rec.Kind,
-			Provider:  string(providerID),
-			OwnerID:   "",
-			UsedBy:    0,
-			Reachable: reachable,
+			SudoBinding: cloneSudoBinding(rec.SudoBinding),
+			ID:          rowID(rec.ID),
+			Name:        name,
+			Kind:        rec.Kind,
+			Provider:    string(providerID),
+			OwnerID:     "",
+			UsedBy:      0,
+			Reachable:   reachable,
 		})
 	}
 

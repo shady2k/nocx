@@ -19,7 +19,7 @@ import (
 // seam, not a store handle: the only thing a config handler can reach
 // through it is the answer to "which reference does this row name".
 type RowResolver interface {
-	ResolveRow(row string, inputs []vault.CredentialInventory) (credential.SecretID, bool)
+	ResolveCredentialRow(row string, inputs []vault.CredentialInventory) (credential.SecretID, bool)
 }
 
 // ConfigService is the config domain surface: profiles, groups, settings
@@ -421,7 +421,7 @@ func (s *configService) rowToRef(row string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	id, ok := s.rows.ResolveRow(row, inputs)
+	id, ok := s.rows.ResolveCredentialRow(row, inputs)
 	if !ok {
 		return "", fmt.Errorf("unknown secret row %q", row)
 	}

@@ -20,7 +20,7 @@ type sudoPasswordPrompt struct {
 	AttemptID string `json:"attemptId"`
 	SessionID string `json:"sessionId"`
 	Host      string `json:"host"`
-	Account   string `json:"account"`
+	Account   string `json:"account,omitempty"`
 	Command   string `json:"command"`
 }
 
@@ -118,7 +118,7 @@ func (s *WSServer) sudoPasswordAnswerSpec(immediate control.ImmediateSubmission)
 	return reg(immediate, catalog.OpSessionSudoPasswordResolved, params(validateSudoPasswordAnswer),
 		func(w *wsConn, _ *connState, r Responder) handlerFunc {
 			return func(_ context.Context, req jsonrpcRequest) {
-				if s.sudoPasswordBroker == nil {
+				if s.sudoPasswordBroker == nil && s.remoteSudoHost == nil {
 					_ = r.TryError(req.ID, RPCError{Code: -32601, Message: "Sudo password entry is unavailable"})
 					return
 				}
@@ -127,7 +127,15 @@ func (s *WSServer) sudoPasswordAnswerSpec(immediate control.ImmediateSubmission)
 					_ = r.TryError(req.ID, RPCError{Code: -32602, Message: refusal})
 					return
 				}
-				if err := s.sudoPasswordBroker.Resolve(answer.requestID, connectionID(w), answer.submit, answer.password); err != nil {
+				defer clear(answer.password)
+				handled, err := s.resolveRemoteSudo(w, answer)
+				if !handled {
+					err = errRemoteSudoUnavailable
+					if s.sudoPasswordBroker != nil {
+						err = s.sudoPasswordBroker.Resolve(answer.requestID, connectionID(w), answer.submit, answer.password)
+					}
+				}
+				if err != nil {
 					message := "Sudo password request is no longer available"
 					if errors.Is(err, sudoask.ErrInvalidSecret) {
 						message = "Invalid sudo password"

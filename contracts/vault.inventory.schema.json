@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/vault.inventory.schema.json",
   "title": "VaultInventory",
-  "description": "Result of the vault.inventory JSON-RPC method. One row per stored secret. The name is the secret's own (ADR-0016) — the vault owns it — with a fallback to the derived label or the kind when it did not land. The row id is an opaque renderer-addressable handle, never a secret reference (nocx-jb20.1).",
+  "description": "Result of the vault.inventory JSON-RPC method. One row per stored secret. The name is the secret's own (ADR-0016) \u2014 the vault owns it \u2014 with a fallback to the derived label or the kind when it did not land. The row id is an opaque renderer-addressable handle, never a secret reference (nocx-jb20.1).",
   "type": "object",
   "additionalProperties": false,
   "required": ["entries"],
@@ -10,7 +10,9 @@
     "entries": {
       "description": "Every secret the vault holds, referenced or not. Never null: an empty vault is [].",
       "type": "array",
-      "items": { "$ref": "#/$defs/inventoryEntry" }
+      "items": {
+        "$ref": "#/$defs/inventoryEntry"
+      }
     }
   },
   "$defs": {
@@ -28,9 +30,10 @@
           "type": "string"
         },
         "kind": {
-          "description": "What the material is. The closed vocabulary of the registry (spec §4.1); a new kind is an addition, not a degradation into 'unknown'.",
+          "description": "What the material is. The closed vocabulary of the registry (spec \u00a74.1); a new kind is an addition, not a degradation into 'unknown'.",
           "enum": [
             "password",
+            "sudo-password",
             "key-passphrase",
             "private-key",
             "public-key",
@@ -43,7 +46,7 @@
           "type": "string"
         },
         "ownerId": {
-          "description": "Credential that references this secret, or empty for a secret no connection uses — which ADR-0016 exists to make possible.",
+          "description": "Credential that references this secret, or empty for a secret no connection uses \u2014 which ADR-0016 exists to make possible.",
           "type": "string"
         },
         "usedBy": {
@@ -54,8 +57,48 @@
         "reachable": {
           "description": "Whether the store that holds this secret answered its last probe.",
           "type": "boolean"
+        },
+        "sudoBinding": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["host", "port", "account"],
+          "properties": {
+            "host": {
+              "type": "string",
+              "minLength": 1
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "account": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "sudo-password"
+              }
+            },
+            "required": ["kind"]
+          },
+          "then": {
+            "required": ["sudoBinding"]
+          },
+          "else": {
+            "not": {
+              "required": ["sudoBinding"]
+            }
+          }
+        }
+      ]
     }
   }
 }

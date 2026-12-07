@@ -33,3 +33,20 @@ func TestLocalSudoArguments(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteSudoCommandIsExplicitAndLiteral(t *testing.T) {
+	for command, want := range map[string]bool{
+		"sudo -A id":                         true,
+		"/usr/bin/sudo -A id -u 2>/dev/null": true,
+		"sudo id":                            false,
+		"sudo id -A":                         false,
+		"sudo -A -u root id":                 false,
+		"sudo -A id; true":                   false,
+		"sudo -A id$(true)":                  false,
+		"ssh host sudo -A id":                false,
+	} {
+		if got := IsRemoteSudoCommand(command); got != want {
+			t.Errorf("IsRemoteSudoCommand(%q) = %v, want %v", command, got, want)
+		}
+	}
+}

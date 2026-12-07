@@ -72,10 +72,20 @@ function SudoPasswordCard(props: { prompt: SessionSudoPasswordRequested; send: S
       <Stack>
         <FactList
           facts={[
-            {
-              name: t('assistant.sudo.account', 'Local account'),
-              value: `${props.prompt.account}@${props.prompt.host}`,
-            },
+            ...(props.prompt.account
+              ? [
+                  {
+                    name: t('assistant.sudo.account', 'Local account'),
+                    value: `${props.prompt.account}@${props.prompt.host}`,
+                  },
+                ]
+              : [
+                  { name: t('assistant.sudo.host', 'Host'), value: props.prompt.host },
+                  {
+                    name: t('assistant.sudo.authAccount', 'Sudo authentication account'),
+                    value: t('assistant.sudo.unverifiedAccount', 'Unverified'),
+                  },
+                ]),
             { name: t('assistant.sudo.command', 'Command'), value: props.prompt.command },
           ]}
         />

@@ -554,10 +554,11 @@ func (h vaultSecretHandlers) handleInventory(ctx context.Context, req jsonrpcReq
 }
 
 type vaultCreateSecretParams struct {
-	Name  string `json:"name"`
-	Kind  string `json:"kind"`
-	Value string `json:"value,omitempty"`
-	Path  string `json:"path,omitempty"`
+	Name        string             `json:"name"`
+	Kind        string             `json:"kind"`
+	Value       string             `json:"value,omitempty"`
+	Path        string             `json:"path,omitempty"`
+	SudoBinding *vault.SudoBinding `json:"sudoBinding,omitempty"`
 	// Resolve asks for atomic name-collision resolution — the same path
 	// secrets.captureSave takes (vault.CreateNamedResolved) — and for the
 	// name ACTUALLY used in the response. The Secrets page's ordinary
@@ -619,7 +620,8 @@ func (h vaultSecretHandlers) handleCreateSecret(ctx context.Context, req jsonrpc
 	}
 
 	err := h.op.Run(ctx, func(ctx context.Context, svc capability.SecretService) error {
-		name, err := svc.CreateSecret(ctx, credential.NewSecret(value), vault.SecretMeta{Name: params.Name, Kind: params.Kind}, params.Resolve)
+		meta := vault.SecretMeta{Name: params.Name, Kind: params.Kind, SudoBinding: params.SudoBinding}
+		name, err := svc.CreateSecret(ctx, credential.NewSecret(value), meta, params.Resolve)
 		if err != nil {
 			_ = h.r.TryError(req.ID, rpcErrorFor(-32603, "vault.createSecret: ", err))
 			return nil
@@ -967,6 +969,7 @@ func secretNameProblem(name string) string {
 // owner of the set.
 var vaultKinds = map[string]struct{}{
 	vault.KindPassword:      {},
+	vault.KindSudoPassword:  {},
 	vault.KindKeyPassphrase: {},
 	vault.KindPrivateKey:    {},
 	vault.KindPublicKey:     {},
@@ -1174,7 +1177,14 @@ func validateVaultCreateSecretRaw(raw json.RawMessage) string {
 		return msg
 	}
 	if _, ok := vaultKinds[p.Kind]; !ok {
-		return "kind must be one of password, key-passphrase, private-key, public-key, otp-seed, api-token"
+		return "kind must be one of password, sudo-password, key-passphrase, private-key, public-key, otp-seed, api-token"
+	}
+	if p.Kind == vault.KindSudoPassword {
+		if p.SudoBinding == nil || p.Value == "" || p.Path != "" {
+			return "sudo password requires a host, port, account, and password value"
+		}
+	} else if p.SudoBinding != nil {
+		return "sudoBinding requires the sudo-password kind"
 	}
 	if n := utf8.RuneCountInString(p.Value); n > maxSecretMaterialRunes {
 		return fmt.Sprintf("value exceeds %d characters", maxSecretMaterialRunes)

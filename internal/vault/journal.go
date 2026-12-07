@@ -42,8 +42,9 @@ type JournalEntry struct {
 	// sequence (ADR-0016): the name joins the journal at PhasePrepared and
 	// lands in the durable record at PhaseSecretWritten. They are metadata,
 	// never secret bytes.
-	Name string `json:"name,omitempty"`
-	Kind string `json:"kind,omitempty"`
+	Name        string       `json:"name,omitempty"`
+	Kind        string       `json:"kind,omitempty"`
+	SudoBinding *SudoBinding `json:"sudoBinding,omitempty"`
 }
 
 // String returns a compact representation for logging. It emits identifiers

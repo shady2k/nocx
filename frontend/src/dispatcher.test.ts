@@ -1368,8 +1368,8 @@ describe('credit window (ADR-8eej3e66 §7)', () => {
 
     const old = socket()
     old.close()
-    await expect(first).rejects.toThrow('ws closed')
-    await expect(queued).rejects.toThrow('ws closed')
+    await expect(first).rejects.toMatchObject({ message: 'ws closed', delivery: 'unknown' })
+    await expect(queued).rejects.toMatchObject({ message: 'ws closed', delivery: 'not-sent' })
     expect(d.connectionState.kind).toBe('waiting')
 
     // The renderer's ordinary reconnection, and the advertisement it owes.

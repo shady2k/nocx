@@ -40,6 +40,7 @@ import (
 	nocxlog "github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/sessionruntime"
 	"github.com/shady2k/nocx/internal/shellintegration"
+	"github.com/shady2k/nocx/internal/sudoask"
 )
 
 // LifecycleDataPlane receives opaque lifecycle bytes from the coordinator.
@@ -226,6 +227,7 @@ func (l Limits) withDefaults() Limits {
 // (cmd/nocx-helper). Everything the service reaches outside itself is here:
 // the spawner, the OS inspector, the clock and the id source.
 type Options struct {
+	SudoBroker *sudoask.Broker
 	// Generation is this content-addressed install. Every session this
 	// service mints is qualified by it, so a durable handle addresses its
 	// generation rather than needing a lookup service (D10).
@@ -284,6 +286,7 @@ type Options struct {
 
 // Service is the helper's `session` service.
 type Service struct {
+	sudoBroker *sudoask.Broker
 	generation proto.GenerationID
 	lifecycle  *daemonLifecycle
 	spawner    Spawner
@@ -353,6 +356,7 @@ func newWithLifecycleTimer(opts Options, afterFunc lifecycleAfterFunc) *Service 
 	s := &Service{
 		generation: opts.Generation,
 		spawner:    opts.Spawner,
+		sudoBroker: opts.SudoBroker,
 		sshSpawner: opts.SSHSpawner,
 		inspector:  opts.Inspector,
 		screen:     opts.Screen,
@@ -564,12 +568,14 @@ func (s *Service) Ops() []string {
 		proto.OpAdoptLifecycle, proto.OpLifecycleComplete, proto.OpLifecycleEntered, proto.OpScreen, proto.OpScreenCapture, proto.OpScreenResend, proto.OpReplay,
 		proto.OpSnapshot, proto.OpTarget, proto.OpIntent, proto.OpIntentStatus, proto.OpAccessBump,
 		proto.OpSetScrollback,
-		proto.OpHistoryPage,
+		proto.OpHistoryPage, proto.OpOpenSudoTicket, proto.OpRevokeSudoTicket,
 	}
 }
 
 func (s *Service) ParamsSchema(op string) *host.Schema {
 	switch op {
+	case proto.OpOpenSudoTicket, proto.OpRevokeSudoTicket:
+		return host.SchemaFor(proto.SudoTicketRef{})
 	case proto.OpSpawn:
 		return host.SchemaFor(proto.SpawnParams{})
 	case proto.OpSpawnSSH:
@@ -670,7 +676,7 @@ func (s *Service) Refusal(err error) (string, json.RawMessage) {
 	case errors.Is(err, ErrNotAttached), errors.Is(err, ErrBadSubscriber),
 		errors.Is(err, ErrAckAhead), errors.Is(err, ErrAckBehind), errors.Is(err, ErrBadKey), errors.Is(err, ErrBadIdleDays), errors.Is(err, ErrBadPlainSSH):
 		return proto.ErrCodeBadParams, nil
-	case errors.Is(err, ErrNoWriter), errors.Is(err, ErrNotTheWriter), errors.Is(err, ErrStaleLease):
+	case errors.Is(err, ErrNoWriter), errors.Is(err, ErrNotTheWriter), errors.Is(err, ErrStaleLease), errors.Is(err, errSudoTicketUnavailable):
 		return proto.ErrCodeWriteRefused, nil
 	case errors.Is(err, ErrBudget):
 		return proto.ErrCodeWindowBudget, nil
@@ -700,6 +706,18 @@ func (s *Service) Refusal(err error) (string, json.RawMessage) {
 
 func (s *Service) Call(ctx context.Context, op string, params json.RawMessage) (any, error) {
 	switch op {
+	case proto.OpOpenSudoTicket:
+		var p proto.SudoTicketRef
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		return s.openSudoTicket(ctx, p)
+	case proto.OpRevokeSudoTicket:
+		var p proto.SudoTicketRef
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		return s.revokeSudoTicket(ctx, p)
 	case proto.OpSpawn:
 		var p proto.SpawnParams
 		if err := decode(params, &p); err != nil {

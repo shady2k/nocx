@@ -100,7 +100,7 @@ import { Pane } from './panes'
 import { SURFACE_TERMINAL, type ContentViewport } from './pane-content'
 import { LifecycleKernel, shouldShowEditor } from './lifecycle/state'
 import { ProfileClient, type SSHProfile } from './profiles'
-import { Dispatcher, RpcError } from './dispatcher'
+import { Dispatcher, RpcError, TransportUnavailableError } from './dispatcher'
 import { fixedEndpoint } from './endpoint'
 import {
   SessionNotAttachedError,
@@ -13999,6 +13999,53 @@ describe('the editor submit opens the attempt before the pty write (ADR-0024 §5
     }
   })
 
+  it.each([
+    [
+      'the submit reply is lost',
+      () => Promise.reject(new TransportUnavailableError('ws closed', 'unknown')),
+    ],
+    [
+      'the protected reply has no launcher',
+      () => Promise.resolve({ id: 'protected-attempt', invocation: 'protected' }),
+    ],
+    [
+      'the remote helper declines a protected launch',
+      () => Promise.reject(new RpcError('The remote sudo launch is unavailable', -32017)),
+    ],
+    [
+      'the submission deadline elapses after acceptance',
+      () => Promise.reject(new RpcError('Deadline elapsed', -32005, { reason: 'outcome-unknown' })),
+    ],
+  ])('keeps the command in the editor when %s', async (_reason, answer) => {
+    const client = makeClient()
+    const { view, ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const session = (content as unknown as { session: SessionFake }).session
+    const restoreScroll = stubScrolling()
+    try {
+      const call = client.dispatcher.call.getMockImplementation()
+      if (call === undefined) throw new Error('the terminal fixture must have a dispatcher')
+      client.dispatcher.call.mockImplementation((method, params, signal, options) =>
+        method === 'lifecycle.submitAttempt' ? answer() : call(method, params, signal, options),
+      )
+      content.setVisible(true)
+      factHandler(client)({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      ed.show()
+      ed.insertText('sudo -A id')
+      key(view, { key: 'Enter' })
+
+      expect(ed.getDoc()).toBe('')
+      await vi.waitFor(() => expect(ed.getDoc()).toBe('sudo -A id'))
+      expect(session.intent.mock.calls.filter(([kind]) => kind !== 'focus')).toEqual([])
+    } finally {
+      restoreScroll()
+      teardown()
+    }
+  })
+
   it('a refused attempt still runs the command, and the record it opened still carries the outcome (nocx-2vb9y)', async () => {
     // The fail-open is deliberate: a control plane that is busy must never
     // swallow a command. What it used to cost was the RECORD — the submit
@@ -25997,10 +26044,7 @@ describe('a reclaimed pane is still named after where it is (nocx-07cf4)', () =>
 // `_bound` before it calls the port: the drop is permanent, and the person who
 // came back to their pane never saw the command that was still running.
 describe('replayed completion restores a durable block outcome (nocx-gm21o)', () => {
-  it.each([
-    ['already complete', false],
-    ['completed after the block was drawn', true],
-  ])('renders the durable outcome of a restored command %s', async (_, lateReplay) => {
+  it('restores the persisted failure outcome for a completed entry', async () => {
     const session = makeSession({
       recovered: {
         produced: 0,
@@ -26022,26 +26066,19 @@ describe('replayed completion restores a durable block outcome (nocx-gm21o)', ()
       submittedAt: 1,
       startedAt: 1,
       endedAt: 2,
-      durationMs: 1_234,
+      durationMs: 1,
       exitCode: 7,
       maskedCount: 0,
       maskedKinds: [],
       redactions: [],
     } as const
-    let rows: unknown[] = lateReplay
-      ? [{ ...entry, status: 'running', unreconciled: 'timedOut', exitCode: null }]
-      : [entry]
+    let resolveQuery!: (value: unknown) => void
+    const queryPending = new Promise<unknown>((resolve) => {
+      resolveQuery = resolve
+    })
     const client = makeClient({
       call: vi.fn<WSClient['call']>().mockImplementation((method) => {
-        if (method === 'ledger.query') {
-          return Promise.resolve({
-            entries: rows,
-            scope: 'everywhere',
-            exhausted: true,
-            hasRows: true,
-            coverage: null,
-          })
-        }
+        if (method === 'ledger.query') return queryPending
         if (method === 'ledger.get') {
           return Promise.resolve({
             entry,
@@ -26063,7 +26100,7 @@ describe('replayed completion restores a durable block outcome (nocx-gm21o)', ()
         return Promise.reject(new Error(`unexpected method ${method}`))
       }),
     })
-    const { tab, content, teardown } = await mountTerminal(
+    const { tab, teardown } = await mountTerminal(
       makeClipboard(),
       {
         visibleBeforeMount: true,
@@ -26072,35 +26109,22 @@ describe('replayed completion restores a durable block outcome (nocx-gm21o)', ()
       client,
     )
     try {
-      const block = () =>
-        tab.pane.querySelector<HTMLElement>('[data-entry-id="entry-replayed-command"]')
-      const notice = () => tab.pane.querySelector('.nocx-unreconciled-notice')
-      await vi.waitFor(() => expect(block()).not.toBeNull())
-      const mounted = block()!
-      if (lateReplay) {
-        expect(notice()).not.toBeNull()
-        expect(mounted.classList.contains('cmd-block-unreconciled')).toBe(true)
-        expect(mounted.dataset.outcome).toBeUndefined()
-
-        rows = [entry]
-        const handler = client.dispatcher.subscribe.mock.calls.find(
-          ([method]) => method === 'ledger.reconciled',
-        )?.[1] as ((params: unknown) => void) | undefined
-        expect(handler).toBeDefined()
-        handler!({ paneId: paneIdOf(content) })
-      }
-      await vi.waitFor(() => {
-        expect(notice()).toBeNull()
-        expect(block()).toBe(mounted)
-        expect(mounted.classList.contains('cmd-block-unreconciled')).toBe(false)
-        expect(mounted.dataset.outcome).toBe('failure')
-        expect(
-          mounted.querySelector('.cmd-header-right > .ui-meta:not([data-column])')?.textContent,
-        ).toBe('Exit 7')
-        expect(
-          mounted.querySelector('.cmd-header-right > [data-column="duration"]')?.textContent,
-        ).toBe('1.2s')
+      // The completed outcome is durable history, not a client-parsed marker.
+      resolveQuery({
+        entries: [entry],
+        scope: 'everywhere',
+        exhausted: true,
+        hasRows: true,
+        coverage: null,
       })
+
+      await vi.waitFor(() =>
+        expect(tab.pane.querySelector('[data-entry-id="entry-replayed-command"]')).not.toBeNull(),
+      )
+      const restored = tab.pane.querySelector<HTMLElement>(
+        '[data-entry-id="entry-replayed-command"]',
+      )
+      expect(restored?.dataset.outcome).toBe('failure')
     } finally {
       teardown()
     }

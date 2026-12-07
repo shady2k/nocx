@@ -2192,6 +2192,7 @@ func New(opts ...Option) (*App, error) {
 		opener: localOpener, logPath: logFilePath,
 	}))
 	tp := transport.NewWSServer(logger, sess, tpOpts...)
+	tp.SetRemoteSudoHost(helperReg)
 	// A DROPPED SSH CONNECTION COMES BACK INTO THE SAME SHELL, when a far
 	// helper still holds it (design §5.4, C16). The transport asks before it
 	// ends or spawns anything; this is the answer, and it is bound late

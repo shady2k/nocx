@@ -50,7 +50,11 @@ export interface LifecycleSubmitAttempt {
    */
   submitId?: string
   /**
-   * Host-issued launch line for an admitted local sudo attempt. Carries a ticket path, with no password or command arguments.
+   * The server-authorized invocation. A literal submission uses the original command; a protected submission must use the host-issued launcher.
+   */
+  invocation: 'literal' | 'protected'
+  /**
+   * Host-issued launch line for an admitted protected attempt. Carries a ticket path, with no password or command arguments.
    */
   sudoLaunchLine?: string
 }

@@ -29,6 +29,7 @@ import { TextField } from './ui/text-field'
 import { CodeBlock } from './ui/code-block'
 import { IconButton } from './ui/icon-button'
 import { PageSection, Select, Field, StatusCard, StatusDot, Badge, Checkbox } from './ui'
+import { insertableSecrets } from './vault-client'
 import type { StatusCardTone, BadgeTone } from './ui'
 import { CopyIcon, LockIcon, LockOpenIcon } from './ui/icons'
 import { showToast } from './ui/toast'
@@ -248,7 +249,7 @@ export interface VaultSecretSourceDeps {
 export function createVaultSecretSource(deps: VaultSecretSourceDeps): SecretPickerSource {
   return {
     status: async () => ({ state: (await deps.vaultClient.status()).state }),
-    list: async () => (await deps.vaultClient.inventory()).entries,
+    list: async () => insertableSecrets((await deps.vaultClient.inventory()).entries),
     requestUnseal: async () => {
       deps.vaultController.openUnlock('use its secrets')
       await deps.vaultClient.inventory()

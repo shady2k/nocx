@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
+	nocxlog "github.com/shady2k/nocx/internal/log"
 )
 
 // Config is everything Dial needs to bring one helper up on one host.
@@ -108,7 +109,8 @@ func dial(ctx context.Context, cfg Config, protocol string) (*Client, error) {
 	// The reverse handlers' lifetime (reverse.go): the CONNECTION's, not the
 	// handshake's. Dial's own ctx governs bringing the helper up and is
 	// deliberately not the parent — the client outlives it by design.
-	c.reverseCtx, c.cancelReverse = context.WithCancel(context.Background())
+	base := nocxlog.WithLogger(context.Background(), nocxlog.NewSlogAdapter(cfg.Log))
+	c.reverseCtx, c.cancelReverse = context.WithCancel(base)
 
 	hello := proto.Hello{Version: protocol, Nonce: nonce, Corr: randomCorr()}
 	raw, err := json.Marshal(hello)

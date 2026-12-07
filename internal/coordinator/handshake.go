@@ -291,7 +291,9 @@ import "context"
 // Version 78 (nocx-zs789) carries the right rail's server arrangement on
 // uistate idioms — pinned, listed or hidden modules, in draw order — so a pin
 // survives a restart instead of being a fact only the running renderer holds.
-const ProtocolVersion = 78
+// Version 79 (nocx-jnf99) carries protected submissions and one-use remote
+// sudo prompts. Helper ABI 44 adds reverse request withdrawal and sudo tickets.
+const ProtocolVersion = 79
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

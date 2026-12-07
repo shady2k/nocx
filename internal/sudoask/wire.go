@@ -51,10 +51,8 @@ const socketSuffix = ".sock"
 // a case-insensitive filesystem cannot make two ids collide.
 var idEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 
-// newID mints 128 random bits. It is the ONLY thing standing between a
-// process that can list the directory and a ticket it did not start, so it is
-// not derived from anything observable.
-func newID() (string, error) {
+// NewRequestID mints an opaque ticket or request ID from 128 random bits.
+func NewRequestID() (string, error) {
 	var raw [16]byte
 	if _, err := io.ReadFull(rand.Reader, raw[:]); err != nil {
 		return "", fmt.Errorf("sudoask: mint id: %w", err)
@@ -65,7 +63,7 @@ func newID() (string, error) {
 // ValidRequestID reports whether id has the broker's request ID format.
 func ValidRequestID(id string) bool { return validID(id) }
 
-// validID is the shape newID produces. Both ends check it before using it in
+// validID is the shape NewRequestID produces. Both ends check it before using it in
 // a path, so a hostile argv[0] cannot walk out of the directory.
 func validID(id string) bool {
 	if len(id) != 26 {

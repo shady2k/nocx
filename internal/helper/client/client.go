@@ -144,6 +144,7 @@ type Client struct {
 	// more than once and from more than one goroutine.
 	reverseCtx    context.Context
 	cancelReverse context.CancelFunc
+	reverseStops  map[uint64]context.CancelFunc // guarded by mu
 
 	lostErr error
 }
@@ -316,9 +317,7 @@ func (c *Client) Call(ctx context.Context, service, op string, params, out any) 
 // honours it is the operation's decision; mutations are never cancelled
 // (D11) — the git service refuses a cancel naming one.
 func (c *Client) Cancel(id uint64) {
-	payload, err := json.Marshal(struct {
-		ID uint64 `json:"id"`
-	}{ID: id})
+	payload, err := json.Marshal(proto.Cancel{ID: id})
 	if err != nil {
 		return
 	}
@@ -516,6 +515,8 @@ func (c *Client) onFrame(ty proto.FrameType, payload []byte) {
 		// the one answer that always produces a hang: the helper is waiting
 		// for this, and nobody else will answer.
 		c.serveReverse(payload)
+	case proto.TypeCancel:
+		c.cancelReverseRequest(payload)
 	case proto.TypeChunk:
 		c.deliverChunk(payload)
 	case proto.TypeNotify:

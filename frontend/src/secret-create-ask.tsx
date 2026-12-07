@@ -40,7 +40,7 @@ export interface SecretCreateDialogProps {
   onCreated: (created: { handle: string; name: string }) => void
 }
 
-const SECRET_KIND_LABELS: Record<VaultSecretKind, string> = {
+const SECRET_KIND_LABELS: Record<Exclude<VaultSecretKind, 'sudo-password'>, string> = {
   password: 'Password',
   'key-passphrase': 'Key passphrase',
   'private-key': 'Private key',
@@ -50,7 +50,7 @@ const SECRET_KIND_LABELS: Record<VaultSecretKind, string> = {
 }
 
 const SECRET_KIND_OPTIONS: SelectOption[] = (
-  Object.keys(SECRET_KIND_LABELS) as VaultSecretKind[]
+  Object.keys(SECRET_KIND_LABELS) as Array<keyof typeof SECRET_KIND_LABELS>
 ).map((value) => ({ value, label: SECRET_KIND_LABELS[value] }))
 
 function SecretCreateForm(

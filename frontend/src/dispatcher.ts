@@ -88,7 +88,10 @@ export function rpcRefusalCause<T extends string>(e: unknown): T | null {
  * older call sites print it; identity is now the class.
  */
 export class TransportUnavailableError extends Error {
-  constructor(message = 'not connected') {
+  constructor(
+    message = 'not connected',
+    readonly delivery: 'not-sent' | 'unknown' = 'not-sent',
+  ) {
     super(message)
     this.name = 'TransportUnavailableError'
   }
@@ -159,6 +162,16 @@ export function isNotStartedAnswer(err: unknown): boolean {
   return isOperationExpiredPayload(err.data) && err.data.reason === NOT_STARTED_REASON
 }
 
+/** An accepted mutation whose result was unavailable at its deadline. */
+export function isOutcomeUnknownAnswer(err: unknown): boolean {
+  return (
+    err instanceof RpcError &&
+    err.code === OPERATION_EXPIRED_CODE &&
+    isOperationExpiredPayload(err.data) &&
+    err.data.reason === UNKNOWN_OUTCOME_REASON
+  )
+}
+
 /** True when `data` is the expiry payload
  *  (contracts/operation.expired.schema.json), whose only field is the
  *  catalogue's reason. */
@@ -171,6 +184,7 @@ const OPERATION_EXPIRED_CODE = -32005
 
 /** The catalogue's reason for "nothing took effect". */
 const NOT_STARTED_REASON = 'not-started'
+const UNKNOWN_OUTCOME_REASON: OperationExpired['reason'] = 'outcome-unknown'
 
 /** The control-plane notification a full refreshable outbound queue sends
  *  through its one reserved slot, after dropping the frame that overflowed it
@@ -1574,7 +1588,8 @@ export class Dispatcher {
     this.resetCredit()
     this.queue = []
     for (const slot of [...this.slots.values()]) {
-      this.settleSlot(slot, new TransportUnavailableError(reason), undefined, 'no-answer')
+      const delivery = slot.state === 'sent' ? 'unknown' : 'not-sent'
+      this.settleSlot(slot, new TransportUnavailableError(reason, delivery), undefined, 'no-answer')
     }
     this.slots.clear()
     this.pending.clear()

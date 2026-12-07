@@ -243,7 +243,7 @@ import { captureAcceptedScreen } from './frame/from-session-frame'
 import { CaptureAbortedError } from './frame/errors'
 import { createCapturedFrameView, createFreezeMarker } from './frame/display'
 import { type ProfileClient } from './profiles'
-import { RpcError } from './dispatcher'
+import { isOutcomeUnknownAnswer, RpcError, TransportUnavailableError } from './dispatcher'
 import { NotifyClient } from './notify-client'
 import { render } from 'solid-js/web'
 import { createSignal, type Setter } from 'solid-js'
@@ -11630,12 +11630,8 @@ export class TerminalContent extends BasePaneContent {
    *  facts about the same window, and two reads could let a Ctrl-C land
    *  between them and be missed by the write it was meant to stop.
    *
-   *  Nothing bounds this window with a timer, and nothing should: the write
-   *  is attempted on BOTH settlements of the attempt RPC (`.then(() =>
-   *  write(block), …)`), and the dispatcher rejects every pending call when
-   *  the socket closes. The only way to stay held is a live socket whose
-   *  backend never answers — where the queued bytes had nowhere to go either,
-   *  and which the session's own input-stalled warning is what reports. */
+   *  The attempt RPC settles this window. A write flushes its held input
+   *  after the command, and a lost reply discards that input with the write. */
   private takeHeldWindow(): HeldWindow | null {
     const held = this._heldRaw
     this._heldRaw = null
@@ -12799,8 +12795,9 @@ export class TerminalContent extends BasePaneContent {
     // attempt names the record instead of the projection guessing which one
     // it belongs to (nocx-td6d4.10).
     let submitId: string | null = null
-    if (this.ledger) {
-      const rec = this.ledger.open(recordLine, submitCwd, this._host, author)
+    const submittingLedger = this.ledger
+    if (submittingLedger) {
+      const rec = submittingLedger.open(recordLine, submitCwd, this._host, author)
       ledgerId = rec.id
       submitId = rec.submitId
     }
@@ -12869,6 +12866,31 @@ export class TerminalContent extends BasePaneContent {
       settle()
       opts.admission?.refused(reason, definitive)
     }
+    const retainUnconfirmedSubmission = (): void => {
+      // The server may already own the attempt and its launcher. Retain
+      // the reference-intact draft and leave the PTY alone.
+      if (ledgerId !== null) submittingLedger?.withdraw(ledgerId)
+      if (this._bind === bind && this._bindIsCurrent(origin)) {
+        this.pushTitle()
+        if (heldWindow !== null && this._heldRaw === heldWindow) {
+          this.takeHeldWindow()
+          this._endDeparture()
+          const target = this._shellTargetId()
+          const draft =
+            this.activeTargetId === target
+              ? this.editor?.getDoc()
+              : (this.targetState.draft(target)?.text ?? '')
+          if (!heldWindow.cancelled && draft === '') this._restoreShellDraft([recordLine])
+        }
+        if (!heldWindow?.cancelled) {
+          showToast({
+            level: 'warning',
+            message: t('terminal.submit.unconfirmed', 'Command submission could not be confirmed.'),
+          })
+        }
+      }
+      settle()
+    }
     if (st.kind !== 'prompt_ready') {
       // No live domain: nothing to attach the app-owned text to. The
       // shell's own start (if any) opens a shell-originated attempt and
@@ -12900,6 +12922,14 @@ export class TerminalContent extends BasePaneContent {
     // and the run says why (ALX-2836).
     void openAttempt().then(
       (attempt) => {
+        if (attempt.invocation === 'protected' && !attempt.sudoLaunchLine) {
+          void new LifecycleClient(this.client.dispatcher)
+            .abandonAttempt(attempt.id)
+            .catch(() => {})
+          if (opts.admission) refuseSubmission('run: the protected launcher was unavailable')
+          else retainUnconfirmedSubmission()
+          return
+        }
         if (opts.admission && !opts.admission.accepted(attempt.id)) {
           settle()
           return
@@ -12915,12 +12945,21 @@ export class TerminalContent extends BasePaneContent {
         write()
       },
       (err: unknown) => {
+        const protectedRefusal = err instanceof RpcError && err.code === -32017
         if (opts.admission) {
           refuseSubmission(
             'run: the shell did not accept this command — ' +
               (err instanceof Error ? err.message : String(err)),
-            err instanceof RpcError && err.code === -32602,
+            protectedRefusal || (err instanceof RpcError && err.code === -32602),
           )
+          return
+        }
+        if (
+          protectedRefusal ||
+          isOutcomeUnknownAnswer(err) ||
+          (err instanceof TransportUnavailableError && err.delivery === 'unknown')
+        ) {
+          retainUnconfirmedSubmission()
           return
         }
         // STILL fail-open — the bytes go out either way, and swallowing a

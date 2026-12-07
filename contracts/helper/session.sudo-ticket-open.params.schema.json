@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/helper/session.sudo-ticket-open.params.schema.json",
+  "title": "HelperSessionOpenSudoTicketParams",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["session", "attempt"],
+  "properties": {
+    "session": {
+      "$ref": "https://nocx.local/contracts/helper/identities.schema.json#/$defs/hostSessionId"
+    },
+    "attempt": {
+      "type": "string",
+      "pattern": "^att-[0-9a-f]{16}$"
+    }
+  }
+}

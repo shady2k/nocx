@@ -319,6 +319,10 @@ func (f *fakeVaultSeam) ReplaceSecret(_ context.Context, row string, value crede
 	return nil
 }
 
+func (f *fakeVaultSeam) ResolveCredentialRow(row string, inputs []vault.CredentialInventory) (credential.SecretID, bool) {
+	return f.ResolveRow(row, inputs)
+}
+
 func (f *fakeVaultSeam) ResolveRow(row string, _ []vault.CredentialInventory) (credential.SecretID, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

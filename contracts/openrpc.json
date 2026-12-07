@@ -12655,6 +12655,13 @@
           "x-nocx-errorSchema": {
             "$ref": "https://nocx.local/contracts/mutation.replayed.schema.json"
           }
+        },
+        {
+          "code": -32017,
+          "message": "The remote sudo launch is unavailable",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
         }
       ],
       "x-nocx-agent-disposition": "operation-owned",

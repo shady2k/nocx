@@ -1,8 +1,7 @@
-/** A composer submit survives a socket loss BEFORE its first session intent.
- * The fault drops the real lifecycle attempt response, closes the real socket,
- * and gates the next real attach response. No pane, handle or queue is mocked.
- * The attach gate makes the detached interval observable without a sleep.
- * nocx-evj4b.1.14
+/** Losing a lifecycle attempt response restores the command as a draft.
+ * The fault drops the real response, closes the socket and holds the next
+ * attach response so the test can observe the detached interval.
+ * nocx-evj4b.1.14, nocx-jnf99
  */
 import { test, expect, promptReady, type Page } from './harness'
 
@@ -19,7 +18,7 @@ interface WireProof {
   release(): void
 }
 
-async function installPreSendDrop(page: Page): Promise<void> {
+async function dropSubmitReply(page: Page): Promise<void> {
   await page.addInitScript(() => {
     interface Request {
       id?: number
@@ -111,10 +110,10 @@ const proof = (page: Page) =>
     }
   })
 
-test('a submit whose socket drops before sending runs once after same-session reattach', async ({
+test('a lost submit reply restores the draft for explicit resubmission in the same session', async ({
   page,
 }, testInfo) => {
-  await installPreSendDrop(page)
+  await dropSubmitReply(page)
   try {
     await page.goto('/')
     await promptReady(page)
@@ -130,20 +129,24 @@ test('a submit whose socket drops before sending runs once after same-session re
     })
     await editor.press('Enter')
 
-    // The composer accepted Enter before the connection vanished. The real
-    // backend has answered attach, but the renderer has not seen that answer:
-    // none of the command's bytes may have crossed the wire yet.
+    // The backend answered submitAttempt before the socket closed. Without
+    // that reply the composer cannot establish which line is safe to send.
     await expect.poll(async () => (await proof(page)).attachWaiting).toBe(true)
     const detached = await proof(page)
     expect(detached.cut).toBe(true)
     expect(detached.pastes).toEqual([])
     expect(detached.opens).toBe(initial.opens)
-    await expect(editor).toHaveText('')
+    await expect(editor).toHaveText(command)
 
     await page.evaluate(() => {
       ;(window as unknown as { __heldSubmitProof: WireProof }).__heldSubmitProof.release()
     })
     const pane = page.locator('.pane.active')
+    await promptReady(page)
+    await expect(editor).toHaveText(command)
+    expect((await proof(page)).pastes).toEqual([])
+
+    await editor.press('Enter')
     await expect(pane).toContainText('HELD-RUN-1')
     await promptReady(page)
     const resumed = await proof(page)
@@ -154,7 +157,7 @@ test('a submit whose socket drops before sending runs once after same-session re
       resumed.pastes.map((payload) => Buffer.from(payload, 'base64').toString('utf8')),
     ).toEqual([command])
 
-    // A later command in the SAME shell confirms the held line ran exactly once.
+    // A later command in the same shell confirms the line ran exactly once.
     await editor.fill('printf "HELD-COUNT-%s\\n" "$nocx_held_count"')
     await editor.press('Enter')
     await expect(pane).toContainText('HELD-COUNT-1')

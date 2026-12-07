@@ -46,6 +46,7 @@ const BANNER = `/**
 const REQUEST_SCHEMAS = [
   'files.download.params.schema.json',
   'session.sudoPasswordResolved.params.schema.json',
+  'vault.createSecret.params.schema.json',
 ]
 
 function outputName(schemaFile) {

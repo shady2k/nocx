@@ -91,6 +91,9 @@ func (h *Host) Ask(ctx context.Context, service, op string, params, out any) err
 	if len(payload) > proto.MaxFrameBytes {
 		return fmt.Errorf("host: reverse request for %s.%s exceeds one frame: %d bytes", service, op, len(payload))
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	ch := make(chan proto.Response, 1)
 	h.mu.Lock()
@@ -111,6 +114,9 @@ func (h *Host) Ask(ctx context.Context, service, op string, params, out any) err
 
 	select {
 	case resp := <-ch:
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if resp.Error != nil {
 			return &proto.Refusal{Code: resp.Error.Code, Message: resp.Error.Message, Details: resp.Error.Details}
 		}
@@ -121,11 +127,24 @@ func (h *Host) Ask(ctx context.Context, service, op string, params, out any) err
 		}
 		return nil
 	case <-ctx.Done():
-		// The caller gave up, or the transport died and its request context was
-		// cancelled. Either way the answer has nowhere to go: the wait ends
-		// here rather than holding the connection's shutdown open.
+		h.cancelReverse(id)
 		return ctx.Err()
 	}
+}
+
+func (h *Host) cancelReverse(id uint64) {
+	payload, err := json.Marshal(proto.Cancel{ID: id})
+	if err != nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.reverseClosed || h.reverse[id] == nil {
+		return
+	}
+	delete(h.reverse, id)
+	// On connection loss the coordinator cancels its handlers itself.
+	_, _ = h.out.Write(proto.EncodeFrame(proto.TypeCancel, 0, 0, payload))
 }
 
 // reverseResponse routes one inbound response to the Ask waiting for it.

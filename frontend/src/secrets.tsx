@@ -21,7 +21,8 @@ import { Badge } from './ui/badge'
 import { Dialog } from './ui/dialog'
 import { Stack } from './ui/stack'
 import { TextField } from './ui/text-field'
-import { SegmentedControl } from './ui/segmented-control'
+import { Select } from './ui/select'
+import { SecretValueField, type SecretValueFieldAction } from './ui/secret-value-field'
 import { createFormValidation, required } from './ui/validation'
 import { createSubmitGate } from './ui/submit-gate'
 import { KeyIcon, LockIcon, PencilIcon, ResetIcon, TrashIcon } from './ui/icons'
@@ -34,7 +35,7 @@ import {
 import type { KeyInputMode } from './key-material-input'
 import { showToast } from './ui/toast'
 import { t } from './i18n/locale-model'
-import type { VaultClient, InventoryEntry } from './vault-client'
+import type { VaultClient, InventoryEntry, VaultCreateSecretParams } from './vault-client'
 import type { VaultController } from './vault'
 import type { DialogClient } from './dialog-client'
 import type { ProfileClient } from './profiles'
@@ -91,11 +92,12 @@ const STORE_LABELS: Record<string, string> = {
   file: 'Encrypted nocx storage',
 }
 // The kinds a user can create on this page. The wire vocabulary is closed and
-// wider; this page offers the three the surface names today. Private keys are
+// wider; this page offers the kinds people can enter here. Private keys are
 // supplied three ways (path / file / paste) through KeyMaterialInput — the
 // same vocabulary the connection editor uses.
 const ADD_KINDS = [
   { value: 'password', tKey: 'secrets.add.kindPassword', tFallback: 'Password' },
+  { value: 'sudo-password', tKey: 'secrets.add.kindSudoPassword', tFallback: 'Sudo password' },
   {
     value: 'key-passphrase',
     tKey: 'secrets.add.kindKeyPassphrase',
@@ -125,6 +127,10 @@ export function SecretsSection(props: SecretsSectionProps) {
   const [addName, setAddName] = createSignal('')
   const [addKind, setAddKind] = createSignal<AddKind>('password')
   const [addValue, setAddValue] = createSignal('')
+  const [sudoHost, setSudoHost] = createSignal('')
+  const [sudoPort, setSudoPort] = createSignal('22')
+  const [sudoAccount, setSudoAccount] = createSignal('')
+  const [sudoValueAction, setSudoValueAction] = createSignal<SecretValueFieldAction>()
   const [keyPassphraseAsk, setKeyPassphraseAsk] = createSignal<{
     keyRow: string
     keyName: string
@@ -149,7 +155,25 @@ export function SecretsSection(props: SecretsSectionProps) {
           ? suppliesMaterial(addKeyMode())
             ? required('Key')(addKeyMaterial())
             : required('Path')(addKeyPath())
-          : required('Value')(addValue()),
+          : addKind() === 'sudo-password'
+            ? undefined
+            : required('Value')(addValue()),
+      host: () =>
+        addKind() === 'sudo-password'
+          ? required(t('secrets.field.host', 'Host'))(sudoHost())
+          : undefined,
+      account: () =>
+        addKind() === 'sudo-password'
+          ? required(t('secrets.field.account', 'Account'))(sudoAccount())
+          : undefined,
+      port: () => {
+        if (addKind() !== 'sudo-password') return undefined
+        const port = sudoPort().trim()
+        if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+          return t('secrets.field.invalidPort', 'Enter an SSH port from 1 to 65535.')
+        }
+        return undefined
+      },
     },
     // The key material editor's focusable inputs carry the mode's suffix
     // (`sr-add-key-path` / `sr-add-key-text`); in file or secret mode there is
@@ -157,6 +181,7 @@ export function SecretsSection(props: SecretsSectionProps) {
     {
       controlId: (field) => {
         if (field === 'name') return 'sr-add-name'
+        if (field !== 'value') return `sr-sudo-${field}`
         if (addKind() !== 'private-key') return 'sr-add-value'
         if (addKeyMode() === 'path') return 'sr-add-key-path'
         if (addKeyMode() === 'material') return 'sr-add-key-text'
@@ -280,6 +305,10 @@ export function SecretsSection(props: SecretsSectionProps) {
     addValidation.reset()
     setAddName(prefillName)
     setAddKind('password')
+    setSudoHost('')
+    setSudoPort('22')
+    setSudoAccount('')
+    setSudoValueAction(undefined)
     // The value the caller is holding, or the empty field this form has
     // always opened with. The page's own "+ Add a secret" passes neither and
     // is unchanged; a caller with a value hands over the WHOLE of it, and
@@ -293,26 +322,38 @@ export function SecretsSection(props: SecretsSectionProps) {
 
   function closeAdd(): void {
     if (addBusy()) return
+    setSudoValueAction(undefined)
     setAddOpen(false)
   }
 
-  async function submitAdd(): Promise<void> {
+  function invokeAdd(): void {
+    if (addKind() === 'sudo-password') sudoValueAction()?.invoke()
+    else void submitAdd()
+  }
+
+  async function submitAdd(sudoValue?: string): Promise<void> {
     // The gate refuses: every failing field is revealed, the first is
     // focused, and the count is announced through the toast region.
-    if (!(await addGate())) return
+    if (!(await addGate())) {
+      if (sudoValue !== undefined)
+        throw new Error(t('secrets.add.checkBinding', 'Check the secret name and SSH binding.'))
+      return
+    }
     setAddBusy(true)
     try {
       // A private key in path mode is dereferenced by the BACKEND at save.
-      const params: {
-        name: string
-        kind: 'password' | 'key-passphrase' | 'private-key'
-        value?: string
-        path?: string
-      } = {
+      const params: VaultCreateSecretParams = {
         name: addName().trim(),
         kind: addKind(),
       }
-      if (addKind() === 'private-key' && !suppliesMaterial(addKeyMode())) {
+      if (params.kind === 'sudo-password') {
+        params.sudoBinding = {
+          host: sudoHost().trim(),
+          port: Number(sudoPort()),
+          account: sudoAccount().trim(),
+        }
+        params.value = sudoValue
+      } else if (addKind() === 'private-key' && !suppliesMaterial(addKeyMode())) {
         params.path = addKeyPath().trim()
       } else if (addKind() === 'private-key') {
         params.value = addKeyMaterial()
@@ -354,6 +395,7 @@ export function SecretsSection(props: SecretsSectionProps) {
       } else {
         await props.vaultClient.createSecret(params)
       }
+      setSudoValueAction(undefined)
       setAddOpen(false)
       showToast({
         level: 'success',
@@ -361,6 +403,7 @@ export function SecretsSection(props: SecretsSectionProps) {
       })
       void load()
     } catch (err) {
+      if (sudoValue !== undefined) throw err
       const message = (err as Error).message
       log.error('Failed to add secret', { message })
       showToast({
@@ -636,7 +679,9 @@ export function SecretsSection(props: SecretsSectionProps) {
                       <div class="sr-row-body">
                         <span class="sr-row-label">{entry.name}</span>
                         <span class="sr-row-usage">
-                          {`${entry.usedBy} ${t('secrets.row.connectionWord', 'connection')}${entry.usedBy === 1 ? '' : 's'}`}
+                          {entry.sudoBinding
+                            ? `${entry.sudoBinding.account}@${entry.sudoBinding.host.includes(':') ? `[${entry.sudoBinding.host}]` : entry.sudoBinding.host}:${entry.sudoBinding.port}`
+                            : `${entry.usedBy} ${t('secrets.row.connectionWord', 'connection')}${entry.usedBy === 1 ? '' : 's'}`}
                         </span>
                       </div>
                     </div>
@@ -647,7 +692,11 @@ export function SecretsSection(props: SecretsSectionProps) {
                           two rows with the same generated name (a key and its
                           passphrase) are told apart by this badge (nocx-mg9r).
                           The icon alone cannot carry that — both are keys. */}
-                      <Badge tone="info">{KIND_LABELS[entry.kind] ?? entry.kind}</Badge>
+                      <Badge tone="info">
+                        {entry.kind === 'sudo-password'
+                          ? t('secrets.add.kindSudoPassword', 'Sudo password')
+                          : (KIND_LABELS[entry.kind] ?? entry.kind)}
+                      </Badge>
                       {/* Which store holds it is a status, and a status is a
                           Badge — the same vocabulary the diagnostics and the
                           unreachable marker beside it already use. As bare
@@ -703,10 +752,17 @@ export function SecretsSection(props: SecretsSectionProps) {
           closeTitle={t('ui.dialog.closeTitle', 'Close')}
           onClose={closeAdd}
           title={t('secrets.add.title', 'Add secret')}
-          onSubmit={() => void submitAdd()}
+          onSubmit={invokeAdd}
           footer={
             <>
-              <Button variant="primary" onClick={() => void submitAdd()} disabled={addBusy()}>
+              <Button
+                variant="primary"
+                onClick={invokeAdd}
+                disabled={
+                  addBusy() ||
+                  (addKind() === 'sudo-password' && (sudoValueAction()?.disabled() ?? true))
+                }
+              >
                 {t('secrets.add.title', 'Add secret')}
               </Button>
               <Button variant="default" onClick={closeAdd} disabled={addBusy()}>
@@ -726,16 +782,57 @@ export function SecretsSection(props: SecretsSectionProps) {
               error={addValidation.error('name')}
               required
             />
-            <SegmentedControl
+            <Select
               options={ADD_KINDS.map((k) => ({
                 value: k.value,
                 label: t(k.tKey, k.tFallback),
               }))}
               value={addKind()}
-              onChange={(v) => setAddKind(v as AddKind)}
+              onChange={(v) => {
+                setSudoValueAction(undefined)
+                setAddKind(v as AddKind)
+              }}
               ariaLabel={t('secrets.field.kind', 'Kind')}
             />
-            <Show when={addKind() !== 'private-key'}>
+            <Show when={addKind() === 'sudo-password'}>
+              <TextField
+                id="sr-sudo-host"
+                label={t('secrets.field.host', 'Host')}
+                value={sudoHost()}
+                onInput={setSudoHost}
+                onBlur={() => addValidation.touch('host')}
+                error={addValidation.error('host')}
+                required
+              />
+              <TextField
+                id="sr-sudo-port"
+                label={t('secrets.field.port', 'SSH port')}
+                value={sudoPort()}
+                onInput={setSudoPort}
+                onBlur={() => addValidation.touch('port')}
+                error={addValidation.error('port')}
+                required
+              />
+              <TextField
+                id="sr-sudo-account"
+                label={t('secrets.field.account', 'Account')}
+                value={sudoAccount()}
+                onInput={setSudoAccount}
+                onBlur={() => addValidation.touch('account')}
+                error={addValidation.error('account')}
+                required
+              />
+              <SecretValueField
+                id="sr-add-value"
+                ariaLabel={t('secrets.add.kindSudoPassword', 'Sudo password')}
+                placeholder={t('secrets.add.kindSudoPassword', 'Sudo password')}
+                title={t('secrets.add.title', 'Add secret')}
+                actionPlacement="external"
+                onSubmitAction={setSudoValueAction}
+                onSubmit={submitAdd}
+              />
+            </Show>
+            <Show when={addKind() === 'password' || addKind() === 'key-passphrase'}>
               <TextField
                 id="sr-add-value"
                 label={t('secrets.field.value', 'Value')}

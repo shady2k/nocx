@@ -5,7 +5,20 @@
   "description": "The lifecycle.submitAttempt JSON-RPC result: the app-originated ExecutionAttempt as the kernel created it at editor submit (ADR-0024 decision 5, docs/lifecycle-protocol.md). The call runs synchronously BEFORE the bytes that can cause the shell's own start event are written to the pty, so the later authenticated start attaches to this attempt and replaces nothing — the attempt id, the app-owned command text (references intact, never the resolved send line), cwd and host all stay app-owned. The attempt is always created open and its origin is always app; the schema pins both. The state and lifecycle of the domain are not echoed here — the running lifecycle.changed fact carries them, and the renderer keys its state machine on that fact alone.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["id", "domain", "state", "command", "cwd", "host", "origin", "startedAt"],
+  "required": [
+    "id",
+    "domain",
+    "state",
+    "command",
+    "cwd",
+    "host",
+    "origin",
+    "startedAt",
+    "invocation"
+  ],
+  "if": { "properties": { "invocation": { "const": "protected" } }, "required": ["invocation"] },
+  "then": { "required": ["sudoLaunchLine"] },
+  "else": { "not": { "required": ["sudoLaunchLine"] } },
   "properties": {
     "id": {
       "description": "The attempt id, server-assigned. The renderer correlates nothing with it directly — the published running fact carries the same id and the block projection binds on it.",
@@ -48,10 +61,15 @@
       "minLength": 1,
       "maxLength": 256
     },
+    "invocation": {
+      "type": "string",
+      "enum": ["literal", "protected"],
+      "description": "The server-authorized invocation. A literal submission uses the original command; a protected submission must use the host-issued launcher."
+    },
     "sudoLaunchLine": {
       "type": "string",
       "minLength": 1,
-      "description": "Host-issued launch line for an admitted local sudo attempt. Carries a ticket path, with no password or command arguments."
+      "description": "Host-issued launch line for an admitted protected attempt. Carries a ticket path, with no password or command arguments."
     }
   }
 }

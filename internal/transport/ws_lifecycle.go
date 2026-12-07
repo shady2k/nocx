@@ -1077,6 +1077,7 @@ type submitAttemptParams struct {
 // renderer keys its state machine on that fact alone (AD-8: one owner per
 // behaviour).
 type lifecycleSubmitAttemptResult struct {
+	Invocation     string    `json:"invocation"`
 	SudoLaunchLine string    `json:"sudoLaunchLine,omitempty"`
 	ID             string    `json:"id"`
 	Domain         string    `json:"domain"`
@@ -1206,7 +1207,12 @@ func (s *WSServer) handleLifecycleSubmitAttempt(ctx context.Context, wconn *wsCo
 			return
 		}
 	}
+	invocation := "literal"
+	if launchLine != "" {
+		invocation = "protected"
+	}
 	_ = r.TryResult(req.ID, mustMarshal(lifecycleSubmitAttemptResult{
+		Invocation:     invocation,
 		SudoLaunchLine: launchLine,
 		ID:             string(att.ID),
 		Domain:         string(att.Domain),

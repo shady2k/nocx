@@ -5343,13 +5343,13 @@ func TestLifecycleSubmitAttempt_DTOConformsToContract(t *testing.T) {
 		"remote attempt": {
 			ID: "att-1", Domain: "dom-1", State: lifecyclepub.AttemptOpen,
 			Command: "make", Cwd: "/srv/app", Host: "build.example.com",
-			Origin: lifecyclepub.OriginApp, StartedAt: started,
+			Origin: lifecyclepub.OriginApp, StartedAt: started, Invocation: "literal",
 		},
 		// A local session: no host, and the cwd may be unknown.
 		"local attempt": {
 			ID: "att-2", Domain: "dom-2", State: lifecyclepub.AttemptOpen,
 			Command: "ls", Cwd: "", Host: "",
-			Origin: lifecyclepub.OriginApp, StartedAt: started,
+			Origin: lifecyclepub.OriginApp, StartedAt: started, Invocation: "literal",
 		},
 		// The submit's correlation token, echoed. A caller with no ledger
 		// record to bind sends none, which is the case above.
@@ -5357,7 +5357,12 @@ func TestLifecycleSubmitAttempt_DTOConformsToContract(t *testing.T) {
 			ID: "att-3", Domain: "dom-3", State: lifecyclepub.AttemptOpen,
 			Command: "make", Cwd: "/srv/app", Host: "",
 			Origin: lifecyclepub.OriginApp, SubmitID: "sub-0123456789abcdef",
-			StartedAt: started,
+			StartedAt: started, Invocation: "literal",
+		},
+		"protected attempt": {
+			ID: "att-4", Domain: "dom-4", State: lifecyclepub.AttemptOpen,
+			Command: "sudo id", Origin: lifecyclepub.OriginApp, StartedAt: started,
+			Invocation: "protected", SudoLaunchLine: "/private/launch-fixture",
 		},
 	}
 	for name, dto := range cases {
@@ -5368,6 +5373,23 @@ func TestLifecycleSubmitAttempt_DTOConformsToContract(t *testing.T) {
 			}
 			validateJSON(t, schema, raw, "lifecycle.submitAttempt DTO")
 		})
+	}
+	withoutLauncher := cases["protected attempt"]
+	withoutLauncher.SudoLaunchLine = ""
+	literalWithLauncher := cases["protected attempt"]
+	literalWithLauncher.Invocation = "literal"
+	for _, dto := range []lifecycleSubmitAttemptResult{withoutLauncher, literalWithLauncher} {
+		raw, err := json.Marshal(dto)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if schema.Validate(doc) == nil {
+			t.Fatal("contract accepted an invocation with the wrong launcher shape")
+		}
 	}
 }
 
@@ -5419,6 +5441,9 @@ func TestLifecycleSubmitAttempt_OverTheWireConformsToContract(t *testing.T) {
 	}
 	if got.Domain != string(h.Domain) {
 		t.Errorf("domain = %q, want %q", got.Domain, h.Domain)
+	}
+	if got.Invocation != "literal" || got.SudoLaunchLine != "" {
+		t.Errorf("ordinary command invocation = %q with launcher %q", got.Invocation, got.SudoLaunchLine)
 	}
 	if att, ok := kernel.Attempt(lifecycle.AttemptID(got.ID)); !ok || att.Command != "make" {
 		t.Errorf("kernel attempt = %+v (ok=%v), want the submitted command", att, ok)

@@ -88,7 +88,10 @@ export function rpcRefusalCause<T extends string>(e: unknown): T | null {
  * older call sites print it; identity is now the class.
  */
 export class TransportUnavailableError extends Error {
-  constructor(message = 'not connected') {
+  constructor(
+    message = 'not connected',
+    readonly delivery: 'not-sent' | 'unknown' = 'not-sent',
+  ) {
     super(message)
     this.name = 'TransportUnavailableError'
   }
@@ -1574,7 +1577,8 @@ export class Dispatcher {
     this.resetCredit()
     this.queue = []
     for (const slot of [...this.slots.values()]) {
-      this.settleSlot(slot, new TransportUnavailableError(reason), undefined, 'no-answer')
+      const delivery = slot.state === 'sent' ? 'unknown' : 'not-sent'
+      this.settleSlot(slot, new TransportUnavailableError(reason, delivery), undefined, 'no-answer')
     }
     this.slots.clear()
     this.pending.clear()

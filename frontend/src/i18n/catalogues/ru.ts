@@ -287,6 +287,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'tabs.pin': 'Закрепить',
   'tabs.unpin': 'Открепить',
   'terminal.input.refused': 'Ввод отклонён ({error}). Оставшийся ввод в очереди отброшен.',
+  'terminal.submit.unconfirmed': 'Не удалось подтвердить отправку команды.',
   'terminal.input.uncertain':
     'Ввод мог не дойти до оболочки. Он не будет отправлен повторно. Оставшийся ввод в очереди отброшен; проверьте оболочку перед отправкой следующей команды.',
   'terminal.output.aria': 'Вывод терминала',

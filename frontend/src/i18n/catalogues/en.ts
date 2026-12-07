@@ -2439,6 +2439,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'tabs.pin': 'Pin',
   'tabs.unpin': 'Unpin',
   'terminal.input.refused': 'Input was refused ({error}). Remaining queued input was discarded.',
+  'terminal.submit.unconfirmed': 'Command submission could not be confirmed.',
   'terminal.input.uncertain':
     'Input may not have reached the shell. It will not be sent again. Remaining queued input was discarded; check the shell before submitting another command.',
   'terminal.output.aria': 'Terminal output',

@@ -42,6 +42,24 @@
     })
   }
 
+  // The completion signal. It used to be one fixed 22 s window, and on the
+  // macOS runner the last variant was still sitting out its own 4 s socket and
+  // image timeouts when it closed: the frame was framed, ran, and nothing of it
+  // was recorded. So the run settles as soon as every framed variant has
+  // answered its suite and its navigation outcome, and the deadline is only the
+  // fallback — a frame the engine refused never answers at all.
+  const answers = new Set()
+  let settled = false
+  function settle() {
+    if (settled) return
+    settled = true
+    post('/settled', { href: location.href, frames })
+  }
+  function answered(kind, variant) {
+    answers.add(`${kind}:${variant}`)
+    if (answers.size >= 2 * frames.length) settle()
+  }
+
   async function main() {
     try {
       const response = await fetch('/config.json')
@@ -123,11 +141,7 @@
     }
     document.getElementById('status').textContent = 'variants framed'
 
-    // The completion signal: enough for every suite to finish and to report its
-    // result and its framebusting outcome, short enough not to hold the run.
-    setTimeout(() => {
-      post('/settled', { href: location.href, frames })
-    }, 22000)
+    setTimeout(settle, 35000)
   }
 
   window.addEventListener('message', (event) => {
@@ -139,6 +153,7 @@
         frame: frames.find((candidate) => candidate.id === data.variant) || null,
         report: data.report,
       })
+      answered('report', data.variant)
       return
     }
     if (data.ns === 'nocx-isolation-nav') {
@@ -147,6 +162,7 @@
         navigation: data.navigation,
         parentHref: location.href,
       })
+      answered('nav', data.variant)
     }
   })
 

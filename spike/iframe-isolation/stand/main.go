@@ -208,6 +208,7 @@ func main() {
 		result.Completed = len(store.reportsSnapshot()) > 0
 		time.Sleep(500 * time.Millisecond)
 		result.Hits, result.Reports, result.Navigation, result.Frames = store.snapshot()
+		result.Notes = append(result.Notes, store.notesSnapshot()...)
 		result.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 		encoded, marshalErr := json.MarshalIndent(result, "", "  ")
 		if marshalErr != nil {
@@ -389,6 +390,7 @@ type resultsStore struct {
 	reports map[string]json.RawMessage
 	nav     map[string]json.RawMessage
 	hits    []hit
+	notes   []string
 	done    bool
 	frames  json.RawMessage
 }
@@ -407,6 +409,14 @@ func (s *resultsStore) reportsSnapshot() map[string]json.RawMessage {
 		copied[key] = value
 	}
 	return copied
+}
+
+func (s *resultsStore) notesSnapshot() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	taken := make([]string, len(s.notes))
+	copy(taken, s.notes)
+	return taken
 }
 
 func (s *resultsStore) snapshot() ([]hit, map[string]json.RawMessage, map[string]json.RawMessage, json.RawMessage) {
@@ -435,33 +445,56 @@ func startResultsServer() (*resultsStore, string) {
 		nav:     map[string]json.RawMessage{},
 	}
 	mux := http.NewServeMux()
-	readBody := func(r *http.Request) json.RawMessage {
+	// A body that arrived whole is the only body worth keeping: a framebusting
+	// probe navigates the parent away mid-flight, so the POST in flight is cut
+	// short and lands here as zero bytes. Storing it put an empty
+	// json.RawMessage into the report and `json.MarshalIndent` then refused the
+	// whole document — losing the run whose evidence matters most. The drop is
+	// recorded in `notes`, so a truncated frame is never mistaken for an absent
+	// one.
+	readBody := func(r *http.Request) (json.RawMessage, bool) {
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-		return json.RawMessage(body)
+		if len(body) == 0 {
+			store.mu.Lock()
+			store.notes = append(store.notes, "empty body from "+r.URL.Path+"?"+r.URL.RawQuery)
+			store.mu.Unlock()
+			return nil, false
+		}
+		if !json.Valid(body) {
+			store.mu.Lock()
+			store.notes = append(store.notes, "truncated body from "+r.URL.Path+"?"+r.URL.RawQuery)
+			store.mu.Unlock()
+			return nil, false
+		}
+		return json.RawMessage(body), true
 	}
 	mux.HandleFunc("/report", func(w http.ResponseWriter, r *http.Request) {
 		variant := r.URL.Query().Get("variant")
-		body := readBody(r)
-		store.mu.Lock()
-		store.reports[variant] = body
-		store.mu.Unlock()
+		if body, ok := readBody(r); ok {
+			store.mu.Lock()
+			store.reports[variant] = body
+			store.mu.Unlock()
+		}
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("/nav", func(w http.ResponseWriter, r *http.Request) {
 		variant := r.URL.Query().Get("variant")
-		body := readBody(r)
-		store.mu.Lock()
-		store.nav[variant] = body
-		store.mu.Unlock()
+		if body, ok := readBody(r); ok {
+			store.mu.Lock()
+			store.nav[variant] = body
+			store.mu.Unlock()
+		}
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("/settled", func(w http.ResponseWriter, r *http.Request) {
-		body := readBody(r)
+		body, ok := readBody(r)
 		store.mu.Lock()
 		store.done = true
-		store.frames = body
+		if ok {
+			store.frames = body
+		}
 		store.mu.Unlock()
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.WriteHeader(http.StatusNoContent)

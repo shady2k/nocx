@@ -7,13 +7,16 @@
 name: spike-iframe-isolation
 
 on:
+  # A `workflow_dispatch`-only workflow is dispatchable from the default branch
+  # alone, and this spike never lands on `main`. So the same job also runs on a
+  # push that touches the stand, and the matrix measures both parent shapes in
+  # parallel — one artifact per mode.
+  push:
+    branches: [agent/agent/alx-3085, spike/iframe-isolation-run]
+    paths:
+      - 'spike/iframe-isolation/stand/**'
+      - '.github/workflows/spike-iframe-isolation.yml'
   workflow_dispatch:
-    inputs:
-      mode:
-        description: 'parent origin: wails (production shape) or http (control)'
-        type: choice
-        options: [wails, http]
-        default: wails
 
 permissions:
   contents: read
@@ -22,6 +25,10 @@ jobs:
   macos:
     runs-on: macos-15
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [wails, http]
     steps:
       - uses: actions/checkout@v7
 
@@ -36,14 +43,14 @@ jobs:
       - name: Run the stand
         run: |
           set -o pipefail
-          "$RUNNER_TEMP/stand" -mode="${{ inputs.mode }}" -timeout=120s \
+          "$RUNNER_TEMP/stand" -mode="${{ matrix.mode }}" -timeout=120s \
             -out="$RUNNER_TEMP/report-macos.json" | tee "$RUNNER_TEMP/stdout.json"
 
       - name: Upload the report
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: macos-report-${{ inputs.mode }}
+          name: macos-report-${{ matrix.mode }}
           path: |
             ${{ runner.temp }}/report-macos.json
             ${{ runner.temp }}/stdout.json

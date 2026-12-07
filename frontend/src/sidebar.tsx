@@ -551,6 +551,14 @@ function SidebarSolid(props: SidebarSolidProps) {
   const handleKeyDown = (e: KeyboardEvent) => {
     const toolbar = props.bar.querySelector('[role="toolbar"]')
     if (!toolbar) return
+    // A portalled descendant is not this toolbar's keyboard. Solid retargets an
+    // event raised inside a `Portal` to the component that rendered it, so the
+    // server group's customization dialog — portalled out of the bar so its
+    // controls are not part of the walk below — still delivered its keys here:
+    // Enter on "Save" was preventDefault'd and a rail button clicked instead,
+    // and the arrows were taken from the dialog's segmented control. The DOM
+    // answers the question the retarget hid, so ask it (nocx-zs789).
+    if (!(e.target instanceof Node) || !toolbar.contains(e.target)) return
     const buttons = [...toolbar.querySelectorAll<HTMLElement>('button')]
     if (buttons.length === 0) return
 

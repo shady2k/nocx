@@ -13,6 +13,7 @@
 import { cleanup, fireEvent, render } from '@solidjs/testing-library'
 import { createSignal } from 'solid-js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mountSidebar, type SidebarHandle, type SidebarViewDescriptor } from '../sidebar'
 import { clearStack } from '../ui/overlay/stack'
 import { LayersIcon, ServerIcon } from '../ui/icons'
 import type { RailModule } from './rail-layout'
@@ -367,5 +368,113 @@ describe('the customization dialog', () => {
       )
     }
     expect(dialog.textContent).toContain('Every module is hidden')
+  })
+})
+
+/**
+ * The rail as the ACTIVITY BAR mounts it: inside `[role="toolbar"]`, which owns
+ * a roving tabindex over every button it contains.
+ *
+ * This is the review's blocking finding (nocx-zs789). The group is a component
+ * in the bar, so anything it renders in the tree is inside that walk — and the
+ * customization dialog, unlike `Popover` and `ContextMenu`, does not portal
+ * itself. Two regressions came of it: the CLOSED dialog's four buttons were
+ * swept into the arrow-key walk past the Server button, and the OPEN dialog's
+ * Enter/Space bubbled to the bar's handler, which clicked a rail button instead
+ * of the control the person had focused.
+ */
+describe('the right rail inside the activity bar', () => {
+  const files: SidebarViewDescriptor = {
+    id: 'files',
+    title: () => 'Files',
+    icon: ServerIcon,
+    view: () => <div>files</div>,
+    order: 0,
+  }
+  /** `mountSidebar` owns its own root and `cleanup()` does not undo it: without
+   *  this, a test finds the PREVIOUS test's bar by `document.querySelector` and
+   *  drives a tree whose owners were destroyed. */
+  let handle: SidebarHandle | null = null
+  afterEach(() => {
+    handle?.destroy()
+    handle = null
+    document.body.replaceChildren()
+  })
+
+  function mountInBar(): { bar: HTMLElement; toolbar: HTMLElement } {
+    const bar = document.createElement('div')
+    bar.id = 'activitybar'
+    const panel = document.createElement('div')
+    panel.id = 'sidebar'
+    document.body.append(bar, panel)
+    const [layout, setLayout] = createSignal<readonly RailModule[]>([])
+    handle = mountSidebar(
+      bar,
+      panel,
+      [files],
+      [],
+      null,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => (
+        <ServerRail
+          layout={layout()}
+          modules={MODULES}
+          activeMachine={() => 'deploy@prod-eu-1'}
+          onOpenConnections={() => undefined}
+          onLayoutChange={setLayout}
+        />
+      ),
+    )
+    const toolbar = bar.querySelector('[role="toolbar"]') as HTMLElement
+    return { bar, toolbar }
+  }
+
+  it('keeps the closed dialog out of the toolbar, so the walk skips it', () => {
+    const { bar, toolbar } = mountInBar()
+    // Rendered (it is how the kit opens instantly), but not in the bar's tree.
+    expect(document.querySelector('dialog')).not.toBeNull()
+    expect(toolbar.querySelector('dialog')).toBeNull()
+    // Two stops and no more: the view, and the Server button.
+    expect([...toolbar.querySelectorAll('button')]).toHaveLength(2)
+
+    // The walk from the Server button comes back to the view, not into a
+    // hidden dialog's controls.
+    const viewButton = bar.querySelector<HTMLElement>('button[data-view="files"]')!
+    const server = bar.querySelector<HTMLElement>('[data-server-hub]')!
+    fireEvent.keyDown(toolbar, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(server)
+    fireEvent.keyDown(toolbar, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(viewButton)
+  })
+
+  it('lets the open dialog keep its own keys', () => {
+    const { bar } = mountInBar()
+    fireEvent.click(bar.querySelector('[data-server-hub]')!)
+    fireEvent.click(
+      [...document.querySelectorAll('[data-testid="server-launcher"] button')].find((b) =>
+        b.textContent?.includes('Customize rail…'),
+      )!,
+    )
+    const dialog = customization()
+    expect(dialog.closest('[role="toolbar"]')).toBeNull()
+
+    const save = [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Save')!
+    save.focus()
+
+    // Arrow keys belong to the dialog while it is open — the toolbar's walk
+    // used to take them from the segmented controls and the footer.
+    fireEvent.keyDown(save, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(save)
+    fireEvent.keyDown(save, { key: 'ArrowLeft' })
+    expect(document.activeElement).toBe(save)
+
+    // And Enter is the dialog's: nothing above it may preventDefault and click
+    // a rail button instead of the focused control.
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+    save.dispatchEvent(enter)
+    expect(enter.defaultPrevented).toBe(false)
   })
 })

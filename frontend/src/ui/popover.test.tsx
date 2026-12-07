@@ -96,6 +96,47 @@ describe('Popover', () => {
     anchor.remove()
   })
 
+  it('follows a new anchor while it is open instead of staying over the first', () => {
+    // A rail has more than one control that opens the same launcher: pin a
+    // second module and click its button while the panel is already up. The
+    // panel's dismissal boundary asked the anchor every time, but its geometry
+    // only ran on open, so the panel stayed over the button it first hung
+    // from — over a control the person had just moved past.
+    const first = document.createElement('button')
+    const second = document.createElement('button')
+    document.body.append(first, second)
+    const rect = (left: number): DOMRect => ({
+      left,
+      right: left + 24,
+      top: 120,
+      bottom: 144,
+      width: 24,
+      height: 24,
+      x: left,
+      y: 120,
+      toJSON: () => ({}),
+    })
+    first.getBoundingClientRect = () => rect(400)
+    second.getBoundingClientRect = () => rect(100)
+    const [anchor, setAnchor] = createSignal<HTMLElement>(first)
+
+    render(() => (
+      <Popover open anchor={anchor} onClose={() => undefined} ariaLabel="Server">
+        <p>body</p>
+      </Popover>
+    ))
+    // jsdom measures the panel as zero-width, so its left is the anchor's
+    // leading edge less the gap — the number itself is not the point, that it
+    // MOVED with the anchor is: the second button is 300px further left.
+    const atFirst = Number.parseInt(panel()!.style.left, 10)
+
+    setAnchor(second)
+    expect(Number.parseInt(panel()!.style.left, 10)).toBe(atFirst - 300)
+
+    first.remove()
+    second.remove()
+  })
+
   it('takes the keyboard on open and gives it back to the opener on close', () => {
     const opener = document.createElement('button')
     opener.textContent = 'Server'

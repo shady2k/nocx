@@ -942,12 +942,17 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 				// A missing rail is not "no modules": it would erase an
 				// arrangement, so both the schema and the decoder refuse it.
 				[]byte(`{"sidebar":{"width":240},"activeTab":""}`),
+				// Nor is a rail that is null, empty, or whose module list is null.
+				// Each of the three leaves the Go slice nil, and the store reads a
+				// nil list the same way it reads an empty one — every module
+				// hidden — which is the same loss by a shorter path.
 				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":null}`),
-				// The same trap ONE LEVEL DOWN: a rail object with no `modules`
-				// decodes into a zero Rail and would erase the arrangement just as
-				// an absent rail would, so `required: ["modules"]` is enforced.
 				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":{}}`),
 				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":{"modules":null}}`),
+				// The same distinction one level up: the schema says object and
+				// string, and a null member is neither.
+				[]byte(`{"sidebar":null,"activeTab":"","rail":{"modules":[]}}`),
+				[]byte(`{"sidebar":{"width":240},"activeTab":null,"rail":{"modules":[]}}`),
 				// The placement is a closed set, unlike the width's bounds.
 				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":{"modules":[{"id":"services","placement":"pinned"}]}}`),
 			},

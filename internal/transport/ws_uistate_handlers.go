@@ -15,7 +15,6 @@ package transport
 // decision several surfaces act on; this is not that (ADR-0033 §7).
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 
@@ -151,6 +150,9 @@ const maxUIStateIDRunes = 256
 
 func validateUIStateSetRaw(raw json.RawMessage) string {
 	var p uiStateSetParams
+	// `nonNullable` makes the decoder refuse a null member exactly as the
+	// schema's `type` does: a Go field cannot tell `null` from an absent key,
+	// so without this `{"activeTab":null}` decoded as "" and passed.
 	if msg := decodeObject(raw, &p, "sidebar", "activeTab", "rail"); msg != "" {
 		return msg
 	}
@@ -162,25 +164,13 @@ func validateUIStateSetRaw(raw json.RawMessage) string {
 	if msg := requireFields(raw, "sidebar", "activeTab", "rail"); msg != "" {
 		return msg
 	}
-	// AND `modules` INSIDE the rail, because the same empty-value trap sits one
-	// level down: `{"rail":{}}` decodes into a zero Rail, which is
-	// indistinguishable from "no modules", and storing it erases an
-	// arrangement exactly as an absent rail would. The schema says
-	// `required: ["modules"]`, so the decoder must refuse the same objects.
-	var railOnly struct {
-		Rail json.RawMessage `json:"rail"`
-	}
-	if err := json.Unmarshal(bytes.TrimSpace(raw), &railOnly); err != nil {
-		return "params must be a JSON object"
-	}
-	if msg := requireFields(railOnly.Rail, "modules"); msg != "" {
-		return "rail: " + msg
-	}
-	// `modules: null` passes `requireFields` (the KEY is there) and still
-	// decodes as a nil slice, which is why presence alone is not enough: an
-	// empty array decodes non-nil, so nil is exactly "there was no list".
+	// And the schema requires `rail.modules`, one level down, which neither
+	// check above reaches: `rail: {}` and `rail: {"modules":null}` both leave
+	// the slice nil, and the store reads a nil list the same way it reads an
+	// empty one — "hide every module". An empty array is a real value here
+	// (the untouched arrangement), so the nil slice is the absence.
 	if p.Rail.Modules == nil {
-		return "rail: modules must not be null"
+		return "rail.modules is required"
 	}
 	if msg := boundedRunes("activeTab", p.ActiveTab, maxUIStateIDRunes); msg != "" {
 		return msg

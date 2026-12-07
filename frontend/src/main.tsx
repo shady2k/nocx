@@ -27,7 +27,7 @@ import { createClipboardAccess, ClipboardGate } from './clipboard'
 import { AboutClient } from './about-client'
 import { ClipboardBannerImpl } from './banner'
 import { ProfileClient } from './profiles'
-import { VaultClient } from './vault-client'
+import { insertableSecrets, VaultClient } from './vault-client'
 import type { SecretPickerSource } from './ui/secret-picker'
 import { DialogClient } from './dialog-client'
 import { createVaultState, createVaultSecretSource, SetupDialog, UnlockDialog } from './vault'
@@ -1086,13 +1086,14 @@ function main(): void {
           }
         : undefined,
       secretSource,
-      () => vaultClient.inventory().then((inventory) => inventory.entries),
+      () => vaultClient.inventory().then((inventory) => insertableSecrets(inventory.entries)),
       () => openSettingsPane().openPage('secrets'),
       // Minting, bound HERE for the same reason as the inventory above: the
       // vault client is the composition root's, and the workbench mints a
       // secret without learning to speak that domain (AD-8, nocx-7mfwb).
       {
-        list: () => vaultClient.inventory().then((inventory) => inventory.entries),
+        list: () =>
+          vaultClient.inventory().then((inventory) => insertableSecrets(inventory.entries)),
         createSecret: (params) => vaultClient.createSecret(params),
       },
     ),
@@ -1919,7 +1920,9 @@ function main(): void {
     // never appear in the server list or the palette.
     new SecretsQuickConnectProvider({
       status: () => vaultClient.status(),
-      inventory: () => vaultClient.inventory(),
+      inventory: async () => ({
+        entries: insertableSecrets((await vaultClient.inventory()).entries),
+      }),
       insert: (name) => void insertSecretIntoActivePane(name),
       // The create dialog is the vault's own, and it is the SAME one the
       // prompt's '@' picker opens (nocx-fk32.1): a secret needs a name and a

@@ -456,6 +456,54 @@ describe('SecretsSection', () => {
     })
   })
 
+  it('stores a sudo password against its SSH host, port and authentication account', async () => {
+    const { client, inventory, createSecret } = mockClient()
+    client.status = vi.fn().mockResolvedValue(UNSEALED_STATUS)
+    inventory.mockResolvedValue({ entries: [MOCK_ENTRY_1] })
+    const sudoBinding = { host: 'ssh.example.test', port: 2222, account: 'deploy' }
+    createSecret.mockImplementation(() => {
+      inventory.mockResolvedValue({
+        entries: [{ ...MOCK_ENTRY_1, name: 'maintenance', kind: 'sudo-password', sudoBinding }],
+      })
+      return Promise.resolve({ name: 'maintenance' })
+    })
+    const { container } = await mount(client)
+    await vi.waitFor(() => expect(container.querySelector('.sr-row-label')).toBeTruthy())
+    Array.from(container.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes('Add a secret'))!
+      .click()
+    await vi.waitFor(() =>
+      expect(container.querySelector('select[aria-label="Kind"]')).toBeTruthy(),
+    )
+    chooseSecretKind(container, 'sudo-password')
+    for (const [id, value] of Object.entries({
+      'sr-add-name': 'maintenance',
+      'sr-sudo-host': sudoBinding.host,
+      'sr-sudo-port': String(sudoBinding.port),
+      'sr-sudo-account': sudoBinding.account,
+      'sr-add-value': 'sudo fixture',
+    })) {
+      const field = container.querySelector<HTMLInputElement>(`#${id}`)!
+      field.value = value
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    const submit = Array.from(container.querySelectorAll('.nocx-dialog button')).find(
+      (button) => button.textContent === 'Add secret',
+    ) as HTMLButtonElement
+    await vi.waitFor(() => expect(submit.disabled).toBe(false))
+    submit.click()
+    await vi.waitFor(() => {
+      expect(createSecret).toHaveBeenCalledWith({
+        name: 'maintenance',
+        kind: 'sudo-password',
+        value: 'sudo fixture',
+        sudoBinding,
+      })
+      expect(container.textContent).toContain('deploy@ssh.example.test:2222')
+      expect(container.textContent).not.toContain('sudo fixture')
+    })
+  })
+
   // Rename: addressed by the row handle, never by a secret reference — the
   // renderer may not name one (nocx-jb20.1).
   it('renames a secret by its row handle', async () => {
@@ -552,12 +600,7 @@ it('adds a private key from pasted material', async () => {
 
   // Switch the kind to Private key — the dialog then offers the three-way
   // input instead of the single value field.
-  const kindOptions = Array.from(container.querySelectorAll('[role="radio"]'))
-  const privateKeyKind = kindOptions.find(
-    (o) => o.textContent?.trim() === 'Private key',
-  ) as HTMLElement
-  expect(privateKeyKind).toBeTruthy()
-  privateKeyKind.click()
+  chooseSecretKind(container, 'private-key')
   await vi.waitFor(() => {
     // The three-way input replaced the single value field.
     expect(container.querySelector('[aria-label="Key input mode"]')).toBeTruthy()
@@ -599,6 +642,13 @@ it('adds a private key from pasted material', async () => {
  * about the PATH field presses the segment, the way a user does, instead of
  * assuming the mode the input used to open on.
  */
+function chooseSecretKind(container: HTMLElement, value: string) {
+  const select = container.querySelector('select[aria-label="Kind"]') as HTMLSelectElement
+  expect(Array.from(select.options).some((option) => option.value === value)).toBe(true)
+  select.value = value
+  select.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
 function selectKeyPathMode(container: HTMLElement) {
   const option = Array.from(container.querySelectorAll('[role="radio"]')).find(
     (o) => o.textContent?.trim() === 'Path',
@@ -633,11 +683,7 @@ it('adds a private key from a path the backend dereferences', async () => {
   nameInput.value = 'deploy key'
   nameInput.dispatchEvent(new Event('input', { bubbles: true }))
 
-  const kindOptions = Array.from(container.querySelectorAll('[role="radio"]'))
-  const privateKeyKind = kindOptions.find(
-    (o) => o.textContent?.trim() === 'Private key',
-  ) as HTMLElement
-  privateKeyKind.click()
+  chooseSecretKind(container, 'private-key')
 
   selectKeyPathMode(container)
   await vi.waitFor(() => {

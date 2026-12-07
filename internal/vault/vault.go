@@ -16,6 +16,7 @@ import (
 
 	"github.com/shady2k/nocx/internal/credential"
 	"github.com/shady2k/nocx/internal/storage"
+	"github.com/shady2k/nocx/internal/sudoask"
 )
 
 // State models the vault lifecycle.
@@ -1110,6 +1111,19 @@ func (v *Vault) createNamedResolved(ctx context.Context, value credential.Secret
 	if err := validateKind(meta.Kind); err != nil {
 		return "", "", err
 	}
+	switch {
+	case meta.Kind == KindSudoPassword && meta.SudoBinding != nil:
+		binding, ok := meta.SudoBinding.normalized()
+		if !ok {
+			return "", "", ErrInvalidSudoBinding
+		}
+		if err := value.Use(sudoask.ValidateSecret); err != nil {
+			return "", "", err
+		}
+		meta.SudoBinding = &binding
+	case meta.Kind == KindSudoPassword || meta.SudoBinding != nil:
+		return "", "", ErrInvalidSudoBinding
+	}
 	meta.Name = strings.TrimSpace(meta.Name)
 	if err := validateSecretName(meta.Name); err != nil {
 		return "", "", err
@@ -1138,6 +1152,10 @@ func (v *Vault) createNamed(ctx context.Context, value credential.Secret, meta S
 		return "", "", ErrVaultSealed
 	}
 	gen := v.gen
+	if meta.SudoBinding != nil && v.sudoBindingTakenLocked(*meta.SudoBinding) {
+		v.mu.Unlock()
+		return "", "", ErrSudoBindingConflict
+	}
 
 	// Collision resolution happens HERE, under the lock, before the journal
 	// is written: the resolved name rides the same sequence as the record
@@ -1163,11 +1181,12 @@ func (v *Vault) createNamed(ctx context.Context, value credential.Secret, meta S
 	// Journal PhasePrepared before delegating. The entry carries the
 	// catalogue metadata (ADR-0016): the name rides the sequence from here.
 	v.doc.Journal = append(v.doc.Journal, JournalEntry{
-		Op:    "create",
-		NewID: id,
-		Phase: PhasePrepared,
-		Name:  name,
-		Kind:  meta.Kind,
+		Op:          "create",
+		NewID:       id,
+		Phase:       PhasePrepared,
+		Name:        name,
+		Kind:        meta.Kind,
+		SudoBinding: meta.SudoBinding,
 	})
 	if saveErr := saveDocument(v.store, v.doc); saveErr != nil {
 		v.mu.Unlock()
@@ -1220,11 +1239,16 @@ func (v *Vault) createNamed(ctx context.Context, value credential.Secret, meta S
 	// (ADR-0011 §4).
 	for i := range v.doc.Journal {
 		if v.doc.Journal[i].NewID == id {
-			v.doc.Journal[i].Phase = PhaseSecretWritten
+			if meta.SudoBinding == nil {
+				v.doc.Journal[i].Phase = PhaseSecretWritten
+			} else {
+				// The bound catalogue row is the only metadata owner.
+				v.doc.Journal[i] = JournalEntry{}
+			}
 			break
 		}
 	}
-	v.setRecordLocked(SecretRecord{ID: id, Name: name, Kind: meta.Kind})
+	v.setRecordLocked(SecretRecord{ID: id, Name: name, Kind: meta.Kind, SudoBinding: meta.SudoBinding})
 	if saveErr := saveDocument(v.store, v.doc); saveErr != nil {
 		return "", "", fmt.Errorf("save after create: %w", saveErr)
 	}
@@ -1271,6 +1295,21 @@ const ReasonUnknownProvider = "unknown-provider"
 // A secret obtained before a seal remains readable afterwards (spec §4.5):
 // once bytes are out, the Vault does not own their lifetime.
 func (v *Vault) Get(ctx context.Context, id credential.SecretID) (credential.Secret, error) {
+	return v.readSecret(ctx, id, func(record SecretRecord) bool {
+		if record.Kind == KindSudoPassword || record.SudoBinding != nil {
+			return false
+		}
+		for _, entry := range v.doc.Journal {
+			if entry.NewID == id && entry.Kind == KindSudoPassword {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// authorize runs with the catalogue locked on both sides of provider access.
+func (v *Vault) readSecret(ctx context.Context, id credential.SecretID, authorize func(SecretRecord) bool) (credential.Secret, error) {
 	t0 := time.Now()
 
 	// Parse first (behaviour 9): a malformed reference fails without touching
@@ -1281,6 +1320,11 @@ func (v *Vault) Get(ctx context.Context, id credential.SecretID) (credential.Sec
 	}
 
 	v.mu.Lock()
+	record, _ := recordFor(v.doc.Secrets, id)
+	if !authorize(record) || v.importPendingLocked(id) {
+		v.mu.Unlock()
+		return credential.Secret{}, ErrSecretNotFound
+	}
 	st := v.stateLocked()
 	if st == StateUninitialized {
 		v.mu.Unlock()
@@ -1289,10 +1333,6 @@ func (v *Vault) Get(ctx context.Context, id credential.SecretID) (credential.Sec
 	if st == StateSealed {
 		v.mu.Unlock()
 		return credential.Secret{}, ErrVaultSealed
-	}
-	if v.importPendingLocked(id) {
-		v.mu.Unlock()
-		return credential.Secret{}, ErrSecretNotFound
 	}
 	gen := v.gen
 	v.mu.Unlock()
@@ -1320,6 +1360,11 @@ func (v *Vault) Get(ctx context.Context, id credential.SecretID) (credential.Sec
 		v.logger.Warn("get result rejected by generation change",
 			"secretID", id, "provider", pID, "duration", time.Since(t0))
 		return credential.Secret{}, ErrVaultSealed
+	}
+	record, _ = recordFor(v.doc.Secrets, id)
+	if !authorize(record) || v.importPendingLocked(id) {
+		v.mu.Unlock()
+		return credential.Secret{}, ErrSecretNotFound
 	}
 	v.mu.Unlock()
 
@@ -1370,10 +1415,16 @@ func (v *Vault) Delete(ctx context.Context, id credential.SecretID) error {
 		v.mu.Unlock()
 		return ErrVaultSealed
 	}
+	record, _ := recordFor(v.doc.Secrets, id)
+	if record.Kind == KindSudoPassword && v.sudoMutationPendingLocked(id) {
+		v.mu.Unlock()
+		return ErrVaultGenerationChanged
+	}
 	v.doc.Journal = append(v.doc.Journal, JournalEntry{
 		Op:    "delete",
 		NewID: id,
 		Phase: PhasePrepared,
+		Kind:  record.Kind,
 	})
 	// The catalogue record goes with the journal write, not after the
 	// provider delete: deletion is metadata-first (ADR-0011 §4), and the
@@ -1689,6 +1740,23 @@ func (v *Vault) ReplaceSecret(ctx context.Context, row string, value credential.
 			fmt.Errorf("provider %q is not writable", provID))
 	}
 
+	for i := range v.doc.Secrets {
+		if v.doc.Secrets[i].ID == id && v.doc.Secrets[i].Kind == KindSudoPassword {
+			if err := value.Use(sudoask.ValidateSecret); err != nil {
+				v.mu.Unlock()
+				return err
+			}
+			if v.sudoMutationPendingLocked(id) {
+				v.mu.Unlock()
+				return ErrVaultGenerationChanged
+			}
+			// Invalidate outstanding confirmations before the provider can
+			// write a replacement. Persist the revision with the journal.
+			v.doc.Secrets[i].SudoRevision++
+			break
+		}
+	}
+
 	// Journal PhasePrepared before delegating — the same discipline as every
 	// other provider write (spec §4.2).
 	v.doc.Journal = append(v.doc.Journal, JournalEntry{
@@ -1759,6 +1827,17 @@ func (v *Vault) ResolveRow(row string, inputs []CredentialInventory) (credential
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	id, _, ok := v.resolveRowLocked(row, inputs)
+	return id, ok
+}
+
+// ResolveCredentialRow resolves a row for SSH profile and default bindings.
+func (v *Vault) ResolveCredentialRow(row string, inputs []CredentialInventory) (credential.SecretID, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	id, kind, ok := v.resolveRowLocked(row, inputs)
+	if kind == KindSudoPassword {
+		return "", false
+	}
 	return id, ok
 }
 

@@ -4,7 +4,59 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/shady2k/nocx/internal/profile"
+	"github.com/shady2k/nocx/internal/vault"
 )
+
+func TestVaultSudoPassword_OverTheWireConformsToContract(t *testing.T) {
+	h := newInventoryHarness(t)
+	h.setupAndUnseal()
+	params := vaultCreateSecretParams{
+		Name: "maintenance", Kind: vault.KindSudoPassword, Value: "fixture sudo",
+		SudoBinding: &vault.SudoBinding{Host: "SSH.example.test", Port: 2222, Account: "deploy"},
+	}
+	raw, err := json.Marshal(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validateJSON(t, loadSchema(t, "vault.createSecret.params.schema.json"), raw, "bound creation params")
+	resp := jsonrpcCall(t, h.conn, "vault.createSecret", params)
+	validateJSON(t, loadSchema(t, "vault.createSecret.schema.json"), decodeCreateSecretResult(t, resp), "bound create result")
+	resp = jsonrpcCall(t, h.conn, "vault.inventory", map[string]any{})
+	var envelope struct {
+		Result json.RawMessage `json:"result"`
+	}
+	if err := json.Unmarshal(resp, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	validateJSON(t, loadSchema(t, "vault.inventory.schema.json"), envelope.Result, "bound inventory result")
+	var inventory struct {
+		Entries []vault.InventoryEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(envelope.Result, &inventory); err != nil {
+		t.Fatal(err)
+	}
+	if len(inventory.Entries) != 1 {
+		t.Fatalf("inventory rows: %d", len(inventory.Entries))
+	}
+	entry := inventory.Entries[0]
+	if entry.Kind != vault.KindSudoPassword || entry.SudoBinding == nil ||
+		*entry.SudoBinding != (vault.SudoBinding{Host: "ssh.example.test", Port: 2222, Account: "deploy"}) ||
+		strings.Contains(string(resp), params.Value) {
+		t.Fatal("inventory did not expose only the normalized binding and metadata")
+	}
+	h.createProfile(profile.SSHProfile{
+		Base:    profile.Base{ID: "ssh:sudo:1", Name: "maintenance", Type: "ssh"},
+		Options: profile.StoredSSHProfileOptions{Host: "ssh.example.test", User: profile.Ptr("deploy")},
+	})
+	denied := jsonrpcCall(t, h.conn, "profiles.patch", map[string]any{
+		"id": "ssh:sudo:1", "set": map[string]any{"options.passwordSecret": entry.ID},
+	})
+	if !isErrorResponse(t, denied) || !strings.Contains(string(denied), "unknown secret row") {
+		t.Fatal("SSH profile did not refuse the sudo password row")
+	}
+}
 
 func TestVaultAPIToken_CreateInventoryRenameReplaceDelete(t *testing.T) {
 	h := newInventoryHarness(t)

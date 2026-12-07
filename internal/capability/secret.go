@@ -398,6 +398,9 @@ func (s *secretService) PlanLine(ctx context.Context, line string) (LinePlan, er
 	}
 	nameToRow := make(map[string]string, len(entries))
 	for _, e := range entries {
+		if e.Kind == vault.KindSudoPassword {
+			continue
+		}
 		if _, exists := nameToRow[e.Name]; !exists {
 			nameToRow[e.Name] = e.ID
 		}

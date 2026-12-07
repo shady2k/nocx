@@ -26,6 +26,8 @@ import type { VaultResolveLine } from './generated/vault.resolveLine'
 import type { SecretsDetect } from './generated/secrets.detect'
 import type { SecretsCaptureSave } from './generated/secrets.captureSave'
 import type { SecretsCaptureDismiss } from './generated/secrets.captureDismiss'
+import type { VaultCreateSecretParams } from './generated/vault.createSecret.params'
+export type { VaultCreateSecretParams } from './generated/vault.createSecret.params'
 
 /** The vault's lifecycle state, as the schema's enum spells it. */
 export type VaultState = VaultStatus['state']
@@ -34,6 +36,11 @@ export type VaultState = VaultStatus['state']
  *  same set internal/vault/meta.go owns. One alias, because a second name for
  *  it in a surface is a second list waiting to drift. */
 export type VaultSecretKind = InventoryEntry['kind']
+
+/** Inventory rows that can be used outside their dedicated prompt. */
+export function insertableSecrets<T extends { kind: string }>(entries: T[]): T[] {
+  return entries.filter((entry) => entry.kind !== 'sudo-password')
+}
 
 export interface VaultSetupParams {
   /** Required and non-empty. An empty one used to select a setup that put the
@@ -68,24 +75,6 @@ export interface VaultSetDefaultProviderParams {
 export interface VaultUnsealParams {
   means: 'passphrase' | 'recovery'
   secret?: string
-}
-
-export interface VaultCreateSecretParams {
-  /** The name the user was asked for on the Secrets page. Required. */
-  name: string
-  /** What the material is: password | key-passphrase | ... */
-  kind: InventoryEntry['kind']
-  /** The value to store. Goes to the default store, never back out. Either
-   *  this or `path` is sent; never both. */
-  value?: string
-  /** A path the backend dereferences to the file's contents (private keys
-   *  in Path mode). What is stored is the key, never a filename (dcf566b). */
-  path?: string
-  /** Ask for atomic name-collision resolution — the same path the capture
-   *  save takes — and for the name ACTUALLY used in the response. The
-   *  prompt's ⌘S save needs it: the {{secret:NAME}} reference is built
-   *  from the vault's answer, never from the name that was sent. */
-  resolve?: boolean
 }
 
 export interface VaultCreateSecretResult {

@@ -35,7 +35,7 @@ import { kindIsQuiet, type SecretKind } from './secret-kind'
 import { findReferences } from './secret-reference'
 import { SecretPicker } from './ui/secret-picker'
 import { secretPickerLabels } from './i18n/kit-labels'
-import type { SecretsDetect, VaultClient } from './vault-client'
+import { insertableSecrets, type SecretsDetect, type VaultClient } from './vault-client'
 import type { UnresolvedSpan } from './unresolved-redactions'
 
 /** One finding on the wire: kind plus UTF-16 offsets into the line. */
@@ -135,7 +135,7 @@ export class PromptVaultController {
     this.picker = new SecretPicker(
       {
         status: () => deps.vault.status(),
-        list: () => deps.vault.inventory().then((i) => i.entries),
+        list: () => deps.vault.inventory().then((i) => insertableSecrets(i.entries)),
         requestUnseal: () => deps.vault.inventory().then(() => undefined),
         requestSetup: () => this.setupVault(),
         requestCreate: (name) => {

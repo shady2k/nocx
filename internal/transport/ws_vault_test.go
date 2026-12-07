@@ -123,6 +123,10 @@ func (f *fakeVaultLifecycle) ReplaceSecret(_ context.Context, row string, _ cred
 	return f.renameSecretErr
 }
 
+func (f *fakeVaultLifecycle) ResolveCredentialRow(row string, inputs []vault.CredentialInventory) (credential.SecretID, bool) {
+	return f.ResolveRow(row, inputs)
+}
+
 func (f *fakeVaultLifecycle) ResolveRow(row string, _ []vault.CredentialInventory) (credential.SecretID, bool) {
 	if f.resolveRowErr != nil {
 		return "", false

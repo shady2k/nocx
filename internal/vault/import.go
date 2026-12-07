@@ -142,6 +142,9 @@ func (v *Vault) prepareImport(target string, secrets []ImportSecret) ([]JournalE
 		if err := validateKind(secret.Meta.Kind); err != nil {
 			return nil, nil, 0, err
 		}
+		if secret.Meta.Kind == KindSudoPassword || secret.Meta.SudoBinding != nil {
+			return nil, nil, 0, ErrInvalidSudoBinding
+		}
 		id, err := mintID(provider.ID())
 		if err != nil {
 			return nil, nil, 0, err

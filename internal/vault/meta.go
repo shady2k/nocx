@@ -17,8 +17,9 @@ import (
 // but when present it must never be derived from secret material: the name is
 // metadata, readable by anyone who can read the vault document.
 type SecretMeta struct {
-	Name string
-	Kind string
+	Name        string
+	Kind        string
+	SudoBinding *SudoBinding
 }
 
 // The secret-kind vocabulary is closed (registry spec §4.1). The format
@@ -26,6 +27,7 @@ type SecretMeta struct {
 // (spec §7).
 const (
 	KindPassword      = "password"
+	KindSudoPassword  = "sudo-password"
 	KindKeyPassphrase = "key-passphrase"
 	KindPrivateKey    = "private-key"
 	KindPublicKey     = "public-key"
@@ -36,7 +38,7 @@ const (
 // validateKind rejects a kind outside the vocabulary.
 func validateKind(kind string) error {
 	switch kind {
-	case KindPassword, KindKeyPassphrase, KindPrivateKey, KindPublicKey, KindOTPSeed, KindAPIToken:
+	case KindPassword, KindSudoPassword, KindKeyPassphrase, KindPrivateKey, KindPublicKey, KindOTPSeed, KindAPIToken:
 		return nil
 	}
 	return fmt.Errorf("unknown secret kind %q", kind)
@@ -56,6 +58,8 @@ func kindLabel(kind string) string {
 	switch kind {
 	case KindPassword:
 		return "Password"
+	case KindSudoPassword:
+		return "Sudo password"
 	case KindKeyPassphrase:
 		return "Key passphrase"
 	case KindPrivateKey:

@@ -9,9 +9,11 @@ import (
 
 const vaultDocName = "vault.json"
 
+const sudoBindingVersion storage.SchemaVersion = 3
+
 var vaultModule = storage.Module{
 	Name:    "vault",
-	Current: 2,
+	Current: sudoBindingVersion,
 }
 
 // SecretRecord is the vault's durable catalogue entry for one secret:
@@ -25,9 +27,11 @@ var vaultModule = storage.Module{
 // derived label or the kind — but a secret with a connection using it and no
 // record cannot exist: records are what make an unowned secret possible.
 type SecretRecord struct {
-	ID   credential.SecretID `json:"id"`
-	Name string              `json:"name,omitempty"`
-	Kind string              `json:"kind"`
+	ID           credential.SecretID `json:"id"`
+	Name         string              `json:"name,omitempty"`
+	Kind         string              `json:"kind"`
+	SudoBinding  *SudoBinding        `json:"sudoBinding,omitempty"`
+	SudoRevision uint64              `json:"sudoRevision,omitempty"`
 }
 
 // Document is the on-disk shape of the vault document. It holds key material,
@@ -51,6 +55,10 @@ type Document struct {
 // not exist it returns (Document{}, false, nil) — a missing vault means
 // "uninitialized", not a failure.
 func loadDocument(store storage.DocumentStore) (Document, bool, error) {
+	return loadDocumentVersion(store, vaultModule.Current)
+}
+
+func loadDocumentVersion(store storage.DocumentStore, current storage.SchemaVersion) (Document, bool, error) {
 	var doc Document
 	found, err := store.Read(vaultDocName, &doc)
 	if err != nil {
@@ -63,18 +71,28 @@ func loadDocument(store storage.DocumentStore) (Document, bool, error) {
 	// partially. Silently loading it would let this binary drop fields it does
 	// not know about on the next save — and the fields most likely to be added
 	// here are key envelopes, so the loss would be unrecoverable.
-	if doc.Version > vaultModule.Current {
+	if doc.Version > current {
 		return Document{}, false, fmt.Errorf("%w: vault document is version %d, this build understands %d",
-			storage.ErrVersionTooNew, doc.Version, vaultModule.Current)
+			storage.ErrVersionTooNew, doc.Version, current)
 	}
 	return doc, true, nil
 }
 
-// saveDocument writes the vault document to the store, stamping the module's
-// current schema version. The caller never sets Version: it is the module's to
-// own, and a document that failed to record it would be indistinguishable from
-// one written before versioning existed.
+// saveDocument stamps the oldest version that preserves the entire document.
+// Version 2 readers would discard a sudo binding, including a journaled one.
 func saveDocument(store storage.DocumentStore, doc Document) error {
-	doc.Version = vaultModule.Current
+	doc.Version = 2
+	for _, record := range doc.Secrets {
+		if record.Kind == KindSudoPassword {
+			doc.Version = sudoBindingVersion
+			break
+		}
+	}
+	for _, entry := range doc.Journal {
+		if entry.Kind == KindSudoPassword {
+			doc.Version = sudoBindingVersion
+			break
+		}
+	}
 	return store.Write(vaultDocName, &doc)
 }

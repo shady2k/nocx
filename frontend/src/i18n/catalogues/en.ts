@@ -1049,6 +1049,12 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
 
   'secrets.load.failedHead': 'Could not load secrets:',
   'secrets.add.kindPassword': 'Password',
+  'secrets.add.kindSudoPassword': 'Sudo password',
+  'secrets.field.host': 'Host',
+  'secrets.field.port': 'SSH port',
+  'secrets.field.account': 'Account',
+  'secrets.field.invalidPort': 'Enter an SSH port from 1 to 65535.',
+  'secrets.add.checkBinding': 'Check the secret name and SSH binding.',
   'secrets.add.kindKeyPassphrase': 'Key passphrase',
   'secrets.add.kindPrivateKey': 'Private key',
   'secrets.add.noPrivateKeyHere': 'This window cannot add a private key.',

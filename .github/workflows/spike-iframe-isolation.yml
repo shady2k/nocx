@@ -33,6 +33,16 @@ jobs:
       matrix:
         mode: [wails, http]
         framebust: ['true', 'false']
+        # One extra cell: in the dev-server shape the engine itself allows
+        # framebusting, so a whole-matrix run ends when the first unsandboxed
+        # frame navigates the parent away and no sandboxed frame is ever asked.
+        # Framing only the sandboxed pair is what answers "does `sandbox` hold
+        # `top.location` here too".
+        include:
+          - mode: http
+            framebust: 'true'
+            only: 'sandbox-same-origin,sandbox-null-origin'
+            slug: -sandboxed-only
     steps:
       - uses: actions/checkout@v7
 
@@ -48,16 +58,16 @@ jobs:
         run: |
           set -o pipefail
           "$RUNNER_TEMP/stand" -mode="${{ matrix.mode }}" \
-            -framebust="${{ matrix.framebust }}" -timeout=120s \
-            -out="$RUNNER_TEMP/report-macos-${{ matrix.mode }}-${{ matrix.framebust }}.json" \
-            | tee "$RUNNER_TEMP/stdout-${{ matrix.mode }}-${{ matrix.framebust }}.json"
+            -framebust="${{ matrix.framebust }}" -only="${{ matrix.only }}" -timeout=120s \
+            -out="$RUNNER_TEMP/report-macos-${{ matrix.mode }}-${{ matrix.framebust }}${{ matrix.slug }}.json" \
+            | tee "$RUNNER_TEMP/stdout-${{ matrix.mode }}-${{ matrix.framebust }}${{ matrix.slug }}.json"
 
       - name: Upload the report
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: macos-report-${{ matrix.mode }}-framebust-${{ matrix.framebust }}
+          name: macos-report-${{ matrix.mode }}-framebust-${{ matrix.framebust }}${{ matrix.slug }}
           path: |
-            ${{ runner.temp }}/report-macos-${{ matrix.mode }}-${{ matrix.framebust }}.json
-            ${{ runner.temp }}/stdout-${{ matrix.mode }}-${{ matrix.framebust }}.json
+            ${{ runner.temp }}/report-macos-${{ matrix.mode }}-${{ matrix.framebust }}${{ matrix.slug }}.json
+            ${{ runner.temp }}/stdout-${{ matrix.mode }}-${{ matrix.framebust }}${{ matrix.slug }}.json
           if-no-files-found: warn

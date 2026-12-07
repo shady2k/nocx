@@ -10,6 +10,8 @@ package serverpanel_test
 // is only ever framed by this window.
 
 import (
+	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
@@ -432,5 +434,108 @@ func TestAForeignHostDoesNotSpendTheNonce(t *testing.T) {
 	}
 	if resp := get(t, panel); resp.StatusCode != http.StatusOK {
 		t.Fatalf("the real nonce was spent by a foreign host: %d", resp.StatusCode)
+	}
+}
+
+func TestTheScriptIsServedForALivePanel(t *testing.T) {
+	t.Parallel()
+	src := newSource(t, "<!doctype html>")
+	panel := bootstrap(t, src)
+	if resp := get(t, panel); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the page load was refused: %d", resp.StatusCode)
+	}
+
+	// The document asks for its behaviour after the load, so the script must
+	// still answer once the nonce is spent — and it must come back with the
+	// type and policy a frame can run.
+	resp := get(t, panel+"app.js")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("the script was refused after the page load: %d", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Content-Type"); !strings.HasPrefix(got, "application/javascript") {
+		t.Fatalf("the script came back as %q", got)
+	}
+	if got := resp.Header.Get("Content-Security-Policy"); got != serverpanel.Policy {
+		t.Fatalf("the script came back without the policy: %q", got)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read the script: %v", err)
+	}
+	if !strings.Contains(string(body), "rpc") {
+		t.Fatalf("the script does not call the panel's RPC: %q", body)
+	}
+	// A second read is allowed: a webview may ask twice, and the file is not
+	// the one-shot credential — the document is.
+	if resp := get(t, panel+"app.js"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("a second script load was refused: %d", resp.StatusCode)
+	}
+}
+
+func TestTheScriptIsNotServedWithoutASession(t *testing.T) {
+	t.Parallel()
+	src := newSource(t, "<!doctype html>")
+	panel := bootstrap(t, src)
+	if resp := get(t, panel+"app.js"); resp.StatusCode != http.StatusOK {
+		// A live nonce is enough for the script: the document may not have been
+		// fetched yet, and refusing here would make the page's first request
+		// race its own load.
+		t.Fatalf("the script was refused for a live nonce: %d", resp.StatusCode)
+	}
+	if resp := get(t, src.Origin()+"/"+strings.Repeat("0", 64)+"/app.js"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("the script answered for a forged nonce: %d", resp.StatusCode)
+	}
+}
+
+func TestTheRPCAnswersWithServices(t *testing.T) {
+	t.Parallel()
+	src := newSource(t, "<!doctype html>")
+	src.SetServices(func(context.Context) serverpanel.Snapshot {
+		return serverpanel.Snapshot{Services: []serverpanel.Service{
+			{Name: "sshd.service", Load: "loaded", Active: "active", Description: "OpenSSH server"},
+		}}
+	})
+	panel := bootstrap(t, src)
+	if resp := get(t, panel); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the page load was refused: %d", resp.StatusCode)
+	}
+	resp := rpc(t, panel, src.Origin())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("the RPC answered %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read the RPC answer: %v", err)
+	}
+	var got serverpanel.Snapshot
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("the RPC answer is not the documented shape: %v (%s)", err, body)
+	}
+	if len(got.Services) != 1 || got.Services[0].Name != "sshd.service" {
+		t.Fatalf("the RPC answered %s, not the wired services", body)
+	}
+	if got.Reason != "" {
+		t.Fatalf("a successful read also carried the reason %q", got.Reason)
+	}
+}
+
+func TestThePageAndScriptAreNotInterchangeable(t *testing.T) {
+	t.Parallel()
+	src := newSource(t, string(serverpanel.Page()))
+	panel := bootstrap(t, src)
+
+	resp := get(t, panel)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read the page: %v", err)
+	}
+	// The document names the script it needs, and the script exists: a page
+	// pointing at a path the source does not serve is a panel that says
+	// "Reading services…" forever.
+	if !strings.Contains(string(body), `src="app.js"`) {
+		t.Fatalf("the page does not ask for its script: %s", body)
+	}
+	if resp := get(t, panel+"app.js"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the script the page asks for is not served: %d", resp.StatusCode)
 	}
 }

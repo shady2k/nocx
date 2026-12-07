@@ -24,6 +24,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -86,6 +87,7 @@ type Source struct {
 	mu       sync.Mutex
 	sessions map[string]*session
 	now      func() time.Time
+	read     func(context.Context) Snapshot
 }
 
 type session struct {
@@ -107,6 +109,12 @@ func New(page []byte) (*Source, error) {
 		ln:       ln,
 		sessions: make(map[string]*session),
 		now:      time.Now,
+		// Until something is wired, the honest answer is the reason: a panel
+		// that has no way to ask the host says so instead of drawing an empty
+		// list, which a person would read as "there are no services".
+		read: func(context.Context) Snapshot {
+			return Snapshot{Reason: ReasonHelperRequired}
+		},
 	}
 	s.server = &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
@@ -172,6 +180,71 @@ func (s *Source) Bootstrap() (string, string, error) {
 	return s.Origin() + "/" + nonce + "/", "", nil
 }
 
+// Snapshot is what the panel draws: the host's services, or the reason it
+// cannot read them. The two are exclusive by construction — a read that failed
+// fills Reason and leaves Services empty — so a page never has to decide what
+// an empty list means.
+type Snapshot struct {
+	Services []Service `json:"services,omitempty"`
+	Reason   string    `json:"reason,omitempty"`
+}
+
+// Service is one unit the panel lists. The fields are the ones a person reads
+// and the ones a table can sort by; nothing here is a guess about systemd's
+// whole vocabulary.
+type Service struct {
+	Name        string `json:"name"`
+	Load        string `json:"load,omitempty"`
+	Active      string `json:"active,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// serveScript hands the frame its behaviour. It is NOT the page load: the
+// nonce is already spent by the document that asked for this file, and the
+// session must still be live. It spends nothing, so a webview that re-reads a
+// script from cache or re-requests it after a reload that was refused still
+// gets the file for the session it holds.
+func (s *Source) serveScript(w http.ResponseWriter, r *http.Request, nonce string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "the panel script is read with GET", http.StatusMethodNotAllowed)
+		return
+	}
+	s.mu.Lock()
+	sess, live := s.sessions[nonce]
+	ok := live && s.now().Before(sess.expiresAt)
+	s.mu.Unlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/javascript; charset=utf-8")
+	h.Set("Content-Security-Policy", Policy)
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.WriteString(w, pageScript); err != nil {
+		log.From(r.Context()).Warn("server panel: the script did not reach the frame", "error", err.Error())
+	}
+}
+
+// SetServices replaces what the panel reads. The transport wires it once the
+// helper probe and the services operation exist; until then the default is the
+// honest reason, not an empty list.
+func (s *Source) SetServices(read func(context.Context) Snapshot) {
+	if read == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read = read
+}
+
 // Close stops the listener. http.Server.Close is idempotent, so a second call
 // answers nil and closes nothing twice — the shutdown path can call it without
 // remembering whether an earlier return already did.
@@ -194,15 +267,18 @@ func (s *Source) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/")
 	nonce, rest, found := strings.Cut(path, "/")
-	if !found || rest != "" && rest != "rpc" {
+	if !found || rest != "" && rest != "rpc" && rest != "app.js" {
 		http.NotFound(w, r)
 		return
 	}
-	if rest == "rpc" {
+	switch rest {
+	case "rpc":
 		s.serveRPC(w, r, nonce)
-		return
+	case "app.js":
+		s.serveScript(w, r, nonce)
+	default:
+		s.servePage(w, r, nonce)
 	}
-	s.servePage(w, r, nonce)
 }
 
 func (s *Source) servePage(w http.ResponseWriter, r *http.Request, nonce string) {
@@ -274,15 +350,18 @@ func (s *Source) serveRPC(w http.ResponseWriter, r *http.Request, nonce string) 
 		http.Error(w, "the panel RPC is called with POST", http.StatusMethodNotAllowed)
 		return
 	}
-	// The first method the panel needs is the one that reports why it cannot
-	// show anything: the frame asks, this origin answers. Nothing else is
-	// proxied, and there is deliberately no generic executor behind it.
+	// The panel asks one question and this origin answers it: the services of
+	// the host this tab stands for, or the reason it cannot read them. There is
+	// deliberately no generic executor behind this path and nothing that
+	// reaches the core's RPC.
+	s.mu.Lock()
+	read := s.read
+	s.mu.Unlock()
+	answer := read(r.Context())
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	if err := json.NewEncoder(w).Encode(struct {
-		Reason string `json:"reason"`
-	}{Reason: ReasonHelperRequired}); err != nil {
+	if err := json.NewEncoder(w).Encode(answer); err != nil {
 		log.From(r.Context()).Warn("server panel: the RPC answer did not reach the frame", "error", err.Error())
 	}
 }

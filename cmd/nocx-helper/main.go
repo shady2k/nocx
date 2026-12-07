@@ -374,12 +374,15 @@ func serve(ctx context.Context, log *slog.Logger, dir, home string, generation p
 
 	daemonCtx, stopDaemon := context.WithCancel(ctx)
 	defer stopDaemon()
+	sudoBroker, closeSudoBroker := openSudoBroker(daemonCtx, agentHelperPath)
+	defer closeSudoBroker()
 	sessions := session.New(session.Options{
 		Generation:     generation,
 		StartupGrace:   session.MeasuredStartupGrace,
 		ConnectedGrace: session.ConnectedIdleGrace,
 		OnDrained:      stopDaemon,
 		Spawner:        session.NewLocalSpawner(log, session.Shell{}, agentHelperPath),
+		SudoBroker:     sudoBroker,
 		SSHSpawner:     sshCap.sessionSpawner,
 		Inspector:      session.NewInspector(),
 		Log:            log,

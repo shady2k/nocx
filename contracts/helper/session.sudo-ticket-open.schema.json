@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/helper/session.sudo-ticket-open.schema.json",
+  "title": "HelperSessionOpenSudoTicketResult",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["askpassPath"],
+  "properties": {
+    "askpassPath": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

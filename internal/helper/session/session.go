@@ -525,6 +525,7 @@ type hostSession struct {
 	resendEnds []droppedEnd
 	writer     *proto.SubscriberID
 	writerAtt  proto.AttachmentID
+	sudoGrant  *hostSudoGrant
 	epoch      proto.LeaseEpoch
 	exit       *proto.SessionExitStatus
 	// exitedAt is when watchExit recorded exit, on the Service's clock seam
@@ -812,6 +813,7 @@ func (s *hostSession) attach(p proto.AttachParams, sink Sink, mintAttachment fun
 			grant.Epoch = s.epoch
 		}
 	}
+	s.revokeDisplacedSudoLocked()
 	s.mu.Unlock()
 	// A subscriber just bound is a new fan-out target for whatever the row
 	// pump owes: an owed incomplete marker (rows.go) only ever retries on a
@@ -1227,6 +1229,7 @@ func (s *hostSession) detach(sink Sink, att proto.AttachmentID) (bool, bool) {
 	s.resendDue = true
 	s.rowMu.Unlock()
 	s.wakeRows()
+	s.revokeDisplacedSudoLocked()
 	s.mu.Unlock()
 
 	s.stopSubscriber(sub)
@@ -1293,6 +1296,7 @@ func (s *hostSession) releaseConnection(sink Sink) {
 		s.writer = nil
 		s.writerAtt = ""
 	}
+	s.revokeDisplacedSudoLocked()
 	s.mu.Unlock()
 
 	for _, sub := range subs {

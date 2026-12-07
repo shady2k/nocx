@@ -524,7 +524,8 @@ import "strconv"
 // rollback — hence the bump.
 // Version 42 adds the local helper's typed system SSH launch to spawn.
 // Version 43 allows a helper to withdraw a pending reverse request.
-const Version = "43"
+// Version 44 adds host-owned sudo tickets and their reverse requests.
+const Version = "44"
 
 // FirstLegacyUpdateVersion is v0.8.1’s protocol, the oldest supported by upgrade cleanup.
 const FirstLegacyUpdateVersion = 25

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/helper/session.sudo-ticket-revoke.schema.json",
+  "title": "HelperSessionRevokeSudoTicketResult",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["revoked"],
+  "properties": {
+    "revoked": {
+      "type": "boolean"
+    }
+  }
+}

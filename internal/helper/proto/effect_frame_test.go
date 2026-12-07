@@ -161,8 +161,8 @@ func TestCommandSnapshotEffectFrameRoundTripsItsTypedPayload(t *testing.T) {
 // for: the fence's job is to refuse a peer that does not agree about this
 // number. A version 42 client would leave a withdrawn reverse handler running.
 func TestHelperProtocolVersionBumpedForTheFrameSet(t *testing.T) {
-	if Version != "43" {
-		t.Fatalf("helper protocol version = %q, want 43", Version)
+	if Version != "44" {
+		t.Fatalf("helper protocol version = %q, want 44", Version)
 	}
 }
 

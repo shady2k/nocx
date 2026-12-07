@@ -72,15 +72,23 @@ test('the panel says davish is missing and leaving it does not close the termina
     await expect(panel).not.toContainText('No services')
 
     // The same verdict on the wire, with the tokens the frame element needs.
-    const sessionId = await page.locator('[data-server-panel]').getAttribute('data-session-id')
-    if (sessionId) {
-      const answer = (await rpc(page, endpoint, 'serverpanel.bootstrap', {
-        sessionId,
-        module: 'services',
-      })) as { reason?: string; sandbox?: string; url?: string }
-      expect(answer).toMatchObject({ reason: 'davish not installed', sandbox: expect.any(String) })
-      expect(answer.url ?? '').toBe('')
+    //
+    // The session is read from the backend, not from a DOM attribute: the panel
+    // is bound to the session the tab was opened from, and the pane id the tab
+    // carries is how `sessions.live` names it. A test that read the id off the
+    // panel element would skip its own assertions the day that attribute moved
+    // — which is exactly what it did before this line existed.
+    const live = (await rpc(page, endpoint, 'sessions.live', {})) as {
+      sessions: { sessionId: string; paneId: string | null }[]
     }
+    const bound = live.sessions.find((s) => s.paneId === terminalId)
+    expect(bound, 'the terminal tab has no live session behind it').toBeTruthy()
+    const answer = (await rpc(page, endpoint, 'serverpanel.bootstrap', {
+      sessionId: bound!.sessionId,
+      module: 'services',
+    })) as { reason?: string; sandbox?: string; url?: string }
+    expect(answer).toMatchObject({ reason: 'davish not installed', sandbox: expect.any(String) })
+    expect(answer.url ?? '').toBe('')
 
     // Leaving the panel must not close the terminal it was opened beside.
     await panel.getByRole('button', { name: 'Terminal' }).click()

@@ -1,35 +1,24 @@
-// Package serverpanel is the server panel's launcher: it will start the real
-// davish process for one frame and serve that frame from it.
+// Package serverpanel launches the real davish panel for one frame and answers
+// the one question that panel asks over its own socket.
 //
-// THE DOCUMENT IN THE FRAME BELONGS TO DAVISH (ADR-5pfm5ste). nocx does not
-// draw the panel's applet and does not own its RPC: davish writes one bootstrap
-// URL to its private stdout, the frame loads that URL, and the page talks to
-// davish over a Unix socket with a one-shot token. An applet of our own beside
-// that would be two surfaces owning one input — which is exactly what the
-// milestone excludes in one sentence, "we do not rewrite davish's applets".
+// THE DOCUMENT IN THE FRAME BELONGS TO DAVISH (ADR-5pfm5ste). nocx does not draw
+// the panel's applet and does not own its RPC: davish writes one bootstrap URL
+// to its private stdout, the frame loads that URL, and the page talks to davish
+// over a Unix socket with a one-shot token. An applet of our own beside that
+// would be two surfaces owning one input — which is what the milestone excludes
+// in one sentence, "we do not rewrite davish's applets".
 //
-// # What this package answers until the launcher lands
-//
-// The launcher, its socket and its bridge are the next commit of the same
-// slice. Until they exist, `Bootstrap` answers with the reason a person can act
-// on — davish is not installed — rather than a URL that opens on nothing: an
-// empty frame reads as "there are no services", which is a different and wrong
-// answer.
-//
-// # What the launcher will be, and why the shape is fixed
-//
-// One child process per frame, in a directory of mode 0700, with a Unix socket
-// at mode 0600 and a 32-byte one-shot token. The child's stdout carries ONE
-// line — the bootstrap URL — and nothing else, because a deploy of somebody
-// else's host is not a place to parse logs. Closing the frame closes the
-// socket; the child notices and exits.
-//
-// The bridge behind that socket executes two FIXED `systemctl list-units`
-// commands through the far helper that already holds the session's connection
-// (ADR-727g63tr). A command line, a credential, a host selector or a sudo
-// request never crosses that socket: what davish sends is a request for a
-// listing, and what it gets back is the process's exit status and its output.
+// The launcher is in launcher.go, the socket protocol in bridge.go. This file is
+// the small surface the transport sees, and the reasons a person reads when
+// there is no panel to frame.
+
 package serverpanel
+
+import (
+	"context"
+
+	"github.com/shady2k/nocx/internal/log"
+)
 
 // The reasons the panel gives instead of an empty frame. The spike's rule is
 // the product rule: a panel that cannot show anything says WHICH thing is
@@ -47,41 +36,60 @@ const (
 	ReasonToolMissing = "tool missing"
 )
 
-// Sandbox is the attribute the frame element carries. The measurement behind
-// it does not move with the document's owner: without `allow-same-origin` the
-// framed page's own storage and fetches are refused, and on WKWebView its
-// script never runs at all; with no sandbox at all the dev-server shape lets
-// the frame navigate the top window away. davish serves the page and the policy
-// with it (ADR-5pfm5ste); these tokens are what the renderer must put on the
-// frame, and the launcher sends them so no surface has to spell them twice.
-const Sandbox = "allow-scripts allow-same-origin allow-forms"
+// Sandbox is the attribute the frame element carries. The measurement behind it
+// does not move with the document's owner: without `allow-same-origin` the
+// framed page's own storage and fetches are refused, and on WKWebView its script
+// never runs at all; with no sandbox at all the dev-server shape lets the frame
+// navigate the top window away. davish serves the page and the policy with it
+// (ADR-5pfm5ste); these tokens are what the renderer must put on the frame, and
+// the launcher sends them so no surface has to spell them twice.
+const Sandbox = sandboxAttr
 
-// Source is the panel's launcher. It is deliberately empty until the child,
-// the socket and the bridge land: a field nobody reads is a promise the code
-// does not keep.
-type Source struct{}
+// Source is the launcher as the transport sees it: one method that answers what
+// to frame for a pane, and a Close that ends every child the launcher started.
+type Source struct {
+	launcher *Launcher
+}
 
-// New builds the launcher. It takes nothing yet because nothing is launched
-// yet; the arguments it will need (the davish binary, the session the frame
-// stands for) arrive with the process it starts.
-func New() (*Source, error) {
-	return &Source{}, nil
+// New builds the launcher from its configuration. An empty Binary is a valid
+// configuration: this machine has no davish, and Bootstrap says so rather than
+// framing nothing. A missing Bridge is a wiring defect the launcher refuses,
+// because a child with no bridge is a panel that can never answer.
+func New(cfg Config) (*Source, error) {
+	launcher, err := NewLauncher(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &Source{launcher: launcher}, nil
 }
 
 // Bootstrap answers what the frame should load for one pane.
 //
-// A LAUNCHER, NOT A PAGE. When the child exists this returns the URL davish
-// wrote to its stdout and the sandbox tokens the frame element must carry. Until
-// then it returns the reason, and never both: an empty document is the failure
-// mode this method exists to prevent.
+// A LAUNCHER, NOT A PAGE. It returns the URL the child wrote to its stdout and
+// the sandbox tokens the frame element must carry — never both a URL and a
+// reason, and never neither: an empty document is the failure mode this method
+// exists to prevent.
 func (s *Source) Bootstrap(paneID string) (url string, reason string, err error) {
-	if paneID == "" {
-		// A panel with no pane is a panel with no host to ask.
-		return "", ReasonHelperRequired, nil
+	if s.launcher == nil {
+		return "", ReasonDavishNotInstalled, nil
 	}
-	return "", ReasonDavishNotInstalled, nil
+	return s.launcher.Bootstrap(context.Background(), paneID)
 }
 
-// Close stops the launcher. It is a no-op today and will end the child, close
-// the socket and remove the directory when there is one.
-func (s *Source) Close() error { return nil }
+// Close stops the launcher: every child, every socket, every directory.
+func (s *Source) Close() error {
+	if s.launcher == nil {
+		return nil
+	}
+	return s.launcher.Close()
+}
+
+// logBridgeFailure is the one line the launcher writes when a frame did not
+// start. It exists so the reason a person sees and the reason the log carries
+// are the same verdict, not two.
+func logBridgeFailure(ctx context.Context, err error) {
+	if err == nil {
+		return
+	}
+	log.From(ctx).Warn("server panel: the frame did not start", "error", err.Error())
+}

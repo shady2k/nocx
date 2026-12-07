@@ -131,7 +131,7 @@ func TestServerpanelBootstrapSchema_RefusesNeitherAndBoth(t *testing.T) {
 func newServerPanelWSServer(t *testing.T) (*WSServer, func()) {
 	t.Helper()
 	_, logger := logtest.New(t)
-	source, err := serverpanel.New()
+	source, err := serverpanel.New(serverpanel.Config{})
 	if err != nil {
 		t.Fatalf("server panel source: %v", err)
 	}

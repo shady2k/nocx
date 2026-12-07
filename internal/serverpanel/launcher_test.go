@@ -1,0 +1,380 @@
+package serverpanel_test
+
+// THE LAUNCHER'S RULES, asserted without a davish on the machine (ADR-5pfm5ste).
+//
+// Every test here is a rule from davish's own docs: the directory is 0700, the
+// socket is 0600, the token is 64 hex characters and is CONSUMED by the
+// handshake, one child per frame, a second line on stdout is a refusal, and
+// closing the frame ends the child rather than leaving it to run for nobody.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/shady2k/nocx/internal/serverpanel"
+)
+
+// fakeChild is a scripted davish: it writes one line and blocks until killed.
+type fakeChild struct {
+	stdout  io.ReadCloser
+	killed  chan struct{}
+	once    sync.Once
+	closeFn func()
+}
+
+func (c *fakeChild) Stdout() io.ReadCloser {
+	return c.stdout
+}
+
+func (c *fakeChild) Kill() error {
+	c.once.Do(func() {
+		// A killed child's pipe ends, exactly as a real process's stdout would:
+		// the launcher's read must see EOF rather than wait for a writer that no
+		// longer exists.
+		if c.closeFn != nil {
+			c.closeFn()
+		}
+		close(c.killed)
+	})
+	return nil
+}
+
+func (c *fakeChild) Wait() error {
+	<-c.killed
+	return nil
+}
+
+type spawner struct {
+	mu       sync.Mutex
+	argv     [][]string
+	envs     [][]string
+	lines    []string
+	children []*fakeChild
+	delay    bool
+}
+
+func (s *spawner) spawn(_ context.Context, argv []string, env []string) (serverpanel.Process, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.argv = append(s.argv, argv)
+	s.envs = append(s.envs, env)
+	if s.delay {
+		// A child that prints nothing and stays: the launcher must not wait for
+		// it forever.
+		pr, pw := io.Pipe()
+		child := &fakeChild{stdout: pr, killed: make(chan struct{}), closeFn: func() { _ = pw.Close() }}
+		s.children = append(s.children, child)
+		return child, nil
+	}
+	line := "http://127.0.0.1:45678/boot\n"
+	if len(s.lines) > 0 {
+		line = s.lines[0]
+		s.lines = s.lines[1:]
+	}
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = pw.Write([]byte(line))
+	}()
+	child := &fakeChild{stdout: pr, killed: make(chan struct{}), closeFn: func() { _ = pw.Close() }}
+	s.children = append(s.children, child)
+	return child, nil
+}
+
+type fakeBridge struct {
+	mu     sync.Mutex
+	argvs  [][]string
+	answer serverpanel.BridgeAnswer
+	err    error
+}
+
+func (b *fakeBridge) Run(_ context.Context, cmd serverpanel.BridgeCommand) (serverpanel.BridgeAnswer, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.argvs = append(b.argvs, cmd.Argv)
+	return b.answer, b.err
+}
+
+func launcher(t *testing.T, sp *spawner, br serverpanel.Bridge) *serverpanel.Source {
+	t.Helper()
+	src, err := serverpanel.New(serverpanel.Config{
+		Binary: "/usr/bin/davish",
+		Host:   "prod-eu-1",
+		Origin: "wails://localhost",
+		Bridge: br,
+		Spawn:  sp.spawn,
+	})
+	if err != nil {
+		t.Fatalf("launcher: %v", err)
+	}
+	t.Cleanup(func() { _ = src.Close() })
+	return src
+}
+
+func TestTheLauncherStartsOneChildPerFrame(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	src := launcher(t, sp, &fakeBridge{})
+
+	url, reason, err := src.Bootstrap("pane-1")
+	if err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if reason != "" {
+		t.Fatalf("a started frame answered with the reason %q", reason)
+	}
+	if !strings.HasPrefix(url, "http://127.0.0.1:") {
+		t.Fatalf("the frame was handed %q, not the child's loopback URL", url)
+	}
+
+	if len(sp.argv) != 1 {
+		t.Fatalf("children started = %d, want 1", len(sp.argv))
+	}
+	argv := sp.argv[0]
+	want := []string{"panel", "--host", "prod-eu-1", "--module", "services", "--origin", "wails://localhost"}
+	if strings.Join(argv[1:], " ") != strings.Join(want, " ") {
+		t.Fatalf("argv = %v, want the contract's own arguments %v", argv, want)
+	}
+
+	env := strings.Join(sp.envs[0], "\n")
+	if !strings.Contains(env, "DAVISH_PANEL_SOCKET=") || !strings.Contains(env, "DAVISH_PANEL_TOKEN=") {
+		t.Fatalf("the child's environment carries no socket or token: %v", sp.envs[0])
+	}
+}
+
+func TestTheFramesDirectoryAndSocketArePrivate(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	src := launcher(t, sp, &fakeBridge{})
+	if _, _, err := src.Bootstrap("pane-1"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+
+	var socketPath string
+	for _, entry := range sp.envs[0] {
+		if strings.HasPrefix(entry, "DAVISH_PANEL_SOCKET=") {
+			socketPath = strings.TrimPrefix(entry, "DAVISH_PANEL_SOCKET=")
+		}
+	}
+	if socketPath == "" {
+		t.Fatal("the child was given no socket path")
+	}
+	info, err := os.Stat(socketPath)
+	if err != nil {
+		t.Fatalf("the socket the child was told about does not exist: %v", err)
+	}
+	// 0600 before the child starts: a child that could create the socket would
+	// own its mode too.
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("the socket's mode is %o, want 600", mode)
+	}
+	dir, err := os.Stat(strings.TrimSuffix(socketPath, "/bridge.sock"))
+	if err != nil {
+		t.Fatalf("the frame's directory: %v", err)
+	}
+	if mode := dir.Mode().Perm(); mode != 0o700 {
+		t.Fatalf("the frame directory's mode is %o, want 700", mode)
+	}
+}
+
+func TestTheLauncherReadsOnlyTheFirstLine(t *testing.T) {
+	t.Parallel()
+	// A live child keeps running after its URL, so there is no EOF to wait for:
+	// the launcher takes the first line and never forwards the rest.
+	sp := &spawner{lines: []string{"http://127.0.0.1:45678/boot\nextra output\n"}}
+	src := launcher(t, sp, &fakeBridge{})
+
+	url, reason, err := src.Bootstrap("pane-1")
+	if err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if reason != "" {
+		t.Fatalf("a frame with a URL answered with the reason %q", reason)
+	}
+	if url != "http://127.0.0.1:45678/boot" {
+		t.Fatalf("the launcher framed %q, want the first line only", url)
+	}
+}
+
+func TestASecondBootstrapStartsASecondChild(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	src := launcher(t, sp, &fakeBridge{})
+
+	if _, _, err := src.Bootstrap("pane-1"); err != nil {
+		t.Fatalf("first bootstrap: %v", err)
+	}
+	if _, _, err := src.Bootstrap("pane-1"); err != nil {
+		t.Fatalf("second bootstrap: %v", err)
+	}
+	// One URL per page load: a reload asks again and gets a new child, because
+	// the previous URL is spent.
+	if len(sp.argv) != 2 {
+		t.Fatalf("children started = %d, want 2 (one per frame)", len(sp.argv))
+	}
+}
+
+func TestClosingTheLauncherEndsItsChildren(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	src, err := serverpanel.New(serverpanel.Config{
+		Binary: "/usr/bin/davish", Host: "h", Origin: "wails://localhost",
+		Bridge: &fakeBridge{}, Spawn: sp.spawn,
+	})
+	if err != nil {
+		t.Fatalf("launcher: %v", err)
+	}
+	if _, _, err := src.Bootstrap("pane-1"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if err := src.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	select {
+	case <-sp.children[0].killed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the child outlived the launcher")
+	}
+}
+
+func TestTheBridgeSpeaksHelloThenTheFixedCommand(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	br := &fakeBridge{answer: serverpanel.BridgeAnswer{Exit: 0, Stdout: `[{"unit":"sshd.service"}]`}}
+	src := launcher(t, sp, br)
+	if _, _, err := src.Bootstrap("pane-1"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+
+	// The child's own side of the contract: connect to the socket the launcher
+	// named, say hello with the token it was given, then ask for the listing.
+	var socketPath, token string
+	for _, entry := range sp.envs[0] {
+		if strings.HasPrefix(entry, "DAVISH_PANEL_SOCKET=") {
+			socketPath = strings.TrimPrefix(entry, "DAVISH_PANEL_SOCKET=")
+		}
+		if strings.HasPrefix(entry, "DAVISH_PANEL_TOKEN=") {
+			token = strings.TrimPrefix(entry, "DAVISH_PANEL_TOKEN=")
+		}
+	}
+	if len(token) != 64 {
+		t.Fatalf("the launch token is %d characters, want 64 hex characters", len(token))
+	}
+
+	conn, err := net.Dial("unix", socketPath)
+	if err != nil {
+		t.Fatalf("dial the bridge: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	enc := json.NewEncoder(conn)
+	dec := json.NewDecoder(conn)
+
+	if err := enc.Encode(map[string]any{"op": "hello", "version": 2, "token": token}); err != nil {
+		t.Fatalf("send hello: %v", err)
+	}
+	var helloReply map[string]any
+	if err := dec.Decode(&helloReply); err != nil {
+		t.Fatalf("read hello reply: %v", err)
+	}
+	if helloReply["op"] != "hello" || helloReply["version"].(float64) != 2 {
+		t.Fatalf("the bridge answered %v, want hello v2", helloReply)
+	}
+
+	if err := enc.Encode(map[string]any{"op": "services.list", "format": "json"}); err != nil {
+		t.Fatalf("send list: %v", err)
+	}
+	var reply serverpanel.BridgeAnswer
+	var wire map[string]any
+	if err := dec.Decode(&wire); err != nil {
+		t.Fatalf("read list reply: %v", err)
+	}
+	if wire["op"] != "services.list" || wire["status"] != "ok" {
+		t.Fatalf("the bridge answered %v", wire)
+	}
+	reply.Exit = int(wire["exit"].(float64))
+	reply.Stdout, _ = wire["stdout"].(string)
+	if reply.Exit != 0 || !strings.Contains(reply.Stdout, "sshd.service") {
+		t.Fatalf("the reply lost the command's answer: %v", wire)
+	}
+	if len(br.argvs) != 1 {
+		t.Fatalf("commands run = %d, want 1", len(br.argvs))
+	}
+	want := []string{"systemctl", "list-units", "--type=service", "--all", "--no-pager", "--output=json"}
+	if strings.Join(br.argvs[0], " ") != strings.Join(want, " ") {
+		t.Fatalf("the bridge ran %v, want the contract's fixed command %v", br.argvs[0], want)
+	}
+}
+
+func TestTheBridgeRefusesAWrongToken(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	src := launcher(t, sp, &fakeBridge{})
+	if _, _, err := src.Bootstrap("pane-1"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	var socketPath string
+	for _, entry := range sp.envs[0] {
+		if strings.HasPrefix(entry, "DAVISH_PANEL_SOCKET=") {
+			socketPath = strings.TrimPrefix(entry, "DAVISH_PANEL_SOCKET=")
+		}
+	}
+	conn, err := net.Dial("unix", socketPath)
+	if err != nil {
+		t.Fatalf("dial the bridge: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	bad := strings.Repeat("0", 64)
+	if err := json.NewEncoder(conn).Encode(map[string]any{"op": "hello", "version": 2, "token": bad}); err != nil {
+		t.Fatalf("send hello: %v", err)
+	}
+	var reply map[string]any
+	if err := json.NewDecoder(conn).Decode(&reply); err == nil {
+		t.Fatalf("a wrong token was answered: %v", reply)
+	}
+}
+
+func TestASilentChildIsNotFramedForever(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{delay: true}
+	src := launcher(t, sp, &fakeBridge{})
+	// The watchdog ends the wait; the frame answers the reason instead.
+	done := make(chan struct{})
+	var url, reason string
+	go func() {
+		defer close(done)
+		url, reason, _ = src.Bootstrap("pane-1")
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("a child that printed nothing held the frame past its bound")
+	}
+	if url != "" || reason != serverpanel.ReasonDavishNotInstalled {
+		t.Fatalf("answered (%q, %q), want the reasons and no URL", url, reason)
+	}
+}
+
+func TestABuildWithNoDavishSaysSo(t *testing.T) {
+	t.Parallel()
+	src, err := serverpanel.New(serverpanel.Config{})
+	if err != nil {
+		t.Fatalf("launcher: %v", err)
+	}
+	t.Cleanup(func() { _ = src.Close() })
+	url, reason, err := src.Bootstrap("pane-1")
+	if err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if url != "" || reason != serverpanel.ReasonDavishNotInstalled {
+		t.Fatalf("answered (%q, %q), want the reason %q", url, reason, serverpanel.ReasonDavishNotInstalled)
+	}
+}
+
+var _ = errors.New

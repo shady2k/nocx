@@ -15,7 +15,7 @@ import (
 
 func TestABuildWithoutDavishSaysSoInsteadOfFramingNothing(t *testing.T) {
 	t.Parallel()
-	src, err := serverpanel.New()
+	src, err := serverpanel.New(serverpanel.Config{})
 	if err != nil {
 		t.Fatalf("the launcher did not open: %v", err)
 	}
@@ -37,7 +37,7 @@ func TestABuildWithoutDavishSaysSoInsteadOfFramingNothing(t *testing.T) {
 
 func TestAPanelWithNoPaneAsksForNothing(t *testing.T) {
 	t.Parallel()
-	src, err := serverpanel.New()
+	src, err := serverpanel.New(serverpanel.Config{})
 	if err != nil {
 		t.Fatalf("the launcher did not open: %v", err)
 	}

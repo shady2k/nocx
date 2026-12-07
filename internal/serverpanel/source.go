@@ -65,11 +65,27 @@ func New(cfg Config) (*Source, error) {
 // the sandbox tokens the frame element must carry — never both a URL and a
 // reason, and never neither: an empty document is the failure mode this method
 // exists to prevent.
-func (s *Source) Bootstrap(sessionID, module, connectionID string) (url string, reason string, err error) {
+func (s *Source) Bootstrap(ctx context.Context, req Request) (url string, reason string, err error) {
 	if s.launcher == nil {
 		return "", ReasonDavishNotInstalled, nil
 	}
-	return s.launcher.Bootstrap(context.Background(), sessionID, module, connectionID)
+	return s.launcher.Bootstrap(ctx, req)
+}
+
+// CloseSession ends the frames of one session; CloseOwner ends the frames one
+// window asked for. They are the two facts the transport knows and the launcher
+// cannot: a session is over, or a window is gone.
+func (s *Source) CloseSession(sessionID string) {
+	if s.launcher != nil {
+		s.launcher.CloseSession(sessionID)
+	}
+}
+
+// CloseOwner ends the frames of one window.
+func (s *Source) CloseOwner(owner uint64) {
+	if s.launcher != nil {
+		s.launcher.CloseOwner(owner)
+	}
 }
 
 // Close stops the launcher: every child, every socket, every directory.

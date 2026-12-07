@@ -144,15 +144,40 @@ type Process interface {
 // scripted stand in the tests.
 type Spawner func(ctx context.Context, argv []string, env []string) (Process, error)
 
+// ModuleServices is the one module this product launches today. A module is a
+// name from the protocol's closed set, never a caller's string: the `--module`
+// argument is built from this value, so a renderer-supplied name can never
+// become an argument.
+const ModuleServices = "services"
+
+// SupportedModule reports whether the launcher has a module by that name.
+func SupportedModule(name string) bool { return name == ModuleServices }
+
+// Request is one frame's identity. Everything here is decided by the window
+// that asked (internal/transport) and nothing is a command: the session and
+// module name the frame, the host is the label davish draws, and the connection
+// is the session's own helper lane.
+type Request struct {
+	// SessionID is the server-authoritative session the tab is bound to.
+	SessionID string
+	// Module is one of the launcher's modules (ModuleServices today).
+	Module string
+	// Host is the display label of the session's host. davish refuses an empty
+	// one (`panel requires a host`), so this is never empty for a launched
+	// child: Bootstrap refuses instead of starting a child that would exit.
+	Host string
+	// ConnectionID is the session's helper connection.
+	ConnectionID string
+	// Owner is the window this frame belongs to, so closing that window ends
+	// its children rather than leaving them for the life of the process.
+	Owner uint64
+}
+
 // Config is what a launcher needs to start one frame.
 type Config struct {
 	// Binary is the resolved path of the davish executable, or empty when this
 	// machine has none — in which case Bootstrap answers the reason.
 	Binary string
-	// Host is the display label the child puts in its chrome.
-	Host string
-	// Module is the panel module; this product only launches `services`.
-	Module string
 	// Origin is the parent page's serialized origin, passed through so the
 	// child's CSP names the real parent.
 	Origin string
@@ -184,6 +209,12 @@ type frame struct {
 	proc   Process
 	cancel context.CancelFunc
 	bridge Bridge
+	// waited is closed when the child has been reaped.
+	waited chan struct{}
+	// owner is the window that asked for this frame, and session is the session
+	// it belongs to: both end it (CloseOwner, CloseSession).
+	owner   uint64
+	session string
 }
 
 // NewLauncher builds the launcher. It starts nothing: a frame is started by
@@ -195,9 +226,6 @@ func NewLauncher(cfg Config) (*Launcher, error) {
 	// no bridge behind it — Bootstrap refuses that case below.
 	if cfg.Binary != "" && cfg.BridgeFor == nil {
 		return nil, errors.New("serverpanel: a launcher started a child with no bridge behind it")
-	}
-	if cfg.Module == "" {
-		cfg.Module = "services"
 	}
 	spawn := cfg.Spawn
 	if spawn == nil {
@@ -211,16 +239,25 @@ func NewLauncher(cfg Config) (*Launcher, error) {
 // ONE CHILD PER FRAME, because the child's URL is good for one page load: a
 // reload asks this method again, and a launcher that reused the previous child
 // would hand out a URL the child has already spent.
-func (l *Launcher) Bootstrap(ctx context.Context, sessionID, module, connectionID string) (string, string, error) {
-	if sessionID == "" {
+func (l *Launcher) Bootstrap(ctx context.Context, req Request) (string, string, error) {
+	if req.SessionID == "" {
 		return "", ReasonHelperRequired, nil
 	}
-	// One launcher per (session, module): a reload asks again and gets a new
-	// child, because the previous URL is spent, and two sessions on one host are
-	// two frames with two children.
-	paneID := sessionID + "\x00" + module
+	// One frame per (session, module): a reload asks again and gets a new child,
+	// because the previous URL is spent, and two sessions on one host are two
+	// frames with two children.
+	frameID := req.SessionID + "\x00" + req.Module
 	if l.cfg.Binary == "" {
 		return "", ReasonDavishNotInstalled, nil
+	}
+	if !SupportedModule(req.Module) {
+		return "", "", errors.New("serverpanel: no such module")
+	}
+	if req.Host == "" {
+		// davish exits on `panel requires a host`, so a child started without one
+		// would only ever be a child that died. The caller decides the reason it
+		// shows; this refuses to start the child.
+		return "", "", errors.New("serverpanel: the frame needs the session's host")
 	}
 	l.mu.Lock()
 	if l.closed {
@@ -229,29 +266,44 @@ func (l *Launcher) Bootstrap(ctx context.Context, sessionID, module, connectionI
 	}
 	l.mu.Unlock()
 
-	if connectionID == "" {
+	if req.ConnectionID == "" {
 		// No helper connection behind this session: a child would start and ask a
 		// bridge that has nothing to ask, so the panel says which thing is
 		// missing instead.
 		return "", ReasonHelperRequired, nil
 	}
-	f, url, err := l.start(ctx, paneID, connectionID)
+	f, url, err := l.start(ctx, frameID, req)
 	if err != nil {
 		log.From(ctx).Warn("server panel: the frame did not start", "error", err.Error())
 		return "", ReasonDavishNotInstalled, nil
 	}
 	l.mu.Lock()
-	if prev := l.live[paneID]; prev != nil {
+	// Close() may have run while the child was starting: the frame must not
+	// outlive the launcher it was born in (the child would be a process nobody
+	// owns and a directory nobody removes).
+	if l.closed {
+		l.retireLocked(f)
+		l.mu.Unlock()
+		return "", ReasonDavishNotInstalled, nil
+	}
+	if prev := l.live[frameID]; prev != nil {
 		l.retireLocked(prev)
 	}
-	l.live[paneID] = f
+	l.live[frameID] = f
 	l.mu.Unlock()
 	return url, "", nil
 }
 
-// start is the whole measured sequence: directory, socket, token, child, one
-// line of stdout.
-func (l *Launcher) start(ctx context.Context, paneID, connectionID string) (*frame, string, error) {
+// start is the whole measured sequence: directory, socket, token, bridge, child,
+// one line of stdout.
+//
+// THE BRIDGE IS SERVING BEFORE THE CHILD EXISTS. davish connects to
+// DAVISH_PANEL_SOCKET first, sends `hello` v2 and waits for the answer before it
+// prints its URL, so a launcher that read stdout first would hold a child that
+// is waiting for a handshake nobody answers — it would time out, exit, and the
+// panel would say `davish not installed` on a machine that has it. The listener
+// is bound before the child, so accepting before the spawn is exact, not lucky.
+func (l *Launcher) start(ctx context.Context, frameID string, req Request) (*frame, string, error) {
 	dir, err := os.MkdirTemp("", "nocx-panel-")
 	if err != nil {
 		return nil, "", errors.New("serverpanel: the frame's directory was not created")
@@ -286,18 +338,37 @@ func (l *Launcher) start(ctx context.Context, paneID, connectionID string) (*fra
 	frameCtx, cancel := context.WithCancel(ctx)
 	// The bridge is bound to the connection THIS bootstrap resolved: one child,
 	// one session, one host connection.
-	f := &frame{dir: dir, socket: ln, token: token, cancel: cancel, bridge: l.cfg.BridgeFor(connectionID)}
+	f := &frame{
+		dir:     dir,
+		socket:  ln,
+		token:   token,
+		cancel:  cancel,
+		waited:  make(chan struct{}),
+		bridge:  l.cfg.BridgeFor(req.ConnectionID),
+		owner:   req.Owner,
+		session: req.SessionID,
+	}
 
-	argv := []string{l.cfg.Binary, "panel", "--host", l.cfg.Host, "--module", l.cfg.Module, "--origin", l.cfg.Origin}
+	// The bridge accepts the child's one connection, so it runs before the child
+	// that connects to it. It ends with the frame (cancel, or the listener
+	// closing on retirement).
+	bridgeDone := make(chan struct{})
+	go func() {
+		defer close(bridgeDone)
+		l.serveBridge(frameCtx, f)
+	}()
+
+	argv := []string{l.cfg.Binary, "panel", "--host", req.Host, "--module", req.Module, "--origin", l.cfg.Origin}
 	env := append(os.Environ(),
 		"DAVISH_PANEL_SOCKET="+socketPath,
 		"DAVISH_PANEL_TOKEN="+token,
 	)
 	proc, err := l.spawn(frameCtx, argv, env)
 	if err != nil {
+		cancel()
+		<-bridgeDone
 		_ = ln.Close()
 		_ = os.RemoveAll(dir)
-		cancel()
 		return nil, "", errors.New("serverpanel: davish did not start")
 	}
 	f.proc = proc
@@ -307,34 +378,81 @@ func (l *Launcher) start(ctx context.Context, paneID, connectionID string) (*fra
 	line, err := readBootstrapLine(proc.Stdout())
 	watchdog.Stop()
 	if err != nil {
-		_ = proc.Kill()
-		_ = ln.Close()
-		_ = os.RemoveAll(dir)
-		cancel()
+		l.abandon(f)
 		return nil, "", err
 	}
 	if err := validateBootstrapURL(line); err != nil {
-		_ = proc.Kill()
-		_ = ln.Close()
-		_ = os.RemoveAll(dir)
-		cancel()
+		l.abandon(f)
 		return nil, "", err
 	}
 
-	go l.serveBridge(frameCtx, f)
+	// One owner for the child's death: the exit is reaped here, and this is the
+	// only Wait on the success path.
 	go func() {
 		_ = proc.Wait()
+		close(f.waited)
 		// A child that exits takes its socket with it: the panel's frame is
 		// gone and the next Bootstrap starts a new one.
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		if l.live[paneID] == f {
-			delete(l.live, paneID)
+		if l.live[frameID] == f {
+			delete(l.live, frameID)
 		}
 		l.retireLocked(f)
 	}()
 
 	return f, line, nil
+}
+
+// abandon ends a frame that never reached a caller. The child is killed AND
+// reaped: a killed child nobody waits on is a zombie until the process ends, and
+// a failing start is exactly when a tab is retried in a loop.
+func (l *Launcher) abandon(f *frame) {
+	if f == nil {
+		return
+	}
+	if f.cancel != nil {
+		f.cancel()
+	}
+	if f.proc != nil {
+		_ = f.proc.Kill()
+		_ = f.proc.Wait()
+	}
+	if f.socket != nil {
+		_ = f.socket.Close()
+	}
+	if f.dir != "" {
+		_ = os.RemoveAll(f.dir)
+	}
+}
+
+// CloseSession ends every frame bound to one session: the session is gone, so
+// its panel's child has no host left to read.
+func (l *Launcher) CloseSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for id, f := range l.live {
+		if f.session == sessionID {
+			delete(l.live, id)
+			l.retireLocked(f)
+		}
+	}
+}
+
+// CloseOwner ends every frame one window asked for: the window is gone, and a
+// child it started is a process nobody will ever draw.
+func (l *Launcher) CloseOwner(owner uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for id, f := range l.live {
+		if f.owner == owner {
+			delete(l.live, id)
+			l.retireLocked(f)
+		}
+	}
 }
 
 // readBootstrapLine reads EXACTLY one line, then stops. A child that writes a

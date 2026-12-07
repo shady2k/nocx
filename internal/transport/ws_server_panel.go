@@ -19,6 +19,7 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"os"
 
 	"github.com/shady2k/nocx/internal/discovery"
 	"github.com/shady2k/nocx/internal/operation/catalog"
@@ -31,10 +32,33 @@ import (
 // policy, no request handling.
 type ServerPanelSource interface {
 	// Bootstrap answers with the URL to frame for one session and module, or
-	// with the reason the panel has nothing to show — never both. The session is
-	// the tab's own identity (a second session to the same host is a different
-	// panel), and the module says which of that host's panels is framed.
-	Bootstrap(sessionID, module, connectionID string) (url string, reason string, err error)
+	// with the reason the panel has nothing to show — never both. The request is
+	// the frame's whole identity (session, module, the session host's label, the
+	// helper connection behind it), all of which this package decides and none
+	// of which a renderer may name.
+	Bootstrap(ctx context.Context, req serverpanel.Request) (url string, reason string, err error)
+}
+
+// ServerPanelCloser ends frames the transport knows the end of: a window that
+// went away, a session that ended. A launcher cannot see either fact, and a
+// frame nobody ends is a child process for the life of the process.
+type ServerPanelCloser interface {
+	CloseOwner(owner uint64)
+	CloseSession(sessionID string)
+}
+
+// closeServerPanelFrames runs one of the two endings when the source can take
+// it. Silence is right when it cannot: a harness source is a stand.
+func (s *WSServer) closeServerPanelFrames(owner uint64, sessionID string) {
+	closer, ok := s.serverPanelSource.(ServerPanelCloser)
+	if !ok {
+		return
+	}
+	if sessionID != "" {
+		closer.CloseSession(sessionID)
+		return
+	}
+	closer.CloseOwner(owner)
 }
 
 // WithServerPanelSource wires the loopback origin the panel is framed from.
@@ -125,17 +149,28 @@ func (h serverPanelHandlers) handleBootstrap(ctx context.Context, w *wsConn, req
 	// WHICH CONNECTION is decided here, by the window that asked: the panel's
 	// listing must run on the session's own helper connection, and the same pane
 	// records `ports.*` reads are the one owner of that fact.
-	connectionID, refuse := h.machine.paneConnectionFor(w, params.SessionID)
-	if refuse != "" {
-		url, reason, _ := h.source.Bootstrap(params.SessionID, params.Module, "")
-		_ = url
-		if reason == "" {
-			reason = refuse
-		}
-		_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInfo{Sandbox: serverpanel.Sandbox, Reason: reason}))
+	if !serverpanel.SupportedModule(params.Module) {
+		// A module is a name from the protocol's closed set, not a renderer's
+		// string: `--module` is built from it, and a name the launcher does not
+		// have is a request it cannot answer, not an empty panel.
+		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: unknown module"})
 		return
 	}
-	url, reason, err := h.source.Bootstrap(params.SessionID, params.Module, connectionID)
+	connectionID, host, refuse := h.machine.panelTargetFor(w, params.SessionID)
+	if refuse != "" {
+		// The refusal is one of the reasons the contract's enum already carries;
+		// calling Bootstrap without a connection would only make the launcher
+		// restate it, and would start nothing anyway.
+		_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInfo{Sandbox: serverpanel.Sandbox, Reason: refuse}))
+		return
+	}
+	url, reason, err := h.source.Bootstrap(ctx, serverpanel.Request{
+		SessionID:    params.SessionID,
+		Module:       params.Module,
+		Host:         host,
+		ConnectionID: connectionID,
+		Owner:        w.id,
+	})
 	if err != nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})
 		return
@@ -166,7 +201,10 @@ func (s *WSServer) serverPanelSpecs() []methodSpec {
 // pane is the one that counts. The difference is the question — ports starts
 // from a pane id the renderer sent, the panel starts from the session the tab is
 // bound to, and the pane is how the session names its connection here.
-func (s *WSServer) paneConnectionFor(w *wsConn, sessionID string) (connectionID string, reason string) {
+// panelTargetFor answers the connection AND the host label one session's panel
+// needs. The host label is not decoration: davish refuses to start without one,
+// and a second session to the same machine is still that machine's name.
+func (s *WSServer) panelTargetFor(w *wsConn, sessionID string) (connectionID, host, reason string) {
 	var current session.Session
 	for _, sess := range s.registry.List() {
 		if sess.ID() == session.ID(sessionID) && (current == nil || sess.OpenedAt().After(current.OpenedAt())) {
@@ -174,29 +212,46 @@ func (s *WSServer) paneConnectionFor(w *wsConn, sessionID string) (connectionID 
 		}
 	}
 	if current == nil {
-		return "", serverPanelUnknownSession
+		return "", "", serverPanelHelperUnavailable
+	}
+	host = current.Host()
+	if current.Kind() == session.KindLocal {
+		// A local session's own label, not the profile's: davish draws it in its
+		// chrome, and `local` is not a machine anybody recognises.
+		if name, err := os.Hostname(); err == nil {
+			host = name
+		}
+	}
+	if host == "" {
+		// A child started with an empty `--host` exits on its first line; better
+		// to say the helper has nothing to read than to start a child that dies.
+		return "", "", serverPanelHelperUnavailable
 	}
 	s.paneMu.Lock()
 	defer s.paneMu.Unlock()
 	rec := s.paneRecords[current.PaneID()]
 	if rec == nil || rec.wconn != w {
-		return "", serverPanelUnknownSession
+		return "", "", serverPanelHelperUnavailable
 	}
 	if current.Kind() == session.KindLocal {
-		// The local pane's listing runs on the local helper, which the discovery
-		// scheduler already knows by that name.
-		return discovery.LocalTargetID, ""
+		// The local pane's listing runs on the local helper, which is reached by
+		// the discovery scheduler's own id; the bridge factory handles that id
+		// itself rather than handing it to the far-helper registry, which has
+		// never heard of it.
+		return discovery.LocalTargetID, host, ""
 	}
 	if rec.connectionID == "" {
-		return "", serverPanelHelperUnavailable
+		return "", "", serverPanelHelperUnavailable
 	}
-	return rec.connectionID, ""
+	return rec.connectionID, host, ""
 }
 
 const (
-	// serverPanelUnknownSession: this window holds no pane for that session.
-	serverPanelUnknownSession = "unknown session"
-	// serverPanelHelperUnavailable: the session exists and has no helper
-	// connection this process can reach.
-	serverPanelHelperUnavailable = "helper required"
+	// Both refusals answer with the contract's own reason. The enum is closed and
+	// the renderer draws what it knows: "the session exists but has no helper
+	// connection this process can reach" and "this window holds no pane for that
+	// session" are the same sentence to the person reading the tab — the panel
+	// has no host to ask.
+	serverPanelUnknownSession    = serverpanel.ReasonHelperRequired
+	serverPanelHelperUnavailable = serverpanel.ReasonHelperRequired
 )

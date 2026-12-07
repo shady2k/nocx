@@ -15,7 +15,9 @@ import (
 	"os"
 	"os/exec"
 
+	"github.com/shady2k/nocx/internal/discovery"
 	"github.com/shady2k/nocx/internal/farhelper"
+	helperclient "github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/serverpanel"
 )
@@ -25,11 +27,42 @@ import (
 // the panel belongs to.
 type panelBridgeFactory struct {
 	far *farhelper.Registry
+	// local reaches THIS machine's helper. A local session's listing is the local
+	// helper's job, and its id (discovery.LocalTargetID) is a discovery id the
+	// far-helper registry has never heard of — handing it over would make every
+	// local panel say `helper required` on a machine whose helper is running.
+	local func(context.Context) (*helperclient.Client, error)
 }
 
 // For is the factory the launcher calls: one child, one connection.
 func (f panelBridgeFactory) For(connectionID string) serverpanel.Bridge {
+	if connectionID == discovery.LocalTargetID {
+		return &localPanelBridge{open: f.local}
+	}
 	return &panelBridge{far: f.far, connectionID: connectionID}
+}
+
+// localPanelBridge runs the two fixed commands on this machine's helper, over
+// the same client the rest of the coordinator uses.
+type localPanelBridge struct {
+	open func(context.Context) (*helperclient.Client, error)
+}
+
+func (b *localPanelBridge) Run(ctx context.Context, cmd serverpanel.BridgeCommand) (serverpanel.BridgeAnswer, error) {
+	format, known := cmd.Format()
+	if !known || b.open == nil {
+		return serverpanel.BridgeAnswer{Unavailable: true}, nil
+	}
+	client, err := b.open(ctx)
+	if err != nil || client == nil {
+		return serverpanel.BridgeAnswer{Unavailable: true}, nil
+	}
+	var res proto.ServicesListResult
+	if err := client.Call(ctx, proto.ServiceServices, proto.OpServicesList,
+		proto.ServicesListParams{Format: string(format)}, &res); err != nil {
+		return serverpanel.BridgeAnswer{Unavailable: true}, nil
+	}
+	return bridgeAnswer(res)
 }
 
 type panelBridge struct {
@@ -61,10 +94,20 @@ func (b *panelBridge) Run(ctx context.Context, cmd serverpanel.BridgeCommand) (s
 		proto.ServicesListParams{Format: string(format)}, &res); err != nil {
 		return serverpanel.BridgeAnswer{Unavailable: true}, nil
 	}
-	if res.State != proto.ServicesStateAvailable {
+	return bridgeAnswer(res)
+}
+
+// bridgeAnswer is the ONE translation from the helper's listing state to what
+// the child's socket says. `unavailable` is this connection being unable to
+// answer; `ok` with the command's own exit status — including 127, the host that
+// has no systemctl — is an answer the child draws (ADR-5pfm5ste §5).
+func bridgeAnswer(res proto.ServicesListResult) (serverpanel.BridgeAnswer, error) {
+	switch res.State {
+	case proto.ServicesStateAvailable:
+		return serverpanel.BridgeAnswer{Exit: res.Exit, Stdout: res.Stdout}, nil
+	default:
 		return serverpanel.BridgeAnswer{Unavailable: true}, nil
 	}
-	return serverpanel.BridgeAnswer{Exit: res.Exit, Stdout: res.Stdout}, nil
 }
 
 // panelConfig is the launcher's configuration for this build: where davish is,
@@ -74,12 +117,18 @@ func (b *panelBridge) Run(ctx context.Context, cmd serverpanel.BridgeCommand) (s
 // how a developer points a dev build at a checkout); otherwise PATH is searched.
 // Nothing is installed by nocx, so "not there" is an ordinary state and the
 // panel says `davish not installed` rather than framing nothing.
-func panelConfig(far *farhelper.Registry) serverpanel.Config {
+func panelConfig(far *farhelper.Registry, local *localHelperOpener) serverpanel.Config {
+	factory := panelBridgeFactory{far: far}
+	if local != nil {
+		factory.local = func(ctx context.Context) (*helperclient.Client, error) {
+			client, _, err := local.connect(ctx)
+			return client, err
+		}
+	}
 	return serverpanel.Config{
 		Binary:    davishBinary(),
-		Module:    "services",
 		Origin:    davishLaunchOrigin(),
-		BridgeFor: panelBridgeFactory{far: far}.For,
+		BridgeFor: factory.For,
 	}
 }
 

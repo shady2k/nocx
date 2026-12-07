@@ -11,6 +11,7 @@ package serverpanel
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -30,6 +31,12 @@ const (
 	bridgeStatusOK       = "ok"
 	bridgeStatusUnavail  = "unavailable"
 	bridgeHandshakeBound = 10 * time.Second
+)
+
+// The members each frame may carry, spelled exactly as the child's schema does.
+var (
+	helloFields = []string{"op", "version", "token"}
+	listFields  = []string{"op", "format"}
 )
 
 type helloRequest struct {
@@ -58,19 +65,25 @@ type listReply struct {
 // serveBridge accepts the ONE connection a frame's child makes.
 func (l *Launcher) serveBridge(ctx context.Context, f *frame) {
 	conn, err := acceptWithCancel(ctx, f.socket)
+	// ONE connection per frame, and the listener has no second answer to give:
+	// left open it is a socket on disk (and a file descriptor) that outlives the
+	// handshake it exists for.
+	if f.socket != nil {
+		_ = f.socket.Close()
+	}
 	if err != nil {
 		return
 	}
 	defer func() { _ = conn.Close() }()
 
-	reader := bufio.NewReaderSize(io.LimitReader(conn, bridgeFrameCap), 64<<10)
+	reader := bufio.NewReaderSize(conn, 64<<10)
 	writer := bufio.NewWriter(conn)
 
 	// The handshake is bounded on its own: a child that connects and says
 	// nothing must not hold this goroutine for the life of the panel.
 	_ = conn.SetReadDeadline(time.Now().Add(bridgeHandshakeBound))
 	var hello helloRequest
-	if err := readFrame(reader, &hello); err != nil {
+	if err := readFrame(reader, &hello, helloFields); err != nil {
 		return
 	}
 	if hello.Op != bridgeOpHello || hello.Version != bridgeHelloVersion {
@@ -89,7 +102,7 @@ func (l *Launcher) serveBridge(ctx context.Context, f *frame) {
 			return
 		}
 		var req listRequest
-		if err := readFrame(reader, &req); err != nil {
+		if err := readFrame(reader, &req, listFields); err != nil {
 			return
 		}
 		if req.Op != bridgeOpList {
@@ -203,7 +216,7 @@ func acceptWithCancel(ctx context.Context, ln net.Listener) (net.Conn, error) {
 	}
 }
 
-func readFrame(reader *bufio.Reader, into any) error {
+func readFrame(reader *bufio.Reader, into any, allowed []string) error {
 	line, err := reader.ReadBytes('\n')
 	if err != nil {
 		return err
@@ -211,7 +224,43 @@ func readFrame(reader *bufio.Reader, into any) error {
 	if len(line) > bridgeFrameCap {
 		return errors.New("serverpanel: the bridge frame is over its bound")
 	}
-	return json.Unmarshal(line, into)
+	// THE FRAME IS A CLOSED SHAPE, as the child's own schema declares it
+	// (`additionalProperties: false`): an unknown member is a frame this side
+	// does not understand, and reading it as one it does is how a future field
+	// becomes silently accepted here and refused there. The member list is
+	// written beside the struct rather than discovered from it, because the
+	// contract is the child's, not Go's field names.
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(into); err != nil {
+		return err
+	}
+	if decoder.More() {
+		return errors.New("serverpanel: the bridge frame carries more than one value")
+	}
+	return onFields(line, allowed)
+}
+
+// onFields refuses an exact-name mismatch the decoder cannot see: Go's decoder
+// matches JSON names case-insensitively, and the schema does not.
+func onFields(line []byte, allowed []string) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(line, &raw); err != nil {
+		return err
+	}
+	for name := range raw {
+		known := false
+		for _, want := range allowed {
+			if name == want {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return errors.New("serverpanel: the bridge frame carries an unknown member")
+		}
+	}
+	return nil
 }
 
 func writeFrame(writer *bufio.Writer, frame any) error {

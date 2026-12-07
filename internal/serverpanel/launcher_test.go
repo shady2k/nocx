@@ -8,6 +8,7 @@ package serverpanel_test
 // closing the frame ends the child rather than leaving it to run for nobody.
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -106,7 +107,6 @@ func launcher(t *testing.T, sp *spawner, br serverpanel.Bridge) *serverpanel.Sou
 	t.Helper()
 	src, err := serverpanel.New(serverpanel.Config{
 		Binary:    "/usr/bin/davish",
-		Host:      "prod-eu-1",
 		Origin:    "wails://localhost",
 		BridgeFor: func(string) serverpanel.Bridge { return br },
 		Spawn:     sp.spawn,
@@ -118,12 +118,25 @@ func launcher(t *testing.T, sp *spawner, br serverpanel.Bridge) *serverpanel.Sou
 	return src
 }
 
+// bootstrap asks for one frame the way the transport does: a session, its
+// module, the session host's label and the helper connection behind it.
+func bootstrap(t *testing.T, src *serverpanel.Source, session, module, connection string) (string, string, error) {
+	t.Helper()
+	return src.Bootstrap(context.Background(), serverpanel.Request{
+		SessionID:    session,
+		Module:       module,
+		Host:         "prod-eu-1",
+		ConnectionID: connection,
+		Owner:        7,
+	})
+}
+
 func TestTheLauncherStartsOneChildPerFrame(t *testing.T) {
 	t.Parallel()
 	sp := &spawner{}
 	src := launcher(t, sp, &fakeBridge{})
 
-	url, reason, err := src.Bootstrap("session-1", "services", "conn-1")
+	url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
@@ -153,7 +166,7 @@ func TestTheFramesDirectoryAndSocketArePrivate(t *testing.T) {
 	t.Parallel()
 	sp := &spawner{}
 	src := launcher(t, sp, &fakeBridge{})
-	if _, _, err := src.Bootstrap("session-1", "services", "conn-1"); err != nil {
+	if _, _, err := bootstrap(t, src, "session-1", "services", "conn-1"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
 
@@ -191,7 +204,7 @@ func TestTheLauncherReadsOnlyTheFirstLine(t *testing.T) {
 	sp := &spawner{lines: []string{"http://127.0.0.1:45678/boot\nextra output\n"}}
 	src := launcher(t, sp, &fakeBridge{})
 
-	url, reason, err := src.Bootstrap("session-1", "services", "conn-1")
+	url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
@@ -208,10 +221,10 @@ func TestASecondBootstrapStartsASecondChild(t *testing.T) {
 	sp := &spawner{}
 	src := launcher(t, sp, &fakeBridge{})
 
-	if _, _, err := src.Bootstrap("session-1", "services", "conn-1"); err != nil {
+	if _, _, err := bootstrap(t, src, "session-1", "services", "conn-1"); err != nil {
 		t.Fatalf("first bootstrap: %v", err)
 	}
-	if _, _, err := src.Bootstrap("session-1", "services", "conn-1"); err != nil {
+	if _, _, err := bootstrap(t, src, "session-1", "services", "conn-1"); err != nil {
 		t.Fatalf("second bootstrap: %v", err)
 	}
 	// One URL per page load: a reload asks again and gets a new child, because
@@ -225,13 +238,13 @@ func TestClosingTheLauncherEndsItsChildren(t *testing.T) {
 	t.Parallel()
 	sp := &spawner{}
 	src, err := serverpanel.New(serverpanel.Config{
-		Binary: "/usr/bin/davish", Host: "h", Origin: "wails://localhost",
+		Binary: "/usr/bin/davish", Origin: "wails://localhost",
 		BridgeFor: func(string) serverpanel.Bridge { return &fakeBridge{} }, Spawn: sp.spawn,
 	})
 	if err != nil {
 		t.Fatalf("launcher: %v", err)
 	}
-	if _, _, err := src.Bootstrap("session-1", "services", "conn-1"); err != nil {
+	if _, _, err := bootstrap(t, src, "session-1", "services", "conn-1"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
 	if err := src.Close(); err != nil {
@@ -249,7 +262,7 @@ func TestTheBridgeSpeaksHelloThenTheFixedCommand(t *testing.T) {
 	sp := &spawner{}
 	br := &fakeBridge{answer: serverpanel.BridgeAnswer{Exit: 0, Stdout: `[{"unit":"sshd.service"}]`}}
 	src := launcher(t, sp, br)
-	if _, _, err := src.Bootstrap("session-1", "services", "conn-1"); err != nil {
+	if _, _, err := bootstrap(t, src, "session-1", "services", "conn-1"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
 
@@ -323,7 +336,7 @@ func TestTheBridgeRefusesAWrongToken(t *testing.T) {
 	t.Parallel()
 	sp := &spawner{}
 	src := launcher(t, sp, &fakeBridge{})
-	if _, _, err := src.Bootstrap("session-1", "services", "conn-1"); err != nil {
+	if _, _, err := bootstrap(t, src, "session-1", "services", "conn-1"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
 	var socketPath string
@@ -356,7 +369,7 @@ func TestASilentChildIsNotFramedForever(t *testing.T) {
 	var url, reason string
 	go func() {
 		defer close(done)
-		url, reason, _ = src.Bootstrap("session-1", "services", "conn-1")
+		url, reason, _ = bootstrap(t, src, "session-1", "services", "conn-1")
 	}()
 	select {
 	case <-done:
@@ -375,7 +388,7 @@ func TestABuildWithNoDavishSaysSo(t *testing.T) {
 		t.Fatalf("launcher: %v", err)
 	}
 	t.Cleanup(func() { _ = src.Close() })
-	url, reason, err := src.Bootstrap("session-1", "services", "conn-1")
+	url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
@@ -385,3 +398,152 @@ func TestABuildWithNoDavishSaysSo(t *testing.T) {
 }
 
 var _ = errors.New
+
+// handshakeSpawner is a davish that speaks the REAL order: it connects to the
+// socket, sends `hello` v2 with the token it was handed, waits for the answer,
+// and only then prints its bootstrap URL.
+//
+// This is the order `shady2k/davish@feat/extensibility-runner-seam` implements,
+// and it is why the launcher may not read stdout first: a child that is waiting
+// for a handshake nobody answers never prints anything, so the frame would time
+// out and the panel would say `davish not installed` on a machine that has it.
+type handshakeSpawner struct {
+	mode    string // "" = the real hello; "unknown-member"; "huge-frame"
+	printed chan struct{}
+}
+
+func (s *handshakeSpawner) spawn(_ context.Context, _ []string, env []string) (serverpanel.Process, error) {
+	socket, token := "", ""
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, "DAVISH_PANEL_SOCKET="); ok {
+			socket = v
+		}
+		if v, ok := strings.CutPrefix(e, "DAVISH_PANEL_TOKEN="); ok {
+			token = v
+		}
+	}
+	pr, pw := io.Pipe()
+	child := &fakeChild{stdout: pr, killed: make(chan struct{}), closeFn: func() { _ = pw.Close() }}
+	go func() {
+		conn, err := net.Dial("unix", socket)
+		if err != nil {
+			_ = pw.Close()
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		hello := `{"op":"hello","version":2,"token":"` + token + `"}` + "\n"
+		switch s.mode {
+		case "unknown-member":
+			hello = `{"op":"hello","version":2,"token":"` + token + `","extra":1}` + "\n"
+		case "huge-frame":
+			hello = `{"op":"hello","version":2,"token":"` + token + `","pad":"` +
+				strings.Repeat("x", 3<<20) + `"}` + "\n"
+		}
+		if _, writeErr := conn.Write([]byte(hello)); writeErr != nil {
+			_ = pw.Close()
+			return
+		}
+		// The child WAITS for the handshake answer, exactly as davish does.
+		answer, err := bufio.NewReader(conn).ReadString('\n')
+		if err != nil || !strings.Contains(answer, `"hello"`) {
+			// No answer: the child gives up without printing its URL, which is
+			// what a real davish does when the bridge does not greet it.
+			_ = pw.Close()
+			return
+		}
+		_, _ = pw.Write([]byte("http://127.0.0.1:45678/boot\n"))
+		close(s.printed)
+		select {}
+	}()
+	return child, nil
+}
+
+func TestTheChildHandshakesBeforeItPrintsItsURL(t *testing.T) {
+	t.Parallel()
+	sp := &handshakeSpawner{printed: make(chan struct{})}
+	src, err := serverpanel.New(serverpanel.Config{
+		Binary:    "/usr/bin/davish",
+		Origin:    "wails://localhost",
+		BridgeFor: func(string) serverpanel.Bridge { return &fakeBridge{} },
+		Spawn:     sp.spawn,
+	})
+	if err != nil {
+		t.Fatalf("launcher: %v", err)
+	}
+	t.Cleanup(func() { _ = src.Close() })
+
+	url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
+	if err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if reason != "" || !strings.HasPrefix(url, "http://127.0.0.1:") {
+		t.Fatalf("answered (%q, %q), want the child's URL and no reason", url, reason)
+	}
+}
+
+func TestAFrameWithAnUnknownMemberIsRefused(t *testing.T) {
+	t.Parallel()
+	sp := &handshakeSpawner{mode: "unknown-member", printed: make(chan struct{})}
+	src, err := serverpanel.New(serverpanel.Config{
+		Binary:    "/usr/bin/davish",
+		Origin:    "wails://localhost",
+		BridgeFor: func(string) serverpanel.Bridge { return &fakeBridge{} },
+		Spawn:     sp.spawn,
+	})
+	if err != nil {
+		t.Fatalf("launcher: %v", err)
+	}
+	t.Cleanup(func() { _ = src.Close() })
+
+	url, reason, _ := bootstrap(t, src, "session-1", "services", "conn-1")
+	if url != "" || reason != serverpanel.ReasonDavishNotInstalled {
+		t.Fatalf("answered (%q, %q): a frame the schema does not describe must not be framed", url, reason)
+	}
+}
+
+func TestAFrameOverItsBoundIsRefused(t *testing.T) {
+	t.Parallel()
+	sp := &handshakeSpawner{mode: "huge-frame", printed: make(chan struct{})}
+	src, err := serverpanel.New(serverpanel.Config{
+		Binary:    "/usr/bin/davish",
+		Origin:    "wails://localhost",
+		BridgeFor: func(string) serverpanel.Bridge { return &fakeBridge{} },
+		Spawn:     sp.spawn,
+	})
+	if err != nil {
+		t.Fatalf("launcher: %v", err)
+	}
+	t.Cleanup(func() { _ = src.Close() })
+
+	url, reason, _ := bootstrap(t, src, "session-1", "services", "conn-1")
+	if url != "" || reason != serverpanel.ReasonDavishNotInstalled {
+		t.Fatalf("answered (%q, %q): a frame over the bound must not be framed", url, reason)
+	}
+}
+
+func TestAFrameWithoutAHostIsNotStarted(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	src := launcher(t, sp, &fakeBridge{})
+	_, _, err := src.Bootstrap(context.Background(), serverpanel.Request{
+		SessionID: "session-1", Module: "services", Host: "", ConnectionID: "conn-1",
+	})
+	if err == nil {
+		t.Fatal("a child was started with an empty --host, which davish exits on")
+	}
+	if len(sp.argv) != 0 {
+		t.Fatalf("children started = %d, want none", len(sp.argv))
+	}
+}
+
+func TestAnUnknownModuleIsRefused(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	src := launcher(t, sp, &fakeBridge{})
+	if _, _, err := bootstrap(t, src, "session-1", "network", "conn-1"); err == nil {
+		t.Fatal("an unknown module started a child")
+	}
+	if len(sp.argv) != 0 {
+		t.Fatalf("children started = %d, want none", len(sp.argv))
+	}
+}

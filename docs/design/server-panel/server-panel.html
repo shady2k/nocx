@@ -1,0 +1,1498 @@
+<!doctype html>
+<html lang="en" data-theme="graphite">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nocx v0.10 — Server Panel &amp; Customizable Right Rail (ALX-3052)</title>
+<style>
+/* ===== nocx Graphite theme tokens & core metrics (from frontend/src/styles/themes/graphite.css & tokens.css) ===== */
+:root,
+:root[data-theme='graphite'] {
+  --color-canvas: #111316;
+  --color-chrome: #17191d;
+  --color-chrome-rail: #1b1e23;
+  --color-terminal-chrome: #1a1d22;
+  --color-control-fill: #23272e;
+  --color-surface-sunken: #181b20;
+  --color-tab-active: #252a35;
+  --color-surface: #1a1d22;
+  --color-surface-hover: #23272e;
+  --color-surface-active: #292f39;
+  --color-surface-raised: #30353e;
+  --color-text: #d8dce5;
+  --color-text-muted: #aeb5c1;
+  --color-text-dim: #9ba4b3;
+  --color-border: #626d82;
+  --color-divider: #292f39;
+  --color-accent: #7aa2f7;
+  --color-accent-hover: #89b4fa;
+  --color-success: #9ece6a;
+  --color-warning: #e0af68;
+  --color-danger: #f7768e;
+  --color-danger-surface: #231f2a;
+  --color-danger-hover: rgba(247, 118, 142, 0.12);
+  --color-warning-hover: rgba(224, 175, 104, 0.12);
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  --color-focus-ring: rgba(122, 162, 247, 0.6);
+
+  --font-family-ui: ui-sans-serif, -apple-system, 'SF Pro Text', system-ui, sans-serif;
+  --font-family-mono: ui-monospace, 'SF Mono', Menlo, Monaco, monospace;
+
+  --font-size-base: 14px;
+  --font-size-2xs: 0.75rem;
+  --font-size-xs: 0.8rem;
+  --font-size-sm: 0.875rem;
+  --font-size-md: 1rem;
+  --font-size-lg: 1.2rem;
+
+  --control-height-xs: 22px;
+  --control-height-sm: 26px;
+  --control-height-md: 32px;
+  --control-radius-sm: 4px;
+  --control-radius-md: 6px;
+  --control-radius-lg: 8px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  --icon-size-sm: 14px;
+  --icon-size-md: 16px;
+  --icon-size-lg: 20px;
+
+  --activity-bar-width: 56px;
+  --tab-height: 44px;
+  --terminal-context-height: 40px;
+}
+
+* { box-sizing: border-box; }
+html { font-size: var(--font-size-base); }
+body {
+  margin: 0;
+  background: #0b0d10;
+  color: var(--color-text);
+  font-family: var(--font-family-ui);
+  line-height: 1.45;
+}
+
+button:focus-visible, input:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 1px;
+}
+
+/* ===== Presentation deck header ===== */
+.deck-bar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-6);
+  background: var(--color-chrome);
+  border-bottom: 1px solid var(--color-divider);
+}
+.deck-title {
+  font-weight: 600;
+  font-size: var(--font-size-md);
+  color: var(--color-text);
+  margin-right: auto;
+}
+.deck-title span {
+  color: var(--color-text-dim);
+  font-weight: 400;
+  font-size: var(--font-size-sm);
+  margin-left: var(--space-2);
+}
+.deck-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.deck-tab {
+  appearance: none;
+  border: 1px solid var(--color-divider);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  border-radius: var(--control-radius-md);
+  padding: 6px 12px;
+  font: inherit;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+.deck-tab:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.deck-tab[aria-selected='true'] {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-canvas);
+  font-weight: 600;
+}
+
+.deck-main {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: var(--space-6);
+}
+.frame { display: none; }
+.frame.active { display: block; }
+.frame-lead {
+  margin: 0 0 var(--space-4);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  max-width: 82ch;
+}
+.frame-lead strong { color: var(--color-text); }
+
+/* ===== Kit primitives ===== */
+.ui-button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--control-height-md);
+  padding: 0 12px;
+  border-radius: var(--control-radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-control-fill);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ui-button:hover:not(:disabled) { background: var(--color-surface-raised); }
+.ui-button:disabled { opacity: 0.45; cursor: not-allowed; }
+.ui-button[data-size='sm'] { height: var(--control-height-sm); padding: 0 10px; font-size: var(--font-size-xs); }
+.ui-button[data-variant='primary'] {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-canvas);
+  font-weight: 600;
+}
+.ui-button[data-variant='primary']:hover:not(:disabled) { background: var(--color-accent-hover); }
+.ui-button[data-variant='ghost'] {
+  background: transparent;
+  border-color: transparent;
+  color: var(--color-text-muted);
+}
+.ui-button[data-variant='ghost']:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+.ui-button[data-variant='danger-ghost'] {
+  background: transparent;
+  border-color: transparent;
+  color: var(--color-danger);
+}
+.ui-button[data-variant='danger-ghost']:hover:not(:disabled) {
+  background: var(--color-danger-hover);
+}
+.ui-button[data-variant='danger'] {
+  background: var(--color-danger-surface);
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+}
+.ui-button[data-variant='danger']:hover:not(:disabled) { background: var(--color-danger-hover); }
+
+.ui-icon-button {
+  appearance: none;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--color-text-dim);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--control-radius-sm);
+  position: relative;
+  flex: 0 0 auto;
+}
+.ui-icon-button:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.ui-icon-button:disabled { opacity: 0.35; cursor: not-allowed; }
+.ui-icon-button[data-size='xs'] { width: 22px; height: 22px; }
+.ui-icon-button[data-size='sm'] { width: 26px; height: 26px; }
+.ui-icon-button[data-size='lg'] { width: 100%; height: var(--activity-bar-width); border-radius: 0; }
+.ui-icon-button[data-size='xs'] svg { width: 14px; height: 14px; }
+.ui-icon-button[data-size='sm'] svg { width: 16px; height: 16px; }
+.ui-icon-button[data-size='lg'] svg { width: 20px; height: 20px; }
+.ui-icon-button[aria-selected='true'] { color: var(--color-text); background: var(--color-surface-hover); }
+.ui-icon-button[data-rail-indicator='true'][aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  background: var(--color-accent);
+  border-radius: 2px;
+}
+
+.ui-status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+.ui-status-dot[data-tone='neutral'] { background: var(--color-text-dim); opacity: 0.5; }
+.ui-status-dot[data-tone='ok'] { background: var(--color-success); }
+.ui-status-dot[data-tone='warning'] { background: var(--color-warning); }
+.ui-status-dot[data-tone='error'] { background: var(--color-danger); }
+
+.ui-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: var(--control-radius-sm);
+  font-size: var(--font-size-2xs);
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.ui-badge[data-tone='neutral'] { background: var(--color-surface-raised); color: var(--color-text-dim); }
+.ui-badge[data-tone='info'] { background: rgba(122, 162, 247, 0.18); color: var(--color-accent); }
+.ui-badge[data-tone='success'] { background: rgba(158, 206, 106, 0.18); color: var(--color-success); }
+.ui-badge[data-tone='warning'] { background: rgba(224, 175, 104, 0.18); color: var(--color-warning); }
+.ui-badge[data-tone='danger'] { background: rgba(247, 118, 142, 0.18); color: var(--color-danger); }
+
+.ui-status-card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-surface);
+  border: 1px solid var(--color-divider);
+  border-left: 3px solid var(--color-text-dim);
+  border-radius: var(--control-radius-lg);
+}
+.ui-status-card[data-band] {
+  border-top: none;
+  border-right: none;
+  border-bottom: 1px solid var(--color-divider);
+  border-radius: 0;
+  background: var(--color-terminal-chrome);
+}
+.ui-status-card[data-tone='ok'] { border-left-color: var(--color-success); }
+.ui-status-card[data-tone='warning'] { border-left-color: var(--color-warning); }
+.ui-status-card[data-tone='danger'] { border-left-color: var(--color-danger); }
+.ui-status-card__body { flex: 1 1 auto; min-width: 0; }
+.ui-status-card__title { margin: 0; font-size: var(--font-size-sm); font-weight: 600; color: var(--color-text); }
+.ui-status-card__desc { margin: 2px 0 0; font-size: var(--font-size-xs); color: var(--color-text-dim); max-width: 64ch; }
+.ui-status-card__action { flex: 0 0 auto; display: flex; gap: var(--space-2); margin-left: auto; }
+
+.ui-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 18px;
+  text-align: center;
+  color: var(--color-text-muted);
+}
+.ui-empty-state__icon { margin-bottom: var(--space-3); color: var(--color-text-dim); opacity: 0.75; }
+.ui-empty-state__icon svg { width: 36px; height: 36px; }
+.ui-empty-state__title { margin: 0 0 4px; font-size: var(--font-size-md); font-weight: 600; color: var(--color-text); }
+.ui-empty-state__desc { margin: 0; font-size: var(--font-size-sm); color: var(--color-text-dim); max-width: 44ch; }
+.ui-empty-state__action { margin-top: 16px; display: flex; gap: var(--space-2); flex-wrap: wrap; justify-content: center; }
+
+.ui-segmented-control {
+  display: inline-flex;
+  align-items: stretch;
+  background: var(--color-surface-sunken);
+  border: 1px solid var(--color-border);
+  border-radius: var(--control-radius-md);
+  padding: 2px;
+  gap: 2px;
+}
+.ui-segmented-control__option {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  border-radius: 4px;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ui-segmented-control__option:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.ui-segmented-control__option[aria-checked='true'] {
+  background: var(--color-accent);
+  color: var(--color-canvas);
+  font-weight: 600;
+}
+
+.ui-progress-bar {
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--control-radius-sm);
+  background: var(--color-surface-hover);
+}
+.ui-progress-bar__fill {
+  height: 100%;
+  background: var(--color-accent);
+  transition: width 180ms linear;
+}
+
+.ui-fact-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 14px;
+  margin: 0;
+  font-size: var(--font-size-sm);
+}
+.ui-fact-list dt { color: var(--color-text-dim); font-weight: 500; }
+.ui-fact-list dd { margin: 0; color: var(--color-text); min-width: 0; overflow-wrap: anywhere; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.ui-code-block {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--color-surface-sunken);
+  border: 1px solid var(--color-divider);
+  border-radius: var(--control-radius-md);
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-sm);
+  color: var(--color-text);
+  overflow-x: auto;
+}
+
+/* ===== Mock nocx window shell ===== */
+.nocx-window {
+  border: 1px solid var(--color-divider);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--color-canvas);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+}
+.nocx-window--tall { height: 560px; }
+.nocx-window--compact { height: 470px; }
+.nocx-window--narrow { width: 520px; max-width: 100%; height: 480px; }
+
+.tabbar {
+  height: var(--tab-height);
+  display: flex;
+  align-items: stretch;
+  background: var(--color-chrome);
+  border-bottom: 1px solid var(--color-divider);
+  padding-left: 12px;
+  gap: 2px;
+  user-select: none;
+}
+.traffic-lights {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-right: 12px;
+}
+.traffic-lights span { width: 11px; height: 11px; border-radius: 50%; background: #3b404c; }
+
+.nocx-tab {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px;
+  min-width: 150px;
+  max-width: 220px;
+  color: var(--color-text-dim);
+  font-size: var(--font-size-xs);
+  border-right: 1px solid var(--color-divider);
+  cursor: pointer;
+  position: relative;
+}
+.nocx-tab.active {
+  background: var(--color-tab-active);
+  color: var(--color-text);
+}
+.nocx-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 2px;
+  background: var(--color-accent);
+}
+.nocx-tab__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.nocx-tab__close { opacity: 0.55; font-size: 13px; }
+.nocx-tab svg { width: 13px; height: 13px; flex: none; color: var(--color-text-dim); }
+.nocx-tab.active svg { color: var(--color-accent); }
+
+.workspace-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  position: relative;
+}
+.pane-area {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-canvas);
+  position: relative;
+}
+
+/* Right activity bar */
+.activity-bar {
+  width: var(--activity-bar-width);
+  flex: 0 0 auto;
+  background: var(--color-canvas);
+  border-left: 1px solid var(--color-divider);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.activity-bar-top {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow-y: auto;
+  min-height: 0;
+}
+.activity-bar-divider {
+  width: 24px;
+  height: 1px;
+  background: var(--color-divider);
+  margin: 4px 0;
+  flex: none;
+}
+.activity-bar-spacer { flex: 1 1 auto; }
+.activity-bar-bottom {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 0 0 auto;
+}
+.rail-dot {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+}
+.rail-pin-mark {
+  position: absolute;
+  bottom: 8px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--color-accent);
+  opacity: 0.7;
+}
+
+/* Anchored Server launcher popover */
+.server-popover {
+  position: absolute;
+  right: calc(var(--activity-bar-width) + 8px);
+  top: 170px;
+  width: 280px;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--control-radius-md);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+  z-index: 20;
+}
+.server-popover__header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--color-divider);
+  background: var(--color-surface);
+}
+.server-popover__host {
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-xs);
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.server-popover__list { padding: 4px; }
+.server-popover__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: var(--control-radius-sm);
+  cursor: pointer;
+}
+.server-popover__row:hover { background: var(--color-surface-hover); }
+.server-popover__row-main { flex: 1; min-width: 0; }
+.server-popover__row-title { font-size: var(--font-size-sm); font-weight: 500; color: var(--color-text); }
+.server-popover__row-desc { font-size: var(--font-size-2xs); color: var(--color-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.server-popover__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-top: 1px solid var(--color-divider);
+  background: var(--color-surface);
+}
+
+/* Context menu */
+.ui-context-menu {
+  width: 210px;
+  padding: 4px;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--control-radius-md);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+}
+.ui-context-menu__header {
+  padding: 6px 10px;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  border-bottom: 1px solid var(--color-divider);
+  margin-bottom: 4px;
+}
+.ui-context-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  border-radius: 4px;
+  font: inherit;
+  font-size: var(--font-size-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.ui-context-menu__item:hover:not(:disabled) { background: var(--color-surface-hover); }
+.ui-context-menu__item:disabled { opacity: 0.4; cursor: default; }
+
+/* Trusted Server Panel header (40px, matching PaneContext) */
+.sp-header {
+  height: var(--terminal-context-height);
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  background: var(--color-terminal-chrome);
+  border-bottom: 1px solid var(--color-divider);
+  font-size: var(--font-size-sm);
+  min-width: 0;
+}
+.sp-header__identity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.sp-header__host {
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-xs);
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sp-header__sep { color: var(--color-text-dim); opacity: 0.5; }
+.sp-header__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  margin-left: 6px;
+  white-space: nowrap;
+}
+.sp-header__actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+/* Mock embedded davish Services iframe */
+.iframe-region {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  background: #14171c;
+}
+.iframe-badge {
+  position: absolute;
+  bottom: 8px;
+  right: 10px;
+  font-size: 11px;
+  color: var(--color-text-dim);
+  background: rgba(17, 19, 22, 0.85);
+  border: 1px dashed var(--color-divider);
+  padding: 2px 8px;
+  border-radius: 4px;
+  pointer-events: none;
+}
+.svc-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--color-divider);
+}
+.svc-search {
+  flex: 1;
+  max-width: 280px;
+  height: 28px;
+  padding: 0 10px;
+  background: var(--color-surface-sunken);
+  border: 1px solid var(--color-divider);
+  border-radius: var(--control-radius-sm);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--font-size-xs);
+}
+.svc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-sm);
+}
+.svc-table th {
+  text-align: left;
+  padding: 8px 14px;
+  font-size: var(--font-size-2xs);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--color-text-dim);
+  border-bottom: 1px solid var(--color-divider);
+}
+.svc-table td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--color-divider);
+  vertical-align: middle;
+}
+.svc-table tr:hover td { background: rgba(255, 255, 255, 0.02); }
+.mono { font-family: var(--font-family-mono); font-size: var(--font-size-xs); }
+
+/* Terminal body mock */
+.term-body {
+  padding: 14px 16px;
+  font-family: var(--font-family-mono);
+  font-size: 13px;
+  color: var(--color-text-muted);
+  flex: 1;
+}
+.term-prompt { color: var(--color-accent); }
+.term-cmd { color: var(--color-text); }
+
+/* Dialog & Prompt overlays */
+.overlay-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--color-scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 30;
+}
+.nocx-dialog {
+  width: 520px;
+  max-width: 100%;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--control-radius-lg);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.nocx-dialog__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--color-divider);
+}
+.nocx-dialog__title { margin: 0; font-size: var(--font-size-md); font-weight: 600; }
+.nocx-dialog__body { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+.nocx-dialog__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--color-divider);
+  background: var(--color-chrome);
+}
+
+.cust-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  background: var(--color-surface-sunken);
+  border: 1px solid var(--color-divider);
+  border-radius: var(--control-radius-md);
+}
+.cust-row__order { display: flex; gap: 2px; }
+.cust-row__info { flex: 1; min-width: 0; }
+.cust-row__name { font-size: var(--font-size-sm); font-weight: 600; color: var(--color-text); }
+.cust-row__desc { font-size: var(--font-size-2xs); color: var(--color-text-dim); }
+
+.prompt-card {
+  width: 540px;
+  max-width: 100%;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--control-radius-lg);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.7);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.prompt-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.prompt-card__title { margin: 0; font-size: var(--font-size-md); font-weight: 600; }
+.prompt-card__note {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-dim);
+}
+.prompt-actions-stacked {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-divider);
+}
+.prompt-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.prompt-actions-label {
+  font-size: var(--font-size-2xs);
+  color: var(--color-text-dim);
+  min-width: 60px;
+}
+
+.field-input {
+  width: 100%;
+  height: var(--control-height-md);
+  padding: 0 10px;
+  background: var(--color-surface-sunken);
+  border: 1px solid var(--color-border);
+  border-radius: var(--control-radius-md);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--font-size-sm);
+}
+
+/* Grid helpers for multi-panel frames */
+.split-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+  gap: var(--space-6);
+  align-items: start;
+}
+.card-label {
+  font-size: var(--font-size-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--color-text-dim);
+  margin: 0 0 8px;
+  font-weight: 600;
+}
+.pill-toggle {
+  display: inline-flex;
+  gap: 6px;
+  margin-bottom: var(--space-4);
+  flex-wrap: wrap;
+}
+.narrow-hide { display: inline; }
+.nocx-window--narrow .narrow-hide { display: none; }
+</style>
+</head>
+<body>
+
+<header class="deck-bar">
+  <div class="deck-title">nocx v0.10 UX Mock <span>Server Panel &amp; Customizable Right Rail · ALX-3052</span></div>
+  <nav class="deck-tabs" role="tablist" aria-label="Mock frames">
+    <button class="deck-tab" role="tab" aria-selected="true" data-frame="f1">1. Default Rail &amp; Launcher</button>
+    <button class="deck-tab" role="tab" aria-selected="false" data-frame="f2">2. Customize Rail</button>
+    <button class="deck-tab" role="tab" aria-selected="false" data-frame="f3">3. Server Panel Tab</button>
+    <button class="deck-tab" role="tab" aria-selected="false" data-frame="f4">4. Approvals &amp; Remote sudo</button>
+    <button class="deck-tab" role="tab" aria-selected="false" data-frame="f5">5. Install, Errors &amp; Revoke</button>
+  </nav>
+</header>
+
+<main class="deck-main">
+
+  <!-- ==================== FRAME 1 ==================== -->
+  <section id="f1" class="frame active">
+    <p class="frame-lead">
+      <strong>Default right rail:</strong> only one server entry — <strong>Server / «Сервер»</strong> — sits below built-in sidebar views.
+      Clicking it opens an anchored popover (no terminal reflow). Toggle between an active SSH tab and a local tab below, or click the pin icon to test live rail pinning.
+    </p>
+    <div class="pill-toggle">
+      <button class="ui-button" data-size="sm" id="f1-ssh-btn" data-variant="primary">Active tab: SSH (deploy@prod-eu-1)</button>
+      <button class="ui-button" data-size="sm" id="f1-local-btn" data-variant="default">Active tab: Local shell (No SSH)</button>
+    </div>
+
+    <div class="nocx-window nocx-window--compact">
+      <div class="tabbar">
+        <div class="traffic-lights"><span></span><span></span><span></span></div>
+        <div class="nocx-tab" id="f1-tab-local"><span class="nocx-tab__label">~/repos/nocx</span><span class="nocx-tab__close">×</span></div>
+        <div class="nocx-tab active" id="f1-tab-ssh">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+          <span class="nocx-tab__label">deploy@prod-eu-1</span>
+          <span class="nocx-tab__close">×</span>
+        </div>
+      </div>
+      <div class="workspace-body">
+        <div class="pane-area">
+          <div class="sp-header" id="f1-pane-ctx">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--color-text-muted)"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/></svg>
+            <span class="sp-header__host" id="f1-ctx-text">deploy@prod-eu-1:/var/www/app</span>
+          </div>
+          <div class="term-body" id="f1-term">
+            <div><span class="term-prompt">deploy@prod-eu-1</span> <span class="term-cmd">$ systemctl status nginx --no-pager</span></div>
+            <div style="margin-top:6px;color:var(--color-success)">● nginx.service - A high performance web server</div>
+            <div>&nbsp;&nbsp;&nbsp;Active: active (running) since Sun 2026-12-06 14:12:04 UTC</div>
+          </div>
+
+          <!-- Anchored Server Launcher Popover -->
+          <div class="server-popover" id="f1-popover">
+            <div id="f1-popover-ssh">
+              <div class="server-popover__header">
+                <span class="ui-status-dot" data-tone="ok"></span>
+                <span class="server-popover__host" title="deploy@prod-eu-1">deploy@prod-eu-1</span>
+                <span class="ui-badge" data-tone="neutral">via nocx</span>
+              </div>
+              <div class="server-popover__list" id="f1-module-list"></div>
+            </div>
+            <div id="f1-popover-empty" style="display:none">
+              <div class="ui-empty-state" style="padding:20px 14px">
+                <div class="ui-empty-state__icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/></svg>
+                </div>
+                <p class="ui-empty-state__title" style="font-size:0.9rem">No active SSH connection</p>
+                <p class="ui-empty-state__desc" style="font-size:0.8rem">Switch to an SSH tab or open a connection to use Server Panel.</p>
+                <div class="ui-empty-state__action" style="margin-top:12px">
+                  <button class="ui-button" data-size="sm" data-variant="primary">Open Connections</button>
+                </div>
+              </div>
+            </div>
+            <div class="server-popover__footer">
+              <button class="ui-button" data-size="sm" data-variant="ghost" id="f1-go-customize">Customize rail…</button>
+              <span class="mono" style="color:var(--color-text-dim)">Esc</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Activity Bar -->
+        <aside class="activity-bar" aria-label="Activity bar">
+          <div class="activity-bar-top" id="f1-rail-top">
+            <button class="ui-icon-button" data-size="lg" title="Files" aria-label="Files"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button>
+            <button class="ui-icon-button" data-size="lg" title="Ports" aria-label="Ports"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg></button>
+            <button class="ui-icon-button" data-size="lg" title="Git" aria-label="Git"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg></button>
+            <div class="activity-bar-divider"></div>
+            <button class="ui-icon-button" data-size="lg" aria-selected="true" title="Server" aria-label="Server">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+            </button>
+            <div id="f1-pinned-slot" style="width:100%"></div>
+          </div>
+          <div class="activity-bar-spacer"></div>
+          <div class="activity-bar-bottom">
+            <button class="ui-icon-button" data-size="lg" title="API" aria-label="API"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/></svg></button>
+            <button class="ui-icon-button" data-size="lg" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== FRAME 2 ==================== -->
+  <section id="f2" class="frame">
+    <p class="frame-lead">
+      <strong>Customizing the right rail:</strong> one 3-state <code>SegmentedControl</code> (<strong>Rail | Menu | Hidden</strong>) prevents invalid combinations, paired with keyboard-accessible Move Up / Move Down buttons and a right-click <code>ContextMenu</code> on pinned rail buttons. Try reordering or switching modes below — the rail on the right updates live.
+    </p>
+    <div class="split-2">
+      <div>
+        <p class="card-label">Interactive Dialog — Customize right rail</p>
+        <div class="nocx-dialog" style="width:100%">
+          <div class="nocx-dialog__head">
+            <h2 class="nocx-dialog__title">Customize right rail</h2>
+            <button class="ui-icon-button" data-size="sm" aria-label="Close">×</button>
+          </div>
+          <div class="nocx-dialog__body">
+            <p class="prompt-card__note" style="font-size:var(--font-size-sm)">
+              Pinned modules appear as separate buttons on the right rail. Hidden modules are removed from the Server menu too and can be restored here at any time.
+            </p>
+            <div id="cust-rows" style="display:flex;flex-direction:column;gap:8px"></div>
+          </div>
+          <div class="nocx-dialog__foot">
+            <button class="ui-button" data-size="sm" data-variant="ghost" id="cust-reset">Reset to default</button>
+            <div style="display:flex;gap:8px">
+              <button class="ui-button" data-size="sm" data-variant="default">Cancel</button>
+              <button class="ui-button" data-size="sm" data-variant="primary">Save</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <p class="card-label">Live Rail Preview + Right-Click ContextMenu</p>
+        <div class="nocx-window" style="height:410px">
+          <div class="workspace-body">
+            <div class="pane-area" style="align-items:flex-end;justify-content:center;padding:24px;background:var(--color-surface-sunken)">
+              <div class="ui-context-menu" role="menu">
+                <div class="ui-context-menu__header">Services · pinned</div>
+                <button class="ui-context-menu__item" role="menuitem">Open Services</button>
+                <button class="ui-context-menu__item" role="menuitem" disabled>Move up</button>
+                <button class="ui-context-menu__item" role="menuitem">Move down</button>
+                <button class="ui-context-menu__item" role="menuitem">Unpin from rail</button>
+                <button class="ui-context-menu__item" role="menuitem">Hide module</button>
+                <button class="ui-context-menu__item" role="menuitem">Customize rail…</button>
+              </div>
+            </div>
+            <aside class="activity-bar">
+              <div class="activity-bar-top">
+                <button class="ui-icon-button" data-size="lg" title="Files" aria-label="Files"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button>
+                <button class="ui-icon-button" data-size="lg" title="Ports" aria-label="Ports"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg></button>
+                <div class="activity-bar-divider"></div>
+                <button class="ui-icon-button" data-size="lg" title="Server (hub)" aria-label="Server">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/></svg>
+                </button>
+                <div id="f2-live-rail" style="width:100%"></div>
+              </div>
+              <div class="activity-bar-spacer"></div>
+              <div class="activity-bar-bottom">
+                <button class="ui-icon-button" data-size="lg" title="API" aria-label="API"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/></svg></button>
+                <button class="ui-icon-button" data-size="lg" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 1v2m0 18v2M4.22 4.22l1.42 1.42m12.72 12.72 1.42 1.42M1 12h2m18 0h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg></button>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== FRAME 3 ==================== -->
+  <section id="f3" class="frame">
+    <p class="frame-lead">
+      <strong>Server Panel Tab — Trusted Chrome + Single-Host Module:</strong> opened next to the SSH tab and bound to <code>deploy@prod-eu-1</code>.
+      The 40 px header is trusted <code>nocx</code> chrome (host identity, module switcher, live channel status, jump to Terminal, Revoke access). Below sits the sandboxed <code>&lt;iframe&gt;</code> with zero server list or built-in terminal. Click <strong>Revoke access</strong> or switch to <strong>Narrow (520 px)</strong> to inspect live behavior.
+    </p>
+    <div class="pill-toggle">
+      <button class="ui-button" data-size="sm" id="f3-wide-btn" data-variant="primary">Desktop width</button>
+      <button class="ui-button" data-size="sm" id="f3-narrow-btn" data-variant="default">Narrow pane (520 px)</button>
+    </div>
+
+    <div class="nocx-window nocx-window--tall" id="f3-window">
+      <div class="tabbar">
+        <div class="traffic-lights"><span></span><span></span><span></span></div>
+        <div class="nocx-tab">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/></svg>
+          <span class="nocx-tab__label">deploy@prod-eu-1</span>
+          <span class="nocx-tab__close">×</span>
+        </div>
+        <div class="nocx-tab active">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/></svg>
+          <span class="nocx-tab__label">Services · prod-eu-1</span>
+          <span class="nocx-tab__close">×</span>
+        </div>
+      </div>
+      <div class="workspace-body">
+        <div class="pane-area">
+          <!-- BAND 1: Trusted Header -->
+          <div class="sp-header">
+            <div class="sp-header__identity">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--color-text-muted);flex:none"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/></svg>
+              <span class="sp-header__host" title="deploy@prod-eu-1">deploy@prod-eu-1</span>
+              <span class="sp-header__sep">·</span>
+              <button class="ui-button" data-size="sm" data-variant="ghost" style="color:var(--color-text)">Services ▾</button>
+            </div>
+            <div class="sp-header__status" id="f3-status" title="Uses the active SSH session; secrets stay in nocx; actions follow Server Panel rules.">
+              <span class="ui-status-dot" id="f3-dot" data-tone="ok"></span>
+              <span class="narrow-hide" id="f3-status-text">Connected · via nocx</span>
+            </div>
+            <div class="sp-header__actions">
+              <button class="ui-button" data-size="sm" data-variant="ghost"><span class="narrow-hide">Terminal</span><span style="display:none">⌘</span></button>
+              <button class="ui-icon-button" data-size="sm" title="More actions (Permissions, Operations log, Reload)" aria-label="More">⋮</button>
+              <button class="ui-button" data-size="sm" data-variant="danger-ghost" id="f3-revoke-btn">Revoke access</button>
+            </div>
+          </div>
+
+          <!-- BAND 2: Conditional Revoked Banner -->
+          <div class="ui-status-card" data-band data-tone="neutral" id="f3-revoked-band" style="display:none">
+            <div class="ui-status-card__body">
+              <p class="ui-status-card__title">Panel access revoked for prod-eu-1</p>
+              <p class="ui-status-card__desc">Pending panel operations were cancelled. Already completed actions were not rolled back. Your SSH terminal remains open.</p>
+            </div>
+            <div class="ui-status-card__action">
+              <button class="ui-button" data-size="sm" data-variant="primary" id="f3-restore-btn">Restore access</button>
+              <button class="ui-button" data-size="sm" data-variant="ghost">Close tab</button>
+            </div>
+          </div>
+
+          <!-- BAND 3: Sandboxed Iframe Body -->
+          <div class="iframe-region" id="f3-iframe">
+            <div class="svc-toolbar">
+              <input class="svc-search" type="search" value="" placeholder="Filter systemd units…" aria-label="Filter systemd units">
+              <span class="ui-badge" data-tone="success">42 active</span>
+              <span class="ui-badge" data-tone="danger">1 failed</span>
+              <button class="ui-button" data-size="sm" data-variant="ghost" style="margin-left:auto">Refresh</button>
+            </div>
+            <table class="svc-table">
+              <thead>
+                <tr><th>Unit</th><th>State</th><th>Memory</th><th style="text-align:right">Actions</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="mono">nginx.service</td>
+                  <td><span class="ui-status-dot" data-tone="ok"></span> active (running)</td>
+                  <td class="mono">48.2 MiB</td>
+                  <td style="text-align:right"><button class="ui-button" data-size="sm" data-variant="default">Restart</button></td>
+                </tr>
+                <tr>
+                  <td class="mono">postgresql@16.service</td>
+                  <td><span class="ui-status-dot" data-tone="ok"></span> active (running)</td>
+                  <td class="mono">1.4 GiB</td>
+                  <td style="text-align:right"><button class="ui-button" data-size="sm" data-variant="default">Restart</button></td>
+                </tr>
+                <tr>
+                  <td class="mono">worker-queue.service</td>
+                  <td><span class="ui-status-dot" data-tone="error"></span> failed</td>
+                  <td class="mono">—</td>
+                  <td style="text-align:right"><button class="ui-button" data-size="sm" data-variant="primary">Start</button></td>
+                </tr>
+                <tr>
+                  <td class="mono">caddy.service</td>
+                  <td><span class="ui-status-dot" data-tone="neutral"></span> inactive (dead)</td>
+                  <td class="mono">—</td>
+                  <td style="text-align:right"><button class="ui-button" data-size="sm" data-variant="default">Start</button></td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="iframe-badge">sandboxed &lt;iframe&gt; · loopback origin · no Wails/RPC access</div>
+          </div>
+
+          <div class="ui-empty-state" id="f3-revoked-body" style="display:none;flex:1">
+            <p class="ui-empty-state__title">Module disconnected</p>
+            <p class="ui-empty-state__desc">The embedded module was unmounted when access was revoked. Restore access to reconnect over your live SSH session.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== FRAME 4 ==================== -->
+  <section id="f4" class="frame">
+    <p class="frame-lead">
+      <strong>Trusted Security Overlays (always rendered by <code>nocx</code> above the iframe):</strong>
+      (left) Command &amp; file-write approval unified with <code>AgentApprovalPrompt</code>, carrying the separate <strong>Server Panel</strong> principal;
+      (right) Remote <code>sudo</code> password prompt (Iteration 1, <code>nocx-jee1</code>) reused identically in SSH terminal and Server Panel with Vault confirmation and strict separation from SSH login passwords.
+    </p>
+    <div class="split-2">
+      <!-- Approval Prompt -->
+      <div>
+        <p class="card-label">Command / File-Write Approval (Principal: Server Panel)</p>
+        <div class="prompt-card">
+          <div class="prompt-card__head">
+            <h3 class="prompt-card__title">This action needs your approval</h3>
+            <span class="ui-badge" data-tone="warning">1 of 2</span>
+          </div>
+          <p style="margin:0;font-size:var(--font-size-sm)">
+            <strong>Server Panel (Services)</strong> is asking to run a command:
+          </p>
+          <pre class="ui-code-block">systemctl restart nginx.service</pre>
+          <dl class="ui-fact-list">
+            <dt>Source</dt>
+            <dd><span class="ui-badge" data-tone="info">Server Panel</span> <span>Services</span></dd>
+            <dt>Machine</dt>
+            <dd class="mono">deploy@prod-eu-1</dd>
+            <dt>Effect</dt>
+            <dd><span class="ui-badge" data-tone="warning">Service state change</span></dd>
+          </dl>
+          <p class="prompt-card__note">
+            Saved rules apply only to Server Panel — they never grant permission to the assistant (<code>pi</code>).
+          </p>
+          <div class="prompt-actions-stacked">
+            <div class="prompt-actions-row">
+              <span class="prompt-actions-label">Allow</span>
+              <button class="ui-button" data-size="sm" data-variant="primary">Once</button>
+              <button class="ui-button" data-size="sm" data-variant="default">In this session</button>
+              <button class="ui-button" data-size="sm" data-variant="default">Always</button>
+            </div>
+            <div class="prompt-actions-row">
+              <span class="prompt-actions-label">Refuse</span>
+              <button class="ui-button" data-size="sm" data-variant="danger">Once</button>
+              <button class="ui-button" data-size="sm" data-variant="ghost">In this session</button>
+              <button class="ui-button" data-size="sm" data-variant="ghost">Always</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Remote sudo Prompt -->
+      <div>
+        <p class="card-label">Remote sudo Password Prompt (Vault + Manual)</p>
+        <div class="pill-toggle" style="margin-bottom:8px">
+          <button class="ui-button" data-size="sm" id="sudo-vault-btn" data-variant="primary">Vault saved</button>
+          <button class="ui-button" data-size="sm" id="sudo-manual-btn" data-variant="default">Manual / Locked</button>
+        </div>
+        <div class="prompt-card">
+          <div class="prompt-card__head">
+            <h3 class="prompt-card__title">Sudo password</h3>
+            <span class="ui-badge" data-tone="neutral">askpass · protected</span>
+          </div>
+          <dl class="ui-fact-list">
+            <dt>Source</dt>
+            <dd><span class="ui-badge" data-tone="info">Server Panel</span> <span>Services</span></dd>
+            <dt>Account</dt>
+            <dd class="mono">deploy@prod-eu-1</dd>
+            <dt>Command</dt>
+            <dd class="mono">systemctl restart nginx.service</dd>
+          </dl>
+
+          <!-- Vault-saved mode -->
+          <div id="sudo-vault-pane" style="display:flex;flex-direction:column;gap:10px">
+            <div class="ui-status-card" data-tone="ok" style="padding:10px 12px">
+              <div class="ui-status-card__body">
+                <p class="ui-status-card__title">Saved sudo password in Vault</p>
+                <p class="ui-status-card__desc"><span class="mono">prod-eu-1 (sudo)</span> — separate from SSH login password. Confirmation required before sending.</p>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;justify-content:space-between;align-items:center">
+              <button class="ui-button" data-size="sm" data-variant="ghost" id="sudo-switch-manual">Enter password manually</button>
+              <div style="display:flex;gap:8px">
+                <button class="ui-button" data-size="sm" data-variant="default">Cancel</button>
+                <button class="ui-button" data-size="sm" data-variant="primary">Confirm &amp; submit</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Manual / Locked Vault mode -->
+          <div id="sudo-manual-pane" style="display:none;flex-direction:column;gap:10px">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 10px;background:var(--color-surface-sunken);border-radius:var(--control-radius-sm);font-size:var(--font-size-xs);color:var(--color-text-dim)">
+              <span>Vault is locked — unlock to use or save a sudo password.</span>
+              <button class="ui-button" data-size="sm" data-variant="ghost">Unlock Vault</button>
+            </div>
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:var(--font-size-xs);color:var(--color-text-muted)">
+              Sudo password (not echoed to terminal or logs)
+              <input class="field-input" type="password" placeholder="Enter sudo password for deploy@prod-eu-1">
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:var(--font-size-xs);color:var(--color-text-dim);opacity:0.55">
+              <input type="checkbox" disabled> Save sudo password to Vault (separate from SSH login)
+            </label>
+            <div style="display:flex;gap:8px;justify-content:flex-end">
+              <button class="ui-button" data-size="sm" data-variant="default">Cancel</button>
+              <button class="ui-button" data-size="sm" data-variant="primary">Submit</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== FRAME 5 ==================== -->
+  <section id="f5" class="frame">
+    <p class="frame-lead">
+      <strong>On-Demand Signed Download (Iteration 3) &amp; Degraded / Error States:</strong>
+      never silently degrade to a blank success table; always name the exact cause, confirm the terminal is unaffected, and offer one clear next step.
+    </p>
+    <div class="split-2">
+      <!-- On-demand install states -->
+      <div>
+        <p class="card-label">On-Demand Component Install (GPL-3.0 Signed Cache)</p>
+        <div class="pill-toggle" style="margin-bottom:8px">
+          <button class="ui-button" data-size="sm" data-install="offer" data-variant="primary">Offer</button>
+          <button class="ui-button" data-size="sm" data-install="progress" data-variant="default">Downloading</button>
+          <button class="ui-button" data-size="sm" data-install="error" data-variant="default">Verify failed</button>
+        </div>
+        <div class="nocx-window" style="height:310px">
+          <div class="sp-header">
+            <span class="sp-header__host">deploy@prod-eu-1</span>
+            <span class="sp-header__sep">·</span>
+            <span style="font-size:var(--font-size-xs)">Services</span>
+            <span class="sp-header__status" id="inst-hdr-status"><span class="ui-status-dot" data-tone="neutral"></span> Not installed</span>
+          </div>
+          <div class="pane-area" style="justify-content:center;padding:16px">
+            <div id="inst-offer" class="ui-empty-state">
+              <p class="ui-empty-state__title">Install Server Panel component</p>
+              <p class="ui-empty-state__desc">Server Panel is distributed as a separate signed GPL-3.0 component (~18 MB). It downloads once, verifies signature and SHA-256, and then works offline from cache. Your SSH secrets stay in nocx.</p>
+              <div class="ui-empty-state__action">
+                <button class="ui-button" data-size="sm" data-variant="primary" id="inst-start">Download and open</button>
+                <button class="ui-button" data-size="sm" data-variant="ghost">Cancel</button>
+              </div>
+            </div>
+            <div id="inst-progress" style="display:none;max-width:380px;margin:0 auto;width:100%">
+              <p style="margin:0 0 8px;font-weight:600;font-size:var(--font-size-sm)">Downloading Server Panel component…</p>
+              <div class="ui-progress-bar"><div class="ui-progress-bar__fill" style="width:68%"></div></div>
+              <p style="margin:8px 0 14px;font-size:var(--font-size-xs);color:var(--color-text-dim)">12.4 / 18.2 MB · Next: verifying signature and SHA-256</p>
+              <button class="ui-button" data-size="sm" data-variant="ghost">Cancel</button>
+            </div>
+            <div id="inst-error" style="display:none">
+              <div class="ui-status-card" data-tone="danger">
+                <div class="ui-status-card__body">
+                  <p class="ui-status-card__title">Component verification failed</p>
+                  <p class="ui-status-card__desc">SHA-256 checksum mismatch for server-panel v0.10.0. Nothing was started and your terminal is unaffected.</p>
+                </div>
+                <div class="ui-status-card__action">
+                  <button class="ui-button" data-size="sm" data-variant="primary">Retry</button>
+                  <button class="ui-button" data-size="sm" data-variant="ghost">Close tab</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Helper missing / Tool missing / SSH dropped -->
+      <div style="display:flex;flex-direction:column;gap:14px">
+        <div>
+          <p class="card-label">Helper Missing (ADR-727g63tr boundary)</p>
+          <div class="ui-status-card" data-band data-tone="warning" style="border:1px solid var(--color-divider);border-left:3px solid var(--color-warning);border-radius:var(--control-radius-md)">
+            <div class="ui-status-card__body">
+              <p class="ui-status-card__title">Remote helper is not connected on prod-eu-1</p>
+              <p class="ui-status-card__desc">Server Panel runs commands and file changes through the nocx helper so secrets never leave nocx. Enable the helper for this host to use Server Panel.</p>
+            </div>
+            <div class="ui-status-card__action">
+              <button class="ui-button" data-size="sm" data-variant="default">Host settings</button>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <p class="card-label">SSH Session Dropped (Auto-Revoked)</p>
+          <div class="ui-status-card" data-band data-tone="danger" style="border:1px solid var(--color-divider);border-left:3px solid var(--color-danger);border-radius:var(--control-radius-md)">
+            <div class="ui-status-card__body">
+              <p class="ui-status-card__title">SSH session to prod-eu-1 ended</p>
+              <p class="ui-status-card__desc">Panel access was automatically revoked and pending operations were cancelled.</p>
+            </div>
+            <div class="ui-status-card__action">
+              <button class="ui-button" data-size="sm" data-variant="primary">Reconnect SSH</button>
+              <button class="ui-button" data-size="sm" data-variant="ghost">Close tab</button>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <p class="card-label">Tool Not Installed on Host (Honest Unavailable State)</p>
+          <div class="nocx-window" style="height:auto">
+            <div class="ui-empty-state" style="padding:18px">
+              <p class="ui-empty-state__title">Docker is not available on prod-eu-1</p>
+              <p class="ui-empty-state__desc">Command <code>docker</code> was not found on PATH for user <code>deploy</code>.</p>
+              <div class="ui-empty-state__action" style="margin-top:12px">
+                <button class="ui-button" data-size="sm" data-variant="default">Retry</button>
+                <button class="ui-button" data-size="sm" data-variant="ghost">Switch module</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script>
+// Frame navigation
+const tabs = [...document.querySelectorAll('.deck-tab')];
+const frames = [...document.querySelectorAll('.frame')];
+function showFrame(id) {
+  tabs.forEach(t => t.setAttribute('aria-selected', String(t.dataset.frame === id)));
+  frames.forEach(f => f.classList.toggle('active', f.id === id));
+}
+tabs.forEach(t => t.addEventListener('click', () => showFrame(t.dataset.frame)));
+document.getElementById('f1-go-customize').addEventListener('click', () => showFrame('f2'));
+
+// Shared module state across Frame 1 & Frame 2
+const ICONS = {
+  services: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>',
+  logs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
+  docker: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>',
+  pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/></svg>'
+};
+
+const DEFAULT_MODULES = () => [
+  { id: 'services', name: 'Services', desc: 'systemd units, status, restart', mode: 'menu' },
+  { id: 'logs', name: 'Logs', desc: 'journald & unit logs', mode: 'menu' },
+  { id: 'docker', name: 'Docker', desc: 'containers, images, compose', mode: 'menu' }
+];
+let modules = [
+  { id: 'services', name: 'Services', desc: 'systemd units, status, restart', mode: 'rail' },
+  { id: 'logs', name: 'Logs', desc: 'journald & unit logs', mode: 'menu' },
+  { id: 'docker', name: 'Docker', desc: 'containers, images, compose', mode: 'hidden' }
+];
+let f1Modules = DEFAULT_MODULES();
+
+function renderF1() {
+  const list = document.getElementById('f1-module-list');
+  const slot = document.getElementById('f1-pinned-slot');
+  list.innerHTML = '';
+  slot.innerHTML = '';
+  f1Modules.forEach(m => {
+    const row = document.createElement('div');
+    row.className = 'server-popover__row';
+    row.innerHTML = `
+      <span style="width:16px;height:16px;color:var(--color-text-muted);flex:none">${ICONS[m.id]}</span>
+      <div class="server-popover__row-main">
+        <div class="server-popover__row-title">${m.name}</div>
+        <div class="server-popover__row-desc">${m.desc}</div>
+      </div>
+      <button class="ui-icon-button" data-size="xs" title="${m.mode === 'rail' ? 'Unpin from rail' : 'Pin to rail'}" aria-label="Pin ${m.name}" style="color:${m.mode === 'rail' ? 'var(--color-accent)' : 'var(--color-text-dim)'}">${ICONS.pin}</button>
+    `;
+    row.querySelector('button').addEventListener('click', (e) => {
+      e.stopPropagation();
+      m.mode = m.mode === 'rail' ? 'menu' : 'rail';
+      renderF1();
+    });
+    row.addEventListener('click', () => showFrame('f3'));
+    list.appendChild(row);
+    if (m.mode === 'rail') {
+      const btn = document.createElement('button');
+      btn.className = 'ui-icon-button';
+      btn.dataset.size = 'lg';
+      btn.title = m.name + ' (pinned)';
+      btn.innerHTML = ICONS[m.id] + '<span class="rail-pin-mark"></span>';
+      btn.addEventListener('click', () => showFrame('f3'));
+      slot.appendChild(btn);
+    }
+  });
+}
+renderF1();
+
+// Frame 1 SSH vs Local toggle
+document.getElementById('f1-ssh-btn').addEventListener('click', () => {
+  document.getElementById('f1-ssh-btn').dataset.variant = 'primary';
+  document.getElementById('f1-local-btn').dataset.variant = 'default';
+  document.getElementById('f1-tab-ssh').classList.add('active');
+  document.getElementById('f1-tab-local').classList.remove('active');
+  document.getElementById('f1-popover-ssh').style.display = 'block';
+  document.getElementById('f1-popover-empty').style.display = 'none';
+  document.getElementById('f1-ctx-text').textContent = 'deploy@prod-eu-1:/var/www/app';
+});
+document.getElementById('f1-local-btn').addEventListener('click', () => {
+  document.getElementById('f1-local-btn').dataset.variant = 'primary';
+  document.getElementById('f1-ssh-btn').dataset.variant = 'default';
+  document.getElementById('f1-tab-local').classList.add('active');
+  document.getElementById('f1-tab-ssh').classList.remove('active');
+  document.getElementById('f1-popover-ssh').style.display = 'none';
+  document.getElementById('f1-popover-empty').style.display = 'block';
+  document.getElementById('f1-ctx-text').textContent = '~/repos/nocx on main';
+});
+
+// Frame 2 Customize Dialog
+function renderF2() {
+  const wrap = document.getElementById('cust-rows');
+  const rail = document.getElementById('f2-live-rail');
+  wrap.innerHTML = '';
+  rail.innerHTML = '';
+  modules.forEach((m, i) => {
+    const row = document.createElement('div');
+    row.className = 'cust-row';
+    row.innerHTML = `
+      <div class="cust-row__order">
+        <button class="ui-icon-button" data-size="xs" ${i === 0 ? 'disabled' : ''} aria-label="Move up">↑</button>
+        <button class="ui-icon-button" data-size="xs" ${i === modules.length - 1 ? 'disabled' : ''} aria-label="Move down">↓</button>
+      </div>
+      <span style="width:18px;height:18px;color:var(--color-text-muted);flex:none">${ICONS[m.id]}</span>
+      <div class="cust-row__info">
+        <div class="cust-row__name">${m.name}</div>
+        <div class="cust-row__desc">${m.desc}</div>
+      </div>
+      <div class="ui-segmented-control" role="radiogroup" aria-label="${m.name} placement">
+        <button class="ui-segmented-control__option" role="radio" aria-checked="${m.mode === 'rail'}" data-m="rail">Rail</button>
+        <button class="ui-segmented-control__option" role="radio" aria-checked="${m.mode === 'menu'}" data-m="menu">Menu</button>
+        <button class="ui-segmented-control__option" role="radio" aria-checked="${m.mode === 'hidden'}" data-m="hidden">Hidden</button>
+      </div>
+    `;
+    const [upBtn, downBtn] = row.querySelectorAll('.cust-row__order button');
+    upBtn.addEventListener('click', () => { [modules[i - 1], modules[i]] = [modules[i], modules[i - 1]]; renderF2(); });
+    downBtn.addEventListener('click', () => { [modules[i + 1], modules[i]] = [modules[i], modules[i + 1]]; renderF2(); });
+    row.querySelectorAll('.ui-segmented-control__option').forEach(opt => {
+      opt.addEventListener('click', () => { m.mode = opt.dataset.m; renderF2(); });
+    });
+    wrap.appendChild(row);
+    if (m.mode === 'rail') {
+      const btn = document.createElement('button');
+      btn.className = 'ui-icon-button';
+      btn.dataset.size = 'lg';
+      btn.title = m.name + ' (pinned)';
+      btn.innerHTML = ICONS[m.id] + '<span class="rail-pin-mark"></span>';
+      rail.appendChild(btn);
+    }
+  });
+}
+renderF2();
+document.getElementById('cust-reset').addEventListener('click', () => { modules = DEFAULT_MODULES(); renderF2(); });
+
+// Frame 3 Revoke / Restore + Narrow toggle
+const f3Revoke = document.getElementById('f3-revoke-btn');
+const f3Restore = document.getElementById('f3-restore-btn');
+function setRevoked(revoked) {
+  document.getElementById('f3-revoked-band').style.display = revoked ? 'flex' : 'none';
+  document.getElementById('f3-revoked-body').style.display = revoked ? 'flex' : 'none';
+  document.getElementById('f3-iframe').style.display = revoked ? 'none' : 'flex';
+  document.getElementById('f3-dot').dataset.tone = revoked ? 'neutral' : 'ok';
+  document.getElementById('f3-status-text').textContent = revoked ? 'Access revoked' : 'Connected · via nocx';
+  f3Revoke.disabled = revoked;
+}
+f3Revoke.addEventListener('click', () => setRevoked(true));
+f3Restore.addEventListener('click', () => setRevoked(false));
+document.getElementById('f3-wide-btn').addEventListener('click', () => {
+  document.getElementById('f3-window').classList.remove('nocx-window--narrow');
+  document.getElementById('f3-wide-btn').dataset.variant = 'primary';
+  document.getElementById('f3-narrow-btn').dataset.variant = 'default';
+});
+document.getElementById('f3-narrow-btn').addEventListener('click', () => {
+  document.getElementById('f3-window').classList.add('nocx-window--narrow');
+  document.getElementById('f3-narrow-btn').dataset.variant = 'primary';
+  document.getElementById('f3-wide-btn').dataset.variant = 'default';
+});
+
+// Frame 4 sudo toggle
+function setSudoMode(mode) {
+  document.getElementById('sudo-vault-pane').style.display = mode === 'vault' ? 'flex' : 'none';
+  document.getElementById('sudo-manual-pane').style.display = mode === 'manual' ? 'flex' : 'none';
+  document.getElementById('sudo-vault-btn').dataset.variant = mode === 'vault' ? 'primary' : 'default';
+  document.getElementById('sudo-manual-btn').dataset.variant = mode === 'manual' ? 'primary' : 'default';
+}
+document.getElementById('sudo-vault-btn').addEventListener('click', () => setSudoMode('vault'));
+document.getElementById('sudo-manual-btn').addEventListener('click', () => setSudoMode('manual'));
+document.getElementById('sudo-switch-manual').addEventListener('click', () => setSudoMode('manual'));
+
+// Frame 5 install state toggle
+function setInstallState(st) {
+  ['offer', 'progress', 'error'].forEach(k => {
+    document.getElementById('inst-' + k).style.display = k === st ? (k === 'offer' ? 'flex' : 'block') : 'none';
+    const b = document.querySelector(`[data-install="${k}"]`);
+    b.dataset.variant = k === st ? 'primary' : 'default';
+  });
+  const hdr = document.getElementById('inst-hdr-status');
+  if (st === 'offer') hdr.innerHTML = '<span class="ui-status-dot" data-tone="neutral"></span> Not installed';
+  if (st === 'progress') hdr.innerHTML = '<span class="ui-status-dot" data-tone="warning"></span> Installing…';
+  if (st === 'error') hdr.innerHTML = '<span class="ui-status-dot" data-tone="error"></span> Install failed';
+}
+document.querySelectorAll('[data-install]').forEach(b => b.addEventListener('click', () => setInstallState(b.dataset.install)));
+document.getElementById('inst-start').addEventListener('click', () => setInstallState('progress'));
+</script>
+</body>
+</html>

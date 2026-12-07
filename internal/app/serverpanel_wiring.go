@@ -133,10 +133,11 @@ func panelConfig(far *farhelper.Registry, local *localHelperOpener) serverpanel.
 }
 
 func davishBinary() string {
-	if explicit := os.Getenv("NOCX_DAVISH_BIN"); explicit != "" {
-		return explicit
+	binary := os.Getenv("NOCX_DAVISH_BIN")
+	if binary == "" {
+		binary = "davish"
 	}
-	found, err := exec.LookPath("davish")
+	found, err := exec.LookPath(binary)
 	if err != nil {
 		return ""
 	}

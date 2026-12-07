@@ -61,7 +61,7 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     // machine a person names lives one hover away.
     await expect(header).toContainText(`Services · ${sshd.host}`)
     await expect(header).toHaveAttribute('title', new RegExp(`${sshd.user}@`))
-    await expect(panel).toContainText('Applet not installed')
+    await expect(panel).toContainText('davish not installed')
     await panel.getByRole('button', { name: 'Terminal' }).click()
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
       'data-pane-id',

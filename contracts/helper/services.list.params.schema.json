@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/helper/services.list.params.schema.json",
+  "title": "HelperServicesListParams",
+  "description": "Params for the helper services service's list op. Empty on purpose: the tool, its fixed arguments and its bound are the helper's, and a caller that could choose them could make the helper run a command it did not choose (D3).",
+  "type": ["object", "null"],
+  "additionalProperties": false,
+  "required": [],
+  "properties": {}
+}

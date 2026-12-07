@@ -525,7 +525,12 @@ import "strconv"
 // Version 42 adds the local helper's typed system SSH launch to spawn.
 // Version 43 allows a helper to withdraw a pending reverse request.
 // Version 44 adds host-owned sudo tickets and their reverse requests.
-const Version = "44"
+// Version 45 adds the `services` service: one listing of the host's units, for
+// the Services panel (ALX-3108). A 44-helper answers `unknown_service`, and
+// that is the sentence a coordinator already reads as "this machine's helper is
+// older than this app" — the panel then says the helper is required instead of
+// drawing an empty list.
+const Version = "45"
 
 // FirstLegacyUpdateVersion is v0.8.1’s protocol, the oldest supported by upgrade cleanup.
 const FirstLegacyUpdateVersion = 25

@@ -75,14 +75,20 @@ nightly after `v0.8.1` stamps `0.9.0`, and after `v0.9.0` is promoted it stamps
 outright: `v0-9-1` is `0.9.1` for every nightly of the milestone, and there the
 tags are a guard rather than a source — a reachable stable release at or above
 the named patch (`v0.9.1`, `v0.9.2`, `v0.10.0`, `v1.0.0` while `v0-9-1` is
-open) fails the plan closed, because the milestone has already shipped, or is
-older than a release that did, and its number can never be promoted again.
-Nightly tags are excluded and `git describe` is not used. The nightly fails
-rather than guessing when the open milestone is missing, unreadable, or not
-registered in `milestoneLabels`; when a reachable tag is neither a dated nightly
-nor a stable `vX.Y.Z`; when a reachable stable release is newer than the open
-milestone (or, for a patch milestone, at or above its target); or when a version
-number is too large for a double to represent exactly. The plan also reads the
+open) means the milestone has already shipped, or is older than a release that
+did, and its number can never be promoted again.
+Nightly tags are excluded and `git describe` is not used. Two states mean there
+is no future release to name and make the plan publish nothing (`moved: false`,
+with the reason in the plan log) rather than fail the schedule: no open
+milestone at all, and an open patch milestone whose own release is already
+published. A promotion and the opening of the next milestone are two acts, so
+the window between them belongs to the release process, not to a broken tree
+([ADR-xb6w0sjt](../decisions/xb6w0sjt-a-nightly-with-no-future-release-publishes-nothing.md)).
+The nightly still fails rather than guessing when the open milestone is
+unreadable or not registered in `milestoneLabels`; when a reachable tag is
+neither a dated nightly nor a stable `vX.Y.Z`; when a reachable stable release
+is newer than the open milestone; or when a version number is too large for a
+double to represent exactly. The plan also reads the
 last published nightly's `version` from its
 signed `nightly.json` and refuses a build below it, so moving `currentMilestone`
 back after a release cannot publish the channel backwards. One function owns the

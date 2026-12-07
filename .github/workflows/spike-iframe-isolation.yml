@@ -9,11 +9,11 @@ name: spike-iframe-isolation
 on:
   # A `workflow_dispatch`-only workflow is dispatchable from the default branch
   # alone, and this spike never lands on `main`. So the same job also runs on a
-  # push that touches the stand, and the matrix measures both parent shapes in
-  # the two framebusting settings — four jobs, one artifact each. The first
-  # macOS attempt lost evidence twice over: a refused `frame-ancestors` reports
-  # nothing, and a framebusting probe that is accepted navigates the parent away
-  # before it settles. Only the pair of runs can tell those apart.
+  # push that touches the stand, and the matrix below measures the five cells
+  # the report needs — one artifact each. One run per parent shape was not
+  # enough: a frame refused by `frame-ancestors` reports nothing, and a
+  # framebusting probe the engine accepts navigates the parent away before it
+  # settles.
   push:
     branches: [agent/agent/alx-3085, spike/iframe-isolation-run]
     paths:
@@ -30,19 +30,43 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      # Five cells, written out rather than a cross-product, because each one
+      # answers a different question and three of them need a different frame
+      # set. `slug` names the artifact.
+      #
+      #   wails            the packaged shape, nothing that ends the run
+      #   wails-framebust  the same shape with the top-navigation probe on
+      #   http             the dev-server shape, nothing that ends the run
+      #   http-open        the dev-server shape with the probe on: here the
+      #                    engine itself allows it, so the parent dies and only
+      #                    the `/leave` hit witnesses it
+      #   http-sandbox-same-origin
+      #                    the dev-server shape, top-navigation probe on, only
+      #                    the sandboxed frame framed — the one cell that
+      #                    measures `sandbox` holding `top.location` against an
+      #                    engine that would otherwise allow it
       matrix:
-        mode: [wails, http]
-        framebust: ['true', 'false']
-        # One extra cell: in the dev-server shape the engine itself allows
-        # framebusting, so a whole-matrix run ends when the first unsandboxed
-        # frame navigates the parent away and no sandboxed frame is ever asked.
-        # Framing only the sandboxed pair is what answers "does `sandbox` hold
-        # `top.location` here too".
         include:
+          - mode: wails
+            framebust: 'true'
+            only: ''
+            slug: -framebust
+          - mode: wails
+            framebust: 'false'
+            only: ''
+            slug: ''
+          - mode: http
+            framebust: 'false'
+            only: ''
+            slug: ''
           - mode: http
             framebust: 'true'
-            only: 'sandbox-same-origin,sandbox-null-origin'
-            slug: -sandboxed-only
+            only: ''
+            slug: -open
+          - mode: http
+            framebust: 'true'
+            only: sandbox-same-origin,sandbox-null-origin
+            slug: -sandbox-same-origin
     steps:
       - uses: actions/checkout@v7
 
@@ -59,15 +83,15 @@ jobs:
           set -o pipefail
           "$RUNNER_TEMP/stand" -mode="${{ matrix.mode }}" \
             -framebust="${{ matrix.framebust }}" -only="${{ matrix.only }}" -timeout=120s \
-            -out="$RUNNER_TEMP/report-macos-${{ matrix.mode }}-${{ matrix.framebust }}${{ matrix.slug }}.json" \
-            | tee "$RUNNER_TEMP/stdout-${{ matrix.mode }}-${{ matrix.framebust }}${{ matrix.slug }}.json"
+            -out="$RUNNER_TEMP/report-macos-${{ matrix.mode }}${{ matrix.slug }}.json" \
+            | tee "$RUNNER_TEMP/stdout-macos-${{ matrix.mode }}${{ matrix.slug }}.json"
 
       - name: Upload the report
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: macos-report-${{ matrix.mode }}-framebust-${{ matrix.framebust }}${{ matrix.slug }}
+          name: macos-report-${{ matrix.mode }}${{ matrix.slug }}
           path: |
-            ${{ runner.temp }}/report-macos-${{ matrix.mode }}-${{ matrix.framebust }}${{ matrix.slug }}.json
-            ${{ runner.temp }}/stdout-${{ matrix.mode }}-${{ matrix.framebust }}${{ matrix.slug }}.json
+            ${{ runner.temp }}/report-macos-${{ matrix.mode }}${{ matrix.slug }}.json
+            ${{ runner.temp }}/stdout-macos-${{ matrix.mode }}${{ matrix.slug }}.json
           if-no-files-found: warn

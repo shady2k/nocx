@@ -229,6 +229,7 @@ func (l *Launcher) start(ctx context.Context, paneID string) (*frame, string, er
 	}
 	// The directory is 0700 and the socket is 0600 BEFORE the child exists: a
 	// child that could create the socket would own its mode too.
+	//nolint:gosec // G302: a directory carrying the socket must be traversable by its owner; 0700 is davish's documented mode.
 	if chmodErr := os.Chmod(dir, 0o700); chmodErr != nil {
 		_ = os.RemoveAll(dir)
 		return nil, "", errors.New("serverpanel: the frame's directory is not private")
@@ -246,7 +247,7 @@ func (l *Launcher) start(ctx context.Context, paneID string) (*frame, string, er
 	}
 
 	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
+	if _, readErr := rand.Read(raw); readErr != nil {
 		_ = ln.Close()
 		_ = os.RemoveAll(dir)
 		return nil, "", errors.New("serverpanel: the launch token could not be drawn")

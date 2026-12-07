@@ -279,27 +279,34 @@ func TestTheBridgeSpeaksHelloThenTheFixedCommand(t *testing.T) {
 	if err := enc.Encode(map[string]any{"op": "hello", "version": 2, "token": token}); err != nil {
 		t.Fatalf("send hello: %v", err)
 	}
-	var helloReply map[string]any
+	var helloReply struct {
+		Op      string `json:"op"`
+		Version int    `json:"version"`
+	}
 	if err := dec.Decode(&helloReply); err != nil {
 		t.Fatalf("read hello reply: %v", err)
 	}
-	if helloReply["op"] != "hello" || helloReply["version"].(float64) != 2 {
-		t.Fatalf("the bridge answered %v, want hello v2", helloReply)
+	if helloReply.Op != "hello" || helloReply.Version != 2 {
+		t.Fatalf("the bridge answered %+v, want hello v2", helloReply)
 	}
 
 	if err := enc.Encode(map[string]any{"op": "services.list", "format": "json"}); err != nil {
 		t.Fatalf("send list: %v", err)
 	}
-	var reply serverpanel.BridgeAnswer
-	var wire map[string]any
+	type listWire struct {
+		Op     string `json:"op"`
+		Status string `json:"status"`
+		Exit   int    `json:"exit"`
+		Stdout string `json:"stdout"`
+	}
+	var wire listWire
 	if err := dec.Decode(&wire); err != nil {
 		t.Fatalf("read list reply: %v", err)
 	}
-	if wire["op"] != "services.list" || wire["status"] != "ok" {
-		t.Fatalf("the bridge answered %v", wire)
+	if wire.Op != "services.list" || wire.Status != "ok" {
+		t.Fatalf("the bridge answered %+v", wire)
 	}
-	reply.Exit = int(wire["exit"].(float64))
-	reply.Stdout, _ = wire["stdout"].(string)
+	reply := serverpanel.BridgeAnswer{Exit: wire.Exit, Stdout: wire.Stdout}
 	if reply.Exit != 0 || !strings.Contains(reply.Stdout, "sshd.service") {
 		t.Fatalf("the reply lost the command's answer: %v", wire)
 	}

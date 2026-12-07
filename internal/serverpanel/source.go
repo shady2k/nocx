@@ -14,11 +14,7 @@
 
 package serverpanel
 
-import (
-	"context"
-
-	"github.com/shady2k/nocx/internal/log"
-)
+import "context"
 
 // The reasons the panel gives instead of an empty frame. The spike's rule is
 // the product rule: a panel that cannot show anything says WHICH thing is
@@ -82,14 +78,4 @@ func (s *Source) Close() error {
 		return nil
 	}
 	return s.launcher.Close()
-}
-
-// logBridgeFailure is the one line the launcher writes when a frame did not
-// start. It exists so the reason a person sees and the reason the log carries
-// are the same verdict, not two.
-func logBridgeFailure(ctx context.Context, err error) {
-	if err == nil {
-		return
-	}
-	log.From(ctx).Warn("server panel: the frame did not start", "error", err.Error())
 }

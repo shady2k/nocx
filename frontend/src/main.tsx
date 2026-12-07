@@ -158,6 +158,7 @@ import { NotesClient } from './notes/notes-client'
 import { NotesStore } from './notes/notes-store'
 import { createNotesView } from './notes/notes-view'
 import { ServerRail } from './server/server-rail'
+import { ServerPanelContent, SURFACE_SERVER_PANEL, serverPanelKey } from './server/server-panel'
 import type { RailModule } from './generated/uistate'
 import { registerNotesSurface, openNote, createAndOpenNote } from './notes'
 import { isNoteChord } from './notes/chord'
@@ -1739,6 +1740,22 @@ function main(): void {
             return origin.machine ?? origin.host ?? null
           }}
           onOpenConnections={() => openSettingsPane().openPage('connections')}
+          onOpenModule={(moduleId) => {
+            const target = tm.serverPanelTarget()
+            if (!target) return
+            tm.openPane(
+              new ServerPanelContent(target.endpoint, moduleId, () =>
+                tm.returnToPane(target.paneId),
+              ),
+              {
+                surfaceType: SURFACE_SERVER_PANEL,
+                singletonKey: serverPanelKey(target.endpoint, moduleId),
+                restoreDescriptor: null,
+                supportsAttention: false,
+                defaultTitle: 'Services',
+              },
+            )
+          }}
         />
       ),
     )

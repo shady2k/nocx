@@ -1,0 +1,11 @@
+.server-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.server-panel__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}

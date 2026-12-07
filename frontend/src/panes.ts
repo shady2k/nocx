@@ -3489,6 +3489,20 @@ export class PaneManager {
    *  content answers from the binding it was opened with). Null when the
    *  active pane has no origin or its content does not implement the
    *  capability. */
+  /** The server-owned endpoint of the active SSH pane, and its return target. */
+  serverPanelTarget(): { endpoint: string; paneId: number } | null {
+    const pane = this.activePane
+    if (!pane) return null
+    const row = this.layout.panes().find((item) => item.id === pane.wireId)
+    if (row?.kind !== 'ssh' || !row.endpoint) return null
+    return { endpoint: row.endpoint, paneId: pane.id }
+  }
+
+  returnToPane(paneId: number): void {
+    const pane = this.panes.find((item) => item.id === paneId)
+    if (pane) void this.activate(pane)
+  }
+
   activeOrigin(): ActiveOrigin | null {
     const pane = this.activePane
     const origin = pane?.content.activeOrigin?.()

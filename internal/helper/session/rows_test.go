@@ -107,6 +107,7 @@ func (s *rowsSink) SendOutputStartRow(f proto.OutputStartRowFrame) error {
 
 func (s *rowsSink) SendIntervalEnd(f proto.IntervalEndFrame) error {
 	s.mu.Lock()
+	s.events = append(s.events, "end")
 	s.ends = append(s.ends, f)
 	s.mu.Unlock()
 	s.signal()
@@ -115,6 +116,7 @@ func (s *rowsSink) SendIntervalEnd(f proto.IntervalEndFrame) error {
 
 func (s *rowsSink) SendClearBoundary(f proto.ClearBoundaryFrame) error {
 	s.mu.Lock()
+	s.events = append(s.events, "clear")
 	s.clears = append(s.clears, f)
 	s.mu.Unlock()
 	s.signal()
@@ -173,7 +175,7 @@ func rowsBridgeSession(t *testing.T, cols, rows int) (*hostSession, *sessionrunt
 // rowsAttachReader uses the session's real attachment path for a reader
 // returning to the rows pump. Tests that mutate subs directly bypass the
 // resend obligation production attach establishes for unconfirmed output.
-func rowsAttachReader(t *testing.T, hs *hostSession, id proto.SubscriberID, sink *rowsSink) {
+func rowsAttachReader(t *testing.T, hs *hostSession, id proto.SubscriberID, sink Sink) {
 	t.Helper()
 	hs.mu.Lock()
 	if hs.attachments == nil {

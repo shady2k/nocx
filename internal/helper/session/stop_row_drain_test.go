@@ -88,6 +88,32 @@ func stopBounded(t *testing.T, hs *hostSession) {
 	}
 }
 
+func TestDrainArmedAfterAnEmptyDequeueWaitsForTheFinalRow(t *testing.T) {
+	gate := blockFirstRows(t, newRowsSink())
+	hs := newBridgeOnlySession(t, gate)
+	if _, ok := hs.dequeueRowEmission(); ok {
+		t.Fatal("fixture already has a queued emission")
+	}
+	rows := []emulator.Row{textRow("final hand-off")}
+	(&rowBridge{hs}).OutputRows(0, rows, 0)
+	drained := hs.requestRowsDrain()
+	// Resume the idle pump at its old empty observation AFTER the runtime's
+	// final hand-off and stop's drain request. A stale signal here would
+	// let stop tear down the subscriber during the final write.
+	hs.signalRowsDrainedIfWaiting()
+	go hs.serveRows()
+	t.Cleanup(func() { close(hs.rowsDone) })
+	<-gate.entered
+	select {
+	case <-drained:
+		t.Fatal("drain completed before the final send returned")
+	default:
+	}
+	gate.release()
+	<-drained
+	assertOrderedRowPayloads(t, gate.rowFrames(), 0, rows)
+}
+
 // A fence sighted with nobody ever authenticating it only HOLDS the rows it
 // matches (ADR-0024 decision 1) — ten lines printed, then twenty more force
 // seven of the first ten off the screen while the sighting's window still

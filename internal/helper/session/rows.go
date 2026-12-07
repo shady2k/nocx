@@ -4,8 +4,8 @@ package session
 // block output. The runtime hands departed rows to its RowStream the moment
 // they leave the screen, under its own lock. The shared row byte pool accounts
 // the wire FIFO, the retained resend window, closing emissions and dropped
-// end records; simultaneous owners of the same copy spend the bytes twice.
-// This bridge never blocks the ingest that produced a hand-off.
+// end records. The FIFO, preparation worker and replay share charged batches.
+// This bridge never waits for preparation or delivery.
 //
 // The queue is a plain FIFO guarded by a mutex rather than a channel — an
 // append never blocks, so the runtime's lock is never held waiting on a slow
@@ -85,29 +85,26 @@ type rowEmission struct {
 	anchor        *proto.OutputStartScreenAnchor
 	closingAnchor *proto.OutputStartScreenAnchor
 	lost          uint64
-	rows          []emulator.Row
+	rows          []sessionruntime.CompactRow
+	hold          *batchHold
 	closing       []emulator.Row
 	// noFence is an end marker's settledWithoutFence (nocx-2v80t.3.29).
 	noFence bool
 	// incomplete makes this emission the buffer's one overflow marker
 	// (nocx-2v80t.3.36).
 	incomplete bool
-	// bytes is the unique row data plus emission overhead, fixed at enqueue.
+	// bytes is the FIFO's own charge; the shared row slots are charged once to hold.
 	bytes int64
 }
 
-// emissionBytes estimates the unique heap retained by one emission: its rows,
-// cell by cell as the emulator hands them over, plus fixed overhead.
+// emissionBytes counts storage owned by the FIFO record, not the data rows
+// shared with the preparation worker and resend window.
 func emissionBytes(em rowEmission) int64 {
 	const emissionOverhead = int64(unsafe.Sizeof(rowEmission{}))
 	n := emissionOverhead
-	for _, rows := range [2][]emulator.Row{em.rows, em.closing} {
-		for _, r := range rows {
-			n += int64(unsafe.Sizeof(r)) + int64(len(r.Cells))*int64(unsafe.Sizeof(emulator.Cell{}))
-			for _, c := range r.Cells {
-				n += int64(len(c.Grapheme))
-			}
-		}
+	n += int64(cap(em.closing)) * int64(unsafe.Sizeof(emulator.Row{}))
+	for _, r := range em.closing {
+		n += sessionruntime.RawRowBytes(r)
 	}
 	for _, anchor := range [2]*proto.OutputStartScreenAnchor{em.anchor, em.closingAnchor} {
 		if anchor != nil {
@@ -117,23 +114,12 @@ func emissionBytes(em rowEmission) int64 {
 	return n
 }
 
-// fifoEmissionBytes counts only storage unique to the FIFO. A row batch is
-// also retained for resend, and both structures reference the same row slices;
-// charge the cell data once to the resend window, not again to the FIFO.
-func fifoEmissionBytes(em rowEmission) int64 {
-	if !em.end && !em.clear && !em.incomplete && len(em.rows) > 0 {
-		return int64(unsafe.Sizeof(rowEmission{}))
-	}
-	return em.bytes
-}
-
-// retainedRowSpan owns the original cells at their absolute departure indices.
-// The wire FIFO references the same backing rows until delivery, so its pool
-// charge covers only the separate emission record.
+// A span indexes the shared slots at their original departure positions.
+// An ACK changes only this view, never an in-flight sender's or replay's.
 type retainedRowSpan struct {
-	from  uint64
-	rows  []emulator.Row
-	bytes int64
+	from uint64
+	rows []sessionruntime.CompactRow
+	hold *batchHold
 }
 
 // rowBridge is the session's sessionruntime.RowStream. All three methods are
@@ -142,7 +128,7 @@ type retainedRowSpan struct {
 type rowBridge struct{ hs *hostSession }
 
 func (b *rowBridge) OutputRows(from uint64, rows []emulator.Row, lost uint64) {
-	b.hs.enqueueRowEmission(rowEmission{from: from, lost: lost, rows: rows})
+	b.hs.enqueueRowEmission(rowEmission{from: from, lost: lost}, rows)
 }
 
 func (b *rowBridge) IntervalEnd(nonce sessionruntime.FenceNonce, endRow uint64, closing []emulator.Row, settledWithoutFence bool) {
@@ -153,7 +139,7 @@ func (b *rowBridge) IntervalEndWithAnchor(nonce sessionruntime.FenceNonce, endRo
 	b.hs.enqueueRowEmission(rowEmission{
 		end: true, nonce: nonce, from: endRow, closing: closing,
 		closingAnchor: screenAnchorDTO(anchor), noFence: settledWithoutFence,
-	})
+	}, nil)
 }
 
 // ClearBoundary hands off one sighted erase-saved-lines (nocx-2v80t.3.17), on
@@ -161,7 +147,7 @@ func (b *rowBridge) IntervalEndWithAnchor(nonce sessionruntime.FenceNonce, endRo
 // in the position it occurred and can never be attributed to the wrong side
 // of a row.
 func (b *rowBridge) ClearBoundary() {
-	b.hs.enqueueRowEmission(rowEmission{clear: true})
+	b.hs.enqueueRowEmission(rowEmission{clear: true}, nil)
 }
 
 func (b *rowBridge) OutputStartRow(from uint64) {
@@ -206,17 +192,17 @@ func (b *rowBridge) outputStartRow(from uint64, anchor *proto.OutputStartScreenA
 	b.hs.outputStartSequence++
 	sequence := b.hs.outputStartSequence
 	b.hs.rowMu.Unlock()
-	b.hs.enqueueRowEmission(rowEmission{outputStart: true, from: from, anchor: anchor, markSequence: sequence})
+	b.hs.enqueueRowEmission(rowEmission{outputStart: true, from: from, anchor: anchor, markSequence: sequence}, nil)
 }
 
 // enqueueRowEmission appends one emission to the FIFO if the buffer can hold
 // it, and otherwise ends the block in flight incomplete (the header's rule).
 // Nothing here blocks: an append and a byte count, under rowMu.
-func (s *hostSession) enqueueRowEmission(em rowEmission) {
+func (s *hostSession) enqueueRowEmission(em rowEmission, departed []emulator.Row) {
 	s.rowMu.Lock()
 	batch := !em.end && !em.clear && !em.outputStart
 	if batch {
-		s.rowStreamNext = em.from + uint64(len(em.rows)) // #nosec G115 -- len is never negative
+		s.rowStreamNext = em.from + uint64(len(departed)) // #nosec G115 -- len is never negative
 	}
 	switch s.rowState {
 	case rowsDropping:
@@ -236,8 +222,22 @@ func (s *hostSession) enqueueRowEmission(em rowEmission) {
 	if s.rowPool.limit != budget {
 		s.rowPool.configure(budget)
 	}
-	retainedBytes := int64(0)
-	if !s.rowPool.charge(rowOwnerFIFO, fifoEmissionBytes(em)) {
+	fits := s.rowPool.charge(rowOwnerFIFO, em.bytes)
+	if fits && len(departed) > 0 {
+		bytes := retainedBatchBytes(departed)
+		fits = s.rowPool.charge(rowOwnerResend, bytes)
+		if fits {
+			// Only admitted rows need slots. This transfers the owned cell
+			// slices; neither canonical projection nor JSON runs on ingest.
+			em.rows = sessionruntime.RawRows(departed)
+			em.hold = &batchHold{refs: 3, bytes: bytes, pending: em.rows}
+			s.resendWindow = append(s.resendWindow, retainedRowSpan{from: em.from, rows: em.rows, hold: em.hold})
+			s.schedulePackingLocked(em.hold)
+		} else {
+			s.rowPool.release(rowOwnerFIFO, em.bytes)
+		}
+	}
+	if !fits {
 		// The first row this buffer does not record: the dropped batch's own
 		// first, or where the stream stood when a marker would not fit.
 		from := s.rowStreamNext
@@ -264,37 +264,12 @@ func (s *hostSession) enqueueRowEmission(em rowEmission) {
 		s.wakeRows()
 		return
 	}
-	if batch && len(em.rows) != 0 {
-		retainedBytes = emissionBytes(rowEmission{rows: em.rows})
-		if !s.rowPool.charge(rowOwnerResend, retainedBytes) {
-			s.rowPool.release(rowOwnerFIFO, fifoEmissionBytes(em))
-			from := em.from
-			marker := rowEmission{incomplete: true, from: from}
-			marker.bytes = emissionBytes(marker)
-			if !s.rowPool.charge(rowOwnerOverflowMarker, marker.bytes) {
-				s.rowMu.Unlock()
-				panic("row byte pool could not fit its reserved incomplete marker")
-			}
-			s.rowQueue = append(s.rowQueue, marker)
-			s.rowQueuedBytes += marker.bytes
-			s.rowState = rowsDropping
-			s.rowMu.Unlock()
-			s.rowsIncomplete.Add(1)
-			s.rowBufferOverflows.Add(1)
-			s.log.Warn("session row buffer overflowed: resend window exhausted; the block in flight ends incomplete",
-				"session", s.id.Session, "fromRow", from, "bufferBytes", budget,
-				"overflowsTotal", s.rowBufferOverflows.Load())
-			s.wakeRows()
-			return
-		}
-		s.resendWindow = append(s.resendWindow, retainedRowSpan{from: em.from, rows: em.rows, bytes: retainedBytes})
-	}
 	if em.end && s.rowState == rowsAwaitingBoundary {
 		// The next command starts after this end, with the stream healthy.
 		s.rowState = rowsRecording
 	}
 	s.rowQueue = append(s.rowQueue, em)
-	s.rowQueuedBytes += fifoEmissionBytes(em)
+	s.rowQueuedBytes += em.bytes
 	s.rowMu.Unlock()
 	s.wakeRows()
 }
@@ -336,14 +311,16 @@ func (s *hostSession) requestRowsDrain() <-chan struct{} {
 	return done
 }
 
-// signalRowsDrainedIfWaiting fires a pending drain request the instant the
-// pump discovers its queue is empty with nothing owed — called from exactly
-// one place in serveRows's loop, the place both are already known to be
-// true, never guessed at. One-shot: cleared the moment it fires, so the
-// ordinary, recurring "nothing to do right now" moment that has nothing to
-// do with shutdown signals nothing.
+// The pump has found no work, but its empty observation may predate the
+// final runtime hand-off and the drain request that follows it. Take the
+// request only if the FIFO is STILL empty. Otherwise the pending wake leads
+// the pump back to the final emission, then here again after its delivery.
 func (s *hostSession) signalRowsDrainedIfWaiting() {
 	s.rowMu.Lock()
+	if len(s.rowQueue) != 0 {
+		s.rowMu.Unlock()
+		return
+	}
 	done := s.rowsDrainDone
 	s.rowsDrainDone = nil
 	s.rowMu.Unlock()
@@ -416,15 +393,7 @@ func (s *hostSession) abandonRowsDrain() {
 		if !ok {
 			break
 		}
-		owner := rowOwnerFIFO
-		if em.incomplete {
-			owner = rowOwnerOverflowMarker
-		}
-		bytes := fifoEmissionBytes(em)
-		if em.incomplete {
-			bytes = em.bytes
-		}
-		s.rowPool.release(owner, bytes)
+		s.releaseRowEmissionLocked(em)
 		if em.incomplete {
 			s.log.Warn("session row pump: a queued incomplete marker was never delivered at shutdown; its loss was already counted",
 				"session", s.id.Session, "fromRow", em.from)
@@ -457,21 +426,34 @@ func (s *hostSession) abandonRowsDrain() {
 // Every send is registered for its duration (beginRowSend/endRowSend),
 // whichever branch runs it: the sweep that ends an overdue drain by fiat
 // must be able to name and count the one send it can no longer wait for.
-func (s *hostSession) deliverForPump(em rowEmission) (delivered, gaveUp bool) {
+func (s *hostSession) deliverForPump(em rowEmission, subs []*subscriber) (delivered, gaveUp bool) {
 	if !s.drainRequested() {
 		s.beginRowSend(em)
-		ok := s.deliverRowEmission(em)
+		ok := s.deliverRowEmission(em, subs)
 		s.endRowSend()
 		return ok, false
 	}
 	s.beginRowSend(em)
 	defer s.endRowSend()
-	done := make(chan bool, 1)
-	go func() { done <- s.deliverRowEmission(em) }()
+	// If the deadline wins, the sender still owns the FIFO record (which
+	// may itself hold a closing screen) and the shared batch until the
+	// sink actually returns. An ACK cannot release either one early.
+	done := make(chan bool)
+	abandoned := make(chan struct{})
+	go func() {
+		ok := s.deliverRowEmission(em, subs)
+		select {
+		case done <- ok:
+		case <-abandoned:
+			s.releaseRowEmission(em)
+		}
+	}()
 	select {
 	case ok := <-done:
 		return ok, false
 	case <-time.After(stopGrace):
+		s.latchDrainAbandoned()
+		close(abandoned)
 		s.log.Warn("session row pump: a delivery at shutdown did not return within the grace period; abandoning it",
 			"session", s.id.Session, "incomplete", em.incomplete, "end", em.end)
 		return false, true
@@ -495,6 +477,7 @@ func (s *hostSession) beginRowSend(em rowEmission) {
 func (s *hostSession) endRowSend() {
 	s.rowMu.Lock()
 	s.rowSending = false
+	s.rowInFlight = rowEmission{}
 	s.rowMu.Unlock()
 }
 
@@ -533,16 +516,17 @@ func (s *hostSession) countRowLossOnce(em rowEmission) {
 // releaseRowEmission ends the FIFO/in-flight owner's charge after delivery.
 func (s *hostSession) releaseRowEmission(em rowEmission) {
 	s.rowMu.Lock()
+	defer s.rowMu.Unlock()
+	s.releaseRowEmissionLocked(em)
+}
+
+func (s *hostSession) releaseRowEmissionLocked(em rowEmission) {
 	owner := rowOwnerFIFO
 	if em.incomplete {
 		owner = rowOwnerOverflowMarker
 	}
-	bytes := fifoEmissionBytes(em)
-	if em.incomplete {
-		bytes = em.bytes
-	}
-	s.rowPool.release(owner, bytes)
-	s.rowMu.Unlock()
+	s.rowPool.release(owner, em.bytes)
+	s.dropBatchLocked(em.hold)
 }
 
 // dequeueRowEmission pops the FIFO's head, or answers false with nothing
@@ -565,13 +549,48 @@ func (s *hostSession) dequeueRowEmissionLocked() (rowEmission, bool) {
 	em := s.rowQueue[0]
 	s.rowQueue[0] = rowEmission{}
 	s.rowQueue = s.rowQueue[1:]
-	s.rowQueuedBytes -= fifoEmissionBytes(em)
+	s.rowQueuedBytes -= em.bytes
 	// The charge follows the emission while it is in flight; releasing here
 	// would open capacity while deliverRowEmission still holds its rows.
 	if em.incomplete {
 		s.rowState = rowsAwaitingBoundary
 	}
 	return em, true
+}
+
+type rowPumpWork struct {
+	emission rowEmission
+	subs     []*subscriber
+	replay   bool
+}
+
+// Choose replay or live delivery AND its readers in one attachment epoch.
+// In particular, a queued clear or closing screen has no equivalent in the
+// retained window: leave it in the FIFO until a newly bound reader has its
+// prefix, rather than popping it and trying to reconstruct it on a retry.
+func (s *hostSession) nextRowWork() (rowPumpWork, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rowMu.Lock()
+	needsPrefix := len(s.subs) > 0 && s.resendDue
+	replay := needsPrefix && s.rowsDrainDone == nil && !s.rowDrainAbandoned
+	if replay {
+		s.resendDue = false
+	}
+	s.rowMu.Unlock()
+	if replay {
+		return rowPumpWork{subs: s.subscribersLocked(), replay: true}, true
+	}
+	em, ok := s.dequeueRowEmission()
+	if !ok {
+		return rowPumpWork{}, false
+	}
+	if needsPrefix && !em.incomplete {
+		// Shutdown skips replay. Account the undeliverable item in the
+		// ordinary drain path; never send a suffix ahead of its prefix.
+		return rowPumpWork{emission: em}, true
+	}
+	return rowPumpWork{emission: em, subs: s.subscribersLocked()}, true
 }
 
 // serveRows is the bridge's one pump. It writes each emission to every
@@ -635,10 +654,10 @@ func (s *hostSession) serveRows() {
 			drainAttempt := s.drainRequested()
 			delivered, gaveUp := false, false
 			if !s.drainAbandoned() {
-				delivered, gaveUp = s.deliverForPump(*s.owedMarker)
-				if gaveUp {
-					s.latchDrainAbandoned()
-				}
+				s.mu.Lock()
+				subs := s.subscribersLocked()
+				s.mu.Unlock()
+				delivered, gaveUp = s.deliverForPump(*s.owedMarker, subs)
 			}
 			switch {
 			case delivered:
@@ -648,8 +667,8 @@ func (s *hostSession) serveRows() {
 				if !gaveUp {
 					s.log.Warn("session row pump: the owed incomplete marker could not be delivered at shutdown; the loss was already counted",
 						"session", s.id.Session)
+					s.releaseRowEmission(*s.owedMarker)
 				}
-				s.releaseRowEmission(*s.owedMarker)
 				s.owedMarker = nil
 			default:
 				select {
@@ -660,22 +679,23 @@ func (s *hostSession) serveRows() {
 				}
 			}
 		}
-		// The coordinator's return owes a retained-window resend before
-		// anything still queued delivers: the resent rows are older than
-		// everything the bridge currently holds. During a shutdown
-		// drain the resend is pointless — the reader is going
-		// away, and the next one attaches a pump of its own.
-		s.rowMu.Lock()
-		resendDue := s.resendDue
-		s.rowMu.Unlock()
-		if resendDue && !s.drainRequested() {
-			if s.resendFromScrollback() {
-				s.rowMu.Lock()
-				s.resendDue = false
-				s.rowMu.Unlock()
+		work, ok := s.nextRowWork()
+		if work.replay {
+			if s.resendFromScrollback(work.subs) {
+				continue
 			}
+			// A failed prefix must not be overtaken by a queued boundary.
+			// A rebind, new output, or shutdown wakes the retry.
+			s.rowMu.Lock()
+			s.resendDue = true
+			s.rowMu.Unlock()
+			select {
+			case <-s.rowWake:
+			case <-s.rowsDone:
+				return
+			}
+			continue
 		}
-		em, ok := s.dequeueRowEmission()
 		if !ok {
 			// owedMarker is guaranteed nil here: either it was nil on entry,
 			// or the branch above just cleared it before falling through to
@@ -689,16 +709,16 @@ func (s *hostSession) serveRows() {
 			}
 			continue
 		}
+		em := work.emission
 		delivered, gaveUp := false, false
 		if !s.drainAbandoned() {
-			delivered, gaveUp = s.deliverForPump(em)
-			if gaveUp {
-				s.latchDrainAbandoned()
-			}
+			delivered, gaveUp = s.deliverForPump(em, work.subs)
 		}
 		if !delivered && em.incomplete {
-			owed := em
-			s.owedMarker = &owed
+			if !gaveUp {
+				owed := em
+				s.owedMarker = &owed
+			}
 		} else if !delivered && (gaveUp || s.drainRequested()) {
 			// Not delivered at shutdown: stated as a loss, exactly once —
 			// unless the sweep already stated this very send's loss by
@@ -725,7 +745,7 @@ func (s *hostSession) serveRows() {
 		}
 		// An undelivered incomplete marker remains charged while owedMarker
 		// owns it; other emissions release only after their send resolves.
-		if delivered || !em.incomplete {
+		if !gaveUp && (delivered || !em.incomplete) {
 			s.releaseRowEmission(em)
 		}
 	}
@@ -749,49 +769,54 @@ const maxResendEnds = 64
 // retained window, in original absolute-index order, interleaving dropped end
 // markers. It never reads the mutable emulator history: absent retained rows
 // are helper-pool loss and are stated incomplete at their first missing index.
-func (s *hostSession) resendFromScrollback() bool {
+func (s *hostSession) resendFromScrollback(subs []*subscriber) bool {
 	// Count first: runtime callbacks append their retained spans while holding
 	// the runtime lock, so every departure at or below d is present in the
 	// following window snapshot. Departures after d are filtered below.
 	d := s.runtime.DepartedRowCount()
 	s.rowMu.Lock()
 	ends := append([]droppedEnd(nil), s.resendEnds...)
-	spans := append([]retainedRowSpan(nil), s.resendWindow...)
 	// Emissions still queued have not reached any reader yet. If a new
 	// attachment caused this replay, stop just before the first such row;
 	// the queue will carry that suffix after the retained prefix and neither
 	// duplicate it nor let it overtake the replay.
-	queuedFrom := d
+	mark := s.resendReclaimed
 	for _, em := range s.rowQueue {
-		if !em.end && !em.clear && !em.outputStart && em.from < queuedFrom {
-			queuedFrom = em.from
+		if !em.end && !em.clear && !em.outputStart && em.from < d {
+			d = em.from
 			break
 		}
 	}
-	s.rowMu.Unlock()
-	if queuedFrom < d {
-		d = queuedFrom
+	// The window is ordered by departure index, and ACK has already removed
+	// the confirmed prefix. Pin only the batches this replay can use, not
+	// the live suffix that is still queued. One slot per batch was reserved
+	// at admission; no replay copy of the cell grids or encoded documents.
+	window := s.resendWindow
+	for i, span := range window {
+		if span.from >= d {
+			window = window[:i]
+			break
+		}
 	}
-	// Read the watermark last. An ack racing the snapshot may leave harmless
-	// extra copied rows, but can never make the snapshot claim a reclaimed
-	// prefix is missing.
-	s.mu.Lock()
-	mark := s.rowsConfirmed
-	subs := s.subscribersLocked()
-	s.mu.Unlock()
-	if len(subs) == 0 {
-		return false
+	spans := make([]retainedRowSpan, len(window))
+	copy(spans, window)
+	for _, span := range spans {
+		span.hold.refs++
 	}
 	// The output mark is position, not authority, but a replacement reader
 	// needs it before the retained-window rows so the coordinator can join
 	// those rows to an authenticated Start without a lifecycle-envelope field.
-	s.rowMu.Lock()
+	// Take the mark under the same lock as the replay cut.
 	outputStartRow, outputStartKnown := s.outputStartRow, s.outputStartKnown
 	outputStartAnchor := s.outputStartAnchor
 	outputStartSequence := s.outputStartSequence
 	s.rowMu.Unlock()
+	defer s.releaseReplay(spans)
 	if outputStartKnown {
 		for _, sub := range subs {
+			if s.drainAbandoned() {
+				return false
+			}
 			// The replay mark stands in for every queued mark at or below this
 			// snapshot. Advancing the subscriber's sequence here prevents a
 			// delayed live emission from duplicating it after retained rows.
@@ -810,81 +835,55 @@ func (s *hostSession) resendFromScrollback() bool {
 	if mark > d {
 		mark = d
 	}
-	// Flatten only the bounded retained window. These cells were copied by
-	// the runtime when they departed; they are never re-read or relabelled
-	// from the mutable, reflowable live history.
-	indexed := make(map[uint64]emulator.Row)
-	for _, span := range spans {
-		for i, row := range span.rows {
-			index := span.from + uint64(i) //nolint:gosec // slice index cannot be negative
-			if index >= mark && index < d {
-				indexed[index] = row
-			}
-		}
-	}
+	remaining := spans
 	if mark >= d && len(ends) == 0 {
 		return true
 	}
-	s.log.Debug("session row resend: retained window", "session", s.id.Session, "mark", mark, "departed", d, "ends", len(ends), "rows", len(indexed))
+	s.log.Debug("session row resend: retained window", "session", s.id.Session, "mark", mark, "departed", d, "ends", len(ends), "batches", len(spans))
 	// Stream order is rows below a boundary, then the boundary itself. A
 	// row absent from the bounded window is helper-pool exhaustion, not live
 	// scrollback pruning: state ADR-0075's incomplete marker at that exact
 	// position, then continue with any later retained original rows.
 	endIndex := 0
+	var scratch [rowsPerFrame]sessionruntime.CompactRow
 	for at := mark; at < d; {
 		if endIndex < len(ends) && ends[endIndex].endRow <= at {
 			e := ends[endIndex]
-			if !s.deliverRowEmission(rowEmission{end: true, nonce: e.nonce, from: e.endRow, noFence: e.noFence}) {
+			if !s.deliverIntervalEnd(rowEmission{end: true, nonce: e.nonce, from: e.endRow, noFence: e.noFence}, subs) {
 				return false
 			}
 			endIndex++
 			continue
 		}
-		if row, ok := indexed[at]; ok {
-			rows := []emulator.Row{row}
-			next := at + 1
-			for next < d {
-				if endIndex < len(ends) && ends[endIndex].endRow == next {
-					break
-				}
-				r, exists := indexed[next]
-				if !exists {
-					break
-				}
-				rows = append(rows, r)
-				next++
-			}
-			if !s.sendResentRows(subs, at, 0, "", rows) {
-				return false
-			}
-			at = next
-			continue
+		until := d
+		if endIndex < len(ends) {
+			until = min(until, ends[endIndex].endRow)
 		}
-		// One marker per contiguous hole. Its position is the first row the
-		// helper could not retain; subsequent rows resume only where retained.
-		from := at
-		for at < d {
-			if endIndex < len(ends) && ends[endIndex].endRow <= at {
-				break
-			}
-			if _, ok := indexed[at]; ok {
-				break
-			}
-			at++
-		}
-		if !s.sendIncompleteResend(subs, from) {
+		rows, next, ok := s.replayFrame(&remaining, at, until, &scratch)
+		if !ok {
 			return false
 		}
+		if len(rows) == 0 {
+			if !s.sendIncompleteResend(subs, at) {
+				return false
+			}
+		} else if !s.sendRowFrames(subs, proto.OutputRowsDoc{FromRow: at}, rows, nil) {
+			return false
+		}
+		at = next
 	}
 	for endIndex < len(ends) {
 		e := ends[endIndex]
-		if !s.deliverRowEmission(rowEmission{end: true, nonce: e.nonce, from: e.endRow, noFence: e.noFence}) {
+		if !s.deliverIntervalEnd(rowEmission{end: true, nonce: e.nonce, from: e.endRow, noFence: e.noFence}, subs) {
 			return false
 		}
 		endIndex++
 	}
 	s.rowMu.Lock()
-	s.resendEnds = nil
+	if !s.resendDue {
+		s.rowPool.release(rowOwnerDroppedEnds, int64(len(s.resendEnds))*int64(unsafe.Sizeof(droppedEnd{})))
+		s.resendEnds = nil
+	}
 	s.rowMu.Unlock()
 	return true
 }
@@ -896,6 +895,9 @@ func (s *hostSession) sendIncompleteResend(subs []*subscriber, from uint64) bool
 	}
 	delivered := len(subs) > 0
 	for _, sub := range subs {
+		if s.drainAbandoned() {
+			return false
+		}
 		if err := sub.sink.SendOutputRows(proto.OutputRowsFrame{Session: s.raw, Subscriber: sub.raw, FromRow: from, Payload: payload}); err != nil {
 			delivered = false
 		}
@@ -913,6 +915,9 @@ func (s *hostSession) keepDroppedEnd(em rowEmission) {
 	}
 	s.rowMu.Lock()
 	defer s.rowMu.Unlock()
+	if s.packing.closed {
+		return
+	}
 	if s.rowPool.limit == 0 {
 		limit := s.rowBufferBytes
 		if limit <= 0 {
@@ -937,44 +942,90 @@ func (s *hostSession) keepDroppedEnd(em rowEmission) {
 	})
 }
 
-// sendResentRows writes one resend as the ordinary rows frames, split at the
-// same bound a live batch is, to every subscriber bound at this moment.
-func (s *hostSession) sendResentRows(subs []*subscriber, from, lost uint64, cause string, rows []emulator.Row) bool {
+func (s *hostSession) releaseReplay(spans []retainedRowSpan) {
+	s.rowMu.Lock()
+	defer s.rowMu.Unlock()
+	for _, span := range spans {
+		s.dropBatchLocked(span.hold)
+	}
+}
+
+// Return one original frame or a contiguous hole. Most frames are simply
+// a slice of one batch. Only a frame straddling two allocations needs the
+// fixed scratch; the split is at 32 rows, a hole or a boundary, just as on
+// the original replay walk. A huge hole is skipped in constant time.
+func (s *hostSession) replayFrame(spans *[]retainedRowSpan, at, until uint64, scratch *[rowsPerFrame]sessionruntime.CompactRow) ([]sessionruntime.CompactRow, uint64, bool) {
+	var rows []sessionruntime.CompactRow
+	for len(*spans) > 0 && at < until && len(rows) < rowsPerFrame {
+		span := (*spans)[0]
+		if at < span.from {
+			if len(rows) == 0 {
+				return nil, min(until, span.from), true
+			}
+			break
+		}
+		if !s.waitPacked(span.hold) {
+			return nil, at, false
+		}
+		offset := at - span.from
+		available := span.rows[offset:]
+		n := min(uint64(len(available)), until-at, uint64(rowsPerFrame-len(rows))) //nolint:gosec // bounded slice lengths
+		if len(rows) == 0 {
+			rows = available[:n]
+		} else {
+			if &rows[0] != &scratch[0] {
+				copy(scratch[:], rows)
+			}
+			rows = append(scratch[:len(rows)], available[:n]...)
+		}
+		at += n
+		if n == uint64(len(available)) { //nolint:gosec // bounded slice length
+			*spans = (*spans)[1:]
+		}
+	}
+	if len(rows) == 0 {
+		return nil, until, true
+	}
+	return rows, at, true
+}
+
+func (s *hostSession) sendRowFrames(subs []*subscriber, doc proto.OutputRowsDoc, rows []sessionruntime.CompactRow, hold *batchHold) bool {
+	if len(subs) == 0 {
+		return false
+	}
 	delivered := true
-	for start := 0; start <= len(rows); start += rowsPerFrame {
-		stop := start + rowsPerFrame
-		if stop > len(rows) {
-			stop = len(rows)
-		}
-		encoded, err := sessionruntime.EncodeRows(rows[start:stop])
+	for {
+		n := min(len(rows), rowsPerFrame)
+		payload, err := s.rowsPayload(rows[:n], doc, hold, len(rows)-n)
 		if err != nil {
-			s.log.Warn("session row resend: rows not encodable", "session", s.id.Session, "err", err)
+			if err != errPackingClosed {
+				s.log.Warn("session rows not encodable", "session", s.id.Session, "fromRow", doc.FromRow, "err", err)
+			}
 			return false
 		}
-		payload, err := json.Marshal(proto.OutputRowsDoc{FromRow: from, LostRows: lost, LostCause: cause, Rows: encoded})
-		if err != nil {
-			s.log.Warn("session row resend: rows not encodable", "session", s.id.Session, "err", err)
-			return false
-		}
-		taken := 0
+		taken := false
 		for _, sub := range subs {
+			if s.drainAbandoned() {
+				return false
+			}
 			if err := sub.sink.SendOutputRows(proto.OutputRowsFrame{
-				Session: s.raw, Subscriber: sub.raw, FromRow: from, Payload: payload,
+				Session: s.raw, Subscriber: sub.raw, FromRow: doc.FromRow, Payload: payload,
 			}); err != nil {
-				s.log.Warn("session row resend: not delivered", "session", s.id.Session,
-					"subscriber", sub.id, "fromRow", from, "err", err)
+				s.log.Warn("session rows not delivered", "session", s.id.Session,
+					"subscriber", sub.id, "fromRow", doc.FromRow, "err", err)
 				continue
 			}
-			taken++
+			taken = true
 		}
-		delivered = delivered && taken > 0
-		from += uint64(stop - start) //nolint:gosec // slice arithmetic, never negative
-		if stop == len(rows) {
+		delivered = delivered && taken
+		rows = rows[n:]
+		if len(rows) == 0 {
 			return delivered
 		}
-		lost = 0
+		// The runtime's gap is immediately before the first frame alone.
+		doc.FromRow += uint64(n) //nolint:gosec // n is a bounded slice length
+		doc.LostRows = 0
 	}
-	return delivered
 }
 
 // deliverRowEmission marshals once and sends per subscriber, and answers
@@ -982,12 +1033,12 @@ func (s *hostSession) sendResentRows(subs []*subscriber, from, lost uint64, caus
 // ends nothing here: it already means the connection under that sink is
 // dying, and releaseConnection does the teardown — one dead reader must not
 // take the others' frames with it.
-func (s *hostSession) deliverRowEmission(em rowEmission) bool {
+func (s *hostSession) deliverRowEmission(em rowEmission, subs []*subscriber) bool {
 	if em.outputStart {
-		s.mu.Lock()
-		subs := s.subscribersLocked()
-		s.mu.Unlock()
 		for _, sub := range subs {
+			if s.drainAbandoned() {
+				return false
+			}
 			if sub.outputStartSequence >= em.markSequence {
 				continue
 			}
@@ -1010,10 +1061,10 @@ func (s *hostSession) deliverRowEmission(em rowEmission) bool {
 			s.log.Warn("session clear boundary not encodable", "session", s.id.Session, "err", err)
 			return false
 		}
-		s.mu.Lock()
-		subs := s.subscribersLocked()
-		s.mu.Unlock()
 		for _, sub := range subs {
+			if s.drainAbandoned() {
+				return false
+			}
 			if err := sub.sink.SendClearBoundary(proto.ClearBoundaryFrame{
 				Session: s.raw, Subscriber: sub.raw, Payload: payload,
 			}); err != nil {
@@ -1024,117 +1075,56 @@ func (s *hostSession) deliverRowEmission(em rowEmission) bool {
 		return len(subs) > 0
 	}
 	if em.end {
-		// WHICH KIND OF BOUNDARY THIS IS, SAID OUT LOUD (nocx-n5ent). A
-		// settled-without-fence end marker is the one shape that reaches the
-		// coordinator's block stream with NO closing screen — the census's
-		// `truncated=gap` with `endRow == cursor` — and until this line the
-		// runner's log carried the seal and nothing about what asked for it:
-		// the interval's own fence sighting, or one of the settles the
-		// authenticated channel drives (a completion for another nonce, an
-		// environment entry, the rendezvous bound) or the session's end.
-		if em.noFence {
-			s.log.Debug("interval end settled without its fence: no closing screen",
-				"session", s.id.Session, "nonce", hex.EncodeToString(em.nonce[:]),
-				"endRow", em.from, "closingRows", len(em.closing))
-		}
-		closing, err := encodedRowsOrNothing(em.closing)
-		if err != nil {
-			s.log.Warn("session closing screen not encodable", "session", s.id.Session, "err", err)
-			return false
-		}
-		payload, err := json.Marshal(proto.IntervalEndDoc{
-			Nonce:        hex.EncodeToString(em.nonce[:]),
-			EndRow:       em.from,
-			Closing:      closing,
-			ScreenAnchor: em.closingAnchor,
-			NoFence:      em.noFence,
-		})
-		if err != nil {
-			s.log.Warn("session interval end not encodable", "session", s.id.Session, "err", err)
-			return false
-		}
-		s.mu.Lock()
-		subs := s.subscribersLocked()
-		s.mu.Unlock()
-		for _, sub := range subs {
-			// The sink encodes the frame; Payload is the document bytes,
-			// exactly as the rows branch hands them over.
-			if err := sub.sink.SendIntervalEnd(proto.IntervalEndFrame{
-				Session: s.raw, Subscriber: sub.raw, EndRow: em.from, Payload: payload,
-			}); err != nil {
-				s.log.Warn("session interval end not delivered", "session", s.id.Session,
-					"subscriber", sub.id, "endRow", em.from, "err", err)
-			}
-		}
-		return len(subs) > 0
+		return s.deliverIntervalEnd(em, subs)
 	}
 	// LostRows is the runtime's own loss (a struck feed immediately before
 	// em.from); the incomplete marker carries no rows and says so.
 	doc := proto.OutputRowsDoc{FromRow: em.from, LostRows: em.lost, Incomplete: em.incomplete}
-	// ONE subscribers snapshot for the whole emission, not one per split
-	// frame. A re-bind landing between two frames of the same batch used to
-	// redirect the batch's TAIL to the newcomer, who then also received the
-	// returned walk's re-delivery of those very rows from below — the same
-	// index line delivered twice, out of order, the tail-after-walk seam's
-	// loaded residual (nocx-zg3k3.5.11): the walk owns the newcomer's past,
-	// the emission belongs to whoever was bound when it started.
-	s.mu.Lock()
-	s.rowMu.Lock()
-	resendDue := s.resendDue
-	s.rowMu.Unlock()
-	if resendDue && !em.incomplete {
-		// A reader attached after the pump's resend check but before this
-		// snapshot must not receive a newer queued row before its retained
-		// prefix. Returning undelivered leaves the queue's retained copy in
-		// place; the next pump turn performs the replay first.
-		s.mu.Unlock()
+	return s.sendRowFrames(subs, doc, em.rows, em.hold)
+}
+
+func (s *hostSession) deliverIntervalEnd(em rowEmission, subs []*subscriber) bool {
+	// A settled-without-fence end is the one boundary with no closing
+	// screen. Distinguish that from a missing screen or encode failure.
+	if em.noFence {
+		s.log.Debug("interval end settled without its fence: no closing screen",
+			"session", s.id.Session, "nonce", hex.EncodeToString(em.nonce[:]),
+			"endRow", em.from, "closingRows", len(em.closing))
+	}
+	if len(subs) == 0 {
 		return false
 	}
-	subs := s.subscribersLocked()
-	s.mu.Unlock()
-	delivered := true
-	for start := 0; start <= len(em.rows); start += rowsPerFrame {
-		stop := start + rowsPerFrame
-		if stop > len(em.rows) {
-			stop = len(em.rows)
-		}
-		var err error
-		doc.Rows, err = sessionruntime.EncodeRows(em.rows[start:stop])
-		if err != nil {
-			s.log.Warn("session rows not encodable", "session", s.id.Session, "err", err)
-			return false
-		}
-		payload, err := json.Marshal(doc)
-		if err != nil {
-			s.log.Warn("session rows not encodable", "session", s.id.Session, "err", err)
-			return false
-		}
-		taken := 0
-		for _, sub := range subs {
-			if err := sub.sink.SendOutputRows(proto.OutputRowsFrame{
-				Session: s.raw, Subscriber: sub.raw, FromRow: doc.FromRow, Payload: payload,
-			}); err != nil {
-				s.log.Warn("session rows not delivered", "session", s.id.Session,
-					"subscriber", sub.id, "fromRow", doc.FromRow, "err", err)
-				continue
-			}
-			taken++
-		}
-		delivered = delivered && taken > 0
-		if stop == len(em.rows) {
-			return delivered
-		}
-		doc.FromRow += uint64(stop - start) //nolint:gosec // slice arithmetic, never negative
-		// The gap LostRows states sits immediately before em.from — the
-		// batch's own first row — and belongs to the FIRST split frame
-		// alone; a later frame of the SAME batch starts exactly where the
-		// one before it left off, with no gap of its own, so it must not
-		// keep repeating the first frame's count (that would claim the same
-		// loss again for every split and fail the coordinator's exact
-		// FromRow-minus-LostRows check).
-		doc.LostRows = 0
+	closing, err := encodedRowsOrNothing(em.closing)
+	if err != nil {
+		s.log.Warn("session closing screen not encodable", "session", s.id.Session, "err", err)
+		return false
 	}
-	return delivered
+	payload, err := json.Marshal(proto.IntervalEndDoc{
+		Nonce:        hex.EncodeToString(em.nonce[:]),
+		EndRow:       em.from,
+		Closing:      closing,
+		ScreenAnchor: em.closingAnchor,
+		NoFence:      em.noFence,
+	})
+	if err != nil {
+		s.log.Warn("session interval end not encodable", "session", s.id.Session, "err", err)
+		return false
+	}
+	taken := false
+	for _, sub := range subs {
+		if s.drainAbandoned() {
+			return false
+		}
+		if err := sub.sink.SendIntervalEnd(proto.IntervalEndFrame{
+			Session: s.raw, Subscriber: sub.raw, EndRow: em.from, Payload: payload,
+		}); err != nil {
+			s.log.Warn("session interval end not delivered", "session", s.id.Session,
+				"subscriber", sub.id, "endRow", em.from, "err", err)
+			continue
+		}
+		taken = true
+	}
+	return taken
 }
 
 // encodedRowsOrNothing encodes closing rows for an end marker, or nothing:
@@ -1193,7 +1183,6 @@ func (s *hostSession) reclaimRetainedPrefix(upTo uint64) uint64 {
 		return s.resendReclaimed
 	}
 	start, cursor := s.resendReclaimed, s.resendReclaimed
-	// First find how much prefix the retained records actually prove. Do
 	// Do not mutate accounting until the proof boundary is known.
 	for _, span := range s.resendWindow {
 		end := span.from + uint64(len(span.rows)) //nolint:gosec // slice index cannot be negative
@@ -1218,13 +1207,10 @@ func (s *hostSession) reclaimRetainedPrefix(upTo uint64) uint64 {
 		end := span.from + uint64(len(span.rows)) //nolint:gosec // slice index cannot be negative
 		if target < end {
 			cut := int(target - span.from) //nolint:gosec // bounded by span length
-			remaining := span.rows[cut:]
-			newBytes := emissionBytes(rowEmission{rows: remaining})
-			s.rowPool.release(rowOwnerResend, span.bytes-newBytes)
-			span.from, span.rows, span.bytes = target, remaining, newBytes
+			span.from, span.rows = target, span.rows[cut:]
 			break
 		}
-		s.rowPool.release(rowOwnerResend, span.bytes)
+		s.dropBatchLocked(span.hold)
 		start = end
 		s.resendWindow[0] = retainedRowSpan{}
 		s.resendWindow = s.resendWindow[1:]

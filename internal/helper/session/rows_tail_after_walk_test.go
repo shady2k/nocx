@@ -65,8 +65,7 @@ func TestTheTailAfterAReturnedWalkStreamsAndEndsOnTheSameSubscriber(t *testing.T
 	// The end names where departures actually are: a feed's trailing
 	// newline scrolls one extra row (the sibling test pins the same
 	// arithmetic), so the departed head after these feeds is 278.
-	hs.enqueueRowEmission(rowEmission{end: true, nonce: nonce, from: 278})
-	hs.wakeRows()
+	(&rowBridge{hs: hs}).IntervalEnd(nonce, 278, nil, false)
 
 	// The end frame is the FIFO's last item, so its arrival means every
 	// row ahead of it has been handed to this sink already.

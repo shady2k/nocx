@@ -159,6 +159,7 @@ import { NotesStore } from './notes/notes-store'
 import { createNotesView } from './notes/notes-view'
 import { ServerRail } from './server/server-rail'
 import { ServerPanelContent, SURFACE_SERVER_PANEL, serverPanelKey } from './server/server-panel'
+import { serverModuleById } from './server/modules'
 import type { RailModule } from './generated/uistate'
 import { registerNotesSurface, openNote, createAndOpenNote } from './notes'
 import { isNoteChord } from './notes/chord'
@@ -1743,8 +1744,10 @@ function main(): void {
           onOpenModule={(moduleId) => {
             const target = tm.serverPanelTarget()
             if (!target) return
+            const moduleTitle = serverModuleById(moduleId)?.title() ?? moduleId
+            const ordinal = target.ordinal > 0 ? ` (${target.ordinal})` : ''
             tm.openPane(
-              new ServerPanelContent(target.machine, moduleId, () =>
+              new ServerPanelContent(target.host, target.machine, moduleId, () =>
                 tm.returnToSession(target.sessionId),
               ),
               {
@@ -1753,7 +1756,7 @@ function main(): void {
                 // Server layout cannot yet restore surface tabs; ALX-3108 adds that contract.
                 restoreDescriptor: null,
                 supportsAttention: false,
-                defaultTitle: `Services · ${target.host}`,
+                defaultTitle: `${moduleTitle} · ${target.host}${ordinal}`,
               },
             )
           }}

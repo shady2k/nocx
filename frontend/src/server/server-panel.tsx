@@ -14,6 +14,7 @@ export function serverPanelKey(sessionId: string, moduleId: string): SingletonKe
 
 export class ServerPanelContent extends SolidPaneContent {
   constructor(
+    private readonly host: string,
     private readonly machine: string,
     private readonly moduleId: string,
     private readonly returnToTerminal: () => void,
@@ -27,7 +28,7 @@ export class ServerPanelContent extends SolidPaneContent {
         <section class="server-panel" data-server-panel>
           <header class="server-panel__header">
             <span title={this.machine}>
-              {serverModuleById(this.moduleId)?.title() ?? this.moduleId} · {this.machine}
+              {serverModuleById(this.moduleId)?.title() ?? this.moduleId} · {this.host}
             </span>
             <Button variant="ghost" size="sm" onClick={this.returnToTerminal}>
               {t('serverPanel.terminal', 'Terminal')}

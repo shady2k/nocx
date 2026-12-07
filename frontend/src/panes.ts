@@ -3490,14 +3490,30 @@ export class PaneManager {
    *  active pane has no origin or its content does not implement the
    *  capability. */
   /** The server-owned endpoint of the active SSH pane, and its return target. */
-  serverPanelTarget(): { sessionId: string; machine: string; host: string; paneId: number } | null {
+  serverPanelTarget(): {
+    sessionId: string
+    machine: string
+    host: string
+    /** 1-based position of the terminal that owns this session among the
+     *  terminals on the same host, or 0 when it is the only one. The panel's
+     *  tab strip uses it so two sessions on one host are told apart by the
+     *  terminal they belong to, not by the panel's own position there. */
+    ordinal: number
+    paneId: number
+  } | null {
     const pane = this.activePane
     const origin = pane?.content.activeOrigin?.()
     if (!pane || origin?.kind !== 'ssh' || !origin.sessionId || !origin.host) return null
+    const siblings = this.panes.filter((candidate) => {
+      const other = candidate.content.activeOrigin?.()
+      return other?.kind === 'ssh' && other.host === origin.host
+    })
+    const position = siblings.findIndex((candidate) => candidate.id === pane.id)
     return {
       sessionId: origin.sessionId,
       machine: origin.machine ?? origin.host,
       host: origin.host,
+      ordinal: siblings.length > 1 && position >= 0 ? position + 1 : 0,
       paneId: pane.id,
     }
   }

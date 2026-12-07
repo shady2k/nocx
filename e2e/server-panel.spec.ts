@@ -55,8 +55,12 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     const terminalId = await terminal.getAttribute('data-pane-id')
     await page.locator('[data-module-row="services"] button', { hasText: 'Services' }).click()
     const panel = page.locator('[data-server-panel]')
-    await expect(panel).toContainText(`${sshd.user}@`)
-    await expect(panel).toContainText('Services')
+    const header = panel.locator('.server-panel__header span')
+    // The visible header names the module and the host; `user@host` is the
+    // tooltip, per server-panel-ux.md §3.1 — a bare host stays readable and the
+    // machine a person names lives one hover away.
+    await expect(header).toContainText(`Services · ${sshd.host}`)
+    await expect(header).toHaveAttribute('title', new RegExp(`${sshd.user}@`))
     await expect(panel).toContainText('Applet not installed')
     await panel.getByRole('button', { name: 'Terminal' }).click()
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
@@ -64,7 +68,7 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
       terminalId!,
     )
     await page.getByRole('tab', { name: /Services/ }).click()
-    await expect(panel).toContainText(`${sshd.user}@`)
+    await expect(header).toContainText(`Services · ${sshd.host}`)
     await panel.getByRole('button', { name: 'Terminal' }).click()
     await page.keyboard.press('Control+Shift+P')
     await page.locator('.quick-connect__search input').fill('panel-host')
@@ -74,6 +78,9 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
       'data-pane-id',
       terminalId!,
     )
+    const secondTerminalId = await page
+      .locator('.nocx-tab[aria-selected="true"]')
+      .getAttribute('data-pane-id')
     await expect
       .poll(
         async () => {
@@ -87,10 +94,28 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
       .toBe(1)
     await page.locator('[data-module-row="services"] button', { hasText: 'Services' }).click()
     await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(2)
-    await expect(page.locator('.pane.active [data-server-panel]')).toContainText(`${sshd.user}@`)
+    await expect(
+      page.locator('.pane.active [data-server-panel] .server-panel__header span'),
+    ).toContainText(`Services · ${sshd.host}`)
     const panelTab = page.locator('.nocx-tab[aria-selected="true"]')
     await panelTab.locator('.ui-icon-button').click()
     await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(1)
+
+    // Closing that panel must leave ITS terminal working, not merely present:
+    // the second session's shell still answers on the same tab.
+    await page.locator(`.nocx-tab[data-pane-id="${secondTerminalId!}"]`).click()
+    await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
+      'data-pane-id',
+      secondTerminalId!,
+    )
+    await page.keyboard.type('echo NOCXSECOND=$((6*7))')
+    await page.keyboard.press('Enter')
+    await expect
+      .poll(
+        async () => (await page.locator('.pane.active .terminal-live-grid').textContent()) ?? '',
+        { timeout: 30_000 },
+      )
+      .toContain('NOCXSECOND=42')
     await page.getByRole('tab', { name: /Services/ }).click()
     await panel.getByRole('button', { name: 'Terminal' }).click()
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(

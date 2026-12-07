@@ -12,6 +12,23 @@ import { touchesProduct } from './product-change.mjs'
 const fail = (message) => {
   throw new Error(message)
 }
+
+/**
+ * The open milestone names no FUTURE release: there is none (between two
+ * milestones), or the patch milestone's own release is already published (the
+ * state a promotion leaves behind). Both are administrative states the release
+ * process itself creates, not a broken tree, so `prepare` answers "nothing to
+ * publish" instead of failing the scheduled Nightly (nocx-267w4). Everything
+ * else this module refuses — an unreadable label, a label the gate does not
+ * register, a release newer than the open line, a channel that would move
+ * backwards — still throws as before.
+ */
+export class NoReleaseToBuild extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'NoReleaseToBuild'
+  }
+}
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 // THE DARWIN HELPER STORE'S RELEASE TAGS, and they are this module's business
@@ -328,10 +345,16 @@ export function datedNightlyTags(releases) {
  */
 export function nextVersion(tags, milestone, milestoneLabels) {
   if (!Array.isArray(tags)) fail('tags must be the tag names reachable from the nightly revision')
-  const label = typeof milestone === 'string' ? MILESTONE.exec(milestone) : null
+  // No open milestone is a state, not a typo: between two milestones the
+  // release line has no successor yet, so there is nothing to build towards.
+  if (typeof milestone !== 'string' || milestone === '')
+    throw new NoReleaseToBuild(
+      `no open milestone: a nightly's version comes from the milestone it belongs to, so there is no release to build towards`,
+    )
+  const label = MILESTONE.exec(milestone)
   if (!label)
     fail(
-      `open milestone ${JSON.stringify(milestone) ?? 'undefined'} is not a version label like v0-9: a nightly's version comes from the milestone it belongs to, so no milestone is no version`,
+      `open milestone ${JSON.stringify(milestone)} is not a version label like v0-9: a nightly's version comes from the milestone it belongs to, so no milestone is no version`,
     )
   const [major, minor] = label
     .slice(1, 3)
@@ -363,7 +386,7 @@ export function nextVersion(tags, milestone, milestoneLabels) {
         parts[0] > major ||
         (parts[0] === major && (parts[1] > minor || (parts[1] === minor && parts[2] >= target)))
       if (atOrAbove)
-        fail(
+        throw new NoReleaseToBuild(
           `release tag ${name} shows patch milestone ${milestone} is already released: a patch milestone names its own release ${version}, so a milestone at or below a reachable release has no version to publish`,
         )
     }
@@ -399,7 +422,25 @@ export function prepare({
   milestoneLabels,
 }) {
   if (!/^[a-f0-9]{40}$/.test(sha)) fail('sha must be a full main revision')
-  const version = nextVersion(tags, milestone, milestoneLabels)
+  let version
+  try {
+    version = nextVersion(tags, milestone, milestoneLabels)
+  } catch (error) {
+    // No future release to name is a no-op, not a failure: the scheduled
+    // Nightly runs every day, and the window between a patch release and the
+    // next milestone opening is created by the release itself (nocx-267w4).
+    // The reason travels with the answer, so the plan log says why this build
+    // publishes nothing; the misconfigurations below are NOT caught here and
+    // keep failing the job.
+    if (!(error instanceof NoReleaseToBuild)) throw error
+    return {
+      moved: false,
+      sha,
+      version: '',
+      previous: previous ?? null,
+      reason: error.message,
+    }
+  }
   // The last published nightly's version is the floor of the channel. Rolling
   // `currentMilestone` back from `v0-9` to `v0-8` after 0.9.0 shipped would
   // otherwise publish 0.8.2 as newer than a build a person already installed;

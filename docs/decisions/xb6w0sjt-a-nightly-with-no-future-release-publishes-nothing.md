@@ -1,0 +1,44 @@
+# ADR-xb6w0sjt — A nightly with no future release publishes nothing rather than failing
+
+Date: 2026-12-07
+
+Status: Proposed (`nocx-267w4`, ALX-3066)
+
+A nightly's version comes from the open milestone
+([ADR-b9thqpb8](b9thqpb8-a-patch-milestone-names-its-target-patch.md),
+[ADR-0097](0097-trunk-based-releases-with-a-nightly-channel.md)). A patch milestone names its own
+release, so once that release is published the milestone names no future version — and it
+stays open until somebody decides what comes next. `prepare` refused that state in two
+spellings, and both failed the whole scheduled Nightly: `release tag v0.9.6 shows patch
+milestone v0-9-6 is already released` with the milestone still open, and `no milestone is
+no version` once it is closed and no successor is open yet.
+
+Measured on 2026-12-07, on `main` at `8410ce7bd`, the tree `v0.9.6` was promoted from:
+both states made the plan step throw, so the 03:17 UTC Nightly had nothing to build and
+would have gone red. The window is created by the release process itself — a promotion and
+the opening of the next milestone are two acts, often hours apart, and the second can wait
+on the owner's choice of what to work on next.
+
+A red job that has nothing to do with the product is the red that teaches people to ignore
+red, which is the failure this repository spends the most effort preventing. So the two
+administrative states now answer `moved: false` with a `reason` in the plan log, and the
+Nightly stays green while publishing nothing. Everything else the version rule refuses
+still throws: an unreadable label, a label the gate does not register, a release newer than
+the open line, a tag the rule cannot classify, and a version that would move the channel
+backwards.
+
+The alternatives were worse. Keeping the failure turns a normal state into a daily red
+until a person acts. Treating any failure of the plan step as "skip" would hide exactly the
+defects this rule exists to catch. Making the promotion open the next milestone is not
+available: which milestone comes next is the owner's or the coordinator's decision, and the
+promotion would then be deciding scope.
+
+The cost is stated plainly: a `currentMilestone` deleted by mistake no longer reddens a CI
+job. What replaces it is the plan's own log line, which names the reason the build
+published nothing, and the milestone's absence from the update channel: nightlies stop
+moving, which a release task notices the moment it needs a candidate. The record of the
+state is the plan output, not a red run.
+
+`prepare` is tested for both states and for the three refusals that must survive, in
+`scripts/publish-nightly.test.mjs` ("the window between a release and the next milestone is
+a no-op, not a red job").

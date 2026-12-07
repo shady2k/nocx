@@ -411,11 +411,54 @@ test('a patch milestone names the patch its nightlies stamp', () => {
   assert.throws(() => nextVersion(['v0.8.3'], 'v0-8-3', registered), /already released/)
 })
 
-test('a patch milestone that is already released fails the nightly closed', () => {
+// A PATCH MILESTONE ALREADY RELEASED NAMES NO VERSION (nocx-267w4): the guard
+// stays, and `prepare` — not the caller — turns it into "nothing to publish",
+// because the scheduled Nightly meets this state every day between a release
+// and the next milestone opening.
+test('a patch milestone that is already released names no version to build', () => {
   for (const tag of ['v0.9.1', 'v0.9.2', 'v0.10.0', 'v1.0.0'])
     assert.throws(() => nextVersion([tag], PATCH_MILESTONE, MILESTONES), /already released/, tag)
   // A release below the target is the line the patch milestone follows.
   assert.equal(nextVersion(['v0.9.0'], 'v0-9-2', MILESTONES), '0.9.2')
+})
+
+test('the window between a release and the next milestone is a no-op, not a red job', () => {
+  const base = {
+    sha: 'a'.repeat(40),
+    previous: 'b'.repeat(40),
+    previousVersion: '0.9.1',
+    milestone: PATCH_MILESTONE,
+    milestoneLabels: MILESTONES,
+    tags: ['v0.9.0', 'v0.9.1'],
+    files: ['main.go'],
+  }
+  // The milestone that named this release is still the open one: the promotion
+  // is understood, and there is no next number to stamp.
+  const released = prepare(base)
+  assert.equal(released.moved, false)
+  assert.equal(released.version, '')
+  assert.match(released.reason, /already released/)
+
+  // No milestone at all is the same administrative state, and it names no
+  // version either — the plan says so instead of failing the schedule.
+  for (const milestone of [undefined, null, '']) {
+    const idle = prepare({ ...base, milestone })
+    assert.equal(idle.moved, false, String(milestone))
+    assert.match(idle.reason, /no open milestone/)
+  }
+
+  // A label that is not a version, a label the gate does not register and a
+  // release newer than the open line are defects in the config, not this
+  // window: they keep failing the plan.
+  assert.throws(() => prepare({ ...base, milestone: 'busy-terminal' }), /is not a version label/)
+  assert.throws(
+    () => prepare({ ...base, milestone: 'v0-99', tags: [] }),
+    /not one of the milestone labels/,
+  )
+  assert.throws(
+    () => prepare({ ...base, milestone: 'v0-8', tags: ['v0.9.0'] }),
+    /newer than the open milestone/,
+  )
 })
 
 test('a patch milestone is registered like any other, and its parts are exact', () => {
@@ -446,10 +489,11 @@ test('prepare derives a patch milestone version and publishes it as a moved vers
 })
 
 test('a missing or invalid open milestone fails the nightly closed', () => {
+  // The absent cases are `NoReleaseToBuild` — `prepare` answers nothing to
+  // publish — and the rest are defects the plan keeps failing on.
+  for (const milestone of [undefined, null, ''])
+    assert.throws(() => nextVersion(['v0.8.1'], milestone, MILESTONES), /no open milestone/)
   for (const milestone of [
-    undefined,
-    null,
-    '',
     'busy-terminal',
     'v0-8-03',
     'v0-9-1-2',

@@ -1249,6 +1249,9 @@ func TestTheServiceIsNamedAfterTheReservedNameAndTakesNoArgv(t *testing.T) {
 		// no session because the caller that needs it never learned one, and
 		// no free-form []string rides past the registration rule below.
 		proto.OpCloseClaimedSession: true,
+		// Both sudo ticket operations take only the host session and
+		// attempt identifiers. The writer's command still uses the PTY.
+		proto.OpOpenSudoTicket: true, proto.OpRevokeSudoTicket: true,
 	}
 	for _, op := range svc.Ops() {
 		if !want[op] {

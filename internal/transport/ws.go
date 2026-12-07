@@ -687,6 +687,11 @@ type WSServer struct {
 	// screenResender asks for the frame a subscriber is owed the moment it is
 	// installed (screen.go). Nil sends nothing until the next revision.
 	screenResender ScreenResender
+	// serverPanelSource mints the URL the server panel is framed from. Nil in
+	// a composition root that serves no panel: the method then answers a
+	// wiring error rather than an empty page.
+	serverPanelSource ServerPanelSource
+
 	// screenCaptureSource reads assistant screens from the owning helper's
 	// runtime, independently of any attached renderer.
 	screenCaptureSource ScreenCaptureSource
@@ -2286,6 +2291,11 @@ func (s *WSServer) buildControlPlane() {
 	specs = append(specs, s.layoutSpecs(work, contentOrder)...)
 	specs = append(specs, s.shellSpecs(gates.session)...)
 	specs = append(specs, s.aboutSpecs()...)
+	// The panel's bootstrap rides the plain submission for the same reason
+	// app.about does: drawing a nonce touches no store and no host, and the
+	// moment a person needs the panel is the moment something else may be
+	// broken.
+	specs = append(specs, s.serverPanelSpecs()...)
 	specs = append(specs, s.diagnosticsSpec())
 	specs = append(specs, s.lifecycleSpecs()...)
 	specs = append(specs, s.policySpecs()...)

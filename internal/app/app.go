@@ -68,6 +68,7 @@ import (
 	"github.com/shady2k/nocx/internal/procwatch"
 	"github.com/shady2k/nocx/internal/profile"
 	"github.com/shady2k/nocx/internal/reveal"
+	"github.com/shady2k/nocx/internal/serverpanel"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/settings"
 	"github.com/shady2k/nocx/internal/shellintegration"
@@ -135,6 +136,11 @@ type App struct {
 	// noteCloser closes the notes database on shutdown; nil when the store
 	// never opened.
 	noteCloser interface{ Close() error }
+	// panelSource is the loopback origin the server panel is framed from
+	// (ALX-3108). It holds a listener, so it is closed with the window that
+	// holds the tabs: no other surface owns it, and a reconnect must not open
+	// a second one.
+	panelSource *serverpanel.Source
 	// contentCloser owns the encrypted store after New opens it.
 	contentCloser interface{ Close() error }
 
@@ -1446,6 +1452,30 @@ func New(opts ...Option) (*App, error) {
 		slogger.Warn("file-manager reveal unavailable", "reason", filesRevealerErr)
 	}
 
+	// THE PANEL'S PAGE IS NOT THIS PROCESS'S TO SERVE FROM ITS OWN ORIGIN
+	// (ALX-3108). The frame is a separate loopback origin, so the isolation the
+	// spike measured (spike/iframe-isolation/RESULTS.md) is the product's and
+	// not a property of the parent page. It is opened here, with the process,
+	// and closed in Shutdown — never per connection.
+	panelSource, panelErr := serverpanel.New(nil)
+	if panelErr != nil {
+		// No request context exists here: the source opens with the process.
+		// The panel's own answer carries the consequence (serverpanel.bootstrap
+		// answers a wiring error), so this line is the record and not the report.
+		log.From(context.Background()).Warn("server panel unavailable", "reason", panelErr.Error())
+	}
+	// Closed on every path out of New that does NOT hand it to the App: an
+	// early error return would otherwise leave a listener on a port nothing
+	// owns. The flag is set the moment the App takes ownership.
+	panelHandedOver := false
+	if panelSource != nil {
+		defer func() {
+			if !panelHandedOver {
+				_ = panelSource.Close()
+			}
+		}()
+	}
+
 	tpOpts := []transport.WSServerOption{
 		transport.WithProfileRepository(profileStore),
 		transport.WithBackupService(backupService),
@@ -2191,6 +2221,14 @@ func New(opts ...Option) (*App, error) {
 	tpOpts = append(tpOpts, transport.WithDiagnostics(diag, appDiagnosticsProvider{
 		opener: localOpener, logPath: logFilePath,
 	}))
+	// The window asks for a nonce'd URL, and the composition root is the one
+	// owner of the origin it comes from. WIRED ONLY WHEN IT OPENED: a typed nil
+	// *serverpanel.Source inside the interface is not nil, and the method's own
+	// nil check would miss it — one line here is the difference between a
+	// refusal and a nil dereference.
+	if panelSource != nil {
+		tpOpts = append(tpOpts, transport.WithServerPanelSource(panelSource))
+	}
 	tp := transport.NewWSServer(logger, sess, tpOpts...)
 	tp.SetRemoteSudoHost(helperReg)
 	// A DROPPED SSH CONNECTION COMES BACK INTO THE SAME SHELL, when a far
@@ -2870,6 +2908,7 @@ func New(opts ...Option) (*App, error) {
 		Credentials:             v,
 		vaultCloser:             v,
 		noteCloser:              noteCloser,
+		panelSource:             panelSource,
 		contentCloser:           contentDB,
 		discoverySched:          discoverySched,
 		gitFactory:              gitFactory,
@@ -2919,6 +2958,9 @@ func New(opts ...Option) (*App, error) {
 	// pane holding that session — is decided here, on the far side of the
 	// wire from the shell that reported it (AD-3).
 	tp.SetAttentionActivation(attention)
+
+	// From here the App owns the listener; its Shutdown closes it.
+	panelHandedOver = true
 
 	logger.Info("application initialized")
 	return app, nil
@@ -3482,6 +3524,14 @@ func (a *App) Shutdown(ctx context.Context) {
 	}
 	if err := a.Transport.Stop(ctx); err != nil {
 		a.Logger.Error("transport shutdown error", "error", err)
+	}
+	// After the transport, so no window can still be framing a page: closed
+	// before Stop, a bootstrap that slipped through during the stop would hand
+	// the window a URL whose port is already shut.
+	if a.panelSource != nil {
+		if err := a.panelSource.Close(); err != nil {
+			a.Logger.Error("server panel shutdown error", "error", err)
+		}
 	}
 	if a.assistantAgent != nil {
 		if err := a.assistantAgent.Close(ctx); err != nil {

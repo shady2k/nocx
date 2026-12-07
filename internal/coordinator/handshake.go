@@ -293,7 +293,11 @@ import "context"
 // survives a restart instead of being a fact only the running renderer holds.
 // Version 79 (nocx-jnf99) carries protected submissions and one-use remote
 // sudo prompts. Helper ABI 44 adds reverse request withdrawal and sudo tickets.
-const ProtocolVersion = 79
+// Version 80 (nocx-y5jx1) adds serverpanel.bootstrap: the nonce'd loopback URL
+// the window frames the server panel from, with the sandbox tokens the frame
+// element must carry. The panel's page is served by that origin, not by the
+// control plane.
+const ProtocolVersion = 80
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

@@ -33,6 +33,15 @@
   display: none;
 }
 
+/* The views are one COLUMN inside that scroller, and they are stretched to the
+   rail's width: `.activity-bar .ui-icon-button` is `width: 100%`, so an
+   un-stretched group would resolve it against the icon's own content box and
+   leave the hit area adrift in the middle of the rail. The zone is the
+   scroller, the views and the server group are its two peers (nocx-zs789). */
+.activity-bar-views {
+  align-self: stretch;
+}
+
 /* ── The server group (nocx-zs789) ─────────────────────────────────────
    Below the side-panel views and above the spacer: a hairline, then one
    «Server» launcher and whatever modules the person pinned out. The divider

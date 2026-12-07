@@ -854,6 +854,43 @@ describe('the activity bar reads as two zones without a rule between them', () =
     }
   })
 
+  it('and the server group is a peer of the views, never inside them', () => {
+    const { bar, panel } = mount()
+    // The composition root's job is to hand over a COMPONENT; what it draws is
+    // the server group's business, so a plain stub is the whole fixture. What
+    // the bar owes is placement, and placement is what a screen reader reads:
+    // "Views" is one announced set, and a module launcher inside it would be
+    // announced as a side-panel view (nocx-zs789).
+    const ServerGroup: Component = () => (
+      <div class="activity-bar-server" role="group" aria-label="Server">
+        <button data-server-hub>Server</button>
+      </div>
+    )
+    mountSidebar(
+      bar,
+      panel,
+      TWO_VIEWS,
+      [SETTINGS_ACTION],
+      null,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      ServerGroup,
+    )
+
+    const views = bar.querySelector('[role="group"][aria-label="Views"]')
+    expect(views).not.toBeNull()
+    expect(views!.querySelectorAll('button')).toHaveLength(TWO_VIEWS.length)
+    expect(views!.querySelector('[data-server-hub]')).toBeNull()
+
+    // And still the same toolbar, so the roving tabindex walk reaches the
+    // server group's buttons with the arrow keys like any other rail control.
+    const server = bar.querySelector('[role="group"][aria-label="Server"]')
+    expect(server).not.toBeNull()
+    expect(server!.closest('[role="toolbar"]')).toBe(bar.querySelector('[role="toolbar"]'))
+  })
+
   it('and they are still two groups a screen reader can tell apart', () => {
     const { bar, panel } = mount()
     mountSidebar(bar, panel, TWO_VIEWS, [SETTINGS_ACTION])

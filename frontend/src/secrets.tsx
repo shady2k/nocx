@@ -322,6 +322,7 @@ export function SecretsSection(props: SecretsSectionProps) {
 
   function closeAdd(): void {
     if (addBusy()) return
+    setSudoValueAction(undefined)
     setAddOpen(false)
   }
 
@@ -394,6 +395,7 @@ export function SecretsSection(props: SecretsSectionProps) {
       } else {
         await props.vaultClient.createSecret(params)
       }
+      setSudoValueAction(undefined)
       setAddOpen(false)
       showToast({
         level: 'success',
@@ -786,7 +788,10 @@ export function SecretsSection(props: SecretsSectionProps) {
                 label: t(k.tKey, k.tFallback),
               }))}
               value={addKind()}
-              onChange={(v) => setAddKind(v as AddKind)}
+              onChange={(v) => {
+                setSudoValueAction(undefined)
+                setAddKind(v as AddKind)
+              }}
               ariaLabel={t('secrets.field.kind', 'Kind')}
             />
             <Show when={addKind() === 'sudo-password'}>

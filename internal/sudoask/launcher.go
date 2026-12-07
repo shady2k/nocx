@@ -61,6 +61,7 @@ type launchPeer interface {
 }
 
 type launchPlan struct {
+	deadline  time.Time
 	arguments []string
 	authorize func(int, <-chan struct{}) bool
 }
@@ -97,11 +98,15 @@ func (b *Broker) sendLaunch(t *Ticket, conn *net.UnixConn) {
 		return
 	}
 	b.mu.Lock()
-	if t.revoked || t.launched {
+	if t.revoked || t.launched || (!t.launch.deadline.IsZero() && !time.Now().Before(t.launch.deadline)) {
 		b.mu.Unlock()
 		return
 	}
 	t.launched = true
+	t.onUnclaimed = nil
+	if t.launchTimer != nil {
+		t.launchTimer.Stop()
+	}
 	b.mu.Unlock()
 	_ = conn.SetWriteDeadline(time.Now().Add(deliverTimeout))
 	_ = json.NewEncoder(conn).Encode(t.launch.arguments)

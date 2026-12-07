@@ -16,6 +16,35 @@ import (
 	"github.com/shady2k/nocx/internal/sudoask"
 )
 
+func TestAttachmentRevocationIsLimitedToTheDisplacedWindowAndSession(t *testing.T) {
+	f := newFixture(t, nil)
+	open := func(session, responder string) *sudoask.Ticket {
+		t.Helper()
+		ticket, err := f.b.Open(sudoask.Plan{
+			Attempt: session + responder, Session: session, Responder: responder,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ticket
+	}
+	displaced := open("session-a", "window-a")
+	anotherSession := open("session-b", "window-a")
+	anotherWindow := open("session-a", "window-b")
+
+	f.b.RevokeAttachment("session-a", "window-a")
+	if got := displaced.Outcome().Reason; got != sudoask.ReasonDisconnected {
+		t.Fatalf("displaced ticket reason = %q", got)
+	}
+	for _, ticket := range []*sudoask.Ticket{anotherSession, anotherWindow} {
+		select {
+		case <-ticket.Done():
+			t.Fatal("revoking one attachment ended an unrelated ticket")
+		default:
+		}
+	}
+}
+
 // sentinel is a synthetic password. It is the only secret these tests use, and
 // every leak assertion greps for it.
 const sentinel = "S3ntinel-not-a-real-password"

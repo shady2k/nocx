@@ -385,6 +385,7 @@ func (s *WSServer) announceDisplacement(sid session.ID, ident session.Identity, 
 	if prev == nil {
 		return
 	}
+	s.revokeSudoAttachment(sid, prev)
 	params := sessionDisplacedParams{
 		SessionID:    string(sid),
 		InstanceID:   string(ident.InstanceID),

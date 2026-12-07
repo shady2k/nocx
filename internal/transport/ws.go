@@ -4073,6 +4073,7 @@ func (s *WSServer) detachSession(sid session.ID, sess session.Session, wconn *ws
 		return
 	}
 	if rx.clearSubscriber(wconn) {
+		s.revokeSudoAttachment(sid, wconn)
 		s.takeSize(rx, sess, session.NoClient())
 	}
 	rx.ring.wake()

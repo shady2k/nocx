@@ -30,6 +30,8 @@ const (
 	ReasonDisconnected Reason = "disconnected"
 	// ReasonShutdown: the broker itself ended (restart, generation change).
 	ReasonShutdown Reason = "shutdown"
+	// ReasonExpired: the protected launcher did not claim its arguments.
+	ReasonExpired Reason = "expired"
 	// ReasonDelivered closes a PROMPT, never a ticket: the secret went to
 	// sudo and the card has nothing left to show.
 	ReasonDelivered Reason = "delivered"
@@ -75,6 +77,11 @@ type Plan struct {
 	Arguments       []string
 	AuthorizeLaunch func(pid int, revoked <-chan struct{}) bool
 	ObservePrompt   func(waiting bool)
+	// LaunchDeadline bounds the interval before the launcher claims argv.
+	// OnLaunchAbandoned runs once if the deadline or a disconnect revoked
+	// an unclaimed launcher. The broker has removed the endpoints first.
+	LaunchDeadline    time.Time
+	OnLaunchAbandoned func()
 }
 
 // Prompt is one request for the password. A repeat prompt from the same sudo
@@ -210,6 +217,8 @@ type Ticket struct {
 	link          string
 	observePrompt func(bool)
 	launch        *launchPlan
+	launchTimer   *time.Timer
+	onUnclaimed   func()
 	launched      bool
 	revoked       bool
 	reason        Reason
@@ -268,6 +277,8 @@ func (b *Broker) Open(plan Plan) (*Ticket, error) {
 	plan.AuthorizeLaunch = nil
 	observePrompt := plan.ObservePrompt
 	plan.ObservePrompt = nil
+	launchDeadline, onLaunchAbandoned := plan.LaunchDeadline, plan.OnLaunchAbandoned
+	plan.LaunchDeadline, plan.OnLaunchAbandoned = time.Time{}, nil
 	id, err := newID()
 	if err != nil {
 		return nil, err
@@ -312,10 +323,34 @@ func (b *Broker) Open(plan Plan) (*Ticket, error) {
 		return nil, ErrBrokerClosed
 	}
 	b.tickets[id] = t
+	if launch != nil {
+		t.onUnclaimed = onLaunchAbandoned
+	}
+	if launch != nil && !launchDeadline.IsZero() {
+		launch.deadline = launchDeadline
+		t.launchTimer = time.AfterFunc(time.Until(launchDeadline), func() {
+			b.expireLaunch(t)
+		})
+	}
 	b.mu.Unlock()
 
 	go b.accept(t)
 	return t, nil
+}
+
+func (b *Broker) expireLaunch(t *Ticket) {
+	b.mu.Lock()
+	if t.revoked || t.launched {
+		b.mu.Unlock()
+		return
+	}
+	onExpired := t.onUnclaimed
+	b.revokeTicketLocked(t, ReasonExpired)
+	b.mu.Unlock()
+	t.removeEndpoints()
+	if onExpired != nil {
+		onExpired()
+	}
 }
 
 // accept serves a ticket's socket until it is revoked.
@@ -509,23 +544,26 @@ type Revoked struct {
 // Revoke ends every live ticket of an attempt and returns what it found.
 // Immediate: when it returns, no further password will be delivered for it.
 func (b *Broker) Revoke(attempt string, reason Reason) []Revoked {
-	b.mu.Lock()
-	var hit []*Ticket
-	for _, t := range b.tickets {
-		if t.plan.Attempt == attempt {
-			hit = append(hit, t)
-		}
-	}
-	b.mu.Unlock()
-	return b.revokeAll(hit, reason)
+	return b.revokeMatching(reason, func(plan Plan) bool { return plan.Attempt == attempt })
 }
 
 // RevokeResponder ends every ticket whose answering connection was lost.
 func (b *Broker) RevokeResponder(responder string, reason Reason) []Revoked {
+	return b.revokeMatching(reason, func(plan Plan) bool { return plan.Responder == responder })
+}
+
+// RevokeAttachment ends tickets for the session a window just lost.
+func (b *Broker) RevokeAttachment(session, responder string) {
+	b.revokeMatching(ReasonDisconnected, func(plan Plan) bool {
+		return plan.Session == session && plan.Responder == responder
+	})
+}
+
+func (b *Broker) revokeMatching(reason Reason, matches func(Plan) bool) []Revoked {
 	b.mu.Lock()
 	var hit []*Ticket
 	for _, t := range b.tickets {
-		if t.plan.Responder == responder {
+		if matches(t.plan) {
 			hit = append(hit, t)
 		}
 	}
@@ -559,9 +597,17 @@ func (b *Broker) revokeAll(ts []*Ticket, reason Reason) []Revoked {
 // whose answer is already committed keeps going, and SecretReleased says so.
 func (b *Broker) revokeTicket(t *Ticket, reason Reason) Revoked {
 	b.mu.Lock()
+	var onDisconnected func()
+	if reason == ReasonDisconnected && !t.revoked && !t.launched {
+		onDisconnected = t.onUnclaimed
+	}
 	r := b.revokeTicketLocked(t, reason)
 	b.mu.Unlock()
 	t.removeEndpoints()
+	if onDisconnected != nil {
+		// Lifecycle withdrawal runs outside the connection's close path.
+		time.AfterFunc(0, onDisconnected)
+	}
 	return r
 }
 
@@ -574,6 +620,10 @@ func (b *Broker) revokeTicketLocked(t *Ticket, reason Reason) Revoked {
 	}
 	t.revoked = true
 	t.reason = reason
+	t.onUnclaimed = nil
+	if t.launchTimer != nil {
+		t.launchTimer.Stop()
+	}
 	released := t.released > 0
 	if req := t.pending; req != nil {
 		switch req.state {

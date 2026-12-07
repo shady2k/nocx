@@ -87,13 +87,17 @@ func (s *WSServer) abandonUnsentAttempt(ctx context.Context, w *wsConn, state *c
 		return false, err
 	}
 	if abandoned {
-		s.lifecycleMu.Lock()
-		delete(s.attemptProjections, attempt)
-		delete(s.historySources, attempt)
-		s.lifecycleMu.Unlock()
-		s.blockStream.dropAttemptReservation(sid, attempt)
+		s.forgetUnsentAttempt(attempt, sid)
 	}
 	return abandoned, nil
+}
+
+func (s *WSServer) forgetUnsentAttempt(attempt string, sid session.ID) {
+	s.lifecycleMu.Lock()
+	delete(s.attemptProjections, attempt)
+	delete(s.historySources, attempt)
+	s.lifecycleMu.Unlock()
+	s.blockStream.dropAttemptReservation(sid, attempt)
 }
 
 // lockUnsentBinding holds the exact active attachment through an admission

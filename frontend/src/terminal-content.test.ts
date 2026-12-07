@@ -9304,6 +9304,61 @@ describe('the projections consume the kernel through the composition root (ADR-0
     }
   })
 
+  it('pages visible live and restored rows without searching the live transcript per block', async () => {
+    const { content, teardown } = await mountTerminal(makeClipboard(), { attachToDocument: true })
+    const sb = scrollbackFor(content)
+    const manager = sb.blockManager
+    const terminal = content as unknown as {
+      _registerRestoredBlock(id: string, el: HTMLElement, rows: StoredBlockRows): void
+      _loadVisibleBlockRows(): void
+      _requestBlockRowsPage(id: string, from: number, limit: number): void
+    }
+    const geometry = { truncated: null, payload: { retainedRanges: [{ from: 12, to: 13 }] } }
+    const missing = parseStoredBlockRows('', geometry)
+    const full = parseStoredBlockRows(
+      JSON.stringify({ from: 12, row: wireRowOf([['x', 1, true]]) }),
+      geometry,
+    )
+    const live = (id: string, rows?: StoredBlockRows) => {
+      const rec = manager.startBlock(id, '~', 0)
+      manager.bindAttempt(id)
+      if (rows) manager.applyStoredRows(id, rows)
+      return rec.el
+    }
+    try {
+      for (let i = 0; i < 24; i++) live(`complete-${i}`, full)
+      live('live-page', missing) // bound but not yet in the pane's element index
+      terminal._registerRestoredBlock('live-wins', live('live-wins', full), missing)
+      terminal._registerRestoredBlock('restored-fallback', live('restored-fallback'), missing)
+
+      const turn = document.createElement('article')
+      const old = document.createElement('article')
+      old.className = 'cmd-block'
+      old.dataset.entryId = 'nested-page'
+      turn.append(old)
+      sb.restorePast([turn])
+      terminal._registerRestoredBlock('nested-page', old, missing)
+      const away = () => ({ top: 400, bottom: 430 }) as DOMRect
+      old.getBoundingClientRect = away
+      old.replaceWith(old.cloneNode())
+      live('offscreen', missing).getBoundingClientRect = away
+      sb.scrollbackArea.getBoundingClientRect = () =>
+        ({ top: 0, bottom: 100, height: 100 }) as DOMRect
+
+      const searches = vi.spyOn(manager, 'blockForAttempt')
+      const pages = vi.spyOn(terminal, '_requestBlockRowsPage')
+      terminal._loadVisibleBlockRows()
+      expect([...pages.mock.calls].sort(([a], [b]) => a.localeCompare(b))).toEqual([
+        ['live-page', 12, 1],
+        ['nested-page', 12, 1],
+        ['restored-fallback', 12, 1],
+      ])
+      expect(searches).not.toHaveBeenCalled()
+    } finally {
+      teardown()
+    }
+  })
+
   it('does not request excluded echo rows after all command output is loaded', async () => {
     const client = makeClient()
     const { content, teardown } = await mountTerminal(

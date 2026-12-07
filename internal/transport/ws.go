@@ -568,6 +568,10 @@ type WSServer struct {
 	sudoPasswordBroker *sudoask.Broker
 	remoteSudoHost     RemoteSudoHost
 	remoteSudo         remoteSudoGrants
+	// sudoPasswords is the Vault seam a remote sudo card offers a stored
+	// password through. Nil asks for manual input only — a harness without a
+	// Vault, and the honest answer for a coordinator that cannot read one.
+	sudoPasswords SudoPasswordStore
 	// runLeaseCfg bounds one run execution (ADR-0020 decision 2 — the
 	// wall-clock deadline, the inactivity deadline, the output budget and
 	// the escalation grace RequestRun supervises every run under). Zero

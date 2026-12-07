@@ -86,8 +86,15 @@ type laneProvider interface {
 	// LaneConn opens one exec lane on the helper's pooled connection for host,
 	// running the installed helper of generation under machine's install
 	// identity in its bridge subcommand, and answers the carrier the helper
-	// client rides.
-	LaneConn(ctx context.Context, host string, machine proto.Machine, generation proto.GenerationID, opts ...ssh.ConnectOption) (helperclient.HelperConn, error)
+	// client rides together with the destination it actually dialed.
+	//
+	// THE DESTINATION IS PART OF THE ANSWER because `host` may be an alias the
+	// oracle resolves elsewhere (a profile name, a `Host` block, a name the
+	// resolver rewrites). A caller that needs the live endpoint — the saved
+	// sudo password offered for this SSH route — must not re-resolve the
+	// alias: a second lookup can answer a different server, and an alias is
+	// not an address (ADR-z4dej96g).
+	LaneConn(ctx context.Context, host string, machine proto.Machine, generation proto.GenerationID, opts ...ssh.ConnectOption) (helperclient.HelperConn, ssh.DialTarget, error)
 }
 
 // LaneConn opens the exec lane a remote helper's bridge rides.
@@ -95,14 +102,14 @@ type laneProvider interface {
 // The command is not built here and does not cross: the helper derives it from
 // the machine and the generation (proto.LaneParams, D3), which is also why this
 // method takes those two facts rather than the command path the install knows.
-func (h *sshOverHelper) LaneConn(ctx context.Context, host string, machine proto.Machine, generation proto.GenerationID, opts ...ssh.ConnectOption) (helperclient.HelperConn, error) {
+func (h *sshOverHelper) LaneConn(ctx context.Context, host string, machine proto.Machine, generation proto.GenerationID, opts ...ssh.ConnectOption) (helperclient.HelperConn, ssh.DialTarget, error) {
 	local, _, err := h.local.connect(ctx)
 	if err != nil {
-		return nil, err
+		return nil, ssh.DialTarget{}, err
 	}
 	target, err := sshTargetFor(ctx, h.resolve.ResolveTarget, host, opts...)
 	if err != nil {
-		return nil, err
+		return nil, ssh.DialTarget{}, err
 	}
 	lane, err := local.OpenLane(ctx, proto.LaneParams{
 		HostKeyFingerprint: hostKeyPinFromOptions(opts),
@@ -111,9 +118,9 @@ func (h *sshOverHelper) LaneConn(ctx context.Context, host string, machine proto
 		Generation:         generation,
 	})
 	if err != nil {
-		return nil, h.translate(host, err)
+		return nil, ssh.DialTarget{}, h.translate(host, err)
 	}
-	return lane, nil
+	return lane, target, nil
 }
 
 // ProbeWithResult asks this machine's helper whether a credential works
@@ -564,7 +571,7 @@ type helperLeases interface {
 	// through this dispatch — one value, two seams, no forwarding.
 }
 
-func (r installLeaseRoutes) LaneConn(ctx context.Context, host string, machine proto.Machine, generation proto.GenerationID, opts ...ssh.ConnectOption) (helperclient.HelperConn, error) {
+func (r installLeaseRoutes) LaneConn(ctx context.Context, host string, machine proto.Machine, generation proto.GenerationID, opts ...ssh.ConnectOption) (helperclient.HelperConn, ssh.DialTarget, error) {
 	return r.viaLocal.LaneConn(ctx, host, machine, generation, opts...)
 }
 

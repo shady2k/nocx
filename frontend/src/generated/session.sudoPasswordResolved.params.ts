@@ -11,13 +11,19 @@
 
 export type SessionSudoPasswordResolvedParams = {
   requestId: string
-  outcome: 'submit' | 'cancel'
+  /**
+   * submit carries a typed password; saved confirms the stored password the card offered, and carries no material; cancel answers nothing.
+   */
+  outcome: 'submit' | 'cancel' | 'saved'
   password?: string
 } & (
   | {
-      outcome?: 'submit'
+      outcome: 'submit'
     }
   | {
-      outcome?: 'cancel'
+      outcome: 'cancel'
+    }
+  | {
+      outcome: 'saved'
     }
 )

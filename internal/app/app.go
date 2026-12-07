@@ -1482,6 +1482,11 @@ func New(opts ...Option) (*App, error) {
 		transport.WithBackupFileSaver(backup.SaveToFile),
 		transport.WithGroupRepository(profileStore),
 		transport.WithCredentialStore(v),
+		// The saved sudo password a remote card may offer for confirmation
+		// (ADR-07f6fdxw). Its catalogue is read before the card is shown and
+		// its material only after the person answers, so no Vault admission
+		// is held while somebody decides (ADR-0032).
+		transport.WithSudoPasswordStore(v),
 		// The vault raises its own unlock, and it is SAID here rather than
 		// discovered from the store's method set: a resolver built without an
 		// unsealer simply never prompts, and that is too quiet a difference to

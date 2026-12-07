@@ -16,4 +16,12 @@ export interface SessionSudoPasswordRequested {
   account?: string
   command: string
   sessionId: string
+  /**
+   * Present only when a stored sudo password may be released for this exact challenge. Its account is the stored row's binding, shown as the expectation the person confirms.
+   */
+  savedPassword?: {
+    account: string
+    host: string
+    port: number
+  }
 }

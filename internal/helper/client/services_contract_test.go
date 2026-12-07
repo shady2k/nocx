@@ -85,11 +85,16 @@ func TestServicesListOverTheWireConformsToContract(t *testing.T) {
 			wantRaw: []string{`"stdout":"[{\"unit\":\"sshd.service\"`},
 		},
 		{
+			// A host without systemctl ANSWERS: `ok`, exit 127, no text — the
+			// shape docs/panel.md and ADR-5pfm5ste §5 fix for it, and the shape
+			// `systemctl` itself gives for a missing program. `unavailable` is
+			// this connection being unable to ask at all, which is a different
+			// fact and a different thing to draw.
 			name:    "a host with no systemctl",
 			runner:  oneToolRunner{program: "nothing-installed"},
 			format:  "json",
-			state:   proto.ServicesStateUnavailable,
-			wantRaw: []string{`"stdout":""`},
+			state:   proto.ServicesStateAvailable,
+			wantRaw: []string{`"exit":127`, `"stdout":""`},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

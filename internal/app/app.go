@@ -1457,7 +1457,7 @@ func New(opts ...Option) (*App, error) {
 	// spike measured (spike/iframe-isolation/RESULTS.md) is the product's and
 	// not a property of the parent page. It is opened here, with the process,
 	// and closed in Shutdown — never per connection.
-	panelSource, panelErr := serverpanel.New(serverpanel.Page())
+	panelSource, panelErr := serverpanel.New()
 	if panelErr != nil {
 		// No request context exists here: the source opens with the process.
 		// The panel's own answer carries the consequence (serverpanel.bootstrap

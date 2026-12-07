@@ -105,11 +105,11 @@ func (b *fakeBridge) Run(_ context.Context, cmd serverpanel.BridgeCommand) (serv
 func launcher(t *testing.T, sp *spawner, br serverpanel.Bridge) *serverpanel.Source {
 	t.Helper()
 	src, err := serverpanel.New(serverpanel.Config{
-		Binary: "/usr/bin/davish",
-		Host:   "prod-eu-1",
-		Origin: "wails://localhost",
-		Bridge: br,
-		Spawn:  sp.spawn,
+		Binary:    "/usr/bin/davish",
+		Host:      "prod-eu-1",
+		Origin:    "wails://localhost",
+		BridgeFor: func(string) serverpanel.Bridge { return br },
+		Spawn:     sp.spawn,
 	})
 	if err != nil {
 		t.Fatalf("launcher: %v", err)
@@ -123,7 +123,7 @@ func TestTheLauncherStartsOneChildPerFrame(t *testing.T) {
 	sp := &spawner{}
 	src := launcher(t, sp, &fakeBridge{})
 
-	url, reason, err := src.Bootstrap("session-1", "services")
+	url, reason, err := src.Bootstrap("session-1", "services", "conn-1")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
@@ -153,7 +153,7 @@ func TestTheFramesDirectoryAndSocketArePrivate(t *testing.T) {
 	t.Parallel()
 	sp := &spawner{}
 	src := launcher(t, sp, &fakeBridge{})
-	if _, _, err := src.Bootstrap("session-1", "services"); err != nil {
+	if _, _, err := src.Bootstrap("session-1", "services", "conn-1"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
 
@@ -191,7 +191,7 @@ func TestTheLauncherReadsOnlyTheFirstLine(t *testing.T) {
 	sp := &spawner{lines: []string{"http://127.0.0.1:45678/boot\nextra output\n"}}
 	src := launcher(t, sp, &fakeBridge{})
 
-	url, reason, err := src.Bootstrap("session-1", "services")
+	url, reason, err := src.Bootstrap("session-1", "services", "conn-1")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
@@ -208,10 +208,10 @@ func TestASecondBootstrapStartsASecondChild(t *testing.T) {
 	sp := &spawner{}
 	src := launcher(t, sp, &fakeBridge{})
 
-	if _, _, err := src.Bootstrap("session-1", "services"); err != nil {
+	if _, _, err := src.Bootstrap("session-1", "services", "conn-1"); err != nil {
 		t.Fatalf("first bootstrap: %v", err)
 	}
-	if _, _, err := src.Bootstrap("session-1", "services"); err != nil {
+	if _, _, err := src.Bootstrap("session-1", "services", "conn-1"); err != nil {
 		t.Fatalf("second bootstrap: %v", err)
 	}
 	// One URL per page load: a reload asks again and gets a new child, because
@@ -226,12 +226,12 @@ func TestClosingTheLauncherEndsItsChildren(t *testing.T) {
 	sp := &spawner{}
 	src, err := serverpanel.New(serverpanel.Config{
 		Binary: "/usr/bin/davish", Host: "h", Origin: "wails://localhost",
-		Bridge: &fakeBridge{}, Spawn: sp.spawn,
+		BridgeFor: func(string) serverpanel.Bridge { return &fakeBridge{} }, Spawn: sp.spawn,
 	})
 	if err != nil {
 		t.Fatalf("launcher: %v", err)
 	}
-	if _, _, err := src.Bootstrap("session-1", "services"); err != nil {
+	if _, _, err := src.Bootstrap("session-1", "services", "conn-1"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
 	if err := src.Close(); err != nil {
@@ -249,7 +249,7 @@ func TestTheBridgeSpeaksHelloThenTheFixedCommand(t *testing.T) {
 	sp := &spawner{}
 	br := &fakeBridge{answer: serverpanel.BridgeAnswer{Exit: 0, Stdout: `[{"unit":"sshd.service"}]`}}
 	src := launcher(t, sp, br)
-	if _, _, err := src.Bootstrap("session-1", "services"); err != nil {
+	if _, _, err := src.Bootstrap("session-1", "services", "conn-1"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
 
@@ -323,7 +323,7 @@ func TestTheBridgeRefusesAWrongToken(t *testing.T) {
 	t.Parallel()
 	sp := &spawner{}
 	src := launcher(t, sp, &fakeBridge{})
-	if _, _, err := src.Bootstrap("session-1", "services"); err != nil {
+	if _, _, err := src.Bootstrap("session-1", "services", "conn-1"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
 	var socketPath string
@@ -356,7 +356,7 @@ func TestASilentChildIsNotFramedForever(t *testing.T) {
 	var url, reason string
 	go func() {
 		defer close(done)
-		url, reason, _ = src.Bootstrap("session-1", "services")
+		url, reason, _ = src.Bootstrap("session-1", "services", "conn-1")
 	}()
 	select {
 	case <-done:
@@ -375,7 +375,7 @@ func TestABuildWithNoDavishSaysSo(t *testing.T) {
 		t.Fatalf("launcher: %v", err)
 	}
 	t.Cleanup(func() { _ = src.Close() })
-	url, reason, err := src.Bootstrap("session-1", "services")
+	url, reason, err := src.Bootstrap("session-1", "services", "conn-1")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}

@@ -42,9 +42,15 @@ const (
 	ServicesStateFailedTransiently = "failed-transiently"
 )
 
-// ServicesListParams is deliberately empty. A caller has nothing to say about a
-// listing: the host is the connection's and the tool is the helper's.
-type ServicesListParams struct{}
+// ServicesListParams carries ONE thing a caller may say: which of the two fixed
+// listings it wants. It is not a command, an argument, a host or an elevation —
+// the two spellings map onto two argv this package owns, and the empty string is
+// the JSON listing, which is what every caller that says nothing gets.
+type ServicesListParams struct {
+	// Format is "" or "json" for systemd's JSON listing, "plain" for the
+	// no-legend plain one. Anything else is refused rather than guessed.
+	Format string `json:"format,omitempty"`
+}
 
 // ServicesListResult is one listing pass.
 type ServicesListResult struct {

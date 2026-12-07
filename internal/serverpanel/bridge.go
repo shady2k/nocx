@@ -99,7 +99,7 @@ func (l *Launcher) serveBridge(ctx context.Context, f *frame) {
 		if !ok {
 			return
 		}
-		answer := l.runBridgeCommand(ctx, cmd)
+		answer := l.runBridgeCommand(ctx, cmd, f)
 		if err := writeFrame(writer, replyFor(answer)); err != nil {
 			return
 		}
@@ -123,10 +123,10 @@ func commandFor(format string) (BridgeCommand, bool) {
 // runBridgeCommand executes one fixed command through the session's connection,
 // under its own bound. A bridge that cannot answer says `unavailable`, which is
 // the child's cue to show its own reason rather than an empty list.
-func (l *Launcher) runBridgeCommand(ctx context.Context, cmd BridgeCommand) BridgeAnswer {
+func (l *Launcher) runBridgeCommand(ctx context.Context, cmd BridgeCommand, f *frame) BridgeAnswer {
 	opCtx, cancel := context.WithTimeout(ctx, bridgeOpTimeout)
 	defer cancel()
-	answer, err := l.cfg.Bridge.Run(opCtx, cmd)
+	answer, err := f.bridge.Run(opCtx, cmd)
 	if err != nil || opCtx.Err() != nil {
 		return BridgeAnswer{Unavailable: true}
 	}

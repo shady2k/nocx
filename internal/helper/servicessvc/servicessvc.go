@@ -56,7 +56,7 @@ func (s *Service) ParamsSchema(op string) *host.Schema {
 // Call dispatches one named operation. The listing runs under the request's
 // context, so a caller that gives up stops the host's tool rather than leaving
 // it running for nobody.
-func (s *Service) Call(ctx context.Context, op string, _ json.RawMessage) (any, error) {
+func (s *Service) Call(ctx context.Context, op string, raw json.RawMessage) (any, error) {
 	if op != proto.OpServicesList {
 		return nil, fmt.Errorf("servicessvc: no op %q", op)
 	}
@@ -64,5 +64,11 @@ func (s *Service) Call(ctx context.Context, op string, _ json.RawMessage) (any, 
 		// A withdrawn request has no listing to report.
 		return nil, err
 	}
-	return servicesprobe.List(ctx, s.runner), nil
+	var params proto.ServicesListParams
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return nil, fmt.Errorf("servicessvc: unreadable params: %w", err)
+		}
+	}
+	return servicesprobe.List(ctx, s.runner, params.Format), nil
 }

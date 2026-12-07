@@ -141,8 +141,11 @@ type Config struct {
 	// Origin is the parent page's serialized origin, passed through so the
 	// child's CSP names the real parent.
 	Origin string
-	// Bridge executes the two fixed commands on the session's connection.
-	Bridge Bridge
+	// BridgeFor returns the bridge for ONE session's helper connection. It is a
+	// factory rather than a value because the connection is decided at bootstrap
+	// time by the window that asked: the launcher is shared, the connections are
+	// per session.
+	BridgeFor func(connectionID string) Bridge
 	// Spawn starts the child. Nil means exec.
 	Spawn Spawner
 }
@@ -165,6 +168,7 @@ type frame struct {
 	token  string
 	proc   Process
 	cancel context.CancelFunc
+	bridge Bridge
 }
 
 // NewLauncher builds the launcher. It starts nothing: a frame is started by
@@ -174,7 +178,7 @@ func NewLauncher(cfg Config) (*Launcher, error) {
 	// build with no bridge both answer `davish not installed`, which is the
 	// reason a person can act on. What must not happen is a child started with
 	// no bridge behind it — Bootstrap refuses that case below.
-	if cfg.Binary != "" && cfg.Bridge == nil {
+	if cfg.Binary != "" && cfg.BridgeFor == nil {
 		return nil, errors.New("serverpanel: a launcher started a child with no bridge behind it")
 	}
 	if cfg.Module == "" {
@@ -192,7 +196,7 @@ func NewLauncher(cfg Config) (*Launcher, error) {
 // ONE CHILD PER FRAME, because the child's URL is good for one page load: a
 // reload asks this method again, and a launcher that reused the previous child
 // would hand out a URL the child has already spent.
-func (l *Launcher) Bootstrap(ctx context.Context, sessionID, module string) (string, string, error) {
+func (l *Launcher) Bootstrap(ctx context.Context, sessionID, module, connectionID string) (string, string, error) {
 	if sessionID == "" {
 		return "", ReasonHelperRequired, nil
 	}
@@ -210,7 +214,13 @@ func (l *Launcher) Bootstrap(ctx context.Context, sessionID, module string) (str
 	}
 	l.mu.Unlock()
 
-	f, url, err := l.start(ctx, paneID)
+	if connectionID == "" {
+		// No helper connection behind this session: a child would start and ask a
+		// bridge that has nothing to ask, so the panel says which thing is
+		// missing instead.
+		return "", ReasonHelperRequired, nil
+	}
+	f, url, err := l.start(ctx, paneID, connectionID)
 	if err != nil {
 		log.From(ctx).Warn("server panel: the frame did not start", "error", err.Error())
 		return "", ReasonDavishNotInstalled, nil
@@ -226,7 +236,7 @@ func (l *Launcher) Bootstrap(ctx context.Context, sessionID, module string) (str
 
 // start is the whole measured sequence: directory, socket, token, child, one
 // line of stdout.
-func (l *Launcher) start(ctx context.Context, paneID string) (*frame, string, error) {
+func (l *Launcher) start(ctx context.Context, paneID, connectionID string) (*frame, string, error) {
 	dir, err := os.MkdirTemp("", "nocx-panel-")
 	if err != nil {
 		return nil, "", errors.New("serverpanel: the frame's directory was not created")
@@ -259,7 +269,9 @@ func (l *Launcher) start(ctx context.Context, paneID string) (*frame, string, er
 	token := hex.EncodeToString(raw)
 
 	frameCtx, cancel := context.WithCancel(ctx)
-	f := &frame{dir: dir, socket: ln, token: token, cancel: cancel}
+	// The bridge is bound to the connection THIS bootstrap resolved: one child,
+	// one session, one host connection.
+	f := &frame{dir: dir, socket: ln, token: token, cancel: cancel, bridge: l.cfg.BridgeFor(connectionID)}
 
 	argv := []string{l.cfg.Binary, "panel", "--host", l.cfg.Host, "--module", l.cfg.Module, "--origin", l.cfg.Origin}
 	env := append(os.Environ(),

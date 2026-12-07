@@ -22,8 +22,15 @@ import (
 
 // listArgv is the ONE command this package runs. It is argv, never a command
 // line: no caller text can reach it, and there is no parameter to inject.
-var listArgv = []string{
-	"systemctl", "list-units", "--type=service", "--all", "--output=json", "--no-pager",
+var listArgvJSON = []string{
+	"systemctl", "list-units", "--type=service", "--all", "--no-pager", "--output=json",
+}
+
+// listArgvPlain is the second of the two listings the panel's child may ask
+// for: it is what davish requests when a successful JSON command did not return
+// JSON. Two constants, never a caller's string.
+var listArgvPlain = []string{
+	"systemctl", "list-units", "--type=service", "--all", "--no-pager", "--plain", "--no-legend",
 }
 
 // List runs one listing pass and answers in the wire's spelling.
@@ -33,7 +40,7 @@ var listArgv = []string{
 // was truncated is `failed-transiently`, because a prefix of a table is not a
 // table and reading one as "no services" is the defect the bound exists to
 // prevent.
-func List(ctx context.Context, runner portsprobe.Runner) proto.ServicesListResult {
+func List(ctx context.Context, runner portsprobe.Runner, format string) proto.ServicesListResult {
 	// EVERY ANSWER CARRIES A LIST, even the ones that are not a list: `units`
 	// marshals as [] and never null, because a panel that receives null has to
 	// guess whether the host runs no services or answered with nothing. The
@@ -46,7 +53,15 @@ func List(ctx context.Context, runner portsprobe.Runner) proto.ServicesListResul
 			Detail: "no runner is wired",
 		}
 	}
-	res, err := runner.Run(ctx, portsprobe.Command{Argv: listArgv})
+	argv, ok := argvFor(format)
+	if !ok {
+		return proto.ServicesListResult{
+			State:  proto.ServicesStateFailedTransiently,
+			Units:  empty,
+			Detail: "the listing format is not one of the two this service has",
+		}
+	}
+	res, err := runner.Run(ctx, portsprobe.Command{Argv: argv})
 	if err != nil {
 		if errors.Is(err, portsprobe.ErrCommandAbsent) {
 			return proto.ServicesListResult{
@@ -84,6 +99,20 @@ func List(ctx context.Context, runner portsprobe.Runner) proto.ServicesListResul
 		}
 	}
 	return proto.ServicesListResult{State: proto.ServicesStateAvailable, Units: units}
+}
+
+// argvFor maps the ONE thing a caller may say onto the two commands this package
+// owns. An unknown spelling is refused rather than defaulted: a listing nobody
+// asked for is a wrong answer with a plausible shape.
+func argvFor(format string) ([]string, bool) {
+	switch format {
+	case "", "json":
+		return listArgvJSON, true
+	case "plain":
+		return listArgvPlain, true
+	default:
+		return nil, false
+	}
 }
 
 // parse turns systemd's JSON array into the wire's four fields. Unknown fields

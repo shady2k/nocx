@@ -33,7 +33,7 @@ func TestListAnswersTheHostsUnits(t *testing.T) {
 	stdout := []byte(`[{"unit":"sshd.service","load":"loaded","active":"active","description":"OpenSSH server"},
 	                  {"unit":"cron.service","load":"loaded","active":"inactive","description":"Regular background program processing daemon","extra":"ignored"}]`)
 	runner := &fakeRunner{res: &portsprobe.Result{Stdout: stdout}}
-	got := servicesprobe.List(context.Background(), runner)
+	got := servicesprobe.List(context.Background(), runner, "")
 
 	if got.State != proto.ServicesStateAvailable {
 		t.Fatalf("state = %q, want %q (%s)", got.State, proto.ServicesStateAvailable, got.Detail)
@@ -60,7 +60,7 @@ func TestAHostWithoutTheToolIsUnavailable(t *testing.T) {
 	t.Parallel()
 	got := servicesprobe.List(context.Background(), &fakeRunner{
 		err: errors.Join(portsprobe.ErrCommandAbsent, errors.New("systemctl")),
-	})
+	}, "")
 	// Not a broken helper: this host has no service manager this product can
 	// read, and the panel says exactly that.
 	if got.State != proto.ServicesStateUnavailable {
@@ -72,7 +72,7 @@ func TestATruncatedPassIsTransient(t *testing.T) {
 	t.Parallel()
 	got := servicesprobe.List(context.Background(), &fakeRunner{
 		res: &portsprobe.Result{Stdout: []byte(`[{"unit":"sshd.service"`), Truncated: true},
-	})
+	}, "")
 	// A prefix of a table is not a table: reading it as a short list would
 	// report "no services" to somebody whose host has many.
 	if got.State != proto.ServicesStateFailedTransiently {
@@ -84,7 +84,7 @@ func TestANonZeroExitIsTransient(t *testing.T) {
 	t.Parallel()
 	got := servicesprobe.List(context.Background(), &fakeRunner{
 		res: &portsprobe.Result{Stdout: []byte(``), Stderr: []byte("not booted with systemd"), ExitStatus: 1},
-	})
+	}, "")
 	if got.State != proto.ServicesStateFailedTransiently {
 		t.Fatalf("state = %q, want %q", got.State, proto.ServicesStateFailedTransiently)
 	}
@@ -95,7 +95,7 @@ func TestANonZeroExitIsTransient(t *testing.T) {
 
 func TestASilentHostIsNotAnEmptyList(t *testing.T) {
 	t.Parallel()
-	got := servicesprobe.List(context.Background(), &fakeRunner{res: &portsprobe.Result{Stdout: []byte("  \n")}})
+	got := servicesprobe.List(context.Background(), &fakeRunner{res: &portsprobe.Result{Stdout: []byte("  \n")}}, "")
 	if got.State == proto.ServicesStateAvailable {
 		t.Fatalf("an empty answer was read as a list of zero services: %+v", got)
 	}
@@ -103,7 +103,7 @@ func TestASilentHostIsNotAnEmptyList(t *testing.T) {
 
 func TestANonJSONAnswerIsTransient(t *testing.T) {
 	t.Parallel()
-	got := servicesprobe.List(context.Background(), &fakeRunner{res: &portsprobe.Result{Stdout: []byte("UNIT LOAD ACTIVE\n")}})
+	got := servicesprobe.List(context.Background(), &fakeRunner{res: &portsprobe.Result{Stdout: []byte("UNIT LOAD ACTIVE\n")}}, "")
 	if got.State != proto.ServicesStateFailedTransiently {
 		t.Fatalf("state = %q, want %q", got.State, proto.ServicesStateFailedTransiently)
 	}
@@ -111,7 +111,7 @@ func TestANonJSONAnswerIsTransient(t *testing.T) {
 
 func TestNoRunnerIsATransientFailure(t *testing.T) {
 	t.Parallel()
-	got := servicesprobe.List(context.Background(), nil)
+	got := servicesprobe.List(context.Background(), nil, "")
 	if got.State != proto.ServicesStateFailedTransiently {
 		t.Fatalf("state = %q, want a transient failure", got.State)
 	}

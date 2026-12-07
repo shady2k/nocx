@@ -97,6 +97,22 @@ export const ServerRail: Component<ServerRailProps> = (props) => {
   const pinned = createMemo(() => railModuleIds(layout()))
   const listed = createMemo(() => listedModuleIds(layout()))
 
+  /** The launcher's header names the host it is about — and is ABSENT when
+   *  there is no host, because the body's empty state then says the same thing
+   *  in a sentence with the control that fixes it. A header repeating
+   *  "No active SSH connection" above that sentence is the same answer twice. */
+  const header = createMemo(() => {
+    const machine = props.activeMachine()
+    if (machine === null) return undefined
+    return (
+      <span class="server-rail__host" data-server-host={machine}>
+        <StatusDot tone="ok" accessibleName={t('rail.server.connected', 'Connected')}>
+          {machine}
+        </StatusDot>
+      </span>
+    )
+  })
+
   const [launcherOpen, setLauncherOpen] = createSignal(false)
   const [launcherAnchor, setLauncherAnchor] = createSignal<HTMLElement | null>(null)
   /** The pinned module the launcher hangs from, if any — an unpin must not
@@ -319,24 +335,7 @@ export const ServerRail: Component<ServerRailProps> = (props) => {
         onClose={closeLauncher}
         ariaLabel={t('rail.server.launcher', 'Server modules')}
         data-testid="server-launcher"
-        header={
-          <Show
-            when={props.activeMachine()}
-            fallback={
-              <span class="server-rail__host" data-server-host="none">
-                {t('rail.server.noHost.title', 'No active SSH connection')}
-              </span>
-            }
-          >
-            {(machine) => (
-              <span class="server-rail__host" data-server-host={machine()}>
-                <StatusDot tone="ok" accessibleName={t('rail.server.connected', 'Connected')}>
-                  {machine()}
-                </StatusDot>
-              </span>
-            )}
-          </Show>
-        }
+        header={header()}
         footer={
           <Button variant="ghost" size="sm" onClick={openCustomize}>
             {t('rail.server.customize', 'Customize rail…')}

@@ -140,6 +140,17 @@ export const Popover: Component<PopoverProps> = (props) => {
     if (props.open) place()
   }
 
+  // The panel follows its anchor: a rail has more than one control that opens
+  // the same launcher, and clicking a second one while the panel is up
+  // re-anchors it rather than leaving it over the first button. Tracked
+  // separately from the open/close effect, which must not re-register its
+  // dismissal listeners and re-take focus for a move.
+  createEffect(() => {
+    const anchor = props.anchor()
+    if (!props.open || anchor === null) return
+    place()
+  })
+
   createEffect(() => {
     if (!props.open) {
       restoreFocus()

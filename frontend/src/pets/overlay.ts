@@ -389,6 +389,8 @@ export class PetOverlay {
    *  cannot be carried here, because it is not a property of the event; it is
    *  read once per frame beside this, which is the same bargain. */
   private _pointer: { x: number; y: number; buttons: number } | null = null
+  private _typingTarget: Element | null = null
+  private _typingUntil = 0
   /** The drawn width of the animal, from the pack's trim. Kept because the
    *  flee test needs the box and only the painter knows it. */
   private _width = 0
@@ -539,6 +541,7 @@ export class PetOverlay {
   private _stop(): void {
     this._running = false
     this._alive = false
+    this._typingTarget = null
     if (this._handle !== null) this._caf(this._handle)
     this._handle = null
     this._layer.remove()
@@ -683,10 +686,21 @@ export class PetOverlay {
     }
     this._host.addEventListener('pointermove', onMove, { passive: true })
     this._host.addEventListener('pointerleave', onLeave, { passive: true })
+    // Listen for insertions, not keys: navigation and shortcuts aren't text,
+    // and an IME can insert text without a printable keydown.
+    const onInput = (e: Event) => {
+      if (!this._running || !(e instanceof InputEvent) || !e.inputType.startsWith('insert')) return
+      const target = e.target
+      if (!(target instanceof Element) || !target.matches('.cm-content, .ui-terminal-input')) return
+      this._typingTarget = target
+      this._typingUntil = performance.now() + 750
+    }
+    this._host.addEventListener('input', onInput, { capture: true, passive: true })
     this._observers.push({
       disconnect: () => {
         this._host.removeEventListener('pointermove', onMove)
         this._host.removeEventListener('pointerleave', onLeave)
+        this._host.removeEventListener('input', onInput, true)
       },
     })
   }
@@ -887,6 +901,31 @@ export class PetOverlay {
     this._terrain = this._terrain.map((l) => (l.id === held.id ? clear : l))
   }
 
+  private _typingCaret(t: number) {
+    const target = this._typingTarget
+    if (!target) return null
+    if (t > this._typingUntil || document.activeElement !== target) {
+      this._typingTarget = null
+      return null
+    }
+    // The terminal places its IME textarea at the painted cell. In the
+    // composer the DOM selection is the insertion point, including soft wraps.
+    let rect: DOMRect
+    if (target.matches('.ui-terminal-input')) {
+      rect = target.getBoundingClientRect()
+    } else {
+      const sel = window.getSelection()
+      if (!sel?.isCollapsed || !sel.rangeCount || !target.contains(sel.focusNode)) return null
+      rect = sel.getRangeAt(0).getBoundingClientRect()
+    }
+    if (!rect.height) return null
+    return {
+      x: rect.left - this._hostLeft,
+      top: rect.top - this._hostTop,
+      bottom: rect.bottom - this._hostTop,
+    }
+  }
+
   // ── the clock ────────────────────────────────────────────────────────────
 
   private _start(): void {
@@ -931,6 +970,7 @@ export class PetOverlay {
           timing: this._timing,
           petWidth: this._width,
           pointer,
+          typing: this._typingCaret(t),
         },
         dt,
         this._rng,

@@ -772,6 +772,8 @@ export interface StepEnv {
    *  180px wide, so a cursor visibly on top of it is ninety pixels from the
    *  point a radius would measure — and it would sit there unbothered. */
   readonly petWidth?: number
+  /** Active insertion point in host coordinates, only during a burst of typing. */
+  readonly typing?: { readonly x: number; readonly top: number; readonly bottom: number } | null
   /** Where the pointer is, plus DOM facts measured by the overlay. */
   readonly pointer?: {
     readonly x: number
@@ -1055,7 +1057,26 @@ export function step(
   const threat = pointer.near ? pointer.direction : 0
   const onBody = pointer.onBody && pointer.still > 0
   let petting = false
-  if (env.pointer != null && pettingReady(env.pointer, pointer, next.pettingAges)) {
+  const caret = env.typing
+  const clearance = (env.petWidth ?? env.petHeight) / 2 + 12
+  const nearTyping =
+    caret != null &&
+    caret.bottom >= y - env.petHeight - 4 &&
+    caret.top <= y + 4 &&
+    Math.abs(x - caret.x) <= clearance
+  if (nearTyping) {
+    // Prefer the short way out, unless the end of the ledge would leave the
+    // body over the text. At a wall, run past the caret into the open space.
+    const left = caret.x - ledge.x0
+    const right = ledge.x1 - caret.x
+    dir = x < caret.x ? -1 : 1
+    if ((dir < 0 ? left : right) <= clearance) dir = right >= left ? 1 : -1
+    locomotion = 'run'
+    activity = 'none'
+    reacting = false
+    hold = 0.35
+    boredom = 0
+  } else if (env.pointer != null && pettingReady(env.pointer, pointer, next.pettingAges)) {
     const pettingActivity =
       PETTING_ACTIVITIES[
         Math.min(PETTING_ACTIVITIES.length - 1, Math.floor(rng() * PETTING_ACTIVITIES.length))
@@ -1125,7 +1146,7 @@ export function step(
       // limits: once the edge is reached, turning is unavoidable. A turn
       // reached with a full window is therefore not charged as discretionary.
       const chargeTurn = next.attending === null && next.noticeableAges.length < NOTICEABLE_LIMIT
-      const corneredByPointer = pointer.alarmed && threat === past
+      const corneredByPointer = !nearTyping && pointer.alarmed && threat === past
       x = past > 0 ? ledge.x1 : ledge.x0
       if (corneredByPointer) {
         // A threat at the edge has nowhere to flee. Stop at the boundary and

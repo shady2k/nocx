@@ -93,6 +93,21 @@ var (
 	}}
 )
 
+// Format names which of the two fixed listings this command is. The command set
+// is this package's, so the mapping lives here rather than in a caller that
+// would have to recognise an argument.
+func (c BridgeCommand) Format() (ListFormat, bool) {
+	for _, arg := range c.Argv {
+		if arg == "--plain" {
+			return FormatPlain, true
+		}
+		if arg == "--output=json" {
+			return FormatJSON, true
+		}
+	}
+	return "", false
+}
+
 // BridgeAnswer is what this side answers for a listing: the command's exit
 // status and its unparsed text, or `unavailable` when this connection cannot run
 // it at all.

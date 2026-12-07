@@ -163,8 +163,8 @@ func TestCommandSnapshotEffectFrameRoundTripsItsTypedPayload(t *testing.T) {
 // a 44 helper answers `unknown_service` to the `services` list the Services
 // panel asks for.
 func TestHelperProtocolVersionBumpedForTheFrameSet(t *testing.T) {
-	if Version != "45" {
-		t.Fatalf("helper protocol version = %q, want 45", Version)
+	if Version != "46" {
+		t.Fatalf("helper protocol version = %q, want 46", Version)
 	}
 }
 

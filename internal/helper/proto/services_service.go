@@ -52,29 +52,19 @@ type ServicesListParams struct {
 	Format string `json:"format,omitempty"`
 }
 
-// ServicesListResult is one listing pass.
+// ServicesListResult is one listing pass, in the child's own currency: the
+// command's exit status and its UNPARSED text. davish parses, filters and sorts
+// the rows itself, so a parsed list here would be a second owner of the format —
+// and the one that silently disagrees the day systemd adds a field.
 type ServicesListResult struct {
-	// State is one of the ServicesState* spellings.
+	// State is `available` when the command ran, `unavailable` when this host
+	// has no service manager this product can read, and `failed-transiently`
+	// when the pass hit its bound or its output was truncated.
 	State string `json:"state"`
-	// Units is never null: an empty pass marshals as [], so a reader never has
-	// to tell "no services" from "no answer".
-	Units []ServiceUnit `json:"units"`
-	// Detail is a short, bounded sentence about a pass that did not answer with
-	// a list. It is carried for a person, never parsed, and it never holds a
-	// secret: the helper's own words about its own tool.
+	// Exit is the command's exit status, 0 when it did not run.
+	Exit int `json:"exit"`
+	// Stdout is the command's unparsed text, empty when it did not run.
+	Stdout string `json:"stdout"`
+	// Detail is a short, bounded sentence about a pass that did not answer.
 	Detail string `json:"detail,omitempty"`
-}
-
-// ServiceUnit is one unit as the panel shows it. These four fields are the ones
-// that answer "is it running", and they are the ones systemd itself names —
-// a second vocabulary for the same fact is the defect AD-8 names.
-type ServiceUnit struct {
-	// Unit is the full unit name ("sshd.service").
-	Unit string `json:"unit"`
-	// Load is the unit's load state ("loaded", "not-found").
-	Load string `json:"load"`
-	// Active is the unit's active state ("active", "inactive", "failed").
-	Active string `json:"active"`
-	// Description is the unit's one-line description.
-	Description string `json:"description,omitempty"`
 }

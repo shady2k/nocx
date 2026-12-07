@@ -2,9 +2,15 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/helper/services.list.params.schema.json",
   "title": "HelperServicesListParams",
-  "description": "Params for the helper services service's list op. Empty on purpose: the tool, its fixed arguments and its bound are the helper's, and a caller that could choose them could make the helper run a command it did not choose (D3).",
+  "description": "Params for the helper services service's list op. A caller names WHICH of the two fixed listings it wants and nothing else: the tool, its arguments and its bound are the helper's, so no command, host or elevation crosses this wire. The empty string is the JSON listing.",
   "type": ["object", "null"],
   "additionalProperties": false,
   "required": [],
-  "properties": {}
+  "properties": {
+    "format": {
+      "description": "\"\" or \"json\" for systemd's JSON listing, \"plain\" for the no-legend plain one. An unknown spelling is refused rather than defaulted.",
+      "type": "string",
+      "enum": ["", "json", "plain"]
+    }
+  }
 }

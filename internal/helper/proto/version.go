@@ -530,7 +530,11 @@ import "strconv"
 // that is the sentence a coordinator already reads as "this machine's helper is
 // older than this app" — the panel then says the helper is required instead of
 // drawing an empty list.
-const Version = "45"
+// Version 46 answers that listing with the command's exit status and its
+// UNPARSED text, which is what the panel's child consumes: it parses, filters
+// and sorts itself, so a parsed list on the wire was a shape the child would
+// have had to trust and could not.
+const Version = "46"
 
 // FirstLegacyUpdateVersion is v0.8.1’s protocol, the oldest supported by upgrade cleanup.
 const FirstLegacyUpdateVersion = 25

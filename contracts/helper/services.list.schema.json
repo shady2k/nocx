@@ -2,53 +2,29 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/helper/services.list.schema.json",
   "title": "HelperServicesListResult",
-  "description": "Result of the helper services service's list op: the units the host's own service manager reports (ALX-3108). The states are answers and not refusals — `unavailable` in particular means this host has no service manager this product can read, which is the service's answer, so the connection stays `serving` and the panel says which thing is missing instead of drawing an empty list. `units` is never null: a reader must not have to tell 'no services' from 'no answer'.",
+  "description": "Result of the helper services service's list op: the exit status and the UNPARSED text of one of the two fixed `systemctl list-units` commands (ALX-3108). The consumer parses, filters and sorts the rows itself, so this side reports what the command said and nothing more — a parsed list here would be a second owner of systemd's format. `unavailable` means this host has no service manager this product can read; it is the service's ANSWER, not a refusal, so the connection stays `serving`.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["state", "units"],
+  "required": ["state", "exit", "stdout"],
   "properties": {
     "state": {
-      "description": "The pass's outcome. `available` with an empty unit list means the host runs no services; every other state means the list could not be read.",
+      "description": "`available` when the command ran (its own exit status says whether it succeeded), `unavailable` when this host has no service manager this product can read, `failed-transiently` when the pass hit its bound.",
       "type": "string",
       "enum": ["available", "unavailable", "failed-transiently"]
     },
-    "units": {
-      "description": "The service units the pass read. Never null: a pass with nothing to report answers [].",
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/unit"
-      }
+    "exit": {
+      "description": "The command's exit status, 0 when it did not run. 127 is how a host says it has no systemctl.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "stdout": {
+      "description": "The command's unparsed text, empty when it did not run.",
+      "type": "string"
     },
     "detail": {
-      "description": "A short, bounded sentence about a pass that did not answer with a list. Carried for a person and never parsed; it holds the helper's own words about its own tool and no secret.",
+      "description": "A short, bounded sentence about a pass that did not answer. Carried for a person and never parsed; it holds the helper's own words about its own tool and no secret.",
       "type": "string"
-    }
-  },
-  "$defs": {
-    "unit": {
-      "description": "One unit as the panel draws it: the four fields that answer 'is it running', in the spelling the host's service manager uses.",
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["unit", "load", "active"],
-      "properties": {
-        "unit": {
-          "description": "The full unit name (\"sshd.service\").",
-          "type": "string",
-          "minLength": 1
-        },
-        "load": {
-          "description": "The unit's load state, as the manager reports it (\"loaded\", \"not-found\").",
-          "type": "string"
-        },
-        "active": {
-          "description": "The unit's active state (\"active\", \"inactive\", \"failed\").",
-          "type": "string"
-        },
-        "description": {
-          "description": "The unit's one-line description, empty when the manager reported none.",
-          "type": "string"
-        }
-      }
     }
   }
 }

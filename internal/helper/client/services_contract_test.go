@@ -2,9 +2,9 @@ package client_test
 
 // The services.list wire contract, in the checks contracts/README.md names for
 // the helper ABI: the DTO against the schema, and the REAL answer off a REAL
-// socket for the half a test-built payload cannot prove — that `units` is `[]`
-// and never `null` on the wire, which is the difference between "this host runs
-// no services" and "no answer" for the panel that renders it.
+// socket. What matters on the wire is that the answer carries the command's own
+// text and exit status — the consumer parses it, and a shape of ours would make
+// this side a second owner of systemd's format (ALX-3108).
 
 import (
 	"context"
@@ -31,23 +31,24 @@ func TestServicesListDTOConformsToContract(t *testing.T) {
 	if err := validateHelperJSON(params, mustMarshal(t, proto.ServicesListParams{})); err != nil {
 		t.Fatalf("the list's params do not satisfy their contract: %v", err)
 	}
+	for _, format := range []string{"", "json", "plain"} {
+		if err := validateHelperJSON(params, mustMarshal(t, proto.ServicesListParams{Format: format})); err != nil {
+			t.Fatalf("format %q does not satisfy the params contract: %v", format, err)
+		}
+	}
 
 	for _, tc := range []struct {
 		name string
 		in   proto.ServicesListResult
 	}{
-		{"a host with units", proto.ServicesListResult{
-			State: proto.ServicesStateAvailable,
-			Units: []proto.ServiceUnit{{Unit: "sshd.service", Load: "loaded", Active: "active", Description: "OpenSSH server"}},
+		{"a host whose command answered", proto.ServicesListResult{
+			State: proto.ServicesStateAvailable, Exit: 0, Stdout: servicesFixture,
 		}},
-		{"a host that runs none", proto.ServicesListResult{
-			State: proto.ServicesStateAvailable,
-			Units: []proto.ServiceUnit{},
+		{"a host with no such tool", proto.ServicesListResult{
+			State: proto.ServicesStateUnavailable, Detail: "systemctl is not on this host",
 		}},
-		{"a host with no service manager this product reads", proto.ServicesListResult{
-			State:  proto.ServicesStateUnavailable,
-			Units:  []proto.ServiceUnit{},
-			Detail: "systemctl is not on this host",
+		{"a truncated pass", proto.ServicesListResult{
+			State: proto.ServicesStateFailedTransiently, Detail: "the listing was longer than the capture bound",
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,9 +59,9 @@ func TestServicesListDTOConformsToContract(t *testing.T) {
 	}
 
 	for _, tc := range []struct{ name, body string }{
-		{"units missing", `{"state":"available"}`},
-		{"a state the service never answers", `{"state":"pending","units":[]}`},
-		{"an unknown field", `{"state":"available","units":[],"probe":"ss"}`},
+		{"stdout missing", `{"state":"available","exit":0}`},
+		{"a state the service never answers", `{"state":"pending","exit":0,"stdout":""}`},
+		{"an unknown field", `{"state":"available","exit":0,"stdout":"","units":[]}`},
 	} {
 		if err := validateHelperJSON(schema, []byte(tc.body)); err == nil {
 			t.Errorf("%s was accepted by the services.list contract", tc.name)
@@ -72,22 +73,23 @@ func TestServicesListOverTheWireConformsToContract(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		runner  oneToolRunner
+		format  string
 		state   string
 		wantRaw []string
 	}{
 		{
 			name:    "a host whose systemctl answers",
 			runner:  oneToolRunner{program: "systemctl", result: &portsprobe.Result{Stdout: []byte(servicesFixture)}},
+			format:  "json",
 			state:   proto.ServicesStateAvailable,
-			wantRaw: []string{`"unit":"sshd.service"`},
+			wantRaw: []string{`"stdout":"[{\"unit\":\"sshd.service\"`},
 		},
 		{
-			name:   "a host with no systemctl",
-			runner: oneToolRunner{program: "nothing-installed"},
-			state:  proto.ServicesStateUnavailable,
-			// The whole point: the list is [] on the wire, never null, so the
-			// panel never has to tell "none" from "no answer".
-			wantRaw: []string{`"units":[]`},
+			name:    "a host with no systemctl",
+			runner:  oneToolRunner{program: "nothing-installed"},
+			format:  "json",
+			state:   proto.ServicesStateUnavailable,
+			wantRaw: []string{`"stdout":""`},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -95,7 +97,7 @@ func TestServicesListOverTheWireConformsToContract(t *testing.T) {
 			c, raw := dialServicesHelper(t, tc.runner)
 
 			var got proto.ServicesListResult
-			if err := c.Call(context.Background(), proto.ServiceServices, proto.OpServicesList, proto.ServicesListParams{}, &got); err != nil {
+			if err := c.Call(context.Background(), proto.ServiceServices, proto.OpServicesList, proto.ServicesListParams{Format: tc.format}, &got); err != nil {
 				t.Fatalf("%s.%s: %v", proto.ServiceServices, proto.OpServicesList, err)
 			}
 			if got.State != tc.state {

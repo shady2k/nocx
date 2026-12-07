@@ -296,7 +296,8 @@ import "context"
 // Version 80 (nocx-y5jx1) adds serverpanel.bootstrap: the nonce'd loopback URL
 // the window frames the server panel from, with the sandbox tokens the frame
 // element must carry. The panel's page is served by that origin, not by the
-// control plane. Helper ABI 45 adds the `services` service that fills it.
+// control plane. Helper ABI 45 adds the `services` service that fills it, and
+// 46 answers it with the command's unparsed text.
 const ProtocolVersion = 81
 
 // RequestHello is the request a launcher sends to learn which daemon is

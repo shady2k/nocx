@@ -888,20 +888,6 @@ type farOpenWiring struct {
 	claim string
 }
 
-// openedSSHPort is the port of the route a session config opens. It belongs
-// to the same answer as cfg.Host, which is what makes a saved sudo password
-// matchable to the live endpoint; zero means the config names no port, and a
-// card then offers no stored password rather than guessing a route.
-func openedSSHPort(cfg session.Config) int {
-	if cfg.Remote != nil && cfg.Remote.Port > 0 {
-		return cfg.Remote.Port
-	}
-	if cfg.PlainSSHHostConfig != nil && cfg.PlainSSHHostConfig.Port > 0 {
-		return cfg.PlainSSHHostConfig.Port
-	}
-	return 0
-}
-
 func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, claim string, opts []ssh.ConnectOption, snapshot farhelper.Installed, fingerprint string, w *farOpenWiring) (transport.HostedSessionOpen, bool, error) {
 	// A CANDIDATE IS INVISIBLE UNTIL ITS OPEN WINS (design §5.2). The order
 	// adopts it hidden and publishes it only after the transport accepts the
@@ -911,7 +897,7 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	}
 	opts = append(append([]ssh.ConnectOption(nil), opts...), ssh.WithHostKeyPin(fingerprint))
 	installed := installedHelper{dir: snapshot.Dir, generation: snapshot.Generation, command: deploy.InstalledBinary(snapshot.Dir)}
-	f := &hostedShellBinding{reg: r, sid: session.NewID(), host: cfg.Host, port: openedSSHPort(cfg), account: accountFromOptions(opts), fp: fingerprint, opts: opts, install: installed}
+	f := &hostedShellBinding{reg: r, sid: session.NewID(), host: cfg.Host, account: accountFromOptions(opts), fp: fingerprint, opts: opts, install: installed}
 	h := &hostedShellCarrier{f: f, lanes: r.lanes, log: r.log}
 	endHold := diagnostics.Stage(ctx, diagnostics.StageHold)
 	c, outcome, err := h.connectLocked(ctx)
@@ -1926,13 +1912,13 @@ func (r *helperRegistry) FinishHelpersFor(fp string) {
 
 // hostedShellBinding records the route and install of one hosted shell.
 type hostedShellBinding struct {
-	reg  *helperRegistry
-	sid  session.ID
-	host string
-	// port is the SSH port this shell was opened on, kept because a live
-	// sudo challenge may offer a stored password for the exact endpoint and
-	// a route is host AND port, never a profile's display name.
-	port    int
+	reg *helperRegistry
+	sid session.ID
+	// host is the name this shell was asked to open — an alias, a profile
+	// name, an IP literal. It is for display and for addressing the helper,
+	// never an endpoint: a saved sudo password is matched to endpointHost and
+	// endpointPort, which are what the lane actually dialed (ADR-z4dej96g).
+	host    string
 	account string
 	// fp is the machine's host public-key fingerprint — the consent key —
 	// captured at selection time so the registry can close every live
@@ -1950,11 +1936,17 @@ type hostedShellBinding struct {
 // is open. There is no Git reference count here: only the hosted lifetime owns
 // closing this carrier, and carrier loss does not erase the daemon's session.
 type hostedShellCarrier struct {
-	f      *hostedShellBinding
-	lanes  laneProvider
-	log    *slog.Logger
-	mu     sync.Mutex
-	client *client.Client
+	f *hostedShellBinding
+	// endpoint is the resolved destination of the live lane, refreshed on
+	// every (re)connect: the address a saved sudo password is matched against.
+	// It is atomic because the connect paths do not agree on who holds the
+	// carrier's mutex — a fresh carrier is connected before it is shared — and
+	// a reader must have one whole answer rather than a torn pair.
+	endpoint atomic.Pointer[ssh.DialEndpoint]
+	lanes    laneProvider
+	log      *slog.Logger
+	mu       sync.Mutex
+	client   *client.Client
 	// Inventory can replace client before the old attachment's teardown.
 	attachedClient *client.Client
 	sudoRelay      *remoteSudoRelay
@@ -2001,11 +1993,16 @@ func (h *hostedShellCarrier) connectLocked(ctx context.Context) (*client.Client,
 			return h.client, git.OpenOutcome{}, nil
 		}
 	}
-	lane, err := h.lanes.LaneConn(ctx, h.f.host, h.f.install.machine(),
+	lane, target, err := h.lanes.LaneConn(ctx, h.f.host, h.f.install.machine(),
 		proto.GenerationID(h.f.install.generation), h.f.opts...)
 	if err != nil {
 		return nil, git.OpenOutcome{}, fmt.Errorf("helper lane for %s: %w", h.f.host, err)
 	}
+	// The endpoint the lane dialed, not the name it was asked for: the saved
+	// sudo password a card may offer is bound to an address, and the alias
+	// can point somewhere else tomorrow.
+	endpoint := ssh.DialEndpoint{Host: target.Host, Port: target.Port}
+	h.endpoint.Store(&endpoint)
 	// No Command: the lane's carrier refuses one (client.ErrNoCommandOnALane),
 	// because the helper already started the bridge from the machine and the
 	// generation above. What is left for this process to state is the

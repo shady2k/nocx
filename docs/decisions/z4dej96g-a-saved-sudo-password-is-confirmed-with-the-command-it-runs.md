@@ -34,18 +34,33 @@ branches:
    submitted by the card's appearance: the material is released only by the
    person's answer.
 3. **The saved password does not work** — the same sudo challenge comes back as
-   a manual field, with no second offer of the same secret, on the same
-   command attempt and with no second launch.
+   a manual field, on the same command attempt, with no second offer of the same
+   secret and no second launch.
 
 The lookup key changes from `(endpoint, account, kind)` to the **live endpoint**
 plus a uniqueness rule: a row is offered only when exactly one `sudo-password`
-row is bound to the host and port the helper ticket was opened on. The account
-in that row is shown as the expectation being confirmed — never as a derived
-fact. Two rows for one endpoint mean two accounts, and choosing between them
-would be exactly the inference ADR-nh7v6ga1 forbade, so nothing is offered and
-the card asks for manual input. A row is still bound to its account at the
-Vault write boundary, and rotation still invalidates an earlier approval
-(ADR-07f6fdxw); what changes is only how a live challenge finds a row.
+row is bound to the host and port the helper's lane actually dialed. The
+**dialed address, never the name the shell was opened by**: a profile alias
+(`workbox`) is not an endpoint, it can be repointed to another machine, and a
+row saved for the alias would then be offered to whoever it points at next. The
+destination is read from the lane that was opened, so a restored session asks
+the same question of the same answer.
+
+The account in that row is shown as the expectation being confirmed — never as a
+derived fact. Two rows for one endpoint mean two accounts, and choosing between
+them would be exactly the inference ADR-nh7v6ga1 forbade, so nothing is offered
+and the card asks for manual input. **The count is taken over every binding the
+endpoint has**, including a row whose rotation is in flight and a create that is
+still journaled: skipping an unfinished row before counting would make two saved
+accounts look like one. Only after the endpoint is shown to hold exactly one
+binding does that row's own readiness decide whether anything may be offered.
+
+The uniqueness question is asked when the card is shown and **again when the
+confirmation is released**: a row added, rotated or deleted while the card was
+open means the confirmation no longer describes what would happen, and the card
+falls back to manual entry rather than sending the secret the person approved or
+a substitute for it. A row is still bound to its account at the Vault write
+boundary (ADR-07f6fdxw); what changes is only how a live challenge finds one.
 
 The proof ADR-nh7v6ga1 asked for is not replaced by a weaker one. It is
 replaced by a different question: the person confirms **the command, the host
@@ -53,18 +68,31 @@ and the account the row was stored for**, before any material moves. If the row
 was saved for another account or another policy now applies, sudo rejects it and
 branch 3 follows.
 
-Three mechanisms make branch 3 true rather than aspirational:
+Branch 3 is a promise about **one attempt**, and its boundary is stated rather
+than implied. Three mechanisms hold it:
 
 - **Only the first challenge of a ticket carries the offer.** A ticket is one
-  command attempt (ADR-tjxv83z6). sudo asking a second time on it is sudo
-  refusing what it was given.
-- **A refused revision is remembered** for the life of the coordinator, keyed by
-  the secret's revision. It is offered again only after rotation produces a new
-  revision. The set is bounded, and forgetting an entry can cost one
-  unnecessary confirmation — never a wrong answer.
-- **A release that fails** (sealed Vault, deleted or rotated row) re-presents the
-  same challenge as a manual field. The failure is not silently swallowed and
-  the card never falls back to a different secret.
+  command attempt (ADR-tjxv83z6). Whatever sudo asks next on that ticket — a
+  retry after a wrong password, or a second factor — is answered on a manual
+  field, so the person, not the backend, supplies what is actually being asked
+  for. Nothing is re-offered within the attempt.
+- **Nothing is concluded from a second request.** sudo asking twice does not
+  prove the stored secret was wrong: under two-step PAM the password may have
+  authenticated and the next request may be a one-time code. With
+  `passwd_tries=1` a wrong password ends sudo without any second request at
+  all. So the coordinator records no "refused" state and the NEXT attempt asks
+  for the same confirmation again. What the person is protected from is silent
+  substitution — the card never sends anything without an answer — not from
+  seeing the same offer twice.
+- **A release that fails** (sealed Vault, deleted or rotated row, an endpoint
+  that stopped holding exactly one binding) re-presents the same challenge as a
+  manual field. The failure is not silently swallowed and the card never falls
+  back to a different secret.
+- **A revoked ticket delivers nothing.** The confirmation is one attempt, not a
+  standing grant: the material is read after the answer, and the permission —
+  a live ticket, a connected window, an open attempt the lease still pins — is
+  re-checked before the bytes are handed to the waiting `askpass`. A Stop or a
+  lost window that lands during the read wins.
 
 The material still crosses exactly one boundary: Vault → coordinator → the
 one-use ticket of the `askpass` process that asked (ADR-hwb0xwz0). It never
@@ -88,7 +116,13 @@ terminal stream, log or model request.
 The remote sudo surface gains a field on `session.sudoPasswordRequested` and an
 answer outcome on `session.sudoPasswordResolved.params`, so the coordinator
 protocol moves (v81). The control that a stored password is one attempt rather
-than a standing authorization is unchanged: every challenge asks again.
+than a standing authorization is unchanged: every challenge asks again, and a
+person who is asked a second time on one attempt sees a manual field.
+
+The cost of that honesty is stated: on a host where the saved password is
+genuinely wrong and sudo ends after one try, the next attempt shows the same
+confirmation again. The person switches to manual entry themselves; the product
+does not guess on their behalf.
 
 What this record does not license is inferring an account anywhere. If a future
 surface can obtain a structured, trustworthy authentication account for the live

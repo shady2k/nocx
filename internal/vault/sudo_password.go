@@ -107,10 +107,18 @@ func (v *Vault) SudoPasswordCandidate(target SudoBinding) (SudoPasswordApproval,
 // only when exactly one sudo password is bound to this endpoint, and the
 // binding it returns is that row's own — the card shows the stored account as
 // the expectation the person confirms, never as a fact the backend derived
-// (ADR-nh7v6ga1 superseded). Two rows for one endpoint mean two accounts, and
-// choosing one would be a guess, so nothing is offered; the same applies to a
-// route with no row. The lookup reads the catalogue only — no provider is
-// touched and no vault material is read before the person answers.
+// (ADR-nh7v6ga1, superseded by ADR-z4dej96g).
+//
+// THE COUNT COMES FIRST AND INCLUDES EVERY MATCH. A row in the middle of a
+// rotation, or one whose create is still journaled, is still a row for this
+// endpoint: skipping it before counting would make two saved accounts look
+// like one and offer the surviving account to a challenge it may not answer.
+// Only after the endpoint has been shown to hold exactly one binding does the
+// candidate's own readiness decide whether anything may be offered — a row
+// with no stable revision cannot be confirmed by anybody.
+//
+// The lookup reads the catalogue only — no provider is touched and no vault
+// material is read before the person answers.
 func (v *Vault) SudoPasswordForEndpoint(host string, port int) (SudoPasswordApproval, SudoBinding, bool) {
 	host, ok := normalizedSudoHost(host, port)
 	if !ok {
@@ -118,24 +126,33 @@ func (v *Vault) SudoPasswordForEndpoint(host string, port int) (SudoPasswordAppr
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	var found *SecretRecord
-	for i, record := range v.doc.Secrets {
+	var candidate *SecretRecord
+	bound := 0
+	for i := range v.doc.Secrets {
+		record := &v.doc.Secrets[i]
 		if record.Kind != KindSudoPassword || record.SudoBinding == nil ||
-			record.SudoBinding.Host != host || record.SudoBinding.Port != port ||
-			v.sudoMutationPendingLocked(record.ID) {
+			record.SudoBinding.Host != host || record.SudoBinding.Port != port {
 			continue
 		}
-		if found != nil {
-			// A second row for the endpoint is an ambiguous offer, not a
-			// tie to break: the account is what distinguishes them.
-			return SudoPasswordApproval{}, SudoBinding{}, false
-		}
-		found = &v.doc.Secrets[i]
+		bound++
+		candidate = record
 	}
-	if found == nil {
+	// A create that has not landed yet is a binding too: the journal carries
+	// it from the moment the row is prepared.
+	for _, entry := range v.doc.Journal {
+		if entry.SudoBinding != nil && entry.SudoBinding.Host == host && entry.SudoBinding.Port == port {
+			bound++
+		}
+	}
+	if bound != 1 || candidate == nil {
+		// Zero is nothing saved; more than one is two accounts, and picking
+		// one would be the inference this record forbids.
 		return SudoPasswordApproval{}, SudoBinding{}, false
 	}
-	return SudoPasswordApproval{id: found.ID, revision: found.SudoRevision}, *cloneSudoBinding(found.SudoBinding), true
+	if v.sudoMutationPendingLocked(candidate.ID) || v.importPendingLocked(candidate.ID) {
+		return SudoPasswordApproval{}, SudoBinding{}, false
+	}
+	return SudoPasswordApproval{id: candidate.ID, revision: candidate.SudoRevision}, *cloneSudoBinding(candidate.SudoBinding), true
 }
 
 // GetSudoPassword reads only the exact target and revision that was offered.

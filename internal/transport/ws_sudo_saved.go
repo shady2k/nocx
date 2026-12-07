@@ -2,7 +2,7 @@ package transport
 
 import (
 	"context"
-	"sync"
+	"errors"
 
 	"github.com/shady2k/nocx/internal/credential"
 	"github.com/shady2k/nocx/internal/vault"
@@ -38,59 +38,46 @@ type savedSudoOffer struct {
 	binding  vault.SudoBinding
 }
 
-// savedSudoRefusals remembers which exact secret revisions sudo already
-// refused, so the same wrong secret is not offered again. A rotated revision
-// is a different row and is offered again; the set is bounded because it is a
-// convenience, not a durable fact — forgetting an entry can only cost one
-// unnecessary confirmation, which the person can cancel.
-type savedSudoRefusals struct {
-	mu   sync.Mutex
-	seen map[string]struct{}
-}
+// errSavedSudoWithdrawn says a confirmation that was valid when the card was
+// shown no longer is: another row appeared for the endpoint, the confirmed row
+// was rotated or deleted, or the ticket was revoked while the Vault was read.
+// The card falls back to manual entry; no substitute is ever sent.
+var errSavedSudoWithdrawn = errors.New("the saved sudo password is no longer the one this route offers")
 
-// sudoRefusalsBound caps the memory. It is far above the number of endpoints a
-// window is likely to touch before a restart.
-const sudoRefusalsBound = 256
-
-func (r *savedSudoRefusals) refused(approval vault.SudoPasswordApproval) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	_, seen := r.seen[approval.Handle()]
-	return seen
-}
-
-func (r *savedSudoRefusals) refuse(approval vault.SudoPasswordApproval) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.seen == nil {
-		r.seen = make(map[string]struct{})
-	}
-	if len(r.seen) >= sudoRefusalsBound {
-		// Flushing the whole set keeps it bounded without inventing an
-		// eviction order for a hint nobody's correctness depends on.
-		r.seen = make(map[string]struct{})
-	}
-	r.seen[approval.Handle()] = struct{}{}
-}
-
-// savedSudoOfferFor is the one decision about offering a stored secret: the
-// ticket must name a real endpoint, the Vault must hold exactly one sudo
-// password for it, and sudo must not have refused that revision already.
-func (s *WSServer) savedSudoOfferFor(ticket RemoteSudoTicket) *savedSudoOffer {
-	if s.sudoPasswords == nil || ticket.Host == "" || ticket.Port < 1 {
+// savedSudoOfferFor decides whether a card may offer a stored secret for this
+// endpoint right now. It is asked at the moment the FIRST challenge of a
+// ticket is shown — never cached from the ticket's open, because a row added
+// or removed in between would leave the card offering something the route no
+// longer answers for. A request for any later challenge gets no offer at all:
+// the same command asking again is the same attempt, and the person answers it
+// themselves.
+func (s *WSServer) savedSudoOfferFor(host string, port int) *savedSudoOffer {
+	if s.sudoPasswords == nil || host == "" || port < 1 {
 		return nil
 	}
-	approval, binding, ok := s.sudoPasswords.SudoPasswordForEndpoint(ticket.Host, ticket.Port)
-	if !ok || s.sudoRefusals.refused(approval) {
+	approval, binding, ok := s.sudoPasswords.SudoPasswordForEndpoint(host, port)
+	if !ok {
 		return nil
 	}
 	return &savedSudoOffer{approval: approval, binding: binding}
 }
 
 // releaseSavedSudoPassword reads the confirmed revision and hands back its
-// bytes. The caller owns the slice and must clear it. A refusal here is a
-// soft degrade the card reports: the person is asked to type the password.
-func (s *WSServer) releaseSavedSudoPassword(ctx context.Context, offer savedSudoOffer) ([]byte, error) {
+// bytes. The caller owns the slice and must clear it.
+//
+// TWO CHECKS GUARD THE READ, both of which can only be made here. First the
+// offer is re-asked: if the endpoint no longer answers with the row the card
+// showed (a second row appeared, the row was rotated or deleted), the
+// confirmation no longer describes what would happen and the read is refused —
+// the card falls back to manual entry rather than sending a substitute.
+// Second, the granted approval itself revalidates the exact revision before and
+// after provider access (vault.GetSudoPassword), so a rotation mid-read cannot
+// deliver the old material.
+func (s *WSServer) releaseSavedSudoPassword(ctx context.Context, host string, port int, offer savedSudoOffer) ([]byte, error) {
+	current := s.savedSudoOfferFor(host, port)
+	if current == nil || current.approval.Handle() != offer.approval.Handle() {
+		return nil, errSavedSudoWithdrawn
+	}
 	secret, err := s.sudoPasswords.GetSudoPassword(ctx, offer.approval, offer.binding)
 	if err != nil {
 		return nil, err

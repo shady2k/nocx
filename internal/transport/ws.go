@@ -572,10 +572,6 @@ type WSServer struct {
 	// password through. Nil asks for manual input only — a harness without a
 	// Vault, and the honest answer for a coordinator that cannot read one.
 	sudoPasswords SudoPasswordStore
-	// sudoRefusals remembers the exact stored revisions sudo already refused
-	// on this process, so a card does not keep offering a secret that does not
-	// work. Rotation changes the revision and makes it admissible again.
-	sudoRefusals savedSudoRefusals
 	// runLeaseCfg bounds one run execution (ADR-0020 decision 2 — the
 	// wall-clock deadline, the inactivity deadline, the output budget and
 	// the escalation grace RequestRun supervises every run under). Zero

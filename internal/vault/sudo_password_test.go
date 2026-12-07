@@ -185,3 +185,74 @@ func TestSudoPasswordForEndpointIgnoresTheLoginKind(t *testing.T) {
 		t.Fatal("a login password was offered as a saved sudo password")
 	}
 }
+
+// A second account on the endpoint must keep the offer ambiguous even while
+// that account's row is being replaced. Counting only the READY rows made a
+// rotation look like uniqueness and offered the surviving account to a
+// challenge it may not answer.
+func TestSudoPasswordForEndpointCountsARowMidRotation(t *testing.T) {
+	v, _, _ := testVault(t, newTestProvider(ProviderSystem))
+	mustSetup(t, v, "test-pass")
+	deploy := SudoBinding{Host: "ssh.example.test", Port: 2222, Account: "deploy"}
+	root := SudoBinding{Host: "ssh.example.test", Port: 2222, Account: "root"}
+	for _, binding := range []SudoBinding{deploy, root} {
+		if _, err := v.CreateNamed(t.Context(), credential.NewSecret("sudo "+binding.Account),
+			SecretMeta{Kind: KindSudoPassword, SudoBinding: &binding}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, ok := v.SudoPasswordForEndpoint("ssh.example.test", 2222); ok {
+		t.Fatal("two accounts were offered as one candidate")
+	}
+	// Mark the root row as being replaced, which is the state a rotation
+	// leaves behind while the new material is written.
+	v.mu.Lock()
+	rootID := v.doc.Secrets[1].ID
+	v.doc.Journal = append(v.doc.Journal, JournalEntry{Op: "replace", NewID: rootID})
+	v.mu.Unlock()
+	if _, _, ok := v.SudoPasswordForEndpoint("ssh.example.test", 2222); ok {
+		t.Fatal("a row mid-rotation hid the second account and offered the first")
+	}
+}
+
+// The single row an endpoint holds is offered only while it has a stable
+// revision: a replacement in flight is nothing a card can confirm.
+func TestSudoPasswordForEndpointWithholdsARowMidRotation(t *testing.T) {
+	v, _, _ := testVault(t, newTestProvider(ProviderSystem))
+	mustSetup(t, v, "test-pass")
+	binding := SudoBinding{Host: "ssh.example.test", Port: 2222, Account: "deploy"}
+	if _, err := v.CreateNamed(t.Context(), credential.NewSecret("sudo fixture"),
+		SecretMeta{Kind: KindSudoPassword, SudoBinding: &binding}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := v.SudoPasswordForEndpoint("ssh.example.test", 2222); !ok {
+		t.Fatal("the only row on the endpoint was not offered")
+	}
+	v.mu.Lock()
+	id := v.doc.Secrets[0].ID
+	v.doc.Journal = append(v.doc.Journal, JournalEntry{Op: "replace", NewID: id})
+	v.mu.Unlock()
+	if _, _, ok := v.SudoPasswordForEndpoint("ssh.example.test", 2222); ok {
+		t.Fatal("a row mid-rotation was offered for confirmation")
+	}
+}
+
+// A create that has not landed is a binding too: between the journal and the
+// record, the endpoint already holds two accounts.
+func TestSudoPasswordForEndpointCountsAJournaledCreate(t *testing.T) {
+	v, _, _ := testVault(t, newTestProvider(ProviderSystem))
+	mustSetup(t, v, "test-pass")
+	deploy := SudoBinding{Host: "ssh.example.test", Port: 2222, Account: "deploy"}
+	if _, err := v.CreateNamed(t.Context(), credential.NewSecret("sudo deploy"),
+		SecretMeta{Kind: KindSudoPassword, SudoBinding: &deploy}); err != nil {
+		t.Fatal(err)
+	}
+	root := deploy
+	root.Account = "root"
+	v.mu.Lock()
+	v.doc.Journal = append(v.doc.Journal, JournalEntry{Op: "create", NewID: "credential:file:underway", SudoBinding: &root})
+	v.mu.Unlock()
+	if _, _, ok := v.SudoPasswordForEndpoint("ssh.example.test", 2222); ok {
+		t.Fatal("a create in flight did not keep the offer ambiguous")
+	}
+}

@@ -295,7 +295,7 @@ func (rp *readoptPass) stageReadopt(ctx context.Context, p content.PendingSessio
 		return errors.New(refusal)
 	}
 	f := &hostedShellBinding{
-		reg: rp.registry, sid: session.ID(p.SessionID), host: p.Host, port: cfg.Port, account: p.Account, fp: p.Fingerprint,
+		reg: rp.registry, sid: session.ID(p.SessionID), host: p.Host, account: p.Account, fp: p.Fingerprint,
 		opts:    append(opts, ssh.WithHostKeyPin(p.Fingerprint)),
 		install: installedHelper{dir: path.Dir(p.HelperCommand), generation: p.Generation, command: p.HelperCommand},
 	}
@@ -350,7 +350,7 @@ func (rp *readoptPass) closeFarClaim(ctx context.Context, p content.PendingSessi
 		command:    p.HelperCommand,
 	}
 	f := &hostedShellBinding{
-		reg: rp.registry, sid: session.NewID(), host: host, port: cfg.Port,
+		reg: rp.registry, sid: session.NewID(), host: host,
 		account: cfg.User, fp: p.Fingerprint, opts: opts, install: installed,
 	}
 	h := &hostedShellCarrier{f: f, lanes: rp.registry.lanes, log: rp.registry.log}
@@ -484,7 +484,7 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 	// re-derives the install layout: a lane is opened with the directory the
 	// helper was installed into, whatever a later layout calls it.
 	f := &hostedShellBinding{
-		reg: rp.registry, sid: session.ID(p.SessionID), host: p.Host, port: cfg.Port,
+		reg: rp.registry, sid: session.ID(p.SessionID), host: p.Host,
 		account: p.Account, fp: p.Fingerprint, opts: append(opts, ssh.WithHostKeyPin(p.Fingerprint)),
 		install: installedHelper{
 			dir:        path.Dir(p.HelperCommand),

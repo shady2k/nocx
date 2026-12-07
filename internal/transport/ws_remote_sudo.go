@@ -30,14 +30,18 @@ type RemoteSudoCallbacks struct {
 
 type RemoteSudoTicket struct {
 	Path string
-	// Host and Port are the SSH endpoint the ticket was opened on. They come
-	// from the connection the helper is actually bound to, so a saved sudo
-	// password can be matched to the live route instead of to a profile
-	// spelling the session may no longer share.
-	Host   string
-	Port   int
-	Done   <-chan struct{}
-	Revoke func()
+	// Host is the name this shell was opened by — an alias, a profile name, an
+	// IP literal — and is what the card shows. It is NOT an endpoint.
+	Host string
+	// EndpointHost and EndpointPort are the address the helper's lane actually
+	// dialed, which is the only thing a saved sudo password may be matched
+	// against: an alias can resolve somewhere else tomorrow. Empty (or a zero
+	// port) means the lane's destination is unknown, and the card then offers
+	// no stored row rather than guessing one.
+	EndpointHost string
+	EndpointPort int
+	Done         <-chan struct{}
+	Revoke       func()
 }
 
 type remoteSudoGrants struct {
@@ -60,13 +64,11 @@ type remoteSudoGrant struct {
 	number  int
 	reason  sudoask.Reason
 	pending *remoteSudoPrompt
-	// saved is the stored sudo password this ticket MAY offer, decided once
-	// when the ticket opened. Nil means the card only ever asks for manual
-	// input. savedDelivered records that the stored secret was handed to sudo
-	// on this ticket, which is what makes a repeat challenge evidence that
-	// sudo refused it.
-	saved          *savedSudoOffer
-	savedDelivered bool
+	// endpointHost and endpointPort are the resolved destination of the
+	// helper's lane: the only thing a stored sudo password may be matched
+	// against. Empty means unknown, and the card asks for the password.
+	endpointHost string
+	endpointPort int
 }
 
 type remoteSudoPrompt struct {
@@ -137,7 +139,7 @@ func (s *WSServer) prepareRemoteSudo(ctx context.Context, state *connState, comm
 
 	grants.mu.Lock()
 	g.plan.Host = ticket.Host
-	g.saved = s.savedSudoOfferFor(ticket)
+	g.endpointHost, g.endpointPort = ticket.EndpointHost, ticket.EndpointPort
 	open := g.reason == ""
 	grants.mu.Unlock()
 	_, valid := sudoask.TicketFromArgv0(ticket.Path)
@@ -214,8 +216,17 @@ func (s *WSServer) askRemoteSudo(ctx context.Context, attempt lifecycle.AttemptI
 	}
 	grants := &s.remoteSudo
 	grants.mu.Lock()
-	offer := s.remoteSudoOfferLocked(g, number)
+	host, port := g.endpointHost, g.endpointPort
 	grants.mu.Unlock()
+	// Only the FIRST challenge of a ticket may offer a stored password. A
+	// later one is the same command asking again, and there is no trustworthy
+	// way to tell "the secret was wrong" from "the password passed and a
+	// second factor is being asked" — so the person answers it, and no
+	// inference is recorded (ADR-z4dej96g).
+	var offer *savedSudoOffer
+	if number == 1 {
+		offer = s.savedSudoOfferFor(host, port)
+	}
 	// At most one replacement card is shown: a stored password the backend
 	// could not release sends the person to manual entry, and a second such
 	// round is a wiring fault rather than something a person can answer.
@@ -233,11 +244,16 @@ func (s *WSServer) askRemoteSudo(ctx context.Context, attempt lifecycle.AttemptI
 		if answer.saved == nil {
 			return nil, errRemoteSudoUnavailable
 		}
-		password, releaseErr := s.releaseSavedSudoPassword(ctx, *answer.saved)
+		password, releaseErr := s.releaseSavedSudoPassword(ctx, host, port, *answer.saved)
 		if releaseErr == nil {
-			grants.mu.Lock()
-			g.savedDelivered = true
-			grants.mu.Unlock()
+			// The confirmation is one attempt, not a standing grant. A Stop or
+			// a lost window between the answer and the read has already
+			// revoked the ticket; delivering the bytes now would hand them to
+			// a helper nobody authorizes any more.
+			if !s.remoteSudoLive(ctx, g) {
+				clear(password)
+				return nil, errRemoteSudoUnavailable
+			}
 			return password, nil
 		}
 		if replacement {
@@ -245,26 +261,32 @@ func (s *WSServer) askRemoteSudo(ctx context.Context, attempt lifecycle.AttemptI
 		}
 		// The card comes back asking for manual input. The failure is named
 		// for the log only: the person sees that they must type the password,
-		// which is the honest degrade for a sealed vault or a vanished row.
+		// which is the honest degrade for a sealed vault, a vanished row or a
+		// row that stopped being the endpoint's only one.
 		log.From(ctx).Warn("saved sudo password unavailable, asking manually", "attempt", attempt, "err", releaseErr)
 	}
 }
 
-// remoteSudoOfferLocked decides what the current challenge may offer. Only a
-// ticket's first challenge can carry a stored password; a later one is sudo
-// refusing what it was given, and that revision is remembered so it is not
-// offered again. Callers hold remoteSudoGrants.mu.
-func (s *WSServer) remoteSudoOfferLocked(g *remoteSudoGrant, number int) *savedSudoOffer {
-	if g.saved == nil {
-		return nil
+// remoteSudoLive reports whether the ticket still authorizes a delivery: the
+// grant is not revoked, the answer's context is alive, the window that holds
+// the card is still connected, and the attempt this ticket belongs to is still
+// open (and, with a lease, still the attempt the lease pinned).
+func (s *WSServer) remoteSudoLive(ctx context.Context, g *remoteSudoGrant) bool {
+	grants := &s.remoteSudo
+	grants.mu.Lock()
+	live := g.reason == "" && ctx.Err() == nil
+	grants.mu.Unlock()
+	if !live || !s.clientConnected(g.owner.conn) {
+		return false
 	}
-	if number == 1 && !g.savedDelivered {
-		return g.saved
+	if s.lifecyclePub == nil {
+		return false
 	}
-	if g.savedDelivered {
-		s.sudoRefusals.refuse(g.saved.approval)
+	att, exists := s.lifecyclePub.Attempt(lifecycle.AttemptID(g.plan.Attempt))
+	if !exists || att.State != lifecycle.AttemptOpen {
+		return false
 	}
-	return nil
+	return g.lease == nil || g.lease.acceptsSudoLaunch(lifecycle.AttemptID(g.plan.Attempt))
 }
 
 // remoteSudoAnswer is one settled card: a typed password, a confirmed stored

@@ -26,7 +26,7 @@ type readoptPinLaneProvider struct {
 	bridge *sshOverHelper
 }
 
-func (p *readoptPinLaneProvider) LaneConn(ctx context.Context, host string, machine proto.Machine, generation proto.GenerationID, opts ...ssh.ConnectOption) (helperclient.HelperConn, error) {
+func (p *readoptPinLaneProvider) LaneConn(ctx context.Context, host string, machine proto.Machine, generation proto.GenerationID, opts ...ssh.ConnectOption) (helperclient.HelperConn, ssh.DialTarget, error) {
 	p.mu.Lock()
 	bridge := p.bridge
 	p.mu.Unlock()

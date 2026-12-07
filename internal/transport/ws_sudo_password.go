@@ -170,6 +170,15 @@ func (s *WSServer) sudoPasswordAnswerSpec(immediate control.ImmediateSubmission)
 				defer clear(answer.password)
 				handled, err := s.resolveRemoteSudo(w, answer)
 				if !handled {
+					// A confirmation names a row the backend offered on the
+					// REMOTE card. The local broker never offers one, so a
+					// "saved" answer here describes a promise nobody made; it
+					// is refused and the prompt stays open for a manual reply
+					// instead of being cancelled by it.
+					if answer.saved {
+						_ = r.TryError(req.ID, RPCError{Code: -32602, Message: "This sudo request has no saved password to confirm"})
+						return
+					}
 					err = errRemoteSudoUnavailable
 					if s.sudoPasswordBroker != nil {
 						err = s.sudoPasswordBroker.Resolve(answer.requestID, connectionID(w), answer.submit, answer.password)

@@ -2,7 +2,9 @@
 
 Date: 2026-12-07
 
-Status: Proposed (`nocx-267w4`, ALX-3066)
+Status: Accepted (team-lead decision, 2026-12-07, `ALX-3080`, `nocx-267w4`; proposed by DevOPS
+while releasing `v0.9.6`, accepted after one independent review round — `ALX-3082` — which
+corrected the no-op to read the whole reachable tag list and to hold the channel floor over it)
 
 - **Supersedes in part:** [ADR-4wzkra75](4wzkra75-a-nightlys-version-comes-from-the-open-milestone.md)'s
   first refusal — an absent `currentMilestone` now answers "nothing to build" instead of failing
@@ -30,10 +32,15 @@ on the owner's choice of what to work on next.
 A red job that has nothing to do with the product is the red that teaches people to ignore
 red, which is the failure this repository spends the most effort preventing. So the two
 administrative states now answer `moved: false` with a `reason` in the plan log, and the
-Nightly stays green while publishing nothing. Everything else the version rule refuses
-still throws: an unreadable label, a label the gate does not register, a release newer than
-the open line, a tag the rule cannot classify, and a version that would move the channel
-backwards.
+Nightly stays green while publishing nothing.
+
+The window is read from the whole reachable tag list, not from the first tag that matches it:
+a release anywhere above the milestone is the misconfiguration below, not the window. And the
+channel floor holds over the version the milestone names, so a no-op that would publish below
+the last nightly is refused as the rolled-back milestone it is. Everything else the version
+rule refuses still throws: an unreadable label, a label the gate does not register, a release
+newer than the open line, a tag the rule cannot classify, and a version that would move the
+channel backwards.
 
 The alternatives were worse. Keeping the failure turns a normal state into a daily red
 until a person acts. Treating any failure of the plan step as "skip" would hide exactly the
@@ -47,6 +54,8 @@ published nothing, and the milestone's absence from the update channel: nightlie
 moving, which a release task notices the moment it needs a candidate. The record of the
 state is the plan output, not a red run.
 
-`prepare` is tested for both states and for the three refusals that must survive, in
-`scripts/publish-nightly.test.mjs` ("the window between a release and the next milestone is
-a no-op, not a red job").
+`prepare` is tested for both states, for a newer release behind the milestone's own tag, and
+for the channel floor over a no-op, in `scripts/publish-nightly.test.mjs`: "the window between
+a release and the next milestone is a no-op, not a red job", "a newer release behind the
+milestone own tag is not masked by it", and "a no-op that would move the channel backwards
+fails, it does not publish nothing".

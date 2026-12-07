@@ -52,7 +52,7 @@ func TestServerpanelBootstrap_OverTheWireConformsToContract(t *testing.T) {
 	ws, stop := newServerPanelWSServer(t, "<!doctype html><title>panel</title>")
 	defer stop()
 
-	resp := snippetCall(t, connectWS(t, ws), "serverpanel.bootstrap", map[string]any{}, 1)
+	resp := snippetCall(t, connectWS(t, ws), "serverpanel.bootstrap", map[string]any{"paneId": "pane-1"}, 1)
 	if resp.Error != nil {
 		t.Fatalf("serverpanel.bootstrap refused: %+v", resp.Error)
 	}
@@ -100,7 +100,7 @@ func TestServerpanelBootstrap_NoPageAnswersWithTheReason(t *testing.T) {
 	ws, stop := newServerPanelWSServer(t, "")
 	defer stop()
 
-	resp := snippetCall(t, connectWS(t, ws), "serverpanel.bootstrap", map[string]any{}, 1)
+	resp := snippetCall(t, connectWS(t, ws), "serverpanel.bootstrap", map[string]any{"paneId": "pane-1"}, 1)
 	if resp.Error != nil {
 		t.Fatalf("serverpanel.bootstrap refused: %+v", resp.Error)
 	}
@@ -147,7 +147,7 @@ func TestServerpanelBootstrap_UnwiredSourceIsARefusal(t *testing.T) {
 	}
 	defer func() { _ = ws.Stop(ctx) }()
 
-	resp := snippetCall(t, connectWS(t, ws), "serverpanel.bootstrap", map[string]any{}, 1)
+	resp := snippetCall(t, connectWS(t, ws), "serverpanel.bootstrap", map[string]any{"paneId": "pane-1"}, 1)
 	if resp.Error == nil {
 		t.Fatalf("an unwired source answered a result: %s", resp.Result)
 	}
@@ -177,5 +177,22 @@ func TestServerpanelBootstrapSchema_RefusesNeitherAndBoth(t *testing.T) {
 				t.Fatalf("the schema accepted %s — a shape the server must never send", raw)
 			}
 		})
+	}
+}
+
+// A bootstrap with no pane names no host to read. The refusal is the transport's
+// ordinary bad-params answer, not a page that opens on nothing.
+func TestServerpanelBootstrap_RequiresAPane(t *testing.T) {
+	ws, stop := newServerPanelWSServer(t, "<!doctype html>")
+	defer stop()
+
+	for _, params := range []map[string]any{{}, {"paneId": ""}, {"paneId": strings.Repeat("p", 200)}} {
+		resp := snippetCall(t, connectWS(t, ws), "serverpanel.bootstrap", params, 1)
+		if resp.Error == nil {
+			t.Fatalf("params %v were accepted: %s", params, resp.Result)
+		}
+		if resp.Error.Code != -32602 {
+			t.Fatalf("params %v answered %d, want -32602", params, resp.Error.Code)
+		}
 	}
 }

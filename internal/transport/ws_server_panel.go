@@ -18,6 +18,7 @@ package transport
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/shady2k/nocx/internal/operation/catalog"
 	"github.com/shady2k/nocx/internal/serverpanel"
@@ -27,9 +28,11 @@ import (
 // serverpanel.Source the transport is allowed to see: no origin arithmetic, no
 // policy, no request handling.
 type ServerPanelSource interface {
-	// Bootstrap answers with the URL to frame, or with the reason the panel
-	// has nothing to show — never both.
-	Bootstrap() (url string, reason string, err error)
+	// Bootstrap answers with the URL to frame for one pane, or with the reason
+	// the panel has nothing to show — never both. The pane is the tab's own
+	// identity: the panel is a view of ONE pane's connection, and a URL that
+	// named no pane would be a page with no host to read.
+	Bootstrap(paneID string) (url string, reason string, err error)
 }
 
 // WithServerPanelSource wires the loopback origin the panel is framed from.
@@ -54,12 +57,45 @@ type serverPanelInfo struct {
 	Reason  string `json:"reason,omitempty"`
 }
 
+// serverPanelBootstrapParams is the wire's request. The pane id is bounded
+// like every other renderer-supplied id in this package: it is not a command,
+// not a path and not a size, and a bound here is what keeps it from becoming
+// one.
+type serverPanelBootstrapParams struct {
+	PaneID string `json:"paneId"`
+}
+
+const (
+	serverPanelPaneIDMaxLen = 128
+)
+
+// validate says WHY a request is refused, in the words the transport already
+// uses for a bad param, and the empty string is the accept.
+func validateServerPanelBootstrapParams(raw json.RawMessage) string {
+	var p serverPanelBootstrapParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return "invalid params: not an object with a paneId"
+	}
+	if p.PaneID == "" {
+		return "invalid params: paneId is required"
+	}
+	if len(p.PaneID) > serverPanelPaneIDMaxLen {
+		return "invalid params: paneId is longer than the bound"
+	}
+	return ""
+}
+
 type serverPanelHandlers struct {
 	source ServerPanelSource
 	r      Responder
 }
 
 func (h serverPanelHandlers) handleBootstrap(_ context.Context, req jsonrpcRequest) {
+	var params serverPanelBootstrapParams
+	if err := json.Unmarshal(req.Params, &params); err != nil {
+		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params"})
+		return
+	}
 	if h.source == nil {
 		// No source is a wiring defect, not a fact about the host: the window
 		// asked for a panel and this build has nowhere to serve it from.
@@ -69,7 +105,7 @@ func (h serverPanelHandlers) handleBootstrap(_ context.Context, req jsonrpcReque
 		})
 		return
 	}
-	url, reason, err := h.source.Bootstrap()
+	url, reason, err := h.source.Bootstrap(params.PaneID)
 	if err != nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})
 		return
@@ -82,7 +118,7 @@ func (h serverPanelHandlers) handleBootstrap(_ context.Context, req jsonrpcReque
 // answer is a string.
 func (s *WSServer) serverPanelSpecs() []methodSpec {
 	return []methodSpec{
-		regResponder(s.work, catalog.OpServerpanelBootstrap, noParams(), func(r Responder) handlerFunc {
+		regResponder(s.work, catalog.OpServerpanelBootstrap, params(validateServerPanelBootstrapParams), func(r Responder) handlerFunc {
 			h := serverPanelHandlers{source: s.serverPanelSource, r: r}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleBootstrap(ctx, req) }
 		}),

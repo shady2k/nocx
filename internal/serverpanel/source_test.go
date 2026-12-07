@@ -38,7 +38,7 @@ func newSource(t *testing.T, page string) *serverpanel.Source {
 
 func bootstrap(t *testing.T, src *serverpanel.Source) string {
 	t.Helper()
-	panel, reason, err := src.Bootstrap()
+	panel, reason, err := src.Bootstrap("pane-1")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
@@ -339,7 +339,7 @@ func TestASourceWithNoPageAnswersWithTheReason(t *testing.T) {
 	// No applet document means no frame to draw, and the answer is the reason
 	// the panel would show — not a URL that opens on nothing, which reads as
 	// "there are no services".
-	url, reason, err := src.Bootstrap()
+	url, reason, err := src.Bootstrap("pane-1")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
@@ -490,7 +490,7 @@ func TestTheScriptIsNotServedWithoutASession(t *testing.T) {
 func TestTheRPCAnswersWithServices(t *testing.T) {
 	t.Parallel()
 	src := newSource(t, "<!doctype html>")
-	src.SetServices(func(context.Context) serverpanel.Snapshot {
+	src.SetServices(func(context.Context, string) serverpanel.Snapshot {
 		return serverpanel.Snapshot{Services: []serverpanel.Service{
 			{Name: "sshd.service", Load: "loaded", Active: "active", Description: "OpenSSH server"},
 		}}

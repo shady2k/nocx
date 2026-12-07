@@ -143,12 +143,13 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		"app.diagnostics": {
 			[]byte(`{}`),
 		},
-		// serverpanel.bootstrap takes nothing either (ALX-3108): the nonce is
-		// minted by this process, and the tab's identity is the descriptor the
-		// renderer already holds — a sessionId here would be a second owner of
-		// it.
+		// serverpanel.bootstrap names the pane the panel is a view of
+		// (ALX-3108): the reads go over THAT pane's connection, so a bootstrap
+		// without a pane would be a page with no host to ask. The id is the
+		// same opaque one ports.* accepts.
 		"serverpanel.bootstrap": {
-			[]byte(`{}`),
+			[]byte(`{"paneId":"pane-1"}`),
+			[]byte(`{"paneId":"pane-0000000000000000000000000000000000000000"}`),
 		},
 		// operation.outcome asks what became of one mutation identity; the
 		// identity is opaque text with a 128-byte bound (nocx-3an1s.2.11).

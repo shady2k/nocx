@@ -2,9 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/serverpanel.bootstrap.params.schema.json",
   "title": "ServerpanelBootstrapParams",
-  "description": "Params for serverpanel.bootstrap. The method takes none: the panel's loopback origin belongs to the window, and the bootstrap mints a nonce for one page load. The session a tab stands for is the tab's identity, decided by the descriptor the renderer already holds — passing it here would make this method a second owner of that identity.",
-  "type": ["object", "null"],
+  "description": "Params for serverpanel.bootstrap. The pane names the tab this panel is a view of: the panel reads ONE pane's connection — the same tab whose terminal is open beside it — so the nonce the answer carries is bound to that pane and to no other. A bootstrap without a pane would be a page with no host to ask.",
+  "type": "object",
   "additionalProperties": false,
-  "required": [],
-  "properties": {}
+  "required": ["paneId"],
+  "properties": {
+    "paneId": {
+      "description": "The pane this panel is drawn for. It is the same identity ports.* accepts: an opaque id the renderer holds, not a path, a command or a size. The helper the pane's connection is on is what the panel asks.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  }
 }

@@ -87,10 +87,14 @@ type Source struct {
 	mu       sync.Mutex
 	sessions map[string]*session
 	now      func() time.Time
-	read     func(context.Context) Snapshot
+	read     func(context.Context, string) Snapshot
 }
 
 type session struct {
+	// pane is the pane this panel stands for. The panel is a view of ONE pane's
+	// connection — the same tab whose terminal is open beside it — so the nonce
+	// carries that identity rather than inventing a second one.
+	pane      string
 	servedAt  time.Time
 	expiresAt time.Time
 }
@@ -112,7 +116,7 @@ func New(page []byte) (*Source, error) {
 		// Until something is wired, the honest answer is the reason: a panel
 		// that has no way to ask the host says so instead of drawing an empty
 		// list, which a person would read as "there are no services".
-		read: func(context.Context) Snapshot {
+		read: func(context.Context, string) Snapshot {
 			return Snapshot{Reason: ReasonHelperRequired}
 		},
 	}
@@ -150,7 +154,13 @@ func (s *Source) Origin() string {
 // as "there are no services", which is a different and wrong answer. So
 // Bootstrap returns a URL when there is a page to serve and a reason when
 // there is not, never both and never neither.
-func (s *Source) Bootstrap() (string, string, error) {
+func (s *Source) Bootstrap(paneID string) (string, string, error) {
+	if paneID == "" {
+		// A panel with no pane is a panel with no host to ask: the renderer
+		// always has the pane whose tab it is drawing, and an empty id here is
+		// a caller bug this answers instead of serving a page that cannot read.
+		return "", ReasonHelperRequired, nil
+	}
 	if len(s.page) == 0 {
 		return "", ReasonHelperRequired, nil
 	}
@@ -176,7 +186,7 @@ func (s *Source) Bootstrap() (string, string, error) {
 		}
 		delete(s.sessions, oldest)
 	}
-	s.sessions[nonce] = &session{expiresAt: now.Add(sessionTTL)}
+	s.sessions[nonce] = &session{pane: paneID, expiresAt: now.Add(sessionTTL)}
 	return s.Origin() + "/" + nonce + "/", "", nil
 }
 
@@ -236,7 +246,7 @@ func (s *Source) serveScript(w http.ResponseWriter, r *http.Request, nonce strin
 // SetServices replaces what the panel reads. The transport wires it once the
 // helper probe and the services operation exist; until then the default is the
 // honest reason, not an empty list.
-func (s *Source) SetServices(read func(context.Context) Snapshot) {
+func (s *Source) SetServices(read func(context.Context, string) Snapshot) {
 	if read == nil {
 		return
 	}
@@ -356,8 +366,9 @@ func (s *Source) serveRPC(w http.ResponseWriter, r *http.Request, nonce string) 
 	// reaches the core's RPC.
 	s.mu.Lock()
 	read := s.read
+	pane := sess.pane
 	s.mu.Unlock()
-	answer := read(r.Context())
+	answer := read(r.Context(), pane)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)

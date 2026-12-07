@@ -28,11 +28,11 @@ import (
 // serverpanel.Source the transport is allowed to see: no origin arithmetic, no
 // policy, no request handling.
 type ServerPanelSource interface {
-	// Bootstrap answers with the URL to frame for one pane, or with the reason
-	// the panel has nothing to show — never both. The pane is the tab's own
-	// identity: the panel is a view of ONE pane's connection, and a URL that
-	// named no pane would be a page with no host to read.
-	Bootstrap(paneID string) (url string, reason string, err error)
+	// Bootstrap answers with the URL to frame for one session and module, or
+	// with the reason the panel has nothing to show — never both. The session is
+	// the tab's own identity (a second session to the same host is a different
+	// panel), and the module says which of that host's panels is framed.
+	Bootstrap(sessionID, module string) (url string, reason string, err error)
 }
 
 // WithServerPanelSource wires the loopback origin the panel is framed from.
@@ -61,12 +61,20 @@ type serverPanelInfo struct {
 // like every other renderer-supplied id in this package: it is not a command,
 // not a path and not a size, and a bound here is what keeps it from becoming
 // one.
+// serverPanelBootstrapParams is the wire's request. It names the SESSION and
+// the MODULE, not a pane: the panel is bound to an SSH session (its own, even
+// when a second session talks to the same host) and to one module of that
+// session's host. A pane is a renderer-side handle; a session is what the
+// helper connection behind it belongs to, and the launcher needs the latter to
+// start the child on the right host.
 type serverPanelBootstrapParams struct {
-	PaneID string `json:"paneId"`
+	SessionID string `json:"sessionId"`
+	Module    string `json:"module"`
 }
 
 const (
-	serverPanelPaneIDMaxLen = 128
+	serverPanelSessionIDMaxLen = 128
+	serverPanelModuleMaxLen    = 64
 )
 
 // validate says WHY a request is refused, in the words the transport already
@@ -76,11 +84,17 @@ func validateServerPanelBootstrapParams(raw json.RawMessage) string {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return "invalid params: not an object with a paneId"
 	}
-	if p.PaneID == "" {
-		return "invalid params: paneId is required"
+	if p.SessionID == "" {
+		return "invalid params: sessionId is required"
 	}
-	if len(p.PaneID) > serverPanelPaneIDMaxLen {
-		return "invalid params: paneId is longer than the bound"
+	if len(p.SessionID) > serverPanelSessionIDMaxLen {
+		return "invalid params: sessionId is longer than the bound"
+	}
+	if p.Module == "" {
+		return "invalid params: module is required"
+	}
+	if len(p.Module) > serverPanelModuleMaxLen {
+		return "invalid params: module is longer than the bound"
 	}
 	return ""
 }
@@ -105,7 +119,7 @@ func (h serverPanelHandlers) handleBootstrap(_ context.Context, req jsonrpcReque
 		})
 		return
 	}
-	url, reason, err := h.source.Bootstrap(params.PaneID)
+	url, reason, err := h.source.Bootstrap(params.SessionID, params.Module)
 	if err != nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})
 		return

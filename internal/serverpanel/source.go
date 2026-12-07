@@ -65,11 +65,11 @@ func New(cfg Config) (*Source, error) {
 // the sandbox tokens the frame element must carry — never both a URL and a
 // reason, and never neither: an empty document is the failure mode this method
 // exists to prevent.
-func (s *Source) Bootstrap(paneID string) (url string, reason string, err error) {
+func (s *Source) Bootstrap(sessionID, module string) (url string, reason string, err error) {
 	if s.launcher == nil {
 		return "", ReasonDavishNotInstalled, nil
 	}
-	return s.launcher.Bootstrap(context.Background(), paneID)
+	return s.launcher.Bootstrap(context.Background(), sessionID, module)
 }
 
 // Close stops the launcher: every child, every socket, every directory.

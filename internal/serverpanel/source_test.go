@@ -21,7 +21,7 @@ func TestABuildWithoutDavishSaysSoInsteadOfFramingNothing(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = src.Close() })
 
-	url, reason, err := src.Bootstrap("pane-1")
+	url, reason, err := src.Bootstrap("session-1", "services")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
@@ -43,7 +43,7 @@ func TestAPanelWithNoPaneAsksForNothing(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = src.Close() })
 
-	if _, reason, _ := src.Bootstrap(""); reason != serverpanel.ReasonHelperRequired {
+	if _, reason, _ := src.Bootstrap("", "services"); reason != serverpanel.ReasonHelperRequired {
 		t.Fatalf("an empty pane answered %q, want %q", reason, serverpanel.ReasonHelperRequired)
 	}
 }

@@ -48,7 +48,7 @@ func TestServerpanelBootstrap_OverTheWireConformsToContract(t *testing.T) {
 	ws, stop := newServerPanelWSServer(t)
 	defer stop()
 
-	resp := snippetCall(t, connectWS(t, ws), "serverpanel.bootstrap", map[string]any{"paneId": "pane-1"}, 1)
+	resp := snippetCall(t, connectWS(t, ws), "serverpanel.bootstrap", map[string]any{"sessionId": "session-1", "module": "services"}, 1)
 	if resp.Error != nil {
 		t.Fatalf("serverpanel.bootstrap refused: %+v", resp.Error)
 	}
@@ -80,7 +80,7 @@ func TestServerpanelBootstrap_UnwiredSourceIsARefusal(t *testing.T) {
 	}
 	defer func() { _ = ws.Stop(ctx) }()
 
-	resp := snippetCall(t, connectWS(t, ws), "serverpanel.bootstrap", map[string]any{"paneId": "pane-1"}, 1)
+	resp := snippetCall(t, connectWS(t, ws), "serverpanel.bootstrap", map[string]any{"sessionId": "session-1", "module": "services"}, 1)
 	if resp.Error == nil {
 		t.Fatalf("an unwired source answered a result: %s", resp.Result)
 	}
@@ -95,7 +95,7 @@ func TestServerpanelBootstrap_RequiresAPane(t *testing.T) {
 	ws, stop := newServerPanelWSServer(t)
 	defer stop()
 
-	for _, params := range []map[string]any{{}, {"paneId": ""}, {"paneId": strings.Repeat("p", 200)}} {
+	for _, params := range []map[string]any{{}, {"sessionId": "session-1"}, {"sessionId": "", "module": "services"}, {"sessionId": "session-1", "module": strings.Repeat("m", 200)}} {
 		resp := snippetCall(t, connectWS(t, ws), "serverpanel.bootstrap", params, 1)
 		if resp.Error == nil {
 			t.Fatalf("params %v were accepted: %s", params, resp.Result)

@@ -148,8 +148,8 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		// without a pane would be a page with no host to ask. The id is the
 		// same opaque one ports.* accepts.
 		"serverpanel.bootstrap": {
-			[]byte(`{"paneId":"pane-1"}`),
-			[]byte(`{"paneId":"pane-0000000000000000000000000000000000000000"}`),
+			[]byte(`{"sessionId":"s-1","module":"services"}`),
+			[]byte(`{"sessionId":"0123456789abcdef0123456789abcdef","module":"services"}`),
 		},
 		// operation.outcome asks what became of one mutation identity; the
 		// identity is opaque text with a 128-byte bound (nocx-3an1s.2.11).

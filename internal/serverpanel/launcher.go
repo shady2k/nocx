@@ -192,10 +192,14 @@ func NewLauncher(cfg Config) (*Launcher, error) {
 // ONE CHILD PER FRAME, because the child's URL is good for one page load: a
 // reload asks this method again, and a launcher that reused the previous child
 // would hand out a URL the child has already spent.
-func (l *Launcher) Bootstrap(ctx context.Context, paneID string) (string, string, error) {
-	if paneID == "" {
+func (l *Launcher) Bootstrap(ctx context.Context, sessionID, module string) (string, string, error) {
+	if sessionID == "" {
 		return "", ReasonHelperRequired, nil
 	}
+	// One launcher per (session, module): a reload asks again and gets a new
+	// child, because the previous URL is spent, and two sessions on one host are
+	// two frames with two children.
+	paneID := sessionID + "\x00" + module
 	if l.cfg.Binary == "" {
 		return "", ReasonDavishNotInstalled, nil
 	}

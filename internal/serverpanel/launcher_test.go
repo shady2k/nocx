@@ -123,7 +123,7 @@ func TestTheLauncherStartsOneChildPerFrame(t *testing.T) {
 	sp := &spawner{}
 	src := launcher(t, sp, &fakeBridge{})
 
-	url, reason, err := src.Bootstrap("pane-1")
+	url, reason, err := src.Bootstrap("session-1", "services")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
@@ -153,7 +153,7 @@ func TestTheFramesDirectoryAndSocketArePrivate(t *testing.T) {
 	t.Parallel()
 	sp := &spawner{}
 	src := launcher(t, sp, &fakeBridge{})
-	if _, _, err := src.Bootstrap("pane-1"); err != nil {
+	if _, _, err := src.Bootstrap("session-1", "services"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
 
@@ -191,7 +191,7 @@ func TestTheLauncherReadsOnlyTheFirstLine(t *testing.T) {
 	sp := &spawner{lines: []string{"http://127.0.0.1:45678/boot\nextra output\n"}}
 	src := launcher(t, sp, &fakeBridge{})
 
-	url, reason, err := src.Bootstrap("pane-1")
+	url, reason, err := src.Bootstrap("session-1", "services")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
@@ -208,10 +208,10 @@ func TestASecondBootstrapStartsASecondChild(t *testing.T) {
 	sp := &spawner{}
 	src := launcher(t, sp, &fakeBridge{})
 
-	if _, _, err := src.Bootstrap("pane-1"); err != nil {
+	if _, _, err := src.Bootstrap("session-1", "services"); err != nil {
 		t.Fatalf("first bootstrap: %v", err)
 	}
-	if _, _, err := src.Bootstrap("pane-1"); err != nil {
+	if _, _, err := src.Bootstrap("session-1", "services"); err != nil {
 		t.Fatalf("second bootstrap: %v", err)
 	}
 	// One URL per page load: a reload asks again and gets a new child, because
@@ -231,7 +231,7 @@ func TestClosingTheLauncherEndsItsChildren(t *testing.T) {
 	if err != nil {
 		t.Fatalf("launcher: %v", err)
 	}
-	if _, _, err := src.Bootstrap("pane-1"); err != nil {
+	if _, _, err := src.Bootstrap("session-1", "services"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
 	if err := src.Close(); err != nil {
@@ -249,7 +249,7 @@ func TestTheBridgeSpeaksHelloThenTheFixedCommand(t *testing.T) {
 	sp := &spawner{}
 	br := &fakeBridge{answer: serverpanel.BridgeAnswer{Exit: 0, Stdout: `[{"unit":"sshd.service"}]`}}
 	src := launcher(t, sp, br)
-	if _, _, err := src.Bootstrap("pane-1"); err != nil {
+	if _, _, err := src.Bootstrap("session-1", "services"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
 
@@ -323,7 +323,7 @@ func TestTheBridgeRefusesAWrongToken(t *testing.T) {
 	t.Parallel()
 	sp := &spawner{}
 	src := launcher(t, sp, &fakeBridge{})
-	if _, _, err := src.Bootstrap("pane-1"); err != nil {
+	if _, _, err := src.Bootstrap("session-1", "services"); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
 	var socketPath string
@@ -356,7 +356,7 @@ func TestASilentChildIsNotFramedForever(t *testing.T) {
 	var url, reason string
 	go func() {
 		defer close(done)
-		url, reason, _ = src.Bootstrap("pane-1")
+		url, reason, _ = src.Bootstrap("session-1", "services")
 	}()
 	select {
 	case <-done:
@@ -375,7 +375,7 @@ func TestABuildWithNoDavishSaysSo(t *testing.T) {
 		t.Fatalf("launcher: %v", err)
 	}
 	t.Cleanup(func() { _ = src.Close() })
-	url, reason, err := src.Bootstrap("pane-1")
+	url, reason, err := src.Bootstrap("session-1", "services")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}

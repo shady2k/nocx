@@ -3502,8 +3502,8 @@ export class PaneManager {
     }
   }
 
-  returnToPane(paneId: number): void {
-    const pane = this.panes.find((item) => item.id === paneId)
+  returnToSession(sessionId: string): void {
+    const pane = this.paneForSession(sessionId)
     if (pane) void this.activate(pane)
   }
 

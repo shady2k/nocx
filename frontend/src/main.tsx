@@ -1745,7 +1745,7 @@ function main(): void {
             if (!target) return
             tm.openPane(
               new ServerPanelContent(target.machine, moduleId, () =>
-                tm.returnToPane(target.paneId),
+                tm.returnToSession(target.sessionId),
               ),
               {
                 surfaceType: SURFACE_SERVER_PANEL,

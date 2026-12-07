@@ -312,8 +312,10 @@ export const ServerRail: Component<ServerRailProps> = (props) => {
                     data-server-module={id}
                     title={desc().title()}
                     ariaLabel={desc().title()}
-                    aria-haspopup="dialog"
-                    aria-expanded={launcherOpen() && launcherModule() === id}
+                    aria-haspopup={props.activeMachine() ? undefined : 'dialog'}
+                    aria-expanded={
+                      props.activeMachine() ? undefined : launcherOpen() && launcherModule() === id
+                    }
                     tabIndex={-1}
                     onClick={(event: MouseEvent) => {
                       if (props.activeMachine() && props.onOpenModule) props.onOpenModule(id)
@@ -416,6 +418,7 @@ export const ServerRail: Component<ServerRailProps> = (props) => {
                           >
                             {desc().title()}
                           </Button>
+                          <span class="server-rail__row-summary">{desc().summary()}</span>
                           <IconButton
                             size="xs"
                             data-module-pin={id}

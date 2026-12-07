@@ -13,7 +13,7 @@ export interface SessionSudoPasswordRequested {
   requestId: string
   attemptId: string
   host: string
-  account: string
+  account?: string
   command: string
   sessionId: string
 }

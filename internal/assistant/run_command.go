@@ -183,7 +183,7 @@ func runCommandForRenderer(inv content.Invocation, command string) string {
 // the call's result and the turn continues, which is what a model that
 // reached for `sudo` needs — a fact to work around, not a dead run.
 type sudoCommandPolicy interface {
-	SupportsLocalSudo(sessionID, command string) bool
+	SupportsProtectedSudo(sessionID, command string) bool
 }
 
 type unsupportedInteraction struct {
@@ -202,6 +202,17 @@ func RequiresSudoPassword(command string) bool {
 // The canonical parser owns the quoting. Forms whose sudo result would
 // differ from the shell's result continue to be refused.
 func LocalSudoArguments(command string) (arguments []string, quietStderr bool) {
+	arguments, quietStderr = literalSudoArguments(command, false)
+	return arguments, quietStderr
+}
+
+// IsRemoteSudoCommand recognizes a literal command that opts in to askpass.
+func IsRemoteSudoCommand(command string) bool {
+	arguments, _ := literalSudoArguments(command, true)
+	return len(arguments) != 0
+}
+
+func literalSudoArguments(command string, askpass bool) (arguments []string, quietStderr bool) {
 	trimmed := strings.TrimSpace(command)
 	if base, ok := strings.CutSuffix(trimmed, " 2>/dev/null"); ok {
 		trimmed, quietStderr = base, true
@@ -214,11 +225,20 @@ func LocalSudoArguments(command string) (arguments []string, quietStderr bool) {
 		return nil, false
 	}
 	words := inv.Commands[0]
-	if (words[0] != "sudo" && words[0] != "/usr/bin/sudo") || words[1] == "" ||
-		strings.HasPrefix(words[1], "-") || strings.Contains(words[1], "=") {
+	if words[0] != "sudo" && words[0] != "/usr/bin/sudo" {
 		return nil, false
 	}
-	return words[1:], quietStderr
+	arguments = words[1:]
+	if askpass {
+		if len(arguments) < 2 || arguments[0] != "-A" {
+			return nil, false
+		}
+		arguments = arguments[1:]
+	}
+	if arguments[0] == "" || strings.HasPrefix(arguments[0], "-") || strings.Contains(arguments[0], "=") {
+		return nil, false
+	}
+	return arguments, quietStderr
 }
 
 func (u unsupportedInteraction) Decide(_ context.Context, call Call) Decision {
@@ -233,7 +253,7 @@ func (u unsupportedInteraction) Decide(_ context.Context, call Call) Decision {
 	if decl.Name == "session.run" {
 		policy, wired := u.requester.(sudoCommandPolicy)
 		command, _ := call.Arguments()[decl.CommandArg].(string)
-		if wired && policy.SupportsLocalSudo(u.sessionID, command) {
+		if wired && policy.SupportsProtectedSudo(u.sessionID, command) {
 			return Allow{}
 		}
 		if argv, _ := LocalSudoArguments(command); len(argv) != 0 {

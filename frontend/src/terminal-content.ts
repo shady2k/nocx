@@ -243,7 +243,7 @@ import { captureAcceptedScreen } from './frame/from-session-frame'
 import { CaptureAbortedError } from './frame/errors'
 import { createCapturedFrameView, createFreezeMarker } from './frame/display'
 import { type ProfileClient } from './profiles'
-import { RpcError, TransportUnavailableError } from './dispatcher'
+import { isOutcomeUnknownAnswer, RpcError, TransportUnavailableError } from './dispatcher'
 import { NotifyClient } from './notify-client'
 import { render } from 'solid-js/web'
 import { createSignal, type Setter } from 'solid-js'
@@ -12945,15 +12945,20 @@ export class TerminalContent extends BasePaneContent {
         write()
       },
       (err: unknown) => {
+        const protectedRefusal = err instanceof RpcError && err.code === -32017
         if (opts.admission) {
           refuseSubmission(
             'run: the shell did not accept this command — ' +
               (err instanceof Error ? err.message : String(err)),
-            err instanceof RpcError && err.code === -32602,
+            protectedRefusal || (err instanceof RpcError && err.code === -32602),
           )
           return
         }
-        if (err instanceof TransportUnavailableError && err.delivery === 'unknown') {
+        if (
+          protectedRefusal ||
+          isOutcomeUnknownAnswer(err) ||
+          (err instanceof TransportUnavailableError && err.delivery === 'unknown')
+        ) {
           retainUnconfirmedSubmission()
           return
         }

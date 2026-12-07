@@ -183,6 +183,9 @@ func (c *Client) answerReverse(ctx context.Context, req proto.Request) {
 	}
 
 	result, err := handler(ctx, req.Params)
+	if answer, ok := result.(*proto.SudoPasswordAnswer); ok {
+		defer clear(answer.Password)
+	}
 	if ctx.Err() != nil {
 		return
 	}
@@ -202,6 +205,7 @@ func (c *Client) answerReverse(ctx context.Context, req proto.Request) {
 	}
 
 	raw, err := json.Marshal(result)
+	defer clear(raw)
 	if err != nil {
 		refuse(proto.ErrCodeInternal, "result: "+err.Error())
 		return
@@ -218,6 +222,7 @@ func (c *Client) answerReverse(ctx context.Context, req proto.Request) {
 // which is to say, on a helper's question.
 func (c *Client) writeReverse(ctx context.Context, resp proto.Response) {
 	raw, err := json.Marshal(resp)
+	defer clear(raw)
 	if err != nil {
 		c.log.Error("marshal reverse response", "err", err)
 		return
@@ -238,7 +243,9 @@ func (c *Client) writeReverse(ctx context.Context, resp proto.Response) {
 	if ctx.Err() != nil {
 		return
 	}
-	if _, werr := c.conn.Stdin().Write(proto.EncodeFrame(proto.TypeResponse, 0, 0, raw)); werr != nil {
+	frame := proto.EncodeFrame(proto.TypeResponse, 0, 0, raw)
+	defer clear(frame)
+	if _, werr := c.conn.Stdin().Write(frame); werr != nil {
 		c.log.Warn("write reverse response", "err", werr)
 	}
 }

@@ -566,6 +566,8 @@ type WSServer struct {
 	// unregisterConn.
 	broker             *Broker
 	sudoPasswordBroker *sudoask.Broker
+	remoteSudoHost     RemoteSudoHost
+	remoteSudo         remoteSudoGrants
 	// runLeaseCfg bounds one run execution (ADR-0020 decision 2 — the
 	// wall-clock deadline, the inactivity deadline, the output budget and
 	// the escalation grace RequestRun supervises every run under). Zero
@@ -2553,6 +2555,7 @@ func (s *WSServer) Stop(ctx context.Context) error {
 	if s.sudoPasswordBroker != nil {
 		s.sudoPasswordBroker.Close()
 	}
+	s.remoteSudo.shutdown()
 
 	// Cancel and drain in-flight off-loop control work (probes, dialogs).
 	// Cancellation makes cooperative tasks return promptly; waitDrained
@@ -5680,6 +5683,7 @@ func (s *WSServer) unregisterConn(wc *wsConn) {
 	if s.sudoPasswordBroker != nil {
 		s.sudoPasswordBroker.RevokeResponder(connectionID(wc), sudoask.ReasonDisconnected)
 	}
+	s.remoteSudo.revoke(sudoask.ReasonDisconnected, func(g *remoteSudoGrant) bool { return g.owner.conn == wc })
 	if s.captures != nil {
 		s.captures.DestroyConnection(connectionID(wc))
 	}

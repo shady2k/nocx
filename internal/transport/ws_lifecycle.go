@@ -1133,7 +1133,9 @@ func (s *WSServer) handleLifecycleSubmitAttempt(ctx context.Context, wconn *wsCo
 
 	var admittedLease *runLease
 	var admit func(func() (lifecycle.ExecutionAttempt, error)) (lifecycle.ExecutionAttempt, error)
-	if params.Source == string(content.SourceAssistant) {
+	isAssistant := params.Source == string(content.SourceAssistant)
+	manualRemoteSudo := !isAssistant && s.supportsRemoteSudo(sess, params.Command)
+	if isAssistant || manualRemoteSudo {
 		rx := s.getRx(sid)
 		_, generation, active := state.activeAt(sid, rx)
 		var subscriberGeneration uint64
@@ -1148,7 +1150,7 @@ func (s *WSServer) handleLifecycleSubmitAttempt(ctx context.Context, wconn *wsCo
 			session: refOf(sess), lane: dom.Lane,
 		}
 		admit = func(open func() (lifecycle.ExecutionAttempt, error)) (lifecycle.ExecutionAttempt, error) {
-			if !active || rx == nil || s.broker == nil {
+			if !active || rx == nil || (isAssistant && s.broker == nil) {
 				return lifecycle.ExecutionAttempt{}, lifecycle.ErrNotPromptReady
 			}
 			unlock := s.lockUnsentBinding(owner, state, sid)
@@ -1156,7 +1158,7 @@ func (s *WSServer) handleLifecycleSubmitAttempt(ctx context.Context, wconn *wsCo
 				return lifecycle.ExecutionAttempt{}, lifecycle.ErrNotPromptReady
 			}
 			defer unlock()
-			return s.broker.admitRunAttempt(params.RequestID, wconn, sid, params.Command, func(lease *runLease) (lifecycle.ExecutionAttempt, error) {
+			openOwned := func(lease *runLease) (lifecycle.ExecutionAttempt, error) {
 				att, err := open()
 				if err == nil {
 					admittedLease = lease
@@ -1164,7 +1166,11 @@ func (s *WSServer) handleLifecycleSubmitAttempt(ctx context.Context, wconn *wsCo
 					register(string(att.ID))
 				}
 				return att, err
-			})
+			}
+			if isAssistant {
+				return s.broker.admitRunAttempt(params.RequestID, wconn, sid, params.Command, openOwned)
+			}
+			return openOwned(nil)
 		}
 	}
 	att, err := s.lifecyclePub.AcceptAttempt(lifecycle.DomainID(params.Domain), params.Command, params.Cwd, params.Host, params.SubmitID, admit, func(att lifecycle.ExecutionAttempt) func(context.Context) {
@@ -1195,11 +1201,23 @@ func (s *WSServer) handleLifecycleSubmitAttempt(ctx context.Context, wconn *wsCo
 			s.lifecycleMu.Unlock()
 			s.blockStream.dropAttemptReservation(sid, id)
 		}
-		_ = r.TryError(req.ID, RPCError{Code: lifecycleSubmitErrorCode(err), Message: err.Error()})
+		if manualRemoteSudo {
+			_ = r.TryError(req.ID, remoteSudoLaunchError())
+		} else {
+			_ = r.TryError(req.ID, RPCError{Code: lifecycleSubmitErrorCode(err), Message: err.Error()})
+		}
 		return
 	}
 	launchLine := ""
-	if admit != nil {
+	if manualRemoteSudo || (admittedLease != nil && admittedLease.sudo.remote) {
+		var launchErr error
+		launchLine, launchErr = s.prepareRemoteSudo(ctx, state, params.Command, att.ID, projection, admittedLease)
+		if launchErr != nil {
+			_, _ = s.abandonUnsentAttempt(ctx, wconn, state, string(att.ID))
+			_ = r.TryError(req.ID, remoteSudoLaunchError())
+			return
+		}
+	} else if admittedLease != nil {
 		var launchErr error
 		launchLine, launchErr = s.openSudoLaunch(ctx, wconn, state, sess, att.ID, admittedLease)
 		if launchErr != nil {
@@ -1358,10 +1376,9 @@ func (s *WSServer) recordAttemptEntry(ctx context.Context, attemptID, command, c
 // lifecycleSubmitErrorCode maps a lifecycle.SubmitAttempt refusal to a
 // JSON-RPC code, mirroring the gitErrorCode convention: caller-side
 // conditions (no live domain, no ready prompt, an oversize command) are
-// invalid params; everything else is an internal error. The renderer treats
-// every refusal the same way — fail-open, the command still reaches the
-// pty and the session stays conventional — so the code is a diagnostic, not
-// a branch.
+// invalid params; everything else is an internal error. The renderer keeps
+// ordinary human submissions fail-open. Protected submissions use their own
+// refusal when the helper could not arm the invocation.
 func lifecycleSubmitErrorCode(err error) int {
 	switch {
 	case errors.Is(err, lifecycle.ErrUnknownDomain),

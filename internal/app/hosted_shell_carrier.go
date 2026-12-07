@@ -1939,6 +1939,7 @@ type hostedShellCarrier struct {
 	client *client.Client
 	// Inventory can replace client before the old attachment's teardown.
 	attachedClient *client.Client
+	sudoRelay      *remoteSudoRelay
 	dead           bool
 	closing        bool
 }
@@ -1992,10 +1993,12 @@ func (h *hostedShellCarrier) connectLocked(ctx context.Context) (*client.Client,
 	// generation above. What is left for this process to state is the
 	// generation it EXPECTS the far helper to be, which the handshake verifies
 	// (D21).
+	sudoRelay := &remoteSudoRelay{}
 	c, err := client.Dial(ctx, client.Config{
 		Exec:       lane,
 		ExpectHash: h.f.install.generation,
 		Log:        h.log,
+		Reverse:    sudoRelay.handlers(),
 	})
 	if err != nil {
 		// Dial's contract: on failure the lane is left for the caller to
@@ -2008,6 +2011,7 @@ func (h *hostedShellCarrier) connectLocked(ctx context.Context) (*client.Client,
 		return nil, git.OpenOutcome{}, err
 	}
 	h.client = c
+	h.sudoRelay = sudoRelay
 	h.dead = false
 	return c, git.OpenOutcome{}, nil
 }

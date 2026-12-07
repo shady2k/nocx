@@ -531,7 +531,7 @@ func (b *Broker) admitRunAttempt(requestID string, conn Conn, sid session.ID, co
 	lease.mu.Lock()
 	defer lease.mu.Unlock()
 	if lease.done || lease.cancelStarted || lease.firedReason != "" || lease.stopClaimed ||
-		(len(lease.sudo.arguments) != 0 && lease.sudo.command != command) {
+		(lease.sudo.command != "" && lease.sudo.command != command) {
 		return lifecycle.ExecutionAttempt{}, lifecycle.ErrNotPromptReady
 	}
 	att, err := open(lease)

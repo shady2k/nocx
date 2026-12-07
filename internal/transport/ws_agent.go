@@ -1747,9 +1747,9 @@ func (r runBoundRequester) runContext(ctx context.Context) context.Context {
 	return ctx
 }
 
-func (r runBoundRequester) SupportsLocalSudo(sessionID, command string) bool {
-	policy, ok := r.RendererRequester.(interface{ SupportsLocalSudo(string, string) bool })
-	return ok && policy.SupportsLocalSudo(sessionID, command)
+func (r runBoundRequester) SupportsProtectedSudo(sessionID, command string) bool {
+	policy, ok := r.RendererRequester.(interface{ SupportsProtectedSudo(string, string) bool })
+	return ok && policy.SupportsProtectedSudo(sessionID, command)
 }
 
 func (r runBoundRequester) RequestRun(ctx context.Context, sessionID, command string) (json.RawMessage, error) {

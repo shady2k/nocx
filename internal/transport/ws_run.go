@@ -301,11 +301,11 @@ func (s *WSServer) RequestRun(ctx context.Context, sessionID string, command str
 
 	lease := s.newRunLease(sid, cfg)
 	if assistant.RequiresSudoPassword(command) {
-		if !s.SupportsLocalSudo(sessionID, command) {
+		if !s.SupportsProtectedSudo(sessionID, command) {
 			return nil, errors.New("sudo_interactive_unavailable")
 		}
 		argv, quiet := assistant.LocalSudoArguments(command)
-		lease.sudo = localSudoRun{command: command, arguments: argv, quietStderr: quiet}
+		lease.sudo = protectedSudoRun{command: command, arguments: argv, quietStderr: quiet, remote: assistant.IsRemoteSudoCommand(command)}
 		lease.revokeSudo = func(id lifecycle.AttemptID) { s.revokeSudo(id, sudoask.ReasonStopped) }
 	}
 	kind.BeforeDeliver = func(requestID string) {

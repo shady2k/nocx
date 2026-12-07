@@ -301,7 +301,7 @@ func (b *Broker) Open(plan Plan) (*Ticket, error) {
 	plan.ObservePrompt = nil
 	launchDeadline, onLaunchAbandoned := plan.LaunchDeadline, plan.OnLaunchAbandoned
 	plan.LaunchDeadline, plan.OnLaunchAbandoned = time.Time{}, nil
-	id, err := newID()
+	id, err := NewRequestID()
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +431,7 @@ func (b *Broker) serve(t *Ticket, conn *net.UnixConn) {
 
 	// 3. May it be a prompt? One live prompt per ticket, a bounded number of
 	// them, and never on a revoked ticket.
-	reqID, err := newID()
+	reqID, err := NewRequestID()
 	if err != nil {
 		return
 	}

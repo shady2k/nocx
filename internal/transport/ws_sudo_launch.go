@@ -17,23 +17,27 @@ import (
 	"github.com/shady2k/nocx/internal/sudoask"
 )
 
-type localSudoRun struct {
+type protectedSudoRun struct {
 	command     string
 	arguments   []string
 	quietStderr bool
+	remote      bool
 }
 
 // The submit result and geometry receipt must reach the renderer before it
 // can invoke the launcher. After this interval it must submit a new attempt.
 const sudoLaunchWindow = 30 * time.Second
 
-func (s *WSServer) SupportsLocalSudo(sessionID, command string) bool {
+func (s *WSServer) SupportsProtectedSudo(sessionID, command string) bool {
+	sess, err := s.registry.Get(session.ID(sessionID))
+	return err == nil && (s.supportsLocalSudo(sess, command) || s.supportsRemoteSudo(sess, command))
+}
+
+func (s *WSServer) supportsLocalSudo(sess session.Session, command string) bool {
 	if runtime.GOOS != "linux" || s.sudoPasswordBroker == nil || s.lifecyclePub == nil {
 		return false
 	}
-	id := session.ID(sessionID)
-	sess, err := s.registry.Get(id)
-	if err != nil || sess.Kind() != session.KindLocal || !s.runLeaseIntegrationAvailable(id) {
+	if sess.Kind() != session.KindLocal || !s.runLeaseIntegrationAvailable(sess.ID()) {
 		return false
 	}
 	if _, nested := sess.Parent(); nested {
@@ -47,12 +51,16 @@ func (s *WSServer) revokeSudo(id lifecycle.AttemptID, reason sudoask.Reason) {
 	if id != "" && s.sudoPasswordBroker != nil {
 		s.sudoPasswordBroker.Revoke(string(id), reason)
 	}
+	s.remoteSudo.revoke(reason, func(g *remoteSudoGrant) bool { return g.plan.Attempt == string(id) })
 }
 
 func (s *WSServer) revokeSudoAttachment(sid session.ID, conn *wsConn) {
 	if s.sudoPasswordBroker != nil {
 		s.sudoPasswordBroker.RevokeAttachment(string(sid), connectionID(conn))
 	}
+	s.remoteSudo.revoke(sudoask.ReasonDisconnected, func(g *remoteSudoGrant) bool {
+		return g.owner.conn == conn && g.session == sid
+	})
 }
 
 func (s *WSServer) openSudoLaunch(ctx context.Context, conn *wsConn, state *connState, sess session.Session, attempt lifecycle.AttemptID, lease *runLease) (string, error) {
@@ -133,8 +141,8 @@ func (s *WSServer) prepareSudoLaunch(ctx context.Context, conn *wsConn, state *c
 
 func (s *WSServer) retireUnclaimedSudoAttempt(ctx context.Context, attempt lifecycle.AttemptID, projection *attemptProjection) {
 	id := string(attempt)
-	// The revoked broker ticket proves that argv never reached its
-	// launcher. The kernel still requires the same open, unstarted attempt.
+	// An unclaimed ticket has been withdrawn. Only the kernel can confirm
+	// that the exact attempt still owns an open, unstarted reservation.
 	abandoned, err := s.lifecyclePub.AbandonUnsentAttempt(ctx, attempt, func() func() {
 		s.lifecycleMu.Lock()
 		if s.attemptProjections[id] == projection {
@@ -207,6 +215,7 @@ func (l *runLease) observeSudoPrompt(waiting bool) {
 func (l *runLease) sudoCancelled() bool {
 	l.mu.Lock()
 	ticket := l.sudoTicket
+	remoteCancelled := l.remoteSudoCancelled
 	l.mu.Unlock()
-	return ticket != nil && ticket.Outcome().Reason == sudoask.ReasonCancelled
+	return remoteCancelled || (ticket != nil && ticket.Outcome().Reason == sudoask.ReasonCancelled)
 }

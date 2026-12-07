@@ -161,15 +161,16 @@ type runLeaseSession interface {
 // (disarm before the read), so a callback can never be mid-flight when the
 // caller decides. State read by observers is guarded by mu.
 type runLease struct {
-	sudoWaiters      int
-	sudoTicket       *sudoask.Ticket
-	sudo             localSudoRun
-	revokeSudo       func(lifecycle.AttemptID)
-	sid              session.ID
-	ring             *outputRing // nil when there is no output observation
-	lane             *laneState  // nil when there is no takeover observation
-	attemptCompleted func(lifecycle.AttemptID) bool
-	cfg              RunLeaseConfig
+	sudoWaiters         int
+	sudoTicket          *sudoask.Ticket
+	sudo                protectedSudoRun
+	remoteSudoCancelled bool
+	revokeSudo          func(lifecycle.AttemptID)
+	sid                 session.ID
+	ring                *outputRing // nil when there is no output observation
+	lane                *laneState  // nil when there is no takeover observation
+	attemptCompleted    func(lifecycle.AttemptID) bool
+	cfg                 RunLeaseConfig
 	// submissionDelivered is the broker-owned fact that the run request
 	// reached at least one renderer. It is distinct from accountingStarted:
 	// the latter is an authenticated lifecycle observation unavailable on

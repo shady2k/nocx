@@ -14008,6 +14008,14 @@ describe('the editor submit opens the attempt before the pty write (ADR-0024 §5
       'the protected reply has no launcher',
       () => Promise.resolve({ id: 'protected-attempt', invocation: 'protected' }),
     ],
+    [
+      'the remote helper declines a protected launch',
+      () => Promise.reject(new RpcError('The remote sudo launch is unavailable', -32017)),
+    ],
+    [
+      'the submission deadline elapses after acceptance',
+      () => Promise.reject(new RpcError('Deadline elapsed', -32005, { reason: 'outcome-unknown' })),
+    ],
   ])('keeps the command in the editor when %s', async (_reason, answer) => {
     const client = makeClient()
     const { view, ed, content, teardown } = await mountTerminal(

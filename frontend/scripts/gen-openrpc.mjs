@@ -92,6 +92,13 @@ function methodEntry(name, resultFiles, operation, mutating) {
       'x-nocx-errorSchema': ref('row.readDeferred.schema.json'),
     })
   }
+  if (name === 'lifecycle.submitAttempt') {
+    entry.errors.push({
+      code: -32017,
+      message: 'The remote sudo launch is unavailable',
+      'x-nocx-errorSchema': ref('rpc.error.schema.json'),
+    })
+  }
   // The declaration is attached in full, not by reference, because the
   // manifest is the one method-level index: a reader asking what a method's
   // lifetime is must not have to join two files, and a test compares the

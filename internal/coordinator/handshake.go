@@ -288,7 +288,7 @@ import "context"
 // Version 77 (nocx-j5e11) tells an open window that a late replay settled a
 // carried-over command (ledger.reconciled), so the block is redrawn with its
 // real outcome instead of leaving the restart notice to disappear alone.
-// Version 78 carries helper ABI 43, including reverse request withdrawal.
+// Version 78 carries helper ABI 44, including reverse request withdrawal and the sudo ticket operations.
 const ProtocolVersion = 78
 
 // RequestHello is the request a launcher sends to learn which daemon is

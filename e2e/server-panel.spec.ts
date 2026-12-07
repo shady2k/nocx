@@ -65,9 +65,34 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     )
     await page.getByRole('tab', { name: /Services/ }).click()
     await expect(panel).toContainText(`${sshd.user}@`)
-    const panelTab = page.getByRole('tab', { name: /Services/ })
+    await panel.getByRole('button', { name: 'Terminal' }).click()
+    await page.keyboard.press('Control+Shift+P')
+    await page.locator('.quick-connect__search input').fill('panel-host')
+    await expect(page.locator('.quick-connect__item', { hasText: 'panel-host' })).toBeVisible()
+    await page.keyboard.press('Enter')
+    await expect(page.locator('.nocx-tab[aria-selected="true"]')).not.toHaveAttribute(
+      'data-pane-id',
+      terminalId!,
+    )
+    await expect
+      .poll(
+        async () => {
+          await page.locator('[data-server-hub]').click()
+          const host = await page.locator('[data-server-host]').count()
+          if (!host) await page.keyboard.press('Escape')
+          return host
+        },
+        { timeout: 60_000 },
+      )
+      .toBe(1)
+    await page.locator('[data-module-row="services"] button', { hasText: 'Services' }).click()
+    await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(2)
+    await expect(page.locator('.pane.active [data-server-panel]')).toContainText(`${sshd.user}@`)
+    const panelTab = page.locator('.nocx-tab[aria-selected="true"]')
     await panelTab.locator('.ui-icon-button').click()
-    await expect(panel).toHaveCount(0)
+    await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(1)
+    await page.getByRole('tab', { name: /Services/ }).click()
+    await panel.getByRole('button', { name: 'Terminal' }).click()
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
       'data-pane-id',
       terminalId!,

@@ -1744,15 +1744,16 @@ function main(): void {
             const target = tm.serverPanelTarget()
             if (!target) return
             tm.openPane(
-              new ServerPanelContent(target.endpoint, moduleId, () =>
+              new ServerPanelContent(target.machine, moduleId, () =>
                 tm.returnToPane(target.paneId),
               ),
               {
                 surfaceType: SURFACE_SERVER_PANEL,
-                singletonKey: serverPanelKey(target.endpoint, moduleId),
+                singletonKey: serverPanelKey(target.sessionId, moduleId),
+                // Server layout cannot yet restore surface tabs; ALX-3108 adds that contract.
                 restoreDescriptor: null,
                 supportsAttention: false,
-                defaultTitle: 'Services',
+                defaultTitle: `Services · ${target.host}`,
               },
             )
           }}

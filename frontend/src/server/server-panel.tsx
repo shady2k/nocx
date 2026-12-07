@@ -8,13 +8,13 @@ import { serverModuleById } from './modules'
 
 export const SURFACE_SERVER_PANEL = 'nocx.server-panel' as SurfaceType
 
-export function serverPanelKey(endpoint: string, moduleId: string): SingletonKey {
-  return JSON.stringify([SURFACE_SERVER_PANEL, endpoint, moduleId]) as SingletonKey
+export function serverPanelKey(sessionId: string, moduleId: string): SingletonKey {
+  return JSON.stringify([SURFACE_SERVER_PANEL, sessionId, moduleId]) as SingletonKey
 }
 
 export class ServerPanelContent extends SolidPaneContent {
   constructor(
-    private readonly endpoint: string,
+    private readonly machine: string,
     private readonly moduleId: string,
     private readonly returnToTerminal: () => void,
   ) {
@@ -26,8 +26,8 @@ export class ServerPanelContent extends SolidPaneContent {
       () => (
         <section class="server-panel" data-server-panel>
           <header class="server-panel__header">
-            <span>
-              {this.endpoint} · {serverModuleById(this.moduleId)?.title() ?? this.moduleId}
+            <span title={this.machine}>
+              {serverModuleById(this.moduleId)?.title() ?? this.moduleId} · {this.machine}
             </span>
             <Button variant="ghost" size="sm" onClick={this.returnToTerminal}>
               {t('serverPanel.terminal', 'Terminal')}

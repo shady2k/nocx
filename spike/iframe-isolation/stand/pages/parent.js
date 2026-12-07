@@ -122,7 +122,7 @@
     const root = document.getElementById('frames')
     for (const variant of variants) {
       if (selected.length && !selected.includes(variant.id)) continue
-      const record = { ...variant, loaded: 0 }
+      const record = { ...variant, loaded: 0, hello: 0, errors: [] }
       frames.push(record)
       const url =
         `${variant.child}/panel.html?variant=${variant.id}` +
@@ -147,6 +147,21 @@
   window.addEventListener('message', (event) => {
     const data = event.data
     if (!data) return
+    const record = frames.find((candidate) => candidate.id === data.variant)
+    if (data.ns === 'nocx-isolation-hello') {
+      // The frame's script loaded and ran. Kept apart from a result on purpose:
+      // a variant that says hello and never reports was cut off mid-suite,
+      // while one that is silent never ran at all.
+      if (record) {
+        record.hello += 1
+        record.helloOrigin = data.origin
+      }
+      return
+    }
+    if (data.ns === 'nocx-isolation-error') {
+      if (record) record.errors.push(data.message)
+      return
+    }
     if (data.ns === 'nocx-isolation-result') {
       post(`/report?variant=${encodeURIComponent(data.variant)}`, {
         parent: parentInfo(),

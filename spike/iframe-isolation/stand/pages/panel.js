@@ -15,6 +15,23 @@
   const framebust = params.get('framebust') !== '0'
   const results = []
 
+  // Two messages before any probe. A frame that never reports is ambiguous —
+  // the engine can refuse it outright, or run it and cut the suite off — and
+  // these make the difference visible in the settled payload: the first proves
+  // the script loaded at all under this frame's own CSP and sandbox, the second
+  // surfaces an uncaught failure the probe wrapper cannot catch.
+  parent.postMessage({ ns: 'nocx-isolation-hello', variant, origin: location.origin }, '*')
+  window.addEventListener('error', (event) => {
+    parent.postMessage(
+      {
+        ns: 'nocx-isolation-error',
+        variant,
+        message: `${event.message} @ ${event.filename}:${event.lineno}`,
+      },
+      '*'
+    )
+  })
+
   function describe(value) {
     if (value === undefined) return 'undefined'
     let text

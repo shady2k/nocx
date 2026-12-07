@@ -1747,7 +1747,7 @@ function main(): void {
             const moduleTitle = serverModuleById(moduleId)?.title() ?? moduleId
             const ordinal = target.ordinal > 0 ? ` (${target.ordinal})` : ''
             tm.openPane(
-              new ServerPanelContent(target.host, target.machine, moduleId, () =>
+              new ServerPanelContent(target.sessionId, target.host, target.machine, moduleId, () =>
                 tm.returnToSession(target.sessionId),
               ),
               {

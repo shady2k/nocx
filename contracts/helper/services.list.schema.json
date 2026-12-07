@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/helper/services.list.schema.json",
+  "title": "HelperServicesListResult",
+  "description": "Result of the helper services service's list op: the exit status and the UNPARSED text of one of the two fixed `systemctl list-units` commands (ALX-3108). The consumer parses, filters and sorts the rows itself, so this side reports what the command said and nothing more — a parsed list here would be a second owner of systemd's format. `unavailable` means this host has no service manager this product can read; it is the service's ANSWER, not a refusal, so the connection stays `serving`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["state", "exit", "stdout"],
+  "properties": {
+    "state": {
+      "description": "`available` when the command ran (its own exit status says whether it succeeded), `unavailable` when this host has no service manager this product can read, `failed-transiently` when the pass hit its bound.",
+      "type": "string",
+      "enum": ["available", "unavailable", "failed-transiently"]
+    },
+    "exit": {
+      "description": "The command's exit status, 0 when it did not run. 127 is how a host says it has no systemctl.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "stdout": {
+      "description": "The command's unparsed text, empty when it did not run.",
+      "type": "string"
+    },
+    "detail": {
+      "description": "A short, bounded sentence about a pass that did not answer. Carried for a person and never parsed; it holds the helper's own words about its own tool and no secret.",
+      "type": "string"
+    }
+  }
+}

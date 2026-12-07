@@ -14,6 +14,7 @@ export function serverPanelKey(sessionId: string, moduleId: string): SingletonKe
 
 export class ServerPanelContent extends SolidPaneContent {
   constructor(
+    private readonly sessionId: string,
     private readonly host: string,
     private readonly machine: string,
     private readonly moduleId: string,
@@ -23,9 +24,12 @@ export class ServerPanelContent extends SolidPaneContent {
   }
 
   renderContent(root: HTMLElement): () => void {
+    // The panel's identity IS the pair the key names, so the DOM carries both
+    // halves: a reader that reconstructs the session from a pane id would be
+    // reading a second answer to the same question.
     return render(
       () => (
-        <section class="server-panel" data-server-panel>
+        <section class="server-panel" data-server-panel data-session-id={this.sessionId}>
           <header class="server-panel__header">
             <span title={this.machine}>
               {serverModuleById(this.moduleId)?.title() ?? this.moduleId} · {this.host}

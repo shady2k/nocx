@@ -3983,6 +3983,10 @@ func (s *WSServer) handleSession(w http.ResponseWriter, r *http.Request) {
 
 	s.registerConn(wconn)
 	defer s.unregisterConn(wconn)
+	// The window's panels die with the window: a frame it asked for is a child
+	// process, and a closed tab that leaves one running is a leak the user never
+	// asked for (the panel is drawn in THIS window).
+	defer s.closeServerPanelFrames(wconn.id, "")
 	// Closing the outbound side closes the socket and stops the pump. It
 	// also unblocks a pump write in flight, so teardown never waits on a
 	// stuck renderer.
@@ -5069,6 +5073,9 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// entry, and release the fence before the helper round trip.
 	s.paneMu.Lock()
 	finish := s.retireExitedSession(rx, sess)
+	// The panel of a session that ended has no host left to read: its child is
+	// retired here, with the session, rather than at the next bootstrap.
+	s.closeServerPanelFrames(0, string(sess.ID()))
 	if finish != nil && cause == session.ExitExited {
 		if _, state := rx.getSubscriber(); state != nil {
 			state.retireIfSame(sess, true)

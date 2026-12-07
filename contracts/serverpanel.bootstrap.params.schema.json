@@ -2,9 +2,22 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/serverpanel.bootstrap.params.schema.json",
   "title": "ServerpanelBootstrapParams",
-  "description": "Params for serverpanel.bootstrap. The method takes none: the panel's loopback origin belongs to the window, and the bootstrap mints a nonce for one page load. The session a tab stands for is the tab's identity, decided by the descriptor the renderer already holds — passing it here would make this method a second owner of that identity.",
-  "type": ["object", "null"],
+  "description": "Params for serverpanel.bootstrap. The pair names WHICH panel is framed: the SSH session the tab was opened from, and the module of that session's host. A second session to the same host is a different session and therefore a different panel — reusing the first would leave its operations on a connection that is about to end (ADR-7, and the tab identity in docs/design/server-panel/server-panel-ux.md §3.1).",
+  "type": "object",
   "additionalProperties": false,
-  "required": [],
-  "properties": {}
+  "required": ["sessionId", "module"],
+  "properties": {
+    "sessionId": {
+      "description": "The SSH session this panel is bound to. It is the server-authoritative session id the renderer already holds; it selects the helper connection the panel's listing runs over.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "module": {
+      "description": "The panel module of that session's host, `services` today. A module is a name, not a command: the launcher maps it onto its own fixed vocabulary.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    }
+  }
 }

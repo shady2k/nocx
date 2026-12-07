@@ -89,3 +89,10 @@ internal/helper/deploy/artifacts/*.gz
 # Agent worktrees: a nested checkout, never ours to commit or lint (nocx-04noc)
 .claude/worktrees/
 .beads
+
+# The helper's own build output, when `go build ./cmd/nocx-helper` is run from
+# the checkout root: a 15 MB ELF with no extension to warn anyone. It was
+# committed once (nocx-y5jx1) by exactly that route, so the guard is written
+# where the build was, not where the artifact belongs.
+/nocx-helper
+/nocx-server

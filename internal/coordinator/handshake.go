@@ -304,7 +304,11 @@ import "context"
 // were formatted by prettier in the same unmerged branch: the wire a window
 // sends is unchanged, but the bytes this fingerprint reads are, and a golden
 // is never refreshed under the version it was already written for.
-const ProtocolVersion = 82
+// Version 83 (nocx-y5jx1) adds the helper's `services` service that fills the
+// panel (ABI 45, and 46 answers with the command's own unparsed text), and
+// binds serverpanel.bootstrap to the session and module it frames rather than
+// to a pane id.
+const ProtocolVersion = 83
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

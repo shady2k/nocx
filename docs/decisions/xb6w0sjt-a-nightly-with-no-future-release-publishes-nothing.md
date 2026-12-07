@@ -4,6 +4,14 @@ Date: 2026-12-07
 
 Status: Proposed (`nocx-267w4`, ALX-3066)
 
+- **Supersedes in part:** [ADR-4wzkra75](4wzkra75-a-nightlys-version-comes-from-the-open-milestone.md)'s
+  first refusal — an absent `currentMilestone` now answers "nothing to build" instead of failing
+  the plan — and [ADR-b9thqpb8](b9thqpb8-a-patch-milestone-names-its-target-patch.md)'s refusal of
+  a tag _at_ the target, which is now the same administrative no-op. Every other refusal in those
+  records stands: an unreadable or unregistered label, a tag that cannot be classified, a release
+  strictly newer than the open line, and a channel that would move backwards (including one
+  reached through a no-op) all still fail the plan.
+
 A nightly's version comes from the open milestone
 ([ADR-b9thqpb8](b9thqpb8-a-patch-milestone-names-its-target-patch.md),
 [ADR-0097](0097-trunk-based-releases-with-a-nightly-channel.md)). A patch milestone names its own

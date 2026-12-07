@@ -101,15 +101,18 @@ jobs:
           // The version is read from the open milestone and the stable tags this
           // commit can reach, by nextVersion in the module: one owner, no VERSION
           // file, no describe. The milestone label owns MAJOR.MINOR (`v0-9` is
-          // 0.9), so a nightly says which milestone's work it carries; its absence
-          // or an unreadable label fails the step rather than guessing a line.
+          // 0.9), so a nightly says which milestone's work it carries. An absent
+          // milestone and a patch milestone already released are administrative
+          // no-ops the plan reports with their reason; an unreadable label or an
+          // unregistered one fails the step rather than guessing a line.
           // Dated nightly tags are reachable here too — both spellings — and the
           // module skips them, so a nightly tag never counts as a release.
           const tags = git(['tag', '--list', '--merged', sha]).split('\n').filter(Boolean);
           // The milestone label owns MAJOR.MINOR and the gate's own registry says
           // which labels are milestones at all: an unregistered `v0-99` would
-          // otherwise name a release line nobody opened. Nothing is swallowed:
-          // a config with no open milestone fails the plan instead of guessing one.
+          // otherwise name a release line nobody opened. Nothing is guessed from
+          // an absent milestone, and a value that is present but unreadable
+          // fails the plan instead of publishing nothing for ever.
           const backlogConfig = JSON.parse(readFileSync('.githooks/backlog-gate/config.json', 'utf8'));
           const plan = prepare({
             sha,

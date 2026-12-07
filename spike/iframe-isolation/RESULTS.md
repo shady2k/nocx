@@ -84,8 +84,14 @@ Allowed, and needed: `parent.postMessage` (the bridge), and on its own origin
 gesture, so "open the parent origin and read it" was not measurable and is
 uninteresting beside the fetch and navigation probes.
 
-The "core" hit list is empty in **every** cell on both platforms: no request from
-a framed page reached an origin other than its own.
+The "core" hit list is empty in every cell **except the two framebusting cells**, and
+there it holds the control, not a hole. `http-open.json` and `macos-http-open.json`
+record one request each — `GET /leave` — and that is the top window arriving at the
+core after the frame navigated it away: the dev-server shape without `sandbox` lets
+the engine accept that, which is what those two cells were run to establish. In every
+cell where the framed page's own probes ran — `fetch` in both modes, a `WebSocket`, an
+image and a `navigator.sendBeacon` — no request reached the core origin, and a request
+from a framed page to an origin other than its own is what `hits` would have named.
 
 ## Where the two ports of WebKit do differ
 
@@ -104,9 +110,14 @@ Three differences, none of which changes the policy:
    not proven here — what is measured is that the script never executes. Either
    way the conclusion is the Linux one, reached from the other side: the panel
    needs `allow-same-origin`.
-3. **`navigator.cookieEnabled` is `false` in the WKWebView frame** and `true` on
-   WebKitGTK. Nothing in the suite depends on cookies; recorded so a later reader
-   does not mistake it for a hole.
+3. **`navigator.cookieEnabled` follows the parent's scheme on WKWebView, not the
+   engine.** It reads `false` in every cell framed by the `wails://` parent on macOS
+   (`macos-wails.json`, `macos-wails-framebust.json`) and `true` in every cell framed
+   by a loopback `http` parent there (`macos-http.json`, `macos-http-open.json`,
+   `macos-http-sandbox-same-origin.json`), while WebKitGTK reports `true` in both
+   shapes. The panel's own origin is a loopback one, and nothing in the suite depends
+   on cookies; recorded so a later reader does not mistake the `false` under the
+   packaged parent for a hole.
 
 ## `frame-ancestors` names the parent's real origin
 
@@ -145,7 +156,7 @@ dev-server shape, where the engine alone allows it.
 The parent (the nocx page) needs exactly one relaxation: a `frame-src` naming the
 panel's loopback origin, on top of the policy the app already serves.
 
-The panel's response headers, as measured:
+The panel's response headers, as recommended:
 
 ```
 Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self';
@@ -160,6 +171,17 @@ and the frame element:
 <iframe sandbox="allow-scripts allow-same-origin allow-forms"
         src="http://127.0.0.1:<panel port>/"></iframe>
 ```
+
+**No cell measured that combination.** The two halves ran in different cells: the
+`frame-ancestors` cells (`wails-ancestors`, `http-ancestors`) frame an unsandboxed
+page, and the `sandbox` cells (`sandbox-same-origin`, `sandbox-null-origin`) are served
+with `frame-ancestors` omitted (`stand/pages/parent.js`, `stand/main.go`'s
+`ancestorsFor`). What is measured is each half on both platforms — one decides whether
+the frame loads at all, the other what the loaded frame may do — and the composition
+above is the policy those answers recommend, not a cell that ran. It is therefore not
+covered by a green run of this stand: the panel's own tab has to prove the composition
+loads and holds on both engines before it ships (`nocx-y5jx1`), and if it does not, this
+stand's evidence still stands while the policy has to be revisited.
 
 Server-side notes that follow from the same run, on both platforms:
 

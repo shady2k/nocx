@@ -413,12 +413,12 @@ type helperReconnectRegistrar interface {
 
 func (o *sessionOpener) registerReconnect(ctx context.Context, params openParams, sequence uint64, target *ssh.DialTarget) error {
 	if registrar, ok := o.helper.(interface {
-		RegisterPreparedReconnect(context.Context, ssh.DialTarget, uint64) error
+		RegisterPreparedReconnect(context.Context, string, ssh.DialTarget, uint64) error
 	}); ok {
 		if target == nil {
 			return refuse(-32603, "SSH reconnect is unavailable for an unbound connection")
 		}
-		return registrar.RegisterPreparedReconnect(ctx, *target, sequence)
+		return registrar.RegisterPreparedReconnect(ctx, params.PaneID, *target, sequence)
 	}
 	if _, err := o.workspaceForOpen(ctx, params.PaneID); err != nil {
 		return refuse(-32602, "Invalid params: "+fmt.Sprint(err))

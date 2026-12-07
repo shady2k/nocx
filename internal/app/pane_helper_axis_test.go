@@ -87,7 +87,7 @@ func TestPaneHelperAxisRefreshDelegatesToRegistry(t *testing.T) {
 	out := &helperAxisSnapshots{}
 	driver.SetPublisher(out.add)
 	driver.SetHelperSource(paneHelperAxis{reg: registry})
-	driver.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+	driver.ApplyFrom("", proto.ConnectionStateEvent{
 		ConnectionID: "conn-a", Seq: 1, Generation: 1, State: proto.ConnectionConnected, PlainShells: 1,
 	})
 	driver.Bind("pane-1", "conn-a")
@@ -148,7 +148,7 @@ func TestTheFarHelpersAxisReachesThePaneThroughTheAdapter(t *testing.T) {
 	out := &helperAxisSnapshots{}
 	driver.SetPublisher(out.add)
 	driver.SetHelperSource(paneHelperAxis{reg: registry})
-	driver.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+	driver.ApplyFrom("", proto.ConnectionStateEvent{
 		ConnectionID: "conn-a", Seq: 1, State: proto.ConnectionConnected, StateMs: 1200, PlainShells: 1,
 	})
 	driver.Bind("pane-1", "conn-a")

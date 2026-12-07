@@ -34,6 +34,8 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/shady2k/nocx/internal/log"
+
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
 )
@@ -763,6 +765,23 @@ func (s *WSServer) PublishPaneConnection(p PaneConnection) {
 		}
 	}
 	s.paneMu.Unlock()
+}
+
+// ledgerReconciledParams invalidates the pane's current reconciliation notice.
+type ledgerReconciledParams struct {
+	PaneID string `json:"paneId"`
+}
+
+// PublishLedgerReconciled tells the attached renderer to read the pane's
+// ledger again. A renderer that attaches later reads the already-settled store.
+func (s *WSServer) PublishLedgerReconciled(ctx context.Context, paneID string) {
+	s.paneMu.Lock()
+	defer s.paneMu.Unlock()
+	if rec := s.paneRecords[paneID]; rec != nil && rec.wconn != nil {
+		if err := rec.wconn.TryNotify("ledger.reconciled", mustMarshal(ledgerReconciledParams{PaneID: paneID})); err != nil {
+			log.From(ctx).Debug("write ledger.reconciled notification", "pane", paneID, "error", err)
+		}
+	}
 }
 
 // helperRefreshOffered is the one axis reading a Refresh press may name

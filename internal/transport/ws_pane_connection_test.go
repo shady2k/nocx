@@ -782,3 +782,19 @@ func TestPaneConnectionReplayedOnWebSocketReconnectAndDisplacement(t *testing.T)
 		t.Fatalf("conn3 live epoch = %d, want 3", got3Next.ConnectionEpoch)
 	}
 }
+
+func TestLedgerReconciledOverTheWireConformsToContract(t *testing.T) {
+	ws, stop := newPaneConnectionServer(t)
+	defer stop()
+	conn := connectWS(t, ws)
+	wc := soleWSConn(t, ws)
+	ws.bindPane("pane-1", wc, newConnState(), openParams{PaneID: "pane-1", Cols: 80, Rows: 24})
+	ws.PublishLedgerReconciled(t.Context(), "pane-1")
+
+	raw := readNotification(t, conn, "ledger.reconciled", wantWithin)
+	validateJSON(t, loadSchema(t, "ledger.reconciled.schema.json"), raw, "late replay invalidation")
+	var got ledgerReconciledParams
+	if err := json.Unmarshal(raw, &got); err != nil || got.PaneID != "pane-1" {
+		t.Fatalf("ledger.reconciled = %+v, error = %v", got, err)
+	}
+}

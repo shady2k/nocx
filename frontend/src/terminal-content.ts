@@ -102,6 +102,7 @@ import {
 } from './publish-notice'
 import type { SessionPublishFailed } from './generated/session.publishFailed'
 import type { SessionEffect } from './generated/session.effect'
+import type { LedgerReconciled } from './generated/ledger.reconciled'
 import { mountUnreconciledNotice, type UnreconciledCause } from './unreconciled-notice'
 import { mountConnectionMark, type ConnectionMark } from './connection-mark'
 import {
@@ -1803,6 +1804,9 @@ export class TerminalContent extends BasePaneContent {
   private _titleReconcileUnsub: (() => void) | null = null
   /** Unsubscribe from the reconnect report, which is what gives a restore
    *  that raced a dropped socket its second chance (nocx-m3fqk). */
+  private _ledgerReconciledUnsub: (() => void) | null = null
+  /** Invalidates reads that started before a replay completed. */
+  private _noticeRevision = 0
   private _restoreRetryUnsub: (() => void) | null = null
   /** The pane's readiness store (nocx-rikz5): the ONE holder of
    *  agent.status in this renderer (AD-8). The ask target's refusal path
@@ -5408,8 +5412,17 @@ export class TerminalContent extends BasePaneContent {
       // socket comes back. The report fires once per reconnect, after every
       // attach has settled, so this cannot run against a half-open
       // connection — and restorePast is a no-op once the past is drawn.
+      this._ledgerReconciledUnsub = this.client.dispatcher.subscribe(
+        'ledger.reconciled',
+        (params: unknown) => {
+          if ((params as LedgerReconciled | null)?.paneId === this.pane.paneId) {
+            void this._refreshReconciledBlocks()
+          }
+        },
+      )
       this._restoreRetryUnsub = this.client.onReconnectResult(() => {
         void this.restorePast()
+        void this._refreshReconciledBlocks()
         // Notifications are not replayed after a socket outage. Refresh every
         // mounted command block from its durable rows so output produced while
         // disconnected is painted even when restorePast has already run.
@@ -8460,6 +8473,7 @@ export class TerminalContent extends BasePaneContent {
     // issued (nocx-8won8).
     if (!this.scrollback) return
     this._pastRestoring = true
+    const noticeRevision = this._noticeRevision
     let blocks
     try {
       blocks = await blocksForPane(this.client, this.pane.paneId)
@@ -8759,6 +8773,9 @@ export class TerminalContent extends BasePaneContent {
       previousSession: this.session === null || this.session.recovered === null,
     })
     this._pastRestoring = false
+    // A reconciliation may have arrived while the original page was drawing.
+    // Its fresh rows can only settle the blocks once they have been mounted.
+    if (noticeRevision !== this._noticeRevision) void this._refreshReconciledBlocks()
     this._installLazyRows()
     // The past is drawn at its reserve height with the ill-fitting pages
     // empty; the one that is on screen is asked for at the next frame, not at
@@ -8969,6 +8986,34 @@ export class TerminalContent extends BasePaneContent {
     // smaller than the grid fitted to it — the same re-measure the
     // integration card goes through, and for the same reason.
     if (this._unreconciledNoticeDispose) this.scheduleLiveResize()
+  }
+
+  private async _refreshReconciledBlocks(): Promise<void> {
+    const revision = ++this._noticeRevision
+    if (this._disposed || !this._pastRestored || this._pastRestoring || !this.scrollback) return
+    const notice = this._unreconciledNoticeDispose
+    try {
+      const blocks = await blocksForPane(this.client, this.pane.paneId)
+      if (revision !== this._noticeRevision || this._disposed || !this.scrollback) return
+      const scrollback = this.scrollback
+      scrollback.holdReaderPlace(() => {
+        for (const { entryId, status, exitCode, durationMs } of blocks) {
+          if (status === 'entered' || status === 'unreconciled') continue
+          const mounted = this._blockIndex.get(entryId)?.element
+          if (
+            mounted?.dataset.restoredStatus !== 'unreconciled' &&
+            mounted?.dataset.restoredStatus !== 'unknown'
+          )
+            continue
+          scrollback.blockManager.completeRestoredBlock(entryId, status, exitCode, durationMs)
+        }
+      })
+      if (notice && this._unreconciledNoticeDispose === notice) this._showUnreconciledNotice(blocks)
+    } catch (err) {
+      log.warn('nocx: restored command reconciliation could not be refreshed', {
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
   }
 
   /** Take the third state's card down and give the pane back to the
@@ -12013,6 +12058,7 @@ export class TerminalContent extends BasePaneContent {
     this._projections?.detach()
     this._titleReconcileUnsub?.()
     this._titleReconcileUnsub = null
+    this._ledgerReconciledUnsub?.()
     this._restoreRetryUnsub?.()
     this._restoreRetryUnsub = null
     this._readinessRetryUnsub?.()

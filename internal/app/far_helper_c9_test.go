@@ -140,7 +140,7 @@ func TestFarHelperInstallWaitsForLiveSSHChannelAndHealthyQuality(t *testing.T) {
 			t.Cleanup(func() { _ = warm.Close() })
 			// A new coordinator would learn a link held by another consumer from
 			// the table. Live observations carry the ID but not the destination.
-			if err := connections.Sync(ctx, stand.opener.client); err != nil {
+			if err := connections.Sync(ctx, stand.opener.client, nil); err != nil {
 				t.Fatal(err)
 			}
 			start := waitConnection("a connected warm link", func(c farhelper.Connection) bool { return c.State == hostconn.Connected })

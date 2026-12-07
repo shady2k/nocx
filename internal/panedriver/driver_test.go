@@ -46,7 +46,7 @@ func (s *sent) last() panedriver.Snapshot {
 }
 
 // apply feeds one observation with the test's helper instance.
-func apply(d *panedriver.Driver, ev proto.ConnectionStateEvent) { d.ApplyFrom("helper-test", ev) }
+func apply(d *panedriver.Driver, ev proto.ConnectionStateEvent) { d.ApplyFrom("", ev) }
 
 func newDriver(t *testing.T) (*panedriver.Driver, *sent) {
 	t.Helper()
@@ -306,52 +306,31 @@ func TestADelayedAdoptionFromTheOldConnectionIsRefused(t *testing.T) {
 	}
 }
 
-// TestAReplacedHelperStartsItsOwnSequences is finding 3 of the 5.3 review: a
-// connection id is a destination digest and outlives a helper process, while the
-// sequence in each observation belongs to one supervisor's lifetime. A
-// replacement's observations must be accepted, not discarded until they pass the
-// old helper's last number, and the old helper's late observations must be
-// refused.
-func TestAReplacedHelperStartsItsOwnSequences(t *testing.T) {
+func TestConcurrentHelperInstancesKeepIndependentConnections(t *testing.T) {
 	d, out := newDriver(t)
-	d.ApplyFrom("helper-1", connected(100, 1))
-	d.Bind("pane-1", "conn-a")
-	if snap := out.last(); snap.Transport.State != proto.ConnectionConnected {
-		t.Fatalf("state = %q, want connected", snap.Transport.State)
+	d.ApplyFrom("old-helper", connected(100, 1))
+	if _, err := d.RebindReadopt("old-helper", "restored", "conn-a", "live-shell", 0, true); err != nil {
+		t.Fatal(err)
 	}
-
-	d.SetSource("helper-2")
-	// The old helper's late observation is refused: its sequence names a
-	// supervisor that no longer exists.
-	before := len(out.all())
-	d.ApplyFrom("helper-1", opening(101, "tcp"))
-	if got := len(out.all()); got != before {
-		t.Fatalf("an observation from the replaced helper published %d snapshot(s)", got-before)
+	d.SetHelperAxisInstance("new-helper")
+	d.BindFrom("new-helper", "fresh", "conn-a")
+	if snap := out.last(); snap.Transport.State != proto.ConnectionOpening {
+		t.Fatalf("new pane inherited the old connection: %+v", snap)
 	}
-	// The replacement's first observation is accepted even though it is lower
-	// than the old helper's last.
-	d.ApplyFrom("helper-2", opening(1, "tcp"))
-	if got := len(out.all()); got != before+1 {
-		t.Fatalf("the replacement's first observation was refused")
+	d.ApplyFrom("new-helper", proto.ConnectionStateEvent{
+		ConnectionID: "conn-a", Seq: 1, State: proto.ConnectionFailed, Cause: "auth-rejected",
+	})
+	if snap := out.last(); snap.PaneID != "fresh" || snap.Transport.State != proto.ConnectionFailed {
+		t.Fatalf("new helper's failure was not scoped to its pane: %+v", snap)
 	}
-	if snap := out.last(); snap.Transport.State != proto.ConnectionOpening || snap.Transport.Stage != "tcp" {
-		t.Fatalf("state = %+v, want opening(tcp)", snap.Transport)
+	d.ApplyFrom("old-helper", connected(101, 1))
+	if snap := out.last(); snap.PaneID != "restored" || snap.SessionID != "live-shell" || snap.ConnectionSequence != 101 {
+		t.Fatalf("restored pane stopped following its own helper: %+v", snap)
 	}
-}
-
-// TestABindAfterAHelperReplacementReplaysNothing: the cached state belonged to a
-// helper that is gone, so a pane binding before the replacement speaks is told
-// the opening it is holding, never the previous helper's last observation.
-func TestABindAfterAHelperReplacementReplaysNothing(t *testing.T) {
-	d, out := newDriver(t)
-	d.ApplyFrom("helper-1", connected(4, 1))
-	d.SetSource("helper-2")
-	d.Bind("pane-1", "conn-a")
-	if got := len(out.all()); got != 1 {
-		t.Fatalf("a bind after the replacement published %d snapshot(s), want this bind's opening", got)
-	}
-	if snap := out.last(); snap.Transport.State != proto.ConnectionOpening || snap.Transport.Stage != "resolve" {
-		t.Fatalf("bind published %+v, want this bind's opening/resolve", snap.Transport)
+	for _, snap := range out.all() {
+		if snap.PaneID == "restored" && snap.Transport.State != proto.ConnectionConnected {
+			t.Fatalf("restored pane received another helper's transport: %+v", snap)
+		}
 	}
 }
 
@@ -1135,7 +1114,7 @@ func TestKnownHostsFailureDetailsFlowThroughDriverAndRejectInvalidShapes(t *test
 	d, out := newDriver(t)
 	d.Bind("pane-1", "conn-a")
 
-	d.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+	d.ApplyFrom("", proto.ConnectionStateEvent{
 		ConnectionID: "conn-a",
 		Seq:          1,
 		Generation:   1,
@@ -1153,7 +1132,7 @@ func TestKnownHostsFailureDetailsFlowThroughDriverAndRejectInvalidShapes(t *test
 	}
 
 	// Unreadable file (line 0) also passes through with path and zero line.
-	d.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+	d.ApplyFrom("", proto.ConnectionStateEvent{
 		ConnectionID: "conn-a",
 		Seq:          2,
 		Generation:   1,
@@ -1169,7 +1148,7 @@ func TestKnownHostsFailureDetailsFlowThroughDriverAndRejectInvalidShapes(t *test
 
 	// Impossible shapes (knownHosts on another cause, or empty path) must be refused.
 	before := len(out.all())
-	d.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+	d.ApplyFrom("", proto.ConnectionStateEvent{
 		ConnectionID: "conn-a",
 		Seq:          3,
 		Generation:   1,
@@ -1178,7 +1157,7 @@ func TestKnownHostsFailureDetailsFlowThroughDriverAndRejectInvalidShapes(t *test
 		KnownHosts:   &proto.KnownHostsFailure{Path: "/home/dev/.ssh/known_hosts", Line: 2},
 		StateMs:      15,
 	})
-	d.ApplyFrom("helper-1", proto.ConnectionStateEvent{
+	d.ApplyFrom("", proto.ConnectionStateEvent{
 		ConnectionID: "conn-a",
 		Seq:          4,
 		Generation:   1,
@@ -1314,7 +1293,7 @@ func TestALateAdoptionCannotReplaceTheShellAPaneAlreadyShows(t *testing.T) {
 	// and a durable row's re-adoption would take the pane away from it.
 	bound := d.PaneLifetime("pane-1")
 	d.Bind("pane-1", "conn-a")
-	if _, err := d.RebindReadopt("pane-1", "conn-b", "session-b", bound, true); !errors.Is(err, panedriver.ErrStaleEpoch) {
+	if _, err := d.RebindReadopt("", "pane-1", "conn-b", "session-b", bound, true); !errors.Is(err, panedriver.ErrStaleEpoch) {
 		t.Fatal("a readopt bound over an open that had taken the pane")
 	}
 	if d.AdoptPlainSession("pane-1", "session-b", "instance-1", "", bound) {
@@ -1407,7 +1386,7 @@ func TestReadoptRecoveryCannotBindAfterThePaneMoves(t *testing.T) {
 					case <-t.Context().Done():
 						return t.Context().Err()
 					}
-					_, err := d.RebindReadopt("pane-1", "conn-old", "session-a", lifetime, true)
+					_, err := d.RebindReadopt("", "pane-1", "conn-old", "session-a", lifetime, true)
 					result <- err
 					return err
 				})
@@ -1472,7 +1451,7 @@ func TestReadoptReconnectDisappearsIfTheShellExitsAfterRetries(t *testing.T) {
 
 func TestReadoptRequiresATransportObservation(t *testing.T) {
 	d, out := newDriver(t)
-	if _, err := d.RebindReadopt("pane-1", "connection-named", "session-a", 0, true); !errors.Is(err, panedriver.ErrUnconfirmedTransport) {
+	if _, err := d.RebindReadopt("", "pane-1", "connection-named", "session-a", 0, true); !errors.Is(err, panedriver.ErrUnconfirmedTransport) {
 		t.Fatalf("bind without an SSH observation = %v", err)
 	}
 	if len(out.all()) != 0 {
@@ -1510,7 +1489,7 @@ func TestALateAdoptionCannotTakeAPaneBoundAndClosedSinceTheCapture(t *testing.T)
 	before := len(out.all())
 
 	// THE LATE RESULT, holding the capture from before the open.
-	if _, err := d.RebindReadopt("pane-1", "conn-b", "session-a", captured, true); !errors.Is(err, panedriver.ErrStaleEpoch) {
+	if _, err := d.RebindReadopt("", "pane-1", "conn-b", "session-a", captured, true); !errors.Is(err, panedriver.ErrStaleEpoch) {
 		t.Fatal("a readopt bound a shell into a pane an open had taken and closed")
 	}
 	if d.AdoptPlainSession("pane-1", "session-a", "instance-1", hostconn.PlainReasonTypedOption, captured) {

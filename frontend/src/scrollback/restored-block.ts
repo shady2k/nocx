@@ -170,6 +170,7 @@ export function restoredBlock(
     facts.entryId,
   )
   el.dataset.restored = 'true'
+  el.dataset.restoredStatus = facts.status
   if (facts.kind === 'ask') {
     // Restored turns are already terminal ledger facts. The live close path
     // writes this marker when the stream ends; restore must write the same

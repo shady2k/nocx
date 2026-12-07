@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	helperclient "github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/operation/catalog"
 	"github.com/shady2k/nocx/internal/panedriver"
 	"github.com/shady2k/nocx/internal/session"
@@ -20,15 +22,74 @@ func (o *localHelperOpener) RegisterReconnect(ctx context.Context, cfg session.C
 	if err != nil {
 		return err
 	}
-	return o.registerTargetReconnect(ctx, target, sequence)
+	return o.registerTargetReconnect(ctx, cfg.PaneID, target, sequence)
 }
 
-func (o *localHelperOpener) registerTargetReconnect(ctx context.Context, target ssh.DialTarget, sequence uint64) error {
+func (o *localHelperOpener) registerTargetReconnect(ctx context.Context, paneID string, target ssh.DialTarget, sequence uint64) error {
+	driver := o.paneConnections()
+	if driver != nil {
+		if source := driver.HelperInstance(paneID); source != "" {
+			c, err := o.reconnectTransportPeer(ctx, source)
+			if err != nil {
+				return err
+			}
+			return c.RegisterReconnect(ctx, ssh.WireDestination(target), sequence)
+		}
+	}
 	c, _, err := o.connect(ctx)
 	if err != nil {
 		return err
 	}
 	return c.RegisterReconnect(ctx, ssh.WireDestination(target), sequence)
+}
+
+// reconnectTransportPeer can recover a subscription carrier, but the
+// reconnect sequence belongs to the daemon that issued it. A restarted
+// daemon at the same generation's endpoint cannot accept that sequence.
+func (o *localHelperOpener) reconnectTransportPeer(ctx context.Context, instance string) (*helperclient.Client, error) {
+	peer := o.transportPeer(instance)
+	if peer != nil {
+		select {
+		case <-peer.Done():
+		default:
+			return peer, nil
+		}
+	}
+	o.mu.Lock()
+	installed := o.lastInstalledTransportInstance == instance || (peer != nil && o.client == peer)
+	o.mu.Unlock()
+	var err error
+	if installed {
+		peer, _, err = o.connect(ctx)
+	} else if peer != nil {
+		peer, err = o.olderTransportClient(ctx, proto.GenerationID(peer.BuildHash()))
+	} else {
+		return nil, helperclient.ErrLost
+	}
+	if err != nil {
+		return nil, err
+	}
+	if peer.InstanceID() != instance {
+		return nil, helperclient.ErrLost
+	}
+	if err = o.adoptConnectionTable(ctx, peer); err != nil && !helperAnswersNoSuchOp(err) {
+		return nil, err
+	}
+	return peer, nil
+}
+
+func (o *localHelperOpener) transportPeer(instance string) *helperclient.Client {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if c := o.client; c != nil && (instance == "" || c.InstanceID() == instance) {
+		return c
+	}
+	for _, c := range o.olderTransport {
+		if c.InstanceID() == instance {
+			return c
+		}
+	}
+	return nil
 }
 
 type paneConnectionOwner struct {
@@ -58,13 +119,12 @@ func (o paneConnectionOwner) PaneOpeningFailed(paneID string, generation uint64,
 }
 
 func (o paneConnectionOwner) PaneClosed(paneID string) {
-	o.Driver.PaneClosed(paneID)
 	// A close must release the helper hold even after the request has ended.
 	unlock, _ := o.opener.lockPaneHold(context.Background(), paneID)
 	defer unlock()
-	o.opener.mu.Lock()
-	c := o.opener.client
-	o.opener.mu.Unlock()
+	source := o.Driver.HelperInstance(paneID)
+	o.Driver.PaneClosed(paneID)
+	c := o.opener.transportPeer(source)
 	if c != nil {
 		scope := catalog.BeginInternal(context.Background(), catalog.OpInternalSshRelease)
 		defer scope.Complete()
@@ -78,6 +138,6 @@ func (h *hostedOpeners) RegisterReconnect(ctx context.Context, cfg session.Confi
 	return h.local.RegisterReconnect(ctx, cfg, sequence)
 }
 
-func (h *hostedOpeners) RegisterPreparedReconnect(ctx context.Context, target ssh.DialTarget, sequence uint64) error {
-	return h.local.registerTargetReconnect(ctx, target, sequence)
+func (h *hostedOpeners) RegisterPreparedReconnect(ctx context.Context, paneID string, target ssh.DialTarget, sequence uint64) error {
+	return h.local.registerTargetReconnect(ctx, paneID, target, sequence)
 }

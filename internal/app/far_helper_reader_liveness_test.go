@@ -89,7 +89,7 @@ func TestReviewALX687SyncWithSubscriptionEventsDoesNotDeadlock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	synced := make(chan error, 1)
-	go func() { synced <- source.Sync(ctx, client) }()
+	go func() { synced <- source.Sync(ctx, client, nil) }()
 	select {
 	case <-notified:
 	case <-ctx.Done():
@@ -335,7 +335,7 @@ func TestFarHelperNewerSubscriptionEventWinsOverUnknownTableEntry(t *testing.T) 
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			if err := source.Sync(ctx, client); err != nil {
+			if err := source.Sync(ctx, client, nil); err != nil {
 				t.Fatal(err)
 			}
 			got, exists := farHelperListed(source)["unknown"]
@@ -345,7 +345,7 @@ func TestFarHelperNewerSubscriptionEventWinsOverUnknownTableEntry(t *testing.T) 
 				}
 				// A later table read need not repeat the subscription event.
 				stale := &farHelperTableStub{instance: "instance-1", summaries: []proto.ConnectionSummary{service.summary}}
-				if err := source.Sync(ctx, stale); err != nil {
+				if err := source.Sync(ctx, stale, nil); err != nil {
 					t.Fatal(err)
 				}
 				if resurrected, ok := farHelperListed(source)["unknown"]; ok {

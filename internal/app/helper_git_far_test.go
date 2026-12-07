@@ -88,7 +88,7 @@ func gitFarStandWithSeams(t *testing.T, mode hostmode.Mode, seams *gitFarSeams, 
 	far := farhelper.New(farhelper.Config{Clock: hostconntest.New(), Connections: source, Modes: modes, Consents: consent, Probe: seams, Install: seams, Dial: seams, Log: farHelperTestLogger(t)})
 	t.Cleanup(far.Close)
 	panes := panedriver.New("instance", farHelperTestLogger(t))
-	panes.ApplyFrom("local", proto.ConnectionStateEvent{ConnectionID: "conn", Seq: 1, State: proto.ConnectionConnected, PlainShells: 1})
+	panes.ApplyFrom("", proto.ConnectionStateEvent{ConnectionID: "conn", Seq: 1, State: proto.ConnectionConnected, PlainShells: 1})
 	panes.Bind("pane", "conn")
 	if settled {
 		waittest.WaitFor(t, "far helper decision", func() bool { status, ok := far.Axis("conn"); return ok && status.State != farhelper.StateStarting })
@@ -111,6 +111,27 @@ func TestGitRawRefusalNamesTheFarHelperAxis(t *testing.T) {
 	if seams.probes.Load() != 0 || seams.installs.Load() != 0 || seams.dials.Load() != 0 {
 		t.Fatal("Git started remote work on a raw host")
 	}
+}
+
+func TestGitCannotBorrowTheInstalledHelpersLeaseForTheSameDestination(t *testing.T) {
+	far, panes, _ := gitFarStand(t, hostmode.Helper)
+	selectGit := helperGitFactory(far, func() *panedriver.Driver { return panes })
+	sess := &gitPaneSession{fakeRemoteSession: &fakeRemoteSession{host: "far.example"}, pane: "pane"}
+
+	panes.SetHelperAxisInstance("installed")
+	panes.BindFrom("installed", sess.PaneID(), "conn")
+	selected := selectGit(sess)
+	if selected.Factory == nil {
+		t.Fatalf("installed route was refused: %+v", selected.Refusal)
+	}
+
+	panes.BindFrom("retained", sess.PaneID(), "conn")
+	refused := selectGit(sess)
+	if refused.Factory != nil || refused.Refusal == nil {
+		t.Fatalf("the retained pane could borrow a serving lease: %+v", refused)
+	}
+	_, _, err := selected.Factory.Open(t.Context(), "/repo")
+	assertGitUnavailable(t, err, farhelper.ReasonConnection, farhelper.ActionNone)
 }
 
 func TestGitAcquiresFarHelperIndependentlyOfHostedShell(t *testing.T) {

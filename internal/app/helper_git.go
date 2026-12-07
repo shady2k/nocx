@@ -17,15 +17,21 @@ import (
 // probes, installs, asks for consent, or redials a lost client.
 func helperGitFactory(far *farhelper.Registry, panes func() *panedriver.Driver) transport.GitFactoryFor {
 	return func(sess session.Session) transport.GitOpenSelection {
-		id, ok := panes().ConnectionID(sess.PaneID())
+		id, instance, ok := panes().HelperConnection(sess.PaneID())
+		if !ok {
+			return gitAxisRefusal(farhelper.ReasonConnection, farhelper.ActionNone)
+		}
 		status, known := far.Axis(id)
-		if !ok || !known {
+		if !known {
 			return gitAxisRefusal(farhelper.ReasonConnection, farhelper.ActionNone)
 		}
 		if status.State != farhelper.StateServing && status.State != farhelper.StateStarting {
 			return gitAxisRefusal(status.Reason, status.Action)
 		}
-		return transport.GitOpenSelection{Factory: &sessionFactory{far: far, panes: panes, paneID: sess.PaneID(), host: sess.Host()}}
+		return transport.GitOpenSelection{Factory: &sessionFactory{
+			far: far, panes: panes, paneID: sess.PaneID(), host: sess.Host(),
+			connectionID: id, instance: instance,
+		}}
 	}
 }
 
@@ -60,7 +66,7 @@ func helperReasonPhrase(reason farhelper.Reason) string {
 	case farhelper.ReasonHelperLost:
 		return "the nocx helper on this machine is no longer reachable — refresh the connection to reach it again"
 	case farhelper.ReasonConnection:
-		return "this connection is not ready for the nocx helper — reconnect it"
+		return "the nocx helper is unavailable for this connection"
 	default:
 		return "the nocx helper is not available on this machine"
 	}
@@ -82,20 +88,26 @@ func gitRefusal(reason farhelper.Reason, action farhelper.Action) error {
 }
 
 type sessionFactory struct {
-	far    *farhelper.Registry
-	panes  func() *panedriver.Driver
-	paneID string
-	host   string
+	far          *farhelper.Registry
+	panes        func() *panedriver.Driver
+	paneID       string
+	host         string
+	connectionID string
+	instance     string
+}
+
+func (f *sessionFactory) stillBound() bool {
+	id, instance, ok := f.panes().HelperConnection(f.paneID)
+	return ok && id == f.connectionID && instance == f.instance
 }
 
 func (f *sessionFactory) Open(ctx context.Context, cwd string) (git.Repo, git.OpenOutcome, error) {
-	id, ok := f.panes().ConnectionID(f.paneID)
-	if !ok {
+	if !f.stillBound() {
 		return nil, git.OpenOutcome{}, gitRefusal(farhelper.ReasonConnection, farhelper.ActionNone)
 	}
 	bounded, end := context.WithTimeout(ctx, gitOpenTimeout)
 	defer end()
-	lease, err := f.far.Acquire(bounded, id)
+	lease, err := f.far.Acquire(bounded, f.connectionID)
 	if err != nil {
 		var unavailable *farhelper.Unavailable
 		if errors.As(err, &unavailable) {
@@ -103,9 +115,12 @@ func (f *sessionFactory) Open(ctx context.Context, cwd string) (git.Repo, git.Op
 		}
 		return nil, git.OpenOutcome{}, err
 	}
+	if !f.stillBound() {
+		return nil, git.OpenOutcome{}, gitRefusal(farhelper.ReasonConnection, farhelper.ActionNone)
+	}
 	openCtx, cancel := leaseContext(bounded, lease.Ctx)
 	defer cancel()
-	binding := &leasedGitRepo{lifetime: lease.Ctx, far: f.far, connectionID: id}
+	binding := &leasedGitRepo{lifetime: lease.Ctx, far: f.far, connectionID: f.connectionID}
 	if unavailable := binding.unavailable(); unavailable != nil {
 		return nil, git.OpenOutcome{}, unavailable
 	}

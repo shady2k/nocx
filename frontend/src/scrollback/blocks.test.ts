@@ -1302,6 +1302,7 @@ describe('BlockManager', () => {
       'entry-restored',
     )
     restored.dataset.restored = 'true'
+    restored.dataset.restoredStatus = 'unreconciled'
     manager.restorePast([restored])
     manager.startBlock('live', '~', 0)
 
@@ -1314,21 +1315,21 @@ describe('BlockManager', () => {
         ':scope > .cmd-header .cmd-header-right > .ui-meta[data-column="duration"]',
       )
 
-    expect(manager.completeRestoredBlock('missing', 7, 9_999)).toBe(false)
+    expect(manager.completeRestoredBlock('missing', 'failure', 7, 9_999)).toBe(false)
     expect(restored.classList.contains('cmd-block-unreconciled')).toBe(true)
     expect(restored.dataset.outcome).toBeUndefined()
     expect(status(restored)).toBeNull()
 
-    expect(manager.completeRestoredBlock('entry-restored', 7, 1_234)).toBe(true)
+    expect(manager.completeRestoredBlock('entry-restored', 'failure', 7, 1_234)).toBe(true)
     expect(restored.classList.contains('cmd-block-unreconciled')).toBe(false)
     expect(restored.dataset.restoredStatus).toBe('failure')
     expect(restored.dataset.outcome).toBe('failure')
     expect(status(restored)?.textContent).toBe('Exit 7')
     expect(duration(restored)?.textContent).toBe('1.2s')
-    expect(manager.completeRestoredBlock('entry-restored', 0, 0)).toBe(false)
+    expect(manager.completeRestoredBlock('entry-restored', 'success', 0, 0)).toBe(false)
     expect(status(restored)?.textContent).toBe('Exit 7')
 
-    expect(manager.completeRestoredBlock('1', 0, 0)).toBe(false)
+    expect(manager.completeRestoredBlock('1', 'success', 0, 0)).toBe(false)
     expect(manager.blocks.find((block) => block.command === 'live')?.status).toBe('running')
   })
 
@@ -1358,11 +1359,12 @@ describe('BlockManager', () => {
       'entry-nested',
     )
     nested.dataset.restored = 'true'
+    nested.dataset.restoredStatus = 'unreconciled'
     children.appendChild(nested)
     turn.appendChild(children)
     manager.restorePast([turn])
 
-    expect(manager.completeRestoredBlock('entry-nested', 0, 2_000)).toBe(true)
+    expect(manager.completeRestoredBlock('entry-nested', 'success', 0, 2_000)).toBe(true)
     expect(nested.classList.contains('cmd-block-unreconciled')).toBe(false)
     expect(nested.dataset.outcome).toBe('success')
     expect(

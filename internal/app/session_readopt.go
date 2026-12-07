@@ -1265,7 +1265,7 @@ func (rp *readoptPass) readopt(
 			}
 		default:
 			if binder, ok := rp.local.(interface {
-				restoreReadoptedSSH(context.Context, session.Config, session.Session, uint64, func(ssh.DialTarget, uint64))
+				restoreReadoptedSSH(context.Context, session.Config, session.Session, string, uint64, func(ssh.DialTarget, uint64))
 			}); ok {
 				var onBound func(ssh.DialTarget, uint64)
 				if recorder, ok := rp.adopter.(interface {
@@ -1275,28 +1275,23 @@ func (rp *readoptPass) readopt(
 						recorder.NoteReadoptedPaneSSH(cfg.PaneID, adoptedSession.ID(), target, generation)
 					}
 				}
-				binder.restoreReadoptedSSH(ctx, cfg, adoptedSession, restoredFrom, onBound)
+				// WHICH DAEMON HOLDS THE TRANSPORT (nocx-j5e11). A local
+				// binding's shell rides a connection its OWN daemon keeps, and
+				// after an update that daemon is the PREVIOUS generation while
+				// `connect` reaches the installed one. Naming it here is what
+				// lets the bind be confirmed by the party that has the fact;
+				// empty means a far helper's shell, whose ssh connection is
+				// this build's own daemon as it always was.
+				localGeneration := ""
+				if isLocalBinding(p) {
+					localGeneration = p.Generation
+				}
+				binder.restoreReadoptedSSH(ctx, cfg, adoptedSession, localGeneration, restoredFrom, onBound)
 			}
 		}
 	}
 	if err == nil && adopted && replayCursor != nil && p.LifecycleApplied != nil {
-		// Inventory alone says only that the helper still holds the session.
-		// The stale notice is cleared after the retained lifecycle window has
-		// been applied, which settles completed commands and leaves live ones
-		// open. Wait only within this readopt's bound: an interrupted/failed
-		// replay keeps the honest unknown state, and the renderer cannot query
-		// the ledger until this pre-listen pass returns.
-		select {
-		case <-replayCursor.reached(reconciledThrough):
-			if replayCursor.appliedThrough(reconciledThrough) {
-				if store := rp.registry.lifecycleCursors; store != nil {
-					if clearErr := store.LifecycleReconciled(context.WithoutCancel(ctx), string(sid)); clearErr != nil {
-						nocxlog.From(ctx).Warn("re-adopted lifecycle replay could not settle the restart notice", "session", string(sid), "error", clearErr)
-					}
-				}
-			}
-		case <-ctx.Done():
-		}
+		rp.settleReplayedSession(ctx, sid, cfg.PaneID, replayCursor, reconciledThrough)
 	}
 	if err != nil && adopted {
 		// The transport refused a session the registry already holds. Closing
@@ -1306,6 +1301,40 @@ func (rp *readoptPass) readopt(
 		_ = rp.registry.registry.Close(sid)
 	}
 	return taken, err
+}
+
+// settleReplayedSession clears the marker when the lifecycle leg has applied
+// the retained window. A slow replay can finish after startup; a terminated
+// leg that did not reach the head leaves the commands unknown.
+func (rp *readoptPass) settleReplayedSession(ctx context.Context, sid session.ID, paneID string, cursor *lifecycleCursor, through proto.StreamOffset) {
+	store := rp.registry.lifecycleCursors
+	if store == nil {
+		return
+	}
+	settle := func() {
+		if !cursor.appliedThrough(through) || cursor.isStopping() {
+			return
+		}
+		settledCtx := context.WithoutCancel(ctx)
+		if err := store.LifecycleReconciled(settledCtx, string(sid)); err != nil {
+			nocxlog.From(ctx).Warn("re-adopted lifecycle replay could not settle the restart notice",
+				"session", string(sid), "error", err)
+			return
+		}
+		if publisher, ok := rp.adopter.(interface{ PublishLedgerReconciled(context.Context, string) }); ok {
+			publisher.PublishLedgerReconciled(settledCtx, paneID)
+		}
+	}
+	reached := cursor.reached(through)
+	select {
+	case <-reached:
+		settle()
+	default:
+		go func() {
+			<-reached
+			settle()
+		}()
+	}
 }
 
 // paneGeneration is the pane's binding generation before this readopt does any
@@ -1337,7 +1366,7 @@ func (rp *readoptPass) markTransportUnverified(paneID string, sess session.Sessi
 // restoreReadoptedSSH binds a registered session before startup completes when
 // possible. If the binding cannot be verified, the driver keeps recovering the
 // same shell within its own lifetime after this startup attempt ends.
-func (o *localHelperOpener) restoreReadoptedSSH(ctx context.Context, cfg session.Config, sess session.Session, captured uint64, onBound func(ssh.DialTarget, uint64)) {
+func (o *localHelperOpener) restoreReadoptedSSH(ctx context.Context, cfg session.Config, sess session.Session, localGeneration string, captured uint64, onBound func(ssh.DialTarget, uint64)) {
 	driver := o.paneConnections()
 	if driver == nil || cfg.PaneID == "" {
 		return
@@ -1349,7 +1378,7 @@ func (o *localHelperOpener) restoreReadoptedSSH(ctx context.Context, cfg session
 		if preparedOK {
 			ctx = withOpenSSHTarget(ctx, prepared.host, prepared.target)
 		}
-		err := o.readoptSSHConnection(ctx, cfg, sess, lifetime, onBound)
+		err := o.readoptSSHConnection(ctx, cfg, sess, localGeneration, lifetime, onBound)
 		if err != nil && !errors.Is(err, errPaneMovedOn) {
 			nocxlog.From(ctx).Warn("re-adopted session could not bind its pane connection; the shell remains available",
 				"session_id", sess.ID(), "pane_id", cfg.PaneID, "error", err)
@@ -1366,7 +1395,7 @@ func (o *localHelperOpener) restoreReadoptedSSH(ctx context.Context, cfg session
 // readoptSSHConnection restores the same pane binding as an ordinary open.
 // Binding is deliberately after adoption: a failure to name the connection
 // may refuse panels, but must never cost the shell that survived the restart.
-func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg session.Config, sess session.Session, captured uint64, onBound func(ssh.DialTarget, uint64)) error {
+func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg session.Config, sess session.Session, localGeneration string, captured uint64, onBound func(ssh.DialTarget, uint64)) error {
 	if cfg.PaneID == "" || o.paneConnections() == nil {
 		return nil
 	}
@@ -1380,7 +1409,7 @@ func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg sessio
 	if err != nil {
 		return err
 	}
-	client, _, err := o.connect(ctx)
+	client, err := o.readoptTransportClient(ctx, localGeneration)
 	if err != nil {
 		return err
 	}
@@ -1388,10 +1417,37 @@ func (o *localHelperOpener) readoptSSHConnection(ctx context.Context, cfg sessio
 	if err != nil {
 		return err
 	}
+	// The adopted shell already carries the verified host key. The far
+	// helper's consent is keyed by it, and readopt does not run the fresh
+	// open's platform probe that normally supplies it.
+	if o.isInstalledTransport(client) {
+		binding.confirmHostKey(sess.HostKeyFingerprint())
+	}
 	if onBound != nil {
 		onBound(target, binding.generation)
 	}
 	return nil
+}
+
+// readoptTransportClient reaches the daemon that owns the shell's SSH
+// transport. A far helper's shell rides a link dialled by the installed daemon.
+func (o *localHelperOpener) readoptTransportClient(ctx context.Context, localGeneration string) (*client.Client, error) {
+	generation := proto.GenerationID(localGeneration)
+	o.mu.Lock()
+	installed := o.installed.Generation
+	o.mu.Unlock()
+	if generation == "" || generation == installed {
+		c, _, err := o.connect(ctx)
+		return c, err
+	}
+	c, err := o.olderTransportClient(ctx, generation)
+	if err != nil {
+		return nil, err
+	}
+	if tableErr := o.adoptConnectionTable(ctx, c); tableErr != nil {
+		return nil, tableErr
+	}
+	return c, nil
 }
 
 // readoptPlainSession republishes the process fact of a pane whose shell is the

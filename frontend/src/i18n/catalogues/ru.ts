@@ -793,7 +793,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'helper.installFailed': 'Не удалось установить helper nocx на этот хост.',
   'helper.execForbidden': 'Хост отказался запускать helper nocx.',
   'helper.versionMismatch': 'Helper nocx на этом хосте другой версии.',
-  'helper.connection': 'Helper nocx недоступен, пока соединение разорвано.',
+  'helper.connection': 'Helper nocx недоступен для этого соединения.',
   'helper.refresh': 'Обновить',
   'helper.hostSettings': 'Настройки хоста',
   'helper.hostSettingsTitle': 'Открыть способ интеграции сохранённого подключения',

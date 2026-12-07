@@ -4,15 +4,24 @@
  */
 import { expect } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import {
+  hostKeyFingerprint,
+  recordHostMethod,
+  rpc,
+  startSshd,
+  stopSshd,
+  type SshdFixture,
+} from './sshd-fixture'
 import {
   standalone as test,
   VaultBackend,
   bindResolvableEndpoint,
   openControlPlane,
   promptReady,
+  snapshotWatchedClients,
   type BackendEndpoint,
   type DisposableRoot,
 } from './harness'
@@ -244,5 +253,203 @@ test('reconnects and reattaches a live pane after backend restart without a clic
       // The backend did not start, so it started no helper daemon.
     }
     await endDaemonsUnder(isolatedHome)
+  }
+})
+
+function buildPreviousCoordinator(root: string, bindRefusal: string): string {
+  const overlay = join(root, 'embed-overlay.json')
+  const server = join(root, 'previous-server')
+  const platform = process.platform === 'darwin' ? 'darwin' : 'linux'
+  const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+  const artifact = `nocx-helper-${platform}-${arch}.gz`
+  const embedded = resolve('internal/helper/deploy/artifacts/bin/local', artifact)
+  // Build a distinct artifact for the same helper protocol with the stand's
+  // own recipe. The additional tag stamps the variant into Go's build info.
+  const connectionSource = resolve('internal/helper/sshsvc/connection.go')
+  const signature =
+    'func (s *Service) connection(ctx context.Context, p proto.ConnectionParams) (proto.ConnectionResult, error) {'
+  const original = readFileSync(connectionSource, 'utf8')
+  if (!original.includes(signature))
+    throw new Error('SSH binding fixture no longer matches its helper op')
+  const switched = join(root, 'connection.go')
+  const sshOverlay = join(root, 'ssh-overlay.json')
+  // Only the old helper's pane bind can be refused. Its SSH transport, the
+  // child's process and the coordinator's normal recovery path all stay real.
+  writeFileSync(
+    switched,
+    original.replace('import (', 'import (\n\t"os"').replace(
+      signature,
+      `${signature}
+    if _, err := os.Stat(${JSON.stringify(bindRefusal)}); p.PaneID != "" && err == nil {
+        return proto.ConnectionResult{}, os.ErrPermission
+    }`,
+    ),
+  )
+  writeFileSync(sshOverlay, JSON.stringify({ Replace: { [connectionSource]: switched } }))
+  execFileSync(
+    'make',
+    [
+      'helper-local',
+      `HELPER_LOCAL_DIR=${root}`,
+      `HELPER_LOCAL_TARGETS=${platform}/${arch}`,
+      'HELPER_LOCAL_TAGS=nocx_local_ssh,nocx_dev_bind',
+    ],
+    {
+      env: {
+        ...process.env,
+        GOFLAGS: [process.env.GOFLAGS, `-overlay=${sshOverlay}`].filter(Boolean).join(' '),
+      },
+    },
+  )
+  writeFileSync(overlay, JSON.stringify({ Replace: { [embedded]: join(root, artifact) } }))
+  execFileSync('go', [
+    'build',
+    '-buildvcs=false',
+    '-overlay',
+    overlay,
+    '-tags',
+    'nocx_dev_bind',
+    '-o',
+    server,
+    './cmd/nocx-server',
+  ])
+  return server
+}
+
+test('keeps the live SSH process and its command through a helper update', async ({ page }) => {
+  test.setTimeout(240_000)
+  const root = mkdtempSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'nocx-update-'))
+  const home: DisposableRoot = { root }
+  let previous: VaultBackend | undefined
+  let replacement: VaultBackend | undefined
+  let fixture: SshdFixture | undefined
+  let isolatedHome = ''
+  try {
+    const bindRefusal = join(root, 'refuse-old-helper-bind')
+    previous = new VaultBackend(buildPreviousCoordinator(root, bindRefusal), home)
+    replacement = new VaultBackend(serverBin(), home)
+    let endpoint = await previous.start()
+    isolatedHome = previous.isolatedHome
+    const remoteHome = join(root, 'ssh')
+    mkdirSync(remoteHome)
+    fixture = await startSshd({ home: remoteHome, cwd: remoteHome })
+    const sshDir = join(isolatedHome, '.ssh')
+    mkdirSync(sshDir, { recursive: true, mode: 0o700 })
+    writeFileSync(join(sshDir, 'known_hosts'), fixture.knownHosts + '\n')
+
+    await bindResolvableEndpoint(page, async () => ({
+      ok: true,
+      host: '127.0.0.1',
+      ...endpoint,
+      kind: '',
+      message: '',
+      remedy: '',
+    }))
+    await page.goto('/')
+    await promptReady(page)
+    await recordHostMethod(page, endpoint, hostKeyFingerprint(fixture.knownHosts), 'script')
+    const profile = 'Helper update SSH'
+    await rpc(page, endpoint, 'profiles.create', {
+      type: 'ssh',
+      name: profile,
+      options: {
+        host: fixture.host,
+        port: fixture.port,
+        user: fixture.user,
+        keyPath: fixture.userKey,
+      },
+    })
+    const openProfile = async (): Promise<void> => {
+      await page.keyboard.press('Control+Shift+P')
+      const search = page.locator('.quick-connect__search input')
+      await expect(search).toBeVisible()
+      await search.fill(profile)
+      await expect(page.locator('.quick-connect__item', { hasText: profile })).toBeVisible()
+      await page.keyboard.press('Enter')
+      await expect(page.locator('.pane.active').getByTestId('connection-head')).toHaveAttribute(
+        'data-state',
+        'connected',
+        { timeout: 30_000 },
+      )
+      await promptReady(page)
+    }
+    await openProfile()
+    const pane = page.locator('.pane.active')
+    const sid = await pane.getAttribute('data-session-id')
+    expect(sid).toBeTruthy()
+    const live = await rpc<{ sessions: LiveSession[] }>(page, endpoint, 'sessions.live', {})
+    const paneId = live.sessions.find((entry) => entry.sessionId === sid)?.paneId
+    expect(paneId).toBeTruthy()
+    const restored = page.locator(`.pane[data-session-id="${sid!}"]`)
+    const head = restored.getByTestId('connection-head')
+    const ticks = async () =>
+      progress((await restored.locator('.terminal-live-grid').textContent()) ?? '')
+    const inventory = async () => {
+      const result = await rpc<{
+        sessions: { hostSessionId: { session: string; generation: string } }[]
+      }>(page, endpoint, 'sessions.inventory', {})
+      return result.sessions
+    }
+    const commandRecord = async () => {
+      const result = await rpc<{
+        entries: { intent: string; status: string; unreconciled: string | null }[]
+      }>(page, endpoint, 'ledger.query', { scope: 'everywhere', paneId })
+      return result.entries.find((entry) => entry.intent.includes('NOCXTICK='))
+    }
+    const generation = (await inventory()).find((entry) => entry.hostSessionId.session === sid)
+      ?.hostSessionId.generation
+    expect(generation).toBeTruthy()
+
+    await page.keyboard.type(ticker)
+    await page.keyboard.press('Enter')
+    await expect(restored.locator('.cmd-block-running')).toBeVisible({ timeout: 30_000 })
+    await expect.poll(async () => (await ticks()).tick).toBeGreaterThan(0)
+    const before = await ticks()
+    const openRecord = { status: expect.stringMatching(/^(pending|running)$/), unreconciled: null }
+    await expect.poll(commandRecord).toMatchObject(openRecord)
+
+    await previous.crash()
+    writeFileSync(bindRefusal, '')
+    endpoint = await replacement.start()
+    await page.reload()
+    const reconnect = head.getByRole('button', { name: 'Reconnect', exact: true })
+    await expect(reconnect).toBeVisible({ timeout: 45_000 })
+    await expect(restored).toContainText(/could not restore the SSH connection/)
+    await expect.poll(async () => (await ticks()).tick).toBeGreaterThan(before.tick)
+    const beforePress = await ticks()
+    expect(beforePress.pid).toBe(before.pid)
+
+    unlinkSync(bindRefusal)
+    await reconnect.click()
+    await expect(head).toHaveAttribute('data-state', 'connected', { timeout: 30_000 })
+    await expect.poll(async () => (await ticks()).tick).toBeGreaterThan(beforePress.tick)
+    expect((await ticks()).pid).toBe(before.pid)
+    await expect.poll(commandRecord).toMatchObject(openRecord)
+    await expect(restored).not.toContainText(/could not restore the SSH connection/)
+    await expect(restored.locator('.nocx-unreconciled-notice')).toHaveCount(0)
+
+    // Opening the same destination on the newly installed helper must not
+    // replace the source the restored pane reads or stop its process.
+    await openProfile()
+    const freshSID = await page.locator('.pane.active').getAttribute('data-session-id')
+    expect(freshSID).toBeTruthy()
+    expect(freshSID).not.toBe(sid)
+    const fresh = (await inventory()).find((entry) => entry.hostSessionId.session === freshSID)
+    expect(fresh?.hostSessionId.generation).toBeTruthy()
+    expect(fresh?.hostSessionId.generation).not.toBe(generation)
+    const restoredElementId = await restored.getAttribute('id')
+    expect(restoredElementId).toMatch(/^pane-\d+$/)
+    await page.locator(`.nocx-tab[data-pane-id="${restoredElementId!.slice(5)}"]`).click()
+    await expect(head).toHaveAttribute('data-state', 'connected')
+    const afterSwitch = await ticks()
+    await expect.poll(async () => (await ticks()).tick).toBeGreaterThan(afterSwitch.tick)
+    expect((await ticks()).pid).toBe(before.pid)
+    await expect(restored.locator('.nocx-unreconciled-notice')).toHaveCount(0)
+  } finally {
+    await snapshotWatchedClients()
+    replacement?.stop()
+    previous?.stop({ preserveLogs: false })
+    await endDaemonsUnder(isolatedHome)
+    if (fixture) await stopSshd(fixture)
   }
 })

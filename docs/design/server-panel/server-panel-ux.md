@@ -89,6 +89,20 @@ No product code, catalogues, or backend changes are included in this design pass
 - **Two sessions, one host:** the bound terminal tab's ordinal disambiguates the title — `Services · prod-eu-1 (2)` — and the tooltip carries the full `<user>@<host>` plus that terminal tab. With one session on the host the ordinal is omitted and the title stays `Services · prod-eu-1`.
 - **Closing the tab (`×`):** immediately revokes the panel's scoped channel token and cancels pending panel operations; the underlying SSH terminal tab stays open and unaffected.
 
+### 3.1.1 What the frame loads, after the measurement
+
+The document inside the tab's frame belongs to **davish**, not to nocx
+(ADR-5pfm5ste). davish writes one bootstrap URL to its private stdout, the
+frame loads that URL, and the page talks to davish over a Unix socket with a
+one-shot token; nocx launches the child and answers its bridge with two fixed
+`systemctl list-units` commands executed through the far helper that already
+holds the session's connection. Drawing an applet of our own in that frame
+would be a second surface owning one input — and the milestone excludes it in
+one sentence, "we do not rewrite davish's applets".
+
+The chrome described below is therefore everything nocx still owns: the tab,
+its identity, its bands and the reasons it shows when the panel cannot load.
+
 ### 3.2 Three-Band Trusted Chrome Anatomy
 
 ```

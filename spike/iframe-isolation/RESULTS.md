@@ -33,7 +33,7 @@ So the tab is **allowed**, with the policy recorded below, on both platforms.
 | Question | WebKitGTK 2.54.3 | WKWebView, macOS 15.8.2 | Evidence |
 | --- | --- | --- | --- |
 | Is `wails://localhost` the parent's origin, and does `frame-ancestors` accept it? | yes, and yes | **yes, and yes** — the frame's report carries `parent.href` and `parent.origin` = `wails://localhost`, and the variant served with `frame-ancestors wails://localhost` ran its suite | `wails-all.json`, `macos-wails.json`, `macos-wails-framebust.json` |
-| Does the webview frame an `http` subframe from a `wails://` page at all? | yes | **yes** — five of six variants ran, each reporting from its own loopback origin | `macos-wails.json`: `childSameHost` `http://127.0.0.1:*`, and each report's `identity.origin` is that loopback origin |
+| Does the webview frame an `http` subframe from a `wails://` page at all? | yes | **yes** — four of six variants ran, each reporting from its own loopback origin (the two silent ones are `http-ancestors`, refused by CSP, and `sandbox-null-origin`, below) | `macos-wails.json`: `childSameHost` `http://127.0.0.1:*`, and each report's `identity.origin` is that loopback origin |
 | Does `sandbox` block `top.location` as it does on WebKitGTK? | yes | **yes**, in the same two shapes: under a `wails://` parent the engine refuses it for every frame, and in the dev-server shape an unsandboxed frame does navigate the parent away while a sandboxed one is refused | `http-open.json` and `macos-http-open.json` (`/leave` hit), `http-sandbox-same-origin.json` and `macos-http-sandbox-same-origin.json` (`refused SecurityError`) |
 
 A frame that is refused by `frame-ancestors` reports nothing at all, which is why

@@ -25,7 +25,7 @@
  */
 
 import { For, Show, createMemo, createSignal, type Component } from 'solid-js'
-import { Dynamic } from 'solid-js/web'
+import { Dynamic, Portal } from 'solid-js/web'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { ContextMenu, type ContextMenuItem } from '../ui/context-menu'
@@ -177,7 +177,15 @@ export const ServerRail: Component<ServerRailProps> = (props) => {
           id: 'reset',
           label: t('rail.server.context.reset', 'Reset to default'),
           icon: ResetIcon,
-          onSelect: () => commit(defaultRailLayout(catalogue())),
+          // The DOCUMENT's untouched state is the empty list — "no modules
+          // means the default, where every catalogue module sits in the
+          // Server list". Writing the catalogue out instead would store an
+          // arrangement that merely equals the default, which
+          // `isCustomRailLayout` reads as "arranged": the Reset row would
+          // survive its own click and keep offering an action that does
+          // nothing (and a module added by a later build would be missing
+          // from a list nobody meant to freeze).
+          onSelect: () => commit([]),
         })
       }
       return items
@@ -453,155 +461,170 @@ export const ServerRail: Component<ServerRailProps> = (props) => {
         onClose={() => setMenu(null)}
       />
 
-      <Dialog
-        open={customizing()}
-        closeAria={t('ui.dialog.closeAria', 'Close dialog')}
-        closeTitle={t('ui.dialog.closeTitle', 'Close')}
-        onClose={() => setCustomizing(false)}
-        title={t('rail.server.dialog.title', 'Customize right rail')}
-        size="md"
-        footer={
-          <>
-            <Button
-              variant="ghost"
-              onClick={() => setDraft(defaultRailLayout(catalogue()))}
-              disabled={defaultDraft()}
-            >
-              {t('rail.server.dialog.reset', 'Reset to default')}
-            </Button>
-            <Button variant="default" onClick={() => setCustomizing(false)}>
-              {t('rail.server.dialog.cancel', 'Cancel')}
-            </Button>
-            <Button
-              variant="primary"
-              onClick={() => {
-                commit(draft())
-                setCustomizing(false)
-              }}
-            >
-              {t('rail.server.dialog.save', 'Save')}
-            </Button>
-          </>
-        }
-      >
-        <p class="server-rail__intro">
-          {t(
-            'rail.server.dialog.description',
-            'Choose what sits on the rail, what stays in the Server list, and what is hidden.',
-          )}
-        </p>
-        <ul class="server-rail__customize">
-          <For each={draft()}>
-            {(entry, index) => {
-              const module = () => serverModuleById(entry.id, modules())
-              return (
-                <Show when={module()}>
-                  {(desc) => (
-                    <li
-                      class="server-rail__customize-row"
-                      data-customize-row={entry.id}
-                      draggable={true}
-                      onDragStart={(event) => {
-                        setDragging(entry.id)
-                        event.dataTransfer?.setData('text/plain', entry.id)
-                      }}
-                      onDragEnd={() => setDragging(null)}
-                      onDragOver={(event) => {
-                        event.preventDefault()
-                      }}
-                      onDrop={(event) => {
-                        event.preventDefault()
-                        dropOn(entry.id)
-                      }}
-                    >
-                      <span
-                        class="server-rail__grip"
-                        title={t('rail.server.dialog.drag', 'Drag to reorder')}
-                        aria-hidden="true"
-                      >
-                        <ArrowDownUpIcon />
-                      </span>
-                      <span class="server-rail__row-icon" aria-hidden="true">
-                        <Dynamic component={desc().icon} />
-                      </span>
-                      <span class="server-rail__row-text">
-                        <span class="server-rail__row-title">{desc().title()}</span>
-                        <span class="server-rail__row-summary">{desc().summary()}</span>
-                      </span>
-                      <span class="server-rail__row-order">
-                        <IconButton
-                          size="xs"
-                          data-module-up={entry.id}
-                          disabled={index() === 0}
-                          title={t('rail.server.dialog.moveUp', 'Move {module} up', {
-                            module: desc().title(),
-                          })}
-                          ariaLabel={t('rail.server.dialog.moveUp', 'Move {module} up', {
-                            module: desc().title(),
-                          })}
-                          onClick={() => moveDraft(entry.id, -1)}
-                        >
-                          <ArrowUpIcon />
-                        </IconButton>
-                        <IconButton
-                          size="xs"
-                          data-module-down={entry.id}
-                          disabled={index() === draft().length - 1}
-                          title={t('rail.server.dialog.moveDown', 'Move {module} down', {
-                            module: desc().title(),
-                          })}
-                          ariaLabel={t('rail.server.dialog.moveDown', 'Move {module} down', {
-                            module: desc().title(),
-                          })}
-                          onClick={() => moveDraft(entry.id, 1)}
-                        >
-                          <ArrowDownIcon />
-                        </IconButton>
-                      </span>
-                      <SegmentedControl
-                        options={[
-                          {
-                            value: 'rail',
-                            label: t('rail.server.dialog.placement.rail', 'On the rail'),
-                          },
-                          {
-                            value: 'menu',
-                            label: t('rail.server.dialog.placement.menu', 'In the menu'),
-                          },
-                          {
-                            value: 'hidden',
-                            label: t('rail.server.dialog.placement.hidden', 'Hidden'),
-                          },
-                        ]}
-                        value={entry.placement}
-                        ariaLabel={t('rail.server.dialog.placementAria', 'Where {module} appears', {
-                          module: desc().title(),
-                        })}
-                        onChange={(next) =>
-                          setDraft((current) =>
-                            withRailPlacement(current, entry.id, next as RailModulePlacement),
-                          )
-                        }
-                      />
-                    </li>
-                  )}
-                </Show>
-              )
-            }}
-          </For>
-        </ul>
-        <Show when={draft().every((entry) => entry.placement === 'hidden')}>
-          <p class="server-rail__warning">
-            <Badge tone="warning">
-              {t('rail.server.dialog.allHidden', 'Every module is hidden')}
-            </Badge>{' '}
+      {/* PORTALED OUT OF THE ACTIVITY BAR, because this component is mounted
+          inside it. The bar is a `role="toolbar"` with one roving tabindex
+          stop and a keydown handler that acts on the focused button; a dialog
+          left in that subtree puts its own buttons in the same walk (the
+          closed `<dialog>` is in the DOM, only hidden) and its Enter/Space
+          bubbles up into the bar's handler, so "Save" would click a rail
+          button instead (nocx-zs789). The kit's Popover and ContextMenu
+          portal for the same reason; this is the surface that lives in a
+          toolbar, so it portals explicitly. */}
+      <Portal>
+        <Dialog
+          open={customizing()}
+          closeAria={t('ui.dialog.closeAria', 'Close dialog')}
+          closeTitle={t('ui.dialog.closeTitle', 'Close')}
+          onClose={() => setCustomizing(false)}
+          title={t('rail.server.dialog.title', 'Customize right rail')}
+          size="md"
+          footer={
+            <>
+              <Button
+                variant="ghost"
+                onClick={() => setDraft(defaultRailLayout(catalogue()))}
+                disabled={defaultDraft()}
+              >
+                {t('rail.server.dialog.reset', 'Reset to default')}
+              </Button>
+              <Button variant="default" onClick={() => setCustomizing(false)}>
+                {t('rail.server.dialog.cancel', 'Cancel')}
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  commit(draft())
+                  setCustomizing(false)
+                }}
+              >
+                {t('rail.server.dialog.save', 'Save')}
+              </Button>
+            </>
+          }
+        >
+          <p class="server-rail__intro">
             {t(
-              'rail.server.dialog.allHiddenHint',
-              'The Server list will say so and offer this dialog back.',
+              'rail.server.dialog.description',
+              'Choose what sits on the rail, what stays in the Server list, and what is hidden.',
             )}
           </p>
-        </Show>
-      </Dialog>
+          <ul class="server-rail__customize">
+            <For each={draft()}>
+              {(entry, index) => {
+                const module = () => serverModuleById(entry.id, modules())
+                return (
+                  <Show when={module()}>
+                    {(desc) => (
+                      <li
+                        class="server-rail__customize-row"
+                        data-customize-row={entry.id}
+                        draggable={true}
+                        onDragStart={(event) => {
+                          setDragging(entry.id)
+                          event.dataTransfer?.setData('text/plain', entry.id)
+                        }}
+                        onDragEnd={() => setDragging(null)}
+                        onDragOver={(event) => {
+                          event.preventDefault()
+                        }}
+                        onDrop={(event) => {
+                          event.preventDefault()
+                          dropOn(entry.id)
+                        }}
+                      >
+                        <span
+                          class="server-rail__grip"
+                          title={t('rail.server.dialog.drag', 'Drag to reorder')}
+                          aria-hidden="true"
+                        >
+                          <ArrowDownUpIcon />
+                        </span>
+                        <span class="server-rail__row-icon" aria-hidden="true">
+                          <Dynamic component={desc().icon} />
+                        </span>
+                        <span class="server-rail__row-text">
+                          <span class="server-rail__row-title">{desc().title()}</span>
+                          <span class="server-rail__row-summary">{desc().summary()}</span>
+                        </span>
+                        <span class="server-rail__row-order">
+                          <IconButton
+                            size="xs"
+                            data-module-up={entry.id}
+                            disabled={index() === 0}
+                            title={t('rail.server.dialog.moveUp', 'Move {module} up', {
+                              module: desc().title(),
+                            })}
+                            ariaLabel={t('rail.server.dialog.moveUp', 'Move {module} up', {
+                              module: desc().title(),
+                            })}
+                            onClick={() => moveDraft(entry.id, -1)}
+                          >
+                            <ArrowUpIcon />
+                          </IconButton>
+                          <IconButton
+                            size="xs"
+                            data-module-down={entry.id}
+                            disabled={index() === draft().length - 1}
+                            title={t('rail.server.dialog.moveDown', 'Move {module} down', {
+                              module: desc().title(),
+                            })}
+                            ariaLabel={t('rail.server.dialog.moveDown', 'Move {module} down', {
+                              module: desc().title(),
+                            })}
+                            onClick={() => moveDraft(entry.id, 1)}
+                          >
+                            <ArrowDownIcon />
+                          </IconButton>
+                        </span>
+                        <SegmentedControl
+                          options={[
+                            {
+                              value: 'rail',
+                              label: t('rail.server.dialog.placement.rail', 'On the rail'),
+                            },
+                            {
+                              value: 'menu',
+                              label: t('rail.server.dialog.placement.menu', 'In the menu'),
+                            },
+                            {
+                              value: 'hidden',
+                              label: t('rail.server.dialog.placement.hidden', 'Hidden'),
+                            },
+                          ]}
+                          value={entry.placement}
+                          ariaLabel={t(
+                            'rail.server.dialog.placementAria',
+                            'Where {module} appears',
+                            {
+                              module: desc().title(),
+                            },
+                          )}
+                          onChange={(next) =>
+                            setDraft((current) =>
+                              withRailPlacement(current, entry.id, next as RailModulePlacement),
+                            )
+                          }
+                        />
+                      </li>
+                    )}
+                  </Show>
+                )
+              }}
+            </For>
+          </ul>
+          <Show when={draft().every((entry) => entry.placement === 'hidden')}>
+            <p class="server-rail__warning">
+              <Badge tone="warning">
+                {t('rail.server.dialog.allHidden', 'Every module is hidden')}
+              </Badge>{' '}
+              {t(
+                'rail.server.dialog.allHiddenHint',
+                'The Server list will say so and offer this dialog back.',
+              )}
+            </p>
+          </Show>
+        </Dialog>
+      </Portal>
     </>
   )
 }

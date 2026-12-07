@@ -15,6 +15,7 @@ package transport
 // decision several surfaces act on; this is not that (ADR-0033 §7).
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 
@@ -150,7 +151,7 @@ const maxUIStateIDRunes = 256
 
 func validateUIStateSetRaw(raw json.RawMessage) string {
 	var p uiStateSetParams
-	if msg := decodeObject(raw, &p); msg != "" {
+	if msg := decodeObject(raw, &p, "sidebar", "activeTab", "rail"); msg != "" {
 		return msg
 	}
 	// The params schema requires all three members, so the decoder refuses
@@ -160,6 +161,26 @@ func validateUIStateSetRaw(raw json.RawMessage) string {
 	// tabs.setPanel follows).
 	if msg := requireFields(raw, "sidebar", "activeTab", "rail"); msg != "" {
 		return msg
+	}
+	// AND `modules` INSIDE the rail, because the same empty-value trap sits one
+	// level down: `{"rail":{}}` decodes into a zero Rail, which is
+	// indistinguishable from "no modules", and storing it erases an
+	// arrangement exactly as an absent rail would. The schema says
+	// `required: ["modules"]`, so the decoder must refuse the same objects.
+	var railOnly struct {
+		Rail json.RawMessage `json:"rail"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &railOnly); err != nil {
+		return "params must be a JSON object"
+	}
+	if msg := requireFields(railOnly.Rail, "modules"); msg != "" {
+		return "rail: " + msg
+	}
+	// `modules: null` passes `requireFields` (the KEY is there) and still
+	// decodes as a nil slice, which is why presence alone is not enough: an
+	// empty array decodes non-nil, so nil is exactly "there was no list".
+	if p.Rail.Modules == nil {
+		return "rail: modules must not be null"
 	}
 	if msg := boundedRunes("activeTab", p.ActiveTab, maxUIStateIDRunes); msg != "" {
 		return msg

@@ -22,9 +22,15 @@ function fakeDispatcher(answers: unknown[]): {
   return { dispatcher: { call } as unknown as Dispatcher, calls }
 }
 
+// The document as the backend holds it, in the shape the contract declares: the
+// sidebar carries its WIDTH and nothing else (ADR-x7cvh8e1), and the rail's
+// arrangement is part of the same value (nocx-zs789). A fixture written from an
+// older interface is how a field the renderer reads goes missing without a test
+// noticing, so this is the schema's shape, not a convenient one.
 const STORED = {
-  sidebar: { collapsed: true, activeViewId: 'ports', width: 320 },
+  sidebar: { width: 320 },
   activeTab: 'pane-7',
+  rail: { modules: [{ id: 'services', placement: 'rail' as const }] },
 }
 
 describe('UIStateClient', () => {
@@ -65,8 +71,25 @@ describe('UIStateClient', () => {
 
     expect(calls[1]?.method).toBe('uistate.set')
     expect(calls[1]?.params).toEqual({
-      sidebar: { collapsed: true, activeViewId: 'ports', width: 400 },
+      sidebar: { width: 400 },
       activeTab: 'pane-7',
+      rail: { modules: [{ id: 'services', placement: 'rail' }] },
+    })
+  })
+
+  it('and a rail change keeps the sidebar and the tab in front', async () => {
+    // The other direction of the same rule: a pin knows where modules go and
+    // nothing about the width, and the document is sent whole.
+    const { dispatcher, calls } = fakeDispatcher([STORED, STORED])
+    const client = new UIStateClient(dispatcher)
+    await client.load()
+
+    await client.save({ rail: { modules: [{ id: 'logs', placement: 'hidden' }] } })
+
+    expect(calls[1]?.params).toEqual({
+      sidebar: { width: 320 },
+      activeTab: 'pane-7',
+      rail: { modules: [{ id: 'logs', placement: 'hidden' }] },
     })
   })
 
@@ -74,7 +97,7 @@ describe('UIStateClient', () => {
     // The backend clamps the width. A client that kept what it sent would
     // hold a number nobody will ever read back — the exact defect the
     // contracts directory exists to prevent.
-    const clamped = { sidebar: { collapsed: false, activeViewId: '', width: 640 }, activeTab: '' }
+    const clamped = { sidebar: { width: 640 }, activeTab: '', rail: { modules: [] } }
     const { dispatcher } = fakeDispatcher([clamped])
     const client = new UIStateClient(dispatcher)
 

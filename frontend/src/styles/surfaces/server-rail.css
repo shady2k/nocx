@@ -25,10 +25,6 @@
   text-overflow: ellipsis;
 }
 
-.server-rail__host[data-server-host='none'] {
-  color: var(--color-text-muted);
-}
-
 /* ── The module list ──────────────────────────────────────────────────── */
 
 .server-rail__list {

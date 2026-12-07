@@ -189,6 +189,26 @@ describe('the launcher', () => {
       'Customize rail…',
     )
   })
+  it("resets to the document's untouched state, and the row stops offering it", () => {
+    const { layout } = mount([{ id: 'services', placement: 'rail' }])
+    fireEvent.contextMenu(hub())
+    const reset = [...document.querySelectorAll('[role="menuitem"]')].find((item) =>
+      item.textContent?.includes('Reset to default'),
+    )
+    expect(reset).toBeDefined()
+    fireEvent.click(reset!)
+    // Empty IS the default — writing the catalogue out would store an
+    // arrangement that merely equals it, and every surface that asks "has
+    // this person arranged anything?" would answer yes forever.
+    expect(layout()).toEqual([])
+    expect(pinnedButton('services')).toBeNull()
+    fireEvent.contextMenu(hub())
+    expect(
+      [...document.querySelectorAll('[role="menuitem"]')].some((item) =>
+        item.textContent?.includes('Reset to default'),
+      ),
+    ).toBe(false)
+  })
 })
 
 describe('a pinned button', () => {
@@ -228,6 +248,44 @@ describe('a pinned button', () => {
 })
 
 describe('the customization dialog', () => {
+  // THE DIALOG IS PORTALED, and this is the test that says why. The rail is
+  // mounted inside the activity bar, which is one `role="toolbar"` with a
+  // single roving tabindex stop and a keydown handler that acts on whichever
+  // button holds it. A dialog left in that subtree puts its own buttons —
+  // present in the DOM even while closed — into the same walk, and its
+  // Enter/Space bubbles into the bar's handler, so "Save" would click a rail
+  // button instead (nocx-zs789).
+  it('is mounted outside the toolbar it lives in', () => {
+    const [layout, setLayout] = createSignal<readonly RailModule[]>([])
+    render(() => (
+      <div role="toolbar" aria-label="Activity bar" class="activity-bar">
+        <button data-view="files">Files</button>
+        <ServerRail
+          layout={layout()}
+          modules={MODULES}
+          activeMachine={() => 'deploy@prod-eu-1'}
+          onOpenConnections={() => {}}
+          onLayoutChange={(next) => setLayout(next)}
+        />
+      </div>
+    ))
+    const toolbar = document.querySelector('[role="toolbar"]') as HTMLElement
+    // The bar's keyboard walk is its buttons and nothing else: one view plus
+    // the Server launcher, before and after the dialog opens.
+    expect(toolbar.querySelectorAll('button')).toHaveLength(2)
+
+    fireEvent.click(hub())
+    const customize = [...launcher()!.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Customize rail…'),
+    )!
+    fireEvent.click(customize)
+
+    const dialog = customization()
+    expect(dialog).not.toBeNull()
+    expect(dialog.closest('[role="toolbar"]')).toBeNull()
+    expect(toolbar.querySelectorAll('button')).toHaveLength(2)
+  })
+
   it('changes a module to Hidden and saves it', () => {
     const { layout } = mount()
     fireEvent.click(hub())

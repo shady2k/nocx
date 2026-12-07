@@ -942,6 +942,12 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 				// A missing rail is not "no modules": it would erase an
 				// arrangement, so both the schema and the decoder refuse it.
 				[]byte(`{"sidebar":{"width":240},"activeTab":""}`),
+				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":null}`),
+				// The same trap ONE LEVEL DOWN: a rail object with no `modules`
+				// decodes into a zero Rail and would erase the arrangement just as
+				// an absent rail would, so `required: ["modules"]` is enforced.
+				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":{}}`),
+				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":{"modules":null}}`),
 				// The placement is a closed set, unlike the width's bounds.
 				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":{"modules":[{"id":"services","placement":"pinned"}]}}`),
 			},

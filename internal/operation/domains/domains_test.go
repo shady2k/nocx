@@ -589,7 +589,7 @@ func TestTheWorkBoundIsMadeWhenThePermitIsTaken(t *testing.T) {
 
 	select {
 	case <-time.After(100 * time.Millisecond):
-	case <-queued:
+	case <-queued: //nolint:errcheck // the arrival is the signal; there is no value to check
 		t.Fatal("the queued call ran while the only permit was held")
 	}
 	if got := made.Load(); got != 0 {

@@ -672,6 +672,83 @@ func assertNoInheritedBashDebugger(t *testing.T, s *channelShell) {
 	}
 }
 
+// TestBashNestedSudoClosesTheStagingDescriptor is the bash tier's half of the
+// class of defect nocx-zsh-nested-sudo-loses-stderr-qylu6 belongs to. The zsh
+// tier closes its copy of the staged rcfile descriptor right after the launch
+// and says why in so many words ("the parent's permanent copy must not linger
+// for the next nested launch"); the bash tier opened a literal fd out of the
+// free 4-9 range and closed nothing, so every nested launch on one pane kept a
+// descriptor for the rest of the session. Six launches is all there are: the
+// seventh finds no free descriptor, stages nothing, and runs a conventional
+// sudo with no integration in the child at all.
+//
+// The assertion is the interval's own end — after ONE nested launch has
+// returned, nothing in the staging range is open in the parent — with the same
+// probe taken before it, so a fixture that started dirty cannot pass for the
+// defect or hide it.
+func TestBashNestedSudoClosesTheStagingDescriptor(t *testing.T) {
+	k := newNestedKernel(t)
+	s := startNestedBashParent(t, k, "sudo", preservingSudoFixture())
+	exportBashOptsWithExtdebug(t, s, k)
+
+	if open := openStagingDescriptors(t, s, k, "before the launch"); len(open) != 0 {
+		t.Fatalf("the fixture's parent already holds descriptors %v before any nested launch; output=%q",
+			open, s.output())
+	}
+
+	driveNestedHappyInterval(t, s, k, "sudo -i", "")
+	assertNoInheritedBashDebugger(t, s)
+
+	if open := openStagingDescriptors(t, s, k, "after the launch"); len(open) != 0 {
+		t.Fatalf("the parent still holds descriptors %v after the nested launch returned: each "+
+			"launch burns one until the staging range is full and every later sudo runs "+
+			"conventionally with no integration in the child; output=%q", open, s.output())
+	}
+}
+
+// openStagingDescriptors asks the parent which descriptors of the staging
+// range (4-9, the POSIX-sh guarantee the bash tier stages in) are open, by
+// typing one line and reading back what the shell itself reports. The label
+// prints an arithmetic value rather than the expression, so the echoed input
+// line can never satisfy the assertion.
+func openStagingDescriptors(t *testing.T, s *channelShell, k *nestedKernel, phase string) []string {
+	t.Helper()
+	start := len(s.output())
+	// Every literal in the label is arithmetic, so the echoed input line —
+	// which carries the expressions and not their values — cannot read as a
+	// report of an open descriptor.
+	probe := "for __f in 4 5 6 7 8 9; do if [[ -e /dev/fd/$__f ]]; then " +
+		"printf 'STAGE%s-OPEN-%s\\n' $((1+2)) $((__f)); fi; done; " +
+		"printf 'FDPROBE-DONE-%s\\n' $((1+1))" + "\n"
+	if _, err := s.ptmx.Write([]byte(probe)); err != nil {
+		t.Fatalf("%s: write the descriptor probe: %v", phase, err)
+	}
+	region := func() string {
+		out := s.output()
+		if start > len(out) {
+			return out
+		}
+		return out[start:]
+	}
+	waittest.WaitForTimeoutDetail(t, "the staging-descriptor probe "+phase, 20*time.Second,
+		func() string { return fmt.Sprintf("order=%v output=%q", k.orderTrace(), region()) },
+		func() bool { return strings.Contains(region(), "FDPROBE-DONE-2") })
+
+	var open []string
+	for _, line := range strings.Split(region(), "\n") {
+		i := strings.Index(line, "STAGE3-OPEN-")
+		if i < 0 {
+			continue
+		}
+		rest := line[i+len("STAGE3-OPEN-"):]
+		if j := strings.IndexAny(rest, "\r\x1b"); j >= 0 {
+			rest = rest[:j]
+		}
+		open = append(open, strings.TrimSpace(rest))
+	}
+	return open
+}
+
 // TestBashNestedSudoWithoutPreserveFDSRunsConventionally proves the honest
 // compatibility fallback: capability detection happens before the parent
 // requests or suspends a child domain, so an older sudo sees the user's exact
@@ -1008,6 +1085,124 @@ func TestZshNestedChildDomain(t *testing.T) {
 	// preserved descriptor. The early echo is the zsh tier's race-handling:
 	// the child may read it the moment it reaches its prompt.
 	driveNestedHappyInterval(t, s, k, "sudo -i", "echo CHILD-SHELL-OK")
+}
+
+// TestZshNestedSudoKeepsTheParentStderr is the regression for
+// nocx-zsh-nested-sudo-loses-stderr-qylu6: the parent's cleanup of the
+// staged rcfile descriptor ran as a COMMANDLESS `exec` whose `2>/dev/null`
+// therefore applied to the shell itself, for the rest of the session — so
+// after returning from an integrated sudo login every later command's
+// diagnostics went to /dev/null while fd 0 and fd 1 stayed on the pty.
+//
+// The proof is taken from the parent's own next prompt, and from the
+// kernel's view of the descriptors rather than from a shell variable: one
+// accepted line asks an EXTERNAL `tty` where each of the three standard
+// descriptors points, then writes to stderr. A `tty` per descriptor is what
+// makes the answer about the descriptor ('not a tty' for /dev/null, the pty
+// path otherwise) and not about a variable the shell happens to hold; the
+// sentinels carry their own arithmetic so the echoed input line, which
+// contains the expressions and not their values, can never satisfy them.
+func TestZshNestedSudoKeepsTheParentStderr(t *testing.T) {
+	k := newNestedKernel(t)
+	s := startNestedZshParent(t, k, "sudo", preservingSudoFixture())
+
+	// The interval's FIRST end, before any nested launch: at a fresh parent
+	// prompt all three descriptors are the pane's terminal. Without it a
+	// fixture that never had a terminal for fd 1 would report the same
+	// failure as the defect and hide which of the two it is.
+	before := probeParentDescriptors(t, s, k, "before the launch")
+	for fd, target := range before {
+		if !strings.HasPrefix(target, "/") {
+			t.Fatalf("fd %d is %q at a fresh parent prompt: the fixture itself has no "+
+				"terminal on this descriptor; output=%q", fd, target, s.output())
+		}
+		if target != before[0] {
+			t.Fatalf("fd %d is %q while fd 0 is %q at a fresh parent prompt; output=%q",
+				fd, target, before[0], s.output())
+		}
+	}
+
+	driveNestedHappyInterval(t, s, k, "sudo -i", "")
+
+	// The SECOND end: the parent owns the prompt again
+	// (driveNestedHappyInterval waited for its activation, completion and
+	// prompt_ready), and its next command must still write its diagnostics
+	// to the pane.
+	after := probeParentDescriptors(t, s, k, "after the launch")
+	if after[2] != after[1] {
+		t.Fatalf("fd 2 points at %q while fd 1 points at %q: the parent shell's stderr "+
+			"stays redirected after the nested launch (nocx-zsh-nested-sudo-loses-stderr-qylu6); "+
+			"fd 0 is %q; output=%q", after[2], after[1], after[0], s.output())
+	}
+	if !strings.HasPrefix(after[2], "/") {
+		t.Fatalf("fd 2 (%q) and fd 1 (%q) are not the pane's terminal after the nested "+
+			"launch; output=%q", after[2], after[1], s.output())
+	}
+	if after[0] != after[1] {
+		t.Errorf("fd 0 is %q while fd 1 is %q: the launch closes ONE staging descriptor "+
+			"and leaves the other ends of the same pty alone; output=%q",
+			after[0], after[1], s.output())
+	}
+	// And the visible half: the stderr write of the same probe line reached
+	// the pane (its marker is arithmetic in the input, so the echoed line
+	// cannot satisfy it).
+	if !strings.Contains(s.output(), "PBERR-42") {
+		t.Fatalf("a stderr write after the nested launch never reached the pane; output=%q", s.output())
+	}
+}
+
+// probeParentDescriptors types ONE line into the parent's prompt and reads
+// back where each of the three standard descriptors points, as the KERNEL
+// sees it: `tty` is an external program and answers about the descriptor it
+// was handed, not about a variable the shell holds. The labels and the
+// stderr marker carry arithmetic so the echoed input line — which contains
+// the expressions and not their values — can never satisfy an assertion.
+func probeParentDescriptors(t *testing.T, s *channelShell, k *nestedKernel, phase string) map[int]string {
+	t.Helper()
+	start := len(s.output())
+	probe := "for __f in 0 1 2; do printf 'PB%s:' $((__f+1)); tty <&$__f; done; " +
+		"printf 'PBERR-%s\\n' $((7*6)) >&2; printf 'PBDONE-%s\\n' $((9-2))" + "\n"
+	if _, err := s.ptmx.Write([]byte(probe)); err != nil {
+		t.Fatalf("%s: write the descriptor probe: %v", phase, err)
+	}
+	region := func() string {
+		out := s.output()
+		if start > len(out) {
+			return out
+		}
+		return out[start:]
+	}
+	waittest.WaitForTimeoutDetail(t, "the descriptor probe "+phase, 20*time.Second,
+		func() string { return fmt.Sprintf("order=%v output=%q", k.orderTrace(), region()) },
+		func() bool {
+			return strings.Contains(region(), "PBDONE-7")
+		})
+
+	targets := map[int]string{}
+	for fd := 0; fd < 3; fd++ {
+		targets[fd] = descriptorTarget(region(), fmt.Sprintf("PB%d", fd+1))
+		if targets[fd] == "" {
+			t.Fatalf("%s: the probe reported nothing for fd %d; output=%q", phase, fd, region())
+		}
+	}
+	return targets
+}
+
+// descriptorTarget reads the value the probe printed after label, on the one
+// pane line that carries it.
+func descriptorTarget(region, label string) string {
+	for _, line := range strings.Split(region, "\n") {
+		i := strings.Index(line, label+":")
+		if i < 0 {
+			continue
+		}
+		rest := line[i+len(label)+1:]
+		if j := strings.IndexAny(rest, "\r\x1b"); j >= 0 {
+			rest = rest[:j]
+		}
+		return strings.TrimSpace(rest)
+	}
+	return ""
 }
 
 // TestZshNestedSudoWithoutPreserveFDSRunsConventionally is the zsh half of

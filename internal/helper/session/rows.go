@@ -39,6 +39,7 @@ package session
 import (
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"time"
 	"unsafe"
@@ -714,6 +715,26 @@ func (s *hostSession) serveRows() {
 		delivered, gaveUp := false, false
 		if !s.drainAbandoned() {
 			delivered, gaveUp = s.deliverForPump(em, work.subs)
+		}
+		// A replacement attached while this boundary was in flight. Preserve
+		// the original snapshot and FIFO charge until its prefix is replayed
+		// and the boundary can be sent to that replacement.
+		if !delivered && !gaveUp && em.end && s.drainRequested() {
+			s.mu.Lock()
+			current := s.subscribersLocked()
+			replaced := len(current) > 0 && !slices.Equal(current, work.subs)
+			s.rowMu.Lock()
+			requeued := replaced && !s.rowDrainAbandoned
+			if requeued {
+				s.rowQueue = append([]rowEmission{em}, s.rowQueue...)
+				s.rowQueuedBytes += em.bytes
+				s.resendDue = true
+			}
+			s.rowMu.Unlock()
+			s.mu.Unlock()
+			if requeued {
+				continue
+			}
 		}
 		if !delivered && em.incomplete {
 			if !gaveUp {

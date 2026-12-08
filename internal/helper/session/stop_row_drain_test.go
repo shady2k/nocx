@@ -119,6 +119,64 @@ func TestDrainArmedAfterAnEmptyDequeueWaitsForTheFinalRow(t *testing.T) {
 	assertOrderedRowPayloads(t, gate.rowFrames(), 0, rows)
 }
 
+type failingEndSink struct {
+	*rowsSink
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *failingEndSink) SendIntervalEnd(proto.IntervalEndFrame) error {
+	close(s.entered)
+	<-s.release
+	return fmt.Errorf("reader disconnected")
+}
+
+func TestStopRetriesFailedClosingScreenToReplacement(t *testing.T) {
+	old := &failingEndSink{rowsSink: newRowsSink(), entered: make(chan struct{}), release: make(chan struct{})}
+	hs, rt := stopTestSession(t, old)
+	rowsFeed(t, rt, 0, 40)
+	old.waitFor(1, 0, 0)
+	end := rt.DepartedRowCount()
+	closing := []emulator.Row{textRow("final screen")}
+	nonce := endNonce(0xab)
+	(&rowBridge{hs}).IntervalEnd(nonce, end, closing, false)
+	select {
+	case <-old.entered:
+	case <-time.After(hangLimit):
+		t.Fatal("old reader never entered interval end write")
+	}
+	reader := newRowsSink()
+	rowsAttachReader(t, hs, stopTestReader, reader)
+	stopped := make(chan struct{})
+	go func() { hs.stop(); close(stopped) }()
+	waittest.WaitFor(t, "stop to request the row drain", hs.drainRequested)
+	close(old.release)
+	select {
+	case <-stopped:
+	case <-time.After(hangLimit):
+		t.Fatal("stop never completed")
+	}
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	if !slices.Equal(reader.events, []string{"rows", "end"}) {
+		t.Fatalf("replacement stream = %v, want rows then end", reader.events)
+	}
+	if !bytes.Equal(reader.rows[0].Payload, old.rowFrames()[0].Payload) {
+		t.Fatal("replacement prefix differs")
+	}
+	var doc proto.IntervalEndDoc
+	if err := json.Unmarshal(reader.ends[0].Payload, &doc); err != nil {
+		t.Fatal(err)
+	}
+	want, err := sessionruntime.EncodeRows(closing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.EndRow != end || doc.Nonce != fmt.Sprintf("%x", nonce) || !bytes.Equal(doc.Closing, want) {
+		t.Fatalf("wrong interval end or closing screen: %s", reader.ends[0].Payload)
+	}
+}
+
 func TestStopReplaysPrefixBeforeDeliveringQueuedClosingScreen(t *testing.T) {
 	old := blockFirstRows(t, newRowsSink())
 	hs, rt := stopTestSession(t, old)

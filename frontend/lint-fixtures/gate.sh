@@ -277,6 +277,33 @@ if ! node "${fixture_dir}/check-glyph-icons.mjs" >/dev/null 2>&1; then
   exit 1
 fi
 
+# ── Page-root fixture check (ALX-3231) ─────────────────────────────────
+# An application surface is built on the kit Page from the point it is
+# mounted at. The two positive fixtures must stay silent; each negative
+# fixture must fire with its own reason; and the real tree must be clean —
+# a gate that only ever ran against a file built to fail cannot tell a
+# working rule from one that reports everything.
+if ! node "${fixture_dir}/check-page-root.mjs" \
+    "${fixture_dir}/page-root-fixture/pass-page-root.tsx" \
+    "${fixture_dir}/page-root-fixture/pass-wrapper-around-page.tsx" >/dev/null 2>&1; then
+  echo "PAGE-ROOT GATE FAILED — a positive fixture was reported"
+  exit 1
+fi
+
+for fixture in fail-custom-header fail-import-without-render fail-branch-around-page \
+    fail-tab-bypasses-seam fail-kit-root-not-page fail-chrome-around-page; do
+  if node "${fixture_dir}/check-page-root.mjs" \
+      "${fixture_dir}/page-root-fixture/${fixture}.tsx" >/dev/null 2>&1; then
+    echo "PAGE-ROOT GATE FAILED — fixture '${fixture}' did not fire"
+    exit 1
+  fi
+done
+
+if ! node "${fixture_dir}/check-page-root.mjs" >/dev/null 2>&1; then
+  echo "PAGE-ROOT GATE FAILED — the rule reports un-baselined violations on the real tree"
+  exit 1
+fi
+
 # ── Kit identity fixture check ──────────────────────────────────────────────
 # The AST scanner must find the expected classes and not pick up comment-only
 # or querySelector patterns. See check-kit-identities.mjs.
@@ -424,5 +451,5 @@ if [ -z "$ts_reactivity" ]; then
   exit 1
 fi
 
-echo "OK — all 10 lint rules fired; kit identities verified; CSS colour + integrity + row-grammar + error-vocabulary + menu-icons + glyph-icons verified (11 integrity rules)"
+echo "OK — all 10 lint rules fired; kit identities verified; CSS colour + integrity + row-grammar + error-vocabulary + menu-icons + glyph-icons + page-root verified (11 integrity rules)"
 exit 0

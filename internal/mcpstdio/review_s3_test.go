@@ -75,7 +75,7 @@ func TestCancelledResponseQueuedBehindOutputWritesNothing(t *testing.T) {
 			cancel()
 			flight.mu.Unlock()
 			w.mu.Unlock()
-			<-done
+			<-done //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 			if out.String() != "" {
 				t.Fatal("cancelled response left output after cancellation won")
 			}
@@ -136,7 +136,7 @@ func TestProgressQueuedAtOutputStopsWithoutWriting(t *testing.T) {
 	go func() { done <- writer.progress(observed, ctx, json.RawMessage(`"tok"`), 1) }()
 	<-observed.waiting
 	cancel()
-	<-done
+	<-done //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	writer.mu.Unlock()
 	if output.String() != "" {
 		t.Fatal("queued progress wrote after cancellation won admission")

@@ -49,22 +49,14 @@ test('the panel says davish is missing and leaving it does not close the termina
     await page.locator('.quick-connect__search input').fill('launcher-host')
     await expect(page.locator('.quick-connect__item', { hasText: 'launcher-host' })).toBeVisible()
     await page.keyboard.press('Enter')
-    await expect(page.locator('[data-server-hub]')).toBeVisible()
-    await expect
-      .poll(
-        async () => {
-          await page.locator('[data-server-hub]').click()
-          const host = await page.locator('[data-server-host]').count()
-          if (!host) await page.keyboard.press('Escape')
-          return host
-        },
-        { timeout: 60_000 },
-      )
-      .toBe(1)
+    // The rail's Services launcher IS the entry point (nocx-y5jx1): no hub,
+    // no popover — the button on the rail opens the panel's tab for the host
+    // the active SSH terminal speaks for.
+    await expect(page.locator('[data-server-module="services"]')).toBeVisible({ timeout: 30_000 })
     const terminalTab = page.locator('.nocx-tab[aria-selected="true"]')
     const terminalId = await terminalTab.getAttribute('data-pane-id')
 
-    await page.locator('[data-module-row="services"] button', { hasText: 'Services' }).click()
+    await page.locator('[data-server-module="services"]').click()
     const panel = page.locator('[data-server-panel]')
     await expect(panel).toBeVisible()
     // An empty frame would read as "there are no services"; a reason is the
@@ -90,6 +82,19 @@ test('the panel says davish is missing and leaving it does not close the termina
       'data-pane-id',
       terminalId!,
     )
+    // AND THE PAGE MUST BE ABLE TO TAKE TYPING, which is not the same fact as
+    // "the tab is selected" (ALX-3211's CI run, 2026-12-08). The product's own
+    // link to its backend can be between attempts for a moment — when it is,
+    // the connection overlay owns the page and a keystroke reaches nothing —
+    // and this test used to type straight into that window, losing its first
+    // character while the rest arrived after the recovery. `appReadyForInput`
+    // waits on the observable (that overlay is down) rather than on a
+    // duration, so a link that really stays down fails here by name instead of
+    // as a missing character. It is deliberately NOT `promptReady`: this pane
+    // takes typing through the app's own key routing, not through editor
+    // focus, and a guard that claimed focus would assert a policy the product
+    // does not have.
+    await appReadyForInput(page)
     await page.keyboard.type('echo NOCXLAUNCH=$((4*9))')
     await page.keyboard.press('Enter')
     await expect

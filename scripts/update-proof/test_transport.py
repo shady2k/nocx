@@ -4,7 +4,7 @@
 Requests traverse a real HTTP CONNECT tunnel and a verified TLS connection to
 Relay. Only the relay's upstream opener is a fixture. These arbitrary bytes are
 not authenticated manifests, published artifacts, or a substitute updater.
-Run through nocx-sky-test, not on the developer host.
+Run in a Nomad box or a Linux container, not on the developer host.
 """
 
 import base64

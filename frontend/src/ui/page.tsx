@@ -29,6 +29,8 @@ export interface PageProps {
    *  PageHeader. Use it when the surface is opened as a tab that already
    *  carries the same name. */
   titleHidden?: boolean
+  /** One quiet line of context under the title — see PageHeader.meta. */
+  meta?: JSX.Element
   /** Optional rail content — placed in `.ui-page__rail`. Pass this as
    *  plain JSX; Page wraps it in the rail container internally. */
   leading?: JSX.Element
@@ -82,6 +84,7 @@ export function Page(props: PageProps) {
         description={props.description}
         actions={props.actions}
         titleHidden={props.titleHidden}
+        meta={props.meta}
       />
       <PageBody ref={(el: HTMLDivElement) => (bodyRef = el)}>
         <Show when={props.leading}>

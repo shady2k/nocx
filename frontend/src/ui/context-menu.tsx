@@ -54,6 +54,15 @@ export interface ContextMenuItem {
    * looks clicked and does nothing reads as broken.
    */
   busyLabel?: string
+  /**
+   * The row is drawn but cannot be chosen right now. Native `disabled` —
+   * the browser greys the row and drops it from the keyboard walk — and the
+   * click does nothing. The caller owns WHEN: the kit cannot know that a
+   * boundary row ("Move up" at the top of a list) is the same action made
+   * unavailable, and omitting the row instead would make the menu change
+   * shape between right-clicks (nocx-y5jx1).
+   */
+  disabled?: boolean
 }
 
 export interface ContextMenuProps {
@@ -225,7 +234,7 @@ export function ContextMenu(props: ContextMenuProps) {
                 props.onClose()
               }
               const activate = (): void => {
-                if (busy() !== null) return
+                if (busy() !== null || item.disabled === true) return
                 if (item.busyLabel === undefined) {
                   releaseFocus()
                   props.onClose()
@@ -241,8 +250,9 @@ export function ContextMenu(props: ContextMenuProps) {
                   class="ui-context-menu__item"
                   role="menuitem"
                   data-item-id={item.id}
-                  disabled={busy() === item.id}
+                  disabled={busy() === item.id || item.disabled === true}
                   data-busy={busy() === item.id ? '' : undefined}
+                  data-disabled={item.disabled === true ? '' : undefined}
                   onClick={activate}
                 >
                   <span class="ui-context-menu__icon" aria-hidden="true">

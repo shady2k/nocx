@@ -82,6 +82,7 @@ import type { SessionToolSurfaceChanged } from './generated/session.toolSurfaceC
 import type { DriverState, PaneChild } from './pane-observation'
 import type { SessionSignal } from './generated/session.signal'
 import {
+  INTEGRATION_STARTING_MESSAGE,
   IntegrationSilenceStore,
   integrationMessage,
   isAwaitingIntegration,
@@ -92,7 +93,7 @@ import {
   type OutputRecordingSource,
 } from './integration/status'
 import { mountIntegrationNotice } from './integration/notice'
-import { mountIntegrationWaiting } from './integration/waiting'
+import { mountPaneWaiting } from './pane-waiting'
 import { mountToolSurfaceNotice } from './tool-surface-notice'
 import {
   mountPublishNotice,
@@ -2096,10 +2097,14 @@ export class TerminalContent extends BasePaneContent {
   private _publishNoticeDismissed = false
   /** The disposer for the mounted degraded-session card, when one is up. */
   private _noticeDispose: (() => void) | null = null
-  /** The disposer for the waiting card, mounted for exactly as long as the
-   *  axis reads `starting` (nocx-ui8q6.1). Null means the terminal grid is
-   *  showing — either the axis has answered, or this session never asked. */
-  private _integrationWaitingDispose: (() => void) | null = null
+  /** The disposer for the pane's waiting statement, and the sentence it is
+   *  standing in with. Null means the terminal grid is showing. ONE WRITER
+   *  (`_syncPaneWaiting`) decides when it stands, because two facts produce
+   *  it — the axis reading `starting` (nocx-ui8q6.1) and a re-establishing
+   *  transport with no frame to paint (ALX-3211) — and two writers of one
+   *  pane's surface is the defect this repository names most often. */
+  private _paneWaitingDispose: (() => void) | null = null
+  private _paneWaitingMessage: string | null = null
   /** The third state's card (nocx-k6p18.5), raised by a RESTORE rather
    *  than by a session: it is a fact about the blocks this pane read back,
    *  not about the pipe it is attached to now. */
@@ -2496,6 +2501,11 @@ export class TerminalContent extends BasePaneContent {
     // repeated where the answer finally lands. One question, one answer:
     // the card goes when the head says why it must not be there.
     if (state === 'plain') this._dropIntegrationNotice()
+    // THE PANE'S OWN STATEMENT OF THE SAME WAIT (ALX-3211): an observation is
+    // the only thing that says a transport went from carrying a shell to
+    // re-establishing it, so this is where the pane asks whether it still has
+    // a frame to draw. It never paints anything by itself.
+    this._syncPaneWaiting()
     this.hooks.onConnectionConditionChange?.(this._connectionCondition)
     this._publishTabMark()
     this._publishAxisChange(observation)
@@ -3956,6 +3966,9 @@ export class TerminalContent extends BasePaneContent {
     // still doing: a card under a live shell would be a claim about nothing.
     if (this.session !== null) return
     this._openingCard = mountOpeningCard(this._paneTarget, this._openingState())
+    // The call's card speaks for this wait now: the pane's own one stands
+    // down rather than repeating it underneath (ALX-3211, nocx-q9od5).
+    this._syncPaneWaiting()
   }
 
   private _endOpeningStatement(): void {
@@ -3966,6 +3979,10 @@ export class TerminalContent extends BasePaneContent {
     this._openingCard?.dispose()
     this._openingCard = null
     this._openingCall = null
+    // The call's card is gone: whatever wait is still true about this pane —
+    // a transport being re-established with no frame to draw — is the pane's
+    // own to state now (ALX-3211).
+    this._syncPaneWaiting()
   }
 
   private _showInventoryOffer(message: string): void {
@@ -5194,7 +5211,7 @@ export class TerminalContent extends BasePaneContent {
         if (this.lifecycle.state.kind === 'running') {
           this._screenHandbackAwaitingBoundary = true
         }
-        this._syncIntegrationWaiting()
+        this._syncPaneWaiting()
         this._syncLifecycleOwnership()
         // A START MUST NOT LEAVE THE KEYBOARD UNCLAIMED. The commit focuses
         // the grid synchronously, but the editor's display:none host and the
@@ -6924,14 +6941,14 @@ export class TerminalContent extends BasePaneContent {
     // nocx-ui8q6.1 left open: without it, `_integration` is null until the
     // first fact and isAwaitingIntegration read that null as "conventional by
     // design" even for a session the ack already said would start
-    // `starting`. Calling _syncIntegrationWaiting synchronously, in the same
+    // `starting`. Calling _syncPaneWaiting synchronously, in the same
     // tick as the ack, means a session that IS about to start `starting`
     // never has a frame in which its grid is live before its axis has
     // answered — the fact just arrives a moment later on the subscription
     // installed next.
     this._awaitsIntegration = session.awaitsIntegration
     this._enteredIntegrationStartup = session.awaitsIntegration
-    this._syncIntegrationWaiting()
+    this._syncPaneWaiting()
     this._syncLifecycleOwnership()
     // The integration axis is a SUBSCRIPTION, not a field of the ack: the
     // backend revises it as it learns (starting → integrated, or →
@@ -7116,6 +7133,10 @@ export class TerminalContent extends BasePaneContent {
             refusal: result.refusal,
           })
         } else {
+          // THE FIRST ACCEPTED FRAME OF THIS BINDING ENDS THE PANE'S WAIT
+          // (ALX-3211): the pane has a screen to draw now, so a card saying it
+          // is waiting would be a fact about a state that has passed.
+          if (previous === null) this._syncPaneWaiting()
           this._showInitialRemoteGrid()
           // Latest-value metadata is consumed only with an accepted frame:
           // its title/cwd and cell rows belong to the same backend revision.
@@ -8875,7 +8896,7 @@ export class TerminalContent extends BasePaneContent {
     this._integration = fact
     if (fact.status === 'starting') this._enteredIntegrationStartup = true
     this._updateCapability()
-    this._syncIntegrationWaiting()
+    this._syncPaneWaiting()
     this._releaseDeferredShellSubmissions()
     const degraded = isDegraded(fact)
     if (degraded) {
@@ -9424,28 +9445,111 @@ export class TerminalContent extends BasePaneContent {
     }
   }
 
-  private _syncIntegrationWaiting(): void {
-    const waiting = isAwaitingIntegration(this._integration, this._awaitsIntegration)
-    if (waiting) {
-      if (!this._integrationWaitingDispose && this._paneTarget) {
-        this._integrationWaitingDispose = mountIntegrationWaiting(this._paneTarget)
-        this.scheduleLiveResize()
-      }
-      // A running lifecycle fact is authenticated evidence that the shell
-      // has started a command, even if the separate integration-status
-      // notification still says `starting`. Keep the checking card, but show
-      // the scrollback so its running block is not hidden behind that card.
-      if (this.scrollback) {
-        this.scrollback.scrollbackLayout.style.display =
-          this.lifecycle.state.kind === 'running' ? '' : 'none'
-      }
+  /**
+   * The pane's one waiting statement, and the ONLY writer of both the card
+   * and the scrollback's display while it stands.
+   *
+   * TWO FACTS ASK FOR IT. The first is the `starting` interval of shell
+   * integration (nocx-ui8q6.1): ADR-0024 decision 8's "suppressed prompt with
+   * raw input, the worst of both". The second is ALX-3211 — the owner's
+   * morning-after report, a fully black pane under a head that said
+   * `Waiting for the server · attempt 4`: the transport is being
+   * re-established and this pane holds no frame for its binding, so there is
+   * nothing to paint and the pane used to say nothing at all.
+   *
+   * They are one state from where a person sits — nothing to show, and here is
+   * why — so they are one surface with two sentences. The scrollback's display
+   * is written here and nowhere else for that reason: a second writer is how
+   * the grid comes back under a card, or stays hidden after it.
+   *
+   * A FRAME ENDS IT. The waiting card stands only while the pane has no screen
+   * of this binding to draw; the first accepted frame retires it, which is
+   * what `_paintFrame` asks for.
+   */
+  private _syncPaneWaiting(): void {
+    if (this._disposed) return
+    const message = this._paneWaitingSentence()
+    if (message === null || this._paneTarget === null) {
+      this._dropPaneWaiting()
       return
     }
-    if (!this._integrationWaitingDispose) return
-    this._integrationWaitingDispose()
-    this._integrationWaitingDispose = null
+    // A CHANGED SENTENCE IS A NEW STATEMENT: the fact behind the card moved,
+    // and a card still saying the old one would describe the state it came
+    // from. Remount rather than mutate, so the one surface has one message.
+    if (this._paneWaitingDispose !== null && this._paneWaitingMessage !== message) {
+      this._paneWaitingDispose()
+      this._paneWaitingDispose = null
+    }
+    if (this._paneWaitingDispose === null) {
+      this._paneWaitingDispose = mountPaneWaiting(this._paneTarget, message)
+      this._paneWaitingMessage = message
+      this.scheduleLiveResize()
+    }
+    if (this.scrollback) {
+      // A RUNNING LIFECYCLE FACT IS AUTHENTICATED EVIDENCE THE SHELL STARTED A
+      // COMMAND, even while the integration notification still says
+      // `starting`: keep the card, but show the scrollback so the running
+      // block is not hidden behind it (nocx-ui8q6.1).
+      this.scrollback.scrollbackLayout.style.display =
+        this.lifecycle.state.kind === 'running' ? '' : 'none'
+    }
+  }
+
+  /** Drop the waiting statement, if one stands. */
+  private _dropPaneWaiting(): void {
+    if (this._paneWaitingDispose === null) return
+    this._paneWaitingDispose()
+    this._paneWaitingDispose = null
+    this._paneWaitingMessage = null
     if (this.scrollback) this.scrollback.scrollbackLayout.style.display = ''
     this.scheduleLiveResize()
+  }
+
+  /** What the pane is waiting for, in the words of the fact that produced it,
+   *  or null when it has something to draw. */
+  private _paneWaitingSentence(): string | null {
+    // AN OPEN WITH SOMETHING TO SAY OUTRANKS THE PANE'S OWN WAIT (nocx-q9od5):
+    // its card names the work inside the call — the helper being copied, a
+    // destination being reached — which is more than "reconnecting" can say,
+    // and two cards over one pane is two vocabularies for one wait.
+    if (this._openingCard !== null) return null
+    if (isAwaitingIntegration(this._integration, this._awaitsIntegration)) {
+      return INTEGRATION_STARTING_MESSAGE
+    }
+    return this._awaitsAFirstFrame() ? this._reconnectionSentence() : null
+  }
+
+  /**
+   * Whether this pane has a connection being re-established and no screen of
+   * its own to draw for it (ALX-3211).
+   *
+   * NO FRAME IS TWO SHAPES, and both are the owner's screenshot. A pane
+   * restored in the morning binds nothing — `_cellModel` is null — and a pane
+   * that bound a replacement starts from an empty model; either way the live
+   * grid is an empty black rectangle until the first frame of this binding
+   * lands. The transport's own observation is the second half: only
+   * `reconnecting` means the product is working on coming back, which is the
+   * one state where a waiting statement is true. `failed` offers its own card
+   * and the head's Reconnect, and a healthy transport with no frame has a
+   * first open's own card (nocx-q9od5) rather than this one.
+   */
+  private _awaitsAFirstFrame(): boolean {
+    if (this._disposed) return false
+    if (this._cellModel?.current() !== undefined && this._cellModel?.current() !== null) {
+      return false
+    }
+    const state = this._connectionStore.current()?.observation.transport.state
+    return state === 'reconnecting'
+  }
+
+  /** The reconnection's own sentence, naming the machine it is re-establishing
+   *  to when this pane knows it — the same destination its opening card would
+   *  name, so one wait is not described two ways. */
+  private _reconnectionSentence(): string {
+    const destination = this._openingDestination()
+    return destination === ''
+      ? t('connection.reconnecting', 'Reconnecting…')
+      : t('connection.reconnectingTo', 'Reconnecting to {host}…', { host: destination })
   }
 
   /** The session id this content's terminal belongs to — the readScreen
@@ -12043,8 +12147,7 @@ export class TerminalContent extends BasePaneContent {
     this._dropPublishNotice()
     this._noticeDispose?.()
     this._noticeDispose = null
-    this._integrationWaitingDispose?.()
-    this._integrationWaitingDispose = null
+    this._dropPaneWaiting()
     this._unreconciledNoticeDispose?.()
     this._unreconciledNoticeDispose = null
     this._lifecycleChangeUnsub?.()

@@ -176,11 +176,12 @@ rm -f ~/.local/bin/.nocx-update-journal.json
 | Node            | 24                | [nodejs.org](https://nodejs.org/)                                                                                  |
 | Wails CLI       | **^3.0.0-beta.9** | `go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0-beta.9`                                                 |
 | gofumpt         | latest            | `go install mvdan.cc/gofumpt@latest`                                                                               |
-| golangci-lint   | **v1.64.8**       | `go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8`                                           |
+| golangci-lint   | **v2.15.0**       | `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0`                                        |
 | br (beads_rust) | latest            | `curl -fsSL https://raw.githubusercontent.com/Dicklesworthstone/beads_rust/main/install.sh \| bash -s -- --verify` |
 
-> ⚠️ golangci-lint **must** be v1.64.8 — the config (`.golangci.yml`) uses the v1
-> schema, and golangci-lint v2 rejects it. Pinning is enforced in CI.
+> ⚠️ golangci-lint **must** be v2.15.0 — the config (`.golangci.yml`) is the v2
+> schema (migrated from v1 by `golangci-lint migrate` when Go 1.27 arrived, which
+> v1.64.8 cannot read). Pinning is enforced in CI.
 
 > The tracker was `bd` (Go beads, embedded Dolt) until 2026-09-05 and is `br`
 > now. `br` is a single static binary with no daemon and no Dolt; it never runs
@@ -193,7 +194,7 @@ the rest through the language toolchains:
 
 ```bash
 go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0-beta.9
-go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8   # exactly this — nixpkgs ships v2, which rejects .golangci.yml
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0   # exactly this — nixpkgs ships v2 too — but only this version is the one CI verifies
 
 # The tracker: release binary into ~/.local/bin.
 curl -fsSL "https://raw.githubusercontent.com/Dicklesworthstone/beads_rust/main/install.sh?$(date +%s)" \

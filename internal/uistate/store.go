@@ -92,8 +92,13 @@ func newStore(doc storage.DocumentStore, log *slog.Logger, debounce time.Duratio
 // table in ADR-0048 §4. It is deliberately quiet about absence: a first launch
 // is not a problem worth a log line above Debug.
 func (s *Store) load() {
-	var stored Document
-	found, err := s.doc.Read(DocumentName, &stored)
+	// The BYTES on disk, not a decoded Document: the decoder understands only
+	// the CURRENT shape, so a version-1 document's `rail.modules` would be
+	// dropped here and the migration below would then run over an already
+	// emptied document — a migration that reads as working and can never
+	// carry a single hidden element forward.
+	var raw json.RawMessage
+	found, err := s.doc.Read(DocumentName, &raw)
 	if err != nil {
 		s.log.Warn("uistate: document unreadable, starting from defaults", "error", err)
 		return
@@ -103,18 +108,22 @@ func (s *Store) load() {
 		return
 	}
 
-	raw, err := json.Marshal(stored)
-	if err != nil {
+	// Only the version is read out of those bytes before the migration: it is
+	// the one field every version spells the same way.
+	var head struct {
+		SchemaVersion int `json:"schemaVersion"`
+	}
+	if err = json.Unmarshal(raw, &head); err != nil {
 		s.log.Warn("uistate: document unusable, starting from defaults", "error", err)
 		return
 	}
-	migrated, err := module.Migrate(raw, storage.SchemaVersion(stored.SchemaVersion))
+	migrated, err := module.Migrate(raw, storage.SchemaVersion(head.SchemaVersion))
 	if err != nil {
 		// Includes storage.ErrVersionTooNew: a document written by a newer
 		// build is left exactly as it is and simply not used. Truncating it
 		// would cost the user their layout on the build that understands it.
 		s.log.Warn("uistate: document version not understood, starting from defaults",
-			"error", err, "storedVersion", stored.SchemaVersion)
+			"error", err, "storedVersion", head.SchemaVersion)
 		return
 	}
 	var doc Document
@@ -158,7 +167,7 @@ func (s *Store) Layout() Layout {
 	return Layout{
 		Sidebar:   s.state.Sidebar,
 		ActiveTab: s.state.ActiveTab,
-		Rail:      Rail{Modules: slices.Clone(s.state.Rail.Modules)},
+		Rail:      Rail{Items: slices.Clone(s.state.Rail.Items)},
 	}
 }
 

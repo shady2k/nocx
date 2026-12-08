@@ -30,7 +30,7 @@ function fakeDispatcher(answers: unknown[]): {
 const STORED = {
   sidebar: { width: 320 },
   activeTab: 'pane-7',
-  rail: { modules: [{ id: 'services', placement: 'rail' as const }] },
+  rail: { items: [{ id: 'services', visible: true }] },
 }
 
 describe('UIStateClient', () => {
@@ -73,7 +73,7 @@ describe('UIStateClient', () => {
     expect(calls[1]?.params).toEqual({
       sidebar: { width: 400 },
       activeTab: 'pane-7',
-      rail: { modules: [{ id: 'services', placement: 'rail' }] },
+      rail: { items: [{ id: 'services', visible: true }] },
     })
   })
 
@@ -84,12 +84,12 @@ describe('UIStateClient', () => {
     const client = new UIStateClient(dispatcher)
     await client.load()
 
-    await client.save({ rail: { modules: [{ id: 'logs', placement: 'hidden' }] } })
+    await client.save({ rail: { items: [{ id: 'logs', visible: false }] } })
 
     expect(calls[1]?.params).toEqual({
       sidebar: { width: 320 },
       activeTab: 'pane-7',
-      rail: { modules: [{ id: 'logs', placement: 'hidden' }] },
+      rail: { items: [{ id: 'logs', visible: false }] },
     })
   })
 
@@ -97,7 +97,7 @@ describe('UIStateClient', () => {
     // The backend clamps the width. A client that kept what it sent would
     // hold a number nobody will ever read back — the exact defect the
     // contracts directory exists to prevent.
-    const clamped = { sidebar: { width: 640 }, activeTab: '', rail: { modules: [] } }
+    const clamped = { sidebar: { width: 640 }, activeTab: '', rail: { items: [] } }
     const { dispatcher } = fakeDispatcher([clamped])
     const client = new UIStateClient(dispatcher)
 

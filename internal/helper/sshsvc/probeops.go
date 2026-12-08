@@ -345,22 +345,25 @@ func (s *Service) runProbeOn(ctx context.Context, lease *probeLease, command str
 	sess.Stdout = stdout
 	sess.Stderr = stderr
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- sess.Run(command) }()
-
 	var runErr error
+	runDone := make(chan struct{})
+	go func() {
+		runErr = sess.Run(command)
+		close(runDone)
+	}()
+
 	var capFired bool
 	select {
-	case runErr = <-errCh:
+	case <-runDone:
 	case <-capped:
 		// The capture bound fired: stop the remote rather than let it block for
 		// ever on a full channel buffer, then wait for Run to observe it.
 		capFired = true
 		_ = sess.Close()
-		runErr = <-errCh
+		<-runDone
 	case <-ctx.Done():
 		_ = sess.Close()
-		<-errCh // Run has observed the close; no goroutine outlives this op
+		<-runDone
 		return proto.ProbeExecResult{}, ctx.Err()
 	}
 

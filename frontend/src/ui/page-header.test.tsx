@@ -44,4 +44,15 @@ describe('PageHeader', () => {
     const { container } = subject()
     expect(container.querySelector('.ui-page__header')).not.toBeNull()
   })
+
+  it('renders the meta slot when provided', () => {
+    const { container } = subject({ meta: <span class="server-panel__host">host</span> })
+    expect(container.querySelector('.ui-page__header-meta')).not.toBeNull()
+    expect(container.querySelector('.ui-page__header-meta')!.textContent).toContain('host')
+  })
+
+  it('does not render the meta container when omitted', () => {
+    const { container } = subject()
+    expect(container.querySelector('.ui-page__header-meta')).toBeNull()
+  })
 })

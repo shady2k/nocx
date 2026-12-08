@@ -26,6 +26,7 @@ import type {
 } from './api-client'
 import type { SecretPickerSource } from '../ui/secret-picker'
 import type { InventoryEntry } from '../vault-client'
+import { API_PANE_TITLE } from './api-title'
 
 // ── Registered surface constants (B.7) ─────────────────────────────────────
 
@@ -36,7 +37,7 @@ export const SINGLETON_API: SingletonKey = 'nocx.api' as SingletonKey
  *  the point of the constant: the pane, its rail entry and the tab strip
  *  label are one word, spelled once (nocx-zccer). It was 'API', which names
  *  a protocol rather than what a person came here to do. */
-export const API_PANE_TITLE = 'API testing'
+export { API_PANE_TITLE } from './api-title'
 
 export class ApiContent extends SolidPaneContent {
   private readonly store: ApiStore

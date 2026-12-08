@@ -18,12 +18,31 @@ import { ServerPanelContent, serverPanelKey } from './server-panel'
 import type { ServerpanelBootstrap } from '../generated/serverpanel.bootstrap'
 
 describe('server panel identity', () => {
-  it('deduplicates a module only within the same server session', () => {
-    expect(serverPanelKey('session-1', 'services')).toBe(serverPanelKey('session-1', 'services'))
-    expect(serverPanelKey('session-1', 'services')).not.toBe(
-      serverPanelKey('session-2', 'services'),
+  it('deduplicates an SSH module only within the same server session', () => {
+    expect(serverPanelKey('ssh', 'session-1', 'services')).toBe(
+      serverPanelKey('ssh', 'session-1', 'services'),
     )
-    expect(serverPanelKey('session-1', 'services')).not.toBe(serverPanelKey('session-1', 'logs'))
+    expect(serverPanelKey('ssh', 'session-1', 'services')).not.toBe(
+      serverPanelKey('ssh', 'session-2', 'services'),
+    )
+    expect(serverPanelKey('ssh', 'session-1', 'services')).not.toBe(
+      serverPanelKey('ssh', 'session-1', 'logs'),
+    )
+  })
+
+  it('one local panel per machine, however many local terminals are open', () => {
+    // The local session id is what bootstrap and the way back use; it must
+    // not split the tab, or a second local terminal would open a second
+    // Services tab for the same machine.
+    expect(serverPanelKey('local', 'session-1', 'services')).toBe(
+      serverPanelKey('local', 'session-7', 'services'),
+    )
+    expect(serverPanelKey('local', 'session-1', 'services')).not.toBe(
+      serverPanelKey('local', 'session-1', 'logs'),
+    )
+    expect(serverPanelKey('local', 'session-1', 'services')).not.toBe(
+      serverPanelKey('ssh', 'session-1', 'services'),
+    )
   })
 })
 
@@ -45,6 +64,7 @@ function showPanel(bootstrap: () => Promise<ServerpanelBootstrap>): HTMLElement 
     'session-1',
     'host.example',
     'machine',
+    'ssh',
     'services',
     () => {},
     bootstrap,
@@ -72,9 +92,11 @@ describe('server panel frame', () => {
   })
 
   it.each([
-    ['davish not installed', 'davish not installed'],
+    // The sentence names the MODULE from the catalogue, never one of them
+    // (ALX-3238 §3): the same surface serves Docker and Logs by adding a row.
+    ['davish not installed', 'Services needs its panel runtime on this host'],
     ['helper required', 'The nocx helper is unavailable for this connection.'],
-    ['tool missing', 'Service manager unavailable on this host'],
+    ['tool missing', 'Services cannot read this host'],
   ])('says what is missing when the answer is %s', async (reason, sentence) => {
     const root = showPanel(() =>
       Promise.resolve({ sandbox: SANDBOX, reason: reason as ServerpanelBootstrap['reason'] }),
@@ -88,7 +110,7 @@ describe('server panel frame', () => {
   it('says the panel could not be opened when the bootstrap itself fails', async () => {
     const root = showPanel(() => Promise.reject(new Error('the helper went away')))
 
-    await vi.waitFor(() => expect(root.textContent).toContain('Could not open the server panel'))
+    await vi.waitFor(() => expect(root.textContent).toContain('Could not open the panel'))
 
     expect(frameOf(root)).toBeNull()
   })

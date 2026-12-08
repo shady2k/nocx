@@ -625,17 +625,17 @@ async function resetStand(): Promise<void> {
     //
     // Written as the whole document, because `uistate.set` takes the whole
     // renderer half (ADR-0048) — every field, whether or not this reset has an
-    // opinion about it. The rail's server group (nocx-zs789) is one of those
+    // opinion about it. The rail's top zone (nocx-y5jx1) is one of those
     // fields and it is REQUIRED: the decoder answers `rail is required` for a
     // document that leaves it out, and an omitted field here failed every spec
     // in the suite at its own reset rather than only the specs that arrange
-    // the rail. An empty module list IS the untouched default — every module
-    // of the catalogue sits in the Server list — which is the state a fresh
-    // profile starts in, and it is what one spec must leave for the next.
+    // the rail. An empty item list IS the untouched default — every catalogue
+    // element visible, in catalogue order — which is the state a fresh profile
+    // starts in, and it is what one spec must leave for the next.
     await wire.call('uistate.set', {
       sidebar: { width: 240 },
       activeTab: '',
-      rail: { modules: [] },
+      rail: { items: [] },
     })
     // AND THE NOTES LIBRARY, which is the third durable document a spec can
     // leave behind (nocx-9jcx7). A note outlives the renderer that wrote it —

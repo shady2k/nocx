@@ -148,7 +148,7 @@ func TestOldOpenFailureCannotSettleConcurrentNewOpen(t *testing.T) {
 	_, _ = h.openInto(ctx, wc, state, params, func(openResult) error { return nil })
 	before := len(sink.all())
 	close(helper.release)
-	<-done
+	<-done //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	if len(sink.all()) != before {
 		t.Fatal("older failure emitted a settlement for newer opening")
 	}

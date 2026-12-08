@@ -7,7 +7,7 @@ the filesystem seam and counts calls across publish paths.
 ## Current maximum
 
 - Maximum filesystem-seam calls per publish: **63**.
-- Maximum bytes written per publish: **94,147**.
+- Maximum bytes written per publish: **94,197**.
 - Measured worst path: replacement plus sweep, with the launch carrier absent.
 - Fault position used for the reported worst case: `remove#4`.
 
@@ -225,3 +225,17 @@ are unchanged: a marker renders the statement for one delivery and nothing for
 the other, so the pane a person sits in front of pays neither way. The worst
 path is still replacement plus sweep with the launch carrier absent, at fault
 `remove#4`.
+
+The 2026-12-08 measurement (nocx-zsh-nested-sudo-loses-stderr-qylu6) is **50
+bytes above** that 94,147-byte figure, at **94,197**, and keeps the **63**-call
+maximum. Both tiers moved: `nocx.bash` 42,021 -> 42,066 and `nocx.zsh` 34,551
+-> 34,556, the bundle's own files on this tree. The five bytes in `nocx.zsh` are
+its staged-descriptor close running inside a group,
+`{ exec {__nocx_boot_fd}<&-; } 2>/dev/null`, because a commandless `exec`'s own
+redirection belongs to the shell for good — the parent's stderr stayed on
+`/dev/null` after an integrated sudo returned, and every later command inherited
+it. The forty-five in `nocx.bash` are a close the bash tier never had:
+`eval "exec ${__nocx_boot_fd}<&-"` after the launch, so the parent's copy of the
+staged rcfile descriptor no longer survives the launch. Comments are stripped at
+publish, so neither number is a comment. The worst path is still replacement
+plus sweep with the launch carrier absent, at fault `remove#4`.

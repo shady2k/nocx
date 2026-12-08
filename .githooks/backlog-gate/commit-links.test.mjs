@@ -403,3 +403,26 @@ test('a pull request range needs both the event base and the head', () => {
   assert.equal(run.status, 2)
   assert.match(run.stderr, /--pull-request <base-sha> takes --head <head-sha>/)
 })
+
+// A TASK ID MAY CARRY A DESCRIPTIVE SLUG (nocx-zsh-nested-sudo-loses-stderr-qylu6
+// is a real bead of this tracker), and the pattern used to stop at the first
+// hyphen: the message linked `nocx-zsh`, no such task exists, and the commit
+// naming the task that DOES exist was refused — work that could not be committed
+// at all. The truncation is the dangerous half: where it names another task, the
+// commit links to the wrong one and nothing says so.
+test('a task id with a descriptive slug is linkable', () => {
+  const slug = { ...TASK, id: 'nocx-zsh-nested-sudo-loses-stderr-qylu6' }
+  writeFileSync(join(work, '.beads/issues.jsonl'), `${JSON.stringify(slug)}\n`)
+  const message = join(root, 'slug-message')
+  writeFileSync(message, `fix: the pane keeps its stderr (${slug.id})\n`)
+  const linked = links('--message', message)
+  assert.equal(linked.status, 0, linked.stdout + linked.stderr)
+  assert.match(linked.stdout, /0 link problem/)
+
+  // And the first segment is not an id of its own: naming it still finds no task.
+  writeFileSync(message, 'fix: the pane keeps its stderr (nocx-zsh)\n')
+  const truncated = links('--message', message)
+  assert.equal(truncated.status, 1, truncated.stdout + truncated.stderr)
+  assert.match(truncated.stdout, /nocx-zsh — task does not exist/)
+  git('checkout', '--', '.beads/issues.jsonl')
+})

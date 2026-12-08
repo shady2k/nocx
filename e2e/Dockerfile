@@ -42,7 +42,7 @@
 FROM mcr.microsoft.com/playwright:v1.61.1-noble
 
 # Go, pinned to go.mod. The suite compiles cmd/nocx-server and cmd/e2e-sshd.
-ARG GO_VERSION=1.26.5
+ARG GO_VERSION=1.27.4
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
@@ -54,7 +54,7 @@ RUN set -eux; \
     tar -C /usr/local -xzf /tmp/go.tgz; \
     rm /tmp/go.tgz
 ENV PATH="/usr/local/go/bin:/root/go/bin:${PATH}"
-ENV GOTOOLCHAIN=go1.26.5
+ENV GOTOOLCHAIN=go1.27.4
 ENV GOSUMDB=sum.golang.org
 ENV GOFLAGS=-p=1
 

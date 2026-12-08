@@ -337,7 +337,7 @@ func (u *updater) reconcileLocked(ctx context.Context) error {
 	}
 	switch {
 	case currentID.isZero() && !rec.OldBundleID.isZero():
-		return fmt.Errorf("reconcile: install bundle missing at %s — a transaction was in flight but the bundle is gone. Remove %s and consult the README rollback procedures.", rec.InstallPath, jp)
+		return fmt.Errorf("reconcile: install bundle missing at %s — a transaction was in flight but the bundle is gone; remove %s and consult the README rollback procedures", rec.InstallPath, jp)
 	case currentID.equal(rec.OldBundleID):
 		u.log.Info("reconcile: exchange did not happen, cleaning up",
 			"fromVersion", rec.FromVersion, "fromBuild", buildNumberOf(rec.FromBuild),
@@ -394,7 +394,7 @@ func (u *updater) reconcileLocked(ctx context.Context) error {
 		u.log.Info("reconcile: waiting for health confirmation", "attempt", rec.LaunchAttempts)
 		return nil
 	default:
-		return fmt.Errorf("reconcile: install bundle at %s has unexpected identity %v — the journal recorded old=%v new=%v. The bundle was replaced by hand or by another process. Remove %s and consult the README rollback procedures.", rec.InstallPath, currentID, rec.OldBundleID, rec.NewBundleID, jp)
+		return fmt.Errorf("reconcile: install bundle at %s has unexpected identity %v — the journal recorded old=%v new=%v; the bundle was replaced by hand or by another process, so remove %s and consult the README rollback procedures", rec.InstallPath, currentID, rec.OldBundleID, rec.NewBundleID, jp)
 	}
 }
 
@@ -560,7 +560,7 @@ func (u *updater) rollback(ctx context.Context, jp string, rec *journalRecord) e
 		return fmt.Errorf("rollback: stat swap bundle: %w", err)
 	}
 	if swapID.isZero() {
-		return fmt.Errorf("rollback: swap bundle missing at %s — cannot roll back automatically. Remove %s and follow the README manual rollback procedure.", swap, jp)
+		return fmt.Errorf("rollback: swap bundle missing at %s — cannot roll back automatically; remove %s and follow the README manual rollback procedure", swap, jp)
 	}
 
 	// Exchange back.

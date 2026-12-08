@@ -110,7 +110,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version-file: go.mod
           cache: true
 
       # THE PINNED ZIG, because `make helpers` cross-compiles all four helper
@@ -328,7 +328,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version-file: go.mod
           cache: true
 
       # The platform key and the hash lookup are one owner
@@ -512,7 +512,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version-file: go.mod
           cache: true
 
       - uses: actions/setup-node@v7
@@ -1191,7 +1191,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version-file: go.mod
           cache: true
 
       - uses: actions/setup-node@v7
@@ -1469,7 +1469,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version-file: go.mod
           cache: true
 
       - uses: actions/download-artifact@v8

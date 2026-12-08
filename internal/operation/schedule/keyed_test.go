@@ -274,7 +274,7 @@ func TestBulkheadPersonWaiterIsServedBeforeBackground(t *testing.T) {
 	l1.Release()
 	l2.Release()
 	// Let the background waiter finish so nothing leaks into the next test.
-	<-bgCh
+	<-bgCh //nolint:errcheck // the completion is the signal; there is no value to check
 }
 
 // A worker whose deadline expired keeps its permit until it really returns;

@@ -5,14 +5,17 @@ package session
 // when a span is absent from its bounded retained window.
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/emulator"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/sessionruntime"
+	"github.com/shady2k/nocx/internal/waittest"
 )
 
 // resentRows decodes every row frame a sink recorded into (fromRow, texts)
@@ -199,39 +202,27 @@ func TestNewReaderGetsTheOutputStartMarkWhenNoRowsNeedResending(t *testing.T) {
 // the package's ordinary full run.
 func TestReaderReplayStopsAtThePendingQueueHead(t *testing.T) {
 	hs, rt, first := rowsBridgeSession(t, 80, 24)
-	rowsFeed(t, rt, 0, 45)
-	first.waitFor(1, 0, 0)
-	if err := hs.confirmRows(first, "coord-1", 16); err != nil {
+	gate := blockFirstRows(t, first)
+	hs.mu.Lock()
+	hs.subs["coord-1"].sink = gate
+	hs.mu.Unlock()
+	rowsFeed(t, rt, 0, 43)
+	<-gate.entered
+	if err := hs.confirmRows(gate, "coord-1", 16); err != nil {
 		t.Fatalf("confirm the stored prefix: %v", err)
 	}
-	<-hs.requestRowsDrain()
+	// The real FIFO keeps the following two rows behind the blocked send
+	// until the replacement reader has attached and armed replay.
 
 	const queuedFrom = uint64(20)
-	queued := make([]emulator.Row, 0, 2)
-	hs.rowMu.Lock()
-	for _, span := range hs.resendWindow {
-		for i, row := range span.rows {
-			index := span.from + uint64(i) //nolint:gosec // slice index is non-negative
-			if index >= queuedFrom && index < queuedFrom+2 {
-				queued = append(queued, row)
-			}
-		}
-	}
-	em := rowEmission{from: queuedFrom, rows: queued}
-	em.bytes = emissionBytes(em)
-	if len(queued) != 2 || !hs.rowPool.charge(rowOwnerFIFO, em.bytes) {
-		hs.rowMu.Unlock()
-		t.Fatalf("could not queue two retained rows from %d", queuedFrom)
-	}
-	hs.rowQueue = append(hs.rowQueue, em)
-	hs.rowQueuedBytes += em.bytes
-	hs.rowMu.Unlock()
+	rowsFeed(t, rt, 43, 2)
 
 	hs.mu.Lock()
 	delete(hs.subs, "coord-1")
 	hs.mu.Unlock()
 	second := newRowsSink()
 	rowsAttachReader(t, hs, "22222222222222222222222222222222", second)
+	gate.release()
 
 	second.waitFor(1, 0, 0)
 	firstBatch := decodeResentRows(t, second.rowFrames())
@@ -364,6 +355,77 @@ func TestThePumpResendsRowsAnUnconfirmingReaderTook(t *testing.T) {
 	}
 }
 
+type disconnectDuringReplay struct{ *gatedRowsSink }
+
+func (s *disconnectDuringReplay) SendOutputRows(f proto.OutputRowsFrame) error {
+	if err := s.gatedRowsSink.SendOutputRows(f); err != nil {
+		return err
+	}
+	return io.ErrClosedPipe
+}
+
+func TestReplacementDuringFailedReplayGetsPrefixBeforeQueuedBoundaries(t *testing.T) {
+	hs, rt, first := rowsBridgeSession(t, 80, 24)
+	rowsFeed(t, rt, 0, 40)
+	first.waitFor(1, 0, 0)
+	end := rt.DepartedRowCount()
+	hs.mu.Lock()
+	delete(hs.subs, "coord-1")
+	hs.mu.Unlock()
+
+	const id = "33333333333333333333333333333333"
+	old := &disconnectDuringReplay{blockFirstRows(t, newRowsSink())}
+	rowsAttachReader(t, hs, id, old)
+	<-old.entered
+	// Both boundaries are still queued when the replacement binds. The
+	// old replay then fails: falling through to a live send in that turn
+	// would deliver the clear on the new connection ahead of its rows.
+	bridge := &rowBridge{hs}
+	bridge.ClearBoundary()
+	nonce := endNonce(0xab)
+	closing := []emulator.Row{textRow("closing screen")}
+	bridge.IntervalEnd(nonce, end, closing, false)
+	second := newRowsSink()
+	rowsAttachReader(t, hs, id, second)
+	old.release()
+	second.waitFor(1, 1, 1)
+	<-hs.requestRowsDrain()
+
+	second.mu.Lock()
+	defer second.mu.Unlock()
+	if got := strings.Join(second.events, ","); got != "rows,clear,end" {
+		t.Fatalf("replacement stream = %s, want the retained prefix then both original boundaries", got)
+	}
+	if !bytes.Equal(second.rows[0].Payload, first.rowFrames()[0].Payload) {
+		t.Fatal("replacement reader did not receive the original unconfirmed rows")
+	}
+	var doc proto.IntervalEndDoc
+	if err := json.Unmarshal(second.ends[0].Payload, &doc); err != nil {
+		t.Fatal(err)
+	}
+	wantClosing, err := sessionruntime.EncodeRows(closing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.EndRow != end || doc.Nonce != fmt.Sprintf("%x", nonce) || !bytes.Equal(doc.Closing, wantClosing) {
+		t.Fatalf("queued interval end lost its identity or closing screen: %s", second.ends[0].Payload)
+	}
+}
+
+// This connection takes replayed rows but loses the write carrying the end.
+type rejectReplayEndSink struct {
+	*rowsSink
+	rejected chan proto.IntervalEndFrame
+}
+
+func (s *rejectReplayEndSink) SendIntervalEnd(f proto.IntervalEndFrame) error {
+	select {
+	case s.rejected <- f:
+	default:
+	}
+	return io.ErrClosedPipe
+}
+
 // The acceptance's third criterion (nocx-zg3k3.5.3): a command whose end
 // marker arrived while the coordinator was away is closed when the
 // coordinator returns. The pump dropped the marker for want of a reader;
@@ -415,15 +477,34 @@ func TestThePumpResendsAnEndItDroppedForNoSubscriber(t *testing.T) {
 		t.Fatalf("the pump recorded %d dropped ends, want 1", recorded)
 	}
 
-	// It comes back.
+	// The first returning connection fails exactly at the retained end.
+	// Let its replay finish before detaching: an overlapping attach also
+	// preserves the replay snapshot and would mask a mistaken success.
+	failing := &rejectReplayEndSink{rowsSink: newRowsSink(), rejected: make(chan proto.IntervalEndFrame, 1)}
+	const failingID = "33333333333333333333333333333333"
+	rowsAttachReader(t, hs, failingID, failing)
+	rejected := <-failing.rejected
+	waittest.WaitFor(t, "the failed end to be owed again", func() bool {
+		hs.rowMu.Lock()
+		defer hs.rowMu.Unlock()
+		return hs.resendDue
+	})
+	if _, ok := hs.detach(failing, "att-"+failingID); !ok {
+		t.Fatal("failed replay reader did not detach")
+	}
+
 	sink2 := newRowsSink()
 	rowsAttachReader(t, hs, "22222222222222222222222222222222", sink2)
 
-	sink2.waitFor(1, 1, 0)
+	sink2.waitFor(1, 0, 0)
+	<-hs.requestRowsDrain()
 
 	ends := sink2.endFrames()
 	if len(ends) != 1 {
 		t.Fatalf("the pump sent %d end markers on return, want 1", len(ends))
+	}
+	if ends[0].EndRow != rejected.EndRow || !bytes.Equal(ends[0].Payload, rejected.Payload) {
+		t.Fatalf("retried end at %d: %s; rejected end at %d: %s", ends[0].EndRow, ends[0].Payload, rejected.EndRow, rejected.Payload)
 	}
 	// The boundary is the same boundary: nothing departed after it, so the
 	// runtime's own departure count is the end row the marker stopped at.
@@ -543,20 +624,11 @@ func TestThePumpCountsWhatItCannotProveBelowADroppedBoundary(t *testing.T) {
 // watermark alone does not prove that the helper ever retained that prefix.
 func TestAckLeapingOverMissingRetainedHeadReclaimsNothing(t *testing.T) {
 	hs, rt, sink := rowsBridgeSession(t, 80, 24)
+	// The runtime has departed rows, but the helper only retained row 5.
+	rt.SetRowStream(nil)
 	rowsFeed(t, rt, 0, 40)
+	(&rowBridge{hs: hs}).OutputRows(5, []emulator.Row{textRow("after-hole")}, 0)
 	sink.waitFor(1, 0, 0)
-	rows := []emulator.Row{textRow("after-hole")}
-	bytes := emissionBytes(rowEmission{rows: rows})
-	hs.rowMu.Lock()
-	// This is an intentionally sparse retained-window fixture. Charge it
-	// through the pool primitive, as the production enqueue path does, then
-	// verify the user-visible ack watermark and retained record stay put.
-	if !hs.rowPool.charge(rowOwnerResend, bytes) {
-		hs.rowMu.Unlock()
-		t.Fatal("could not charge test retained row")
-	}
-	hs.resendWindow = []retainedRowSpan{{from: 5, rows: rows, bytes: bytes}}
-	hs.rowMu.Unlock()
 	if err := hs.confirmRows(sink, "coord-1", 10); err != nil {
 		t.Fatalf("ack: %v", err)
 	}

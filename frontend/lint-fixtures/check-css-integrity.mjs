@@ -724,35 +724,134 @@ function findRailGeometryOutsideOwner(ast) {
   return hits
 }
 
+/** A slot of the rail: a kit `IconButton` addressed from inside the bar. */
+const isRailSlotSelector = (text) => /\bui-icon-button\b/.test(text) && RAIL_SELECTOR.test(text)
+
+/** A group of the rail: a class OF the rail (`.activity-bar-…`), never the
+ *  bar itself. A group is a column of slots, so it is recognised by the
+ *  declarations that make it one — not by a list of names that a new group
+ *  could simply miss (the review's major 4). */
+const isRailGroupSelector = (text) =>
+  /\.activity-bar-[\w-]+/.test(text) &&
+  !/\bui-icon-button\b/.test(text) &&
+  /\.activity-bar-/.test(text)
+
+/** The geometry a slot may declare, and the only values it may declare it
+ *  with. Anything else — including a LATER `width: 20px` after the correct
+ *  `width: 100%` — is a second answer to the slot's size, which is how the
+ *  button collapsed to a strip (nocx-zs789, nocx-e6kmg.2). */
+const RAIL_SLOT_ALLOWED = new Set([
+  'width: 100%',
+  'height: var(--activity-bar-width)',
+  'flex: none',
+  'position: relative',
+])
+const RAIL_SLOT_GEOMETRY = new Set([
+  'width',
+  'height',
+  'min-width',
+  'max-width',
+  'min-height',
+  'max-height',
+  'flex',
+  'flex-grow',
+  'flex-shrink',
+  'flex-basis',
+])
+
+/** Every rule of the owner that addresses the rail, with its declarations. */
+function railRulesOf(ast) {
+  const rules = []
+  css.walk(ast, {
+    visit: 'Rule',
+    enter(node) {
+      if (!node.prelude || node.prelude.type !== 'SelectorList') return
+      const decls = []
+      css.walk(node.block, {
+        visit: 'Declaration',
+        enter(d) {
+          decls.push({
+            property: d.property,
+            value: css.generate(d.value).replace(/\s+/g, ' ').trim(),
+          })
+        },
+      })
+      if (decls.length === 0) return
+      for (const selector of node.prelude.children) {
+        const text = css.generate(selector).trim()
+        if (!RAIL_SELECTOR.test(text)) continue
+        rules.push({ selector: text, decls, line: selector.loc?.start.line ?? 0 })
+      }
+    },
+  })
+  return rules
+}
+
 function checkRailContract(ast, ownerFile) {
   const misses = []
-  // Every declaration the owner makes on a selector addressing the entry.
-  const declared = new Map()
-  for (const { selector, rule } of railSelectorsOf(ast)) {
-    css.walk(rule.block, {
-      visit: 'Declaration',
-      enter(d) {
-        const value = css.generate(d.value).replace(/\s+/g, ' ').trim()
-        for (const entry of RAIL_CONTRACT) {
-          const key = entry.cls ? `.${entry.cls}` : entry.selector
-          if (!selector.includes(key)) continue
-          const list = declared.get(`${entry.cls ?? entry.selector}:${d.property}`) ?? []
-          list.push(`${d.property}: ${value}`)
-          declared.set(`${entry.cls ?? entry.selector}:${d.property}`, list)
-        }
-      },
-    })
+  const rules = railRulesOf(ast)
+
+  /** Every declaration the owner makes on a selector addressing `key`. */
+  const declaredFor = (key) => {
+    const out = []
+    for (const rule of rules) {
+      if (!rule.selector.includes(key)) continue
+      for (const d of rule.decls) out.push(`${d.property}: ${d.value}`)
+    }
+    return out
   }
+
+  // ── The floor: the containers and the slot itself ────────────────────
   for (const entry of RAIL_CONTRACT) {
     const name = entry.cls ? `.${entry.cls}` : entry.selector
+    const declared = entry.cls ? declaredFor(`.${entry.cls}`) : declaredFor('ui-icon-button')
     for (const want of entry.must) {
-      const [prop] = want.split(':')
-      const list = declared.get(`${entry.cls ?? entry.selector}:${prop}`) ?? []
-      if (!list.includes(want)) {
-        misses.push({ ownerFile, entry: name, want, have: list })
+      if (!declared.includes(want)) {
+        misses.push({
+          ownerFile,
+          entry: name,
+          detail: `must declare \`${want}\` — the rail's containers stretch and its slots are fixed squares on --activity-bar-width without flex compression (nocx-zs789, nocx-e6kmg.2)`,
+        })
       }
     }
   }
+
+  // ── Any NEW group obeys the same contract ────────────────────────────
+  // A group is a flex column of slots. Recognised by what it declares, not by
+  // its name, so `.activity-bar-something-new { display: flex;
+  // flex-direction: column }` cannot sit outside the contract the way the
+  // fixed table let it (review, major 4).
+  for (const rule of rules) {
+    if (!isRailGroupSelector(rule.selector)) continue
+    const has = (want) => rule.decls.some((d) => `${d.property}: ${d.value}` === want)
+    if (!has('display: flex') || !has('flex-direction: column')) continue
+    if (!has('align-self: stretch')) {
+      misses.push({
+        ownerFile,
+        entry: rule.selector,
+        detail: `is a group of the rail but does not \`align-self: stretch\` — a group that shrinks to its content collapses the slots inside it (nocx-zs789, nocx-e6kmg.2)`,
+      })
+    }
+  }
+
+  // ── A slot's size has ONE answer ─────────────────────────────────────
+  // Not "the right width exists" but "no other width is declared": a late
+  // `width: 20px` after a correct `width: 100%` passed the presence check and
+  // still collapsed the button.
+  for (const rule of rules) {
+    if (!isRailSlotSelector(rule.selector)) continue
+    for (const d of rule.decls) {
+      if (!RAIL_SLOT_GEOMETRY.has(d.property)) continue
+      const text = `${d.property}: ${d.value}`
+      if (RAIL_SLOT_ALLOWED.has(text)) continue
+      misses.push({
+        ownerFile,
+        entry: `${rule.selector} (line ${rule.line})`,
+        detail: `declares \`${text}\`, but a slot's size has ONE answer — \`width: 100%\`, \`height: var(--activity-bar-width)\` and \`flex: none\` are the whole contract, and a later override is still a second size (nocx-zs789, nocx-e6kmg.2)`,
+      })
+    }
+  }
+
   return misses
 }
 
@@ -897,7 +996,7 @@ export function checkCSSIntegrity({ entry, stylesDir, uiDir }) {
           rule: 'rail-container-stretch',
           file: rel(file),
           line: 0,
-          detail: `\`${miss.entry}\` does not ${miss.want} — the rail's containers stretch and its slots are fixed squares on --activity-bar-width without flex compression (nocx-zs789, nocx-e6kmg.2)`,
+          detail: `\`${miss.entry}\` ${miss.detail}`,
         })
       }
     } else {

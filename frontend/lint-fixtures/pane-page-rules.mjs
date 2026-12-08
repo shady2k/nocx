@@ -129,6 +129,16 @@ function isJsxRoot(node) {
   return ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node)
 }
 
+/** The literal truth of a `when`/test expression, when it has one. A guard
+ *  the source spells as `false` renders nothing — and a pane root that is
+ *  nothing is the empty branch the contract refuses (nocx-e6kmg.2). */
+function staticBoolean(node) {
+  if (!node) return null
+  if (node.kind === ts.SyntaxKind.TrueKeyword) return true
+  if (node.kind === ts.SyntaxKind.FalseKeyword) return false
+  return null
+}
+
 function isNothing(node) {
   if (!node) return true
   return (
@@ -271,7 +281,7 @@ function reachesPage(root, checker, stack, depth) {
  *  attribute list or a createComponent props object. Only the shapes control
  *  flow actually reads: fallback and children. */
 function propsOf(propsNode) {
-  const out = { fallback: [], children: [] }
+  const out = { fallback: [], children: [], when: null }
   if (!propsNode) return out
   if (ts.isJsxAttributes(propsNode)) {
     for (const attr of propsNode.properties) {
@@ -279,6 +289,7 @@ function propsOf(propsNode) {
       const value = attr.initializer ? unwrapTs(attr.initializer) : null
       if (attr.name.text === 'fallback' && value) out.fallback.push(value)
       if (attr.name.text === 'children' && value) out.children.push(value)
+      if (attr.name.text === 'when' && value) out.when = value
     }
   } else if (ts.isObjectLiteralExpression(propsNode)) {
     for (const prop of propsNode.properties) {
@@ -286,6 +297,7 @@ function propsOf(propsNode) {
       const value = unwrapTs(prop.initializer)
       if (prop.name.text === 'fallback' && value) out.fallback.push(value)
       if (prop.name.text === 'children' && value) out.children.push(value)
+      if (prop.name.text === 'when' && value) out.when = value
     }
   }
   return out
@@ -320,10 +332,18 @@ function checkTag(tagNode, elementNode, props, checker, stack, depth) {
         data: { name: 'Dynamic', at: atOf(elementNode) },
       }
     }
+    // `when` decides which branches can render at all. A statically FALSE
+    // guard with no fallback renders an empty page — the branch that used to
+    // pass silently because only the JSX children were collected
+    // (nocx-e6kmg.2 review, blocker 2).
+    const when = name === 'Show' && props ? staticBoolean(props.when) : null
     const branches = []
-    if (ts.isJsxElement(elementNode)) branches.push(...jsxChildrenOf(elementNode))
-    else if (props) branches.push(...props.children)
-    if (name === 'Show' && props) branches.push(...props.fallback)
+    if (ts.isJsxElement(elementNode)) {
+      if (when !== false) branches.push(...jsxChildrenOf(elementNode))
+    } else if (props && when !== false) {
+      branches.push(...props.children)
+    }
+    if ((name === 'Show' || props) && props) branches.push(...props.fallback)
     if (branches.length === 0) {
       return { messageId: 'emptyBranch', data: { at: atOf(elementNode) } }
     }
@@ -403,6 +423,18 @@ function checkTag(tagNode, elementNode, props, checker, stack, depth) {
   }
 }
 
+/** Whether an identifier names the `render` export of `solid-js/web` — the
+ *  one function that mounts a Solid root. A local, shadowing function is not
+ *  it, whatever it is called. */
+function isSolidWebRender(checker, node) {
+  const symbol = declaredSymbolOf(checker, node)
+  if (!symbol) return false
+  return (symbol.declarations ?? []).some((decl) => {
+    const file = resolve(decl.getSourceFile().fileName).replace(/\\/g, '/')
+    return /\/solid-js\/web\//.test(file) || /\/solid-js\/web\.(d\.ts|js|mjs)$/.test(file)
+  })
+}
+
 function classExtendsPaneContent(checker, classDecl) {
   if (!classDecl.name) return false
   const symbol = checker.getSymbolAtLocation(classDecl.name)
@@ -458,7 +490,7 @@ const PAGE_ROOT_MESSAGES = {
   noProgram:
     'lint run carries no TypeScript program — the pane-page contract cannot be checked without type information, so this is a failure, not a pass',
   noRenderRoot:
-    'renderContent() of a SolidPaneContent subclass must render through render(() => …) so the pane-page contract can be checked',
+    "renderContent() of a SolidPaneContent subclass must render through render from solid-js/web (a same-named local function is not the surface's root), so the pane-page contract can be checked{{at}}",
   noRenderContent:
     'a concrete SolidPaneContent subclass must implement renderContent() rendering Page from ui/page.tsx',
   rawRoot:
@@ -531,19 +563,34 @@ export const panePageRules = {
             return
           }
 
+          // `render` must BE the one from `solid-js/web`. A local function of
+          // the same name that ignores the factory and mounts something else
+          // was the bypass the gate could not see (nocx-e6kmg.2 review, major
+          // 3): the rule read the NAME, so it read the wrong root.
           const renderCalls = []
+          let foreignRender = null
           const walk = (n) => {
             if (
               ts.isCallExpression(n) &&
               ts.isIdentifier(n.expression) &&
               n.expression.text === 'render'
             ) {
-              renderCalls.push(n)
+              if (isSolidWebRender(checker, n.expression)) renderCalls.push(n)
+              else if (!foreignRender) foreignRender = n
               return
             }
             ts.forEachChild(n, walk)
           }
           walk(renderContent.body)
+
+          if (renderCalls.length === 0) {
+            context.report({
+              node,
+              messageId: 'noRenderRoot',
+              data: foreignRender ? { at: atOf(foreignRender) } : { at: atOf(renderContent) },
+            })
+            return
+          }
 
           if (renderCalls.length === 0) {
             context.report({ node, messageId: 'noRenderRoot' })

@@ -93,6 +93,8 @@ for want in \
   'pane-disabled.tsx","rule":"nocx/no-page-gate-disable","messageId":"gateDisabled' \
   'pane-child-header.tsx","rule":"nocx/no-self-made-header","messageId":"selfMadeHeader' \
   'pane-banner-role.tsx","rule":"nocx/no-self-made-header","messageId":"bannerRole' \
+  'pane-show-false.tsx","rule":"nocx/pane-page-root","messageId":"emptyBranch' \
+  'pane-shadowed-render.tsx","rule":"nocx/pane-page-root","messageId":"noRenderRoot' \
 ; do
   if ! echo "$page_gate_hits" | grep -qF "$want"; then
     echo "PANE-PAGE GATE FAILED — expected hit not produced: ${want}"
@@ -142,6 +144,23 @@ done
 media_hits=$(echo "$rail_bad_check" | grep -c '"rule":"rail-geometry-outside-owner"' || true)
 if [ "$media_hits" -lt 2 ]; then
   echo "RAIL GEOMETRY GATE FAILED — expected the @media override to be caught too, got ${media_hits} outside-owner hits"
+  exit 1
+fi
+
+# The CONTRACT applies to groups nobody enumerated: a new `.activity-bar-*`
+# flex column without its stretch must be reported, and so must a LATE slot
+# size that contradicts the correct one above it (review, major 4).
+if ! echo "$rail_bad_check" | grep -q 'activity-bar-newgroup'; then
+  echo "RAIL GEOMETRY GATE FAILED — a new rail group without align-self: stretch was not reported"
+  exit 1
+fi
+if ! echo "$rail_bad_check" | grep -q 'width: 20px'; then
+  echo "RAIL GEOMETRY GATE FAILED — a late slot width override was not reported"
+  exit 1
+fi
+stretch_hits=$(echo "$rail_bad_check" | grep -c '"rule":"rail-container-stretch"' || true)
+if [ "$stretch_hits" -lt 3 ]; then
+  echo "RAIL GEOMETRY GATE FAILED — expected 3 contract hits (server group, new group, late slot size), got ${stretch_hits}"
   exit 1
 fi
 

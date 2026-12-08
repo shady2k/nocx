@@ -27,3 +27,18 @@
   width: 100%;
   height: var(--activity-bar-width);
 }
+
+/* A NEW group, added after the contract was written. It is a column of slots
+   like every other group, and the fixed table knew nothing about it — the
+   review's major 4. The rule recognises a group by what it declares. */
+.activity-bar-newgroup {
+  display: flex;
+  flex-direction: column;
+}
+
+/* A LATE slot size IN THE OWNER: the correct `width: 100%` exists above, so a
+   presence check passes — and the button still collapses. A slot's size has
+   one answer (review, major 4). */
+.activity-bar .ui-icon-button {
+  width: 20px;
+}

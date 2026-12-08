@@ -729,6 +729,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connection.noAnswer': 'Нет ответа уже',
   'connection.waitingServer': 'Ждём сервер',
   'connection.attempt': 'попытка {n}',
+  'connection.reconnecting': 'Переподключаемся\u2026',
+  'connection.reconnectingTo': 'Переподключаемся к {host}\u2026',
   'connection.failed': 'Не удалось',
   'connection.failed.hostKeyChanged': 'ключ хоста изменился, вход с новым ключом заблокирован',
   'connection.failed.authRejected': 'сервер отклонил вход',

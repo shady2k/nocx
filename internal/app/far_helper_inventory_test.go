@@ -98,8 +98,8 @@ func dialThroughALane(t *testing.T, ctx context.Context, logger *slog.Logger, fa
 		lane.stop.Do(func() { _ = bridge.Close() })
 		_ = farConn.Close()
 		<-lane.pumpDone
-		<-localDone
-		<-farDone
+		<-localDone //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
+		<-farDone   //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	})
 
 	opener := &localHelperOpener{log: logger, farConnections: newFarHelperConnections()}

@@ -440,7 +440,7 @@ func dialHelper(t *testing.T, svc dialableService, gate *helperGate) *helperclie
 		_ = c.Close()
 		release()
 		_ = client.Close()
-		<-served
+		<-served //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	})
 	return c
 }
@@ -678,7 +678,7 @@ func (s *helperOpenStand) shutdownWhileHeldInAttach(attach *gateArm, openDone <-
 	s.assertNotLive(sid, "after shutdown")
 
 	select {
-	case <-openDone:
+	case <-openDone: //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	case <-time.After(30 * time.Second):
 		s.t.Fatal("the open did not end although Shutdown returned")
 	}
@@ -909,7 +909,7 @@ func TestAnUnacceptedReconnectKeepsTheShellItTookBack(t *testing.T) {
 				t.Fatalf("shutdown left %d spawned shells (%v), want the one the accepted open made", len(after), after)
 			}
 			select {
-			case <-done:
+			case <-done: //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 			case <-time.After(30 * time.Second):
 				t.Fatal("the reconnect did not end although Shutdown returned")
 			}

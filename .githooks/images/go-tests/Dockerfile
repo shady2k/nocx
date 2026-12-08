@@ -54,7 +54,7 @@ RUN mkdir -p /out \
  && cp -L /usr/local/bin/bash /usr/lib/libncursesw.so.6 /out/ \
  && cp -L /lib/ld-musl-*.so.1 /out/loader
 
-FROM golang:1.26-bookworm
+FROM golang:1.27-bookworm
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends dash zsh openssh-server libgtk-3-dev libwebkit2gtk-4.1-dev \

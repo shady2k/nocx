@@ -4000,7 +4000,7 @@ func (s *WSServer) handleSession(w http.ResponseWriter, r *http.Request) {
 	readErr := make(chan error, 1)
 	go s.readLoop(ctx, wconn, state, readErr)
 
-	<-readErr
+	<-readErr //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	// THE TEARDOWN IS DECLARED BEFORE IT ACTS (nocx-oalo1.6.16): an open that
 	// is still running may not install this socket as its session's subscriber
 	// once its teardown has begun, and this flag under the state lock is what

@@ -71,7 +71,7 @@ func main() {
 	// a fact nobody will ever read.
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
-	if err := run(logger); err != nil {
+	if err := run(); err != nil {
 		logger.Error("nocx-server stopped", "error", err)
 		// A second daemon refusing to start is the lock working, not a
 		// crash, and a launcher racing another window has to be able to
@@ -106,7 +106,7 @@ func writeBuildInfo() error {
 // run is the composition root: it constructs the real implementations and
 // wires them, so nothing below has to choose between a real one and a
 // double (AD-8).
-func run(logger *slog.Logger) error {
+func run() error {
 	paths, err := storage.NewAppPaths()
 	if err != nil {
 		return err
@@ -134,7 +134,7 @@ func run(logger *slog.Logger) error {
 	// taking its logger is what makes the two halves of this process one log.
 	// It cannot be taken earlier: the file lives in the profile directory the
 	// app resolves, and nothing above this line has anywhere to write.
-	logger = a.Slog()
+	logger := a.Slog()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

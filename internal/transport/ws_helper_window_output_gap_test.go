@@ -95,7 +95,7 @@ func inProcessOutputHelper(t *testing.T) *helperclient.Client {
 	}
 	t.Cleanup(func() {
 		_ = c.Close()
-		<-peerDone
+		<-peerDone //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	})
 	return c
 }

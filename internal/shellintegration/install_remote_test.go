@@ -380,9 +380,9 @@ func TestSFTPFSRename_WithoutPosixExtensionKeepsPriorActivation(t *testing.T) {
 // that can carry a script change to a host whose enabled agents did not move,
 // which is every host a person reconnects to. The cancelled launch's withdrawal
 // block travels in the published scripts and nowhere else, so with the version
-// left at 71 the reconnect answered `already-installed`, wrote nothing, and the
-// host kept a wrapper that enrols a cancelled launch and leaves the interval it
-// opened live.
+// left where it was the reconnect answered `already-installed`, wrote nothing,
+// and the host kept a wrapper that enrols a cancelled launch and leaves the
+// interval it opened live.
 //
 // The seed is the bundle the PREVIOUS build published: this build's scripts and
 // agent set under the old version token, which is what a host connected to
@@ -390,15 +390,20 @@ func TestSFTPFSRename_WithoutPosixExtensionKeepsPriorActivation(t *testing.T) {
 // token alone. The same seed is published twice first, so the test states the
 // trap it is about rather than assuming it.
 //
-// WHAT ARRIVES IS ASSERTED BY WHAT IT DOES, not by a word it shares with 71:
-// `agent_withdraw` is as old as the enrolment, so its presence on the host
-// proved nothing about this version — a host holding 71 would have passed. The
-// delivered file is therefore sourced in the real shell, an enrolment is
-// admitted and then cancelled, and the withdrawal of THAT interval is what is
-// required: delete the branch this version exists for and the wrapper falls
-// through to the agent, which is the other assertion here.
+// WHAT ARRIVES IS ASSERTED BY WHAT IT DOES, not by a word it shares with the
+// version the host held: `agent_withdraw` is as old as the enrolment, so its
+// presence on the host proved nothing about this version — a host holding the
+// previous one would have passed. The delivered file is therefore sourced in
+// the real shell, an enrolment is admitted and then cancelled, and the
+// withdrawal of THAT interval is what is required: delete the branch this
+// version exists for and the wrapper falls through to the agent, which is the
+// other assertion here.
+//
+// The seed has moved with every version since: it names 72 while this build
+// speaks 73, and the mechanism it proves — a host holding the previous
+// generation is rewired by the reconnect — is the one each bump needs.
 func TestEnsureInstalledRemote_UpgradesAHostHoldingThePreviousScriptVersion(t *testing.T) {
-	const previousVersion = "71"
+	const previousVersion = "72"
 	if version == previousVersion {
 		t.Fatalf("the script version is still %s: a host holding it publishes the same generation, the publisher answers already-installed and no script change can reach it — scripts.go says why the version has to move", previousVersion)
 	}

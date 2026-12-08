@@ -1778,6 +1778,17 @@ __nocx_nested_launch() {
                 env -u BASHOPTS su -l -c 'env -u BASH_ENV -u BASHOPTS bash --rcfile /dev/fd/'"$__nocx_boot_fd"' -i'
             fi
             __nocx_nested_rc=$?
+            # The child closed its own copy when it read the rcfile (the
+            # bootstrap's closing line); the parent's copy must not linger,
+            # or every nested launch on this pane keeps one descriptor of the
+            # free 4-9 range until there is none left and each later sudo
+            # runs conventionally with no integration in the child
+            # (nocx-zsh-nested-sudo-loses-stderr-qylu6 — the zsh tier has
+            # always closed it here). eval because the number is a variable
+            # and `exec <var><&-` needs the value, not the name; the redirect
+            # the close needs is not there, since a commandless exec's own
+            # redirection would belong to the shell for good.
+            eval "exec ${__nocx_boot_fd}<&-"
         else
             # Cannot stage (no free fd): run the command conventionally — the
             # child is a plain sudo/su session and the parent still

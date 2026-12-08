@@ -359,9 +359,23 @@ import (
 // removed per script, 108 bytes each. The local pane's bytes are unchanged,
 // which is what a marker that renders the same statement both ways buys. No
 // file is added, removed or written twice: the 63-call maximum is unchanged.
+//
+// 2026-12-08, eighteenth move (nocx-zsh-nested-sudo-loses-stderr-qylu6):
+// 94,147 -> 94,197, **+50**, and both scripts moved: `nocx.bash` 42,021 ->
+// 42,066 and `nocx.zsh` 34,551 -> 34,556 (the bundle's own files, measured on
+// this tree). The five bytes in zsh are its descriptor close running inside a
+// GROUP — `{ exec {__nocx_boot_fd}<&-; } 2>/dev/null` — because a commandless
+// exec's own redirection belongs to the shell for good, which is how the
+// parent's stderr stayed on /dev/null after an integrated sudo returned. The
+// forty-five in bash are the close the bash tier never had at all:
+// `eval "exec ${__nocx_boot_fd}<&-"` after the launch, so one pane's nested
+// launches no longer keep a descriptor of the free 4-9 range each until the
+// seventh cannot stage. Comments are stripped at publish and neither number is
+// a comment. No file is added, removed or written twice: the 63-call maximum is
+// unchanged.
 const (
 	measuredMaxPublishCalls = 63
-	measuredMaxPublishBytes = 94147
+	measuredMaxPublishBytes = 94197
 
 	// measuredMaxBoundedResidue is the same figure for the worst attempt
 	// that is still inside the residue bounds the design asks P3 to enforce

@@ -15,6 +15,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ServerPanelContent, serverPanelKey } from './server-panel'
+import type { PaneHost } from '../pane-content'
 import type { ServerpanelBootstrap } from '../generated/serverpanel.bootstrap'
 import type { ServerpanelInstall } from '../generated/serverpanel.install'
 
@@ -57,7 +58,49 @@ afterEach(() => {
   document.body.textContent = ''
 })
 
-/** Mount one panel the way the pane does: a host element, then renderContent. */
+/** The tab's host as the pane hands it to a content: the four things a panel
+ *  may ask of the tab it lives in. Only `requestClose` is used here — the one
+ *  a person reaches by pressing «Close tab». */
+function fakeHost(): PaneHost & { closed: number } {
+  const host = {
+    closed: 0,
+    setTitle: () => {},
+    requestAttention: () => {},
+    contentSettled: () => {},
+    requestClose: () => {
+      host.closed += 1
+    },
+  }
+  return host
+}
+
+/** The surface as it is in the product: mounted into a tab, so `mount` sees
+ *  the host and `dispose` is the tab closing. */
+async function mountPanel(
+  bootstrap: () => Promise<ServerpanelBootstrap>,
+  install?: (signal: AbortSignal) => Promise<ServerpanelInstall>,
+): Promise<{ root: HTMLElement; host: ReturnType<typeof fakeHost>; dispose: () => void }> {
+  const target = document.createElement('div')
+  document.body.append(target)
+  const panel = new ServerPanelContent(
+    'session-1',
+    'host.example',
+    'machine',
+    'ssh',
+    'services',
+    () => {},
+    bootstrap,
+    install,
+  )
+  const host = fakeHost()
+  await panel.mount(target, host, new AbortController().signal)
+  const root = target.querySelector('.surface-host') as HTMLElement
+  mounted.push(() => panel.dispose())
+  return { root, host, dispose: () => panel.dispose() }
+}
+
+/** The same surface without a tab: `renderContent` alone, for the questions
+ *  that are about what is drawn rather than about the tab's lifecycle. */
 function showPanel(
   bootstrap: () => Promise<ServerpanelBootstrap>,
   install?: (signal: AbortSignal) => Promise<ServerpanelInstall>,
@@ -212,17 +255,178 @@ describe('server panel component install', () => {
     expect(frameOf(root)).toBeNull()
   })
 
-  it('names the refusal and says the terminal is unaffected when the download fails', async () => {
+  // EVERY reason the contract can give, each with its own sentence: the
+  // panel calls the backend's closed union a next step, so a reason that
+  // fell through to the generic sentence would tell a person to check their
+  // connection when the answer was «wait» or «this build cannot».
+  it.each([
+    ['no delivery channel', 'no delivery channel for the panel component'],
+    ['install already running', 'A download is already running'],
+    ['download unavailable', 'Check your connection'],
+    ['component refused', 'signature, compatibility or SHA-256'],
+  ] as const)(
+    'names the refusal when the download is refused with %s',
+    async (reason, sentence) => {
+      const root = showPanel(
+        () => Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
+        () => Promise.resolve({ status: 'refused', reason }),
+      )
+
+      await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
+      clickButton(root, 'Download and open')
+
+      await vi.waitFor(() => expect(root.textContent).toContain(sentence))
+      expect(root.textContent).toContain('Nothing was started and your terminal is unaffected.')
+      expect(frameOf(root)).toBeNull()
+    },
+  )
+
+  it('asks again from the refusal, and the second answer can be the install', async () => {
+    let attempts = 0
     const root = showPanel(
+      () => Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
+      () => {
+        attempts += 1
+        return Promise.resolve(
+          attempts === 1
+            ? { status: 'refused', reason: 'download unavailable' }
+            : { status: 'installed', version: '1.2.3' },
+        )
+      },
+    )
+
+    await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
+    clickButton(root, 'Download and open')
+    await vi.waitFor(() => expect(root.textContent).toContain('Check your connection'))
+
+    clickButton(root, 'Retry')
+
+    // Retry is the same request as the offer's: it asks for the download
+    // again, and this time the answer is the installed copy. A Retry that only
+    // redrew the card would leave the person with no way forward at all.
+    await vi.waitFor(() => expect(attempts).toBe(2))
+    expect(root.textContent).not.toContain('Check your connection')
+  })
+
+  it('closes the TAB when Close tab is pressed, not merely the view', async () => {
+    const { root, host } = await mountPanel(
       () => Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
       () => Promise.resolve({ status: 'refused', reason: 'component refused' }),
     )
 
     await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
     clickButton(root, 'Download and open')
+    await vi.waitFor(() => expect(root.textContent).toContain('Close tab'))
 
-    await vi.waitFor(() => expect(root.textContent).toContain('signature'))
-    expect(root.textContent).toContain('Nothing was started and your terminal is unaffected.')
-    expect(frameOf(root)).toBeNull()
+    clickButton(root, 'Close tab')
+
+    // The button says what it does. `returnToTerminal` would leave the tab in
+    // the strip and, when the terminal it came from is already closed, do
+    // nothing at all — the host's own requestClose is the path the pane owns.
+    expect(host.closed).toBe(1)
+  })
+
+  it('aborts the download when the tab closes under it', async () => {
+    let signal: AbortSignal | undefined
+    const { root, dispose } = await mountPanel(
+      () => Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
+      (requestSignal) => {
+        signal = requestSignal
+        return new Promise<ServerpanelInstall>(() => {})
+      },
+    )
+
+    await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
+    clickButton(root, 'Download and open')
+    await vi.waitFor(() =>
+      expect(root.textContent).toContain('Installing the Server Panel component…'),
+    )
+
+    dispose()
+
+    // The install's context is the tab's. A download that outlived its tab
+    // would hold the one-install barrier and answer the next person
+    // «install already running» for a panel nobody opened.
+    expect(signal?.aborted).toBe(true)
+  })
+
+  it('ignores the late answer of a cancelled attempt, so a live download keeps its Cancel', async () => {
+    const signals: AbortSignal[] = []
+    let rejectFirst: ((why: Error) => void) | undefined
+    const { root } = await mountPanel(
+      () => Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
+      (requestSignal) => {
+        signals.push(requestSignal)
+        if (signals.length === 1) {
+          // Attempt 1 settles only AFTER it was cancelled — the race a real
+          // abort loses when the answer is already in the socket.
+          return new Promise<ServerpanelInstall>((_, reject) => {
+            rejectFirst = reject
+          })
+        }
+        return new Promise<ServerpanelInstall>(() => {})
+      },
+    )
+
+    await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
+    clickButton(root, 'Download and open')
+    await vi.waitFor(() =>
+      expect(root.textContent).toContain('Installing the Server Panel component…'),
+    )
+
+    clickButton(root, 'Cancel')
+    await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
+    clickButton(root, 'Download and open')
+    await vi.waitFor(() =>
+      expect(root.textContent).toContain('Installing the Server Panel component…'),
+    )
+
+    // Attempt 1's rejection lands while attempt 2 is in flight. If it were
+    // allowed to write the state, the spinner would fall back to the offer and
+    // the Cancel of the LIVE download would disappear with it. The flush is a
+    // macrotask, not one microtask: the rejection handler, Solid's own effect
+    // queue and the DOM write are three hops, and a single `await` reads the
+    // screen before the write it is asking about.
+    rejectFirst?.(new Error('aborted'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(root.textContent).toContain('Installing the Server Panel component…')
+    expect(root.textContent).not.toContain('Install Server Panel component')
+    expect(signals).toHaveLength(2)
+  })
+})
+
+describe('the way back to the terminal', () => {
+  // ONE NODE, ONE OWNER. Solid's JSX builds a real DOM node, so a button
+  // handed to two slots is a button that MOVES: the body's card would take it
+  // out of the Page header, and a refusal would leave the header's action
+  // slot empty. Every refusal state is checked, because the card that used to
+  // borrow it was drawn for exactly three of them.
+  it.each([
+    ['helper required', 'reason' as const],
+    ['tool missing', 'reason' as const],
+    ['bootstrap failed', 'failure' as const],
+  ])('keeps the Terminal button in the Page header for %s', async (_name, kind) => {
+    const root = showPanel(() =>
+      kind === 'failure'
+        ? Promise.reject(new Error('the helper went away'))
+        : Promise.resolve({
+            sandbox: SANDBOX,
+            reason: _name as ServerpanelBootstrap['reason'],
+          }),
+    )
+
+    // Wait for the CARD, not for the header: the header's action is on screen
+    // before the answer arrives, so a header-only wait would assert about a
+    // body that had not been drawn yet — the shape of a test that passes on
+    // the defect it was written for.
+    await vi.waitFor(() => expect(root.querySelector('.ui-status-card')).not.toBeNull())
+
+    const header = root.querySelector('.ui-page__header-actions')
+    const terminals = Array.from(root.querySelectorAll('button')).filter((button) =>
+      (button.textContent ?? '').includes('Terminal'),
+    )
+    expect(terminals).toHaveLength(1)
+    expect(header?.contains(terminals[0])).toBe(true)
+    expect(root.querySelector('.ui-status-card__action')).toBeNull()
   })
 })

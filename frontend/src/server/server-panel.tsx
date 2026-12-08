@@ -34,7 +34,7 @@
  * its key names, so the DOM carries both halves.
  */
 
-import { createResource, createSignal, Show } from 'solid-js'
+import { createResource, createSignal, onCleanup, Show } from 'solid-js'
 import { render } from 'solid-js/web'
 import { SolidPaneContent } from '../solid-pane-content'
 import { ActionGroup } from '../ui/action-group'
@@ -45,7 +45,7 @@ import { Page } from '../ui/page'
 import { Spinner } from '../ui/spinner'
 import { StatusCard } from '../ui/status-card'
 import { t } from '../i18n/locale-model'
-import type { SingletonKey, SurfaceType } from '../pane-content'
+import type { PaneHost, SingletonKey, SurfaceType } from '../pane-content'
 import type { ServerpanelBootstrap } from '../generated/serverpanel.bootstrap'
 import type { ServerpanelInstall } from '../generated/serverpanel.install'
 import { serverModuleById } from './modules'
@@ -83,8 +83,12 @@ type InstallState =
 
 /** The two refusals whose answer is a download: nothing installed, and an
  *  installed copy that no longer matches its signature. Any other reason is
- *  about the session or the host, and a download would not help. */
-const INSTALL_OFFERED_FOR: ReadonlySet<string> = new Set([
+ *  about the session or the host, and a download would not help.
+ *
+ *  Narrowed to the wire's own union rather than `string`: a typo in this set
+ *  would silently turn the offer into a sentence about the helper, and `tsc`
+ *  is the cheapest place to be told. */
+const INSTALL_OFFERED_FOR: ReadonlySet<NonNullable<ServerpanelBootstrap['reason']>> = new Set([
   'davish not installed',
   'davish failed verification',
 ])
@@ -117,6 +121,17 @@ export class ServerPanelContent extends SolidPaneContent {
     return this.moduleId
   }
 
+  /** The tab's own host, captured at mount and used for exactly one thing:
+   *  «Close tab» on a failed install, which is a person asking for THIS tab to
+   *  go away. The content never holds the pane's id — `requestClose()` is the
+   *  host's own way of closing, and the same path the terminal's exit uses. */
+  private paneHost: PaneHost | null = null
+
+  mount(target: HTMLElement, host: PaneHost, signal: AbortSignal): Promise<void> {
+    this.paneHost = host
+    return super.mount(target, host, signal)
+  }
+
   renderContent(root: HTMLElement): () => void {
     return render(() => {
       const [result, { refetch }] = createResource(() => this.bootstrap().catch(() => null))
@@ -133,8 +148,16 @@ export class ServerPanelContent extends SolidPaneContent {
         attempt = new AbortController()
         const controller = attempt
         setInstallState({ kind: 'installing' })
+        // WHO ASKED IS PART OF THE ANSWER. A cancelled attempt settles late —
+        // an abort races a resolution that is already in the socket — and an
+        // unguarded handler would let it rewrite the state of the attempt that
+        // replaced it: the spinner would fall back to the offer while a live
+        // download runs, taking the only Cancel with it. So every handler
+        // first asks whether it is still the attempt the panel is waiting on.
+        const current = () => controller === attempt
         this.install(controller.signal)
           .then((answer) => {
+            if (!current()) return
             if (answer.status === 'installed') {
               setInstallState({ kind: 'offer' })
               // ASK AGAIN: the launcher resolves the executable at every
@@ -146,6 +169,7 @@ export class ServerPanelContent extends SolidPaneContent {
             setInstallState({ kind: 'failed', reason: answer.reason })
           })
           .catch(() => {
+            if (!current()) return
             if (controller.signal.aborted) {
               setInstallState({ kind: 'offer' })
               return
@@ -159,6 +183,17 @@ export class ServerPanelContent extends SolidPaneContent {
         attempt = undefined
         setInstallState({ kind: 'offer' })
       }
+
+      /** The tab is going away — closed, or the session it was bound to
+       *  ended. The install's context IS this tab's, so it stops here: a
+       *  download nobody is waiting for would hold the one-install barrier and
+       *  hand the next person `install already running` for a panel they never
+       *  asked to keep. `renderContent` returns the disposer of the Solid
+       *  root, so `onCleanup` is where the tab's own teardown is heard. */
+      onCleanup(() => {
+        attempt?.abort()
+        attempt = undefined
+      })
 
       // The discriminant is a closed union from the contract, never a sentence:
       // the panel asks the backend which of four states it reached and never
@@ -199,7 +234,10 @@ export class ServerPanelContent extends SolidPaneContent {
       // row. The reason codes stay the wire's; only the words are ours.
       const failed = () => result() === null
       const reason = () => result()?.reason
-      const installOffered = () => INSTALL_OFFERED_FOR.has(reason() ?? '')
+      const installOffered = () => {
+        const code = reason()
+        return code !== undefined && INSTALL_OFFERED_FOR.has(code)
+      }
       /** The state the DOM names. While the offer stands it stays the wire's
        *  reason — that is what this panel was answered — and the install's own
        *  states take over once a person asks for the download. */
@@ -219,6 +257,12 @@ export class ServerPanelContent extends SolidPaneContent {
           'serverPanel.toolMissingHint',
           'This host has no service manager the panel can read, so there is nothing to show yet.',
         )
+      // ONE NODE, ONE OWNER. Solid's JSX builds a real DOM node, so a `<Button>`
+      // created here and handed to two slots is a button that MOVES: whatever
+      // slot inserts it last takes it out of the other, silently. The Page's
+      // `actions` is therefore the only place it is used — a refusal names its
+      // reason in the body, and the way back is the header's, as it is in every
+      // other state of this surface.
       const backAction = (
         <Button variant="ghost" size="sm" onClick={this.returnToTerminal}>
           {t('serverPanel.terminal', 'Terminal')}
@@ -282,7 +326,7 @@ export class ServerPanelContent extends SolidPaneContent {
               <Button variant="primary" size="sm" onClick={startInstall}>
                 {t('serverPanel.install.retry', 'Retry')}
               </Button>
-              <Button variant="ghost" size="sm" onClick={this.returnToTerminal}>
+              <Button variant="ghost" size="sm" onClick={() => this.paneHost?.requestClose()}>
                 {t('serverPanel.action.closeTab', 'Close tab')}
               </Button>
             </ActionGroup>
@@ -308,7 +352,6 @@ export class ServerPanelContent extends SolidPaneContent {
                   'Nothing is broken in this tab — the panel needs its helper on the host before it can open.',
                 )
           }
-          action={backAction}
         />
       )
 

@@ -29,10 +29,14 @@ func TestServerpanelBootstrap_DTOConformsToContract(t *testing.T) {
 			URL:     "http://127.0.0.1:52341/" + strings.Repeat("a", 64) + "/",
 			Sandbox: serverpanel.Sandbox,
 		},
-		// The shape of today: no URL, and the reason instead.
+		// Both installed-incompatible and missing children refuse without a URL.
 		"a reason instead of a URL": {
 			Sandbox: serverpanel.Sandbox,
 			Reason:  serverpanel.ReasonDavishNotInstalled,
+		},
+		"incompatible davish": {
+			Sandbox: serverpanel.Sandbox,
+			Reason:  serverpanel.ReasonDavishIncompatible,
 		},
 	}
 	for name, info := range cases {
@@ -68,6 +72,30 @@ func TestServerpanelBootstrap_OverTheWireConformsToContract(t *testing.T) {
 	}
 	if got.URL != "" || got.Reason != serverpanel.ReasonDavishNotInstalled {
 		t.Fatalf("answered (%q, %q), want the reason %q and no URL", got.URL, got.Reason, serverpanel.ReasonDavishNotInstalled)
+	}
+}
+
+func TestServerpanelBootstrap_IncompatibleOverTheWireConformsToContract(t *testing.T) {
+	source := &recordingPanelSource{reason: serverpanel.ReasonDavishIncompatible}
+	_, logger := logtest.New(t)
+	ws := NewWSServer(logger, newRegWithStub(logger), WithServerPanelSource(source))
+	if err := ws.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.Stop(context.Background()) })
+	conn := connectWS(t, ws)
+	sessionID := openPortsPane(t, conn, "0190d3a0-1c2b-7def-8abc-0123456789ab")
+	reply := snippetCall(t, conn, "serverpanel.bootstrap", map[string]any{"sessionId": sessionID, "module": "services"}, 2)
+	if reply.Error != nil {
+		t.Fatalf("serverpanel.bootstrap: %+v", reply.Error)
+	}
+	validateJSON(t, loadSchema(t, "serverpanel.bootstrap.schema.json"), reply.Result, "incompatible serverpanel.bootstrap result")
+	var info serverPanelInfo
+	if err := json.Unmarshal(reply.Result, &info); err != nil {
+		t.Fatal(err)
+	}
+	if info.URL != "" || info.Reason != serverpanel.ReasonDavishIncompatible {
+		t.Fatalf("got %+v, want an incompatible reason without URL", info)
 	}
 }
 
@@ -204,18 +232,21 @@ func TestServerpanelClose_OverTheWireConformsToContract(t *testing.T) {
 // recordingPanelSource stands in for the launcher and keeps the one fact the
 // launcher cannot be asked afterwards: the context it was handed.
 //
-// It answers a URL rather than a reason because the refusal path never reaches
-// the bootstrap call — the point of this stand is the call itself.
+// Its default answer is a valid frame so callers can observe its lifetime.
 type recordingPanelSource struct {
 	mu     sync.Mutex
 	ctx    context.Context
 	closed chan string
+	reason string
 }
 
 func (s *recordingPanelSource) Bootstrap(ctx context.Context, _ serverpanel.Request) (string, string, error) {
 	s.mu.Lock()
 	s.ctx = ctx
 	s.mu.Unlock()
+	if s.reason != "" {
+		return "", s.reason, nil
+	}
 	return "http://127.0.0.1:52341/" + strings.Repeat("a", 64) + "/", "", nil
 }
 

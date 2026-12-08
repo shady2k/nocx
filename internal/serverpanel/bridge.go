@@ -24,10 +24,12 @@ const (
 	bridgeHandshakeBound = 10 * time.Second
 )
 
+var errBridgeVersion = errors.New("serverpanel: incompatible davish panel protocol")
+
 type helloRequest struct {
-	Op      string `json:"op"`
-	Version string `json:"version"`
-	Token   string `json:"token"`
+	Op      string          `json:"op"`
+	Version json.RawMessage `json:"version"`
+	Token   string          `json:"token"`
 }
 
 type helloReply struct {
@@ -54,7 +56,7 @@ type listError struct {
 
 // serveBridge accepts one authenticated child. Reading the socket while a
 // command runs lets a departing child cancel the work immediately.
-func (l *Launcher) serveBridge(ctx context.Context, f *frame, ready chan<- bool) {
+func (l *Launcher) serveBridge(ctx context.Context, f *frame, ready chan<- error) {
 	defer close(ready)
 	stopAccept := context.AfterFunc(ctx, func() { _ = f.socket.Close() })
 	conn, err := f.socket.Accept()
@@ -74,10 +76,11 @@ func (l *Launcher) serveBridge(ctx context.Context, f *frame, ready chan<- bool)
 	scan.Buffer(make([]byte, 4096), bridgeFrameCap)
 	scan.Split(bridgeLine)
 	writer := bufio.NewWriter(conn)
-	if err := authenticateBridge(conn, scan, writer, f); err != nil {
+	err = authenticateBridge(conn, scan, writer, f)
+	ready <- err
+	if err != nil {
 		return
 	}
-	ready <- true
 
 	requests := make(chan listRequest, 1)
 	go readRequests(ctx, cancel, scan, requests)
@@ -102,8 +105,20 @@ func authenticateBridge(conn net.Conn, scan *bufio.Scanner, writer *bufio.Writer
 	_ = conn.SetDeadline(time.Now().Add(bridgeHandshakeBound))
 	var hello helloRequest
 	if !scan.Scan() || !decodeFrame(scan.Bytes(), &hello, "op", "version", "token") ||
-		hello.Op != bridgeOpHello || hello.Version != bridgeVersion || !f.consumeToken(hello.Token) {
+		hello.Op != bridgeOpHello || !f.consumeToken(hello.Token) {
 		return errors.New("serverpanel: the child did not authenticate with davish-panel-v3")
+	}
+	// A v2 child used a number. Recognize its version only to report the
+	// incompatibility. Malformed hellos still fail authentication.
+	var version string
+	if err := json.Unmarshal(hello.Version, &version); err != nil {
+		if bytes.Equal(hello.Version, []byte("2")) {
+			return errBridgeVersion
+		}
+		return err
+	}
+	if version != bridgeVersion {
+		return errBridgeVersion
 	}
 	if err := writeFrame(writer, helloReply{Op: bridgeOpHello, Version: bridgeVersion}); err != nil {
 		return err

@@ -107,6 +107,17 @@ describe('server panel frame', () => {
     expect(frameOf(root)).toBeNull()
   })
 
+  it('explains that an installed davish needs a compatible version', async () => {
+    const root = showPanel(() =>
+      Promise.resolve({ sandbox: SANDBOX, reason: 'davish incompatible' }),
+    )
+
+    await vi.waitFor(() => expect(root.textContent).toContain('Incompatible davish version'))
+
+    expect(root.textContent).not.toContain('The install is offered')
+    expect(frameOf(root)).toBeNull()
+  })
+
   it('says the panel could not be opened when the bootstrap itself fails', async () => {
     const root = showPanel(() => Promise.reject(new Error('the helper went away')))
 

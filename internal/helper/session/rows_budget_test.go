@@ -11,12 +11,10 @@ package session
 // margin forever. Here the budget holds the pump's OWN window: the real
 // ghostty port at 120x40 and the real runtime take the feed in (the
 // production ingest half, outside the window), the session's own rowBridge
-// queues every batch, and the sink's first send parks the pump until the
-// window opens — so the measured region is exactly the shipped
-// serveRows → deliverRowEmission work: the rowsPerFrame split, EncodeRows,
-// the rows-document marshal and the subscriber fan-out, per MiB of output
-// fed. Only the socket is absent: the sink counts what a wire writer would
-// write, and writes nothing.
+// queues every batch before either the packer or sender starts. The measured
+// region includes selection, preparation of wire frames, and subscriber
+// fan-out, per MiB fed. Only the socket is absent: the sink counts the bytes
+// a wire writer would write.
 //
 // The feed is fixed: about one MiB of numbered, styled, full-width lines at
 // 120x40 — the same shape internal/transport's bounds test floods with, one
@@ -76,29 +74,14 @@ var budgetFeed = sync.OnceValue(func() []byte {
 // sink (internal/helper/host) writes the payload's bytes to the wire and
 // decodes nothing, so this one counts frames and payload bytes and decodes
 // nothing either — a decode here would charge the measured path a cost
-// production never pays. Its first rows send PARKS until the test opens the
-// gate, which is what holds the whole feed's pump work inside the measured
-// window: while the sink is parked the pump cannot drain, so everything the
-// feed produced waits in the bridge's queue.
+// production never pays.
 type budgetSink struct {
-	gate         chan struct{}
-	gateOnce     sync.Once
 	mu           sync.Mutex
 	frames       int
 	payloadBytes int64
 	// incomplete counts the bridge's own overflow markers: anything above
 	// zero means the stand lost rows and measured a truncated stream.
 	incomplete int
-}
-
-func newBudgetSink() *budgetSink {
-	return &budgetSink{gate: make(chan struct{})}
-}
-
-// openGate releases the parked pump. Idempotent, so the warm-up and the
-// teardown can call it unconditionally.
-func (s *budgetSink) openGate() {
-	s.gateOnce.Do(func() { close(s.gate) })
 }
 
 func (s *budgetSink) SendSessionData(proto.SessionFrame) error   { return nil }
@@ -109,7 +92,6 @@ func (s *budgetSink) SendScreenFrame(proto.ScreenDataFrame) error {
 }
 
 func (s *budgetSink) SendOutputRows(f proto.OutputRowsFrame) error {
-	<-s.gate
 	s.mu.Lock()
 	s.frames++
 	s.payloadBytes += int64(len(f.Payload)) //nolint:gosec // len is never negative
@@ -140,12 +122,9 @@ var budgetRawID = func() (raw [16]byte) {
 
 // buildBudgetPumpSession builds the production chain over a fresh emulator:
 // the real ghostty port at 120x40, the real runtime over it, and the
-// session's own rowBridge bound as its row stream, with the pump running and
-// one bound subscriber whose sink is the parked counting double. The row
-// buffer is far larger than the whole feed's row content, so the stand never
-// measures the bridge's overflow path — the person's setting bounds
-// production, not this test. The returned stop ends the pump, opens the
-// sink's gate and closes the emulator.
+// session's own rowBridge bound as its row stream. Reserve the packer, but
+// start neither worker until the measured window opens: blocking a socket
+// write no longer blocks preparation. The pool fits the whole raw feed.
 func buildBudgetPumpSession(logger *slog.Logger) (*hostSession, *sessionruntime.Session, *budgetSink, func(), error) {
 	proc := newRawReaderFakeProcess()
 	rt, screen, err := newSessionRuntime(defaultScreen, proc, "00000000000000000000000000000000", 120, 40, 0, 0)
@@ -167,12 +146,11 @@ func buildBudgetPumpSession(logger *slog.Logger) (*hostSession, *sessionruntime.
 		rowBufferBytes: 128 << 20,
 		rowsDone:       make(chan struct{}),
 	}
-	sink := newBudgetSink()
+	hs.packing.running = true
+	sink := &budgetSink{}
 	hs.subs["coord-1"] = &subscriber{id: "coord-1", raw: budgetRawID, sink: sink}
 	rt.SetRowStream(&rowBridge{hs: hs})
-	go hs.serveRows()
 	stop := func() {
-		sink.openGate()
 		close(hs.rowsDone)
 		screen.Close()
 	}
@@ -180,9 +158,8 @@ func buildBudgetPumpSession(logger *slog.Logger) (*hostSession, *sessionruntime.
 }
 
 // feedBudgetPump feeds the whole fixed feed through the runtime the way the
-// carrier hands bytes: chunks of at most MaxIngestBytes. The sink's parked
-// first send holds the pump off while this runs, so the feed's whole pump
-// work waits in the bridge's queue when it returns.
+// carrier hands bytes: chunks of at most MaxIngestBytes. Both workers are
+// parked, so every admitted batch awaits preparation.
 func feedBudgetPump(rt *sessionruntime.Session) error {
 	feed := budgetFeed()
 	for len(feed) > 0 {
@@ -195,17 +172,14 @@ func feedBudgetPump(rt *sessionruntime.Session) error {
 	return nil
 }
 
-// measureBudgetPumpWindow is the gate's own measurement: with the feed fully
-// queued and the pump parked on the sink, it opens the gate, waits for the
-// pump's own statement that its queue reached empty with nothing owed
-// (requestRowsDrain arms exactly that one-shot and wakes the pump so it does
-// not wait for some other event to notice), and answers the allocations the
-// pump spent per MiB fed. The wait allocates nothing: the window contains
-// the pump's work and nothing else's.
+// measureBudgetPumpWindow starts both workers after ingest. Waiting for
+// delivery includes all preparation of the measured rows, not just the
+// work remaining after a socket write unblocks.
 func measureBudgetPumpWindow(hs *hostSession, sink *budgetSink) (allocsPerMiB, bytesPerMiB float64, frames int, payload int64, incomplete int) {
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	sink.openGate()
+	go hs.packRows()
+	go hs.serveRows()
 	<-hs.requestRowsDrain()
 	runtime.ReadMemStats(&after)
 	sink.mu.Lock()

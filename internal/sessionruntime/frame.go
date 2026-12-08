@@ -232,8 +232,15 @@ func frameBufferKind(alternate bool) string {
 // returned grown; a slice handed to an earlier row stays valid when the
 // buffer is reallocated, because append copies and the old array lives on.
 func encodeRow(row emulator.Row, scratch []byte) (frameRow, []byte) {
+	out, runs, _ := projectRow(row, scratch, 0)
+	return out, runs
+}
+
+// The capacity, rather than just len(Text), is what a retained string pins.
+func projectRow(row emulator.Row, scratch []byte, textHint int) (frameRow, []byte, int) {
 	cells := trimTrailingDefaultBlanks(row.Cells)
 	var text strings.Builder
+	text.Grow(min(textHint, len(cells)))
 	var marks [][3]int
 	start := len(scratch)
 	scratch = append(scratch, '[')
@@ -290,11 +297,11 @@ func encodeRow(row emulator.Row, scratch []byte) (frameRow, []byte) {
 	// absent says nothing: one run of the default style over the whole row
 	// (the shortcut isImplicitDefaultRuns used to take), or no cells at all.
 	if runs == 0 || (runs == 1 && firstRunIsDefault) {
-		return out, scratch[:start]
+		return out, scratch[:start], text.Cap()
 	}
 	scratch = append(scratch, ']')
 	out.Runs = json.RawMessage(scratch[start:])
-	return out, scratch
+	return out, scratch, text.Cap()
 }
 
 // appendStyleRun writes one `[style, columns]` run — the exact bytes

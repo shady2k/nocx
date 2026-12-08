@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -49,12 +50,15 @@ func (p *mountProvider) DomainKey(string) filesystem.Domain {
 // mountProviderFactory builds the test's two mounts: hungRoot lists only once
 // release is closed, every other root lists normally. Both are real local
 // providers underneath, so files.open's root acquisition is real.
-func mountProviderFactory(hungRoot string, release <-chan struct{}) FilesystemProviderFactory {
-	hung := make(chan struct{})
+func mountProviderFactory(hungRoot string, release <-chan struct{}, entered func()) FilesystemProviderFactory {
 	var once sync.Once
 	wait := func() {
-		once.Do(func() { <-release })
-		_ = hung
+		once.Do(func() {
+			if entered != nil {
+				entered()
+			}
+			<-release
+		})
 	}
 	return func(sess session.Session, rootPath string) (filesystem.Provider, error) {
 		if sess.Kind() != session.KindLocal {
@@ -169,7 +173,7 @@ func TestFilesOneBlockedMountDoesNotHoldUnrelatedWork(t *testing.T) {
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(unblock)
 
-	env := newFilesTestEnv(t, WithFilesystemProviderFactory(mountProviderFactory(hungRoot, release)))
+	env := newFilesTestEnv(t, WithFilesystemProviderFactory(mountProviderFactory(hungRoot, release, nil)))
 	// The declared capacity is measured in internal/operation/domains; two
 	// here so that two blocked calls saturate the domain and the third must
 	// wait, which is the only way to see the turn bound without a thirty
@@ -288,15 +292,20 @@ func TestFilesCloseIsBoundedWhenTheMountIsHung(t *testing.T) {
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(unblock)
 
-	env := newFilesTestEnv(t, WithFilesystemProviderFactory(mountProviderFactory(hungRoot, release)))
+	entered := make(chan struct{})
+	env := newFilesTestEnv(t, WithFilesystemProviderFactory(mountProviderFactory(hungRoot, release, func() { close(entered) })))
 	sid := env.openSession(t, 1)
 	hungBid := env.openBinding(t, sid, hungRoot, 2)
 
 	writeRequest(t, env.conn, "files.list", map[string]any{
 		"bindingId": hungBid, "path": hungRoot, "offset": 0, "limit": 1,
 	}, 100)
-	if err := waitForFilesDomains(t, env.ws, func(s domains.Stats) bool { return s.Running == 1 }); err != nil {
-		t.Fatal(err)
+	// A running domain permit can be observed before handle.List takes its
+	// use-guard. Wait until the operation actually enters the provider.
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("files.list did not enter the hung provider")
 	}
 
 	start := time.Now()
@@ -311,6 +320,9 @@ func TestFilesCloseIsBoundedWhenTheMountIsHung(t *testing.T) {
 	if envelope.Error == nil {
 		t.Fatal("files.close answered success while a call was still inside the provider")
 	}
+	if msg := envelope.Error.Message; !strings.Contains(msg, "use-guard(s) still held") {
+		t.Fatalf("files.close error = %q, want an undrained use-guard", msg)
+	}
 	if elapsed > 8*time.Second {
 		t.Fatalf("files.close took %v; the binding drain is bounded at 5 s", elapsed)
 	}
@@ -322,7 +334,7 @@ func TestFilesCloseIsBoundedWhenTheMountIsHung(t *testing.T) {
 // is not a new failure on a working binding.
 func TestFilesCloseIsCleanOnAHealthyMount(t *testing.T) {
 	root := t.TempDir()
-	env := newFilesTestEnv(t, WithFilesystemProviderFactory(mountProviderFactory(t.TempDir(), closedChannel())))
+	env := newFilesTestEnv(t, WithFilesystemProviderFactory(mountProviderFactory(t.TempDir(), closedChannel(), nil)))
 	sid := env.openSession(t, 1)
 	bid := env.openBinding(t, sid, root, 2)
 	resp := jsonrpcCallWithID(t, env.conn, "files.close", map[string]any{"bindingId": bid}, 3)

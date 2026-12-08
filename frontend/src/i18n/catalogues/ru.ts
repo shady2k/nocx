@@ -2445,6 +2445,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'Не удалось сохранить раскладку панели — после перезапуска она не восстановится',
   'serverPanel.terminal': 'Терминал',
   'serverPanel.notInstalled': 'Панельного рантайма на этом хосте нет',
+  'serverPanel.incompatible': 'Несовместимая версия davish',
+  'serverPanel.incompatibleHint': '{module}: нужна сборка davish, совместимая с этой версией nocx.',
   'serverPanel.toolMissing': '{module}: этот хост не читается',
   'serverPanel.toolMissingHint':
     'На этом хосте нет менеджера служб, который читает панель, поэтому пока нечего показать.',

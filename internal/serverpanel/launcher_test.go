@@ -142,7 +142,7 @@ func launcher(t *testing.T, sp *spawner, br serverpanel.Bridge) *serverpanel.Sou
 	src, err := serverpanel.New(serverpanel.Config{
 		Binary:    "/usr/bin/davish",
 		Origin:    "wails://localhost",
-		BridgeFor: func(string) serverpanel.Bridge { return br },
+		BridgeFor: func(context.Context, string) serverpanel.Bridge { return br },
 		Spawn:     sp.spawn,
 	})
 	if err != nil {
@@ -252,7 +252,7 @@ func TestClosingTheLauncherEndsItsChildren(t *testing.T) {
 	sp := &spawner{}
 	src, err := serverpanel.New(serverpanel.Config{
 		Binary: "/usr/bin/davish", Origin: "wails://localhost",
-		BridgeFor: func(string) serverpanel.Bridge { return &fakeBridge{} }, Spawn: sp.spawn,
+		BridgeFor: func(context.Context, string) serverpanel.Bridge { return &fakeBridge{} }, Spawn: sp.spawn,
 	})
 	if err != nil {
 		t.Fatalf("launcher: %v", err)
@@ -425,7 +425,7 @@ func TestTheChildHandshakesBeforeItPrintsItsURL(t *testing.T) {
 	src, err := serverpanel.New(serverpanel.Config{
 		Binary:    "/usr/bin/davish",
 		Origin:    "wails://localhost",
-		BridgeFor: func(string) serverpanel.Bridge { return &fakeBridge{} },
+		BridgeFor: func(context.Context, string) serverpanel.Bridge { return &fakeBridge{} },
 		Spawn:     sp.spawn,
 	})
 	if err != nil {
@@ -450,7 +450,7 @@ func TestTheLauncherRejectsV2BeforeReturningAURL(t *testing.T) {
 			src, err := serverpanel.New(serverpanel.Config{
 				Binary:    "/usr/bin/davish",
 				Origin:    "wails://localhost",
-				BridgeFor: func(string) serverpanel.Bridge { return &fakeBridge{} },
+				BridgeFor: func(context.Context, string) serverpanel.Bridge { return &fakeBridge{} },
 				Spawn:     sp.spawn,
 			})
 			if err != nil {
@@ -458,8 +458,12 @@ func TestTheLauncherRejectsV2BeforeReturningAURL(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = src.Close() })
 			url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
-			if err != nil || url != "" || reason != serverpanel.ReasonDavishNotInstalled {
-				t.Fatalf("bootstrap = (%q, %q, %v), want refusal before URL", url, reason, err)
+			want := "davish incompatible"
+			if mode == "wrong-token" {
+				want = serverpanel.ReasonDavishNotInstalled
+			}
+			if err != nil || url != "" || reason != want {
+				t.Fatalf("bootstrap = (%q, %q, %v), want %q before URL", url, reason, err, want)
 			}
 		})
 	}
@@ -471,7 +475,7 @@ func TestAFrameWithAnUnknownMemberIsRefused(t *testing.T) {
 	src, err := serverpanel.New(serverpanel.Config{
 		Binary:    "/usr/bin/davish",
 		Origin:    "wails://localhost",
-		BridgeFor: func(string) serverpanel.Bridge { return &fakeBridge{} },
+		BridgeFor: func(context.Context, string) serverpanel.Bridge { return &fakeBridge{} },
 		Spawn:     sp.spawn,
 	})
 	if err != nil {
@@ -491,7 +495,7 @@ func TestAFrameOverItsBoundIsRefused(t *testing.T) {
 	src, err := serverpanel.New(serverpanel.Config{
 		Binary:    "/usr/bin/davish",
 		Origin:    "wails://localhost",
-		BridgeFor: func(string) serverpanel.Bridge { return &fakeBridge{} },
+		BridgeFor: func(context.Context, string) serverpanel.Bridge { return &fakeBridge{} },
 		Spawn:     sp.spawn,
 	})
 	if err != nil {

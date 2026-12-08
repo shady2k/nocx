@@ -314,7 +314,9 @@ import "context"
 // a request the schema refuses; the wire refuses it now. A window that sent
 // such an item is refused by a coordinator it was accepted by, which is the
 // whole definition of the boundary this number draws.
-const ProtocolVersion = 85
+// Version 85 preserves the parent shell's stderr across nested sudo launches
+// by changing the embedded bash and zsh integration scripts.
+const ProtocolVersion = 86
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

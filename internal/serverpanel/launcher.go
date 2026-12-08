@@ -51,7 +51,9 @@ const (
 	bridgeFrameCap = 2 << 20
 
 	// bridgeOpTimeout bounds one command through the host connection.
-	bridgeOpTimeout = 30 * time.Second
+	// davish@ae4d958 bounds the entire HTTP request at 30 seconds. Keep
+	// time for its request dispatch and for the deadline reply to reach it.
+	bridgeOpTimeout = 25 * time.Second
 )
 
 // ListFormat is the spelling the child asks with.
@@ -149,7 +151,7 @@ type Config struct {
 	// factory rather than a value because the connection is decided at bootstrap
 	// time by the window that asked: the launcher is shared, the connections are
 	// per session.
-	BridgeFor func(connectionID string) Bridge
+	BridgeFor func(ctx context.Context, connectionID string) Bridge
 	// Spawn starts the child. Nil means exec.
 	Spawn Spawner
 }
@@ -237,9 +239,18 @@ func (l *Launcher) Bootstrap(ctx context.Context, req Request) (string, string, 
 		// missing instead.
 		return "", ReasonHelperRequired, nil
 	}
-	f, url, err := l.start(ctx, frameID, req)
+	bindCtx, cancelBind := context.WithTimeout(ctx, frameStartTimeout)
+	bridge := l.cfg.BridgeFor(bindCtx, req.ConnectionID)
+	cancelBind()
+	if bridge == nil {
+		return "", ReasonHelperRequired, nil
+	}
+	f, url, err := l.start(ctx, frameID, req, bridge)
 	if err != nil {
 		log.From(ctx).Warn("server panel: the frame did not start", "error", err.Error())
+		if errors.Is(err, errBridgeVersion) {
+			return "", ReasonDavishIncompatible, nil
+		}
 		return "", ReasonDavishNotInstalled, nil
 	}
 	l.mu.Lock()
@@ -268,7 +279,7 @@ func (l *Launcher) Bootstrap(ctx context.Context, req Request) (string, string, 
 // is waiting for a handshake nobody answers — it would time out, exit, and the
 // panel would say `davish not installed` on a machine that has it. The listener
 // is bound before the child, so accepting before the spawn is exact, not lucky.
-func (l *Launcher) start(ctx context.Context, frameID string, req Request) (*frame, string, error) {
+func (l *Launcher) start(ctx context.Context, frameID string, req Request, bridge Bridge) (*frame, string, error) {
 	dir, err := os.MkdirTemp("", "nocx-panel-")
 	if err != nil {
 		return nil, "", errors.New("serverpanel: the frame's directory was not created")
@@ -309,7 +320,7 @@ func (l *Launcher) start(ctx context.Context, frameID string, req Request) (*fra
 		token:   token,
 		cancel:  cancel,
 		waited:  make(chan struct{}),
-		bridge:  l.cfg.BridgeFor(req.ConnectionID),
+		bridge:  bridge,
 		owner:   req.Owner,
 		session: req.SessionID,
 	}
@@ -317,7 +328,7 @@ func (l *Launcher) start(ctx context.Context, frameID string, req Request) (*fra
 	// The bridge accepts the child's one connection, so it runs before the child
 	// that connects to it. It ends with the frame (cancel, or the listener
 	// closing on retirement).
-	ready := make(chan bool, 1)
+	ready := make(chan error, 1)
 	bridgeDone := make(chan struct{})
 	go func() {
 		defer close(bridgeDone)
@@ -344,25 +355,38 @@ func (l *Launcher) start(ctx context.Context, frameID string, req Request) (*fra
 	defer endStart()
 	stopWatchdog := context.AfterFunc(startCtx, func() { _ = proc.Kill() })
 	defer stopWatchdog()
-	line, err := readBootstrapLine(proc.Stdout())
-	if err != nil {
+	line, lineErr := readBootstrapLine(proc.Stdout())
+	if lineErr != nil {
+		// A child that exits on a version mismatch never prints a URL.
+		// Authentication sends its result before closing the bridge.
+		select {
+		case bridgeErr := <-ready:
+			if errors.Is(bridgeErr, errBridgeVersion) {
+				lineErr = bridgeErr
+			}
+		default:
+		}
 		l.abandon(f)
-		return nil, "", err
-	}
-	if err := validateBootstrapURL(line); err != nil {
-		l.abandon(f)
-		return nil, "", err
+		return nil, "", lineErr
 	}
 
 	select {
-	case ok := <-ready:
-		if !ok {
+	case bridgeErr, reported := <-ready:
+		if bridgeErr != nil {
+			l.abandon(f)
+			return nil, "", bridgeErr
+		}
+		if !reported {
 			l.abandon(f)
 			return nil, "", errors.New("serverpanel: the child did not authenticate")
 		}
 	case <-startCtx.Done():
 		l.abandon(f)
 		return nil, "", startCtx.Err()
+	}
+	if err := validateBootstrapURL(line); err != nil {
+		l.abandon(f)
+		return nil, "", err
 	}
 	if !stopWatchdog() {
 		l.abandon(f)

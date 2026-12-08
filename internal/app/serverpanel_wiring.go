@@ -13,74 +13,68 @@ import (
 	"github.com/shady2k/nocx/internal/serverpanel"
 )
 
-// panelBridgeFactory answers with a bridge for ONE helper connection. The
-// launcher asks for it at bootstrap, when the window has told us which session
-// the panel belongs to.
+// panelBridgeFactory takes the helper connection at bootstrap, before its
+// document URL can escape. Neither a local reconnect nor an SSH refresh may
+// give a previously issued frame authority over its replacement.
 type panelBridgeFactory struct {
-	far *farhelper.Registry
-	// local reaches THIS machine's helper. A local session's listing is the local
-	// helper's job, and its id (discovery.LocalTargetID) is a discovery id the
-	// far-helper registry has never heard of — handing it over would make every
-	// local panel say `helper required` on a machine whose helper is running.
-	local func(context.Context) (*helperclient.Client, error)
+	far   func(context.Context, string) (panelBridge, error)
+	local func(context.Context) (panelHelperClient, error)
 }
 
-// For is the factory the launcher calls: one child, one connection.
-func (f panelBridgeFactory) For(connectionID string) serverpanel.Bridge {
+type panelHelperClient interface {
+	Call(context.Context, string, string, any, any) error
+	Done() <-chan struct{}
+}
+
+func (f panelBridgeFactory) For(ctx context.Context, connectionID string) serverpanel.Bridge {
 	if connectionID == discovery.LocalTargetID {
-		return &localPanelBridge{open: f.local}
+		if f.local == nil {
+			return nil
+		}
+		client, err := f.local(ctx)
+		if err != nil || client == nil {
+			return nil
+		}
+		return panelBridge{client: client, lifetime: context.Background()}
 	}
-	return &panelBridge{far: f.far, connectionID: connectionID}
-}
-
-// localPanelBridge runs the two fixed commands on this machine's helper, over
-// the same client the rest of the coordinator uses.
-type localPanelBridge struct {
-	open func(context.Context) (*helperclient.Client, error)
-}
-
-func (b *localPanelBridge) ListUnits(ctx context.Context, format serverpanel.ListFormat) serverpanel.BridgeAnswer {
-	if b.open == nil {
-		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
+	if f.far == nil {
+		return nil
 	}
-	client, err := b.open(ctx)
-	if err != nil || client == nil {
-		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
+	bridge, err := f.far(ctx, connectionID)
+	if err != nil || bridge.client == nil || bridge.disconnected() {
+		return nil
 	}
-	return systemdListUnits(ctx, client, format)
+	return bridge
 }
 
 type panelBridge struct {
-	far          *farhelper.Registry
-	connectionID string
-	// The frame uses one helper generation after its first listing.
-	lease *farhelper.Lease
+	client   panelHelperClient
+	lifetime context.Context
 }
 
-func (b *panelBridge) ListUnits(ctx context.Context, format serverpanel.ListFormat) serverpanel.BridgeAnswer {
-	if b.far == nil {
+func (b panelBridge) disconnected() bool {
+	select {
+	case <-b.client.Done():
+		return true
+	default:
+		return b.lifetime.Err() != nil
+	}
+}
+
+func (b panelBridge) ListUnits(ctx context.Context, format serverpanel.ListFormat) serverpanel.BridgeAnswer {
+	if b.disconnected() {
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
 	}
-	if b.lease == nil {
-		lease, err := b.far.Acquire(ctx, b.connectionID)
-		if err != nil {
-			return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
-		}
-		b.lease = lease
-	}
-	callCtx, cancel := leaseContext(ctx, b.lease.Ctx)
+	callCtx, cancel := leaseContext(ctx, b.lifetime)
 	defer cancel()
-	if b.lease.Ctx.Err() != nil {
-		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
-	}
-	answer := systemdListUnits(callCtx, b.lease.Client(), format)
-	if b.lease.Ctx.Err() != nil {
+	answer := systemdListUnits(callCtx, b.client, format)
+	if b.disconnected() {
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
 	}
 	return answer
 }
 
-func systemdListUnits(ctx context.Context, client *helperclient.Client, format serverpanel.ListFormat) serverpanel.BridgeAnswer {
+func systemdListUnits(ctx context.Context, client panelHelperClient, format serverpanel.ListFormat) serverpanel.BridgeAnswer {
 	var res proto.ProbeExecResult
 	err := client.Call(ctx, proto.ServiceSystemd, proto.OpSystemdListUnits,
 		proto.SystemdListUnitsParams{Format: string(format)}, &res)
@@ -117,10 +111,22 @@ func systemdFailure(err error) serverpanel.Failure {
 // Nothing is installed by nocx, so "not there" is an ordinary state and the
 // panel says `davish not installed` rather than framing nothing.
 func panelConfig(far *farhelper.Registry, local *localHelperOpener) serverpanel.Config {
-	factory := panelBridgeFactory{far: far}
+	var factory panelBridgeFactory
+	if far != nil {
+		factory.far = func(ctx context.Context, id string) (panelBridge, error) {
+			lease, err := far.Acquire(ctx, id)
+			if err != nil {
+				return panelBridge{}, err
+			}
+			return panelBridge{client: lease.Client(), lifetime: lease.Ctx}, nil
+		}
+	}
 	if local != nil {
-		factory.local = func(ctx context.Context) (*helperclient.Client, error) {
+		factory.local = func(ctx context.Context) (panelHelperClient, error) {
 			client, _, err := local.connect(ctx)
+			if client == nil {
+				return nil, err
+			}
 			return client, err
 		}
 	}

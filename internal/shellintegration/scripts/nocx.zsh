@@ -1438,7 +1438,16 @@ __nocx_nested_launch() {
             # The child closes its own copy after reading the rcfile (the
             # bootstrap's closing line); the parent's permanent copy must
             # not linger for the next nested launch.
-            exec {__nocx_boot_fd}<&- 2>/dev/null
+            #
+            # The close's stderr is scoped to a GROUP, never written after
+            # the commandless `exec` (nocx-zsh-nested-sudo-loses-stderr-qylu6):
+            # on a commandless exec zsh applies every redirection to the
+            # SHELL, permanently, so `exec {fd}<&- 2>/dev/null` also sent the
+            # parent's own stderr — and every command it ran afterwards,
+            # which inherits it — to /dev/null for the rest of the session.
+            # Measured on 5.9.2 on a pty: after the launch fd 2 read
+            # /dev/null while fd 0 and fd 1 were still the pty.
+            { exec {__nocx_boot_fd}<&-; } 2>/dev/null
         else
             # Cannot stage: run the command conventionally — the child is a
             # plain sudo/su session and the parent still activates at its

@@ -13,16 +13,25 @@ import (
 
 func TestSharedRowPoolProductionEnqueueAndPrefixReclaim(t *testing.T) {
 	markerBytes := emissionBytes(rowEmission{incomplete: true})
-	row := []emulator.Row{textRow("retained")}
-	rowBytes := emissionBytes(rowEmission{rows: row})
+	row := []emulator.Row{textRow("compressible retained row"), textRow("x")}
+	rowBytes := retainedBatchBytes(row)
 	endReserve := int64(maxResendEnds) * int64(unsafe.Sizeof(droppedEnd{}))
 	// The queue and resend window refer to the same backing rows. Count cell
 	// data once, plus the FIFO's emission record. The marker and dropped-end
 	// reserves stay carved out of that same budget.
 	hs := &hostSession{rowBufferBytes: markerBytes + endReserve + rowBytes + int64(unsafe.Sizeof(rowEmission{})), log: slog.Default()}
-	hs.enqueueRowEmission(rowEmission{from: 0, rows: row})
+	bridge := rowBridge{hs: hs}
+	bridge.OutputRows(0, row, 0)
 	if len(hs.rowQueue) != 1 || hs.rowQueue[0].from != 0 {
 		t.Fatalf("production enqueue did not queue rows: %+v", hs.rowQueue)
+	}
+	hs.waitPacked(hs.rowQueue[0].hold)
+	stored := hs.rowQueue[0].rows
+	if stored[0].IsGrid() || !stored[1].IsGrid() {
+		t.Fatal("expected one packed row and one smaller original grid")
+	}
+	for i, r := range stored {
+		rowBytes -= sessionruntime.RawRowBytes(row[i]) - r.ExtraBytes()
 	}
 	if got, want := poolBytes(t, hs), rowBytes+int64(unsafe.Sizeof(rowEmission{})); got != want {
 		t.Fatalf("enqueue pool charge=%d, want shared rows plus FIFO record=%d", got, want)
@@ -38,11 +47,17 @@ func TestSharedRowPoolProductionEnqueueAndPrefixReclaim(t *testing.T) {
 	if got := hs.reclaimRetainedPrefix(1); got != 1 {
 		t.Fatalf("reclaimed prefix=%d, want 1", got)
 	}
+	if got := poolBytes(t, hs); got != rowBytes {
+		t.Fatalf("partial ACK refunded bytes still held by the retained suffix: got %d, want %d", got, rowBytes)
+	}
+	if got := hs.reclaimRetainedPrefix(2); got != 2 {
+		t.Fatalf("reclaimed prefix=%d, want 2", got)
+	}
 	if got := poolBytes(t, hs); got != 0 {
 		t.Fatalf("prefix reclaim left %d bytes charged", got)
 	}
-	hs.enqueueRowEmission(rowEmission{from: 1, rows: row})
-	if len(hs.rowQueue) != 1 || hs.rowQueue[0].from != 1 || hs.rowQueue[0].incomplete {
+	bridge.OutputRows(2, row, 0)
+	if len(hs.rowQueue) != 1 || hs.rowQueue[0].from != 2 || hs.rowQueue[0].incomplete {
 		t.Fatalf("enqueue after prefix reclaim did not retain rows: %+v", hs.rowQueue)
 	}
 }
@@ -51,12 +66,12 @@ func TestSharedRowPoolOverflowMarksRowAndResumesAfterEnd(t *testing.T) {
 	marker := rowEmission{incomplete: true}
 	markerBytes := emissionBytes(marker)
 	row := []emulator.Row{textRow("row")}
-	rowBytes := emissionBytes(rowEmission{rows: row})
+	rowBytes := retainedBatchBytes(row)
 	endReserve := int64(maxResendEnds) * int64(unsafe.Sizeof(droppedEnd{}))
-	// The shared row data cannot fit in the budget. The bridge emits its
-	// marker without retaining either a FIFO or resend copy.
-	hs := &hostSession{rowBufferBytes: markerBytes + endReserve + rowBytes/2, log: slog.Default()}
-	hs.enqueueRowEmission(rowEmission{from: 17, rows: row})
+	// The following command fits exactly; only the larger batch overflows.
+	hs := &hostSession{rowBufferBytes: markerBytes + endReserve + rowBytes + int64(unsafe.Sizeof(rowEmission{})), log: slog.Default()}
+	bridge := rowBridge{hs: hs}
+	bridge.OutputRows(17, []emulator.Row{textRow("larger-than-row")}, 0)
 	if len(hs.rowQueue) != 1 || !hs.rowQueue[0].incomplete || hs.rowQueue[0].from != 17 {
 		t.Fatalf("queue does not contain the named incomplete marker: %+v", hs.rowQueue)
 	}
@@ -73,17 +88,19 @@ func TestSharedRowPoolOverflowMarksRowAndResumesAfterEnd(t *testing.T) {
 	hs.releaseRowEmission(em)
 	// Overflow drops through the next end fence; afterward the following
 	// command is accepted by the same FIFO and the same pool.
-	hs.enqueueRowEmission(rowEmission{from: 18, rows: row})
+	bridge.OutputRows(18, row, 0)
 	if len(hs.rowQueue) != 0 {
 		t.Fatal("rows inside the damaged command were recorded")
 	}
 	nonce := sessionruntime.FenceNonce{1}
-	hs.enqueueRowEmission(rowEmission{end: true, from: 19, nonce: nonce})
-	if end, ok := hs.dequeueRowEmission(); !ok || !end.end || end.nonce != nonce {
+	bridge.IntervalEnd(nonce, 19, nil, false)
+	end, ok := hs.dequeueRowEmission()
+	if !ok || !end.end || end.nonce != nonce {
 		t.Fatalf("next end marker=(%+v,%v), want its own fence", end, ok)
 	}
-	hs.enqueueRowEmission(rowEmission{from: 19, rows: row})
-	if len(hs.rowQueue) != 1 || hs.rowQueue[0].from != 19 {
+	hs.releaseRowEmission(end)
+	bridge.OutputRows(19, row, 0)
+	if len(hs.rowQueue) != 1 || hs.rowQueue[0].from != 19 || hs.rowQueue[0].incomplete {
 		t.Fatalf("recording did not resume after boundary: %+v", hs.rowQueue)
 	}
 }

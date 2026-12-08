@@ -459,6 +459,7 @@ type hostSession struct {
 	// past the last batch the runtime handed over, recorded or not — where
 	// the incomplete marker says recording stopped when a marker overflows.
 	rowMu               sync.Mutex
+	packing             rowPacker // guarded by rowMu
 	rowQueue            []rowEmission
 	rowState            rowRecording
 	rowStreamNext       uint64
@@ -485,7 +486,7 @@ type hostSession struct {
 	rowBufferBytes        int64
 	rowQueuedBytes        int64 // FIFO owner's charge in rowPool
 	rowPool               rowBytePool
-	resendWindow          []retainedRowSpan // original indexed cells kept until a proven prefix ack
+	resendWindow          []retainedRowSpan // original indexed rows kept until a proven prefix ack
 	resendReclaimed       uint64
 	rowsIncomplete        atomic.Uint64
 	rowBufferOverflows    atomic.Uint64 // ADR-0075 helper-pool exhaustion, distinct from live-tier shortfall
@@ -741,9 +742,9 @@ func (s *hostSession) attach(p proto.AttachParams, sink Sink, mintAttachment fun
 	// A newly bound reader needs the retained suffix when rows departed before
 	// it attached, and the position mark even when that suffix is empty. Set
 	// the obligation before publishing the subscriber under this mutex:
-	// deliverRowEmission takes the same lock while checking resendDue, so a
-	// queued live emission cannot overtake the replay in the gap between the
-	// pump's due check and its fan-out.
+	// nextRowWork takes the same lock to choose between replay and live
+	// delivery with its readers. Nobody can bind between that choice and
+	// its fan-out snapshot.
 	departedRows := uint64(0)
 	if s.runtime != nil {
 		departedRows = s.runtime.DepartedRowCount()
@@ -1508,5 +1509,6 @@ func (s *hostSession) stop() {
 	// with every undelivered emission counted — so nothing is lost by
 	// ending the pump now.
 	close(s.rowsDone)
+	s.finishPacking()
 	s.screen.Close()
 }

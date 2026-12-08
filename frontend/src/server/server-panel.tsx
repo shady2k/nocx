@@ -84,7 +84,7 @@ export class ServerPanelContent extends SolidPaneContent {
         })
       })
       const title = () => serverModuleById(this.moduleId)?.title() ?? this.moduleId
-      // Three refusal shapes and one failure shape, each with its own
+      // Bootstrap refusal shapes and one failure shape, each with its own
       // sentence: the wire's reason when it gave one, the generic sentence
       // when the bootstrap itself failed, and a frame when it did not.
       //
@@ -104,13 +104,38 @@ export class ServerPanelContent extends SolidPaneContent {
           '{module} needs its panel runtime on this host. The install is offered from the helper — not from this tab.',
           { module: title() },
         )
-      const toolMissingTitle = () =>
-        t('serverPanel.toolMissing', '{module} cannot read this host', { module: title() })
-      const toolMissingBody = () =>
-        t(
-          'serverPanel.toolMissingHint',
-          'This host has no service manager the panel can read, so there is nothing to show yet.',
-        )
+      const refusalText = () => {
+        switch (reason()) {
+          case 'davish incompatible':
+            return {
+              title: t('serverPanel.incompatible', 'Incompatible davish version'),
+              description: t(
+                'serverPanel.incompatibleHint',
+                '{module} needs a davish build compatible with this version of nocx.',
+                { module: title() },
+              ),
+            }
+          case 'tool missing':
+            return {
+              title: t('serverPanel.toolMissing', '{module} cannot read this host', {
+                module: title(),
+              }),
+              description: t(
+                'serverPanel.toolMissingHint',
+                'This host has no service manager the panel can read, so there is nothing to show yet.',
+              ),
+            }
+          default:
+            if (failed()) return { title: t('serverPanel.openFailed', 'Could not open the panel') }
+            return {
+              title: t('helper.connection', 'The nocx helper is unavailable for this connection.'),
+              description: t(
+                'serverPanel.unavailableHint',
+                'Nothing is broken in this tab — the panel needs its helper on the host before it can open.',
+              ),
+            }
+        }
+      }
       const backAction = (
         <Button variant="ghost" size="sm" onClick={this.returnToTerminal}>
           {t('serverPanel.terminal', 'Terminal')}
@@ -148,24 +173,7 @@ export class ServerPanelContent extends SolidPaneContent {
                       fallback={
                         <StatusCard
                           tone={failed() ? 'danger' : 'warning'}
-                          title={
-                            failed()
-                              ? t('serverPanel.openFailed', 'Could not open the panel')
-                              : reason() === 'tool missing'
-                                ? toolMissingTitle()
-                                : t(
-                                    'helper.connection',
-                                    'The nocx helper is unavailable for this connection.',
-                                  )
-                          }
-                          description={
-                            reason() === 'tool missing'
-                              ? toolMissingBody()
-                              : t(
-                                  'serverPanel.unavailableHint',
-                                  'Nothing is broken in this tab — the panel needs its helper on the host before it can open.',
-                                )
-                          }
+                          {...refusalText()}
                           action={backAction}
                         />
                       }

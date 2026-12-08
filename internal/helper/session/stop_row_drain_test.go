@@ -13,16 +13,27 @@ package session
 // real row pump, stopped through hostSession.stop.
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/shady2k/nocx/internal/emulator"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/sessionruntime"
+	"github.com/shady2k/nocx/internal/waittest"
 )
+
+const stopTestReader = proto.SubscriberID("1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a")
+
+// stopTestReaderSecond is a second reader bound to the same session: the
+// scenarios below need a set that can be read twice or have a member leave.
+const stopTestReaderSecond = proto.SubscriberID("2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b")
 
 // stopTestSession builds a hostSession the way finishSpawn wires production
 // — a real proc, runtime, screen, owner and row pump — so hs.stop() exercises
@@ -62,8 +73,7 @@ func stopTestSession(t *testing.T, sink Sink) (*hostSession, *sessionruntime.Ses
 	// own teardown) calls stopSubscriber, which needs the stop func and the
 	// gates and done channels attach wires — a subscriber missing them is not
 	// a shape stop() ever sees in production.
-	const subscriberID = proto.SubscriberID("1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a")
-	if _, err := hs.attach(proto.AttachParams{Subscriber: subscriberID, Fresh: true}, sink,
+	if _, err := hs.attach(proto.AttachParams{Subscriber: stopTestReader, Fresh: true}, sink,
 		func() proto.AttachmentID { return "att-1" }, log); err != nil {
 		t.Fatalf("attach: %v", err)
 	}
@@ -85,6 +95,343 @@ func stopBounded(t *testing.T, hs *hostSession) {
 	case <-done:
 	case <-time.After(hangLimit):
 		t.Fatal("hostSession.stop never returned")
+	}
+}
+
+func TestDrainArmedAfterAnEmptyDequeueWaitsForTheFinalRow(t *testing.T) {
+	gate := blockFirstRows(t, newRowsSink())
+	hs := newBridgeOnlySession(t, gate)
+	if _, ok := hs.dequeueRowEmission(); ok {
+		t.Fatal("fixture already has a queued emission")
+	}
+	rows := []emulator.Row{textRow("final hand-off")}
+	(&rowBridge{hs}).OutputRows(0, rows, 0)
+	drained := hs.requestRowsDrain()
+	// Resume the idle pump at its old empty observation AFTER the runtime's
+	// final hand-off and stop's drain request. A stale signal here would
+	// let stop tear down the subscriber during the final write.
+	hs.signalRowsDrainedIfWaiting()
+	go hs.serveRows()
+	t.Cleanup(func() { close(hs.rowsDone) })
+	<-gate.entered
+	select {
+	case <-drained:
+		t.Fatal("drain completed before the final send returned")
+	default:
+	}
+	gate.release()
+	<-drained
+	assertOrderedRowPayloads(t, gate.rowFrames(), 0, rows)
+}
+
+type failingEndSink struct {
+	*rowsSink
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *failingEndSink) SendIntervalEnd(proto.IntervalEndFrame) error {
+	close(s.entered)
+	<-s.release
+	return fmt.Errorf("reader disconnected")
+}
+
+func TestStopRetriesFailedClosingScreenToReplacement(t *testing.T) {
+	old := &failingEndSink{rowsSink: newRowsSink(), entered: make(chan struct{}), release: make(chan struct{})}
+	hs, rt := stopTestSession(t, old)
+	rowsFeed(t, rt, 0, 40)
+	old.waitFor(1, 0, 0)
+	end := rt.DepartedRowCount()
+	closing := []emulator.Row{textRow("final screen")}
+	nonce := endNonce(0xab)
+	(&rowBridge{hs}).IntervalEnd(nonce, end, closing, false)
+	select {
+	case <-old.entered:
+	case <-time.After(hangLimit):
+		t.Fatal("old reader never entered interval end write")
+	}
+	reader := newRowsSink()
+	rowsAttachReader(t, hs, stopTestReader, reader)
+	stopped := make(chan struct{})
+	go func() { hs.stop(); close(stopped) }()
+	waittest.WaitFor(t, "stop to request the row drain", hs.drainRequested)
+	close(old.release)
+	select {
+	case <-stopped:
+	case <-time.After(hangLimit):
+		t.Fatal("stop never completed")
+	}
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	if !slices.Equal(reader.events, []string{"rows", "end"}) {
+		t.Fatalf("replacement stream = %v, want rows then end", reader.events)
+	}
+	if !bytes.Equal(reader.rows[0].Payload, old.rowFrames()[0].Payload) {
+		t.Fatal("replacement prefix differs")
+	}
+	var doc proto.IntervalEndDoc
+	if err := json.Unmarshal(reader.ends[0].Payload, &doc); err != nil {
+		t.Fatal(err)
+	}
+	want, err := sessionruntime.EncodeRows(closing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.EndRow != end || doc.Nonce != fmt.Sprintf("%x", nonce) || !bytes.Equal(doc.Closing, want) {
+		t.Fatalf("wrong interval end or closing screen: %s", reader.ends[0].Payload)
+	}
+}
+
+// endAttemptGate parks the pump inside its FIRST interval-end write, so a
+// reader can attach or detach while that frame is in flight. Shared by every
+// sink of one session, because only the first attempt parks: the state the
+// scenarios below need is reached by an event, never by a sleep.
+type endAttemptGate struct {
+	parked  sync.Once
+	opened  sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func newEndAttemptGate() *endAttemptGate {
+	return &endAttemptGate{entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (g *endAttemptGate) park() {
+	g.parked.Do(func() {
+		close(g.entered)
+		<-g.release
+	})
+}
+
+func (g *endAttemptGate) letGo() { g.opened.Do(func() { close(g.release) }) }
+
+// rejectingEndSink is a reader whose connection answers the first interval
+// end with an error — the shape a dropped coordinator connection produces —
+// and keeps what each attempt carried, so a test can say how many times the
+// command's closing screen was offered to it. Later attempts land, so a test
+// about the retry decision does not have to wait out a dead reader's grace.
+type rejectingEndSink struct {
+	*rowsSink
+	gate    *endAttemptGate
+	mu      sync.Mutex
+	closing []json.RawMessage
+	failed  int
+}
+
+func newRejectingEndSink(gate *endAttemptGate) *rejectingEndSink {
+	return &rejectingEndSink{rowsSink: newRowsSink(), gate: gate}
+}
+
+func (s *rejectingEndSink) SendIntervalEnd(f proto.IntervalEndFrame) error {
+	var doc proto.IntervalEndDoc
+	if err := json.Unmarshal(f.Payload, &doc); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.closing = append(s.closing, doc.Closing)
+	fail := s.failed == 0
+	if fail {
+		s.failed++
+	}
+	s.mu.Unlock()
+	s.signal()
+	if !fail {
+		return nil
+	}
+	s.gate.park()
+	return fmt.Errorf("reader disconnected")
+}
+
+// snapshots counts the attempts that carried the command's closing screen:
+// the boundary lost when only its nonce survives is sent with closing:null.
+func (s *rejectingEndSink) snapshots() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, closing := range s.closing {
+		if len(closing) > 0 && !bytes.Equal(closing, []byte("null")) {
+			n++
+		}
+	}
+	return n
+}
+
+func waitForEndAttempt(t *testing.T, gate *endAttemptGate) {
+	t.Helper()
+	select {
+	case <-gate.entered:
+	case <-time.After(hangLimit):
+		t.Fatal("the pump never attempted the interval end")
+	}
+}
+
+// A failing boundary write is retried for ONE reason: a reader bound after
+// the attempt began is owed the boundary the pump had already popped. A set
+// that did not change is not that reader — and the set cannot be read back
+// as an ordered slice, because subscribersLocked walks a Go map whose
+// traversal order is randomized on every call. A positional comparison would
+// read an unchanged set as changed and re-send the closing screen to readers
+// that already refused it. One attempt cannot tell the two comparisons apart
+// on every run, so the same unchanged-set scenario is repeated a fixed
+// number of times and every round must hold (nocx-h0lkp, ALX-3282).
+func TestAFailedBoundaryIsNotResentToAnUnchangedReaderSet(t *testing.T) {
+	const rounds = 12
+	for round := range rounds {
+		gate := newEndAttemptGate()
+		first := newRejectingEndSink(gate)
+		second := newRejectingEndSink(gate)
+		hs, rt := stopTestSession(t, first)
+		rowsAttachReader(t, hs, stopTestReaderSecond, second)
+		rowsFeed(t, rt, 0, 40)
+		first.waitFor(1, 0, 0)
+		second.waitFor(1, 0, 0)
+		(&rowBridge{hs}).IntervalEnd(endNonce(0xab), rt.DepartedRowCount(),
+			[]emulator.Row{textRow("final screen")}, false)
+		waitForEndAttempt(t, gate)
+
+		stopped := make(chan struct{})
+		go func() { hs.stop(); close(stopped) }()
+		waittest.WaitFor(t, "stop to request the row drain", hs.drainRequested)
+		gate.letGo()
+		select {
+		case <-stopped:
+		case <-time.After(hangLimit):
+			t.Fatalf("round %d: stop never completed", round)
+		}
+		if got := first.snapshots(); got != 1 {
+			t.Fatalf("round %d: the first reader received the closing screen %d time(s), want exactly once: an unchanged reader set is not a replacement", round, got)
+		}
+		if got := second.snapshots(); got != 1 {
+			t.Fatalf("round %d: the second reader received the closing screen %d time(s), want exactly once: an unchanged reader set is not a replacement", round, got)
+		}
+	}
+}
+
+// A reader leaving is not a reader arriving. The surviving reader already
+// refused this boundary, so a smaller set must not buy it a second copy of
+// the closing screen (nocx-h0lkp, ALX-3282).
+func TestAFailedBoundaryIsNotResentWhenAReaderLeaves(t *testing.T) {
+	gate := newEndAttemptGate()
+	kept := newRejectingEndSink(gate)
+	leaving := newRejectingEndSink(gate)
+	hs, rt := stopTestSession(t, kept)
+	rowsAttachReader(t, hs, stopTestReaderSecond, leaving)
+	rowsFeed(t, rt, 0, 40)
+	kept.waitFor(1, 0, 0)
+	leaving.waitFor(1, 0, 0)
+	(&rowBridge{hs}).IntervalEnd(endNonce(0xab), rt.DepartedRowCount(),
+		[]emulator.Row{textRow("final screen")}, false)
+	waitForEndAttempt(t, gate)
+
+	stopped := make(chan struct{})
+	go func() { hs.stop(); close(stopped) }()
+	waittest.WaitFor(t, "stop to request the row drain", hs.drainRequested)
+	if _, ok := hs.detach(leaving, proto.AttachmentID("att-"+string(stopTestReaderSecond))); !ok {
+		t.Fatal("the second reader did not detach")
+	}
+	gate.letGo()
+	select {
+	case <-stopped:
+	case <-time.After(hangLimit):
+		t.Fatal("stop never completed")
+	}
+	if got := kept.snapshots(); got != 1 {
+		t.Fatalf("the surviving reader received the closing screen %d time(s), want exactly once: a reader leaving is not a replacement", got)
+	}
+}
+
+// The replacement can attach before any shutdown asks for the drain: the
+// write fails, the reader is there, and the snapshot is still in hand. Losing
+// it there is the same loss as losing it under stop — the boundary is owed to
+// the reader that arrived, not to the reason the pump was draining (nocx-h0lkp).
+func TestAFailedBoundaryReachesAReaderAttachedAfterTheAttempt(t *testing.T) {
+	gate := newEndAttemptGate()
+	old := newRejectingEndSink(gate)
+	hs, rt := stopTestSession(t, old)
+	rowsFeed(t, rt, 0, 40)
+	old.waitFor(1, 0, 0)
+	end := rt.DepartedRowCount()
+	closing := []emulator.Row{textRow("final screen")}
+	nonce := endNonce(0xab)
+	(&rowBridge{hs}).IntervalEnd(nonce, end, closing, false)
+	waitForEndAttempt(t, gate)
+
+	reader := newRowsSink()
+	rowsAttachReader(t, hs, stopTestReaderSecond, reader)
+	gate.letGo()
+	waittest.WaitFor(t, "the replacement to receive the command's boundary", func() bool {
+		reader.mu.Lock()
+		defer reader.mu.Unlock()
+		return len(reader.ends) > 0
+	})
+	stopBounded(t, hs)
+
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	if n := len(reader.events); n < 2 || reader.events[0] != "rows" || reader.events[n-1] != "end" {
+		t.Fatalf("replacement stream = %v, want its prefix rows and then the boundary", reader.events)
+	}
+	wantClosing, err := sessionruntime.EncodeRows(closing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc proto.IntervalEndDoc
+	if err := json.Unmarshal(reader.ends[0].Payload, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.EndRow != end || doc.Nonce != fmt.Sprintf("%x", nonce) || !bytes.Equal(doc.Closing, wantClosing) {
+		t.Fatalf("the replacement received a boundary without the closing screen that was still in hand: %s", reader.ends[0].Payload)
+	}
+}
+
+func TestStopReplaysPrefixBeforeDeliveringQueuedClosingScreen(t *testing.T) {
+	old := blockFirstRows(t, newRowsSink())
+	hs, rt := stopTestSession(t, old)
+	rowsFeed(t, rt, 0, 40)
+	select {
+	case <-old.entered:
+	case <-time.After(hangLimit):
+		t.Fatal("first reader never entered its row write")
+	}
+	end := rt.DepartedRowCount()
+	closing := []emulator.Row{textRow("final screen")}
+	nonce := endNonce(0xab)
+	(&rowBridge{hs}).IntervalEnd(nonce, end, closing, false)
+	reader := newRowsSink()
+	rowsAttachReader(t, hs, stopTestReader, reader)
+
+	stopped := make(chan struct{})
+	go func() {
+		hs.stop()
+		close(stopped)
+	}()
+	waittest.WaitFor(t, "stop to request the row drain", hs.drainRequested)
+	old.release()
+	select {
+	case <-stopped:
+	case <-time.After(hangLimit):
+		t.Fatal("stop never finished draining to the replacement reader")
+	}
+
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	if !slices.Equal(reader.events, []string{"rows", "end"}) {
+		t.Fatalf("replacement stream = %v, want rows followed by the interval end", reader.events)
+	}
+	if !bytes.Equal(reader.rows[0].Payload, old.rowFrames()[0].Payload) {
+		t.Fatal("replacement did not receive the unconfirmed prefix intact")
+	}
+	var doc proto.IntervalEndDoc
+	if err := json.Unmarshal(reader.ends[0].Payload, &doc); err != nil {
+		t.Fatal(err)
+	}
+	wantClosing, err := sessionruntime.EncodeRows(closing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.EndRow != end || doc.Nonce != fmt.Sprintf("%x", nonce) || !bytes.Equal(doc.Closing, wantClosing) {
+		t.Fatalf("wrong interval end or closing screen: %s", reader.ends[0].Payload)
 	}
 }
 

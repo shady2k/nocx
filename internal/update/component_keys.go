@@ -1,22 +1,20 @@
 package update
 
 import (
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/base64"
 	"fmt"
 )
 
 // componentKeys is the compiled-in set of public keys a COMPONENT manifest may
-// be signed by: base64 of the raw 32-byte ed25519 public key, the same encoding
-// releaseKeys uses.
+// be signed by: base64 of the raw 1952-byte ML-DSA-65 public key.
 //
 // # Why this is a separate keyring from releaseKeys, and separately empty
 //
 // The panel's fork is a different artifact with a different publisher and its
 // own release process; one key that signs both would make a compromise of
 // either reach both. The security design is written down with the delivery
-// channel the owner decides (ALX-3202), and until that decision exists this
-// list is EMPTY ON PURPOSE.
+// channel (ALX-3202). This list stays empty until the signing key is pinned.
 //
 // # What an empty list means, and what it must never mean
 //
@@ -37,18 +35,18 @@ var componentKeys = []string{}
 // a nil error is the documented "no delivery channel in this build"; a
 // malformed entry is an error, because a keyring nobody can decode must not
 // quietly become an empty one.
-func ComponentKeyring() ([]ed25519.PublicKey, error) {
-	keys := make([]ed25519.PublicKey, 0, len(componentKeys))
+func ComponentKeyring() ([]ManifestKey, error) {
+	keys := make([]ManifestKey, 0, len(componentKeys))
 	for i, enc := range componentKeys {
 		raw, err := base64.StdEncoding.DecodeString(enc)
 		if err != nil {
 			return nil, fmt.Errorf("component keyring: key %d is not valid base64: %w", i, err)
 		}
-		if len(raw) != ed25519.PublicKeySize {
+		if len(raw) != mldsa.MLDSA65PublicKeySize {
 			return nil, fmt.Errorf("component keyring: key %d decodes to %d bytes, want %d",
-				i, len(raw), ed25519.PublicKeySize)
+				i, len(raw), mldsa.MLDSA65PublicKeySize)
 		}
-		keys = append(keys, ed25519.PublicKey(raw))
+		keys = append(keys, ManifestKey{Algorithm: MLDSA65, Bytes: raw})
 	}
 	return keys, nil
 }

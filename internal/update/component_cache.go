@@ -2,7 +2,6 @@ package update
 
 import (
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"os"
@@ -41,7 +40,7 @@ type ComponentCache struct {
 	// Dir is the cache root, owned by the application's data directory.
 	Dir string
 	// Keys is the pinned keyring a component manifest must verify against.
-	Keys []ed25519.PublicKey
+	Keys []ManifestKey
 	// Protocol is the bridge identity this build serves.
 	Protocol string
 	// Artifact names the platform and format this build can run.
@@ -307,7 +306,7 @@ func (c ComponentCache) verifyDir(dir string) error {
 	if err != nil {
 		return componentFailure("read", err)
 	}
-	return VerifyComponent(body, DecodeSignature(sig), c.Keys, c.Protocol, c.Artifact, filepath.Join(dir, ComponentBinary))
+	return VerifyComponent(body, string(sig), c.Keys, c.Protocol, c.Artifact, filepath.Join(dir, ComponentBinary))
 }
 
 // quarantine moves a refused copy out of the way. It returns the new path so a

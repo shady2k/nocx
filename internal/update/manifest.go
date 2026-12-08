@@ -2,11 +2,13 @@ package update
 
 import (
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/shady2k/nocx/internal/version"
@@ -16,7 +18,7 @@ import (
 // Manifest is the signed release manifest fetched from GitHub Releases
 // (§6 of the distribution-and-updates design).
 //
-// The raw JSON bytes are verified against a detached ed25519 signature
+// The raw JSON bytes are verified against a detached signature
 // before this struct is populated (see [VerifyManifest]).
 type Manifest struct {
 	HelperProtocol    string                `json:"helperProtocol,omitempty"`
@@ -48,43 +50,64 @@ type Artifact struct {
 	Size   int64  `json:"size"`
 }
 
-// VerifyManifest verifies the ed25519 detached signature over the raw
-// manifest body and, if valid, returns the parsed [Manifest].
-//
-// Verification happens before JSON parsing so the parser never sees
-// bytes that did not originate from a trusted signer. sigBase64 is
-// the contents of manifest.json.sig (base64, standard encoding).
-// keyring is the set of acceptable public keys; any one of them may
-// have produced the signature.
-//
-// Errors are safe to log and surface — they never include key material.
-func VerifyManifest(body []byte, sigBase64 string, keyring []ed25519.PublicKey) (*Manifest, error) {
-	sig, err := base64.StdEncoding.DecodeString(sigBase64)
-	if err != nil {
-		return nil, fmt.Errorf("manifest signature: invalid base64: %w", err)
-	}
+// SignatureAlgorithm is selected by the trusted keyring.
+type SignatureAlgorithm string
 
-	if len(keyring) == 0 {
-		return nil, errors.New("manifest signature verification: keyring is empty")
-	}
+const (
+	Ed25519 SignatureAlgorithm = "ed25519"
+	MLDSA65 SignatureAlgorithm = "mldsa-65"
 
-	var verified bool
-	for _, key := range keyring {
-		if ed25519.Verify(key, body, sig) {
-			verified = true
-			break
-		}
-	}
-	if !verified {
-		return nil, errors.New("manifest signature verification failed: no key in the keyring validated the signature — the manifest may be forged or the key may have been rotated")
-	}
+	// ComponentManifestContext separates panel manifests from other uses of an ML-DSA key.
+	ComponentManifestContext = "nocx-component-manifest-v1"
+)
 
+// ManifestKey is a pinned public key and the algorithm that can verify with it.
+type ManifestKey struct {
+	Algorithm SignatureAlgorithm
+	Bytes     []byte
+}
+
+// VerifyManifest checks the detached signature before decoding the manifest.
+func VerifyManifest(body []byte, sigBase64 string, keyring []ManifestKey) (*Manifest, error) {
+	if err := VerifyManifestSignature(body, sigBase64, keyring); err != nil {
+		return nil, err
+	}
 	var m Manifest
 	if err := json.Unmarshal(body, &m); err != nil {
 		return nil, fmt.Errorf("manifest parse after signature verification: %w", err)
 	}
-
 	return &m, nil
+}
+
+// VerifyManifestSignature authenticates the exact bytes with a pinned key.
+// It accepts the standard base64 contents of manifest.json.sig, including its
+// trailing newline. Errors are safe to log and never include key material.
+func VerifyManifestSignature(body []byte, sigBase64 string, keyring []ManifestKey) error {
+	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(sigBase64))
+	if err != nil {
+		return fmt.Errorf("manifest signature: invalid base64: %w", err)
+	}
+	if len(keyring) == 0 {
+		return errors.New("manifest signature verification: keyring is empty")
+	}
+	for _, key := range keyring {
+		if key.verifies(body, sig) {
+			return nil
+		}
+	}
+	return errors.New("manifest signature verification failed: no key in the keyring validated the signature — the manifest may be forged or the key may have been rotated")
+}
+
+func (key ManifestKey) verifies(body, sig []byte) bool {
+	switch key.Algorithm {
+	case Ed25519:
+		return len(key.Bytes) == ed25519.PublicKeySize && ed25519.Verify(ed25519.PublicKey(key.Bytes), body, sig)
+	case MLDSA65:
+		pub, err := mldsa.NewPublicKey(mldsa.MLDSA65(), key.Bytes)
+		return err == nil && mldsa.Verify(pub, body, sig, &mldsa.Options{Context: ComponentManifestContext}) == nil
+	default:
+		return false
+	}
 }
 
 // IsNewer returns true when remote is a newer semver than current.

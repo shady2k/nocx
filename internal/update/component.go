@@ -1,7 +1,6 @@
 package update
 
 import (
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -78,7 +77,7 @@ func componentFailure(check string, err error) error {
 // protocol is the identity THIS build serves. An empty protocol is a wiring
 // defect, not "accept anything": a component verified against no compatibility
 // rule is a component nobody checked.
-func VerifyComponent(body []byte, sigBase64 string, keyring []ed25519.PublicKey, protocol string, id ArtifactID, binaryPath string) error {
+func VerifyComponent(body []byte, sigBase64 string, keyring []ManifestKey, protocol string, id ArtifactID, binaryPath string) error {
 	if protocol == "" {
 		return componentFailure("compatibility", errors.New("this build declares no component protocol"))
 	}
@@ -152,12 +151,4 @@ func hashRegularFile(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-// DecodeSignature turns the bytes of a stored `.sig` file into the base64 text
-// VerifyManifest reads, tolerating the trailing newline every text file has.
-// One reader, because a signature with a stray "\n" is a signature that fails
-// to verify for a reason nobody enjoys diagnosing.
-func DecodeSignature(raw []byte) string {
-	return strings.TrimSpace(string(raw))
 }

@@ -71,9 +71,9 @@ const (
 	// componentManifestLimit bounds the manifest body. A signed JSON document
 	// of a few kilobytes; anything larger is not this document.
 	componentManifestLimit = 1 << 20
-	// componentSignatureLimit bounds the detached signature (base64 of 64
-	// bytes).
-	componentSignatureLimit = 4 << 10
+	// componentSignatureLimit bounds the detached signature. ML-DSA-65 uses
+	// 4412 base64 characters plus the file’s trailing newline.
+	componentSignatureLimit = 8 << 10
 	// componentChannelTimeout bounds the two small fetches, which are the ones
 	// that can hang before a byte of the artifact arrives.
 	componentChannelTimeout = 30 * time.Second
@@ -117,7 +117,7 @@ func (i ComponentInstaller) Install(ctx context.Context) (string, error) {
 	}
 	// Signature BEFORE parse: VerifyManifest reads no field of the document
 	// until the bytes are known to come from a pinned signer.
-	manifest, err := VerifyManifest(body, DecodeSignature(sig), i.Cache.Keys)
+	manifest, err := VerifyManifest(body, string(sig), i.Cache.Keys)
 	if err != nil {
 		return "", componentFailure("signature", err)
 	}

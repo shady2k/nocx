@@ -1,8 +1,7 @@
 package update
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -17,7 +16,7 @@ import (
 // detached signature, a staged directory holding both plus the binary, and the
 // binary's own path. Everything a test needs to break exactly one thing.
 type componentFixture struct {
-	pub      ed25519.PublicKey
+	pub      ManifestKey
 	body     []byte
 	sig      string
 	dir      string
@@ -28,26 +27,27 @@ type componentFixture struct {
 
 func newComponentFixture(t *testing.T, binaryData []byte) componentFixture {
 	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
 	id := ComponentID("linux", "amd64")
-	body := signedComponentBody(t, priv, id, "panel-v1", binaryData)
+	body := componentBody(t, id, "panel-v1", binaryData)
 	dir := t.TempDir()
 	binary := filepath.Join(dir, ComponentBinary)
 	if err := os.WriteFile(binary, binaryData, 0o600); err != nil {
 		t.Fatalf("write binary: %v", err)
 	}
 	return componentFixture{
-		pub: pub, body: body, sig: signComponent(priv, body), dir: dir,
+		pub:  ManifestKey{Algorithm: MLDSA65, Bytes: priv.PublicKey().Bytes()},
+		body: body, sig: signComponent(t, priv, body), dir: dir,
 		binary: binary, protocol: "panel-v1", id: id,
 	}
 }
 
-// signedComponentBody is the manifest a release would publish: a version, the
+// componentBody is the manifest a release would publish: a version, the
 // protocol the component speaks, and one artifact per platform.
-func signedComponentBody(t *testing.T, priv ed25519.PrivateKey, id ArtifactID, protocol string, binaryData []byte) []byte {
+func componentBody(t *testing.T, id ArtifactID, protocol string, binaryData []byte) []byte {
 	t.Helper()
 	sum := sha256.Sum256(binaryData)
 	body, err := json.Marshal(Manifest{
@@ -65,8 +65,13 @@ func signedComponentBody(t *testing.T, priv ed25519.PrivateKey, id ArtifactID, p
 	return body
 }
 
-func signComponent(priv ed25519.PrivateKey, body []byte) string {
-	return base64.StdEncoding.EncodeToString(ed25519.Sign(priv, body))
+func signComponent(t *testing.T, priv *mldsa.PrivateKey, body []byte) string {
+	t.Helper()
+	sig, err := priv.Sign(nil, body, &mldsa.Options{Context: ComponentManifestContext})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(sig)
 }
 
 // writeVersionDir fills a cache staging directory with a fixture's three files.
@@ -102,7 +107,7 @@ func componentCheck(err error) string {
 
 func TestVerifyComponentAcceptsSignedCompatibleCopy(t *testing.T) {
 	f := newComponentFixture(t, []byte("panel-binary"))
-	if err := VerifyComponent(f.body, f.sig, []ed25519.PublicKey{f.pub}, f.protocol, f.id, f.binary); err != nil {
+	if err := VerifyComponent(f.body, f.sig, []ManifestKey{f.pub}, f.protocol, f.id, f.binary); err != nil {
 		t.Fatalf("a correctly signed, compatible, untampered copy was refused: %v", err)
 	}
 }
@@ -145,11 +150,11 @@ func TestVerifyComponentRefusesEachBrokenThing(t *testing.T) {
 			name: "signature from another key",
 			body: func(t *testing.T, f componentFixture) []byte { return f.body },
 			sig: func(t *testing.T, f componentFixture) string {
-				_, other, err := ed25519.GenerateKey(rand.Reader)
+				other, err := mldsa.GenerateKey(mldsa.MLDSA65())
 				if err != nil {
 					t.Fatalf("key: %v", err)
 				}
-				return signComponent(other, f.body)
+				return signComponent(t, other, f.body)
 			},
 			protocol: "panel-v1",
 			write:    func(t *testing.T, f componentFixture) string { return f.binary },
@@ -237,7 +242,7 @@ func TestVerifyComponentRefusesEachBrokenThing(t *testing.T) {
 			if tc.name == "no artifact for this platform" {
 				id = ComponentID("darwin", "arm64")
 			}
-			err := VerifyComponent(tc.body(t, f), tc.sig(t, f), []ed25519.PublicKey{f.pub}, tc.protocol, id, tc.write(t, f))
+			err := VerifyComponent(tc.body(t, f), tc.sig(t, f), []ManifestKey{f.pub}, tc.protocol, id, tc.write(t, f))
 			if err == nil {
 				t.Fatalf("%s was accepted", tc.name)
 			}
@@ -252,7 +257,7 @@ func TestVerifyComponentRefusesEachBrokenThing(t *testing.T) {
 // for a platform this build can run, not only the one the test runs on.
 func TestVerifyComponentMatchesTheManifestsOwnPlatform(t *testing.T) {
 	f := newComponentFixture(t, []byte("panel-binary"))
-	if err := VerifyComponent(f.body, f.sig, []ed25519.PublicKey{f.pub}, f.protocol, f.id, f.binary); err != nil {
+	if err := VerifyComponent(f.body, f.sig, []ManifestKey{f.pub}, f.protocol, f.id, f.binary); err != nil {
 		t.Fatalf("darwin/arm64 artifact refused on its own identity: %v", err)
 	}
 }

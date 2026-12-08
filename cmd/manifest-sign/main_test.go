@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/shady2k/nocx/internal/update"
 )
 
 // A signature this tool writes must verify against the public key derived from
@@ -111,7 +113,7 @@ func TestVerify_AcceptsASignatureFromAKeyInTheKeyring(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := verify(manifest, sigPath, []ed25519.PublicKey{pub}); err != nil {
+	if err := verify(manifest, sigPath, []update.ManifestKey{{Algorithm: update.Ed25519, Bytes: pub}}); err != nil {
 		t.Fatalf("verify with the signing key in the keyring: %v", err)
 	}
 }
@@ -140,7 +142,7 @@ func TestVerify_RejectsASignatureFromAKeyOutsideTheKeyring(t *testing.T) {
 		t.Fatal(wErr)
 	}
 
-	err = verify(manifest, sigPath, []ed25519.PublicKey{strangerPub})
+	err = verify(manifest, sigPath, []update.ManifestKey{{Algorithm: update.Ed25519, Bytes: strangerPub}})
 	if err == nil {
 		t.Fatal("verify accepted a signature no key in the keyring produced")
 	}
@@ -191,7 +193,7 @@ func TestVerify_RejectsAMalformedSignature(t *testing.T) {
 		t.Fatal(wErr)
 	}
 
-	err = verify(manifest, sigPath, []ed25519.PublicKey{pub})
+	err = verify(manifest, sigPath, []update.ManifestKey{{Algorithm: update.Ed25519, Bytes: pub}})
 	if err == nil {
 		t.Fatal("verify accepted a signature that is not base64")
 	}

@@ -2,8 +2,7 @@ package update
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -37,12 +36,12 @@ type channel struct {
 	sig     []byte
 	binary  []byte
 	version string
-	priv    ed25519.PrivateKey
+	priv    *mldsa.PrivateKey
 }
 
-func newChannel(t *testing.T, binaryData []byte) (*channel, ed25519.PublicKey) {
+func newChannel(t *testing.T, binaryData []byte) (*channel, ManifestKey) {
 	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
@@ -52,7 +51,7 @@ func newChannel(t *testing.T, binaryData []byte) (*channel, ed25519.PublicKey) {
 	t.Cleanup(c.Server.Close)
 	body := c.manifest(t, ComponentID("linux", "amd64"), "panel-v1", binaryData)
 	c.body = body
-	c.sig = []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, body)))
+	signChannelBody(t, c)
 	mux.HandleFunc("/manifest.json", func(w http.ResponseWriter, _ *http.Request) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -68,7 +67,7 @@ func newChannel(t *testing.T, binaryData []byte) (*channel, ed25519.PublicKey) {
 		defer c.mu.Unlock()
 		http.ServeContent(w, r, "davish", time.Time{}, strings.NewReader(string(c.binary)))
 	})
-	return c, pub
+	return c, ManifestKey{Algorithm: MLDSA65, Bytes: priv.PublicKey().Bytes()}
 }
 
 func (c *channel) manifest(t *testing.T, id ArtifactID, protocol string, binaryData []byte) []byte {
@@ -89,16 +88,50 @@ func (c *channel) manifest(t *testing.T, id ArtifactID, protocol string, binaryD
 	return body
 }
 
-func (c *channel) installer(t *testing.T, pub ed25519.PublicKey) ComponentInstaller {
+func (c *channel) installer(t *testing.T, pub ManifestKey) ComponentInstaller {
 	t.Helper()
 	return ComponentInstaller{
 		Cache: ComponentCache{
 			Dir:      filepath.Join(t.TempDir(), "panel"),
-			Keys:     []ed25519.PublicKey{pub},
+			Keys:     []ManifestKey{pub},
 			Protocol: "panel-v1",
 			Artifact: ComponentID("linux", "amd64"),
 		},
 		BaseURL: c.URL + "/",
+	}
+}
+
+func TestInstallAcceptsAComponentSignedWithThePinnedMLDSA65Key(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	c, pub := newChannel(t, []byte("panel binary"))
+	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	original := componentKeys
+	t.Cleanup(func() { componentKeys = original })
+	componentKeys = []string{base64.StdEncoding.EncodeToString(private.PublicKey().Bytes())}
+	keys, err := ComponentKeyring()
+	if err != nil {
+		t.Fatalf("decode the pinned ML-DSA-65 key: %v", err)
+	}
+	signature, err := private.Sign(nil, c.body, &mldsa.Options{Context: "nocx-component-manifest-v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.sig = []byte(base64.StdEncoding.EncodeToString(signature) + "\n")
+	c.mu.Unlock()
+
+	in := c.installer(t, pub)
+	in.Cache.Keys = keys
+	if _, err := in.Install(ctx); err != nil {
+		t.Fatalf("install a component with a full-size ML-DSA-65 signature: %v", err)
+	}
+	c.Close()
+	if _, err := in.Cache.ResolveCurrent(); err != nil {
+		t.Fatalf("resolve the verified component offline: %v", err)
 	}
 }
 
@@ -142,42 +175,62 @@ func TestInstallActivatesTheSignedComponent(t *testing.T) {
 	}
 }
 
-func TestInstallRefusesAForgedManifestAndKeepsTheWorkingCopy(t *testing.T) {
-	ctx, _ := logtest.New(t)
-	first := []byte("first panel binary")
-	c, pub := newChannel(t, first)
-	in := c.installer(t, pub)
-	version, err := in.Install(ctx)
-	if err != nil {
-		t.Fatalf("first install: %v", err)
-	}
+func TestInstallRefusesAnInvalidUpdateAndKeepsTheWorkingCopy(t *testing.T) {
+	for _, scenario := range []struct {
+		name, check string
+		change      func(*testing.T, *channel)
+	}{
+		{"tampered manifest", "signature", func(t *testing.T, c *channel) {
+			c.body = c.manifest(t, ComponentID("linux", "amd64"), "panel-v1", c.binary)
+		}},
+		{"signature for another use", "signature", func(t *testing.T, c *channel) {
+			signature, err := c.priv.Sign(nil, c.body, &mldsa.Options{Context: "other-signing-purpose"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.sig = []byte(base64.StdEncoding.EncodeToString(signature))
+		}},
+		{"incompatible protocol", "compatibility", func(t *testing.T, c *channel) {
+			c.body = c.manifest(t, ComponentID("linux", "amd64"), "panel-v9", c.binary)
+			signChannelBody(t, c)
+		}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			ctx, _ := logtest.New(t)
+			first := []byte("first panel binary")
+			c, pub := newChannel(t, first)
+			in := c.installer(t, pub)
+			version, err := in.Install(ctx)
+			if err != nil {
+				t.Fatalf("first install: %v", err)
+			}
 
-	// The bytes served next are honest bytes signed by nobody: the artifact is
-	// real, the signature over this body is not.
-	second := []byte("second panel binary")
-	c.mu.Lock()
-	c.version = "1.2.4"
-	c.binary = second
-	c.body = c.manifest(t, ComponentID("linux", "amd64"), "panel-v1", second)
-	c.mu.Unlock()
+			func() {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				c.version = "1.2.4"
+				c.binary = []byte("second panel binary")
+				scenario.change(t, c)
+			}()
 
-	_, err = in.Install(ctx)
-	if err == nil {
-		t.Fatal("install accepted a manifest whose signature does not match")
-	}
-	var comp *ComponentError
-	if !errors.As(err, &comp) || comp.Check != "signature" {
-		t.Fatalf("install refused with %v, want a signature refusal", err)
-	}
-	// The copy that worked a moment ago still works: a refused install is not
-	// allowed to cost a person the panel they already had.
-	path, resolveErr := in.Cache.ResolveCurrent()
-	if resolveErr != nil {
-		t.Fatalf("the working copy stopped resolving after a refused install: %v", resolveErr)
-	}
-	got, _ := os.ReadFile(path) //nolint:gosec // the cache path the install just activated
-	if string(got) != string(first) || version != "1.2.3" {
-		t.Fatalf("the working copy changed: %q (version %q)", got, version)
+			_, err = in.Install(ctx)
+			var comp *ComponentError
+			if !errors.As(err, &comp) || comp.Check != scenario.check {
+				t.Fatalf("install refused with %v, want a %s refusal", err, scenario.check)
+			}
+			if _, statErr := os.Stat(filepath.Join(in.Cache.Dir, "1.2.4")); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("the refused replacement entered the cache: %v", statErr)
+			}
+			c.Close()
+			path, err := in.Cache.ResolveCurrent()
+			if err != nil {
+				t.Fatalf("resolve the working copy offline: %v", err)
+			}
+			got, err := os.ReadFile(path) //nolint:gosec // the cache resolved and verified this path
+			if err != nil || string(got) != string(first) || filepath.Base(filepath.Dir(path)) != version {
+				t.Fatalf("the working copy changed: %q at %q: %v", got, path, err)
+			}
+		})
 	}
 }
 
@@ -234,7 +287,7 @@ func TestInstallRefusesBytesThatDoNotMatchTheManifest(t *testing.T) {
 func TestInstallWithoutAChannelNamesThatInsteadOfDownloading(t *testing.T) {
 	ctx, _ := logtest.New(t)
 	t.Setenv("NOCX_PANEL_COMPONENT_URL", "")
-	in := ComponentInstaller{BaseURL: "", Cache: ComponentCache{Dir: t.TempDir(), Keys: []ed25519.PublicKey{make([]byte, ed25519.PublicKeySize)}, Protocol: "panel-v1"}}
+	in := ComponentInstaller{BaseURL: "", Cache: ComponentCache{Dir: t.TempDir(), Keys: []ManifestKey{{Algorithm: MLDSA65}}, Protocol: "panel-v1"}}
 	if _, err := in.Install(ctx); !errors.Is(err, ErrNoComponentChannel) {
 		t.Fatalf("install answered %v, want ErrNoComponentChannel", err)
 	}
@@ -290,5 +343,5 @@ func TestInstallRefusesAVersionThatIsNotADirectoryName(t *testing.T) {
 // signature itself to be valid.
 func signChannelBody(t *testing.T, c *channel) {
 	t.Helper()
-	c.sig = []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(c.priv, c.body)))
+	c.sig = []byte(signComponent(t, c.priv, c.body) + "\n")
 }

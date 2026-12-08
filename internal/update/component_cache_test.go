@@ -1,7 +1,6 @@
 package update
 
 import (
-	"crypto/ed25519"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,7 +12,7 @@ func newCache(t *testing.T, f componentFixture) ComponentCache {
 	t.Helper()
 	return ComponentCache{
 		Dir:      filepath.Join(t.TempDir(), "panel"),
-		Keys:     []ed25519.PublicKey{f.pub},
+		Keys:     []ManifestKey{f.pub},
 		Protocol: f.protocol,
 		Artifact: f.id,
 	}

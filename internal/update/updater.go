@@ -2,7 +2,6 @@ package update
 
 import (
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
@@ -161,7 +160,7 @@ type UpdaterConfig struct {
 
 	// Keyring is the set of trusted ed25519 public keys. Any key
 	// in the keyring may sign the manifest.
-	Keyring []ed25519.PublicKey
+	Keyring []ManifestKey
 
 	// CurrentVersion is the version of the running build
 	// (internal/version.Version).
@@ -199,7 +198,7 @@ type UpdaterConfig struct {
 type updater struct {
 	platform       Platform
 	fetcher        ManifestFetcher
-	keyring        []ed25519.PublicKey
+	keyring        []ManifestKey
 	currentVersion string
 	currentBuild   version.BuildIdentity
 	installPath    string

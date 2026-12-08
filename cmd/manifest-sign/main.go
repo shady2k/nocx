@@ -83,7 +83,7 @@ func run(keygen, verifyMode bool, in, out, sig string) error {
 // key in their build validates. Both sides are individually green and the
 // release is dead — so the workflow runs this between signing and publishing,
 // against the keyring compiled from the same tree it is building (nocx-1d54).
-func verify(in, sigPath string, keyring []ed25519.PublicKey) error {
+func verify(in, sigPath string, keyring []update.ManifestKey) error {
 	body, err := os.ReadFile(in) //nolint:gosec // in is an explicit CLI argument: the manifest path
 	if err != nil {
 		return fmt.Errorf("read manifest: %w", err)
@@ -92,23 +92,10 @@ func verify(in, sigPath string, keyring []ed25519.PublicKey) error {
 	if err != nil {
 		return fmt.Errorf("read signature: %w", err)
 	}
-	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
-	if err != nil {
-		return fmt.Errorf("signature is not valid base64: %w", err)
+	if err := update.VerifyManifestSignature(body, string(raw), keyring); err != nil {
+		return fmt.Errorf("verify against the compiled-in keyring configured for %s: %w", seedEnv, err)
 	}
-	if len(keyring) == 0 {
-		return fmt.Errorf("the compiled-in release keyring is empty: " +
-			"this build can verify no update at all, whatever it publishes")
-	}
-	for _, key := range keyring {
-		if ed25519.Verify(key, body, sig) {
-			return nil
-		}
-	}
-	return fmt.Errorf("no key in the compiled-in keyring validates this signature: "+
-		"%s and internal/update/keyring.go are not a pair — "+
-		"either the secret was rotated without adding its public key, or the key was added without rotating the secret",
-		seedEnv)
+	return nil
 }
 
 // generate prints a fresh keypair. The seed goes into the RELEASE_SIGNING_KEY

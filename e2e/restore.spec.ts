@@ -161,7 +161,9 @@ async function run(page: import('@playwright/test').Page, command: string): Prom
   await clickIntoEditor(page)
   await page.keyboard.type(command)
   await page.keyboard.press('Enter')
-  await expect(page.locator(BLOCK, { hasText: command }).first()).toBeVisible({ timeout: 30_000 })
+  await expect(page.locator(`.pane.active ${BLOCK}`, { hasText: command }).last()).toBeVisible({
+    timeout: 30_000,
+  })
 }
 
 test.describe('the application opens on what you left (nocx-l21ib)', () => {
@@ -196,15 +198,23 @@ test.describe('the application opens on what you left (nocx-l21ib)', () => {
     // Two tabs, each having printed something only it printed. Two rather
     // than one because a restore that put every block in every pane would
     // pass a one-tab test.
-    await run(page, 'echo FIRST-TAB-OUTPUT')
+    const firstCommand = 'cd /usr && echo FIRST-TAB-OUTPUT'
+    const secondCommand = 'cd / && echo SECOND-TAB-OUTPUT'
+    await run(page, firstCommand)
     await page.locator(NEW_TAB).click()
     await expect(page.locator(TAB)).toHaveCount(2, { timeout: 30_000 })
-    await run(page, 'echo SECOND-TAB-OUTPUT')
+    await run(page, secondCommand)
 
     // Both commands are in the store, with their bodies, before anything is
     // killed. See `stored` — without this the restart raced the write.
-    await stored(page, ep1, 'echo FIRST-TAB-OUTPUT')
-    await stored(page, ep1, 'echo SECOND-TAB-OUTPUT')
+    await stored(page, ep1, firstCommand)
+    await stored(page, ep1, secondCommand)
+    await expect
+      .poll(async () => {
+        const layout = (await rpc(page, ep1, 'layout.read', {})) as { panes: { cwd: string }[] }
+        return layout.panes.map((pane) => pane.cwd).sort()
+      })
+      .toEqual(['/', '/usr'])
 
     // The helper may re-adopt live shells across coordinator restart. Leave
     // the renderer and end both shells first; the saved panes and ledger stay.
@@ -225,6 +235,12 @@ test.describe('the application opens on what you left (nocx-l21ib)', () => {
     // And not the other tab's: a pane's blocks are its own, anchored by its
     // pane id.
     await expect(page.locator('.pane.active').getByText('FIRST-TAB-OUTPUT')).toHaveCount(0)
+    const expectPwd = async (cwd: string) => {
+      await run(page, 'pwd')
+      const output = page.locator(`.pane.active ${BLOCK}`).last().getByRole('grid')
+      await expect(output.getByText(cwd, { exact: true })).toBeVisible()
+    }
+    await expectPwd('/')
 
     // The first tab has its own, once it is looked at — the past is drawn on
     // first show, not at boot.
@@ -232,6 +248,7 @@ test.describe('the application opens on what you left (nocx-l21ib)', () => {
     await expect(page.locator('.pane.active').getByText('FIRST-TAB-OUTPUT').first()).toBeVisible({
       timeout: 60_000,
     })
+    await expectPwd('/usr')
   })
 
   // THE PANE BELONGS TO THE PROGRAM, and the restore boundary is part of the

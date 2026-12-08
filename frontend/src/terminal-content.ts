@@ -691,13 +691,11 @@ export interface PaneIdentity {
    * Where this pane's shell is asked to START, or undefined for the ordinary
    * "wherever an unconfigured local shell starts".
    *
-   * Only a duplicate names one (nocx-ouru5.1.4): it copies a pane that is
-   * already standing in a directory, and a copy in another directory would not
-   * be one. It rides the OPEN rather than arriving as a command typed into the
-   * new shell, because a `cd` a person did not type is a line in their
-   * history and a block they never ran.
+   * A duplicate uses its source pane's directory; a restored local pane uses
+   * its own saved directory. Neither injects a `cd` into the shell's history.
    */
   readonly startCwd?: string
+  readonly restore?: boolean
 }
 
 /** A scrollback selection held across a transaction that would overwrite it. */
@@ -3826,15 +3824,15 @@ export class TerminalContent extends BasePaneContent {
   private async openRequestedSession(signal: AbortSignal): Promise<SessionHandle> {
     const adopted = await this.adoptLiveSession()
     if (adopted !== null) return adopted
-    // THE STARTING DIRECTORY, when this pane was born with one (a duplicate:
-    // nocx-ouru5.1.4). It travels with the pane's own id rather than as a
-    // command typed into the new shell, because a `cd` nobody typed would be
-    // a line in the person's history and a block they never ran.
+    // Only a fresh shell needs a starting directory; adoption kept the live one.
     const startCwd = this.pane.startCwd
     const ssh = this.sshOpts
     const anchor: OpenAnchor = {
       ...((await this.pane.registered)
-        ? { paneId: this.pane.paneId, ...(ssh?.restore ? { restore: true } : {}) }
+        ? {
+            paneId: this.pane.paneId,
+            ...(this.pane.restore || ssh?.restore ? { restore: true } : {}),
+          }
         : {}),
       ...(startCwd ? { cwd: startCwd } : {}),
     }

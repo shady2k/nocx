@@ -52,7 +52,10 @@ type ComponentCache struct {
 }
 
 const (
-	stagingPrefix  = "staging-"
+	stagingPrefix = "staging-"
+	// currentName is the marker naming the version a launch should use. It is
+	// a file, not a directory, so Versions() never mistakes it for one.
+	currentName    = "current"
 	rejectedPrefix = "rejected-"
 	// rejectedRetention is how long a refused copy is kept. Long enough for a
 	// person to ask why the panel stopped working and for a log to name it;
@@ -116,7 +119,63 @@ func (c ComponentCache) Activate(staging, version string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return os.Rename(staging, target)
+	if err := os.Rename(staging, target); err != nil {
+		return err
+	}
+	// The marker is written AFTER the rename, atomically, so a launch that
+	// reads it either sees the previous version or the new one — never a
+	// version directory half of which is visible.
+	return c.writeCurrent(version)
+}
+
+// Current names the version a launch should use, or "" when nothing is
+// installed. It is the one answer to "which copy is the installed one", so a
+// caller never has to guess from a directory listing.
+func (c ComponentCache) Current() (string, error) {
+	raw, err := os.ReadFile(filepath.Join(c.Dir, currentName)) //nolint:gosec // a marker inside the cache root
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	version := strings.TrimSpace(string(raw))
+	if version == "" {
+		return "", nil
+	}
+	if !componentVersion.MatchString(version) {
+		return "", fmt.Errorf("component cache names %q as the current version, and that is not a version", version)
+	}
+	return version, nil
+}
+
+// ErrNoComponent is the refusal of a cache that holds nothing to launch. It is
+// a named error so the panel can tell "this machine has no component" (offer
+// the download) from "the component failed its checks" (offer a retry).
+var ErrNoComponent = errors.New("no component installed")
+
+// ResolveCurrent verifies and returns the installed copy's binary, or
+// ErrNoComponent when nothing is installed.
+func (c ComponentCache) ResolveCurrent() (string, error) {
+	if err := c.ready(); err != nil {
+		return "", err
+	}
+	version, err := c.Current()
+	if err != nil {
+		return "", err
+	}
+	if version == "" {
+		return "", ErrNoComponent
+	}
+	return c.Resolve(version)
+}
+
+func (c ComponentCache) writeCurrent(version string) error {
+	tmp := filepath.Join(c.Dir, currentName+".tmp")
+	if err := os.WriteFile(tmp, []byte(version+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(c.Dir, currentName))
 }
 
 // Resolve answers the path of a version's binary, verifying it first.

@@ -51,6 +51,19 @@
   align-self: stretch;
 }
 
+/* The DEFAULT group: the slots of one set stacked in a stretched column. A
+   surface's group is a child of a zone, and a zone centres its children — so
+   a group with no stretch of its own shrinks to the width of its widest slot
+   (40px, the IconButton's floor) and every `width: 100%` inside it resolves
+   against that. That is the collapse the server group shipped with, one
+   level down (nocx-zs789, nocx-e6kmg.2). */
+.activity-bar-group {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
 /* ── The server group (nocx-zs789) ─────────────────────────────────────
    Below the side-panel views and above the spacer: a hairline, then one
    «Server» launcher and whatever modules the person pinned out. The divider

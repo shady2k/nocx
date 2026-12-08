@@ -1,7 +1,7 @@
 /**
  * ServerRail — the activity bar's server group: one «Server» button, the
  * modules a person pinned out beside it, and the two surfaces that arrange
- * them (nocx-zs789).
+ * them (nocx-zs789, nocx-e6kmg.2).
  *
  * WHAT THIS IS. The right rail's server half, and only that. It sits below the
  * side-panel views, separated by a hairline, and it never touches `#sidebar`:
@@ -9,23 +9,42 @@
  * viewport does not move for either. The side-panel views keep their own
  * `railIndicator`; a server module is a TAB launcher, so it never wears one.
  *
- * WHERE THE ANSWER LIVES. The arrangement is not this component's state. The
+ * TWO HALVES, AND THEY ARE SEPARATE ON PURPOSE (nocx-e6kmg.2). The rail's
+ * markup belongs to the kit's single owner (`ui/activity-rail.tsx`), so this
+ * file supplies DATA: `groups()` describes the hub and the pinned modules —
+ * ids, labels, icons, handlers — and never a `<div>` of its own. What is left
+ * of the old component is the part that is NOT a rail slot: the launcher
+ * popover, the context menu and the customization dialog, all portalled out of
+ * the bar so their controls are not part of its keyboard walk. That is
+ * `ServerRailOverlays`, mounted by the composition root into its own host and
+ * disposed with the sidebar.
+ *
+ * WHERE THE ANSWER LIVES. The arrangement is not this file's state. The
  * UI-state document owns it (`frontend/src/uistate-client.ts`), the pure model
- * in `rail-layout.ts` repairs and edits it, and this component draws what that
+ * in `rail-layout.ts` repairs and edits it, and this file draws what that
  * model returns and reports what a person did. A second copy here — a signal
  * that mirrored the layout "just while the popover is open" — is exactly the
  * second owner the card forbids, and the first tab switch would make the two
  * disagree.
  *
  * WHAT IS DELIBERATELY NOT HERE. The Server Panel tab itself (`nocx-y5jx1`).
- * Clicking a module therefore opens this rail's launcher at that module's
- * row — where it can be unpinned, hidden or found again on another host —
- * rather than pretending to open a panel this build does not have. When the
- * tab lands, this is the one call that changes.
+ * Clicking a module therefore opens this rail's launcher at that module's row
+ * — where it can be unpinned, hidden or found again on another host — rather
+ * than pretending to open a panel this build does not have. When the tab
+ * lands, this is the one call that changes.
  */
 
-import { For, Show, createMemo, createSignal, type Component } from 'solid-js'
-import { Dynamic, Portal } from 'solid-js/web'
+import {
+  For,
+  Show,
+  createMemo,
+  createSignal,
+  type Accessor,
+  type Component,
+  type Setter,
+  type JSX,
+} from 'solid-js'
+import { Dynamic, Portal, render } from 'solid-js/web'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { ContextMenu, type ContextMenuItem } from '../ui/context-menu'
@@ -35,6 +54,7 @@ import { IconButton } from '../ui/icon-button'
 import { Popover } from '../ui/popover'
 import { SegmentedControl } from '../ui/segmented-control'
 import { StatusDot } from '../ui/status-dot'
+import type { ActivityRailButton, ActivityRailGroup } from '../ui/activity-rail'
 import {
   ArrowDownIcon,
   ArrowDownUpIcon,
@@ -62,8 +82,10 @@ import { SERVER_MODULES, serverModuleById, type ServerModule } from './modules'
 
 export interface ServerRailProps {
   /** The stored arrangement, exactly as the UI-state document holds it. It is
-   *  repaired against the catalogue on read, never trusted as names. */
-  layout: readonly RailModule[]
+   *  repaired against the catalogue on read, never trusted as names. An
+   *  accessor, because the rail is mounted once and the document arrives and
+   *  changes afterwards. */
+  layout: () => readonly RailModule[]
   /** Persist a new arrangement. The owner of the value is the UI-state
    *  document, which is why this component reports and never stores. */
   onLayoutChange: (next: readonly RailModule[]) => void
@@ -90,11 +112,50 @@ function copyRail(layout: readonly RailModule[]): RailModule[] {
   return layout.map((entry) => ({ id: entry.id, placement: entry.placement }))
 }
 
-export const ServerRail: Component<ServerRailProps> = (props) => {
+/**
+ * Everything the rail's data and its overlays need, in one object.
+ *
+ * The signals live here rather than in a component because the two halves are
+ * mounted into different hosts: the buttons go through `ui/activity-rail.tsx`
+ * (which draws them), and the popover/menu/dialog through
+ * `ServerRailOverlays` (which portals them out of the bar). One owner, two
+ * mounts.
+ */
+export interface ServerRailController {
+  readonly props: ServerRailProps
+  readonly groups: () => readonly ActivityRailGroup[]
+  readonly modules: Accessor<readonly ServerModule[]>
+  readonly catalogue: Accessor<readonly string[]>
+  readonly pinned: Accessor<readonly string[]>
+  readonly listed: Accessor<readonly string[]>
+  readonly header: Accessor<JSX.Element | undefined>
+  readonly launcherOpen: Accessor<boolean>
+  readonly launcherAnchor: Accessor<HTMLElement | null>
+  readonly launcherModule: Accessor<string | null>
+  readonly menu: Accessor<MenuState | null>
+  readonly setMenu: Setter<MenuState | null>
+  readonly customizing: Accessor<boolean>
+  readonly setCustomizing: Setter<boolean>
+  readonly draft: Accessor<RailModule[]>
+  readonly setDraft: Setter<RailModule[]>
+  readonly dragging: Accessor<string | null>
+  readonly setDragging: Setter<string | null>
+  readonly closeLauncher: () => void
+  readonly openCustomize: () => void
+  readonly openLauncher: (anchor: HTMLElement, moduleId: string | null) => void
+  readonly commit: (next: readonly RailModule[]) => void
+  readonly setPlacement: (id: string, placement: RailModulePlacement) => void
+  readonly menuItems: (state: MenuState) => ContextMenuItem[]
+  readonly moveDraft: (id: string, delta: -1 | 1) => void
+  readonly dropOn: (targetId: string) => void
+  readonly defaultDraft: () => boolean
+}
+
+export function createServerRail(props: ServerRailProps): ServerRailController {
   const modules = createMemo<readonly ServerModule[]>(() => props.modules ?? SERVER_MODULES)
   const catalogue = createMemo<readonly string[]>(() => modules().map((module) => module.id))
   /** The arrangement as drawn: every catalogued module once, in stored order. */
-  const layout = createMemo(() => resolveRailLayout(props.layout, catalogue()))
+  const layout = createMemo(() => resolveRailLayout(props.layout(), catalogue()))
   const pinned = createMemo(() => railModuleIds(layout()))
   const listed = createMemo(() => listedModuleIds(layout()))
 
@@ -173,7 +234,7 @@ export const ServerRail: Component<ServerRailProps> = (props) => {
       ]
       // Offered only when there is something to reset: an action that would
       // do nothing is a row that teaches the person the menu is broken.
-      if (isCustomRailLayout(props.layout)) {
+      if (isCustomRailLayout(props.layout())) {
         items.push({
           id: 'reset',
           label: t('rail.server.context.reset', 'Reset to default'),
@@ -267,80 +328,155 @@ export const ServerRail: Component<ServerRailProps> = (props) => {
     )
   }
 
-  return (
-    <>
-      <div class="activity-bar-divider" role="presentation" />
-      <div
-        class="activity-bar-server"
-        role="group"
-        aria-label={t('rail.server.group', 'Server')}
-        data-server-rail
-      >
-        <IconButton
-          size="lg"
-          data-server-hub
-          title={t('rail.server.hub', 'Server')}
-          ariaLabel={t('rail.server.hub', 'Server')}
-          aria-haspopup="dialog"
-          aria-expanded={launcherOpen()}
-          tabIndex={-1}
-          onClick={(event: MouseEvent) => {
-            hub = event.currentTarget as HTMLElement
-            openLauncher(hub, null)
-          }}
-          onContextMenu={(event: MouseEvent) => {
+  // ── The rail's DATA ───────────────────────────────────────────────────
+  // The hub and every pinned module, described — never drawn. The kit's rail
+  // owner renders the group, the divider and one real `IconButton` per slot.
+
+  // Stable descriptors, reactive values: `For` keys on identity, so a fresh
+  // object per launcher toggle would replace the button the popover is
+  // anchored to.
+  const hubSlot = createMemo((): ActivityRailButton => ({
+    id: 'server-hub',
+    title: t('rail.server.hub', 'Server'),
+    icon: ServerIcon,
+    tabIndex: -1,
+    hasPopup: true,
+    get expanded() {
+      return launcherOpen()
+    },
+    data: { 'data-server-hub': '' },
+    onClick: (event: MouseEvent) => {
+      hub = event.currentTarget as HTMLElement
+      openLauncher(hub, null)
+    },
+    onContextMenu: (event: MouseEvent) => {
+      event.preventDefault()
+      setMenu({
+        kind: 'hub',
+        x: event.clientX,
+        y: event.clientY,
+        anchor: event.currentTarget as HTMLElement,
+      })
+    },
+  }))
+
+  const moduleSlots = createMemo((): ActivityRailButton[] =>
+    pinned().flatMap((id) => {
+      const desc = serverModuleById(id, modules())
+      if (!desc) return []
+      return [
+        {
+          id: `server-module-${id}`,
+          title: desc.title(),
+          icon: desc.icon,
+          tabIndex: -1,
+          get hasPopup() {
+            return !props.activeMachine()
+          },
+          get expanded() {
+            return props.activeMachine() ? undefined : launcherOpen() && launcherModule() === id
+          },
+          data: { 'data-server-module': id },
+          onClick: (event: MouseEvent) => {
+            if (props.activeMachine() && props.onOpenModule) props.onOpenModule(id)
+            else openLauncher(event.currentTarget as HTMLElement, id)
+          },
+          onContextMenu: (event: MouseEvent) => {
             event.preventDefault()
             setMenu({
-              kind: 'hub',
+              kind: 'module',
+              id,
               x: event.clientX,
               y: event.clientY,
               anchor: event.currentTarget as HTMLElement,
             })
-          }}
-        >
-          <ServerIcon />
-        </IconButton>
+          },
+        },
+      ]
+    }),
+  )
 
-        <For each={pinned()}>
-          {(id) => {
-            const module = () => serverModuleById(id, modules())
-            return (
-              <Show when={module()}>
-                {(desc) => (
-                  <IconButton
-                    size="lg"
-                    data-server-module={id}
-                    title={desc().title()}
-                    ariaLabel={desc().title()}
-                    aria-haspopup={props.activeMachine() ? undefined : 'dialog'}
-                    aria-expanded={
-                      props.activeMachine() ? undefined : launcherOpen() && launcherModule() === id
-                    }
-                    tabIndex={-1}
-                    onClick={(event: MouseEvent) => {
-                      if (props.activeMachine() && props.onOpenModule) props.onOpenModule(id)
-                      else openLauncher(event.currentTarget as HTMLElement, id)
-                    }}
-                    onContextMenu={(event: MouseEvent) => {
-                      event.preventDefault()
-                      setMenu({
-                        kind: 'module',
-                        id,
-                        x: event.clientX,
-                        y: event.clientY,
-                        anchor: event.currentTarget as HTMLElement,
-                      })
-                    }}
-                  >
-                    <Dynamic component={desc().icon} />
-                  </IconButton>
-                )}
-              </Show>
-            )
-          }}
-        </For>
-      </div>
+  const groups = createMemo((): readonly ActivityRailGroup[] => [
+    {
+      id: 'server',
+      label: t('rail.server.group', 'Server'),
+      divider: true,
+      class: 'activity-bar-server',
+      data: { 'data-server-rail': '' },
+      buttons: [hubSlot(), ...moduleSlots()],
+    },
+  ])
 
+  return {
+    props,
+    groups,
+    modules,
+    catalogue,
+    pinned,
+    listed,
+    header,
+    launcherOpen,
+    launcherAnchor,
+    launcherModule,
+    menu,
+    setMenu,
+    customizing,
+    setCustomizing,
+    draft,
+    setDraft,
+    setDragging,
+    dragging,
+    closeLauncher,
+    openCustomize,
+    openLauncher,
+    commit,
+    setPlacement,
+    menuItems,
+    moveDraft,
+    dropOn,
+    defaultDraft,
+  }
+}
+
+/**
+ * The parts of the server rail that are NOT slots: the launcher popover, its
+ * context menu and the customization dialog. Portalled out of the bar, so
+ * their controls never join its roving-tabindex walk (nocx-zs789).
+ */
+export const ServerRailOverlays: Component<{ controller: ServerRailController }> = (props) => {
+  // The controller is one stable object handed in by the composition root; it
+  // is a dependency, not a reactive value, and nothing ever swaps it. Reading
+  // it once keeps the overlay's own signals the only reactive thing here.
+  // eslint-disable-next-line solid/reactivity -- injected dependency, never replaced
+  const c = props.controller
+  const {
+    props: railProps,
+    modules,
+    pinned,
+    listed,
+    header,
+    launcherOpen,
+    launcherAnchor,
+    menu,
+    setMenu,
+    customizing,
+    setCustomizing,
+    draft,
+    setDraft,
+    setDragging,
+    closeLauncher,
+    openCustomize,
+    commit,
+    setPlacement,
+    menuItems,
+    moveDraft,
+    dropOn,
+    defaultDraft,
+  } = c
+  const catalogue = c.catalogue
+
+  return (
+    <>
       <Popover
         open={launcherOpen()}
         anchor={() => launcherAnchor()}
@@ -355,7 +491,7 @@ export const ServerRail: Component<ServerRailProps> = (props) => {
         }
       >
         <Show
-          when={props.activeMachine()}
+          when={railProps.activeMachine()}
           fallback={
             <EmptyState
               icon={<ServerIcon />}
@@ -370,7 +506,7 @@ export const ServerRail: Component<ServerRailProps> = (props) => {
                   size="sm"
                   onClick={() => {
                     closeLauncher()
-                    props.onOpenConnections()
+                    railProps.onOpenConnections()
                   }}
                 >
                   {t('rail.server.noHost.action', 'Open connections')}
@@ -413,7 +549,7 @@ export const ServerRail: Component<ServerRailProps> = (props) => {
                             variant="ghost"
                             onClick={() => {
                               closeLauncher()
-                              props.onOpenModule?.(id)
+                              railProps.onOpenModule?.(id)
                             }}
                           >
                             {desc().title()}
@@ -471,15 +607,15 @@ export const ServerRail: Component<ServerRailProps> = (props) => {
         onClose={() => setMenu(null)}
       />
 
-      {/* PORTALED OUT OF THE ACTIVITY BAR, because this component is mounted
-          inside it. The bar is a `role="toolbar"` with one roving tabindex
-          stop and a keydown handler that acts on the focused button; a dialog
-          left in that subtree puts its own buttons in the same walk (the
-          closed `<dialog>` is in the DOM, only hidden) and its Enter/Space
-          bubbles up into the bar's handler, so "Save" would click a rail
-          button instead (nocx-zs789). The kit's Popover and ContextMenu
-          portal for the same reason; this is the surface that lives in a
-          toolbar, so it portals explicitly. */}
+      {/* PORTALED OUT OF THE ACTIVITY BAR, because this surface is mounted
+          beside a `role="toolbar"` with one roving tabindex stop and a keydown
+          handler that acts on the focused button; a dialog left in that
+          subtree puts its own buttons in the same walk (the closed `<dialog>`
+          is in the DOM, only hidden) and its Enter/Space bubbles up into the
+          bar's handler, so "Save" would click a rail button instead
+          (nocx-zs789). The kit's Popover and ContextMenu portal for the same
+          reason; this is the surface that lives beside a toolbar, so it
+          portals explicitly. */}
       <Portal>
         <Dialog
           open={customizing()}
@@ -637,4 +773,19 @@ export const ServerRail: Component<ServerRailProps> = (props) => {
       </Portal>
     </>
   )
+}
+
+/**
+ * Mount the server rail into a host of its own: the overlays render into
+ * `host` and the returned `groups` is the DATA the rail owner draws. The
+ * composition root hands `groups` to `mountSidebar`, so the rail's buttons and
+ * its overlays share one controller while living in two roots.
+ */
+export function mountServerRail(
+  host: HTMLElement,
+  props: ServerRailProps,
+): { readonly groups: () => readonly ActivityRailGroup[]; dispose: () => void } {
+  const controller = createServerRail(props)
+  const dispose = render(() => <ServerRailOverlays controller={controller} />, host)
+  return { groups: controller.groups, dispose }
 }

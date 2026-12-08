@@ -18,11 +18,18 @@ import { clearStack } from '../ui/overlay/stack'
 import { LayersIcon, ServerIcon } from '../ui/icons'
 import type { RailModule } from './rail-layout'
 import type { ServerModule } from './modules'
-import { ServerRail } from './server-rail'
+import { ActivityRail } from '../ui/activity-rail'
+import { createServerRail, ServerRailOverlays, mountServerRail } from './server-rail'
 
 afterEach(() => {
   cleanup()
   clearStack()
+  handle?.destroy()
+  handle = null
+  // The overlays of a sidebar-rooted mount are their own roots, which
+  // `cleanup()` cannot see — a dialog left open in one of them answers
+  // `dialog[open]` for the NEXT test.
+  for (const dispose of railDisposers.splice(0)) dispose()
 })
 
 const MODULES: ServerModule[] = [
@@ -70,25 +77,123 @@ function customization(): HTMLDialogElement {
   return document.querySelector('dialog[open]') as HTMLDialogElement
 }
 
-/** Mount the rail over one document-shaped signal. */
+const FILES_VIEW: SidebarViewDescriptor = {
+  id: 'files',
+  title: () => 'Files',
+  icon: ServerIcon,
+  view: () => <div>files</div>,
+  order: 0,
+}
+
+/** `mountSidebar` owns its own root and `cleanup()` does not undo it: without
+ *  this, a test finds the PREVIOUS test's bar by `document.querySelector` and
+ *  drives a tree whose owners were destroyed. */
+let handle: SidebarHandle | null = null
+
+/** The overlays roots a sidebar-mounted rail opened; `cleanup()` cannot see a
+ *  plain `render()` root, so the file disposes them itself. */
+const railDisposers: Array<() => void> = []
+
+/**
+ * The rail as the activity bar mounts it: the sidebar's own root in a bar,
+ * plus the surface's overlays in a host of their own — the shape the
+ * composition root builds (nocx-e6kmg.2).
+ */
+function mountInBar(): {
+  bar: HTMLElement
+  toolbar: HTMLElement
+  overlaysHost: HTMLElement
+} {
+  const bar = document.createElement('div')
+  bar.id = 'activitybar'
+  const panel = document.createElement('div')
+  panel.id = 'sidebar'
+  const overlaysHost = document.createElement('div')
+  document.body.append(bar, panel, overlaysHost)
+  const [layout, setLayout] = createSignal<readonly RailModule[]>([])
+  // The overlays are mounted into their OWN host, exactly as the composition
+  // root does — the rail's buttons come through the sidebar as data, and
+  // nothing of the surface's markup sits in the bar.
+  const serverRail = mountServerRail(overlaysHost, {
+    layout,
+    modules: MODULES,
+    activeMachine: () => 'deploy@prod-eu-1',
+    onOpenConnections: () => undefined,
+    onLayoutChange: setLayout,
+  })
+  railDisposers.push(serverRail.dispose)
+  handle = mountSidebar(
+    bar,
+    panel,
+    [FILES_VIEW],
+    [],
+    null,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    serverRail.groups,
+  )
+  const toolbar = bar.querySelector('[role="toolbar"]') as HTMLElement
+  return { bar, toolbar, overlaysHost }
+}
+
+/** Mount the rail over one document-shaped signal.
+ *
+ *  The product mounts the group's two halves separately (nocx-e6kmg.2): the
+ *  BUTTONS are data the kit's rail owner draws, and the launcher/menu/dialog
+ *  are portalled overlays in a host of their own. This helper does the same
+ *  thing, so a test drives the shape the composition root builds.
+ */
 function mount(initial: readonly RailModule[] = [], machine: string | null = 'deploy@prod-eu-1') {
   const [layout, setLayout] = createSignal<readonly RailModule[]>(initial)
   const [host, setHost] = createSignal<string | null>(machine)
   const onOpenConnections = vi.fn()
   const changes: (readonly RailModule[])[] = []
-  render(() => (
-    <ServerRail
-      layout={layout()}
-      modules={MODULES}
-      activeMachine={() => host()}
-      onOpenConnections={onOpenConnections}
-      onLayoutChange={(next) => {
+  let controller: ReturnType<typeof createServerRail> | null = null
+  render(() => {
+    controller = createServerRail({
+      layout,
+      modules: MODULES,
+      activeMachine: () => host(),
+      onOpenConnections,
+      onLayoutChange: (next) => {
         changes.push(next)
         setLayout(next)
-      }}
-    />
-  ))
-  return { layout, setLayout, setHost, onOpenConnections, changes }
+      },
+    })
+    return (
+      <>
+        <ActivityRail
+          label="Activity bar"
+          top={controller.groups()}
+          bottom={[
+            {
+              id: 'actions',
+              label: 'Actions',
+              buttons: [
+                {
+                  id: 'settings',
+                  title: 'Settings',
+                  icon: ServerIcon,
+                  onClick: () => undefined,
+                },
+              ],
+            },
+          ]}
+        />
+        <ServerRailOverlays controller={controller} />
+      </>
+    )
+  })
+  return {
+    layout,
+    setLayout,
+    setHost,
+    onOpenConnections,
+    changes,
+    controller: () => controller,
+  }
 }
 
 describe('the default rail', () => {
@@ -257,23 +362,12 @@ describe('the customization dialog', () => {
   // Enter/Space bubbles into the bar's handler, so "Save" would click a rail
   // button instead (nocx-zs789).
   it('is mounted outside the toolbar it lives in', () => {
-    const [layout, setLayout] = createSignal<readonly RailModule[]>([])
-    render(() => (
-      <div role="toolbar" aria-label="Activity bar" class="activity-bar">
-        <button data-view="files">Files</button>
-        <ServerRail
-          layout={layout()}
-          modules={MODULES}
-          activeMachine={() => 'deploy@prod-eu-1'}
-          onOpenConnections={() => {}}
-          onLayoutChange={(next) => setLayout(next)}
-        />
-      </div>
-    ))
-    const toolbar = document.querySelector('[role="toolbar"]') as HTMLElement
-    // The bar's keyboard walk is its buttons and nothing else: one view plus
-    // the Server launcher, before and after the dialog opens.
+    const { bar, overlaysHost } = mountInBar()
+    const toolbar = bar.querySelector('[role="toolbar"]') as HTMLElement
+    // The bar's keyboard walk is its buttons and nothing else: the action
+    // slot plus the Server launcher, before and after the dialog opens.
     expect(toolbar.querySelectorAll('button')).toHaveLength(2)
+    expect(overlaysHost.closest('[role="toolbar"]')).toBeNull()
 
     fireEvent.click(hub())
     const customize = [...launcher()!.querySelectorAll('button')].find((b) =>
@@ -384,53 +478,11 @@ describe('the customization dialog', () => {
  * of the control the person had focused.
  */
 describe('the right rail inside the activity bar', () => {
-  const files: SidebarViewDescriptor = {
-    id: 'files',
-    title: () => 'Files',
-    icon: ServerIcon,
-    view: () => <div>files</div>,
-    order: 0,
-  }
-  /** `mountSidebar` owns its own root and `cleanup()` does not undo it: without
-   *  this, a test finds the PREVIOUS test's bar by `document.querySelector` and
-   *  drives a tree whose owners were destroyed. */
-  let handle: SidebarHandle | null = null
   afterEach(() => {
     handle?.destroy()
     handle = null
     document.body.replaceChildren()
   })
-
-  function mountInBar(): { bar: HTMLElement; toolbar: HTMLElement } {
-    const bar = document.createElement('div')
-    bar.id = 'activitybar'
-    const panel = document.createElement('div')
-    panel.id = 'sidebar'
-    document.body.append(bar, panel)
-    const [layout, setLayout] = createSignal<readonly RailModule[]>([])
-    handle = mountSidebar(
-      bar,
-      panel,
-      [files],
-      [],
-      null,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      () => (
-        <ServerRail
-          layout={layout()}
-          modules={MODULES}
-          activeMachine={() => 'deploy@prod-eu-1'}
-          onOpenConnections={() => undefined}
-          onLayoutChange={setLayout}
-        />
-      ),
-    )
-    const toolbar = bar.querySelector('[role="toolbar"]') as HTMLElement
-    return { bar, toolbar }
-  }
 
   it('keeps the closed dialog out of the toolbar, so the walk skips it', () => {
     const { bar, toolbar } = mountInBar()

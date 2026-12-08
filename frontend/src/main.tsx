@@ -157,7 +157,7 @@ import { mountSnippetAskDialog } from './snippets/snippet-ask-dialog'
 import { NotesClient } from './notes/notes-client'
 import { NotesStore } from './notes/notes-store'
 import { createNotesView } from './notes/notes-view'
-import { ServerRail } from './server/server-rail'
+import { mountServerRail } from './server/server-rail'
 import { ServerPanelContent, SURFACE_SERVER_PANEL, serverPanelKey } from './server/server-panel'
 import { serverModuleById } from './server/modules'
 import type { ServerpanelBootstrap } from './generated/serverpanel.bootstrap'
@@ -1678,7 +1678,58 @@ function main(): void {
   const mountConnectedSidebar = (): void => {
     // The sidebar is connection-scoped: its panel clients must disappear with
     // the socket so no stale "not connected" state survives an outage.
-    sidebar = mountSidebar(
+    //
+    // The server group is mounted in two halves on purpose (nocx-e6kmg.2). Its
+    // BUTTONS are data — `serverRail.groups` describes the hub and the pinned
+    // modules, and the kit's one rail owner draws them. Its launcher, context
+    // menu and customization dialog are not rail slots at all: they are
+    // portalled out of the bar, so they render into a host of their own. The
+    // handle's destroy takes both, so an outage leaves nothing behind.
+    const serverRailHost = document.createElement('div')
+    document.body.append(serverRailHost)
+    const serverRail = mountServerRail(serverRailHost, {
+      // The arrangement is drawn from the UI-state document and written back
+      // to it; the host is the ACTIVE tab's, so switching tabs is what the
+      // launcher follows.
+      layout: () => railModules(),
+      onLayoutChange: saveRailLayout,
+      activeMachine: () => {
+        const origin = activeOrigin()
+        if (origin?.kind !== 'ssh') return null
+        return origin.machine ?? origin.host ?? null
+      },
+      onOpenConnections: () => openSettingsPane().openPage('connections'),
+      onOpenModule: (moduleId) => {
+        const target = tm.serverPanelTarget()
+        if (!target) return
+        const moduleTitle = serverModuleById(moduleId)?.title() ?? moduleId
+        const ordinal = target.ordinal > 0 ? ` (${target.ordinal})` : ''
+        tm.openPane(
+          new ServerPanelContent(
+            target.sessionId,
+            target.host,
+            target.machine,
+            moduleId,
+            () => tm.returnToSession(target.sessionId),
+            () =>
+              dispatcher.call<ServerpanelBootstrap>('serverpanel.bootstrap', {
+                sessionId: target.sessionId,
+                module: moduleId,
+              }),
+          ),
+          {
+            surfaceType: SURFACE_SERVER_PANEL,
+            singletonKey: serverPanelKey(target.sessionId, moduleId),
+            // Server layout cannot yet restore surface tabs; ALX-3108 adds that contract.
+            restoreDescriptor: null,
+            supportsAttention: false,
+            defaultTitle: `${moduleTitle} · ${target.host}${ordinal}`,
+          },
+        )
+      },
+    })
+
+    const handle = mountSidebar(
       activityBar,
       sidebarPanel,
       sidebarViews,
@@ -1729,50 +1780,19 @@ function main(): void {
         available: () => updateController.state().kind !== 'hidden',
         onActivate: updateController.showOffer,
       },
-      // The activity bar's server group (nocx-zs789). Its arrangement is
-      // drawn from the UI-state document and written back to it; the host is
-      // the ACTIVE tab's, so switching tabs is what the launcher follows.
-      () => (
-        <ServerRail
-          layout={railModules()}
-          onLayoutChange={saveRailLayout}
-          activeMachine={() => {
-            const origin = activeOrigin()
-            if (origin?.kind !== 'ssh') return null
-            return origin.machine ?? origin.host ?? null
-          }}
-          onOpenConnections={() => openSettingsPane().openPage('connections')}
-          onOpenModule={(moduleId) => {
-            const target = tm.serverPanelTarget()
-            if (!target) return
-            const moduleTitle = serverModuleById(moduleId)?.title() ?? moduleId
-            const ordinal = target.ordinal > 0 ? ` (${target.ordinal})` : ''
-            tm.openPane(
-              new ServerPanelContent(
-                target.sessionId,
-                target.host,
-                target.machine,
-                moduleId,
-                () => tm.returnToSession(target.sessionId),
-                () =>
-                  dispatcher.call<ServerpanelBootstrap>('serverpanel.bootstrap', {
-                    sessionId: target.sessionId,
-                    module: moduleId,
-                  }),
-              ),
-              {
-                surfaceType: SURFACE_SERVER_PANEL,
-                singletonKey: serverPanelKey(target.sessionId, moduleId),
-                // Server layout cannot yet restore surface tabs; ALX-3108 adds that contract.
-                restoreDescriptor: null,
-                supportsAttention: false,
-                defaultTitle: `${moduleTitle} · ${target.host}${ordinal}`,
-              },
-            )
-          }}
-        />
-      ),
+      // The activity bar's server group (nocx-zs789), as DATA: ids, labels,
+      // icons and handlers. The rail's markup is the kit's (nocx-e6kmg.2).
+      serverRail.groups,
     )
+
+    sidebar = {
+      ...handle,
+      destroy: () => {
+        handle.destroy()
+        serverRail.dispose()
+        serverRailHost.remove()
+      },
+    }
   }
 
   // From main: a directory link reveals the Files view (nocx-tsqfx). Bound

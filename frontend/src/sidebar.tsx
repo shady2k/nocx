@@ -37,15 +37,13 @@
  */
 
 import { render, Dynamic } from 'solid-js/web'
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack } from 'solid-js'
+import { createEffect, createMemo, createSignal, on, onCleanup, Show, untrack } from 'solid-js'
 import type { Component } from 'solid-js'
 import { SidebarView } from './ui/sidebar-view'
 import { ResizeHandle } from './ui/resize-handle'
 import { createAppStore, type AppActions, type AppState } from './state'
-import { IconButton } from './ui/icon-button'
-import { Badge } from './ui/badge'
-import { ProgressBar } from './ui/progress-bar'
-import { StatusDot, type StatusDotTone } from './ui/status-dot'
+import { ActivityRail, type ActivityRailButton, type ActivityRailGroup } from './ui/activity-rail'
+import type { StatusDotTone } from './ui/status-dot'
 import type { ActiveOrigin } from './pane-content'
 import {
   SIDEBAR_WIDTH_MAX,
@@ -395,14 +393,15 @@ interface SidebarSolidProps {
   actions: readonly SidebarAction[]
   indicator?: SidebarIndicator
   /**
-   * The activity bar's server group (nocx-zs789), when the build has one.
+   * The groups a surface adds to the rail (nocx-zs789, nocx-e6kmg.2).
    *
-   * A COMPONENT rather than a descriptor of server concepts: the bar's job is
-   * to place the group after its views and inside the same keyboard toolbar,
-   * and it must not learn what a module, a host or an arrangement is to do
-   * that. The group brings its own surfaces and its own owner.
+   * DATA, never a component: the surface describes its buttons — ids, labels,
+   * icons, handlers — and the kit's one rail owner draws them. A component
+   * here would be a second owner of the rail's markup, which is exactly the
+   * hole this seam used to leave open (a wrapper could put anything in the
+   * rail, and no gate could see it).
    */
-  server?: Component
+  rail?: () => readonly ActivityRailGroup[]
   persistence: SidebarPersistence | null
   state: AppState
   storeActions: AppActions
@@ -547,56 +546,6 @@ function SidebarSolid(props: SidebarSolidProps) {
     ),
   )
 
-  // ── Keyboard handler: roving tabindex on the toolbar ──────────────────
-  const handleKeyDown = (e: KeyboardEvent) => {
-    const toolbar = props.bar.querySelector('[role="toolbar"]')
-    if (!toolbar) return
-    // A portalled descendant is not this toolbar's keyboard. Solid retargets an
-    // event raised inside a `Portal` to the component that rendered it, so the
-    // server group's customization dialog — portalled out of the bar so its
-    // controls are not part of the walk below — still delivered its keys here:
-    // Enter on "Save" was preventDefault'd and a rail button clicked instead,
-    // and the arrows were taken from the dialog's segmented control. The DOM
-    // answers the question the retarget hid, so ask it (nocx-zs789).
-    if (!(e.target instanceof Node) || !toolbar.contains(e.target)) return
-    const buttons = [...toolbar.querySelectorAll<HTMLElement>('button')]
-    if (buttons.length === 0) return
-
-    const currentIdx = buttons.findIndex((b) => b.getAttribute('tabindex') === '0')
-    const idx = currentIdx >= 0 ? currentIdx : 0
-
-    const moveTo = (next: number) => {
-      e.preventDefault()
-      buttons[idx]?.setAttribute('tabindex', '-1')
-      buttons[next]?.setAttribute('tabindex', '0')
-      buttons[next]?.focus()
-    }
-
-    switch (e.key) {
-      case 'ArrowDown':
-      case 'ArrowRight':
-        moveTo((idx + 1) % buttons.length)
-        break
-      case 'ArrowUp':
-      case 'ArrowLeft':
-        moveTo((idx - 1 + buttons.length) % buttons.length)
-        break
-      case 'Home':
-        moveTo(0)
-        break
-      case 'End':
-        moveTo(buttons.length - 1)
-        break
-      case 'Enter':
-      case ' ':
-        e.preventDefault()
-        buttons[idx]?.click()
-        break
-      default:
-        break
-    }
-  }
-
   // ── View click handler ─────────────────────────────────────────────────
   const handleViewClick = (view: SidebarViewDescriptor) => {
     props.focusReturn.anchor = view.id
@@ -622,143 +571,149 @@ function SidebarSolid(props: SidebarSolidProps) {
     action.onActivate()
   }
 
+  // ── The rail's data ───────────────────────────────────────────────────
+  // The bar draws NOTHING itself any more (nocx-e6kmg.2): every zone, group
+  // and slot is described here as data and rendered by the kit's single rail
+  // owner (ui/activity-rail.tsx). A surface that wanted a button on the rail
+  // used to hand over a component; now it hands over an id, a resolved label,
+  // an icon and a handler, which is a shape a gate can judge.
+  const viewSlot = (view: SidebarViewDescriptor): ActivityRailButton => {
+    const status = () => view.status?.() ?? null
+    const count = () => status()?.count ?? 0
+    const progress = () => status()?.progress ?? null
+    /* The name carries the count, because somebody who reaches this button
+       with the keyboard cannot see the badge. */
+    const kind = () => status()?.kind ?? 'running'
+    const label = () =>
+      count() === 0
+        ? view.title()
+        : `${view.title()} — ${tPlural(
+            COUNT_WORD[kind()].key,
+            count(),
+            COUNT_WORD[kind()].english,
+          )}`
+    // The descriptor is ONE object for as long as the view is registered, and
+    // every changing value is a getter. `For` keys on identity, so a fresh
+    // object per read would rebuild the button on every store change — the
+    // node a person clicked would be gone by the time the handler ran.
+    return {
+      id: view.id,
+      get title() {
+        return label()
+      },
+      icon: view.icon,
+      get selected() {
+        return view.id === props.state.sidebar.activeViewId && !props.state.sidebar.collapsed
+      },
+      get tabIndex() {
+        return view.id === tabbableId() ? 0 : -1
+      },
+      railIndicator: true,
+      /* The guard is on PRESENCE and not on truthiness: zero is a real
+         fraction, and a truthy guard would hide the bar for a transfer that
+         has not moved a byte yet. */
+      get badge() {
+        const n = count()
+        return n > 0 ? { text: n > 99 ? '99+' : String(n) } : undefined
+      },
+      get progress() {
+        return progress()
+      },
+      get progressLabel() {
+        return view.title() + ' ' + t('ops.progress.aria', 'progress')
+      },
+      data: { 'data-view': view.id },
+      onClick: () => handleViewClick(view),
+    }
+  }
+
+  const actionSlot = (action: SidebarAction): ActivityRailButton => ({
+    id: action.id,
+    get title() {
+      return action.title()
+    },
+    icon: action.icon,
+    get tabIndex() {
+      return action.id === tabbableId() ? 0 : -1
+    },
+    data: { 'data-action': action.id },
+    onClick: () => handleActionClick(action),
+  })
+
+  const indicatorSlot = (): ActivityRailButton | null => {
+    const indicator = props.indicator
+    // PRESENCE is part of the data, not of the drawing: the owner renders the
+    // slots it is given, so "not available" has to be no slot at all.
+    if (!indicator?.available()) return null
+    return {
+      id: 'update',
+      get title() {
+        return indicator.title() ?? t('app.update.available', 'Update available')
+      },
+      icon: indicator.icon,
+      get tabIndex() {
+        return tabbableId() === null ? 0 : -1
+      },
+      get dot() {
+        return {
+          tone: indicator.level() ?? 'neutral',
+          accessibleName: t('sidebar.updateStatus.aria', 'Update status'),
+          icon: indicator.icon,
+        }
+      },
+      data: { 'data-update-indicator': '' },
+      onClick: () => indicator.onActivate(),
+    }
+  }
+
+  // ── The rail's data ───────────────────────────────────────────────────
+  // The bar draws NOTHING itself any more (nocx-e6kmg.2): every zone, group
+  // and slot is described here as data and rendered by the kit's single rail
+  // owner (ui/activity-rail.tsx). A surface that wanted a button on the rail
+  // used to hand over a component; now it hands over an id, a resolved label,
+  // an icon and a handler, which is a shape a gate can judge.
+  //
+  // MEMOISED, not rebuilt per read: the owner's `For` keys on item identity,
+  // so a new array or a new descriptor on every store change would replace
+  // the very button the person clicked. Values that change are getters on a
+  // stable object.
+  const viewSlots = createMemo(() => props.views.map(viewSlot))
+  const actionSlots = createMemo(() => props.actions.map(actionSlot))
+  const indicatorSlotValue = createMemo(indicatorSlot)
+
+  const viewsGroup = createMemo((): ActivityRailGroup => ({
+    id: 'views',
+    label: t('sidebar.views', 'Views'),
+    class: 'activity-bar-views',
+    buttons: viewSlots(),
+  }))
+
+  /** The top zone: the views, then whatever the surface adds. A surface's
+   *  group is a PEER of the views, never a child of them — a screen reader
+   *  announces "Views" as one set, and a module launcher inside it would be
+   *  read out as a side-panel view (nocx-zs789). */
+  const topGroups = createMemo((): ActivityRailGroup[] => [viewsGroup(), ...(props.rail?.() ?? [])])
+
+  const bottomGroups = createMemo((): ActivityRailGroup[] => {
+    const indicator = indicatorSlotValue()
+    return [
+      {
+        id: 'actions',
+        label: t('sidebar.actions', 'Actions'),
+        buttons: [...actionSlots(), ...(indicator ? [indicator] : [])],
+      },
+    ]
+  })
+
   // ── Render ─────────────────────────────────────────────────────────────
   return (
-    <div
-      role="toolbar"
-      aria-label={t('sidebar.activityBar', 'Activity bar')}
-      class="activity-bar"
-      onKeyDown={handleKeyDown}
-    >
-      {/* Top zone: the views, and below them the server group. The zone is
-          the SCROLLER (a short window scrolls the rail rather than pushing
-          API/Settings off the floor), and it is not itself the Views group:
-          a group is what a screen reader announces as one set, so the server
-          group nested inside it would be read out as side-panel views. Two
-          peers, one above the other, in one scrolling column (nocx-zs789). */}
-      <div class="activity-bar-zone activity-bar-top">
-        <div
-          class="activity-bar-zone activity-bar-views"
-          role="group"
-          aria-label={t('sidebar.views', 'Views')}
-        >
-          <For each={props.views}>
-            {(view) => {
-              const status = () => view.status?.() ?? null
-              const count = () => status()?.count ?? 0
-              const progress = () => status()?.progress ?? null
-              /* The name carries the count, because somebody who reaches this
-               button with the keyboard cannot see the badge. */
-              const kind = () => status()?.kind ?? 'running'
-              const label = () =>
-                count() === 0
-                  ? view.title()
-                  : `${view.title()} — ${tPlural(
-                      COUNT_WORD[kind()].key,
-                      count(),
-                      COUNT_WORD[kind()].english,
-                    )}`
-              return (
-                <IconButton
-                  size="lg"
-                  selected={
-                    view.id === props.state.sidebar.activeViewId && !props.state.sidebar.collapsed
-                  }
-                  data-view={view.id}
-                  title={label()}
-                  ariaLabel={label()}
-                  tabIndex={view.id === tabbableId() ? 0 : -1}
-                  railIndicator={true}
-                  onClick={() => handleViewClick(view)}
-                >
-                  <view.icon />
-                  {/* Inside the button, not beside it: the button is the
-                    positioning context and the only toolbar stop, so a mark
-                    drawn on it cannot become a second thing to tab to. Both
-                    are pointer-events:none in CSS — the whole button is one
-                    target. */}
-                  <Show when={count() > 0}>
-                    <span class="activity-bar-badge" data-view-badge={view.id}>
-                      <Badge tone="info" variant="solid">
-                        {count() > 99 ? '99+' : String(count())}
-                      </Badge>
-                    </span>
-                  </Show>
-                  {/* The guard is on PRESENCE and not on truthiness: zero is a
-                    real fraction, and `when={progress()}` would hide the bar
-                    for a transfer that has not moved a byte yet. */}
-                  <Show when={progress() !== null}>
-                    <span class="activity-bar-progress" data-view-progress={view.id}>
-                      {/* Non-null inside this branch by the guard above, which
-                        is what the cast rests on. Deliberately not
-                        `progress() ?? 0`: a default painted at the render
-                        site is a fraction the view never produced and cannot
-                        see. */}
-                      <ProgressBar
-                        value={progress() as number}
-                        ariaLabel={view.title() + ' ' + t('ops.progress.aria', 'progress')}
-                      />
-                    </span>
-                  </Show>
-                </IconButton>
-              )
-            }}
-          </For>
-        </div>
-        {/* The server group is the LAST thing in the top zone: below the
-            side-panel views and above the spacer, so API/Settings keep the
-            floor whatever the rail holds (nocx-zs789). It is inside the
-            toolbar's zone, so the roving tabindex walk reaches its buttons
-            with the arrow keys like any other rail control. */}
-        <Show when={props.server}>{(server) => <Dynamic component={server()} />}</Show>
-      </div>
-
-      {/* Spacer pushes bottom zone to the bottom */}
-      <div class="activity-bar-spacer" />
-
-      {/* Bottom zone: actions. */}
-      <div
-        class="activity-bar-zone activity-bar-bottom"
-        role="group"
-        aria-label={t('sidebar.actions', 'Actions')}
-      >
-        <For each={props.actions}>
-          {(action) => (
-            <IconButton
-              size="lg"
-              data-action={action.id}
-              title={action.title()}
-              ariaLabel={action.title()}
-              tabIndex={action.id === tabbableId() ? 0 : -1}
-              onClick={() => handleActionClick(action)}
-            >
-              <action.icon />
-            </IconButton>
-          )}
-        </For>
-        <Show when={props.indicator?.available()}>
-          <IconButton
-            size="lg"
-            data-update-indicator
-            tabIndex={tabbableId() === null ? 0 : -1}
-            title={props.indicator?.title() ?? t('app.update.available', 'Update available')}
-            ariaLabel={props.indicator?.title() ?? t('app.update.available', 'Update available')}
-            onClick={() => props.indicator?.onActivate()}
-          >
-            <StatusDot
-              tone={props.indicator?.level() ?? 'neutral'}
-              accessibleName={t('sidebar.updateStatus.aria', 'Update status')}
-            >
-              <Dynamic component={props.indicator?.icon} />
-            </StatusDot>
-          </IconButton>
-        </Show>
-      </div>
-    </div>
+    <ActivityRail
+      label={t('sidebar.activityBar', 'Activity bar')}
+      top={topGroups()}
+      bottom={bottomGroups()}
+    />
   )
 }
-
-// ── Mount function ────────────────────────────────────────────────────────
 
 /**
  * Mount the sidebar Solid component and return a handle to dispose it.
@@ -804,7 +759,7 @@ export function mountSidebar(
   getActiveOrigin?: () => ActiveOrigin | null,
   resize?: SidebarWidthController,
   indicator?: SidebarIndicator,
-  server?: Component,
+  rail?: () => readonly ActivityRailGroup[],
 ): SidebarHandle {
   const activePortsPaneId = getActivePortsPaneId ?? (() => null)
   const activeOrigin = getActiveOrigin ?? (() => null)
@@ -889,7 +844,7 @@ export function mountSidebar(
         views={views}
         actions={actions}
         indicator={indicator}
-        server={server}
+        rail={rail}
         persistence={persistence ?? null}
         state={state}
         storeActions={storeActions}

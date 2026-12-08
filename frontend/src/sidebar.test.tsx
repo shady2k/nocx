@@ -11,6 +11,7 @@ import {
   type SidebarViewProps,
   type SidebarCountKind,
 } from './sidebar'
+import { ServerIcon } from './ui/icons'
 import { createSidebarWidthController } from './sidebar-width'
 import type { Component } from 'solid-js'
 import { stepTrigger } from './scrollback/step-inspection'
@@ -856,16 +857,29 @@ describe('the activity bar reads as two zones without a rule between them', () =
 
   it('and the server group is a peer of the views, never inside them', () => {
     const { bar, panel } = mount()
-    // The composition root's job is to hand over a COMPONENT; what it draws is
-    // the server group's business, so a plain stub is the whole fixture. What
-    // the bar owes is placement, and placement is what a screen reader reads:
-    // "Views" is one announced set, and a module launcher inside it would be
-    // announced as a side-panel view (nocx-zs789).
-    const ServerGroup: Component = () => (
-      <div class="activity-bar-server" role="group" aria-label="Server">
-        <button data-server-hub>Server</button>
-      </div>
-    )
+    // A surface hands over DATA — ids, labels, icons, handlers — and the kit's
+    // rail owner draws the group (nocx-e6kmg.2). What the bar owes is
+    // placement, and placement is what a screen reader reads: "Views" is one
+    // announced set, and a module launcher inside it would be announced as a
+    // side-panel view (nocx-zs789).
+    const serverGroups = () => [
+      {
+        id: 'server',
+        label: 'Server',
+        divider: true,
+        class: 'activity-bar-server',
+        data: { 'data-server-rail': '' },
+        buttons: [
+          {
+            id: 'server-hub',
+            title: 'Server',
+            icon: ServerIcon,
+            data: { 'data-server-hub': '' },
+            onClick: () => undefined,
+          },
+        ],
+      },
+    ]
     mountSidebar(
       bar,
       panel,
@@ -876,7 +890,7 @@ describe('the activity bar reads as two zones without a rule between them', () =
       undefined,
       undefined,
       undefined,
-      ServerGroup,
+      serverGroups,
     )
 
     const views = bar.querySelector('[role="group"][aria-label="Views"]')

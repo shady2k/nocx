@@ -127,14 +127,14 @@ func TestLocatorWithoutACacheFallsThroughToPath(t *testing.T) {
 	}
 }
 
-// Fixed is the answer of a caller that already decided: an empty path is the
-// reason, not an empty URL.
-func TestFixedAnswersTheReasonForAnEmptyPath(t *testing.T) {
+// fixedExecutable is the answer of a caller that already decided: an empty path
+// is the reason, not an empty URL.
+func TestFixedExecutableAnswersTheReasonForAnEmptyPath(t *testing.T) {
 	t.Parallel()
-	if path, why := serverpanel.Fixed("/usr/bin/davish")(); path != "/usr/bin/davish" || why != "" {
+	if path, why := fixedExecutable("/usr/bin/davish")(); path != "/usr/bin/davish" || why != "" {
 		t.Fatalf("answered (%q, %q)", path, why)
 	}
-	if path, why := serverpanel.Fixed("")(); path != "" || why != serverpanel.ReasonDavishNotInstalled {
+	if path, why := fixedExecutable("")(); path != "" || why != serverpanel.ReasonDavishNotInstalled {
 		t.Fatalf("answered (%q, %q)", path, why)
 	}
 }

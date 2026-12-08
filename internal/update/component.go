@@ -35,8 +35,11 @@ const (
 	ComponentBinary = "davish"
 
 	// ComponentManifest is the signed manifest's file name inside the cache,
-	// and ComponentSignature is its detached ed25519 signature — the same two
-	// names nocx's own release uses, so one reader knows both.
+	// and ComponentSignature is its detached ML-DSA-65 signature (FIPS 204,
+	// `crypto/mldsa`, ALX-3227/ALX-3202 — ed25519 is refused for a component).
+	// The two names are the ones nocx's own release uses, so one reader knows
+	// both; the algorithm is not the same and is never read from the bytes —
+	// it comes from the compiled key in `component_keys.go`.
 	ComponentManifest  = "manifest.json"
 	ComponentSignature = "manifest.json.sig"
 )

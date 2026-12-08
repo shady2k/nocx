@@ -117,7 +117,7 @@ func (b *fakeBridge) Run(_ context.Context, cmd serverpanel.BridgeCommand) (serv
 func launcher(t *testing.T, sp *spawner, br serverpanel.Bridge) *serverpanel.Source {
 	t.Helper()
 	src, err := serverpanel.New(serverpanel.Config{
-		Executable: serverpanel.Fixed("/usr/bin/davish"),
+		Executable: fixedExecutable("/usr/bin/davish"),
 		Origin:     "wails://localhost",
 		BridgeFor:  func(string) serverpanel.Bridge { return br },
 		Spawn:      sp.spawn,
@@ -250,7 +250,7 @@ func TestClosingTheLauncherEndsItsChildren(t *testing.T) {
 	t.Parallel()
 	sp := &spawner{}
 	src, err := serverpanel.New(serverpanel.Config{
-		Executable: serverpanel.Fixed("/usr/bin/davish"), Origin: "wails://localhost",
+		Executable: fixedExecutable("/usr/bin/davish"), Origin: "wails://localhost",
 		BridgeFor: func(string) serverpanel.Bridge { return &fakeBridge{} }, Spawn: sp.spawn,
 	})
 	if err != nil {
@@ -474,7 +474,7 @@ func TestTheChildHandshakesBeforeItPrintsItsURL(t *testing.T) {
 	t.Parallel()
 	sp := &handshakeSpawner{printed: make(chan struct{})}
 	src, err := serverpanel.New(serverpanel.Config{
-		Executable: serverpanel.Fixed("/usr/bin/davish"),
+		Executable: fixedExecutable("/usr/bin/davish"),
 		Origin:     "wails://localhost",
 		BridgeFor:  func(string) serverpanel.Bridge { return &fakeBridge{} },
 		Spawn:      sp.spawn,
@@ -497,7 +497,7 @@ func TestAFrameWithAnUnknownMemberIsRefused(t *testing.T) {
 	t.Parallel()
 	sp := &handshakeSpawner{mode: "unknown-member", printed: make(chan struct{})}
 	src, err := serverpanel.New(serverpanel.Config{
-		Executable: serverpanel.Fixed("/usr/bin/davish"),
+		Executable: fixedExecutable("/usr/bin/davish"),
 		Origin:     "wails://localhost",
 		BridgeFor:  func(string) serverpanel.Bridge { return &fakeBridge{} },
 		Spawn:      sp.spawn,
@@ -517,7 +517,7 @@ func TestAFrameOverItsBoundIsRefused(t *testing.T) {
 	t.Parallel()
 	sp := &handshakeSpawner{mode: "huge-frame", printed: make(chan struct{})}
 	src, err := serverpanel.New(serverpanel.Config{
-		Executable: serverpanel.Fixed("/usr/bin/davish"),
+		Executable: fixedExecutable("/usr/bin/davish"),
 		Origin:     "wails://localhost",
 		BridgeFor:  func(string) serverpanel.Bridge { return &fakeBridge{} },
 		Spawn:      sp.spawn,

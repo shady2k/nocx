@@ -58,18 +58,6 @@ const ComponentProtocol = "davish-panel-v2"
 // keep saying "not installed" until a restart.
 type Executable func() (path string, reason string)
 
-// Fixed is the executable of a caller that has already decided — a test, or a
-// build whose component is not delivered at all. An empty path answers the
-// reason a person reads.
-func Fixed(path string) Executable {
-	return func() (string, string) {
-		if path == "" {
-			return "", ReasonDavishNotInstalled
-		}
-		return path, ""
-	}
-}
-
 // ComponentSource is the one thing the locator needs from the cache: the
 // verified executable, or the named refusal. It is an interface so a test can
 // answer without a signed manifest on disk, and so this package does not depend

@@ -145,7 +145,7 @@ func TestSlowCommitHookCannotOutliveItsTest(t *testing.T) {
 	}
 
 	select {
-	case <-done:
+	case <-done: //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	case <-time.After(30 * time.Second):
 		t.Fatal("the hook is still waiting for a release that can no longer arrive — " +
 			"this is the leak in nocx-hgtt0: one such process per test run, forever")

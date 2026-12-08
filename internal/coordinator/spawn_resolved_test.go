@@ -66,7 +66,7 @@ func TestLauncherSpawnsTheBinaryServerbinResolved(t *testing.T) {
 		t.Fatalf("spawn %s: %v", resolved, err)
 	}
 	select {
-	case <-spawned.Exit:
+	case <-spawned.Exit: //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	case <-time.After(10 * time.Second):
 		t.Fatal("the spawned process never exited")
 	}

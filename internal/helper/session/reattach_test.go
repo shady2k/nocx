@@ -222,7 +222,7 @@ func (c *helperConn) received(sub [16]byte) []byte {
 // and the helper's own bind is released the way its accept loop would.
 func (c *helperConn) kill() {
 	_ = c.toHost.Close()
-	<-c.serveDone
+	<-c.serveDone //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	c.release()
 }
 

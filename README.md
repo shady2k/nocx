@@ -176,7 +176,7 @@ rm -f ~/.local/bin/.nocx-update-journal.json
 | Node            | 24                | [nodejs.org](https://nodejs.org/)                                                                                  |
 | Wails CLI       | **^3.0.0-beta.9** | `go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0-beta.9`                                                 |
 | gofumpt         | latest            | `go install mvdan.cc/gofumpt@latest`                                                                               |
-| golangci-lint   | **v2.15.0**       | `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0`                                           |
+| golangci-lint   | **v2.15.0**       | `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0`                                        |
 | br (beads_rust) | latest            | `curl -fsSL https://raw.githubusercontent.com/Dicklesworthstone/beads_rust/main/install.sh \| bash -s -- --verify` |
 
 > ⚠️ golangci-lint **must** be v2.15.0 — the config (`.golangci.yml`) is the v2

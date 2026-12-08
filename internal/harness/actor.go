@@ -571,7 +571,7 @@ func (s *session) loop() {
 			if child != nil {
 				if graceful {
 					select {
-					case <-child.observed:
+					case <-child.observed: //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 					case <-ctx.Done():
 						child.kill()
 						killed = true
@@ -1136,7 +1136,7 @@ func (s *session) loop() {
 			}
 		case line := <-lines:
 			handleLine(line)
-		case <-exited:
+		case <-exited: //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 			// The agent is gone, but its last words are not yet read. Converge on
 			// the EOF path below, which retires the incarnation once stdout has
 			// ended; only the bound tears the pipes down first.

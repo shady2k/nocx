@@ -1365,7 +1365,7 @@ func TestAnAnswerWrittenAfterTheCallerWithdrewIsReportedWithdrawn(t *testing.T) 
 	go func() { serveDone <- h.Serve(context.Background()) }()
 	t.Cleanup(func() {
 		_ = inW.Close()
-		<-serveDone
+		<-serveDone //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	})
 
 	writeFrame(t, inW, proto.TypeHello, mustJSON(proto.Hello{Version: proto.Version, Nonce: "n"}))
@@ -1422,7 +1422,7 @@ func TestACancelAfterTheAnswerIsWrittenIsNotAWithdrawal(t *testing.T) {
 	go func() { serveDone <- h.Serve(context.Background()) }()
 	t.Cleanup(func() {
 		_ = inW.Close()
-		<-serveDone
+		<-serveDone //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	})
 
 	writeFrame(t, inW, proto.TypeHello, mustJSON(proto.Hello{Version: proto.Version, Nonce: "n"}))
@@ -1507,7 +1507,7 @@ func TestAnAnswerWhoseFrameCouldNotBeWrittenIsReportedWithdrawn(t *testing.T) {
 	go func() { serveDone <- h.Serve(context.Background()) }()
 	t.Cleanup(func() {
 		_ = inW.Close()
-		<-serveDone
+		<-serveDone //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	})
 
 	// THE HANDSHAKE COMPLETES FIRST, read off the wire, so the failure below is
@@ -1553,7 +1553,7 @@ func TestAnAnswerOnAWireThatHeldIsReportedDelivered(t *testing.T) {
 	go func() { serveDone <- h.Serve(context.Background()) }()
 	t.Cleanup(func() {
 		_ = inW.Close()
-		<-serveDone
+		<-serveDone //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	})
 
 	writeFrame(t, inW, proto.TypeHello, mustJSON(proto.Hello{Version: proto.Version, Nonce: "n"}))

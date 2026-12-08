@@ -206,6 +206,16 @@ export interface PaneContent {
   activeOrigin?(): Omit<ActiveOrigin, 'paneId'> | null
 
   /**
+   * Optional capability: which module of the server panel this content is,
+   * or null for content that is not one. The rail draws its launcher buttons
+   * from the same catalogue, so "which module is in front" is what marks one
+   * of them — the tab strip answers it by tab, the rail needs the fact from
+   * the content, and a second derivation in the rail would be a second owner
+   * of it (ALX-3238 §5).
+   */
+  activeModuleId?(): string | null
+
+  /**
    * Optional capability: the session this content holds and the session that
    * opened it, as the backend ADMITTED the edge (nocx-9hu9d). `label` is
    * deliberately absent — the content does not know what the strip calls its

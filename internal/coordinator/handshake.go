@@ -308,12 +308,19 @@ import "context"
 // panel (ABI 45, and 46 answers with the command's own unparsed text), and
 // binds serverpanel.bootstrap to the session and module it frames rather than
 // to a pane id.
-// Version 84 (nocx-azlyh) adds serverpanel.install: the window asks this
+// Version 84 (ALX-3237) makes a rail item's `visible` literally required and
+// a boolean. `uistate.set` decoded a missing or `null` member as `false` and
+// stored it, so a window could write an arrangement nobody asked for through
+// a request the schema refuses; the wire refuses it now. A window that sent
+// such an item is refused by a coordinator it was accepted by, which is the
+// whole definition of the boundary this number draws.
+//
+// Version 85 (nocx-azlyh) adds serverpanel.install: the window asks this
 // machine to download, verify and activate the panel's signed component when
 // there is nothing to launch. It carries no session and no path — one verified
 // component per profile — and its answer is either the activated version or the
 // one reason nothing was activated.
-const ProtocolVersion = 84
+const ProtocolVersion = 85
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

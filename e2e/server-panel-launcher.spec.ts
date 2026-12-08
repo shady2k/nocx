@@ -49,22 +49,14 @@ test('the panel says davish is missing and leaving it does not close the termina
     await page.locator('.quick-connect__search input').fill('launcher-host')
     await expect(page.locator('.quick-connect__item', { hasText: 'launcher-host' })).toBeVisible()
     await page.keyboard.press('Enter')
-    await expect(page.locator('[data-server-hub]')).toBeVisible()
-    await expect
-      .poll(
-        async () => {
-          await page.locator('[data-server-hub]').click()
-          const host = await page.locator('[data-server-host]').count()
-          if (!host) await page.keyboard.press('Escape')
-          return host
-        },
-        { timeout: 60_000 },
-      )
-      .toBe(1)
+    // The rail's Services launcher IS the entry point (nocx-y5jx1): no hub,
+    // no popover — the button on the rail opens the panel's tab for the host
+    // the active SSH terminal speaks for.
+    await expect(page.locator('[data-server-module="services"]')).toBeVisible({ timeout: 30_000 })
     const terminalTab = page.locator('.nocx-tab[aria-selected="true"]')
     const terminalId = await terminalTab.getAttribute('data-pane-id')
 
-    await page.locator('[data-module-row="services"] button', { hasText: 'Services' }).click()
+    await page.locator('[data-server-module="services"]').click()
     const panel = page.locator('[data-server-panel]')
     await expect(panel).toBeVisible()
     // An empty frame would read as "there are no services"; a reason is the
@@ -84,8 +76,11 @@ test('the panel says davish is missing and leaving it does not close the termina
     expect(answer).toMatchObject({ reason: 'davish not installed', sandbox: expect.any(String) })
     expect(answer.url ?? '').toBe('')
 
-    // Leaving the panel must not close the terminal it was opened beside.
-    await panel.getByRole('button', { name: 'Terminal' }).click()
+    // Leaving the panel must not close the terminal it was opened beside. The
+    // way back is the Page header's action (ALX-3237) and it is the only one:
+    // with no component installed the body carries the install offer, whose own
+    // answers are «Download and open» and «Cancel» (ALX-3251).
+    await page.locator('.pane.active .ui-page').getByRole('button', { name: 'Terminal' }).click()
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
       'data-pane-id',
       terminalId!,

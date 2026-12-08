@@ -1,27 +1,25 @@
 /**
- * e2e: the right rail's server group — one «Server» button by default, the
- * modules of the active SSH host behind it, and an arrangement of pins,
- * order and hiding that survives a restart (nocx-zs789).
+ * e2e: the right rail's top zone — ONE customisable list (nocx-y5jx1).
  *
  * WHAT THIS PROVES, as a person does it. On a private backend with its own
  * disposable home, an SSH connection is opened against the upstream sshd
- * fixture. The rail then holds exactly one server button; activating it lists
- * the host's modules; pinning one puts its button on the rail immediately; the
- * arrangement reaches the durable document (`uistate.json`, read from disk, not
- * from the renderer's mirror); the renderer is restarted and the same button
- * is drawn again; the customization dialog hides the module, and after a second
- * restart the rail holds nothing of it; with no SSH tab in front the launcher
- * explains why and offers the way to Connections.
+ * fixture. The rail then holds the built-in views AND the Services launcher,
+ * with no hub button and no intermediate popover; right-clicking the
+ * Services button hides it in place; the hide reaches the durable document
+ * (`uistate.json`, read from disk); the renderer is restarted and the button
+ * stays hidden; the customization dialog reorders and shows the calm line of
+ * a fully hidden list; and with a LOCAL tab in front, activating Services
+ * opens the panel for THIS machine — the rail is not SSH-only.
  *
- * WHY A PRIVATE BACKEND. `uistate` is one document per machine's home, and this
- * spec both READS it from disk and leaves it rearranged. A shared stand would
- * leak the arrangement into every other spec, and reading another run's
- * `uistate.json` would prove nothing about this one.
+ * WHY A PRIVATE BACKEND. `uistate` is one document per machine's home, and
+ * this spec both READS it from disk and leaves it rearranged. A shared stand
+ * would leak the arrangement into every other spec, and reading another
+ * run's `uistate.json` would prove nothing about this one.
  *
  * WHERE THE OTHER HALF IS. The store's own file round trip is
  * `internal/uistate`'s `TestTheRailArrangementSurvivesARestart`, and the wire
  * shape both directions is `internal/transport/ws_uistate_contract_test.go`.
- * This spec is the product: can a person pin a module and find it there
+ * This spec is the product: can a person arrange the rail and find it there
  * tomorrow.
  */
 import { expect, type Page } from '@playwright/test'
@@ -51,26 +49,24 @@ import { readStand } from './stand'
  *  has collected this file. */
 const serverBin = () => readStand().server
 
-const GROUP = '[data-server-rail]'
-const HUB = '[data-server-hub]'
-const LAUNCHER = '[data-testid="server-launcher"]'
-const PINNED = (id: string): string => `[data-server-module="${id}"]`
-const ROW = (id: string): string => `[data-module-row="${id}"]`
-const PIN = (id: string): string => `[data-module-pin="${id}"]`
+const SERVICES = '[data-server-module="services"]'
+const RAIL_ITEM = (id: string): string => `[data-rail-item="${id}"]`
+const MENU = '.ui-context-menu'
+const DIALOG = 'dialog[open]'
 
 const test = base
 
 /** The arrangement in the backend's durable UI-state document. Undefined until
  *  the debounced write lands, or if the document does not exist yet — which is
  *  why every read of it is a poll and never a single read. */
-function persistedRail(backend: VaultBackend): unknown {
+function persistedRail(backend: VaultBackend): { items?: Array<{ id: string; visible: boolean }> } {
   try {
     const doc = JSON.parse(
       readFileSync(join(documentDir(backend.isolatedHome), 'uistate.json'), 'utf8'),
-    ) as { rail?: { modules?: unknown } }
-    return doc.rail?.modules
+    ) as { rail?: { items?: Array<{ id: string; visible: boolean }> } }
+    return doc.rail ?? {}
   } catch {
-    return undefined
+    return {}
   }
 }
 
@@ -86,9 +82,9 @@ async function openFromPalette(page: Page, name: string): Promise<void> {
 }
 
 /** Wait until the active pane is a live SSH terminal: the tab in front is the
- *  one just opened, and its grid has printed something. The rail reads the
- *  ACTIVE tab's origin, so this is also the moment the server group has a
- *  host. */
+ *  one just opened, and its grid has printed something. The rail's module
+ *  launcher reads the ACTIVE tab's target, so this is also the moment
+ *  Services knows its host. */
 async function sshPaneDrawn(page: Page): Promise<void> {
   await expect(page.locator('.nocx-tab[aria-selected="true"]')).toBeVisible({ timeout: 30_000 })
   await expect
@@ -103,9 +99,18 @@ async function sshPaneDrawn(page: Page): Promise<void> {
     .toBe(true)
 }
 
+/** The drawn top-zone order, as the DOM carries it. */
+async function railOrder(page: Page): Promise<string[]> {
+  return page.evaluate(() =>
+    Array.from(document.querySelectorAll('[data-rail-item]')).map(
+      (el) => (el as HTMLElement).dataset.railItem ?? '',
+    ),
+  )
+}
+
 test.use({ viewport: { width: 1280, height: 800 } })
 
-test('the rail holds Server, and a pin, a reorder and a hide survive a restart', async ({
+test('the rail is one customisable list, edited in place, that survives a restart', async ({
   page,
 }) => {
   test.setTimeout(300_000)
@@ -149,90 +154,145 @@ test('the rail holds Server, and a pin, a reorder and a hide survive a restart',
     await openFromPalette(page, profileName)
     await sshPaneDrawn(page)
 
-    // ── 1. From a clean profile with SSH open, the rail holds only Server ──
-    await expect(page.locator(GROUP)).toBeVisible({ timeout: 15_000 })
-    await expect(page.locator(`${GROUP} button`)).toHaveCount(1)
+    // ── 1. The top zone is one list, and the old hub is gone ─────────────
+    // The built-in views are drawn, Services among them as a launcher, and
+    // NO hub button or popover exists: the intermediate «Server» surface is
+    // not a thing a person can find, at any state of the rail.
+    await expect(page.locator(RAIL_ITEM('files'))).toBeVisible({ timeout: 15_000 })
+    await expect(page.locator(SERVICES)).toBeVisible()
+    await expect(page.locator('[data-server-hub]')).toHaveCount(0)
+    await expect(page.locator('[data-testid="server-launcher"]')).toHaveCount(0)
 
-    // ── 2. Activating it lists the modules available on this host ──────────
-    await page.locator(HUB).click()
-    await expect(page.locator(LAUNCHER)).toBeVisible()
-    await expect(page.locator(LAUNCHER)).toContainText(sshd.user)
-    await expect(page.locator(ROW('services'))).toBeVisible()
-    // `Logs` and `Docker` are not announced as working in the first slice, so
-    // they are absent from the catalogue and from the list — a row here would
-    // be a promise the milestone explicitly withholds.
-    await expect(page.locator(ROW('logs'))).toHaveCount(0)
+    // ── 2. Activating Services opens its tab for the SSH host directly ───
+    await page.locator(SERVICES).click()
+    const panel = page.locator('[data-server-panel]')
+    await expect(panel).toBeVisible({ timeout: 30_000 })
+    // The host line is the PAGE's `meta` slot, not the surface's body: the
+    // panel owns no header of its own (ALX-3237), so it is read off the page.
+    await expect(page.locator('.server-panel__host')).toContainText(sshd.host)
+    // Back out to the terminal the rail is about. The way back is the Page
+    // header's action (ALX-3237) — the panel's body carries the module, and a
+    // second Terminal button there would be a second control for one outcome.
+    await page.locator('.pane.active .ui-page').getByRole('button', { name: 'Terminal' }).click()
+    await sshPaneDrawn(page)
 
-    // ── 3. Pinning puts the button on the rail at once ─────────────────────
-    await page.locator(PIN('services')).click()
-    await expect(page.locator(PINNED('services'))).toBeVisible()
-    // The pin is visible before anything is reloaded, which is the "immediately"
-    // half of the acceptance; the durable half is next.
-    await expect(page.locator(PIN('services'))).toHaveAttribute('aria-pressed', 'true')
+    // ── 3. Hiding in place: right-click the button, pick the row ─────────
+    await page.locator(SERVICES).click({ button: 'right' })
+    await expect(page.locator(MENU)).toBeVisible()
+    await page.locator(`${MENU} [data-item-id="hide"]`).click()
+    await expect(page.locator(SERVICES)).toHaveCount(0)
 
-    // ── 4. The arrangement reaches the document on disk ───────────────────
+    // The hide reaches the document on disk: the stored list keeps every
+    // element and marks this one invisible.
     await expect
-      .poll(() => persistedRail(backend), { timeout: 15_000 })
-      .toEqual([{ id: 'services', placement: 'rail' }])
+      .poll(() => persistedRail(backend).items?.some((i) => i.id === 'services' && !i.visible), {
+        timeout: 15_000,
+      })
+      .toBe(true)
 
-    // ── 5. A restart draws the same arrangement ───────────────────────────
-    // A real restart: the backend process is replaced, so the only thing that
-    // can carry the pin across is the document on disk.
+    // ── 4. A restart draws the same arrangement ──────────────────────────
+    // A real restart: the backend process is replaced, so the only thing
+    // that can carry the hide across is the document on disk.
     const second = await backend.restart()
     endpoint = second
     await bindEndpoint(page, second)
     await page.reload()
     await appReadyForInput(page)
-    await expect(page.locator(PINNED('services'))).toBeVisible({ timeout: 30_000 })
+    await expect(page.locator(RAIL_ITEM('files'))).toBeVisible({ timeout: 30_000 })
+    await expect(page.locator(SERVICES)).toHaveCount(0)
 
-    // ── 6. Hide the module through the customization dialog ───────────────
-    await openFromPalette(page, profileName)
-    await sshPaneDrawn(page)
-    await page.locator(HUB).click()
-    await expect(page.locator(LAUNCHER)).toBeVisible()
-    await page.locator('.ui-popover__footer button').click()
-    const dialog = page.locator('dialog[open]')
+    // ── 5. The dialog reorders, and a fully hidden list stays calm ───────
+    // The empty zone's menu is the other entry point: right-click the rail
+    // where no button is.
+    await page.locator('[role="toolbar"][aria-label="Activity bar"]').click({ button: 'right' })
+    await expect(page.locator(MENU)).toBeVisible()
+    await page.locator(`${MENU} [data-item-id="customize"]`).click()
+    const dialog = page.locator(DIALOG)
     await expect(dialog).toBeVisible()
-    await dialog
-      .locator('[data-customize-row="services"] [role="radio"]')
-      .filter({ hasText: 'Hidden' })
-      .click()
+    await expect(dialog.locator('[data-rail-row="services"]')).toBeVisible()
+
+    // Services was HIDDEN in step 3, so the dialog is also the way back: the
+    // switch shows it again, and it is the last row, so one step up must land
+    // it above its neighbour. The DOM order follows when the dialog closes.
+    const servicesRow = dialog.locator('[data-rail-row="services"]')
+    await servicesRow.locator('input[type="checkbox"], [role="switch"]').click()
+    await dialog.locator('[data-rail-up="services"]').click()
     await dialog.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(dialog).not.toBeVisible()
-    await expect(page.locator(PINNED('services'))).toHaveCount(0)
+    const order = await railOrder(page)
+    expect(order.indexOf('services')).toBeGreaterThan(-1)
+    expect(order.indexOf('services')).toBeLessThan(order.length - 1)
 
-    // The rail says so, and keeps the door to the dialog open: hiding every
-    // module must never lock a person out of the rail.
-    await page.locator(HUB).click()
-    await expect(page.locator(LAUNCHER)).toContainText('All server modules are hidden')
-    await expect(page.locator(LAUNCHER)).toContainText('Customize rail')
+    // The order reaches the document too: the last VISIBLE element is no
+    // longer Services — it moved up one step.
     await expect
-      .poll(() => persistedRail(backend), { timeout: 15_000 })
-      .toEqual([{ id: 'services', placement: 'hidden' }])
+      .poll(
+        () => {
+          const items = persistedRail(backend).items ?? []
+          const visible = items.filter((i) => i.visible).map((i) => i.id)
+          return visible.length > 0 ? visible[visible.length - 1] : ''
+        },
+        { timeout: 15_000 },
+      )
+      .not.toBe('services')
 
-    // ── 7. After another restart: still hidden, and no SSH in front ───────
+    // The same dialog, fully hidden draft: the calm line, and no alarm.
+    await page.locator('[role="toolbar"][aria-label="Activity bar"]').click({ button: 'right' })
+    await expect(page.locator(MENU)).toBeVisible()
+    await page.locator(`${MENU} [data-item-id="customize"]`).click()
+    const dialog2 = page.locator(DIALOG)
+    await expect(dialog2).toBeVisible()
+    for (const row of await dialog2.locator('[data-rail-row]').all()) {
+      await row.locator('input[type="checkbox"], [role="switch"]').click()
+    }
+    await expect(dialog2.locator('[data-rail-all-hidden]')).toBeVisible()
+    // Reset puts every switch back without saving.
+    await dialog2.getByRole('button', { name: 'Reset to default', exact: true }).click()
+    await expect(dialog2.locator('[data-rail-all-hidden]')).toHaveCount(0)
+    await dialog2.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(dialog2).not.toBeVisible()
+
+    // ── 6. The arrangement survives another restart ──────────────────────
     const third = await backend.restart()
     endpoint = third
     await bindEndpoint(page, third)
     await page.reload()
     await appReadyForInput(page)
-    await expect(page.locator(GROUP)).toBeVisible({ timeout: 30_000 })
-    await expect(page.locator(PINNED('services'))).toHaveCount(0)
-    // A LOCAL tab in front — a new one, because a restart may have restored
-    // the SSH tab and made it active.
+    await expect(page.locator(RAIL_ITEM('files'))).toBeVisible({ timeout: 30_000 })
+    const orderAfterRestart = await railOrder(page)
+    expect(orderAfterRestart.indexOf('services')).toBeGreaterThan(-1)
+    expect(orderAfterRestart.indexOf('services')).toBeLessThan(orderAfterRestart.length - 1)
+
+    // ── 7. A LOCAL tab in front: Services opens for THIS machine ─────────
+    // The rail is not SSH-only. A local terminal names its own session; the
+    // backend routes it through the local helper; the panel opens for the
+    // local machine and explains whatever it cannot do, instead of a
+    // dead-end «No active SSH connection».
     await page.locator('[aria-label="New tab"]').click()
     await promptReady(page)
-    await page.locator(HUB).click()
-    await expect(page.locator(LAUNCHER)).toContainText('No active SSH connection')
-    // The way out is a control, not a sentence: activating it lands on the
-    // Connections page the settings rail shows by default.
-    await page.getByRole('button', { name: 'Open connections' }).click()
-    await expect(
-      page.locator('.ui-grouped-nav__item[data-item="connections"][data-selected="true"]'),
-    ).toBeVisible({ timeout: 15_000 })
-    await expect(page.getByRole('button', { name: '+ New connection' })).toBeVisible({
-      timeout: 15_000,
-    })
+    await page.locator(SERVICES).click()
+    const localPanel = page.locator('[data-server-panel]')
+    await expect(localPanel).toBeVisible({ timeout: 30_000 })
+    await expect(page.locator('.server-panel__host')).toContainText('This machine')
+
+    // TWO ANSWERS ARE ACCEPTABLE AND THEY ARE NAMED, one at a time (ALX-3238
+    // §5): a WORKING frame — the module's own page, in the sandbox the
+    // bootstrap's answer carried — or the install OFFER, which is what a host
+    // with no component gets on the local machine too (ALX-3251). «Some state
+    // screen» accepted anything, so a green run could not tell a panel from an
+    // error page. Which of the two this stand gives is the stand's business: a
+    // machine with davish frames it, and one without offers the download.
+    const framed = localPanel.locator('iframe')
+    const refused = localPanel.locator('[data-server-state="davish not installed"]')
+    await expect(framed.or(refused)).toBeVisible({ timeout: 30_000 })
+    if ((await framed.count()) > 0) {
+      // The token list is the ANSWER's, never the renderer's: an empty
+      // sandbox would be a frame allowed to do anything.
+      expect(await framed.getAttribute('sandbox')).toBeTruthy()
+    } else {
+      await expect(refused).toContainText('Install Server Panel component')
+    }
+    await expect(localPanel).not.toContainText('No services')
   } finally {
     if (endpoint !== null && profileId !== null) {
       await rpc(page, endpoint, 'profiles.delete', { id: profileId }).catch(() => {})

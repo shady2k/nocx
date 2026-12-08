@@ -19,12 +19,31 @@ import type { ServerpanelBootstrap } from '../generated/serverpanel.bootstrap'
 import type { ServerpanelInstall } from '../generated/serverpanel.install'
 
 describe('server panel identity', () => {
-  it('deduplicates a module only within the same server session', () => {
-    expect(serverPanelKey('session-1', 'services')).toBe(serverPanelKey('session-1', 'services'))
-    expect(serverPanelKey('session-1', 'services')).not.toBe(
-      serverPanelKey('session-2', 'services'),
+  it('deduplicates an SSH module only within the same server session', () => {
+    expect(serverPanelKey('ssh', 'session-1', 'services')).toBe(
+      serverPanelKey('ssh', 'session-1', 'services'),
     )
-    expect(serverPanelKey('session-1', 'services')).not.toBe(serverPanelKey('session-1', 'logs'))
+    expect(serverPanelKey('ssh', 'session-1', 'services')).not.toBe(
+      serverPanelKey('ssh', 'session-2', 'services'),
+    )
+    expect(serverPanelKey('ssh', 'session-1', 'services')).not.toBe(
+      serverPanelKey('ssh', 'session-1', 'logs'),
+    )
+  })
+
+  it('one local panel per machine, however many local terminals are open', () => {
+    // The local session id is what bootstrap and the way back use; it must
+    // not split the tab, or a second local terminal would open a second
+    // Services tab for the same machine.
+    expect(serverPanelKey('local', 'session-1', 'services')).toBe(
+      serverPanelKey('local', 'session-7', 'services'),
+    )
+    expect(serverPanelKey('local', 'session-1', 'services')).not.toBe(
+      serverPanelKey('local', 'session-1', 'logs'),
+    )
+    expect(serverPanelKey('local', 'session-1', 'services')).not.toBe(
+      serverPanelKey('ssh', 'session-1', 'services'),
+    )
   })
 })
 
@@ -45,31 +64,32 @@ function showPanel(
 ): HTMLElement {
   const root = document.createElement('div')
   document.body.append(root)
-  const panel =
-    install === undefined
-      ? new ServerPanelContent(
-          'session-1',
-          'host.example',
-          'machine',
-          'services',
-          () => {},
-          bootstrap,
-        )
-      : new ServerPanelContent(
-          'session-1',
-          'host.example',
-          'machine',
-          'services',
-          () => {},
-          bootstrap,
-          install,
-        )
+  const panel = new ServerPanelContent(
+    'session-1',
+    'host.example',
+    'machine',
+    'ssh',
+    'services',
+    () => {},
+    bootstrap,
+    install,
+  )
   mounted.push(panel.renderContent(root))
   return root
 }
 
 function frameOf(root: HTMLElement): HTMLIFrameElement | null {
   return root.querySelector('iframe')
+}
+
+/** The one control whose visible label a person would read, found the way they
+ *  would: by its words rather than by a class this surface happens to use. */
+function clickButton(root: HTMLElement, label: string): void {
+  const button = Array.from(root.querySelectorAll('button')).find((candidate) =>
+    (candidate.textContent ?? '').includes(label),
+  )
+  expect(button, `no button labelled "${label}"`).toBeDefined()
+  button?.click()
 }
 
 describe('server panel frame', () => {
@@ -87,13 +107,15 @@ describe('server panel frame', () => {
   })
 
   it.each([
+    // The two answers whose reply is a download: nothing installed, and an
+    // installed copy that no longer matches its signature. Both open the same
+    // offer — an install is the fresh download either one asks for.
     ['davish not installed', 'Install Server Panel component'],
-    // An installed copy that no longer matches its signature is answered by a
-    // download, not by a sentence about the session: the offer is the same one a
-    // machine with nothing installed gets.
     ['davish failed verification', 'Install Server Panel component'],
+    // The other refusals are about the session or the host, so the sentence
+    // names what is missing instead of offering a download that cannot help.
     ['helper required', 'The nocx helper is unavailable for this connection.'],
-    ['tool missing', 'Service manager unavailable on this host'],
+    ['tool missing', 'Services cannot read this host'],
   ])('says what is missing when the answer is %s', async (reason, sentence) => {
     const root = showPanel(() =>
       Promise.resolve({ sandbox: SANDBOX, reason: reason as ServerpanelBootstrap['reason'] }),
@@ -107,7 +129,7 @@ describe('server panel frame', () => {
   it('says the panel could not be opened when the bootstrap itself fails', async () => {
     const root = showPanel(() => Promise.reject(new Error('the helper went away')))
 
-    await vi.waitFor(() => expect(root.textContent).toContain('Could not open the server panel'))
+    await vi.waitFor(() => expect(root.textContent).toContain('Could not open the panel'))
 
     expect(frameOf(root)).toBeNull()
   })
@@ -131,17 +153,63 @@ describe('server panel component install', () => {
     await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
     expect(frameOf(root)).toBeNull()
 
-    const button = Array.from(root.querySelectorAll('button')).find((b) =>
-      (b.textContent ?? '').includes('Download and open'),
-    )
-    expect(button).toBeDefined()
-    button?.click()
+    clickButton(root, 'Download and open')
 
     // The panel asks again after the install: the launcher resolves its
     // executable at every bootstrap, so the copy installed a moment ago is what
     // the next answer frames — no restart, and no stale "not installed".
     await vi.waitFor(() => expect(frameOf(root)).not.toBeNull())
     expect(frameOf(root)?.getAttribute('src')).toBe(NONCE_URL)
+  })
+
+  it('says what it is doing while the download runs, and invents no percentage', async () => {
+    const root = showPanel(
+      () => Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
+      // Never settles: the test reads the surface the request is in flight in.
+      () => new Promise<ServerpanelInstall>(() => {}),
+    )
+
+    await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
+    clickButton(root, 'Download and open')
+
+    await vi.waitFor(() =>
+      expect(root.textContent).toContain('Installing the Server Panel component…'),
+    )
+    // `serverpanel.install` answers once and carries no byte counts, so a
+    // progressbar here would be a fraction nobody measured. The kit has a
+    // Spinner for exactly this, and this surface uses it until a notification
+    // surface reports real bytes.
+    expect(root.querySelector('[role="progressbar"]')).toBeNull()
+    expect(frameOf(root)).toBeNull()
+  })
+
+  it('cancels the request in flight and returns to the offer', async () => {
+    let signal: AbortSignal | undefined
+    const root = showPanel(
+      () => Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
+      (requestSignal) => {
+        signal = requestSignal
+        return new Promise<ServerpanelInstall>((_, reject) => {
+          // The install stops when the tab's context is cancelled: nothing is
+          // started, and the offer is what a person is left with.
+          requestSignal.addEventListener('abort', () => reject(new Error('aborted')))
+        })
+      },
+    )
+
+    await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
+    clickButton(root, 'Download and open')
+    await vi.waitFor(() =>
+      expect(root.textContent).toContain('Installing the Server Panel component…'),
+    )
+
+    clickButton(root, 'Cancel')
+
+    await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
+    // The controller that is aborted is the one the request is actually riding,
+    // not a later one: that is what makes the download stop.
+    expect(signal?.aborted).toBe(true)
+    expect(frameOf(root)).toBeNull()
   })
 
   it('names the refusal and says the terminal is unaffected when the download fails', async () => {
@@ -151,10 +219,7 @@ describe('server panel component install', () => {
     )
 
     await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
-    const button = Array.from(root.querySelectorAll('button')).find((b) =>
-      (b.textContent ?? '').includes('Download and open'),
-    )
-    button?.click()
+    clickButton(root, 'Download and open')
 
     await vi.waitFor(() => expect(root.textContent).toContain('signature'))
     expect(root.textContent).toContain('Nothing was started and your terminal is unaffected.')

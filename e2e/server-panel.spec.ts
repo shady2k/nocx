@@ -39,37 +39,50 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     await page.locator('.quick-connect__search input').fill('panel-host')
     await expect(page.locator('.quick-connect__item', { hasText: 'panel-host' })).toBeVisible()
     await page.keyboard.press('Enter')
-    await expect(page.locator('[data-server-hub]')).toBeVisible()
-    await expect
-      .poll(
-        async () => {
-          await page.locator('[data-server-hub]').click()
-          const host = await page.locator('[data-server-host]').count()
-          if (!host) await page.keyboard.press('Escape')
-          return host
-        },
-        { timeout: 60_000 },
-      )
-      .toBe(1)
+    // The rail's Services launcher IS the entry point (nocx-y5jx1): no hub,
+    // no popover — the button on the rail opens the panel's tab for the host
+    // the active SSH terminal speaks for.
+    await expect(page.locator('[data-server-module="services"]')).toBeVisible({ timeout: 30_000 })
     const terminal = page.locator('.nocx-tab[aria-selected="true"]')
     const terminalId = await terminal.getAttribute('data-pane-id')
-    await page.locator('[data-module-row="services"] button', { hasText: 'Services' }).click()
+    await page.locator('[data-server-module="services"]').click()
     const panel = page.locator('[data-server-panel]')
-    const header = panel.locator('.server-panel__header span')
-    // The visible header names the module and the host; `user@host` is the
-    // tooltip, per server-panel-ux.md §3.1 — a bare host stays readable and the
-    // machine a person names lives one hover away.
-    await expect(header).toContainText(`Services · ${sshd.host}`)
-    await expect(header).toHaveAttribute('title', new RegExp(`${sshd.user}@`))
-    await expect(panel).toContainText('davish not installed')
-    await panel.getByRole('button', { name: 'Terminal' }).click()
+    // The way back to the terminal is the Page HEADER's action (ALX-3237) and
+    // it is the only one: the install offer answers «Download and open» and
+    // «Cancel», so a Terminal button in the body would be a second control for
+    // one outcome (ALX-3251). It is looked up on the active pane's page, not
+    // inside the body.
+    const backToTerminal = page
+      .locator('.pane.active .ui-page')
+      .getByRole('button', { name: 'Terminal' })
+    // The Page header's meta line names the host; the machine a person names
+    // lives one hover away on the same line.
+    // The host line is the PAGE's `meta` slot, not the surface's body (ALX-3237).
+    const header = page.locator('.server-panel__host')
+    await expect(header).toContainText(sshd.host)
+    // The host is the data attribute; the hover title is the MACHINE label
+    // (`user@host`), which is the name a person recognises (ALX-3237).
+    await expect(header).toHaveAttribute('data-server-host', sshd.host)
+    await expect(header).toHaveAttribute('title', new RegExp(sshd.host.replace(/\./g, '\\.')))
+    // A host with no panel component gets the install OFFER, not a dead end
+    // (ALX-3251): the component is missing, and the tab is where a person can
+    // ask for the signed download. The offer is drawn in the same Page body
+    // every other state uses, so the panel's identity is unchanged.
+    await expect(panel).toContainText('Install Server Panel component')
+    await expect(panel).toContainText('Download and open')
+    await backToTerminal.click()
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
       'data-pane-id',
       terminalId!,
     )
     await page.getByRole('tab', { name: /Services/ }).click()
-    await expect(header).toContainText(`Services · ${sshd.host}`)
-    await panel.getByRole('button', { name: 'Terminal' }).click()
+    // The tab names the module and the host; the page's meta line names the
+    // host alone (ALX-3237). Coming back to the tab must find the SAME host.
+    await expect(page.locator('.nocx-tab[aria-selected="true"]')).toContainText(
+      `Services · ${sshd.host}`,
+    )
+    await expect(header).toHaveAttribute('data-server-host', sshd.host)
+    await backToTerminal.click()
     await page.keyboard.press('Control+Shift+P')
     await page.locator('.quick-connect__search input').fill('panel-host')
     await expect(page.locator('.quick-connect__item', { hasText: 'panel-host' })).toBeVisible()
@@ -81,22 +94,10 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     const secondTerminalId = await page
       .locator('.nocx-tab[aria-selected="true"]')
       .getAttribute('data-pane-id')
-    await expect
-      .poll(
-        async () => {
-          await page.locator('[data-server-hub]').click()
-          const host = await page.locator('[data-server-host]').count()
-          if (!host) await page.keyboard.press('Escape')
-          return host
-        },
-        { timeout: 60_000 },
-      )
-      .toBe(1)
-    await page.locator('[data-module-row="services"] button', { hasText: 'Services' }).click()
+    await expect(page.locator('[data-server-module="services"]')).toBeVisible({ timeout: 30_000 })
+    await page.locator('[data-server-module="services"]').click()
     await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(2)
-    await expect(
-      page.locator('.pane.active [data-server-panel] .server-panel__header span'),
-    ).toContainText(`Services · ${sshd.host}`)
+    await expect(page.locator('.pane.active .server-panel__host')).toContainText(sshd.host)
     const panelTab = page.locator('.nocx-tab[aria-selected="true"]')
     await panelTab.locator('.ui-icon-button').click()
     await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(1)
@@ -121,7 +122,7 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
       )
       .toContain('NOCXSECOND=42')
     await page.getByRole('tab', { name: /Services/ }).click()
-    await panel.getByRole('button', { name: 'Terminal' }).click()
+    await backToTerminal.click()
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
       'data-pane-id',
       terminalId!,

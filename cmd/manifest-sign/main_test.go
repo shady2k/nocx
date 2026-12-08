@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/base64"
 	"os"
@@ -30,7 +31,7 @@ func TestSignRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	sigPath := filepath.Join(dir, "manifest.json.sig")
-	if err := sign(manifest, sigPath); err != nil {
+	if err := sign(update.Ed25519, manifest, sigPath); err != nil {
 		t.Fatal(err)
 	}
 
@@ -52,7 +53,7 @@ func TestSignRejectsWrongSeedLength(t *testing.T) {
 	if err := os.WriteFile(manifest, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := sign(manifest, filepath.Join(dir, "out.sig")); err == nil {
+	if err := sign(update.Ed25519, manifest, filepath.Join(dir, "out.sig")); err == nil {
 		t.Fatal("expected an error for an undersized seed, got nil")
 	}
 }
@@ -64,7 +65,7 @@ func TestSignRequiresSeed(t *testing.T) {
 	if err := os.WriteFile(manifest, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := sign(manifest, filepath.Join(dir, "out.sig")); err == nil {
+	if err := sign(update.Ed25519, manifest, filepath.Join(dir, "out.sig")); err == nil {
 		t.Fatal("expected an error when the seed env is empty, got nil")
 	}
 }
@@ -199,5 +200,43 @@ func TestVerify_RejectsAMalformedSignature(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "base64") {
 		t.Errorf("error does not name the decode failure: %v", err)
+	}
+}
+
+func TestMLDSA65SignRoundTrip(t *testing.T) {
+	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(seedEnv, base64.StdEncoding.EncodeToString(private.Bytes()))
+	dir := t.TempDir()
+	in := filepath.Join(dir, "manifest.json")
+	out := filepath.Join(dir, "manifest.json.sig")
+	body := []byte(`{"version":"1.2.3"}`)
+	if writeErr := os.WriteFile(in, body, 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if signErr := run("mldsa65", false, false, in, out, ""); signErr != nil {
+		t.Fatal(signErr)
+	}
+	raw, err := os.ReadFile(out) //nolint:gosec // test output path
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != base64.StdEncoding.EncodedLen(mldsa.MLDSA65SignatureSize)+1 || raw[len(raw)-1] != '\n' {
+		t.Fatalf("expected a standard base64 ML-DSA-65 signature followed by a newline, got %d bytes", len(raw))
+	}
+	keyring := []update.ManifestKey{{Algorithm: update.MLDSA65, Bytes: private.PublicKey().Bytes()}}
+	if verifyErr := verify(in, out, keyring); verifyErr != nil {
+		t.Fatalf("verify a component signature: %v", verifyErr)
+	}
+	if verifyErr := run("mldsa65", false, true, in, "", out); verifyErr == nil || !strings.Contains(verifyErr.Error(), "mldsa-65 keyring") {
+		t.Fatalf("verify mode must use the compiled-in component keyring: %v", verifyErr)
+	}
+}
+
+func TestRunRejectsUnknownSigningAlgorithm(t *testing.T) {
+	if err := run("unknown", true, false, "", "", ""); err == nil {
+		t.Fatal("an unknown algorithm was accepted")
 	}
 }

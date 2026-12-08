@@ -1,0 +1,120 @@
+/* Rail arranger — the customization dialog of the right rail's top zone
+   (nocx-y5jx1). Placement of the rail itself is the activity bar's and lives
+   in components/sidebar.css; what is here is the CONTENT of the one kit
+   surface this opens, a Dialog.
+
+   Nothing here repaints a kit component: rows are plain identity classes the
+   surface owns, and the controls inside them are kit Buttons, IconButtons
+   and Checkboxes placed as they come. */
+
+.rail-arranger__intro {
+  margin: 0 0 var(--space-3);
+  font-family: var(--font-family-ui);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.rail-arranger__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rail-arranger__row {
+  display: grid;
+  /* grip | icon | text | move | visibility */
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--control-radius-sm);
+}
+
+.rail-arranger__row:hover {
+  background: var(--color-surface-hover);
+}
+
+.rail-arranger__grip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  cursor: grab;
+  color: var(--color-text-dim);
+}
+
+/* The kit's icons are inline `<svg viewBox>` with no size of their own; every
+   slot in this kit says how big its svg is, or WebKit resolves it to zero. */
+.rail-arranger__grip svg,
+.rail-arranger__icon svg {
+  width: 100%;
+  height: 100%;
+}
+
+.rail-arranger__icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--color-text-dim);
+}
+
+.rail-arranger__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rail-arranger__title {
+  font-family: var(--font-family-ui);
+  font-size: var(--font-size-sm);
+  color: var(--color-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rail-arranger__kind {
+  font-family: var(--font-family-ui);
+  font-size: var(--font-size-2xs);
+  color: var(--color-text-muted);
+}
+
+.rail-arranger__order {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* Below 480px the row is two lines: the element on the first, its controls on
+   the second. The design's reason is the Russian labels — «Выше» / «Ниже» —
+   which must keep whole words rather than wrap or abbreviate inside a
+   squeezed row. */
+@media (max-width: 480px) {
+  .rail-arranger__row {
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+  }
+
+  .rail-arranger__row .ui-checkbox {
+    grid-column: 1 / -1;
+  }
+}
+
+/* The calm line under a fully hidden list: a fact, not an alarm — the reset
+   and every switch are right there, so the sentence says where things stand
+   and nothing more. */
+.rail-arranger__quiet {
+  margin: var(--space-3) 0 0;
+  font-family: var(--font-family-ui);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}

@@ -33,38 +33,17 @@
   display: none;
 }
 
-/* The views are one COLUMN inside that scroller, and they are stretched to the
-   rail's width: `.activity-bar .ui-icon-button` is `width: 100%`, so an
-   un-stretched group would resolve it against the icon's own content box and
-   leave the hit area adrift in the middle of the rail. The zone is the
-   scroller, the views and the server group are its two peers (nocx-zs789). */
+/* The top zone's buttons are one COLUMN inside that scroller, and they are
+   stretched to the rail's width: `.activity-bar .ui-icon-button` is
+   `width: 100%`, so an un-stretched group would resolve it against the
+   icon's own content box and leave the hit area adrift in the middle of the
+   rail (ALX-3231's distorted rail button was exactly this rule missing).
+   The whole top zone is ONE customisable list (nocx-y5jx1) — built-in views
+   and server modules alike — so the stretch is the list's, and every button
+   in it gets the same 56×56 slot from it; no button carries its own
+   width/height rule. */
 .activity-bar-views {
   align-self: stretch;
-}
-
-/* ── The server group (nocx-zs789) ─────────────────────────────────────
-   Below the side-panel views and above the spacer: a hairline, then one
-   «Server» launcher and whatever modules the person pinned out. The divider
-   is 24px wide by 1px tall and centred in the rail — the design's separator —
-   and it is a rule with no box of its own, so it reads as a pause in the
-   column rather than as an item.
-
-   These two classes are the activity bar's, not a surface's: they place the
-   group in the shell, and the launcher's CONTENT belongs to
-   styles/surfaces/server-rail.css. */
-.activity-bar-divider {
-  flex: none;
-  width: 24px;
-  height: 1px;
-  margin: var(--space-1) auto;
-  background: var(--color-divider);
-}
-
-.activity-bar-server {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
 }
 
 /* The spacer is the whole separation between the two zones (nocx-5b3ab). It

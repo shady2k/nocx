@@ -1298,7 +1298,7 @@ export function makeUIStateBackend(seed?: Partial<UIState>): {
   const base: UIState = {
     sidebar: { width: 240 },
     activeTab: '',
-    rail: { modules: [] },
+    rail: { items: [] },
   }
   let doc: UIState = {
     sidebar: seed?.sidebar ?? base.sidebar,

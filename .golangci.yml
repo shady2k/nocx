@@ -57,6 +57,15 @@ linters:
       - third_party$
       - builtin$
       - examples$
+      # An npm dependency may ship Go source (flatted does, for its own
+      # bindings) and `./...` walks it: node_modules is an ordinary directory
+      # name to Go. A local `npm ci` — which is how the per-commit gate is
+      # given prettier, eslint and tsc — then turns a third party's code into
+      # findings in a commit that never touched it (ALX-3237). CI has no
+      # node_modules beside the Go tree, so this excludes nothing there; it
+      # makes the local gate agree with it instead of failing on somebody
+      # else's file.
+      - node_modules
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0
@@ -73,3 +82,5 @@ formatters:
       - third_party$
       - builtin$
       - examples$
+      # See linters.exclusions: an npm dependency's Go source is not ours.
+      - node_modules

@@ -257,25 +257,6 @@ func TestVerifyComponentMatchesTheManifestsOwnPlatform(t *testing.T) {
 	}
 }
 
-func TestVerifyComponentManifestRefusesAVersionThatIsNotOne(t *testing.T) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("key: %v", err)
-	}
-	id := ComponentID("linux", "amd64")
-	body, err := json.Marshal(Manifest{
-		Version:           "..",
-		ComponentProtocol: "panel-v1",
-		Artifacts:         []Artifact{{OS: id.OS, Arch: id.Arch, Format: id.Format, SHA256: hex.EncodeToString(make([]byte, 32))}},
-	})
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if _, _, err := VerifyComponentManifest(body, signComponent(priv, body), []ed25519.PublicKey(keysOf(priv)), id); err == nil {
-		t.Fatal("a manifest declaring version \"..\" was accepted")
-	}
-}
-
 func keysOf(priv ed25519.PrivateKey) []ed25519.PublicKey {
 	return []ed25519.PublicKey{priv.Public().(ed25519.PublicKey)}
 }

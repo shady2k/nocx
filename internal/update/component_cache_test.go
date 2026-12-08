@@ -44,9 +44,6 @@ func TestComponentCacheActivateAndResolve(t *testing.T) {
 	if path != filepath.Join(c.Dir, "1.2.3", ComponentBinary) {
 		t.Fatalf("resolved %q", path)
 	}
-	if got := c.Versions(); len(got) != 1 || got[0] != "1.2.3" {
-		t.Fatalf("versions %v", got)
-	}
 }
 
 // A copy activated correctly and then changed on disk must not launch. The

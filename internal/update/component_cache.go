@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 )
@@ -251,28 +250,6 @@ func (c ComponentCache) Sweep() error {
 		}
 	}
 	return firstErr
-}
-
-// Versions lists the activated versions, newest semver first, for a caller that
-// wants to reuse a copy it already has when the manifest cannot be fetched.
-// Directory names that are not versions are ignored rather than reported: the
-// sweep and quarantine own the other names.
-func (c ComponentCache) Versions() []string {
-	entries, err := os.ReadDir(c.Dir)
-	if err != nil {
-		return nil
-	}
-	versions := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		if componentVersion.MatchString(entry.Name()) {
-			versions = append(versions, entry.Name())
-		}
-	}
-	sort.Slice(versions, func(i, j int) bool { return versions[i] > versions[j] })
-	return versions
 }
 
 // ready makes the cache root exist and checks the configuration that would

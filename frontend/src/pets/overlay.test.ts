@@ -207,6 +207,31 @@ describe('a pet over a pane', () => {
     document.body.innerHTML = ''
   })
 
+  it('runs clear of a focused terminal insertion but not a navigation key', async () => {
+    const s = stand([200])
+    const overlay = overlayOn(s)
+    try {
+      await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+      s.pump(3)
+      const input = document.createElement('textarea')
+      input.className = 'ui-terminal-input'
+      input.getBoundingClientRect = () => rect(300, 180, 301, 195)
+      s.host.append(input)
+      input.focus()
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      s.pump(1 / 60)
+      expect(overlay.playing).not.toBe('run')
+      vi.spyOn(performance, 'now').mockReturnValue(3017)
+      input.dispatchEvent(new InputEvent('input', { inputType: 'insertText', bubbles: true }))
+      s.pump(1 / 60)
+      expect(overlay.playing).toBe('run')
+      expect(document.activeElement).toBe(input)
+    } finally {
+      vi.restoreAllMocks()
+      overlay.dispose()
+    }
+  })
+
   it('reads selection once per frame, not from each passive pointer event', async () => {
     const s = stand([200])
     overlayOn(s)

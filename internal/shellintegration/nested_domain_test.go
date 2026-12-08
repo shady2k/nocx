@@ -1110,7 +1110,7 @@ func TestZshNestedSudoKeepsTheParentStderr(t *testing.T) {
 	// prompt all three descriptors are the pane's terminal. Without it a
 	// fixture that never had a terminal for fd 1 would report the same
 	// failure as the defect and hide which of the two it is.
-	before := probeParentDescriptors(t, s, k, "before the launch")
+	before, _ := probeParentDescriptors(t, s, k, "before the launch")
 	for fd, target := range before {
 		if !strings.HasPrefix(target, "/") {
 			t.Fatalf("fd %d is %q at a fresh parent prompt: the fixture itself has no "+
@@ -1128,7 +1128,7 @@ func TestZshNestedSudoKeepsTheParentStderr(t *testing.T) {
 	// (driveNestedHappyInterval waited for its activation, completion and
 	// prompt_ready), and its next command must still write its diagnostics
 	// to the pane.
-	after := probeParentDescriptors(t, s, k, "after the launch")
+	after, output := probeParentDescriptors(t, s, k, "after the launch")
 	if after[2] != after[1] {
 		t.Fatalf("fd 2 points at %q while fd 1 points at %q: the parent shell's stderr "+
 			"stays redirected after the nested launch (nocx-zsh-nested-sudo-loses-stderr-qylu6); "+
@@ -1146,7 +1146,7 @@ func TestZshNestedSudoKeepsTheParentStderr(t *testing.T) {
 	// And the visible half: the stderr write of the same probe line reached
 	// the pane (its marker is arithmetic in the input, so the echoed line
 	// cannot satisfy it).
-	if !strings.Contains(s.output(), "PBERR-42") {
+	if !strings.Contains(output, "PBERR-42") {
 		t.Fatalf("a stderr write after the nested launch never reached the pane; output=%q", s.output())
 	}
 }
@@ -1157,7 +1157,7 @@ func TestZshNestedSudoKeepsTheParentStderr(t *testing.T) {
 // was handed, not about a variable the shell holds. The labels and the
 // stderr marker carry arithmetic so the echoed input line — which contains
 // the expressions and not their values — can never satisfy an assertion.
-func probeParentDescriptors(t *testing.T, s *channelShell, k *nestedKernel, phase string) map[int]string {
+func probeParentDescriptors(t *testing.T, s *channelShell, k *nestedKernel, phase string) (map[int]string, string) {
 	t.Helper()
 	start := len(s.output())
 	probe := "for __f in 0 1 2; do printf 'PB%s:<' $((__f+1)); tty <&$__f; printf '>'; done; " +
@@ -1185,7 +1185,7 @@ func probeParentDescriptors(t *testing.T, s *channelShell, k *nestedKernel, phas
 			t.Fatalf("%s: the probe reported nothing for fd %d; output=%q", phase, fd, region())
 		}
 	}
-	return targets
+	return targets, region()
 }
 
 // descriptorTarget reads the explicitly delimited value even when the pane
@@ -1198,7 +1198,7 @@ func descriptorTarget(region, label string) string {
 	}
 	rest := region[i+len(prefix):]
 	j := strings.IndexByte(rest, '>')
-	if j < 0 {
+	if j < 0 || strings.Contains(rest[:j], "<") {
 		return ""
 	}
 	return strings.TrimSpace(rest[:j])
@@ -1213,6 +1213,9 @@ func TestDescriptorTargetWithJoinedPaneLines(t *testing.T) {
 	}
 	if got := descriptorTarget("PB1:</dev/pts/2", "PB1"); got != "" {
 		t.Errorf("unterminated value: got %q, want empty", got)
+	}
+	if got := descriptorTarget("PB1:</dev/pts/2PB2:</dev/pts/2>", "PB1"); got != "" {
+		t.Errorf("unterminated value before next field: got %q, want empty", got)
 	}
 }
 

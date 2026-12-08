@@ -2,6 +2,7 @@ package update
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -218,5 +219,56 @@ func TestComponentCacheWithoutAKeyRefusesEverything(t *testing.T) {
 	}
 	if _, err := c.Resolve("1.2.3"); err == nil {
 		t.Fatal("a cache with no pinned key resolved a copy")
+	}
+}
+
+// The marker is the only answer to "which copy is installed", so it must never
+// name a version that is not there and must never be written before its
+// version is activated.
+func TestComponentCacheCurrentNamesOnlyAnActivatedVersion(t *testing.T) {
+	f := newComponentFixture(t, []byte("panel-binary"))
+	c := newCache(t, f)
+	if version, err := c.Current(); err != nil || version != "" {
+		t.Fatalf("an empty cache named %q (%v); want nothing", version, err)
+	}
+	if _, err := c.ResolveCurrent(); !errors.Is(err, ErrNoComponent) {
+		t.Fatalf("an empty cache resolved a component: %v", err)
+	}
+
+	stage, err := c.Stage()
+	if err != nil {
+		t.Fatalf("stage: %v", err)
+	}
+	f.writeVersionDir(t, stage)
+	if version, err := c.Current(); err != nil || version != "" {
+		t.Fatalf("a staging directory became current: %q (%v)", version, err)
+	}
+	if err := c.Activate(stage, "1.2.3"); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if version, err := c.Current(); err != nil || version != "1.2.3" {
+		t.Fatalf("current %q (%v), want 1.2.3", version, err)
+	}
+	path, err := c.ResolveCurrent()
+	if err != nil {
+		t.Fatalf("resolve current: %v", err)
+	}
+	if path != filepath.Join(c.Dir, "1.2.3", ComponentBinary) {
+		t.Fatalf("resolved %q", path)
+	}
+}
+
+// A version removed from under the marker is not silently substituted: the
+// answer is "nothing installed", which the panel turns into an offer, rather
+// than a launch of some other copy.
+func TestComponentCacheResolveCurrentRefusesAMarkerWithoutItsVersion(t *testing.T) {
+	f := newComponentFixture(t, []byte("panel-binary"))
+	c := newCache(t, f)
+	stageAndActivate(t, c, f, "1.2.3")
+	if err := os.RemoveAll(filepath.Join(c.Dir, "1.2.3")); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if _, err := c.ResolveCurrent(); err == nil {
+		t.Fatal("a marker naming a missing version resolved")
 	}
 }

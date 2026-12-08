@@ -49,9 +49,13 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     const panel = page.locator('[data-server-panel]')
     // The Page header's meta line names the host; the machine a person names
     // lives one hover away on the same line.
-    const header = panel.locator('.server-panel__host')
+    // The host line is the PAGE's `meta` slot, not the surface's body (ALX-3237).
+    const header = page.locator('.server-panel__host')
     await expect(header).toContainText(sshd.host)
-    await expect(header).toHaveAttribute('title', sshd.host)
+    // The host is the data attribute; the hover title is the MACHINE label
+    // (`user@host`), which is the name a person recognises (ALX-3237).
+    await expect(header).toHaveAttribute('data-server-host', sshd.host)
+    await expect(header).toHaveAttribute('title', new RegExp(sshd.host.replace(/\./g, '\\.')))
     await expect(panel).toContainText('davish not installed')
     await panel.getByRole('button', { name: 'Terminal' }).click()
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
@@ -59,7 +63,12 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
       terminalId!,
     )
     await page.getByRole('tab', { name: /Services/ }).click()
-    await expect(header).toContainText(`Services · ${sshd.host}`)
+    // The tab names the module and the host; the page's meta line names the
+    // host alone (ALX-3237). Coming back to the tab must find the SAME host.
+    await expect(page.locator('.nocx-tab[aria-selected="true"]')).toContainText(
+      `Services · ${sshd.host}`,
+    )
+    await expect(header).toHaveAttribute('data-server-host', sshd.host)
     await panel.getByRole('button', { name: 'Terminal' }).click()
     await page.keyboard.press('Control+Shift+P')
     await page.locator('.quick-connect__search input').fill('panel-host')
@@ -75,9 +84,7 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     await expect(page.locator('[data-server-module="services"]')).toBeVisible({ timeout: 30_000 })
     await page.locator('[data-server-module="services"]').click()
     await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(2)
-    await expect(
-      page.locator('.pane.active [data-server-panel] .server-panel__host'),
-    ).toContainText(sshd.host)
+    await expect(page.locator('.pane.active .server-panel__host')).toContainText(sshd.host)
     const panelTab = page.locator('.nocx-tab[aria-selected="true"]')
     await panelTab.locator('.ui-icon-button').click()
     await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(1)

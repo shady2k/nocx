@@ -167,7 +167,9 @@ test('the rail is one customisable list, edited in place, that survives a restar
     await page.locator(SERVICES).click()
     const panel = page.locator('[data-server-panel]')
     await expect(panel).toBeVisible({ timeout: 30_000 })
-    await expect(panel.locator('.server-panel__host')).toContainText(sshd.host)
+    // The host line is the PAGE's `meta` slot, not the surface's body: the
+    // panel owns no header of its own (ALX-3237), so it is read off the page.
+    await expect(page.locator('.server-panel__host')).toContainText(sshd.host)
     // Back out to the terminal the rail is about.
     await panel.getByRole('button', { name: 'Terminal' }).click()
     await sshPaneDrawn(page)
@@ -207,8 +209,11 @@ test('the rail is one customisable list, edited in place, that survives a restar
     await expect(dialog).toBeVisible()
     await expect(dialog.locator('[data-rail-row="services"]')).toBeVisible()
 
-    // Services is the last row; one step up must land it above its
-    // neighbour, and the DOM order must follow when the dialog closes.
+    // Services was HIDDEN in step 3, so the dialog is also the way back: the
+    // switch shows it again, and it is the last row, so one step up must land
+    // it above its neighbour. The DOM order follows when the dialog closes.
+    const servicesRow = dialog.locator('[data-rail-row="services"]')
+    await servicesRow.locator('input[type="checkbox"], [role="switch"]').click()
     await dialog.locator('[data-rail-up="services"]').click()
     await dialog.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(dialog).not.toBeVisible()
@@ -266,7 +271,7 @@ test('the rail is one customisable list, edited in place, that survives a restar
     await page.locator(SERVICES).click()
     const localPanel = page.locator('[data-server-panel]')
     await expect(localPanel).toBeVisible({ timeout: 30_000 })
-    await expect(localPanel.locator('.server-panel__host')).toContainText('This machine')
+    await expect(page.locator('.server-panel__host')).toContainText('This machine')
     // Whatever the local host answers — an uninstalled davish, an
     // unavailable helper — the panel says WHICH, centred, and never draws an
     // empty success.

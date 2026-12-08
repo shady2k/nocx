@@ -77,6 +77,20 @@ func (s *Source) Bootstrap(ctx context.Context, req Request) (url string, reason
 	return s.launcher.Bootstrap(ctx, req)
 }
 
+// Install fetches, verifies and activates the component a panel with nothing
+// to launch offers to download. It is the ONE install surface: the transport
+// calls it, and the launcher's Executable answers differently a moment later
+// because it is asked at every bootstrap.
+//
+// The context is the request's: closing the tab cancels the download, and a
+// cancelled install leaves the cache exactly as it was.
+func (s *Source) Install(ctx context.Context) (string, error) {
+	if s == nil || s.launcher == nil {
+		return "", ErrNoInstaller
+	}
+	return s.launcher.cfg.Install.Install(ctx)
+}
+
 // UnavailableReason is the reason NOTHING can be framed on this machine, or ""
 // when a frame is possible. It exists for the case where the transport already
 // knows the frame cannot start for its own reason (no session, no helper

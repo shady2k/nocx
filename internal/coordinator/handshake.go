@@ -308,7 +308,12 @@ import "context"
 // panel (ABI 45, and 46 answers with the command's own unparsed text), and
 // binds serverpanel.bootstrap to the session and module it frames rather than
 // to a pane id.
-const ProtocolVersion = 83
+// Version 84 (nocx-azlyh) adds serverpanel.install: the window asks this
+// machine to download, verify and activate the panel's signed component when
+// there is nothing to launch. It carries no session and no path — one verified
+// component per profile — and its answer is either the activated version or the
+// one reason nothing was activated.
+const ProtocolVersion = 84
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

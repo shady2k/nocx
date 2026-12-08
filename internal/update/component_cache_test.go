@@ -58,7 +58,7 @@ func TestComponentCacheResolveQuarantinesTamperedCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	if err := os.WriteFile(path, []byte("somebody-else's-binary"), 0o700); err != nil {
+	if err := os.WriteFile(path, []byte("somebody-else's-binary"), 0o600); err != nil {
 		t.Fatalf("tamper: %v", err)
 	}
 	if _, err := c.Resolve("1.2.3"); err == nil {
@@ -180,7 +180,7 @@ func TestComponentCacheSweepKeepsAFreshQuarantine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	if err := os.WriteFile(path, []byte("tampered"), 0o700); err != nil {
+	if err := os.WriteFile(path, []byte("tampered"), 0o600); err != nil {
 		t.Fatalf("tamper: %v", err)
 	}
 	if _, err := c.Resolve("1.2.3"); err == nil {
@@ -237,14 +237,14 @@ func TestComponentCacheCurrentNamesOnlyAnActivatedVersion(t *testing.T) {
 		t.Fatalf("stage: %v", err)
 	}
 	f.writeVersionDir(t, stage)
-	if version, err := c.Current(); err != nil || version != "" {
-		t.Fatalf("a staging directory became current: %q (%v)", version, err)
+	if version, curErr := c.Current(); curErr != nil || version != "" {
+		t.Fatalf("a staging directory became current: %q (%v)", version, curErr)
 	}
-	if err := c.Activate(stage, "1.2.3"); err != nil {
-		t.Fatalf("activate: %v", err)
+	if actErr := c.Activate(stage, "1.2.3"); actErr != nil {
+		t.Fatalf("activate: %v", actErr)
 	}
-	if version, err := c.Current(); err != nil || version != "1.2.3" {
-		t.Fatalf("current %q (%v), want 1.2.3", version, err)
+	if version, curErr := c.Current(); curErr != nil || version != "1.2.3" {
+		t.Fatalf("current %q (%v), want 1.2.3", version, curErr)
 	}
 	path, err := c.ResolveCurrent()
 	if err != nil {

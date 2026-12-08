@@ -36,7 +36,7 @@ func newComponentFixture(t *testing.T, binaryData []byte) componentFixture {
 	body := signedComponentBody(t, priv, id, "panel-v1", binaryData)
 	dir := t.TempDir()
 	binary := filepath.Join(dir, ComponentBinary)
-	if err := os.WriteFile(binary, binaryData, 0o700); err != nil {
+	if err := os.WriteFile(binary, binaryData, 0o600); err != nil {
 		t.Fatalf("write binary: %v", err)
 	}
 	return componentFixture{
@@ -77,7 +77,7 @@ func (f componentFixture) writeVersionDir(t *testing.T, dir string) {
 		ComponentManifest:  f.body,
 		ComponentSignature: []byte(f.sig + "\n"),
 	} {
-		if err := os.WriteFile(filepath.Join(dir, name), contents, 0o700); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), contents, 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
@@ -85,7 +85,7 @@ func (f componentFixture) writeVersionDir(t *testing.T, dir string) {
 
 func readFileForComponent(t *testing.T, path string) []byte {
 	t.Helper()
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // a path this test just wrote
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
@@ -180,7 +180,7 @@ func TestVerifyComponentRefusesEachBrokenThing(t *testing.T) {
 			protocol: "panel-v1",
 			write: func(t *testing.T, f componentFixture) string {
 				path := filepath.Join(t.TempDir(), ComponentBinary)
-				if err := os.WriteFile(path, other, 0o700); err != nil {
+				if err := os.WriteFile(path, other, 0o600); err != nil {
 					t.Fatalf("write: %v", err)
 				}
 				return path
@@ -194,7 +194,7 @@ func TestVerifyComponentRefusesEachBrokenThing(t *testing.T) {
 			protocol: "panel-v1",
 			write: func(t *testing.T, f componentFixture) string {
 				path := filepath.Join(t.TempDir(), ComponentBinary)
-				if err := os.WriteFile(path, data[:len(data)-3], 0o700); err != nil {
+				if err := os.WriteFile(path, data[:len(data)-3], 0o600); err != nil {
 					t.Fatalf("write: %v", err)
 				}
 				return path
@@ -209,7 +209,7 @@ func TestVerifyComponentRefusesEachBrokenThing(t *testing.T) {
 			write: func(t *testing.T, f componentFixture) string {
 				dir := t.TempDir()
 				target := filepath.Join(dir, "target")
-				if err := os.WriteFile(target, data, 0o700); err != nil {
+				if err := os.WriteFile(target, data, 0o600); err != nil {
 					t.Fatalf("write target: %v", err)
 				}
 				link := filepath.Join(dir, ComponentBinary)
@@ -255,10 +255,6 @@ func TestVerifyComponentMatchesTheManifestsOwnPlatform(t *testing.T) {
 	if err := VerifyComponent(f.body, f.sig, []ed25519.PublicKey{f.pub}, f.protocol, f.id, f.binary); err != nil {
 		t.Fatalf("darwin/arm64 artifact refused on its own identity: %v", err)
 	}
-}
-
-func keysOf(priv ed25519.PrivateKey) []ed25519.PublicKey {
-	return []ed25519.PublicKey{priv.Public().(ed25519.PublicKey)}
 }
 
 func TestNormaliseSHA256RefusesAHashThatIsNotOne(t *testing.T) {

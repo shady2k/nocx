@@ -316,7 +316,7 @@ import "context"
 // whole definition of the boundary this number draws.
 // Version 85 preserves the parent shell's stderr across nested sudo launches
 // by changing the embedded bash and zsh integration scripts.
-const ProtocolVersion = 85
+const ProtocolVersion = 86
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

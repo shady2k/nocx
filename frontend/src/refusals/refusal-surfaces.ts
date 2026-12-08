@@ -475,6 +475,16 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
     },
     note: 'The tab asks once, when a person opens the module. A refusal it cannot answer becomes the same card as a reason the panel has nothing to show; an empty frame would read as “there are no services”.',
   },
+  {
+    methods: ['serverpanel.close'],
+    origin: 'person',
+    report: {
+      kind: 'action-toast',
+      where: 'window toast: the server panel could not confirm that its frame was closed',
+      retry: 'Retry closing in the toast',
+    },
+    note: 'The tab has already been dismissed when its frame is retired. Retry asks to retire that same frame.',
+  },
   // ── dialog
   {
     methods: ['dialog.openFile', 'dialog.openDirectory', 'dialog.openFileForUpload'],

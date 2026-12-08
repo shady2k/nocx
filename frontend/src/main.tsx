@@ -1875,6 +1875,22 @@ function main(): void {
     openServerModuleFor(moduleId, target)
   }
 
+  const closeServerPanelFrame = (url: string): void => {
+    void dispatcher.call<ServerpanelClose>('serverpanel.close', { url }).catch(() => {
+      showToast({
+        level: 'warning',
+        duration: 0,
+        message: t('serverPanel.closeFailed', 'Could not confirm that the panel frame closed'),
+        actions: [
+          {
+            label: t('serverPanel.retryClose', 'Retry closing'),
+            onClick: () => closeServerPanelFrame(url),
+          },
+        ],
+      })
+    })
+  }
+
   const openServerModuleFor = (
     moduleId: string,
     target: NonNullable<ReturnType<typeof tm.serverPanelTarget>>,
@@ -1894,9 +1910,7 @@ function main(): void {
             sessionId: target.sessionId,
             module: moduleId,
           }),
-        (url) => {
-          void dispatcher.call<ServerpanelClose>('serverpanel.close', { url }).catch(() => {})
-        },
+        closeServerPanelFrame,
       ),
       {
         surfaceType: SURFACE_SERVER_PANEL,

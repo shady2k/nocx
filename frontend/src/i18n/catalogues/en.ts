@@ -2121,6 +2121,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.toolMissingHint':
     'This host has no service manager the panel can read, so there is nothing to show yet.',
   'serverPanel.openFailed': 'Could not open the panel',
+  'serverPanel.closeFailed': 'Could not confirm that the panel frame closed',
+  'serverPanel.retryClose': 'Retry closing',
   'serverPanel.opening': 'Opening {module}…',
   'serverPanel.installHint':
     '{module} needs its panel runtime on this host. The install is offered from the helper — not from this tab.',

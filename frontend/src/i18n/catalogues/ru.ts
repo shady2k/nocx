@@ -2449,6 +2449,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.toolMissingHint':
     'На этом хосте нет менеджера служб, который читает панель, поэтому пока нечего показать.',
   'serverPanel.openFailed': 'Не удалось открыть панель',
+  'serverPanel.closeFailed': 'Не удалось подтвердить закрытие кадра панели',
+  'serverPanel.retryClose': 'Повторить закрытие',
   'serverPanel.opening': 'Открываем: {module}…',
   'serverPanel.installHint':
     '{module}: на этом хосте нет панельного рантайма. Установку предлагает хелпер, а не эта вкладка.',

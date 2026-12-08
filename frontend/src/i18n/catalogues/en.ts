@@ -2136,6 +2136,22 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.refused': 'The panel component did not pass its integrity check. Download it again.',
   'serverPanel.toolMissing': 'Service manager unavailable on this host',
   'serverPanel.openFailed': 'Could not open the server panel',
+  'serverPanel.install.title': 'Install Server Panel component',
+  'serverPanel.install.desc':
+    'Server Panel is distributed as a separate signed GPL-3.0 component. It downloads once, verifies its signature and SHA-256, and then works offline from the cache. Your SSH secrets stay in nocx.',
+  'serverPanel.install.action': 'Download and open',
+  'serverPanel.install.cancel': 'Cancel',
+  'serverPanel.install.installing': 'Installing the Server Panel component…',
+  'serverPanel.install.retry': 'Retry',
+  'serverPanel.action.closeTab': 'Close tab',
+  'serverPanel.install.failedNote': 'Nothing was started and your terminal is unaffected.',
+  'serverPanel.install.reason.noChannel':
+    'This build has no delivery channel for the panel component.',
+  'serverPanel.install.reason.running': 'A download is already running. Wait for it to finish.',
+  'serverPanel.install.reason.unavailable':
+    'The component could not be downloaded. Check your connection and try again.',
+  'serverPanel.install.reason.refused':
+    'The downloaded component did not pass its signature, compatibility or SHA-256 check, so nothing was started.',
   'rail.server.module.services.title': 'Services',
   'rail.server.module.services.summary': 'Services running on this host',
   'kit.collision.title': 'File already exists',

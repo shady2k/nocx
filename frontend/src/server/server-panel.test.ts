@@ -16,6 +16,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ServerPanelContent, serverPanelKey } from './server-panel'
 import type { ServerpanelBootstrap } from '../generated/serverpanel.bootstrap'
+import type { ServerpanelInstall } from '../generated/serverpanel.install'
 
 describe('server panel identity', () => {
   it('deduplicates a module only within the same server session', () => {
@@ -38,17 +39,31 @@ afterEach(() => {
 })
 
 /** Mount one panel the way the pane does: a host element, then renderContent. */
-function showPanel(bootstrap: () => Promise<ServerpanelBootstrap>): HTMLElement {
+function showPanel(
+  bootstrap: () => Promise<ServerpanelBootstrap>,
+  install?: (signal: AbortSignal) => Promise<ServerpanelInstall>,
+): HTMLElement {
   const root = document.createElement('div')
   document.body.append(root)
-  const panel = new ServerPanelContent(
-    'session-1',
-    'host.example',
-    'machine',
-    'services',
-    () => {},
-    bootstrap,
-  )
+  const panel =
+    install === undefined
+      ? new ServerPanelContent(
+          'session-1',
+          'host.example',
+          'machine',
+          'services',
+          () => {},
+          bootstrap,
+        )
+      : new ServerPanelContent(
+          'session-1',
+          'host.example',
+          'machine',
+          'services',
+          () => {},
+          bootstrap,
+          install,
+        )
   mounted.push(panel.renderContent(root))
   return root
 }
@@ -72,11 +87,11 @@ describe('server panel frame', () => {
   })
 
   it.each([
-    ['davish not installed', 'davish not installed'],
-    [
-      'davish failed verification',
-      'The panel component did not pass its integrity check. Download it again.',
-    ],
+    ['davish not installed', 'Install Server Panel component'],
+    // An installed copy that no longer matches its signature is answered by a
+    // download, not by a sentence about the session: the offer is the same one a
+    // machine with nothing installed gets.
+    ['davish failed verification', 'Install Server Panel component'],
     ['helper required', 'The nocx helper is unavailable for this connection.'],
     ['tool missing', 'Service manager unavailable on this host'],
   ])('says what is missing when the answer is %s', async (reason, sentence) => {
@@ -94,6 +109,55 @@ describe('server panel frame', () => {
 
     await vi.waitFor(() => expect(root.textContent).toContain('Could not open the server panel'))
 
+    expect(frameOf(root)).toBeNull()
+  })
+})
+
+describe('server panel component install', () => {
+  it('offers the download, installs, and frames what the next bootstrap hands out', async () => {
+    let installed = false
+    const bootstrap = (): Promise<ServerpanelBootstrap> =>
+      Promise.resolve(
+        installed
+          ? { url: NONCE_URL, sandbox: SANDBOX }
+          : { sandbox: SANDBOX, reason: 'davish not installed' },
+      )
+    const install = (): Promise<ServerpanelInstall> => {
+      installed = true
+      return Promise.resolve({ status: 'installed', version: '1.2.3' })
+    }
+
+    const root = showPanel(bootstrap, install)
+    await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
+    expect(frameOf(root)).toBeNull()
+
+    const button = Array.from(root.querySelectorAll('button')).find((b) =>
+      (b.textContent ?? '').includes('Download and open'),
+    )
+    expect(button).toBeDefined()
+    button?.click()
+
+    // The panel asks again after the install: the launcher resolves its
+    // executable at every bootstrap, so the copy installed a moment ago is what
+    // the next answer frames — no restart, and no stale "not installed".
+    await vi.waitFor(() => expect(frameOf(root)).not.toBeNull())
+    expect(frameOf(root)?.getAttribute('src')).toBe(NONCE_URL)
+  })
+
+  it('names the refusal and says the terminal is unaffected when the download fails', async () => {
+    const root = showPanel(
+      () => Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
+      () => Promise.resolve({ status: 'refused', reason: 'component refused' }),
+    )
+
+    await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
+    const button = Array.from(root.querySelectorAll('button')).find((b) =>
+      (b.textContent ?? '').includes('Download and open'),
+    )
+    button?.click()
+
+    await vi.waitFor(() => expect(root.textContent).toContain('signature'))
+    expect(root.textContent).toContain('Nothing was started and your terminal is unaffected.')
     expect(frameOf(root)).toBeNull()
   })
 })

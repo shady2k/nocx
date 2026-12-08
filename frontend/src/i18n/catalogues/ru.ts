@@ -2463,6 +2463,21 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.refused': 'Компонент панели не прошёл проверку целостности. Скачайте его заново.',
   'serverPanel.toolMissing': 'Менеджер служб на этом хосте недоступен',
   'serverPanel.openFailed': 'Не удалось открыть панель сервера',
+  'serverPanel.install.title': 'Установить компонент «Панель сервера»',
+  'serverPanel.install.desc':
+    '«Панель сервера» поставляется отдельным подписанным компонентом (GPL-3.0). Он скачивается один раз, проверяет подпись и SHA-256 и дальше работает офлайн из кэша. Ваши SSH-секреты остаются в nocx.',
+  'serverPanel.install.action': 'Скачать и открыть',
+  'serverPanel.install.cancel': 'Отмена',
+  'serverPanel.install.installing': 'Установка компонента «Панель сервера»…',
+  'serverPanel.install.retry': 'Повторить',
+  'serverPanel.action.closeTab': 'Закрыть вкладку',
+  'serverPanel.install.failedNote': 'Ничего не запущено, ваш терминал продолжает работать.',
+  'serverPanel.install.reason.noChannel': 'В этой сборке нет канала доставки компонента панели.',
+  'serverPanel.install.reason.running': 'Загрузка уже идёт. Дождитесь её окончания.',
+  'serverPanel.install.reason.unavailable':
+    'Не удалось скачать компонент. Проверьте соединение и повторите.',
+  'serverPanel.install.reason.refused':
+    'Скачанный компонент не прошёл проверку подписи, совместимости или SHA-256, поэтому ничего не запущено.',
   'rail.server.module.services.title': 'Службы',
   'rail.server.module.services.summary': 'Службы, запущенные на этом хосте',
   'kit.collision.title': 'Файл уже существует',

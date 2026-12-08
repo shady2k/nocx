@@ -161,6 +161,7 @@ import { ServerRail } from './server/server-rail'
 import { ServerPanelContent, SURFACE_SERVER_PANEL, serverPanelKey } from './server/server-panel'
 import { serverModuleById } from './server/modules'
 import type { ServerpanelBootstrap } from './generated/serverpanel.bootstrap'
+import type { ServerpanelInstall } from './generated/serverpanel.install'
 import type { RailModule } from './generated/uistate'
 import { registerNotesSurface, openNote, createAndOpenNote } from './notes'
 import { isNoteChord } from './notes/chord'
@@ -1759,6 +1760,8 @@ function main(): void {
                     sessionId: target.sessionId,
                     module: moduleId,
                   }),
+                (signal) =>
+                  dispatcher.call<ServerpanelInstall>('serverpanel.install', null, signal),
               ),
               {
                 surfaceType: SURFACE_SERVER_PANEL,

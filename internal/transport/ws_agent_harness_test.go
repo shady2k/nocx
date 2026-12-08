@@ -428,7 +428,7 @@ func TestAgentHarnessPlacesDelayedToolAtStreamBoundary(t *testing.T) {
 			}
 		case <-time.After(5 * time.Second):
 			close(ledger.release)
-			<-done
+			<-done //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 			t.Fatal("the ordered tool start did not split the answer while kernel details were delayed")
 		}
 	case <-time.After(5 * time.Second):

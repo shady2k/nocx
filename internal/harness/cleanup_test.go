@@ -70,7 +70,7 @@ func TestLaunchCleanupAfterProcessTeardown(t *testing.T) {
 				err = disposeChild(c)
 			} else {
 				select {
-				case <-c.observed:
+				case <-c.observed: //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 				case <-ctx.Done():
 					c.kill()
 					t.Fatal("child did not exit")

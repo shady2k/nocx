@@ -82,6 +82,33 @@ function standing(on: Ledge, over: Partial<Pet> = {}): Pet {
   }
 }
 
+describe('running clear of typing', () => {
+  it.each([
+    [150, 158, -1],
+    [150, 143, 1],
+    [108, 112, 1], // the nearer end of the ledge has no room for the body
+  ])('clears the caret from x=%i when typing at %i', (x, caretX, direction) => {
+    const typing = { x: caretX, top: A.y - 20, bottom: A.y - 4 }
+    const world = { ...env(), petWidth: 48, typing }
+    let p = standing(A, { x, activity: 'sleep' })
+    for (let i = 0; i < 60; i++) p = step(p, world, 1 / 60, seq(0.5))
+    expect((p.x - caretX) * direction).toBeGreaterThan(24)
+    expect(p.ledgeId).toBe(A.id)
+  })
+
+  it('ignores text on another line or well across the same line', () => {
+    const pet = standing(A)
+    for (const typing of [
+      { x: pet.x, top: A.y + 40, bottom: A.y + 60 },
+      { x: A.x1, top: A.y - 20, bottom: A.y },
+    ]) {
+      expect(step(pet, { ...env(), typing }, 0.1, seq(0.5))).toEqual(
+        step(pet, env(), 0.1, seq(0.5)),
+      )
+    }
+  })
+})
+
 describe('falling and landing', () => {
   it('a new pet falls until a ledge catches it', () => {
     let p = newPet(200, 0)

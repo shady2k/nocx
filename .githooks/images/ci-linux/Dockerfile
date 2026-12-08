@@ -40,7 +40,7 @@ FROM --platform=linux/amd64 node:24-bookworm-slim AS node
 
 FROM --platform=linux/amd64 ubuntu:24.04
 
-ARG GO_VERSION=1.26.5
+ARG GO_VERSION=1.27.4
 
 ENV DEBIAN_FRONTEND=noninteractive
 

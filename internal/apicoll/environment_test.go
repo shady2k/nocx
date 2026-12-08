@@ -348,10 +348,21 @@ func TestRequest_HasNoRouteField(t *testing.T) {
 		"via": true, "through": true, "tunnel": true, "bastion": true,
 	}
 
+	// indirectKind is the pointer, slice and array walk this test makes over a
+	// value's type, as one predicate: the kind set is a constant the compiler
+	// can inline, which the vet `inline` analyser asks for (nocx-2itsb).
+	indirectKind := func(k reflect.Kind) bool {
+		switch k {
+		case reflect.Pointer, reflect.Slice, reflect.Array:
+			return true
+		}
+		return false
+	}
+
 	var visited []string
 	var walk func(t reflect.Type, path string, seen map[reflect.Type]bool)
 	walk = func(rt reflect.Type, path string, seen map[reflect.Type]bool) {
-		for rt.Kind() == reflect.Ptr || rt.Kind() == reflect.Slice || rt.Kind() == reflect.Array {
+		for indirectKind(rt.Kind()) {
 			rt = rt.Elem()
 		}
 		if rt.Kind() != reflect.Struct || seen[rt] {

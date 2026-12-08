@@ -84,7 +84,7 @@ func startEndingEndpoint(t *testing.T, ledger *endpointAttemptLedger) (*Endpoint
 func endedAttempt(t *testing.T, dispatch *endingDispatcher, ledger *endpointAttemptLedger) content.FinishExecution {
 	t.Helper()
 	select {
-	case <-dispatch.ended:
+	case <-dispatch.ended: //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	case <-time.After(5 * time.Second):
 		t.Fatal("the call never ended")
 	}

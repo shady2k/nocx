@@ -353,7 +353,7 @@ func (c *gosshExecConn) Complete(ctx context.Context, probe CompletionProbe) (*E
 		}, nil
 	case <-ctx.Done():
 		_ = sess.Close()
-		<-runErr
+		<-runErr //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 		return nil, ctx.Err()
 	}
 }

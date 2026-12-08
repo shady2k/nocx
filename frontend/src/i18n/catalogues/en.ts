@@ -522,6 +522,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connection.noAnswer': 'No answer for',
   'connection.waitingServer': 'Waiting for the server',
   'connection.attempt': 'attempt {n}',
+  'connection.reconnecting': 'Reconnecting\u2026',
+  'connection.reconnectingTo': 'Reconnecting to {host}\u2026',
   'connection.failed': 'Failed',
   'connection.failed.hostKeyChanged': 'the host key changed, and nothing signs in over a new one',
   'connection.failed.authRejected': 'the server rejected the sign-in',

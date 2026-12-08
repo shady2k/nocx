@@ -802,7 +802,13 @@ test('a cut pauses the axis, and the return opens the repository again with no p
     // Record every mutation of the head and the Git panel, so the pause is
     // evidence rather than a race with the return.
     await page.evaluate(() => {
-      type Record_ = { head: string | null; headText: string; git: string | null; gitText: string }
+      type Record_ = {
+        head: string | null
+        headState: string | null
+        headText: string
+        git: string | null
+        gitText: string
+      }
       const record = window as unknown as { __axis: Record_[] }
       record.__axis = []
       const snap = (): void => {
@@ -810,6 +816,7 @@ test('a cut pauses the axis, and the return opens the repository again with no p
         const git = document.querySelector('[data-testid="git-helper-axis"]')
         record.__axis.push({
           head: head?.getAttribute('data-helper') ?? null,
+          headState: head?.getAttribute('data-state') ?? null,
           headText: head?.querySelector('.ui-connection-head__text')?.textContent ?? '',
           git: git?.getAttribute('data-helper') ?? null,
           gitText: git?.textContent ?? '',
@@ -842,10 +849,32 @@ test('a cut pauses the axis, and the return opens the repository again with no p
     const seen = await page.evaluate(
       () => (window as unknown as { __axis: Array<Record<string, string | null>> }).__axis,
     )
+    // THE WAIT ITSELF, AS A PREMISE, BEFORE THE NEGATIVE (review of #1013).
+    // Without it the assertion below is vacuous — a head that never showed the
+    // reconnect, or showed it with the axis still `serving`, would pass a test
+    // that only says "no pause beside a wait". The backend publishes the axis
+    // as `paused` for exactly the states that do not carry the shell, so a
+    // `reconnecting` observation is where the two facts met.
+    const waiting = seen.filter((r) => r.headState === 'reconnecting' && r.head === 'paused')
     expect(
-      seen.some((r) => r.head === 'paused' && String(r.headText).includes(PAUSED_SENTENCE)),
-      `head never showed the pause: ${JSON.stringify(seen.slice(-20))}`,
-    ).toBe(true)
+      waiting.filter((r) => String(r.headText).includes('Waiting for the server')).length,
+      `the head never showed a reconnect with the paused axis: ${JSON.stringify(seen.slice(-20))}`,
+    ).toBeGreaterThan(0)
+    // THE PAUSE IS THE AXIS'S TO SAY, AND THE HEAD DOES NOT SAY IT TWICE
+    // (ALX-3211). The head names the transport — `Waiting for the server`,
+    // `No answer for` — and the axis's `paused` is that same fact in other
+    // words; gluing them together had the head say both "waiting" and "there
+    // is no connection" in one line. The head keeps `data-helper` (asserted
+    // above, it returns to `serving`), and the sentence lives on the panels
+    // that act on it.
+    expect(
+      seen.filter(
+        (r) =>
+          String(r.headText).includes(PAUSED_SENTENCE) &&
+          /Waiting for the server|No answer for|Connecting/.test(String(r.headText)),
+      ),
+      `the head glued the axis's pause to the transport's own sentence: ${JSON.stringify(seen.slice(-20))}`,
+    ).toEqual([])
     expect(
       seen.some((r) => r.git === 'paused' && String(r.gitText).includes(PAUSED_SENTENCE)),
       `Git never showed the pause: ${JSON.stringify(seen.slice(-20))}`,

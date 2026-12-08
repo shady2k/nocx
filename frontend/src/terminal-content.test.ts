@@ -3131,6 +3131,84 @@ describe('the recovery action chip in editor chrome (nocx-atyf.2)', () => {
   })
 })
 
+// A pane that is being re-established and holds no frame for its binding
+// (ALX-3211). The owner's morning-after screenshot: a head saying
+// `Waiting for the server · attempt 4` over a pane that was entirely black.
+// Whatever emptied the frame, the pane said nothing at all — and "the program
+// printed nothing" is exactly what an empty grid says. These assert what a
+// person sees through the DOM the pane actually builds.
+describe('a pane being reconnected with no frame to draw (ALX-3211)', () => {
+  const WAITING = '.nocx-pane-waiting'
+
+  it('states the reconnection instead of leaving the pane black', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'db.example.com' } },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      // Bound, but no frame of this binding has landed — the restored tab's
+      // own state — and the backend reports the transport being re-established.
+      expect(sessionOf(content).sessionId).not.toBe('')
+      publishConnection(client, content, {
+        transport: { state: 'reconnecting', attempt: 4, stateMs: 2000 },
+      })
+
+      const card = tab.pane.querySelector(WAITING)
+      expect(card).not.toBeNull()
+      expect(card?.textContent).toContain('Reconnecting')
+      expect(card?.textContent).toContain('db.example.com')
+      // It STANDS IN FOR the grid rather than sharing the pane with an empty
+      // one: the black rectangle is what the card replaced.
+      expect(scrollbackFor(content).scrollbackLayout.style.display).toBe('none')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('gives the pane back the moment its first frame lands', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'db.example.com' } },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishConnection(client, content, {
+        transport: { state: 'reconnecting', attempt: 4, stateMs: 2000 },
+      })
+      expect(tab.pane.querySelector(WAITING)).not.toBeNull()
+
+      sessionOf(content).fireScreenFrame(screenFrame(1, ['$ ']))
+      await vi.waitFor(() => expect(tab.pane.querySelector(WAITING)).toBeNull())
+      expect(scrollbackFor(content).scrollbackLayout.style.display).toBe('')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('says nothing while the transport is healthy and no frame has arrived', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'db.example.com' } },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      // A first open's own card (nocx-q9od5) owns this wait, not this one: a
+      // healthy transport says the shell is coming, not that it is returning.
+      publishConnection(client, content)
+      expect(tab.pane.querySelector(WAITING)).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+})
+
 // The pane's waiting state for the `starting` interval (nocx-ui8q6.1):
 // ADR-0024 decision 8's "worst of both" — a raw, half-bootstrapped prompt a
 // keystroke could land on before the shell has proved itself either way.
@@ -3138,7 +3216,7 @@ describe('the recovery action chip in editor chrome (nocx-atyf.2)', () => {
 // the send seam a keystroke reaches or does not, and the DOM a person would
 // see — never the implementation's own bookkeeping.
 describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
-  const WAITING = '.nocx-integration-waiting'
+  const WAITING = '.nocx-pane-waiting'
 
   it('shows the waiting state and no terminal grid while the axis is starting', async () => {
     const client = makeClient()
@@ -9300,6 +9378,61 @@ describe('the projections consume the kernel through the composition root (ADR-0
       expect(orderScans.length).toBeLessThanOrEqual(4)
     } finally {
       scans.mockRestore()
+      teardown()
+    }
+  })
+
+  it('pages visible live and restored rows without searching the live transcript per block', async () => {
+    const { content, teardown } = await mountTerminal(makeClipboard(), { attachToDocument: true })
+    const sb = scrollbackFor(content)
+    const manager = sb.blockManager
+    const terminal = content as unknown as {
+      _registerRestoredBlock(id: string, el: HTMLElement, rows: StoredBlockRows): void
+      _loadVisibleBlockRows(): void
+      _requestBlockRowsPage(id: string, from: number, limit: number): void
+    }
+    const geometry = { truncated: null, payload: { retainedRanges: [{ from: 12, to: 13 }] } }
+    const missing = parseStoredBlockRows('', geometry)
+    const full = parseStoredBlockRows(
+      JSON.stringify({ from: 12, row: wireRowOf([['x', 1, true]]) }),
+      geometry,
+    )
+    const live = (id: string, rows?: StoredBlockRows) => {
+      const rec = manager.startBlock(id, '~', 0)
+      manager.bindAttempt(id)
+      if (rows) manager.applyStoredRows(id, rows)
+      return rec.el
+    }
+    try {
+      for (let i = 0; i < 24; i++) live(`complete-${i}`, full)
+      live('live-page', missing) // bound but not yet in the pane's element index
+      terminal._registerRestoredBlock('live-wins', live('live-wins', full), missing)
+      terminal._registerRestoredBlock('restored-fallback', live('restored-fallback'), missing)
+
+      const turn = document.createElement('article')
+      const old = document.createElement('article')
+      old.className = 'cmd-block'
+      old.dataset.entryId = 'nested-page'
+      turn.append(old)
+      sb.restorePast([turn])
+      terminal._registerRestoredBlock('nested-page', old, missing)
+      const away = () => ({ top: 400, bottom: 430 }) as DOMRect
+      old.getBoundingClientRect = away
+      old.replaceWith(old.cloneNode())
+      live('offscreen', missing).getBoundingClientRect = away
+      sb.scrollbackArea.getBoundingClientRect = () =>
+        ({ top: 0, bottom: 100, height: 100 }) as DOMRect
+
+      const searches = vi.spyOn(manager, 'blockForAttempt')
+      const pages = vi.spyOn(terminal, '_requestBlockRowsPage')
+      terminal._loadVisibleBlockRows()
+      expect([...pages.mock.calls].sort(([a], [b]) => a.localeCompare(b))).toEqual([
+        ['live-page', 12, 1],
+        ['nested-page', 12, 1],
+        ['restored-fallback', 12, 1],
+      ])
+      expect(searches).not.toHaveBeenCalled()
+    } finally {
       teardown()
     }
   })

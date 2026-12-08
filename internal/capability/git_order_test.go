@@ -187,7 +187,7 @@ func TestGitBindingUnrelatedCheckoutCompletesBesideABlockedOne(t *testing.T) {
 	}
 	stagedB.Wait()
 	cancelA()
-	<-doneA
+	<-doneA //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 }
 
 // Reads take no key: a status on a checkout whose mutation is blocked runs

@@ -181,17 +181,31 @@ func (s *Session) refreshOutputPrefixesLocked() {
 	if screen != emulator.ScreenPrimary {
 		return
 	}
-	needsPrefix := s.observation != nil && s.observation.OutputStartTrack != nil
+	// A retained pin can live in history for the rest of a long command.
+	// Locate the cut before paying for the grid; the pin stays with its owner.
+	activeRow := func(pin emulator.RowTrack) int {
+		if pin != nil {
+			if y, err := pin.ActiveRow(); err == nil {
+				return y
+			}
+		}
+		return -1
+	}
+	openRow := -1
+	if o := s.observation; o != nil {
+		openRow = activeRow(o.OutputStartTrack)
+	}
+	needsPrefix := openRow >= 0
 	if !needsPrefix {
 		for _, e := range s.rendezvous {
-			if c := e.captured; c != nil && c.OutputStartTrack != nil {
+			if c := e.captured; c != nil && activeRow(c.OutputStartTrack) >= 0 {
 				needsPrefix = true
 				break
 			}
 		}
 	}
 	if !needsPrefix {
-		// Released pins cannot leave eligibility for a later geometry repair.
+		// No visible cut can supply eligibility for a later geometry repair.
 		if o := s.observation; o != nil {
 			o.OutputPrefixBasis = outputPrefixBasis{}
 		}
@@ -206,13 +220,9 @@ func (s *Session) refreshOutputPrefixesLocked() {
 	if !ok || scr.AltScreen {
 		return
 	}
-	check := func(pin emulator.RowTrack, prefix []emulator.Row) outputPrefixBasis {
-		if pin == nil {
-			return outputPrefixBasis{}
-		}
-		y, err := pin.ActiveRow()
-		top := boundaryRowsTop(scr)
-		if err != nil || y < top || y > len(scr.Lines) {
+	top := boundaryRowsTop(scr)
+	check := func(y int, prefix []emulator.Row) outputPrefixBasis {
+		if y < top || y > len(scr.Lines) {
 			return outputPrefixBasis{}
 		}
 		// Eligibility covers the whole prefix, even when a program parked
@@ -225,11 +235,11 @@ func (s *Session) refreshOutputPrefixesLocked() {
 		}
 	}
 	if o := s.observation; o != nil {
-		o.OutputPrefixBasis = check(o.OutputStartTrack, o.OutputPrefix)
+		o.OutputPrefixBasis = check(openRow, o.OutputPrefix)
 	}
 	for _, e := range s.rendezvous {
 		if c := e.captured; c != nil {
-			c.OutputPrefixBasis = check(c.OutputStartTrack, c.OutputPrefix)
+			c.OutputPrefixBasis = check(activeRow(c.OutputStartTrack), c.OutputPrefix)
 		}
 	}
 }

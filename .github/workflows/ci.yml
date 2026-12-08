@@ -216,7 +216,7 @@ jobs:
       # packages that can carry a fact, so no native archives are needed here.
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version-file: go.mod
           cache: true
       # THE UPDATE PROOF'S RULES, on every pull request. They need no display,
       # no session bus and no AppImage, and this is where a reworded product
@@ -267,7 +267,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version-file: go.mod
           cache: true
 
       # THE ARCHIVES ARE ONE PIN FOR THE WHOLE RUN (nocx-atpw5.1.44). Every job
@@ -317,7 +317,7 @@ jobs:
           echo "gofumpt: all files formatted"
 
       - name: Install golangci-lint
-        run: go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
       # THE DARWIN FILES, AND ONLY THE FILES THIS PLATFORM ADDS (nocx-ouru5.1.13).
       # The whole-tree pass that stood here — every package, 278 s of a
       # 31-minute job spent re-checking what a Linux runner checks as well,
@@ -347,12 +347,10 @@ jobs:
       # subset of it: a NEW violation still fails, and a stale entry belonging
       # to linux simply goes unmentioned here.
       #
-      # Pinned like golangci-lint and not floating like gofumpt, because the
-      # checker fails loudly on an output line it cannot parse — a newer
-      # deadcode changing its format would read as a broken gate rather than
-      # as a tool upgrade.
+      # Use the x/tools pin in go.mod so deadcode and the other Go analyzers
+      # move with the module's toolchain. The ratchet checks the output format.
       - name: Install deadcode
-        run: go install golang.org/x/tools/cmd/deadcode@v0.49.0
+        run: go install golang.org/x/tools/cmd/deadcode
       - name: Dead-code ratchet (darwin)
         run: |
           workspace=$(scripts/wails-native-drop/prepare.sh)
@@ -639,7 +637,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version-file: go.mod
           cache: true
 
       # THE ARCHIVES ARE ONE PIN FOR THE WHOLE RUN (nocx-atpw5.1.44). Every job
@@ -898,7 +896,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version-file: go.mod
           cache: true
 
       # THE ARCHIVES ARE ONE PIN FOR THE WHOLE RUN (nocx-atpw5.1.44). Every job
@@ -1038,7 +1036,7 @@ jobs:
       # analysis cannot depend on whether a keyring is running.
       - name: Install golangci-lint
         if: matrix.keyring == 'no-secret-service'
-        run: go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
       - name: Lint
         if: matrix.keyring == 'no-secret-service'
         run: golangci-lint run --build-tags=gtk3 ./...
@@ -1067,7 +1065,7 @@ jobs:
       # It goes with the job whose name says which platform is being analysed.
       - name: Install deadcode
         if: matrix.keyring == 'no-secret-service'
-        run: go install golang.org/x/tools/cmd/deadcode@v0.49.0
+        run: go install golang.org/x/tools/cmd/deadcode
       - name: Dead-code ratchet (linux)
         if: matrix.keyring == 'no-secret-service'
         run: |

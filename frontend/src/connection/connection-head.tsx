@@ -84,21 +84,47 @@ interface HeadFacts {
   candidate?: 'ready' | 'failed'
 }
 
+/** The transport states whose line may carry the helper axis beside it. These
+ *  are the states that say a shell is CARRIED: the helper's own state is a
+ *  second fact about a connection that exists.
+ *
+ *  In every other state the helper axis is a CONSEQUENCE of the transport —
+ *  `paused` is the axis's word for "this connection is not carrying anything"
+ *  — so there is no second fact to add, and appending it contradicts the
+ *  transport's own sentence. */
+const AXIS_BESIDE_TRANSPORT: ReadonlySet<HeadFacts['state']> = new Set([
+  'connected',
+  'plain',
+  'unknown',
+])
+
 /** The helper axis rides the line the head already draws (design §5.8: one
  *  line above the transcript), except when it serves: "the helper is fine" is
  *  not news, and a green word about an invisible daemon is noise.
  *
- *  AND NEVER BESIDE A FAILURE (nocx-61bl1). A connection that failed or ended
- *  has a reason, and the helper's state at that instant is a consequence of
- *  the failure rather than a second fact: the owner read `Failed · the server
- *  rejected the sign-in · Preparing the nocx helper` and the last clause made
- *  the sentence say the product was still working on something it had just
- *  given up on. The axis keeps its own surface (`helper-axis-card.tsx`) and
- *  the pane's danger band carries the failure; the one line carries one
- *  answer. */
+ *  AND NEVER BESIDE A TRANSPORT THAT IS NOT CARRYING THE SHELL (nocx-61bl1,
+ *  ALX-3211). A connection that failed or ended has a reason, and the helper's
+ *  state at that instant is a consequence of the failure rather than a second
+ *  fact: the owner read `Failed · the server rejected the sign-in · Preparing
+ *  the nocx helper` and the last clause made the sentence say the product was
+ *  still working on something it had just given up on.
+ *
+ *  The same rule covers the states between connected and failed, which the
+ *  owner then read in a screenshot after a night's sleep: `Waiting for the
+ *  server · attempt 4 · 0:02 · The connection is paused, so the nocx helper is
+ *  not reachable.` The pause is the axis's paraphrase of `reconnecting`; the
+ *  two halves of one line said "waiting for the server" and "there is no
+ *  connection" at once. `opening` and `waiting_person` are the same shape: the
+ *  helper decision cannot have been made on a connection that is not up, so a
+ *  `Preparing the nocx helper` there claims progress on something that has not
+ *  begun.
+ *
+ *  The axis keeps its own surface (`helper-axis-card.tsx`) and the head keeps
+ *  `data-helper`, so a surface that asks what the helper is doing still gets
+ *  its answer; the one line carries one answer. */
 function withAxis(facts: HeadFacts, axis: HelperAxis | null): HeadFacts {
   if (axis === null || axis.sentence === null) return { ...facts, axis }
-  if (facts.state === 'failed' || facts.state === 'ended') return { ...facts, axis }
+  if (!AXIS_BESIDE_TRANSPORT.has(facts.state)) return { ...facts, axis }
   return {
     ...facts,
     text: `${facts.text} \u00b7 ${axis.sentence}`,

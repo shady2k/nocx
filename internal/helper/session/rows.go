@@ -716,13 +716,23 @@ func (s *hostSession) serveRows() {
 		if !s.drainAbandoned() {
 			delivered, gaveUp = s.deliverForPump(em, work.subs)
 		}
-		// A replacement attached while this boundary was in flight. Preserve
-		// the original snapshot and FIFO charge until its prefix is replayed
-		// and the boundary can be sent to that replacement.
-		if !delivered && !gaveUp && em.end && s.drainRequested() {
+		// A reader that bound after this attempt began is the one reason a
+		// boundary is worth a second attempt: the pump popped it, so the
+		// closing screen lives nowhere else. Pointer identity, never slice
+		// order — subscribersLocked walks a Go map whose traversal order is
+		// randomized on every call, so an unchanged set would read as changed
+		// and every reader would receive the boundary again, up to the whole
+		// grace. A reader that merely left or moved position is not owed it.
+		//
+		// Not gated on the drain either: a reader attached while the write was
+		// in flight is owed the boundary in ordinary work too. The shutdown
+		// grace bounds how long the drain waits, never whose snapshot survives.
+		if !delivered && !gaveUp && em.end {
 			s.mu.Lock()
 			current := s.subscribersLocked()
-			replaced := len(current) > 0 && !slices.Equal(current, work.subs)
+			replaced := slices.ContainsFunc(current, func(sub *subscriber) bool {
+				return !slices.Contains(work.subs, sub)
+			})
 			s.rowMu.Lock()
 			requeued := replaced && !s.rowDrainAbandoned
 			if requeued {

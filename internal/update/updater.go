@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -341,120 +340,15 @@ func (f *GitHubManifestFetcher) get(ctx context.Context, url string) ([]byte, er
 // corrupt whole, and a server that ignores Range (answering 200) restarts the
 // transfer from zero. The declared SHA-256 is still the only acceptance: a
 // resume that produced one wrong byte fails here.
+//
+// The mechanism itself is [DownloadFile], the same one a component install
+// uses: a second resuming downloader would be a second set of answers to
+// "what counts as a stall" and "what may be stitched together" (AD-8). This
+// method adds only the updater's own state around it.
 func (u *updater) downloadVerified(ctx context.Context, url, sha256Hex string, size int64, destPath string) error {
 	u.recordProgress(0, size)
 	defer u.endDownload()
-	var lastErr error
-	for attempt := 0; attempt < downloadAttempts; attempt++ {
-		written, etag, err := u.downloadAttempt(ctx, url, size, destPath)
-		if err == nil {
-			if written != size {
-				return fmt.Errorf("download size mismatch: declared %d bytes, got %d", size, written)
-			}
-			got, hashErr := hashFile(destPath)
-			if hashErr != nil {
-				return hashErr
-			}
-			if got != sha256Hex {
-				return fmt.Errorf("download sha256 mismatch: declared %s, got %s", sha256Hex, got)
-			}
-			return nil
-		}
-		lastErr = err
-		// A stall and a dropped body are the same thing to a resume: bytes on
-		// disk, more to come. Anything else (a status, a write fault) is the
-		// answer.
-		if !errors.Is(err, ErrDownloadStalled) && !errors.Is(err, io.ErrUnexpectedEOF) && !isTruncated(err) {
-			return err
-		}
-		if written == 0 || etag == "" {
-			// Nothing to resume from, or nothing to validate a resume
-			// against: the next attempt starts the body again.
-			continue
-		}
-	}
-	if lastErr == nil {
-		lastErr = errors.New("download: no attempt was made")
-	}
-	return fmt.Errorf("download %s: %w", url, lastErr)
-}
-
-// downloadAttempt performs one GET (or one ranged continuation) and reports how
-// many bytes sit on disk and the entity tag that describes them.
-func (u *updater) downloadAttempt(ctx context.Context, url string, size int64, destPath string) (int64, string, error) {
-	have, err := fileSize(destPath)
-	if err != nil {
-		return 0, "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return 0, "", fmt.Errorf("download request: %w", err)
-	}
-	etag := readETag(destPath)
-	if have > 0 && etag != "" {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
-		req.Header.Set("If-Range", etag)
-	}
-	resp, err := u.httpClient.Do(req)
-	if err != nil {
-		return have, etag, fmt.Errorf("download %s: %w", url, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	resumed := resp.StatusCode == http.StatusPartialContent && have > 0
-	if resp.StatusCode != http.StatusOK && !resumed {
-		return have, "", fmt.Errorf("download %s: unexpected status %d", url, resp.StatusCode)
-	}
-	offset := int64(0)
-	if resumed {
-		offset = have
-	}
-	if !resumed {
-		// The server ignored the range, or this is the first attempt: the
-		// body is the whole file.
-		offset = 0
-	}
-	var flag int
-	if resumed {
-		flag = os.O_CREATE | os.O_WRONLY | os.O_APPEND
-	} else {
-		flag = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
-	}
-	f, err := os.OpenFile(destPath, flag, 0o600) //nolint:gosec // destPath is inside the extraction dir
-	if err != nil {
-		return offset, "", fmt.Errorf("create download file %s: %w", destPath, err)
-	}
-	ok := false
-	defer func() {
-		_ = f.Close()
-		if !ok && resumed {
-			// Keep what arrived: the next attempt continues from it.
-			return
-		}
-	}()
-
-	limit := size - offset + 1<<20
-	if limit < 0 {
-		limit = size + 1<<20
-	}
-	body := &stallReader{body: io.LimitReader(resp.Body, limit), stall: u.stallWindow()}
-	// THE COUNT IS ALWAYS KEPT (nocx-vh2hr.1.25). This reader used to be
-	// installed only when a Progress callback was configured, so the updater's
-	// own state — the numbers GetUpdateState hands the window — stayed at zero
-	// for the whole transfer on every build that passed no callback, which is
-	// every shipped one. The state is the surface's source of truth
-	// (nocx-vh2hr.1.15); a callback is an optional second reader of the same
-	// fact, never the reason the fact exists.
-	src := &progressReader{r: body, done: offset, total: size, report: u.recordProgress}
-	written, copyErr := io.Copy(f, src)
-	ok = true
-	if entity := resp.Header.Get("ETag"); entity != "" {
-		writeETag(destPath, entity)
-	}
-	if copyErr != nil {
-		return offset + written, etag, fmt.Errorf("download write: %w", copyErr)
-	}
-	return offset + written, etag, nil
+	return DownloadFile(ctx, u.httpClient, url, sha256Hex, size, destPath, u.stallWindow(), u.recordProgress)
 }
 
 func isTruncated(err error) bool {
@@ -475,7 +369,9 @@ func (p *progressReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	if n > 0 {
 		p.done += int64(n)
-		p.report(p.done, p.total)
+		if p.report != nil {
+			p.report(p.done, p.total)
+		}
 	}
 	return n, err
 }

@@ -191,6 +191,10 @@ type Config struct {
 	BridgeFor func(connectionID string) Bridge
 	// Spawn starts the child. Nil means exec.
 	Spawn Spawner
+	// Install is the component install a panel with nothing to launch may
+	// offer. Nil means this build has no delivery channel, and the install
+	// method says so instead of starting a download that cannot work.
+	Install *ComponentInstall
 }
 
 // Launcher owns the children it started, their sockets and their directories.

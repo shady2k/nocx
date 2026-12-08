@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/shady2k/nocx/internal/discovery"
 	"github.com/shady2k/nocx/internal/farhelper"
@@ -135,7 +136,50 @@ func panelConfig(far *farhelper.Registry, local *localHelperOpener) serverpanel.
 		Executable: panelExecutable(),
 		Origin:     davishLaunchOrigin(),
 		BridgeFor:  factory.For,
+		Install:    panelInstall(),
 	}
+}
+
+// componentChannelBaseURL is where this build downloads the panel's component
+// from. The address and the key that signs it are the owner's decision
+// (ALX-3202); until that decision exists this constant is EMPTY and the panel
+// offers no download — a channel invented here would be a build promising an
+// artifact nobody publishes.
+const componentChannelBaseURL = ""
+
+// panelInstall is the install a panel with nothing to launch offers, or nil
+// when this build has no delivery channel.
+//
+// NOTHING IS BUILT FROM HALF A CHANNEL. No address, no keyring or no profile
+// directory means no installer: an install that could reach only one of them
+// would either verify against nothing or write nowhere, and both failures
+// happen after the person pressed the button.
+func panelInstall() *serverpanel.ComponentInstall {
+	base := componentChannel()
+	if base == "" {
+		return nil
+	}
+	cache, ok := panelComponentCacheValue()
+	if !ok {
+		return nil
+	}
+	return &serverpanel.ComponentInstall{Installer: update.ComponentInstaller{
+		Cache:    cache,
+		BaseURL:  base,
+		Progress: nil,
+	}}
+}
+
+// componentChannel is the address the install downloads from: the build's
+// own constant, overridden by NOCX_PANEL_COMPONENT_URL for a dev stand and for
+// the end-to-end suite, exactly as NOCX_DAVISH_BIN overrides the binary. It is
+// read per composition root, not at package load, so every test isolates its
+// own channel.
+func componentChannel() string {
+	if explicit := strings.TrimSpace(os.Getenv("NOCX_PANEL_COMPONENT_URL")); explicit != "" {
+		return explicit
+	}
+	return componentChannelBaseURL
 }
 
 // panelExecutable is the one place the panel's executable is resolved.
@@ -158,17 +202,28 @@ func panelExecutable() serverpanel.Executable {
 // from the environment or PATH exactly as it did before this iteration, and
 // offers nothing it cannot check.
 func panelComponentCache() serverpanel.ComponentSource {
+	cache, ok := panelComponentCacheValue()
+	if !ok {
+		return nil
+	}
+	return cache
+}
+
+// panelComponentCacheValue is the cache both the launcher and the installer
+// use — ONE construction, so "which keys, which protocol, which directory" has
+// one answer (AD-8). `ok` is false when this build has no delivery channel.
+func panelComponentCacheValue() (update.ComponentCache, bool) {
 	dir := resolvePanelComponentDir()
 	if dir == "" {
-		return nil
+		return update.ComponentCache{}, false
 	}
 	keys, err := update.ComponentKeyring()
 	if err != nil {
 		log.From(context.Background()).Warn("server panel: the component keyring does not decode", "error", err.Error())
-		return nil
+		return update.ComponentCache{}, false
 	}
 	if len(keys) == 0 {
-		return nil
+		return update.ComponentCache{}, false
 	}
 	cache := update.ComponentCache{
 		Dir:      dir,
@@ -181,7 +236,7 @@ func panelComponentCache() serverpanel.ComponentSource {
 	if err := cache.Sweep(); err != nil {
 		log.From(context.Background()).Warn("server panel: the component cache was not swept", "error", err.Error())
 	}
-	return cache
+	return cache, true
 }
 
 // resolvePanelComponentDir is where verified component versions live, inside

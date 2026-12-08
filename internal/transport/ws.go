@@ -695,6 +695,10 @@ type WSServer struct {
 	// a composition root that serves no panel: the method then answers a
 	// wiring error rather than an empty page.
 	serverPanelSource ServerPanelSource
+	// serverPanelInstaller installs the panel's component when this machine has
+	// nothing to launch. Nil is a build with no delivery channel, and the
+	// method answers that rather than starting a download that cannot work.
+	serverPanelInstaller ServerPanelInstaller
 
 	// screenCaptureSource reads assistant screens from the owning helper's
 	// runtime, independently of any attached renderer.

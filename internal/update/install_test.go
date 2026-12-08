@@ -1,0 +1,294 @@
+package update
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/shady2k/nocx/internal/log/logtest"
+)
+
+// The install path, from the channel down to an activated directory.
+//
+// Every test here answers a question a person's panel asks: did the bytes
+// arrive, were they the signed ones, is the previous copy still launchable, and
+// did a cancelled install leave anything behind.
+
+// channel is a release page: the two signed documents and one artifact,
+// served from one directory. `body` and `sig` are mutable so a test can serve a
+// manifest that does not match what was signed.
+type channel struct {
+	*httptest.Server
+	mu      sync.Mutex
+	body    []byte
+	sig     []byte
+	binary  []byte
+	version string
+	priv    ed25519.PrivateKey
+}
+
+func newChannel(t *testing.T, binaryData []byte) (*channel, ed25519.PublicKey) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	c := &channel{binary: binaryData, version: "1.2.3", priv: priv}
+	mux := http.NewServeMux()
+	c.Server = httptest.NewServer(mux)
+	t.Cleanup(c.Server.Close)
+	body := c.manifest(t, ComponentID("linux", "amd64"), "panel-v1", binaryData)
+	c.body = body
+	c.sig = []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, body)))
+	mux.HandleFunc("/manifest.json", func(w http.ResponseWriter, _ *http.Request) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		_, _ = w.Write(c.body)
+	})
+	mux.HandleFunc("/manifest.json.sig", func(w http.ResponseWriter, _ *http.Request) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		_, _ = w.Write(c.sig)
+	})
+	mux.HandleFunc("/davish", func(w http.ResponseWriter, r *http.Request) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		http.ServeContent(w, r, "davish", time.Time{}, strings.NewReader(string(c.binary)))
+	})
+	return c, pub
+}
+
+func (c *channel) manifest(t *testing.T, id ArtifactID, protocol string, binaryData []byte) []byte {
+	t.Helper()
+	sum := sha256.Sum256(binaryData)
+	body, err := json.Marshal(Manifest{
+		Version:           c.version,
+		ComponentProtocol: protocol,
+		Artifacts: []Artifact{{
+			OS: id.OS, Arch: id.Arch, Format: id.Format,
+			SHA256: hex.EncodeToString(sum[:]), Size: int64(len(binaryData)),
+			URL: "davish",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	return body
+}
+
+func (c *channel) installer(t *testing.T, pub ed25519.PublicKey) ComponentInstaller {
+	t.Helper()
+	return ComponentInstaller{
+		Cache: ComponentCache{
+			Dir:      filepath.Join(t.TempDir(), "panel"),
+			Keys:     []ed25519.PublicKey{pub},
+			Protocol: "panel-v1",
+			Artifact: ComponentID("linux", "amd64"),
+		},
+		BaseURL: c.URL + "/",
+	}
+}
+
+func TestInstallActivatesTheSignedComponent(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	data := []byte("panel binary bytes")
+	c, pub := newChannel(t, data)
+	in := c.installer(t, pub)
+
+	version, err := in.Install(ctx)
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if version != "1.2.3" {
+		t.Fatalf("installed version %q, want 1.2.3", version)
+	}
+
+	// The person's panel asks this exact question a moment later: which file do
+	// I launch, and are its bytes still the signed ones?
+	path, err := in.Cache.ResolveCurrent()
+	if err != nil {
+		t.Fatalf("resolve after install: %v", err)
+	}
+	got, err := os.ReadFile(path) //nolint:gosec // the cache path the install just activated
+	if err != nil {
+		t.Fatalf("read installed binary: %v", err)
+	}
+	if string(got) != string(data) {
+		t.Fatalf("installed binary is %q, want %q", got, data)
+	}
+	// A staging directory that outlived the install would be debris the next
+	// sweep has to guess about.
+	entries, err := os.ReadDir(in.Cache.Dir)
+	if err != nil {
+		t.Fatalf("read cache: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), stagingPrefix) {
+			t.Fatalf("install left a staging directory %s", e.Name())
+		}
+	}
+}
+
+func TestInstallRefusesAForgedManifestAndKeepsTheWorkingCopy(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	first := []byte("first panel binary")
+	c, pub := newChannel(t, first)
+	in := c.installer(t, pub)
+	version, err := in.Install(ctx)
+	if err != nil {
+		t.Fatalf("first install: %v", err)
+	}
+
+	// The bytes served next are honest bytes signed by nobody: the artifact is
+	// real, the signature over this body is not.
+	second := []byte("second panel binary")
+	c.mu.Lock()
+	c.version = "1.2.4"
+	c.binary = second
+	c.body = c.manifest(t, ComponentID("linux", "amd64"), "panel-v1", second)
+	c.mu.Unlock()
+
+	_, err = in.Install(ctx)
+	if err == nil {
+		t.Fatal("install accepted a manifest whose signature does not match")
+	}
+	var comp *ComponentError
+	if !errors.As(err, &comp) || comp.Check != "signature" {
+		t.Fatalf("install refused with %v, want a signature refusal", err)
+	}
+	// The copy that worked a moment ago still works: a refused install is not
+	// allowed to cost a person the panel they already had.
+	path, resolveErr := in.Cache.ResolveCurrent()
+	if resolveErr != nil {
+		t.Fatalf("the working copy stopped resolving after a refused install: %v", resolveErr)
+	}
+	got, _ := os.ReadFile(path) //nolint:gosec // the cache path the install just activated
+	if string(got) != string(first) || version != "1.2.3" {
+		t.Fatalf("the working copy changed: %q (version %q)", got, version)
+	}
+}
+
+func TestInstallRefusesAnIncompatibleComponent(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	c, pub := newChannel(t, []byte("panel binary"))
+	// Same signer, same bytes, a protocol this build does not serve.
+	body := c.manifest(t, ComponentID("linux", "amd64"), "panel-v9", c.binary)
+	c.mu.Lock()
+	c.body = body
+	c.mu.Unlock()
+	// Re-sign the new body with the channel's key so compatibility is the only
+	// thing left that can refuse it.
+	signChannelBody(t, c)
+
+	in := c.installer(t, pub)
+	_, err := in.Install(ctx)
+	if err == nil {
+		t.Fatal("install accepted a component speaking another protocol")
+	}
+	var comp *ComponentError
+	if !errors.As(err, &comp) || comp.Check != "compatibility" {
+		t.Fatalf("install refused with %v, want a compatibility refusal", err)
+	}
+	if _, resolveErr := in.Cache.ResolveCurrent(); !errors.Is(resolveErr, ErrNoComponent) {
+		t.Fatalf("a refused install left something launchable: %v", resolveErr)
+	}
+}
+
+func TestInstallRefusesBytesThatDoNotMatchTheManifest(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	c, pub := newChannel(t, []byte("the signed bytes"))
+	in := c.installer(t, pub)
+	// The artifact served is not the artifact the manifest describes.
+	c.mu.Lock()
+	c.binary = []byte("somebody else's bytes")
+	c.mu.Unlock()
+
+	_, err := in.Install(ctx)
+	if err == nil {
+		t.Fatal("install accepted bytes the manifest does not describe")
+	}
+	if _, resolveErr := in.Cache.ResolveCurrent(); !errors.Is(resolveErr, ErrNoComponent) {
+		t.Fatalf("a refused install left something launchable: %v", resolveErr)
+	}
+	entries, _ := os.ReadDir(in.Cache.Dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), stagingPrefix) {
+			t.Fatalf("refused install left a staging directory %s", e.Name())
+		}
+	}
+}
+
+func TestInstallWithoutAChannelNamesThatInsteadOfDownloading(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	t.Setenv("NOCX_PANEL_COMPONENT_URL", "")
+	in := ComponentInstaller{BaseURL: "", Cache: ComponentCache{Dir: t.TempDir(), Keys: []ed25519.PublicKey{make([]byte, ed25519.PublicKeySize)}, Protocol: "panel-v1"}}
+	if _, err := in.Install(ctx); !errors.Is(err, ErrNoComponentChannel) {
+		t.Fatalf("install answered %v, want ErrNoComponentChannel", err)
+	}
+}
+
+func TestInstallCancelledMidDownloadLeavesNoLaunchableCopy(t *testing.T) {
+	base, _ := logtest.New(t)
+	ctx, cancel := context.WithCancel(base)
+	data := []byte(strings.Repeat("x", 4<<20))
+	c, pub := newChannel(t, data)
+	in := c.installer(t, pub)
+	var once sync.Once
+	in.Progress = func(p InstallProgress) {
+		if p.Phase == PhaseDownloading && p.Done > 0 {
+			once.Do(cancel)
+		}
+	}
+	if _, err := in.Install(ctx); err == nil {
+		t.Fatal("a cancelled install reported success")
+	}
+	if _, err := in.Cache.ResolveCurrent(); !errors.Is(err, ErrNoComponent) {
+		t.Fatalf("a cancelled install left something launchable: %v", err)
+	}
+	entries, _ := os.ReadDir(in.Cache.Dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), stagingPrefix) {
+			t.Fatalf("a cancelled install left a staging directory %s", e.Name())
+		}
+	}
+}
+
+func TestInstallRefusesAVersionThatIsNotADirectoryName(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	c, pub := newChannel(t, []byte("panel binary"))
+	c.mu.Lock()
+	c.version = "../../etc"
+	c.body = c.manifest(t, ComponentID("linux", "amd64"), "panel-v1", c.binary)
+	c.mu.Unlock()
+	signChannelBody(t, c)
+
+	_, err := c.installer(t, pub).Install(ctx)
+	if err == nil {
+		t.Fatal("install accepted a version that is a path")
+	}
+	var comp *ComponentError
+	if !errors.As(err, &comp) || comp.Check != "compatibility" {
+		t.Fatalf("install refused with %v, want a compatibility refusal", err)
+	}
+}
+
+// signChannelBody re-signs the channel's current manifest with the channel's
+// own key. Tests that want a specific check to be the one that refuses need the
+// signature itself to be valid.
+func signChannelBody(t *testing.T, c *channel) {
+	t.Helper()
+	c.sig = []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(c.priv, c.body)))
+}

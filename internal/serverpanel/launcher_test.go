@@ -583,8 +583,8 @@ func TestAPanelOpensWithAComponentInstalledAfterTheWindowOpened(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = src.Close() })
 
-	if url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1"); err != nil || url != "" || reason != serverpanel.ReasonDavishNotInstalled {
-		t.Fatalf("before the install answered (%q, %q, %v); want the reason and no child", url, reason, err)
+	if beforeURL, beforeReason, beforeErr := bootstrap(t, src, "session-1", "services", "conn-1"); beforeErr != nil || beforeURL != "" || beforeReason != serverpanel.ReasonDavishNotInstalled {
+		t.Fatalf("before the install answered (%q, %q, %v); want the reason and no child", beforeURL, beforeReason, beforeErr)
 	}
 	installed = true
 	url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")

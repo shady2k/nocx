@@ -9,8 +9,6 @@ import (
 	"io"
 	"os"
 	"strings"
-
-	"golang.org/x/mod/semver"
 )
 
 // The panel's component is a separate artifact with its own signed manifest:
@@ -108,31 +106,6 @@ func VerifyComponent(body []byte, sigBase64 string, keyring []ed25519.PublicKey,
 		return componentFailure("sha256", fmt.Errorf("%s does not match the signed manifest", binaryPath))
 	}
 	return nil
-}
-
-// VerifyComponentManifest parses a manifest that has already been verified, for
-// a caller that needs the version or the download URL before the bytes exist.
-// It is VerifyManifest with the component-specific checks that do not need the
-// file: an empty protocol is still a refused component.
-func VerifyComponentManifest(body []byte, sigBase64 string, keyring []ed25519.PublicKey, id ArtifactID) (*Manifest, *Artifact, error) {
-	manifest, err := VerifyManifest(body, sigBase64, keyring)
-	if err != nil {
-		return nil, nil, componentFailure("signature", err)
-	}
-	if manifest.ComponentProtocol == "" {
-		return nil, nil, componentFailure("compatibility", errors.New("the manifest names no component protocol"))
-	}
-	if manifest.Version == "" || !semver.IsValid("v"+manifest.Version) {
-		return nil, nil, componentFailure("compatibility", fmt.Errorf("the manifest version %q is not a version", manifest.Version))
-	}
-	artifact, err := MatchArtifact(manifest.Artifacts, id)
-	if err != nil {
-		return nil, nil, componentFailure("compatibility", err)
-	}
-	if _, err := normaliseSHA256(artifact.SHA256); err != nil {
-		return nil, nil, componentFailure("sha256", err)
-	}
-	return manifest, artifact, nil
 }
 
 // normaliseSHA256 is the one reader of the manifest's hash spelling: hex, case

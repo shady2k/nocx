@@ -272,12 +272,24 @@ test('the rail is one customisable list, edited in place, that survives a restar
     const localPanel = page.locator('[data-server-panel]')
     await expect(localPanel).toBeVisible({ timeout: 30_000 })
     await expect(page.locator('.server-panel__host')).toContainText('This machine')
-    // Whatever the local host answers — an uninstalled davish, an
-    // unavailable helper — the panel says WHICH, centred, and never draws an
-    // empty success.
-    await expect(localPanel.locator('[data-server-state], [data-server-panel] iframe')).toBeVisible(
-      { timeout: 30_000 },
-    )
+
+    // TWO ANSWERS ARE ACCEPTABLE AND THEY ARE NAMED, one at a time (ALX-3238
+    // §5): a WORKING frame — the module's own page, in the sandbox the
+    // bootstrap's answer carried — or the refusal that names what this host
+    // lacks. «Some state screen» accepted anything, so a green run could not
+    // tell a panel from an error page. Which of the two this stand gives is
+    // the stand's business: a machine with davish frames it, and one without
+    // says so.
+    const framed = localPanel.locator('iframe')
+    const refused = localPanel.locator('[data-server-state="davish not installed"]')
+    await expect(framed.or(refused)).toBeVisible({ timeout: 30_000 })
+    if ((await framed.count()) > 0) {
+      // The token list is the ANSWER's, never the renderer's: an empty
+      // sandbox would be a frame allowed to do anything.
+      expect(await framed.getAttribute('sandbox')).toBeTruthy()
+    } else {
+      await expect(refused).toContainText('Services needs its panel runtime on this host')
+    }
     await expect(localPanel).not.toContainText('No services')
   } finally {
     if (endpoint !== null && profileId !== null) {

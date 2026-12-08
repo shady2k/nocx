@@ -877,6 +877,7 @@ describe('the activity bar reads as two zones without a rule between them', () =
         extra: (id) =>
           id === 'module-x' ? { title: () => 'Module X', icon: () => null } : undefined,
         onOpenModule: () => {},
+        activeModuleId: () => 'module-x',
         onContext: () => {},
       },
       Arranger,
@@ -890,8 +891,17 @@ describe('the activity bar reads as two zones without a rule between them', () =
     )
     expect(drawn).toEqual(['beta', 'module-x', 'alpha'])
     // A launcher is not a view: it carries the module marker and no rail
-    // indicator of its own.
+    // indicator of its own — the indicator belongs to the side panels.
     expect(zone!.querySelector('[data-server-module="module-x"]')).not.toBeNull()
+    expect(
+      zone!.querySelector('[data-server-module="module-x"]')!.getAttribute('data-rail-indicator'),
+    ).toBeNull()
+    // …and the launcher of the module whose tab is IN FRONT is selected, the
+    // way its side-panel neighbours are: a click that opened a module must not
+    // leave the rail claiming nothing is open.
+    expect(
+      zone!.querySelector('[data-server-module="module-x"]')!.getAttribute('aria-selected'),
+    ).toBe('true')
     // And the arranger sits in the same toolbar, so it is the bar's own
     // component tree — while everything it opens is portalled out.
     const arranger = bar.querySelector('[data-rail-arranger]')

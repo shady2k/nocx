@@ -56,7 +56,9 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     // (`user@host`), which is the name a person recognises (ALX-3237).
     await expect(header).toHaveAttribute('data-server-host', sshd.host)
     await expect(header).toHaveAttribute('title', new RegExp(sshd.host.replace(/\./g, '\\.')))
-    await expect(panel).toContainText('davish not installed')
+    // The refusal names what this host lacks AND the module it happened to
+    // (ALX-3238 §3) — never one module's name for every module.
+    await expect(panel).toContainText('Services needs its panel runtime on this host')
     await panel.getByRole('button', { name: 'Terminal' }).click()
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
       'data-pane-id',

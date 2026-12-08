@@ -19,6 +19,10 @@ import (
 	"github.com/shady2k/nocx/internal/waittest"
 )
 
+// boolPtr is the wire's `visible`: a pointer so absence and null stay
+// distinguishable from false (see uiStateRailItem).
+func boolPtr(v bool) *bool { return &v }
+
 func TestUIStateGet_DTOConformsToContract(t *testing.T) {
 	schema := loadSchema(t, "uistate.schema.json")
 
@@ -32,8 +36,8 @@ func TestUIStateGet_DTOConformsToContract(t *testing.T) {
 			Sidebar:   uiStateSidebar{Width: 320},
 			ActiveTab: "pane-7",
 			Rail: uiStateRail{Items: []uiStateRailItem{
-				{ID: "services", Visible: false},
-				{ID: "files", Visible: true},
+				{ID: "services", Visible: boolPtr(false)},
+				{ID: "files", Visible: boolPtr(true)},
 			}},
 		},
 	}
@@ -53,7 +57,7 @@ func TestUIStateSet_DTOConformsToContract(t *testing.T) {
 	raw, err := json.Marshal(uiStateLayout{
 		Sidebar:   uiStateSidebar{Width: 206},
 		ActiveTab: "pane-1",
-		Rail:      uiStateRail{Items: []uiStateRailItem{{ID: "services", Visible: true}}},
+		Rail:      uiStateRail{Items: []uiStateRailItem{{ID: "services", Visible: boolPtr(true)}}},
 	})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -101,6 +105,32 @@ func TestUIStateSet_OverTheWireConformsToContract(t *testing.T) {
 		t.Fatalf("unexpected error: %+v", resp.Error)
 	}
 	validateJSON(t, schema, resp.Result, "uistate.set result")
+}
+
+// The wire refuses a rail item that does not say whether it is drawn, and one
+// that says it with null. The schema requires a boolean; a decoder that took
+// Go's zero value turned both into "hidden" and wrote an arrangement nobody
+// asked for — a durable write invented by a request that was invalid.
+func TestUIStateSetRefusesARailItemWithoutAVisibility(t *testing.T) {
+	ws, _, stop := newUIStateWSServer(t)
+	defer stop()
+	conn := connectWS(t, ws)
+
+	for name, item := range map[string]map[string]any{
+		"absent": {"id": "files"},
+		"null":   {"id": "files", "visible": nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp := snippetCall(t, conn, "uistate.set", map[string]any{
+				"sidebar":   map[string]any{"width": 240},
+				"activeTab": "",
+				"rail":      map[string]any{"items": []any{item}},
+			}, 1)
+			if resp.Error == nil {
+				t.Fatalf("a rail item with %s visibility was accepted: %+v", name, resp.Result)
+			}
+		})
+	}
 }
 
 // The round trip a user performs: drag the panel, restart, find it where they

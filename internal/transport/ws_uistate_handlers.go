@@ -104,9 +104,15 @@ type uiStateRail struct {
 	Items []uiStateRailItem `json:"items"`
 }
 
+// uiStateRailItem is one element of the top zone on the wire. `visible` is a
+// POINTER so absence and `null` can be told from `false`: the params schema
+// requires a boolean, and a plain bool decoded `{"id":"files"}` and
+// `{"visible":null}` as "hidden" — a stored arrangement nobody asked for,
+// written by a request the schema refuses. A pointer is what makes the
+// decoder say "missing" instead of inventing a value.
 type uiStateRailItem struct {
 	ID      string `json:"id"`
-	Visible bool   `json:"visible"`
+	Visible *bool  `json:"visible"`
 }
 
 type uiStateSetParams struct {
@@ -130,15 +136,22 @@ func wireLayout(l uistate.Layout) uiStateLayout {
 func railItemsToWire(items []uistate.RailItem) []uiStateRailItem {
 	out := make([]uiStateRailItem, 0, len(items))
 	for _, m := range items {
-		out = append(out, uiStateRailItem{ID: m.ID, Visible: m.Visible})
+		ok := m.Visible
+		out = append(out, uiStateRailItem{ID: m.ID, Visible: &ok})
 	}
 	return out
 }
 
+// railItemsFromWire is called only after validateUIStateSetRaw has refused a
+// nil `visible`, so the dereference is a fact this function may rest on.
 func railItemsFromWire(items []uiStateRailItem) []uistate.RailItem {
 	out := make([]uistate.RailItem, 0, len(items))
 	for _, m := range items {
-		out = append(out, uistate.RailItem{ID: m.ID, Visible: m.Visible})
+		visible := false
+		if m.Visible != nil {
+			visible = *m.Visible
+		}
+		out = append(out, uistate.RailItem{ID: m.ID, Visible: visible})
 	}
 	return out
 }
@@ -184,6 +197,12 @@ func validateUIStateSetRaw(raw json.RawMessage) string {
 		}
 		if msg := boundedRunes("rail item id", m.ID, uistate.MaxRailItemIDRunes); msg != "" {
 			return msg
+		}
+		// Required by the params schema, and NOT defaulted: go's zero bool
+		// would turn a request that never said "visible" into a hidden
+		// element, which is a durable write nobody asked for.
+		if m.Visible == nil {
+			return "rail item visible is required"
 		}
 	}
 	// The width is NOT rejected when out of range: it is clamped by the store,

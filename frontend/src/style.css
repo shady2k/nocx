@@ -156,7 +156,11 @@
      corner the rail occupies and has to step around it (nocx-u5zoc). */
   width: var(--activity-bar-width);
   background: var(--color-canvas);
-  border-left: 1px solid var(--color-divider);
+  /* The divider is an INSET shadow, not a border: with border-box the rail's
+     56px is the whole slot, and a 1px border took one of them, so every
+     button in it measured 55×56 (ALX-3238 §5). A shadow paints the same line
+     and spends no layout pixel. */
+  box-shadow: inset 1px 0 var(--color-divider);
   -webkit-user-select: none;
   user-select: none;
 }

@@ -963,6 +963,11 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 				[]byte(`{"sidebar":{"width":240},"activeTab":null,"rail":{"items":[]}}`),
 				// An item without an id names nothing.
 				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":{"items":[{"visible":true}]}}`),
+				// `visible` is REQUIRED and a boolean: absent or null is not
+				// "hidden". A plain bool used to decode both as false and store
+				// an arrangement the request never asked for.
+				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":{"items":[{"id":"files"}]}}`),
+				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":{"items":[{"id":"files","visible":null}]}}`),
 			},
 			// tabs.setPanel's two values are REQUIRED, not defaulted: a missing
 			// `view` decodes as "" and would erase the tab's remembered panel,

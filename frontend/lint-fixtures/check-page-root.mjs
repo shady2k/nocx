@@ -89,40 +89,54 @@ function jsxName(element) {
   return null
 }
 
-/** Does this element render `Page` in its CHILDREN chain — through
- *  fragments and expression containers, but never through an attribute?
- *  The wrapper rule: a surface may compose its own shell around the kit's
- *  skeleton. An attribute-held element does not count — a `<Show
- *  fallback={chrome}>` whose main branch is Page still renders chrome on
- *  the other branch, and a branch around the skeleton is exactly what this
- *  checker exists to refuse. */
+/** Does this element render `Page` as its composition root — through a
+ *  fragment or an expression container, and through a WRAPPER only when that
+ *  wrapper is a shell: exactly one element child, which itself reaches Page.
+ *
+ *  The single-child condition is the rule, not a detail. A surface may put
+ *  its own shell around the skeleton (`<div class="ui-settings"><Page/></div>`
+ *  is how Settings has always been built), but the moment the wrapper has a
+ *  second element child it is drawing chrome BESIDE the page — a header, a
+ *  banner, a toolbar of its own — and that is the defect the checker exists
+ *  to refuse, however deeply the `<Page>` sits inside it. An
+ *  attribute-held element still does not count: a `<Show fallback={chrome}>`
+ *  whose main branch is Page renders chrome on the other branch.
+ */
 function rendersPage(element) {
-  const hasPage = (el) => {
-    for (const child of el.children) {
+  const only = soleElementChild(element)
+  if (only === null) return false
+  if (jsxName(only) === 'Page') return true
+  // A shell around a shell around the page is still the page, one at a time.
+  if (jsxName(only) !== null) return rendersPage(only)
+  return false
+}
+
+/** The element child of one JSX element, or null when there is none or more
+ *  than one. Whitespace text and attribute-held elements do not count. */
+function soleElementChild(element) {
+  const found = []
+  const collect = (children) => {
+    for (const child of children) {
+      if (child.type === 'JSXText') continue
       if (child.type === 'JSXElement') {
-        if (jsxName(child) === 'Page') return true
-        if (hasPage(child)) return true
-      } else if (child.type === 'JSXFragment') {
-        for (const c of child.children) {
-          if (c.type === 'JSXElement') {
-            if (jsxName(c) === 'Page') return true
-            if (hasPage(c)) return true
-          }
-        }
-      } else if (child.type === 'JSXExpressionContainer') {
-        const inner = child.expression
-        if (inner && inner.type === 'JSXElement' && jsxName(inner) === 'Page') return true
-        if (inner && inner.type === 'JSXElement' && hasPage(inner)) return true
-        if (inner && inner.type === 'JSXFragment') {
-          for (const c of inner.children) {
-            if (c.type === 'JSXElement' && jsxName(c) === 'Page') return true
-          }
-        }
+        found.push(child)
+        continue
       }
+      if (child.type === 'JSXFragment') {
+        collect(child.children)
+        continue
+      }
+      if (child.type === 'JSXExpressionContainer') {
+        const inner = child.expression
+        if (inner && inner.type === 'JSXElement') found.push(inner)
+        else if (inner && inner.type === 'JSXFragment') collect(inner.children)
+        continue
+      }
+      found.push(child)
     }
-    return false
   }
-  return hasPage(element)
+  collect(element.children)
+  return found.length === 1 && found[0].type === 'JSXElement' ? found[0] : null
 }
 
 /** A module's import map: local name → resolved file path (or null when the
@@ -241,6 +255,51 @@ function moduleFor(path) {
   return mod
 }
 
+/** The pane base classes: what a tab may extend. `SolidPaneContent` is the
+ *  seam a component surface uses (it owns the host element and the single
+ *  Solid root); `BasePaneContent` is for a tab that owns its own DOM — a
+ *  terminal grid, an editor — and is ALSO where a component surface hides
+ *  when it does the host work itself. */
+const PANE_BASES = new Set(['BasePaneContent', 'SolidPaneContent'])
+
+/** The identifier `mount(target, host, signal)` receives first, or null when
+ *  the method takes no such parameter. */
+function mountTargetName(fn) {
+  const [first] = fn.params ?? []
+  if (!first) return null
+  if (first.type === 'Identifier') return first.name
+  return null
+}
+
+/** The first `render(…)`/`createRoot(…)` call in this body whose subtree
+ *  targets the mount's own target element — i.e. the tab opens its Solid
+ *  root itself rather than through the seam. A render into some other
+ *  element (a notice over a pane the tab already built) is not this: it is
+ *  chrome inside the tab's own DOM, and the tab's root is elsewhere. */
+function opensRenderRootInto(body, targetName) {
+  let found = null
+  const visit = (node) => {
+    if (found || !node || typeof node !== 'object') return
+    if (
+      node.type === 'CallExpression' &&
+      node.callee.type === 'Identifier' &&
+      (node.callee.name === 'render' || node.callee.name === 'createRoot') &&
+      node.arguments.some((arg) => arg.type === 'Identifier' && arg.name === targetName)
+    ) {
+      found = node
+      return
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'parent') continue
+      const child = node[key]
+      if (Array.isArray(child)) child.forEach(visit)
+      else if (child && typeof child === 'object' && typeof child.type === 'string') visit(child)
+    }
+  }
+  visit(body)
+  return found
+}
+
 /**
  * Scan one source text for surfaces that escape the Page skeleton.
  *
@@ -276,6 +335,33 @@ export function scanSource(file, source) {
     if (node.type !== 'ClassDeclaration' || !node.id) return
     const superName = classes.get(node.id.name)
     const isPane = superName === 'SolidPaneContent'
+
+    // THE ENTRY POINT IS THE MOUNT, NOT THE METHOD THAT HAPPENS TO EXIST.
+    // Reading only `renderContent` made the rule opt-in: a tab that renders
+    // its own Solid root inside `mount(target, …)` — extending
+    // `BasePaneContent`, or a class that simply never spells
+    // `renderContent` — was invisible to the checker, so a surface with its
+    // own chrome could pass by not having the method the rule looks for.
+    // Any pane class that opens a render root INTO ITS TARGET is a component
+    // surface mounted outside the seam, whatever it calls afterwards.
+    if (PANE_BASES.has(superName)) {
+      for (const member of node.body.body) {
+        if (member.type !== 'MethodDefinition') continue
+        if (!(member.key.type === 'Identifier' && member.key.name === 'mount')) continue
+        const targetName = mountTargetName(member.value)
+        if (targetName === null) continue
+        const opens = opensRenderRootInto(member.value.body, targetName)
+        if (opens !== null) {
+          violations.push({
+            file,
+            line: opens.loc.start.line,
+            column: opens.loc.start.column + 1,
+            id: node.id.name,
+            reason: 'the tab opens its own render root instead of the SolidPaneContent seam',
+          })
+        }
+      }
+    }
     walk(node.body, (member) => {
       if (member.type !== 'MethodDefinition') return
       if (!(member.key.type === 'Identifier' && member.key.name === 'renderContent')) return
@@ -494,17 +580,54 @@ function firstExportedFunction(mod) {
   return found
 }
 
+/** The kit components that may be a surface's root: the ones that THEMSELVES
+ *  compose `Page`. Resolved by following the import into `frontend/src/ui/`
+ *  and asking the same question of its own composition, so the rule needs no
+ *  hand-kept list: a new kit component that wraps Page is a derivative the
+ *  day it exists, and one that does not wrap it — `StatusCard`, `EmptyState`,
+ *  a button — never becomes a skeleton just because it lives in the kit.
+ *
+ *  Before this, ANY import from `src/ui` passed, so a tab whose whole root was
+ *  a centred `<StatusCard/>` — chrome with no page around it — was reported
+ *  as compliant.
+ */
+const kitSeen = new Set()
+function kitRendersPage(importPath, name) {
+  const key = `${importPath}#${name}`
+  if (kitSeen.has(key)) return false
+  if (!existsSync(importPath)) return false
+  const mod = moduleFor(importPath)
+  if (!mod) return false
+  const decl = mod.declarations.get(name) ?? firstExportedFunction(mod)
+  if (!decl) return false
+  kitSeen.add(key)
+  try {
+    const roots = mountedRootsWith(decl, mod)
+    return roots.length > 0 && roots.every((root) => !root.unresolved && rootFollowsPage(root))
+  } finally {
+    kitSeen.delete(key)
+  }
+}
+
 /** The one question: does this mounted root follow the Page skeleton? */
 function rootFollowsPage(root) {
   const { element, module } = root
   const name = jsxName(element)
   if (name === 'Page') return true
   if (name === null) return false
-  // A kit component the README documents: any default/named import from
-  // src/ui/.
+  // A kit component that composes Page itself (see kitRendersPage) — the
+  // documented derivative, not any import from the kit.
   const importSource = module.imports.get(name)
-  if (importSource && importSource.includes(`${FRONTEND_DIR}/src/ui`)) return true
-  // A surface wrapper that renders Page inside itself.
+  if (
+    importSource &&
+    importSource.includes(`${FRONTEND_DIR}/src/ui`) &&
+    kitRendersPage(importSource, name)
+  ) {
+    return true
+  }
+  // A surface's own shell around the page: exactly one element child, which
+  // reaches Page. The single-child rule is what refuses `<div><header/>…
+  // <Page/></div>` — chrome beside the page.
   if (rendersPage(element)) return true
   // A followed component whose own file declares the name locally — already
   // followed; its returns were checked as roots. Reaching here with a local

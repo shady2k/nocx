@@ -152,9 +152,27 @@ export function defaultRailLayout(catalogue: readonly string[]): RailItem[] {
   return catalogue.map((id) => ({ id, visible: true as const }))
 }
 
-/** Has the person arranged anything? The Reset action is offered only when
- *  the answer is yes, so this is the one predicate that decides whether a
- *  stored arrangement is worth keeping at all. */
-export function isCustomRailLayout(stored: readonly RailItem[]): boolean {
-  return stored.length > 0
+/** Has the person arranged anything?
+ *
+ *  The stored list is ALWAYS the whole catalogue — an element the person never
+ *  touched arrives by being appended, and `resolveRailLayout` hands every
+ *  surface a full list — so "non-empty" answers a different question and
+ *  answers it "yes" on a brand-new profile. The question is whether the list
+ *  DIFFERS from the untouched default, and it is what decides whether Reset is
+ *  offered at all: a Reset that resets nothing is a button that lies about the
+ *  state it reports. */
+export function isCustomRailLayout(
+  stored: readonly RailItem[],
+  catalogue: readonly string[],
+): boolean {
+  // An empty document is the untouched default, not an arrangement that
+  // happens to hide everything — `resolveRailLayout` is what turns it into the
+  // full list, and every surface is handed a resolved one.
+  if (stored.length === 0) return false
+  const base = defaultRailLayout(catalogue)
+  if (stored.length !== base.length) return true
+  return stored.some((entry, index) => {
+    const plain = base[index]
+    return entry.id !== plain.id || entry.visible !== plain.visible
+  })
 }

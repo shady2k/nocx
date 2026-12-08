@@ -3496,11 +3496,22 @@ export class PaneManager {
    *  The panel is not SSH-only. An active LOCAL terminal names its own
    *  session, the backend routes it through the local helper, and "which
    *  host" is answered by machine-name.ts — the session carries no host
-   *  field, and inventing one would be the machine lying about itself. A
-   *  tab with no origin at all (Settings, API) does NOT dead-end the panel:
-   *  the window still has a local machine it can serve, so the newest local
-   *  terminal answers. An SSH origin stays an SSH answer — a refusal never
-   *  becomes a local one, and an already-open panel keeps its own host. */
+   *  field, and inventing one would be the machine lying about itself.
+   *
+   *  AN SSH TAB IS NEVER ANSWERED BY A LOCAL ONE. An SSH session reports
+   *  `kind: 'ssh'` the moment it exists and its host only once the
+   *  connection describes itself, so a click during the handshake used to
+   *  fall through to this window's local machine: the person waiting for
+   *  their server got «This machine». The answer here is `null` — there is
+   *  no host to speak for yet — and the caller says so instead of showing a
+   *  different machine.
+   *
+   *  A tab with no origin at all (Settings, API, a viewer) does NOT
+   *  dead-end the panel: the window still has a local machine it can serve,
+   *  so the newest local terminal answers — and `PaneManager.newPane()` is
+   *  how a window with no local terminal gets one, because the coordinator
+   *  routes a local panel by SESSION (serverpanel.bootstrap names one), so a
+   *  panel with no session behind it is a request the backend refuses. */
   serverPanelTarget(): {
     sessionId: string
     machine: string
@@ -3529,7 +3540,10 @@ export class PaneManager {
           kind: 'local',
         }
       }
-      if (origin.kind === 'ssh' && origin.host) {
+      if (origin.kind === 'ssh') {
+        // Mid-handshake: the session exists, the host does not yet. That is
+        // an SSH answer with nothing to say — never the local machine.
+        if (!origin.host) return null
         const siblings = this.panes.filter((candidate) => {
           const other = candidate.content.activeOrigin?.()
           return other?.kind === 'ssh' && other.host === origin.host
@@ -3648,6 +3662,14 @@ export class PaneManager {
    *  Null when no tab is active yet. */
   activeSurfaceType(): SurfaceType | null {
     return this.activePane?.descriptor.surfaceType ?? null
+  }
+
+  /** Which module of the server panel the ACTIVE tab is, or null for any
+   *  other tab. The rail marks the launcher of the module that is in front,
+   *  and this is the one place that fact is read: the tab strip already knows
+   *  it per tab, and the rail must not derive it a second way. */
+  activeServerPanelModule(): string | null {
+    return this.activePane?.content.activeModuleId?.() ?? null
   }
 
   /**

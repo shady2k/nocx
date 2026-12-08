@@ -97,6 +97,11 @@ export function RailArranger(props: RailArrangerProps) {
   const kindLabel = (kind: RailCatalogEntry['kind']): string =>
     kind === 'panel' ? t('rail.itemKind.panel', 'Side panel') : t('rail.itemKind.module', 'Tab')
 
+  /** The catalogue's ids, in catalogue order — the untouched default, and
+   *  what "arranged" is measured against. */
+  const catalogueIds = (): string[] => props.catalogue.map((item) => item.id)
+  const isArranged = (): boolean => isCustomRailLayout(props.layout, catalogueIds())
+
   const openCustomize = (): void => {
     props.onCloseMenu()
     setDraft(copyRail(props.layout))
@@ -126,7 +131,7 @@ export function RailArranger(props: RailArrangerProps) {
           onSelect: openCustomize,
         },
       ]
-      if (isCustomRailLayout(props.layout)) {
+      if (isArranged()) {
         items.push({
           id: 'reset',
           label: t('rail.context.reset', 'Reset to default'),
@@ -174,7 +179,7 @@ export function RailArranger(props: RailArrangerProps) {
         icon: SettingsIcon,
         onSelect: openCustomize,
       },
-      ...(isCustomRailLayout(props.layout)
+      ...(isArranged()
         ? [
             {
               id: 'reset' as const,
@@ -218,14 +223,7 @@ export function RailArranger(props: RailArrangerProps) {
     setDraft((current) => moveRailItemTo(current, from, index))
   }
 
-  const defaultDraft = (): boolean => {
-    const base = defaultRailLayout(props.catalogue.map((item) => item.id))
-    const current = draft()
-    return (
-      base.length === current.length &&
-      base.every((item, i) => item.id === current[i].id && item.visible === current[i].visible)
-    )
-  }
+  const defaultDraft = (): boolean => !isCustomRailLayout(draft(), catalogueIds())
 
   const commit = (): void => {
     props.onLayoutChange(draft())

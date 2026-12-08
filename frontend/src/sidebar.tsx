@@ -177,6 +177,10 @@ export interface SidebarRailArrangement {
   ) => { readonly title: () => string; readonly icon: Component } | undefined
   /** Activate a module launcher: open its tab for the current host. */
   readonly onOpenModule: (id: string) => void
+  /** The module whose tab is in front, or null. A module launcher wears the
+   *  same selected state its side-panel neighbours do — a click that opened
+   *  the module must not leave the rail saying nothing is open. */
+  readonly activeModuleId: () => string | null
   /** A right-click on the bar: on an element button (id) or on the empty
    *  zone (null). The gesture's coordinates and anchor travel so the menu
    *  can open where the pointer was. */
@@ -699,6 +703,8 @@ function SidebarSolid(props: SidebarSolidProps) {
                       {(module) => (
                         <IconButton
                           size="lg"
+                          selected={props.rail?.activeModuleId() === id}
+                          railIndicator={false}
                           data-server-module={id}
                           data-rail-item={id}
                           title={module().title()}

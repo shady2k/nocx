@@ -629,6 +629,10 @@ function main(): void {
   // dialog. The surfaces themselves (RailArranger) draw from these; neither
   // keeps a copy of the arrangement.
   const [railMenu, setRailMenu] = createSignal<RailMenuRequest | null>(null)
+  /** The module whose tab is in front, for the rail's selected launcher. A
+   *  signal because the bar is built once per connection and has to follow
+   *  the tab strip without being rebuilt. */
+  const [activeModule, setActiveModule] = createSignal<string | null>(null)
   const [railDialogOpen, setRailDialogOpen] = createSignal(false)
   const [displayRevision, setDisplayRevision] = createSignal(0)
   const notifyDisplayChange = () => setDisplayRevision((revision) => revision + 1)
@@ -856,7 +860,12 @@ function main(): void {
   // comes to the front, before its shell starts (ADR-x7cvh8e1; codex P2
   // round 2 — a tab that is still connecting is already the tab the person
   // is in).
-  tm.onActiveTabChange = () => applyActiveTabPanel()
+  tm.onActiveTabChange = () => {
+    applyActiveTabPanel()
+    // The rail's launcher follows the tab strip: a module tab in front marks
+    // its button, and any other tab clears it.
+    setActiveModule(tm.activeServerPanelModule())
+  }
   let inspectionPane = tm.activeTerminalContent()
   tm.onActivePaneChange = () => {
     const activePane = tm.activeTerminalContent()
@@ -867,8 +876,22 @@ function main(): void {
       setPortsIsLocal(tm.activeTerminalContent()?.sshOptions() === null)
       setPortsUnavailable(tm.portsUnavailableReason())
       setActiveOrigin(tm.activeOrigin())
+      setActiveModule(tm.activeServerPanelModule())
     })
     rescopeFiles()
+    // A module asked for from a tab that spoke for no session, in a window
+    // that had no local terminal: this is the pane reporting the session the
+    // panel is routed by, so the ask is answered now (outside this callback,
+    // because opening a pane from inside a pane change is the re-entrancy
+    // that makes a tab appear twice).
+    if (pendingModule !== null) {
+      const ready = tm.serverPanelTarget()
+      if (ready !== null) {
+        const wanted = pendingModule
+        pendingModule = null
+        queueMicrotask(() => openServerModuleFor(wanted, ready))
+      }
+    }
   }
   // ── Files panel (fm-w10) and its viewer (fm-w7) ──────────────────────
   // The panel's backend surface, wrapped so the composition root owns the
@@ -1784,6 +1807,7 @@ function main(): void {
           return module ? { title: module.title, icon: module.icon } : undefined
         },
         onOpenModule: openServerModule,
+        activeModuleId: () => activeModule(),
         onContext: (event, id) => {
           setRailMenu({
             x: event.clientX,
@@ -1807,24 +1831,53 @@ function main(): void {
     )
   }
 
+  /** A module asked for from a tab that speaks for no session and a window
+   *  that has no local terminal: the panel is opened the moment that
+   *  terminal reports its session. One at a time — a second click replaces
+   *  the ask rather than opening two.
+   *
+   *  Why a terminal at all: `serverpanel.bootstrap` takes a SESSION, and the
+   *  coordinator resolves the host and the helper connection from it. A
+   *  session-less bootstrap would be a protocol change this card does not
+   *  make, so the app does what the person would have had to do — opens a
+   *  local terminal — and opens the module behind it. */
+  let pendingModule: string | null = null
+
   /** Open a server module's tab for the host the current state answers
-   *  (nocx-y5jx1). serverPanelTarget already carries the local fallback —
-   *  an active local terminal, then the newest local one when no terminal
-   *  is in front. A window with NO terminal at all has no session the
-   *  backend could route, so the answer is a warning, not a silent
-   *  nothing and not a call that cannot route. */
+   *  (nocx-y5jx1). `serverPanelTarget` answers with an active terminal's own
+   *  session, then the newest local one for a tab that speaks for no session.
+   *
+   *  Null has two different meanings and the person hears which: an SSH
+   *  session that has not reported its host yet is «wait a moment» (and must
+   *  never become this machine), and a window with no local terminal at all
+   *  gets one, because that is what the panel is routed by. */
   const openServerModule = (moduleId: string): void => {
     const target = tm.serverPanelTarget()
     if (!target) {
-      showToast({
-        level: 'warning',
-        message: t(
-          'rail.server.noHost.toast',
-          'Open a terminal — on this machine or over SSH — to see its services.',
-        ),
-      })
+      if (tm.activeOrigin()?.kind === 'ssh') {
+        showToast({
+          level: 'info',
+          message: t(
+            'rail.server.connecting.toast',
+            'The connection has not reported its host yet — the panel opens for it as soon as it does.',
+          ),
+        })
+        return
+      }
+      // No local terminal in this window: the app opens one (its ordinary
+      // New tab) and comes back here when that pane has a session.
+      pendingModule = moduleId
+      tm.newPane()
       return
     }
+    pendingModule = null
+    openServerModuleFor(moduleId, target)
+  }
+
+  const openServerModuleFor = (
+    moduleId: string,
+    target: NonNullable<ReturnType<typeof tm.serverPanelTarget>>,
+  ): void => {
     const moduleTitle = serverModuleById(moduleId)?.title() ?? moduleId
     const ordinal = target.ordinal > 0 ? ` (${target.ordinal})` : ''
     tm.openPane(

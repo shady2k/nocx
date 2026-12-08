@@ -68,6 +68,11 @@ export class ServerPanelContent extends SolidPaneContent {
     super()
   }
 
+  /** The module this tab IS, for the rail's selected state. */
+  activeModuleId(): string | null {
+    return this.moduleId
+  }
+
   renderContent(root: HTMLElement): () => void {
     return render(() => {
       const [result] = createResource(() => this.bootstrap().catch(() => null))
@@ -75,8 +80,30 @@ export class ServerPanelContent extends SolidPaneContent {
       // Three refusal shapes and one failure shape, each with its own
       // sentence: the wire's reason when it gave one, the generic sentence
       // when the bootstrap itself failed, and a frame when it did not.
+      //
+      // EVERY SENTENCE NAMES THE MODULE FROM THE CATALOGUE, never one of them
+      // (ALX-3238 §3). This surface serves whatever the catalogue lists, so a
+      // hard-coded «services» here is a lie the first time Docker or Logs
+      // appears — and the card's whole point is that they appear by adding a
+      // row. The reason codes stay the wire's; only the words are ours.
       const failed = () => result() === null
       const reason = () => result()?.reason
+      const opening = () => t('serverPanel.opening', 'Opening {module}…', { module: title() })
+      const notInstalledTitle = () =>
+        t('serverPanel.notInstalled', 'The panel runtime is not on this host')
+      const notInstalledBody = () =>
+        t(
+          'serverPanel.installHint',
+          '{module} needs its panel runtime on this host. The install is offered from the helper — not from this tab.',
+          { module: title() },
+        )
+      const toolMissingTitle = () =>
+        t('serverPanel.toolMissing', '{module} cannot read this host', { module: title() })
+      const toolMissingBody = () =>
+        t(
+          'serverPanel.toolMissingHint',
+          'This host has no service manager the panel can read, so there is nothing to show yet.',
+        )
       const backAction = (
         <Button variant="ghost" size="sm" onClick={this.returnToTerminal}>
           {t('serverPanel.terminal', 'Terminal')}
@@ -116,32 +143,36 @@ export class ServerPanelContent extends SolidPaneContent {
                           tone={failed() ? 'danger' : 'warning'}
                           title={
                             failed()
-                              ? t('serverPanel.openFailed', 'Could not open the server panel')
+                              ? t('serverPanel.openFailed', 'Could not open the panel')
                               : reason() === 'tool missing'
-                                ? t(
-                                    'serverPanel.toolMissing',
-                                    'Service manager unavailable on this host',
-                                  )
+                                ? toolMissingTitle()
                                 : t(
                                     'helper.connection',
                                     'The nocx helper is unavailable for this connection.',
                                   )
                           }
-                          description={t(
-                            'serverPanel.unavailableHint',
-                            'Nothing is broken in this tab — the panel needs its helper on the host before it can open.',
-                          )}
+                          description={
+                            reason() === 'tool missing'
+                              ? toolMissingBody()
+                              : t(
+                                  'serverPanel.unavailableHint',
+                                  'Nothing is broken in this tab — the panel needs its helper on the host before it can open.',
+                                )
+                          }
                           action={backAction}
                         />
                       }
                     >
+                      {/* The honest action is the only one the contract
+                          offers: back to the terminal. This tab does not
+                          install anything — ALX-3251 owns the install offer
+                          and it arrives from the helper, so the sentence
+                          says where it comes from instead of promising a
+                          button that is not here. */}
                       <EmptyState
                         icon={<ServerIcon />}
-                        title={t('serverPanel.notInstalled', 'davish not installed')}
-                        description={t(
-                          'serverPanel.installHint',
-                          'The services panel needs davish on this host. Installing it is offered from here when the host has the helper.',
-                        )}
+                        title={notInstalledTitle()}
+                        description={notInstalledBody()}
                         action={backAction}
                       />
                     </Show>
@@ -161,10 +192,7 @@ export class ServerPanelContent extends SolidPaneContent {
             </Show>
             <Show when={result.loading}>
               <div class="server-panel__state" data-server-state="opening">
-                <EmptyState
-                  icon={<Spinner label={t('serverPanel.opening', 'Opening the services panel…')} />}
-                  title={t('serverPanel.opening', 'Opening the services panel…')}
-                />
+                <EmptyState icon={<Spinner label={opening()} />} title={opening()} />
               </div>
             </Show>
           </div>

@@ -290,7 +290,8 @@ if ! node "${fixture_dir}/check-page-root.mjs" \
   exit 1
 fi
 
-for fixture in fail-custom-header fail-import-without-render fail-branch-around-page fail-tab-bypasses-seam; do
+for fixture in fail-custom-header fail-import-without-render fail-branch-around-page \
+    fail-tab-bypasses-seam fail-kit-root-not-page fail-chrome-around-page; do
   if node "${fixture_dir}/check-page-root.mjs" \
       "${fixture_dir}/page-root-fixture/${fixture}.tsx" >/dev/null 2>&1; then
     echo "PAGE-ROOT GATE FAILED — fixture '${fixture}' did not fire"

@@ -2439,17 +2439,19 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'rail.dialog.allHidden': 'Сейчас на панели ничего нет. Верните элемент, чтобы он появился снова.',
   'rail.itemKind.panel': 'Боковая панель',
   'rail.itemKind.module': 'Вкладка',
-  'rail.server.noHost.toast':
-    'Откройте терминал — на этом компьютере или по SSH — чтобы увидеть его службы.',
+  'rail.server.connecting.toast':
+    'Соединение ещё не сообщило хост — панель откроется для него, как только сообщит.',
   'rail.server.saveFailed':
     'Не удалось сохранить раскладку панели — после перезапуска она не восстановится',
   'serverPanel.terminal': 'Терминал',
-  'serverPanel.notInstalled': 'davish не установлен',
-  'serverPanel.toolMissing': 'Менеджер служб на этом хосте недоступен',
-  'serverPanel.openFailed': 'Не удалось открыть панель сервера',
-  'serverPanel.opening': 'Открываем панель служб…',
+  'serverPanel.notInstalled': 'Панельного рантайма на этом хосте нет',
+  'serverPanel.toolMissing': '{module}: этот хост не читается',
+  'serverPanel.toolMissingHint':
+    'На этом хосте нет менеджера служб, который читает панель, поэтому пока нечего показать.',
+  'serverPanel.openFailed': 'Не удалось открыть панель',
+  'serverPanel.opening': 'Открываем: {module}…',
   'serverPanel.installHint':
-    'Панели служб нужен davish на этом хосте. Предложение установки появится здесь, когда на хосте есть хелпер.',
+    '{module}: на этом хосте нет панельного рантайма. Установку предлагает хелпер, а не эта вкладка.',
   'serverPanel.unavailableHint':
     'В этой вкладке ничего не сломано — панели нужен хелпер на хосте, прежде чем она откроется.',
   'rail.server.module.services.title': 'Службы',

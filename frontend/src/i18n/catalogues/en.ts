@@ -2112,16 +2112,18 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'rail.dialog.allHidden': 'Nothing is on the rail right now. Show an element to bring it back.',
   'rail.itemKind.panel': 'Side panel',
   'rail.itemKind.module': 'Tab',
-  'rail.server.noHost.toast':
-    'Open a terminal — on this machine or over SSH — to see its services.',
+  'rail.server.connecting.toast':
+    'The connection has not reported its host yet — the panel opens for it as soon as it does.',
   'rail.server.saveFailed': 'Could not save the rail arrangement — it will not survive a restart',
   'serverPanel.terminal': 'Terminal',
-  'serverPanel.notInstalled': 'davish not installed',
-  'serverPanel.toolMissing': 'Service manager unavailable on this host',
-  'serverPanel.openFailed': 'Could not open the server panel',
-  'serverPanel.opening': 'Opening the services panel…',
+  'serverPanel.notInstalled': 'The panel runtime is not on this host',
+  'serverPanel.toolMissing': '{module} cannot read this host',
+  'serverPanel.toolMissingHint':
+    'This host has no service manager the panel can read, so there is nothing to show yet.',
+  'serverPanel.openFailed': 'Could not open the panel',
+  'serverPanel.opening': 'Opening {module}…',
   'serverPanel.installHint':
-    'The services panel needs davish on this host. Installing it is offered from here when the host has the helper.',
+    '{module} needs its panel runtime on this host. The install is offered from the helper — not from this tab.',
   'serverPanel.unavailableHint':
     'Nothing is broken in this tab — the panel needs its helper on the host before it can open.',
   'rail.server.module.services.title': 'Services',

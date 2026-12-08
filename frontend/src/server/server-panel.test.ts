@@ -92,9 +92,11 @@ describe('server panel frame', () => {
   })
 
   it.each([
-    ['davish not installed', 'davish not installed'],
+    // The sentence names the MODULE from the catalogue, never one of them
+    // (ALX-3238 §3): the same surface serves Docker and Logs by adding a row.
+    ['davish not installed', 'Services needs its panel runtime on this host'],
     ['helper required', 'The nocx helper is unavailable for this connection.'],
-    ['tool missing', 'Service manager unavailable on this host'],
+    ['tool missing', 'Services cannot read this host'],
   ])('says what is missing when the answer is %s', async (reason, sentence) => {
     const root = showPanel(() =>
       Promise.resolve({ sandbox: SANDBOX, reason: reason as ServerpanelBootstrap['reason'] }),
@@ -108,7 +110,7 @@ describe('server panel frame', () => {
   it('says the panel could not be opened when the bootstrap itself fails', async () => {
     const root = showPanel(() => Promise.reject(new Error('the helper went away')))
 
-    await vi.waitFor(() => expect(root.textContent).toContain('Could not open the server panel'))
+    await vi.waitFor(() => expect(root.textContent).toContain('Could not open the panel'))
 
     expect(frameOf(root)).toBeNull()
   })

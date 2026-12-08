@@ -154,8 +154,20 @@ describe('defaultRailLayout', () => {
 })
 
 describe('isCustomRailLayout', () => {
-  it('the untouched document is not an arrangement', () => {
-    expect(isCustomRailLayout([])).toBe(false)
-    expect(isCustomRailLayout(items(['services', false]))).toBe(true)
+  it('an empty document and the untouched default are not arrangements', () => {
+    expect(isCustomRailLayout([], CATALOGUE)).toBe(false)
+    // The resolved list a surface is handed on a fresh profile: the whole
+    // catalogue, all visible. Non-empty, and NOT arranged.
+    expect(isCustomRailLayout(defaultRailLayout(CATALOGUE), CATALOGUE)).toBe(false)
+  })
+
+  it('a hidden element, a reorder or a missing element IS an arrangement', () => {
+    expect(isCustomRailLayout(items(['files', false], ['ports', true]), ['files', 'ports'])).toBe(
+      true,
+    )
+    expect(isCustomRailLayout(items(['ports', true], ['files', true]), ['files', 'ports'])).toBe(
+      true,
+    )
+    expect(isCustomRailLayout(items(['files', true]), ['files', 'ports'])).toBe(true)
   })
 })

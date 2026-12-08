@@ -11,14 +11,18 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/shady2k/nocx/internal/serverpanel"
 )
@@ -54,12 +58,16 @@ func (c *fakeChild) Wait() error {
 }
 
 type spawner struct {
-	mu       sync.Mutex
-	argv     [][]string
-	envs     [][]string
-	lines    []string
-	children []*fakeChild
-	delay    bool
+	mu         sync.Mutex
+	argv       [][]string
+	envs       [][]string
+	lines      []string
+	children   []*fakeChild
+	delay      bool
+	sockets    []net.Conn
+	readers    []*json.Decoder
+	socketMode os.FileMode
+	dirMode    os.FileMode
 }
 
 func (s *spawner) spawn(_ context.Context, argv []string, env []string) (serverpanel.Process, error) {
@@ -75,6 +83,38 @@ func (s *spawner) spawn(_ context.Context, argv []string, env []string) (serverp
 		s.children = append(s.children, child)
 		return child, nil
 	}
+	socket := strings.TrimPrefix(env[0], "DAVISH_PANEL_SOCKET=")
+	token := strings.TrimPrefix(env[1], "DAVISH_PANEL_TOKEN=")
+	socketInfo, err := os.Stat(socket)
+	if err != nil {
+		return nil, err
+	}
+	dirInfo, err := os.Stat(strings.TrimSuffix(socket, "/bridge.sock"))
+	if err != nil {
+		return nil, err
+	}
+	s.socketMode, s.dirMode = socketInfo.Mode().Perm(), dirInfo.Mode().Perm()
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(conn)
+	var reply map[string]any
+	err = json.NewEncoder(conn).Encode(map[string]any{"op": "hello", "version": "davish-panel-v3", "token": token})
+	if err == nil {
+		err = dec.Decode(&reply)
+	}
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	if reply["op"] != "hello" || reply["version"] != "davish-panel-v3" || len(reply) != 2 {
+		_ = conn.Close()
+		return nil, fmt.Errorf("unexpected bridge handshake %v", reply)
+	}
+	s.sockets = append(s.sockets, conn)
+	s.readers = append(s.readers, dec)
+
 	line := "http://127.0.0.1:45678/boot\n"
 	if len(s.lines) > 0 {
 		line = s.lines[0]
@@ -84,23 +124,17 @@ func (s *spawner) spawn(_ context.Context, argv []string, env []string) (serverp
 	go func() {
 		_, _ = pw.Write([]byte(line))
 	}()
-	child := &fakeChild{stdout: pr, killed: make(chan struct{}), closeFn: func() { _ = pw.Close() }}
+	child := &fakeChild{stdout: pr, killed: make(chan struct{}), closeFn: func() { _ = pw.Close(); _ = conn.Close() }}
 	s.children = append(s.children, child)
 	return child, nil
 }
 
 type fakeBridge struct {
-	mu     sync.Mutex
-	argvs  [][]string
 	answer serverpanel.BridgeAnswer
-	err    error
 }
 
-func (b *fakeBridge) Run(_ context.Context, cmd serverpanel.BridgeCommand) (serverpanel.BridgeAnswer, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.argvs = append(b.argvs, cmd.Argv)
-	return b.answer, b.err
+func (b *fakeBridge) ListUnits(_ context.Context, _ serverpanel.ListFormat) serverpanel.BridgeAnswer {
+	return b.answer
 }
 
 func launcher(t *testing.T, sp *spawner, br serverpanel.Bridge) *serverpanel.Source {
@@ -171,30 +205,8 @@ func TestTheFramesDirectoryAndSocketArePrivate(t *testing.T) {
 		t.Fatalf("bootstrap: %v", err)
 	}
 
-	var socketPath string
-	for _, entry := range sp.envs[0] {
-		if strings.HasPrefix(entry, "DAVISH_PANEL_SOCKET=") {
-			socketPath = strings.TrimPrefix(entry, "DAVISH_PANEL_SOCKET=")
-		}
-	}
-	if socketPath == "" {
-		t.Fatal("the child was given no socket path")
-	}
-	info, err := os.Stat(socketPath)
-	if err != nil {
-		t.Fatalf("the socket the child was told about does not exist: %v", err)
-	}
-	// 0600 before the child starts: a child that could create the socket would
-	// own its mode too.
-	if mode := info.Mode().Perm(); mode != 0o600 {
-		t.Fatalf("the socket's mode is %o, want 600", mode)
-	}
-	dir, err := os.Stat(strings.TrimSuffix(socketPath, "/bridge.sock"))
-	if err != nil {
-		t.Fatalf("the frame's directory: %v", err)
-	}
-	if mode := dir.Mode().Perm(); mode != 0o700 {
-		t.Fatalf("the frame directory's mode is %o, want 700", mode)
+	if sp.socketMode != 0o600 || sp.dirMode != 0o700 {
+		t.Fatalf("modes before authentication = %o / %o, want 0600 / 0700", sp.socketMode, sp.dirMode)
 	}
 }
 
@@ -258,106 +270,49 @@ func TestClosingTheLauncherEndsItsChildren(t *testing.T) {
 	}
 }
 
-func TestTheBridgeSpeaksHelloThenTheFixedCommand(t *testing.T) {
+func TestBridgeOverTheWireConformsToContract(t *testing.T) {
 	t.Parallel()
-	sp := &spawner{}
-	br := &fakeBridge{answer: serverpanel.BridgeAnswer{Exit: 0, Stdout: `[{"unit":"sshd.service"}]`}}
-	src := launcher(t, sp, br)
-	if _, _, err := bootstrap(t, src, "session-1", "services", "conn-1"); err != nil {
-		t.Fatalf("bootstrap: %v", err)
-	}
-
-	// The child's own side of the contract: connect to the socket the launcher
-	// named, say hello with the token it was given, then ask for the listing.
-	var socketPath, token string
-	for _, entry := range sp.envs[0] {
-		if strings.HasPrefix(entry, "DAVISH_PANEL_SOCKET=") {
-			socketPath = strings.TrimPrefix(entry, "DAVISH_PANEL_SOCKET=")
-		}
-		if strings.HasPrefix(entry, "DAVISH_PANEL_TOKEN=") {
-			token = strings.TrimPrefix(entry, "DAVISH_PANEL_TOKEN=")
-		}
-	}
-	if len(token) != 64 {
-		t.Fatalf("the launch token is %d characters, want 64 hex characters", len(token))
-	}
-
-	conn, err := net.Dial("unix", socketPath)
-	if err != nil {
-		t.Fatalf("dial the bridge: %v", err)
-	}
-	defer func() { _ = conn.Close() }()
-	enc := json.NewEncoder(conn)
-	dec := json.NewDecoder(conn)
-
-	if err := enc.Encode(map[string]any{"op": "hello", "version": 2, "token": token}); err != nil {
-		t.Fatalf("send hello: %v", err)
-	}
-	var helloReply struct {
-		Op      string `json:"op"`
-		Version int    `json:"version"`
-	}
-	if err := dec.Decode(&helloReply); err != nil {
-		t.Fatalf("read hello reply: %v", err)
-	}
-	if helloReply.Op != "hello" || helloReply.Version != 2 {
-		t.Fatalf("the bridge answered %+v, want hello v2", helloReply)
-	}
-
-	if err := enc.Encode(map[string]any{"op": "services.list", "format": "json"}); err != nil {
-		t.Fatalf("send list: %v", err)
-	}
-	type listWire struct {
-		Op     string `json:"op"`
-		Status string `json:"status"`
-		Exit   int    `json:"exit"`
-		Stdout string `json:"stdout"`
-	}
-	var wire listWire
-	if err := dec.Decode(&wire); err != nil {
-		t.Fatalf("read list reply: %v", err)
-	}
-	if wire.Op != "services.list" || wire.Status != "ok" {
-		t.Fatalf("the bridge answered %+v", wire)
-	}
-	reply := serverpanel.BridgeAnswer{Exit: wire.Exit, Stdout: wire.Stdout}
-	if reply.Exit != 0 || !strings.Contains(reply.Stdout, "sshd.service") {
-		t.Fatalf("the reply lost the command's answer: %v", wire)
-	}
-	if len(br.argvs) != 1 {
-		t.Fatalf("commands run = %d, want 1", len(br.argvs))
-	}
-	want := []string{"systemctl", "list-units", "--type=service", "--all", "--no-pager", "--output=json"}
-	if strings.Join(br.argvs[0], " ") != strings.Join(want, " ") {
-		t.Fatalf("the bridge ran %v, want the contract's fixed command %v", br.argvs[0], want)
-	}
-}
-
-func TestTheBridgeRefusesAWrongToken(t *testing.T) {
-	t.Parallel()
-	sp := &spawner{}
-	src := launcher(t, sp, &fakeBridge{})
-	if _, _, err := bootstrap(t, src, "session-1", "services", "conn-1"); err != nil {
-		t.Fatalf("bootstrap: %v", err)
-	}
-	var socketPath string
-	for _, entry := range sp.envs[0] {
-		if strings.HasPrefix(entry, "DAVISH_PANEL_SOCKET=") {
-			socketPath = strings.TrimPrefix(entry, "DAVISH_PANEL_SOCKET=")
-		}
-	}
-	conn, err := net.Dial("unix", socketPath)
-	if err != nil {
-		t.Fatalf("dial the bridge: %v", err)
-	}
-	defer func() { _ = conn.Close() }()
-	bad := strings.Repeat("0", 64)
-	if err := json.NewEncoder(conn).Encode(map[string]any{"op": "hello", "version": 2, "token": bad}); err != nil {
-		t.Fatalf("send hello: %v", err)
-	}
-	var reply map[string]any
-	if err := json.NewDecoder(conn).Decode(&reply); err == nil {
-		t.Fatalf("a wrong token was answered: %v", reply)
+	for _, tc := range []struct {
+		name   string
+		answer serverpanel.BridgeAnswer
+		want   map[string]any
+	}{
+		{
+			"result",
+			serverpanel.BridgeAnswer{Exit: 1, Stdout: "raw output", Stderr: "raw error"},
+			map[string]any{"op": "systemd.list-units", "exit": float64(1), "stdout": "raw output", "stderr": "raw error"},
+		},
+		{
+			"truncated",
+			serverpanel.BridgeAnswer{Stdout: strings.Repeat("\x00", 1<<19)},
+			map[string]any{"op": "systemd.list-units", "error": "truncated"},
+		},
+		{
+			"disconnected",
+			serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected},
+			map[string]any{"op": "systemd.list-units", "error": "disconnected"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp := &spawner{}
+			src := launcher(t, sp, &fakeBridge{answer: tc.answer})
+			url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
+			if err != nil || url == "" || reason != "" {
+				t.Fatalf("bootstrap = (%q, %q, %v)", url, reason, err)
+			}
+			enc := json.NewEncoder(sp.sockets[0])
+			if err := enc.Encode(map[string]any{"op": "systemd.list-units", "format": "json"}); err != nil {
+				t.Fatal(err)
+			}
+			var result map[string]any
+			if err := sp.readers[0].Decode(&result); err != nil {
+				t.Fatal(err)
+			}
+			validateBridgeFrame(t, result)
+			if !reflect.DeepEqual(result, tc.want) {
+				t.Fatalf("got %v, want %v", result, tc.want)
+			}
+		})
 	}
 }
 
@@ -398,19 +353,16 @@ func TestABuildWithNoDavishSaysSo(t *testing.T) {
 	}
 }
 
-var _ = errors.New
-
 // handshakeSpawner is a davish that speaks the REAL order: it connects to the
-// socket, sends `hello` v2 with the token it was handed, waits for the answer,
+// socket, sends `hello` v3 with the token it was handed, waits for the answer,
 // and only then prints its bootstrap URL.
 //
-// This is the order `shady2k/davish@feat/extensibility-runner-seam` implements,
+// This is the order `shady2k/davish@feat/panel-transport` implements,
 // and it is why the launcher may not read stdout first: a child that is waiting
 // for a handshake nobody answers never prints anything, so the frame would time
 // out and the panel would say `davish not installed` on a machine that has it.
 type handshakeSpawner struct {
-	mode    string // "" = the real hello; "unknown-member"; "huge-frame"
-	printed chan struct{}
+	mode string // "" = the real hello; "unknown-member"; "huge-frame"
 }
 
 func (s *handshakeSpawner) spawn(_ context.Context, _ []string, env []string) (serverpanel.Process, error) {
@@ -432,12 +384,21 @@ func (s *handshakeSpawner) spawn(_ context.Context, _ []string, env []string) (s
 			return
 		}
 		defer func() { _ = conn.Close() }()
-		hello := `{"op":"hello","version":2,"token":"` + token + `"}` + "\n"
+		hello := `{"op":"hello","version":"davish-panel-v3","token":"` + token + `"}` + "\n"
 		switch s.mode {
+		case "v2":
+			hello = `{"op":"hello","version":2,"token":"` + token + `"}` + "\n"
+		case "early-foreign-url":
+			hello = strings.Replace(hello, "davish-panel-v3", "davish-panel-v4", 1)
+			_, _ = pw.Write([]byte("http://127.0.0.1:45678/boot\n"))
+		case "foreign-version":
+			hello = strings.Replace(hello, "davish-panel-v3", "davish-panel-v4", 1)
+		case "wrong-token":
+			hello = strings.Replace(hello, token, strings.Repeat("0", 64), 1)
 		case "unknown-member":
-			hello = `{"op":"hello","version":2,"token":"` + token + `","extra":1}` + "\n"
+			hello = `{"op":"hello","version":"davish-panel-v3","token":"` + token + `","extra":1}` + "\n"
 		case "huge-frame":
-			hello = `{"op":"hello","version":2,"token":"` + token + `","pad":"` +
+			hello = `{"op":"hello","version":"davish-panel-v3","token":"` + token + `","pad":"` +
 				strings.Repeat("x", 3<<20) + `"}` + "\n"
 		}
 		if _, writeErr := conn.Write([]byte(hello)); writeErr != nil {
@@ -453,15 +414,14 @@ func (s *handshakeSpawner) spawn(_ context.Context, _ []string, env []string) (s
 			return
 		}
 		_, _ = pw.Write([]byte("http://127.0.0.1:45678/boot\n"))
-		close(s.printed)
-		select {}
+		<-child.killed
 	}()
 	return child, nil
 }
 
 func TestTheChildHandshakesBeforeItPrintsItsURL(t *testing.T) {
 	t.Parallel()
-	sp := &handshakeSpawner{printed: make(chan struct{})}
+	sp := &handshakeSpawner{}
 	src, err := serverpanel.New(serverpanel.Config{
 		Binary:    "/usr/bin/davish",
 		Origin:    "wails://localhost",
@@ -482,9 +442,32 @@ func TestTheChildHandshakesBeforeItPrintsItsURL(t *testing.T) {
 	}
 }
 
+func TestTheLauncherRejectsV2BeforeReturningAURL(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"v2", "foreign-version", "wrong-token", "early-foreign-url"} {
+		t.Run(mode, func(t *testing.T) {
+			sp := &handshakeSpawner{mode: mode}
+			src, err := serverpanel.New(serverpanel.Config{
+				Binary:    "/usr/bin/davish",
+				Origin:    "wails://localhost",
+				BridgeFor: func(string) serverpanel.Bridge { return &fakeBridge{} },
+				Spawn:     sp.spawn,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = src.Close() })
+			url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
+			if err != nil || url != "" || reason != serverpanel.ReasonDavishNotInstalled {
+				t.Fatalf("bootstrap = (%q, %q, %v), want refusal before URL", url, reason, err)
+			}
+		})
+	}
+}
+
 func TestAFrameWithAnUnknownMemberIsRefused(t *testing.T) {
 	t.Parallel()
-	sp := &handshakeSpawner{mode: "unknown-member", printed: make(chan struct{})}
+	sp := &handshakeSpawner{mode: "unknown-member"}
 	src, err := serverpanel.New(serverpanel.Config{
 		Binary:    "/usr/bin/davish",
 		Origin:    "wails://localhost",
@@ -504,7 +487,7 @@ func TestAFrameWithAnUnknownMemberIsRefused(t *testing.T) {
 
 func TestAFrameOverItsBoundIsRefused(t *testing.T) {
 	t.Parallel()
-	sp := &handshakeSpawner{mode: "huge-frame", printed: make(chan struct{})}
+	sp := &handshakeSpawner{mode: "huge-frame"}
 	src, err := serverpanel.New(serverpanel.Config{
 		Binary:    "/usr/bin/davish",
 		Origin:    "wails://localhost",
@@ -546,5 +529,59 @@ func TestAnUnknownModuleIsRefused(t *testing.T) {
 	}
 	if len(sp.argv) != 0 {
 		t.Fatalf("children started = %d, want none", len(sp.argv))
+	}
+}
+
+func validateBridgeFrame(t *testing.T, frame map[string]any) {
+	t.Helper()
+	schema, err := jsonschema.NewCompiler().Compile(filepath.Join("..", "..", "contracts", "serverpanel", "bridge.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Validate(frame); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type waitingBridge struct {
+	started chan struct{}
+	stopped chan struct{}
+}
+
+func (b waitingBridge) ListUnits(ctx context.Context, _ serverpanel.ListFormat) serverpanel.BridgeAnswer {
+	close(b.started)
+	<-ctx.Done()
+	close(b.stopped)
+	return serverpanel.BridgeAnswer{Failure: serverpanel.FailureCancelled}
+}
+
+func TestClosingAFrameCancelsItsListing(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	br := waitingBridge{started: make(chan struct{}), stopped: make(chan struct{})}
+	src := launcher(t, sp, br)
+	url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
+	if err != nil || url == "" || reason != "" {
+		t.Fatalf("bootstrap = (%q, %q, %v)", url, reason, err)
+	}
+	if err := json.NewEncoder(sp.sockets[0]).Encode(map[string]any{"op": "systemd.list-units", "format": "plain"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-br.started:
+	case <-time.After(time.Second):
+		t.Fatal("listing did not start")
+	}
+	src.CloseFrame(8, url)
+	select {
+	case <-sp.children[0].killed:
+		t.Fatal("another window closed the frame")
+	default:
+	}
+	src.CloseFrame(7, url)
+	select {
+	case <-br.stopped:
+	case <-time.After(time.Second):
+		t.Fatal("listing outlived its frame")
 	}
 }

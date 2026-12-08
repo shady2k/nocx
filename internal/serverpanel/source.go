@@ -84,6 +84,13 @@ func (s *Source) UnavailableReason() string {
 	return ""
 }
 
+// CloseFrame ends a single frame the window has disposed.
+func (s *Source) CloseFrame(owner uint64, url string) {
+	if s.launcher != nil {
+		s.launcher.CloseFrame(owner, url)
+	}
+}
+
 // CloseSession ends the frames of one session; CloseOwner ends the frames one
 // window asked for. They are the two facts the transport knows and the launcher
 // cannot: a session is over, or a window is gone.

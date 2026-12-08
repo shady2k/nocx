@@ -11,20 +11,9 @@ package serverpanel
 //
 // # The contract this file implements, and where it comes from
 //
-// `shady2k/davish@feat/extensibility-runner-seam`, docs/panel.md and
-// docs/panel-bridge.schema.json: a directory at mode 0700, a socket at mode
-// 0600 before the child starts, `DAVISH_PANEL_SOCKET` and `DAVISH_PANEL_TOKEN`
-// in the child's environment, one line of bootstrap URL on the child's private
-// stdout, then `hello` version 2 with the token — which this side CONSUMES,
-// once — followed by `services.list` with `format: json|plain`.
-//
-// # Why the bridge runs two fixed commands and nothing else
-//
-// The two commands are the whole vocabulary: `systemctl list-units` for JSON and
-// for plain text, both with their arguments written here. No command line, no
-// credential, no host selector and no elevation request crosses the socket, so
-// a compromised or confused child cannot ask this process to run anything it
-// did not already decide to run (ADR-727g63tr, D3).
+// The child authenticates with davish-panel-v3 on a private Unix socket, then
+// prints its one-use bootstrap URL. The socket accepts only systemd.list-units
+// with a named format (ADR-x3ky9s8b).
 
 import (
 	"bufio"
@@ -76,55 +65,30 @@ const (
 	FormatPlain ListFormat = "plain"
 )
 
-// BridgeCommand is one fixed command this side is willing to run. It is a value
-// of the closed set below and never a string from the socket.
-type BridgeCommand struct {
-	Argv []string
-}
+// Failure is the closed set of errors the davish bridge understands.
+type Failure string
 
-// The two commands of the contract. Their arguments are written here and
-// nowhere else: the socket names a format, not a command.
-var (
-	commandJSON = BridgeCommand{Argv: []string{
-		"systemctl", "list-units", "--type=service", "--all", "--no-pager", "--output=json",
-	}}
-	commandPlain = BridgeCommand{Argv: []string{
-		"systemctl", "list-units", "--type=service", "--all", "--no-pager", "--plain", "--no-legend",
-	}}
+const (
+	FailureCancelled    Failure = "cancelled"
+	FailureDeadline     Failure = "deadline"
+	FailureDisconnected Failure = "disconnected"
+	FailureDenied       Failure = "denied"
+	FailureUnsupported  Failure = "unsupported"
+	FailureTruncated    Failure = "truncated"
+	FailureFailed       Failure = "failed"
 )
 
-// Format names which of the two fixed listings this command is. The command set
-// is this package's, so the mapping lives here rather than in a caller that
-// would have to recognise an argument.
-func (c BridgeCommand) Format() (ListFormat, bool) {
-	for _, arg := range c.Argv {
-		if arg == "--plain" {
-			return FormatPlain, true
-		}
-		if arg == "--output=json" {
-			return FormatJSON, true
-		}
-	}
-	return "", false
-}
-
-// BridgeAnswer is what this side answers for a listing: the command's exit
-// status and its unparsed text, or `unavailable` when this connection cannot run
-// it at all.
+// BridgeAnswer carries unparsed process output or a typed failure.
 type BridgeAnswer struct {
-	// Unavailable reports that the host connection could not run the command.
-	Unavailable bool
-	// Exit is the command's exit status, 0 when Unavailable.
-	Exit int
-	// Stdout is the unparsed output, empty when Unavailable.
-	Stdout string
+	Exit    int
+	Stdout  string
+	Stderr  string
+	Failure Failure
 }
 
-// Bridge runs one of the two fixed commands on the session's own host
-// connection. It is the seam the composition root wires: the launcher decides
-// WHICH command, the bridge decides nothing.
+// Bridge lists units through the connection selected for this frame.
 type Bridge interface {
-	Run(ctx context.Context, cmd BridgeCommand) (BridgeAnswer, error)
+	ListUnits(ctx context.Context, format ListFormat) BridgeAnswer
 }
 
 // Process is the child this package started. The seam exists so the launcher's
@@ -206,6 +170,7 @@ type frame struct {
 	dir    string
 	socket net.Listener
 	token  string
+	url    string
 	proc   Process
 	cancel context.CancelFunc
 	bridge Bridge
@@ -298,7 +263,7 @@ func (l *Launcher) Bootstrap(ctx context.Context, req Request) (string, string, 
 // one line of stdout.
 //
 // THE BRIDGE IS SERVING BEFORE THE CHILD EXISTS. davish connects to
-// DAVISH_PANEL_SOCKET first, sends `hello` v2 and waits for the answer before it
+// DAVISH_PANEL_SOCKET first, sends `hello` with davish-panel-v3 and waits for the answer before it
 // prints its URL, so a launcher that read stdout first would hold a child that
 // is waiting for a handshake nobody answers — it would time out, exit, and the
 // panel would say `davish not installed` on a machine that has it. The listener
@@ -352,10 +317,11 @@ func (l *Launcher) start(ctx context.Context, frameID string, req Request) (*fra
 	// The bridge accepts the child's one connection, so it runs before the child
 	// that connects to it. It ends with the frame (cancel, or the listener
 	// closing on retirement).
+	ready := make(chan bool, 1)
 	bridgeDone := make(chan struct{})
 	go func() {
 		defer close(bridgeDone)
-		l.serveBridge(frameCtx, f)
+		l.serveBridge(frameCtx, f, ready)
 	}()
 
 	argv := []string{l.cfg.Binary, "panel", "--host", req.Host, "--module", req.Module, "--origin", l.cfg.Origin}
@@ -374,9 +340,11 @@ func (l *Launcher) start(ctx context.Context, frameID string, req Request) (*fra
 	f.proc = proc
 
 	// A child that neither prints nor exits must not hold the frame forever.
-	watchdog := time.AfterFunc(frameStartTimeout, func() { _ = proc.Kill() })
+	startCtx, endStart := context.WithTimeout(frameCtx, frameStartTimeout)
+	defer endStart()
+	stopWatchdog := context.AfterFunc(startCtx, func() { _ = proc.Kill() })
+	defer stopWatchdog()
 	line, err := readBootstrapLine(proc.Stdout())
-	watchdog.Stop()
 	if err != nil {
 		l.abandon(f)
 		return nil, "", err
@@ -385,6 +353,23 @@ func (l *Launcher) start(ctx context.Context, frameID string, req Request) (*fra
 		l.abandon(f)
 		return nil, "", err
 	}
+
+	select {
+	case ok := <-ready:
+		if !ok {
+			l.abandon(f)
+			return nil, "", errors.New("serverpanel: the child did not authenticate")
+		}
+	case <-startCtx.Done():
+		l.abandon(f)
+		return nil, "", startCtx.Err()
+	}
+	if !stopWatchdog() {
+		l.abandon(f)
+		return nil, "", startCtx.Err()
+	}
+
+	f.url = line
 
 	// One owner for the child's death: the exit is reaped here, and this is the
 	// only Wait on the success path.
@@ -423,6 +408,20 @@ func (l *Launcher) abandon(f *frame) {
 	}
 	if f.dir != "" {
 		_ = os.RemoveAll(f.dir)
+	}
+}
+
+// CloseFrame retires the frame returned to this window. The one-use URL
+// distinguishes it from a replacement that may already have bootstrapped.
+func (l *Launcher) CloseFrame(owner uint64, url string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for id, f := range l.live {
+		if f.owner == owner && f.url == url {
+			delete(l.live, id)
+			l.retireLocked(f)
+			return
+		}
 	}
 }
 

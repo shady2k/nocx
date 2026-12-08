@@ -1,17 +1,8 @@
 package app
 
-// The bridge the panel's child talks to: two fixed `systemctl list-units`
-// commands, executed on the connection the tab's session already holds.
-//
-// THE BRIDGE DECIDES NOTHING. Which command runs is fixed by
-// internal/serverpanel (its two `BridgeCommand` values); this adapter only
-// carries that argv out through the far helper and brings back the exit status
-// and the text. A command line, a credential, a host selector or an elevation
-// never crosses the socket, because none of them is representable here
-// (ADR-727g63tr, ADR-5pfm5ste).
-
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 
@@ -48,66 +39,74 @@ type localPanelBridge struct {
 	open func(context.Context) (*helperclient.Client, error)
 }
 
-func (b *localPanelBridge) Run(ctx context.Context, cmd serverpanel.BridgeCommand) (serverpanel.BridgeAnswer, error) {
-	format, known := cmd.Format()
-	if !known || b.open == nil {
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
+func (b *localPanelBridge) ListUnits(ctx context.Context, format serverpanel.ListFormat) serverpanel.BridgeAnswer {
+	if b.open == nil {
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
 	}
 	client, err := b.open(ctx)
 	if err != nil || client == nil {
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
 	}
-	var res proto.ServicesListResult
-	if err := client.Call(ctx, proto.ServiceServices, proto.OpServicesList,
-		proto.ServicesListParams{Format: string(format)}, &res); err != nil {
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
-	}
-	return bridgeAnswer(res)
+	return systemdListUnits(ctx, client, format)
 }
 
 type panelBridge struct {
 	far          *farhelper.Registry
 	connectionID string
+	// The frame uses one helper generation after its first listing.
+	lease *farhelper.Lease
 }
 
-// Run executes the one command the child asked for, on the session's own
-// connection. Every failure — no axis, no lease, a lost connection, an answer
-// this host cannot give — is `unavailable`, which the child turns into its own
-// reason rather than an empty list.
-func (b *panelBridge) Run(ctx context.Context, cmd serverpanel.BridgeCommand) (serverpanel.BridgeAnswer, error) {
-	format, known := cmd.Format()
-	if !known {
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
-	}
+func (b *panelBridge) ListUnits(ctx context.Context, format serverpanel.ListFormat) serverpanel.BridgeAnswer {
 	if b.far == nil {
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
 	}
-	if axis, ok := b.far.Axis(b.connectionID); !ok || axis.State != farhelper.StateServing {
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
+	if b.lease == nil {
+		lease, err := b.far.Acquire(ctx, b.connectionID)
+		if err != nil {
+			return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
+		}
+		b.lease = lease
 	}
-	lease, err := b.far.Acquire(ctx, b.connectionID)
-	if err != nil {
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
+	callCtx, cancel := leaseContext(ctx, b.lease.Ctx)
+	defer cancel()
+	if b.lease.Ctx.Err() != nil {
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
 	}
-	var res proto.ServicesListResult
-	if err := lease.Client().Call(ctx, proto.ServiceServices, proto.OpServicesList,
-		proto.ServicesListParams{Format: string(format)}, &res); err != nil {
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
+	answer := systemdListUnits(callCtx, b.lease.Client(), format)
+	if b.lease.Ctx.Err() != nil {
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
 	}
-	return bridgeAnswer(res)
+	return answer
 }
 
-// bridgeAnswer is the ONE translation from the helper's listing state to what
-// the child's socket says. `unavailable` is this connection being unable to
-// answer; `ok` with the command's own exit status — including 127, the host that
-// has no systemctl — is an answer the child draws (ADR-5pfm5ste §5).
-func bridgeAnswer(res proto.ServicesListResult) (serverpanel.BridgeAnswer, error) {
-	switch res.State {
-	case proto.ServicesStateAvailable:
-		return serverpanel.BridgeAnswer{Exit: res.Exit, Stdout: res.Stdout}, nil
-	default:
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
+func systemdListUnits(ctx context.Context, client *helperclient.Client, format serverpanel.ListFormat) serverpanel.BridgeAnswer {
+	var res proto.ProbeExecResult
+	err := client.Call(ctx, proto.ServiceSystemd, proto.OpSystemdListUnits,
+		proto.SystemdListUnitsParams{Format: string(format)}, &res)
+	if err != nil {
+		return serverpanel.BridgeAnswer{Failure: systemdFailure(err)}
 	}
+	if res.Truncated {
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureTruncated}
+	}
+	return serverpanel.BridgeAnswer{Exit: res.ExitStatus, Stdout: string(res.Stdout), Stderr: string(res.Stderr)}
+}
+
+func systemdFailure(err error) serverpanel.Failure {
+	if errors.Is(err, helperclient.ErrLost) {
+		return serverpanel.FailureDisconnected
+	}
+	var refusal *helperclient.RefusalError
+	if errors.As(err, &refusal) {
+		switch refusal.Code {
+		case proto.ErrCodeExecProhibited:
+			return serverpanel.FailureDenied
+		case proto.ErrCodeUnknownService, proto.ErrCodeUnknownOp:
+			return serverpanel.FailureUnsupported
+		}
+	}
+	return serverpanel.FailureFailed
 }
 
 // panelConfig is the launcher's configuration for this build: where davish is,

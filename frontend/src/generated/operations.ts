@@ -1605,6 +1605,16 @@ const CALL_OPERATIONS: Readonly<Record<string, CallOperationDeclaration>> = {
     maxMs: 10000,
     answerMs: null,
   },
+  'serverpanel.close': {
+    waiting: 'Closing the server panel',
+    row: 'never',
+    expired: 'retry-read',
+    merge: 'none',
+    domain: 'server',
+    turnMs: 30000,
+    maxMs: 1000,
+    answerMs: null,
+  },
   'session.historyPage': {
     waiting: 'Reading this session’s history',
     row: 'past-wait',

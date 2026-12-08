@@ -134,8 +134,8 @@ func TestServerpanelBootstrapSchema_RefusesNeitherAndBoth(t *testing.T) {
 // The frame's context is the connection's, and the answer is not where it ends.
 //
 // A panel is not a request: the child it starts keeps talking to the host long
-// after `serverpanel.bootstrap` answered, and the ONE thing that may end it is
-// the window's socket going away. A source handed the request's own context
+// after `serverpanel.bootstrap` answered. A window disconnect ends anything
+// still open. A source handed the request's own context
 // would look right in every green test — the answer arrives, the URL is framed —
 // and would kill the frame on the next keystroke of unrelated work; a source
 // handed a context nobody cancels would leave a child process running for the
@@ -175,14 +175,41 @@ func TestServerpanelBootstrap_FrameContextLivesWithTheConnection(t *testing.T) {
 	})
 }
 
+func TestServerpanelClose_OverTheWireConformsToContract(t *testing.T) {
+	source := &recordingPanelSource{closed: make(chan string, 1)}
+	_, logger := logtest.New(t)
+	ws := NewWSServer(logger, newRegWithStub(logger), WithServerPanelSource(source))
+	ctx := t.Context()
+	if err := ws.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.Stop(ctx) })
+	conn := connectWS(t, ws)
+	url := "http://127.0.0.1:52341/" + strings.Repeat("a", 64) + "/"
+	reply := snippetCall(t, conn, "serverpanel.close", map[string]any{"url": url}, 1)
+	if reply.Error != nil {
+		t.Fatalf("serverpanel.close: %+v", reply.Error)
+	}
+	validateJSON(t, loadSchema(t, "serverpanel.close.schema.json"), reply.Result, "serverpanel.close result")
+	select {
+	case got := <-source.closed:
+		if got != url {
+			t.Fatalf("closed frame %q, want %q", got, url)
+		}
+	default:
+		t.Fatal("the close response preceded frame retirement")
+	}
+}
+
 // recordingPanelSource stands in for the launcher and keeps the one fact the
 // launcher cannot be asked afterwards: the context it was handed.
 //
 // It answers a URL rather than a reason because the refusal path never reaches
 // the bootstrap call — the point of this stand is the call itself.
 type recordingPanelSource struct {
-	mu  sync.Mutex
-	ctx context.Context
+	mu     sync.Mutex
+	ctx    context.Context
+	closed chan string
 }
 
 func (s *recordingPanelSource) Bootstrap(ctx context.Context, _ serverpanel.Request) (string, string, error) {
@@ -214,5 +241,11 @@ func newServerPanelWSServer(t *testing.T) (*WSServer, func()) {
 	return ws, func() {
 		_ = ws.Stop(ctx)
 		_ = source.Close()
+	}
+}
+
+func (s *recordingPanelSource) CloseFrame(_ uint64, url string) {
+	if s.closed != nil {
+		s.closed <- url
 	}
 }

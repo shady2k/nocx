@@ -1,14 +1,5 @@
 package serverpanel
 
-// The bridge: one connection from the child, the handshake, and the two fixed
-// commands the child may ask for.
-//
-// THE SOCKET IS A NARROW LANE, not a remote shell. A child that sends anything
-// but `hello` v2 with the token this launcher minted, or asks for an operation
-// outside `services.list`, gets its connection closed: the vocabulary is the
-// two `BridgeCommand` values in launcher.go, and nothing from the socket can
-// name a program, an argument, a host or an elevation.
-
 import (
 	"bufio"
 	"bytes"
@@ -20,137 +11,147 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"time"
+	"unicode/utf8"
 )
 
 // The wire's own spellings, from davish's docs/panel-bridge.schema.json.
 const (
 	bridgeOpHello        = "hello"
-	bridgeOpList         = "services.list"
-	bridgeHelloVersion   = 2
-	bridgeStatusOK       = "ok"
-	bridgeStatusUnavail  = "unavailable"
+	bridgeOpList         = "systemd.list-units"
+	bridgeVersion        = "davish-panel-v3"
 	bridgeHandshakeBound = 10 * time.Second
-)
-
-// The members each frame may carry, spelled exactly as the child's schema does.
-var (
-	helloFields = []string{"op", "version", "token"}
-	listFields  = []string{"op", "format"}
 )
 
 type helloRequest struct {
 	Op      string `json:"op"`
-	Version int    `json:"version"`
+	Version string `json:"version"`
 	Token   string `json:"token"`
 }
 
 type helloReply struct {
 	Op      string `json:"op"`
-	Version int    `json:"version"`
+	Version string `json:"version"`
 }
 
 type listRequest struct {
-	Op     string `json:"op"`
-	Format string `json:"format"`
+	Op     string     `json:"op"`
+	Format ListFormat `json:"format"`
 }
 
-type listReply struct {
+type listResult struct {
 	Op     string `json:"op"`
-	Status string `json:"status"`
 	Exit   int    `json:"exit"`
 	Stdout string `json:"stdout"`
+	Stderr string `json:"stderr"`
 }
 
-// serveBridge accepts the ONE connection a frame's child makes.
-func (l *Launcher) serveBridge(ctx context.Context, f *frame) {
-	conn, err := acceptWithCancel(ctx, f.socket)
-	// ONE connection per frame, and the listener has no second answer to give:
-	// left open it is a socket on disk (and a file descriptor) that outlives the
-	// handshake it exists for.
-	if f.socket != nil {
-		_ = f.socket.Close()
-	}
+type listError struct {
+	Op    string  `json:"op"`
+	Error Failure `json:"error"`
+}
+
+// serveBridge accepts one authenticated child. Reading the socket while a
+// command runs lets a departing child cancel the work immediately.
+func (l *Launcher) serveBridge(ctx context.Context, f *frame, ready chan<- bool) {
+	defer close(ready)
+	stopAccept := context.AfterFunc(ctx, func() { _ = f.socket.Close() })
+	conn, err := f.socket.Accept()
+	stopAccept()
+	_ = f.socket.Close()
 	if err != nil {
 		return
 	}
 	defer func() { _ = conn.Close() }()
 
-	reader := bufio.NewReaderSize(conn, 64<<10)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopClose()
+
+	scan := bufio.NewScanner(conn)
+	scan.Buffer(make([]byte, 4096), bridgeFrameCap)
+	scan.Split(bridgeLine)
 	writer := bufio.NewWriter(conn)
+	if err := authenticateBridge(conn, scan, writer, f); err != nil {
+		return
+	}
+	ready <- true
 
-	// The handshake is bounded on its own: a child that connects and says
-	// nothing must not hold this goroutine for the life of the panel.
-	_ = conn.SetReadDeadline(time.Now().Add(bridgeHandshakeBound))
-	var hello helloRequest
-	if err := readFrame(reader, &hello, helloFields); err != nil {
-		return
-	}
-	if hello.Op != bridgeOpHello || hello.Version != bridgeHelloVersion {
-		return
-	}
-	if !f.consumeToken(hello.Token) {
-		return
-	}
-	_ = conn.SetReadDeadline(time.Time{})
-	if err := writeFrame(writer, helloReply{Op: bridgeOpHello, Version: bridgeHelloVersion}); err != nil {
-		return
-	}
-
+	requests := make(chan listRequest, 1)
+	go readRequests(ctx, cancel, scan, requests)
 	for {
-		if ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			return
+		case req := <-requests:
+			if ctx.Err() != nil {
+				return
+			}
+			answer := runBridgeCommand(ctx, f.bridge, req.Format)
+			_ = conn.SetWriteDeadline(time.Now().Add(bridgeHandshakeBound))
+			if err := writeFrame(writer, replyFor(answer)); err != nil {
+				return
+			}
 		}
+	}
+}
+
+func authenticateBridge(conn net.Conn, scan *bufio.Scanner, writer *bufio.Writer, f *frame) error {
+	_ = conn.SetDeadline(time.Now().Add(bridgeHandshakeBound))
+	var hello helloRequest
+	if !scan.Scan() || !decodeFrame(scan.Bytes(), &hello, "op", "version", "token") ||
+		hello.Op != bridgeOpHello || hello.Version != bridgeVersion || !f.consumeToken(hello.Token) {
+		return errors.New("serverpanel: the child did not authenticate with davish-panel-v3")
+	}
+	if err := writeFrame(writer, helloReply{Op: bridgeOpHello, Version: bridgeVersion}); err != nil {
+		return err
+	}
+	return conn.SetDeadline(time.Time{})
+}
+
+func readRequests(ctx context.Context, cancel context.CancelFunc, scan *bufio.Scanner, requests chan<- listRequest) {
+	defer cancel()
+	for scan.Scan() {
 		var req listRequest
-		if err := readFrame(reader, &req, listFields); err != nil {
+		if !decodeFrame(scan.Bytes(), &req, "op", "format") || req.Op != bridgeOpList ||
+			(req.Format != FormatJSON && req.Format != FormatPlain) {
 			return
 		}
-		if req.Op != bridgeOpList {
+		select {
+		case <-ctx.Done():
 			return
-		}
-		cmd, ok := commandFor(req.Format)
-		if !ok {
-			return
-		}
-		answer := l.runBridgeCommand(ctx, cmd, f)
-		if err := writeFrame(writer, replyFor(answer)); err != nil {
+		case requests <- req:
+		default:
 			return
 		}
 	}
 }
 
-// commandFor maps the socket's format spelling onto THIS side's fixed command.
-// An unknown format closes the connection: the child has asked for something
-// this launcher does not have a command for.
-func commandFor(format string) (BridgeCommand, bool) {
-	switch ListFormat(format) {
-	case FormatJSON:
-		return commandJSON, true
-	case FormatPlain:
-		return commandPlain, true
-	default:
-		return BridgeCommand{}, false
-	}
-}
-
-// runBridgeCommand executes one fixed command through the session's connection,
-// under its own bound. A bridge that cannot answer says `unavailable`, which is
-// the child's cue to show its own reason rather than an empty list.
-func (l *Launcher) runBridgeCommand(ctx context.Context, cmd BridgeCommand, f *frame) BridgeAnswer {
+func runBridgeCommand(ctx context.Context, bridge Bridge, format ListFormat) BridgeAnswer {
 	opCtx, cancel := context.WithTimeout(ctx, bridgeOpTimeout)
 	defer cancel()
-	answer, err := f.bridge.Run(opCtx, cmd)
-	if err != nil || opCtx.Err() != nil {
-		return BridgeAnswer{Unavailable: true}
+	answer := bridge.ListUnits(opCtx, format)
+	switch opCtx.Err() {
+	case context.Canceled:
+		return BridgeAnswer{Failure: FailureCancelled}
+	case context.DeadlineExceeded:
+		return BridgeAnswer{Failure: FailureDeadline}
 	}
 	return answer
 }
 
-func replyFor(answer BridgeAnswer) listReply {
-	if answer.Unavailable {
-		return listReply{Op: bridgeOpList, Status: bridgeStatusUnavail, Exit: 0, Stdout: ""}
+func replyFor(answer BridgeAnswer) any {
+	switch answer.Failure {
+	case FailureCancelled, FailureDeadline, FailureDisconnected, FailureDenied, FailureUnsupported, FailureTruncated, FailureFailed:
+		return listError{Op: bridgeOpList, Error: answer.Failure}
+	case "":
+		if answer.Exit >= 0 && answer.Exit <= 255 {
+			return listResult{Op: bridgeOpList, Exit: answer.Exit, Stdout: answer.Stdout, Stderr: answer.Stderr}
+		}
 	}
-	return listReply{Op: bridgeOpList, Status: bridgeStatusOK, Exit: answer.Exit, Stdout: answer.Stdout}
+	return listError{Op: bridgeOpList, Error: FailureFailed}
 }
 
 // consumeToken verifies AND spends the token. One handshake per frame: a second
@@ -197,76 +198,55 @@ func (l *Launcher) retireLocked(f *frame) {
 	}
 }
 
-func acceptWithCancel(ctx context.Context, ln net.Listener) (net.Conn, error) {
-	type accepted struct {
-		conn net.Conn
-		err  error
+// Scan only newline-delimited frames. Scanner bounds the allocation, including
+// for a peer that sends data without a newline.
+func bridgeLine(data []byte, atEOF bool) (int, []byte, error) {
+	if i := bytes.IndexByte(data, '\n'); i >= 0 {
+		return i + 1, data[:i], nil
 	}
-	done := make(chan accepted, 1)
-	go func() {
-		conn, err := ln.Accept()
-		done <- accepted{conn: conn, err: err}
-	}()
-	select {
-	case <-ctx.Done():
-		_ = ln.Close()
-		return nil, ctx.Err()
-	case got := <-done:
-		return got.conn, got.err
+	if atEOF && len(data) != 0 {
+		return 0, nil, io.ErrUnexpectedEOF
 	}
+	return 0, nil, nil
 }
 
-func readFrame(reader *bufio.Reader, into any, allowed []string) error {
-	line, err := reader.ReadBytes('\n')
-	if err != nil {
-		return err
+// Go's decoder alone accepts duplicate and case-insensitive keys. Require the
+// exact object shape declared by the bridge schema before decoding the DTO.
+func decodeFrame(frame []byte, into any, keys ...string) bool {
+	if !utf8.Valid(frame) {
+		return false
 	}
-	if len(line) > bridgeFrameCap {
-		return errors.New("serverpanel: the bridge frame is over its bound")
+	decoder := json.NewDecoder(bytes.NewReader(frame))
+	start, err := decoder.Token()
+	if err != nil || start != json.Delim('{') {
+		return false
 	}
-	// THE FRAME IS A CLOSED SHAPE, as the child's own schema declares it
-	// (`additionalProperties: false`): an unknown member is a frame this side
-	// does not understand, and reading it as one it does is how a future field
-	// becomes silently accepted here and refused there. The member list is
-	// written beside the struct rather than discovered from it, because the
-	// contract is the child's, not Go's field names.
-	decoder := json.NewDecoder(bytes.NewReader(line))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(into); err != nil {
-		return err
-	}
-	if decoder.More() {
-		return errors.New("serverpanel: the bridge frame carries more than one value")
-	}
-	return onFields(line, allowed)
-}
-
-// onFields refuses an exact-name mismatch the decoder cannot see: Go's decoder
-// matches JSON names case-insensitively, and the schema does not.
-func onFields(line []byte, allowed []string) error {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(line, &raw); err != nil {
-		return err
-	}
-	for name := range raw {
-		known := false
-		for _, want := range allowed {
-			if name == want {
-				known = true
-				break
-			}
+	seen := make(map[string]bool, len(keys))
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, ok := token.(string)
+		if err != nil || !ok || seen[key] || !slices.Contains(keys, key) {
+			return false
 		}
-		if !known {
-			return errors.New("serverpanel: the bridge frame carries an unknown member")
+		seen[key] = true
+		var value json.RawMessage
+		if decoder.Decode(&value) != nil || bytes.Equal(value, []byte("null")) {
+			return false
 		}
 	}
-	return nil
+	return len(seen) == len(keys) && json.Unmarshal(frame, into) == nil
 }
 
 func writeFrame(writer *bufio.Writer, frame any) error {
 	payload, err := json.Marshal(frame)
 	if err != nil {
 		return err
+	}
+	if len(payload) >= bridgeFrameCap {
+		payload, err = json.Marshal(listError{Op: bridgeOpList, Error: FailureTruncated})
+		if err != nil {
+			return err
+		}
 	}
 	if _, err := writer.Write(append(payload, '\n')); err != nil {
 		return err

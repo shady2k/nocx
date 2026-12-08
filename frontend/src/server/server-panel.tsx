@@ -21,7 +21,7 @@
  * its key names, so the DOM carries both halves.
  */
 
-import { createResource, Show } from 'solid-js'
+import { createResource, onCleanup, Show } from 'solid-js'
 import { render } from 'solid-js/web'
 import { SolidPaneContent } from '../solid-pane-content'
 import { Button } from '../ui/button'
@@ -64,6 +64,7 @@ export class ServerPanelContent extends SolidPaneContent {
     private readonly moduleId: string,
     private readonly returnToTerminal: () => void,
     private readonly bootstrap: () => Promise<ServerpanelBootstrap>,
+    private readonly closeFrame?: (url: string) => void,
   ) {
     super()
   }
@@ -75,7 +76,13 @@ export class ServerPanelContent extends SolidPaneContent {
 
   renderContent(root: HTMLElement): () => void {
     return render(() => {
-      const [result] = createResource(() => this.bootstrap().catch(() => null))
+      const opened = this.bootstrap().catch(() => null)
+      const [result] = createResource(() => opened)
+      onCleanup(() => {
+        void opened.then((frame) => {
+          if (frame?.url) this.closeFrame?.(frame.url)
+        })
+      })
       const title = () => serverModuleById(this.moduleId)?.title() ?? this.moduleId
       // Three refusal shapes and one failure shape, each with its own
       // sentence: the wire's reason when it gave one, the generic sentence

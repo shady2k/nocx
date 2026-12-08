@@ -151,6 +151,9 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 			[]byte(`{"sessionId":"s-1","module":"services"}`),
 			[]byte(`{"sessionId":"0123456789abcdef0123456789abcdef","module":"services"}`),
 		},
+		"serverpanel.close": {
+			[]byte(`{"url":"http://127.0.0.1:52341/example"}`),
+		},
 		// operation.outcome asks what became of one mutation identity; the
 		// identity is opaque text with a 128-byte bound (nocx-3an1s.2.11).
 		"operation.outcome": {

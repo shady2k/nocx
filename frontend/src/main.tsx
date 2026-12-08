@@ -161,6 +161,7 @@ import { createNotesView } from './notes/notes-view'
 import { ServerPanelContent, SURFACE_SERVER_PANEL, serverPanelKey } from './server/server-panel'
 import { SERVER_MODULES, serverModuleById } from './server/modules'
 import type { ServerpanelBootstrap } from './generated/serverpanel.bootstrap'
+import type { ServerpanelClose } from './generated/serverpanel.close'
 import type { RailItem } from './generated/uistate'
 import { resolveRailLayout, visibleRailIds } from './rail-layout'
 import { RailArranger, type RailCatalogEntry, type RailMenuRequest } from './rail-arranger'
@@ -1893,6 +1894,9 @@ function main(): void {
             sessionId: target.sessionId,
             module: moduleId,
           }),
+        (url) => {
+          void dispatcher.call<ServerpanelClose>('serverpanel.close', { url }).catch(() => {})
+        },
       ),
       {
         surfaceType: SURFACE_SERVER_PANEL,

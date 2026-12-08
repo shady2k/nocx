@@ -27,7 +27,14 @@ import { Button } from '../ui/button'
 import { ContextMenu, type ContextMenuItem } from '../ui/context-menu'
 import { EmptyState } from '../ui/empty-state'
 import { IconButton } from '../ui/icon-button'
-import { ArrowDownIcon, ArrowUpIcon, CopyIcon, ExternalLinkIcon, RefreshIcon } from '../ui/icons'
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  CopyIcon,
+  ExternalLinkIcon,
+  FolderIcon,
+  RefreshIcon,
+} from '../ui/icons'
 import { SearchField } from '../ui/search-field'
 import { Spinner } from '../ui/spinner'
 import { showToast } from '../ui/toast'
@@ -76,30 +83,10 @@ interface FileOpener {
  *  lands, and a registration that forgets the opener degrades to nothing. */
 const NOOP_OPENER: FileOpener = { open: () => {} }
 
-// ── Activity-bar icon ──────────────────────────────────────────────────────
-
-/** A folder (Lucide `folder` under ISC, like the other kit icons) — the
- *  activity bar's Files glyph. currentColor, same viewBox and stroke
- *  vocabulary as ui/icons so the rail treats it identically. */
-const FilesIcon: Component = () => (
-  <svg
-    xmlns="http://www.w3.org/2000/svg"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="2"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-  >
-    <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
-  </svg>
-)
+// ── Overflow icon ──────────────────────────────────────────────────────
 
 /** The overflow mark — three dots, the same stroke vocabulary and viewBox
- *  as the kit's icons and as FilesIcon above. It lives here for the same
- *  reason FilesIcon does: it is this surface's glyph, and the control it
- *  marks is the kit's IconButton. */
+ *  as the kit icons. */
 const MoreIcon: Component = () => (
   <svg
     xmlns="http://www.w3.org/2000/svg"
@@ -768,7 +755,7 @@ function FilesPanel(props: FilesPanelProps) {
       </Show>
       <Show when={!gated() && props.store.phase() === 'no-origin'}>
         <EmptyState
-          icon={<FilesIcon />}
+          icon={<FolderIcon />}
           title={t('files.empty.title', 'No files to show')}
           description={t(
             'files.empty.desc',
@@ -1113,7 +1100,7 @@ export function createFilesView(deps: FilesViewDeps): SidebarViewDescriptor {
   return {
     id: FILES_VIEW_ID,
     title: () => t('files.panel.title', 'Files'),
-    icon: FilesIcon,
+    icon: 'FolderIcon',
     actions: FilesHeaderActions,
     filter: FilesFilter,
     view: (props) => (

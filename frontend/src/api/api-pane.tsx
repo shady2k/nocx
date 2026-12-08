@@ -3734,7 +3734,7 @@ export function ApiPane(props: ApiPaneProps) {
             person reads where they are, and the page below it no longer
             needs a title of its own. */}
           <Show when={view() === 'environments'}>
-            <header class="api-crumbs">
+            <div class="api-crumbs">
               <span class="api-crumbs__collection">{activeCollectionName()}</span>
               <span class="api-crumbs__sep" aria-hidden="true">
                 ›
@@ -3751,7 +3751,7 @@ export function ApiPane(props: ApiPaneProps) {
                   <CloseIcon />
                 </IconButton>
               </span>
-            </header>
+            </div>
           </Show>
           {/* A FOLDER'S OWN TRAIL. The same line, saying the same kind of
             thing: which collection, and where in it. The doors in its tail
@@ -3760,7 +3760,7 @@ export function ApiPane(props: ApiPaneProps) {
             to, because a control that returns to nothing is one that
             swallows the press. */}
           <Show when={view() === 'folder'}>
-            <header class="api-crumbs">
+            <div class="api-crumbs">
               <span class="api-crumbs__collection">{activeCollectionName()}</span>
               <Show when={store.activeFolder() !== ''}>
                 <span class="api-crumbs__sep" aria-hidden="true">
@@ -3797,7 +3797,7 @@ export function ApiPane(props: ApiPaneProps) {
                   </IconButton>
                 </Show>
               </span>
-            </header>
+            </div>
           </Show>
           <Show when={view() === 'request'}>
             <RequestCrumbs

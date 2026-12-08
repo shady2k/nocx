@@ -1,0 +1,6 @@
+/* A surface may READ the rail's token and may paint its own classes beside
+   it — what it may not do is declare the rail's geometry. This file is the
+   silence direction of rail-geometry-outside-owner. */
+.fixture-rail-beside {
+  width: var(--activity-bar-width);
+}

@@ -1,0 +1,35 @@
+#activitybar {
+  width: var(--activity-bar-width);
+  flex: 0 0 auto;
+}
+
+/* The rail fixture's owner — SATISFIES the geometry contract. The gate
+   asserts this run is silent: a compliant owner is not reported. */
+.activity-bar {
+  display: flex;
+  flex-direction: column;
+}
+
+.activity-bar-zone {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+}
+
+.activity-bar-group {
+  align-self: stretch;
+  flex: none;
+}
+
+.activity-bar-server {
+  flex: none;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+}
+
+.activity-bar .ui-icon-button {
+  flex: none;
+  width: 100%;
+  height: var(--activity-bar-width);
+}

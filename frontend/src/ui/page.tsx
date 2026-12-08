@@ -23,6 +23,9 @@ export type { PageScrollerHandle }
 
 export interface PageProps {
   title: string
+  /** Surface namespace for its contents and a keyboard handler on the page root. */
+  class?: string
+  onKeyDown?: JSX.EventHandler<HTMLDivElement, KeyboardEvent>
   description?: string
   actions?: JSX.Element
   /** Keep the title for assistive technology but out of the layout — see
@@ -78,7 +81,11 @@ export function Page(props: PageProps) {
   )
 
   return (
-    <div class="ui-page" data-scroll={props.scrollMode ?? 'page'}>
+    <div
+      class={props.class ? `ui-page ${props.class}` : 'ui-page'}
+      data-scroll={props.scrollMode ?? 'page'}
+      onKeyDown={(event) => props.onKeyDown?.(event)}
+    >
       <PageHeader
         title={props.title}
         description={props.description}

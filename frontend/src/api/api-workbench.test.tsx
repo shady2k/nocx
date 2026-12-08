@@ -20,7 +20,7 @@ import { mountSidebar, type SidebarHandle } from '../sidebar'
 import { SurfaceRegistry, SURFACE_ID_API } from '../surface-registry'
 import { makeClient, mountPaneManager } from '../test-support/panes-fixtures'
 import { API_PANE_TITLE, ApiContent, SINGLETON_API } from './api-content'
-import { ArrowRightIcon, ArrowRightLeftIcon } from '../ui/icons'
+import { ArrowRightLeftIcon, iconElement } from '../ui/icons'
 import { apiSidebarAction, openApiWorkbench, registerApiSurface } from './index'
 import type { ApiWorkbenchServices } from './api-client'
 import { RpcError } from '../dispatcher'
@@ -462,19 +462,8 @@ describe('the API workbench is reachable', () => {
 
   it('the entry wears the exchange glyph, not the navigation arrow it used to', async () => {
     const { bar } = await mountApp()
-    // The descriptor names the kit component…
-    expect(apiSidebarAction().icon).toBe(ArrowRightLeftIcon)
-    expect(apiSidebarAction().icon).not.toBe(ArrowRightIcon)
-    // …and the glyph that actually rendered on the bar is that one: a
-    // request out and a response back, four paths, not the single arrow
-    // every other rail uses to mean "go there" (nocx-zccer).
-    const drawn = [...apiEntry(bar).querySelectorAll('path')].map((p) => p.getAttribute('d'))
-    expect(drawn).toHaveLength(4)
-    const navigation = render(() => ArrowRightIcon({}))
-    for (const p of navigation.container.querySelectorAll('path')) {
-      expect(drawn).not.toContain(p.getAttribute('d'))
-    }
-    navigation.unmount()
+    const drawn = apiEntry(bar).querySelector('svg')
+    expect(drawn?.isEqualNode(iconElement(ArrowRightLeftIcon))).toBe(true)
   })
 
   it('activating it opens the workbench and never touches the side panel', async () => {

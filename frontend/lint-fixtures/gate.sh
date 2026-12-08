@@ -277,32 +277,29 @@ if ! node "${fixture_dir}/check-glyph-icons.mjs" >/dev/null 2>&1; then
   exit 1
 fi
 
-# ── Page-root fixture check (ALX-3231) ─────────────────────────────────
-# An application surface is built on the kit Page from the point it is
-# mounted at. The two positive fixtures must stay silent; each negative
-# fixture must fire with its own reason; and the real tree must be clean —
-# a gate that only ever ran against a file built to fail cannot tell a
-# working rule from one that reports everything.
-if ! node "${fixture_dir}/check-page-root.mjs" \
-    "${fixture_dir}/page-root-fixture/pass-page-root.tsx" \
-    "${fixture_dir}/page-root-fixture/pass-wrapper-around-page.tsx" >/dev/null 2>&1; then
-  echo "PAGE-ROOT GATE FAILED — a positive fixture was reported"
-  exit 1
-fi
+# The same protected ESLint configuration verifies exact diagnostic pairs
+# for every negative input and a clean result for each positive input.
+node "${fixture_dir}/check-page-gate.mjs"
 
-for fixture in fail-custom-header fail-import-without-render fail-branch-around-page \
-    fail-tab-bypasses-seam fail-kit-root-not-page fail-chrome-around-page; do
-  if node "${fixture_dir}/check-page-root.mjs" \
-      "${fixture_dir}/page-root-fixture/${fixture}.tsx" >/dev/null 2>&1; then
-    echo "PAGE-ROOT GATE FAILED — fixture '${fixture}' did not fire"
+# CSS diagnostics carry both the rule and the declaration that overrode it.
+rail_fixture="${fixture_dir}/css-rail-fixture"
+css_checker="${fixture_dir}/check-css-integrity.mjs"
+fixture_ui="${fixture_dir}/css-integrity-fixture/ui"
+node "$css_checker" --entry="$rail_fixture/entry-good.css" --styles="$rail_fixture/styles-good" --ui="$fixture_ui"
+rail_hits=$(node "$css_checker" --entry="$rail_fixture/entry-bad.css" --styles="$rail_fixture/styles-bad" --ui="$fixture_ui" || true)
+
+require_rail_hit() {
+  if ! printf '%s\n' "$rail_hits" | grep -F "\"rule\":\"$1\"" | grep -F -- "$2"; then
+    echo "RAIL GEOMETRY GATE FAILED — missing $1 for $2"
     exit 1
   fi
-done
-
-if ! node "${fixture_dir}/check-page-root.mjs" >/dev/null 2>&1; then
-  echo "PAGE-ROOT GATE FAILED — the rule reports un-baselined violations on the real tree"
-  exit 1
-fi
+}
+require_rail_hit rail-container-stretch '.activity-bar-newgroup'
+require_rail_hit rail-container-stretch 'width: 20px'
+require_rail_hit rail-container-stretch 'align-self: center'
+require_rail_hit rail-container-stretch 'block-size: 44px'
+require_rail_hit rail-geometry-outside-owner 'inline-size'
+require_rail_hit rail-width-source '--activity-bar-width'
 
 # ── Kit identity fixture check ──────────────────────────────────────────────
 # The AST scanner must find the expected classes and not pick up comment-only

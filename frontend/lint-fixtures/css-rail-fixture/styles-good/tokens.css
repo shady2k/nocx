@@ -1,0 +1,5 @@
+/* The rail fixture's token layer — the ONE source of --activity-bar-width. */
+:root {
+  --activity-bar-width: 56px;
+  --rail-fixture-ink: currentcolor;
+}

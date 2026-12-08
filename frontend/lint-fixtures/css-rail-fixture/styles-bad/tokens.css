@@ -1,0 +1,5 @@
+/* The rail fixture's token layer. A SECOND declaration of the width lives in
+   surfaces/late.css — that is what rail-width-source exists to catch. */
+:root {
+  --activity-bar-width: 56px;
+}

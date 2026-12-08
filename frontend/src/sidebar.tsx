@@ -37,15 +37,27 @@
  */
 
 import { render, Dynamic } from 'solid-js/web'
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack } from 'solid-js'
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  mapArray,
+  on,
+  onCleanup,
+  Show,
+  untrack,
+} from 'solid-js'
 import type { Component } from 'solid-js'
 import { SidebarView } from './ui/sidebar-view'
 import { ResizeHandle } from './ui/resize-handle'
 import { createAppStore, type AppActions, type AppState } from './state'
-import { IconButton } from './ui/icon-button'
-import { Badge } from './ui/badge'
-import { ProgressBar } from './ui/progress-bar'
-import { StatusDot, type StatusDotTone } from './ui/status-dot'
+import {
+  ActivityRail,
+  type ActivityRailButton,
+  type ActivityRailGroup,
+  type RailIconName,
+} from './ui/activity-rail'
+import type { StatusDotTone } from './ui/status-dot'
 import type { ActiveOrigin } from './pane-content'
 import {
   SIDEBAR_WIDTH_MAX,
@@ -142,7 +154,7 @@ export interface SidebarViewDescriptor {
    *  the locale signal inside the bar's own scope, so the header, the count
    *  suffix and the aria label all switch together. */
   readonly title: () => string
-  readonly icon: Component // activity-bar icon — a component, never markup
+  readonly icon: RailIconName
   readonly view: Component<SidebarViewProps> // panel body, receives view props
   readonly actions?: Component // per-view header actions (…, refresh, collapse-all)
   /** The view's filter control, declared HERE rather than rendered in the
@@ -174,7 +186,7 @@ export interface SidebarRailArrangement {
    *  not the rule). */
   readonly extra: (
     id: string,
-  ) => { readonly title: () => string; readonly icon: Component } | undefined
+  ) => { readonly title: () => string; readonly icon: RailIconName } | undefined
   /** Activate a module launcher: open its tab for the current host. */
   readonly onOpenModule: (id: string) => void
   /** The module whose tab is in front, or null. A module launcher wears the
@@ -191,7 +203,7 @@ export interface SidebarRailArrangement {
 export interface SidebarIndicator {
   /** Resolved at render — see SidebarViewDescriptor.title. */
   readonly title: () => string
-  readonly icon: Component
+  readonly icon: RailIconName
   readonly available: () => boolean
   readonly level: () => StatusDotTone
   readonly onActivate: () => void
@@ -202,7 +214,7 @@ export interface SidebarAction {
   readonly id: string
   /** Resolved at render — see SidebarViewDescriptor.title. */
   readonly title: () => string
-  readonly icon: Component
+  readonly icon: RailIconName
   readonly onActivate: () => void
 }
 
@@ -430,12 +442,6 @@ interface SidebarSolidProps {
    * arrangement has the ordinary rail.
    */
   rail?: SidebarRailArrangement
-  /** The arrangement's editing surfaces (context menu, customization
-   *  dialog), as a fully-bound component the composition root supplies —
-   *  the same shape the server group used to arrive in (nocx-zs789). It
-   *  draws nothing inside the bar: both of its surfaces are portalled out
-   *  of the toolbar, for the reason the dialog's own wrapper records. */
-  arranger?: Component
   persistence: SidebarPersistence | null
   state: AppState
   storeActions: AppActions
@@ -587,56 +593,6 @@ function SidebarSolid(props: SidebarSolidProps) {
     ),
   )
 
-  // ── Keyboard handler: roving tabindex on the toolbar ──────────────────
-  const handleKeyDown = (e: KeyboardEvent) => {
-    const toolbar = props.bar.querySelector('[role="toolbar"]')
-    if (!toolbar) return
-    // A portalled descendant is not this toolbar's keyboard. Solid retargets an
-    // event raised inside a `Portal` to the component that rendered it, so the
-    // server group's customization dialog — portalled out of the bar so its
-    // controls are not part of the walk below — still delivered its keys here:
-    // Enter on "Save" was preventDefault'd and a rail button clicked instead,
-    // and the arrows were taken from the dialog's segmented control. The DOM
-    // answers the question the retarget hid, so ask it (nocx-zs789).
-    if (!(e.target instanceof Node) || !toolbar.contains(e.target)) return
-    const buttons = [...toolbar.querySelectorAll<HTMLElement>('button')]
-    if (buttons.length === 0) return
-
-    const currentIdx = buttons.findIndex((b) => b.getAttribute('tabindex') === '0')
-    const idx = currentIdx >= 0 ? currentIdx : 0
-
-    const moveTo = (next: number) => {
-      e.preventDefault()
-      buttons[idx]?.setAttribute('tabindex', '-1')
-      buttons[next]?.setAttribute('tabindex', '0')
-      buttons[next]?.focus()
-    }
-
-    switch (e.key) {
-      case 'ArrowDown':
-      case 'ArrowRight':
-        moveTo((idx + 1) % buttons.length)
-        break
-      case 'ArrowUp':
-      case 'ArrowLeft':
-        moveTo((idx - 1 + buttons.length) % buttons.length)
-        break
-      case 'Home':
-        moveTo(0)
-        break
-      case 'End':
-        moveTo(buttons.length - 1)
-        break
-      case 'Enter':
-      case ' ':
-        e.preventDefault()
-        buttons[idx]?.click()
-        break
-      default:
-        break
-    }
-  }
-
   // ── View click handler ─────────────────────────────────────────────────
   const handleViewClick = (view: SidebarViewDescriptor) => {
     props.focusReturn.anchor = view.id
@@ -657,197 +613,126 @@ function SidebarSolid(props: SidebarSolidProps) {
     }
   }
 
-  // ── Action click handler (bottom zone, never touches panel) ───────────
-  const handleActionClick = (action: SidebarAction) => {
-    action.onActivate()
+  const onRailContext = (event: MouseEvent, id: string | null) => {
+    if (event.defaultPrevented || !props.rail) return
+    event.preventDefault()
+    props.rail.onContext(event, id)
   }
 
-  // ── Render ─────────────────────────────────────────────────────────────
+  const orderedSlots = createMemo(() => {
+    const views = props.views
+    const arrangement = props.rail
+    return mapArray(topZoneIds, (id): ActivityRailButton | undefined => {
+      const view = views.find((item) => item.id === id)
+      const module = arrangement?.extra(id)
+      const entry = view ?? module
+      if (!entry) return undefined
+      const status = () => view?.status?.() ?? null
+      return {
+        id,
+        icon: entry.icon,
+        get title() {
+          if (!view) return entry.title()
+          const { count = 0, kind = 'running' } = status() ?? {}
+          const word = COUNT_WORD[kind]
+          return count === 0
+            ? view.title()
+            : `${view.title()} — ${tPlural(word.key, count, word.english)}`
+        },
+        get selected() {
+          return view
+            ? view.id === props.state.sidebar.activeViewId && !props.state.sidebar.collapsed
+            : props.rail?.activeModuleId() === id
+        },
+        get tabIndex() {
+          return id === tabbableId() ? 0 : -1
+        },
+        railIndicator: view !== undefined,
+        data: view
+          ? { 'data-view': id, 'data-rail-item': id }
+          : { 'data-server-module': id, 'data-rail-item': id },
+        get badge() {
+          const count = status()?.count ?? 0
+          return count > 0 ? { text: count > 99 ? '99+' : String(count) } : undefined
+        },
+        get progress() {
+          return status()?.progress ?? null
+        },
+        get progressLabel() {
+          return view ? view.title() + ' ' + t('ops.progress.aria', 'progress') : undefined
+        },
+        onClick: () => {
+          if (view) handleViewClick(view)
+          else props.rail?.onOpenModule(id)
+        },
+        onContextMenu: (event) => onRailContext(event, id),
+      }
+    })
+  })
+  const actionSlots = createMemo(() =>
+    props.actions.map((action): ActivityRailButton => ({
+      id: action.id,
+      icon: action.icon,
+      get title() {
+        return action.title()
+      },
+      get tabIndex() {
+        return action.id === tabbableId() ? 0 : -1
+      },
+      data: { 'data-action': action.id },
+      onClick: () => action.onActivate(),
+    })),
+  )
+  const updateSlot = createMemo((): ActivityRailButton | undefined => {
+    const indicator = props.indicator
+    if (!indicator?.available()) return undefined
+    return {
+      id: 'update',
+      icon: indicator.icon,
+      get title() {
+        return indicator.title()
+      },
+      get tabIndex() {
+        return tabbableId() === null ? 0 : -1
+      },
+      get dot() {
+        return {
+          icon: indicator.icon,
+          tone: indicator.level(),
+          accessibleName: t('sidebar.updateStatus.aria', 'Update status'),
+        }
+      },
+      data: { 'data-update-indicator': '' },
+      onClick: () => indicator.onActivate(),
+    }
+  })
+  const topGroup: ActivityRailGroup = {
+    id: 'views',
+    get label() {
+      return t('sidebar.railZone', 'Rail')
+    },
+    get buttons() {
+      return orderedSlots()().filter((slot) => slot !== undefined)
+    },
+  }
+  const bottomGroup: ActivityRailGroup = {
+    id: 'actions',
+    get label() {
+      return t('sidebar.actions', 'Actions')
+    },
+    get buttons() {
+      const update = updateSlot()
+      return update ? [...actionSlots(), update] : actionSlots()
+    },
+  }
+
   return (
-    <div
-      role="toolbar"
-      aria-label={t('sidebar.activityBar', 'Activity bar')}
-      class="activity-bar"
-      onKeyDown={handleKeyDown}
-      onContextMenu={(e) => {
-        // A right-click on the rail but on NO button is the empty zone's
-        // menu (customize / reset). A button's own handler claims its
-        // gesture with preventDefault, so this answers only what is left
-        // over — and only when there is an arrangement to edit (nocx-y5jx1).
-        if (e.defaultPrevented || !props.rail) return
-        e.preventDefault()
-        props.rail.onContext(e, null)
-      }}
-    >
-      {/* Top zone: ONE customisable list (nocx-y5jx1) — the built-in views
-          and the server modules alike, in the arrangement's order. The zone
-          is the SCROLLER (a short window scrolls the rail rather than
-          pushing API/Settings off the floor). A module launcher is a TAB
-          button: activating it never touches the panel, and it wears no
-          railIndicator — that is the side panels' alone. */}
-      <div class="activity-bar-zone activity-bar-top">
-        <div
-          class="activity-bar-zone activity-bar-views"
-          role="group"
-          aria-label={t('sidebar.railZone', 'Rail')}
-        >
-          <For each={topZoneIds()}>
-            {(id) => {
-              const view = () => props.views.find((v) => v.id === id)
-              const extra = () => props.rail?.extra(id)
-              return (
-                <Show
-                  when={view()}
-                  fallback={
-                    <Show when={extra()}>
-                      {(module) => (
-                        <IconButton
-                          size="lg"
-                          selected={props.rail?.activeModuleId() === id}
-                          railIndicator={false}
-                          data-server-module={id}
-                          data-rail-item={id}
-                          title={module().title()}
-                          ariaLabel={module().title()}
-                          tabIndex={id === tabbableId() ? 0 : -1}
-                          onClick={() => props.rail?.onOpenModule(id)}
-                          onContextMenu={(e) => {
-                            e.preventDefault()
-                            props.rail?.onContext(e, id)
-                          }}
-                        >
-                          <Dynamic component={module().icon} />
-                        </IconButton>
-                      )}
-                    </Show>
-                  }
-                >
-                  {(viewItem) => {
-                    // `Show` hands its child an ACCESSOR, not the value: without the
-                    // call the descriptor's fields are read off the accessor itself,
-                    // and every one of them is undefined at runtime.
-                    const view = viewItem()
-                    const status = () => view.status?.() ?? null
-                    const count = () => status()?.count ?? 0
-                    const progress = () => status()?.progress ?? null
-                    /* The name carries the count, because somebody who reaches this
-               button with the keyboard cannot see the badge. */
-                    const kind = () => status()?.kind ?? 'running'
-                    const label = () =>
-                      count() === 0
-                        ? view.title()
-                        : `${view.title()} — ${tPlural(
-                            COUNT_WORD[kind()].key,
-                            count(),
-                            COUNT_WORD[kind()].english,
-                          )}`
-                    return (
-                      <IconButton
-                        size="lg"
-                        selected={
-                          view.id === props.state.sidebar.activeViewId &&
-                          !props.state.sidebar.collapsed
-                        }
-                        data-view={view.id}
-                        data-rail-item={view.id}
-                        title={label()}
-                        ariaLabel={label()}
-                        tabIndex={view.id === tabbableId() ? 0 : -1}
-                        railIndicator={true}
-                        onClick={() => handleViewClick(view)}
-                        onContextMenu={(e) => {
-                          if (!props.rail) return
-                          e.preventDefault()
-                          props.rail.onContext(e, view.id)
-                        }}
-                      >
-                        <view.icon />
-                        {/* Inside the button, not beside it: the button is the
-                    positioning context and the only toolbar stop, so a mark
-                    drawn on it cannot become a second thing to tab to. Both
-                    are pointer-events:none in CSS — the whole button is one
-                    target. */}
-                        <Show when={count() > 0}>
-                          <span class="activity-bar-badge" data-view-badge={view.id}>
-                            <Badge tone="info" variant="solid">
-                              {count() > 99 ? '99+' : String(count())}
-                            </Badge>
-                          </span>
-                        </Show>
-                        {/* The guard is on PRESENCE and not on truthiness: zero is a
-                    real fraction, and `when={progress()}` would hide the bar
-                    for a transfer that has not moved a byte yet. */}
-                        <Show when={progress() !== null}>
-                          <span class="activity-bar-progress" data-view-progress={view.id}>
-                            {/* Non-null inside this branch by the guard above, which
-                        is what the cast rests on. Deliberately not
-                        `progress() ?? 0`: a default painted at the render
-                        site is a fraction the view never produced and cannot
-                        see. */}
-                            <ProgressBar
-                              value={progress() as number}
-                              ariaLabel={view.title() + ' ' + t('ops.progress.aria', 'progress')}
-                            />
-                          </span>
-                        </Show>
-                      </IconButton>
-                    )
-                  }}
-                </Show>
-              )
-            }}
-          </For>
-        </div>
-        {/* The arrangement's editing surfaces — the context menu and the
-            customization dialog — draw nothing inside the bar: both are
-            portalled out of the toolbar, so their controls never join the
-            roving-tabindex walk and their keys never bubble into the bar's
-            keydown handler (nocx-zs789). */}
-        <Show when={props.arranger}>{(arranger) => <Dynamic component={arranger()} />}</Show>
-      </div>
-
-      {/* Spacer pushes bottom zone to the bottom */}
-      <div class="activity-bar-spacer" />
-
-      {/* Bottom zone: actions. */}
-      <div
-        class="activity-bar-zone activity-bar-bottom"
-        role="group"
-        aria-label={t('sidebar.actions', 'Actions')}
-      >
-        <For each={props.actions}>
-          {(action) => (
-            <IconButton
-              size="lg"
-              data-action={action.id}
-              title={action.title()}
-              ariaLabel={action.title()}
-              tabIndex={action.id === tabbableId() ? 0 : -1}
-              onClick={() => handleActionClick(action)}
-            >
-              <action.icon />
-            </IconButton>
-          )}
-        </For>
-        <Show when={props.indicator?.available()}>
-          <IconButton
-            size="lg"
-            data-update-indicator
-            tabIndex={tabbableId() === null ? 0 : -1}
-            title={props.indicator?.title() ?? t('app.update.available', 'Update available')}
-            ariaLabel={props.indicator?.title() ?? t('app.update.available', 'Update available')}
-            onClick={() => props.indicator?.onActivate()}
-          >
-            <StatusDot
-              tone={props.indicator?.level() ?? 'neutral'}
-              accessibleName={t('sidebar.updateStatus.aria', 'Update status')}
-            >
-              <Dynamic component={props.indicator?.icon} />
-            </StatusDot>
-          </IconButton>
-        </Show>
-      </div>
-    </div>
+    <ActivityRail
+      label={t('sidebar.activityBar', 'Activity bar')}
+      top={[topGroup]}
+      bottom={[bottomGroup]}
+      onContextMenu={(event) => onRailContext(event, null)}
+    />
   )
 }
 
@@ -898,7 +783,6 @@ export function mountSidebar(
   resize?: SidebarWidthController,
   indicator?: SidebarIndicator,
   rail?: SidebarRailArrangement,
-  arranger?: Component,
 ): SidebarHandle {
   const activePortsPaneId = getActivePortsPaneId ?? (() => null)
   const activeOrigin = getActiveOrigin ?? (() => null)
@@ -989,7 +873,6 @@ export function mountSidebar(
         actions={actions}
         indicator={indicator}
         rail={rail}
-        arranger={arranger}
         persistence={persistence ?? null}
         state={state}
         storeActions={storeActions}

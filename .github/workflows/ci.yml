@@ -347,12 +347,10 @@ jobs:
       # subset of it: a NEW violation still fails, and a stale entry belonging
       # to linux simply goes unmentioned here.
       #
-      # Pinned like golangci-lint and not floating like gofumpt, because the
-      # checker fails loudly on an output line it cannot parse — a newer
-      # deadcode changing its format would read as a broken gate rather than
-      # as a tool upgrade.
+      # Use the x/tools pin in go.mod so deadcode and the other Go analyzers
+      # move with the module's toolchain. The ratchet checks the output format.
       - name: Install deadcode
-        run: go install golang.org/x/tools/cmd/deadcode@v0.49.0
+        run: go install golang.org/x/tools/cmd/deadcode
       - name: Dead-code ratchet (darwin)
         run: |
           workspace=$(scripts/wails-native-drop/prepare.sh)
@@ -1067,7 +1065,7 @@ jobs:
       # It goes with the job whose name says which platform is being analysed.
       - name: Install deadcode
         if: matrix.keyring == 'no-secret-service'
-        run: go install golang.org/x/tools/cmd/deadcode@v0.49.0
+        run: go install golang.org/x/tools/cmd/deadcode
       - name: Dead-code ratchet (linux)
         if: matrix.keyring == 'no-secret-service'
         run: |

@@ -312,12 +312,13 @@ func (s *hostSession) requestRowsDrain() <-chan struct{} {
 }
 
 // The pump has found no work, but its empty observation may predate the
-// final runtime hand-off and the drain request that follows it. Take the
-// request only if the FIFO is STILL empty. Otherwise the pending wake leads
-// the pump back to the final emission, then here again after its delivery.
+// final hand-off or a replacement reader's attach. Both the FIFO and the
+// replay obligation must still be idle before stop can tear down the readers.
 func (s *hostSession) signalRowsDrainedIfWaiting() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.rowMu.Lock()
-	if len(s.rowQueue) != 0 {
+	if len(s.rowQueue) != 0 || s.rowReplayDueLocked() {
 		s.rowMu.Unlock()
 		return
 	}
@@ -564,6 +565,12 @@ type rowPumpWork struct {
 	replay   bool
 }
 
+// Caller holds mu and rowMu. A drain request is not abandonment: a bound
+// reader is still owed its prefix until stop's existing deadline expires.
+func (s *hostSession) rowReplayDueLocked() bool {
+	return len(s.subs) > 0 && s.resendDue && !s.rowDrainAbandoned
+}
+
 // Choose replay or live delivery AND its readers in one attachment epoch.
 // In particular, a queued clear or closing screen has no equivalent in the
 // retained window: leave it in the FIFO until a newly bound reader has its
@@ -572,8 +579,7 @@ func (s *hostSession) nextRowWork() (rowPumpWork, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.rowMu.Lock()
-	needsPrefix := len(s.subs) > 0 && s.resendDue
-	replay := needsPrefix && s.rowsDrainDone == nil && !s.rowDrainAbandoned
+	replay := s.rowReplayDueLocked()
 	if replay {
 		s.resendDue = false
 	}
@@ -584,11 +590,6 @@ func (s *hostSession) nextRowWork() (rowPumpWork, bool) {
 	em, ok := s.dequeueRowEmission()
 	if !ok {
 		return rowPumpWork{}, false
-	}
-	if needsPrefix && !em.incomplete {
-		// Shutdown skips replay. Account the undeliverable item in the
-		// ordinary drain path; never send a suffix ahead of its prefix.
-		return rowPumpWork{emission: em}, true
 	}
 	return rowPumpWork{emission: em, subs: s.subscribersLocked()}, true
 }

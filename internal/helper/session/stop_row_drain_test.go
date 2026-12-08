@@ -13,16 +13,22 @@ package session
 // real row pump, stopped through hostSession.stop.
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/shady2k/nocx/internal/emulator"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/sessionruntime"
+	"github.com/shady2k/nocx/internal/waittest"
 )
+
+const stopTestReader = proto.SubscriberID("1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a")
 
 // stopTestSession builds a hostSession the way finishSpawn wires production
 // — a real proc, runtime, screen, owner and row pump — so hs.stop() exercises
@@ -62,8 +68,7 @@ func stopTestSession(t *testing.T, sink Sink) (*hostSession, *sessionruntime.Ses
 	// own teardown) calls stopSubscriber, which needs the stop func and the
 	// gates and done channels attach wires — a subscriber missing them is not
 	// a shape stop() ever sees in production.
-	const subscriberID = proto.SubscriberID("1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a")
-	if _, err := hs.attach(proto.AttachParams{Subscriber: subscriberID, Fresh: true}, sink,
+	if _, err := hs.attach(proto.AttachParams{Subscriber: stopTestReader, Fresh: true}, sink,
 		func() proto.AttachmentID { return "att-1" }, log); err != nil {
 		t.Fatalf("attach: %v", err)
 	}
@@ -112,6 +117,56 @@ func TestDrainArmedAfterAnEmptyDequeueWaitsForTheFinalRow(t *testing.T) {
 	gate.release()
 	<-drained
 	assertOrderedRowPayloads(t, gate.rowFrames(), 0, rows)
+}
+
+func TestStopReplaysPrefixBeforeDeliveringQueuedClosingScreen(t *testing.T) {
+	old := blockFirstRows(t, newRowsSink())
+	hs, rt := stopTestSession(t, old)
+	rowsFeed(t, rt, 0, 40)
+	select {
+	case <-old.entered:
+	case <-time.After(hangLimit):
+		t.Fatal("first reader never entered its row write")
+	}
+	end := rt.DepartedRowCount()
+	closing := []emulator.Row{textRow("final screen")}
+	nonce := endNonce(0xab)
+	(&rowBridge{hs}).IntervalEnd(nonce, end, closing, false)
+	reader := newRowsSink()
+	rowsAttachReader(t, hs, stopTestReader, reader)
+
+	stopped := make(chan struct{})
+	go func() {
+		hs.stop()
+		close(stopped)
+	}()
+	waittest.WaitFor(t, "stop to request the row drain", hs.drainRequested)
+	old.release()
+	select {
+	case <-stopped:
+	case <-time.After(hangLimit):
+		t.Fatal("stop never finished draining to the replacement reader")
+	}
+
+	reader.mu.Lock()
+	defer reader.mu.Unlock()
+	if !slices.Equal(reader.events, []string{"rows", "end"}) {
+		t.Fatalf("replacement stream = %v, want rows followed by the interval end", reader.events)
+	}
+	if !bytes.Equal(reader.rows[0].Payload, old.rowFrames()[0].Payload) {
+		t.Fatal("replacement did not receive the unconfirmed prefix intact")
+	}
+	var doc proto.IntervalEndDoc
+	if err := json.Unmarshal(reader.ends[0].Payload, &doc); err != nil {
+		t.Fatal(err)
+	}
+	wantClosing, err := sessionruntime.EncodeRows(closing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.EndRow != end || doc.Nonce != fmt.Sprintf("%x", nonce) || !bytes.Equal(doc.Closing, wantClosing) {
+		t.Fatalf("wrong interval end or closing screen: %s", reader.ends[0].Payload)
+	}
 }
 
 // A fence sighted with nobody ever authenticating it only HOLDS the rows it

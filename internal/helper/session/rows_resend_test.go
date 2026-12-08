@@ -15,6 +15,7 @@ import (
 	"github.com/shady2k/nocx/internal/emulator"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/sessionruntime"
+	"github.com/shady2k/nocx/internal/waittest"
 )
 
 // resentRows decodes every row frame a sink recorded into (fromRow, texts)
@@ -483,7 +484,11 @@ func TestThePumpResendsAnEndItDroppedForNoSubscriber(t *testing.T) {
 	const failingID = "33333333333333333333333333333333"
 	rowsAttachReader(t, hs, failingID, failing)
 	rejected := <-failing.rejected
-	<-hs.requestRowsDrain()
+	waittest.WaitFor(t, "the failed end to be owed again", func() bool {
+		hs.rowMu.Lock()
+		defer hs.rowMu.Unlock()
+		return hs.resendDue
+	})
 	if _, ok := hs.detach(failing, "att-"+failingID); !ok {
 		t.Fatal("failed replay reader did not detach")
 	}

@@ -6,10 +6,7 @@
 # that the menu-icons checker catches a context-menu row built with no mark,
 # that the error-vocabulary checker catches a surface class that names an
 # error/refusal concept AND paints a danger token (nocx-8sudy),
-# that the CSS integrity checker catches every one of its violation classes,
-# that the pane-page gate (nocx-e6kmg.2) fires on every fixture its manifest
-# lists and stays silent on the positive ones, and that the rail geometry
-# contract fires on a violating rail and stays silent on a compliant owner —
+# and that the CSS integrity checker catches every one of its violation classes —
 # Run from the frontend/ directory (e.g. via `npm run lint:fixture-check`).
 # Exits 0 if all rules fire, 1 otherwise.
 set -eu
@@ -61,108 +58,6 @@ for rule in unreachable escaped-dot undefined-var theme-scope bare-type-selector
     exit 1
   fi
 done
-
-# ── Pane-page gate fixture check (nocx-e6kmg.2, ALX-3232) ───────────────
-# The gate's rules (nocx/pane-page-root, nocx/no-self-made-header,
-# nocx/no-page-gate-disable) ask the TypeScript checker, so the fixtures are
-# linted against a project program the runner builds from the fixture texts.
-# The manifest is the contract: every fixture names the (rule, messageId)
-# pairs that must fire, ok-* fixtures name none and must stay silent, and a
-# fixture outside the manifest is an error. A weakened rule therefore fails
-# here with a name, not with silence.
-if ! node "${fixture_dir}/check-page-gate.mjs" >/dev/null 2>&1; then
-  echo "PANE-PAGE GATE FAILED — the fixture manifest is violated:"
-  node "${fixture_dir}/check-page-gate.mjs" 2>&1 >/dev/null | sed 's/^/  /'
-  exit 1
-fi
-
-page_gate_hits=$(node "${fixture_dir}/check-page-gate.mjs" 2>/dev/null || true)
-for want in \
-  'pane-raw-section-header.tsx","rule":"nocx/pane-page-root","messageId":"rawRoot' \
-  'pane-raw-section-header.tsx","rule":"nocx/no-self-made-header","messageId":"selfMadeHeader' \
-  'pane-page-under-div.tsx","rule":"nocx/pane-page-root","messageId":"rawRoot' \
-  'pane-page-one-branch.tsx","rule":"nocx/pane-page-root","messageId":"rawRoot' \
-  'pane-fake-page.tsx","rule":"nocx/pane-page-root","messageId":"fakePage' \
-  'pane-subclass-alias.tsx","rule":"nocx/pane-page-root","messageId":"rawRoot' \
-  'pane-subclass-intermediate.tsx","rule":"nocx/pane-page-root","messageId":"rawRoot' \
-  'pane-app-intermediary.tsx","rule":"nocx/pane-page-root","messageId":"intermediary' \
-  'pane-dynamic-root.tsx","rule":"nocx/pane-page-root","messageId":"unresolvableRoot' \
-  'pane-empty-branch.tsx","rule":"nocx/pane-page-root","messageId":"emptyBranch' \
-  'pane-fragment-root.tsx","rule":"nocx/pane-page-root","messageId":"fragmentRoot' \
-  'pane-no-render.tsx","rule":"nocx/pane-page-root","messageId":"noRenderRoot' \
-  'pane-disabled.tsx","rule":"nocx/no-page-gate-disable","messageId":"gateDisabled' \
-  'pane-child-header.tsx","rule":"nocx/no-self-made-header","messageId":"selfMadeHeader' \
-  'pane-banner-role.tsx","rule":"nocx/no-self-made-header","messageId":"bannerRole' \
-  'pane-show-false.tsx","rule":"nocx/pane-page-root","messageId":"emptyBranch' \
-  'pane-shadowed-render.tsx","rule":"nocx/pane-page-root","messageId":"noRenderRoot' \
-; do
-  if ! echo "$page_gate_hits" | grep -qF "$want"; then
-    echo "PANE-PAGE GATE FAILED — expected hit not produced: ${want}"
-    exit 1
-  fi
-done
-
-# The positive fixtures must have produced NOTHING: a rule that fires on the
-# correct spelling is a rule that gets disabled.
-ok_files='ok-page-direct.tsx ok-page-alias.tsx ok-ui-wrapper.tsx ok-show-branches.tsx ui-wrapper-basic.tsx pane-header-in-child.tsx'
-for file in $ok_files; do
-  if echo "$page_gate_hits" | grep -q "\"file\":\"${file}\""; then
-    echo "PANE-PAGE GATE FAILED — the rule reported the positive fixture ${file}"
-    exit 1
-  fi
-done
-
-# ── Rail geometry fixture check (nocx-e6kmg.2) ──────────────────────────
-# The owner satisfies the contract in one tree (silence), and a violating
-# tree fires all three rail rules: a container without its stretch, geometry
-# declared outside the owner (including a late @media override), and a
-# second source of the width token.
-rail_good_check=$(node "${fixture_dir}/check-css-integrity.mjs" \
-  --entry="${fixture_dir}/css-rail-fixture/entry-good.css" \
-  --styles="${fixture_dir}/css-rail-fixture/styles-good" \
-  --ui="${fixture_dir}/css-integrity-fixture/ui" 2>/dev/null || true)
-
-if echo "$rail_good_check" | grep -q 'rail-'; then
-  echo "RAIL GEOMETRY GATE FAILED — the compliant owner was reported:"
-  echo "$rail_good_check" | grep 'rail-' | sed 's/^/  /'
-  exit 1
-fi
-
-rail_bad_check=$(node "${fixture_dir}/check-css-integrity.mjs" \
-  --entry="${fixture_dir}/css-rail-fixture/entry-bad.css" \
-  --styles="${fixture_dir}/css-rail-fixture/styles-bad" \
-  --ui="${fixture_dir}/css-integrity-fixture/ui" 2>/dev/null || true)
-
-for rule in rail-container-stretch rail-geometry-outside-owner rail-width-source; do
-  if ! echo "$rail_bad_check" | grep -q "\"rule\":\"${rule}\""; then
-    echo "RAIL GEOMETRY GATE FAILED — rule '${rule}' did not fire on the violating fixture"
-    exit 1
-  fi
-done
-
-# The @media override is its own hit: a late override is still a declaration.
-media_hits=$(echo "$rail_bad_check" | grep -c '"rule":"rail-geometry-outside-owner"' || true)
-if [ "$media_hits" -lt 2 ]; then
-  echo "RAIL GEOMETRY GATE FAILED — expected the @media override to be caught too, got ${media_hits} outside-owner hits"
-  exit 1
-fi
-
-# The CONTRACT applies to groups nobody enumerated: a new `.activity-bar-*`
-# flex column without its stretch must be reported, and so must a LATE slot
-# size that contradicts the correct one above it (review, major 4).
-if ! echo "$rail_bad_check" | grep -q 'activity-bar-newgroup'; then
-  echo "RAIL GEOMETRY GATE FAILED — a new rail group without align-self: stretch was not reported"
-  exit 1
-fi
-if ! echo "$rail_bad_check" | grep -q 'width: 20px'; then
-  echo "RAIL GEOMETRY GATE FAILED — a late slot width override was not reported"
-  exit 1
-fi
-stretch_hits=$(echo "$rail_bad_check" | grep -c '"rule":"rail-container-stretch"' || true)
-if [ "$stretch_hits" -lt 3 ]; then
-  echo "RAIL GEOMETRY GATE FAILED — expected 3 contract hits (server group, new group, late slot size), got ${stretch_hits}"
-  exit 1
-fi
 
 # ── Row-grammar fixture check (nocx-pp3y.3, acceptance 4) ─────────────────
 # The kit owns the record-row grammar (RecordRow's title / one kind badge /
@@ -382,6 +277,30 @@ if ! node "${fixture_dir}/check-glyph-icons.mjs" >/dev/null 2>&1; then
   exit 1
 fi
 
+# The same protected ESLint configuration verifies exact diagnostic pairs
+# for every negative input and a clean result for each positive input.
+node "${fixture_dir}/check-page-gate.mjs"
+
+# CSS diagnostics carry both the rule and the declaration that overrode it.
+rail_fixture="${fixture_dir}/css-rail-fixture"
+css_checker="${fixture_dir}/check-css-integrity.mjs"
+fixture_ui="${fixture_dir}/css-integrity-fixture/ui"
+node "$css_checker" --entry="$rail_fixture/entry-good.css" --styles="$rail_fixture/styles-good" --ui="$fixture_ui"
+rail_hits=$(node "$css_checker" --entry="$rail_fixture/entry-bad.css" --styles="$rail_fixture/styles-bad" --ui="$fixture_ui" || true)
+
+require_rail_hit() {
+  if ! printf '%s\n' "$rail_hits" | grep -F "\"rule\":\"$1\"" | grep -F -- "$2"; then
+    echo "RAIL GEOMETRY GATE FAILED — missing $1 for $2"
+    exit 1
+  fi
+}
+require_rail_hit rail-container-stretch '.activity-bar-newgroup'
+require_rail_hit rail-container-stretch 'width: 20px'
+require_rail_hit rail-container-stretch 'align-self: center'
+require_rail_hit rail-container-stretch 'block-size: 44px'
+require_rail_hit rail-geometry-outside-owner 'inline-size'
+require_rail_hit rail-width-source '--activity-bar-width'
+
 # ── Kit identity fixture check ──────────────────────────────────────────────
 # The AST scanner must find the expected classes and not pick up comment-only
 # or querySelector patterns. See check-kit-identities.mjs.
@@ -529,5 +448,5 @@ if [ -z "$ts_reactivity" ]; then
   exit 1
 fi
 
-echo "OK — all 10 lint rules fired; kit identities verified; CSS colour + integrity + row-grammar + error-vocabulary + menu-icons + glyph-icons verified (11 integrity rules); pane-page gate + rail geometry verified"
+echo "OK — all 10 lint rules fired; kit identities verified; CSS colour + integrity + row-grammar + error-vocabulary + menu-icons + glyph-icons + page-root verified (11 integrity rules)"
 exit 0

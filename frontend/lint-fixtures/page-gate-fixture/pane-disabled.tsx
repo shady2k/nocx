@@ -1,5 +1,4 @@
-/* The gate may not be silenced inline: the violation is suppressed on the
-   line the disable names, and the disable itself is the report. */
+/* A targeted suppression leaves the original gate diagnostic visible. */
 import { render } from 'solid-js/web'
 import { SolidPaneContent } from '../solid-pane-content'
 

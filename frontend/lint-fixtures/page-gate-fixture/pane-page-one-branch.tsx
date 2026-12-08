@@ -8,7 +8,7 @@ export class GateOneBranch extends SolidPaneContent {
   renderContent(root: HTMLElement): () => void {
     return render(
       () => (
-        <Show when={true} fallback={<div class="gate-fallback">nothing yet</div>}>
+        <Show when={root.clientWidth > 0} fallback={<div class="gate-fallback">nothing yet</div>}>
           <Page title="Gate">
             <div>body</div>
           </Page>

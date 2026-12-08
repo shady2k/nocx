@@ -108,6 +108,10 @@
       {
         "rule": "nocx/no-page-gate-disable",
         "messageId": "gateDisabled"
+      },
+      {
+        "rule": "nocx/pane-page-root",
+        "messageId": "rawRoot"
       }
     ]
   },
@@ -170,5 +174,146 @@
         "messageId": "noRenderRoot"
       }
     ]
+  },
+  {
+    "file": "pane-block-disable.tsx",
+    "expect": [
+      {
+        "rule": "nocx/no-page-gate-disable",
+        "messageId": "bareDisable"
+      },
+      {
+        "rule": "nocx/pane-page-root",
+        "messageId": "rawRoot"
+      },
+      {
+        "rule": "nocx/no-self-made-header",
+        "messageId": "selfMadeHeader"
+      }
+    ]
+  },
+  {
+    "file": "pane-block-disable-explicit.tsx",
+    "expect": [
+      {
+        "rule": "nocx/no-page-gate-disable",
+        "messageId": "gateDisabled"
+      },
+      {
+        "rule": "nocx/pane-page-root",
+        "messageId": "rawRoot"
+      },
+      {
+        "rule": "nocx/no-self-made-header",
+        "messageId": "selfMadeHeader"
+      }
+    ]
+  },
+  {
+    "file": "pane-show-without-fallback.tsx",
+    "expect": [
+      {
+        "rule": "nocx/pane-page-root",
+        "messageId": "emptyBranch"
+      }
+    ]
+  },
+  {
+    "file": "pane-factory-fallthrough.tsx",
+    "expect": [
+      {
+        "rule": "nocx/pane-page-root",
+        "messageId": "emptyBranch"
+      }
+    ]
+  },
+  {
+    "file": "pane-factory-empty.tsx",
+    "expect": [
+      {
+        "rule": "nocx/pane-page-root",
+        "messageId": "emptyBranch"
+      }
+    ]
+  },
+  {
+    "file": "pane-imperative-branch.tsx",
+    "expect": [
+      {
+        "rule": "nocx/pane-page-root",
+        "messageId": "hostMutation"
+      }
+    ]
+  },
+  {
+    "file": "pane-class-expression.tsx",
+    "expect": [
+      {
+        "rule": "nocx/pane-page-root",
+        "messageId": "rawRoot"
+      }
+    ]
+  },
+  {
+    "file": "pane-shadowed-create-component.tsx",
+    "expect": [
+      {
+        "rule": "nocx/pane-page-root",
+        "messageId": "unresolvableRoot"
+      }
+    ]
+  },
+  {
+    "file": "pane-banner-expression.tsx",
+    "expect": [
+      {
+        "rule": "nocx/no-self-made-header",
+        "messageId": "bannerRole"
+      }
+    ]
+  },
+  {
+    "file": "pane-banner-conditional.tsx",
+    "expect": [
+      {
+        "rule": "nocx/no-self-made-header",
+        "messageId": "bannerRole"
+      }
+    ]
+  },
+  {
+    "file": "rail-icon-markup.tsx",
+    "expect": [
+      {
+        "rule": "nocx/activity-rail-data",
+        "messageId": "railIcon"
+      },
+      {
+        "rule": "nocx/activity-rail-data",
+        "messageId": "railMarkup"
+      }
+    ]
+  },
+  {
+    "file": "rail-group-style.tsx",
+    "expect": [
+      {
+        "rule": "nocx/activity-rail-data",
+        "messageId": "railAttributes"
+      }
+    ]
+  },
+  {
+    "file": "pane-mount-outside-seam.tsx",
+    "expect": [
+      {
+        "rule": "nocx/pane-page-root",
+        "messageId": "mountOutsideSeam"
+      }
+    ]
+  },
+  {
+    "file": "ok-rail-slot.tsx",
+    "expect": []
   }
 ]

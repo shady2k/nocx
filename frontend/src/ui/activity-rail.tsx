@@ -1,33 +1,63 @@
-/**
- * ActivityRail — the ONE owner of the right rail's markup (nocx-e6kmg.2).
- *
- * The rail's zones, groups and slots used to be assembled wherever a surface
- * had something to put there: the shell drew the views, the server surface was
- * handed in as a COMPONENT and mounted through `<Dynamic>`, and each of them
- * built its own wrapper elements and its own `IconButton`s. A surface could
- * therefore put any markup it liked inside the rail — including the wrapper
- * that collapsed a button to a strip (nocx-zs789) — and no gate could see it,
- * because "a component" is not a shape a rule can judge.
- *
- * So the shell and every surface now hand over DATA — an id, a resolved label,
- * an icon component, the state that paints the slot, and the handler — and
- * this component draws it: the toolbar, its two zones, each group with its
- * label, the divider, and every slot as the kit's own `IconButton` with the
- * badge and the progress the shell already computes.
- *
- * WHAT STAYS HERE, because it is the rail's and nobody else's: the roving
- * tabindex walk (arrow keys, Home/End, Enter/Space, and the rule that a
- * portalled overlay's keys are not the toolbar's), the order of the zones, and
- * the classes the stylesheet owns. Placement is the rail's; wording and
- * numbers are the caller's, which is why every string arrives resolved.
- */
-
-import { For, Show, type Component, type JSX } from 'solid-js'
+/** The right rail owns its layout, focus order, and IconButton slots. */
+import { For, Show, type JSX } from 'solid-js'
 import { Dynamic } from 'solid-js/web'
 import { Badge } from './badge'
 import { IconButton } from './icon-button'
 import { ProgressBar } from './progress-bar'
 import { StatusDot, type StatusDotTone } from './status-dot'
+
+import {
+  ActivityIcon,
+  ArrowDownIcon,
+  ArrowDownUpIcon,
+  ArrowRightLeftIcon,
+  BellIcon,
+  FolderIcon,
+  GitBranchIcon,
+  PlugIcon,
+  SettingsIcon,
+  SlidersHorizontalIcon,
+  StickyNoteIcon,
+} from './icons'
+
+const railIcons = {
+  ActivityIcon,
+  ArrowDownIcon,
+  ArrowDownUpIcon,
+  ArrowRightLeftIcon,
+  BellIcon,
+  FolderIcon,
+  GitBranchIcon,
+  PlugIcon,
+  SettingsIcon,
+  SlidersHorizontalIcon,
+  StickyNoteIcon,
+}
+
+export type RailIconName = keyof typeof railIcons
+
+/** Both the toolbar and its arranger use the same kit glyph catalogue. */
+export function RailIcon(props: { name: RailIconName }) {
+  return (
+    <Dynamic
+      component={
+        Object.prototype.hasOwnProperty.call(railIcons, props.name)
+          ? railIcons[props.name]
+          : undefined
+      }
+    />
+  )
+}
+
+type RailData = Readonly<Record<`data-${string}`, string>>
+
+function dataAttributes(data: RailData | undefined): RailData {
+  return Object.fromEntries(
+    Object.entries(data ?? {}).filter(
+      ([key, value]) => /^data-[a-z][a-z0-9-]*$/.test(key) && typeof value === 'string',
+    ),
+  )
+}
 
 /** The count a slot carries, already worded by the caller (`3 running`,
  *  `99+`) — the rail draws it, it does not invent it. Local on purpose: a
@@ -44,7 +74,7 @@ interface ActivityRailBadge {
 interface ActivityRailDot {
   readonly tone: StatusDotTone
   readonly accessibleName: string
-  readonly icon: Component
+  readonly icon: RailIconName
 }
 
 /** One slot of the rail. Everything is data: no JSX reaches this shape. */
@@ -54,7 +84,7 @@ export interface ActivityRailButton {
   readonly id: string
   /** The slot's accessible name, resolved by the caller. */
   readonly title: string
-  readonly icon: Component
+  readonly icon: RailIconName
   readonly tabIndex?: number
   readonly selected?: boolean
   readonly pressed?: boolean
@@ -69,7 +99,7 @@ export interface ActivityRailButton {
   readonly dot?: ActivityRailDot
   /** The identity attributes the rest of the app reads: `data-view`,
    *  `data-action`, `data-server-hub`, … Identity only — never behaviour. */
-  readonly data?: Readonly<Record<string, string>>
+  readonly data?: RailData
   readonly onClick: (event: MouseEvent) => void
   readonly onContextMenu?: (event: MouseEvent) => void
 }
@@ -80,12 +110,7 @@ export interface ActivityRailGroup {
   /** What a screen reader announces as one set (`Views`, `Actions`,
    *  `Server`). Absent for a group that is not a set of its own. */
   readonly label?: string
-  /** A hairline before the group — a pause in the column, not an item. */
-  readonly divider?: boolean
-  /** The group's own identity class, when the stylesheet places it
-   *  (`.activity-bar-views`, `.activity-bar-server`). */
-  readonly class?: string
-  readonly data?: Readonly<Record<string, string>>
+  readonly data?: RailData
   readonly buttons: readonly ActivityRailButton[]
 }
 
@@ -96,6 +121,12 @@ export interface ActivityRailProps {
   readonly top: readonly ActivityRailGroup[]
   /** The fixed bottom zone: global actions and the one indicator. */
   readonly bottom: readonly ActivityRailGroup[]
+  readonly onContextMenu?: (event: MouseEvent) => void
+}
+
+/** The shell places the rail's empty mount point before the connection is ready. */
+export function ActivityRailHost() {
+  return <div id="activitybar" />
 }
 
 export function ActivityRail(props: ActivityRailProps) {
@@ -153,20 +184,15 @@ export function ActivityRail(props: ActivityRailProps) {
   }
 
   const group = (desc: ActivityRailGroup): JSX.Element => (
-    <>
-      <Show when={desc.divider}>
-        <div class="activity-bar-divider" role="presentation" />
-      </Show>
-      <div
-        class={desc.class ?? 'activity-bar-group'}
-        role={desc.label ? 'group' : undefined}
-        aria-label={desc.label}
-        data-rail-group={desc.id}
-        {...desc.data}
-      >
-        <For each={desc.buttons}>{(button) => slot(button)}</For>
-      </div>
-    </>
+    <div
+      {...dataAttributes(desc.data)}
+      class="activity-bar-group"
+      role={desc.label ? 'group' : undefined}
+      aria-label={desc.label}
+      data-rail-group={desc.id}
+    >
+      <For each={desc.buttons}>{slot}</For>
+    </div>
   )
 
   const slot = (desc: ActivityRailButton): JSX.Element => (
@@ -182,12 +208,12 @@ export function ActivityRail(props: ActivityRailProps) {
       railIndicator={desc.railIndicator}
       onClick={desc.onClick}
       onContextMenu={desc.onContextMenu}
-      {...desc.data}
+      {...dataAttributes(desc.data)}
     >
-      <Show when={desc.dot} fallback={<Dynamic component={desc.icon} />}>
+      <Show when={desc.dot} fallback={<RailIcon name={desc.icon} />}>
         {(dot) => (
           <StatusDot tone={dot().tone} accessibleName={dot().accessibleName}>
-            <Dynamic component={dot().icon} />
+            <RailIcon name={dot().icon} />
           </StatusDot>
         )}
       </Show>
@@ -218,6 +244,7 @@ export function ActivityRail(props: ActivityRailProps) {
       aria-label={props.label}
       class="activity-bar"
       onKeyDown={handleKeyDown}
+      onContextMenu={(event) => props.onContextMenu?.(event)}
     >
       {/* Top zone: the views, then whatever a surface adds. The zone is the
           SCROLLER (a short window scrolls the rail rather than pushing the

@@ -37,12 +37,26 @@
  */
 
 import { render, Dynamic } from 'solid-js/web'
-import { createEffect, createMemo, createSignal, on, onCleanup, Show, untrack } from 'solid-js'
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  mapArray,
+  on,
+  onCleanup,
+  Show,
+  untrack,
+} from 'solid-js'
 import type { Component } from 'solid-js'
 import { SidebarView } from './ui/sidebar-view'
 import { ResizeHandle } from './ui/resize-handle'
 import { createAppStore, type AppActions, type AppState } from './state'
-import { ActivityRail, type ActivityRailButton, type ActivityRailGroup } from './ui/activity-rail'
+import {
+  ActivityRail,
+  type ActivityRailButton,
+  type ActivityRailGroup,
+  type RailIconName,
+} from './ui/activity-rail'
 import type { StatusDotTone } from './ui/status-dot'
 import type { ActiveOrigin } from './pane-content'
 import {
@@ -140,7 +154,7 @@ export interface SidebarViewDescriptor {
    *  the locale signal inside the bar's own scope, so the header, the count
    *  suffix and the aria label all switch together. */
   readonly title: () => string
-  readonly icon: Component // activity-bar icon — a component, never markup
+  readonly icon: RailIconName
   readonly view: Component<SidebarViewProps> // panel body, receives view props
   readonly actions?: Component // per-view header actions (…, refresh, collapse-all)
   /** The view's filter control, declared HERE rather than rendered in the
@@ -160,11 +174,36 @@ export interface SidebarViewDescriptor {
   readonly status?: () => SidebarViewStatus | null
 }
 
+/** The top zone's arrangement, reported to the bar (nocx-y5jx1). The
+ *  accessors are reactive — a hide or a reorder is drawn on the next read —
+ *  and the bar owns none of the value. */
+export interface SidebarRailArrangement {
+  /** The visible ids in draw order, resolved against the catalogue. */
+  readonly visibleIds: () => readonly string[]
+  /** A descriptor for an id that is NOT a side panel: the server module
+   *  launcher's name and icon. Undefined for an id this build does not
+   *  register (the arrangement is repaired upstream, so this is a guard,
+   *  not the rule). */
+  readonly extra: (
+    id: string,
+  ) => { readonly title: () => string; readonly icon: RailIconName } | undefined
+  /** Activate a module launcher: open its tab for the current host. */
+  readonly onOpenModule: (id: string) => void
+  /** The module whose tab is in front, or null. A module launcher wears the
+   *  same selected state its side-panel neighbours do — a click that opened
+   *  the module must not leave the rail saying nothing is open. */
+  readonly activeModuleId: () => string | null
+  /** A right-click on the bar: on an element button (id) or on the empty
+   *  zone (null). The gesture's coordinates and anchor travel so the menu
+   *  can open where the pointer was. */
+  readonly onContext: (event: MouseEvent, id: string | null) => void
+}
+
 /** A reactive indicator in the bottom zone, owned by the composition root. */
 export interface SidebarIndicator {
   /** Resolved at render — see SidebarViewDescriptor.title. */
   readonly title: () => string
-  readonly icon: Component
+  readonly icon: RailIconName
   readonly available: () => boolean
   readonly level: () => StatusDotTone
   readonly onActivate: () => void
@@ -175,7 +214,7 @@ export interface SidebarAction {
   readonly id: string
   /** Resolved at render — see SidebarViewDescriptor.title. */
   readonly title: () => string
-  readonly icon: Component
+  readonly icon: RailIconName
   readonly onActivate: () => void
 }
 
@@ -392,16 +431,17 @@ interface SidebarSolidProps {
   views: readonly SidebarViewDescriptor[]
   actions: readonly SidebarAction[]
   indicator?: SidebarIndicator
-  /**
-   * The groups a surface adds to the rail (nocx-zs789, nocx-e6kmg.2).
+  /** The top zone's arrangement (nocx-y5jx1), when the build has one.
    *
-   * DATA, never a component: the surface describes its buttons — ids, labels,
-   * icons, handlers — and the kit's one rail owner draws them. A component
-   * here would be a second owner of the rail's markup, which is exactly the
-   * hole this seam used to leave open (a wrapper could put anything in the
-   * rail, and no gate could see it).
+   * The top zone is ONE customisable list — built-in views and server
+   * modules alike — and this is the seam through which the bar draws it:
+   * the visible ids in draw order, a descriptor for any id that is not a
+   * view, the module activation, and where right-clicks on the bar go. The
+   * bar never holds a copy of the arrangement; it draws what this reports.
+   * Absent draws every view, in registry order — a test or a shell with no
+   * arrangement has the ordinary rail.
    */
-  rail?: () => readonly ActivityRailGroup[]
+  rail?: SidebarRailArrangement
   persistence: SidebarPersistence | null
   state: AppState
   storeActions: AppActions
@@ -418,6 +458,14 @@ interface SidebarSolidProps {
 }
 
 function SidebarSolid(props: SidebarSolidProps) {
+  // ── The top zone, drawn from the arrangement ──────────────────────────
+  // The ids the zone draws, in order: the arrangement's visible ids when
+  // there is one, the registry's order when there is not. A view id names a
+  // view button; anything else is a module launcher.
+  const topZoneIds = createMemo<string[]>(() =>
+    props.rail ? [...props.rail.visibleIds()] : props.views.map((view) => view.id),
+  )
+
   // ── Derive active view descriptor ──────────────────────────────────────
   const activeDesc = createMemo(
     () => props.views.find((v) => v.id === props.state.sidebar.activeViewId) ?? null,
@@ -431,15 +479,14 @@ function SidebarSolid(props: SidebarSolidProps) {
 
   // ── Which button gets tabindex="0"? ──────────────────────────────────
   // Active view's button when one is active; otherwise the first button in
-  // the toolbar (view or action) so the toolbar is always keyboard-reachable.
+  // the toolbar (top zone in draw order, then the bottom zone in the order
+  // it renders) so the toolbar is always keyboard-reachable.
   const tabbableId = createMemo(() => {
     if (props.state.sidebar.activeViewId) {
       const found = props.views.find((v) => v.id === props.state.sidebar.activeViewId)
-      if (found) return found.id
+      if (found && topZoneIds().includes(found.id)) return found.id
     }
-    // Fall back to the first item in toolbar order (views, then the
-    // bottom zone in the order it renders).
-    if (props.views.length > 0) return props.views[0].id
+    if (topZoneIds().length > 0) return topZoneIds()[0]
     if (props.actions.length > 0) return props.actions[0].id
     return null
   })
@@ -459,7 +506,7 @@ function SidebarSolid(props: SidebarSolidProps) {
     const remembered = props.state.sidebar.activeViewId ?? ''
     const view = props.views.some((v) => v.id === remembered)
       ? remembered
-      : (props.views[0]?.id ?? '')
+      : (topZoneIds().find((id) => props.views.some((v) => v.id === id)) ?? '')
     props.storeActions.setPanel(view, false)
   }
   createEffect(() => {
@@ -566,154 +613,130 @@ function SidebarSolid(props: SidebarSolidProps) {
     }
   }
 
-  // ── Action click handler (bottom zone, never touches panel) ───────────
-  const handleActionClick = (action: SidebarAction) => {
-    action.onActivate()
+  const onRailContext = (event: MouseEvent, id: string | null) => {
+    if (event.defaultPrevented || !props.rail) return
+    event.preventDefault()
+    props.rail.onContext(event, id)
   }
 
-  // ── The rail's data ───────────────────────────────────────────────────
-  // The bar draws NOTHING itself any more (nocx-e6kmg.2): every zone, group
-  // and slot is described here as data and rendered by the kit's single rail
-  // owner (ui/activity-rail.tsx). A surface that wanted a button on the rail
-  // used to hand over a component; now it hands over an id, a resolved label,
-  // an icon and a handler, which is a shape a gate can judge.
-  const viewSlot = (view: SidebarViewDescriptor): ActivityRailButton => {
-    const status = () => view.status?.() ?? null
-    const count = () => status()?.count ?? 0
-    const progress = () => status()?.progress ?? null
-    /* The name carries the count, because somebody who reaches this button
-       with the keyboard cannot see the badge. */
-    const kind = () => status()?.kind ?? 'running'
-    const label = () =>
-      count() === 0
-        ? view.title()
-        : `${view.title()} — ${tPlural(
-            COUNT_WORD[kind()].key,
-            count(),
-            COUNT_WORD[kind()].english,
-          )}`
-    // The descriptor is ONE object for as long as the view is registered, and
-    // every changing value is a getter. `For` keys on identity, so a fresh
-    // object per read would rebuild the button on every store change — the
-    // node a person clicked would be gone by the time the handler ran.
-    return {
-      id: view.id,
+  const orderedSlots = createMemo(() => {
+    const views = props.views
+    const arrangement = props.rail
+    return mapArray(topZoneIds, (id): ActivityRailButton | undefined => {
+      const view = views.find((item) => item.id === id)
+      const module = arrangement?.extra(id)
+      const entry = view ?? module
+      if (!entry) return undefined
+      const status = () => view?.status?.() ?? null
+      return {
+        id,
+        icon: entry.icon,
+        get title() {
+          if (!view) return entry.title()
+          const { count = 0, kind = 'running' } = status() ?? {}
+          const word = COUNT_WORD[kind]
+          return count === 0
+            ? view.title()
+            : `${view.title()} — ${tPlural(word.key, count, word.english)}`
+        },
+        get selected() {
+          return view
+            ? view.id === props.state.sidebar.activeViewId && !props.state.sidebar.collapsed
+            : props.rail?.activeModuleId() === id
+        },
+        get tabIndex() {
+          return id === tabbableId() ? 0 : -1
+        },
+        railIndicator: view !== undefined,
+        data: view
+          ? { 'data-view': id, 'data-rail-item': id }
+          : { 'data-server-module': id, 'data-rail-item': id },
+        get badge() {
+          const count = status()?.count ?? 0
+          return count > 0 ? { text: count > 99 ? '99+' : String(count) } : undefined
+        },
+        get progress() {
+          return status()?.progress ?? null
+        },
+        get progressLabel() {
+          return view ? view.title() + ' ' + t('ops.progress.aria', 'progress') : undefined
+        },
+        onClick: () => {
+          if (view) handleViewClick(view)
+          else props.rail?.onOpenModule(id)
+        },
+        onContextMenu: (event) => onRailContext(event, id),
+      }
+    })
+  })
+  const actionSlots = createMemo(() =>
+    props.actions.map((action): ActivityRailButton => ({
+      id: action.id,
+      icon: action.icon,
       get title() {
-        return label()
-      },
-      icon: view.icon,
-      get selected() {
-        return view.id === props.state.sidebar.activeViewId && !props.state.sidebar.collapsed
+        return action.title()
       },
       get tabIndex() {
-        return view.id === tabbableId() ? 0 : -1
+        return action.id === tabbableId() ? 0 : -1
       },
-      railIndicator: true,
-      /* The guard is on PRESENCE and not on truthiness: zero is a real
-         fraction, and a truthy guard would hide the bar for a transfer that
-         has not moved a byte yet. */
-      get badge() {
-        const n = count()
-        return n > 0 ? { text: n > 99 ? '99+' : String(n) } : undefined
-      },
-      get progress() {
-        return progress()
-      },
-      get progressLabel() {
-        return view.title() + ' ' + t('ops.progress.aria', 'progress')
-      },
-      data: { 'data-view': view.id },
-      onClick: () => handleViewClick(view),
-    }
-  }
-
-  const actionSlot = (action: SidebarAction): ActivityRailButton => ({
-    id: action.id,
-    get title() {
-      return action.title()
-    },
-    icon: action.icon,
-    get tabIndex() {
-      return action.id === tabbableId() ? 0 : -1
-    },
-    data: { 'data-action': action.id },
-    onClick: () => handleActionClick(action),
-  })
-
-  const indicatorSlot = (): ActivityRailButton | null => {
+      data: { 'data-action': action.id },
+      onClick: () => action.onActivate(),
+    })),
+  )
+  const updateSlot = createMemo((): ActivityRailButton | undefined => {
     const indicator = props.indicator
-    // PRESENCE is part of the data, not of the drawing: the owner renders the
-    // slots it is given, so "not available" has to be no slot at all.
-    if (!indicator?.available()) return null
+    if (!indicator?.available()) return undefined
     return {
       id: 'update',
-      get title() {
-        return indicator.title() ?? t('app.update.available', 'Update available')
-      },
       icon: indicator.icon,
+      get title() {
+        return indicator.title()
+      },
       get tabIndex() {
         return tabbableId() === null ? 0 : -1
       },
       get dot() {
         return {
-          tone: indicator.level() ?? 'neutral',
-          accessibleName: t('sidebar.updateStatus.aria', 'Update status'),
           icon: indicator.icon,
+          tone: indicator.level(),
+          accessibleName: t('sidebar.updateStatus.aria', 'Update status'),
         }
       },
       data: { 'data-update-indicator': '' },
       onClick: () => indicator.onActivate(),
     }
+  })
+  const topGroup: ActivityRailGroup = {
+    id: 'views',
+    get label() {
+      return t('sidebar.railZone', 'Rail')
+    },
+    get buttons() {
+      return orderedSlots()().filter((slot) => slot !== undefined)
+    },
+  }
+  const bottomGroup: ActivityRailGroup = {
+    id: 'actions',
+    get label() {
+      return t('sidebar.actions', 'Actions')
+    },
+    get buttons() {
+      const update = updateSlot()
+      return update ? [...actionSlots(), update] : actionSlots()
+    },
   }
 
-  // ── The rail's data ───────────────────────────────────────────────────
-  // The bar draws NOTHING itself any more (nocx-e6kmg.2): every zone, group
-  // and slot is described here as data and rendered by the kit's single rail
-  // owner (ui/activity-rail.tsx). A surface that wanted a button on the rail
-  // used to hand over a component; now it hands over an id, a resolved label,
-  // an icon and a handler, which is a shape a gate can judge.
-  //
-  // MEMOISED, not rebuilt per read: the owner's `For` keys on item identity,
-  // so a new array or a new descriptor on every store change would replace
-  // the very button the person clicked. Values that change are getters on a
-  // stable object.
-  const viewSlots = createMemo(() => props.views.map(viewSlot))
-  const actionSlots = createMemo(() => props.actions.map(actionSlot))
-  const indicatorSlotValue = createMemo(indicatorSlot)
-
-  const viewsGroup = createMemo((): ActivityRailGroup => ({
-    id: 'views',
-    label: t('sidebar.views', 'Views'),
-    class: 'activity-bar-views',
-    buttons: viewSlots(),
-  }))
-
-  /** The top zone: the views, then whatever the surface adds. A surface's
-   *  group is a PEER of the views, never a child of them — a screen reader
-   *  announces "Views" as one set, and a module launcher inside it would be
-   *  read out as a side-panel view (nocx-zs789). */
-  const topGroups = createMemo((): ActivityRailGroup[] => [viewsGroup(), ...(props.rail?.() ?? [])])
-
-  const bottomGroups = createMemo((): ActivityRailGroup[] => {
-    const indicator = indicatorSlotValue()
-    return [
-      {
-        id: 'actions',
-        label: t('sidebar.actions', 'Actions'),
-        buttons: [...actionSlots(), ...(indicator ? [indicator] : [])],
-      },
-    ]
-  })
-
-  // ── Render ─────────────────────────────────────────────────────────────
   return (
     <ActivityRail
       label={t('sidebar.activityBar', 'Activity bar')}
-      top={topGroups()}
-      bottom={bottomGroups()}
+      top={[topGroup]}
+      bottom={[bottomGroup]}
+      onContextMenu={(event) => onRailContext(event, null)}
     />
   )
 }
+
+// ── Mount function ────────────────────────────────────────────────────────
 
 /**
  * Mount the sidebar Solid component and return a handle to dispose it.
@@ -759,7 +782,7 @@ export function mountSidebar(
   getActiveOrigin?: () => ActiveOrigin | null,
   resize?: SidebarWidthController,
   indicator?: SidebarIndicator,
-  rail?: () => readonly ActivityRailGroup[],
+  rail?: SidebarRailArrangement,
 ): SidebarHandle {
   const activePortsPaneId = getActivePortsPaneId ?? (() => null)
   const activeOrigin = getActiveOrigin ?? (() => null)
@@ -822,7 +845,12 @@ export function mountSidebar(
   // A view id this build no longer registers is REPAIRED to the first view
   // rather than leaving the panel open on nothing — a value the app no
   // longer understands is repaired, never treated as an error (ADR-0048 §4).
-  const firstViewId = views.length > 0 ? views[0].id : ''
+  // With an arrangement, the first view is the first VISIBLE one: the
+  // panel must not open on a view whose button nobody can see.
+  const firstVisibleViewId = rail
+    ? (rail.visibleIds().find((id) => views.some((v) => v.id === id)) ?? '')
+    : ''
+  const firstViewId = firstVisibleViewId !== '' ? firstVisibleViewId : (views[0]?.id ?? '')
   const startPanel = initialPanel(views, firstViewId, persistence)
   storeActions.setPanel(startPanel.view, startPanel.collapsed)
 

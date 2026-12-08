@@ -17,7 +17,6 @@ import type { ContentDescriptor } from '../pane-content'
 import type { PaneManager } from '../panes'
 import type { SidebarAction } from '../sidebar'
 import { SurfaceRegistry, SURFACE_ID_API } from '../surface-registry'
-import { ArrowRightLeftIcon } from '../ui/icons'
 import { ApiContent, API_PANE_TITLE, SINGLETON_API, SURFACE_API } from './api-content'
 import type { ApiWorkbenchServices } from './api-client'
 
@@ -94,7 +93,7 @@ export function apiSidebarAction(): SidebarAction {
   return {
     id: SURFACE_ID_API,
     title: () => API_PANE_TITLE,
-    icon: ArrowRightLeftIcon,
+    icon: 'ArrowRightLeftIcon',
     onActivate: () => {
       openApiWorkbench()
     },

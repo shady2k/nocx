@@ -14,3 +14,9 @@
 .activity-bar-server {
   --activity-bar-width: 60px;
 }
+
+@media (max-height: 400px) {
+  #activitybar {
+    inline-size: 44px;
+  }
+}

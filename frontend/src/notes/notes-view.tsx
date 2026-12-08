@@ -21,7 +21,7 @@ import { createSignal, Show } from 'solid-js'
 import type { Component } from 'solid-js'
 import type { SidebarViewDescriptor } from '../sidebar'
 import { IconButton } from '../ui/icon-button'
-import { PlusIcon, StickyNoteIcon } from '../ui/icons'
+import { PlusIcon } from '../ui/icons'
 import { SearchField } from '../ui/search-field'
 import { NotesPanel } from './notes-panel'
 import type { NotesState, NotesStore } from './notes-store'
@@ -110,7 +110,7 @@ export function createNotesView(deps: NotesViewDeps): SidebarViewDescriptor {
   return {
     id: NOTES_VIEW_ID,
     title: () => t('notes.panel.title', 'Notes'),
-    icon: StickyNoteIcon,
+    icon: 'StickyNoteIcon',
     actions: NotesActions,
     filter: NotesFilter,
     view: () => (

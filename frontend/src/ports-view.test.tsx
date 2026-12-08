@@ -21,7 +21,7 @@ import {
 } from './ports'
 import { mountSidebar, type SidebarHandle, type SidebarViewDescriptor } from './sidebar'
 import { IconButton } from './ui/icon-button'
-import { PlugIcon, RefreshIcon } from './ui/icons'
+import { RefreshIcon } from './ui/icons'
 import { makeClient, makeSession, mountPaneManager } from './test-support/panes-fixtures'
 import type { PortsStatusResult } from './generated/ports.status'
 import type { TunnelOpenResult } from './generated/tunnel.open'
@@ -104,7 +104,7 @@ function portsView(
   return {
     id: PORTS_VIEW_ID,
     title: () => 'Ports',
-    icon: PlugIcon,
+    icon: 'PlugIcon',
     filter: createPortsFilter(filter),
     // THE HEADER ASKS NOTHING WHILE THE GATE IS CLOSED, exactly as main.tsx
     // wires it: a press is a `ports.sample`, and this view sends no `ports.*`

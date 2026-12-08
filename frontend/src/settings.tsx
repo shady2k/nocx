@@ -1863,12 +1863,6 @@ export function SettingsComponent(props: SettingsComponentProps) {
 
   // ── Main render ────────────────────────────────────────────────────
 
-  // The page IS the surface root. `.ui-settings` used to wrap <Page> in a div
-  // — a second node between .surface-host and .ui-page that had to restate
-  // the height chain's flex contract (nocx-u7wq.5) — and the pane-page gate
-  // now refuses a root that only CONTAINS Page (nocx-e6kmg.2). Page takes the
-  // class and the keydown on its own root, so the surface stays one element
-  // and every selector below keeps its scope.
   return (
     <Page
       class="ui-settings"
@@ -1902,10 +1896,10 @@ export function SettingsComponent(props: SettingsComponentProps) {
           </div>
 
           {/* The grouped rail is kit work (nocx-dgsp): the surface places it
-                and never repaints it. Grouping comes from the Go-declared
-                catalogue in the settings.describe snapshot, resolved per page
-                by railItems. It renders only once the catalogue has arrived —
-                the guard refuses an empty catalogue with named pages. */}
+              and never repaints it. Grouping comes from the Go-declared
+              catalogue in the settings.describe snapshot, resolved per page
+              by railItems. It renders only once the catalogue has arrived —
+              the guard refuses an empty catalogue with named pages. */}
           <Show when={loadState() === 'ready'}>
             <GroupedRail
               label={t('settings.sections.aria', 'Settings sections')}
@@ -1925,24 +1919,24 @@ export function SettingsComponent(props: SettingsComponentProps) {
       scrollMode={scrollMode()}
     >
       {/* A component page takes over the body when active. Resolved through
-              the registry rather than a chain of id comparisons, so adding a
-              page is one registry entry. */}
+            the registry rather than a chain of id comparisons, so adding a
+            page is one registry entry. */}
       {/* `keyed` is load-bearing: a plain Show only re-runs its callback
-              when `when` crosses falsy→truthy, so switching Export → Connections
-              (truthy → different truthy) left the previous page on screen.
-              Keying re-creates the subtree whenever the page identity changes. */}
+            when `when` crosses falsy→truthy, so switching Export → Connections
+            (truthy → different truthy) left the previous page on screen.
+            Keying re-creates the subtree whenever the page identity changes. */}
       <Show when={activePage()} keyed>
         {(page) => (
           <>
             {/* The section this page OWNS, above the content it governs.
-                  A component page with settings of its own used to have two
-                  choices, and both were wrong: leave the declarations to mint
-                  a rail row of their own, or stop declaring them and lose
-                  search, the
-                  modified dot and backup with them. Owning the section keeps
-                  the declaration exactly where it was and moves only where it
-                  renders. Same SettingRow as the generated body, so a switch
-                  looks and behaves the same on either side. */}
+                A component page with settings of its own used to have two
+                choices, and both were wrong: leave the declarations to mint
+                a rail row of their own, or stop declaring them and lose
+                search, the
+                modified dot and backup with them. Owning the section keeps
+                the declaration exactly where it was and moves only where it
+                renders. Same SettingRow as the generated body, so a switch
+                looks and behaves the same on either side. */}
             <Show when={page.ownsSection}>
               {(section) => (
                 <PageSection
@@ -1991,8 +1985,8 @@ export function SettingsComponent(props: SettingsComponentProps) {
         </Show>
 
         {/* The sections with something to show, and no others — see
-              visibleSections. Within one of them, search still hides
-              individual rows via `st-vis-hidden`. */}
+            visibleSections. Within one of them, search still hides
+            individual rows via `st-vis-hidden`. */}
         <Show when={loadState() === 'ready'}>
           <For each={visibleSections()}>
             {(section) => {
@@ -2014,29 +2008,29 @@ export function SettingsComponent(props: SettingsComponentProps) {
                   divided
                 >
                   {/* The prompt artifact is generated from the Go renderer and
-                        contains placeholders instead of any focused pane facts.
-                        CodeBlock owns the fixed scroll cap, so this long
-                        read-only text cannot push the person's field away. */}
+                      contains placeholders instead of any focused pane facts.
+                      CodeBlock owns the fixed scroll cap, so this long
+                      read-only text cannot push the person's field away. */}
                   <Show when={section === INSTRUCTIONS_SECTION}>
                     <CodeBlock ariaLabel={t('settings.prompt.aria', 'nocx system prompt')}>
                       {systemPromptText}
                     </CodeBlock>
                   </Show>
                   {/* The animal itself, above the controls that govern it.
-                        It runs the real overlay over a mock scrollback rather
-                        than showing a picture: size, colour, gait and the
-                        reaction to a command are the same code answering the
-                        same settings, so the preview cannot flatter what it
-                        previews. */}
+                      It runs the real overlay over a mock scrollback rather
+                      than showing a picture: size, colour, gait and the
+                      reaction to a command are the same code answering the
+                      same settings, so the preview cannot flatter what it
+                      previews. */}
                   <Show when={section === PETS_SECTION}>
                     <PetPreview />
                   </Show>
                   {/* The degrade notice, above the controls it
-                        contradicts. A kit StatusCard, placed and never
-                        repainted: a state plus what to do about it is
-                        exactly what it is for, and hand-rolling a
-                        coloured div here is the defect two epics spent
-                        themselves unwinding (ui/README.md). */}
+                      contradicts. A kit StatusCard, placed and never
+                      repainted: a state plus what to do about it is
+                      exactly what it is for, and hand-rolling a
+                      coloured div here is the defect two epics spent
+                      themselves unwinding (ui/README.md). */}
                   <Show when={section === HISTORY_SECTION && historyNotice() !== null}>
                     <StatusCard
                       tone="warning"
@@ -2045,10 +2039,10 @@ export function SettingsComponent(props: SettingsComponentProps) {
                     />
                   </Show>
                   {/* The checkout sweep's degrade (nocx-xn63t.1.6), above
-                        the control it contradicts: with the record unwired
-                        the period below governs nothing, and the person is
-                        entitled to see that. Same kit StatusCard, placed and
-                        never repainted. */}
+                      the control it contradicts: with the record unwired
+                      the period below governs nothing, and the person is
+                      entitled to see that. Same kit StatusCard, placed and
+                      never repainted. */}
                   <Show when={section === WORKTREES_SECTION && checkoutsNotice() !== null}>
                     <StatusCard
                       tone="warning"
@@ -2057,12 +2051,12 @@ export function SettingsComponent(props: SettingsComponentProps) {
                     />
                   </Show>
                   {/* `neutral` and unlike the degrade above: nothing is
-                        broken and nothing needs fixing. It is a
-                        consequence of the switches below, chosen by the
-                        person who set them, and they are entitled to know
-                        their sessions stop when the window closes — which is
-                        otherwise only visible as a terminal that mysteriously
-                        went quiet. */}
+                      broken and nothing needs fixing. It is a
+                      consequence of the switches below, chosen by the
+                      person who set them, and they are entitled to know
+                      their sessions stop when the window closes — which is
+                      otherwise only visible as a terminal that mysteriously
+                      went quiet. */}
                   <Show when={section === HISTORY_SECTION && detachedNotice() !== null}>
                     <StatusCard
                       tone="neutral"
@@ -2074,9 +2068,9 @@ export function SettingsComponent(props: SettingsComponentProps) {
                     when={section === INSTRUCTIONS_SECTION}
                     fallback={
                       /* One block per declaration, except that a section's
-                           routing cells collapse into a single matrix at the
-                           position of the first of them (sectionBlocks). Every
-                           section without cells comes through unchanged. */
+                         routing cells collapse into a single matrix at the
+                         position of the first of them (sectionBlocks). Every
+                         section without cells comes through unchanged. */
                       <For each={blocks()}>
                         {(block) => {
                           // Branched outside the JSX rather than in it: a

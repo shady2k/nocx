@@ -427,14 +427,14 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 			[]byte(`{}`),
 		},
 		"uistate.set": {
-			[]byte(`{"sidebar":{"width":240},"activeTab":"tab-1","rail":{"modules":[{"id":"services","placement":"rail"}]}}`),
+			[]byte(`{"sidebar":{"width":240},"activeTab":"tab-1","rail":{"items":[{"id":"services","visible":false}]}}`),
 			// The panel's view and collapse are the TAB's (ADR-x7cvh8e1):
 			// the document carries the width, and a sidebar with no width is
 			// still an ordinary document (the backend clamps 0 to the default).
 			// The rail is present and EMPTY, which is the untouched default
-			// arrangement (nocx-zs789) — absence is a different thing and is
+			// arrangement (nocx-y5jx1) — absence is a different thing and is
 			// probed below.
-			[]byte(`{"sidebar":{},"activeTab":"","rail":{"modules":[]}}`),
+			[]byte(`{"sidebar":{},"activeTab":"","rail":{"items":[]}}`),
 		},
 		"uistate.window.get": {
 			[]byte(`{}`),
@@ -945,24 +945,29 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 				[]byte(`{"sessionId":"session-1","agentId":"pi"}`),
 			},
 			"uistate.set": {
-				[]byte(`{"sidebar":{"width":240,"collapsed":false},"activeTab":"","rail":{"modules":[]}}`),
-				[]byte(`{"sidebar":{"width":240,"activeViewId":"ports"},"activeTab":"","rail":{"modules":[]}}`),
-				// A missing rail is not "no modules": it would erase an
+				[]byte(`{"sidebar":{"width":240,"collapsed":false},"activeTab":"","rail":{"items":[]}}`),
+				[]byte(`{"sidebar":{"width":240,"activeViewId":"ports"},"activeTab":"","rail":{"items":[]}}`),
+				// A missing rail is not "no items": it would erase an
 				// arrangement, so both the schema and the decoder refuse it.
 				[]byte(`{"sidebar":{"width":240},"activeTab":""}`),
-				// Nor is a rail that is null, empty, or whose module list is null.
+				// Nor is a rail that is null, empty, or whose item list is null.
 				// Each of the three leaves the Go slice nil, and the store reads a
-				// nil list the same way it reads an empty one — every module
+				// nil list the same way it reads an empty one — every element
 				// hidden — which is the same loss by a shorter path.
 				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":null}`),
 				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":{}}`),
-				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":{"modules":null}}`),
+				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":{"items":null}}`),
 				// The same distinction one level up: the schema says object and
 				// string, and a null member is neither.
-				[]byte(`{"sidebar":null,"activeTab":"","rail":{"modules":[]}}`),
-				[]byte(`{"sidebar":{"width":240},"activeTab":null,"rail":{"modules":[]}}`),
-				// The placement is a closed set, unlike the width's bounds.
-				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":{"modules":[{"id":"services","placement":"pinned"}]}}`),
+				[]byte(`{"sidebar":null,"activeTab":"","rail":{"items":[]}}`),
+				[]byte(`{"sidebar":{"width":240},"activeTab":null,"rail":{"items":[]}}`),
+				// An item without an id names nothing.
+				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":{"items":[{"visible":true}]}}`),
+				// `visible` is REQUIRED and a boolean: absent or null is not
+				// "hidden". A plain bool used to decode both as false and store
+				// an arrangement the request never asked for.
+				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":{"items":[{"id":"files"}]}}`),
+				[]byte(`{"sidebar":{"width":240},"activeTab":"","rail":{"items":[{"id":"files","visible":null}]}}`),
 			},
 			// tabs.setPanel's two values are REQUIRED, not defaulted: a missing
 			// `view` decodes as "" and would erase the tab's remembered panel,

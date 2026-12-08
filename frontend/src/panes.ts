@@ -44,6 +44,7 @@ import type { ProfileClient, SSHProfile } from './profiles'
 import { adoptAliasProfile, parseQuickConnect } from './profiles'
 import type { AliasSnapshot } from './quick-connect-assembly'
 import { connectionLabel } from './connection-label'
+import { THIS_MACHINE } from './machine-name'
 import { cardQuote } from './overview/overview-model'
 import { NotifyClient } from './notify-client'
 import { showToast } from './ui/toast'
@@ -3489,7 +3490,28 @@ export class PaneManager {
    *  content answers from the binding it was opened with). Null when the
    *  active pane has no origin or its content does not implement the
    *  capability. */
-  /** The server-owned endpoint of the active SSH pane, and its return target. */
+  /** The server-owned endpoint of the pane the panel would speak for, and
+   *  its return target (nocx-y5jx1).
+   *
+   *  The panel is not SSH-only. An active LOCAL terminal names its own
+   *  session, the backend routes it through the local helper, and "which
+   *  host" is answered by machine-name.ts — the session carries no host
+   *  field, and inventing one would be the machine lying about itself.
+   *
+   *  AN SSH TAB IS NEVER ANSWERED BY A LOCAL ONE. An SSH session reports
+   *  `kind: 'ssh'` the moment it exists and its host only once the
+   *  connection describes itself, so a click during the handshake used to
+   *  fall through to this window's local machine: the person waiting for
+   *  their server got «This machine». The answer here is `null` — there is
+   *  no host to speak for yet — and the caller says so instead of showing a
+   *  different machine.
+   *
+   *  A tab with no origin at all (Settings, API, a viewer) does NOT
+   *  dead-end the panel: the window still has a local machine it can serve,
+   *  so the newest local terminal answers — and `PaneManager.newPane()` is
+   *  how a window with no local terminal gets one, because the coordinator
+   *  routes a local panel by SESSION (serverpanel.bootstrap names one), so a
+   *  panel with no session behind it is a request the backend refuses. */
   serverPanelTarget(): {
     sessionId: string
     machine: string
@@ -3497,24 +3519,70 @@ export class PaneManager {
     /** 1-based position of the terminal that owns this session among the
      *  terminals on the same host, or 0 when it is the only one. The panel's
      *  tab strip uses it so two sessions on one host are told apart by the
-     *  terminal they belong to, not by the panel's own position there. */
+     *  terminal they belong to, not by the panel's own position there. A
+     *  local target is always 0: there is one local machine. */
     ordinal: number
     paneId: number
+    /** How the session was opened, so the panel's header names the host
+     *  with the right glyph: a server for SSH, this computer for local. */
+    kind: 'ssh' | 'local'
   } | null {
     const pane = this.activePane
     const origin = pane?.content.activeOrigin?.()
-    if (!pane || origin?.kind !== 'ssh' || !origin.sessionId || !origin.host) return null
-    const siblings = this.panes.filter((candidate) => {
-      const other = candidate.content.activeOrigin?.()
-      return other?.kind === 'ssh' && other.host === origin.host
-    })
-    const position = siblings.findIndex((candidate) => candidate.id === pane.id)
+    if (pane && origin?.sessionId) {
+      if (origin.kind === 'local') {
+        return {
+          sessionId: origin.sessionId,
+          machine: THIS_MACHINE,
+          host: THIS_MACHINE,
+          ordinal: 0,
+          paneId: pane.id,
+          kind: 'local',
+        }
+      }
+      if (origin.kind === 'ssh') {
+        // Mid-handshake: the session exists, the host does not yet. That is
+        // an SSH answer with nothing to say — never the local machine.
+        if (!origin.host) return null
+        const siblings = this.panes.filter((candidate) => {
+          const other = candidate.content.activeOrigin?.()
+          return other?.kind === 'ssh' && other.host === origin.host
+        })
+        const position = siblings.findIndex((candidate) => candidate.id === pane.id)
+        return {
+          sessionId: origin.sessionId,
+          machine: origin.machine ?? origin.host,
+          host: origin.host,
+          ordinal: siblings.length > 1 && position >= 0 ? position + 1 : 0,
+          paneId: pane.id,
+          kind: 'ssh',
+        }
+      }
+    }
+    return this.localPanelTarget()
+  }
+
+  /** The newest local terminal of this window, as a panel target — the
+   *  fallback for a tab that speaks for no session (Settings, API). Null
+   *  when the window has no local terminal at all: there is no session the
+   *  backend could route, and a call that cannot route must not be made up. */
+  private localPanelTarget() {
+    let best: { paneId: number; sessionId: string } | null = null
+    for (const candidate of this.panes) {
+      const origin = candidate.content.activeOrigin?.()
+      if (origin?.kind !== 'local' || !origin.sessionId) continue
+      if (!best || candidate.id > best.paneId) {
+        best = { paneId: candidate.id, sessionId: origin.sessionId }
+      }
+    }
+    if (!best) return null
     return {
-      sessionId: origin.sessionId,
-      machine: origin.machine ?? origin.host,
-      host: origin.host,
-      ordinal: siblings.length > 1 && position >= 0 ? position + 1 : 0,
-      paneId: pane.id,
+      sessionId: best.sessionId,
+      machine: THIS_MACHINE,
+      host: THIS_MACHINE,
+      ordinal: 0,
+      paneId: best.paneId,
+      kind: 'local' as const,
     }
   }
 
@@ -3594,6 +3662,14 @@ export class PaneManager {
    *  Null when no tab is active yet. */
   activeSurfaceType(): SurfaceType | null {
     return this.activePane?.descriptor.surfaceType ?? null
+  }
+
+  /** Which module of the server panel the ACTIVE tab is, or null for any
+   *  other tab. The rail marks the launcher of the module that is in front,
+   *  and this is the one place that fact is read: the tab strip already knows
+   *  it per tab, and the rail must not derive it a second way. */
+  activeServerPanelModule(): string | null {
+    return this.activePane?.content.activeModuleId?.() ?? null
   }
 
   /**

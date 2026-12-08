@@ -132,7 +132,7 @@
 @import './styles/surfaces/git.css';
 @import './styles/surfaces/command-block.css';
 @import './styles/surfaces/composer.css';
-@import './styles/surfaces/server-rail.css';
+@import './styles/surfaces/rail-arranger.css';
 @import './styles/surfaces/server-panel.css';
 
 /* ── App body row: strip | panes | sidebar | activity bar ─────────────── */
@@ -143,11 +143,6 @@
   flex: 1 1 auto;
   min-height: 0;
 }
-
-/* ── Activity bar ──────────────────────────────────────────────────────
-   The host's own rule moved to styles/components/sidebar.css (nocx-e6kmg.2):
-   the rail's geometry is declared in one file, the owner's, and this sheet
-   may only READ the token — as `#sidebar[data-inspector-overlay]` below does. */
 
 /* ── Sidebar panel ─────────────────────────────────────────────────────
    The width is the `--sidebar-width` custom property, set inline by the

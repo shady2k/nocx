@@ -1,3 +1,8 @@
+#activitybar {
+  width: var(--activity-bar-width);
+  flex: 0 0 auto;
+}
+
 /* The rail fixture's owner — VIOLATES the contract: the server group has no
    stretch of its own inside a parent that centres its children, which is the
    shape that collapsed the button to a strip (nocx-zs789). */
@@ -12,8 +17,9 @@
   flex-direction: column;
 }
 
-.activity-bar-views {
+.activity-bar-group {
   align-self: stretch;
+  flex: none;
 }
 
 .activity-bar-server {
@@ -41,4 +47,11 @@
    one answer (review, major 4). */
 .activity-bar .ui-icon-button {
   width: 20px;
+}
+
+.activity-bar-server {
+  align-self: center;
+}
+.activity-bar .ui-icon-button {
+  block-size: 44px;
 }

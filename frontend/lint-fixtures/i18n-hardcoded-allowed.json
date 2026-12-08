@@ -29,12 +29,6 @@
       "reason": "the command fact key for the shell invocation verb, displayed verbatim in the monospaced key column"
     },
     {
-      "file": "src/api/api-pane.tsx",
-      "context": "attr:title",
-      "snippet": "API testing",
-      "reason": "the pane's own name — the same permanently-English constant (API_PANE_TITLE) the tab strip and the rail entry read; one word spelled once, not copy"
-    },
-    {
       "file": "src/connections.tsx",
       "context": "attr:placeholder",
       "snippet": "127.0.0.1",

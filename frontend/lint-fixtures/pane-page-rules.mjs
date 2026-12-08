@@ -1,41 +1,8 @@
 /**
- * The pane-page gate (nocx-e6kmg.2, ALX-3232) — three rules, zero LLM:
- *
- *   nocx/pane-page-root      Every class that (transitively, through aliases,
- *                            re-exports and intermediate classes) extends
- *                            `SolidPaneContent` must reach `Page` from
- *                            `src/ui/page.tsx` at the root of EVERY branch of
- *                            its `renderContent` — directly, through one
- *                            statically resolvable entry component, or through
- *                            an official wrapper declared in `src/ui/` that
- *                            itself reaches `Page`. A root that is a raw
- *                            element, a fragment, a branch that renders
- *                            nothing, a same-named fake `Page`, a dynamic or
- *                            unresolvable root, or a SECOND application
- *                            component past the entry is an error, not a pass.
- *
- *   nocx/no-self-made-header A `<header>` element or `role="banner"` in an
- *                            application surface outside `src/ui/` — the page
- *                            banner belongs to Page. Section headings (`<h2>`
- *                            and friends) stay allowed.
- *
- *   nocx/no-page-gate-disable  An `eslint-disable` that names either rule (or
- *                            disables every rule at once) is reported — these
- *                            rules may not be silenced inline in the mandatory
- *                            pass, while existing point suppressions of other
- *                            rules keep working.
- *
- * `pane-page-root` asks the TypeScript checker: it resolves heritage through
- * `getBaseTypes` and JSX names through symbols, so an alias, a re-export or a
- * local same-name symbol cannot slip past. A lint run WITHOUT a type program is
- * a failure, not a silent pass.
- *
- * Fixtures: `lint-fixtures/page-gate-fixture/`, run by
- * `lint-fixtures/check-page-gate.mjs` (asserted by `lint-fixtures/gate.sh`)
- * and re-proven by `lint-fixtures/pane-page-gate.test.mjs` under the
- * lint-fixtures vitest config.
+ * The mandatory UI Kit lint pass proves pane roots by TypeScript symbol and
+ * control flow, reserves banner and rail markup for their owners, and checks
+ * rail descriptor inputs. eslint.ui-kit.config.js disables inline config.
  */
-
 import ts from 'typescript'
 import { resolve, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -49,6 +16,7 @@ export const PAGE_GATE_RULE_IDS = [
   'nocx/pane-page-root',
   'nocx/no-self-made-header',
   'nocx/no-page-gate-disable',
+  'nocx/activity-rail-data',
 ]
 
 // ── shared resolution helpers ────────────────────────────────────────────────
@@ -102,7 +70,7 @@ function isSolidPaneContentSymbol(symbol) {
 function componentFunctionOf(symbol) {
   for (const decl of symbol.declarations ?? []) {
     if (ts.isFunctionDeclaration(decl)) return decl.body ? decl : null
-    if (ts.isVariableDeclaration(decl)) {
+    if (ts.isVariableDeclaration(decl) && decl.parent.flags & ts.NodeFlags.Const) {
       const init = unwrapTs(decl.initializer)
       if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) return init
     }
@@ -125,10 +93,6 @@ function unwrapTs(node) {
   return node
 }
 
-function isJsxRoot(node) {
-  return ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node)
-}
-
 /** The literal truth of a `when`/test expression, when it has one. A guard
  *  the source spells as `false` renders nothing — and a pane root that is
  *  nothing is the empty branch the contract refuses (nocx-e6kmg.2). */
@@ -149,28 +113,41 @@ function isNothing(node) {
   )
 }
 
-/** The JSX roots a component function renders: every `return` expression at the
- *  body's own statement level (not inside a nested function), or the body
- *  itself when the function is an expression-bodied arrow. A bare `return` is
- *  a root of nothing — the empty branch the contract refuses. */
-function componentRoots(fnNode) {
-  if (ts.isArrowFunction(fnNode) && !ts.isBlock(fnNode.body)) {
-    return [unwrapTs(fnNode.body)]
-  }
-  const body = ts.isFunctionLike(fnNode) && ts.isBlock(fnNode.body) ? fnNode.body : null
-  if (!body) return [null]
+// A return or throw ends a path. Unsupported control flow fails closed when
+// it can hide a return; a following unconditional return closes a simple if.
+function componentRoots(fn) {
+  if (!fn?.body) return [null]
+  if (!ts.isBlock(fn.body)) return [unwrapTs(fn.body)]
   const roots = []
-  const walk = (node) => {
-    ts.forEachChild(node, (child) => {
-      if (ts.isFunctionLike(child)) return // a nested component's own body is its own question
-      if (ts.isReturnStatement(child)) {
-        roots.push(child.expression ? unwrapTs(child.expression) : null)
-        return
-      }
-      walk(child)
-    })
+  function fallsThrough(statement) {
+    if (ts.isBlock(statement)) {
+      return statement.statements.every(fallsThrough)
+    }
+    if (ts.isReturnStatement(statement)) {
+      roots.push(unwrapTs(statement.expression))
+      return false
+    }
+    if (ts.isThrowStatement(statement)) {
+      roots.push(null)
+      return false
+    }
+    if (ts.isIfStatement(statement)) {
+      const thenFallsThrough = fallsThrough(statement.thenStatement)
+      const elseFallsThrough = !statement.elseStatement || fallsThrough(statement.elseStatement)
+      return thenFallsThrough || elseFallsThrough
+    }
+    if (
+      !ts.isVariableStatement(statement) &&
+      !ts.isExpressionStatement(statement) &&
+      !ts.isFunctionDeclaration(statement) &&
+      !ts.isEmptyStatement(statement)
+    ) {
+      roots.push(null)
+      return false
+    }
+    return true
   }
-  walk(body)
+  if (fallsThrough(fn.body)) roots.push(null)
   return roots
 }
 
@@ -227,31 +204,27 @@ function reachesPage(root, checker, stack, depth) {
   if (ts.isBinaryExpression(node)) {
     const op = node.operatorToken.kind
     if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
-      // `guard && <Page/>` renders nothing when the guard fails — an empty
-      // branch, which the contract refuses. JSX on the guard side is another
-      // branch, not a condition.
-      const right = reachesPage(node.right, checker, stack, depth)
-      if (right && right.messageId !== 'emptyBranch') return right
-      const left = unwrapTs(node.left)
-      if (isJsxRoot(left)) return reachesPage(left, checker, stack, depth)
+      // A false guard renders an empty branch.
+      if (staticBoolean(unwrapTs(node.left)) === true) {
+        return reachesPage(node.right, checker, stack, depth)
+      }
       return { messageId: 'emptyBranch', data: { at: atOf(node) } }
     }
     if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) {
       const left = unwrapTs(node.left)
-      if (op === ts.SyntaxKind.QuestionQuestionToken && isNothing(left)) {
+      if (isNothing(left) && (op === ts.SyntaxKind.BarBarToken || staticBoolean(left) !== false)) {
         return reachesPage(node.right, checker, stack, depth)
       }
       return (
-        reachesPage(node.left, checker, stack, depth) ??
-        reachesPage(node.right, checker, stack, depth)
+        reachesPage(left, checker, stack, depth) ?? reachesPage(node.right, checker, stack, depth)
       )
     }
   }
   if (ts.isCallExpression(node)) {
     const callee = unwrapTs(node.expression)
-    if (ts.isIdentifier(callee) && callee.text === 'createComponent') {
+    if (isSolidExport(checker, callee, 'createComponent')) {
       const target = unwrapTs(node.arguments[0])
-      if (!target || !ts.isIdentifier(target)) {
+      if (!target || !(ts.isIdentifier(target) || ts.isPropertyAccessExpression(target))) {
         return {
           messageId: 'unresolvableRoot',
           data: {
@@ -267,10 +240,6 @@ function reachesPage(root, checker, stack, depth) {
       data: { name: node.getText().slice(0, 40), at: atOf(node) },
     }
   }
-  if (ts.isIdentifier(node)) {
-    // `return SomeComponent` — a component handed straight back.
-    return checkTag(node, node, null, checker, stack, depth)
-  }
   return {
     messageId: 'unresolvableRoot',
     data: { name: node.getText().slice(0, 40), at: atOf(node) },
@@ -281,11 +250,14 @@ function reachesPage(root, checker, stack, depth) {
  *  attribute list or a createComponent props object. Only the shapes control
  *  flow actually reads: fallback and children. */
 function propsOf(propsNode) {
-  const out = { fallback: [], children: [], when: null }
+  const out = { fallback: [], children: [], when: null, opaque: false }
   if (!propsNode) return out
   if (ts.isJsxAttributes(propsNode)) {
     for (const attr of propsNode.properties) {
-      if (!ts.isJsxAttribute(attr) || !ts.isIdentifier(attr.name)) continue
+      if (!ts.isJsxAttribute(attr) || !ts.isIdentifier(attr.name)) {
+        out.opaque = true
+        continue
+      }
       const value = attr.initializer ? unwrapTs(attr.initializer) : null
       if (attr.name.text === 'fallback' && value) out.fallback.push(value)
       if (attr.name.text === 'children' && value) out.children.push(value)
@@ -293,12 +265,17 @@ function propsOf(propsNode) {
     }
   } else if (ts.isObjectLiteralExpression(propsNode)) {
     for (const prop of propsNode.properties) {
-      if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name)) continue
+      if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name)) {
+        out.opaque = true
+        continue
+      }
       const value = unwrapTs(prop.initializer)
       if (prop.name.text === 'fallback' && value) out.fallback.push(value)
       if (prop.name.text === 'children' && value) out.children.push(value)
       if (prop.name.text === 'when' && value) out.when = value
     }
+  } else {
+    out.opaque = true
   }
   return out
 }
@@ -307,59 +284,37 @@ function propsOf(propsNode) {
 function jsxChildrenOf(element) {
   const out = []
   for (const child of element.children) {
+    if (ts.isJsxText(child) && !child.text.trim()) continue
     const inner = unwrapTs(child)
-    if (inner && (isJsxRoot(inner) || ts.isIdentifier(inner))) out.push(inner)
+    if (inner) out.push(inner)
   }
   return out
 }
 
 function checkTag(tagNode, elementNode, props, checker, stack, depth) {
-  if (!ts.isIdentifier(tagNode)) {
-    return {
-      messageId: 'unresolvableRoot',
-      data: { name: tagNode.getText().slice(0, 40), at: atOf(elementNode) },
-    }
-  }
-  const name = tagNode.text
-
-  // Solid's control flow is a branch container, not a page shell: each branch
-  // must reach Page in its own right, at the depth it stands at. Dynamic is
-  // the one control-flow component whose target cannot be resolved — banned.
-  if (SOLID_CONTROL_FLOW.has(name)) {
-    if (name === 'Dynamic') {
-      return {
-        messageId: 'unresolvableRoot',
-        data: { name: 'Dynamic', at: atOf(elementNode) },
-      }
-    }
-    // `when` decides which branches can render at all. A statically FALSE
-    // guard with no fallback renders an empty page — the branch that used to
-    // pass silently because only the JSX children were collected
-    // (nocx-e6kmg.2 review, blocker 2).
-    const when = name === 'Show' && props ? staticBoolean(props.when) : null
-    const branches = []
-    if (ts.isJsxElement(elementNode)) {
-      if (when !== false) branches.push(...jsxChildrenOf(elementNode))
-    } else if (props && when !== false) {
-      branches.push(...props.children)
-    }
-    if ((name === 'Show' || props) && props) branches.push(...props.fallback)
-    if (branches.length === 0) {
-      return { messageId: 'emptyBranch', data: { at: atOf(elementNode) } }
-    }
+  const name = tagNode.getText()
+  const symbol = declaredSymbolOf(checker, tagNode)
+  if (isSolidExport(checker, tagNode, 'Show')) {
+    const when = props?.opaque ? null : staticBoolean(props?.when)
+    const children = ts.isJsxElement(elementNode)
+      ? jsxChildrenOf(elementNode)
+      : (props?.children ?? [])
+    const fallback = props?.fallback ?? []
+    const branches = [...(when === false ? [] : [children]), ...(when === true ? [] : [fallback])]
     for (const branch of branches) {
-      const failure = reachesPage(branch, checker, stack, depth)
+      if (props?.opaque || branch.length !== 1) {
+        return { messageId: 'emptyBranch', data: { at: atOf(elementNode) } }
+      }
+      const failure = reachesPage(branch[0], checker, stack, depth)
       if (failure) return failure
     }
     return null
   }
 
-  // A lowercase name is an HTML element — a raw root.
-  if (/^[a-z]/.test(name)) {
+  if (ts.isIdentifier(tagNode) && /^[a-z]/.test(name)) {
     return { messageId: 'rawRoot', data: { tag: name, at: atOf(elementNode) } }
   }
 
-  const symbol = declaredSymbolOf(checker, tagNode)
   if (!symbol) {
     return {
       messageId: 'unresolvableRoot',
@@ -392,7 +347,7 @@ function checkTag(tagNode, elementNode, props, checker, stack, depth) {
       return { messageId: 'emptyBranch', data: { at: atOf(elementNode) } }
     }
     for (const root of roots) {
-      const failure = reachesPage(root, checker, next, depth)
+      const failure = reachesPage(root, checker, next, 1)
       if (failure) return failure
     }
     return null
@@ -423,72 +378,110 @@ function checkTag(tagNode, elementNode, props, checker, stack, depth) {
   }
 }
 
-/** Whether an identifier names the `render` export of `solid-js/web` — the
- *  one function that mounts a Solid root. A local, shadowing function is not
- *  it, whatever it is called. */
-function isSolidWebRender(checker, node) {
+function isSolidExport(checker, node, name) {
+  if (!node) return false
   const symbol = declaredSymbolOf(checker, node)
-  if (!symbol) return false
+  if (symbol?.getName() !== name) return false
   return (symbol.declarations ?? []).some((decl) => {
     const file = resolve(decl.getSourceFile().fileName).replace(/\\/g, '/')
-    return /\/solid-js\/web\//.test(file) || /\/solid-js\/web\.(d\.ts|js|mjs)$/.test(file)
+    return /\/node_modules\/solid-js\//.test(file) && (name !== 'render' || file.includes('/web/'))
   })
 }
 
-function classExtendsPaneContent(checker, classDecl) {
-  if (!classDecl.name) return false
-  const symbol = checker.getSymbolAtLocation(classDecl.name)
-  if (!symbol) return false
-  let type
-  try {
-    type = checker.getDeclaredTypeOfSymbol(symbol)
-  } catch {
-    return false
-  }
+function classType(checker, declaration) {
+  const type = checker.getTypeAtLocation(declaration)
+  if (!ts.isClassExpression(declaration)) return type
+  return type.getConstructSignatures()[0]?.getReturnType() ?? type
+}
+
+function extendsClass(checker, declaration, matches) {
   const seen = new Set()
-  let level = [type]
-  while (level.length > 0) {
-    const next = []
-    for (const t of level) {
-      let bases
-      try {
-        bases = checker.getBaseTypes(t) ?? []
-      } catch {
-        bases = []
-      }
-      for (const base of bases) {
-        const baseSymbol = aliasedSymbol(checker, base.symbol ?? base.aliasSymbol)
-        if (!baseSymbol) continue
-        if (isSolidPaneContentSymbol(baseSymbol)) return true
-        const key = `${String(baseSymbol.escapedName)}@${resolve(
-          baseSymbol.declarations?.[0]?.getSourceFile().fileName ?? '',
-        )}`
-        if (seen.has(key)) continue
-        seen.add(key)
-        next.push(base)
-      }
-    }
-    level = next
+  const pending = [classType(checker, declaration)]
+  while (pending.length > 0) {
+    const type = pending.pop()
+    if (seen.has(type)) continue
+    seen.add(type)
+    const symbol = type.getSymbol()
+    if (symbol && matches(symbol)) return true
+    pending.push(...(type.getBaseTypes() ?? []))
   }
   return false
 }
 
-// ── messages ─────────────────────────────────────────────────────────────────
+function isBasePaneContent(symbol) {
+  return (
+    symbol.getName() === 'BasePaneContent' &&
+    symbol.declarations?.some(
+      (decl) => resolve(decl.getSourceFile().fileName) === resolve(SRC_DIR, 'pane-content.ts'),
+    )
+  )
+}
 
-const SOLID_CONTROL_FLOW = new Set([
-  'Show',
-  'For',
-  'Index',
-  'Switch',
-  'Match',
-  'Portal',
-  'Suspense',
-  'ErrorBoundary',
-])
+function callToRender(checker, expression, host) {
+  return (
+    expression &&
+    ts.isCallExpression(expression) &&
+    isSolidExport(checker, expression.expression, 'render') &&
+    expression.arguments.length >= 2 &&
+    declaredSymbolOf(checker, unwrapTs(expression.arguments[1])) === host
+  )
+}
+
+function findIn(node, predicate) {
+  return predicate(node) ? node : ts.forEachChild(node, (child) => findIn(child, predicate))
+}
+
+/** The host may be read or given to Solid's render. Passing it elsewhere,
+ * aliasing it, invoking its methods or assigning its properties would let a
+ * separate DOM path install content alongside the checked Page. */
+function hostMutation(method, checker, host, roots) {
+  return findIn(method.body, (node) => {
+    if (!ts.isIdentifier(node) || declaredSymbolOf(checker, node) !== host) return false
+    const parent = node.parent
+    if (roots.has(parent) && unwrapTs(parent.arguments[1]) === node) return false
+    if (
+      !(ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) ||
+      parent.expression !== node
+    )
+      return true
+    let access = parent
+    while (
+      (ts.isPropertyAccessExpression(access.parent) ||
+        ts.isElementAccessExpression(access.parent)) &&
+      access.parent.expression === access
+    )
+      access = access.parent
+    const use = access.parent
+    const accessType = checker.getTypeAtLocation(access)
+    // DOM object reads could be aliases for the same host or its descendants.
+    const primitive = ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike
+    return (
+      !(accessType.flags & primitive) ||
+      (ts.isCallExpression(use) && use.expression === access) ||
+      (ts.isBinaryExpression(use) &&
+        use.left === access &&
+        use.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        use.operatorToken.kind <= ts.SyntaxKind.LastAssignment) ||
+      ts.isDeleteExpression(use) ||
+      ts.isPostfixUnaryExpression(use) ||
+      (ts.isPrefixUnaryExpression(use) &&
+        [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(use.operator))
+    )
+  })
+}
+
+function methodOf(checker, declaration, name) {
+  return classType(checker, declaration)
+    .getProperty(name)
+    ?.declarations?.find((member) => ts.isMethodDeclaration(member) && member.body)
+}
 
 const PAGE_ROOT_MESSAGES = {
   noProgram:
     'lint run carries no TypeScript program — the pane-page contract cannot be checked without type information, so this is a failure, not a pass',
+  hostMutation:
+    'renderContent must give the host to Solid render without modifying or handing off its DOM{{at}}',
+  mountOutsideSeam: 'a pane must mount its Solid root through SolidPaneContent.renderContent{{at}}',
   noRenderRoot:
     "renderContent() of a SolidPaneContent subclass must render through render from solid-js/web (a same-named local function is not the surface's root), so the pane-page contract can be checked{{at}}",
   noRenderContent:
@@ -507,6 +500,19 @@ const PAGE_ROOT_MESSAGES = {
     '"{{name}}" ({{file}}) is an application component past the render entry — between the entry and Page only components declared in src/ui/ may stand{{at}}',
   wrapperCycle:
     'the wrapper "{{name}}" reaches itself — a wrapper in src/ui/ must statically reach Page from ui/page.tsx{{at}}',
+}
+
+function hasBannerRole(expression, checker) {
+  const value = unwrapTs(expression)
+  if (!value) return false
+  if (ts.isStringLiteralLike(value)) return value.text.split(/\s+/).includes('banner')
+  if (ts.isConditionalExpression(value)) {
+    return hasBannerRole(value.whenTrue, checker) || hasBannerRole(value.whenFalse, checker)
+  }
+  const type = checker.getTypeAtLocation(value)
+  return (type.isUnion() ? type.types : [type]).some(
+    (choice) => choice.isStringLiteral() && choice.value.split(/\s+/).includes('banner'),
+  )
 }
 
 const HEADER_MESSAGES = {
@@ -545,81 +551,76 @@ export const panePageRules = {
       const checker = services.program.getTypeChecker()
       const toTs = (node) => services.esTreeNodeToTSNodeMap.get(node)
 
-      return {
-        ClassDeclaration(node) {
-          const tsClass = toTs(node)
-          if (!tsClass || !classExtendsPaneContent(checker, tsClass)) return
+      function checkClass(node) {
+        const declaration = toTs(node)
+        const mount = declaration.members.find(
+          (member) =>
+            ts.isMethodDeclaration(member) && member.name.getText() === 'mount' && member.body,
+        )
+        if (mount && extendsClass(checker, declaration, isBasePaneContent)) {
+          const target = mount.parameters[0] && declaredSymbolOf(checker, mount.parameters[0].name)
+          const call =
+            target &&
+            findIn(
+              mount.body,
+              (child) =>
+                callToRender(checker, child, target) ||
+                (ts.isCallExpression(child) &&
+                  isSolidExport(checker, child.expression, 'createRoot') &&
+                  child.arguments.some(
+                    (arg) => declaredSymbolOf(checker, unwrapTs(arg)) === target,
+                  )),
+            )
+          if (call)
+            context.report({ node, messageId: 'mountOutsideSeam', data: { at: atOf(call) } })
+        }
+        if (!extendsClass(checker, declaration, isSolidPaneContentSymbol)) return
+        if (isSolidPaneContentSymbol(classType(checker, declaration).getSymbol())) return
 
-          if (tsClass.modifiers?.some((m) => m.kind === ts.SyntaxKind.AbstractKeyword)) return
-
-          const renderContent = tsClass.members.find(
-            (member) =>
-              ts.isMethodDeclaration(member) &&
-              ts.isIdentifier(member.name) &&
-              member.name.text === 'renderContent',
-          )
-          if (!renderContent || !renderContent.body) {
+        const method = methodOf(checker, declaration, 'renderContent')
+        if (!method) {
+          if (!declaration.modifiers?.some((m) => m.kind === ts.SyntaxKind.AbstractKeyword)) {
             context.report({ node, messageId: 'noRenderContent' })
-            return
           }
+          return
+        }
 
-          // `render` must BE the one from `solid-js/web`. A local function of
-          // the same name that ignores the factory and mounts something else
-          // was the bypass the gate could not see (nocx-e6kmg.2 review, major
-          // 3): the rule read the NAME, so it read the wrong root.
-          const renderCalls = []
-          let foreignRender = null
-          const walk = (n) => {
-            if (
-              ts.isCallExpression(n) &&
-              ts.isIdentifier(n.expression) &&
-              n.expression.text === 'render'
-            ) {
-              if (isSolidWebRender(checker, n.expression)) renderCalls.push(n)
-              else if (!foreignRender) foreignRender = n
-              return
-            }
-            ts.forEachChild(n, walk)
-          }
-          walk(renderContent.body)
+        const host = method.parameters[0] && declaredSymbolOf(checker, method.parameters[0].name)
+        const roots = componentRoots(method)
+        const calls = new Set(roots.filter((root) => host && callToRender(checker, root, host)))
+        const mutation = host && calls.size > 0 && hostMutation(method, checker, host, calls)
+        if (mutation) {
+          context.report({ node, messageId: 'hostMutation', data: { at: atOf(mutation) } })
+          return
+        }
+        if (roots.length === 0 || roots.some((root) => !calls.has(root))) {
+          context.report({ node, messageId: 'noRenderRoot', data: { at: atOf(method) } })
+          return
+        }
 
-          if (renderCalls.length === 0) {
+        for (const call of calls) {
+          const factory = unwrapTs(call.arguments[0])
+          if (!factory || !(ts.isArrowFunction(factory) || ts.isFunctionExpression(factory))) {
             context.report({
               node,
-              messageId: 'noRenderRoot',
-              data: foreignRender ? { at: atOf(foreignRender) } : { at: atOf(renderContent) },
+              messageId: 'unresolvableRoot',
+              data: { name: 'render(…)', at: atOf(call) },
             })
-            return
+            continue
           }
-
-          if (renderCalls.length === 0) {
-            context.report({ node, messageId: 'noRenderRoot' })
-            return
-          }
-
-          for (const call of renderCalls) {
-            const factory = unwrapTs(call.arguments[0])
-            if (!factory || !(ts.isArrowFunction(factory) || ts.isFunctionExpression(factory))) {
-              context.report({
-                node,
-                messageId: 'unresolvableRoot',
-                data: { name: 'render(…)', at: atOf(toTs(call)) },
-              })
-              continue
-            }
-            const roots = componentRoots(factory)
-            for (const root of roots) {
-              const failure = reachesPage(root, checker, new Set(), 0)
-              if (failure) {
-                // One report per render call, at the class: the message names
-                // where the chain breaks.
-                context.report({ node, messageId: failure.messageId, data: failure.data })
-                break
-              }
+          const outputs = componentRoots(factory)
+          if (outputs.length === 0) outputs.push(null)
+          for (const output of outputs) {
+            const failure = reachesPage(output, checker, new Set(), 0)
+            if (failure) {
+              context.report({ node, messageId: failure.messageId, data: failure.data })
+              break
             }
           }
-        },
+        }
       }
+
+      return { ClassDeclaration: checkClass, ClassExpression: checkClass }
     },
   },
 
@@ -638,7 +639,7 @@ export const panePageRules = {
       const rel = relative(FRONTEND_DIR, filename).replace(/\\/g, '/')
       // The kit owns page chrome; tests build whatever they test; generated
       // files are the generator's output.
-      if (rel.includes('/src/ui/')) return {}
+      if (rel.startsWith('src/ui/')) return {}
       if (/\.(test|spec)\.(ts|tsx)$/.test(rel)) return {}
       if (rel.includes('/test-support/')) return {}
       if (rel.includes('/src/generated/')) return {}
@@ -653,8 +654,89 @@ export const panePageRules = {
         JSXAttribute(node) {
           if (node.name?.name !== 'role') return
           const value = node.value
-          if (!value || value.type !== 'Literal' || value.value !== 'banner') return
+          if (!value) return
+          const services = context.sourceCode.parserServices
+          const attr = services.esTreeNodeToTSNodeMap.get(node)
+          if (!hasBannerRole(attr.initializer, services.program.getTypeChecker())) return
           context.report({ node, messageId: 'bannerRole' })
+        },
+      }
+    },
+  },
+
+  'activity-rail-data': {
+    meta: {
+      type: 'problem',
+      messages: {
+        railIcon: 'a rail icon must be a name from the UI Kit glyph catalogue',
+        railAttributes: 'rail attributes must use data-* keys and string values',
+        railMarkup: 'right rail classes are owned by ActivityRail from src/ui/activity-rail.tsx',
+      },
+      schema: [],
+    },
+    create(context) {
+      const filename = resolve(context.filename)
+      const owner = resolve(UI_DIR, 'activity-rail.tsx')
+      if (filename === owner) return {}
+      const services = context.sourceCode.parserServices
+      const checker = services.program.getTypeChecker()
+      const typeMap = services.esTreeNodeToTSNodeMap
+      const descriptorTypes = new Set([
+        'ActivityRailButton',
+        'ActivityRailDot',
+        'ActivityRailGroup',
+      ])
+      const typedDescriptor = (object) => {
+        const contextType = checker.getContextualType(object)
+        const symbol = contextType?.getSymbol()
+        return (
+          descriptorTypes.has(symbol?.getName()) &&
+          symbol.declarations?.some(
+            (declaration) => resolve(declaration.getSourceFile().fileName) === owner,
+          )
+        )
+      }
+      return {
+        JSXAttribute(node) {
+          const name = node.name.name
+          if (!['class', 'className', 'classList', 'id'].includes(name)) return
+          const attribute = typeMap.get(node)
+          if (!attribute.initializer) return
+          const reserved =
+            name === 'id' ? /\bactivitybar\b/ : /(?:^|\s)activity-bar(?:[-\w]*)(?:\s|$)/
+          const match = findIn(
+            attribute.initializer,
+            (part) => ts.isStringLiteralLike(part) && reserved.test(part.text),
+          )
+          if (match) context.report({ node, messageId: 'railMarkup' })
+        },
+        Property(node) {
+          const property = typeMap.get(node)
+          if (!ts.isPropertyAssignment(property) || !typedDescriptor(property.parent)) return
+          const name = property.name.getText().replace(/^['"]|['"]$/g, '')
+          const expected = checker.getContextualType(property.initializer)
+          const value = unwrapTs(property.initializer)
+          if (name === 'icon') {
+            const actual = checker.getTypeAtLocation(value)
+            if (
+              !expected ||
+              actual.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown) ||
+              !checker.isTypeAssignableTo(actual, expected)
+            ) {
+              context.report({ node, messageId: 'railIcon' })
+            }
+          }
+          if (name === 'data') {
+            const actual = checker.getTypeAtLocation(value)
+            const invalid = actual.getProperties().some((attribute) => {
+              const valueType = checker.getTypeOfSymbolAtLocation(attribute, value)
+              return (
+                !/^data-[a-z][a-z0-9-]*$/.test(attribute.getName()) ||
+                !checker.isTypeAssignableTo(valueType, checker.getStringType())
+              )
+            })
+            if (invalid) context.report({ node, messageId: 'railAttributes' })
+          }
         },
       }
     },
@@ -671,11 +753,12 @@ export const panePageRules = {
       schema: [],
     },
     create(context) {
-      const GATE = /nocx\/(pane-page-root|no-self-made-header|no-page-gate-disable)\b/
+      const GATE = new RegExp(PAGE_GATE_RULE_IDS.join('|'))
       return {
         Program() {
           for (const comment of context.sourceCode.getAllComments()) {
             const text = comment.value
+            if (!/^\s*eslint(?:-disable(?:-(?:next-)?line)?|\s)/.test(text)) continue
             const gateHit = text.match(GATE)
             if (gateHit) {
               context.report({

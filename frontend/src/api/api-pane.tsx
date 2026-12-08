@@ -33,6 +33,7 @@ import {
   untrack,
   type JSX,
 } from 'solid-js'
+import { API_PANE_TITLE } from './api-title'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { Caption } from '../ui/caption'
@@ -384,13 +385,6 @@ interface RequestTarget {
   relPath: string
   name: string
 }
-
-/** What the strip calls it — and the activity-bar entry with it, and this
- *  pane's own Page header (nocx-e6kmg.2): the pane, its rail entry, the tab
- *  strip label and the page are one word, spelled once (nocx-zccer). It was
- *  'API', which names a protocol rather than what a person came here to do.
- *  api-content.ts re-exports it, so the public seam is unchanged. */
-export const API_PANE_TITLE = 'API testing'
 
 export function ApiPane(props: ApiPaneProps) {
   // The store is constructed once by ApiContent and handed in; it is a
@@ -3025,10 +3019,6 @@ export function ApiPane(props: ApiPaneProps) {
     setMenuOpen(true)
   }
 
-  // The pane root IS Page (nocx-e6kmg.2). The workbench keeps its own grid
-  // inside; the tab already names the page, so the header stays bare, and
-  // scrollMode is contained because the tree, the request form and the run
-  // list own their own scrollers.
   return (
     <Page title={API_PANE_TITLE} titleHidden scrollMode="contained">
       <div class="api-workbench" ref={root}>

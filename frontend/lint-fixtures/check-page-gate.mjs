@@ -27,9 +27,9 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { resolve, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Linter } from 'eslint'
-import tseslint from 'typescript-eslint'
 import ts from 'typescript'
-import { panePageRules, PAGE_GATE_RULE_IDS } from './pane-page-rules.mjs'
+import productionConfig from '../eslint.ui-kit.config.js'
+import { PAGE_GATE_RULE_IDS } from './pane-page-rules.mjs'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 const FRONTEND_DIR = resolve(__dirname, '..')
@@ -94,32 +94,23 @@ function buildProgram() {
 
 const linter = new Linter({ configType: 'flat' })
 
-function configFor(program) {
-  return [
-    {
-      files: ['src/**/*.{ts,tsx}'],
-      languageOptions: {
-        parser: tseslint.parser,
-        parserOptions: { programs: [program] },
-      },
-      plugins: { nocx: { rules: panePageRules } },
-      rules: Object.fromEntries(PAGE_GATE_RULE_IDS.map((id) => [id, 'error'])),
-    },
-  ]
-}
-
-/** Lint one fixture's text at its virtual path. Returns LintMessage[]. */
-export function lintFixture(program, name) {
+function lintFixture(program, name, disabledRule) {
   const source = readFileSync(resolve(FIXTURE_DIR, name), 'utf8')
-  return linter.verify(source, configFor(program), {
+  const config = productionConfig.map((block) => ({
+    ...block,
+    languageOptions: { ...block.languageOptions, parserOptions: { programs: [program] } },
+    rules: disabledRule ? { ...block.rules, [disabledRule]: 'off' } : block.rules,
+  }))
+  return linter.verify(source, config, {
     filename: resolve(FRONTEND_DIR, virtualPathFor(name)),
+    allowInlineConfig: false,
   })
 }
 
 /** The manifest's expectation for one fixture, checked against the messages.
  *  Returns a list of difference strings (empty = the fixture behaves exactly
  *  as its entry says). */
-export function expectDifferences(messages, expectation) {
+function expectDifferences(messages, expectation) {
   const actual = messages
     .filter((m) => PAGE_GATE_RULE_IDS.includes(m.ruleId ?? ''))
     .map((m) => `${m.ruleId}:${m.messageId ?? ''}`)
@@ -144,7 +135,7 @@ export function expectDifferences(messages, expectation) {
 
 /** The whole contract, checked: returns the list of problems (empty = green).
  *  The CLI and the vitest gate share this entry, so they cannot disagree. */
-export function checkPageGate() {
+export function checkPageGate({ report = () => {}, disabledRule } = {}) {
   const problems = []
   const manifestPath = resolve(FIXTURE_DIR, 'manifest.json')
   if (!existsSync(manifestPath)) return ['page-gate-fixture/manifest.json is missing']
@@ -156,6 +147,7 @@ export function checkPageGate() {
   for (const file of fixtureFiles) {
     if (!listed.has(file)) problems.push(`${file} is not in the manifest`)
   }
+  if (listed.size !== manifest.length) problems.push('manifest lists a fixture more than once')
   for (const entry of manifest) {
     if (!fixtureFiles.includes(entry.file)) problems.push(`${entry.file} listed but absent`)
     if (!Array.isArray(entry.expect)) problems.push(`${entry.file} has no expect list`)
@@ -166,7 +158,7 @@ export function checkPageGate() {
   for (const entry of manifest) {
     let messages
     try {
-      messages = lintFixture(program, entry.file)
+      messages = lintFixture(program, entry.file, disabledRule)
     } catch (error) {
       problems.push(`${entry.file}: lint failed before the rules ran: ${error.message}`)
       continue
@@ -175,77 +167,22 @@ export function checkPageGate() {
       problems.push(`${entry.file}: did not parse`)
       continue
     }
+    for (const message of messages) {
+      report({
+        file: entry.file,
+        rule: message.ruleId,
+        messageId: message.messageId,
+        line: message.line,
+      })
+    }
     const diffs = expectDifferences(messages, entry.expect)
     if (diffs.length > 0) problems.push(`${entry.file}: contract violated — ${diffs.join('; ')}`)
   }
   return problems
 }
 
-// ── CLI entry point ──────────────────────────────────────────────────────────
-
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const manifestPath = resolve(FIXTURE_DIR, 'manifest.json')
-  if (!existsSync(manifestPath)) {
-    console.error(
-      'page-gate-fixture/manifest.json is missing — the fixture contract is the manifest',
-    )
-    process.exit(1)
-  }
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-
-  const fixtureFiles = readdirSync(FIXTURE_DIR)
-    .filter((f) => f.endsWith('.tsx'))
-    .sort()
-  const problems = []
-  const listed = new Set(manifest.map((e) => e.file))
-  for (const file of fixtureFiles) {
-    if (!listed.has(file)) problems.push(`${file} is not in the manifest`)
-  }
-  for (const entry of manifest) {
-    if (!fixtureFiles.includes(entry.file)) problems.push(`${entry.file} listed but absent`)
-    if (!Array.isArray(entry.expect)) problems.push(`${entry.file} has no expect list`)
-  }
-  if (problems.length > 0) {
-    for (const p of problems) console.error(`manifest: ${p}`)
-    process.exit(1)
-  }
-
-  const program = buildProgram()
-  let exit = 0
-  for (const entry of manifest) {
-    let messages
-    try {
-      messages = lintFixture(program, entry.file)
-    } catch (error) {
-      console.error(`${entry.file}: lint failed before the rules ran: ${error.message}`)
-      exit = 1
-      continue
-    }
-    const fatal = messages.find((m) => m.fatal)
-    if (fatal) {
-      console.error(`${entry.file}: did not parse: ${fatal.message}`)
-      exit = 1
-      continue
-    }
-    for (const message of messages) {
-      console.log(
-        JSON.stringify({
-          file: entry.file,
-          rule: message.ruleId,
-          messageId: message.messageId ?? null,
-          line: message.line,
-        }),
-      )
-    }
-    const diffs = expectDifferences(messages, entry.expect)
-    if (diffs.length > 0) {
-      exit = 1
-      console.error(`${entry.file}: contract violated — ${diffs.join('; ')}`)
-    }
-  }
-
-  if (exit === 0) {
-    console.error(`pane-page gate fixtures: ${manifest.length} checked, all match their manifest`)
-  }
-  process.exit(exit)
+  const problems = checkPageGate({ report: (message) => console.log(JSON.stringify(message)) })
+  for (const problem of problems) console.error(problem)
+  if (problems.length > 0) process.exitCode = 1
 }

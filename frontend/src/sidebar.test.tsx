@@ -11,7 +11,6 @@ import {
   type SidebarViewProps,
   type SidebarCountKind,
 } from './sidebar'
-import { ServerIcon } from './ui/icons'
 import { createSidebarWidthController } from './sidebar-width'
 import type { Component } from 'solid-js'
 import { stepTrigger } from './scrollback/step-inspection'
@@ -26,7 +25,6 @@ import { CommandSnapshotStore } from './command-snapshot'
 // ── Test helpers ──────────────────────────────────────────────────────────
 
 /** Minimal icon component for tests. */
-const TestIcon: Component = () => <svg data-test-icon="1" />
 
 /** Test view — renders its own id so the panel content is observable. */
 function TestView(id: string): Component {
@@ -34,14 +32,14 @@ function TestView(id: string): Component {
 }
 
 const TWO_VIEWS: SidebarViewDescriptor[] = [
-  { id: 'alpha', title: () => 'Alpha', icon: TestIcon, view: TestView('alpha'), order: 0 },
-  { id: 'beta', title: () => 'Beta', icon: TestIcon, view: TestView('beta'), order: 1 },
+  { id: 'alpha', title: () => 'Alpha', icon: 'FolderIcon', view: TestView('alpha'), order: 0 },
+  { id: 'beta', title: () => 'Beta', icon: 'FolderIcon', view: TestView('beta'), order: 1 },
 ]
 
 const SETTINGS_ACTION: SidebarAction = {
   id: 'settings',
   title: () => 'Settings',
-  icon: TestIcon,
+  icon: 'FolderIcon',
   onActivate: () => {},
 }
 
@@ -255,7 +253,7 @@ describe('sidebar', () => {
     const onActivate = vi.fn()
     const { bar, panel } = mount()
     const actions: SidebarAction[] = [
-      { id: 'gear', title: () => 'Gear', icon: TestIcon, onActivate },
+      { id: 'gear', title: () => 'Gear', icon: 'FolderIcon', onActivate },
     ]
 
     // Start with panel open on a view
@@ -275,7 +273,7 @@ describe('sidebar', () => {
       bar,
       panel,
       [],
-      [{ id: 'settings', title: () => 'Settings', icon: TestIcon, onActivate: () => {} }],
+      [{ id: 'settings', title: () => 'Settings', icon: 'FolderIcon', onActivate: () => {} }],
     )
 
     // No panel views — the panel must start collapsed, not empty.
@@ -610,7 +608,7 @@ describe('sidebar — revealView and view props (nocx-wzc4.7)', () => {
     const handle = mountSidebar(
       bar,
       panel,
-      [{ id: 'probe', title: () => 'Probe', icon: TestIcon, view: ProbeView, order: 0 }],
+      [{ id: 'probe', title: () => 'Probe', icon: 'FolderIcon', view: ProbeView, order: 0 }],
       [],
       undefined,
       () => 'ssh:p1:1',
@@ -817,7 +815,8 @@ describe('the activity bar reads as two zones without a rule between them', () =
       /\.activity-bar-badge\s*\{[^}]*--badge-ring-color:\s*var\(--color-chrome-rail\)/s,
     )
 
-    for (const match of CSS.matchAll(/([^{}]+)\{([^{}]*)\}/gs)) {
+    const rules = CSS.replace(/\/\*[\s\S]*?\*\//g, '')
+    for (const match of rules.matchAll(/([^{}]+)\{([^{}]*)\}/gs)) {
       if (/\bui-[\w-]+/.test(match[1])) {
         expect(match[2]).not.toMatch(
           /\b(?:background|border(?:-[\w-]+)?|color|box-shadow|font(?:-[\w-]+)?)\s*:/,
@@ -855,31 +854,8 @@ describe('the activity bar reads as two zones without a rule between them', () =
     }
   })
 
-  it('and the server group is a peer of the views, never inside them', () => {
+  it('the top zone follows the arrangement across views and modules', () => {
     const { bar, panel } = mount()
-    // A surface hands over DATA — ids, labels, icons, handlers — and the kit's
-    // rail owner draws the group (nocx-e6kmg.2). What the bar owes is
-    // placement, and placement is what a screen reader reads: "Views" is one
-    // announced set, and a module launcher inside it would be announced as a
-    // side-panel view (nocx-zs789).
-    const serverGroups = () => [
-      {
-        id: 'server',
-        label: 'Server',
-        divider: true,
-        class: 'activity-bar-server',
-        data: { 'data-server-rail': '' },
-        buttons: [
-          {
-            id: 'server-hub',
-            title: 'Server',
-            icon: ServerIcon,
-            data: { 'data-server-hub': '' },
-            onClick: () => undefined,
-          },
-        ],
-      },
-    ]
     mountSidebar(
       bar,
       panel,
@@ -890,19 +866,46 @@ describe('the activity bar reads as two zones without a rule between them', () =
       undefined,
       undefined,
       undefined,
-      serverGroups,
+      {
+        visibleIds: () => ['beta', 'module-x', 'alpha'],
+        extra: (id) =>
+          id === 'module-x' ? { title: () => 'Module X', icon: 'ActivityIcon' } : undefined,
+        onOpenModule: () => {},
+        activeModuleId: () => 'module-x',
+        onContext: () => {},
+      },
     )
 
-    const views = bar.querySelector('[role="group"][aria-label="Views"]')
-    expect(views).not.toBeNull()
-    expect(views!.querySelectorAll('button')).toHaveLength(TWO_VIEWS.length)
-    expect(views!.querySelector('[data-server-hub]')).toBeNull()
+    const zone = bar.querySelector('[role="group"][aria-label="Rail"]')
+    expect(zone).not.toBeNull()
+    // The arrangement's order IS the draw order, module launcher included.
+    const drawn = [...zone!.querySelectorAll('[data-rail-item]')].map(
+      (el) => (el as HTMLElement).dataset.railItem,
+    )
+    expect(drawn).toEqual(['beta', 'module-x', 'alpha'])
+    // A launcher is not a view: it carries the module marker and no rail
+    // indicator of its own — the indicator belongs to the side panels.
+    expect(zone!.querySelector('[data-server-module="module-x"]')).not.toBeNull()
+    expect(
+      zone!.querySelector('[data-server-module="module-x"]')!.getAttribute('data-rail-indicator'),
+    ).toBeNull()
+    // …and the launcher of the module whose tab is IN FRONT is selected, the
+    // way its side-panel neighbours are: a click that opened a module must not
+    // leave the rail claiming nothing is open.
+    expect(
+      zone!.querySelector('[data-server-module="module-x"]')!.getAttribute('aria-selected'),
+    ).toBe('true')
+  })
 
-    // And still the same toolbar, so the roving tabindex walk reaches the
-    // server group's buttons with the arrow keys like any other rail control.
-    const server = bar.querySelector('[role="group"][aria-label="Server"]')
-    expect(server).not.toBeNull()
-    expect(server!.closest('[role="toolbar"]')).toBe(bar.querySelector('[role="toolbar"]'))
+  it('without an arrangement the registry order is the draw order', () => {
+    const { bar, panel } = mount()
+    mountSidebar(bar, panel, TWO_VIEWS, [SETTINGS_ACTION])
+
+    const zone = bar.querySelector('[role="group"][aria-label="Rail"]')
+    const drawn = [...zone!.querySelectorAll('[data-rail-item]')].map(
+      (el) => (el as HTMLElement).dataset.railItem,
+    )
+    expect(drawn).toEqual(TWO_VIEWS.map((v) => v.id))
   })
 
   it('and they are still two groups a screen reader can tell apart', () => {
@@ -910,7 +913,7 @@ describe('the activity bar reads as two zones without a rule between them', () =
     mountSidebar(bar, panel, TWO_VIEWS, [SETTINGS_ACTION])
 
     const groups = [...bar.querySelectorAll('[role="group"]')]
-    expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual(['Views', 'Actions'])
+    expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual(['Rail', 'Actions'])
     // The spacer is between them in document order — the separation is
     // structural, so it survives whatever the stylesheet does.
     const children = [...(bar.querySelector('.activity-bar')?.children ?? [])]

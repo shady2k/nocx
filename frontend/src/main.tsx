@@ -68,14 +68,7 @@ import { shouldAnnounceUpdateStateFailure } from './update-degrade'
 import { mountConnectionOverlay, type ConnectionOverlayState } from './ui/connection-overlay'
 import { connectionOverlayLabels } from './i18n/kit-labels'
 import { IconButton } from './ui/icon-button'
-import {
-  BellIcon,
-  CheckCircleIcon,
-  ArrowDownIcon,
-  PlugIcon,
-  RefreshIcon,
-  SettingsIcon,
-} from './ui/icons'
+import { CheckCircleIcon, RefreshIcon } from './ui/icons'
 import { SettingsObserver } from './settings-observer'
 import { mountClientHost } from './client-host'
 import { mountWindowGeometry } from './window-geometry'
@@ -157,11 +150,12 @@ import { mountSnippetAskDialog } from './snippets/snippet-ask-dialog'
 import { NotesClient } from './notes/notes-client'
 import { NotesStore } from './notes/notes-store'
 import { createNotesView } from './notes/notes-view'
-import { mountServerRail } from './server/server-rail'
 import { ServerPanelContent, SURFACE_SERVER_PANEL, serverPanelKey } from './server/server-panel'
-import { serverModuleById } from './server/modules'
+import { SERVER_MODULES, serverModuleById } from './server/modules'
 import type { ServerpanelBootstrap } from './generated/serverpanel.bootstrap'
-import type { RailModule } from './generated/uistate'
+import type { RailItem } from './generated/uistate'
+import { resolveRailLayout, visibleRailIds } from './rail-layout'
+import { RailArranger, type RailCatalogEntry, type RailMenuRequest } from './rail-arranger'
 import { registerNotesSurface, openNote, createAndOpenNote } from './notes'
 import { isNoteChord } from './notes/chord'
 import { NotifyFeedClient } from './notify/feed-client'
@@ -621,9 +615,17 @@ function main(): void {
   // customization dialog) and two draw it; the DOCUMENT is the owner, and
   // this is the renderer's mirror of what it last answered — the same shape
   // the sidebar width controller has, and for the same reason.
-  const [railModules, setRailModules] = createSignal<readonly RailModule[]>(
-    uiState.rail?.modules ?? [],
-  )
+  const [railModules, setRailModules] = createSignal<readonly RailItem[]>(uiState.rail?.items ?? [])
+  // The arrangement's two editing surfaces report their gestures here: the
+  // sidebar right-clicks, the bottom zone's Customize action opens the
+  // dialog. The surfaces themselves (RailArranger) draw from these; neither
+  // keeps a copy of the arrangement.
+  const [railMenu, setRailMenu] = createSignal<RailMenuRequest | null>(null)
+  /** The module whose tab is in front, for the rail's selected launcher. A
+   *  signal because the bar is built once per connection and has to follow
+   *  the tab strip without being rebuilt. */
+  const [activeModule, setActiveModule] = createSignal<string | null>(null)
+  const [railDialogOpen, setRailDialogOpen] = createSignal(false)
   const [displayRevision, setDisplayRevision] = createSignal(0)
   const notifyDisplayChange = () => setDisplayRevision((revision) => revision + 1)
   const tabStrip = new HorizontalTabStrip() as HorizontalTabStrip | VerticalTabStrip
@@ -844,13 +846,19 @@ function main(): void {
   // on every connection generation; the callback reads it at call time.
   let applyActiveTabPanel: () => void = () => {}
   let sidebar: SidebarHandle | null = null
+  let disposeRailArranger: (() => void) | undefined
   tm.onInspectStep = (step) => sidebar?.inspectStep(step)
   tm.onStepSourceRemoved = (elements) => sidebar?.clearInspection(elements)
   // The panel follows the TAB, not the content: applied the moment the tab
   // comes to the front, before its shell starts (ADR-x7cvh8e1; codex P2
   // round 2 — a tab that is still connecting is already the tab the person
   // is in).
-  tm.onActiveTabChange = () => applyActiveTabPanel()
+  tm.onActiveTabChange = () => {
+    applyActiveTabPanel()
+    // The rail's launcher follows the tab strip: a module tab in front marks
+    // its button, and any other tab clears it.
+    setActiveModule(tm.activeServerPanelModule())
+  }
   let inspectionPane = tm.activeTerminalContent()
   tm.onActivePaneChange = () => {
     const activePane = tm.activeTerminalContent()
@@ -861,8 +869,22 @@ function main(): void {
       setPortsIsLocal(tm.activeTerminalContent()?.sshOptions() === null)
       setPortsUnavailable(tm.portsUnavailableReason())
       setActiveOrigin(tm.activeOrigin())
+      setActiveModule(tm.activeServerPanelModule())
     })
     rescopeFiles()
+    // A module asked for from a tab that spoke for no session, in a window
+    // that had no local terminal: this is the pane reporting the session the
+    // panel is routed by, so the ask is answered now (outside this callback,
+    // because opening a pane from inside a pane change is the re-entrancy
+    // that makes a tab appear twice).
+    if (pendingModule !== null) {
+      const ready = tm.serverPanelTarget()
+      if (ready !== null) {
+        const wanted = pendingModule
+        pendingModule = null
+        queueMicrotask(() => openServerModuleFor(wanted, ready))
+      }
+    }
   }
   // ── Files panel (fm-w10) and its viewer (fm-w7) ──────────────────────
   // The panel's backend surface, wrapped so the composition root owns the
@@ -1354,19 +1376,17 @@ function main(): void {
    *  applied optimistically — a pin is a person's gesture and must be visible
    *  before a round trip — and a failed write says so instead of silently
    *  reverting what is on screen (the same seam the panel width uses). */
-  const saveRailLayout = (next: readonly RailModule[]): void => {
+  const saveRailLayout = (next: readonly RailItem[]): void => {
     setRailModules(next)
-    void uiStateClient
-      .save({ rail: { modules: next.map((entry) => ({ ...entry })) } })
-      .catch(() => {
-        showToast({
-          level: 'warning',
-          message: t(
-            'rail.server.saveFailed',
-            'Could not save the rail arrangement — it will not survive a restart',
-          ),
-        })
+    void uiStateClient.save({ rail: { items: next.map((entry) => ({ ...entry })) } }).catch(() => {
+      showToast({
+        level: 'warning',
+        message: t(
+          'rail.server.saveFailed',
+          'Could not save the rail arrangement — it will not survive a restart',
+        ),
       })
+    })
   }
 
   const sidebarWidthCtrl = createSidebarWidthController(sidebarPanel, sidebarWidth, (width) => {
@@ -1465,7 +1485,7 @@ function main(): void {
   const PORTS_VIEW: SidebarViewDescriptor = {
     id: 'ports',
     title: () => t('app.page.ports', 'Ports'),
-    icon: PlugIcon,
+    icon: 'PlugIcon',
     filter: createPortsFilter(portsFilter),
     // Refresh, not Pause (nocx-wzc4.11). One sample costs ~12ms, so there is
     // nothing to protect a host from; what a user actually wants is to ask
@@ -1596,7 +1616,7 @@ function main(): void {
   const NOTIFICATIONS_VIEW: SidebarViewDescriptor = {
     id: 'notifications',
     title: () => t('app.page.notifications', 'Notifications'),
-    icon: BellIcon,
+    icon: 'BellIcon',
     // Read by the ACTIVITY BAR while the panel is elsewhere. Quiet where there
     // is nothing to show (nocx-708q.1): at zero the bar renders no badge
     // element at all, not a grey nought.
@@ -1678,67 +1698,54 @@ function main(): void {
   const mountConnectedSidebar = (): void => {
     // The sidebar is connection-scoped: its panel clients must disappear with
     // the socket so no stale "not connected" state survives an outage.
-    //
-    // The server group is mounted in two halves on purpose (nocx-e6kmg.2). Its
-    // BUTTONS are data — `serverRail.groups` describes the hub and the pinned
-    // modules, and the kit's one rail owner draws them. Its launcher, context
-    // menu and customization dialog are not rail slots at all: they are
-    // portalled out of the bar, so they render into a host of their own. The
-    // handle's destroy takes both, so an outage leaves nothing behind.
-    const serverRailHost = document.createElement('div')
-    document.body.append(serverRailHost)
-    const serverRail = mountServerRail(serverRailHost, {
-      // The arrangement is drawn from the UI-state document and written back
-      // to it; the host is the ACTIVE tab's, so switching tabs is what the
-      // launcher follows.
-      layout: () => railModules(),
-      onLayoutChange: saveRailLayout,
-      activeMachine: () => {
-        const origin = activeOrigin()
-        if (origin?.kind !== 'ssh') return null
-        return origin.machine ?? origin.host ?? null
-      },
-      onOpenConnections: () => openSettingsPane().openPage('connections'),
-      onOpenModule: (moduleId) => {
-        const target = tm.serverPanelTarget()
-        if (!target) return
-        const moduleTitle = serverModuleById(moduleId)?.title() ?? moduleId
-        const ordinal = target.ordinal > 0 ? ` (${target.ordinal})` : ''
-        tm.openPane(
-          new ServerPanelContent(
-            target.sessionId,
-            target.host,
-            target.machine,
-            moduleId,
-            () => tm.returnToSession(target.sessionId),
-            () =>
-              dispatcher.call<ServerpanelBootstrap>('serverpanel.bootstrap', {
-                sessionId: target.sessionId,
-                module: moduleId,
-              }),
-          ),
-          {
-            surfaceType: SURFACE_SERVER_PANEL,
-            singletonKey: serverPanelKey(target.sessionId, moduleId),
-            // Server layout cannot yet restore surface tabs; ALX-3108 adds that contract.
-            restoreDescriptor: null,
-            supportsAttention: false,
-            defaultTitle: `${moduleTitle} · ${target.host}${ordinal}`,
-          },
-        )
-      },
-    })
+    // The top zone's catalogue (nocx-y5jx1): every element the zone can
+    // name — the built-in side panels in registry order, then the server
+    // modules — with the kind each one is, which is what the customization
+    // dialog's type labels say. This array's order IS the untouched default.
+    const railCatalogue: RailCatalogEntry[] = [
+      ...sidebarViews.map((view) => ({
+        id: view.id,
+        kind: 'panel' as const,
+        title: view.title,
+        icon: view.icon,
+      })),
+      ...SERVER_MODULES.map((module) => ({
+        id: module.id,
+        kind: 'module' as const,
+        title: module.title,
+        icon: module.icon,
+      })),
+    ]
+    // The stored arrangement resolved against THIS build's catalogue: every
+    // element once, in stored order, unknown ids repaired away and new
+    // elements appended visible.
+    const railResolved = () =>
+      resolveRailLayout(
+        railModules(),
+        railCatalogue.map((entry) => entry.id),
+      )
 
-    const handle = mountSidebar(
+    sidebar = mountSidebar(
       activityBar,
       sidebarPanel,
       sidebarViews,
       /* actions */ [
         apiSidebarAction(),
+        // The rail's Customize action, between API and Settings: the fixed
+        // floor keeps its shape (the arrangement may hide top-zone elements,
+        // never its own way back — nocx-y5jx1).
+        {
+          id: 'rail-customize',
+          title: () => t('rail.customize', 'Customize rail…'),
+          icon: 'SlidersHorizontalIcon',
+          onActivate: () => {
+            setRailDialogOpen(true)
+          },
+        },
         {
           id: 'settings',
           title: () => t('app.page.settings', 'Settings'),
-          icon: SettingsIcon,
+          icon: 'SettingsIcon',
           onActivate: () => {
             log.info('nocx: opening Settings tab')
             openSettingsPane()
@@ -1764,7 +1771,7 @@ function main(): void {
       sidebarWidthCtrl,
       {
         title: () => t('app.update.available', 'Update available'),
-        icon: ArrowDownIcon,
+        icon: 'ArrowDownIcon',
         level: () => {
           switch (updateController.state().kind) {
             case 'error':
@@ -1780,19 +1787,125 @@ function main(): void {
         available: () => updateController.state().kind !== 'hidden',
         onActivate: updateController.showOffer,
       },
-      // The activity bar's server group (nocx-zs789), as DATA: ids, labels,
-      // icons and handlers. The rail's markup is the kit's (nocx-e6kmg.2).
-      serverRail.groups,
+      // The top zone's arrangement (nocx-y5jx1): drawn from the UI-state
+      // document, edited in place through the context menu and the dialog,
+      // and written back to the document whole. A module launcher opens the
+      // module's tab for the host the ACTIVE terminal speaks for — or for
+      // this machine, when no terminal is in front and no SSH session
+      // answers.
+      {
+        visibleIds: () => visibleRailIds(railResolved()),
+        extra: (id) => {
+          const module = SERVER_MODULES.find((m) => m.id === id)
+          return module ? { title: module.title, icon: module.icon } : undefined
+        },
+        onOpenModule: openServerModule,
+        activeModuleId: () => activeModule(),
+        onContext: (event, id) => {
+          setRailMenu({
+            x: event.clientX,
+            y: event.clientY,
+            anchor: event.currentTarget as HTMLElement,
+            id,
+          })
+        },
+      },
     )
 
-    sidebar = {
-      ...handle,
-      destroy: () => {
-        handle.destroy()
-        serverRail.dispose()
-        serverRailHost.remove()
-      },
+    const arrangerHost = document.createElement('div')
+    document.body.append(arrangerHost)
+    const unmountArranger = render(
+      () => (
+        <RailArranger
+          menu={railMenu()}
+          onCloseMenu={() => setRailMenu(null)}
+          dialogOpen={railDialogOpen()}
+          onDialogChange={setRailDialogOpen}
+          layout={railResolved()}
+          onLayoutChange={saveRailLayout}
+          catalogue={railCatalogue}
+        />
+      ),
+      arrangerHost,
+    )
+    disposeRailArranger = () => {
+      unmountArranger()
+      arrangerHost.remove()
     }
+  }
+
+  /** A module asked for from a tab that speaks for no session and a window
+   *  that has no local terminal: the panel is opened the moment that
+   *  terminal reports its session. One at a time — a second click replaces
+   *  the ask rather than opening two.
+   *
+   *  Why a terminal at all: `serverpanel.bootstrap` takes a SESSION, and the
+   *  coordinator resolves the host and the helper connection from it. A
+   *  session-less bootstrap would be a protocol change this card does not
+   *  make, so the app does what the person would have had to do — opens a
+   *  local terminal — and opens the module behind it. */
+  let pendingModule: string | null = null
+
+  /** Open a server module's tab for the host the current state answers
+   *  (nocx-y5jx1). `serverPanelTarget` answers with an active terminal's own
+   *  session, then the newest local one for a tab that speaks for no session.
+   *
+   *  Null has two different meanings and the person hears which: an SSH
+   *  session that has not reported its host yet is «wait a moment» (and must
+   *  never become this machine), and a window with no local terminal at all
+   *  gets one, because that is what the panel is routed by. */
+  const openServerModule = (moduleId: string): void => {
+    const target = tm.serverPanelTarget()
+    if (!target) {
+      if (tm.activeOrigin()?.kind === 'ssh') {
+        showToast({
+          level: 'info',
+          message: t(
+            'rail.server.connecting.toast',
+            'The connection has not reported its host yet — the panel opens for it as soon as it does.',
+          ),
+        })
+        return
+      }
+      // No local terminal in this window: the app opens one (its ordinary
+      // New tab) and comes back here when that pane has a session.
+      pendingModule = moduleId
+      tm.newPane()
+      return
+    }
+    pendingModule = null
+    openServerModuleFor(moduleId, target)
+  }
+
+  const openServerModuleFor = (
+    moduleId: string,
+    target: NonNullable<ReturnType<typeof tm.serverPanelTarget>>,
+  ): void => {
+    const moduleTitle = serverModuleById(moduleId)?.title() ?? moduleId
+    const ordinal = target.ordinal > 0 ? ` (${target.ordinal})` : ''
+    tm.openPane(
+      new ServerPanelContent(
+        target.sessionId,
+        target.host,
+        target.machine,
+        target.kind,
+        moduleId,
+        () => tm.returnToSession(target.sessionId),
+        () =>
+          dispatcher.call<ServerpanelBootstrap>('serverpanel.bootstrap', {
+            sessionId: target.sessionId,
+            module: moduleId,
+          }),
+      ),
+      {
+        surfaceType: SURFACE_SERVER_PANEL,
+        singletonKey: serverPanelKey(target.kind, target.sessionId, moduleId),
+        // Server layout cannot yet restore surface tabs; ALX-3108 adds that contract.
+        restoreDescriptor: null,
+        supportsAttention: false,
+        defaultTitle: `${moduleTitle} · ${target.host}${ordinal}`,
+      },
+    )
   }
 
   // From main: a directory link reveals the Files view (nocx-tsqfx). Bound
@@ -2334,6 +2447,8 @@ function main(): void {
     connectionGeneration += 1
     sidebar?.destroy()
     sidebar = null
+    disposeRailArranger?.()
+    disposeRailArranger = undefined
     closeBackendDialogs()
   })
 
@@ -2345,7 +2460,7 @@ function main(): void {
       uiState = uiStateClient.state
       sidebarWidth = clampSidebarWidth(uiState.sidebar.width)
       sidebarWidthCtrl.apply(sidebarWidth)
-      setRailModules(uiState.rail?.modules ?? [])
+      setRailModules(uiState.rail?.items ?? [])
 
       try {
         const snap = await profileClient.getSnapshot()

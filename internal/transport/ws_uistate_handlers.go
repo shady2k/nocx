@@ -46,7 +46,7 @@ func (h uiStateHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 			svc.SetLayout(ctx, uistate.Layout{
 				Sidebar:   uistate.Sidebar{Width: p.Sidebar.Width},
 				ActiveTab: p.ActiveTab,
-				Rail:      uistate.Rail{Modules: railModulesFromWire(p.Rail.Modules)},
+				Rail:      uistate.Rail{Items: railItemsFromWire(p.Rail.Items)},
 			})
 			// The stored value, not the sent one: the width is clamped on the
 			// way in, and a renderer that never learns that holds a number
@@ -96,17 +96,23 @@ type uiStateSidebar struct {
 	Width int `json:"width"`
 }
 
-// uiStateRail is the right rail's server group: module ids in draw order, each
-// with its placement (nocx-zs789). The backend stores the arrangement without
-// knowing the catalogue — see uistate.Rail — so an id it does not recognise is
-// carried, not judged.
+// uiStateRail is the right rail's TOP ZONE, one customisable list (nocx-y5jx1):
+// element ids in draw order, each with its visibility. The backend stores the
+// arrangement without knowing the catalogue — see uistate.Rail — so an id it
+// does not recognise is carried, not judged.
 type uiStateRail struct {
-	Modules []uiStateRailModule `json:"modules"`
+	Items []uiStateRailItem `json:"items"`
 }
 
-type uiStateRailModule struct {
-	ID        string `json:"id"`
-	Placement string `json:"placement"`
+// uiStateRailItem is one element of the top zone on the wire. `visible` is a
+// POINTER so absence and `null` can be told from `false`: the params schema
+// requires a boolean, and a plain bool decoded `{"id":"files"}` and
+// `{"visible":null}` as "hidden" — a stored arrangement nobody asked for,
+// written by a request the schema refuses. A pointer is what makes the
+// decoder say "missing" instead of inventing a value.
+type uiStateRailItem struct {
+	ID      string `json:"id"`
+	Visible *bool  `json:"visible"`
 }
 
 type uiStateSetParams struct {
@@ -119,26 +125,33 @@ func wireLayout(l uistate.Layout) uiStateLayout {
 	return uiStateLayout{
 		Sidebar:   uiStateSidebar{Width: l.Sidebar.Width},
 		ActiveTab: l.ActiveTab,
-		Rail:      uiStateRail{Modules: railModulesToWire(l.Rail.Modules)},
+		Rail:      uiStateRail{Items: railItemsToWire(l.Rail.Items)},
 	}
 }
 
-// railModulesToWire always emits an array, never `null`: the schema says
+// railItemsToWire always emits an array, never `null`: the schema says
 // `array`, and a nil slice marshals to null — the same class of defect the
 // contracts directory exists to catch (a renderer reading `.length` of null
 // loses the rail, not a field).
-func railModulesToWire(modules []uistate.RailModule) []uiStateRailModule {
-	out := make([]uiStateRailModule, 0, len(modules))
-	for _, m := range modules {
-		out = append(out, uiStateRailModule{ID: m.ID, Placement: string(m.Placement)})
+func railItemsToWire(items []uistate.RailItem) []uiStateRailItem {
+	out := make([]uiStateRailItem, 0, len(items))
+	for _, m := range items {
+		ok := m.Visible
+		out = append(out, uiStateRailItem{ID: m.ID, Visible: &ok})
 	}
 	return out
 }
 
-func railModulesFromWire(modules []uiStateRailModule) []uistate.RailModule {
-	out := make([]uistate.RailModule, 0, len(modules))
-	for _, m := range modules {
-		out = append(out, uistate.RailModule{ID: m.ID, Placement: uistate.RailPlacement(m.Placement)})
+// railItemsFromWire is called only after validateUIStateSetRaw has refused a
+// nil `visible`, so the dereference is a fact this function may rest on.
+func railItemsFromWire(items []uiStateRailItem) []uistate.RailItem {
+	out := make([]uistate.RailItem, 0, len(items))
+	for _, m := range items {
+		visible := false
+		if m.Visible != nil {
+			visible = *m.Visible
+		}
+		out = append(out, uistate.RailItem{ID: m.ID, Visible: visible})
 	}
 	return out
 }
@@ -164,35 +177,32 @@ func validateUIStateSetRaw(raw json.RawMessage) string {
 	if msg := requireFields(raw, "sidebar", "activeTab", "rail"); msg != "" {
 		return msg
 	}
-	// And the schema requires `rail.modules`, one level down, which neither
-	// check above reaches: `rail: {}` and `rail: {"modules":null}` both leave
+	// And the schema requires `rail.items`, one level down, which neither
+	// check above reaches: `rail: {}` and `rail: {"items":null}` both leave
 	// the slice nil, and the store reads a nil list the same way it reads an
-	// empty one — "hide every module". An empty array is a real value here
+	// empty one — "hide every element". An empty array is a real value here
 	// (the untouched arrangement), so the nil slice is the absence.
-	if p.Rail.Modules == nil {
-		return "rail.modules is required"
+	if p.Rail.Items == nil {
+		return "rail.items is required"
 	}
 	if msg := boundedRunes("activeTab", p.ActiveTab, maxUIStateIDRunes); msg != "" {
 		return msg
 	}
-	if len(p.Rail.Modules) > uistate.MaxRailModules {
-		return "too many rail modules"
+	if len(p.Rail.Items) > uistate.MaxRailItems {
+		return "too many rail items"
 	}
-	for _, m := range p.Rail.Modules {
+	for _, m := range p.Rail.Items {
 		if m.ID == "" {
-			return "a rail module must carry an id"
+			return "a rail item must carry an id"
 		}
-		if msg := boundedRunes("rail module id", m.ID, uistate.MaxRailModuleIDRunes); msg != "" {
+		if msg := boundedRunes("rail item id", m.ID, uistate.MaxRailItemIDRunes); msg != "" {
 			return msg
 		}
-		switch uistate.RailPlacement(m.Placement) {
-		case uistate.RailOnRail, uistate.RailInMenu, uistate.RailHidden:
-		default:
-			// The placement is a CLOSED set, unlike the width's bounds: there is
-			// no meaningful clamping between three named states, and a value
-			// outside them is a caller that does not know the vocabulary. Say so
-			// rather than storing a module nobody can find.
-			return "unknown rail placement"
+		// Required by the params schema, and NOT defaulted: go's zero bool
+		// would turn a request that never said "visible" into a hidden
+		// element, which is a durable write nobody asked for.
+		if m.Visible == nil {
+			return "rail item visible is required"
 		}
 	}
 	// The width is NOT rejected when out of range: it is clamped by the store,

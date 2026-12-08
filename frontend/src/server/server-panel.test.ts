@@ -18,12 +18,31 @@ import { ServerPanelContent, serverPanelKey } from './server-panel'
 import type { ServerpanelBootstrap } from '../generated/serverpanel.bootstrap'
 
 describe('server panel identity', () => {
-  it('deduplicates a module only within the same server session', () => {
-    expect(serverPanelKey('session-1', 'services')).toBe(serverPanelKey('session-1', 'services'))
-    expect(serverPanelKey('session-1', 'services')).not.toBe(
-      serverPanelKey('session-2', 'services'),
+  it('deduplicates an SSH module only within the same server session', () => {
+    expect(serverPanelKey('ssh', 'session-1', 'services')).toBe(
+      serverPanelKey('ssh', 'session-1', 'services'),
     )
-    expect(serverPanelKey('session-1', 'services')).not.toBe(serverPanelKey('session-1', 'logs'))
+    expect(serverPanelKey('ssh', 'session-1', 'services')).not.toBe(
+      serverPanelKey('ssh', 'session-2', 'services'),
+    )
+    expect(serverPanelKey('ssh', 'session-1', 'services')).not.toBe(
+      serverPanelKey('ssh', 'session-1', 'logs'),
+    )
+  })
+
+  it('one local panel per machine, however many local terminals are open', () => {
+    // The local session id is what bootstrap and the way back use; it must
+    // not split the tab, or a second local terminal would open a second
+    // Services tab for the same machine.
+    expect(serverPanelKey('local', 'session-1', 'services')).toBe(
+      serverPanelKey('local', 'session-7', 'services'),
+    )
+    expect(serverPanelKey('local', 'session-1', 'services')).not.toBe(
+      serverPanelKey('local', 'session-1', 'logs'),
+    )
+    expect(serverPanelKey('local', 'session-1', 'services')).not.toBe(
+      serverPanelKey('ssh', 'session-1', 'services'),
+    )
   })
 })
 
@@ -45,6 +64,7 @@ function showPanel(bootstrap: () => Promise<ServerpanelBootstrap>): HTMLElement 
     'session-1',
     'host.example',
     'machine',
+    'ssh',
     'services',
     () => {},
     bootstrap,

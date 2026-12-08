@@ -75,6 +75,7 @@ import {
   PlugIcon,
   RefreshIcon,
   SettingsIcon,
+  SlidersHorizontalIcon,
 } from './ui/icons'
 import { SettingsObserver } from './settings-observer'
 import { mountClientHost } from './client-host'
@@ -157,11 +158,12 @@ import { mountSnippetAskDialog } from './snippets/snippet-ask-dialog'
 import { NotesClient } from './notes/notes-client'
 import { NotesStore } from './notes/notes-store'
 import { createNotesView } from './notes/notes-view'
-import { ServerRail } from './server/server-rail'
 import { ServerPanelContent, SURFACE_SERVER_PANEL, serverPanelKey } from './server/server-panel'
-import { serverModuleById } from './server/modules'
+import { SERVER_MODULES, serverModuleById } from './server/modules'
 import type { ServerpanelBootstrap } from './generated/serverpanel.bootstrap'
-import type { RailModule } from './generated/uistate'
+import type { RailItem } from './generated/uistate'
+import { resolveRailLayout, visibleRailIds } from './rail-layout'
+import { RailArranger, type RailCatalogEntry, type RailMenuRequest } from './rail-arranger'
 import { registerNotesSurface, openNote, createAndOpenNote } from './notes'
 import { isNoteChord } from './notes/chord'
 import { NotifyFeedClient } from './notify/feed-client'
@@ -621,9 +623,13 @@ function main(): void {
   // customization dialog) and two draw it; the DOCUMENT is the owner, and
   // this is the renderer's mirror of what it last answered — the same shape
   // the sidebar width controller has, and for the same reason.
-  const [railModules, setRailModules] = createSignal<readonly RailModule[]>(
-    uiState.rail?.modules ?? [],
-  )
+  const [railModules, setRailModules] = createSignal<readonly RailItem[]>(uiState.rail?.items ?? [])
+  // The arrangement's two editing surfaces report their gestures here: the
+  // sidebar right-clicks, the bottom zone's Customize action opens the
+  // dialog. The surfaces themselves (RailArranger) draw from these; neither
+  // keeps a copy of the arrangement.
+  const [railMenu, setRailMenu] = createSignal<RailMenuRequest | null>(null)
+  const [railDialogOpen, setRailDialogOpen] = createSignal(false)
   const [displayRevision, setDisplayRevision] = createSignal(0)
   const notifyDisplayChange = () => setDisplayRevision((revision) => revision + 1)
   const tabStrip = new HorizontalTabStrip() as HorizontalTabStrip | VerticalTabStrip
@@ -1354,19 +1360,17 @@ function main(): void {
    *  applied optimistically — a pin is a person's gesture and must be visible
    *  before a round trip — and a failed write says so instead of silently
    *  reverting what is on screen (the same seam the panel width uses). */
-  const saveRailLayout = (next: readonly RailModule[]): void => {
+  const saveRailLayout = (next: readonly RailItem[]): void => {
     setRailModules(next)
-    void uiStateClient
-      .save({ rail: { modules: next.map((entry) => ({ ...entry })) } })
-      .catch(() => {
-        showToast({
-          level: 'warning',
-          message: t(
-            'rail.server.saveFailed',
-            'Could not save the rail arrangement — it will not survive a restart',
-          ),
-        })
+    void uiStateClient.save({ rail: { items: next.map((entry) => ({ ...entry })) } }).catch(() => {
+      showToast({
+        level: 'warning',
+        message: t(
+          'rail.server.saveFailed',
+          'Could not save the rail arrangement — it will not survive a restart',
+        ),
       })
+    })
   }
 
   const sidebarWidthCtrl = createSidebarWidthController(sidebarPanel, sidebarWidth, (width) => {
@@ -1678,12 +1682,50 @@ function main(): void {
   const mountConnectedSidebar = (): void => {
     // The sidebar is connection-scoped: its panel clients must disappear with
     // the socket so no stale "not connected" state survives an outage.
+    // The top zone's catalogue (nocx-y5jx1): every element the zone can
+    // name — the built-in side panels in registry order, then the server
+    // modules — with the kind each one is, which is what the customization
+    // dialog's type labels say. This array's order IS the untouched default.
+    const railCatalogue: RailCatalogEntry[] = [
+      ...sidebarViews.map((view) => ({
+        id: view.id,
+        kind: 'panel' as const,
+        title: view.title,
+        icon: view.icon,
+      })),
+      ...SERVER_MODULES.map((module) => ({
+        id: module.id,
+        kind: 'module' as const,
+        title: module.title,
+        icon: module.icon,
+      })),
+    ]
+    // The stored arrangement resolved against THIS build's catalogue: every
+    // element once, in stored order, unknown ids repaired away and new
+    // elements appended visible.
+    const railResolved = () =>
+      resolveRailLayout(
+        railModules(),
+        railCatalogue.map((entry) => entry.id),
+      )
+
     sidebar = mountSidebar(
       activityBar,
       sidebarPanel,
       sidebarViews,
       /* actions */ [
         apiSidebarAction(),
+        // The rail's Customize action, between API and Settings: the fixed
+        // floor keeps its shape (the arrangement may hide top-zone elements,
+        // never its own way back — nocx-y5jx1).
+        {
+          id: 'rail-customize',
+          title: () => t('rail.customize', 'Customize rail…'),
+          icon: SlidersHorizontalIcon,
+          onActivate: () => {
+            setRailDialogOpen(true)
+          },
+        },
         {
           id: 'settings',
           title: () => t('app.page.settings', 'Settings'),
@@ -1729,49 +1771,84 @@ function main(): void {
         available: () => updateController.state().kind !== 'hidden',
         onActivate: updateController.showOffer,
       },
-      // The activity bar's server group (nocx-zs789). Its arrangement is
-      // drawn from the UI-state document and written back to it; the host is
-      // the ACTIVE tab's, so switching tabs is what the launcher follows.
+      // The top zone's arrangement (nocx-y5jx1): drawn from the UI-state
+      // document, edited in place through the context menu and the dialog,
+      // and written back to the document whole. A module launcher opens the
+      // module's tab for the host the ACTIVE terminal speaks for — or for
+      // this machine, when no terminal is in front and no SSH session
+      // answers.
+      {
+        visibleIds: () => visibleRailIds(railResolved()),
+        extra: (id) => {
+          const module = SERVER_MODULES.find((m) => m.id === id)
+          return module ? { title: module.title, icon: module.icon } : undefined
+        },
+        onOpenModule: openServerModule,
+        onContext: (event, id) => {
+          setRailMenu({
+            x: event.clientX,
+            y: event.clientY,
+            anchor: event.currentTarget as HTMLElement,
+            id,
+          })
+        },
+      },
       () => (
-        <ServerRail
-          layout={railModules()}
+        <RailArranger
+          menu={railMenu()}
+          onCloseMenu={() => setRailMenu(null)}
+          dialogOpen={railDialogOpen()}
+          onDialogChange={setRailDialogOpen}
+          layout={railResolved()}
           onLayoutChange={saveRailLayout}
-          activeMachine={() => {
-            const origin = activeOrigin()
-            if (origin?.kind !== 'ssh') return null
-            return origin.machine ?? origin.host ?? null
-          }}
-          onOpenConnections={() => openSettingsPane().openPage('connections')}
-          onOpenModule={(moduleId) => {
-            const target = tm.serverPanelTarget()
-            if (!target) return
-            const moduleTitle = serverModuleById(moduleId)?.title() ?? moduleId
-            const ordinal = target.ordinal > 0 ? ` (${target.ordinal})` : ''
-            tm.openPane(
-              new ServerPanelContent(
-                target.sessionId,
-                target.host,
-                target.machine,
-                moduleId,
-                () => tm.returnToSession(target.sessionId),
-                () =>
-                  dispatcher.call<ServerpanelBootstrap>('serverpanel.bootstrap', {
-                    sessionId: target.sessionId,
-                    module: moduleId,
-                  }),
-              ),
-              {
-                surfaceType: SURFACE_SERVER_PANEL,
-                singletonKey: serverPanelKey(target.sessionId, moduleId),
-                // Server layout cannot yet restore surface tabs; ALX-3108 adds that contract.
-                restoreDescriptor: null,
-                supportsAttention: false,
-                defaultTitle: `${moduleTitle} · ${target.host}${ordinal}`,
-              },
-            )
-          }}
+          catalogue={railCatalogue}
         />
       ),
+    )
+  }
+
+  /** Open a server module's tab for the host the current state answers
+   *  (nocx-y5jx1). serverPanelTarget already carries the local fallback —
+   *  an active local terminal, then the newest local one when no terminal
+   *  is in front. A window with NO terminal at all has no session the
+   *  backend could route, so the answer is a warning, not a silent
+   *  nothing and not a call that cannot route. */
+  const openServerModule = (moduleId: string): void => {
+    const target = tm.serverPanelTarget()
+    if (!target) {
+      showToast({
+        level: 'warning',
+        message: t(
+          'rail.server.noHost.toast',
+          'Open a terminal — on this machine or over SSH — to see its services.',
+        ),
+      })
+      return
+    }
+    const moduleTitle = serverModuleById(moduleId)?.title() ?? moduleId
+    const ordinal = target.ordinal > 0 ? ` (${target.ordinal})` : ''
+    tm.openPane(
+      new ServerPanelContent(
+        target.sessionId,
+        target.host,
+        target.machine,
+        target.kind,
+        moduleId,
+        () => tm.returnToSession(target.sessionId),
+        () =>
+          dispatcher.call<ServerpanelBootstrap>('serverpanel.bootstrap', {
+            sessionId: target.sessionId,
+            module: moduleId,
+          }),
+      ),
+      {
+        surfaceType: SURFACE_SERVER_PANEL,
+        singletonKey: serverPanelKey(target.kind, target.sessionId, moduleId),
+        // Server layout cannot yet restore surface tabs; ALX-3108 adds that contract.
+        restoreDescriptor: null,
+        supportsAttention: false,
+        defaultTitle: `${moduleTitle} · ${target.host}${ordinal}`,
+      },
     )
   }
 
@@ -2325,7 +2402,7 @@ function main(): void {
       uiState = uiStateClient.state
       sidebarWidth = clampSidebarWidth(uiState.sidebar.width)
       sidebarWidthCtrl.apply(sidebarWidth)
-      setRailModules(uiState.rail?.modules ?? [])
+      setRailModules(uiState.rail?.items ?? [])
 
       try {
         const snap = await profileClient.getSnapshot()

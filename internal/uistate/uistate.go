@@ -18,6 +18,7 @@
 package uistate
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -30,13 +31,70 @@ const DocumentName = "uistate.json"
 
 // schemaVersion is this module's current document version. Each module owns
 // its own monotonic number; there is no app-wide one (ADR-0011 §6).
-const schemaVersion storage.SchemaVersion = 1
+const schemaVersion storage.SchemaVersion = 2
 
-// module is the storage.Module for the UI-state document. It carries no
-// migrations yet because version 1 is the first shape there has ever been.
+// module is the storage.Module for the UI-state document. Version 2 replaces
+// the server group's three placements (`rail`/`menu`/`hidden`) with the top
+// zone's one list of visible ids (nocx-y5jx1, ALX-3237): the intermediate
+// Server popover is gone, so `menu` no longer means anything, and the
+// arrangement now covers the built-in side panels too, which the old shape
+// had nowhere to name. What the migration keeps is the only arrangement
+// state the old shape could hold that the new one cannot derive: an element
+// the person HID. Everything else repairs to the new default — every
+// catalogue element visible, in catalogue order — which is what an old
+// document's non-hidden placements drew anyway.
 var module = storage.Module{
 	Name:    "uistate",
 	Current: schemaVersion,
+	Migrations: []storage.Migration{
+		{
+			From: 1,
+			To:   2,
+			Up:   migrateV1RailToV2,
+		},
+	},
+}
+
+// migrateV1RailToV2 maps the version-1 server arrangement onto the version-2
+// top-zone list. A v1 entry that named a hidden module becomes an invisible
+// item; every other placement (`rail` — its own button — and `menu` — listed
+// in the popover that no longer exists) drew a visible element, and visible
+// is the new default, so neither is written out: an empty list is the
+// untouched arrangement, not a lost one.
+func migrateV1RailToV2(data []byte) ([]byte, error) {
+	var v1 struct {
+		Rail struct {
+			Modules []struct {
+				ID        string `json:"id"`
+				Placement string `json:"placement"`
+			} `json:"modules"`
+		} `json:"rail"`
+	}
+	if err := json.Unmarshal(data, &v1); err != nil {
+		return nil, err
+	}
+	items := make([]map[string]any, 0, len(v1.Rail.Modules))
+	for _, m := range v1.Rail.Modules {
+		if m.Placement != "hidden" || m.ID == "" {
+			continue
+		}
+		items = append(items, map[string]any{"id": m.ID, "visible": false})
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	rail := map[string]any{"items": items}
+	doc["rail"] = rail
+	doc["schemaVersion"] = int(schemaVersion)
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	// The v1 members the new shape does not carry are gone by construction:
+	// `rail.modules` was the only one, and the map above replaced the whole
+	// rail object.
+	return out, nil
 }
 
 // Window is the recorded window geometry.
@@ -100,54 +158,35 @@ type Document struct {
 	Rail          Rail    `json:"rail"`
 }
 
-// RailPlacement says where one server module sits on the window's right rail.
-//
-// A closed set of three, and not two booleans (pinned/hidden): two booleans
-// have a fourth state — pinned AND hidden — that nothing can mean, and a
-// person who produced it would see a module that is on the rail and in no
-// list. The placement makes that state unrepresentable, which is why the
-// customization dialog is one three-state control per module (`nocx-zs789`,
-// ALX-3052's accepted short design).
-type RailPlacement string
-
-const (
-	// RailOnRail is a module pinned out as its own rail button.
-	RailOnRail RailPlacement = "rail"
-	// RailInMenu is a module listed only inside the rail's Server popover —
-	// the default for every module (`RailMenu`).
-	RailInMenu RailPlacement = "menu"
-	// RailHidden is a module the person hid: it is in neither place, and the
-	// customization dialog is the way back.
-	RailHidden RailPlacement = "hidden"
-)
-
-// MaxRailModules bounds the stored arrangement. The set of modules is the
-// frontend's catalogue, not this package's: the document records an
-// arrangement by module id and never claims which ids exist, so a module this
+// MaxRailItems bounds the stored top-zone list. The set of elements is the
+// frontend's catalogue, not this package's: the document records the
+// arrangement by id and never claims which ids exist, so an element this
 // build no longer registers is repaired there (ADR-0048 §4) instead of
 // forcing the store to learn a catalogue it does not own. The bound is still
 // ours, because the control plane may not carry an unbounded document.
-const MaxRailModules = 64
+const MaxRailItems = 64
 
-// MaxRailModuleIDRunes bounds one module id. Ids are short slugs (`services`);
-// this is generous for anything legitimate and exists for the same reason as
-// MaxRailModules.
-const MaxRailModuleIDRunes = 64
+// MaxRailItemIDRunes bounds one element id. Ids are short slugs (`services`,
+// `files`); this is generous for anything legitimate and exists for the same
+// reason as MaxRailItems.
+const MaxRailItemIDRunes = 64
 
-// RailModule is one module's placement. Array order IS the order on the rail
-// and in the list — there is no separate rank, because two places to say where
-// a row goes is exactly how they disagree.
-type RailModule struct {
-	ID        string        `json:"id"`
-	Placement RailPlacement `json:"placement"`
+// RailItem is one element of the top zone: its stable id and whether it is
+// drawn. Array order IS the order — there is no separate rank, because two
+// places to say where a row goes is exactly how they disagree.
+type RailItem struct {
+	ID      string `json:"id"`
+	Visible bool   `json:"visible"`
 }
 
-// Rail is the server group of the right rail: an arrangement over module ids.
-// The zero value — no modules — is the DEFAULT arrangement, not a broken one:
-// the frontend draws every module in the Server popover until the person
-// arranges something, and this document then holds only what they changed.
+// Rail is the right rail's TOP ZONE, one customisable list (nocx-y5jx1): the
+// built-in side panels and the server modules alike, in draw order. The zero
+// value — no items — is the DEFAULT arrangement, not a broken one: the
+// frontend draws every element of its catalogue, visible, in catalogue order
+// until the person arranges something, and this document then holds only
+// what they changed.
 type Rail struct {
-	Modules []RailModule `json:"modules"`
+	Items []RailItem `json:"items"`
 }
 
 // Window defaults. The first two are the sizes main.go hardcoded before this
@@ -346,30 +385,27 @@ func sanitise(d Document) Document {
 	return d
 }
 
-// SanitiseRail repairs an arrangement field by field, the way sanitise repairs
-// the document: an unusable entry is dropped and the rest is kept.
+// SanitiseRail repairs the top-zone list field by field, the way sanitise
+// repairs the document: an unusable entry is dropped and the rest is kept.
 //
 // It is exported because the wire handler and the store must apply ONE rule —
 // the store on read and on write, the handler not second-guessing it. An id
-// that names no module of this build is NOT dropped here: this package does
+// that names no element of this build is NOT dropped here: this package does
 // not know the catalogue, and dropping it would erase a person's arrangement
 // the first time they opened an older build. Only structurally unusable
-// entries go: an empty or over-long id, a placement outside the closed set,
-// a duplicate (first occurrence wins — order is the order), and everything
-// past MaxRailModules.
+// entries go: an empty or over-long id, a duplicate (first occurrence wins —
+// order is the order), and everything past MaxRailItems. A missing `visible`
+// (Go's zero `false`) is deliberately taken at face value — a hidden element
+// is a real arrangement, and a hand-edited document is readable the way it
+// was written.
 func SanitiseRail(rail Rail) Rail {
-	out := make([]RailModule, 0, len(rail.Modules))
-	seen := make(map[string]struct{}, len(rail.Modules))
-	for _, m := range rail.Modules {
-		if len(out) >= MaxRailModules {
+	out := make([]RailItem, 0, len(rail.Items))
+	seen := make(map[string]struct{}, len(rail.Items))
+	for _, m := range rail.Items {
+		if len(out) >= MaxRailItems {
 			break
 		}
-		if m.ID == "" || len([]rune(m.ID)) > MaxRailModuleIDRunes {
-			continue
-		}
-		switch m.Placement {
-		case RailOnRail, RailInMenu, RailHidden:
-		default:
+		if m.ID == "" || len([]rune(m.ID)) > MaxRailItemIDRunes {
 			continue
 		}
 		if _, dup := seen[m.ID]; dup {
@@ -378,18 +414,18 @@ func SanitiseRail(rail Rail) Rail {
 		seen[m.ID] = struct{}{}
 		out = append(out, m)
 	}
-	return Rail{Modules: out}
+	return Rail{Items: out}
 }
 
 // EqualRail reports whether two arrangements are the same, element by
 // element and in order. Rail carries a slice, so it is not comparable with
 // `==` and a naive store comparison would miss every change.
 func EqualRail(a, b Rail) bool {
-	if len(a.Modules) != len(b.Modules) {
+	if len(a.Items) != len(b.Items) {
 		return false
 	}
-	for i := range a.Modules {
-		if a.Modules[i] != b.Modules[i] {
+	for i := range a.Items {
+		if a.Items[i] != b.Items[i] {
 			return false
 		}
 	}
@@ -402,6 +438,6 @@ func defaultDocument() Document {
 	return Document{
 		SchemaVersion: int(schemaVersion),
 		Sidebar:       Sidebar{Width: DefaultSidebarWidth},
-		Rail:          Rail{Modules: []RailModule{}},
+		Rail:          Rail{Items: []RailItem{}},
 	}
 }

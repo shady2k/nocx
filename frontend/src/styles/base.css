@@ -214,6 +214,21 @@ select:focus-visible {
   border: 0;
 }
 
+/* One quiet line of context under the title (PageHeader.meta): the host a
+   host-bound tab speaks for, the profile a section edits. A row, not a
+   headline — the title above it is the page's name, this is what it is
+   ABOUT. */
+.ui-page__header-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: var(--space-1) 0 0;
+  font-family: var(--font-family-ui);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
 /* The page title is a quiet landmark, not a billboard. Without a rule the UA
    default applies — 2em, i.e. 32px — which is louder than anything else on the
    surface and redundant next to the tab already carrying the same word. */

@@ -33,6 +33,7 @@ import {
   untrack,
   type JSX,
 } from 'solid-js'
+import { API_PANE_TITLE } from './api-title'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { Caption } from '../ui/caption'
@@ -50,6 +51,7 @@ import {
   RefreshIcon,
   TrashIcon,
 } from '../ui/icons'
+import { Page } from '../ui/page'
 import { ResizeHandle } from '../ui/resize-handle'
 import { ContextMenu, type ContextMenuItem } from '../ui/context-menu'
 import { Section } from '../ui/section'
@@ -3018,9 +3020,10 @@ export function ApiPane(props: ApiPaneProps) {
   }
 
   return (
-    <div class="api-workbench" ref={root}>
-      <aside class="api-workbench__tree">
-        {/* THE COLLECTIONS BAR. Two actions and each still asks — nothing
+    <Page title={API_PANE_TITLE} titleHidden scrollMode="contained">
+      <div class="api-workbench" ref={root}>
+        <aside class="api-workbench__tree">
+          {/* THE COLLECTIONS BAR. Two actions and each still asks — nothing
             about that changed (nocx-84shs) — but they are icons in a strip
             now rather than two full-width buttons stacked above the tree.
             The reason is what the panel is FOR: the tree is the surface a
@@ -3029,427 +3032,429 @@ export function ApiPane(props: ApiPaneProps) {
             that needs it. A strip of icon actions beside the heading is the
             shape the Files panel and every editor sidebar already use, and
             the accessible names are unchanged. */}
-        {/* THE BAR: what it is, whether it is still following the disk,
+          {/* THE BAR: what it is, whether it is still following the disk,
             and the two controls. The badge sits HERE rather than in a header
             of its own — it says whether this tree is current, and a row
             spanning the whole pane to carry one badge was taking a line from
             both columns to speak for one. */}
-        {/* THE FILTER. A field rather than a search icon that reveals one:
+          {/* THE FILTER. A field rather than a search icon that reveals one:
             the column is a column, one row is what it costs, and a control
             that has to be found before it can be used is a control most
             people never learn is there. It narrows the INPUT to the tree
             (api-tree.ts) rather than hiding rendered rows, so what a person
             sees under a filter is a real tree — depths, directories and all
             — of exactly the requests that matched. */}
-        <div class="api-tree__filter">
-          <TextField
-            id="api-filter"
-            ariaLabel={t('api.filter.aria', 'Filter collections and requests')}
-            placeholder={t('api.filter.ph', 'Filter…')}
-            value={filter()}
-            onInput={setFilter}
-          />
-        </div>
+          <div class="api-tree__filter">
+            <TextField
+              id="api-filter"
+              ariaLabel={t('api.filter.aria', 'Filter collections and requests')}
+              placeholder={t('api.filter.ph', 'Filter…')}
+              value={filter()}
+              onInput={setFilter}
+            />
+          </div>
 
-        {/* EVERYTHING ELSE, BEHIND ONE CONTROL. Opening a folder somebody
+          {/* EVERYTHING ELSE, BEHIND ONE CONTROL. Opening a folder somebody
             else made, importing an export, and re-reading the disk are all
             things a person does occasionally and deliberately; each had a
             control of its own in the column, and between them they were
             taking more of the sidebar than the tree. Refresh comes in here
             with them — it was in a header of its own, which is where it went
             when it was the only action the panel had. */}
-        <ContextMenu
-          open={menuOpen()}
-          x={menuAt().x}
-          y={menuAt().y}
-          data-testid="api-collections-menu-popover"
-          onClose={() => setMenuOpen(false)}
-          items={[
-            {
-              id: 'api-menu-new-collection',
-              label: t('api.collection.newEllipsis', 'New collection…'),
-              icon: PlusIcon,
-              onSelect: askForName,
-            },
-            {
-              id: 'api-menu-open',
-              label: t('api.folder.openEllipsis', 'Open folder…'),
-              icon: FolderOpenIcon,
-              onSelect: askForFolder,
-            },
-            {
-              id: 'api-menu-import',
-              label: t('api.collection.importEllipsis', 'Import collection…'),
-              icon: ArrowDownIcon,
-              onSelect: askForImport,
-            },
-            {
-              id: 'api-menu-refresh',
-              label: t('api.error.reread', 'Re-read the open folders'),
-              icon: RefreshIcon,
-              onSelect: () => void store.refresh(),
-            },
-          ]}
-        />
-        {/* What a REQUEST can be — one popover mounted once, opened by either
+          <ContextMenu
+            open={menuOpen()}
+            x={menuAt().x}
+            y={menuAt().y}
+            data-testid="api-collections-menu-popover"
+            onClose={() => setMenuOpen(false)}
+            items={[
+              {
+                id: 'api-menu-new-collection',
+                label: t('api.collection.newEllipsis', 'New collection…'),
+                icon: PlusIcon,
+                onSelect: askForName,
+              },
+              {
+                id: 'api-menu-open',
+                label: t('api.folder.openEllipsis', 'Open folder…'),
+                icon: FolderOpenIcon,
+                onSelect: askForFolder,
+              },
+              {
+                id: 'api-menu-import',
+                label: t('api.collection.importEllipsis', 'Import collection…'),
+                icon: ArrowDownIcon,
+                onSelect: askForImport,
+              },
+              {
+                id: 'api-menu-refresh',
+                label: t('api.error.reread', 'Re-read the open folders'),
+                icon: RefreshIcon,
+                onSelect: () => void store.refresh(),
+              },
+            ]}
+          />
+          {/* What a REQUEST can be — one popover mounted once, opened by either
             door. Shared request acts are available from both; the panel door
             also gets caret-dependent secret insertion, while a tree row does
             not. */}
-        <ContextMenu
-          open={requestMenu() !== null}
-          x={requestMenu()?.x ?? 0}
-          y={requestMenu()?.y ?? 0}
-          data-testid="api-request-row-menu"
-          onClose={() => setRequestMenu(null)}
-          items={requestMenuItems()}
-        />
+          <ContextMenu
+            open={requestMenu() !== null}
+            x={requestMenu()?.x ?? 0}
+            y={requestMenu()?.y ?? 0}
+            data-testid="api-request-row-menu"
+            onClose={() => setRequestMenu(null)}
+            items={requestMenuItems()}
+          />
 
-        {/* What a FOLDER row can do — a collection's own row included, because
+          {/* What a FOLDER row can do — a collection's own row included, because
             a collection is a folder (§6.1). One menu, mounted once, opened by
             either door, for the reason the request menu is one: two would be
             two surfaces owning one popover, and the second to open would
             close the first from under the pointer. Closing is a menu item
             rather than a control on the row because it is the one act that
             takes something away, and here it has to be read and chosen. */}
-        <ContextMenu
-          open={rowMenu() !== null}
-          x={rowMenu()?.x ?? 0}
-          y={rowMenu()?.y ?? 0}
-          data-testid="api-folder-row-menu"
-          onClose={() => setRowMenu(null)}
-          items={rowMenuItems()}
-        />
+          <ContextMenu
+            open={rowMenu() !== null}
+            x={rowMenu()?.x ?? 0}
+            y={rowMenu()?.y ?? 0}
+            data-testid="api-folder-row-menu"
+            onClose={() => setRowMenu(null)}
+            items={rowMenuItems()}
+          />
 
-        {/* What a MALFORMED file can do — its own menu, for the same reason
+          {/* What a MALFORMED file can do — its own menu, for the same reason
             the folder's is one list and not a second copy of the request's:
             a file whose request will not decode is still a FILE, and the two
             acts that need no decoded request — delete it, copy its path —
             are real. The old rule ("there is nothing to put in one of
             ours") was written for a menu of request acts; there was, it
             turned out, a menu of file acts all along. */}
-        <ContextMenu
-          open={malformedMenu() !== null}
-          x={malformedMenu()?.x ?? 0}
-          y={malformedMenu()?.y ?? 0}
-          data-testid="api-malformed-row-menu"
-          onClose={() => setMalformedMenu(null)}
-          items={malformedMenuItems()}
-        />
-        {/* WHAT THIS VARIABLE IS, where it was clicked. A menu rather than a
+          <ContextMenu
+            open={malformedMenu() !== null}
+            x={malformedMenu()?.x ?? 0}
+            y={malformedMenu()?.y ?? 0}
+            data-testid="api-malformed-row-menu"
+            onClose={() => setMalformedMenu(null)}
+            items={malformedMenuItems()}
+          />
+          {/* WHAT THIS VARIABLE IS, where it was clicked. A menu rather than a
             panel of its own: the kit already owns "a small thing anchored at
             a point that dismisses itself", including the Escape, the
             outside-click and the focus return, and a second surface with its
             own copy of those would be the two-owners defect with a popover
             on top. The header carries the fact and the row carries the one
             action there is. */}
-        <ContextMenu
-          open={varMenu() !== null}
-          x={varMenu()?.x ?? 0}
-          y={varMenu()?.y ?? 0}
-          header={varMenu() ? variableHeader(varMenu()?.name ?? '') : undefined}
-          data-testid="api-variable-menu"
-          onClose={() => setVarMenu(null)}
-          items={variableMenuItems()}
-        />
-        {/* The create ask, mounted once for both doors. It renders nothing
+          <ContextMenu
+            open={varMenu() !== null}
+            x={varMenu()?.x ?? 0}
+            y={varMenu()?.y ?? 0}
+            header={varMenu() ? variableHeader(varMenu()?.name ?? '') : undefined}
+            data-testid="api-variable-menu"
+            onClose={() => setVarMenu(null)}
+            items={variableMenuItems()}
+          />
+          {/* The create ask, mounted once for both doors. It renders nothing
             while `ask` is null — the value input is a password field and must
             not sit in the DOM of a workbench nobody is minting from. */}
-        <Show when={secretCreate}>
-          {(vault) => (
-            <SecretCreateDialog
-              ask={secretAsk()}
-              vault={vault()}
-              onClose={() => closeSecretCreateAsk()}
-              onCreated={(created) => {
-                closeSecretCreateAsk(created)
-                // The row the person just minted must be in the inventory the
-                // chips and the picker read, or the field they land on shows a
-                // reference to a secret "not on this machine".
-                void refreshSecretEntries()
-              }}
-            />
-          )}
-        </Show>
-        <CollectionDialog
-          open={naming()}
-          title={t('api.collection.new.title', 'New collection')}
-          submitLabel={t('api.collection.new.submit', 'Create')}
-          fieldId="api-new-collection-name"
-          fieldLabel={t('api.collection.new.fieldLabel', 'Name')}
-          fieldDescription={commitNote(
-            t(
-              'api.collection.new.fieldDescription',
-              'A name, not a path — the folder is made where nocx keeps collections.',
-            ),
-          )}
-          placeholder={t('api.pane.placeholder.collection', 'orders-api')}
-          value={name()}
-          onInput={setName}
-          error={nameRefused()}
-          busy={creating()}
-          onCancel={() => setNaming(false)}
-          onSubmit={createCollection}
-        />
-        <CollectionDialog
-          open={opening()}
-          title={t('api.collection.open.title', 'Open a collection folder')}
-          submitLabel={t('api.dialog.open', 'Open')}
-          fieldId="api-collection-path"
-          fieldLabel={t('api.collection.fieldLabel.folder', 'Collection folder')}
-          fieldDescription={commitNote('The folder you place.')}
-          placeholder={t('api.pane.placeholder.folderPath', '/work/acme-api')}
-          value={folderPath()}
-          onInput={setFolderPath}
-          error={pathRefused()}
-          busy={openingFolder()}
-          onBrowse={pickerLive() ? browseForFolder : undefined}
-          onCancel={() => setOpening(false)}
-          onSubmit={openFolder}
-        />
-        {/* THE THIRD ASK, and the same component as the other two on purpose:
+          <Show when={secretCreate}>
+            {(vault) => (
+              <SecretCreateDialog
+                ask={secretAsk()}
+                vault={vault()}
+                onClose={() => closeSecretCreateAsk()}
+                onCreated={(created) => {
+                  closeSecretCreateAsk(created)
+                  // The row the person just minted must be in the inventory the
+                  // chips and the picker read, or the field they land on shows a
+                  // reference to a secret "not on this machine".
+                  void refreshSecretEntries()
+                }}
+              />
+            )}
+          </Show>
+          <CollectionDialog
+            open={naming()}
+            title={t('api.collection.new.title', 'New collection')}
+            submitLabel={t('api.collection.new.submit', 'Create')}
+            fieldId="api-new-collection-name"
+            fieldLabel={t('api.collection.new.fieldLabel', 'Name')}
+            fieldDescription={commitNote(
+              t(
+                'api.collection.new.fieldDescription',
+                'A name, not a path — the folder is made where nocx keeps collections.',
+              ),
+            )}
+            placeholder={t('api.pane.placeholder.collection', 'orders-api')}
+            value={name()}
+            onInput={setName}
+            error={nameRefused()}
+            busy={creating()}
+            onCancel={() => setNaming(false)}
+            onSubmit={createCollection}
+          />
+          <CollectionDialog
+            open={opening()}
+            title={t('api.collection.open.title', 'Open a collection folder')}
+            submitLabel={t('api.dialog.open', 'Open')}
+            fieldId="api-collection-path"
+            fieldLabel={t('api.collection.fieldLabel.folder', 'Collection folder')}
+            fieldDescription={commitNote('The folder you place.')}
+            placeholder={t('api.pane.placeholder.folderPath', '/work/acme-api')}
+            value={folderPath()}
+            onInput={setFolderPath}
+            error={pathRefused()}
+            busy={openingFolder()}
+            onBrowse={pickerLive() ? browseForFolder : undefined}
+            onCancel={() => setOpening(false)}
+            onSubmit={openFolder}
+          />
+          {/* THE THIRD ASK, and the same component as the other two on purpose:
             "ask for one string about a new thing" is one question, and a
             second component for it would be the two-owners defect in
             miniature (collection-dialog.tsx says so at length). It stays open
             when the backend refuses and renders the reason under the field,
             which is the whole of the criterion about a name being refused on
             the backend's terms rather than sanitised away here. */}
-        <CollectionDialog
-          open={foldering()}
-          title={folderAskTitle()}
-          submitLabel={t('api.dialog.createFolder', 'Create folder')}
-          fieldId="api-new-folder-name"
-          fieldLabel={t('api.folder.new.fieldLabel', 'Name')}
-          fieldDescription={t(
-            'api.folder.new.fieldDescription',
-            'One folder, one name — not a path. A folder inside this one is made by asking again from its own row.',
-          )}
-          placeholder={t('api.pane.placeholder.folder', 'reports')}
-          value={folderName()}
-          onInput={setFolderName}
-          error={folderRefused()}
-          busy={folderCreating()}
-          onCancel={() => setFoldering(false)}
-          onSubmit={createFolder}
-        />
-        <MoveToFolderDialog
-          open={moveAsk() !== null}
-          requestName={moveRequestName()}
-          collectionName={moveCollectionName()}
-          folders={moveFolders()}
-          error={moveRefused()}
-          busy={moveBusy()}
-          onCancel={() => setMoveAsk(null)}
-          onMove={moveTo}
-          onNewFolderAndMove={moveToNewFolder}
-        />
-        <PostmanImportDialog
-          open={importing()}
-          pasted={postmanPasted()}
-          onPaste={pasteSource}
-          pasteRefusal={pasteRefused()}
-          archiveSummary={archiveSummary()}
-          archiveReady={postmanSource().kind !== 'archive' || archivePreview() !== null}
-          sourceLabel={sourceLabel(postmanSource())}
-          onClearSource={clearSource}
-          sourceIsURL={postmanSource().kind === 'url'}
-          connections={store.connections()}
-          route={importRoute()}
-          onRoute={setImportRoute}
-          file={sourcePath(postmanSource())}
-          dest={postmanDest()}
-          editingDest={editingDest()}
-          onEditDest={() => setEditingDest(true)}
-          onDestFocus={setDestFocused}
-          onFile={chooseExport}
-          onDest={(value) => {
-            setDestTyped(true)
-            setPostmanDest(value)
-          }}
-          // WHEN THE PERSON IS FINISHED WITH THE VALUE, not on every
-          // character of it. This used to re-preview per keystroke, and a
-          // preview carries the whole archive as base64 — 58 KB a character
-          // on an ordinary export and 21 MB a character at the limit, to
-          // re-ask a question about the destination that the bytes have no
-          // part in. The kit already owns "finished with the value"
-          // (TextField's onCommit: focus left, or Enter), so this is one
-          // call per settled destination (nocx-bvxf2.5).
-          onCommitDest={(value) => {
-            const readable = readableSource(postmanSource())
-            if (readable === null) return
-            const requestId = ++archivePreviewRequest
-            void previewSource(readable, value.trim(), requestId, false)
-          }}
-          defaultRoot={store.defaultRoot()}
-          dropSession={nativeDrop?.session() ?? null}
-          // Whether the WINDOW takes drops natively — a different question from
-          // whether a session is open for one to be attributed to. The
-          // capability IS the answer: the composition root builds this port
-          // only where there is a Wails runtime (main.tsx), so no surface here
-          // asks that runtime a second time.
-          nativeWindow={nativeDrop !== undefined}
-          onFiles={chooseDocument}
-          busy={importingBusy()}
-          reading={readingArchive()}
-          offeredSecrets={offeredSecrets()}
-          storeSecrets={storeSecrets()}
-          onStoreSecrets={setStoreSecrets}
-          onCommitPaste={() => {
-            // The paste box classifies on every keystroke (that is what
-            // fills the field and proposes the destination); READING the
-            // document is a call, so it waits until the person is finished
-            // with the value — the destination field's rule, in the other
-            // control.
-            const readable = readableSource(postmanSource())
-            if (readable === null || !('document' in readable)) return
-            readSourceWhenPlaced(readable)
-          }}
-          onBrowseFile={filePickerLive() ? browseForExport : undefined}
-          onBrowse={pickerLive() ? browseForImportDest : undefined}
-          onCancel={() => setImporting(false)}
-          onSubmit={importPostman}
-        />
-        <CurlImportDialog
-          open={curling()}
-          value={curlLine()}
-          onInput={setCurlLine}
-          error={curlRefused()}
-          busy={converting()}
-          onCancel={() => setCurling(false)}
-          onSubmit={importCurl}
-          dest={curlDest()}
-          onDest={setCurlDest}
-          folders={activeCollectionFolders()}
-          collectionName={store.activeCollection() === '' ? '' : activeCollectionName()}
-        />
-        {/* ONE REFUSAL, ONE PLACE. `store.error()` is the last failure of any
+          <CollectionDialog
+            open={foldering()}
+            title={folderAskTitle()}
+            submitLabel={t('api.dialog.createFolder', 'Create folder')}
+            fieldId="api-new-folder-name"
+            fieldLabel={t('api.folder.new.fieldLabel', 'Name')}
+            fieldDescription={t(
+              'api.folder.new.fieldDescription',
+              'One folder, one name — not a path. A folder inside this one is made by asking again from its own row.',
+            )}
+            placeholder={t('api.pane.placeholder.folder', 'reports')}
+            value={folderName()}
+            onInput={setFolderName}
+            error={folderRefused()}
+            busy={folderCreating()}
+            onCancel={() => setFoldering(false)}
+            onSubmit={createFolder}
+          />
+          <MoveToFolderDialog
+            open={moveAsk() !== null}
+            requestName={moveRequestName()}
+            collectionName={moveCollectionName()}
+            folders={moveFolders()}
+            error={moveRefused()}
+            busy={moveBusy()}
+            onCancel={() => setMoveAsk(null)}
+            onMove={moveTo}
+            onNewFolderAndMove={moveToNewFolder}
+          />
+          <PostmanImportDialog
+            open={importing()}
+            pasted={postmanPasted()}
+            onPaste={pasteSource}
+            pasteRefusal={pasteRefused()}
+            archiveSummary={archiveSummary()}
+            archiveReady={postmanSource().kind !== 'archive' || archivePreview() !== null}
+            sourceLabel={sourceLabel(postmanSource())}
+            onClearSource={clearSource}
+            sourceIsURL={postmanSource().kind === 'url'}
+            connections={store.connections()}
+            route={importRoute()}
+            onRoute={setImportRoute}
+            file={sourcePath(postmanSource())}
+            dest={postmanDest()}
+            editingDest={editingDest()}
+            onEditDest={() => setEditingDest(true)}
+            onDestFocus={setDestFocused}
+            onFile={chooseExport}
+            onDest={(value) => {
+              setDestTyped(true)
+              setPostmanDest(value)
+            }}
+            // WHEN THE PERSON IS FINISHED WITH THE VALUE, not on every
+            // character of it. This used to re-preview per keystroke, and a
+            // preview carries the whole archive as base64 — 58 KB a character
+            // on an ordinary export and 21 MB a character at the limit, to
+            // re-ask a question about the destination that the bytes have no
+            // part in. The kit already owns "finished with the value"
+            // (TextField's onCommit: focus left, or Enter), so this is one
+            // call per settled destination (nocx-bvxf2.5).
+            onCommitDest={(value) => {
+              const readable = readableSource(postmanSource())
+              if (readable === null) return
+              const requestId = ++archivePreviewRequest
+              void previewSource(readable, value.trim(), requestId, false)
+            }}
+            defaultRoot={store.defaultRoot()}
+            dropSession={nativeDrop?.session() ?? null}
+            // Whether the WINDOW takes drops natively — a different question from
+            // whether a session is open for one to be attributed to. The
+            // capability IS the answer: the composition root builds this port
+            // only where there is a Wails runtime (main.tsx), so no surface here
+            // asks that runtime a second time.
+            nativeWindow={nativeDrop !== undefined}
+            onFiles={chooseDocument}
+            busy={importingBusy()}
+            reading={readingArchive()}
+            offeredSecrets={offeredSecrets()}
+            storeSecrets={storeSecrets()}
+            onStoreSecrets={setStoreSecrets}
+            onCommitPaste={() => {
+              // The paste box classifies on every keystroke (that is what
+              // fills the field and proposes the destination); READING the
+              // document is a call, so it waits until the person is finished
+              // with the value — the destination field's rule, in the other
+              // control.
+              const readable = readableSource(postmanSource())
+              if (readable === null || !('document' in readable)) return
+              readSourceWhenPlaced(readable)
+            }}
+            onBrowseFile={filePickerLive() ? browseForExport : undefined}
+            onBrowse={pickerLive() ? browseForImportDest : undefined}
+            onCancel={() => setImporting(false)}
+            onSubmit={importPostman}
+          />
+          <CurlImportDialog
+            open={curling()}
+            value={curlLine()}
+            onInput={setCurlLine}
+            error={curlRefused()}
+            busy={converting()}
+            onCancel={() => setCurling(false)}
+            onSubmit={importCurl}
+            dest={curlDest()}
+            onDest={setCurlDest}
+            folders={activeCollectionFolders()}
+            collectionName={store.activeCollection() === '' ? '' : activeCollectionName()}
+          />
+          {/* ONE REFUSAL, ONE PLACE. `store.error()` is the last failure of any
             call, and when an ask is on screen that ask is already showing it
             under the field the person typed into. Rendering it here as well
             put the same sentence twice on one screen — and the copy that was
             not beside the field was the one that could not be acted on. */}
-        <Show when={store.error() !== '' && !anyAskOpen()}>
-          <StatusCard
-            tone="danger"
-            title={t('api.error.title', 'That did not work')}
-            description={store.error()}
-            action={
-              <Button onClick={() => void store.refresh()}>
-                {t('api.error.reread', 'Re-read the open folders')}
-              </Button>
-            }
-          />
-        </Show>
-        {/* The watch did not come up, so the tree has stopped following the
+          <Show when={store.error() !== '' && !anyAskOpen()}>
+            <StatusCard
+              tone="danger"
+              title={t('api.error.title', 'That did not work')}
+              description={store.error()}
+              action={
+                <Button onClick={() => void store.refresh()}>
+                  {t('api.error.reread', 'Re-read the open folders')}
+                </Button>
+              }
+            />
+          </Show>
+          {/* The watch did not come up, so the tree has stopped following the
             disk. It is a WARNING rather than a danger — everything on screen
             is still true, it has simply stopped being kept true — and it is a
             state with the one action for it, which is what StatusCard is. Not
             a toast: a toast cannot answer "why is this stale?" ten minutes
             later. Refresh is the retry, because it re-sends the watch set. */}
-        <Show when={store.watchFailed() !== ''}>
-          <StatusCard
-            tone="warning"
-            title={t('api.watch.failedTitle', 'Not watching these folders')}
-            description={`${store.watchFailed()}${t('api.watch.failedTail', ' — changes on disk will not appear on their own until this recovers.')}`}
-            action={<Button onClick={() => void store.refresh()}>{t('api.retry', 'Retry')}</Button>}
-          />
-        </Show>
+          <Show when={store.watchFailed() !== ''}>
+            <StatusCard
+              tone="warning"
+              title={t('api.watch.failedTitle', 'Not watching these folders')}
+              description={`${store.watchFailed()}${t('api.watch.failedTail', ' — changes on disk will not appear on their own until this recovers.')}`}
+              action={
+                <Button onClick={() => void store.refresh()}>{t('api.retry', 'Retry')}</Button>
+              }
+            />
+          </Show>
 
-        {/* THE SECTION'S OWN PAIR: make one, and everything else. The same
+          {/* THE SECTION'S OWN PAIR: make one, and everything else. The same
             two controls stand on the environments section below and on every
             collection row, and that sameness is the point — one grammar for
             "the thing this line is about", wherever the line is. */}
-        <Section
-          id="api-collections"
-          title={t('api.collections.title', 'Collections')}
-          dense
-          collapsible
-          open={collectionsOpen()}
-          onToggle={() => setCollectionsOpen((was) => !was)}
-          actions={
-            <>
-              {/* The kit's badge, not a second one. `local` is
+          <Section
+            id="api-collections"
+            title={t('api.collections.title', 'Collections')}
+            dense
+            collapsible
+            open={collectionsOpen()}
+            onToggle={() => setCollectionsOpen((was) => !was)}
+            actions={
+              <>
+                {/* The kit's badge, not a second one. `local` is
                   unconditionally true because a collection folder is
                   backend-LOCAL (§13.1) — the watch binding is opened against
                   a local session on purpose, so there is no remote case here
                   whose designed mode is polling. */}
-              <WatchBadge
-                testId="api-polling-badge"
-                mode={store.watchMode()}
-                reason={store.watchDegradedReason()}
-                local
-                pollingLabel={t('ui.watch.polling', 'Polling')}
-              />
-              <IconButton
-                id="api-new-collection"
-                size="sm"
-                title={t('api.collection.new.title', 'New collection')}
-                ariaLabel={t('api.collection.new.title', 'New collection')}
-                onClick={askForName}
-              >
-                <PlusIcon />
-              </IconButton>
-              <IconButton
-                id="api-collections-menu"
-                size="sm"
-                title={t('api.collections.more', 'More collection actions')}
-                ariaLabel={t('api.collections.more', 'More collection actions')}
-                selected={menuOpen()}
-                onClick={openMenu}
-              >
-                <MoreIcon />
-              </IconButton>
-            </>
-          }
-        >
-          <div
-            class="api-tree"
-            role="tree"
-            aria-label={t('api.collections.title', 'Collections')}
-            /* THE SCROLLED TREE'S EDGES (nocx-9db1m): the container itself
+                <WatchBadge
+                  testId="api-polling-badge"
+                  mode={store.watchMode()}
+                  reason={store.watchDegradedReason()}
+                  local
+                  pollingLabel={t('ui.watch.polling', 'Polling')}
+                />
+                <IconButton
+                  id="api-new-collection"
+                  size="sm"
+                  title={t('api.collection.new.title', 'New collection')}
+                  ariaLabel={t('api.collection.new.title', 'New collection')}
+                  onClick={askForName}
+                >
+                  <PlusIcon />
+                </IconButton>
+                <IconButton
+                  id="api-collections-menu"
+                  size="sm"
+                  title={t('api.collections.more', 'More collection actions')}
+                  ariaLabel={t('api.collections.more', 'More collection actions')}
+                  selected={menuOpen()}
+                  onClick={openMenu}
+                >
+                  <MoreIcon />
+                </IconButton>
+              </>
+            }
+          >
+            <div
+              class="api-tree"
+              role="tree"
+              aria-label={t('api.collections.title', 'Collections')}
+              /* THE SCROLLED TREE'S EDGES (nocx-9db1m): the container itself
                is never a drop target, and a drag over the gap above the
                first row or below the last must clear the last row's
                verdict rather than leave it glowing. `target ===
                currentTarget` is the gap: a dragover on a row has the row
                as its target and bubbles here with a different one. */
-            onDragOver={(e: DragEvent) => {
-              if (e.target === e.currentTarget) setDropOver(null)
-            }}
-          >
-            <Show
-              when={rows().length > 0}
-              fallback={
-                <Show
-                  when={filter().trim() === ''}
-                  fallback={
-                    <EmptyState
-                      title={t('api.filter.nomatch.title', 'Nothing matches')}
-                      description={`${t('api.filter.nomatch.descHead', 'No collection or request contains “')}${filter().trim()}${t('api.filter.nomatch.descTail', '”.')}`}
-                    />
-                  }
-                >
-                  <EmptyState
-                    title={t('api.empty.title', 'No collections open')}
-                    description={t(
-                      'api.empty.desc',
-                      'Make one, open a folder you already have, or import a Postman export.',
-                    )}
-                  />
-                </Show>
-              }
+              onDragOver={(e: DragEvent) => {
+                if (e.target === e.currentTarget) setDropOver(null)
+              }}
             >
-              <For each={rows()}>
-                {(row) => (
+              <Show
+                when={rows().length > 0}
+                fallback={
                   <Show
-                    when={row.kind !== 'empty'}
-                    /* The kit's own answer to "this folder holds nothing"
+                    when={filter().trim() === ''}
+                    fallback={
+                      <EmptyState
+                        title={t('api.filter.nomatch.title', 'Nothing matches')}
+                        description={`${t('api.filter.nomatch.descHead', 'No collection or request contains “')}${filter().trim()}${t('api.filter.nomatch.descTail', '”.')}`}
+                      />
+                    }
+                  >
+                    <EmptyState
+                      title={t('api.empty.title', 'No collections open')}
+                      description={t(
+                        'api.empty.desc',
+                        'Make one, open a folder you already have, or import a Postman export.',
+                      )}
+                    />
+                  </Show>
+                }
+              >
+                <For each={rows()}>
+                  {(row) => (
+                    <Show
+                      when={row.kind !== 'empty'}
+                      /* The kit's own answer to "this folder holds nothing"
                        (ui/tree-empty.tsx says why it is not a row). The
                        surface places it and paints none of it. */
-                    fallback={<TreeEmpty depth={row.depth} />}
-                  >
-                    <div
-                      class="api-tree__row"
-                      data-rel-path={row.kind === 'request' ? row.relPath : undefined}
-                      data-row-key={row.key}
-                      /* THE DRAG ACCELERATOR (nocx-9db1m). A request row is
+                      fallback={<TreeEmpty depth={row.depth} />}
+                    >
+                      <div
+                        class="api-tree__row"
+                        data-rel-path={row.kind === 'request' ? row.relPath : undefined}
+                        data-row-key={row.key}
+                        /* THE DRAG ACCELERATOR (nocx-9db1m). A request row is
                          draggable; a folder row is a drop target. The
                          grammar — which rows take a drop, what the row
                          under the pointer says, the scrolled edges, the
@@ -3458,17 +3463,17 @@ export function ApiPane(props: ApiPaneProps) {
                          verdict (`data-drop-target`) is the ONE answer both
                          dragover and drop use. The source rides the
                          DataTransfer, not the DOM. */
-                      draggable={row.kind === 'request'}
-                      data-drop-target={
-                        dropOver()?.key === row.key ? dropOver()?.verdict : undefined
-                      }
-                      onDragStart={(e: DragEvent) => onDragStart(e, row)}
-                      onDragEnd={onDragEnd}
-                      onDragOver={(e: DragEvent) => onDragOver(e, row)}
-                      onDragLeave={() => onDragLeave(row)}
-                      onDrop={(e: DragEvent) => onDrop(e, row)}
-                      onClick={() => activate(row)}
-                      /* THE RIGHT BUTTON, which this tree answered by handing
+                        draggable={row.kind === 'request'}
+                        data-drop-target={
+                          dropOver()?.key === row.key ? dropOver()?.verdict : undefined
+                        }
+                        onDragStart={(e: DragEvent) => onDragStart(e, row)}
+                        onDragEnd={onDragEnd}
+                        onDragOver={(e: DragEvent) => onDragOver(e, row)}
+                        onDragLeave={() => onDragLeave(row)}
+                        onDrop={(e: DragEvent) => onDrop(e, row)}
+                        onClick={() => activate(row)}
+                        /* THE RIGHT BUTTON, which this tree answered by handing
                        the webview's own menu — reload, save image as — to a
                        person who had asked what they could do with a
                        request. The kit's ContextMenu says in its own first
@@ -3477,26 +3482,26 @@ export function ApiPane(props: ApiPaneProps) {
                        wire exactly this. The point is the POINTER's here,
                        unlike the control in the strip: a menu a person
                        opened by aiming should appear where they aimed. */
-                      onContextMenu={(e: MouseEvent) => {
-                        if (row.kind === 'request') {
-                          e.preventDefault()
-                          requestMenuDoor = 'row'
-                          aimRequestMenu(row.handle, row.relPath, row.name)
-                          setRequestMenu({ x: e.clientX, y: e.clientY })
-                          return
-                        }
-                        if (row.kind === 'malformed') {
-                          e.preventDefault()
-                          aimMalformedMenu(row)
-                          setMalformedMenu({ x: e.clientX, y: e.clientY })
-                          return
-                        }
-                        if (row.kind === 'collection' || row.kind === 'dir') {
-                          e.preventDefault()
-                          aimRowMenu(row)
-                          setRowMenu({ x: e.clientX, y: e.clientY })
-                        }
-                        /* AN UNREADABLE FILE WAS ONCE LEFT WITH THE PLATFORM'S
+                        onContextMenu={(e: MouseEvent) => {
+                          if (row.kind === 'request') {
+                            e.preventDefault()
+                            requestMenuDoor = 'row'
+                            aimRequestMenu(row.handle, row.relPath, row.name)
+                            setRequestMenu({ x: e.clientX, y: e.clientY })
+                            return
+                          }
+                          if (row.kind === 'malformed') {
+                            e.preventDefault()
+                            aimMalformedMenu(row)
+                            setMalformedMenu({ x: e.clientX, y: e.clientY })
+                            return
+                          }
+                          if (row.kind === 'collection' || row.kind === 'dir') {
+                            e.preventDefault()
+                            aimRowMenu(row)
+                            setRowMenu({ x: e.clientX, y: e.clientY })
+                          }
+                          /* AN UNREADABLE FILE WAS ONCE LEFT WITH THE PLATFORM'S
                          menu, on the reasoning that there is nothing to put
                          in one of ours. That was written for a menu of
                          REQUEST acts — Duplicate, Rename, Send — all of
@@ -3504,13 +3509,13 @@ export function ApiPane(props: ApiPaneProps) {
                          on a FILE: delete and copy-path need no decode, so
                          a malformed row is right-clickable like every other
                          row, and the row above it now carries a menu. */
-                      }}
-                    >
-                      <TreeRow
-                        name={row.name}
-                        depth={row.depth}
-                        kind={row.kind === 'request' ? 'regular' : rowKind(row)}
-                        /* WHAT THE MARK MEANS, per kind. A collection row is
+                        }}
+                      >
+                        <TreeRow
+                          name={row.name}
+                          depth={row.depth}
+                          kind={row.kind === 'request' ? 'regular' : rowKind(row)}
+                          /* WHAT THE MARK MEANS, per kind. A collection row is
                          marked when it is the one new requests go into; a
                          request row is marked when it is the one in the form
                          — the fact the header states as `Playground › test`
@@ -3522,14 +3527,14 @@ export function ApiPane(props: ApiPaneProps) {
                          open request": a curl import detaches the form from
                          every file and nulls it, and the tree then marks
                          nothing rather than the row it used to be. */
-                        selected={
-                          row.kind === 'collection'
-                            ? row.handle === store.activeCollection()
-                            : row.kind === 'request' &&
-                              store.selected()?.handle === row.handle &&
-                              store.selected()?.relPath === row.relPath
-                        }
-                        /* THE REASON A ROW IS WHAT IT IS, on hover. A
+                          selected={
+                            row.kind === 'collection'
+                              ? row.handle === store.activeCollection()
+                              : row.kind === 'request' &&
+                                store.selected()?.handle === row.handle &&
+                                store.selected()?.relPath === row.relPath
+                          }
+                          /* THE REASON A ROW IS WHAT IT IS, on hover. A
                          malformed file's own words are the decoder's, not a
                          person's — `malformedReason` rewrites them — and a
                          collection whose listing failed says why in the
@@ -3539,28 +3544,28 @@ export function ApiPane(props: ApiPaneProps) {
                          forbids: a message about an action does not live in
                          the document flow. The row's `title` is the seam
                          the kit provides. */
-                        hint={
-                          row.reason !== ''
-                            ? malformedReason(row.reason)
-                            : row.kind === 'collection' && errorOf(row.handle) !== ''
-                              ? errorOf(row.handle)
-                              : undefined
-                        }
-                        expanded={row.expanded}
-                        onToggle={() => toggle(row.key)}
-                        badge={
-                          <>
-                            <Show when={row.method !== ''}>
-                              <Badge tone="neutral">{row.method}</Badge>
-                            </Show>
-                            {/* THE ROW'S OWN PAIR, the same one the section
+                          hint={
+                            row.reason !== ''
+                              ? malformedReason(row.reason)
+                              : row.kind === 'collection' && errorOf(row.handle) !== ''
+                                ? errorOf(row.handle)
+                                : undefined
+                          }
+                          expanded={row.expanded}
+                          onToggle={() => toggle(row.key)}
+                          badge={
+                            <>
+                              <Show when={row.method !== ''}>
+                                <Badge tone="neutral">{row.method}</Badge>
+                              </Show>
+                              {/* THE ROW'S OWN PAIR, the same one the section
                             heading above it carries: make one, and everything
                             else. It replaced a bare ✕ on the row — one
                             unlabelled click from closing a folder, with
                             nothing between the pointer and the act. Closing
                             is a menu item now, where a destructive thing has
                             to be chosen rather than brushed past. */}
-                            {/* A REQUEST ROW CARRIES NO ACTIONS OF ITS OWN.
+                              {/* A REQUEST ROW CARRIES NO ACTIONS OF ITS OWN.
                             Duplicate was drawn here first and looked wrong,
                             and the reason it looked wrong is the reason the
                             kit has a menu: a row is a NAME in a list that is
@@ -3569,49 +3574,49 @@ export function ApiPane(props: ApiPaneProps) {
                             say. The acts are on the right button now
                             (nocx-rmjj8), where the tab strip and the Files
                             panel already put theirs. */}
-                            <Show when={row.kind === 'collection'}>
-                              <span class="api-tree__row-actions">
-                                <IconButton
-                                  size="sm"
-                                  title={t('api.request.new.title', 'New request')}
-                                  ariaLabel={`${t('api.tree.newRequestIn.head', 'New request in ')}${row.name}`}
-                                  onClick={(e: MouseEvent) => {
-                                    e.stopPropagation()
-                                    store.pointAt(row.handle)
-                                    // The collection's own root: this control
-                                    // is only ever on a collection row, whose
-                                    // relPath is ''.
-                                    void store.newRequest(row.relPath)
-                                  }}
-                                >
-                                  <PlusIcon />
-                                </IconButton>
-                                <IconButton
-                                  size="sm"
-                                  title={t('api.more.title', 'More')}
-                                  ariaLabel={`${t('api.more.actionsHead', 'More actions for ')}${row.name}`}
-                                  onClick={(e: MouseEvent) => openRowMenu(e, row)}
-                                >
-                                  <MoreIcon />
-                                </IconButton>
-                              </span>
-                            </Show>
-                          </>
-                        }
-                      />
-                    </div>
-                  </Show>
-                )}
-              </For>
-            </Show>
-          </div>
+                              <Show when={row.kind === 'collection'}>
+                                <span class="api-tree__row-actions">
+                                  <IconButton
+                                    size="sm"
+                                    title={t('api.request.new.title', 'New request')}
+                                    ariaLabel={`${t('api.tree.newRequestIn.head', 'New request in ')}${row.name}`}
+                                    onClick={(e: MouseEvent) => {
+                                      e.stopPropagation()
+                                      store.pointAt(row.handle)
+                                      // The collection's own root: this control
+                                      // is only ever on a collection row, whose
+                                      // relPath is ''.
+                                      void store.newRequest(row.relPath)
+                                    }}
+                                  >
+                                    <PlusIcon />
+                                  </IconButton>
+                                  <IconButton
+                                    size="sm"
+                                    title={t('api.more.title', 'More')}
+                                    ariaLabel={`${t('api.more.actionsHead', 'More actions for ')}${row.name}`}
+                                    onClick={(e: MouseEvent) => openRowMenu(e, row)}
+                                  >
+                                    <MoreIcon />
+                                  </IconButton>
+                                </span>
+                              </Show>
+                            </>
+                          }
+                        />
+                      </div>
+                    </Show>
+                  )}
+                </For>
+              </Show>
+            </div>
 
-          {/* The foot: what governs a send, and the doors that bring one in.
+            {/* The foot: what governs a send, and the doors that bring one in.
             Below the tree and out of its way — the tree takes the height,
             these take what is left. */}
-        </Section>
+          </Section>
 
-        {/* ENVIRONMENTS, beside the collections — the owner's reference puts
+          {/* ENVIRONMENTS, beside the collections — the owner's reference puts
             them in the same rail, and the reason holds here: an environment
             is CHOSEN many times a day and edited rarely, so the thing that
             should always be on screen is the list, not a control that opens
@@ -3621,328 +3626,226 @@ export function ApiPane(props: ApiPaneProps) {
             It shows the ACTIVE request's collection environments, because that
             is where the environment belongs (§6.5) — the tick says which one
             this request sends under, and the choice is stored in its file. */}
-        <Show when={store.activeCollection() !== ''}>
-          <Section
-            id="api-environments"
-            title={t('api.env.title', 'Environments')}
-            dense
-            collapsible
-            open={environmentsOpen()}
-            onToggle={() => setEnvironmentsOpen((was) => !was)}
-            actions={
-              <>
-                <IconButton
-                  id="api-new-environment"
-                  size="sm"
-                  title={t('api.env.new', 'New environment')}
-                  ariaLabel={t('api.env.new', 'New environment')}
-                  onClick={() => {
-                    setView('environments')
-                    newEnvironment()
-                  }}
+          <Show when={store.activeCollection() !== ''}>
+            <Section
+              id="api-environments"
+              title={t('api.env.title', 'Environments')}
+              dense
+              collapsible
+              open={environmentsOpen()}
+              onToggle={() => setEnvironmentsOpen((was) => !was)}
+              actions={
+                <>
+                  <IconButton
+                    id="api-new-environment"
+                    size="sm"
+                    title={t('api.env.new', 'New environment')}
+                    ariaLabel={t('api.env.new', 'New environment')}
+                    onClick={() => {
+                      setView('environments')
+                      newEnvironment()
+                    }}
+                  >
+                    <PlusIcon />
+                  </IconButton>
+                  <IconButton
+                    id="api-environments-open"
+                    size="sm"
+                    title={t('api.env.manage', 'Manage environments')}
+                    ariaLabel={t('api.env.manage', 'Manage environments')}
+                    selected={envOpen()}
+                    onClick={openEnvironments}
+                  >
+                    <MoreIcon />
+                  </IconButton>
+                </>
+              }
+            >
+              <div class="api-environments-rail">
+                <Show
+                  when={store.environments().length > 0}
+                  fallback={
+                    <p class="api-environments__note">
+                      {t('api.env.none.head', 'None yet. A URL written in ')}
+                      <code>{'{{baseUrl}}'}</code>
+                      {t('api.env.none.tail', ' resolves against one of these.')}
+                    </p>
+                  }
                 >
-                  <PlusIcon />
-                </IconButton>
-                <IconButton
-                  id="api-environments-open"
-                  size="sm"
-                  title={t('api.env.manage', 'Manage environments')}
-                  ariaLabel={t('api.env.manage', 'Manage environments')}
-                  selected={envOpen()}
-                  onClick={openEnvironments}
-                >
-                  <MoreIcon />
-                </IconButton>
-              </>
-            }
-          >
-            <div class="api-environments-rail">
-              <Show
-                when={store.environments().length > 0}
-                fallback={
-                  <p class="api-environments__note">
-                    {t('api.env.none.head', 'None yet. A URL written in ')}
-                    <code>{'{{baseUrl}}'}</code>
-                    {t('api.env.none.tail', ' resolves against one of these.')}
-                  </p>
-                }
-              >
-                <For each={store.environments()}>
-                  {(env) => (
-                    // The kit's ghost Button with `selected` — the same row
-                    // the environments page uses, and the same one Tabs and
-                    // the settings rail are made of.
-                    <Button
-                      variant="ghost"
-                      selected={env.relPath === store.activeEnvironment()}
-                      onClick={() => store.setEnvironment(env.relPath)}
-                    >
-                      {env.name}
-                    </Button>
-                  )}
-                </For>
-                {/* Sending under NONE is a choice a person makes, so it is a
+                  <For each={store.environments()}>
+                    {(env) => (
+                      // The kit's ghost Button with `selected` — the same row
+                      // the environments page uses, and the same one Tabs and
+                      // the settings rail are made of.
+                      <Button
+                        variant="ghost"
+                        selected={env.relPath === store.activeEnvironment()}
+                        onClick={() => store.setEnvironment(env.relPath)}
+                      >
+                        {env.name}
+                      </Button>
+                    )}
+                  </For>
+                  {/* Sending under NONE is a choice a person makes, so it is a
                     row like the others rather than an absence they have to
                     work out — the request goes out exactly as its file has
                     it. */}
-                <Button
-                  variant="ghost"
-                  selected={store.activeEnvironment() === ''}
-                  onClick={() => store.setEnvironment('')}
-                >
-                  {t('api.pane.noEnvironment', 'No environment')}
-                </Button>
-              </Show>
-            </div>
-          </Section>
-        </Show>
-      </aside>
+                  <Button
+                    variant="ghost"
+                    selected={store.activeEnvironment() === ''}
+                    onClick={() => store.setEnvironment('')}
+                  >
+                    {t('api.pane.noEnvironment', 'No environment')}
+                  </Button>
+                </Show>
+              </div>
+            </Section>
+          </Show>
+        </aside>
 
-      {/* The tree's trailing edge. It is the kit's separator — the same
+        {/* The tree's trailing edge. It is the kit's separator — the same
           component the shell's sidebar uses, now on its second caller, which
           is what the kit comment predicted when it said "in the kit where
           the next pane edge can reuse it". */}
-      {/* Each seam is PLACED by a wrapper of the surface's own. The kit's
+        {/* Each seam is PLACED by a wrapper of the surface's own. The kit's
           handle takes no class — a surface may not name a component's
           identity — so the cell it lives in is a box beside it rather than
           the component itself. */}
-      <div class="api-workbench__seam" data-seam="tree">
-        <ResizeHandle
-          ariaLabel={t('api.resize.collectionsAria', 'Resize the collections column')}
-          value={treeWidth()}
-          min={MIN_TREE_WIDTH}
-          max={treeMax()}
-          onChange={setTreeWidth}
-          onCommit={setTreeWidth}
-        />
-      </div>
+        <div class="api-workbench__seam" data-seam="tree">
+          <ResizeHandle
+            ariaLabel={t('api.resize.collectionsAria', 'Resize the collections column')}
+            value={treeWidth()}
+            min={MIN_TREE_WIDTH}
+            max={treeMax()}
+            onChange={setTreeWidth}
+            onCommit={setTreeWidth}
+          />
+        </div>
 
-      {/* THE HEADER: where this request lives, what it is called — edited
+        {/* THE HEADER: where this request lives, what it is called — edited
           in place — and Save. The environment used to sit here; it is in the
           sidebar now, beside the collections, because switching one is far
           more frequent than editing one and a list that is always on screen
           IS the switch. */}
-      <div class="api-workbench__head">
-        {/* THE CRUMBS SAY WHICH PAGE THIS IS. Environments opens as
+        <div class="api-workbench__head">
+          {/* THE CRUMBS SAY WHICH PAGE THIS IS. Environments opens as
             `Playground › Environments`, in the same line that says
             `Playground › Create user` for a request — one trail, one place a
             person reads where they are, and the page below it no longer
             needs a title of its own. */}
-        <Show when={view() === 'environments'}>
-          <header class="api-crumbs">
-            <span class="api-crumbs__collection">{activeCollectionName()}</span>
-            <span class="api-crumbs__sep" aria-hidden="true">
-              ›
-            </span>
-            <span class="api-crumbs__here">{t('api.env.title', 'Environments')}</span>
-            <span class="api-crumbs__save">
-              <IconButton
-                id="api-environments-close"
-                size="sm"
-                title={t('api.back.title', 'Back to the request')}
-                ariaLabel={t('api.back.title', 'Back to the request')}
-                onClick={showRequest}
-              >
-                <CloseIcon />
-              </IconButton>
-            </span>
-          </header>
-        </Show>
-        {/* A FOLDER'S OWN TRAIL. The same line, saying the same kind of
-            thing: which collection, and where in it. The doors in its tail
-            act HERE — that is the whole point of standing somewhere — and
-            the way back is offered only while there is a request to go back
-            to, because a control that returns to nothing is one that
-            swallows the press. */}
-        <Show when={view() === 'folder'}>
-          <header class="api-crumbs">
-            <span class="api-crumbs__collection">{activeCollectionName()}</span>
-            <Show when={store.activeFolder() !== ''}>
+          <Show when={view() === 'environments'}>
+            <header class="api-crumbs">
+              <span class="api-crumbs__collection">{activeCollectionName()}</span>
               <span class="api-crumbs__sep" aria-hidden="true">
                 ›
               </span>
-              <span class="api-crumbs__here">{store.activeFolder()}</span>
-            </Show>
-            <span class="api-crumbs__save">
-              <IconButton
-                id="api-folder-new-request"
-                size="sm"
-                title={t('api.tree.newRequestHere.title', 'New request in this folder')}
-                ariaLabel={t('api.tree.newRequestHere.title', 'New request in this folder')}
-                onClick={newRequestHere}
-              >
-                <PlusIcon />
-              </IconButton>
-              <IconButton
-                id="api-folder-import-curl"
-                size="sm"
-                title={t('api.import.folderTitle', 'Import a curl command into this folder')}
-                ariaLabel={t('api.import.folderTitle', 'Import a curl command into this folder')}
-                onClick={askForCurl}
-              >
-                <ArrowDownIcon />
-              </IconButton>
-              <Show when={store.draft() !== null}>
+              <span class="api-crumbs__here">{t('api.env.title', 'Environments')}</span>
+              <span class="api-crumbs__save">
                 <IconButton
-                  id="api-folder-close"
+                  id="api-environments-close"
+                  size="sm"
+                  title={t('api.back.title', 'Back to the request')}
                   ariaLabel={t('api.back.title', 'Back to the request')}
                   onClick={showRequest}
                 >
                   <CloseIcon />
                 </IconButton>
+              </span>
+            </header>
+          </Show>
+          {/* A FOLDER'S OWN TRAIL. The same line, saying the same kind of
+            thing: which collection, and where in it. The doors in its tail
+            act HERE — that is the whole point of standing somewhere — and
+            the way back is offered only while there is a request to go back
+            to, because a control that returns to nothing is one that
+            swallows the press. */}
+          <Show when={view() === 'folder'}>
+            <header class="api-crumbs">
+              <span class="api-crumbs__collection">{activeCollectionName()}</span>
+              <Show when={store.activeFolder() !== ''}>
+                <span class="api-crumbs__sep" aria-hidden="true">
+                  ›
+                </span>
+                <span class="api-crumbs__here">{store.activeFolder()}</span>
               </Show>
-            </span>
-          </header>
-        </Show>
-        <Show when={view() === 'request'}>
-          <RequestCrumbs
-            collection={activeCollectionName()}
-            name={store.draft()?.name ?? null}
-            folder={openFolderPath()}
-            onRename={(name) => {
-              const draft = store.draft()
-              if (draft) store.editDraft({ ...draft, name })
-            }}
-            onMore={store.selected() !== null ? openRequestMenu : undefined}
-            // ABSENCE IS THE CAPABILITY. `newRequest` writes into the ACTIVE
-            // collection and answers nothing when there is none, so a
-            // control handed in with none open would be one that swallows
-            // the press. The row's plus and the row's menu are untouched:
-            // they are how a request is made in a collection that is not the
-            // one the workbench is pointed at.
-            onNew={store.activeCollection() !== '' ? newRequestHere : undefined}
-            onImportCurl={askForCurl}
-          />
-        </Show>
-      </div>
+              <span class="api-crumbs__save">
+                <IconButton
+                  id="api-folder-new-request"
+                  size="sm"
+                  title={t('api.tree.newRequestHere.title', 'New request in this folder')}
+                  ariaLabel={t('api.tree.newRequestHere.title', 'New request in this folder')}
+                  onClick={newRequestHere}
+                >
+                  <PlusIcon />
+                </IconButton>
+                <IconButton
+                  id="api-folder-import-curl"
+                  size="sm"
+                  title={t('api.import.folderTitle', 'Import a curl command into this folder')}
+                  ariaLabel={t('api.import.folderTitle', 'Import a curl command into this folder')}
+                  onClick={askForCurl}
+                >
+                  <ArrowDownIcon />
+                </IconButton>
+                <Show when={store.draft() !== null}>
+                  <IconButton
+                    id="api-folder-close"
+                    ariaLabel={t('api.back.title', 'Back to the request')}
+                    onClick={showRequest}
+                  >
+                    <CloseIcon />
+                  </IconButton>
+                </Show>
+              </span>
+            </header>
+          </Show>
+          <Show when={view() === 'request'}>
+            <RequestCrumbs
+              collection={activeCollectionName()}
+              name={store.draft()?.name ?? null}
+              folder={openFolderPath()}
+              onRename={(name) => {
+                const draft = store.draft()
+                if (draft) store.editDraft({ ...draft, name })
+              }}
+              onMore={store.selected() !== null ? openRequestMenu : undefined}
+              // ABSENCE IS THE CAPABILITY. `newRequest` writes into the ACTIVE
+              // collection and answers nothing when there is none, so a
+              // control handed in with none open would be one that swallows
+              // the press. The row's plus and the row's menu are untouched:
+              // they are how a request is made in a collection that is not the
+              // one the workbench is pointed at.
+              onNew={store.activeCollection() !== '' ? newRequestHere : undefined}
+              onImportCurl={askForCurl}
+            />
+          </Show>
+        </div>
 
-      {/* THE LINE SPANS BOTH HALVES, and that is the geometry the owner
+        {/* THE LINE SPANS BOTH HALVES, and that is the geometry the owner
           asked for: a URL is the widest thing on this surface, and it is
           what a person edits between one send and the next. Under it the
           request and what came back sit SIDE BY SIDE — before this the
           response was below a form two screens tall, so reading the answer
           meant scrolling away from the question. */}
-      {/* The line belongs to a REQUEST. With a page open there is none, and a
+        {/* The line belongs to a REQUEST. With a page open there is none, and a
           disabled method-and-URL row above a page about something else is a
           control that governs nothing. */}
-      <Show when={view() === 'request'}>
-        <div class="api-workbench__line">
-          <RequestLine
-            request={store.draft()}
-            dirty={store.dirty()}
-            // SENDABLE IS "there is a request", not "there is a file". A
-            // request with no file behind it gets one on the way out
-            // (api-store.ts): the send path already writes a dirty draft
-            // before the exchange, and "not saved yet" is that same rule.
-            sendable={store.draft() !== null}
-            sending={store.pending() !== null}
-            onEdit={(next) => store.editDraft(next)}
-            variableState={variableState}
-            onVariable={(name, at) => setVarMenu({ name, x: at.x, y: at.y })}
-            secretSource={secretSource}
-            secretEntries={secretEntries}
-            vaultState={vaultState}
-            onSecretReference={(handle, at, replace) =>
-              setVarMenu({ name: handle, x: at.x, y: at.y, secret: true, replace })
-            }
-            onPickerReady={(open) => {
-              openRequestSecretPicker = open
-            }}
-            onSend={() => void store.send()}
-            onStop={() => void store.stop()}
-          />
-        </div>
-      </Show>
-
-      {/* A PAGE TAKES THE HALF while it is open — the request and its response
-          are still there, underneath, and Back puts them on screen again. A
-          page rather than an overlay: nothing is dimmed and nothing is
-          covered, so the tree beside it still works. */}
-      <Show when={view() === 'folder'}>
-        <div class="api-workbench__page">
-          <FolderView
-            folder={store.activeFolder()}
-            entries={here()}
-            onOpen={(entry) => {
-              if (entry.folder) {
-                store.enterFolder(store.activeCollection(), entry.relPath)
-                expand(`${store.activeCollection()}:${entry.relPath}`)
-                return
-              }
-              void store.openRequest(store.activeCollection(), entry.relPath)
-              showRequest()
-            }}
-            actions={entryActions}
-            variables={folderVariables()}
-            loading={folderLoading()}
-            written={folderWritten()}
-            busy={folderBusy()}
-            error={folderVariablesRefused()}
-            saveError={folderSaveRefused()}
-            onVariables={setFolderRows}
-            onNewRequest={newRequestHere}
-            secretSource={secretSource}
-            secretEntries={secretEntries}
-            vaultState={vaultState}
-            onSecretReference={(handle, at, replace) =>
-              setVarMenu({ name: handle, x: at.x, y: at.y, secret: true, replace })
-            }
-          />
-        </div>
-      </Show>
-      <Show
-        when={view() !== 'environments'}
-        fallback={
-          <div class="api-workbench__page">
-            <EnvironmentView
-              environments={store.environments()}
-              editing={envEditing()}
-              active={store.activeEnvironment()}
-              creating={envCreating()}
-              name={envName()}
-              relPath={envRelPath()}
-              rows={envRows()}
-              dirty={envDirty()}
-              busy={envBusy()}
-              error={envRefused()}
-              onPick={pickEnvironment}
-              onNew={newEnvironment}
-              onName={(v) => {
-                setEnvName(v)
-                setEnvDirty(true)
-              }}
-              onRelPath={setEnvRelPath}
-              onRows={(rows) => {
-                setEnvRows(rows)
-                setEnvDirty(true)
-              }}
-              route={envRoute()}
-              onRoute={(route) => {
-                setEnvRoute(route)
-                setEnvDirty(true)
-              }}
-              connections={store.connections()}
-              onSave={saveEnvironment}
-              secretSource={secretSource}
-              secretEntries={secretEntries}
-              vaultState={vaultState}
-              onSecretReference={(handle, at, replace) =>
-                setVarMenu({ name: handle, x: at.x, y: at.y, secret: true, replace })
-              }
-              onReset={resetEnvironment}
-            />
-          </div>
-        }
-      >
         <Show when={view() === 'request'}>
-          <section class="api-workbench__request" aria-label={t('api.pane.requestAria', 'Request')}>
-            <RequestEditor
+          <div class="api-workbench__line">
+            <RequestLine
               request={store.draft()}
-              scopeVariables={store.scopeVariables()}
+              dirty={store.dirty()}
+              // SENDABLE IS "there is a request", not "there is a file". A
+              // request with no file behind it gets one on the way out
+              // (api-store.ts): the send path already writes a dirty draft
+              // before the exchange, and "not saved yet" is that same rule.
+              sendable={store.draft() !== null}
+              sending={store.pending() !== null}
               onEdit={(next) => store.editDraft(next)}
+              variableState={variableState}
+              onVariable={(name, at) => setVarMenu({ name, x: at.x, y: at.y })}
               secretSource={secretSource}
               secretEntries={secretEntries}
-              secretInventory={secretInventoryEntries}
               vaultState={vaultState}
               onSecretReference={(handle, at, replace) =>
                 setVarMenu({ name: handle, x: at.x, y: at.y, secret: true, replace })
@@ -3950,54 +3853,160 @@ export function ApiPane(props: ApiPaneProps) {
               onPickerReady={(open) => {
                 openRequestSecretPicker = open
               }}
-              onCreateSecret={secretCreate === undefined ? undefined : openSecretCreateAsk}
-              // WHERE THE PERSON IS STANDING, for the proposed name's folder
-              // rung (nocx-7mfwb.2). `activeFolder` and not `draftFolder`:
-              // this is the place they walked to, which opening a request
-              // moves, and the proposal is about where they are — not about
-              // where a file with no home yet would be written.
-              folder={() => store.activeFolder()}
-            />
-          </section>
-
-          {/* The seam between the question and the answer. Vertical now: the
-            two halves are beside each other, so what a person drags is how
-            much of the width the request keeps. */}
-          <div class="api-workbench__seam" data-seam="request">
-            <ResizeHandle
-              ariaLabel={t('api.pane.resizeRequestAria', 'Resize the request half')}
-              value={requestWidth()}
-              min={MIN_REQUEST_WIDTH}
-              max={requestMax()}
-              onChange={setRequestWidth}
-              onCommit={setRequestWidth}
+              onSend={() => void store.send()}
+              onStop={() => void store.stop()}
             />
           </div>
+        </Show>
 
-          <section class="api-workbench__runs" aria-label={t('api.pane.runsAria', 'Runs')}>
-            {/* The column says what it is. Every run under it carries its own
+        {/* A PAGE TAKES THE HALF while it is open — the request and its response
+          are still there, underneath, and Back puts them on screen again. A
+          page rather than an overlay: nothing is dimmed and nothing is
+          covered, so the tree beside it still works. */}
+        <Show when={view() === 'folder'}>
+          <div class="api-workbench__page">
+            <FolderView
+              folder={store.activeFolder()}
+              entries={here()}
+              onOpen={(entry) => {
+                if (entry.folder) {
+                  store.enterFolder(store.activeCollection(), entry.relPath)
+                  expand(`${store.activeCollection()}:${entry.relPath}`)
+                  return
+                }
+                void store.openRequest(store.activeCollection(), entry.relPath)
+                showRequest()
+              }}
+              actions={entryActions}
+              variables={folderVariables()}
+              loading={folderLoading()}
+              written={folderWritten()}
+              busy={folderBusy()}
+              error={folderVariablesRefused()}
+              saveError={folderSaveRefused()}
+              onVariables={setFolderRows}
+              onNewRequest={newRequestHere}
+              secretSource={secretSource}
+              secretEntries={secretEntries}
+              vaultState={vaultState}
+              onSecretReference={(handle, at, replace) =>
+                setVarMenu({ name: handle, x: at.x, y: at.y, secret: true, replace })
+              }
+            />
+          </div>
+        </Show>
+        <Show
+          when={view() !== 'environments'}
+          fallback={
+            <div class="api-workbench__page">
+              <EnvironmentView
+                environments={store.environments()}
+                editing={envEditing()}
+                active={store.activeEnvironment()}
+                creating={envCreating()}
+                name={envName()}
+                relPath={envRelPath()}
+                rows={envRows()}
+                dirty={envDirty()}
+                busy={envBusy()}
+                error={envRefused()}
+                onPick={pickEnvironment}
+                onNew={newEnvironment}
+                onName={(v) => {
+                  setEnvName(v)
+                  setEnvDirty(true)
+                }}
+                onRelPath={setEnvRelPath}
+                onRows={(rows) => {
+                  setEnvRows(rows)
+                  setEnvDirty(true)
+                }}
+                route={envRoute()}
+                onRoute={(route) => {
+                  setEnvRoute(route)
+                  setEnvDirty(true)
+                }}
+                connections={store.connections()}
+                onSave={saveEnvironment}
+                secretSource={secretSource}
+                secretEntries={secretEntries}
+                vaultState={vaultState}
+                onSecretReference={(handle, at, replace) =>
+                  setVarMenu({ name: handle, x: at.x, y: at.y, secret: true, replace })
+                }
+                onReset={resetEnvironment}
+              />
+            </div>
+          }
+        >
+          <Show when={view() === 'request'}>
+            <section
+              class="api-workbench__request"
+              aria-label={t('api.pane.requestAria', 'Request')}
+            >
+              <RequestEditor
+                request={store.draft()}
+                scopeVariables={store.scopeVariables()}
+                onEdit={(next) => store.editDraft(next)}
+                secretSource={secretSource}
+                secretEntries={secretEntries}
+                secretInventory={secretInventoryEntries}
+                vaultState={vaultState}
+                onSecretReference={(handle, at, replace) =>
+                  setVarMenu({ name: handle, x: at.x, y: at.y, secret: true, replace })
+                }
+                onPickerReady={(open) => {
+                  openRequestSecretPicker = open
+                }}
+                onCreateSecret={secretCreate === undefined ? undefined : openSecretCreateAsk}
+                // WHERE THE PERSON IS STANDING, for the proposed name's folder
+                // rung (nocx-7mfwb.2). `activeFolder` and not `draftFolder`:
+                // this is the place they walked to, which opening a request
+                // moves, and the proposal is about where they are — not about
+                // where a file with no home yet would be written.
+                folder={() => store.activeFolder()}
+              />
+            </section>
+
+            {/* The seam between the question and the answer. Vertical now: the
+            two halves are beside each other, so what a person drags is how
+            much of the width the request keeps. */}
+            <div class="api-workbench__seam" data-seam="request">
+              <ResizeHandle
+                ariaLabel={t('api.pane.resizeRequestAria', 'Resize the request half')}
+                value={requestWidth()}
+                min={MIN_REQUEST_WIDTH}
+                max={requestMax()}
+                onChange={setRequestWidth}
+                onCommit={setRequestWidth}
+              />
+            </div>
+
+            <section class="api-workbench__runs" aria-label={t('api.pane.runsAria', 'Runs')}>
+              {/* The column says what it is. Every run under it carries its own
               status, elapsed time and size (run-list.tsx), so this names the
               column and does not restate one run's numbers at the top of a
               list of many — which would be two owners of one fact the moment
               a second run arrived. */}
-            <div class="api-workbench__runs-head">
-              <Caption>{t('api.pane.response', 'Response')}</Caption>
-              <Show when={store.runs().length > 0}>
-                <Badge tone="neutral">{String(store.runs().length)}</Badge>
-              </Show>
-            </div>
-            <RunList
-              runs={store.runs()}
-              onView={(id, at) => store.setRunView(id, at)}
-              connectionName={connectionName}
-              secretName={(handle) =>
-                secretEntries().find((entry) => entry.id === handle)?.name ?? handle
-              }
-            />
-          </section>
+              <div class="api-workbench__runs-head">
+                <Caption>{t('api.pane.response', 'Response')}</Caption>
+                <Show when={store.runs().length > 0}>
+                  <Badge tone="neutral">{String(store.runs().length)}</Badge>
+                </Show>
+              </div>
+              <RunList
+                runs={store.runs()}
+                onView={(id, at) => store.setRunView(id, at)}
+                connectionName={connectionName}
+                secretName={(handle) =>
+                  secretEntries().find((entry) => entry.id === handle)?.name ?? handle
+                }
+              />
+            </section>
+          </Show>
         </Show>
-      </Show>
-    </div>
+      </div>
+    </Page>
   )
 }
 

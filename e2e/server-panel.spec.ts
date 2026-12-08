@@ -39,28 +39,19 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     await page.locator('.quick-connect__search input').fill('panel-host')
     await expect(page.locator('.quick-connect__item', { hasText: 'panel-host' })).toBeVisible()
     await page.keyboard.press('Enter')
-    await expect(page.locator('[data-server-hub]')).toBeVisible()
-    await expect
-      .poll(
-        async () => {
-          await page.locator('[data-server-hub]').click()
-          const host = await page.locator('[data-server-host]').count()
-          if (!host) await page.keyboard.press('Escape')
-          return host
-        },
-        { timeout: 60_000 },
-      )
-      .toBe(1)
+    // The rail's Services launcher IS the entry point (nocx-y5jx1): no hub,
+    // no popover — the button on the rail opens the panel's tab for the host
+    // the active SSH terminal speaks for.
+    await expect(page.locator('[data-server-module="services"]')).toBeVisible({ timeout: 30_000 })
     const terminal = page.locator('.nocx-tab[aria-selected="true"]')
     const terminalId = await terminal.getAttribute('data-pane-id')
-    await page.locator('[data-module-row="services"] button', { hasText: 'Services' }).click()
+    await page.locator('[data-server-module="services"]').click()
     const panel = page.locator('[data-server-panel]')
-    const header = panel.locator('.server-panel__header span')
-    // The visible header names the module and the host; `user@host` is the
-    // tooltip, per server-panel-ux.md §3.1 — a bare host stays readable and the
-    // machine a person names lives one hover away.
-    await expect(header).toContainText(`Services · ${sshd.host}`)
-    await expect(header).toHaveAttribute('title', new RegExp(`${sshd.user}@`))
+    // The Page header's meta line names the host; the machine a person names
+    // lives one hover away on the same line.
+    const header = panel.locator('.server-panel__host')
+    await expect(header).toContainText(sshd.host)
+    await expect(header).toHaveAttribute('title', sshd.host)
     await expect(panel).toContainText('davish not installed')
     await panel.getByRole('button', { name: 'Terminal' }).click()
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
@@ -81,22 +72,12 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     const secondTerminalId = await page
       .locator('.nocx-tab[aria-selected="true"]')
       .getAttribute('data-pane-id')
-    await expect
-      .poll(
-        async () => {
-          await page.locator('[data-server-hub]').click()
-          const host = await page.locator('[data-server-host]').count()
-          if (!host) await page.keyboard.press('Escape')
-          return host
-        },
-        { timeout: 60_000 },
-      )
-      .toBe(1)
-    await page.locator('[data-module-row="services"] button', { hasText: 'Services' }).click()
+    await expect(page.locator('[data-server-module="services"]')).toBeVisible({ timeout: 30_000 })
+    await page.locator('[data-server-module="services"]').click()
     await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(2)
     await expect(
-      page.locator('.pane.active [data-server-panel] .server-panel__header span'),
-    ).toContainText(`Services · ${sshd.host}`)
+      page.locator('.pane.active [data-server-panel] .server-panel__host'),
+    ).toContainText(sshd.host)
     const panelTab = page.locator('.nocx-tab[aria-selected="true"]')
     await panelTab.locator('.ui-icon-button').click()
     await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(1)

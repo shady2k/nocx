@@ -108,6 +108,10 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
       'data-pane-id',
       secondTerminalId!,
     )
+    // The same blind spot the launcher spec closed (ALX-3211's CI run): a page
+    // whose own backend link is being re-established takes no typing at all,
+    // whatever the tab strip says.
+    await appReadyForInput(page)
     await page.keyboard.type('echo NOCXSECOND=$((6*7))')
     await page.keyboard.press('Enter')
     await expect

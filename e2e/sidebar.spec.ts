@@ -10,7 +10,9 @@ const TOOLBAR = '[role="toolbar"]'
 // selectors used to name (nocx-pp3y.1).
 const VIEW_BTN = 'button[data-view]'
 const ACTION_BTN = 'button[data-action]'
-const VIEWS_GROUP = '[role="group"][aria-label="Views"]'
+// The top zone is ONE list now (nocx-y5jx1) — the built-in side panels and the
+// server module launchers together — so the group is the rail, not the views.
+const RAIL_GROUP = '[role="group"][aria-label="Rail"]'
 const ACTIONS_GROUP = '[role="group"][aria-label="Actions"]'
 
 // These three tests used to assert the REGISTRY — "exactly one action, zero
@@ -29,15 +31,23 @@ test('the activity bar renders as a toolbar with views and actions groups', asyn
   await expect(page.locator(TOOLBAR)).toBeAttached()
 
   // Both zone groups exist (even if empty)
-  await expect(page.locator(VIEWS_GROUP)).toBeAttached()
+  await expect(page.locator(RAIL_GROUP)).toBeAttached()
   await expect(page.locator(ACTIONS_GROUP)).toBeAttached()
 
   // The zones are what identifies a button, not where it happens to sit: a
-  // view button carries data-view and lives in Views, an action carries
+  // view button carries data-view and lives in the rail, an action carries
   // data-action and lives in Actions. Asserted as a partition so a button that
   // grows both attributes, or lands in the wrong group, is caught.
-  const viewsInViewGroup = page.locator(`${VIEWS_GROUP} button`)
-  await expect(viewsInViewGroup).toHaveCount(await page.locator(VIEW_BTN).count())
+  //
+  // The rail holds MORE buttons than there are views — a server module
+  // launcher sits in the same list and carries no data-view — so the rule is
+  // "every view is in the rail", not "the rail is the views".
+  const viewIds = await page
+    .locator(VIEW_BTN)
+    .evaluateAll((els) => els.map((el) => el.getAttribute('data-view')))
+  for (const id of viewIds) {
+    await expect(page.locator(`${RAIL_GROUP} ${VIEW_BTN}[data-view="${id}"]`)).toHaveCount(1)
+  }
   const actionsInActionGroup = page.locator(`${ACTIONS_GROUP} button`)
   await expect(actionsInActionGroup).toHaveCount(await page.locator(ACTION_BTN).count())
 

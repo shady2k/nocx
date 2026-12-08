@@ -73,7 +73,16 @@ import { isDeepStrictEqual } from 'node:util'
 import { normalize, readExport } from './adapter.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const ID = /\bnocx-[a-z0-9]+(?:\.\d+)*\b/g
+// AN ID MAY CARRY A DESCRIPTIVE SLUG, and the pattern has to say so: the
+// tracker files a finding under a readable name as well as the generated short
+// ones, so `nocx-zsh-nested-sudo-loses-stderr-qylu6` is an id. Stopping at the
+// first hyphen linked `nocx-zsh`, which is not a task, and the commit naming the
+// task that exists was refused as "task does not exist" — work that could not be
+// committed at all, and, where such a truncation happens to name another task,
+// the wrong one linked silently. Inner hyphens therefore belong to the id; the
+// last character is still alphanumeric so a trailing hyphen stays punctuation,
+// and the `.N` suffix of a child id is unchanged.
+const ID = /\bnocx-[a-z0-9-]*[a-z0-9](?:\.\d+)*\b/g
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 1 << 28 })
 

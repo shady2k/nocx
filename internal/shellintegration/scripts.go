@@ -375,7 +375,18 @@ var (
 // token itself changes no byte. Every installed copy must be rewritten: a
 // shell still sourcing 71 enrols a cancelled launch and leaves the interval it
 // opened live until the session's output ends.
-const version = "72"
+// 73: the zsh tier's staged-descriptor close stopped redirecting the PARENT
+// shell's stderr, and the bash tier closes its copy at all
+// (nocx-zsh-nested-sudo-loses-stderr-qylu6). A commandless `exec` applies its
+// own redirections to the shell for good, so `exec {__nocx_boot_fd}<&- 2>/dev/null`
+// left a pane's fd 2 on /dev/null after an integrated sudo returned — every
+// later command's diagnostics went nowhere until the pane restarted. The zsh
+// close now runs inside a group; bash, which never closed the descriptor the
+// staged rcfile was read from, now does, so one pane's seventh nested launch
+// is no longer unable to stage. A host kept 72 until this token moves, for the
+// reason the entry above states: the generation is version plus agent set, so
+// neither script change could reach a host still answering `already-installed`.
+const version = "73"
 
 // ScriptVersion is the integration script version other packages may read.
 // Command discovery puts it in its cache key (internal/commandnames): the

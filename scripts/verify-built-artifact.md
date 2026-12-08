@@ -78,11 +78,15 @@ pipeline. This desktop gate does not claim to inspect the deployed site.
 
 ## Unit checks
 
-Use the worktree's normal `nocx-sky-test` route, with its default resources:
+Run these in a Nomad box (`box`) or in the containerized runner, never on the
+shared host. GitHub CI runs the Python check in `ci-pipeline`, the job that
+exists for exactly these release-pipeline edits, and the Go tests inside the
+package run of `ci-linux`. Locally the Python one is the root section of
+`scripts/ci-frontend.sh`.
 
 ```sh
-flock /tmp/nocx-sky.lock -c 'nocx-sky-test "$PWD" "python3 scripts/verify_built_artifact_test.py"'
-flock /tmp/nocx-sky.lock -c 'nocx-sky-test "$PWD" "go test -tags gtk3 -run TestReleaseDiagnostics . && go test -tags gtk3 -run TestWindowUpdater ."'
+python3 scripts/verify_built_artifact_test.py
+go test -tags gtk3 -run TestReleaseDiagnostics . && go test -tags gtk3 -run TestWindowUpdater .
 ```
 
 The Python checks package executable fixtures into actual zip archives, mutate

@@ -13,6 +13,7 @@ import { relative, resolve, basename } from 'node:path'
 import { createHash } from 'node:crypto'
 import { scanKitIdentities } from './lint-fixtures/scan-kit-identities.mjs'
 import { connectionOwnerRules } from './lint-fixtures/connection-owners.mjs'
+import { panePageRules } from './lint-fixtures/pane-page-rules.mjs'
 
 // ─── Baseline loader (ADR-0014 §"The guard") ───────────────────────────────────────
 // Per-violation baseline: each raw-control violation still present in application
@@ -1035,6 +1036,10 @@ const nocxPlugin = {
     // lint-fixtures/connection-owners.mjs holds the rules, the tables they
     // read and the shrink-only baseline; the block below wires them.
     ...connectionOwnerRules,
+    // The pane-page gate (nocx-e6kmg.2): Page at the root of every pane
+    // render branch, no self-made banners, and no inline silencing of the
+    // gate. lint-fixtures/pane-page-rules.mjs holds the rules.
+    ...panePageRules,
   },
 }
 
@@ -1173,6 +1178,40 @@ export const durationFormatterBlocks = [
   },
 ]
 
+// ─── The pane-page gate (nocx-e6kmg.2, ALX-3232) ──────────────────────────
+// Page at the root of every pane render branch, no self-made banners, and no
+// inline silencing of the gate. Exported separately so the fixture gate can
+// lint the exact fragment production wires in. The root rule asks the checker,
+// so the block carries the same three projects the type-checked config above
+// names; the fixture gate replaces parserOptions with the program it builds
+// from the fixture texts, the only way a file that exists nowhere can be
+// type-checked. Tests are out of scope: a test double renders whatever the
+// test under it needs, and no pane ships from a test.
+export const panePageBlocks = [
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: [
+      '**/*.test.{ts,tsx}',
+      '**/*.spec.{ts,tsx}',
+      'src/test-support/**',
+      'src/generated/**',
+    ],
+    languageOptions: {
+      parser: tseslint.parser,
+      parserOptions: {
+        project: ['./tsconfig.json', './tsconfig.test.json', './tsconfig.node.json'],
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    plugins: { nocx: nocxPlugin },
+    rules: {
+      'nocx/pane-page-root': 'error',
+      'nocx/no-self-made-header': 'error',
+      'nocx/no-page-gate-disable': 'error',
+    },
+  },
+]
+
 // ─── Config export ─────────────────────────────────────────────────────────────────
 export default tseslint.config(
   // lint-fixtures/ holds the negative fixtures for eslint-plugin-solid and the
@@ -1307,5 +1346,8 @@ export default tseslint.config(
   ...connectionOwnerBlocks,
   // ALX-2542 — single owner for duration formatting (`src/ui/format-time.ts`).
   ...durationFormatterBlocks,
+  // nocx-e6kmg.2 — the pane-page gate: Page at the root of every pane render
+  // branch, no self-made banners, no inline silencing.
+  ...panePageBlocks,
   prettier,
 )

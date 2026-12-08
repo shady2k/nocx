@@ -15,7 +15,7 @@ import { createComponent } from 'solid-js'
 import { render } from 'solid-js/web'
 import { SolidPaneContent, type PaneHost } from '../solid-pane-content'
 import type { SingletonKey, SurfaceType } from '../pane-content'
-import { ApiPane } from './api-pane'
+import { ApiPane, API_PANE_TITLE } from './api-pane'
 import type { SecretCreateVault } from '../secret-create-ask'
 import { createApiStore, type ApiStore } from './api-store'
 import type {
@@ -35,8 +35,11 @@ export const SINGLETON_API: SingletonKey = 'nocx.api' as SingletonKey
 /** What the strip calls it — and the activity-bar entry with it, which is
  *  the point of the constant: the pane, its rail entry and the tab strip
  *  label are one word, spelled once (nocx-zccer). It was 'API', which names
- *  a protocol rather than what a person came here to do. */
-export const API_PANE_TITLE = 'API testing'
+ *  a protocol rather than what a person came here to do. Declared in
+ *  api-pane.tsx (which api-content imports) so the pane's own Page header
+ *  reads the SAME constant — re-exported here so the public seam is
+ *  unchanged (nocx-e6kmg.2). */
+export { API_PANE_TITLE }
 
 export class ApiContent extends SolidPaneContent {
   private readonly store: ApiStore

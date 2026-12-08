@@ -324,7 +324,7 @@ export function OverviewPanel(props: OverviewPanelProps) {
                     }
                   }}
                 >
-                  <header class="overview__column-head" data-attention={group.attention}>
+                  <div class="overview__column-head" data-attention={group.attention}>
                     <Button
                       variant="ghost"
                       size="sm"
@@ -374,7 +374,7 @@ export function OverviewPanel(props: OverviewPanelProps) {
                         <CloseIcon />
                       </IconButton>
                     </Show>
-                  </header>
+                  </div>
 
                   <OverviewCards group={group} onPick={pick} />
 

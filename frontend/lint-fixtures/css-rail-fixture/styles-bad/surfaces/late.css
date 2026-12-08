@@ -1,0 +1,16 @@
+/* Two violations at once: geometry on the rail outside the owner — including
+   a late override inside @media, which is still a declaration — and a second
+   source of the width token. */
+.activity-bar-server {
+  width: 20px;
+}
+
+@media (max-width: 640px) {
+  .activity-bar-server {
+    width: 16px;
+  }
+}
+
+.activity-bar-server {
+  --activity-bar-width: 60px;
+}

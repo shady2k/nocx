@@ -144,22 +144,10 @@
   min-height: 0;
 }
 
-/* ── Activity bar ────────────────────────────────────────────────────── */
-
-#activitybar {
-  --wails-draggable: no-drag;
-  flex: 0 0 auto;
-  /* The token, not the literal. It has existed in tokens.css since the shell
-     did and had no users at all, while this rule kept its own copy of the
-     number — the dead twin its own comment warns about. It has a second
-     consumer now: the notification area, which is fixed to the viewport
-     corner the rail occupies and has to step around it (nocx-u5zoc). */
-  width: var(--activity-bar-width);
-  background: var(--color-canvas);
-  border-left: 1px solid var(--color-divider);
-  -webkit-user-select: none;
-  user-select: none;
-}
+/* ── Activity bar ──────────────────────────────────────────────────────
+   The host's own rule moved to styles/components/sidebar.css (nocx-e6kmg.2):
+   the rail's geometry is declared in one file, the owner's, and this sheet
+   may only READ the token — as `#sidebar[data-inspector-overlay]` below does. */
 
 /* ── Sidebar panel ─────────────────────────────────────────────────────
    The width is the `--sidebar-width` custom property, set inline by the

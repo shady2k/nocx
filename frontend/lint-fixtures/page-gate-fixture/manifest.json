@@ -1,0 +1,67 @@
+[
+  {
+    "file": "pane-raw-section-header.tsx",
+    "expect": [
+      { "rule": "nocx/pane-page-root", "messageId": "rawRoot" },
+      { "rule": "nocx/no-self-made-header", "messageId": "selfMadeHeader" }
+    ]
+  },
+  {
+    "file": "pane-page-under-div.tsx",
+    "expect": [{ "rule": "nocx/pane-page-root", "messageId": "rawRoot" }]
+  },
+  {
+    "file": "pane-page-one-branch.tsx",
+    "expect": [{ "rule": "nocx/pane-page-root", "messageId": "rawRoot" }]
+  },
+  {
+    "file": "pane-fake-page.tsx",
+    "expect": [{ "rule": "nocx/pane-page-root", "messageId": "fakePage" }]
+  },
+  {
+    "file": "pane-subclass-alias.tsx",
+    "expect": [{ "rule": "nocx/pane-page-root", "messageId": "rawRoot" }]
+  },
+  {
+    "file": "pane-subclass-intermediate.tsx",
+    "expect": [{ "rule": "nocx/pane-page-root", "messageId": "rawRoot" }]
+  },
+  {
+    "file": "pane-app-intermediary.tsx",
+    "expect": [{ "rule": "nocx/pane-page-root", "messageId": "intermediary" }]
+  },
+  {
+    "file": "pane-dynamic-root.tsx",
+    "expect": [{ "rule": "nocx/pane-page-root", "messageId": "unresolvableRoot" }]
+  },
+  {
+    "file": "pane-empty-branch.tsx",
+    "expect": [{ "rule": "nocx/pane-page-root", "messageId": "emptyBranch" }]
+  },
+  {
+    "file": "pane-fragment-root.tsx",
+    "expect": [{ "rule": "nocx/pane-page-root", "messageId": "fragmentRoot" }]
+  },
+  {
+    "file": "pane-no-render.tsx",
+    "expect": [{ "rule": "nocx/pane-page-root", "messageId": "noRenderRoot" }]
+  },
+  {
+    "file": "pane-disabled.tsx",
+    "expect": [{ "rule": "nocx/no-page-gate-disable", "messageId": "gateDisabled" }]
+  },
+  { "file": "pane-header-in-child.tsx", "expect": [] },
+  {
+    "file": "pane-child-header.tsx",
+    "expect": [{ "rule": "nocx/no-self-made-header", "messageId": "selfMadeHeader" }]
+  },
+  {
+    "file": "pane-banner-role.tsx",
+    "expect": [{ "rule": "nocx/no-self-made-header", "messageId": "bannerRole" }]
+  },
+  { "file": "ok-page-direct.tsx", "expect": [] },
+  { "file": "ok-page-alias.tsx", "expect": [] },
+  { "file": "ok-ui-wrapper.tsx", "expect": [] },
+  { "file": "ok-show-branches.tsx", "expect": [] },
+  { "file": "ui-wrapper-basic.tsx", "expect": [] }
+]

@@ -1863,71 +1863,78 @@ export function SettingsComponent(props: SettingsComponentProps) {
 
   // ── Main render ────────────────────────────────────────────────────
 
+  // The page IS the surface root. `.ui-settings` used to wrap <Page> in a div
+  // — a second node between .surface-host and .ui-page that had to restate
+  // the height chain's flex contract (nocx-u7wq.5) — and the pane-page gate
+  // now refuses a root that only CONTAINS Page (nocx-e6kmg.2). Page takes the
+  // class and the keydown on its own root, so the surface stays one element
+  // and every selector below keeps its scope.
   return (
-    <div class="ui-settings" onKeyDown={handleKeydown}>
-      <Page
-        title={t('settings.title', 'Settings')}
-        titleHidden
-        leading={
-          <div class="ui-settings-rail">
-            {/* ONE search box (nocx-x6w9) — only in the rail. */}
-            <div class="ui-settings-search">
-              <SearchField
-                value={searchQuery()}
-                onInput={handleSearchInput}
-                placeholder={t('settings.search.ph', 'Search settings…')}
-                ariaLabel={t('settings.search.aria', 'Search settings')}
-              />
-            </div>
+    <Page
+      class="ui-settings"
+      onKeyDown={handleKeydown}
+      title={t('settings.title', 'Settings')}
+      titleHidden
+      leading={
+        <div class="ui-settings-rail">
+          {/* ONE search box (nocx-x6w9) — only in the rail. */}
+          <div class="ui-settings-search">
+            <SearchField
+              value={searchQuery()}
+              onInput={handleSearchInput}
+              placeholder={t('settings.search.ph', 'Search settings…')}
+              ariaLabel={t('settings.search.aria', 'Search settings')}
+            />
+          </div>
 
-            {/* ONE modified-only filter (nocx-x6w9) — only in the rail. */}
-            <div class="ui-settings-filter">
-              <Checkbox
-                checked={modifiedOnly()}
-                onChange={(c) => {
-                  setModifiedOnly(c)
-                }}
-                label={t('settings.modified.label', 'Modified')}
-              />
-              <Show when={modifiedCount() > 0}>
-                <Badge tone="warning">{String(modifiedCount())}</Badge>
-              </Show>
-            </div>
+          {/* ONE modified-only filter (nocx-x6w9) — only in the rail. */}
+          <div class="ui-settings-filter">
+            <Checkbox
+              checked={modifiedOnly()}
+              onChange={(c) => {
+                setModifiedOnly(c)
+              }}
+              label={t('settings.modified.label', 'Modified')}
+            />
+            <Show when={modifiedCount() > 0}>
+              <Badge tone="warning">{String(modifiedCount())}</Badge>
+            </Show>
+          </div>
 
-            {/* The grouped rail is kit work (nocx-dgsp): the surface places it
+          {/* The grouped rail is kit work (nocx-dgsp): the surface places it
                 and never repaints it. Grouping comes from the Go-declared
                 catalogue in the settings.describe snapshot, resolved per page
                 by railItems. It renders only once the catalogue has arrived —
                 the guard refuses an empty catalogue with named pages. */}
-            <Show when={loadState() === 'ready'}>
-              <GroupedRail
-                label={t('settings.sections.aria', 'Settings sections')}
-                groups={groups().map((g) => ({
-                  id: g.id,
-                  title: g.key ? t(g.key, g.title) : g.title,
-                  order: g.order,
-                }))}
-                items={railItems()}
-              />
-            </Show>
-          </div>
-        }
-        scrollerRef={(h) => {
-          scrollerHandle = h
-        }}
-        scrollMode={scrollMode()}
-      >
-        {/* A component page takes over the body when active. Resolved through
+          <Show when={loadState() === 'ready'}>
+            <GroupedRail
+              label={t('settings.sections.aria', 'Settings sections')}
+              groups={groups().map((g) => ({
+                id: g.id,
+                title: g.key ? t(g.key, g.title) : g.title,
+                order: g.order,
+              }))}
+              items={railItems()}
+            />
+          </Show>
+        </div>
+      }
+      scrollerRef={(h) => {
+        scrollerHandle = h
+      }}
+      scrollMode={scrollMode()}
+    >
+      {/* A component page takes over the body when active. Resolved through
               the registry rather than a chain of id comparisons, so adding a
               page is one registry entry. */}
-        {/* `keyed` is load-bearing: a plain Show only re-runs its callback
+      {/* `keyed` is load-bearing: a plain Show only re-runs its callback
               when `when` crosses falsy→truthy, so switching Export → Connections
               (truthy → different truthy) left the previous page on screen.
               Keying re-creates the subtree whenever the page identity changes. */}
-        <Show when={activePage()} keyed>
-          {(page) => (
-            <>
-              {/* The section this page OWNS, above the content it governs.
+      <Show when={activePage()} keyed>
+        {(page) => (
+          <>
+            {/* The section this page OWNS, above the content it governs.
                   A component page with settings of its own used to have two
                   choices, and both were wrong: leave the declarations to mint
                   a rail row of their own, or stop declaring them and lose
@@ -1936,169 +1943,166 @@ export function SettingsComponent(props: SettingsComponentProps) {
                   the declaration exactly where it was and moves only where it
                   renders. Same SettingRow as the generated body, so a switch
                   looks and behaves the same on either side. */}
-              <Show when={page.ownsSection}>
-                {(section) => (
-                  <PageSection
-                    id={'st-section-' + encodeURIComponent(section())}
-                    title={sectionTitle(section())}
-                    divided
-                  >
-                    <For each={declarations().filter((d) => d.section === section())}>
-                      {(decl) => <SettingRow decl={decl} visible={visibleKeys().has(decl.key)} />}
-                    </For>
-                  </PageSection>
-                )}
-              </Show>
-              {page.renderContent()}
-            </>
-          )}
+            <Show when={page.ownsSection}>
+              {(section) => (
+                <PageSection
+                  id={'st-section-' + encodeURIComponent(section())}
+                  title={sectionTitle(section())}
+                  divided
+                >
+                  <For each={declarations().filter((d) => d.section === section())}>
+                    {(decl) => <SettingRow decl={decl} visible={visibleKeys().has(decl.key)} />}
+                  </For>
+                </PageSection>
+              )}
+            </Show>
+            {page.renderContent()}
+          </>
+        )}
+      </Show>
+
+      {/* Generated settings sections — hidden when a component page is active. */}
+      <Show when={activeComponentPage() === null}>
+        <Show when={loadState() === 'loading'}>
+          <div class="ui-settings-status ui-settings-loading">
+            {t('settings.loading', 'Loading settings…')}
+          </div>
         </Show>
 
-        {/* Generated settings sections — hidden when a component page is active. */}
-        <Show when={activeComponentPage() === null}>
-          <Show when={loadState() === 'loading'}>
-            <div class="ui-settings-status ui-settings-loading">
-              {t('settings.loading', 'Loading settings…')}
-            </div>
-          </Show>
+        <Show when={loadState() === 'failed'}>
+          <div class="ui-settings-status ui-settings-failed">
+            <span>{t('settings.loadFailed', 'Failed to load settings.')}</span>
+            <Button variant="default" onClick={() => void refresh()}>
+              {t('settings.retry', 'Retry')}
+            </Button>
+          </div>
+        </Show>
 
-          <Show when={loadState() === 'failed'}>
-            <div class="ui-settings-status ui-settings-failed">
-              <span>{t('settings.loadFailed', 'Failed to load settings.')}</span>
-              <Button variant="default" onClick={() => void refresh()}>
-                {t('settings.retry', 'Retry')}
-              </Button>
-            </div>
-          </Show>
+        <Show
+          when={
+            loadState() === 'ready' &&
+            filteredDeclarations().length === 0 &&
+            declarations().length > 0
+          }
+        >
+          <div class="ui-settings-status ui-settings-nomatch">
+            {t('settings.nomatch', 'No settings match your search.')}
+          </div>
+        </Show>
 
-          <Show
-            when={
-              loadState() === 'ready' &&
-              filteredDeclarations().length === 0 &&
-              declarations().length > 0
-            }
-          >
-            <div class="ui-settings-status ui-settings-nomatch">
-              {t('settings.nomatch', 'No settings match your search.')}
-            </div>
-          </Show>
-
-          {/* The sections with something to show, and no others — see
+        {/* The sections with something to show, and no others — see
               visibleSections. Within one of them, search still hides
               individual rows via `st-vis-hidden`. */}
-          <Show when={loadState() === 'ready'}>
-            <For each={visibleSections()}>
-              {(section) => {
-                const sectionDecls = () => declarations().filter((d) => d.section === section)
-                // No `sectionVisible` here any more: whether a section shows
-                // at all is `visibleSections`' question and only its
-                // (nocx-avogl.4). A second predicate saying the same thing is
-                // how the two come to disagree.
-                // Memoised, not recomputed per read: the axes are objects, and
-                // `For` keys by reference, so a fresh set on every render would
-                // dispose and rebuild every control in the grid each time the
-                // search box changed. This recomputes only when the backend's
-                // declarations do.
-                const blocks = createMemo(() => sectionBlocks(sectionDecls()))
-                return (
-                  <PageSection
-                    id={'st-section-' + encodeURIComponent(section)}
-                    title={sectionTitle(section)}
-                    divided
-                  >
-                    {/* The prompt artifact is generated from the Go renderer and
+        <Show when={loadState() === 'ready'}>
+          <For each={visibleSections()}>
+            {(section) => {
+              const sectionDecls = () => declarations().filter((d) => d.section === section)
+              // No `sectionVisible` here any more: whether a section shows
+              // at all is `visibleSections`' question and only its
+              // (nocx-avogl.4). A second predicate saying the same thing is
+              // how the two come to disagree.
+              // Memoised, not recomputed per read: the axes are objects, and
+              // `For` keys by reference, so a fresh set on every render would
+              // dispose and rebuild every control in the grid each time the
+              // search box changed. This recomputes only when the backend's
+              // declarations do.
+              const blocks = createMemo(() => sectionBlocks(sectionDecls()))
+              return (
+                <PageSection
+                  id={'st-section-' + encodeURIComponent(section)}
+                  title={sectionTitle(section)}
+                  divided
+                >
+                  {/* The prompt artifact is generated from the Go renderer and
                         contains placeholders instead of any focused pane facts.
                         CodeBlock owns the fixed scroll cap, so this long
                         read-only text cannot push the person's field away. */}
-                    <Show when={section === INSTRUCTIONS_SECTION}>
-                      <CodeBlock ariaLabel={t('settings.prompt.aria', 'nocx system prompt')}>
-                        {systemPromptText}
-                      </CodeBlock>
-                    </Show>
-                    {/* The animal itself, above the controls that govern it.
+                  <Show when={section === INSTRUCTIONS_SECTION}>
+                    <CodeBlock ariaLabel={t('settings.prompt.aria', 'nocx system prompt')}>
+                      {systemPromptText}
+                    </CodeBlock>
+                  </Show>
+                  {/* The animal itself, above the controls that govern it.
                         It runs the real overlay over a mock scrollback rather
                         than showing a picture: size, colour, gait and the
                         reaction to a command are the same code answering the
                         same settings, so the preview cannot flatter what it
                         previews. */}
-                    <Show when={section === PETS_SECTION}>
-                      <PetPreview />
-                    </Show>
-                    {/* The degrade notice, above the controls it
+                  <Show when={section === PETS_SECTION}>
+                    <PetPreview />
+                  </Show>
+                  {/* The degrade notice, above the controls it
                         contradicts. A kit StatusCard, placed and never
                         repainted: a state plus what to do about it is
                         exactly what it is for, and hand-rolling a
                         coloured div here is the defect two epics spent
                         themselves unwinding (ui/README.md). */}
-                    <Show when={section === HISTORY_SECTION && historyNotice() !== null}>
-                      <StatusCard
-                        tone="warning"
-                        title={historyNotice()!.title}
-                        description={historyNotice()!.description}
-                      />
-                    </Show>
-                    {/* The checkout sweep's degrade (nocx-xn63t.1.6), above
+                  <Show when={section === HISTORY_SECTION && historyNotice() !== null}>
+                    <StatusCard
+                      tone="warning"
+                      title={historyNotice()!.title}
+                      description={historyNotice()!.description}
+                    />
+                  </Show>
+                  {/* The checkout sweep's degrade (nocx-xn63t.1.6), above
                         the control it contradicts: with the record unwired
                         the period below governs nothing, and the person is
                         entitled to see that. Same kit StatusCard, placed and
                         never repainted. */}
-                    <Show when={section === WORKTREES_SECTION && checkoutsNotice() !== null}>
-                      <StatusCard
-                        tone="warning"
-                        title={checkoutsNotice()!.title}
-                        description={checkoutsNotice()!.description}
-                      />
-                    </Show>
-                    {/* `neutral` and unlike the degrade above: nothing is
+                  <Show when={section === WORKTREES_SECTION && checkoutsNotice() !== null}>
+                    <StatusCard
+                      tone="warning"
+                      title={checkoutsNotice()!.title}
+                      description={checkoutsNotice()!.description}
+                    />
+                  </Show>
+                  {/* `neutral` and unlike the degrade above: nothing is
                         broken and nothing needs fixing. It is a
                         consequence of the switches below, chosen by the
                         person who set them, and they are entitled to know
                         their sessions stop when the window closes — which is
                         otherwise only visible as a terminal that mysteriously
                         went quiet. */}
-                    <Show when={section === HISTORY_SECTION && detachedNotice() !== null}>
-                      <StatusCard
-                        tone="neutral"
-                        title={detachedNotice()!.title}
-                        description={detachedNotice()!.description}
-                      />
-                    </Show>
-                    <Show
-                      when={section === INSTRUCTIONS_SECTION}
-                      fallback={
-                        /* One block per declaration, except that a section's
+                  <Show when={section === HISTORY_SECTION && detachedNotice() !== null}>
+                    <StatusCard
+                      tone="neutral"
+                      title={detachedNotice()!.title}
+                      description={detachedNotice()!.description}
+                    />
+                  </Show>
+                  <Show
+                    when={section === INSTRUCTIONS_SECTION}
+                    fallback={
+                      /* One block per declaration, except that a section's
                            routing cells collapse into a single matrix at the
                            position of the first of them (sectionBlocks). Every
                            section without cells comes through unchanged. */
-                        <For each={blocks()}>
-                          {(block) => {
-                            // Branched outside the JSX rather than in it: a
-                            // block's kind is fixed for the life of the block,
-                            // so there is nothing here for a `Show` to react to.
-                            if (block.kind === 'matrix') {
-                              return <MatrixBlock matrix={block.matrix} section={section} />
-                            }
-                            const decl = block.decl
-                            return <SettingRow decl={decl} visible={visibleKeys().has(decl.key)} />
-                          }}
-                        </For>
-                      }
-                    >
-                      <Section title={t('settings.added.title', 'What the person added')} divided>
-                        <For each={sectionDecls()}>
-                          {(decl) => (
-                            <SettingRow decl={decl} visible={visibleKeys().has(decl.key)} />
-                          )}
-                        </For>
-                      </Section>
-                    </Show>
-                  </PageSection>
-                )
-              }}
-            </For>
-          </Show>
+                      <For each={blocks()}>
+                        {(block) => {
+                          // Branched outside the JSX rather than in it: a
+                          // block's kind is fixed for the life of the block,
+                          // so there is nothing here for a `Show` to react to.
+                          if (block.kind === 'matrix') {
+                            return <MatrixBlock matrix={block.matrix} section={section} />
+                          }
+                          const decl = block.decl
+                          return <SettingRow decl={decl} visible={visibleKeys().has(decl.key)} />
+                        }}
+                      </For>
+                    }
+                  >
+                    <Section title={t('settings.added.title', 'What the person added')} divided>
+                      <For each={sectionDecls()}>
+                        {(decl) => <SettingRow decl={decl} visible={visibleKeys().has(decl.key)} />}
+                      </For>
+                    </Section>
+                  </Show>
+                </PageSection>
+              )
+            }}
+          </For>
         </Show>
-      </Page>
-    </div>
+      </Show>
+    </Page>
   )
 }

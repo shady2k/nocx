@@ -23,6 +23,18 @@ export type { PageScrollerHandle }
 
 export interface PageProps {
   title: string
+  /** An additional class on Page's own root, for a surface that must remain a
+   *  link in the height chain (`.ui-settings` carries the flex contract the
+   *  surface's own selectors scope by). One element, not a wrapper around
+   *  Page: every node between .surface-host and the page content would
+   *  otherwise have to restate §6.1's flex/min-height contract (nocx-u7wq.5,
+   *  nocx-e6kmg.2). */
+  class?: string
+  /** Keydown on Page's own root, for a surface whose keyboard handling spans
+   *  header, rail and body (Settings' roving navigation). Passthrough only —
+   *  Page attaches no behaviour of its own, and the handler is read inside a
+   *  function so the reactive gate sees a stable binding. */
+  onKeyDown?: JSX.EventHandler<HTMLDivElement, KeyboardEvent>
   description?: string
   actions?: JSX.Element
   /** Keep the title for assistive technology but out of the layout — see
@@ -76,7 +88,13 @@ export function Page(props: PageProps) {
   )
 
   return (
-    <div class="ui-page" data-scroll={props.scrollMode ?? 'page'}>
+    <div
+      class={props.class ? `ui-page ${props.class}` : 'ui-page'}
+      data-scroll={props.scrollMode ?? 'page'}
+      onKeyDown={(event) => {
+        props.onKeyDown?.(event)
+      }}
+    >
       <PageHeader
         title={props.title}
         description={props.description}

@@ -10,6 +10,7 @@
 }
 
 .activity-bar-zone {
+  align-self: stretch;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -23,7 +24,15 @@
    the cap is the window's height and not the content's, and the scrollbar is
    the platform's own overlay — a rail 56px wide cannot spend 10 of them on a
    gutter. */
+/* Every container in the rail stretches to the rail's width (the geometry
+   contract the css-integrity checker holds the owner to): a group that shrinks
+   to content makes its own `width: 100%` buttons resolve against nothing, and
+   the buttons collapse to a strip (nocx-zs789, nocx-e6kmg.2). The zones are
+   children of `.activity-bar`, whose default alignment already stretches —
+   this is stated anyway so a later `align-items: center` on the bar cannot
+   silently take it away. */
 .activity-bar-top {
+  align-self: stretch;
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: none;
@@ -60,8 +69,14 @@
   background: var(--color-divider);
 }
 
+/* THE FIX nocx-zs789's defect still carries: the server group is a child of
+   `.activity-bar-top`, which centres its children — without an explicit
+   stretch of its own the group shrank to its icon's width and the button's
+   `width: 100%` resolved against ~20px, collapsing the hit area to a strip
+   while the views beside it stayed full-width. */
 .activity-bar-server {
   flex: none;
+  align-self: stretch;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -90,10 +105,30 @@
    (decision 2026-09-15-terminal-screen-mockup-decision.md §1 item 10): the
    button is square with the rail, so widening `--activity-bar-width` (see
    style.css's temporary override note on the same token) widens the hit
-   area with it instead of leaving a 48px button adrift in a 56px rail. */
+   area with it instead of leaving a 48px button adrift in a 56px rail.
+   `flex: none` is the no-shrink half of the slot contract: a slot may not
+   compress under a short window — the top zone is the scroller, and a slot
+   that shrinks instead of overflowing means the scroll never engages and
+   the lower actions stay unreachable (nocx-e6kmg.2). */
 .activity-bar .ui-icon-button {
+  flex: none;
   width: 100%;
   height: var(--activity-bar-width);
+}
+
+/* ── The rail's host ──────────────────────────────────────────────────
+   Moved from style.css by the geometry contract (nocx-e6kmg.2): the rail's
+   width is declared in ONE file — this one — and the token is the one source
+   of the number. The checker refuses rail geometry outside this file,
+   including the host selector. */
+#activitybar {
+  --wails-draggable: no-drag;
+  flex: 0 0 auto;
+  width: var(--activity-bar-width);
+  background: var(--color-canvas);
+  border-left: 1px solid var(--color-divider);
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 /* ── What a view's icon says about work behind it (nocx-hbdw4.1) ──────────

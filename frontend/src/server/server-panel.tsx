@@ -2,6 +2,7 @@ import { createResource, Show } from 'solid-js'
 import { render } from 'solid-js/web'
 import { SolidPaneContent } from '../solid-pane-content'
 import { Button } from '../ui/button'
+import { Page } from '../ui/page'
 import { StatusCard } from '../ui/status-card'
 import { t } from '../i18n/locale-model'
 import type { SingletonKey, SurfaceType } from '../pane-content'
@@ -45,33 +46,40 @@ export class ServerPanelContent extends SolidPaneContent {
             return t('serverPanel.openFailed', 'Could not open the server panel')
         }
       }
+      // The pane root IS Page (nocx-e6kmg.2): the surface drew its own
+      // `<section><header>` shell before, which is page chrome the kit owns.
+      // The module title and host move into Page's header, the Terminal
+      // action into its actions slot; scrollMode is contained because the
+      // iframe owns its own scrolling.
       return (
-        <section class="server-panel" data-server-panel data-session-id={this.sessionId}>
-          <header class="server-panel__header">
-            <span title={this.machine}>
-              {title()} · {this.host}
-            </span>
+        <Page
+          title={`${title()} · ${this.host}`}
+          scrollMode="contained"
+          actions={
             <Button variant="ghost" size="sm" onClick={this.returnToTerminal}>
               {t('serverPanel.terminal', 'Terminal')}
             </Button>
-          </header>
-          <Show when={!result.loading}>
-            <Show
-              when={result()?.url}
-              fallback={<StatusCard band tone="warning" title={status()} />}
-            >
-              {(url) => (
-                <iframe
-                  class="server-panel__frame"
-                  title={title()}
-                  src={url()}
-                  sandbox={result()?.sandbox ?? ''}
-                  referrerpolicy="no-referrer"
-                />
-              )}
+          }
+        >
+          <div class="server-panel" data-server-panel data-session-id={this.sessionId}>
+            <Show when={!result.loading}>
+              <Show
+                when={result()?.url}
+                fallback={<StatusCard band tone="warning" title={status()} />}
+              >
+                {(url) => (
+                  <iframe
+                    class="server-panel__frame"
+                    title={title()}
+                    src={url()}
+                    sandbox={result()?.sandbox ?? ''}
+                    referrerpolicy="no-referrer"
+                  />
+                )}
+              </Show>
             </Show>
-          </Show>
-        </section>
+          </div>
+        </Page>
       )
     }, root)
   }

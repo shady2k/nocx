@@ -1,13 +1,9 @@
+/* The header is Page's (nocx-e6kmg.2): the module title and the Terminal
+   action moved into the kit's own header, so this file places the body only. */
 .server-panel {
   display: flex;
   flex-direction: column;
   height: 100%;
-}
-
-.server-panel__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
 }
 
 .server-panel__frame {

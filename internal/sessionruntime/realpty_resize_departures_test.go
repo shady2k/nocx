@@ -58,7 +58,7 @@ func TestABlankRowThatLeavesIsStillADeparture(t *testing.T) {
 	p.typed("go")
 	p.wait("RESIZE-DONE")
 	select {
-	case <-p.done:
+	case <-p.done: //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	case <-time.After(hangLimit):
 		t.Fatal("the program's output never ended, so the stream has no last row to read")
 	}
@@ -110,7 +110,7 @@ func TestAResizeNeverSwallowsRealDepartures(t *testing.T) {
 	// exiting, and not for a moment after the last screen it produced
 	// (nocx-atpw5.1.47).
 	select {
-	case <-p.done:
+	case <-p.done: //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	case <-time.After(hangLimit):
 		t.Fatal("the program's output never ended, so the stream has no last row to read")
 	}

@@ -139,9 +139,9 @@ type vaultGatedLaneProvider struct {
 func (p *vaultGatedLaneProvider) LaneConn(
 	ctx context.Context, host string, machine proto.Machine, generation proto.GenerationID,
 	opts ...ssh.ConnectOption,
-) (helperclient.HelperConn, error) {
+) (helperclient.HelperConn, ssh.DialTarget, error) {
 	if err := p.v.EnsureUnsealed(ctx, p.reason); err != nil {
-		return nil, err
+		return nil, ssh.DialTarget{}, err
 	}
 	return p.inner.LaneConn(ctx, host, machine, generation, opts...)
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/lifecycle"
+	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/shellintegration"
 	"github.com/shady2k/nocx/internal/sudoask"
@@ -28,10 +29,19 @@ type RemoteSudoCallbacks struct {
 }
 
 type RemoteSudoTicket struct {
-	Path   string
-	Host   string
-	Done   <-chan struct{}
-	Revoke func()
+	Path string
+	// Host is the name this shell was opened by — an alias, a profile name, an
+	// IP literal — and is what the card shows. It is NOT an endpoint.
+	Host string
+	// EndpointHost and EndpointPort are the address the helper's lane actually
+	// dialed, which is the only thing a saved sudo password may be matched
+	// against: an alias can resolve somewhere else tomorrow. Empty (or a zero
+	// port) means the lane's destination is unknown, and the card then offers
+	// no stored row rather than guessing one.
+	EndpointHost string
+	EndpointPort int
+	Done         <-chan struct{}
+	Revoke       func()
 }
 
 type remoteSudoGrants struct {
@@ -54,6 +64,11 @@ type remoteSudoGrant struct {
 	number  int
 	reason  sudoask.Reason
 	pending *remoteSudoPrompt
+	// endpointHost and endpointPort are the resolved destination of the
+	// helper's lane: the only thing a stored sudo password may be matched
+	// against. Empty means unknown, and the card asks for the password.
+	endpointHost string
+	endpointPort int
 }
 
 type remoteSudoPrompt struct {
@@ -61,6 +76,10 @@ type remoteSudoPrompt struct {
 	answered chan struct{}
 	password []byte
 	reason   sudoask.Reason
+	// saved is the offer the card carried, nil for a manual-only card. An
+	// answer that confirms a stored password is accepted only when this is
+	// set, so a renderer cannot name a row the backend never offered.
+	saved *savedSudoOffer
 }
 
 var errRemoteSudoUnavailable = errors.New("the remote sudo attempt is unavailable")
@@ -120,6 +139,7 @@ func (s *WSServer) prepareRemoteSudo(ctx context.Context, state *connState, comm
 
 	grants.mu.Lock()
 	g.plan.Host = ticket.Host
+	g.endpointHost, g.endpointPort = ticket.EndpointHost, ticket.EndpointPort
 	open := g.reason == ""
 	grants.mu.Unlock()
 	_, valid := sudoask.TicketFromArgv0(ticket.Path)
@@ -194,24 +214,118 @@ func (s *WSServer) askRemoteSudo(ctx context.Context, attempt lifecycle.AttemptI
 	if !sudoask.ValidRequestID(hostRequestID) || number > sudoask.MaxPromptsPerTicket || !s.checkRemoteSudoStart(ctx, attempt, g) {
 		return nil, errRemoteSudoUnavailable
 	}
+	grants := &s.remoteSudo
+	grants.mu.Lock()
+	host, port := g.endpointHost, g.endpointPort
+	grants.mu.Unlock()
+	// Only the FIRST challenge of a ticket may offer a stored password. A
+	// later one is the same command asking again, and there is no trustworthy
+	// way to tell "the secret was wrong" from "the password passed and a
+	// second factor is being asked" — so the person answers it, and no
+	// inference is recorded (ADR-z4dej96g).
+	var offer *savedSudoOffer
+	if number == 1 {
+		offer = s.savedSudoOfferFor(host, port)
+	}
+	// At most one replacement card is shown: a stored password the backend
+	// could not release sends the person to manual entry, and a second such
+	// round is a wiring fault rather than something a person can answer.
+	for replacement := false; ; replacement = true {
+		if replacement {
+			offer = nil
+		}
+		answer, err := s.presentRemoteSudo(ctx, g, number, offer, !replacement)
+		if err != nil {
+			return nil, err
+		}
+		if answer.password != nil {
+			return answer.password, nil
+		}
+		if answer.saved == nil {
+			return nil, errRemoteSudoUnavailable
+		}
+		password, releaseErr := s.releaseSavedSudoPassword(ctx, host, port, *answer.saved)
+		if releaseErr == nil {
+			// The confirmation is one attempt, not a standing grant. A Stop or
+			// a lost window between the answer and the read has already
+			// revoked the ticket; delivering the bytes now would hand them to
+			// a helper nobody authorizes any more.
+			if !s.remoteSudoLive(ctx, g) {
+				clear(password)
+				return nil, errRemoteSudoUnavailable
+			}
+			return password, nil
+		}
+		if replacement {
+			return nil, errRemoteSudoUnavailable
+		}
+		// The card comes back asking for manual input. The failure is named
+		// for the log only: the person sees that they must type the password,
+		// which is the honest degrade for a sealed vault, a vanished row or a
+		// row that stopped being the endpoint's only one.
+		log.From(ctx).Warn("saved sudo password unavailable, asking manually", "attempt", attempt, "err", releaseErr)
+	}
+}
+
+// remoteSudoLive reports whether the ticket still authorizes a delivery: the
+// grant is not revoked, the answer's context is alive, the window that holds
+// the card is still connected, and the attempt this ticket belongs to is still
+// open (and, with a lease, still the attempt the lease pinned).
+func (s *WSServer) remoteSudoLive(ctx context.Context, g *remoteSudoGrant) bool {
+	grants := &s.remoteSudo
+	grants.mu.Lock()
+	live := g.reason == "" && ctx.Err() == nil
+	grants.mu.Unlock()
+	if !live || !s.clientConnected(g.owner.conn) {
+		return false
+	}
+	if s.lifecyclePub == nil {
+		return false
+	}
+	att, exists := s.lifecyclePub.Attempt(lifecycle.AttemptID(g.plan.Attempt))
+	if !exists || att.State != lifecycle.AttemptOpen {
+		return false
+	}
+	return g.lease == nil || g.lease.acceptsSudoLaunch(lifecycle.AttemptID(g.plan.Attempt))
+}
+
+// remoteSudoAnswer is one settled card: a typed password, a confirmed stored
+// offer, or neither (cancel, lost window, revoked ticket — all reported as an
+// error by presentRemoteSudo).
+type remoteSudoAnswer struct {
+	password []byte
+	saved    *savedSudoOffer
+}
+
+// presentRemoteSudo shows one card and waits for its answer. A replacement
+// card answers the SAME sudo challenge, so it does not advance the prompt
+// number.
+func (s *WSServer) presentRemoteSudo(ctx context.Context, g *remoteSudoGrant, number int, offer *savedSudoOffer, advance bool) (remoteSudoAnswer, error) {
 	id, err := sudoask.NewRequestID()
 	if err != nil {
-		return nil, err
+		return remoteSudoAnswer{}, err
 	}
-	prompt := &remoteSudoPrompt{id: id, answered: make(chan struct{})}
+	prompt := &remoteSudoPrompt{id: id, answered: make(chan struct{}), saved: offer}
 	presenter := sudoPasswordPresenter{server: s}
 	grants := &s.remoteSudo
 	grants.mu.Lock()
-	if g.reason != "" || g.pending != nil || number != g.number+1 {
+	if g.reason != "" || g.pending != nil || (advance && number != g.number+1) || (!advance && number != g.number) {
 		grants.mu.Unlock()
-		return nil, errRemoteSudoUnavailable
+		return remoteSudoAnswer{}, errRemoteSudoUnavailable
 	}
-	g.pending, g.number = prompt, number
+	g.pending = prompt
+	if advance {
+		g.number = number
+	}
 	plan := g.plan
-	if err := presenter.Present(sudoask.Prompt{RequestID: id, Plan: plan}); err != nil {
+	present := presenter.Present
+	if offer != nil {
+		present = func(p sudoask.Prompt) error { return presenter.presentSaved(p, offer) }
+	}
+	if err := present(sudoask.Prompt{RequestID: id, Plan: plan}); err != nil {
 		g.pending = nil
 		grants.mu.Unlock()
-		return nil, err
+		return remoteSudoAnswer{}, err
 	}
 	grants.mu.Unlock()
 
@@ -240,12 +354,15 @@ func (s *WSServer) askRemoteSudo(ctx context.Context, attempt lifecycle.AttemptI
 	case ctx.Err() == nil && prompt.reason != "":
 		reason = prompt.reason
 		if reason == sudoask.ReasonDelivered {
+			if prompt.password == nil && prompt.saved != nil {
+				return remoteSudoAnswer{saved: prompt.saved}, nil
+			}
 			password := prompt.password
 			prompt.password = nil
-			return password, nil
+			return remoteSudoAnswer{password: password}, nil
 		}
 	}
-	return nil, errRemoteSudoUnavailable
+	return remoteSudoAnswer{}, errRemoteSudoUnavailable
 }
 
 func (s *WSServer) resolveRemoteSudo(conn *wsConn, answer sudoPasswordAnswer) (handled bool, err error) {
@@ -278,6 +395,17 @@ func (s *WSServer) resolveRemoteSudo(conn *wsConn, answer sudoPasswordAnswer) (h
 	prompt := g.pending
 	if g.reason != "" || prompt == nil || prompt.id != answer.requestID || prompt.reason != "" || !s.clientConnected(conn) {
 		return true, errRemoteSudoUnavailable
+	}
+	if answer.saved {
+		// The stored password is released by the backend after this answer;
+		// nothing crosses the wire and the card cannot name a row the
+		// backend did not offer on THIS prompt.
+		if prompt.saved == nil {
+			return true, errRemoteSudoUnavailable
+		}
+		prompt.reason = sudoask.ReasonDelivered
+		close(prompt.answered)
+		return true, nil
 	}
 	if !answer.submit {
 		if g.lease != nil {

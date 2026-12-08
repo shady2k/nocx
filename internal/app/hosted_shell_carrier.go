@@ -1912,8 +1912,12 @@ func (r *helperRegistry) FinishHelpersFor(fp string) {
 
 // hostedShellBinding records the route and install of one hosted shell.
 type hostedShellBinding struct {
-	reg     *helperRegistry
-	sid     session.ID
+	reg *helperRegistry
+	sid session.ID
+	// host is the name this shell was asked to open — an alias, a profile
+	// name, an IP literal. It is for display and for addressing the helper,
+	// never an endpoint: a saved sudo password is matched to endpointHost and
+	// endpointPort, which are what the lane actually dialed (ADR-z4dej96g).
 	host    string
 	account string
 	// fp is the machine's host public-key fingerprint — the consent key —
@@ -1932,11 +1936,17 @@ type hostedShellBinding struct {
 // is open. There is no Git reference count here: only the hosted lifetime owns
 // closing this carrier, and carrier loss does not erase the daemon's session.
 type hostedShellCarrier struct {
-	f      *hostedShellBinding
-	lanes  laneProvider
-	log    *slog.Logger
-	mu     sync.Mutex
-	client *client.Client
+	f *hostedShellBinding
+	// endpoint is the resolved destination of the live lane, refreshed on
+	// every (re)connect: the address a saved sudo password is matched against.
+	// It is atomic because the connect paths do not agree on who holds the
+	// carrier's mutex — a fresh carrier is connected before it is shared — and
+	// a reader must have one whole answer rather than a torn pair.
+	endpoint atomic.Pointer[ssh.DialEndpoint]
+	lanes    laneProvider
+	log      *slog.Logger
+	mu       sync.Mutex
+	client   *client.Client
 	// Inventory can replace client before the old attachment's teardown.
 	attachedClient *client.Client
 	sudoRelay      *remoteSudoRelay
@@ -1983,11 +1993,16 @@ func (h *hostedShellCarrier) connectLocked(ctx context.Context) (*client.Client,
 			return h.client, git.OpenOutcome{}, nil
 		}
 	}
-	lane, err := h.lanes.LaneConn(ctx, h.f.host, h.f.install.machine(),
+	lane, target, err := h.lanes.LaneConn(ctx, h.f.host, h.f.install.machine(),
 		proto.GenerationID(h.f.install.generation), h.f.opts...)
 	if err != nil {
 		return nil, git.OpenOutcome{}, fmt.Errorf("helper lane for %s: %w", h.f.host, err)
 	}
+	// The endpoint the lane dialed, not the name it was asked for: the saved
+	// sudo password a card may offer is bound to an address, and the alias
+	// can point somewhere else tomorrow.
+	endpoint := ssh.DialEndpoint{Host: target.Host, Port: target.Port}
+	h.endpoint.Store(&endpoint)
 	// No Command: the lane's carrier refuses one (client.ErrNoCommandOnALane),
 	// because the helper already started the bridge from the machine and the
 	// generation above. What is left for this process to state is the

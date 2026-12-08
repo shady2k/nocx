@@ -205,7 +205,7 @@ func TestNegotiateSocks_MethodReplyIsTwoBytes(t *testing.T) {
 		t.Fatalf("method reply = %v, want [5 255]", rep)
 	}
 	select {
-	case <-resCh:
+	case <-resCh: //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	case <-time.After(5 * time.Second):
 		t.Fatal("negotiateSocks did not return after the 0xFF refusal")
 	}

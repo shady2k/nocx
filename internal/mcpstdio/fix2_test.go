@@ -31,14 +31,14 @@ func TestFix2ProgressWriteSerializesCancellationElection(t *testing.T) {
 		elected := flight.cancelled
 		flight.mu.Unlock()
 		close(out.releaseClose)
-		<-written
+		<-written //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 		<-cancelled
 		calls.sends.Wait()
 		t.Fatalf("cancellation elected=%v while progress publication was active", elected)
 	}
 	close(out.releaseClose)
 	select {
-	case <-written:
+	case <-written: //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	case <-time.After(2 * time.Second):
 		t.Fatal("cancellation did not interrupt progress output")
 	}
@@ -188,7 +188,7 @@ func TestFix2CancellationDuringProgressSetupWritesNothing(t *testing.T) {
 	<-setup.entered
 	cancel()
 	close(setup.release)
-	<-done
+	<-done //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	if output.String() != "" {
 		t.Fatalf("progress published after cancellation during setup: %q", output.String())
 	}

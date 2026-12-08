@@ -427,6 +427,11 @@ type fakeLaneProvider struct {
 	// every test that is not about the optimisation installs the plain way
 	// (nocx-evj4b.1.3).
 	inflate func(path string) error
+	// target is the destination the oracle resolves for every lane this
+	// provider opens. A test about the endpoint a saved sudo password is bound
+	// to sets it to something other than the host it is asked for, because an
+	// alias is not an address.
+	target ssh.DialTarget
 
 	mu      sync.Mutex
 	conns   []*fakeLaneConn
@@ -462,19 +467,19 @@ func (p *fakeLaneProvider) awaitClosedPeers(t *testing.T) {
 	}
 }
 
-func (p *fakeLaneProvider) LaneConn(ctx context.Context, _ string, machine proto.Machine, generation proto.GenerationID, opts ...ssh.ConnectOption) (helperclient.HelperConn, error) {
+func (p *fakeLaneProvider) LaneConn(ctx context.Context, _ string, machine proto.Machine, generation proto.GenerationID, opts ...ssh.ConnectOption) (helperclient.HelperConn, ssh.DialTarget, error) {
 	var cfg ssh.ConnectConfig
 	for _, opt := range opts {
 		opt(&cfg)
 	}
 	if p.laneErr != nil {
-		return nil, p.laneErr
+		return nil, ssh.DialTarget{}, p.laneErr
 	}
 	if p.laneBlock != nil {
 		select {
 		case <-p.laneBlock:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, ssh.DialTarget{}, ctx.Err()
 		}
 	}
 	c := newFakeLaneConn(p.owner, p.peer)
@@ -483,7 +488,7 @@ func (p *fakeLaneProvider) LaneConn(ctx context.Context, _ string, machine proto
 	p.conns = append(p.conns, c)
 	p.request = append(p.request, laneRequest{machine: machine, generation: generation, pin: cfg.HostKeyFingerprint})
 	p.mu.Unlock()
-	return c, nil
+	return c, p.target, nil
 }
 
 // asked returns what the lane was asked for, for the one app-level assertion

@@ -111,7 +111,7 @@ func TestMintGate_ARefusedReceiverStillWaitsForThePublish(t *testing.T) {
 		done <- err
 	}()
 	select {
-	case <-done:
+	case <-done: //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 		t.Fatal("Await returned before the publish reached a terminal outcome; " +
 			"frame 2 would race the publish stage-1 verifies against (§6.1 steps 5 and 8)")
 	case <-time.After(20 * time.Millisecond):

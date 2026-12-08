@@ -1,4 +1,4 @@
-import { createSignal, onCleanup } from 'solid-js'
+import { Show, createSignal, onCleanup } from 'solid-js'
 import { render } from 'solid-js/web'
 import type { Dispatcher } from './dispatcher'
 import type { SessionSudoPasswordRequested } from './generated/session.sudoPasswordRequested'
@@ -35,21 +35,21 @@ function SudoPasswordCard(props: { prompt: SessionSudoPasswordRequested; send: S
   const [password, setPassword] = createSignal('')
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string>()
+  // A stored password is a confirmation, not a substitution: the card opens
+  // on the offer and the person chooses it, or asks for the field. Without a
+  // stored password there is nothing to confirm, so the field is the card.
+  const saved = () => props.prompt.savedPassword
+  const [choosingManual, setChoosingManual] = createSignal(!saved())
   let mounted = true
   onCleanup(() => {
     mounted = false
     setPassword('')
   })
 
-  async function answer(submit: boolean): Promise<void> {
-    if (busy() || (submit && !password())) return
+  async function settle(pending: Promise<unknown>): Promise<void> {
+    if (busy()) return
     setBusy(true)
     setError(undefined)
-    const requestId = props.prompt.requestId
-    const pending = submit
-      ? props.send({ requestId, outcome: 'submit', password: password() })
-      : props.send({ requestId, outcome: 'cancel' })
-    setPassword('')
     try {
       await pending
     } catch {
@@ -58,6 +58,21 @@ function SudoPasswordCard(props: { prompt: SessionSudoPasswordRequested; send: S
         setError(t('assistant.sudo.answerFailed', 'Could not answer the sudo request'))
       }
     }
+  }
+
+  function useSaved(): void {
+    if (busy() || !props.prompt.savedPassword) return
+    void settle(props.send({ requestId: props.prompt.requestId, outcome: 'saved' }))
+  }
+
+  function answer(submit: boolean): void {
+    if (busy() || (submit && !password())) return
+    const requestId = props.prompt.requestId
+    const pending = submit
+      ? props.send({ requestId, outcome: 'submit', password: password() })
+      : props.send({ requestId, outcome: 'cancel' })
+    setPassword('')
+    void settle(pending)
   }
 
   return (
@@ -86,38 +101,61 @@ function SudoPasswordCard(props: { prompt: SessionSudoPasswordRequested; send: S
                     value: t('assistant.sudo.unverifiedAccount', 'Unverified'),
                   },
                 ]),
+            ...(saved()
+              ? [
+                  {
+                    name: t('assistant.sudo.savedFor', 'Saved password for'),
+                    value: `${saved()!.account}@${saved()!.host}:${saved()!.port}`,
+                  },
+                ]
+              : []),
             { name: t('assistant.sudo.command', 'Command'), value: props.prompt.command },
           ]}
         />
-        <TextField
-          label={t('assistant.sudo.prompt', 'Sudo password')}
-          type="password"
-          value={password()}
-          disabled={busy()}
-          error={error()}
-          onInput={setPassword}
-        />
-        <ActionGroup ariaLabel={t('assistant.sudo.actions', 'Password actions')}>
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={busy() || !password()}
-            onClick={(event: MouseEvent) => {
-              event.preventDefault()
-              void answer(true)
-            }}
-          >
-            {t('assistant.sudo.submit', 'Submit')}
-          </Button>
-          <Button
-            type="button"
-            variant="default"
+        <Show when={saved() && !choosingManual()}>
+          <ActionGroup ariaLabel={t('assistant.sudo.actions', 'Password actions')}>
+            <Button type="button" variant="primary" disabled={busy()} onClick={() => useSaved()}>
+              {t('assistant.sudo.useSaved', 'Use saved password')}
+            </Button>
+            <Button
+              type="button"
+              variant="default"
+              disabled={busy()}
+              onClick={() => setChoosingManual(true)}
+            >
+              {t('assistant.sudo.enterManually', 'Enter password manually')}
+            </Button>
+            <Button type="button" variant="default" disabled={busy()} onClick={() => answer(false)}>
+              {t('assistant.sudo.cancel', 'Cancel')}
+            </Button>
+          </ActionGroup>
+        </Show>
+        <Show when={choosingManual()}>
+          <TextField
+            label={t('assistant.sudo.prompt', 'Sudo password')}
+            type="password"
+            value={password()}
             disabled={busy()}
-            onClick={() => void answer(false)}
-          >
-            {t('assistant.sudo.cancel', 'Cancel')}
-          </Button>
-        </ActionGroup>
+            error={error()}
+            onInput={setPassword}
+          />
+          <ActionGroup ariaLabel={t('assistant.sudo.actions', 'Password actions')}>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={busy() || !password()}
+              onClick={(event: MouseEvent) => {
+                event.preventDefault()
+                answer(true)
+              }}
+            >
+              {t('assistant.sudo.submit', 'Submit')}
+            </Button>
+            <Button type="button" variant="default" disabled={busy()} onClick={() => answer(false)}>
+              {t('assistant.sudo.cancel', 'Cancel')}
+            </Button>
+          </ActionGroup>
+        </Show>
       </Stack>
     </form>
   )

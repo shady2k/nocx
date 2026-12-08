@@ -1,4 +1,6 @@
-/* The pane's waiting state for the `starting` interval (nocx-ui8q6.1).
+/* The pane's waiting state: while shell integration is `starting`
+   (nocx-ui8q6.1), and while a connection is being re-established and the pane
+   holds no frame for its binding (ALX-3211).
 
    PLACEMENT ONLY. Everything visible inside is the kit's EmptyState and
    Spinner, and a surface may place a kit component but never repaint it
@@ -13,13 +15,13 @@
    occupy, rather than the `flex: 0 0 auto` a card that shares the pane with
    a live grid uses. */
 
-.nocx-integration-waiting {
+.nocx-pane-waiting {
   --wails-draggable: no-drag;
   flex: 1 1 auto;
   display: flex;
   min-height: 0;
 }
 
-.nocx-integration-waiting .ui-empty-state {
+.nocx-pane-waiting .ui-empty-state {
   flex: 1 1 auto;
 }

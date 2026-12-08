@@ -87,6 +87,14 @@ func (r *helperRegistry) OpenRemoteSudo(ctx context.Context, sid session.ID, att
 	h.mu.Lock()
 	c, relay := h.sudoClientLocked(), h.sudoRelay
 	h.mu.Unlock()
+	// The endpoint the live lane dialed travels with the connection that rides
+	// it: a saved sudo password is bound to an address, never to the alias the
+	// shell was opened by.
+	var endpointHost string
+	endpointPort := 0
+	if endpoint := h.endpoint.Load(); endpoint != nil {
+		endpointHost, endpointPort = endpoint.Host, endpoint.Port
+	}
 	if c == nil {
 		return transport.RemoteSudoTicket{}, errHostedSudoUnavailable
 	}
@@ -133,6 +141,7 @@ func (r *helperRegistry) OpenRemoteSudo(ctx context.Context, sid session.ID, att
 		return transport.RemoteSudoTicket{}, err
 	}
 	return transport.RemoteSudoTicket{
-		Path: result.AskpassPath, Host: h.f.host, Done: c.Done(), Revoke: revoke,
+		Path: result.AskpassPath, Host: h.f.host, EndpointHost: endpointHost,
+		EndpointPort: endpointPort, Done: c.Done(), Revoke: revoke,
 	}, nil
 }

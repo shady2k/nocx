@@ -359,7 +359,7 @@ func TestCloseDoesNotWaitForAHelperThatStoppedAnswering(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- lease.Close() }()
 	select {
-	case <-done:
+	case <-done: //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	case <-time.After(10 * time.Second):
 		t.Fatal("Close waited for a helper that stopped answering")
 	}

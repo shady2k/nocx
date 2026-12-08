@@ -52,7 +52,7 @@ var transitivelyForbidden = []string{
 // fire one by accident in a later edit either.
 func TestPackageNeverExecs(t *testing.T) {
 	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, ".", func(fi os.FileInfo) bool {
+	pkgs, err := parser.ParseDir(fset, ".", func(fi os.FileInfo) bool { //nolint:staticcheck // ParseDir reads every file in the directory regardless of build tags, which is exactly the ban this test enforces: an import only a tagged build would reach is still an import this package may not have
 		return !strings.HasSuffix(fi.Name(), "_test.go")
 	}, 0)
 	if err != nil {
@@ -88,7 +88,7 @@ func TestPackageNeverExecs(t *testing.T) {
 					t.Fatalf("%s calls os.%s", name, sel.Sel.Name)
 				}
 				return true
-			})
+			}) //nolint:staticcheck // ParseDir reads every file in the directory regardless of build tags, which is exactly the ban this test enforces: an import that only a tagged build would reach is still an import this package may not have.
 		}
 	}
 	if files < 3 {

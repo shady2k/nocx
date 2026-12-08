@@ -678,7 +678,7 @@ func newS14MCPClientWithConfig(t *testing.T, cfg mcpstdio.Config) *s14MCPClient 
 	t.Cleanup(func() {
 		cancel()
 		_ = inW.Close()
-		<-done
+		<-done //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	})
 
 	c.mu.Lock()

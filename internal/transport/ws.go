@@ -568,6 +568,10 @@ type WSServer struct {
 	sudoPasswordBroker *sudoask.Broker
 	remoteSudoHost     RemoteSudoHost
 	remoteSudo         remoteSudoGrants
+	// sudoPasswords is the Vault seam a remote sudo card offers a stored
+	// password through. Nil asks for manual input only — a harness without a
+	// Vault, and the honest answer for a coordinator that cannot read one.
+	sudoPasswords SudoPasswordStore
 	// runLeaseCfg bounds one run execution (ADR-0020 decision 2 — the
 	// wall-clock deadline, the inactivity deadline, the output budget and
 	// the escalation grace RequestRun supervises every run under). Zero
@@ -3979,6 +3983,10 @@ func (s *WSServer) handleSession(w http.ResponseWriter, r *http.Request) {
 
 	s.registerConn(wconn)
 	defer s.unregisterConn(wconn)
+	// The window's panels die with the window: a frame it asked for is a child
+	// process, and a closed tab that leaves one running is a leak the user never
+	// asked for (the panel is drawn in THIS window).
+	defer s.closeServerPanelFrames(wconn.id, "")
 	// Closing the outbound side closes the socket and stops the pump. It
 	// also unblocks a pump write in flight, so teardown never waits on a
 	// stuck renderer.
@@ -3992,7 +4000,7 @@ func (s *WSServer) handleSession(w http.ResponseWriter, r *http.Request) {
 	readErr := make(chan error, 1)
 	go s.readLoop(ctx, wconn, state, readErr)
 
-	<-readErr
+	<-readErr //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	// THE TEARDOWN IS DECLARED BEFORE IT ACTS (nocx-oalo1.6.16): an open that
 	// is still running may not install this socket as its session's subscriber
 	// once its teardown has begun, and this flag under the state lock is what
@@ -5065,6 +5073,9 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// entry, and release the fence before the helper round trip.
 	s.paneMu.Lock()
 	finish := s.retireExitedSession(rx, sess)
+	// The panel of a session that ended has no host left to read: its child is
+	// retired here, with the session, rather than at the next bootstrap.
+	s.closeServerPanelFrames(0, string(sess.ID()))
 	if finish != nil && cause == session.ExitExited {
 		if _, state := rx.getSubscriber(); state != nil {
 			state.retireIfSame(sess, true)

@@ -40,7 +40,7 @@
 # dev (often 501:20) and a Linux box (1000:100) never inherit each other's (or
 # root's) cache ownership.
 
-GO_IMAGE="golang:1.26-bookworm"
+GO_IMAGE="golang:1.27-bookworm"
 NODE_IMAGE="node:22-bookworm-slim"
 
 # A RELATIVE CPU WEIGHT, DELIBERATELY NOT A CEILING. This hook fires on every
@@ -84,7 +84,7 @@ CPU_SHARES=512
 # builds the image before every run — the BuildKit layer cache makes a warm
 # build ~0.3s — so this Dockerfile is the source of truth: a package added
 # there takes effect on the next commit with no manual rebuild.
-GO_TEST_IMAGE="nocx-hook-go:1.26-bookworm"
+GO_TEST_IMAGE="nocx-hook-go:1.27-bookworm"
 GO_TEST_IMAGE_DIR="$(dirname "$0")/images/go-tests"
 
 HOST_UID="$(id -u)"

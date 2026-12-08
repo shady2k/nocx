@@ -608,7 +608,7 @@ func TestEnsureUnsealed_PromptIsRetiredBeforeAnyWaiterIsReleased(t *testing.T) {
 	go func() { done <- v.EnsureUnsealed(context.Background(), "first attempt") }()
 	<-req.entered
 	req.release <- errors.New("unlock cancelled by user")
-	<-done
+	<-done //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 
 	if <-stillPending {
 		t.Fatal("a waiter was released while its prompt was still the pending one: the next user action joins a prompt that is over and is answered with nothing raised")

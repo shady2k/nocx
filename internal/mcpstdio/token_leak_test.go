@@ -220,7 +220,7 @@ func TestTheBridgeRunsNoChildProcess(t *testing.T) {
 	forbidden := []string{"os/exec", "syscall", "golang.org/x/sys/unix", "golang.org/x/sys/windows"}
 
 	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, ".", func(fi os.FileInfo) bool {
+	pkgs, err := parser.ParseDir(fset, ".", func(fi os.FileInfo) bool { //nolint:staticcheck // ParseDir reads every file in the directory regardless of build tags, which is exactly the ban this test enforces: an import only a tagged build would reach is still an import this package may not have
 		return !strings.HasSuffix(fi.Name(), "_test.go")
 	}, 0)
 	if err != nil {
@@ -267,7 +267,7 @@ func TestTheBridgeRunsNoChildProcess(t *testing.T) {
 					}
 				}
 				return true
-			})
+			}) //nolint:staticcheck // ParseDir reads every file in the directory regardless of build tags, which is exactly the ban this test enforces: an import that only a tagged build would reach is still an import this package may not have.
 		}
 	}
 	if files < 1 {

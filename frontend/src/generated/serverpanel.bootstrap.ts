@@ -24,7 +24,7 @@ export type ServerpanelBootstrap = {
   /**
    * Why the panel has nothing to show, as one of the reasons the panel package declares ("helper required", "tool missing"). Present exactly when `url` is absent.
    */
-  reason?: 'helper required' | 'tool missing'
+  reason?: 'davish not installed' | 'helper required' | 'tool missing'
 } & {
   [k: string]: unknown
 }

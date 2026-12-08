@@ -256,7 +256,7 @@ func TestOldReplacementFailureCannotPoisonReusedPane(t *testing.T) {
 	driver.AdoptSession(helperOpenPane, "conn-1", "new-shell", "instance", generation)
 	unblock()
 	waittest.WaitFor(t, "old replacement finished", func() bool { return len(result) == 1 })
-	<-result
+	<-result //nolint:errcheck // the receive is the event; the channel's error is not this line's to inspect
 	// A fresh positive observation after the old action finished catches a stale
 	// failure stored silently as well as one published immediately.
 	observed := make(chan panedriver.Snapshot, 1)

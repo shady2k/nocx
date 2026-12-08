@@ -60,6 +60,14 @@ Use `/usr/bin/python3`, not an unrelated Python virtual environment. The
 disposable runners in the jobs described below are where they run without a
 box.
 
+A bare box needs that desktop prepared first, and
+`.github/actions/linux-update-proof-runtime/action.yml` is the one recipe: the
+Go toolchain, `xvfb`, D-Bus, `at-spi2-core` with `python3-pyatspi`, the GTK and
+Mesa libraries the shipped AppImage links against, and the FUSE check that
+decides `APPIMAGE_EXTRACT_AND_RUN`. The nightly and stable jobs install it from
+there, so a box prepared by hand should follow the same list rather than
+discover a missing library as an empty accessibility tree and a timeout.
+
 Publication readiness can be queried separately. It prints `result: blocked`
 with `no nightly published yet` (exit 2), distinct from a failed update assertion
 (exit 1). This is never an acceptance pass:
@@ -107,7 +115,10 @@ its own HOME and all XDG directories there. It will never overwrite an existing
 app or use the developer's profile. Read `proof-results/` on the box, or take the
 job's uploaded evidence artifact; keep the printed command statuses with the
 result.
-A failed upload without `NOCX_RUN_EXIT` means no test ran, not a failed assertion.
+A failed evidence upload is not, by itself, a failed assertion: read the run
+step's own result, and `proof-results/linux.json` when the file survived the
+box. Only a driver that never started — a nonzero exit that names no assertion —
+means no test ran.
 
 ## What establishes a pass
 

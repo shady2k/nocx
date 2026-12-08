@@ -17,7 +17,9 @@ handling and publication ordering. It does **not** publish a release or access
 signing/tap secrets. Do not push another PR revision merely to iterate a run.
 
 The local equivalent is the same command in a Nomad box (`box`) or any Linux
-container with Node — GitHub CI runs it too, as **Release**'s first step:
+container with Node. GitHub CI runs it as **Release**'s `dry-run` job — the one
+a dispatch with `dry-run=true` (the default) walks; a real promotion run
+(`dry-run=false`) does not reach it:
 
 ```sh
 node --test --test-reporter=tap scripts/release/promotion*.test.mjs

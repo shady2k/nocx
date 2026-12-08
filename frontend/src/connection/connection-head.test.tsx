@@ -548,6 +548,59 @@ describe('the connection head', () => {
     expect(line()).toBe('Connection ended · the connection closed')
   })
 
+  // AND NEITHER BESIDE A TRANSPORT THAT IS NOT CARRYING THE SHELL (ALX-3211).
+  // The owner's screenshot, the morning after a sleep: the head said the server
+  // was being waited for and, in the same line, that the connection was paused
+  // because the helper was unreachable — the axis paraphrasing the very state
+  // the transport had just named.
+  it('does not glue the helper’s pause to a reconnecting or stalled line', () => {
+    mount()
+    const helper = { state: 'paused', reason: 'connection', action: 'none' } as const
+    wire.deliver(
+      'pane.connection',
+      observation({
+        helper,
+        transport: { state: 'reconnecting', attempt: 4, stateMs: 2000 },
+        observedAt: '2026-11-14T00:00:03Z',
+      }),
+    )
+    expect(line()).toContain('Waiting for the server · attempt 4')
+    expect(line()).not.toContain('The connection is paused')
+    // The axis is still the head's own answer for a surface that asks it.
+    expect(
+      target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-helper'),
+    ).toBe('paused')
+
+    wire.deliver(
+      'pane.connection',
+      observation({
+        connectionEpoch: 2,
+        helper,
+        transport: { state: 'stalled', stateMs: 31000, plainShells: 1 },
+        observedAt: '2026-11-14T00:00:04Z',
+      }),
+    )
+    expect(line()).toContain('No answer for')
+    expect(line()).not.toContain('The connection is paused')
+  })
+
+  it('says nothing about the helper while the dial is still running', () => {
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        helper: { state: 'starting', action: 'none' },
+        transport: { state: 'opening', stage: 'tcp', stateMs: 1200 },
+        observedAt: '2026-11-14T00:00:03Z',
+      }),
+    )
+    expect(line()).toContain('Connecting ·')
+    expect(line()).not.toContain('Preparing the nocx helper')
+    expect(
+      target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-helper'),
+    ).toBe('starting')
+  })
+
   it('says nothing about a serving helper', () => {
     mount()
     wire.deliver(

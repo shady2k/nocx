@@ -842,10 +842,21 @@ test('a cut pauses the axis, and the return opens the repository again with no p
     const seen = await page.evaluate(
       () => (window as unknown as { __axis: Array<Record<string, string | null>> }).__axis,
     )
+    // THE PAUSE IS THE AXIS'S TO SAY, AND THE HEAD DOES NOT SAY IT TWICE
+    // (ALX-3211). The head names the transport — `Waiting for the server`,
+    // `No answer for` — and the axis's `paused` is that same fact in other
+    // words; gluing them together had the head say both "waiting" and "there
+    // is no connection" in one line. The head keeps `data-helper` (asserted
+    // above, it returns to `serving`), and the sentence lives on the panels
+    // that act on it.
     expect(
-      seen.some((r) => r.head === 'paused' && String(r.headText).includes(PAUSED_SENTENCE)),
-      `head never showed the pause: ${JSON.stringify(seen.slice(-20))}`,
-    ).toBe(true)
+      seen.filter(
+        (r) =>
+          String(r.headText).includes(PAUSED_SENTENCE) &&
+          /Waiting for the server|No answer for|Connecting/.test(String(r.headText)),
+      ),
+      `the head glued the axis's pause to the transport's own sentence: ${JSON.stringify(seen.slice(-20))}`,
+    ).toEqual([])
     expect(
       seen.some((r) => r.git === 'paused' && String(r.gitText).includes(PAUSED_SENTENCE)),
       `Git never showed the pause: ${JSON.stringify(seen.slice(-20))}`,

@@ -1,0 +1,24 @@
+build: nocx builds on Go 1.27 (nocx-2itsb)
+
+The panel's component is signed with ML-DSA-65 from the standard library
+(owner's decision of 2026-12-08, ALX-3202), and crypto/mldsa exists only from
+Go 1.27: measured, Go 1.26.5's crypto/ directory has ed25519 and mlkem and no
+mldsa, and a module declaring `go 1.26` refuses the package with "requires
+go1.27 or later". So the toolchain moves before the component's signature can.
+
+go.mod states the language version and the toolchain, and every GitHub job now
+reads them from the file it builds (go-version-file) instead of carrying its own
+copy of the number: a pin repeated in twelve places is twelve answers to one
+question, and the bump itself is the measurement — the number was in
+ci.yml, nightly.yml, release-build.yml, the update-proof action and four
+Dockerfiles.
+
+WHAT THIS DOES NOT SETTLE, and why the pull request is a draft: the pinned
+golangci-lint v1.64.8 cannot read Go 1.27's export data ("cannot decode
+sync/atomic: export data version 5 is greater than maximum supported version
+2"), so the lint step needs a golangci-lint that understands 1.27 — the v2 line
+— together with the .golangci.yml migration that brings. That is the next
+commit here, not a different task: until it lands CI's lint job is red and the
+tree is not mergeable.
+
+Co-Authored-By: Claude <noreply@anthropic.com>

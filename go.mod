@@ -1,8 +1,8 @@
 module github.com/shady2k/nocx
 
-go 1.26
+go 1.27.0
 
-toolchain go1.26.5
+toolchain go1.27.4
 
 require (
 	// TEMPORARY: pin upstream PR #215 (9246436fffe85773950f49dcc73de333da5212e6).

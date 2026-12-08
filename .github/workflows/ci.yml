@@ -216,7 +216,7 @@ jobs:
       # packages that can carry a fact, so no native archives are needed here.
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version-file: go.mod
           cache: true
       # THE UPDATE PROOF'S RULES, on every pull request. They need no display,
       # no session bus and no AppImage, and this is where a reworded product
@@ -267,7 +267,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version-file: go.mod
           cache: true
 
       # THE ARCHIVES ARE ONE PIN FOR THE WHOLE RUN (nocx-atpw5.1.44). Every job
@@ -639,7 +639,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version-file: go.mod
           cache: true
 
       # THE ARCHIVES ARE ONE PIN FOR THE WHOLE RUN (nocx-atpw5.1.44). Every job
@@ -898,7 +898,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version-file: go.mod
           cache: true
 
       # THE ARCHIVES ARE ONE PIN FOR THE WHOLE RUN (nocx-atpw5.1.44). Every job

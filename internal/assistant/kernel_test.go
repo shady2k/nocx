@@ -94,7 +94,7 @@ func TestEffectKernel_RefusalIsAnAnswerForAnyCaller(t *testing.T) {
 // file is the same violation as writing adk into the kernel itself.
 func TestEffectKernel_NoFileDeclaringItImportsTheFramework(t *testing.T) {
 	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, ".", nil, parser.ParseComments)
+	pkgs, err := parser.ParseDir(fset, ".", nil, parser.ParseComments) //nolint:staticcheck // ParseDir reads every file in the directory regardless of build tags, which is exactly the ban this test enforces: an import only a tagged build would reach is still an import this package may not have
 	if err != nil {
 		t.Fatalf("parse package: %v", err)
 	}
@@ -221,7 +221,7 @@ func TestTheKernelAndThePolicyReturnOneVerdictForOneResource(t *testing.T) {
 			if !reflect.DeepEqual(command, declared) {
 				t.Fatalf("one resource, two verdicts: `cat %s` gave %+v and the declared path gave %+v", path, command, declared)
 			}
-		})
+		}) //nolint:staticcheck // ParseDir reads every file in the directory regardless of build tags, which is exactly the ban this test enforces: an import that only a tagged build would reach is still an import this package may not have.
 	}
 }
 

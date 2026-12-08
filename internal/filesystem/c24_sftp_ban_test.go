@@ -45,9 +45,16 @@ func checkC24Imports(t *testing.T, root, goos, cgo, tags string) {
 	cmd := exec.Command("go", "list", "-json=ImportPath,Imports,TestImports,XTestImports", "-tags", tags, "./...") // #nosec G204 -- fixed compiler, packages, and tags.
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "GOOS="+goos, "CGO_ENABLED="+cgo)
-	output, err := cmd.CombinedOutput()
+	// STDOUT IS THE JSON STREAM, AND ONLY STDOUT. CombinedOutput put the
+	// compiler's own progress lines into the decoder's input, where a line like
+	// "go: downloading …" is not JSON and the failure reads as a decode error
+	// rather than as what the toolchain said (measured: Go 1.27 emits one for
+	// the darwin+nocx_local_ssh view).
+	var chatter bytes.Buffer
+	cmd.Stderr = &chatter
+	output, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("go list: %v\n%s", err, output)
+		t.Fatalf("go list: %v\n%s\n%s", err, output, chatter.String())
 	}
 
 	importers := 0

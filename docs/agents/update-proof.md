@@ -117,8 +117,10 @@ job's uploaded evidence artifact; keep the printed command statuses with the
 result.
 A failed evidence upload is not, by itself, a failed assertion: read the run
 step's own result, and `proof-results/linux.json` when the file survived the
-box. Only a driver that never started — a nonzero exit that names no assertion —
-means no test ran.
+box. A step that failed with no evidence left is **unconfirmed**, which is not
+the same as a run that never happened: the harness writes that file in its
+`finally`, so a write that fails on a directory's permissions exits nonzero
+after every check has already passed.
 
 ## What establishes a pass
 

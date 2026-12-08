@@ -63,14 +63,3 @@ func (c *ComponentInstall) Install(ctx context.Context) (string, error) {
 	}()
 	return c.Installer.Install(ctx)
 }
-
-// Installing reports whether an install is running. It exists for the second
-// request's own sentence, not for a poll loop.
-func (c *ComponentInstall) Installing() bool {
-	if c == nil {
-		return false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.inFlight
-}

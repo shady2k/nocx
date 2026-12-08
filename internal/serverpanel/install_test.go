@@ -40,9 +40,6 @@ func TestComponentInstallIsOneAtATime(t *testing.T) {
 	if _, err := install.Install(context.Background()); !errors.Is(err, update.ErrInstallInProgress) {
 		t.Fatalf("a concurrent install answered %v, want ErrInstallInProgress", err)
 	}
-	if !install.Installing() {
-		t.Fatal("the running install is not reported as running")
-	}
 
 	close(blocking.release)
 	if err := <-done; err != nil {

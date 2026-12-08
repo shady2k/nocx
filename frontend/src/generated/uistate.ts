@@ -10,7 +10,7 @@
  */
 
 /**
- * The result of BOTH uistate.get and uistate.set: the RENDERER'S HALF of the UI-state document (ADR-0048) — what the app must remember without being asked, as opposed to what a user deliberately chose, which is the settings registry. One file rather than two because it is one shape, and the rule is that a result shape is declared once; uistate.set answers with the state as the backend now holds it, which is not always what was sent (the sidebar width is clamped on the way in), and echoing the stored value back is what lets the renderer notice. Window geometry is absent from THIS pair in both directions (ADR-0048 §7, superseded by ADR-0098): the window half crosses on its own methods instead — uistate.window.get and the uistate.window.observe notification — relayed by the renderer between the shell that owns the window and the coordinator that owns this document. Every field is present and every field has a working default, because an absent document is an ordinary state and never an error a user sees. The rail's server group (nocx-zs789) is here too: which modules the person pinned out, hid or left in the Server list, in draw order. It is UI state and not a setting for the same reason the width is — it is this window's arrangement rather than a portable decision — and it is stored by module id, not by catalogue index, so a module a later build removes is repaired by the renderer rather than silently shifting every other row.
+ * The result of BOTH uistate.get and uistate.set: the RENDERER'S HALF of the UI-state document (ADR-0048) — what the app must remember without being asked, as opposed to what a user deliberately chose, which is the settings registry. One file rather than two because it is one shape, and the rule is that a result shape is declared once; uistate.set answers with the state as the backend now holds it, which is not always what was sent (the sidebar width is clamped on the way in), and echoing the stored value back is what lets the renderer notice. Window geometry is absent from THIS pair in both directions (ADR-0048 §7, superseded by ADR-0098): the window half crosses on its own methods instead — uistate.window.get and the uistate.window.observe notification — relayed by the renderer between the shell that owns the window and the coordinator that owns this document. Every field is present and every field has a working default, because an absent document is an ordinary state and never an error a user sees. The rail's top zone (nocx-y5jx1) is here too: which elements of the right rail the person hid, in draw order. It is UI state and not a setting for the same reason the width is — it is this window's arrangement rather than a portable decision — and it is stored by element id, not by catalogue index, so an element a later build removes is repaired by the renderer rather than silently shifting every other row.
  */
 export interface UIState {
   sidebar: Sidebar
@@ -30,24 +30,24 @@ export interface Sidebar {
   width: number
 }
 /**
- * The right rail's server group: module ids in ARRAY ORDER, each with its placement. Order IS the order — there is no second rank field. No modules means the untouched default, where every module of the catalogue sits in the Server list; the catalogue itself is the renderer's, so this document never claims which ids exist.
+ * The right rail's TOP ZONE, one customisable list (nocx-y5jx1): element ids in ARRAY ORDER, each with its visibility. The ids cover every element the zone draws — the built-in side panels and the server modules alike — and order IS the order; there is no second rank field. No items means the untouched default, where every element of the catalogue is visible in catalogue order; the catalogue itself is the renderer's, so this document never claims which ids exist. The bottom zone is NOT here: its actions are a fixed floor (API, customize, Settings, and the conditional update indicator), and an arrangement that could hide them would have no way back.
  */
 export interface Rail {
   /**
    * @maxItems 64
    */
-  modules: RailModule[]
+  items: RailItem[]
 }
 /**
- * One module's placement. The three values are a closed set and not two booleans: 'pinned and hidden' is a state nothing can mean, so the shape forbids it.
+ * One element of the top zone. `visible: false` is the whole of what hiding means — a hidden element is undrawn, and the customization dialog or the rail's context menu is the way back. Order is the shared list's, so a hidden element keeps its place for the day it is shown again.
  */
-export interface RailModule {
+export interface RailItem {
   /**
-   * The module's stable id (`services`). Opaque to the backend: an id the running build does not register is kept, because another build may.
+   * The element's stable id (`services`, `files`). Opaque to the backend: an id the running build does not register is kept, because another build may.
    */
   id: string
   /**
-   * `rail` is its own button on the rail, `menu` is listed inside the Server popover only, `hidden` is in neither place.
+   * Whether the element is drawn on the rail.
    */
-  placement: 'rail' | 'menu' | 'hidden'
+  visible: boolean
 }

@@ -18,6 +18,14 @@ export interface PageHeaderProps {
    * being deleted.
    */
   titleHidden?: boolean
+  /**
+   * One quiet line of context UNDER the title — what the page is about, when
+   * the title alone does not say: the host a host-bound tab speaks for, the
+   * profile a settings section edits. A slot, not a prop per fact, because
+   * what the line carries is the surface's business and the kit's is only
+   * where it sits and how it reads (nocx-y5jx1).
+   */
+  meta?: JSX.Element
 }
 
 export function PageHeader(props: PageHeaderProps) {
@@ -26,6 +34,9 @@ export function PageHeader(props: PageHeaderProps) {
       <h1 classList={{ 'ui-visually-hidden': props.titleHidden }}>{props.title}</h1>
       <Show when={props.description}>
         <p>{props.description}</p>
+      </Show>
+      <Show when={props.meta}>
+        <div class="ui-page__header-meta">{props.meta}</div>
       </Show>
       <Show when={props.actions}>
         <div class="ui-page__header-actions">{props.actions}</div>

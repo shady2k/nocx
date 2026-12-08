@@ -19,6 +19,10 @@ import (
 	"github.com/shady2k/nocx/internal/waittest"
 )
 
+// boolPtr is the wire's `visible`: a pointer so absence and null stay
+// distinguishable from false (see uiStateRailItem).
+func boolPtr(v bool) *bool { return &v }
+
 func TestUIStateGet_DTOConformsToContract(t *testing.T) {
 	schema := loadSchema(t, "uistate.schema.json")
 
@@ -26,14 +30,14 @@ func TestUIStateGet_DTOConformsToContract(t *testing.T) {
 		"a fresh profile": {
 			Sidebar:   uiStateSidebar{Width: uistate.DefaultSidebarWidth},
 			ActiveTab: "",
-			Rail:      uiStateRail{Modules: []uiStateRailModule{}},
+			Rail:      uiStateRail{Items: []uiStateRailItem{}},
 		},
 		"a used profile": {
 			Sidebar:   uiStateSidebar{Width: 320},
 			ActiveTab: "pane-7",
-			Rail: uiStateRail{Modules: []uiStateRailModule{
-				{ID: "services", Placement: string(uistate.RailOnRail)},
-				{ID: "logs", Placement: string(uistate.RailHidden)},
+			Rail: uiStateRail{Items: []uiStateRailItem{
+				{ID: "services", Visible: boolPtr(false)},
+				{ID: "files", Visible: boolPtr(true)},
 			}},
 		},
 	}
@@ -53,7 +57,7 @@ func TestUIStateSet_DTOConformsToContract(t *testing.T) {
 	raw, err := json.Marshal(uiStateLayout{
 		Sidebar:   uiStateSidebar{Width: 206},
 		ActiveTab: "pane-1",
-		Rail:      uiStateRail{Modules: []uiStateRailModule{{ID: "services", Placement: "rail"}}},
+		Rail:      uiStateRail{Items: []uiStateRailItem{{ID: "services", Visible: boolPtr(true)}}},
 	})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -95,12 +99,38 @@ func TestUIStateSet_OverTheWireConformsToContract(t *testing.T) {
 	resp := snippetCall(t, connectWS(t, ws), "uistate.set", map[string]any{
 		"sidebar":   map[string]any{"width": 320},
 		"activeTab": "pane-3",
-		"rail":      map[string]any{"modules": []any{}},
+		"rail":      map[string]any{"items": []any{}},
 	}, 1)
 	if resp.Error != nil {
 		t.Fatalf("unexpected error: %+v", resp.Error)
 	}
 	validateJSON(t, schema, resp.Result, "uistate.set result")
+}
+
+// The wire refuses a rail item that does not say whether it is drawn, and one
+// that says it with null. The schema requires a boolean; a decoder that took
+// Go's zero value turned both into "hidden" and wrote an arrangement nobody
+// asked for — a durable write invented by a request that was invalid.
+func TestUIStateSetRefusesARailItemWithoutAVisibility(t *testing.T) {
+	ws, _, stop := newUIStateWSServer(t)
+	defer stop()
+	conn := connectWS(t, ws)
+
+	for name, item := range map[string]map[string]any{
+		"absent": {"id": "files"},
+		"null":   {"id": "files", "visible": nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp := snippetCall(t, conn, "uistate.set", map[string]any{
+				"sidebar":   map[string]any{"width": 240},
+				"activeTab": "",
+				"rail":      map[string]any{"items": []any{item}},
+			}, 1)
+			if resp.Error == nil {
+				t.Fatalf("a rail item with %s visibility was accepted: %+v", name, resp.Result)
+			}
+		})
+	}
 }
 
 // The round trip a user performs: drag the panel, restart, find it where they
@@ -113,9 +143,9 @@ func TestUIStateSurvivesOverTheWire(t *testing.T) {
 	set := snippetCall(t, connectWS(t, ws), "uistate.set", map[string]any{
 		"sidebar":   map[string]any{"width": 320},
 		"activeTab": "pane-3",
-		"rail": map[string]any{"modules": []any{
-			map[string]any{"id": "services", "placement": "rail"},
-			map[string]any{"id": "logs", "placement": "hidden"},
+		"rail": map[string]any{"items": []any{
+			map[string]any{"id": "services", "visible": false},
+			map[string]any{"id": "files", "visible": true},
 		}},
 	}, 1)
 	if set.Error != nil {
@@ -132,10 +162,10 @@ func TestUIStateSurvivesOverTheWire(t *testing.T) {
 		} `json:"sidebar"`
 		ActiveTab string `json:"activeTab"`
 		Rail      struct {
-			Modules []struct {
-				ID        string `json:"id"`
-				Placement string `json:"placement"`
-			} `json:"modules"`
+			Items []struct {
+				ID      string `json:"id"`
+				Visible bool   `json:"visible"`
+			} `json:"items"`
 		} `json:"rail"`
 	}
 	if err := json.Unmarshal(got.Result, &layout); err != nil {
@@ -147,18 +177,21 @@ func TestUIStateSurvivesOverTheWire(t *testing.T) {
 	if layout.ActiveTab != "pane-3" {
 		t.Fatalf("activeTab = %q, want pane-3", layout.ActiveTab)
 	}
-	// The arrangement is a RESTART fact: order and placement are what the
+	// The arrangement is a RESTART fact: order and visibility are what the
 	// next window draws, so the round trip must carry both, not merely the
-	// set of ids (nocx-zs789).
-	want := []struct{ id, placement string }{
-		{"services", "rail"},
-		{"logs", "hidden"},
+	// set of ids (nocx-y5jx1).
+	want := []struct {
+		id      string
+		visible bool
+	}{
+		{"services", false},
+		{"files", true},
 	}
-	if len(layout.Rail.Modules) != len(want) {
-		t.Fatalf("rail came back as %+v, want %+v", layout.Rail.Modules, want)
+	if len(layout.Rail.Items) != len(want) {
+		t.Fatalf("rail came back as %+v, want %+v", layout.Rail.Items, want)
 	}
-	for i, m := range layout.Rail.Modules {
-		if m.ID != want[i].id || m.Placement != want[i].placement {
+	for i, m := range layout.Rail.Items {
+		if m.ID != want[i].id || m.Visible != want[i].visible {
 			t.Fatalf("rail[%d] = %+v, want %+v", i, m, want[i])
 		}
 	}
@@ -174,7 +207,7 @@ func TestUIStateSetAnswersWithTheStoredWidth(t *testing.T) {
 	resp := snippetCall(t, connectWS(t, ws), "uistate.set", map[string]any{
 		"sidebar":   map[string]any{"width": 99999},
 		"activeTab": "",
-		"rail":      map[string]any{"modules": []any{}},
+		"rail":      map[string]any{"items": []any{}},
 	}, 1)
 	if resp.Error != nil {
 		t.Fatalf("uistate.set: %+v", resp.Error)

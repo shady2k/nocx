@@ -8,6 +8,10 @@
  * because it is declared here and not because a surface remembered to add a
  * row (`nocx-zs789`).
  *
+ * The icon is `ActivityIcon` (Lucide `activity`), not `LayersIcon`:
+ * `Layers` belongs to the workspace chip, and two rail surfaces wearing one
+ * glyph is how a rail button becomes ambiguous (nocx-y5jx1).
+ *
  * WHY `Services` IS ALONE. `docs/milestones/v0-10.md` admits a module only
  * once its operations pass the same checks as everything else: `Logs` and
  * `Docker` are NOT announced as working until then. A catalogue row is a
@@ -23,7 +27,7 @@
 
 import type { Component } from 'solid-js'
 import { t } from '../i18n/locale-model'
-import { LayersIcon } from '../ui/icons'
+import { ActivityIcon } from '../ui/icons'
 
 export interface ServerModule {
   /** Stable id, the key the arrangement is stored under. Never the title: a
@@ -41,7 +45,7 @@ export const SERVER_MODULES: readonly ServerModule[] = [
     id: 'services',
     title: () => t('rail.server.module.services.title', 'Services'),
     summary: () => t('rail.server.module.services.summary', 'Services running on this host'),
-    icon: LayersIcon,
+    icon: ActivityIcon,
   },
 ]
 

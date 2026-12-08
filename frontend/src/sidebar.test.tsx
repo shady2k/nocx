@@ -854,18 +854,14 @@ describe('the activity bar reads as two zones without a rule between them', () =
     }
   })
 
-  it('and the server group is a peer of the views, never inside them', () => {
+  it('the top zone is one list from the arrangement, and the arranger is a peer of it', () => {
     const { bar, panel } = mount()
-    // The composition root's job is to hand over a COMPONENT; what it draws is
-    // the server group's business, so a plain stub is the whole fixture. What
-    // the bar owes is placement, and placement is what a screen reader reads:
-    // "Views" is one announced set, and a module launcher inside it would be
-    // announced as a side-panel view (nocx-zs789).
-    const ServerGroup: Component = () => (
-      <div class="activity-bar-server" role="group" aria-label="Server">
-        <button data-server-hub>Server</button>
-      </div>
-    )
+    // The composition root's job is to hand over the seam (nocx-y5jx1) and a
+    // fully-bound arranger; what they draw is their own business. What the
+    // bar owes is placement: the top zone draws the arrangement's visible
+    // ids — a module launcher beside the views in ONE list — and the
+    // arranger draws nothing inside the bar at all.
+    const Arranger: Component = () => <div data-rail-arranger />
     mountSidebar(
       bar,
       panel,
@@ -876,19 +872,52 @@ describe('the activity bar reads as two zones without a rule between them', () =
       undefined,
       undefined,
       undefined,
-      ServerGroup,
+      {
+        visibleIds: () => ['beta', 'module-x', 'alpha'],
+        extra: (id) =>
+          id === 'module-x' ? { title: () => 'Module X', icon: () => null } : undefined,
+        onOpenModule: () => {},
+        activeModuleId: () => 'module-x',
+        onContext: () => {},
+      },
+      Arranger,
     )
 
-    const views = bar.querySelector('[role="group"][aria-label="Views"]')
-    expect(views).not.toBeNull()
-    expect(views!.querySelectorAll('button')).toHaveLength(TWO_VIEWS.length)
-    expect(views!.querySelector('[data-server-hub]')).toBeNull()
+    const zone = bar.querySelector('[role="group"][aria-label="Rail"]')
+    expect(zone).not.toBeNull()
+    // The arrangement's order IS the draw order, module launcher included.
+    const drawn = [...zone!.querySelectorAll('[data-rail-item]')].map(
+      (el) => (el as HTMLElement).dataset.railItem,
+    )
+    expect(drawn).toEqual(['beta', 'module-x', 'alpha'])
+    // A launcher is not a view: it carries the module marker and no rail
+    // indicator of its own — the indicator belongs to the side panels.
+    expect(zone!.querySelector('[data-server-module="module-x"]')).not.toBeNull()
+    expect(
+      zone!.querySelector('[data-server-module="module-x"]')!.getAttribute('data-rail-indicator'),
+    ).toBeNull()
+    // …and the launcher of the module whose tab is IN FRONT is selected, the
+    // way its side-panel neighbours are: a click that opened a module must not
+    // leave the rail claiming nothing is open.
+    expect(
+      zone!.querySelector('[data-server-module="module-x"]')!.getAttribute('aria-selected'),
+    ).toBe('true')
+    // And the arranger sits in the same toolbar, so it is the bar's own
+    // component tree — while everything it opens is portalled out.
+    const arranger = bar.querySelector('[data-rail-arranger]')
+    expect(arranger).not.toBeNull()
+    expect(arranger!.closest('[role="toolbar"]')).toBe(bar.querySelector('[role="toolbar"]'))
+  })
 
-    // And still the same toolbar, so the roving tabindex walk reaches the
-    // server group's buttons with the arrow keys like any other rail control.
-    const server = bar.querySelector('[role="group"][aria-label="Server"]')
-    expect(server).not.toBeNull()
-    expect(server!.closest('[role="toolbar"]')).toBe(bar.querySelector('[role="toolbar"]'))
+  it('without an arrangement the registry order is the draw order', () => {
+    const { bar, panel } = mount()
+    mountSidebar(bar, panel, TWO_VIEWS, [SETTINGS_ACTION])
+
+    const zone = bar.querySelector('[role="group"][aria-label="Rail"]')
+    const drawn = [...zone!.querySelectorAll('[data-rail-item]')].map(
+      (el) => (el as HTMLElement).dataset.railItem,
+    )
+    expect(drawn).toEqual(TWO_VIEWS.map((v) => v.id))
   })
 
   it('and they are still two groups a screen reader can tell apart', () => {
@@ -896,7 +925,7 @@ describe('the activity bar reads as two zones without a rule between them', () =
     mountSidebar(bar, panel, TWO_VIEWS, [SETTINGS_ACTION])
 
     const groups = [...bar.querySelectorAll('[role="group"]')]
-    expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual(['Views', 'Actions'])
+    expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual(['Rail', 'Actions'])
     // The spacer is between them in document order — the separation is
     // structural, so it survives whatever the stylesheet does.
     const children = [...(bar.querySelector('.activity-bar')?.children ?? [])]

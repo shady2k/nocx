@@ -32,10 +32,10 @@ export type { UIState }
 export interface UIStatePatch {
   sidebar?: Partial<Sidebar>
   activeTab?: string
-  /** The right rail's server arrangement, sent WHOLE (nocx-zs789): a pin
-   *  changes one entry, and the surface has already resolved the list it
-   *  means against its catalogue, so a partial write here would let two
-   *  surfaces each own half of one arrangement. */
+  /** The right rail's top-zone arrangement, sent WHOLE (nocx-y5jx1): a hide
+   *  or a reorder changes one entry, and the surface has already resolved
+   *  the list it means against its catalogue, so a partial write here would
+   *  let two surfaces each own half of one arrangement. */
   rail?: Rail
 }
 
@@ -46,7 +46,7 @@ export interface UIStatePatch {
 const DEFAULT_UI_STATE: UIState = {
   sidebar: { width: 240 },
   activeTab: '',
-  rail: { modules: [] },
+  rail: { items: [] },
 }
 
 export class UIStateClient {

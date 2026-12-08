@@ -1,18 +1,59 @@
-.server-panel {
+/* Server panel — placement only (nocx-y5jx1).
+ *
+ * The surface is the kit's `Page`; everything about the header, the title
+ * and the states is the kit's. What is here is what a Page body cannot
+ * decide for itself: the iframe fills the bounded body, the centered state
+ * container centres its kit content, and the canvas shows through. No rule
+ * here touches a kit component. */
+
+.server-panel__body {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  background: var(--color-canvas);
 }
 
-.server-panel__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
+/* The running panel: the module's own document, edge to edge inside the
+   body. Nothing outside the iframe answers for what it draws. */
 .server-panel__frame {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   width: 100%;
   border: 0;
+}
+
+/* The centered states (not installed, helper, opening, error): the body's
+   spare space, one column, centred. The EmptyState/StatusCard inside are the
+   kit's; this only places them. */
+.server-panel__state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--space-6);
+}
+
+.server-panel__state .ui-status-card {
+  max-width: 32rem;
+}
+
+/* The header's meta line names the host; the glyph rides it. Kit sizing
+   applies (the header CSS owns the row), this only keeps one long machine
+   name on one line. */
+.server-panel__host {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.server-panel__host svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
 }

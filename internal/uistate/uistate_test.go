@@ -790,19 +790,22 @@ func (f *fakePlacer) position() [2]int {
 	return [2]int{f.x, f.y}
 }
 
-// ── The right rail's arrangement (nocx-zs789) ──────────────────────────
+// ── The right rail's top zone (nocx-y5jx1) ─────────────────────────────
 //
 // Three facts are ours here and each has a way to be wrong: an arrangement is
-// written whole (a pin is a change of one entry and must not lose the rest), an
-// absent arrangement is the DEFAULT and not a broken document, and an entry the
-// store cannot use is dropped alone rather than taking the document with it.
+// written whole (a hide is a change of one entry and must not lose the rest),
+// an absent arrangement is the DEFAULT and not a broken document, and an entry
+// the store cannot use is dropped alone rather than taking the document with
+// it. The v1 migration is the fourth: the only arrangement state it can carry
+// forward is a hidden element, and everything else repairs to the new
+// default.
 
 func TestTheRailArrangementSurvivesARestart(t *testing.T) {
 	dir := t.TempDir()
-	want := Rail{Modules: []RailModule{
-		{ID: "services", Placement: RailOnRail},
-		{ID: "logs", Placement: RailHidden},
-		{ID: "docker", Placement: RailInMenu},
+	want := Rail{Items: []RailItem{
+		{ID: "files", Visible: true},
+		{ID: "services", Visible: false},
+		{ID: "git", Visible: true},
 	}}
 
 	first := New(storage.NewDocumentStore(dir), quietLogger())
@@ -822,8 +825,8 @@ func TestTheRailArrangementSurvivesARestart(t *testing.T) {
 func TestAnAbsentRailIsTheDefaultArrangement(t *testing.T) {
 	// A document written before the rail existed has no `rail` member. That is
 	// an ordinary state (ADR-0048 §4), not an error: reading it must yield the
-	// empty arrangement, which the renderer draws as "every module in the
-	// Server list".
+	// empty arrangement, which the renderer draws as "every catalogue element
+	// visible, in catalogue order".
 	dir := t.TempDir()
 	store := storage.NewDocumentStore(dir)
 	doc, err := json.Marshal(Document{SchemaVersion: int(schemaVersion), Sidebar: Sidebar{Width: 260}})
@@ -838,41 +841,58 @@ func TestAnAbsentRailIsTheDefaultArrangement(t *testing.T) {
 	defer func() { _ = s.Close() }()
 
 	got := s.Layout().Rail
-	if got.Modules == nil {
+	if got.Items == nil {
 		t.Fatal("an absent rail read back as nil, want an empty arrangement the wire can carry as []")
 	}
-	if len(got.Modules) != 0 {
-		t.Fatalf("an absent rail read back as %+v, want no modules", got.Modules)
+	if len(got.Items) != 0 {
+		t.Fatalf("an absent rail read back as %+v, want no items", got.Items)
+	}
+}
+
+// A v1 document — the server group's three placements — migrates forward:
+// the only state it can carry is a HIDDEN element, and a person who hid
+// `services` must not find it drawn again because the shape changed.
+func TestTheVersionOneRailMigratesItsHiddenElement(t *testing.T) {
+	dir := t.TempDir()
+	store := storage.NewDocumentStore(dir)
+	doc := `{"schemaVersion":1,"sidebar":{"width":240},"activeTab":"","rail":{"modules":[{"id":"services","placement":"hidden"},{"id":"logs","placement":"rail"}]}}`
+	if err := store.Write(DocumentName, json.RawMessage(doc)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	s := New(store, quietLogger())
+	defer func() { _ = s.Close() }()
+
+	got := s.Layout().Rail
+	want := Rail{Items: []RailItem{{ID: "services", Visible: false}}}
+	if !EqualRail(got, want) {
+		t.Fatalf("migrated rail is %+v, want %+v (the hide survives, nothing else is frozen)", got, want)
 	}
 }
 
 func TestSanitiseRailDropsUnusableEntriesAlone(t *testing.T) {
-	tooMany := make([]RailModule, 0, MaxRailModules+4)
-	for i := 0; i < MaxRailModules+4; i++ {
-		tooMany = append(tooMany, RailModule{ID: fmt.Sprintf("module-%d", i), Placement: RailInMenu})
+	tooMany := make([]RailItem, 0, MaxRailItems+4)
+	for i := 0; i < MaxRailItems+4; i++ {
+		tooMany = append(tooMany, RailItem{ID: fmt.Sprintf("item-%d", i), Visible: true})
 	}
 	cases := map[string]struct {
 		in   Rail
 		want Rail
 	}{
 		"an empty id": {
-			Rail{Modules: []RailModule{{ID: "", Placement: RailOnRail}}},
-			Rail{Modules: []RailModule{}},
-		},
-		"a placement outside the set": {
-			Rail{Modules: []RailModule{{ID: "logs", Placement: "pinned"}}},
-			Rail{Modules: []RailModule{}},
+			Rail{Items: []RailItem{{ID: "", Visible: true}}},
+			Rail{Items: []RailItem{}},
 		},
 		"a duplicate id keeps the first": {
-			Rail{Modules: []RailModule{
-				{ID: "services", Placement: RailHidden},
-				{ID: "services", Placement: RailOnRail},
+			Rail{Items: []RailItem{
+				{ID: "services", Visible: false},
+				{ID: "services", Visible: true},
 			}},
-			Rail{Modules: []RailModule{{ID: "services", Placement: RailHidden}}},
+			Rail{Items: []RailItem{{ID: "services", Visible: false}}},
 		},
 		"the bound is enforced, the prefix kept": {
-			Rail{Modules: tooMany},
-			Rail{Modules: tooMany[:MaxRailModules]},
+			Rail{Items: tooMany},
+			Rail{Items: tooMany[:MaxRailItems]},
 		},
 	}
 	for name, c := range cases {
@@ -881,7 +901,7 @@ func TestSanitiseRailDropsUnusableEntriesAlone(t *testing.T) {
 			if !EqualRail(got, c.want) {
 				t.Fatalf("sanitised to %+v, want %+v", got, c.want)
 			}
-			if got.Modules == nil {
+			if got.Items == nil {
 				t.Fatal("sanitised to nil, want an empty slice the wire carries as []")
 			}
 		})
@@ -889,8 +909,8 @@ func TestSanitiseRailDropsUnusableEntriesAlone(t *testing.T) {
 }
 
 func TestEqualRailIsOrderSensitive(t *testing.T) {
-	a := Rail{Modules: []RailModule{{ID: "services", Placement: RailOnRail}, {ID: "logs", Placement: RailHidden}}}
-	b := Rail{Modules: []RailModule{{ID: "logs", Placement: RailHidden}, {ID: "services", Placement: RailOnRail}}}
+	a := Rail{Items: []RailItem{{ID: "services", Visible: true}, {ID: "files", Visible: false}}}
+	b := Rail{Items: []RailItem{{ID: "files", Visible: false}, {ID: "services", Visible: true}}}
 	if EqualRail(a, b) {
 		t.Fatal("two arrangements in different orders compared equal, so a reorder would never be written")
 	}

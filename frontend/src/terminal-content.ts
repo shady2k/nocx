@@ -13302,15 +13302,15 @@ export class TerminalContent extends BasePaneContent {
 
   /** The rows this entry currently holds, whether it is a live record or a
    *  restored element. This is the one place the two lives meet for paging. */
-  private _storedRowsOf(entryId: string): StoredBlockRows | undefined {
-    return (
-      this.scrollback?.blockManager.blockForAttempt(entryId)?.storedRows ??
-      this._restoredRows.get(entryId)
-    )
+  private _storedRowsOf(
+    entryId: string,
+    live = this.scrollback?.blockManager.blockForAttempt(entryId),
+  ): StoredBlockRows | undefined {
+    return live?.storedRows ?? this._restoredRows.get(entryId)
   }
 
   /** The mounted element for an entry, live or restored. */
-  private _blockElement(entryId: string): HTMLElement | null {
+  private _blockElement(entryId: string, knownLive?: BlockRecord | null): HTMLElement | null {
     const sb = this.scrollback
     if (!sb) return null
     const indexed = this._blockIndex.get(entryId)
@@ -13318,7 +13318,7 @@ export class TerminalContent extends BasePaneContent {
       if (indexed.element.isConnected) return indexed.element
       this._blockIndex.delete(entryId)
     }
-    const live = sb.blockManager.blockForAttempt(entryId)
+    const live = knownLive === undefined ? sb.blockManager.blockForAttempt(entryId) : knownLive
     if (live) {
       this._blockIndex.set(entryId, { element: live.el, record: live })
       return live.el
@@ -13633,18 +13633,22 @@ export class TerminalContent extends BasePaneContent {
     if (!sb || this._disposed) return
     const area = sb.scrollbackArea
     const areaRect = area.getBoundingClientRect()
-    const ids = new Set<string>(this._restoredRows.keys())
-    for (const entryId of this._blockIndex.keys()) ids.add(entryId)
+    // Keep the record, not just its id: looking each one up again scans the
+    // entire live transcript for every restored entry and every later block.
+    const entries = new Map<string, BlockRecord | null>()
+    for (const entryId of this._restoredRows.keys()) entries.set(entryId, null)
+    for (const entryId of this._blockIndex.keys()) entries.set(entryId, null)
     for (const block of sb.blockManager.blocks) {
-      if (block.attemptId) ids.add(block.attemptId)
+      if (block.attemptId) entries.set(block.attemptId, block)
     }
-    for (const entryId of ids) {
-      const rows = this._storedRowsOf(entryId)
+    for (const [entryId, live] of entries) {
+      const rows = this._storedRowsOf(entryId, live)
       if (rows === undefined || rows.rowCount === undefined) continue
       const retained = retainedOutputRanges(rows)
-      const missing = missingRowRanges(retained, loadedRowRanges(rows.lines))
+      const loaded = loadedRowRanges(rows.lines)
+      const missing = missingRowRanges(retained, loaded)
       if (missing.length === 0) continue
-      const el = this._blockElement(entryId)
+      const el = this._blockElement(entryId, live)
       if (!el) continue
       const rect = el.getBoundingClientRect()
       // One viewport of lookahead: a block the person is about to scroll to
@@ -13660,7 +13664,7 @@ export class TerminalContent extends BasePaneContent {
       const pitch = Number.isFinite(stated) && stated > 0 ? stated : 18
       const first = retained[0]?.from ?? rows.firstRow ?? 0
       const last = (retained[retained.length - 1]?.to ?? first + 1) - 1
-      const outRect = output?.getBoundingClientRect() ?? el.getBoundingClientRect()
+      const outRect = output?.getBoundingClientRect() ?? rect
       const topOffset = Math.max(0, Math.floor((areaRect.top - outRect.top) / pitch))
       const bottomOffset = Math.max(0, Math.floor((areaRect.bottom - outRect.top) / pitch))
       // ONE MAPPING between visual position and stream index, the one the
@@ -13668,7 +13672,6 @@ export class TerminalContent extends BasePaneContent {
       // row of the tail, not to its visual offset (ADR-ywzcpbqe).
       const topRow = streamRowAtVisualOffset(rows, topOffset)
       const bottomRow = streamRowAtVisualOffset(rows, bottomOffset)
-      const loaded = loadedRowRanges(rows.lines)
       const visibleMissing = missing.find((range) => range.to > topRow && range.from <= bottomRow)
       const target = Math.max(first, Math.min(last, topRow))
       if (

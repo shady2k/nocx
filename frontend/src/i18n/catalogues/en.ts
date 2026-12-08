@@ -2130,7 +2130,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'rail.server.dialog.allHiddenHint':
     'The Server list will say so and offer this dialog back — hiding everything never locks you out.',
   'serverPanel.terminal': 'Terminal',
-  'serverPanel.unavailable': 'Applet not installed',
+  'serverPanel.unavailable': 'davish not installed',
+  'serverPanel.toolMissing': 'Service manager unavailable on this host',
+  'serverPanel.openFailed': 'Could not open the server panel',
   'rail.server.module.services.title': 'Services',
   'rail.server.module.services.summary': 'Services running on this host',
   'kit.collision.title': 'File already exists',

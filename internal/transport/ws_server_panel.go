@@ -170,7 +170,13 @@ func (h serverPanelHandlers) handleBootstrap(ctx context.Context, w *wsConn, req
 		_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInfo{Sandbox: serverpanel.Sandbox, Reason: refuse}))
 		return
 	}
-	url, reason, err := h.source.Bootstrap(ctx, serverpanel.Request{
+	// The frame continues after this RPC has answered and ends when its
+	// owning window disconnects.
+	frameCtx, ok := connectionContext(ctx)
+	if !ok {
+		frameCtx = ctx
+	}
+	url, reason, err := h.source.Bootstrap(frameCtx, serverpanel.Request{
 		SessionID:    params.SessionID,
 		Module:       params.Module,
 		Host:         host,

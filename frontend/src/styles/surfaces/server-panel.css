@@ -9,3 +9,10 @@
   align-items: center;
   justify-content: space-between;
 }
+
+.server-panel__frame {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+}

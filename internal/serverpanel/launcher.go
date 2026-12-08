@@ -359,10 +359,10 @@ func (l *Launcher) start(ctx context.Context, frameID string, req Request) (*fra
 	}()
 
 	argv := []string{l.cfg.Binary, "panel", "--host", req.Host, "--module", req.Module, "--origin", l.cfg.Origin}
-	env := append(os.Environ(),
-		"DAVISH_PANEL_SOCKET="+socketPath,
-		"DAVISH_PANEL_TOKEN="+token,
-	)
+	env := []string{
+		"DAVISH_PANEL_SOCKET=" + socketPath,
+		"DAVISH_PANEL_TOKEN=" + token,
+	}
 	proc, err := l.spawn(frameCtx, argv, env)
 	if err != nil {
 		cancel()

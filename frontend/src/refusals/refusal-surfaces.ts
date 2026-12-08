@@ -463,6 +463,18 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
         'the ports panel keeps the last forward records and reads again on the next visible tick',
     },
   },
+  // ── server panel
+  {
+    methods: ['serverpanel.bootstrap'],
+    origin: 'person',
+    report: {
+      kind: 'own-state',
+      where:
+        'server panel tab: the StatusCard says the panel could not be opened, and the tab keeps its Terminal button',
+      retry: 'open the module again from the rail — a tab asks for its own bootstrap',
+    },
+    note: 'The tab asks once, when a person opens the module. A refusal it cannot answer becomes the same card as a reason the panel has nothing to show; an empty frame would read as “there are no services”.',
+  },
   // ── dialog
   {
     methods: ['dialog.openFile', 'dialog.openDirectory', 'dialog.openFileForUpload'],

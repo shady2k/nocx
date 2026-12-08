@@ -10,12 +10,15 @@ package transport
 // of handing out a URL that opens on nothing.
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/serverpanel"
+	"github.com/shady2k/nocx/internal/waittest"
 )
 
 func TestServerpanelBootstrap_DTOConformsToContract(t *testing.T) {
@@ -126,6 +129,73 @@ func TestServerpanelBootstrapSchema_RefusesNeitherAndBoth(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The frame's context is the connection's, and the answer is not where it ends.
+//
+// A panel is not a request: the child it starts keeps talking to the host long
+// after `serverpanel.bootstrap` answered, and the ONE thing that may end it is
+// the window's socket going away. A source handed the request's own context
+// would look right in every green test — the answer arrives, the URL is framed —
+// and would kill the frame on the next keystroke of unrelated work; a source
+// handed a context nobody cancels would leave a child process running for the
+// life of the app. Both ends are asserted here, through the real dispatcher: the
+// context is alive when the answer lands, and it is over once the socket is.
+func TestServerpanelBootstrap_FrameContextLivesWithTheConnection(t *testing.T) {
+	source := &recordingPanelSource{}
+	_, logger := logtest.New(t)
+	ws := NewWSServer(logger, newRegWithStub(logger), WithServerPanelSource(source))
+	ctx := t.Context()
+	if err := ws.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = ws.Stop(context.Background()) }()
+
+	conn := connectWS(t, ws)
+	// A real pane of this very connection: the panel resolves its helper lane
+	// through that pane record, which is the ownership rule ports.* already uses.
+	const pane = "0190d3a0-1c2b-7def-8abc-0123456789ab"
+	sessionID := openPortsPane(t, conn, pane)
+
+	resp := snippetCall(t, conn, "serverpanel.bootstrap", map[string]any{"sessionId": sessionID, "module": "services"}, 2)
+	if resp.Error != nil {
+		t.Fatalf("serverpanel.bootstrap refused: %+v", resp.Error)
+	}
+	frameCtx := source.frameContext()
+	if frameCtx == nil {
+		t.Fatalf("the answer came back without the frame's source ever being asked")
+	}
+	if err := frameCtx.Err(); err != nil {
+		t.Fatalf("the frame's context was already over while the panel was still open: %v", err)
+	}
+
+	_ = conn.Close()
+	waittest.WaitFor(t, "the frame's context to end with the socket that asked for it", func() bool {
+		return frameCtx.Err() != nil
+	})
+}
+
+// recordingPanelSource stands in for the launcher and keeps the one fact the
+// launcher cannot be asked afterwards: the context it was handed.
+//
+// It answers a URL rather than a reason because the refusal path never reaches
+// the bootstrap call — the point of this stand is the call itself.
+type recordingPanelSource struct {
+	mu  sync.Mutex
+	ctx context.Context
+}
+
+func (s *recordingPanelSource) Bootstrap(ctx context.Context, _ serverpanel.Request) (string, string, error) {
+	s.mu.Lock()
+	s.ctx = ctx
+	s.mu.Unlock()
+	return "http://127.0.0.1:52341/" + strings.Repeat("a", 64) + "/", "", nil
+}
+
+func (s *recordingPanelSource) frameContext() context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ctx
 }
 
 func newServerPanelWSServer(t *testing.T) (*WSServer, func()) {

@@ -160,6 +160,7 @@ import { createNotesView } from './notes/notes-view'
 import { ServerRail } from './server/server-rail'
 import { ServerPanelContent, SURFACE_SERVER_PANEL, serverPanelKey } from './server/server-panel'
 import { serverModuleById } from './server/modules'
+import type { ServerpanelBootstrap } from './generated/serverpanel.bootstrap'
 import type { RailModule } from './generated/uistate'
 import { registerNotesSurface, openNote, createAndOpenNote } from './notes'
 import { isNoteChord } from './notes/chord'
@@ -1747,8 +1748,17 @@ function main(): void {
             const moduleTitle = serverModuleById(moduleId)?.title() ?? moduleId
             const ordinal = target.ordinal > 0 ? ` (${target.ordinal})` : ''
             tm.openPane(
-              new ServerPanelContent(target.sessionId, target.host, target.machine, moduleId, () =>
-                tm.returnToSession(target.sessionId),
+              new ServerPanelContent(
+                target.sessionId,
+                target.host,
+                target.machine,
+                moduleId,
+                () => tm.returnToSession(target.sessionId),
+                () =>
+                  dispatcher.call<ServerpanelBootstrap>('serverpanel.bootstrap', {
+                    sessionId: target.sessionId,
+                    module: moduleId,
+                  }),
               ),
               {
                 surfaceType: SURFACE_SERVER_PANEL,

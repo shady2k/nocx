@@ -156,9 +156,10 @@ func TestTheLauncherStartsOneChildPerFrame(t *testing.T) {
 		t.Fatalf("argv = %v, want the contract's own arguments %v", argv, want)
 	}
 
-	env := strings.Join(sp.envs[0], "\n")
-	if !strings.Contains(env, "DAVISH_PANEL_SOCKET=") || !strings.Contains(env, "DAVISH_PANEL_TOKEN=") {
-		t.Fatalf("the child's environment carries no socket or token: %v", sp.envs[0])
+	env := sp.envs[0]
+	if len(env) != 2 || !strings.HasPrefix(env[0], "DAVISH_PANEL_SOCKET=") ||
+		!strings.HasPrefix(env[1], "DAVISH_PANEL_TOKEN=") {
+		t.Fatal("the child must receive only its bridge socket and token")
 	}
 }
 

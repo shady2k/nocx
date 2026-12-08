@@ -14,12 +14,17 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 
 	"github.com/shady2k/nocx/internal/discovery"
 	"github.com/shady2k/nocx/internal/farhelper"
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/serverpanel"
+	"github.com/shady2k/nocx/internal/storage"
+	"github.com/shady2k/nocx/internal/update"
 )
 
 // panelBridgeFactory answers with a bridge for ONE helper connection. The
@@ -113,10 +118,11 @@ func bridgeAnswer(res proto.ServicesListResult) (serverpanel.BridgeAnswer, error
 // panelConfig is the launcher's configuration for this build: where davish is,
 // what to pass it, and the factory above.
 //
-// THE BINARY IS FOUND, NOT ASSUMED. An explicit NOCX_DAVISH_BIN wins (that is
-// how a developer points a dev build at a checkout); otherwise PATH is searched.
-// Nothing is installed by nocx, so "not there" is an ordinary state and the
-// panel says `davish not installed` rather than framing nothing.
+// THE EXECUTABLE IS ASKED FOR AT EVERY LAUNCH, not captured here
+// (serverpanel.Locator owns the order: NOCX_DAVISH_BIN, the verified cache on
+// disk, PATH). A path read once at startup would keep saying "not installed"
+// after a download finished, and would keep launching a copy that was
+// tampered with afterwards.
 func panelConfig(far *farhelper.Registry, local *localHelperOpener) serverpanel.Config {
 	factory := panelBridgeFactory{far: far}
 	if local != nil {
@@ -126,22 +132,74 @@ func panelConfig(far *farhelper.Registry, local *localHelperOpener) serverpanel.
 		}
 	}
 	return serverpanel.Config{
-		Binary:    davishBinary(),
-		Origin:    davishLaunchOrigin(),
-		BridgeFor: factory.For,
+		Executable: panelExecutable(),
+		Origin:     davishLaunchOrigin(),
+		BridgeFor:  factory.For,
 	}
 }
 
-func davishBinary() string {
-	binary := os.Getenv("NOCX_DAVISH_BIN")
-	if binary == "" {
-		binary = "davish"
+// panelExecutable is the one place the panel's executable is resolved.
+func panelExecutable() serverpanel.Executable {
+	locator := serverpanel.Locator{
+		Env:      serverpanel.CleanEnvValue(os.Getenv("NOCX_DAVISH_BIN")),
+		Cache:    panelComponentCache(),
+		LookPath: exec.LookPath,
 	}
-	found, err := exec.LookPath(binary)
+	return locator.Executable
+}
+
+// panelComponentCache builds the verified cache this build launches from, or
+// nil when this build has NO delivery channel.
+//
+// THE KEYRING DECIDES. An empty component keyring means the owner has not yet
+// chosen who signs the component (ALX-3202); a cache built without keys would
+// refuse everything it is asked to verify, which is a different sentence from
+// "there is nothing to download". So no keys, no cache: the panel uses a copy
+// from the environment or PATH exactly as it did before this iteration, and
+// offers nothing it cannot check.
+func panelComponentCache() serverpanel.ComponentSource {
+	dir := resolvePanelComponentDir()
+	if dir == "" {
+		return nil
+	}
+	keys, err := update.ComponentKeyring()
 	if err != nil {
+		log.From(context.Background()).Warn("server panel: the component keyring does not decode", "error", err.Error())
+		return nil
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	cache := update.ComponentCache{
+		Dir:      dir,
+		Keys:     keys,
+		Protocol: serverpanel.ComponentProtocol,
+		Artifact: update.ComponentID(runtime.GOOS, runtime.GOARCH),
+	}
+	// Debris of a killed download belongs to a process that is gone: this is the
+	// only moment it can be told apart from an install running now.
+	if err := cache.Sweep(); err != nil {
+		log.From(context.Background()).Warn("server panel: the component cache was not swept", "error", err.Error())
+	}
+	return cache
+}
+
+// resolvePanelComponentDir is where verified component versions live, inside
+// the profile THIS build owns (storage.AppDirName is chosen by the build tag),
+// or "" when the profile cannot be resolved.
+//
+// Data rather than cache: the component is downloaded once, must open offline,
+// and re-downloading it because a cache cleaner ran would be a feature that
+// works until somebody cleans a cache. It is resolved per composition root, not
+// at package load: every test isolates its own profile, and a value captured
+// before the first test ran would be a directory nobody owns.
+func resolvePanelComponentDir() string {
+	paths, err := storage.NewAppPaths()
+	if err != nil {
+		log.From(context.Background()).Warn("server panel: the profile directory was not resolved", "error", err.Error())
 		return ""
 	}
-	return found
+	return filepath.Join(paths.DataDir(), "panel")
 }
 
 // davishLaunchOrigin is the parent page's origin, which the child puts in its

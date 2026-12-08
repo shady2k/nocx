@@ -2133,6 +2133,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
     'The Server list will say so and offer this dialog back — hiding everything never locks you out.',
   'serverPanel.terminal': 'Terminal',
   'serverPanel.unavailable': 'davish not installed',
+  'serverPanel.refused': 'The panel component did not pass its integrity check. Download it again.',
   'serverPanel.toolMissing': 'Service manager unavailable on this host',
   'serverPanel.openFailed': 'Could not open the server panel',
   'rail.server.module.services.title': 'Services',

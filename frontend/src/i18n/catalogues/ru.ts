@@ -2460,6 +2460,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'Список «Сервер» скажет об этом и предложит вернуться сюда — скрыть всё не значит запереть себя.',
   'serverPanel.terminal': 'Терминал',
   'serverPanel.unavailable': 'davish не установлен',
+  'serverPanel.refused': 'Компонент панели не прошёл проверку целостности. Скачайте его заново.',
   'serverPanel.toolMissing': 'Менеджер служб на этом хосте недоступен',
   'serverPanel.openFailed': 'Не удалось открыть панель сервера',
   'rail.server.module.services.title': 'Службы',

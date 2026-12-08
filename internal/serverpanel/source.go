@@ -30,6 +30,11 @@ const (
 	// ReasonToolMissing: the helper answered and the host's service manager was
 	// not found there.
 	ReasonToolMissing = "tool missing"
+	// ReasonComponentRefused: this machine HAS the component and its copy no
+	// longer passes the checks it passed when it was activated. That is a
+	// different sentence from "not installed", because the answer is a download
+	// that replaces a copy which is already there.
+	ReasonComponentRefused = "davish failed verification"
 )
 
 // Sandbox is the attribute the frame element carries. The measurement behind it
@@ -78,8 +83,14 @@ func (s *Source) Bootstrap(ctx context.Context, req Request) (url string, reason
 // connection): "this machine has no davish" is the more actionable of the two
 // answers, and it is a fact about the build, not about the session.
 func (s *Source) UnavailableReason() string {
-	if s == nil || s.launcher == nil || s.launcher.cfg.Binary == "" {
+	if s == nil || s.launcher == nil {
 		return ReasonDavishNotInstalled
+	}
+	// The reason a frame cannot start at all, asked the same way a launch asks
+	// it: a component installed since the window opened is not a "no davish"
+	// machine any more.
+	if path, reason := s.launcher.executable(); path == "" {
+		return reason
 	}
 	return ""
 }

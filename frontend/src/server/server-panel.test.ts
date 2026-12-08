@@ -73,6 +73,10 @@ describe('server panel frame', () => {
 
   it.each([
     ['davish not installed', 'davish not installed'],
+    [
+      'davish failed verification',
+      'The panel component did not pass its integrity check. Download it again.',
+    ],
     ['helper required', 'The nocx helper is unavailable for this connection.'],
     ['tool missing', 'Service manager unavailable on this host'],
   ])('says what is missing when the answer is %s', async (reason, sentence) => {

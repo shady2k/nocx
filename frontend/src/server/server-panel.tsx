@@ -37,6 +37,11 @@ export class ServerPanelContent extends SolidPaneContent {
         switch (result()?.reason) {
           case 'davish not installed':
             return t('serverPanel.unavailable', 'davish not installed')
+          case 'davish failed verification':
+            return t(
+              'serverPanel.refused',
+              'The panel component did not pass its integrity check. Download it again.',
+            )
           case 'helper required':
             return t('helper.connection', 'The nocx helper is unavailable for this connection.')
           case 'tool missing':

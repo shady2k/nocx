@@ -6,7 +6,7 @@ this run's nightly. --channel stable proves the previous stable AppImage
 updates to the stable release this run promoted. The assertions are the same
 on both channels: verify the signed bytes, swap them, and report healthy.
 
-Run ONLY through nocx-sky-test --e2e, under dbus-run-session and xvfb-run.
+Run ONLY in a Nomad box or a Linux container, under dbus-run-session and xvfb-run.
 Requires distro python3-pyatspi. No app build, fake bridge or fixture updater.
 """
 
@@ -654,7 +654,7 @@ def require_promoted(args, candidate):
 def run(args, evidence):
     require(sys.platform == "linux", "this is the Linux proof")
     require(os.environ.get("DISPLAY") and os.environ.get("DBUS_SESSION_BUS_ADDRESS"),
-            "run under dbus-run-session and xvfb-run on the e2e pod")
+            "run under dbus-run-session and xvfb-run in a box or a Linux container")
     previous = verify_manifest(args.previous_manifest, args.previous_signature, args.verifier)
     candidate = verify_manifest(args.candidate_manifest, args.candidate_signature, args.verifier)
     lower = verify_manifest(args.lower_manifest, args.lower_signature, args.verifier)

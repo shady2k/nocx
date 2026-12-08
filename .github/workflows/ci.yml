@@ -317,7 +317,7 @@ jobs:
           echo "gofumpt: all files formatted"
 
       - name: Install golangci-lint
-        run: go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
       # THE DARWIN FILES, AND ONLY THE FILES THIS PLATFORM ADDS (nocx-ouru5.1.13).
       # The whole-tree pass that stood here — every package, 278 s of a
       # 31-minute job spent re-checking what a Linux runner checks as well,
@@ -1038,7 +1038,7 @@ jobs:
       # analysis cannot depend on whether a keyring is running.
       - name: Install golangci-lint
         if: matrix.keyring == 'no-secret-service'
-        run: go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
       - name: Lint
         if: matrix.keyring == 'no-secret-service'
         run: golangci-lint run --build-tags=gtk3 ./...

@@ -1,41 +1,38 @@
+version: "2"
 run:
-  # A bound on a HUNG linter, not on a slow machine (nocx-7nf4o). It was 5m,
-  # and 5m decided runs rather than bounding them: the same tree linted in
-  # 4m22s on one macOS runner and was killed at the limit on another ninety
-  # minutes later, its true time unknown and above 6m23s. ci-mac carries no
-  # timeout-minutes of its own, so this is the only bound on that step —
-  # which is why it stays, and why it is now far enough above every healthy
-  # measurement that only a hang can reach it.
-  timeout: 20m
   modules-download-mode: readonly
-
 linters:
+  enable:
+    - gosec
+    - misspell
+    - unconvert
+  settings:
+    errcheck:
+      check-type-assertions: true
+      check-blank: false
+    govet:
+      disable:
+        - fieldalignment
+      enable-all: true
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+formatters:
   enable:
     - gofmt
     - goimports
-    - govet
-    - errcheck
-    - staticcheck
-    - ineffassign
-    - typecheck
-    - unconvert
-    - unused
-    - misspell
-    - gosec
-    - gosimple
-
-linters-settings:
-  gofmt:
-    simplify: true
-  govet:
-    enable-all: true
-    disable:
-      - fieldalignment
-  errcheck:
-    check-type-assertions: true
-    check-blank: false
-
-issues:
-  exclude-use-default: false
-  max-issues-per-linter: 0
-  max-same-issues: 0
+  settings:
+    gofmt:
+      simplify: true
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$

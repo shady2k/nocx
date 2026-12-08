@@ -1,0 +1,14 @@
+build: the lint gate moves to golangci-lint v2 with the Go 1.27 bump (nocx-2itsb)
+
+v1.64.8 cannot type-check Go 1.27 modules at all ("cannot decode sync/atomic:
+export data version 5 is greater than maximum supported version 2"), so the
+pinned linter had to move with the toolchain rather than after it. The config is
+the one `golangci-lint migrate` produced, not a hand-written v2 schema: the
+migration is mechanical and reviewable, and hand-editing it would be a second
+answer to what the old file said.
+
+Three error strings in internal/update lost a full stop and a second sentence
+beginning with a capital: v2 runs staticcheck's ST rules by default, and those
+sentences are error text. Nobody quotes them — checked before changing them.
+
+Co-Authored-By: Claude <noreply@anthropic.com>

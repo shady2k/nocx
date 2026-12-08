@@ -16,10 +16,11 @@ verification, unchanged payload digests, refusal cases, GitHub boundary error
 handling and publication ordering. It does **not** publish a release or access
 signing/tap secrets. Do not push another PR revision merely to iterate a run.
 
-The local equivalent must run on the test pod:
+The local equivalent is the same command in a Nomad box (`box`) or any Linux
+container with Node — GitHub CI runs it too, as **Release**'s first step:
 
 ```sh
-nocx-sky-test "$PWD" 'node --test --test-reporter=tap scripts/release/promotion*.test.mjs'
+node --test --test-reporter=tap scripts/release/promotion*.test.mjs
 ```
 
 ## Promote

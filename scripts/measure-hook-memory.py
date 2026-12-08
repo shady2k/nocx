@@ -68,7 +68,7 @@ def heavy_neighbours(root_pid):
         if not pid.isdigit() or int(pid) == root_pid:
             continue
         line = _cmdline(pid)
-        if 'measure-hook-memory' in line or 'nocx-sky-test' in line:
+        if 'measure-hook-memory' in line:
             continue
         if any(k in line for k in HEAVY) and ('node_modules' in line or 'worktrees/nocx' in line):
             out.append(line[:120])

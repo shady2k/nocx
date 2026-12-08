@@ -26,9 +26,10 @@ Supply these downloaded, unmodified release assets as file paths:
   error, not an update timeout.
 - A published lower-version stable manifest and signature. These are real signed
   downgrade probes, not a new manifest signed by a test key.
-- `cmd/manifest-sign`, built from the checkout through the pod. Its verify mode
-  uses the compiled production keyring. The shipped previous AppImage independently
-  verifies every update check with its own compiled keyring.
+- `cmd/manifest-sign`, built from the checkout on the same box that runs the
+  proof. Its verify mode uses the compiled production keyring. The shipped
+  previous AppImage independently verifies every update check with its own
+  compiled keyring.
 
 Both nightlies must stamp plain next-stable versions, name different immutable
 `v<version>-nightly.<build>` tags (the older `nightly-YYYYMMDD-RUNID` copies are
@@ -51,26 +52,26 @@ the nightly they came from.
 
 ## Run through the allowed test route
 
-All commands below belong **inside** `nocx-sky-test --e2e`. Do not run them on the
-shared host or through local Docker. Keep the default pod size. The e2e image has
-Xvfb; the real desktop driver also needs distro Python's AT-SPI bindings. Install
-`python3-pyatspi` and `at-spi2-core` in that pod if the recipe does not carry them.
+Run these commands **inside a Nomad box (`box`)** or on GitHub's Linux runner.
+Never on this repository's shared host, and not through local Docker: the real
+desktop driver needs a display, D-Bus and distro Python's AT-SPI bindings
+(`python3-pyatspi`, `at-spi2-core`), which the e2e image does not carry.
 Use `/usr/bin/python3`, not an unrelated Python virtual environment. The
-disposable runner in the job described below is the one other place these
-commands run.
+disposable runners in the jobs described below are where they run without a
+box.
 
 Publication readiness can be queried separately. It prints `result: blocked`
 with `no nightly published yet` (exit 2), distinct from a failed update assertion
 (exit 1). This is never an acceptance pass:
 
 ```sh
-flock /tmp/nocx-sky.lock -c 'nocx-sky-test --e2e "$PWD" /usr/bin/python3 scripts/update-proof/prove-linux.py --publication-status'
+/usr/bin/python3 scripts/update-proof/prove-linux.py --publication-status
 ```
 
 First run the harness's unit checks (not product acceptance):
 
 ```sh
-flock /tmp/nocx-sky.lock -c 'nocx-sky-test --e2e "$PWD" /usr/bin/python3 -m unittest discover -s scripts/update-proof -p "test_*.py" -v'
+/usr/bin/python3 -m unittest discover -s scripts/update-proof -p "test_*.py" -v
 ```
 
 The same suite runs in `ci-pipeline` on every pull request, because it needs no
@@ -79,13 +80,13 @@ the proof finds the replacement warning by a fragment of
 `internal/coordinator/launcher.go`'s message, and a test there refuses a fragment
 the launcher no longer contains (nocx-vh2hr.1.34).
 
-Prepare the verifier on the pod:
+Prepare the verifier on the box:
 
 ```sh
 go build -o /tmp/nocx-manifest-sign ./cmd/manifest-sign
 ```
 
-Then, in the same pod command, with input files staged under `proof-inputs/`:
+Then, in the same box, with input files staged under `proof-inputs/`:
 
 ```sh
 dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/update-proof/prove-linux.py \
@@ -103,14 +104,15 @@ dbus-run-session -- xvfb-run -a /usr/bin/python3 scripts/update-proof/prove-linu
 
 The work directory and AppImage path must not already exist. The harness creates
 its own HOME and all XDG directories there. It will never overwrite an existing
-app or use the developer's profile. Fetch `proof-results/` through
-`nocx-sky-test --fetch`; keep the printed command statuses with the result.
+app or use the developer's profile. Read `proof-results/` on the box, or take the
+job's uploaded evidence artifact; keep the printed command statuses with the
+result.
 A failed upload without `NOCX_RUN_EXIT` means no test ran, not a failed assertion.
 
 ## What establishes a pass
 
 1. The previous downloaded AppImage's digest and size match its signed manifest.
-   Its runtime launches that file with `APPIMAGE_EXTRACT_AND_RUN=1` for pods
+   Its runtime launches that file with `APPIMAGE_EXTRACT_AND_RUN=1` for a box
    without FUSE. **`$APPIMAGE` is the install target and the file hashed after
    restart, never the extracted binary or mount.** The extracted candidate is
    only an identity reference, never a writable substitute for the installation.

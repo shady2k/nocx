@@ -1,4 +1,4 @@
-// Manual real-Go proof. Run through nocx-sky-test, never on the shared VM.
+// Manual real-Go proof. Run in a Nomad box or a Linux container, never on the shared VM.
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

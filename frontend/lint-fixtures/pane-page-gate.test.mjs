@@ -25,7 +25,13 @@ describe('the mandatory UI Kit lint pass', () => {
     'fails its fixtures when %s is disabled',
     { timeout: 120_000 },
     (rule) => {
-      expect(checkPageGate({ disabledRule: rule }).join('\n')).toContain('missing: ' + rule + ':')
+      const problems = checkPageGate({ disabledRule: rule }).join('\n')
+      expect(problems).toContain('missing: ' + rule + ':')
+      if (rule === 'nocx/pane-page-root') {
+        expect(problems).toContain(
+          'pane-render-content-outside-seam.tsx: contract violated — missing: nocx/pane-page-root:renderContentOutsideSeam',
+        )
+      }
     },
   )
 })

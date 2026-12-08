@@ -482,6 +482,8 @@ const PAGE_ROOT_MESSAGES = {
   hostMutation:
     'renderContent must give the host to Solid render without modifying or handing off its DOM{{at}}',
   mountOutsideSeam: 'a pane must mount its Solid root through SolidPaneContent.renderContent{{at}}',
+  renderContentOutsideSeam:
+    'renderContent outside SolidPaneContent must not mount a Solid root{{at}}',
   noRenderRoot:
     "renderContent() of a SolidPaneContent subclass must render through render from solid-js/web (a same-named local function is not the surface's root), so the pane-page contract can be checked{{at}}",
   noRenderContent:
@@ -574,10 +576,26 @@ export const panePageRules = {
           if (call)
             context.report({ node, messageId: 'mountOutsideSeam', data: { at: atOf(call) } })
         }
-        if (!extendsClass(checker, declaration, isSolidPaneContentSymbol)) return
+        const method = methodOf(checker, declaration, 'renderContent')
+        if (!extendsClass(checker, declaration, isSolidPaneContentSymbol)) {
+          // A mount can delegate the host to renderContent without calling Solid directly.
+          const call =
+            method &&
+            findIn(
+              method.body,
+              (child) =>
+                ts.isCallExpression(child) && isSolidExport(checker, child.expression, 'render'),
+            )
+          if (call)
+            context.report({
+              node,
+              messageId: 'renderContentOutsideSeam',
+              data: { at: atOf(call) },
+            })
+          return
+        }
         if (isSolidPaneContentSymbol(classType(checker, declaration).getSymbol())) return
 
-        const method = methodOf(checker, declaration, 'renderContent')
         if (!method) {
           if (!declaration.modifiers?.some((m) => m.kind === ts.SyntaxKind.AbstractKeyword)) {
             context.report({ node, messageId: 'noRenderContent' })

@@ -315,5 +315,27 @@
   {
     "file": "ok-rail-slot.tsx",
     "expect": []
+  },
+  {
+    "file": "pane-render-content-outside-seam.tsx",
+    "expect": [
+      {
+        "rule": "nocx/pane-page-root",
+        "messageId": "renderContentOutsideSeam"
+      }
+    ]
+  },
+  {
+    "file": "pane-standalone-render-content.tsx",
+    "expect": [
+      {
+        "rule": "nocx/pane-page-root",
+        "messageId": "renderContentOutsideSeam"
+      }
+    ]
+  },
+  {
+    "file": "ok-render-content-seam.tsx",
+    "expect": []
   }
 ]

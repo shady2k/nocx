@@ -3131,6 +3131,84 @@ describe('the recovery action chip in editor chrome (nocx-atyf.2)', () => {
   })
 })
 
+// A pane that is being re-established and holds no frame for its binding
+// (ALX-3211). The owner's morning-after screenshot: a head saying
+// `Waiting for the server · attempt 4` over a pane that was entirely black.
+// Whatever emptied the frame, the pane said nothing at all — and "the program
+// printed nothing" is exactly what an empty grid says. These assert what a
+// person sees through the DOM the pane actually builds.
+describe('a pane being reconnected with no frame to draw (ALX-3211)', () => {
+  const WAITING = '.nocx-pane-waiting'
+
+  it('states the reconnection instead of leaving the pane black', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'db.example.com' } },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      // Bound, but no frame of this binding has landed — the restored tab's
+      // own state — and the backend reports the transport being re-established.
+      expect(sessionOf(content).sessionId).not.toBe('')
+      publishConnection(client, content, {
+        transport: { state: 'reconnecting', attempt: 4, stateMs: 2000 },
+      })
+
+      const card = tab.pane.querySelector(WAITING)
+      expect(card).not.toBeNull()
+      expect(card?.textContent).toContain('Reconnecting')
+      expect(card?.textContent).toContain('db.example.com')
+      // It STANDS IN FOR the grid rather than sharing the pane with an empty
+      // one: the black rectangle is what the card replaced.
+      expect(scrollbackFor(content).scrollbackLayout.style.display).toBe('none')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('gives the pane back the moment its first frame lands', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'db.example.com' } },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishConnection(client, content, {
+        transport: { state: 'reconnecting', attempt: 4, stateMs: 2000 },
+      })
+      expect(tab.pane.querySelector(WAITING)).not.toBeNull()
+
+      sessionOf(content).fireScreenFrame(screenFrame(1, ['$ ']))
+      await vi.waitFor(() => expect(tab.pane.querySelector(WAITING)).toBeNull())
+      expect(scrollbackFor(content).scrollbackLayout.style.display).toBe('')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('says nothing while the transport is healthy and no frame has arrived', async () => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'ssh:test:1', host: 'db.example.com' } },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      // A first open's own card (nocx-q9od5) owns this wait, not this one: a
+      // healthy transport says the shell is coming, not that it is returning.
+      publishConnection(client, content)
+      expect(tab.pane.querySelector(WAITING)).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+})
+
 // The pane's waiting state for the `starting` interval (nocx-ui8q6.1):
 // ADR-0024 decision 8's "worst of both" — a raw, half-bootstrapped prompt a
 // keystroke could land on before the shell has proved itself either way.
@@ -3138,7 +3216,7 @@ describe('the recovery action chip in editor chrome (nocx-atyf.2)', () => {
 // the send seam a keystroke reaches or does not, and the DOM a person would
 // see — never the implementation's own bookkeeping.
 describe('the pane while shell integration is starting (nocx-ui8q6.1)', () => {
-  const WAITING = '.nocx-integration-waiting'
+  const WAITING = '.nocx-pane-waiting'
 
   it('shows the waiting state and no terminal grid while the axis is starting', async () => {
     const client = makeClient()

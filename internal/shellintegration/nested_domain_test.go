@@ -1160,7 +1160,7 @@ func TestZshNestedSudoKeepsTheParentStderr(t *testing.T) {
 func probeParentDescriptors(t *testing.T, s *channelShell, k *nestedKernel, phase string) map[int]string {
 	t.Helper()
 	start := len(s.output())
-	probe := "for __f in 0 1 2; do printf 'PB%s:' $((__f+1)); tty <&$__f; done; " +
+	probe := "for __f in 0 1 2; do printf 'PB%s:<' $((__f+1)); tty <&$__f; printf '>'; done; " +
 		"printf 'PBERR-%s\\n' $((7*6)) >&2; printf 'PBDONE-%s\\n' $((9-2))" + "\n"
 	if _, err := s.ptmx.Write([]byte(probe)); err != nil {
 		t.Fatalf("%s: write the descriptor probe: %v", phase, err)
@@ -1188,21 +1188,32 @@ func probeParentDescriptors(t *testing.T, s *channelShell, k *nestedKernel, phas
 	return targets
 }
 
-// descriptorTarget reads the value the probe printed after label, on the one
-// pane line that carries it.
+// descriptorTarget reads the explicitly delimited value even when the pane
+// joins adjacent output lines.
 func descriptorTarget(region, label string) string {
-	for _, line := range strings.Split(region, "\n") {
-		i := strings.Index(line, label+":")
-		if i < 0 {
-			continue
-		}
-		rest := line[i+len(label)+1:]
-		if j := strings.IndexAny(rest, "\r\x1b"); j >= 0 {
-			rest = rest[:j]
-		}
-		return strings.TrimSpace(rest)
+	prefix := label + ":<"
+	i := strings.Index(region, prefix)
+	if i < 0 {
+		return ""
 	}
-	return ""
+	rest := region[i+len(prefix):]
+	j := strings.IndexByte(rest, '>')
+	if j < 0 {
+		return ""
+	}
+	return strings.TrimSpace(rest[:j])
+}
+
+func TestDescriptorTargetWithJoinedPaneLines(t *testing.T) {
+	output := "PB1:</dev/pts/2>PB2:</dev/pts/2>PB3:</dev/null>PBERR-42"
+	for label, want := range map[string]string{"PB1": "/dev/pts/2", "PB2": "/dev/pts/2", "PB3": "/dev/null", "PB4": ""} {
+		if got := descriptorTarget(output, label); got != want {
+			t.Errorf("%s: got %q, want %q", label, got, want)
+		}
+	}
+	if got := descriptorTarget("PB1:</dev/pts/2", "PB1"); got != "" {
+		t.Errorf("unterminated value: got %q, want empty", got)
+	}
 }
 
 // TestZshNestedSudoWithoutPreserveFDSRunsConventionally is the zsh half of

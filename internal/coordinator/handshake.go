@@ -308,7 +308,9 @@ import "context"
 // panel (ABI 45, and 46 answers with the command's own unparsed text), and
 // binds serverpanel.bootstrap to the session and module it frames rather than
 // to a pane id.
-const ProtocolVersion = 83
+// Version 84 preserves the parent shell's stderr across nested sudo launches
+// by changing the embedded bash and zsh integration scripts.
+const ProtocolVersion = 84
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

@@ -36,6 +36,7 @@ package serverpanel
 
 import (
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -83,8 +84,8 @@ type ComponentSource interface {
 // and Cache may be nil, but Env "" with both nil answers "not installed".
 type Locator struct {
 	// Env is the value of NOCX_DAVISH_BIN, empty when unset. A relative value
-	// is searched through LookPath like the bare name it is; an absolute one is
-	// taken as it stands.
+	// is searched through LookPath like the bare name it is; an absolute one
+	// must name an existing file.
 	Env string
 	// Cache is the verified component cache (update.ComponentCache in
 	// production). Nil means this build has no delivery channel configured, and
@@ -109,13 +110,17 @@ func (l Locator) Executable() (string, string) {
 	return "", ReasonDavishNotInstalled
 }
 
-// devBinary is the explicit override, resolved exactly as the old lookup did:
-// an absolute path is used as given, a bare name is searched.
+// devBinary resolves the explicit override: an existing absolute path is
+// used as given, and a bare name is searched.
 func (l Locator) devBinary() string {
 	if l.Env == "" {
 		return ""
 	}
 	if filepath.IsAbs(l.Env) {
+		info, err := os.Stat(l.Env)
+		if err != nil || info.IsDir() {
+			return ""
+		}
 		return l.Env
 	}
 	path, err := l.lookPath(l.Env)

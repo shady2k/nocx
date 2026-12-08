@@ -2,6 +2,7 @@ package serverpanel_test
 
 import (
 	"errors"
+	"os"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/serverpanel"
@@ -35,6 +36,10 @@ func fakePath(t *testing.T, name, path string) func(string) (string, error) {
 // another order fails one of them.
 func TestLocatorAnswersInOneOrder(t *testing.T) {
 	t.Parallel()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	tests := []struct {
 		name     string
@@ -45,11 +50,11 @@ func TestLocatorAnswersInOneOrder(t *testing.T) {
 		{
 			name: "the developer override wins over the cache and PATH",
 			locator: serverpanel.Locator{
-				Env:      "/opt/dev/davish",
+				Env:      binary,
 				Cache:    fakeCache{path: "/cache/1.0.0/davish"},
 				LookPath: fakePath(t, "davish", "/usr/bin/davish"),
 			},
-			wantPath: "/opt/dev/davish",
+			wantPath: binary,
 		},
 		{
 			name: "a bare override name is searched like any other",

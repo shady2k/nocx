@@ -1,0 +1,315 @@
+package update
+
+import (
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+// The component cache: every verified copy of the panel's fork, one directory
+// per version, and the rules that decide which of them may run.
+//
+// # The four states a cache directory can be in
+//
+//   - `staging-<random>/` — a download being written. Never launched, never
+//     read by anybody but the installer that made it, and removed if the
+//     install does not reach the rename. It is the only mutable thing here.
+//   - `<version>/` — an activated copy: manifest, signature and binary, all
+//     three verified before the directory was renamed into place.
+//   - `rejected-<unixnano>/` — a copy that was activated once and failed the
+//     check on a later launch (tampered bytes, a manifest that no longer
+//     verifies, a symlink where the binary was). Kept for the log and swept
+//     after a day; never launched again.
+//   - the cache root's lock file, which makes "activate" and "resolve" of one
+//     version a single decision between processes, not only within one.
+//
+// # Why activation is a rename
+//
+// The verified copy must appear whole or not at all: a reader that lists the
+// cache mid-download must not find a version directory that is missing its
+// manifest. os.Rename of a directory within one filesystem is atomic, so the
+// invariant is not "the manifest is written before the rename" (a moment) but
+// "no version directory is visible before it has been verified, and none is
+// visible after it has been renamed except a whole one" (a span).
+type ComponentCache struct {
+	// Dir is the cache root, owned by the application's data directory.
+	Dir string
+	// Keys is the pinned keyring a component manifest must verify against.
+	Keys []ed25519.PublicKey
+	// Protocol is the bridge identity this build serves.
+	Protocol string
+	// Artifact names the platform and format this build can run.
+	Artifact ArtifactID
+	// Now is the clock the sweep reads. Nil means time.Now.
+	Now func() time.Time
+}
+
+const (
+	stagingPrefix  = "staging-"
+	rejectedPrefix = "rejected-"
+	// rejectedRetention is how long a refused copy is kept. Long enough for a
+	// person to ask why the panel stopped working and for a log to name it;
+	// short enough that a broken disk does not grow a pile of 20 MB copies.
+	rejectedRetention = 24 * time.Hour
+)
+
+// componentVersion is what a directory name may be. It is the manifest's
+// version, and it is validated because it becomes a path: a version of ".." or
+// "1/2" is a directory traversal wearing a version's clothes.
+var componentVersion = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._+-]*$`)
+
+// Stage creates the private directory a download is written into. The caller
+// fills it and then calls Activate; a caller that fails deletes it with
+// DiscardStage.
+func (c ComponentCache) Stage() (string, error) {
+	if err := c.ready(); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(c.Dir, stagingPrefix)
+}
+
+// DiscardStage removes a staging directory. A staging directory is never
+// launched, so removing it can cost only the bytes the download already had.
+func (c ComponentCache) DiscardStage(dir string) error {
+	if err := c.inRoot(dir, stagingPrefix); err != nil {
+		return err
+	}
+	return os.RemoveAll(dir)
+}
+
+// Activate verifies a staging directory and renames it into place as version.
+//
+// Nothing is verified twice: the same checks a launch performs (signature,
+// compatibility, hash) run here on the staged bytes, so an activated directory
+// is one that would have been launched a second ago.
+func (c ComponentCache) Activate(staging, version string) error {
+	if err := c.ready(); err != nil {
+		return err
+	}
+	if !componentVersion.MatchString(version) {
+		return fmt.Errorf("component version %q is not a directory name", version)
+	}
+	if err := c.inRoot(staging, stagingPrefix); err != nil {
+		return err
+	}
+	if err := c.verifyDir(staging); err != nil {
+		return err
+	}
+	unlock, err := c.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	target := filepath.Join(c.Dir, version)
+	if _, err := os.Lstat(target); err == nil {
+		// An activated version is immutable. A second install of the same
+		// version is the caller's stale plan, not a reason to replace bytes a
+		// running panel may already have been started from.
+		return fmt.Errorf("component version %s is already installed", version)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.Rename(staging, target)
+}
+
+// Resolve answers the path of a version's binary, verifying it first.
+//
+// EVERY LAUNCH, NOT ONCE. The copy on disk is data, and data can change between
+// two starts — the manifest, the binary, or the directory's kind. A failed
+// verification quarantines the copy (so nothing retries it in a loop) and
+// returns the reason, which the panel shows instead of a process that would
+// have run somebody else's bytes.
+func (c ComponentCache) Resolve(version string) (string, error) {
+	if !componentVersion.MatchString(version) {
+		return "", fmt.Errorf("component version %q is not a directory name", version)
+	}
+	if err := c.ready(); err != nil {
+		return "", err
+	}
+	unlock, err := c.lock()
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	dir := filepath.Join(c.Dir, version)
+	if err := c.verifyDir(dir); err != nil {
+		if _, statErr := os.Lstat(dir); statErr != nil {
+			return "", err
+		}
+		if _, qErr := c.quarantine(dir); qErr != nil {
+			return "", fmt.Errorf("%w (quarantine failed: %v)", err, qErr)
+		}
+		return "", err
+	}
+	return filepath.Join(dir, ComponentBinary), nil
+}
+
+// Sweep removes what a killed process and a refused copy left behind. It runs
+// when the cache is opened, not on a timer: the debris it removes is the debris
+// of a previous run, and a timer would remove a staging directory an install in
+// progress is still filling.
+func (c ComponentCache) Sweep() error {
+	entries, err := os.ReadDir(c.Dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	now := time.Now()
+	if c.Now != nil {
+		now = c.Now()
+	}
+	var firstErr error
+	for _, entry := range entries {
+		name := entry.Name()
+		path := filepath.Join(c.Dir, name)
+		switch {
+		case strings.HasPrefix(name, stagingPrefix):
+			// A staging directory only exists while an install holds it. One
+			// found at open time belongs to a process that is gone.
+			if rmErr := os.RemoveAll(path); rmErr != nil && firstErr == nil {
+				firstErr = rmErr
+			}
+		case strings.HasPrefix(name, rejectedPrefix):
+			fi, statErr := os.Lstat(path)
+			if statErr != nil {
+				continue
+			}
+			if now.Sub(fi.ModTime()) < rejectedRetention {
+				continue
+			}
+			if rmErr := os.RemoveAll(path); rmErr != nil && firstErr == nil {
+				firstErr = rmErr
+			}
+		}
+	}
+	return firstErr
+}
+
+// Versions lists the activated versions, newest semver first, for a caller that
+// wants to reuse a copy it already has when the manifest cannot be fetched.
+// Directory names that are not versions are ignored rather than reported: the
+// sweep and quarantine own the other names.
+func (c ComponentCache) Versions() []string {
+	entries, err := os.ReadDir(c.Dir)
+	if err != nil {
+		return nil
+	}
+	versions := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if componentVersion.MatchString(entry.Name()) {
+			versions = append(versions, entry.Name())
+		}
+	}
+	sort.Slice(versions, func(i, j int) bool { return versions[i] > versions[j] })
+	return versions
+}
+
+// ready makes the cache root exist and checks the configuration that would
+// otherwise produce a component verified against nothing.
+func (c ComponentCache) ready() error {
+	if c.Dir == "" {
+		return errors.New("component cache has no directory")
+	}
+	if len(c.Keys) == 0 {
+		return errors.New("component cache has no pinned key: nothing could be verified")
+	}
+	if c.Protocol == "" {
+		return errors.New("component cache declares no protocol: nothing could be compatible")
+	}
+	return os.MkdirAll(c.Dir, 0o700)
+}
+
+// inRoot refuses a path that is not a direct child of the cache root carrying
+// the required prefix. Both halves matter: the prefix says what the directory
+// is, and the parent says it is not somewhere else on the disk.
+func (c ComponentCache) inRoot(path, prefix string) error {
+	root, err := filepath.Abs(c.Dir)
+	if err != nil {
+		return err
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	if filepath.Dir(abs) != root {
+		return fmt.Errorf("%s is not directly inside the component cache", path)
+	}
+	if !strings.HasPrefix(filepath.Base(abs), prefix) {
+		return fmt.Errorf("%s is not a %s directory", path, prefix)
+	}
+	return nil
+}
+
+// verifyDir runs the launch-time checks over one version directory. The
+// directory itself must be a directory and not a symlink: a link here would let
+// the verified path resolve anywhere.
+func (c ComponentCache) verifyDir(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return componentFailure("read", fmt.Errorf("%s is not a directory", dir))
+	}
+	body, err := readRegularFile(filepath.Join(dir, ComponentManifest))
+	if err != nil {
+		return componentFailure("read", err)
+	}
+	sig, err := readRegularFile(filepath.Join(dir, ComponentSignature))
+	if err != nil {
+		return componentFailure("read", err)
+	}
+	return VerifyComponent(body, DecodeSignature(sig), c.Keys, c.Protocol, c.Artifact, filepath.Join(dir, ComponentBinary))
+}
+
+// quarantine moves a refused copy out of the way. It returns the new path so a
+// caller can name it in the log; the copy is kept for rejectedRetention.
+func (c ComponentCache) quarantine(dir string) (string, error) {
+	target := filepath.Join(c.Dir, fmt.Sprintf("%s%d", rejectedPrefix, time.Now().UnixNano()))
+	if err := os.Rename(dir, target); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+// lock serialises activate and resolve across processes with the same advisory
+// flock the updater already takes (lock.go), on a lock file beside the cache.
+// The alternative — trusting that one nocx is running — is wrong on the machine
+// where two windows of the app are two processes. The wait is bounded: a window
+// that cannot take the lock says so rather than hanging behind another one.
+func (c ComponentCache) lock() (func(), error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	l, err := acquireLock(ctx, c.Dir+".lock")
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = l.release() }, nil
+}
+
+// readRegularFile reads a small file that must not be a symlink.
+func readRegularFile(path string) ([]byte, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%s is a symlink", path)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	return os.ReadFile(path) //nolint:gosec // a verified cache entry
+}

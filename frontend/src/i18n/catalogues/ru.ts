@@ -2444,7 +2444,6 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'rail.server.saveFailed':
     'Не удалось сохранить раскладку панели — после перезапуска она не восстановится',
   'serverPanel.terminal': 'Терминал',
-  'serverPanel.notInstalled': 'Панельного рантайма на этом хосте нет',
   'serverPanel.incompatible': 'Несовместимая версия davish',
   'serverPanel.incompatibleHint': '{module}: нужна сборка davish, совместимая с этой версией nocx.',
   'serverPanel.toolMissing': '{module}: этот хост не читается',
@@ -2454,10 +2453,26 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.closeFailed': 'Не удалось подтвердить закрытие кадра панели',
   'serverPanel.retryClose': 'Повторить закрытие',
   'serverPanel.opening': 'Открываем: {module}…',
-  'serverPanel.installHint':
-    '{module}: на этом хосте нет панельного рантайма. Установку предлагает хелпер, а не эта вкладка.',
   'serverPanel.unavailableHint':
     'В этой вкладке ничего не сломано — панели нужен хелпер на хосте, прежде чем она откроется.',
+  'serverPanel.install.title': 'Установить компонент «Панель сервера»',
+  'serverPanel.install.desc':
+    '«Панель сервера» поставляется отдельным подписанным компонентом (GPL-3.0). Он скачивается один раз, проверяет подпись и SHA-256 и дальше работает офлайн из кэша. Ваши SSH-секреты остаются в nocx.',
+  'serverPanel.install.actions': 'Действия установки',
+  'serverPanel.install.action': 'Скачать и открыть',
+  'serverPanel.install.cancel': 'Отмена',
+  'serverPanel.install.installing': 'Установка компонента «Панель сервера»…',
+  'serverPanel.install.installingNote':
+    'Перед запуском загрузка проверяется по подписи компонента и его SHA-256.',
+  'serverPanel.install.retry': 'Повторить',
+  'serverPanel.action.closeTab': 'Закрыть вкладку',
+  'serverPanel.install.failedNote': 'Ничего не запущено, ваш терминал продолжает работать.',
+  'serverPanel.install.reason.noChannel': 'В этой сборке нет канала доставки компонента панели.',
+  'serverPanel.install.reason.running': 'Загрузка уже идёт. Дождитесь её окончания.',
+  'serverPanel.install.reason.unavailable':
+    'Не удалось скачать компонент. Проверьте соединение и повторите.',
+  'serverPanel.install.reason.refused':
+    'Скачанный компонент не прошёл проверку подписи, совместимости или SHA-256, поэтому ничего не запущено.',
   'rail.server.module.services.title': 'Службы',
   'rail.server.module.services.summary': 'Службы, запущенные на этом хосте',
   'kit.collision.title': 'Файл уже существует',

@@ -141,7 +141,7 @@ func TestWindowUpdaterOffersLaterNightlyThroughProductionWrapper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Keyring = []ed25519.PublicKey{ed25519.PublicKey(private[ed25519.SeedSize:])}
+	cfg.Keyring = []update.ManifestKey{{Algorithm: update.Ed25519, Bytes: ed25519.PublicKey(private[ed25519.SeedSize:])}}
 	fetch.BaseURL, fetch.NightlyBaseURL = srv.URL, srv.URL
 	fetch.SetChannel(update.ChannelNightly)
 	updater, _, err := newWindowUpdater("/tmp/nocx", t.TempDir(), cfg)

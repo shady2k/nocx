@@ -1615,6 +1615,16 @@ const CALL_OPERATIONS: Readonly<Record<string, CallOperationDeclaration>> = {
     maxMs: 1000,
     answerMs: null,
   },
+  'serverpanel.install': {
+    waiting: 'Downloading the server panel',
+    row: 'past-wait',
+    expired: 'retry-read',
+    merge: 'none',
+    domain: 'server',
+    turnMs: 30000,
+    maxMs: 600000,
+    answerMs: null,
+  },
   'session.historyPage': {
     waiting: 'Reading this session’s history',
     row: 'past-wait',

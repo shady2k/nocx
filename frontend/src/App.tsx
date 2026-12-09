@@ -1,4 +1,5 @@
 import type { Component } from 'solid-js'
+import { ActivityRailHost } from './ui/activity-rail'
 import { ToastHost } from './ui/toast'
 import { toastHostLabels } from './i18n/kit-labels'
 
@@ -66,7 +67,7 @@ const App: Component<AppProps> = (props) => {
               worse defect. See
               .internal/specs/2026-08-29-activity-bar-right-edge-design.md §5. */}
           <div id="sidebar" />
-          <div id="activitybar" />
+          <ActivityRailHost />
         </div>
       </div>
       {/* The notification area. Mounted here, once, because a toast raised by a

@@ -19,6 +19,7 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"unicode/utf8"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/shady2k/nocx/internal/operation/catalog"
 	"github.com/shady2k/nocx/internal/serverpanel"
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/update"
 )
 
 // ServerPanelSource mints one panel page load. It is the narrow half of
@@ -38,6 +40,17 @@ type ServerPanelSource interface {
 	// helper connection behind it), all of which this package decides and none
 	// of which a renderer may name.
 	Bootstrap(ctx context.Context, req serverpanel.Request) (url string, reason string, err error)
+}
+
+// ServerPanelInstaller is the install the panel offers when this machine has
+// nothing to launch. The whole mechanism lives behind it (signature,
+// compatibility, hash, the atomic rename); the transport only decides whose
+// request it is and turns its two failures into the contract's own words.
+type ServerPanelInstaller interface {
+	// Install fetches, verifies and activates the component, answering the
+	// version it installed. It is safe to call while another install runs: the
+	// answer is the named refusal, never a second download.
+	Install(ctx context.Context) (version string, err error)
 }
 
 // ServerPanelCloser ends frames the transport knows the end of: a window that
@@ -60,6 +73,13 @@ func (s *WSServer) closeServerPanelFrames(owner uint64, sessionID string) {
 		return
 	}
 	closer.CloseOwner(owner)
+}
+
+// WithServerPanelInstall wires the component install the panel offers when it
+// has nothing to launch. Unwired is a build with no delivery channel, and the
+// method says so.
+func WithServerPanelInstall(installer ServerPanelInstaller) WSServerOption {
+	return func(ws *WSServer) { ws.serverPanelInstaller = installer }
 }
 
 // WithServerPanelSource wires the loopback origin the panel is framed from.
@@ -126,10 +146,74 @@ func validateServerPanelBootstrapParams(raw json.RawMessage) string {
 	return ""
 }
 
+// serverPanelInstallInfo is the wire DTO of one install, written beside its
+// schema.
+//
+// `status` is the closed pair "installed" and "refused", and `reason` is
+// present exactly when it is "refused". A version is sent with "installed"
+// because the panel names what it is about to open.
+type serverPanelInstallInfo struct {
+	Status  string `json:"status"`
+	Version string `json:"version,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// The install's refusals, in the words the contract's enum carries. Each names
+// a different next step for the person reading the panel: wait, try again, or
+// nothing can be done in this build.
+const (
+	// serverPanelInstallNoChannel is a build compiled without a delivery
+	// channel or without a component keyring (ALX-3202).
+	serverPanelInstallNoChannel = "no delivery channel"
+	// serverPanelInstallRunning is the idempotent answer to a second request
+	// while one install is in flight.
+	serverPanelInstallRunning = "install already running"
+	// serverPanelInstallUnavailable is a channel that could not be reached or
+	// did not serve what the manifest described.
+	serverPanelInstallUnavailable = "download unavailable"
+	// serverPanelInstallRefused is bytes that arrived and failed their checks:
+	// signature, compatibility or SHA-256. The answer is a fresh download, not
+	// a retry of the same one.
+	serverPanelInstallRefused = "component refused"
+)
+
+func (h serverPanelHandlers) handleInstall(ctx context.Context, req jsonrpcRequest) {
+	if h.installer == nil {
+		// No channel in this build is not a wiring defect: it is the state the
+		// owner's decision (ALX-3202) leaves the product in, and the panel says
+		// so rather than offering a download that cannot work.
+		_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInstallInfo{Status: "refused", Reason: serverPanelInstallNoChannel}))
+		return
+	}
+	version, err := h.installer.Install(ctx)
+	if err != nil {
+		_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInstallInfo{Status: "refused", Reason: serverPanelInstallReason(err)}))
+		return
+	}
+	_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInstallInfo{Status: "installed", Version: version}))
+}
+
+// serverPanelInstallReason maps the install's errors ONTO the contract's closed
+// enum. The distinctions are the ones a person acts on: nothing to download
+// from, wait, the network, or these bytes are not the ones that were signed.
+func serverPanelInstallReason(err error) string {
+	switch {
+	case errors.Is(err, serverpanel.ErrNoInstaller):
+		return serverPanelInstallNoChannel
+	case errors.Is(err, update.ErrInstallInProgress):
+		return serverPanelInstallRunning
+	case errors.As(err, new(*update.ComponentError)):
+		return serverPanelInstallRefused
+	default:
+		return serverPanelInstallUnavailable
+	}
+}
+
 type serverPanelHandlers struct {
-	source  ServerPanelSource
-	machine *WSServer
-	r       Responder
+	source    ServerPanelSource
+	installer ServerPanelInstaller
+	machine   *WSServer
+	r         Responder
 }
 
 func (h serverPanelHandlers) handleBootstrap(ctx context.Context, w *wsConn, req jsonrpcRequest) {
@@ -229,6 +313,14 @@ func (s *WSServer) serverPanelSpecs() []methodSpec {
 					_ = r.TryResult(req.ID, mustMarshal(struct{}{}))
 				}
 			}
+		}),
+		// The install takes everything the method above refuses to frame: no
+		// session, no host, no helper. It is a request about THIS machine's
+		// component, which is why it needs no params at all — and why a payload
+		// is refused rather than ignored.
+		reg(s.work, catalog.OpServerpanelInstall, noParams(), func(_ *wsConn, _ *connState, r Responder) handlerFunc {
+			h := serverPanelHandlers{installer: s.serverPanelInstaller, r: r}
+			return func(ctx context.Context, req jsonrpcRequest) { h.handleInstall(ctx, req) }
 		}),
 	}
 }

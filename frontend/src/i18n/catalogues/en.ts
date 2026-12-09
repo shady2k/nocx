@@ -2116,7 +2116,6 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
     'The connection has not reported its host yet — the panel opens for it as soon as it does.',
   'rail.server.saveFailed': 'Could not save the rail arrangement — it will not survive a restart',
   'serverPanel.terminal': 'Terminal',
-  'serverPanel.notInstalled': 'The panel runtime is not on this host',
   'serverPanel.incompatible': 'Incompatible davish version',
   'serverPanel.incompatibleHint':
     '{module} needs a davish build compatible with this version of nocx.',
@@ -2127,10 +2126,27 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.closeFailed': 'Could not confirm that the panel frame closed',
   'serverPanel.retryClose': 'Retry closing',
   'serverPanel.opening': 'Opening {module}…',
-  'serverPanel.installHint':
-    '{module} needs its panel runtime on this host. The install is offered from the helper — not from this tab.',
   'serverPanel.unavailableHint':
     'Nothing is broken in this tab — the panel needs its helper on the host before it can open.',
+  'serverPanel.install.title': 'Install Server Panel component',
+  'serverPanel.install.desc':
+    'Server Panel is distributed as a separate signed GPL-3.0 component. It downloads once, verifies its signature and SHA-256, and then works offline from the cache. Your SSH secrets stay in nocx.',
+  'serverPanel.install.actions': 'Install actions',
+  'serverPanel.install.action': 'Download and open',
+  'serverPanel.install.cancel': 'Cancel',
+  'serverPanel.install.installing': 'Installing the Server Panel component…',
+  'serverPanel.install.installingNote':
+    'The download is verified against the component signature and its SHA-256 before anything runs.',
+  'serverPanel.install.retry': 'Retry',
+  'serverPanel.action.closeTab': 'Close tab',
+  'serverPanel.install.failedNote': 'Nothing was started and your terminal is unaffected.',
+  'serverPanel.install.reason.noChannel':
+    'This build has no delivery channel for the panel component.',
+  'serverPanel.install.reason.running': 'A download is already running. Wait for it to finish.',
+  'serverPanel.install.reason.unavailable':
+    'The component could not be downloaded. Check your connection and try again.',
+  'serverPanel.install.reason.refused':
+    'The downloaded component did not pass its signature, compatibility or SHA-256 check, so nothing was started.',
   'rail.server.module.services.title': 'Services',
   'rail.server.module.services.summary': 'Services running on this host',
   'kit.collision.title': 'File already exists',

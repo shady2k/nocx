@@ -1,6 +1,27 @@
 /* Activity bar and sidebar panel — the multi-view shell.
    Owned by nocx-82l9.6; see .internal/specs/2026-07-27-ui-shell-kit-and-theming-design.md §2. */
 
+/* ── Activity bar ────────────────────────────────────────────────────── */
+
+#activitybar {
+  --wails-draggable: no-drag;
+  flex: 0 0 auto;
+  /* The token, not the literal. It has existed in tokens.css since the shell
+     did and had no users at all, while this rule kept its own copy of the
+     number — the dead twin its own comment warns about. It has a second
+     consumer now: the notification area, which is fixed to the viewport
+     corner the rail occupies and has to step around it (nocx-u5zoc). */
+  width: var(--activity-bar-width);
+  background: var(--color-canvas);
+  /* The divider is an INSET shadow, not a border: with border-box the rail's
+     56px is the whole slot, and a 1px border took one of them, so every
+     button in it measured 55×56 (ALX-3238 §5). A shadow paints the same line
+     and spends no layout pixel. */
+  box-shadow: inset 1px 0 var(--color-divider);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 /* ── Activity bar inner layout ────────────────────────────────────────── */
 
 .activity-bar {
@@ -10,6 +31,7 @@
 }
 
 .activity-bar-zone {
+  align-self: stretch;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -42,8 +64,11 @@
    and server modules alike — so the stretch is the list's, and every button
    in it gets the same 56×56 slot from it; no button carries its own
    width/height rule. */
-.activity-bar-views {
+.activity-bar-group {
+  display: flex;
+  flex-direction: column;
   align-self: stretch;
+  flex: none;
 }
 
 /* The spacer is the whole separation between the two zones (nocx-5b3ab). It
@@ -68,9 +93,10 @@
 /* Height matches the rail's own width token rather than a second literal
    (decision 2026-09-15-terminal-screen-mockup-decision.md §1 item 10): the
    button is square with the rail, so widening `--activity-bar-width` (see
-   style.css's temporary override note on the same token) widens the hit
+   tokens.css) widens the hit
    area with it instead of leaving a 48px button adrift in a 56px rail. */
 .activity-bar .ui-icon-button {
+  flex: none;
   width: 100%;
   height: var(--activity-bar-width);
 }

@@ -142,9 +142,12 @@ type Request struct {
 
 // Config is what a launcher needs to start one frame.
 type Config struct {
-	// Binary is the resolved path of the davish executable, or empty when this
-	// machine has none — in which case Bootstrap answers the reason.
-	Binary string
+	// Executable answers which davish to launch, or why there is none, and is
+	// asked on EVERY bootstrap: a component can be installed while the window is
+	// open, and a path captured at construction would keep saying "not
+	// installed" until the next restart. Nil answers "not installed", which is
+	// the reason a person can act on.
+	Executable Executable
 	// Origin is the parent page's serialized origin, passed through so the
 	// child's CSP names the real parent.
 	Origin string
@@ -155,6 +158,10 @@ type Config struct {
 	BridgeFor func(ctx context.Context, connectionID string) Bridge
 	// Spawn starts the child. Nil means exec.
 	Spawn Spawner
+	// Install is the component install a panel with nothing to launch may
+	// offer. Nil means this build has no delivery channel, and the install
+	// method says so instead of starting a download that cannot work.
+	Install *ComponentInstall
 }
 
 // Launcher owns the children it started, their sockets and their directories.
@@ -192,7 +199,11 @@ func NewLauncher(cfg Config) (*Launcher, error) {
 	// build with no bridge both answer `davish not installed`, which is the
 	// reason a person can act on. What must not happen is a child started with
 	// no bridge behind it — Bootstrap refuses that case below.
-	if cfg.Binary != "" && cfg.BridgeFor == nil {
+	// A launcher that can produce a path at any later moment must have the
+	// bridge that path's child will ask. Checking it here rather than at spawn
+	// keeps "no bridge" a wiring defect the composition root sees, not a panel
+	// that starts a child and then cannot answer it.
+	if cfg.Executable != nil && cfg.BridgeFor == nil {
 		return nil, errors.New("serverpanel: a launcher started a child with no bridge behind it")
 	}
 	spawn := cfg.Spawn
@@ -215,8 +226,12 @@ func (l *Launcher) Bootstrap(ctx context.Context, req Request) (string, string, 
 	// because the previous URL is spent, and two sessions on one host are two
 	// frames with two children.
 	frameID := req.SessionID + "\x00" + req.Module
-	if l.cfg.Binary == "" {
-		return "", ReasonDavishNotInstalled, nil
+	// WHERE THE EXECUTABLE IS, ASKED NOW. A verified copy installed after this
+	// window opened must be launchable without a restart, and a copy that was
+	// tampered with must be refused now rather than at the next start.
+	executable, whyNot := l.executable()
+	if executable == "" {
+		return "", whyNot, nil
 	}
 	if !SupportedModule(req.Module) {
 		return "", "", errors.New("serverpanel: no such module")
@@ -246,7 +261,7 @@ func (l *Launcher) Bootstrap(ctx context.Context, req Request) (string, string, 
 	if bridge == nil {
 		return "", ReasonHelperRequired, nil
 	}
-	f, url, err := l.start(ctx, frameID, req, bridge)
+	f, url, err := l.start(ctx, frameID, req, executable, bridge)
 	if err != nil {
 		log.From(ctx).Warn("server panel: the frame did not start", "error", err.Error())
 		if errors.Is(err, errBridgeVersion) {
@@ -271,6 +286,15 @@ func (l *Launcher) Bootstrap(ctx context.Context, req Request) (string, string, 
 	return url, "", nil
 }
 
+// executable asks the configured resolver, defaulting to the fixed answer "not
+// installed" so a zero Config cannot launch anything by accident.
+func (l *Launcher) executable() (string, string) {
+	if l.cfg.Executable == nil {
+		return "", ReasonDavishNotInstalled
+	}
+	return l.cfg.Executable()
+}
+
 // start is the whole measured sequence: directory, socket, token, bridge, child,
 // one line of stdout.
 //
@@ -280,7 +304,7 @@ func (l *Launcher) Bootstrap(ctx context.Context, req Request) (string, string, 
 // is waiting for a handshake nobody answers — it would time out, exit, and the
 // panel would say `davish not installed` on a machine that has it. The listener
 // is bound before the child, so accepting before the spawn is exact, not lucky.
-func (l *Launcher) start(ctx context.Context, frameID string, req Request, bridge Bridge) (*frame, string, error) {
+func (l *Launcher) start(ctx context.Context, frameID string, req Request, executable string, bridge Bridge) (*frame, string, error) {
 	dir, err := os.MkdirTemp("", "nocx-panel-")
 	if err != nil {
 		return nil, "", errors.New("serverpanel: the frame's directory was not created")
@@ -336,7 +360,7 @@ func (l *Launcher) start(ctx context.Context, frameID string, req Request, bridg
 		l.serveBridge(frameCtx, f, ready)
 	}()
 
-	argv := []string{l.cfg.Binary, "panel", "--host", req.Host, "--module", req.Module, "--origin", l.cfg.Origin}
+	argv := []string{executable, "panel", "--host", req.Host, "--module", req.Module, "--origin", l.cfg.Origin}
 	env := []string{
 		"DAVISH_PANEL_SOCKET=" + socketPath,
 		"DAVISH_PANEL_TOKEN=" + token,

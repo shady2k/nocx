@@ -19,7 +19,6 @@ import { cleanup, fireEvent, render } from '@solidjs/testing-library'
 import { FILES_VIEW_ID, FILES_VIEW_ORDER, createFilesView } from './files-view'
 import { setActiveLocale } from '../i18n/locale-model'
 import { mountSidebar, type SidebarHandle, type SidebarViewDescriptor } from '../sidebar'
-import { PlugIcon } from '../ui/icons'
 import { makeClient, mountPaneManager } from '../test-support/panes-fixtures'
 import { setDocumentHidden } from '../test-support/document-visibility'
 import type { FilesListEntry, FilesListResult } from '../generated/files.list'
@@ -225,7 +224,7 @@ async function mountApp(
   const ports: SidebarViewDescriptor = {
     id: 'ports',
     title: () => 'Ports',
-    icon: PlugIcon,
+    icon: 'PlugIcon',
     view: () => null,
     order: 0,
   }

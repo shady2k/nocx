@@ -1568,6 +1568,21 @@ var methodDeclarations = []Declaration{
 		none(),
 		MergeNone, nil,
 		"Closing the server panel", RowNever, ExpiredRetryRead),
+	// serverpanel.install WRITES: it downloads a signed component and activates
+	// it in the profile's data directory. It is the only method of this group
+	// that touches the disk, which is why its row says so — the resources it
+	// takes are a file write inside the profile and a network fetch, and its
+	// failure is a reason the panel shows rather than an error the renderer
+	// retries blindly (a retry is a whole second download).
+	decl("serverpanel.install", KindMethod, OwnerRequest,
+		[]Phase{ph("download", []Resource{{Kind: ResourceBarrier, Name: "panel-component", Mode: ModeExclusive}}, []Domain{DomainServer, DomainNetwork, DomainFilesystem})},
+		d(personTurnMillis, BasisRead, personTurnBasis),
+		d(600000, BasisRead, "no total bound today: the transfer is bounded per phase and per stall (internal/update DownloadClient, downloadStallTimeout = 60s of silence), and a 20 MB artifact plus its manifest is well inside ten minutes on any connection that is not stalled"),
+		none(),
+		none(),
+		none(),
+		MergeNone, nil,
+		"Downloading the server panel", RowPastWait, ExpiredRetryRead),
 	decl("settings.describe", KindMethod, OwnerRequest,
 		[]Phase{ph("run", []Resource{{Kind: ResourceStore, Name: "config", Mode: ModeKey}}, []Domain{DomainConfig, DomainVault})},
 		d(personTurnMillis, BasisRead, personTurnBasis),

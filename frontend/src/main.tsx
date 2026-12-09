@@ -68,15 +68,7 @@ import { shouldAnnounceUpdateStateFailure } from './update-degrade'
 import { mountConnectionOverlay, type ConnectionOverlayState } from './ui/connection-overlay'
 import { connectionOverlayLabels } from './i18n/kit-labels'
 import { IconButton } from './ui/icon-button'
-import {
-  BellIcon,
-  CheckCircleIcon,
-  ArrowDownIcon,
-  PlugIcon,
-  RefreshIcon,
-  SettingsIcon,
-  SlidersHorizontalIcon,
-} from './ui/icons'
+import { CheckCircleIcon, RefreshIcon } from './ui/icons'
 import { SettingsObserver } from './settings-observer'
 import { mountClientHost } from './client-host'
 import { mountWindowGeometry } from './window-geometry'
@@ -162,6 +154,7 @@ import { ServerPanelContent, SURFACE_SERVER_PANEL, serverPanelKey } from './serv
 import { SERVER_MODULES, serverModuleById } from './server/modules'
 import type { ServerpanelBootstrap } from './generated/serverpanel.bootstrap'
 import type { ServerpanelClose } from './generated/serverpanel.close'
+import type { ServerpanelInstall } from './generated/serverpanel.install'
 import type { RailItem } from './generated/uistate'
 import { resolveRailLayout, visibleRailIds } from './rail-layout'
 import { RailArranger, type RailCatalogEntry, type RailMenuRequest } from './rail-arranger'
@@ -855,6 +848,7 @@ function main(): void {
   // on every connection generation; the callback reads it at call time.
   let applyActiveTabPanel: () => void = () => {}
   let sidebar: SidebarHandle | null = null
+  let disposeRailArranger: (() => void) | undefined
   tm.onInspectStep = (step) => sidebar?.inspectStep(step)
   tm.onStepSourceRemoved = (elements) => sidebar?.clearInspection(elements)
   // The panel follows the TAB, not the content: applied the moment the tab
@@ -1493,7 +1487,7 @@ function main(): void {
   const PORTS_VIEW: SidebarViewDescriptor = {
     id: 'ports',
     title: () => t('app.page.ports', 'Ports'),
-    icon: PlugIcon,
+    icon: 'PlugIcon',
     filter: createPortsFilter(portsFilter),
     // Refresh, not Pause (nocx-wzc4.11). One sample costs ~12ms, so there is
     // nothing to protect a host from; what a user actually wants is to ask
@@ -1624,7 +1618,7 @@ function main(): void {
   const NOTIFICATIONS_VIEW: SidebarViewDescriptor = {
     id: 'notifications',
     title: () => t('app.page.notifications', 'Notifications'),
-    icon: BellIcon,
+    icon: 'BellIcon',
     // Read by the ACTIVITY BAR while the panel is elsewhere. Quiet where there
     // is nothing to show (nocx-708q.1): at zero the bar renders no badge
     // element at all, not a grey nought.
@@ -1745,7 +1739,7 @@ function main(): void {
         {
           id: 'rail-customize',
           title: () => t('rail.customize', 'Customize rail…'),
-          icon: SlidersHorizontalIcon,
+          icon: 'SlidersHorizontalIcon',
           onActivate: () => {
             setRailDialogOpen(true)
           },
@@ -1753,7 +1747,7 @@ function main(): void {
         {
           id: 'settings',
           title: () => t('app.page.settings', 'Settings'),
-          icon: SettingsIcon,
+          icon: 'SettingsIcon',
           onActivate: () => {
             log.info('nocx: opening Settings tab')
             openSettingsPane()
@@ -1779,7 +1773,7 @@ function main(): void {
       sidebarWidthCtrl,
       {
         title: () => t('app.update.available', 'Update available'),
-        icon: ArrowDownIcon,
+        icon: 'ArrowDownIcon',
         level: () => {
           switch (updateController.state().kind) {
             case 'error':
@@ -1818,6 +1812,11 @@ function main(): void {
           })
         },
       },
+    )
+
+    const arrangerHost = document.createElement('div')
+    document.body.append(arrangerHost)
+    const unmountArranger = render(
       () => (
         <RailArranger
           menu={railMenu()}
@@ -1829,7 +1828,12 @@ function main(): void {
           catalogue={railCatalogue}
         />
       ),
+      arrangerHost,
     )
+    disposeRailArranger = () => {
+      unmountArranger()
+      arrangerHost.remove()
+    }
   }
 
   /** A module asked for from a tab that speaks for no session and a window
@@ -1910,6 +1914,10 @@ function main(): void {
             sessionId: target.sessionId,
             module: moduleId,
           }),
+        // The install rides the tab's own context: cancelling it (or closing
+        // the tab) aborts the download, and the answer arrives in the panel
+        // that asked rather than in a surface nobody is looking at.
+        (signal) => dispatcher.call<ServerpanelInstall>('serverpanel.install', null, signal),
         closeServerPanelFrame,
       ),
       {
@@ -2462,6 +2470,8 @@ function main(): void {
     connectionGeneration += 1
     sidebar?.destroy()
     sidebar = null
+    disposeRailArranger?.()
+    disposeRailArranger = undefined
     closeBackendDialogs()
   })
 

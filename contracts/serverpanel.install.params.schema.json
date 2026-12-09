@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/serverpanel.install.params.schema.json",
+  "title": "ServerpanelInstallParams",
+  "description": "Params for serverpanel.install. The request names nothing because the install is a fact about THIS machine: one verified component per profile, in the profile's own data directory, whichever panel tab asked first. A session, a module or a path here would be a second way to choose what runs.",
+  "type": ["object", "null"],
+  "additionalProperties": false,
+  "required": [],
+  "properties": {}
+}

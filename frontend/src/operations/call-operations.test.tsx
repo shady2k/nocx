@@ -10,7 +10,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { CallSettlement, Dispatcher, PendingCallView } from '../dispatcher'
 import { mountSidebar, type SidebarHandle } from '../sidebar'
-import { SettingsIcon } from '../ui/icons'
 import { callOperations } from './call-operations'
 import { createOperationsModel } from './operations'
 import { createOperationsView, OPERATIONS_VIEW_ID } from './operations-view'
@@ -78,7 +77,7 @@ function mount(dispatcher: Dispatcher, thresholdMs?: number): void {
     bar,
     panel,
     [createOperationsView(model)],
-    [{ id: 'settings', title: () => 'Settings', icon: SettingsIcon, onActivate: () => {} }],
+    [{ id: 'settings', title: () => 'Settings', icon: 'SettingsIcon', onActivate: () => {} }],
   )
 }
 

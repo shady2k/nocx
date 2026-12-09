@@ -62,7 +62,7 @@ func checkOffer(t *testing.T, channel Channel, currentVersion, currentCommit, cu
 	u := NewUpdater(UpdaterConfig{
 		Platform:       NewPlatform(),
 		Fetcher:        fetch,
-		Keyring:        []ed25519.PublicKey{pub},
+		Keyring:        []ManifestKey{{Algorithm: Ed25519, Bytes: pub}},
 		CurrentVersion: currentVersion,
 		Logger:         logger,
 	})

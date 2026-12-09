@@ -1,0 +1,4 @@
+/* The rail fixture's compliant tree — the gate asserts rail-* is silent. */
+@import './styles-good/tokens.css';
+@import './styles-good/components/sidebar.css';
+@import './styles-good/surfaces/other.css';

@@ -11,18 +11,15 @@
  * word.
  */
 import { describe, it, expect, afterEach, beforeEach } from 'vitest'
-import type { Component } from 'solid-js'
 import { mountSidebar, type SidebarViewDescriptor, type SidebarViewStatus } from './sidebar'
 import { setActiveLocale, t } from './i18n/locale-model'
-
-const TestIcon: Component = () => <svg />
 
 function views(count: number): SidebarViewDescriptor[] {
   return [
     {
       id: 'notifications',
       title: () => t('app.page.notifications', 'Notifications'),
-      icon: TestIcon,
+      icon: 'FolderIcon',
       view: () => <div />,
       order: 0,
       status: (): SidebarViewStatus => ({ count, kind: 'unread', progress: null }),

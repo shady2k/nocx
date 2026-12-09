@@ -21,12 +21,13 @@
  * its Enter bubbles into the bar's keydown handler — nocx-zs789).
  */
 
-import { For, Show, createEffect, createMemo, createSignal, type Component } from 'solid-js'
-import { Dynamic, Portal } from 'solid-js/web'
+import { For, Show, createEffect, createMemo, createSignal } from 'solid-js'
+import { Portal } from 'solid-js/web'
 import { Button } from './ui/button'
 import { Checkbox } from './ui/checkbox'
 import { ContextMenu, type ContextMenuItem } from './ui/context-menu'
 import { Dialog } from './ui/dialog'
+import { RailIcon, type RailIconName } from './ui/activity-rail'
 import { IconButton } from './ui/icon-button'
 import {
   ArrowDownIcon,
@@ -57,7 +58,7 @@ export interface RailCatalogEntry {
    *  `panel` opens the sidebar panel, `module` opens its own tab. */
   readonly kind: 'panel' | 'module'
   readonly title: () => string
-  readonly icon: Component
+  readonly icon: RailIconName
 }
 
 /** A right-click on the rail: at a point, about an element — or about the
@@ -312,7 +313,7 @@ export function RailArranger(props: RailArrangerProps) {
                           <ArrowDownUpIcon />
                         </span>
                         <span class="rail-arranger__icon" aria-hidden="true">
-                          <Dynamic component={d().icon} />
+                          <RailIcon name={d().icon} />
                         </span>
                         <span class="rail-arranger__text">
                           <span class="rail-arranger__title">{d().title()}</span>

@@ -25,7 +25,6 @@ import { CommandSnapshotStore } from './command-snapshot'
 // ── Test helpers ──────────────────────────────────────────────────────────
 
 /** Minimal icon component for tests. */
-const TestIcon: Component = () => <svg data-test-icon="1" />
 
 /** Test view — renders its own id so the panel content is observable. */
 function TestView(id: string): Component {
@@ -33,14 +32,14 @@ function TestView(id: string): Component {
 }
 
 const TWO_VIEWS: SidebarViewDescriptor[] = [
-  { id: 'alpha', title: () => 'Alpha', icon: TestIcon, view: TestView('alpha'), order: 0 },
-  { id: 'beta', title: () => 'Beta', icon: TestIcon, view: TestView('beta'), order: 1 },
+  { id: 'alpha', title: () => 'Alpha', icon: 'FolderIcon', view: TestView('alpha'), order: 0 },
+  { id: 'beta', title: () => 'Beta', icon: 'FolderIcon', view: TestView('beta'), order: 1 },
 ]
 
 const SETTINGS_ACTION: SidebarAction = {
   id: 'settings',
   title: () => 'Settings',
-  icon: TestIcon,
+  icon: 'FolderIcon',
   onActivate: () => {},
 }
 
@@ -254,7 +253,7 @@ describe('sidebar', () => {
     const onActivate = vi.fn()
     const { bar, panel } = mount()
     const actions: SidebarAction[] = [
-      { id: 'gear', title: () => 'Gear', icon: TestIcon, onActivate },
+      { id: 'gear', title: () => 'Gear', icon: 'FolderIcon', onActivate },
     ]
 
     // Start with panel open on a view
@@ -274,7 +273,7 @@ describe('sidebar', () => {
       bar,
       panel,
       [],
-      [{ id: 'settings', title: () => 'Settings', icon: TestIcon, onActivate: () => {} }],
+      [{ id: 'settings', title: () => 'Settings', icon: 'FolderIcon', onActivate: () => {} }],
     )
 
     // No panel views — the panel must start collapsed, not empty.
@@ -609,7 +608,7 @@ describe('sidebar — revealView and view props (nocx-wzc4.7)', () => {
     const handle = mountSidebar(
       bar,
       panel,
-      [{ id: 'probe', title: () => 'Probe', icon: TestIcon, view: ProbeView, order: 0 }],
+      [{ id: 'probe', title: () => 'Probe', icon: 'FolderIcon', view: ProbeView, order: 0 }],
       [],
       undefined,
       () => 'ssh:p1:1',
@@ -816,7 +815,8 @@ describe('the activity bar reads as two zones without a rule between them', () =
       /\.activity-bar-badge\s*\{[^}]*--badge-ring-color:\s*var\(--color-chrome-rail\)/s,
     )
 
-    for (const match of CSS.matchAll(/([^{}]+)\{([^{}]*)\}/gs)) {
+    const rules = CSS.replace(/\/\*[\s\S]*?\*\//g, '')
+    for (const match of rules.matchAll(/([^{}]+)\{([^{}]*)\}/gs)) {
       if (/\bui-[\w-]+/.test(match[1])) {
         expect(match[2]).not.toMatch(
           /\b(?:background|border(?:-[\w-]+)?|color|box-shadow|font(?:-[\w-]+)?)\s*:/,
@@ -854,14 +854,8 @@ describe('the activity bar reads as two zones without a rule between them', () =
     }
   })
 
-  it('the top zone is one list from the arrangement, and the arranger is a peer of it', () => {
+  it('the top zone follows the arrangement across views and modules', () => {
     const { bar, panel } = mount()
-    // The composition root's job is to hand over the seam (nocx-y5jx1) and a
-    // fully-bound arranger; what they draw is their own business. What the
-    // bar owes is placement: the top zone draws the arrangement's visible
-    // ids — a module launcher beside the views in ONE list — and the
-    // arranger draws nothing inside the bar at all.
-    const Arranger: Component = () => <div data-rail-arranger />
     mountSidebar(
       bar,
       panel,
@@ -875,12 +869,11 @@ describe('the activity bar reads as two zones without a rule between them', () =
       {
         visibleIds: () => ['beta', 'module-x', 'alpha'],
         extra: (id) =>
-          id === 'module-x' ? { title: () => 'Module X', icon: () => null } : undefined,
+          id === 'module-x' ? { title: () => 'Module X', icon: 'ActivityIcon' } : undefined,
         onOpenModule: () => {},
         activeModuleId: () => 'module-x',
         onContext: () => {},
       },
-      Arranger,
     )
 
     const zone = bar.querySelector('[role="group"][aria-label="Rail"]')
@@ -902,11 +895,6 @@ describe('the activity bar reads as two zones without a rule between them', () =
     expect(
       zone!.querySelector('[data-server-module="module-x"]')!.getAttribute('aria-selected'),
     ).toBe('true')
-    // And the arranger sits in the same toolbar, so it is the bar's own
-    // component tree — while everything it opens is portalled out.
-    const arranger = bar.querySelector('[data-rail-arranger]')
-    expect(arranger).not.toBeNull()
-    expect(arranger!.closest('[role="toolbar"]')).toBe(bar.querySelector('[role="toolbar"]'))
   })
 
   it('without an arrangement the registry order is the draw order', () => {

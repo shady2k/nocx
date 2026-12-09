@@ -2879,7 +2879,7 @@ describe('BlockManager.addAnswerBlock', () => {
     // below a finished answer written from its output.
     expect(flowOf(h)).toEqual([
       'text:let me look',
-      'call:files.read path=/repo/a.txt',
+      'call:Read file · /repo/a.txt',
       'text:line 3 is wrong',
     ])
   })
@@ -2898,7 +2898,7 @@ describe('BlockManager.addAnswerBlock', () => {
       resource: { kind: 'session', id: 'sess-9bb9' },
       opensBlock: false,
     })
-    expect(flowOf(h)).toEqual(['call:readScreen sessionId=home/dev'])
+    expect(flowOf(h)).toEqual(['call:readScreen · home/dev'])
     expect(h.el.textContent).not.toContain('sess-9bb9')
   })
 
@@ -2955,7 +2955,7 @@ describe('BlockManager.addAnswerBlock', () => {
     // An approved egress resume puts the SAME call through the pipeline a
     // second time, so the same announcement arrives twice.
     h.toolCall(call)
-    expect(flowOf(h)).toEqual(['call:files.read'])
+    expect(flowOf(h)).toEqual(['call:Read file'])
   })
 
   it('renders distinct actions when the model reuses a call id', () => {
@@ -2977,7 +2977,7 @@ describe('BlockManager.addAnswerBlock', () => {
     h.toolCall(first)
     h.toolCall(second)
     h.toolCall(second)
-    expect(flowOf(h)).toEqual(['call:files.read', 'call:files.edit'])
+    expect(flowOf(h)).toEqual(['call:Read file', 'call:Edit file'])
   })
 
   it('renders two calls when BOTH lack an id — an empty key is not an identity', () => {
@@ -2988,7 +2988,7 @@ describe('BlockManager.addAnswerBlock', () => {
     // keys collide.
     h.toolCall({ callId: '', tool: 'files.read', effect: 'observe', opensBlock: false })
     h.toolCall({ callId: '', tool: 'files.read', effect: 'observe', opensBlock: false })
-    expect(flowOf(h)).toEqual(['call:files.read', 'call:files.read'])
+    expect(flowOf(h)).toEqual(['call:Read file', 'call:Read file'])
   })
 
   it('puts the thinking in its own note and never in the answer text', () => {
@@ -3029,7 +3029,7 @@ describe('BlockManager.addAnswerBlock', () => {
 
     expect(flowOf(h)).toEqual([
       'thinking:loading the file',
-      'call:files.read',
+      'call:Read file',
       'thinking:new thought\n\nsecond paragraph',
       'text:answer',
     ])

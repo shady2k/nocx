@@ -32,6 +32,7 @@ import { arrangedByCause, blocksForPane, type RestorableBlock } from '../restore
 import type { Caused } from '../generated/ledger.get'
 import { DEFAULT_SNAPSHOT } from './serializer'
 import { CommandSnapshotStore } from '../command-snapshot'
+import { toolCallTitle } from './tool-call-title'
 
 const S = DEFAULT_SNAPSHOT
 
@@ -128,6 +129,10 @@ describe('a restored turn reads the same as the live turn it came from', () => {
       callId: 'c0',
       tool: 'files.read',
       effect: 'observe',
+      // The same arguments the ledger stores for this call: the title is
+      // built from what the model asked for, and a fixture that dropped
+      // them would be comparing two different calls.
+      args: { path: '/repo/a.txt' },
       resource: { kind: 'path', id: '/repo/a.txt' },
       opensBlock: false,
     })
@@ -242,7 +247,7 @@ describe('a restored turn reads the same as the live turn it came from', () => {
     // ONE list, drawn top to bottom: the same children in the same seats.
     expect(flowOf(restoredTurnEl)).toEqual(flowOf(turnEl))
     expect(flowOf(turnEl)).toEqual([
-      'call:files.read',
+      'call:Read file · /repo/a.txt',
       `text:${BEFORE}`,
       `command:${COMMAND}`,
       `text:${AFTER}`,
@@ -543,7 +548,17 @@ function draw(
           return restoredBlock(
             {
               id: id++,
-              command: cause.intent ?? '',
+              // The same owner the product's restore path calls
+              // (terminal-content.ts), so the two sides are read through one
+              // phrase rather than through a fixture that agrees with itself.
+              command: toolCallTitle(
+                {
+                  tool: cause.intent ?? '',
+                  args: cause.args ?? undefined,
+                  resource: cause.resource ?? undefined,
+                },
+                { sessionName: () => 'home/dev' },
+              ),
               cwd: '',
               location: '',
               kind: 'tool',

@@ -264,6 +264,26 @@
   flex: none;
 }
 
+/* A CHAT THE RUNNING COMMAND STILL HOLDS (ALX-3364). Closing the drawer hides
+   the conversation instead of pouring it under the live program; the answers
+   stay in this stack, out of the layout, in ask order. Reopening restores the
+   very same nodes. */
+.nocx-summon-stack[data-concealed='true'] {
+  display: none;
+}
+
+/* The way back: a compact marker placed in the pane's corner, carrying the
+   kit's own Button — placement only, never a repaint of the control. */
+.nocx-summon-chip {
+  position: absolute;
+  right: var(--space-3);
+  bottom: var(--space-2);
+  z-index: 9;
+  display: flex;
+  min-width: 0;
+  max-width: calc(100% - 2 * var(--space-3));
+}
+
 /* ── Shell syntax highlighting (shell-highlight.ts) ────────────────────
    Token classes are emitted by the same lexer + highlighter in the live
    editor and the frozen block headers, so this class set is the parity

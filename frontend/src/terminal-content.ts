@@ -250,6 +250,7 @@ import { render } from 'solid-js/web'
 import { createSignal, type Setter } from 'solid-js'
 import { ResizeHandle } from './ui/resize-handle'
 import { IconButton } from './ui/icon-button'
+import { Button } from './ui/button'
 import { CloseIcon } from './ui/icons'
 import { createPaneContext, updatePaneContext, type PaneContextFacts } from './ui/pane-context'
 import { cwdLabel, homeRelation } from './cwd-label'
@@ -273,7 +274,7 @@ import { createCellFit, type CellFit } from './scrollback/cell-fit'
 import { devicePxToCssPx, displayDpr } from './painter/committed-metric'
 import { measureNaturalAdvance, measureNaturalLineHeight } from './scrollback/cell-metric'
 import { gridRows } from './scrollback/cell-metric'
-import { t } from './i18n/locale-model'
+import { t, tPlural } from './i18n/locale-model'
 import { blockReceiptLabels, completionDropdownLabels, confirmLabels } from './i18n/kit-labels'
 
 // ── The pane's screen-plane test seam (nocx-zg3k3.2.8) ─────────────────────
@@ -1444,6 +1445,18 @@ export class TerminalContent extends BasePaneContent {
   private _summonAnswersHeight: number | null = null
   private _setSummonAnswersHeight: Setter<number> | null = null
   private _summonEditorHome: { parent: Node; nextSibling: ChildNode | null } | null = null
+  /** The chat outlives its overlay while the command it describes still runs
+   *  (ALX-3364). Closing the drawer over a running command must HIDE the
+   *  conversation — not pour it under the command in the shared feed, where a
+   *  long chat drags the live output off screen and the next one seats above
+   *  it. The answers stay in `_summonedAnswers`, in ask order, in a stack that
+   *  is out of the layout; the chip below is the way back. */
+  private _summonHidden = false
+  /** The compact marker that says a chat exists for the running command and
+   *  opens it again (ALX-3364). A placement wrapper around the kit's own
+   *  Button — the surface places a kit control and never repaints it. */
+  private _summonChip: HTMLElement | null = null
+  private _summonChipDispose: (() => void) | null = null
   private scrollback: ScrollbackController | null = null
   /** The pane context strip, above `.scrollback-layout` (decision §1 item
    *  3). Facts pushed from the same seam that already feeds the composer's
@@ -4699,8 +4712,10 @@ export class TerminalContent extends BasePaneContent {
           // the exact object the menu got — one Stop, two ways to reach it.
           this._liveAnswer = running === undefined ? null : { el: handle.el, running }
           this.renderTargetChips()
-          if (this._summoned && this._summonedCommand !== null) {
-            // Keep every answer in ask order above the composer in the overlay.
+          if ((this._summoned || this._summonHidden) && this._summonedCommand !== null) {
+            // Keep every answer in ask order above the composer in the overlay
+            // — or in the hidden stack while the chat is put away, which is the
+            // same seat the person will reopen (ALX-3364).
             const surface = this._ensureSummonStack()
             if (surface !== null) {
               handle.el.classList.add('nocx-answer-overlay')
@@ -4708,7 +4723,8 @@ export class TerminalContent extends BasePaneContent {
               this._summonedAnswers.push({ el: handle.el, terminal: false, running })
               // A deliberate follow-up moves the answer scroller to its new
               // current turn; subsequent content grows in that visible seat.
-              this._summonTail.toTail(surface.answers)
+              if (!this._summonHidden) this._summonTail.toTail(surface.answers)
+              this._renderSummonChip()
             }
           }
           this.scrollback?.scrollToBottom()
@@ -4788,7 +4804,7 @@ export class TerminalContent extends BasePaneContent {
           this.assistantChatActive = false
           this.renderTargetChips()
           this.refreshReadinessIfShown()
-          if (!this._summoned) this.clearAutomaticFrozenFrame()
+          if (!this._ownsSummonStack()) this.clearAutomaticFrozenFrame()
         },
         beforeAsk: () => {
           const issue = this.readiness?.cachedIssue
@@ -8310,9 +8326,12 @@ export class TerminalContent extends BasePaneContent {
     else {
       // Tab changes hide rather than unmount this pane. End the summon and
       // seat its answers at that visibility boundary, so nothing remains
-      // painted over the program when this pane returns.
+      // painted over the program when this pane returns — except a chat the
+      // running command still holds, which stays hidden with its chip rather
+      // than being poured into a feed nobody is looking at (ALX-3364).
       const wasSummoned = this._summoned
-      this._endSummonAndSeatAnswers()
+      if (this._summoned && this._keepsHiddenChat()) this._concealSummon()
+      else if (!this._summonHidden || !this.hasRunningCommand()) this._endSummonAndSeatAnswers()
       if (wasSummoned) this._syncLifecycleOwnership()
       this.markAffordance?.hide()
       this.grantController?.setVisible(false)
@@ -10361,6 +10380,19 @@ export class TerminalContent extends BasePaneContent {
       const markerHost = editor.root.querySelector<HTMLElement>('.nocx-editor-controls')
       const frameHost = this.scrollback?.terminalLiveContainer
       if (markerHost === null || frameHost === undefined) return false
+      // THE SAME CHAT COMES BACK (ALX-3364). A concealed stack already holds
+      // this command's turns in ask order; re-summoning must reveal that stack,
+      // never start a second conversation beside it.
+      if (this._summonHidden && owner !== null && this._summonedCommand?.el === owner.el) {
+        if (this._summonStack !== null) delete this._summonStack.dataset.concealed
+        this._summonHidden = false
+        this._clearSummonChip()
+      } else if (this._summonHidden || this._summonedAnswers.length > 0) {
+        // A different command's chat was still waiting: seat it before this
+        // one takes the stack, so no turn is ever placed under the wrong
+        // command.
+        this._seatSummonedAnswers()
+      }
       if (!this._placeEditorInSummonStack(editor)) return false
       // THE FROZEN PHOTOGRAPH BELONGS TO THE BLOCK THIS SUMMON IS OVER, and
       // that is `owner` — whichever buffer it paints in. Two things were
@@ -10626,6 +10658,10 @@ export class TerminalContent extends BasePaneContent {
     this._summonStack?.remove()
     this._summonStack = null
     this._summonAnswerList = null
+    // No stack, no hidden chat: the chip exists only to reopen one
+    // (ALX-3364).
+    this._summonHidden = false
+    this._clearSummonChip()
   }
 
   /** Return the newest answer still owned by the summon list and not yet
@@ -10642,6 +10678,14 @@ export class TerminalContent extends BasePaneContent {
 
   private _currentSummonedAnswer(): HTMLElement | null {
     return this._newestActiveSummonedAnswer()?.el ?? null
+  }
+
+  /** Whether answers of the running command are held by the overlay stack,
+   *  visible (the summon is up) or hidden behind its chip (ALX-3364). One
+   *  predicate for both, because the stack keeps the same nodes either way and
+   *  a second derivation would drift at exactly the moment a turn lands. */
+  private _ownsSummonStack(): boolean {
+    return this._summoned || this._summonHidden
   }
 
   /** Stop the newest active summoned turn, then thaw its presentation.
@@ -10701,10 +10745,12 @@ export class TerminalContent extends BasePaneContent {
     owned.terminal = true
     // The close is the authoritative terminal seam. Returning the composer
     // from here avoids deriving completion from text, time, or DOM classes.
-    // Escape can have already thawed the summon while the command remains
-    // live; in that case lifecycle ownership will not seat the answer, so
-    // preserve the terminalized turn in ordinary scrollback directly.
+    // A HIDDEN chat keeps its finished turn where it is (ALX-3364): the
+    // conversation belongs to the command, and the command is still running.
+    // Seating it here is exactly what poured one answer under a live program
+    // while the rest of the chat waited behind the chip.
     if (this._summoned) this._syncLifecycleOwnership()
+    else if (this._summonHidden && this.hasRunningCommand()) this._renderSummonChip()
     else this._seatSummonedAnswers()
   }
 
@@ -10719,6 +10765,7 @@ export class TerminalContent extends BasePaneContent {
     )
     if (this._summonedAnswers.length === before) return
     if (this._summoned) this._syncLifecycleOwnership()
+    else if (this._summonHidden) this._renderSummonChip()
   }
 
   /** Dismiss a summoned editor: the keys go back to the process (nocx-92gfl).
@@ -10738,8 +10785,11 @@ export class TerminalContent extends BasePaneContent {
     // away, the command finished, the prompt came back wearing a mode
     // nobody had chosen, and their next Enter went to the model. Caught by
     // the e2e, because no unit followed a dismissal past the command's end.
-    this._endSummonAndSeatAnswers()
-    this._syncLifecycleOwnership()
+    if (this._keepsHiddenChat()) this._concealSummon()
+    else {
+      this._endSummonAndSeatAnswers()
+      this._syncLifecycleOwnership()
+    }
     // Escape is the discoverable hand-back gesture. Read-only state alone
     // does not route the next physical key: focus can remain on the hidden
     // CodeMirror content or an answer control, where q reaches nothing.
@@ -10747,11 +10797,95 @@ export class TerminalContent extends BasePaneContent {
     return true
   }
 
+  /** Whether closing the overlay must leave the chat whole behind its chip
+   *  rather than seat it under the command (ALX-3364). Both conditions are
+   *  load-bearing: a finished command is the moment the transcript belongs in
+   *  the feed, and an empty chat has nothing to preserve. */
+  private _keepsHiddenChat(): boolean {
+    return this.hasRunningCommand() && this._summonedAnswers.length > 0
+  }
+
+  /** Put the overlay away and hide the chat with it, keeping every turn for
+   *  the command still running under it. The one way out that does not lose
+   *  the conversation and does not pour it into the live feed. */
+  private _concealSummon(): void {
+    this._endSummon()
+    this._summonHidden = true
+    if (this._summonStack !== null) this._summonStack.dataset.concealed = 'true'
+    this._syncLifecycleOwnership()
+    this._renderSummonChip()
+  }
+
+  /** Open the hidden chat again — the same stack, the same answers, the same
+   *  order. Pressing Cmd/Ctrl+Enter from the grid reaches the ordinary summon
+   *  path instead; this is the chip's gesture, and it shares that path rather
+   *  than owning a second way in. */
+  private revealSummonedChat(): void {
+    if (!this._summonHidden) return
+    void this.summonEditor(this.canSummonEditor())
+  }
+
+  /** The compact marker of a chat the running command is holding. Its label
+   *  says how much conversation is waiting, or that the answer is still being
+   *  written; the kit's Button owns the look and this wrapper owns the place. */
+  private _renderSummonChip(): void {
+    if (!this._summonHidden || this._summonedAnswers.length === 0) {
+      this._clearSummonChip()
+      return
+    }
+    const pane = this._paneTarget
+    if (pane === null) return
+    const label =
+      this._currentSummonedAnswer() !== null
+        ? t('terminal.assistant.hiddenChatThinking', 'Chat · thinking')
+        : tPlural('terminal.assistant.hiddenChat', this._summonedAnswers.length, 'Chat · {count}')
+    const title = t(
+      'terminal.assistant.hiddenChatTitle',
+      'Open the assistant chat for this command (⌘/Ctrl+Enter)',
+    )
+    if (this._summonChip === null) {
+      const host = document.createElement('div')
+      host.className = 'nocx-summon-chip'
+      pane.appendChild(host)
+      this._summonChip = host
+      this._summonChipDispose = render(
+        () =>
+          Button({
+            size: 'sm',
+            title,
+            ariaLabel: title,
+            onClick: () => this.revealSummonedChat(),
+            children: label,
+          }),
+        host,
+      )
+      return
+    }
+    // Only the count moves while the chat waits, so the label is restated in
+    // place rather than rebuilt — a re-render would drop the focus a click had
+    // already put on the control.
+    const control = this._summonChip.querySelector('.ui-button')
+    if (control !== null) control.textContent = label
+  }
+
+  private _clearSummonChip(): void {
+    this._summonChipDispose?.()
+    this._summonChipDispose = null
+    this._summonChip?.remove()
+    this._summonChip = null
+  }
+
   /** Move every existing turn node from the answer stack to consecutive seats
    * after the command it describes. Reparenting, rather than rebuilding, keeps
    * each streaming AnswerBody and ledger identity intact. */
   private _seatSummonedAnswers(): void {
     const command = this._summonedCommand
+    // Whatever happens below, a seated chat is no longer the hidden one: the
+    // chip and the flag go with the seats, or the next command's chat would
+    // open a stack nobody can see (ALX-3364).
+    this._summonHidden = false
+    this._clearSummonChip()
+    if (this._summonStack !== null) delete this._summonStack.dataset.concealed
     if (this._summonedAnswers.length === 0) {
       this._summonedCommand = null
       this._removeSummonStackIfEmpty()
@@ -10920,25 +11054,18 @@ export class TerminalContent extends BasePaneContent {
    *  itself has one recogniser too, a capture listener at the document root
    *  (nocx-a7mw7.6); both gestures end here.
    *
-   *  It refuses the shell while the editor is summoned, and that refusal is
-   *  the whole of "a second command cannot be started over a running one":
-   *  the summoned editor's only legal target is the assistant, so there is
-   *  no state from which Enter could reach the pty. Said out loud rather
-   *  than swallowed — a deliberate gesture that does nothing in silence
-   *  reads as a broken control. */
+   *  While the editor is summoned over a running command, the chord is
+   *  SYMMETRIC: it opened this drawer, so it closes it again (ALX-3364). The
+   *  refusal it used to speak — "a new command cannot be started over it" —
+   *  was never about the drawer the person was closing, and it left them
+   *  pressing the same keys with nothing to show for it. */
   private toggleInputTarget(): void {
     const targets = this.inputTargets
     const current = targets?.active().id
     if (!targets || !current) return
     const next = current === 'shell' ? 'agent' : 'shell'
     if (next === 'shell' && this._summoned) {
-      showToast({
-        level: 'warning',
-        message: t(
-          'terminal.assistant.runningBlocked',
-          'A command is running. You can ask the assistant about it, but a new command cannot be started over it.',
-        ),
-      })
+      this.dismissSummonedEditor()
       return
     }
     if (next === 'shell') {
@@ -11836,7 +11963,13 @@ export class TerminalContent extends BasePaneContent {
     // A lifecycle completion can be an intermediate tool result while the
     // assistant is still answering. Keep that turn and its composer together
     // until its terminal closes the overlay's last active answer.
-    if (!this.hasRunningCommand() && this._currentSummonedAnswer() === null) {
+    //
+    // A HIDDEN chat is the exception (ALX-3364): the person already put the
+    // drawer away, so a still-streaming turn waits no longer than the command
+    // does — the conversation takes its seats in the feed in ask order, and
+    // the stream goes on in the node that was seated.
+    const keepsOverlayForActiveTurn = this._summoned && this._currentSummonedAnswer() !== null
+    if (!this.hasRunningCommand() && !keepsOverlayForActiveTurn) {
       // Restore the editor before removing its stack, then seat all answer
       // nodes consecutively after the command.
       if (this._summoned) this._endSummon()

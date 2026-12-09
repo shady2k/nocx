@@ -170,8 +170,10 @@ test('the rail is one customisable list, edited in place, that survives a restar
     // The host line is the PAGE's `meta` slot, not the surface's body: the
     // panel owns no header of its own (ALX-3237), so it is read off the page.
     await expect(page.locator('.server-panel__host')).toContainText(sshd.host)
-    // Back out to the terminal the rail is about.
-    await panel.getByRole('button', { name: 'Terminal' }).click()
+    // Back out to the terminal the rail is about. The way back is the Page
+    // header's action (ALX-3237) — the panel's body carries the module, and a
+    // second Terminal button there would be a second control for one outcome.
+    await page.locator('.pane.active .ui-page').getByRole('button', { name: 'Terminal' }).click()
     await sshPaneDrawn(page)
 
     // ── 3. Hiding in place: right-click the button, pick the row ─────────
@@ -275,11 +277,11 @@ test('the rail is one customisable list, edited in place, that survives a restar
 
     // TWO ANSWERS ARE ACCEPTABLE AND THEY ARE NAMED, one at a time (ALX-3238
     // §5): a WORKING frame — the module's own page, in the sandbox the
-    // bootstrap's answer carried — or the refusal that names what this host
-    // lacks. «Some state screen» accepted anything, so a green run could not
-    // tell a panel from an error page. Which of the two this stand gives is
-    // the stand's business: a machine with davish frames it, and one without
-    // says so.
+    // bootstrap's answer carried — or the install OFFER, which is what a host
+    // with no component gets on the local machine too (ALX-3251). «Some state
+    // screen» accepted anything, so a green run could not tell a panel from an
+    // error page. Which of the two this stand gives is the stand's business: a
+    // machine with davish frames it, and one without offers the download.
     const framed = localPanel.locator('iframe')
     const refused = localPanel.locator('[data-server-state="davish not installed"]')
     await expect(framed.or(refused)).toBeVisible({ timeout: 30_000 })
@@ -288,7 +290,7 @@ test('the rail is one customisable list, edited in place, that survives a restar
       // sandbox would be a frame allowed to do anything.
       expect(await framed.getAttribute('sandbox')).toBeTruthy()
     } else {
-      await expect(refused).toContainText('Services needs its panel runtime on this host')
+      await expect(refused).toContainText('Install Server Panel component')
     }
     await expect(localPanel).not.toContainText('No services')
   } finally {

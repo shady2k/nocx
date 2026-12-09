@@ -316,7 +316,13 @@ import "context"
 // whole definition of the boundary this number draws.
 // Version 85 preserves the parent shell's stderr across nested sudo launches
 // by changing the embedded bash and zsh integration scripts.
-const ProtocolVersion = 85
+//
+// Version 86 (nocx-azlyh) adds serverpanel.install: the window asks this
+// machine to download, verify and activate the panel's signed component when
+// there is nothing to launch. It carries no session and no path — one verified
+// component per profile — and its answer is either the activated version or the
+// one reason nothing was activated.
+const ProtocolVersion = 86
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

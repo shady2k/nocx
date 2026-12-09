@@ -907,6 +907,15 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		"agent.rules.delete": {
 			[]byte(`{"agent":"claude"}`),
 		},
+		// The panel's component install takes no params at all: one verified
+		// component per profile, whichever tab asked first, so a session, a
+		// module or a path here would be a second way to choose what runs
+		// (ALX-3250). Both spellings of "nothing" are the ones the window
+		// actually sends, and the decoder must read them as the contract does.
+		"serverpanel.install": {
+			[]byte(`null`),
+			[]byte(`{}`),
+		},
 	}
 	for method := range registered {
 		if _, ok := valid[method]; !ok {

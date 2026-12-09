@@ -152,7 +152,7 @@ func applyPendingUpdate(t *testing.T, from, to string) string {
 	applying := update.NewUpdater(update.UpdaterConfig{
 		Platform:       fakePlatform{},
 		Fetcher:        staticFetcher{body: manifest, sig: sig},
-		Keyring:        []ed25519.PublicKey{pub},
+		Keyring:        []update.ManifestKey{{Algorithm: update.Ed25519, Bytes: pub}},
 		CurrentVersion: from,
 		InstallPath:    installPath,
 		StateDir:       filepath.Join(dir, "state"),

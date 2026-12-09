@@ -153,6 +153,7 @@ import { createNotesView } from './notes/notes-view'
 import { ServerPanelContent, SURFACE_SERVER_PANEL, serverPanelKey } from './server/server-panel'
 import { SERVER_MODULES, serverModuleById } from './server/modules'
 import type { ServerpanelBootstrap } from './generated/serverpanel.bootstrap'
+import type { ServerpanelInstall } from './generated/serverpanel.install'
 import type { RailItem } from './generated/uistate'
 import { resolveRailLayout, visibleRailIds } from './rail-layout'
 import { RailArranger, type RailCatalogEntry, type RailMenuRequest } from './rail-arranger'
@@ -1896,6 +1897,10 @@ function main(): void {
             sessionId: target.sessionId,
             module: moduleId,
           }),
+        // The install rides the tab's own context: cancelling it (or closing
+        // the tab) aborts the download, and the answer arrives in the panel
+        // that asked rather than in a surface nobody is looking at.
+        (signal) => dispatcher.call<ServerpanelInstall>('serverpanel.install', null, signal),
       ),
       {
         surfaceType: SURFACE_SERVER_PANEL,

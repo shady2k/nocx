@@ -486,7 +486,7 @@ func TestReportHealthy_SameVersionInstalledIdentity(t *testing.T) {
 			ctx, logger := logtest.New(t)
 			cfg := UpdaterConfig{
 				Platform: newFakePlatform(), Fetcher: fetch,
-				Keyring:        []ed25519.PublicKey{ed25519.PublicKey(private[ed25519.SeedSize:])},
+				Keyring:        []ManifestKey{{Algorithm: Ed25519, Bytes: ed25519.PublicKey(private[ed25519.SeedSize:])}},
 				CurrentVersion: "0.8.0", InstallPath: installPath,
 				StateDir: filepath.Join(filepath.Dir(installPath), "state"), Coordinator: probe, Logger: logger,
 			}

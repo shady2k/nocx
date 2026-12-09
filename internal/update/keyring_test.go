@@ -2,6 +2,7 @@ package update
 
 import (
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"encoding/base64"
 	"testing"
 )
@@ -41,8 +42,8 @@ func TestReleaseKeyring_EveryKeyIsWellFormed(t *testing.T) {
 		t.Fatalf("ReleaseKeyring(): %v", err)
 	}
 	for i, k := range keys {
-		if len(k) != ed25519.PublicKeySize {
-			t.Errorf("key %d is %d bytes, want %d", i, len(k), ed25519.PublicKeySize)
+		if k.Algorithm != Ed25519 || len(k.Bytes) != ed25519.PublicKeySize {
+			t.Errorf("key %d uses %q and has %d bytes, want ed25519 and %d", i, k.Algorithm, len(k.Bytes), ed25519.PublicKeySize)
 		}
 	}
 }
@@ -57,7 +58,7 @@ func TestReleaseKeyring_HasNoDuplicates(t *testing.T) {
 	}
 	seen := make(map[string]int, len(keys))
 	for i, k := range keys {
-		enc := base64.StdEncoding.EncodeToString(k)
+		enc := base64.StdEncoding.EncodeToString(k.Bytes)
 		if first, dup := seen[enc]; dup {
 			t.Errorf("key %d duplicates key %d; a rotation adds a key, it does not paste one twice", i, first)
 		}
@@ -91,12 +92,23 @@ func TestReleaseKeyring_VerifiesAManifestSignedByOneOfItsKeys(t *testing.T) {
 	// keyring, goes through. The keyring under test is the real one, so the
 	// stranger is appended rather than substituted — this asserts that
 	// membership is what decides, not position or length.
-	widened := append(append([]ed25519.PublicKey{}, keyring...), strangerPub)
+	widened := append(keyring, ManifestKey{Algorithm: Ed25519, Bytes: strangerPub})
 	m, err := VerifyManifest(body, strangerSig, widened)
 	if err != nil {
 		t.Fatalf("manifest signed by a key in the keyring did not verify: %v", err)
 	}
 	if m.Version != "9.9.9" {
 		t.Errorf("verified manifest version = %q, want 9.9.9", m.Version)
+	}
+}
+
+func TestComponentKeyringRejectsWrongLength(t *testing.T) {
+	original := componentKeys
+	t.Cleanup(func() { componentKeys = original })
+	for _, size := range []int{ed25519.PublicKeySize, mldsa.MLDSA65PublicKeySize - 1, mldsa.MLDSA65PublicKeySize + 1} {
+		componentKeys = []string{base64.StdEncoding.EncodeToString(make([]byte, size))}
+		if keys, err := ComponentKeyring(); err == nil || len(keys) != 0 {
+			t.Fatalf("a %d-byte component key was accepted", size)
+		}
 	}
 }

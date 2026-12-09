@@ -13,13 +13,14 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/shady2k/nocx/internal/serverpanel"
 )
 
 func TestDavishBinary_AnExplicitPathThatIsNotThereIsNoBinary(t *testing.T) {
-	t.Setenv("NOCX_DAVISH_BIN", "/nonexistent/davish")
-
-	if got := davishBinary(); got != "" {
-		t.Fatalf("davishBinary() = %q, want the empty answer that makes the panel say davish is not installed", got)
+	got, reason := (serverpanel.Locator{Env: "/nonexistent/davish"}).Executable()
+	if got != "" || reason != serverpanel.ReasonDavishNotInstalled {
+		t.Fatalf("Executable() = %q, %q; want empty path and davish not installed", got, reason)
 	}
 }
 
@@ -36,11 +37,10 @@ func TestDavishBinary_AnExplicitPathThatIsThereIsFound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("locate this test binary: %v", err)
 	}
-	t.Setenv("NOCX_DAVISH_BIN", binary)
-
 	// Compared by name, not by path: on macOS a temporary directory is reached
 	// through a symlink and git answers the RESOLVED spelling (nocx-xn63t.1).
-	if got := davishBinary(); got == "" || filepath.Base(got) != filepath.Base(binary) {
-		t.Fatalf("davishBinary() = %q, want the executable at %s", got, binary)
+	got, reason := (serverpanel.Locator{Env: binary}).Executable()
+	if got == "" || filepath.Base(got) != filepath.Base(binary) || reason != "" {
+		t.Fatalf("Executable() = %q, %q; want the executable at %s", got, reason, binary)
 	}
 }

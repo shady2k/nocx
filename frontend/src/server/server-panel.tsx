@@ -10,20 +10,34 @@
  * accessible name does the work (the same shape Settings is built on).
  *
  * THE STATES, all drawn from the kit and all centered in the body:
- * - not installed / helper unavailable / no service manager → a centered
- *   EmptyState or StatusCard naming the reason, with the way back;
+ * - not installed / failed verification → the install offer, because a
+ *   download is what those two answers are asking for;
+ * - helper unavailable / no service manager → a centered StatusCard naming
+ *   the reason, with the way back;
+ * - installing → a centered EmptyState carrying the kit's Spinner and the
+ *   one thing a person can still do, cancel;
+ * - install refused → a centered StatusCard with the reason's own sentence,
+ *   the "nothing was started" note and Retry;
  * - opening → a centered EmptyState carrying the kit's Spinner;
  * - running → the module's iframe, inside the same sandbox and
  *   `referrerpolicy` the bootstrap contract declares. Nothing else about the
  *   frame is this file's business.
  *
+ * NO PROGRESS BAR YET, and that is the honest shape rather than an omission:
+ * `serverpanel.install` answers once, when the component is activated or
+ * refused, and the wire carries no byte counts. A `ProgressBar` needs a
+ * fraction, so until the install reports one (`ALX-3250` adds the
+ * notification surface) this surface says what it is doing with a Spinner and
+ * a sentence — never a percentage it invented.
+ *
  * The identity rule is unchanged: the panel IS the (session, module) pair
  * its key names, so the DOM carries both halves.
  */
 
-import { createResource, Show } from 'solid-js'
+import { createResource, createSignal, onCleanup, Show } from 'solid-js'
 import { render } from 'solid-js/web'
 import { SolidPaneContent } from '../solid-pane-content'
+import { ActionGroup } from '../ui/action-group'
 import { Button } from '../ui/button'
 import { EmptyState } from '../ui/empty-state'
 import { MonitorIcon, ServerIcon } from '../ui/icons'
@@ -31,8 +45,9 @@ import { Page } from '../ui/page'
 import { Spinner } from '../ui/spinner'
 import { StatusCard } from '../ui/status-card'
 import { t } from '../i18n/locale-model'
-import type { SingletonKey, SurfaceType } from '../pane-content'
+import type { PaneHost, SingletonKey, SurfaceType } from '../pane-content'
 import type { ServerpanelBootstrap } from '../generated/serverpanel.bootstrap'
+import type { ServerpanelInstall } from '../generated/serverpanel.install'
 import { serverModuleById } from './modules'
 
 export const SURFACE_SERVER_PANEL = 'nocx.server-panel' as SurfaceType
@@ -53,6 +68,31 @@ export function serverPanelKey(
   return JSON.stringify([SURFACE_SERVER_PANEL, host, moduleId]) as SingletonKey
 }
 
+/**
+ * What the panel is doing about a component it does not have.
+ *
+ * `offer` is the state a person can act on; `installing` is work in flight;
+ * `failed` names why nothing was started. They are separate states rather than
+ * one flag plus a message because the surface draws a different thing for each
+ * — an offer, a progress, and a card with the one thing to do next.
+ */
+type InstallState =
+  | { kind: 'offer' }
+  | { kind: 'installing' }
+  | { kind: 'failed'; reason?: ServerpanelInstall['reason'] }
+
+/** The two refusals whose answer is a download: nothing installed, and an
+ *  installed copy that no longer matches its signature. Any other reason is
+ *  about the session or the host, and a download would not help.
+ *
+ *  Narrowed to the wire's own union rather than `string`: a typo in this set
+ *  would silently turn the offer into a sentence about the helper, and `tsc`
+ *  is the cheapest place to be told. */
+const INSTALL_OFFERED_FOR: ReadonlySet<NonNullable<ServerpanelBootstrap['reason']>> = new Set([
+  'davish not installed',
+  'davish failed verification',
+])
+
 export class ServerPanelContent extends SolidPaneContent {
   constructor(
     private readonly sessionId: string,
@@ -64,6 +104,14 @@ export class ServerPanelContent extends SolidPaneContent {
     private readonly moduleId: string,
     private readonly returnToTerminal: () => void,
     private readonly bootstrap: () => Promise<ServerpanelBootstrap>,
+    /** Fetch, verify and activate the component. The panel never sees the
+     *  mechanism: one request, one answer, and a bootstrap a moment later that
+     *  finds the copy it just installed. */
+    private readonly install: (signal: AbortSignal) => Promise<ServerpanelInstall> = () =>
+      // A build with no delivery channel: the offer is still the honest thing to
+      // draw — the component really is missing — and the answer says why the
+      // download cannot happen (ALX-3202/ALX-3227).
+      Promise.resolve({ status: 'refused', reason: 'no delivery channel' }),
   ) {
     super()
   }
@@ -73,10 +121,108 @@ export class ServerPanelContent extends SolidPaneContent {
     return this.moduleId
   }
 
+  /** The tab's own host, captured at mount and used for exactly one thing:
+   *  «Close tab» on a failed install, which is a person asking for THIS tab to
+   *  go away. The content never holds the pane's id — `requestClose()` is the
+   *  host's own way of closing, and the same path the terminal's exit uses. */
+  private paneHost: PaneHost | null = null
+
+  mount(target: HTMLElement, host: PaneHost, signal: AbortSignal): Promise<void> {
+    this.paneHost = host
+    return super.mount(target, host, signal)
+  }
+
   renderContent(root: HTMLElement): () => void {
     return render(() => {
-      const [result] = createResource(() => this.bootstrap().catch(() => null))
+      const [result, { refetch }] = createResource(() => this.bootstrap().catch(() => null))
+      const [installState, setInstallState] = createSignal<InstallState>({ kind: 'offer' })
       const title = () => serverModuleById(this.moduleId)?.title() ?? this.moduleId
+
+      // One controller per attempt, so "Cancel" aborts the request that is
+      // actually in flight rather than a later one: the install's own context
+      // is the tab's, and cancelling it is what makes the download stop.
+      let attempt: AbortController | undefined
+
+      const startInstall = () => {
+        attempt?.abort()
+        attempt = new AbortController()
+        const controller = attempt
+        setInstallState({ kind: 'installing' })
+        // WHO ASKED IS PART OF THE ANSWER. A cancelled attempt settles late —
+        // an abort races a resolution that is already in the socket — and an
+        // unguarded handler would let it rewrite the state of the attempt that
+        // replaced it: the spinner would fall back to the offer while a live
+        // download runs, taking the only Cancel with it. So every handler
+        // first asks whether it is still the attempt the panel is waiting on.
+        const current = () => controller === attempt
+        this.install(controller.signal)
+          .then((answer) => {
+            if (!current()) return
+            if (answer.status === 'installed') {
+              setInstallState({ kind: 'offer' })
+              // ASK AGAIN: the launcher resolves the executable at every
+              // bootstrap, so the copy installed a moment ago is what it finds
+              // now — no restart, and no cached "not installed".
+              void refetch()
+              return
+            }
+            setInstallState({ kind: 'failed', reason: answer.reason })
+          })
+          .catch(() => {
+            if (!current()) return
+            if (controller.signal.aborted) {
+              setInstallState({ kind: 'offer' })
+              return
+            }
+            setInstallState({ kind: 'failed' })
+          })
+      }
+
+      const cancelInstall = () => {
+        attempt?.abort()
+        attempt = undefined
+        setInstallState({ kind: 'offer' })
+      }
+
+      /** The tab is going away — closed, or the session it was bound to
+       *  ended. The install's context IS this tab's, so it stops here: a
+       *  download nobody is waiting for would hold the one-install barrier and
+       *  hand the next person `install already running` for a panel they never
+       *  asked to keep. `renderContent` returns the disposer of the Solid
+       *  root, so `onCleanup` is where the tab's own teardown is heard. */
+      onCleanup(() => {
+        attempt?.abort()
+        attempt = undefined
+      })
+
+      // The discriminant is a closed union from the contract, never a sentence:
+      // the panel asks the backend which of four states it reached and never
+      // decides anything by reading text (ADR-ba6xet1b).
+      const installSentence = (code?: ServerpanelInstall['reason']) => {
+        switch (code) {
+          case 'no delivery channel':
+            return t(
+              'serverPanel.install.reason.noChannel',
+              'This build has no delivery channel for the panel component.',
+            )
+          case 'install already running':
+            return t(
+              'serverPanel.install.reason.running',
+              'A download is already running. Wait for it to finish.',
+            )
+          case 'component refused':
+            return t(
+              'serverPanel.install.reason.refused',
+              'The downloaded component did not pass its signature, compatibility or SHA-256 check, so nothing was started.',
+            )
+          default:
+            return t(
+              'serverPanel.install.reason.unavailable',
+              'The component could not be downloaded. Check your connection and try again.',
+            )
+        }
+      }
+
       // Three refusal shapes and one failure shape, each with its own
       // sentence: the wire's reason when it gave one, the generic sentence
       // when the bootstrap itself failed, and a frame when it did not.
@@ -88,15 +234,22 @@ export class ServerPanelContent extends SolidPaneContent {
       // row. The reason codes stay the wire's; only the words are ours.
       const failed = () => result() === null
       const reason = () => result()?.reason
+      const installOffered = () => {
+        const code = reason()
+        return code !== undefined && INSTALL_OFFERED_FOR.has(code)
+      }
+      /** The state the DOM names. While the offer stands it stays the wire's
+       *  reason — that is what this panel was answered — and the install's own
+       *  states take over once a person asks for the download. */
+      const stateName = () => {
+        if (failed()) return 'error'
+        const install = installState().kind
+        if (install !== 'offer' && installOffered()) {
+          return install === 'installing' ? 'installing' : 'install failed'
+        }
+        return reason() ?? 'error'
+      }
       const opening = () => t('serverPanel.opening', 'Opening {module}…', { module: title() })
-      const notInstalledTitle = () =>
-        t('serverPanel.notInstalled', 'The panel runtime is not on this host')
-      const notInstalledBody = () =>
-        t(
-          'serverPanel.installHint',
-          '{module} needs its panel runtime on this host. The install is offered from the helper — not from this tab.',
-          { module: title() },
-        )
       const toolMissingTitle = () =>
         t('serverPanel.toolMissing', '{module} cannot read this host', { module: title() })
       const toolMissingBody = () =>
@@ -104,12 +257,104 @@ export class ServerPanelContent extends SolidPaneContent {
           'serverPanel.toolMissingHint',
           'This host has no service manager the panel can read, so there is nothing to show yet.',
         )
+      // ONE NODE, ONE OWNER. Solid's JSX builds a real DOM node, so a `<Button>`
+      // created here and handed to two slots is a button that MOVES: whatever
+      // slot inserts it last takes it out of the other, silently. The Page's
+      // `actions` is therefore the only place it is used — a refusal names its
+      // reason in the body, and the way back is the header's, as it is in every
+      // other state of this surface.
       const backAction = (
         <Button variant="ghost" size="sm" onClick={this.returnToTerminal}>
           {t('serverPanel.terminal', 'Terminal')}
         </Button>
       )
       const hostGlyph = () => (this.kind === 'local' ? <MonitorIcon /> : <ServerIcon />)
+
+      /** The first-run offer: what the component is, what it costs, and the two
+       *  things a person can do about it. */
+      const offer = () => (
+        <EmptyState
+          icon={<ServerIcon />}
+          title={t('serverPanel.install.title', 'Install Server Panel component')}
+          description={t(
+            'serverPanel.install.desc',
+            'Server Panel is distributed as a separate signed GPL-3.0 component. It downloads once, verifies its signature and SHA-256, and then works offline from the cache. Your SSH secrets stay in nocx.',
+          )}
+          action={
+            <ActionGroup ariaLabel={t('serverPanel.install.actions', 'Install actions')}>
+              <Button variant="primary" size="sm" onClick={startInstall}>
+                {t('serverPanel.install.action', 'Download and open')}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={this.returnToTerminal}>
+                {t('serverPanel.install.cancel', 'Cancel')}
+              </Button>
+            </ActionGroup>
+          }
+        />
+      )
+
+      const installing = () => (
+        <EmptyState
+          icon={
+            <Spinner
+              label={t('serverPanel.install.installing', 'Installing the Server Panel component…')}
+            />
+          }
+          title={t('serverPanel.install.installing', 'Installing the Server Panel component…')}
+          description={t(
+            'serverPanel.install.installingNote',
+            'The download is verified against the component signature and its SHA-256 before anything runs.',
+          )}
+          action={
+            <Button variant="ghost" size="sm" onClick={cancelInstall}>
+              {t('serverPanel.install.cancel', 'Cancel')}
+            </Button>
+          }
+        />
+      )
+
+      const installFailed = (code?: ServerpanelInstall['reason']) => (
+        <StatusCard
+          tone="danger"
+          title={installSentence(code)}
+          description={t(
+            'serverPanel.install.failedNote',
+            'Nothing was started and your terminal is unaffected.',
+          )}
+          action={
+            <ActionGroup ariaLabel={t('serverPanel.install.actions', 'Install actions')}>
+              <Button variant="primary" size="sm" onClick={startInstall}>
+                {t('serverPanel.install.retry', 'Retry')}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => this.paneHost?.requestClose()}>
+                {t('serverPanel.action.closeTab', 'Close tab')}
+              </Button>
+            </ActionGroup>
+          }
+        />
+      )
+
+      const unavailable = () => (
+        <StatusCard
+          tone={failed() ? 'danger' : 'warning'}
+          title={
+            failed()
+              ? t('serverPanel.openFailed', 'Could not open the panel')
+              : reason() === 'tool missing'
+                ? toolMissingTitle()
+                : t('helper.connection', 'The nocx helper is unavailable for this connection.')
+          }
+          description={
+            reason() === 'tool missing'
+              ? toolMissingBody()
+              : t(
+                  'serverPanel.unavailableHint',
+                  'Nothing is broken in this tab — the panel needs its helper on the host before it can open.',
+                )
+          }
+        />
+      )
+
       return (
         <Page
           title={title()}
@@ -132,49 +377,20 @@ export class ServerPanelContent extends SolidPaneContent {
               <Show
                 when={result()?.url}
                 fallback={
-                  <div
-                    class="server-panel__state"
-                    data-server-state={failed() ? 'error' : (reason() ?? 'error')}
-                  >
-                    <Show
-                      when={reason() === 'davish not installed'}
-                      fallback={
-                        <StatusCard
-                          tone={failed() ? 'danger' : 'warning'}
-                          title={
-                            failed()
-                              ? t('serverPanel.openFailed', 'Could not open the panel')
-                              : reason() === 'tool missing'
-                                ? toolMissingTitle()
-                                : t(
-                                    'helper.connection',
-                                    'The nocx helper is unavailable for this connection.',
-                                  )
-                          }
-                          description={
-                            reason() === 'tool missing'
-                              ? toolMissingBody()
-                              : t(
-                                  'serverPanel.unavailableHint',
-                                  'Nothing is broken in this tab — the panel needs its helper on the host before it can open.',
-                                )
-                          }
-                          action={backAction}
-                        />
-                      }
-                    >
-                      {/* The honest action is the only one the contract
-                          offers: back to the terminal. This tab does not
-                          install anything — ALX-3251 owns the install offer
-                          and it arrives from the helper, so the sentence
-                          says where it comes from instead of promising a
-                          button that is not here. */}
-                      <EmptyState
-                        icon={<ServerIcon />}
-                        title={notInstalledTitle()}
-                        description={notInstalledBody()}
-                        action={backAction}
-                      />
+                  <div class="server-panel__state" data-server-state={stateName()}>
+                    <Show when={installOffered()} fallback={unavailable()}>
+                      <Show
+                        when={installState().kind === 'installing'}
+                        fallback={
+                          <Show when={installState().kind === 'failed'} fallback={offer()}>
+                            {installFailed(
+                              (installState() as { reason?: ServerpanelInstall['reason'] }).reason,
+                            )}
+                          </Show>
+                        }
+                      >
+                        {installing()}
+                      </Show>
                     </Show>
                   </div>
                 }

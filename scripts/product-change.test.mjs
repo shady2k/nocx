@@ -41,6 +41,8 @@ test('release tooling is supporting but CI, stable release and app wiring stay p
     'scripts/publish-nightly.test.mjs',
     'scripts/helper-hashes.mjs',
     'scripts/helper-hashes.test.mjs',
+    'scripts/agent-baseline.mjs',
+    'scripts/agent-pr-branch.mjs',
     'scripts/verify-built-artifact.py',
     'Casks/nocx.rb',
     'Casks/nocx@nightly.rb',

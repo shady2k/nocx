@@ -71,6 +71,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { normalize, readExport } from './adapter.mjs'
+import { isPlatformBaseline } from '../../scripts/agent-baseline.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 // AN ID MAY CARRY A DESCRIPTIVE SLUG, and the pattern has to say so: the
@@ -271,6 +272,19 @@ export function parsePrePush(input) {
       throw new Error(`malformed pre-push ref line: ${line}`)
     // Git also supplies HEAD, a raw object id, and (delete), not only refs/heads.
     return { localRef: fields[0], localSha: fields[1], remoteRef: fields[2], remoteSha: fields[3] }
+  })
+}
+
+// Whether one commit is the agent platform's baseline: what it IS, read from
+// git, decided by the rule the publisher also reads (scripts/agent-baseline.mjs).
+function isPlatformBaselineCommit(sha) {
+  const parents = git('rev-list', '--parents', '-n', '1', sha).trim().split(/\s+/).slice(1)
+  if (parents.length !== 1) return false
+  return isPlatformBaseline({
+    subject: git('log', '-1', '--format=%s', sha).trim(),
+    parents,
+    tree: git('rev-parse', `${sha}^{tree}`).trim(),
+    parentTree: git('rev-parse', `${parents[0]}^{tree}`).trim(),
   })
 }
 
@@ -547,14 +561,26 @@ function main() {
   if (opt.json) {
     process.stdout.write(quarantineViolations.length && report ? JSON.stringify(report) : out)
   } else if (report?.violations) {
+    let platformBaseline = false
     for (const v of report.violations) {
       const subject =
         v.id === 'pending message'
           ? v.id
           : `${v.id.slice(0, 10)} ${git('log', '-1', '--format=%s', v.id).trim()}`
       console.log(`  ${subject}: ${v.task ? `${v.task} — ` : ''}${v.reason}`)
+      if (v.id !== 'pending message' && isPlatformBaselineCommit(v.id)) platformBaseline = true
     }
     console.log(`${report.checked} commit(s) checked, ${report.violations.length} link problem(s)`)
+    if (platformBaseline) {
+      // The one refusal a worker cannot answer by naming a task: nobody wrote
+      // this commit and no task can be its link. Naming the remedy here is what
+      // keeps the refusal from teaching --no-verify (scripts/agent-baseline.mjs
+      // says what that cost). It is still a refusal — the baseline reaches
+      // neither main nor a pull request this way.
+      console.log(
+        'The agent platform created one of these commits (chore(agent): baseline) before any work existed, so it can name no task. Publish a clean branch without moving HEAD: node scripts/agent-pr-branch.mjs <branch> — AGENTS.md, "The agent platform baseline is not yours to link".',
+      )
+    }
     if (report.violations.length) {
       console.log(
         'Name a leaf task, "(nocx-…)" at the end of the subject. No task for it? File one through /shady2k-skills:to-backlog — a stage or an epic is not a task.',

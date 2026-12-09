@@ -7,6 +7,15 @@
   ADR-5pfm5ste §5 that gives `tool missing` to the applet for every host, and extends
   ADR-x3ky9s8b (the launcher and the bridge it speaks).
 
+> **The screen in that screenshot has a cause of its own, measured afterwards.** The panel's
+> document never mounted on any host, macOS or Linux, because davish's HTTP handler requires the
+> nonce PATH in `Referer` and WebKit trims a third-party frame's referrer to the origin
+> (`Referer: http://127.0.0.1:41395/`, no path) — the packaged window is `wails://localhost`, so the
+> frame is always third-party. Reproduced off-Mac on 2026-12-09, same-site parent against
+> cross-site parent, with the request davish received as the evidence; recorded in `AGENTS.md`. This
+> record is NOT the fix for that: it is the local host's answer for a module whose manager the
+> machine does not have, which `v0-10` requires whether or not the applet can be framed.
+
 ## Context
 
 `Services` reads one operation on its host: `systemctl list-units` (ADR-5pfm5ste §3,
@@ -34,7 +43,8 @@ not depend on that page being an answer.
 
 There is no `systemctl` on macOS at all. nocx started a child, held a bridge open and framed a
 document for a module that could never work on that host — and the only thing standing between the
-person and a blank panel was davish's page, which failed.
+person and a blank panel was davish's page, which (for the separate reason above) did not render
+an explanation either.
 
 ## Decision
 
@@ -68,6 +78,24 @@ person and a blank panel was davish's page, which failed.
 - A far host whose OS has no systemd keeps the applet's answer, and the applet's answer to a frame
   it cannot survive remains a defect of the component, filed in `shady2k/davish`, not a reason to
   guess the host's platform here.
+
+## The rule this measurement bought (it belongs in `AGENTS.md`, not only here)
+
+**A dev stand frames the panel SAME-SITE and the packaged app frames it CROSS-SITE, so no local
+check can prove the frame works.** The e2e stand and `make dev-web` serve the renderer from
+`http://127.0.0.1:<port>` and davish from another `127.0.0.1:<port>` — one site. The shipped window
+is served from `wails://localhost`, so the panel's loopback document is a THIRD-PARTY frame there,
+and WebKit trims its referrer to the origin: the same request arrives as
+`Referer: http://127.0.0.1:41395/`, without the nonce path the stand always produced. Measured
+2026-12-09: with the parent moved to `localhost` the panel's `GET /<nonce>/api/panel` reached
+davish's handler with exactly that referrer, answered 404, and the page's startup `catch` wrote
+`t.errors.INTERNAL` into an empty `#app` — the dark frame with one barely readable line the owner
+saw, on a local host and an SSH host alike, on Linux and macOS alike, while every same-site test
+passed. A `referrerpolicy` on the frame cannot rescue it: `unsafe-url` was measured to change
+nothing, because the trimming is the engine's third-party rule and not the document's policy.
+
+So a handler may never require the PATH in `Referer` (the nonce in the URL and the `Host` are the
+boundary), and a check that frames the panel only same-site proves nothing about the product.
 
 ## Alternatives rejected
 

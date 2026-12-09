@@ -167,8 +167,17 @@ test.describe('the step inspector’s header keeps its close button (nocx-gqsk9)
     expect(headingBox.x + headingBox.width).toBeLessThanOrEqual(closeBox.x + 0.5)
     expect(closeBox.x + closeBox.width).toBeLessThanOrEqual(headerBox.x + headerBox.width + 0.5)
 
-    // And it still does what it says: the click closes the panel.
+    // And it still does what it says: the click closes the INSPECTOR.
+    //
+    // `#sidebar` then falls back to the view it was showing before, and that
+    // view has a `.ui-sidebar-view__header` of its own — so "the header is
+    // gone" is a claim about the shell and was false the moment the panel had
+    // anything to fall back to. What the click must take away is the
+    // inspector's own surface: its close control, its sections, and the kind
+    // badge only this panel places.
     await close.click()
-    await expect(header).toHaveCount(0, { timeout: 10_000 })
+    await expect(close).toHaveCount(0, { timeout: 10_000 })
+    await expect(header.locator('.ui-tabs')).toHaveCount(0)
+    await expect(page.locator('#sidebar .ui-sidebar-view__leading')).toHaveCount(0)
   })
 })

@@ -369,7 +369,9 @@ test.describe('asking about a command that is still running (nocx-92gfl)', () =>
     const call = turn.locator(':scope > .cmd-children > .cmd-block[data-block-kind="tool"]')
     await expect(call).toHaveCount(1)
     await expect(call).toHaveAttribute('data-tool', 'session.read')
-    await expect(call.locator('.cmd-header-text')).toContainText('session.read')
+    // The row reads as an action and the pane it read (nocx-gqsk9); the
+    // wire's `session.read` is no longer what a person is shown.
+    await expect(call.locator('.cmd-header-text')).toContainText('Read session')
 
     // 3. The model learned the marker only from the tool result.
     const runBodies = fake

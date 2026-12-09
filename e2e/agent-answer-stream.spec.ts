@@ -202,7 +202,10 @@ test.describe('the assistant’s tool call is visible, where it happened (nocx-s
     await expect(call).toHaveCount(1)
     await expect(call).toHaveAttribute('data-tool', 'session.read')
     const title = call.locator('.cmd-header-text')
-    await expect(title).toContainText('session.read')
+    // The announcement reads as an ACTION and its target (nocx-gqsk9): the
+    // wire's `session.read` is the tool's name for the machine, never the
+    // sentence a person reads.
+    await expect(title).toContainText('Read session')
     // The session is NAMED, never numbered (nocx-vnzek): a 32-hex handle
     // says nothing to a person. The name is asserted against the tab strip's,
     // because that is the point — one derivation for "what is this session

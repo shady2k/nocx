@@ -848,8 +848,12 @@ type agentHandlers struct {
 	// runs on, asked per tool call for a short-lived binding of the run's own.
 	// Nil in either builds no file capability at all, which is the honest
 	// refusal rather than a fallback to this machine's disk.
-	filesOpen    capability.FilesystemOpenOperation
-	filesBind    capability.FilesystemBindingOperation
+	filesOpen capability.FilesystemOpenOperation
+	filesBind capability.FilesystemBindingOperation
+	// filesDomains is the SAME registry the Files panel takes its permits
+	// from, so a tool call and a panel listing of one mount compete for one
+	// bulkhead rather than two. It is handed over once, when the specs are
+	// registered (agentSpecs); a handler never reads it off the server.
 	filesDomains *domains.Registry
 	// expansions is the authenticated-channel seam that answers "what does
 	// $HOME read as, in the shell that would run this" for an approval
@@ -3085,6 +3089,12 @@ func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control
 	// or neither, when no provider factory is wired. See
 	// filesOperationsForAgent: the honest refusal, not a nil dereference.
 	filesOpen, filesBind := filesOperationsForAgent(files)
+	// ONE READ, AT REGISTRATION. The registry is the composition root's own
+	// state (buildControlPlane), fixed before the specs are built; a handler
+	// built later must not re-read the field, or every build races a
+	// composition step that legitimately happens before the server exists
+	// (nocx-f12k2).
+	filesDomains := s.filesDomains
 	// buildFor is every dependency an agent handler has EXCEPT the two that
 	// only a connection can supply. It is split out because the run-stopping
 	// path has a caller that is not on the agent lane: policy.setRule and
@@ -3101,7 +3111,7 @@ func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control
 			harness: s.agentHarness, harnessID: s.agentHarnessID,
 			fetcher: s.agentFetcher, attemptLedger: attemptLedger, grantFor: s.runGrantFor,
 			requester: s, screenCapture: s, sessions: s, expansions: s, scripts: s, knownMaterial: s.agentKnownMaterial,
-			filesOpen: filesOpen, filesBind: filesBind, filesDomains: s.filesDomains,
+			filesOpen: filesOpen, filesBind: filesBind, filesDomains: filesDomains,
 			workerStore: s.workerStore, paneAccessBinder: s.paneAccessBinder,
 			approvals: s.agentApprovals, pendingRuns: s.pendingRuns,
 			pendingRunsMu:        &s.pendingRunsMu,

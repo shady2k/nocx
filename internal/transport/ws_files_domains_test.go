@@ -181,15 +181,18 @@ func TestFilesOneBlockedMountDoesNotHoldUnrelatedWork(t *testing.T) {
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(unblock)
 
-	env := newFilesTestEnv(t, WithFilesystemProviderFactory(mountProviderFactory(hungRoot, release, nil)))
 	// The declared capacity is measured in internal/operation/domains; two
 	// here so that two blocked calls saturate the domain and the third must
 	// wait, which is the only way to see the turn bound without a thirty
-	// second test.
-	env.ws.filesDomains = domains.New(domains.Options{
-		PerDomain: 2, PersonReserve: 1,
-		AbandonedPerDomain: 4, AbandonedGlobal: 8, HealthyReserve: 2,
-	})
+	// second test. It goes in through composition (WithFilesDomains): the
+	// registry is read by live handlers, so assigning the field after Start
+	// would race them (nocx-f12k2).
+	env := newFilesTestEnv(t,
+		WithFilesystemProviderFactory(mountProviderFactory(hungRoot, release, nil)),
+		WithFilesDomains(domains.New(domains.Options{
+			PerDomain: 2, PersonReserve: 1,
+			AbandonedPerDomain: 4, AbandonedGlobal: 8, HealthyReserve: 2,
+		})))
 
 	sid := env.openSession(t, 1)
 	hungBid := env.openBinding(t, sid, hungRoot, 2)

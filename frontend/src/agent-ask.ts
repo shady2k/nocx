@@ -170,12 +170,16 @@ export class AgentInputTarget implements InputTarget {
         if (runId === null) return
         requestCancel(runId)
       },
-      // A TURN SHOWN AS RUNNING IS ACTIVE, whatever the run id's state is.
-      // This is the question every Stop door asks before it acts — Escape,
-      // the ⋮ menu, the header's `□` — so it answers what a person sees: the
-      // turn has not terminalized. The repeat-stop idempotence lives in
-      // `stop()` above, the one owner, rather than in this predicate.
-      isActive: (): boolean => !settled,
+      // A TURN SHOWN AS RUNNING IS ACTIVE — until its stop is already on its
+      // way. This is the question every Stop door asks before it acts: a
+      // pre-ack turn has no run id yet and is still active (the reservation
+      // above is applied when the id arrives), while a turn whose cancel is
+      // in flight has nothing left to stop. Answering `true` for the second
+      // made a no-op Stop swallow the next Escape — the one meant for the
+      // draft, or for the program under a dismissed panel (ALX-3366 review,
+      // finding 3). The repeat-stop idempotence itself lives in `stop()`
+      // above, the one owner; this predicate says what the door can still do.
+      isActive: (): boolean => !settled && !cancellationRequested,
     }
     const handle = this.seams.openAnswer(doc, cwd, running)
     let ask: AgentAsk

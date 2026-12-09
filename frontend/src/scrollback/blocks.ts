@@ -3787,7 +3787,12 @@ export class BlockManager {
         return
       }
       const before = right.querySelector('[data-block-control], [data-block-actions]')
-      right.insertBefore(createMetaSeparator({ size: 'terminal' }), before)
+      // The separator belongs to a GROUP and is only owed to one: a fast turn
+      // drops `thinking` before the floor, so nothing precedes the figure and
+      // a leading `·` would read as the missing half of a group.
+      const hasLeading =
+        before !== null ? before.previousElementSibling !== null : right.firstElementChild !== null
+      if (hasLeading) right.insertBefore(createMetaSeparator({ size: 'terminal' }), before)
       meta = durationMeta(formatElapsed(elapsed, elapsedLabels()))
       right.insertBefore(meta, before)
     }
@@ -4793,7 +4798,9 @@ export class BlockManager {
     }
     this.closeOverflowMenus()
     if (!keepingRunning) {
-      this._stopTicker()
+      // Every ticker is stopped one by one below, except the block that was
+      // KEPT — clearing the whole map here stopped the kept turn's timer for
+      // good, and it is a turn whose figure a person is watching.
       this._clearCommandIndicator()
     }
     for (const [id, waiting] of [...this._awaitingClose]) {

@@ -3410,6 +3410,53 @@ describe("the answer turn's header: a live duration and a Stop (nocx-hf6ll)", ()
     }
   })
 
+  it('shows the figure without a leading separator when the word left before the floor', () => {
+    // The other order: a fast model answers before the elapsed time has
+    // crossed `DURATION_FLOOR_MS`, so `thinking` is gone by the time the
+    // figure first appears. Nothing precedes it in the corner, and a
+    // separator in front of a figure with no word before it reads as a
+    // missing half of a group (`· 1m 5s [Stop]`).
+    vi.useFakeTimers()
+    const { manager, at } = build()
+    try {
+      const h = manager.addAnswerBlock('q', '/', { stop: vi.fn(), isActive: () => true })
+      h.append('first delta')
+      expect(rightOf(h.el).querySelector('.cmd-header-waiting')).toBeNull()
+
+      at(65_000)
+      expect(durationOf(h.el)?.textContent).toBe('1m 5s')
+      expect(rightOf(h.el).querySelector('.ui-meta__sep')).toBeNull()
+      expect(stopOf(h.el)).not.toBeNull()
+    } finally {
+      manager.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the kept turn’s timer when a clear boundary keeps it', () => {
+    // The boundary removes every block but one, and that ONE goes on ticking
+    // — whichever kind it is. Clearing the whole timer map on the "not the
+    // running command" branch froze the turn a person was reading the moment
+    // the program erased its display.
+    vi.useFakeTimers()
+    const { manager, at } = build()
+    try {
+      const h = manager.addAnswerBlock('q', '/', { stop: vi.fn(), isActive: () => true })
+      h.el.dataset.entryId = 'keep-entry'
+      at(65_000)
+      expect(durationOf(h.el)?.textContent).toBe('1m 5s')
+
+      manager.applyClearBoundary('keep-entry')
+      expect(h.el.isConnected).toBe(true)
+
+      at(125_000)
+      expect(durationOf(h.el)?.textContent).toBe('2m 5s')
+    } finally {
+      manager.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it('stops ticking when the turn terminalizes, leaving the settled figure', () => {
     vi.useFakeTimers()
     const { manager, at } = build()

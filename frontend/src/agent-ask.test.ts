@@ -762,6 +762,69 @@ describe('AgentInputTarget', () => {
     expect(cancel).toHaveBeenCalledTimes(1)
   })
 
+  it('a turn whose stop is already sent is not active, so the next key is not swallowed', async () => {
+    // `isActive` answers the question a Stop door asks before it acts on a KEY:
+    // would stopping do anything now? While the stop is in flight the answer is
+    // no — `stop()` is a no-op — and the keyboard has to hear that, or the
+    // second Escape that was meant for the draft is eaten by a stop that never
+    // runs. It is not the id question (a pre-ack turn is active) and it is not
+    // the header's question (its `□` is deliberately ungated).
+    const dispatcher = new FakeDispatcher()
+    const handle: AnswerBlockHandle = {
+      id: 1,
+      el: document.createElement('div'),
+      append: vi.fn(),
+      toolCall: vi.fn(),
+      settleTool: vi.fn(() => false),
+      hasRunningTools: vi.fn(() => false),
+      finishTools: vi.fn(),
+      reasoning: vi.fn(),
+      notice: vi.fn(() => new BlockNotice({ text: '' })),
+      steer: vi.fn(),
+      close: vi.fn(),
+    }
+    let actions: RunningBlockActions | undefined
+    const replies: { resolve: (value: AgentCancel) => void; reject: (e: Error) => void }[] = []
+    const cancel = vi.fn(
+      () =>
+        new Promise<AgentCancel>((resolve, reject) => {
+          replies.push({ resolve, reject })
+        }),
+    )
+    const target = new AgentInputTarget({
+      dispatcher: dispatcher as never,
+      sessionId: () => 'session-a',
+      cwd: () => '/repo',
+      steer: vi.fn(() => Promise.resolve({ runId: 0, outcome: 'steered' as const })),
+      grants: () => [],
+      consumeGrants: vi.fn(),
+      openAnswer: vi.fn(
+        (_q: string, _cwd: string, provided?: RunningBlockActions): AnswerBlockHandle => {
+          actions = provided
+          return handle
+        },
+      ),
+      cancel,
+      onRefusal: vi.fn(),
+      onTurnEnd: vi.fn(),
+    })
+
+    await target.submit('stop me and hand Escape back')
+    expect(actions!.isActive(handle.el)).toBe(true)
+    actions!.stop()
+    expect(cancel).toHaveBeenCalledTimes(1)
+    // The request is out; the turn is still shown running, but there is no
+    // second stop to make, so no door may claim the key.
+    expect(actions!.isActive(handle.el)).toBe(false)
+    expect(handle.close).not.toHaveBeenCalled()
+
+    // A refusal is the one thing that gives the door back: the run was not
+    // stopped, so Stop is live again.
+    replies.shift()!.reject(new Error('the request was refused'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(actions!.isActive(handle.el)).toBe(true)
+  })
+
   it('a refused stop leaves the turn shown as running and the Stop retryable', async () => {
     // The backend refused the request (a dropped socket, an unknown run):
     // nothing was stopped, so the block must keep claiming the turn is running

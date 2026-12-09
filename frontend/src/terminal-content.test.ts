@@ -24857,6 +24857,69 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
     }
   })
 
+  it('a second Escape clears the draft once the stop has already been sent', async () => {
+    // One owner, one request. After the first Escape reserved the stop, the
+    // turn is still on screen but no longer something Escape can act on: a
+    // second Escape is the draft's. Swallowing it — because a stop that would
+    // only be a no-op still answered "handled" — left the person pressing a
+    // key that visibly did nothing (ALX-3366 review, finding 3).
+    const client = makeClient()
+    const base = client.dispatcher.call.getMockImplementation()!
+    const cancelReplies: ((value: unknown) => void)[] = []
+    client.dispatcher.call.mockImplementation(((
+      method: string,
+      params: unknown,
+      ...rest: never[]
+    ) => {
+      if (method === 'agent.cancel') {
+        return new Promise((resolve) => {
+          cancelReplies.push(resolve)
+        })
+      }
+      return base(method, params, ...rest)
+    }) as never)
+    const { content, ed, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const cancels = (): unknown[] =>
+      client.dispatcher.call.mock.calls.filter(([method]) => method === 'agent.cancel')
+    const escape = (): void => {
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+    }
+    try {
+      content.setVisible(true)
+      ed.show()
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      const answer = await submitQuestion(content, client, 'what is in this directory?')
+      ed.insertText('a draft to keep')
+
+      escape()
+      expect(cancels()).toHaveLength(1)
+      // The stop consumed that key, and the draft was not the target.
+      expect(ed.getDoc()).toBe('a draft to keep')
+      expect(answer.dataset.turnState).toBeUndefined()
+
+      // The reply has not landed, so the turn is still shown running — but its
+      // stop is already sent. The next Escape belongs to the draft.
+      escape()
+      expect(ed.getDoc()).toBe('')
+      expect(cancels()).toHaveLength(1)
+    } finally {
+      teardown()
+    }
+  })
+
   it('does not resurrect answers after their running command is cleared', async () => {
     const client = makeClient()
     client.dispatcher.call.mockImplementation((method: string) => {

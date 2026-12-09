@@ -20,10 +20,10 @@
 //     not a matter of taste: the tracker store records a revision only when a
 //     connected checkout WATCHES it being cut (the post-commit hook), and
 //     `pre-push` reads the link check against that recording. A commit written
-//     straight into the object store has no recording and every push of it is
+//     straight into the object store has no recording, and every push of it is
 //     refused — measured on this very branch, 2026-12-09, with commit-tree's
 //     "no recording for <sha>" (nocx-qo2d5). A temporary worktree shares the
-//     repository's hooks, so the cherry-pick is recorded like any other commit.
+//     repository's hooks, so its cherry-picks are recorded like any other commit.
 //   * The new commits sit on THE COMMIT THE RUN STARTED FROM, which is the
 //     parent of the first commit being dropped — not on today's `origin/main`.
 //     Replaying onto a moved base with the old trees would be a silent revert of
@@ -38,6 +38,15 @@
 //     a re-run after review legitimately replaces the branch — never silently
 //     over somebody else's update.
 //
+// THE CUT IS TRIED AGAIN WHEN THE STORE LOCK TOOK THE RECORDING, AND ONLY THEN.
+// `record` is bounded: with six task worktrees committing at once it gives up
+// while another process holds the store lock, and the revision stays unrecorded
+// for ever — a recording is written once and never repaired. A retry cannot buy
+// a recording for the revision that lost one, so the retry CUTS AGAIN, and the
+// gate is the judge of whether it worked. Any other refusal from `pre-push` is
+// printed as it came and is not retried: the retry is for a lock, not for a
+// verdict.
+//
 // The last thing it does before pushing is prove the published tree equals the
 // tree HEAD holds. If the replay produced anything else, it refuses: a branch
 // that is not what was tested must not reach a pull request.
@@ -49,6 +58,14 @@ import { isPlatformBaseline } from './agent-baseline.mjs'
 
 const USAGE =
   'usage: node scripts/agent-pr-branch.mjs <branch> [--base origin/main] [--remote origin] [--dry-run]'
+
+// A revision that lost the store lock cannot be repaired, only replaced. Three
+// cuts, with a widening pause, cover a lock held by a concurrent commit.
+const CUT_ATTEMPTS = 3
+
+/** `pre-push` failed because the tracker has no state for the revision pushed. */
+const LOST_RECORDING =
+  /no recording for|was never recorded|was never captured|timed out at commit time|the tracker could not be read/
 
 function die(status, said) {
   console.error(`agent-pr-branch: ${said}`)
@@ -92,7 +109,9 @@ const parentsOf = (sha) => git(['rev-list', '--parents', '-n', '1', sha]).split(
 const treeOf = (sha) => git(['rev-parse', `${sha}^{tree}`])
 const subjectOf = (sha) => git(['log', '-1', '--format=%s', sha])
 const shortSubject = (sha) => `${sha.slice(0, 10)} ${subjectOf(sha)}`
+const said = (result) => `${result.stdout || ''}${result.stderr || ''}`.trim()
 
+/** Everything the group of commits below `start` looks like, for one publish. */
 function main() {
   const { branch, flags } = parse(process.argv.slice(2))
   if (spawnSync('git', ['check-ref-format', '--branch', branch]).status !== 0)
@@ -141,61 +160,26 @@ function main() {
   const keep = commits.slice(dropped)
   if (!keep.length) die(1, `the branch holds nothing but the platform baseline: ${nothing}`)
 
-  const dropLines = commits.slice(0, dropped).map((sha) => `  dropped  ${shortSubject(sha)}`)
+  for (const sha of keep)
+    if (parentsOf(sha).length > 1)
+      die(
+        1,
+        `${shortSubject(sha)} is a merge. Replaying it would flatten the history into a ` +
+          'different commit with the same tree; rebase the run onto main first, or ask the ' +
+          'coordinator to publish it',
+      )
 
   if (flags.dryRun) {
     console.log(`agent-pr-branch: ${branch}`)
-    for (const line of dropLines) console.log(line)
-    console.log(`  on       ${start.slice(0, 10)} ${subjectOf(start)}`)
+    for (const sha of commits.slice(0, dropped)) console.log(`  dropped  ${shortSubject(sha)}`)
+    if (start) console.log(`  on       ${start.slice(0, 10)} ${subjectOf(start)}`)
     for (const sha of keep) console.log(`  carries  ${sha.slice(0, 10)} ${subjectOf(sha)}`)
     console.log('agent-pr-branch: dry run — nothing was cut and nothing was pushed')
     return
   }
 
-  /// The temporary worktree this run's commits are cut in, removed on every
-  /// exit path — a failing gate included (`process.exit` skips `finally`).
-  let temp = null
-  const cleanup = () => {
-    if (!temp) return
-    tryGit(['worktree', 'remove', '--force', temp])
-    rmSync(temp, { recursive: true, force: true })
-    temp = null
-  }
-  process.on('exit', cleanup)
-
-  let tip
-  if (!dropped) {
-    // Already clean: the branch is what it is, and rewriting it would only
-    // change ids for no reason. This tip was HEAD when it was cut, so the
-    // tracker recorded it like any other commit.
-    tip = head
-  } else {
-    for (const sha of keep)
-      if (parentsOf(sha).length > 1)
-        die(
-          1,
-          `${shortSubject(sha)} is a merge. Replaying it would flatten the history into a ` +
-            'different commit with the same tree; rebase the run onto main first, or ask the ' +
-            'coordinator to publish it',
-        )
-    temp = cutInWorktree(start, keep)
-    tip = revParse('HEAD', temp)
-    if (treeOf(tip) !== treeOf(head))
-      die(
-        1,
-        `the replay ended on tree ${treeOf(tip)}, not the tree HEAD holds (${treeOf(head)}); ` +
-          'nothing was pushed',
-      )
-  }
-
-  console.log(`agent-pr-branch: ${branch}`)
-  for (const line of dropLines) console.log(line)
-  if (start) console.log(`  on       ${start.slice(0, 10)} ${subjectOf(start)}`)
-  const kept = git(['log', '--reverse', '--format=%h %s', `${start || base}..${tip}`])
-    .split('\n')
-    .filter(Boolean)
-  for (const line of kept) console.log(`  carries  ${line}`)
-
+  // A branch this run already published is replaced, deliberately; one somebody
+  // else moved since is not.
   const advertised = tryGit(['ls-remote', '--heads', remote, `refs/heads/${branch}`])
   if (advertised.status !== 0)
     die(
@@ -203,48 +187,118 @@ function main() {
       `${remote} cannot be asked for refs/heads/${branch}: ${(advertised.stderr || '').trim()}`,
     )
   const held = advertised.stdout.trim().split('\n').filter(Boolean)[0]?.split(/\t/)[0] ?? null
+  const pushArgs = ['push']
+  if (held) pushArgs.push(`--force-with-lease=refs/heads/${branch}:${held}`)
+  const push = (tip, dir) =>
+    tryGit([...(dir ? ['-C', dir] : []), ...pushArgs, remote, `${tip}:refs/heads/${branch}`], {
+      encoding: 'utf8',
+    })
 
-  const push = ['push']
-  if (held) push.push(`--force-with-lease=refs/heads/${branch}:${held}`)
-  push.push(remote, `${tip}:refs/heads/${branch}`)
-  // From the temporary worktree when there is one: its hooks are the same, but
-  // the push is then as close to an ordinary one as this can be.
-  const pushed = tryGit([...(temp ? ['-C', temp] : []), ...push], { stdio: 'inherit' })
-  if (pushed.status === 2)
-    die(2, 'the pre-push check refused this push; fix what it printed rather than bypassing it')
-  if (pushed.status !== 0) die(pushed.status ?? 1, `the push to ${remote} failed`)
+  let temp = null
+  const removeWorktree = (dir) => {
+    tryGit(['worktree', 'remove', '--force', dir])
+    rmSync(dir, { recursive: true, force: true })
+  }
+  // A cut leaves a worktree behind on every failure path too: `process.exit`
+  // skips `finally`, so the removal is hung on the exit event.
+  process.on('exit', () => {
+    if (temp) removeWorktree(temp)
+  })
 
+  let tip = head
+  if (dropped) {
+    let last = ''
+    for (let attempt = 1; attempt <= CUT_ATTEMPTS && !temp; attempt++) {
+      temp = cutInWorktree(start, keep)
+      tip = revParse('HEAD', temp)
+      if (treeOf(tip) !== treeOf(head))
+        die(
+          1,
+          `the replay ended on tree ${treeOf(tip)}, not the tree HEAD holds (${treeOf(head)}); ` +
+            'nothing was pushed',
+        )
+      const pushed = push(tip, temp)
+      if (pushed.status === 0) break
+      last = said(pushed)
+      removeWorktree(temp)
+      temp = null
+      if (!LOST_RECORDING.test(last)) {
+        process.stdout.write(last ? `${last}\n` : '')
+        die(
+          pushed.status === 2 ? 2 : 1,
+          pushed.status === 2
+            ? 'the pre-push check refused this push; fix what it printed rather than bypassing it'
+            : `the push to ${remote} failed`,
+        )
+      }
+      if (attempt === CUT_ATTEMPTS)
+        die(
+          1,
+          `the store lock took the recording of ${CUT_ATTEMPTS} cuts, so nothing was pushed. ` +
+            `The last refusal: ${last}`,
+        )
+      // The lock gave the recording away: a fresh cut is a fresh revision, and
+      // only a fresh revision can be recorded. Nothing else is retried.
+      spawnSync('sleep', [String(attempt * 5)])
+    }
+    if (temp) removeWorktree(temp)
+    temp = null
+  } else {
+    const pushed = push(tip, null)
+    if (pushed.status !== 0)
+      die(
+        pushed.status === 2 ? 2 : 1,
+        LOST_RECORDING.test(said(pushed))
+          ? 'the tracker never recorded this run’s own commit, and without a baseline to drop ' +
+              'there is nothing to re-cut: make another commit and run this again. ' +
+              `What the gate said: ${said(pushed)}`
+          : `the push to ${remote} failed: ${said(pushed)}`,
+      )
+  }
+
+  console.log(`agent-pr-branch: ${branch}`)
+  for (const sha of commits.slice(0, dropped)) console.log(`  dropped  ${shortSubject(sha)}`)
+  if (start) console.log(`  on       ${start.slice(0, 10)} ${subjectOf(start)}`)
+  for (const line of git(['log', '--reverse', '--format=%h %s', `${start || base}..${tip}`]).split(
+    '\n',
+  ))
+    if (line) console.log(`  carries  ${line}`)
   console.log(`agent-pr-branch: pushed ${tip.slice(0, 10)} to ${remote} as ${branch}`)
   console.log('agent-pr-branch: open the pull request with')
   console.log(`  gh pr create --base main --head ${branch} --title "<subject>" --body-file <body>`)
 }
 
 /**
- * Cut the kept commits on top of `start` in a throwaway linked worktree. The
- * worktree is what makes each new revision RECORDED: the tracker store records a
- * revision only when a connected checkout watches it being cut, and `pre-push`
- * reads the link check against that recording. A commit written with
- * `git commit-tree` has none, and its push is refused with "no recording"
- * (nocx-qo2d5) — which is why this is a worktree and a cherry-pick and not a
- * tree object.
+ * Cut the kept commits on top of `start` in a throwaway linked worktree, and
+ * return the directory it lives in. The worktree is what makes each new revision
+ * RECORDED: the tracker store records a revision only when a connected checkout
+ * watches it being cut, and `pre-push` reads the link check against that
+ * recording. A commit written with `git commit-tree` has none, and its push is
+ * refused with "no recording" (nocx-qo2d5) — which is why this is a worktree and
+ * a cherry-pick, and not a tree object.
  */
 function cutInWorktree(start, keep) {
   const dir = mkdtempSync(join(tmpdir(), 'nocx-pr-branch-'))
   const added = tryGit(['worktree', 'add', '--detach', '--quiet', dir, start])
-  if (added.status !== 0)
+  if (added.status !== 0) {
+    rmSync(dir, { recursive: true, force: true })
     die(
       2,
       `a temporary worktree at ${start.slice(0, 10)} could not be created: ` +
         `${(added.stderr || '').trim() || 'no output'}`,
     )
+  }
   for (const sha of keep) {
     const picked = tryGit(['-C', dir, 'cherry-pick', '--keep-redundant-commits', '--quiet', sha])
-    if (picked.status !== 0)
+    if (picked.status !== 0) {
+      tryGit(['worktree', 'remove', '--force', dir])
+      rmSync(dir, { recursive: true, force: true })
       die(
         1,
         `cherry-pick of ${shortSubject(sha)} failed in the temporary worktree: ` +
           `${(picked.stderr || '').trim() || 'no output'}. Nothing was pushed`,
       )
+    }
   }
   return dir
 }

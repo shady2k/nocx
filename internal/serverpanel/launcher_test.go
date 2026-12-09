@@ -11,6 +11,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -331,20 +332,54 @@ func TestASilentChildIsNotFramedForever(t *testing.T) {
 	t.Parallel()
 	sp := &spawner{delay: true}
 	src := launcher(t, sp, &fakeBridge{})
-	// The watchdog ends the wait; the frame answers the reason instead.
+	// The watchdog ends the wait; the frame answers why it never started.
 	done := make(chan struct{})
 	var url, reason string
+	var answer error
 	go func() {
 		defer close(done)
-		url, reason, _ = bootstrap(t, src, "session-1", "services", "conn-1")
+		url, reason, answer = bootstrap(t, src, "session-1", "services", "conn-1")
 	}()
 	select {
 	case <-done:
 	case <-time.After(20 * time.Second):
 		t.Fatal("a child that printed nothing held the frame past its bound")
 	}
-	if url != "" || reason != serverpanel.ReasonDavishNotInstalled {
-		t.Fatalf("answered (%q, %q), want the reasons and no URL", url, reason)
+	// THE COPY IS INSTALLED (fixedExecutable answered a path), so this is a
+	// START failure and must read as one: the reason "davish not installed"
+	// would send the person back to the download they already completed.
+	if answer == nil || url != "" || reason != "" {
+		t.Fatalf("answered (%q, %q, %v), want the start error and no reason", url, reason, answer)
+	}
+}
+
+// AN INSTALLED COPY THAT DOES NOT START IS A START FAILURE, NOT "NOT INSTALLED"
+// (ALX-3371, found live by ALX-3291). The resolver answered a path, so the
+// component is on the machine and verified; a reason saying it is not there
+// sends the person back to the download offer, which downloads the same bytes
+// and fails the same way, with nothing on screen to say what happened. The
+// error is what the surface has a state for — "Could not open the panel".
+func TestAnInstalledCopyThatDoesNotStartIsNotReportedAsMissing(t *testing.T) {
+	t.Parallel()
+	src, err := serverpanel.New(serverpanel.Config{
+		Executable: fixedExecutable("/usr/bin/davish"),
+		Origin:     "wails://localhost",
+		BridgeFor:  func(context.Context, string) serverpanel.Bridge { return &fakeBridge{} },
+		Spawn: func(context.Context, []string, []string) (serverpanel.Process, error) {
+			return nil, errors.New("exec: davish is not executable")
+		},
+	})
+	if err != nil {
+		t.Fatalf("launcher: %v", err)
+	}
+	t.Cleanup(func() { _ = src.Close() })
+
+	url, reason, startErr := bootstrap(t, src, "session-1", "services", "conn-1")
+	if startErr == nil {
+		t.Fatal("a child that did not start answered without an error")
+	}
+	if url != "" || reason != "" {
+		t.Fatalf("answered (%q, %q, %v), want the start error and no reason", url, reason, startErr)
 	}
 }
 
@@ -469,12 +504,20 @@ func TestTheLauncherRejectsV2BeforeReturningAURL(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = src.Close() })
 			url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
-			want := "davish incompatible"
-			if mode == "wrong-token" {
-				want = serverpanel.ReasonDavishNotInstalled
-			}
-			if err != nil || url != "" || reason != want {
-				t.Fatalf("bootstrap = (%q, %q, %v), want %q before URL", url, reason, err, want)
+			// A NAMED PROTOCOL MISMATCH IS A REASON, EVERYTHING ELSE IS A START
+			// FAILURE. "davish incompatible" is a fact about the copy on disk
+			// that the surface has a sentence for; a child that authenticated
+			// wrong is a launch that failed, and saying "not installed" would
+			// offer a download for a component that was already downloaded.
+			switch mode {
+			case "wrong-token":
+				if err == nil || url != "" || reason != "" {
+					t.Fatalf("bootstrap = (%q, %q, %v), want the start error", url, reason, err)
+				}
+			default:
+				if err != nil || url != "" || reason != serverpanel.ReasonDavishIncompatible {
+					t.Fatalf("bootstrap = (%q, %q, %v), want %q before URL", url, reason, err, serverpanel.ReasonDavishIncompatible)
+				}
 			}
 		})
 	}
@@ -494,9 +537,9 @@ func TestAFrameWithAnUnknownMemberIsRefused(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = src.Close() })
 
-	url, reason, _ := bootstrap(t, src, "session-1", "services", "conn-1")
-	if url != "" || reason != serverpanel.ReasonDavishNotInstalled {
-		t.Fatalf("answered (%q, %q): a frame the schema does not describe must not be framed", url, reason)
+	url, reason, answer := bootstrap(t, src, "session-1", "services", "conn-1")
+	if answer == nil || url != "" || reason != "" {
+		t.Fatalf("answered (%q, %q, %v): a frame the schema does not describe must not be framed", url, reason, answer)
 	}
 }
 
@@ -514,9 +557,9 @@ func TestAFrameOverItsBoundIsRefused(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = src.Close() })
 
-	url, reason, _ := bootstrap(t, src, "session-1", "services", "conn-1")
-	if url != "" || reason != serverpanel.ReasonDavishNotInstalled {
-		t.Fatalf("answered (%q, %q): a frame over the bound must not be framed", url, reason)
+	url, reason, answer := bootstrap(t, src, "session-1", "services", "conn-1")
+	if answer == nil || url != "" || reason != "" {
+		t.Fatalf("answered (%q, %q, %v): a frame over the bound must not be framed", url, reason, answer)
 	}
 }
 

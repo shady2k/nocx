@@ -83,58 +83,56 @@ cpu_flag=()
 # keyed. cksum over the absolute path: POSIX, stable, and short enough to keep
 # `docker volume ls` readable.
 WORKTREE_KEY="$(printf '%s' "$REPO" | cksum | cut -d' ' -f1)"
-FE_ROOT_VOL="nocx-ci-fe-root-${WORKTREE_KEY}"
-FE_FRONTEND_VOL="nocx-ci-fe-frontend-${WORKTREE_KEY}"
+HOST_UID="$(id -u)"
+HOST_GID="$(id -g)"
+FE_ROOT_VOL="nocx-ci-fe-root-${HOST_UID}-${HOST_GID}-${WORKTREE_KEY}"
+FE_FRONTEND_VOL="nocx-ci-fe-frontend-${HOST_UID}-${HOST_GID}-${WORKTREE_KEY}"
 docker volume create "$FE_ROOT_VOL" >/dev/null
 docker volume create "$FE_FRONTEND_VOL" >/dev/null
 
-# THE CHECKOUT IS MOUNTED READ-ONLY, AND ONE PATH IN IT IS NOT (nocx-u1d51).
-# The container runs as root over the developer's tree, so every write it makes
-# lands root-owned on the host — and one root-owned directory is enough to make
-# `git worktree remove` fail forever. That is not a hypothetical: `python3 -m
-# unittest` wrote scripts/__pycache__ beside the test it imported, the removal
-# step deleted the tree around it and then answered `failed to delete ...
-# Permission denied`, and a task that had already opened its pull request was
-# recorded as a failed run.
+# THE TEST PROCESS IS THE HOST USER, NOT ROOT, AND THE CHECKOUT IS READ-ONLY
+# (nocx-u1d51). This was the last of the three container gates here that ran its
+# job as root over a writable bind mount of the developer's checkout;
+# scripts/ci-linux.sh and .githooks/containerized-tests.sh already start as root
+# only to chown their named volumes and then `exec setpriv` to the host user
+# before the suite. This runner now does the same, and it is the same answer to
+# the same question rather than a third one.
 #
-# The trap used to hand `frontend/dist` back to the host user and hope nothing
-# else wrote. A list of paths a tool promises not to write cannot be kept by
-# hoping, so the mount is read-only instead and the ONE path this job builds
-# into — frontend/dist — is bound writable on top of it. Nothing else in the
-# tree can be written at all, by anything, including a tool nobody thought of;
-# and the two node_modules volumes stay writable because they are not the
-# checkout.
+# Root cost more than it looked. Everything the job wrote landed root-owned on
+# the host, one root-owned directory is enough to make `git worktree remove`
+# fail forever, and an EXIT trap is no defence against SIGKILL — a run killed by
+# an OOM killer or a `docker stop` never runs it. Measured 2026-12-09:
+# `python3 -m unittest` wrote scripts/__pycache__ beside the test it imported,
+# the removal step deleted the tree around it and then answered `failed to
+# delete ... Permission denied`, and a task that had already opened its pull
+# request was recorded as a failed run.
 #
-# The mount points for those volumes are created HERE, as the host user: docker
-# creates a missing mount target as root, so a fresh worktree that had never
-# installed dependencies used to come out of a run carrying a root-owned
-# ./node_modules and ./frontend/node_modules.
-mkdir -p "$REPO/node_modules" "$REPO/frontend/node_modules"
+# So the checkout is mounted read-only, `frontend/dist` — the one path this job
+# builds into — is bound writable on top of it, and the build runs AS THE HOST
+# USER. What lands there is the developer's own file before and after the run:
+# there is no handback to perform and nothing for a killed run to leave behind.
+#
+# The volume names carry uid/gid as well as the worktree. A volume made by an
+# earlier root run holds a root-owned install that a non-root `npm ci` cannot
+# replace, so a changed identity gets a new volume instead of a confusing EACCES
+# in a directory that looks like a cache.
+#
+# All three mount points are created HERE, as the host user: docker creates a
+# missing mount target as root, which is how a fresh worktree came out of a run
+# carrying root-owned ./node_modules and ./frontend/node_modules — and how a
+# `frontend/dist` deleted by hand would come back root-owned and unwritable if
+# the container failed to start.
+mkdir -p "$REPO/node_modules" "$REPO/frontend/node_modules" "$REPO/frontend/dist"
 
 inner='
 set -euo pipefail
 git config --global --add safe.directory /work
 
-# PYTHON MUST NOT WRITE ITS BYTECODE CACHE INTO THE CHECKOUT (nocx-u1d51).
-# `python3 -m unittest` writes __pycache__ beside the module it imports, which
-# here is the host tree rather than a volume. The read-only mount refuses that
-# write, and python treats a cache it cannot write as nothing worth reporting,
-# so the outcome would be a tolerated error nobody reads; the flag states it
-# outright, once, above every python step.
+# NO BYTECODE CACHE IN THE CHECKOUT (nocx-u1d51), and this is the flag that
+# keeps it true even if the mount is ever writable again: `python3 -m unittest`
+# writes __pycache__ beside the module it imports, which here is the host tree
+# rather than a volume.
 export PYTHONDONTWRITEBYTECODE=1
-
-# The one writable path in the tree, back to the person who will read it. In the
-# EXIT trap, not after the run: the point is the FAILING run, whose artefacts
-# are the ones somebody is about to read. Nothing else needs handing back,
-# because nothing else can be written.
-handback() {
-  status=$?
-  if [ -n "${HOST_UID:-}" ] && [ -n "${HOST_GID:-}" ]; then
-    chown -R "$HOST_UID:$HOST_GID" /work/frontend/dist 2>/dev/null || true
-  fi
-  return $status
-}
-trap handback EXIT
 
 if [ "$RUN_FRONTEND" = 1 ]; then
   echo "=== frontend: npm ci ==="
@@ -196,10 +194,19 @@ exec docker run --rm -i \
     -v "$REPO/frontend/dist:/work/frontend/dist" \
     -v "$FE_ROOT_VOL":/work/node_modules \
     -v "$FE_FRONTEND_VOL":/work/frontend/node_modules \
+    -e RUN_UID="$HOST_UID" -e RUN_GID="$HOST_GID" \
+    -e HOME=/tmp/nocx-ci-home \
     -e RUN_FRONTEND="$RUN_FRONTEND" \
     -e RUN_ROOT="$RUN_ROOT" \
-    -e HOST_UID="$(id -u)" \
-    -e HOST_GID="$(id -g)" \
+    -e INNER="$inner" \
     -w /work \
     "$IMAGE" \
-    bash -c "$inner"
+    bash -euc '
+        # Root for exactly two things: the volumes are chowned before use, and
+        # HOME is created where a non-root process can reach it. Every other
+        # write this job makes is the host user writing the host user files.
+        chown "$RUN_UID:$RUN_GID" /work/node_modules /work/frontend/node_modules
+        mkdir -p "$HOME" && chown "$RUN_UID:$RUN_GID" "$HOME"
+        exec setpriv --reuid="$RUN_UID" --regid="$RUN_GID" --clear-groups \
+            bash -euc "$INNER"
+    '

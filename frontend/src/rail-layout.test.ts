@@ -13,6 +13,7 @@ import {
   moveRailItem,
   moveRailItemAmongVisible,
   moveRailItemTo,
+  railIsEmpty,
   resolveRailLayout,
   visibleRailIds,
   withRailVisibility,
@@ -169,5 +170,23 @@ describe('isCustomRailLayout', () => {
       true,
     )
     expect(isCustomRailLayout(items(['files', true]), ['files', 'ports'])).toBe(true)
+  })
+})
+
+describe('railIsEmpty', () => {
+  // The rail is the only way back to a side panel: an arrangement that hides
+  // everything must be recognised as such, or a panel stays open with no
+  // button that names it and no button that closes it (ALX-3291).
+  it('an empty stored document is the DEFAULT, so the rail is not empty', () => {
+    expect(railIsEmpty([], ['files', 'ports'])).toBe(false)
+    expect(railIsEmpty(defaultRailLayout(['files', 'ports']), ['files', 'ports'])).toBe(false)
+  })
+
+  it('is true only when every catalogued element is hidden', () => {
+    expect(railIsEmpty(items(['files', false], ['ports', false]), ['files', 'ports'])).toBe(true)
+    expect(railIsEmpty(items(['files', false], ['ports', true]), ['files', 'ports'])).toBe(false)
+    // An element the arrangement does not name is drawn visible, so a list of
+    // hidden strangers does not empty the rail.
+    expect(railIsEmpty(items(['ghost', false]), ['files', 'ports'])).toBe(false)
   })
 })

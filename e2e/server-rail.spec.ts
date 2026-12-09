@@ -293,6 +293,29 @@ test('the rail is one customisable list, edited in place, that survives a restar
       await expect(refused).toContainText('Install Server Panel component')
     }
     await expect(localPanel).not.toContainText('No services')
+
+    // ── 8. An EMPTY rail takes the panel that lived on it ────────────────
+    // The rail is the only way back to a side panel. Hiding the last element
+    // left the open panel on screen with no button that named it and no
+    // button that closed it (ALX-3291); saving a fully hidden list must
+    // collapse it and stay honest about what the tab remembers.
+    await page.locator(RAIL_ITEM('files')).click()
+    const sidebar = page.locator('#sidebar')
+    await expect(sidebar).not.toHaveClass(/collapsed/)
+    await page.locator('[data-action="rail-customize"]').click()
+    const emptyDialog = page.locator(DIALOG)
+    await expect(emptyDialog).toBeVisible()
+    for (const row of await emptyDialog.locator('[data-rail-row]').all()) {
+      await row.locator('input[type="checkbox"], [role="switch"]').click()
+    }
+    await expect(emptyDialog.locator('[data-rail-all-hidden]')).toBeVisible()
+    await emptyDialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(emptyDialog).not.toBeVisible()
+    await expect(page.locator('[data-rail-item]')).toHaveCount(0)
+    await expect(sidebar).toHaveClass(/collapsed/)
+    // The floor keeps its shape: the way back to the arrangement is never an
+    // element of the arrangement, so the rail can be restored from empty.
+    await expect(page.locator('[data-action="rail-customize"]')).toBeVisible()
   } finally {
     if (endpoint !== null && profileId !== null) {
       await rpc(page, endpoint, 'profiles.delete', { id: profileId }).catch(() => {})

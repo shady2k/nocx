@@ -14,6 +14,7 @@
  * answer (AGENTS.md: a soft degrade must be visible in the product).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setActiveLocale } from '../i18n/locale-model'
 import { ServerPanelContent, serverPanelKey } from './server-panel'
 import type { PaneHost } from '../pane-content'
 import type { ServerpanelBootstrap } from '../generated/serverpanel.bootstrap'
@@ -61,10 +62,13 @@ afterEach(() => {
 /** The tab's host as the pane hands it to a content: the four things a panel
  *  may ask of the tab it lives in. Only `requestClose` is used here — the one
  *  a person reaches by pressing «Close tab». */
-function fakeHost(): PaneHost & { closed: number } {
+function fakeHost(): PaneHost & { closed: number; titles: string[] } {
   const host = {
     closed: 0,
-    setTitle: () => {},
+    titles: [] as string[],
+    setTitle: (title: string) => {
+      host.titles.push(title)
+    },
     requestAttention: () => {},
     contentSettled: () => {},
     requestClose: () => {
@@ -89,6 +93,7 @@ async function mountPanel(
     'machine',
     'ssh',
     'services',
+    0,
     () => {},
     bootstrap,
     install,
@@ -115,6 +120,7 @@ function showPanel(
     'machine',
     'ssh',
     'services',
+    0,
     () => {},
     bootstrap,
     install,
@@ -454,10 +460,85 @@ describe('the way back to the terminal', () => {
 
     const header = root.querySelector('.ui-page__header-actions')
     const terminals = Array.from(root.querySelectorAll('button')).filter((button) =>
-      (button.textContent ?? '').includes('Terminal'),
+      (button.textContent ?? '').includes('To terminal'),
     )
     expect(terminals).toHaveLength(1)
     expect(header?.contains(terminals[0])).toBe(true)
     expect(root.querySelector('.ui-status-card__action')).toBeNull()
+  })
+})
+
+describe('the header, and the tab it names', () => {
+  afterEach(() => setActiveLocale('en'))
+
+  it('names the host AND its state on the left, with the way back on the right', async () => {
+    // The live check found the bare header unstyled: the host and the action
+    // sat flush against the window edge, the action dropped to a second line,
+    // and nothing said what state the panel was in (ALX-3291). The state is
+    // the fact a person needs before the body has drawn anything.
+    const root = showPanel(() =>
+      Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
+    )
+
+    // The offer is an EmptyState, so wait for the state the DOM names rather
+    // than for a card this answer never draws.
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-server-state="davish not installed"]')).not.toBeNull(),
+    )
+
+    const meta = root.querySelector('.ui-page__header-meta')
+    expect(meta?.querySelector('.server-panel__host')?.textContent).toContain('machine')
+    // The state is SAID, not only coloured: the dot marks it and the words
+    // beside it are its accessible name.
+    expect(meta?.textContent).toContain('Not installed')
+    expect(meta?.querySelector('.ui-status-dot')).not.toBeNull()
+
+    const actions = root.querySelector('.ui-page__header-actions')
+    expect(actions?.textContent).toContain('To terminal')
+  })
+
+  it('says Connected · via nocx over a running panel', async () => {
+    const root = showPanel(() => Promise.resolve({ sandbox: SANDBOX, url: NONCE_URL }))
+    await vi.waitFor(() => expect(frameOf(root)).not.toBeNull())
+    expect(root.querySelector('.ui-page__header-meta')?.textContent).toContain(
+      'Connected · via nocx',
+    )
+  })
+
+  it('republishes the tab name in the new language', async () => {
+    // A name computed once at open keeps saying «This machine» after the
+    // switch — the tab strip carries a plain record, so the content has to
+    // publish the new one (ALX-3291).
+    const { host } = await mountPanel(() => Promise.resolve({ sandbox: SANDBOX, url: NONCE_URL }))
+    expect(host.titles[host.titles.length - 1]).toBe('Services · machine')
+
+    setActiveLocale('ru')
+    await vi.waitFor(() => expect(host.titles[host.titles.length - 1]).toBe('Службы · machine'))
+  })
+
+  it('names THIS machine in the language of the moment, in the tab and the header', async () => {
+    const target = document.createElement('div')
+    document.body.append(target)
+    const panel = new ServerPanelContent(
+      'session-1',
+      'This machine',
+      'This machine',
+      'local',
+      'services',
+      0,
+      () => {},
+      () => Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
+    )
+    const host = fakeHost()
+    await panel.mount(target, host, new AbortController().signal)
+    mounted.push(() => panel.dispose())
+    const root = target.querySelector('.surface-host') as HTMLElement
+
+    expect(host.titles[host.titles.length - 1]).toBe('Services · This machine')
+    setActiveLocale('ru')
+    await vi.waitFor(() =>
+      expect(root.querySelector('.server-panel__host')?.textContent).toContain('Эта машина'),
+    )
+    expect(host.titles[host.titles.length - 1]).toBe('Службы · Эта машина')
   })
 })

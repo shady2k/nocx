@@ -71,6 +71,22 @@ export function visibleRailIds(layout: readonly RailItem[]): string[] {
   return layout.filter((entry) => entry.visible).map((entry) => entry.id)
 }
 
+/**
+ * Whether the arrangement leaves the rail with NOTHING on it.
+ *
+ * Asked through `resolveRailLayout`, never of the stored list directly: an
+ * empty stored document means "the default", which draws every catalogued
+ * element, so the raw list answers the opposite of the question for the case
+ * that matters most — a reset.
+ *
+ * The rail is the only way back to a side panel, so an empty one leaves a
+ * panel open that nothing names and nothing closes; the caller collapses it
+ * (ALX-3291).
+ */
+export function railIsEmpty(stored: readonly RailItem[], catalogue: readonly string[]): boolean {
+  return visibleRailIds(resolveRailLayout(stored, catalogue)).length === 0
+}
+
 /** Set one element's visibility. An id the layout does not name is a no-op:
  *  the caller's catalogue and this layout are repaired by `resolveRailLayout`
  *  before either reaches here, and inventing an entry for an id nobody

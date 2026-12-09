@@ -34,7 +34,7 @@
  * its key names, so the DOM carries both halves.
  */
 
-import { createResource, createSignal, onCleanup, Show } from 'solid-js'
+import { createEffect, createResource, createSignal, onCleanup, Show } from 'solid-js'
 import { render } from 'solid-js/web'
 import { SolidPaneContent } from '../solid-pane-content'
 import { ActionGroup } from '../ui/action-group'
@@ -44,7 +44,9 @@ import { MonitorIcon, ServerIcon } from '../ui/icons'
 import { Page } from '../ui/page'
 import { Spinner } from '../ui/spinner'
 import { StatusCard } from '../ui/status-card'
+import { StatusDot, type StatusDotTone } from '../ui/status-dot'
 import { t } from '../i18n/locale-model'
+import { thisMachineName } from '../machine-name'
 import type { PaneHost, SingletonKey, SurfaceType } from '../pane-content'
 import type { ServerpanelBootstrap } from '../generated/serverpanel.bootstrap'
 import type { ServerpanelInstall } from '../generated/serverpanel.install'
@@ -102,6 +104,11 @@ export class ServerPanelContent extends SolidPaneContent {
      *  glyph, and a refusal never becomes the other kind of host. */
     private readonly kind: 'ssh' | 'local',
     private readonly moduleId: string,
+    /** 1-based position of the terminal that owns this panel's session among
+     *  the terminals on the same host, or 0 when it is the only one. Part of
+     *  the tab's name, so two sessions on one host are told apart by the
+     *  terminal they belong to rather than by the panel's own position there. */
+    private readonly ordinal: number,
     private readonly returnToTerminal: () => void,
     private readonly bootstrap: () => Promise<ServerpanelBootstrap>,
     /** Fetch, verify and activate the component. The panel never sees the
@@ -133,10 +140,40 @@ export class ServerPanelContent extends SolidPaneContent {
     return super.mount(target, host, signal)
   }
 
+  /** The machine this panel is about, as a person reads it.
+   *
+   *  A LOCAL panel names THIS computer, and that name is read from the
+   *  catalogue at render time rather than captured when the tab opened: the
+   *  string `panes.ts` hands in was the English words under every locale
+   *  (ALX-3291). An SSH panel's name is the host the session reported — not a
+   *  translated thing. */
+  private machineLabel(): string {
+    return this.kind === 'local' ? thisMachineName() : this.machine
+  }
+
+  /** The tab's name: the module, then the machine it is about.
+   *
+   *  A function rather than a string because the tab strip keeps a plain
+   *  record: republishing through `PaneHost.setTitle` on a locale switch is
+   *  what makes an open tab change language, the same way the Settings tab
+   *  does it (settings-content.ts). */
+  private tabTitle(): string {
+    const moduleTitle = serverModuleById(this.moduleId)?.title() ?? this.moduleId
+    const ordinal = this.ordinal > 0 ? ` (${this.ordinal})` : ''
+    return `${moduleTitle} · ${this.machineLabel()}${ordinal}`
+  }
+
   renderContent(root: HTMLElement): () => void {
     return render(() => {
       let disposed = false
       let frameURL: string | undefined
+
+      // THE TAB IS NAMED IN THE LOCALE OF THE MOMENT. The strip carries a
+      // plain record of the title, so a name computed once at open would keep
+      // saying «This machine» after a switch to Russian (ALX-3291). Reading
+      // the locale inside the effect tracks it; `setTitle` reaches the strip
+      // through `onDisplayChange`.
+      createEffect(() => this.paneHost?.setTitle(this.tabTitle()))
       const [result, { refetch }] = createResource(async () => {
         const frame = await this.bootstrap().catch(() => null)
         if (frame?.url) {
@@ -262,6 +299,52 @@ export class ServerPanelContent extends SolidPaneContent {
         return reason() ?? 'error'
       }
       const opening = () => t('serverPanel.opening', 'Opening {module}…', { module: title() })
+      /** Band 1's state readout: the words beside the dot, and the tone the
+       *  dot carries. One derivation from the facts the body already answers
+       *  by — the same `stateName()` the DOM names — so the header can never
+       *  say «Connected» over a body that is showing a download offer. */
+      const status = (): { tone: StatusDotTone; label: string } => {
+        if (result.loading) {
+          return { tone: 'neutral', label: t('serverPanel.status.connecting', 'Connecting…') }
+        }
+        if (result()?.url) {
+          return {
+            tone: 'ok',
+            label: t('serverPanel.status.connected', 'Connected · via nocx'),
+          }
+        }
+        switch (stateName()) {
+          case 'installing':
+            return { tone: 'neutral', label: t('serverPanel.status.installing', 'Installing…') }
+          case 'install failed':
+            return { tone: 'error', label: t('serverPanel.status.installFailed', 'Install failed') }
+          case 'davish not installed':
+            return {
+              tone: 'neutral',
+              label: t('serverPanel.status.notInstalled', 'Not installed'),
+            }
+          case 'davish failed verification':
+            // The copy is on the machine and no longer matches its signature,
+            // so the body offers the download that replaces it — and the
+            // header says what that offer is for, rather than claiming nothing
+            // is installed.
+            return {
+              tone: 'warning',
+              label: t('serverPanel.status.needsReinstall', 'Needs reinstall'),
+            }
+          case 'helper required':
+            return {
+              tone: 'warning',
+              label: t('serverPanel.status.helperRequired', 'Helper required'),
+            }
+          case 'davish incompatible':
+            return { tone: 'warning', label: t('serverPanel.status.incompatible', 'Incompatible') }
+          case 'tool missing':
+            return { tone: 'warning', label: t('serverPanel.status.toolMissing', 'Unavailable') }
+          default:
+            return { tone: 'error', label: t('serverPanel.status.unavailable', 'Unavailable') }
+        }
+      }
       const refusalText = () => {
         switch (reason()) {
           case 'davish incompatible':
@@ -301,8 +384,8 @@ export class ServerPanelContent extends SolidPaneContent {
       // reason in the body, and the way back is the header's, as it is in every
       // other state of this surface.
       const backAction = (
-        <Button variant="ghost" size="sm" onClick={this.returnToTerminal}>
-          {t('serverPanel.terminal', 'Terminal')}
+        <Button variant="default" size="sm" onClick={this.returnToTerminal}>
+          {t('serverPanel.terminal', 'To terminal')}
         </Button>
       )
       const hostGlyph = () => (this.kind === 'local' ? <MonitorIcon /> : <ServerIcon />)
@@ -353,6 +436,10 @@ export class ServerPanelContent extends SolidPaneContent {
       const installFailed = (code?: ServerpanelInstall['reason']) => (
         <StatusCard
           tone="danger"
+          /* Two actions under a 32rem measure: stacked, so the sentence keeps
+             its width and the buttons sit below it rather than squeezing the
+             description into a column beside them (ALX-3291). */
+          actionsLayout="stacked"
           title={installSentence(code)}
           description={t(
             'serverPanel.install.failedNote',
@@ -382,10 +469,26 @@ export class ServerPanelContent extends SolidPaneContent {
           scrollMode="contained"
           actions={backAction}
           meta={
-            <span class="server-panel__host" title={this.machine} data-server-host={this.host}>
-              {hostGlyph()}
-              <span>{this.machine}</span>
-            </span>
+            <>
+              <span
+                class="server-panel__host"
+                title={this.machineLabel()}
+                data-server-host={this.host}
+              >
+                {hostGlyph()}
+                <span>{this.machineLabel()}</span>
+              </span>
+              <span aria-hidden="true">·</span>
+              {/* The dot marks the panel's state, and the state is also said in
+                  words beside it: a person who cannot see the colour reads the
+                  same fact, and the hidden name says what the marker is about. */}
+              <StatusDot
+                tone={status().tone}
+                accessibleName={t('serverPanel.status.marker', 'Panel state')}
+              >
+                {status().label}
+              </StatusDot>
+            </>
           }
         >
           {/* The panel's identity IS the pair the key names, so the DOM

@@ -95,19 +95,11 @@
   gap: 2px;
 }
 
-/* Below 480px the row is two lines: the element on the first, its controls on
-   the second. The design's reason is the Russian labels — «Выше» / «Ниже» —
-   which must keep whole words rather than wrap or abbreviate inside a
-   squeezed row. */
-@media (max-width: 480px) {
-  .rail-arranger__row {
-    grid-template-columns: auto auto minmax(0, 1fr) auto;
-  }
-
-  .rail-arranger__row .ui-checkbox {
-    grid-column: 1 / -1;
-  }
-}
+/* The row is ONE line at every width the dialog is opened at. The rule that
+   used to live here split it in two below 480px, moving the visibility switch
+   under the icon and leaving an empty column beside it — because it was
+   written for the old text buttons «Выше»/«Ниже». Those are two 18px arrows
+   now, and at 390px the whole row still fits (ALX-3291). */
 
 /* The calm line under a fully hidden list: a fact, not an alarm — the reset
    and every switch are right there, so the sentence says where things stand

@@ -29,9 +29,18 @@
 // surface that has something better to say when the machine is this one
 // calls `remoteMachineName` and decides for itself.
 
+import { t } from './i18n/locale-model'
+
 /** What the local machine is called. The ports panel's words (ports.tsx),
- *  because a person should meet one name for one thing. */
-export const THIS_MACHINE = 'This machine'
+ *  because a person should meet one name for one thing.
+ *
+ *  A FUNCTION, not a constant: the name is UI copy and a constant froze it in
+ *  the language the module was loaded in, so a Russian interface said «This
+ *  machine» in the tab title and under the panel's host glyph (ALX-3291).
+ *  Read at call time, it follows the locale like every other string. */
+export function thisMachineName(): string {
+  return t('machine.this', 'This machine')
+}
 
 /**
  * The remote machine as a person writes it — `user@host`, or the bare host
@@ -52,7 +61,7 @@ export function remoteMachineName(
 }
 
 /**
- * The machine, always named — `user@host`, the bare host, or `THIS_MACHINE`.
+ * The machine, always named — `user@host`, the bare host, or `thisMachineName()`.
  *
  * For a surface that must say WHICH machine whatever the answer is: an
  * operations row is read minutes later, out of the context of the tab that
@@ -63,5 +72,5 @@ export function machineName(
   user: string | null | undefined,
   host: string | null | undefined,
 ): string {
-  return remoteMachineName(user, host) || THIS_MACHINE
+  return remoteMachineName(user, host) || thisMachineName()
 }

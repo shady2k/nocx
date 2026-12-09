@@ -157,7 +157,7 @@ import type { ServerpanelBootstrap } from './generated/serverpanel.bootstrap'
 import type { ServerpanelClose } from './generated/serverpanel.close'
 import type { ServerpanelInstall } from './generated/serverpanel.install'
 import type { RailItem } from './generated/uistate'
-import { resolveRailLayout, visibleRailIds } from './rail-layout'
+import { railIsEmpty, resolveRailLayout, visibleRailIds } from './rail-layout'
 import { RailArranger, type RailCatalogEntry, type RailMenuRequest } from './rail-arranger'
 import { registerNotesSurface, openNote, createAndOpenNote } from './notes'
 import { isNoteChord } from './notes/chord'
@@ -1744,6 +1744,32 @@ function main(): void {
         railCatalogue.map((entry) => entry.id),
       )
 
+    /** The arrangement written back, plus the one consequence an EMPTY rail has
+     *  for what is on screen.
+     *
+     *  AN EMPTY RAIL LEAVES NOTHING TO COME BACK TO. The panel is an element of
+     *  the rail's own arrangement, so hiding the last element must not leave a
+     *  side panel open with no button that names it or closes it (ALX-3291).
+     *  Both halves are written: the panel collapses NOW — `showPanel(null)` is
+     *  the apply path the tab observer uses, applied and not persisted — and
+     *  the tab's stored choice becomes the collapsed one, so switching away
+     *  and back does not reopen a panel whose rail is empty.
+     *
+     *  `railIsEmpty` resolves the list first: an empty stored document means
+     *  "the default", which has every element on the rail. */
+    const saveRail = (next: readonly RailItem[]): void => {
+      saveRailLayout(next)
+      if (
+        !railIsEmpty(
+          next,
+          railCatalogue.map((entry) => entry.id),
+        )
+      )
+        return
+      sidebar?.showPanel(null)
+      tm.setActiveTabPanel({ view: '', collapsed: true })
+    }
+
     sidebar = mountSidebar(
       activityBar,
       sidebarPanel,
@@ -1841,7 +1867,7 @@ function main(): void {
           dialogOpen={railDialogOpen()}
           onDialogChange={setRailDialogOpen}
           layout={railResolved()}
-          onLayoutChange={saveRailLayout}
+          onLayoutChange={saveRail}
           catalogue={railCatalogue}
         />
       ),
@@ -1925,6 +1951,7 @@ function main(): void {
         target.machine,
         target.kind,
         moduleId,
+        target.ordinal,
         () => tm.returnToSession(target.sessionId),
         () =>
           dispatcher.call<ServerpanelBootstrap>('serverpanel.bootstrap', {
@@ -1943,6 +1970,10 @@ function main(): void {
         // Server layout cannot yet restore surface tabs; ALX-3108 adds that contract.
         restoreDescriptor: null,
         supportsAttention: false,
+        // The panel republishes its own name through `setTitle` on every
+        // locale switch (the tab strip carries a plain record), so this is
+        // the pre-mount fallback only — one shape of the same words, never a
+        // second answer.
         defaultTitle: `${moduleTitle} · ${target.host}${ordinal}`,
       },
     )

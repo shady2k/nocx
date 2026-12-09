@@ -106,7 +106,7 @@ func authenticateBridge(conn net.Conn, scan *bufio.Scanner, writer *bufio.Writer
 	var hello helloRequest
 	if !scan.Scan() || !decodeFrame(scan.Bytes(), &hello, "op", "version", "token") ||
 		hello.Op != bridgeOpHello || !f.consumeToken(hello.Token) {
-		return errors.New("serverpanel: the child did not authenticate with davish-panel-v3")
+		return errors.New("serverpanel: the child did not authenticate with " + bridgeVersion)
 	}
 	// A v2 child used a number. Recognize its version only to report the
 	// incompatibility. Malformed hellos still fail authentication.

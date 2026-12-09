@@ -1,0 +1,18 @@
+# Hourly, not once a day at the end of the delay window: the guard is idempotent
+# (a run it already dispatched is the day's run, so the next check does nothing)
+# and an hourly beat is also the sign of life — a timer that stopped is visible
+# as a stale heartbeat rather than as one quiet morning.
+#
+# `Persistent=true` is what survives a reboot: a machine that was down at the
+# hour the check was due runs it once at the next start instead of waiting.
+[Unit]
+Description=nocx: hourly check that the day's Nightly started
+
+[Timer]
+OnCalendar=hourly
+OnBootSec=5min
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

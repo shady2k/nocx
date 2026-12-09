@@ -49,6 +49,18 @@ test('the panel says davish is missing and leaving it does not close the termina
     await page.locator('.quick-connect__search input').fill('launcher-host')
     await expect(page.locator('.quick-connect__item', { hasText: 'launcher-host' })).toBeVisible()
     await page.keyboard.press('Enter')
+    // The rail is visible for the local terminal too. Wait for the SSH pane
+    // to own a connected session before opening Services from it.
+    const sshPane = page.locator('.pane.active')
+    await expect(sshPane.getByTestId('connection-head')).toHaveAttribute(
+      'data-state',
+      'connected',
+      {
+        timeout: 30_000,
+      },
+    )
+    await expect(sshPane).toHaveAttribute('data-session-id', /\S+/)
+    const sshSessionId = await sshPane.getAttribute('data-session-id')
     // The rail's Services launcher IS the entry point (nocx-y5jx1): no hub,
     // no popover — the button on the rail opens the panel's tab for the host
     // the active SSH terminal speaks for.
@@ -67,10 +79,10 @@ test('the panel says davish is missing and leaving it does not close the termina
     // The session is the panel's own identity, published on the element; an
     // assertion that reads it and then skips itself when it is absent is not an
     // assertion at all, which is what this block was before.
-    const sessionId = await panel.getAttribute('data-session-id')
-    expect(sessionId, 'the panel element carries no session').toBeTruthy()
+    expect(sshSessionId, 'the connected SSH pane carries no session').toBeTruthy()
+    await expect(panel).toHaveAttribute('data-session-id', sshSessionId!)
     const answer = (await rpc(page, endpoint, 'serverpanel.bootstrap', {
-      sessionId,
+      sessionId: sshSessionId,
       module: 'services',
     })) as { reason?: string; sandbox?: string; url?: string }
     expect(answer).toMatchObject({ reason: 'davish not installed', sandbox: expect.any(String) })

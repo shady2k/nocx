@@ -18,15 +18,21 @@ package transport
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/capability"
+	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/filesystem"
 	"github.com/shady2k/nocx/internal/filesystem/local"
 	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/operation/domains"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/transport/control"
 	"github.com/shady2k/nocx/internal/waittest"
@@ -100,6 +106,7 @@ func (f *assistantFilesFixture) source() assistantFiles {
 	return assistantFiles{
 		open:      capability.NewFilesystemOpenOperation(control.Unrestricted(), f.sessions, f.factory, f.reg),
 		bind:      capability.NewFilesystemBindingOperation(f.reg),
+		domains:   domains.New(domains.FilesystemDefaults()),
 		sessionID: f.sessionID,
 	}
 }
@@ -108,6 +115,134 @@ func (f *assistantFilesFixture) counts() (factory, closed int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.factoryCalls, f.closed
+}
+
+type stalledAssistantRead struct {
+	countedProvider
+	started chan struct{}
+	unblock chan struct{}
+}
+
+func (p stalledAssistantRead) Read(ctx context.Context, path string, maxBytes int64) (filesystem.Content, error) {
+	close(p.started)
+	<-p.unblock
+	return p.countedProvider.Read(ctx, path, maxBytes)
+}
+
+func TestAssistantFilesSearchDeadlineKeepsPermitAndClosesBindingAfterRead(t *testing.T) {
+	f := newAssistantFilesFixture(t)
+	root := t.TempDir()
+	path := filepath.Join(root, "notes.txt")
+	if err := os.WriteFile(path, []byte("needle\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	disk := local.New()
+	domain := disk.DomainKey(path)
+	if domain.ID == "" {
+		t.Fatal("test file has no mount domain")
+	}
+	ws := &WSServer{filesDomains: domains.New(domains.Options{
+		PerDomain: 1, AbandonedPerDomain: 1, AbandonedGlobal: 2,
+	})}
+	grant := autonomousGrantForTests(t, root)
+	client, _, err := assistant.NewClientAndRegistry(nil, content.Floor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		started, unblock := make(chan struct{}), make(chan struct{})
+		unblockRead := sync.OnceFunc(func() { close(unblock) })
+		defer unblockRead()
+		baseFactory := f.factory
+		first := true
+		f.factory = func(sess session.Session, path string) (filesystem.Provider, error) {
+			provider, err := baseFactory(sess, path)
+			if err != nil || !first {
+				return provider, err
+			}
+			counted, ok := provider.(countedProvider)
+			if !ok {
+				return nil, fmt.Errorf("fixture provider is %T, want countedProvider", provider)
+			}
+			first = false
+			return stalledAssistantRead{countedProvider: counted, started: started, unblock: unblock}, nil
+		}
+		source := f.source()
+		source.domains = ws.filesDomains
+		tools, err := assistant.BindRunTools(t.Context(), client, assistant.AskParams{
+			Grant: &grant, FreshGrant: func() *content.Grant { return &grant },
+			Files: source, KnownMaterial: noKnownMaterial{}, AttemptLedger: &deliveryLedger{},
+			RunID: "run-stalled-files", SessionID: string(f.sessionID), Attempt: 1, TurnEntryID: "turn-stalled-files",
+		}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		invocation, err := tools.Admit(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		invocation.Method = "files.search"
+		invocation.RawParams = fmt.Appendf(nil, `{"path":%q,"pattern":"needle"}`, root)
+		answered := make(chan error, 1)
+		start := time.Now()
+		go func() {
+			_, dispatchErr := tools.Dispatch(invocation)
+			answered <- dispatchErr
+		}()
+		synctest.Wait()
+		select {
+		case <-started:
+		default:
+			t.Fatal("files.search did not reach Read")
+		}
+		select {
+		case dispatchErr := <-answered:
+			if !errors.Is(dispatchErr, context.DeadlineExceeded) {
+				t.Fatalf("files.search error = %v, want deadline exceeded", dispatchErr)
+			}
+		case <-time.After(31 * time.Second):
+			t.Fatal("the tool did not answer while Read was blocked")
+		}
+		if elapsed := time.Since(start); elapsed != 30*time.Second {
+			t.Fatalf("search answered after %v, want its declared 30s deadline", elapsed)
+		}
+		if _, closed := f.counts(); closed != 0 {
+			t.Fatalf("closed %d bindings while the first Read was still active", closed)
+		}
+		if stats := ws.filesDomains.Stats(); stats.Running != 1 || stats.Abandoned != 1 {
+			t.Fatalf("stalled Read lost its permit: %+v", stats)
+		}
+		err = ws.filesDomainDo(t.Context(), disk, path, func(context.Context) error {
+			return errors.New("a second read entered the full domain")
+		})
+		var refusal *domains.Refusal
+		if !errors.As(err, &refusal) {
+			t.Fatalf("second read error = %v, want a domain refusal", err)
+		}
+
+		unblockRead()
+		synctest.Wait()
+		if _, closed := f.counts(); closed != 1 {
+			t.Fatalf("closed %d bindings after the first Read returned, want 1", closed)
+		}
+		if stats := ws.filesDomains.Stats(); stats.Running != 0 || stats.Abandoned != 0 {
+			t.Fatalf("returned Read still holds its permit: %+v", stats)
+		}
+		out, err := tools.Dispatch(invocation)
+		if err != nil {
+			t.Fatalf("search after recovery = %q, %v", out, err)
+		}
+		var result struct {
+			Matches []struct{ Text string }
+		}
+		decodeJSON(t, out, &result)
+		if len(result.Matches) != 1 || result.Matches[0].Text != "needle" {
+			t.Fatalf("search after recovery returned %+v, want the matching line", result.Matches)
+		}
+		if _, closed := f.counts(); closed != 2 {
+			t.Fatalf("closed %d bindings after successful search, want 2", closed)
+		}
+	})
 }
 
 // TestAssistantFiles_OneBindingPerCallAndNoneLeftBehind is the property the

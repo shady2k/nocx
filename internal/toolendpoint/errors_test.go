@@ -13,6 +13,22 @@ import (
 	"github.com/shady2k/nocx/internal/workers"
 )
 
+func TestUnrelatedErrorWithBusyShellTextStaysInternal(t *testing.T) {
+	cause := "the shell is not at a ready prompt, so the command was not sent — a previous command still owns this session"
+	code, _, reason := rpcErrorFor(fmt.Errorf("invalid search pattern %q", cause))
+	if code != rpcInternalError || strings.Contains(reason, cause) {
+		t.Fatalf("unrelated error = %d, %q; want an internal error", code, reason)
+	}
+}
+
+func TestEgressScreeningFailureIsDomainRefusal(t *testing.T) {
+	err := &assistant.EgressScreeningError{Tool: "session.read", Gate: "egress", Err: errors.New("provider unavailable")}
+	code, _, reason := rpcErrorFor(err)
+	if code != rpcDomainError || !strings.Contains(reason, "withheld") {
+		t.Fatalf("screening failure = %d, %q; want a domain refusal explaining withholding", code, reason)
+	}
+}
+
 // WHAT AN AGENT READS WHEN A CALL IS REFUSED.
 //
 // The reason is the sentence the MCP adapter shows the model (mcpstdio's

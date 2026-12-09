@@ -15,10 +15,10 @@ package transport
 //
 // A pane's Files panel may never have been opened, and its binding is the
 // panel's: its root, its watch set and its lifetime belong to a surface a
-// person is looking at. The assistant's binding has the life of one tool call
-// and no watches at all, which is the only shape where "the registry holds zero
-// bindings afterwards" is a property rather than a hope — including after a
-// cancelled call and after the pane closes mid-call.
+// person is looking at. The assistant's binding belongs to one tool call and
+// holds no watches. Normally it closes when the call returns. If a provider
+// call outlives the tool's deadline, the worker keeps the binding until its
+// I/O finishes.
 //
 // # What cannot be reached through it
 //
@@ -34,14 +34,16 @@ import (
 
 	"github.com/shady2k/nocx/internal/capability"
 	"github.com/shady2k/nocx/internal/filesystem"
+	"github.com/shady2k/nocx/internal/operation/catalog"
+	"github.com/shady2k/nocx/internal/operation/domains"
 	"github.com/shady2k/nocx/internal/session"
 )
 
 // assistantFiles is the filesystem.HandleSource a run's file-tool capabilities
 // hold. It carries the pane's identity and the two OPERATIONS that reach it —
 // files.open's (resolve the session, register a provider, take a use-guard) and
-// the filesystem-binding's (close the binding this call minted) — and no
-// provider, no registry and no factory of its own.
+// the filesystem-binding's (close the binding this call minted). It also
+// carries the Files panel's shared registry of failure domains.
 //
 // The operations rather than the raw registry are what keep this file inside
 // ADR-8eej3e66 §4: a provider call is only legitimate inside an operation's
@@ -54,6 +56,7 @@ import (
 type assistantFiles struct {
 	open      capability.FilesystemOpenOperation
 	bind      capability.FilesystemBindingOperation
+	domains   *domains.Registry
 	sessionID session.ID
 }
 
@@ -74,6 +77,7 @@ func (h agentHandlers) filesFor(sessionID session.ID) assistantFiles {
 	return assistantFiles{
 		open:      h.filesOpen,
 		bind:      h.filesBind,
+		domains:   h.filesDomains,
 		sessionID: sessionID,
 	}
 }
@@ -121,7 +125,7 @@ func (a assistantFiles) Acquire(ctx context.Context) (filesystem.Handle, func(),
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	if a.open == nil || a.bind == nil || a.sessionID == "" {
+	if a.open == nil || a.bind == nil || a.domains == nil || a.sessionID == "" {
 		return nil, nil, ErrNoAssistantFiles
 	}
 	var (
@@ -156,13 +160,106 @@ func (a assistantFiles) Acquire(ctx context.Context) (filesystem.Handle, func(),
 		a.abandon(ctx, bindingID)
 		return nil, nil, err
 	}
-	var once sync.Once
-	return handle, func() {
-		once.Do(func() {
+	bounded := &assistantFileHandle{
+		Handle: handle, domains: a.domains, sessionID: a.sessionID,
+		closeBinding: func() {
 			release()
 			a.abandon(ctx, bindingID)
-		})
-	}, nil
+		},
+	}
+	return bounded, bounded.release, nil
+}
+
+// assistantFileHandle runs path lookups and reads in the same failure domains
+// as the Files panel. A tool's context already carries its declaration's
+// deadline, which bounds both admission and work for every step of a traversal.
+type assistantFileHandle struct {
+	filesystem.Handle
+	domains      *domains.Registry
+	sessionID    session.ID
+	closeBinding func()
+
+	mu       sync.Mutex
+	released bool
+	active   int
+}
+
+func (h *assistantFileHandle) Canonical(ctx context.Context, path string) (string, error) {
+	return assistantFileWork(ctx, h, path, func(ctx context.Context) (string, error) {
+		return h.Handle.Canonical(ctx, path)
+	})
+}
+
+func (h *assistantFileHandle) List(ctx context.Context, path string, page filesystem.Page) (filesystem.Listing, error) {
+	return assistantFileWork(ctx, h, path, func(ctx context.Context) (filesystem.Listing, error) {
+		return h.Handle.List(ctx, path, page)
+	})
+}
+
+func (h *assistantFileHandle) Read(ctx context.Context, path string, maxBytes int64) (filesystem.Content, error) {
+	return assistantFileWork(ctx, h, path, func(ctx context.Context) (filesystem.Content, error) {
+		return h.Handle.Read(ctx, path, maxBytes)
+	})
+}
+
+func assistantFileWork[T any](ctx context.Context, h *assistantFileHandle, path string, run func(context.Context) (T, error)) (T, error) {
+	key := filesDomainKey(h, path)
+	if key.Kind == "binding" {
+		// The provider has no mount identity. Use the owning session so every
+		// fresh binding for that session still competes for the same permits.
+		key = domains.Key{Kind: "session", ID: string(h.sessionID)}
+	}
+	var value T
+	err := h.domains.Do(domains.Request{
+		Key: key, Origin: catalog.OriginBackground, Turn: ctx,
+		Work: func() (context.Context, context.CancelFunc) { return context.WithCancel(ctx) },
+		Run: func(ctx context.Context) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			h.mu.Lock()
+			if h.released {
+				h.mu.Unlock()
+				return &filesystem.ErrHandleReleased{}
+			}
+			h.active++
+			h.mu.Unlock()
+			defer h.finishWork()
+			var err error
+			value, err = run(ctx)
+			return err
+		},
+	})
+	if err != nil {
+		var zero T
+		if errors.Is(err, domains.ErrTurnExpired) && ctx.Err() != nil {
+			return zero, ctx.Err()
+		}
+		return zero, err
+	}
+	return value, nil
+}
+
+func (h *assistantFileHandle) release() {
+	h.mu.Lock()
+	closeNow := !h.released && h.active == 0
+	h.released = true
+	h.mu.Unlock()
+	if closeNow {
+		h.closeBinding()
+	}
+}
+
+func (h *assistantFileHandle) finishWork() {
+	h.mu.Lock()
+	h.active--
+	closeNow := h.released && h.active == 0
+	h.mu.Unlock()
+	// A timed-out worker keeps its permit and the binding until the provider
+	// returns. The worker then closes it without delaying the tool reply.
+	if closeNow {
+		h.closeBinding()
+	}
 }
 
 // abandon closes a binding this call minted and will not use. It runs after the

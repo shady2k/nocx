@@ -24,7 +24,11 @@ receives the component and owes nothing to its licence.
 ## How the component arrives
 
 On first opening the panel nocx offers **Download and open**, shows the download, and names
-the reason when it refuses — the terminal keeps working throughout. The verified copy is kept
+the reason when it refuses — the terminal keeps working throughout. The address is the
+moving channel of the fork's component releases,
+`https://github.com/shady2k/davish/releases/download/panel-latest/`, which serves the signed
+manifest; the binaries it names sit under an immutable release tag, so the address never
+changes while the bytes behind it never do. The verified copy is kept
 in the profile's data directory under `panel/`, opens again with the download server
 unreachable, and is re-checked before every launch; a copy that no longer matches is moved
 aside and the panel offers the download again.

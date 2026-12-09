@@ -143,6 +143,23 @@
   gap: var(--space-2);
 }
 
+/* STACKED ACTIONS — the row under the sentence, for a card that carries more
+   than one control and not enough measure to hold them beside it (ALX-3291).
+   The card wraps, so the actions take a line of their own at full width while
+   the icon and the text keep the first one; the text is no longer squeezed to
+   a column, which is what the horizontal row had been doing to it. Declared by
+   the caller (`actionsLayout`) because only it knows how many actions it put
+   in the slot. */
+.ui-status-card[data-actions-layout='stacked'] {
+  flex-wrap: wrap;
+}
+
+.ui-status-card[data-actions-layout='stacked'] .ui-status-card__action {
+  margin-left: 0;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+}
+
 /* Under the narrow breakpoint the action drops below the text rather than
    squeezing it: a button that keeps its width takes it from the sentence that
    explains why the button is there. */

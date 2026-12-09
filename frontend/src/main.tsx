@@ -1925,6 +1925,7 @@ function main(): void {
         target.machine,
         target.kind,
         moduleId,
+        target.ordinal,
         () => tm.returnToSession(target.sessionId),
         () =>
           dispatcher.call<ServerpanelBootstrap>('serverpanel.bootstrap', {
@@ -1943,6 +1944,10 @@ function main(): void {
         // Server layout cannot yet restore surface tabs; ALX-3108 adds that contract.
         restoreDescriptor: null,
         supportsAttention: false,
+        // The panel republishes its own name through `setTitle` on every
+        // locale switch (the tab strip carries a plain record), so this is
+        // the pre-mount fallback only — one shape of the same words, never a
+        // second answer.
         defaultTitle: `${moduleTitle} · ${target.host}${ordinal}`,
       },
     )

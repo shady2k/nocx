@@ -166,6 +166,14 @@ dialog.nocx-dialog::backdrop {
    at all except the one Section's page margin happened to give it. */
 .nocx-dialog__actions {
   display: flex;
+  /* A DIALOG'S ACTIONS WRAP RATHER THAN LEAVE THE CARD. Three buttons whose
+     words differ per language fit a wide card and not a 390px one: the footer
+     used to keep them on one line, so the widest («Сбросить по умолчанию»)
+     hung off the left edge and was clipped to its last two words (ALX-3291).
+     Wrapping puts the ones that do not fit on a second line, right-aligned
+     with the rest, and each button keeps its own width — `white-space:
+     nowrap` is the kit Button's, so a word is never broken inside one. */
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2, 8px);
   margin-top: var(--space-6, 24px);

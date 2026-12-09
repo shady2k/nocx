@@ -471,10 +471,26 @@ function SidebarSolid(props: SidebarSolidProps) {
     () => props.views.find((v) => v.id === props.state.sidebar.activeViewId) ?? null,
   )
 
+  // THE TOP ZONE IS THE PANEL'S ONLY DOOR. With nothing drawn in it there is
+  // no button that names this panel and none that closes it, so the panel
+  // cannot be open — whatever the tab remembers, whatever a restart restored,
+  // whichever tab asked (ALX-3384 finding 2). The rule lives HERE, where both
+  // facts are: the zone that is drawn and the collapse that is asked for. It
+  // was one-off code in the composition root's rail writer, which saw only the
+  // save that emptied the rail and so missed every path that put a panel back
+  // — the front tab's remembered view (`applyActiveTabPanel`), a restart's
+  // `initialPanel`, and a hide made from a tab with no layout row of its own
+  // (`Services`, where `setActiveTabPanel` is a no-op).
+  //
+  // "Draws nothing" is read from `topZoneIds()`, so a rail that is not there
+  // at all (the dev harness, a test) is the classic rail and never "empty".
+  const railDrawsNothing = createMemo(() => topZoneIds().length === 0)
+
   // Panel is effectively collapsed when the store says collapsed or there is
   // no matching view descriptor (e.g. zero views registered or an orphan id).
   const effectivelyCollapsed = createMemo(
-    () => !props.inspection() && (props.state.sidebar.collapsed || !activeDesc()),
+    () =>
+      !props.inspection() && (railDrawsNothing() || props.state.sidebar.collapsed || !activeDesc()),
   )
 
   // ── Which button gets tabindex="0"? ──────────────────────────────────

@@ -198,6 +198,42 @@ select:focus-visible {
   display: none;
 }
 
+/* A BARE header is a context bar, not a title block. The tab already carries
+   the page's name, so what is left is one line saying WHOSE page this is — the
+   host and its state at one end, the way back at the other — and it holds the
+   same 40px chrome strip the pane context does, not a taller headline area.
+   Without this the bare header was `display: block` with no padding, which put
+   the host and its action flush against the window edge and dropped the action
+   onto a second line under the name (ALX-3291).
+
+   `space-between` is the whole placement rule: the meta slot is the left end,
+   the actions slot is the right, and nothing else is in the row — the title is
+   visually hidden, so it is out of flow rather than a third child. */
+.ui-page__header--bare {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--terminal-context-height);
+  padding: 0 var(--space-4);
+  background: var(--color-terminal-chrome);
+  border-bottom: 1px solid var(--color-divider);
+}
+
+/* The meta line's top margin belongs to the title it used to sit under. In the
+   bare bar it is the row's own left end and carries no air above it. */
+.ui-page__header--bare .ui-page__header-meta {
+  margin: 0;
+  overflow: hidden;
+}
+
+.ui-page__header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 0 0 auto;
+}
+
 /* Out of the layout, still in the accessibility tree. The clip-path/1px box is
    the pattern that survives every engine; `display: none` and
    `visibility: hidden` both remove the element from assistive technology too,

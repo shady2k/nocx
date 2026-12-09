@@ -3,8 +3,11 @@
 // because a person reading a row minutes later has only that string to go
 // on — and two spellings of one machine agree everywhere anybody looks
 // until the day one of them has no user.
-import { describe, expect, it } from 'vitest'
-import { machineName, remoteMachineName, THIS_MACHINE } from './machine-name'
+import { afterEach, describe, expect, it } from 'vitest'
+import { setActiveLocale } from './i18n/locale-model'
+import { machineName, remoteMachineName, thisMachineName } from './machine-name'
+
+afterEach(() => setActiveLocale('en'))
 
 describe('naming a remote machine', () => {
   it('is user@host when a user is known', () => {
@@ -45,6 +48,17 @@ describe('naming a machine when a machine must be named', () => {
     // that started the work, so "the one with no host" is not something a
     // person can be left to infer.
     expect(machineName(null, null)).toBe('This machine')
-    expect(machineName('me', null)).toBe(THIS_MACHINE)
+    expect(machineName('me', null)).toBe(thisMachineName())
+  })
+
+  it('names the local machine in the language the interface is in', () => {
+    // The name is UI copy, not a constant: a Russian interface that says
+    // «This machine» in a tab title and under the panel's host glyph is the
+    // half-translated screen the live check found (ALX-3291).
+    setActiveLocale('ru')
+    expect(thisMachineName()).toBe('Эта машина')
+    expect(machineName(null, null)).toBe('Эта машина')
+    // A remote machine is not translated, at either locale.
+    expect(machineName('pi', '192.0.2.93')).toBe('pi@192.0.2.93')
   })
 })

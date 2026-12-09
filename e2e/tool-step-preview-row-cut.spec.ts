@@ -195,12 +195,23 @@ test.describe('a tool step preview is cut by the row (nocx-gqsk9.1)', () => {
     expect(rightBox, 'the status group is laid out').not.toBeNull()
     expect(rightBox!.x + rightBox!.width).toBeLessThanOrEqual(blockBox!.x + blockBox!.width + 1)
 
-    // AND THE WHOLE RESULT IS STILL ONE GESTURE AWAY: opening the step reads
-    // the recorded body, whose tail never fitted in the preview.
+    // AND THE WHOLE RESULT IS STILL ONE GESTURE AWAY: opening the step and
+    // reading its `Result` section reads the recorded body, whose tail never
+    // fitted in the preview.
+    //
+    // THE RESULT LIVES BEHIND ITS OWN TAB (nocx-gqsk9). The inspector opens on
+    // `Summary` — what happened, and why when a result is missing — and the
+    // body is on `Result`, so the body is read through the section a person
+    // selects, the same way the command's output is (block-header-column.spec.ts).
+    // This spec used to demand the body from whichever tab happened to be
+    // showing, which it never set: the step's tabs landed before the
+    // assertion and the assertion was green only where the shard did not run
+    // it (nocx-qoins.1).
     await toolRow.locator('.cmd-step-trigger').click()
     const inspector = page.locator('.ui-sidebar-view')
     await expect(inspector).toBeVisible({ timeout: 15_000 })
-    const result = inspector.locator('.ui-code-block').filter({ hasText: TAIL })
+    await inspector.getByRole('tab', { name: 'Result' }).click()
+    const result = inspector.locator('#ui-tabpanel-result .ui-code-block').filter({ hasText: TAIL })
     await expect(result).toBeVisible({ timeout: 15_000 })
     const shown = await result.innerText()
     expect([...shown].length).toBeGreaterThan([...desktop.text].length)

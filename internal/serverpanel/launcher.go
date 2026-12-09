@@ -50,10 +50,11 @@ const (
 	// bridgeFrameCap bounds one socket frame, per the child's own schema.
 	bridgeFrameCap = 2 << 20
 
-	// bridgeOpTimeout bounds one command through the host connection.
-	// davish@ae4d958 bounds the entire HTTP request at 30 seconds. Keep
-	// time for its request dispatch and for the deadline reply to reach it.
-	bridgeOpTimeout = 25 * time.Second
+	// davish@ae4d958 allows 30 seconds for the whole Services refresh.
+	// A legacy systemd can require both calls. Split 25 seconds between
+	// them so the deadline reply has time to cross the bridge.
+	bridgeJSONTimeout  = 15 * time.Second
+	bridgePlainTimeout = 10 * time.Second
 )
 
 // ListFormat is the spelling the child asks with.

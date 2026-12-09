@@ -145,7 +145,11 @@ func readRequests(ctx context.Context, cancel context.CancelFunc, scan *bufio.Sc
 }
 
 func runBridgeCommand(ctx context.Context, bridge Bridge, format ListFormat) BridgeAnswer {
-	opCtx, cancel := context.WithTimeout(ctx, bridgeOpTimeout)
+	timeout := bridgeJSONTimeout
+	if format == FormatPlain {
+		timeout = bridgePlainTimeout
+	}
+	opCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	answer := bridge.ListUnits(opCtx, format)
 	switch opCtx.Err() {

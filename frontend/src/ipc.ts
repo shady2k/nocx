@@ -172,7 +172,7 @@ export type SSHOpenDestination =
   { profileId: string } | { host: string; user?: string; port?: number }
 
 export interface OpenAnchor {
-  /** An address-only pane being opened from its saved layout. */
+  /** Opening a replacement shell for a pane from the saved layout. */
   restore?: boolean
   /**
    * The pane this session is the pipe of: the renderer-minted UUIDv7 the
@@ -1549,6 +1549,7 @@ export class WSClient {
         {
           ...size,
           ...paneParam(anchor),
+          ...(anchor.restore ? { restore: true } : {}),
           // ONLY the local opener carries a starting directory, and the two ssh
           // openers below deliberately do not: a far login shell starts where
           // that host says, so a cwd here would be a value nothing acts on —

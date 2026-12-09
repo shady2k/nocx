@@ -14,7 +14,7 @@
     "kind": { "type": "string", "enum": ["local", "ssh"] },
     "restore": {
       "type": "boolean",
-      "description": "An SSH open restoring a stored pane. An address-only route keeps its own credentials and does not match a saved connection by endpoint."
+      "description": "Opening a fresh session for a stored pane. A local shell falls back to home if its saved directory is gone. An address-only SSH route keeps its own credentials and does not match a saved connection by endpoint."
     },
     "profileId": { "type": "string", "maxLength": 128 },
     "host": {
@@ -69,7 +69,7 @@
   "allOf": [
     {
       "if": { "required": ["restore"], "properties": { "restore": { "const": true } } },
-      "then": { "required": ["kind", "paneId"], "properties": { "kind": { "const": "ssh" } } }
+      "then": { "required": ["paneId"] }
     },
     {
       "if": { "required": ["typedOptions"] },

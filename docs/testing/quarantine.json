@@ -124,6 +124,10 @@
     {
       "test": "go:TestCancellationBoundsPendingTools",
       "bead": "nocx-e1ixj"
+    },
+    {
+      "test": "go:TestFilesCloseIsBoundedWhenTheMountIsHung",
+      "bead": "nocx-a853o"
     }
   ]
 }

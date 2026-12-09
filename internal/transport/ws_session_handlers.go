@@ -1954,8 +1954,8 @@ func validateOpenRaw(raw json.RawMessage) string {
 	if p.Kind != "" && p.Kind != "ssh" && p.Kind != "local" {
 		return `kind must be "ssh", "local", or absent`
 	}
-	if p.Restore && (p.Kind != "ssh" || p.PaneID == "") {
-		return "restore requires an ssh pane"
+	if p.Restore && p.PaneID == "" {
+		return "restore requires a pane"
 	}
 	if p.Kind == "ssh" && p.ProfileID == "" && p.Host == "" {
 		return "profileId or host is required for an ssh session"

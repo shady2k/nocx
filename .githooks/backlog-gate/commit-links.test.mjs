@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'nod
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { parsePrePush } from './commit-links.mjs'
+import { BASELINE_SUBJECT } from '../../scripts/agent-baseline.mjs'
 import { fileURLToPath } from 'node:url'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'commit-links.mjs')
@@ -425,4 +426,42 @@ test('a task id with a descriptive slug is linkable', () => {
   assert.equal(truncated.status, 1, truncated.stdout + truncated.stderr)
   assert.match(truncated.stdout, /nocx-zsh — task does not exist/)
   git('checkout', '--', '.beads/issues.jsonl')
+})
+
+// The one refusal a worker cannot answer by naming a task: the platform wrote
+// this commit before any work existed, so no task can be its link. Naming the
+// remedy is what keeps the refusal from teaching --no-verify, and nothing tested
+// it: the branch was reachable and unasserted (ALX-3381).
+const BASELINE = 'chore(agent): baseline — the task worktree started here'
+
+test('the platform baseline is refused, and the refusal names the remedy', () => {
+  assert.equal(BASELINE_SUBJECT.test(BASELINE), true, 'the test subject is the one the rule names')
+  git('checkout', '-q', '-B', 'release/agent-run', 'main')
+  const base = git('rev-parse', 'HEAD')
+  git('commit', '-q', '--allow-empty', '-m', BASELINE)
+
+  const run = links('--range', `${base}..HEAD`, '--export-at', base)
+
+  assert.equal(run.status, 1, run.stdout + run.stderr)
+  assert.match(run.stdout, /1 commit\(s\) checked, 1 link problem/)
+  assert.match(
+    run.stdout,
+    /node scripts\/agent-pr-branch\.mjs <branch>/,
+    'the refusal says how to publish a clean branch instead of how to name a task',
+  )
+})
+
+test('work under the baseline subject is refused as an unlinked commit, without the remedy', () => {
+  git('checkout', '-q', '-B', 'release/agent-work', 'main')
+  const base = git('rev-parse', 'HEAD')
+  commit(BASELINE)
+
+  const run = links('--range', `${base}..HEAD`, '--export-at', base)
+
+  assert.equal(run.status, 1, run.stdout + run.stderr)
+  assert.doesNotMatch(
+    run.stdout,
+    /agent-pr-branch\.mjs/,
+    'a commit that carries work is a commit like any other: dropping it is the defect',
+  )
 })

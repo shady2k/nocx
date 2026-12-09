@@ -7,7 +7,7 @@
 // stubs git would only confirm the script's own model of it.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -73,6 +73,26 @@ function fixture(t) {
 }
 
 const onRemote = (origin, branch, format) => git(origin, ['log', `--format=${format}`, branch])
+
+/**
+ * Give the fixture repository a hook of its own. The publisher's push and its
+ * `cherry-pick` both run inside the repository, so this is the one lever that
+ * makes the gate refuse, drift, or answer as a broken tracker would.
+ */
+function hook(root, work, name, body) {
+  const dir = join(root, `hooks-${name}-${Math.random().toString(16).slice(2)}`)
+  mkdirSync(dir)
+  writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+  git(work, ['config', 'core.hooksPath', dir])
+  return dir
+}
+
+/** A run's branch: one baseline, then one commit of real work. */
+function runBranch(work, branch, subject = 'feat: the work of this run (nocx-aaaaa)') {
+  git(work, ['checkout', '-q', '-b', branch])
+  git(work, ['commit', '-q', '--allow-empty', '-m', BASELINE])
+  return commit(work, subject, { 'a.txt': 'a\n' })
+}
 
 test('the platform baseline is dropped and the work keeps its own history', (t) => {
   const { origin, work } = fixture(t)
@@ -197,6 +217,137 @@ test('a re-run after review replaces the branch it already published', (t) => {
     onRemote(origin, 'alx-7-pr', '%s').split('\n')[0],
     'fix: what the review found (nocx-aaaaa)',
   )
+})
+
+test('a run that begins with more than one baseline starts the branch before the first', (t) => {
+  const { origin, work } = fixture(t)
+  const start = git(work, ['rev-parse', 'main'])
+  git(work, ['checkout', '-q', '-b', 'agent/agent/alx-8'])
+  git(work, ['commit', '-q', '--allow-empty', '-m', BASELINE])
+  git(work, ['commit', '-q', '--allow-empty', '-m', BASELINE])
+  commit(work, 'feat: the work under two baselines (nocx-aaaaa)', { 'a.txt': 'a\n' })
+
+  const result = publish(work, 'alx-8-pr')
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`)
+
+  assert.equal(
+    git(origin, ['rev-parse', 'alx-8-pr~1']),
+    start,
+    'the base is the commit the run started from, not the second baseline',
+  )
+  assert.deepEqual(
+    onRemote(origin, 'alx-8-pr', '%s').split('\n'),
+    ['feat: the work under two baselines (nocx-aaaaa)', 'docs: the first line (nocx-aaaaa)'],
+    'both baselines are gone, and neither is left at the bottom of the branch',
+  )
+})
+
+test('a branch somebody else moved is refused rather than overwritten', (t) => {
+  const { origin, work, root } = fixture(t)
+  runBranch(work, 'agent/agent/alx-9')
+  assert.equal(publish(work, 'alx-9-pr').status, 0)
+
+  // A colleague pushes into the same branch after this checkout last looked at
+  // it. Leasing on a fresh `ls-remote` answer would take their commit as the
+  // thing to replace; leasing on what this checkout saw refuses it.
+  const colleague = join(root, 'colleague')
+  git(root, ['clone', '-q', origin, colleague])
+  git(colleague, ['config', 'user.name', 'Colleague'])
+  git(colleague, ['config', 'user.email', 'colleague@example.invalid'])
+  git(colleague, ['checkout', '-q', 'alx-9-pr'])
+  writeFileSync(join(colleague, 'theirs.txt'), 'theirs\n')
+  git(colleague, ['add', 'theirs.txt'])
+  git(colleague, ['commit', '-q', '-m', 'fix: the colleague change (nocx-bbbbb)'])
+  git(colleague, ['push', '-q', 'origin', 'alx-9-pr'])
+  const theirs = git(colleague, ['rev-parse', 'HEAD'])
+
+  commit(work, 'fix: what the review found (nocx-aaaaa)', { 'a.txt': 'fixed\n' })
+  const result = publish(work, 'alx-9-pr')
+
+  assert.notEqual(result.status, 0, 'a branch this checkout never fetched is not replaced')
+  assert.match(result.stderr, /fetch that branch and read it/)
+  assert.equal(
+    git(origin, ['rev-parse', 'alx-9-pr']),
+    theirs,
+    'the colleague’s commit is still on the remote',
+  )
+})
+
+test('a tracker that cannot be read is not cut again', (t) => {
+  const { origin, work, root } = fixture(t)
+  runBranch(work, 'agent/agent/alx-10')
+  const attempts = join(root, 'hook-attempts')
+  hook(
+    root,
+    work,
+    'pre-push',
+    `printf x >> "${attempts}"\n` +
+      'echo "  the tracker could not be read: run make connect" >&2\n' +
+      'exit 2',
+  )
+
+  const result = publish(work, 'alx-10-pr')
+
+  assert.notEqual(result.status, 0)
+  assert.equal(
+    readFileSync(attempts, 'utf8'),
+    'x',
+    'a tracker that cannot be read is cut once, not three times: cutting again cannot repair it',
+  )
+  assert.doesNotMatch(result.stderr, /took the recording of/)
+  assert.match(result.stderr, /the push to origin failed/)
+  assert.equal(git(origin, ['branch', '--list', 'alx-10-pr']), '', 'nothing was pushed')
+})
+
+test('a lost recording is cut again, and exhausting the cuts says what happened', (t) => {
+  const { origin, work, root } = fixture(t)
+  runBranch(work, 'agent/agent/alx-11')
+  const attempts = join(root, 'hook-attempts')
+  hook(
+    root,
+    work,
+    'pre-push',
+    `printf x >> "${attempts}"\n` +
+      'echo "  abc1234567 the work: no recording for this revision in the tracker store" >&2\n' +
+      'exit 1',
+  )
+
+  const result = publish(work, 'alx-11-pr')
+
+  assert.notEqual(result.status, 0)
+  assert.equal(
+    readFileSync(attempts, 'utf8'),
+    'xxx',
+    'a recording is lost per revision, so the cut is made again — and only for that',
+  )
+  assert.match(result.stderr, /store lock took the recording of 3 cuts/)
+  assert.equal(git(origin, ['branch', '--list', 'alx-11-pr']), '', 'nothing was pushed')
+})
+
+test('a cut that ends on a different tree from HEAD is refused, and pushed nowhere', (t) => {
+  const { origin, work, root } = fixture(t)
+  runBranch(work, 'agent/agent/alx-12')
+  // A commit the cut itself makes is exactly the shape the guard exists for: the
+  // replay ends on a tree HEAD does not hold, and nothing may be pushed.
+  hook(
+    root,
+    work,
+    'post-commit',
+    [
+      'git_dir=$(git rev-parse --absolute-git-dir)',
+      '[ -e "$git_dir/drifted" ] && exit 0',
+      'touch "$git_dir/drifted"',
+      'echo drift >> drift.txt',
+      'git add drift.txt',
+      'git commit -q -m "chore: drift (nocx-aaaaa)"',
+    ].join('\n'),
+  )
+
+  const result = publish(work, 'alx-12-pr')
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /the replay ended on tree/)
+  assert.equal(git(origin, ['branch', '--list', 'alx-12-pr']), '', 'nothing was pushed')
 })
 
 test('the rule is the subject and the empty tree together', () => {

@@ -34,9 +34,12 @@
 //   * A merge in the work is refused rather than flattened: the replay writes
 //     one commit per commit, and a merge would come out as a different history
 //     with the same tree — someone who merged main into the run must decide.
-//   * The push is `--force-with-lease` against the ref's advertised tip, because
-//     a re-run after review legitimately replaces the branch — never silently
-//     over somebody else's update.
+//   * The push is `--force-with-lease` against what THIS checkout last saw of
+//     the ref (`refs/remotes/<remote>/<branch>`), because a re-run after review
+//     legitimately replaces the branch — never silently over somebody else's
+//     update. Asking the remote for its tip and leasing on that answer would be
+//     `--force` with a round trip in the middle: it overwrites a commit pushed a
+//     moment ago without ever having seen it.
 //
 // THE CUT IS TRIED AGAIN WHEN THE STORE LOCK TOOK THE RECORDING, AND ONLY THEN.
 // `record` is bounded: with six task worktrees committing at once it gives up
@@ -63,9 +66,14 @@ const USAGE =
 // cuts, with a widening pause, cover a lock held by a concurrent commit.
 const CUT_ATTEMPTS = 3
 
-/** `pre-push` failed because the tracker has no state for the revision pushed. */
+// `pre-push` failed because the tracker has no state for the revision pushed —
+// only that. The phrases `tracker-sync` and the adapter print when a revision was
+// never captured are the list below. A tracker that cannot be READ at all — no
+// `make connect`, no `br`, a broken recipe path, a damaged export — prints "the
+// tracker could not be read" for any of them, and no amount of cutting again
+// repairs that: it must stop at once.
 const LOST_RECORDING =
-  /no recording for|was never recorded|was never captured|timed out at commit time|the tracker could not be read/
+  /no recording for|was never recorded|was never captured|timed out at commit time/
 
 function die(status, said) {
   console.error(`agent-pr-branch: ${said}`)
@@ -156,7 +164,11 @@ function main() {
         'branch built on somebody else’s base lands',
     )
 
-  const start = dropped ? parentsOf(commits[dropped - 1])[0] : null
+  // The parent of the FIRST commit being dropped — the commit the run started
+  // from. The parent of the last one is a baseline for any run that begins with
+  // more than one, and replaying onto it leaves the earlier baseline in the
+  // published branch.
+  const start = dropped ? parentsOf(commits[0])[0] : null
   const keep = commits.slice(dropped)
   if (!keep.length) die(1, `the branch holds nothing but the platform baseline: ${nothing}`)
 
@@ -179,16 +191,14 @@ function main() {
   }
 
   // A branch this run already published is replaced, deliberately; one somebody
-  // else moved since is not.
-  const advertised = tryGit(['ls-remote', '--heads', remote, `refs/heads/${branch}`])
-  if (advertised.status !== 0)
-    die(
-      2,
-      `${remote} cannot be asked for refs/heads/${branch}: ${(advertised.stderr || '').trim()}`,
-    )
-  const held = advertised.stdout.trim().split('\n').filter(Boolean)[0]?.split(/\t/)[0] ?? null
-  const pushArgs = ['push']
-  if (held) pushArgs.push(`--force-with-lease=refs/heads/${branch}:${held}`)
+  // else moved since is not. The lease names what this checkout last saw, never
+  // what the remote answers now: `ls-remote` immediately before the push would
+  // lease on the colleague's commit and then overwrite it, which is `--force`
+  // wearing a lease. A branch this checkout has never fetched is expected to be
+  // ABSENT, so publishing over somebody else's branch fails until it is fetched.
+  const seen = tryGit(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${branch}`])
+  const expected = seen.status === 0 ? seen.stdout.trim() : ''
+  const pushArgs = ['push', `--force-with-lease=refs/heads/${branch}:${expected}`]
   const push = (tip, dir) =>
     tryGit([...(dir ? ['-C', dir] : []), ...pushArgs, remote, `${tip}:refs/heads/${branch}`], {
       encoding: 'utf8',
@@ -225,10 +235,13 @@ function main() {
       if (!LOST_RECORDING.test(last)) {
         process.stdout.write(last ? `${last}\n` : '')
         die(
-          pushed.status === 2 ? 2 : 1,
-          pushed.status === 2
-            ? 'the pre-push check refused this push; fix what it printed rather than bypassing it'
-            : `the push to ${remote} failed`,
+          1,
+          /stale info/.test(last)
+            ? `refs/heads/${branch} on ${remote} holds commits this checkout has never seen, ` +
+                'so the lease refused the push: fetch that branch and read it before ' +
+                'publishing over it'
+            : `the push to ${remote} failed: what is printed above is why — fix that, not by ` +
+                'bypassing the gate',
         )
       }
       if (attempt === CUT_ATTEMPTS)
@@ -247,7 +260,7 @@ function main() {
     const pushed = push(tip, null)
     if (pushed.status !== 0)
       die(
-        pushed.status === 2 ? 2 : 1,
+        1,
         LOST_RECORDING.test(said(pushed))
           ? 'the tracker never recorded this run’s own commit, and without a baseline to drop ' +
               'there is nothing to re-cut: make another commit and run this again. ' +

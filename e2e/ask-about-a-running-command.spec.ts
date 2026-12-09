@@ -706,12 +706,19 @@ test.describe('asking about a command that is still running (nocx-92gfl)', () =>
     // control itself stay. Measured from the rendered box, because a rule in a
     // stylesheet is not a product — and measured in BOTH directions, so a
     // one-way flag that never came back would not pass.
+    const chipWidthWide = (await chip.boundingBox())!.width
     await page.setViewportSize({ width: 390, height: 900 })
     const suffix = chip.locator('.ui-button__suffix')
     await expect(suffix).toHaveCount(1)
     await expect(suffix).toBeHidden()
+    // AND THE ROOM COMES BACK. Hiding a word that was already clipped would
+    // free nothing; the compact column exists so the control itself gets
+    // narrower and the running command's own words keep their place.
+    const chipWidthNarrow = (await chip.boundingBox())!.width
+    expect(chipWidthNarrow).toBeLessThan(chipWidthWide - 20)
     await page.setViewportSize({ width: 1280, height: 900 })
     await expect(suffix).toBeVisible()
+    expect((await chip.boundingBox())!.width).toBeGreaterThan(chipWidthNarrow + 20)
 
     // The background answer ends. The chip turns into the count it is...
     fake.release(held.id)

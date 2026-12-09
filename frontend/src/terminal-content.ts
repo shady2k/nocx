@@ -10555,7 +10555,8 @@ export class TerminalContent extends BasePaneContent {
     this._syncFrozenScreenBox()
   }
 
-  /** THE SCREEN IS SHORTENED, NOT COVERED (nocx-hp8p2.6).
+  /** THE SCREEN IS SHORTENED SO THE PANEL CAN STAND ON IT — AND THE SHORTENED
+   *  PART IS SCROLLED, NOT COVERED (nocx-hp8p2.6, nocx-qoins).
    *
    *  The summon stack is an overlay by design — the live grid must keep its
    *  size, because resizing it would send the program a SIGWINCH and repaint
@@ -10564,28 +10565,46 @@ export class TerminalContent extends BasePaneContent {
    *  watches for exactly that resize). So the pane cannot give the assistant
    *  rows by taking them from the terminal.
    *
-   *  What CAN move is the frozen photograph, which is DOM of our own: its box
-   *  ends where the assistant begins. The frame already clips itself
-   *  (`overflow: hidden`), so a shorter box shows fewer rows and the screen
-   *  visibly gives ground as the seam is dragged — with no resize, and with
-   *  the live grid underneath untouched. */
+   *  What CAN move is the frozen photograph, which is DOM of our own. It used
+   *  to move by CLIPPING itself — a shorter box with a scrollbar of its own,
+   *  so the screen gave ground as the seam was dragged while the live grid
+   *  stayed untouched. What that bought in reachability it paid for with a
+   *  second vertical bar standing beside the transcript's, and the person
+   *  asking a question met two scrollers an inch apart.
+   *
+   *  So the rows move into the transcript's own flow instead: the live seat is
+   *  held at the photograph's height plus the band the panel stands on
+   *  (`holdSummonScreen`), `.scrollback-area` — the transcript's one scroller —
+   *  scrolls it, and the last row of the frozen screen is reachable above the
+   *  panel. Nothing here clips a row and nothing resizes the program. */
   private _syncFrozenScreenBox(): void {
     const view = this._freezeFrameView
     const host = view?.parentElement
     if (!view || !host) return
     const stack = this._summonStack
     if (stack === null) {
-      view.style.bottom = ''
+      this.scrollback?.holdSummonScreen(null)
       return
     }
     // MEASURED AS AN OVERLAP, not as the stack's own height. The frame is
     // positioned inside the live container, and the stack is positioned
     // against the PANE — in the structured running layout those two boxes do
     // not share a bottom edge, so the stack's height is not how far it
-    // reaches into this one. What the frame must give up is exactly the part
-    // of itself the stack stands on.
+    // reaches into this one. What the photograph must give up is exactly the
+    // part of itself the stack stands on.
     const overlap = host.getBoundingClientRect().bottom - stack.getBoundingClientRect().top
-    view.style.bottom = `${Math.max(0, overlap)}px`
+    this.scrollback?.holdSummonScreen(this._frozenScreenHeight(view), Math.max(0, overlap))
+  }
+
+  /** The frozen photograph's own height: first row's top to last row's bottom.
+   *  Two rects rather than a sum — a full screen is fifty rows, and the summon
+   *  measures this on every move of the seam. */
+  private _frozenScreenHeight(view: HTMLElement): number {
+    const rows = view.querySelectorAll<HTMLElement>('.nocx-freeze-frame__row')
+    const first = rows[0]
+    const last = rows[rows.length - 1]
+    if (first === undefined || last === undefined) return 0
+    return Math.max(0, last.getBoundingClientRect().bottom - first.getBoundingClientRect().top)
   }
 
   /** Reparent, never recreate, the editor into the stack's final flex seat. */
@@ -10892,6 +10911,11 @@ export class TerminalContent extends BasePaneContent {
       frameParent.style.position = this._freezeFrameParentPosition
     }
     this._freezeFrameParentPosition = null
+    // The seat's box goes back to the live rows it was holding room for — the
+    // same door that gave it the photograph's height (nocx-qoins). Released
+    // before the frame is removed, so no frame is ever painted squashed into
+    // the live box on the way out.
+    this.scrollback?.holdSummonScreen(null)
     // A ROW MARK MADE IN THE FROZEN SCREEN GOES WITH THE SCREEN
     // (nocx-hp8p2.7). Its span is resolved against the PINNED frame — that
     // is what makes it cost nothing on the wire — so once the pin is gone

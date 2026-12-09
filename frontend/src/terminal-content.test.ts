@@ -20631,6 +20631,105 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
     }
   })
 
+  // nocx-qoins. The frozen screen used to be shortened by CLIPPING itself —
+  // its own box ended where the assistant begins and it scrolled inside that
+  // box, which is why two vertical bars stood side by side. The rows are now in
+  // the transcript's flow: the live seat is held at the photograph's height plus
+  // the band the panel stands on, so `.scrollback-area` is the one box that
+  // scrolls them and the bottom of what a person froze stays reachable.
+  it('holds the live seat at the frozen screen plus the panel, and gives it back (nocx-qoins)', async () => {
+    const client = makeClient()
+    const { ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const restore = stubScrolling()
+    // jsdom lays nothing out, so the boxes involved are given the geometry a
+    // real pane would have: six rows of 17px photographed over a 300px-tall
+    // live region that the 60px-high band of the panel covers from 340px down,
+    // inside a 500px-tall transcript. Every other element keeps jsdom's zeroes.
+    const ROWS = 6
+    const ROW = 17
+    const OVERLAP = 60
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains('nocx-freeze-frame__row')) {
+          const siblings = Array.from(this.parentElement?.children ?? [])
+          const index = siblings.indexOf(this)
+          const top = 100 + index * ROW
+          return { top, bottom: top + ROW, height: ROW } as DOMRect
+        }
+        if (this.classList.contains('nocx-summon-stack')) {
+          return { top: 340, bottom: 700, height: 360 } as DOMRect
+        }
+        if (this.classList.contains('terminal-live-container')) {
+          return { top: 100, bottom: 400, height: 300 } as DOMRect
+        }
+        if (this.classList.contains('scrollback-area')) {
+          return { top: 0, bottom: 500, height: 500 } as DOMRect
+        }
+        return Element.prototype.getBoundingClientRect.call(this)
+      })
+    try {
+      content.setVisible(true)
+      startCommand(client, 'top')
+      const scrollback = (content as unknown as { scrollback: ScrollbackController }).scrollback
+      scrollback.beginBlock('top', '~', 0)
+      scrollback.blockManager.bindAttempt('att-run')
+      sessionOf(content).fireScreenFrame(
+        screenFrame(1, ['top output'], { cols: 80, rows: 24, cellWidthPx: 8, cellHeightPx: ROW }),
+      )
+      const seat = scrollback.terminalLiveContainer
+      const liveClip = scrollback.terminalLiveViewport
+      const paintedHeight = liveClip.style.height
+      const liveHeight = seat.style.height
+      // The live rows have a height of their own to come back to, and it is the
+      // one the photograph's box replaces — not a passed-down constant.
+      expect(liveHeight).not.toBe('')
+
+      content.captureLiveFrame = vi.fn().mockResolvedValue({
+        rows: Array.from({ length: ROWS }, (_, index) => ({
+          kind: 'cells' as const,
+          cells: Array.from({ length: 8 }, (_, col) =>
+            col < 3
+              ? { char: `r${index}`[col], attrs: emptyAttrs() }
+              : { char: ' ', attrs: emptyAttrs() },
+          ),
+        })),
+        cursor: { line: 0, col: 0 },
+        provenance: {
+          source: 'live',
+          identity: { buffer: { kind: 'normal' }, cols: 8, rows: ROWS, generation: 0 },
+          range: { start: 0, end: ROWS },
+          scrollbackCapLines: 10000,
+        },
+      } satisfies CapturedFrame)
+
+      await summonChord(content)
+
+      // THE BOX IS THE PHOTOGRAPH PLUS THE BAND: exactly what the transcript
+      // has to scroll so the last frozen row can sit above the panel. Not a
+      // pixel less — a shorter box is a clipped row — and it is the seat the
+      // live rows were sized into, so the transcript's scroller owns it.
+      expect(seat.style.height).toBe(`${ROWS * ROW + OVERLAP}px`)
+      // AND THE LIVE GRID IS NOT RESIZED for it: the clip the rows were painted
+      // into keeps its height, which is the whole reason the panel is an overlay
+      // and the frozen screen, not the program, gives ground (nocx-hp8p2.6).
+      expect(liveClip.style.height).toBe(paintedHeight)
+
+      // The person's way out gives the live box back, so the program's rows own
+      // the pane again the moment the question is done.
+      ed.root.querySelector<HTMLButtonElement>('.nocx-freeze-dismiss .ui-icon-button')!.click()
+      expect(seat.style.height).toBe(liveHeight)
+    } finally {
+      rectSpy.mockRestore()
+      restore()
+      teardown()
+    }
+  })
+
   it('gives the summon a pointer way out beside its badge (nocx-hp8p2.8)', async () => {
     const client = makeClient()
     const { ed, content, teardown } = await mountTerminal(

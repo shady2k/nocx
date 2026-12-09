@@ -318,8 +318,8 @@ describe('a turn draws the blocks it caused, in order', () => {
     turn.close('success')
 
     expect(childrenOf(turn.el)).toEqual([
-      'tool:blocks.read sessionId=home/dev blockId=3',
-      'tool:blocks.read sessionId=home/dev blockId=4',
+      'tool:blocks.read · home/dev · blockId=3',
+      'tool:blocks.read · home/dev · blockId=4',
     ])
   })
 
@@ -340,11 +340,11 @@ describe('a turn draws the blocks it caused, in order', () => {
     turn.close('success')
 
     expect(childrenOf(turn.el)).toEqual([
-      'tool:readScreen sessionId=home/dev',
-      'tool:blocks.list sessionId=home/dev',
-      'tool:blocks.read sessionId=home/dev',
-      'tool:files.read sessionId=home/dev',
-      'tool:git.status sessionId=home/dev',
+      'tool:readScreen · home/dev',
+      'tool:blocks.list · home/dev',
+      'tool:blocks.read · home/dev',
+      'tool:Read file · home/dev',
+      'tool:Git status · home/dev',
       'text:you have been reading logs',
     ])
   })
@@ -474,7 +474,7 @@ describe('a turn draws the blocks it caused, in order', () => {
     turn.toolCall(call)
     turn.close('success')
 
-    expect(childrenOf(turn.el)).toEqual(['tool:files.read path=/repo/a.txt'])
+    expect(childrenOf(turn.el)).toEqual(['tool:Read file · /repo/a.txt'])
   })
 
   it('a run announced twice adopts one block, not two', () => {
@@ -566,7 +566,7 @@ describe('a turn draws the blocks it caused, in order', () => {
 
     // The other arguments survive: what is dropped is the unnameable
     // session, not the call.
-    expect(childrenOf(turn.el)).toEqual(['tool:blocks.read blockId=7'])
+    expect(childrenOf(turn.el)).toEqual(['tool:blocks.read · blockId=7'])
     expect(turn.el.textContent).not.toContain(SESSION)
   })
 
@@ -647,7 +647,7 @@ describe('a turn draws the blocks it caused, in order', () => {
     manager.startBlock('ls', '/repo', 0, 'shell')
 
     expect(topLevel(inner)).toEqual([`ask:${QUESTION}`, 'command:ls'])
-    expect(childrenOf(turn.el)).toEqual(['cmd-answer-error'])
+    expect(childrenOf(turn.el)).toEqual(['ui-block-notice'])
   })
 
   it('clearing the scrollback takes a turn and everything inside it', () => {

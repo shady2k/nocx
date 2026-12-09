@@ -139,21 +139,76 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-inline-size: 0;
 }
 
+/* THE STEP'S TRIGGER IS THE ROW (ALX-3356 / nocx-gqsk9). It holds the badge
+   column and the call's sentence, and it is the row's click target: activating
+   it opens the inspector for this step. */
 .cmd-step-trigger {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1 1 auto;
   min-inline-size: 0;
   max-inline-size: 100%;
 }
 
+/* THE BADGE IS A COLUMN, NOT A WORD (nocx-gqsk9). `THINKING`, `TOOL` and `CMD`
+   start their sentences at the same offset only if the badge's box is the same
+   box in all three; left to its own content it moved by a few pixels per kind
+   and the turn stopped reading as a list. */
 .cmd-step-trigger .ui-badge {
   flex: 0 0 auto;
+  min-inline-size: var(--step-badge-width);
+  text-align: center;
 }
 
+/* The sentence itself: the UI face, because it is now words rather than the
+   wire's `tool.name key=value`, and one line with an ellipsis — the row's width
+   decides where it ends, and the full text is on the row's tooltip and in the
+   inspector.
+
+   `min-width: 0` is not decoration: as a flex item its floor would otherwise
+   be its CONTENT's minimum, which for an unbroken path or session name is the
+   whole string — and the title would then push the row instead of being cut
+   by it, which is the defect this row exists to end. */
 .cmd-step-trigger .cmd-header-text {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-family: var(--font-family-ui);
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  color: var(--color-text);
+}
+
+/* The reasoning preview in the THINKING row: its first line, whole, cut by CSS
+   where the row ends (nocx-gqsk9 — the JS cut at 96 characters read `showing
+   liter` and looked like a typo, not a truncation). */
+.cmd-step-preview {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-family-ui);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+/* A THINKING row is a kit disclosure, so the surface PLACES it: the measure is
+   the same column as the tool rows beside it, and nothing else about it moves. */
+.cmd-children > .ui-disclosure[data-kind='reasoning'] {
+  max-inline-size: var(--step-row-max-width);
+}
+
+.cmd-children > .ui-block-notice + .cmd-agent-usage {
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-divider);
 }
 
 [data-agent-command-step]:not(:has(> .cmd-output)) .cmd-step-output-toggle,

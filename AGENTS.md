@@ -887,6 +887,56 @@ stage names a task for that work. A merge naming nothing is linked by what it br
 the week before, 76 of 593 commits named a container; details in
 [`docs/agents/backlog.md`](docs/agents/backlog.md).
 
+### The agent platform baseline is not yours to link
+
+A Multica task run begins in a private worktree on a branch whose first commit the platform
+writes before any work exists:
+
+```
+chore(agent): baseline — the task worktree started here
+```
+
+It names no task because it is not one, and it changes nothing: its tree equals its parent's.
+`pre-push` refuses a push that introduces it, and that refusal is right — the pushed branch is
+what a pull request becomes.
+
+**So the run's branch is a delivery scratch, and never the pull request.** Publish from it
+without switching branch, without `--no-verify`, and without rewriting what the platform
+tracks:
+
+```bash
+node scripts/agent-pr-branch.mjs <branch-name>
+```
+
+It replays this run's commits onto the commit the run started from, drops the platform
+baseline and nothing else (recognised by its subject **and** an empty tree, so a commit that
+carries work under that subject is never touched), refuses a merge in the work or a branch
+that did not start from `main`, proves the published tree is the tree `HEAD` holds, and
+pushes with `--force-with-lease`. `HEAD`, the index and the working tree are never read or
+written, so the platform's contract is untouched. `pre-push` names this command when a push
+carries the baseline, which is what keeps the refusal from teaching `--no-verify`.
+
+Measured 2026-12-09 (ALX-3370): `ALX-3353` and `ALX-3356` reached green code half an hour
+apart and could not push at all; every finished pull request waited on a hand-carried
+cherry-pick from the coordinator, and 482 baseline commits sat on agent branches. The rule is
+the subject and the emptiness together — a commit carrying the subject that _does_ change
+files is work, and dropping or mis-linking it would be the defect this exists to prevent.
+
+**The publisher cuts its commits in a temporary linked worktree, not with
+`git commit-tree`.** The tracker store records a revision only when a connected checkout
+watched it being cut, and `pre-push` reads the link check against that recording — a commit
+built straight into the object store has none, and every push of it is refused with
+`no recording for <sha>` (measured on this very branch, 2026-12-09). A temporary worktree
+shares the repository's hooks, so its cherry-picks are recorded like any other commit. Do not
+"simplify" that step away.
+
+**A new check reaches CI through an existing discovery point, not a new workflow step.** The
+GitHub App's token cannot update `.github/workflows/**`: a push that changes one is rejected
+by the remote with `refusing to allow a GitHub App to create or update workflow` (measured on
+this change). So a tool's test goes where a job already globs it —
+`.githooks/backlog-gate/*.test.mjs` is run on every pull request — and `ci.yml` itself is left
+to the owner, as its `CODEOWNERS` entry says.
+
 ## Engineering rules (non-negotiable)
 
 - **Interface-first + DI.** Every module behind an interface, wired at one composition root.

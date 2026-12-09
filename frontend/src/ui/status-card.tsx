@@ -37,6 +37,18 @@ export interface StatusCardProps {
   description?: string
   /** The single action for this state. Usually a kit Button. */
   action?: JSX.Element
+  /**
+   * Where the action slot sits relative to the sentence.
+   *
+   * `inline` (the default) puts it at the card's trailing end, which is right
+   * for the one button a state usually has. `stacked` drops it onto a row of
+   * its own under the description — the shape a card with SEVERAL actions
+   * needs when it is also narrow (a 32rem card holding two buttons squeezes
+   * the very sentence that explains them into a column five lines deep,
+   * ALX-3291). Declared by the caller rather than counted here: the kit cannot
+   * see how many controls a slot holds, and how much room the card has is the
+   * surface's fact. */
+  actionsLayout?: 'inline' | 'stacked'
   tone?: StatusCardTone
   /**
    * The description is verbatim multi-paragraph text rather than one authored
@@ -52,6 +64,13 @@ export interface StatusCardProps {
    * attached.
    */
   band?: boolean
+  /**
+   * `compact` is the card inside a narrow panel, where the page rhythm is
+   * wrong: the step inspector is 240–420px wide and shows a card as one fact
+   * among several, not as the state the surface exists to report. The same
+   * card, less air (nocx-gqsk9).
+   */
+  density?: 'default' | 'compact'
 }
 
 export function StatusCard(props: StatusCardProps) {
@@ -61,6 +80,8 @@ export function StatusCard(props: StatusCardProps) {
       data-tone={props.tone ?? 'neutral'}
       data-prose={props.prose ? '' : undefined}
       data-band={props.band === true ? '' : undefined}
+      data-density={props.density === 'compact' ? 'compact' : undefined}
+      data-actions-layout={props.actionsLayout === 'stacked' ? 'stacked' : undefined}
     >
       {/* The slot is absent, not empty, when there is no icon: an empty flex
           child still takes its gap, and the text would then sit indented from

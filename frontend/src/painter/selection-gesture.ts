@@ -11,7 +11,7 @@ import { snapshotForRows, storedBlockRowsForSelection } from '../scrollback/bloc
 import type { CellPainter } from './painter'
 import { columnToCell } from './mapping'
 import { WORD_SEPARATORS, wordBounds } from '../word-selection'
-import { insideLiveRegion } from '../live-region'
+import { insideFrozenScreen, insideLiveRegion } from '../live-region'
 
 export interface LiveSelectionGestureOptions {
   readonly model: CellModel
@@ -168,6 +168,18 @@ export function installLiveSelectionGesture(
     const element = node instanceof Element ? node : null
     const cardRow = element?.closest('.term-grid-row[data-block-id]')
     if (cardRow) return cardPosition(event)
+    // THE FROZEN SCREEN IS A PHOTOGRAPH, NOT THE GRID (ALX-3353). Its rows are
+    // DOM text built from a captured frame (frame/display.ts), and the summon
+    // seats them INSIDE `.terminal-live-container`, over the grid it covers —
+    // so `insideLiveRegion` answers "a live row" about a row that has no cell
+    // to resolve. Resolving one anyway made `down` cancel the press, and a
+    // cancelled `pointerdown` takes the browser's native selection with it:
+    // the owner dragged across one line of a frozen vpn command and nothing
+    // highlighted, no Mark offer was made, and the release copied cells of the
+    // grid hidden UNDER the opaque frame. A press on the photograph belongs to
+    // native text selection (and to the Mark offer, which reads that
+    // selection), exactly as a press on a finished block's rows does below.
+    if (insideFrozenScreen(element)) return null
     // THE GRID'S OWN ROWS, WHEREVER THE GRID IS SEATED (ADR-0091). While a
     // command runs the live region is that command's block body, so a live row
     // has a `.cmd-block` ancestor — and every rule below this one was written

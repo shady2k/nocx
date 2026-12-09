@@ -48,3 +48,31 @@ export function insideLiveRegion(node: Node | EventTarget | null): boolean {
   const el = node instanceof Element ? node : node instanceof Node ? node.parentElement : null
   return el !== null && el.closest(LIVE_REGION_SELECTOR) !== null
 }
+
+/** The frozen screen's own class — the photograph the assistant pins over a
+ *  running program (`frame/display.ts`). Its rows are DOM text built from a
+ *  captured frame, not cells, so every rule written for the grid reads them
+ *  wrong. */
+export const FROZEN_SCREEN_CLASS = 'nocx-freeze-frame'
+
+/**
+ * True when this node belongs to the FROZEN SCREEN rather than to the grid it
+ * covers.
+ *
+ * `insideLiveRegion` CANNOT ANSWER THIS, and answering it there would be
+ * worse than answering it here: the photograph is SEATED inside
+ * `.terminal-live-container` — its box is the live box, which is what makes
+ * it cover the grid — so the seat and the owner come apart a second time, for
+ * the second surface. A press on its rows is the browser's text selection
+ * (and the assistant's Mark offer reads that selection); the grid underneath
+ * is read-only while the panel is up, and the keyboard belongs to the
+ * composer, not to the terminal's hidden input. Every gesture about to claim
+ * a press, a focus or a selection must ask this FIRST, then
+ * `insideLiveRegion` (ALX-3353: the painter cancelled the press, so nothing
+ * could be selected; the click handler then focused the hidden input, whose
+ * caret collapsed the selection a moment after the offer appeared).
+ */
+export function insideFrozenScreen(node: Node | EventTarget | null): boolean {
+  const el = node instanceof Element ? node : node instanceof Node ? node.parentElement : null
+  return el !== null && el.closest(`.${FROZEN_SCREEN_CLASS}`) !== null
+}

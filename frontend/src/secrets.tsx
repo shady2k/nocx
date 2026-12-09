@@ -36,7 +36,7 @@ import type { KeyInputMode } from './key-material-input'
 import { showToast } from './ui/toast'
 import { t } from './i18n/locale-model'
 import type { VaultClient, InventoryEntry, VaultCreateSecretParams } from './vault-client'
-import type { VaultController } from './vault'
+import { storeIsOutOfPlay, type VaultController } from './vault'
 import type { DialogClient } from './dialog-client'
 import type { ProfileClient } from './profiles'
 import { log } from './log'
@@ -240,6 +240,13 @@ export function SecretsSection(props: SecretsSectionProps) {
   // action — Cancel is (ui/README: "Enter must not fire a destructive
   // confirmation").
   const [deleteTarget, setDeleteTarget] = createSignal<InventoryEntry | null>(null)
+  // Whether the record being deleted lives in a store this build declares out of
+  // play (design D10). Such a record can be forgotten, never emptied, and the
+  // confirmation has to say which of the two it is (ALX-3350).
+  const deleteOutOfPlay = () => {
+    const entry = deleteTarget()
+    return entry !== null && storeIsOutOfPlay(props.vaultController.status(), entry.provider)
+  }
   const [deleteBusy, setDeleteBusy] = createSignal(false)
   // Connection names for the target secret. null while loading,
   // [] once loaded with nothing to name. Only fetched for rows in use — a
@@ -1071,9 +1078,26 @@ export function SecretsSection(props: SecretsSectionProps) {
               </Show>
               <Show when={target().usedBy === 0}>
                 <p class="sr-delete-hint">
+                  {deleteOutOfPlay()
+                    ? t(
+                        'secrets.delete.noUsersOutOfPlay',
+                        'No connection uses this secret. nocx forgets the record; a value an earlier version saved in the system keychain stays in the keychain, and this build cannot remove it.',
+                      )
+                    : t(
+                        'secrets.delete.noUsers',
+                        'No connection uses this secret. The stored value is destroyed and cannot be recovered.',
+                      )}
+                </p>
+              </Show>
+              {/* A store this build does not use cannot be emptied, so the
+                  confirmation must not promise the value is destroyed: for a
+                  record an earlier version left in the login keychain, nocx
+                  only forgets it (ALX-3350). */}
+              <Show when={target().usedBy > 0 && deleteOutOfPlay()}>
+                <p class="sr-delete-hint">
                   {t(
-                    'secrets.delete.noUsers',
-                    'No connection uses this secret. The stored value is destroyed and cannot be recovered.',
+                    'secrets.delete.outOfPlay',
+                    'This build does not use the system keychain: the value an earlier version saved there stays in the keychain, and nocx forgets the record.',
                   )}
                 </p>
               </Show>

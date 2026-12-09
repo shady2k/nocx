@@ -11,6 +11,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createUpdateCheck } from './update-check'
+import { createUpdateChannelBridge } from './update-channel'
 import type { UpdateController } from './update-controller'
 
 const NOTES_URL = 'https://example.com/releases/0.7.0'
@@ -28,7 +29,8 @@ vi.mock('../bindings/github.com/shady2k/nocx/wailsapp', () => ({
 function fakeNotice() {
   return {
     showAvailable: vi.fn(),
-  } satisfies Pick<UpdateController, 'showAvailable'>
+    clearAvailable: vi.fn(),
+  } satisfies Pick<UpdateController, 'showAvailable' | 'clearAvailable'>
 }
 
 beforeEach(() => {
@@ -126,6 +128,100 @@ describe('createUpdateCheck', () => {
 
     expect(check.error()).toBeNull()
     expect(notice.showAvailable).not.toHaveBeenCalled()
+  })
+})
+
+// ── The check and the offer it holds are one truth (nocx-vh2hr.1.35) ────────
+//
+// The defect: a check that answered `up-to-date` set nothing but the outcome,
+// so the `available` offer the window already held — its indicator, its notice
+// and the id a failed apply retried — outlived the check that had stopped
+// offering it. The backend had dropped the offer, refused it by id, and the
+// person clicked the same dead id for as long as the window stayed open.
+describe('createUpdateCheck keeps the offer and the check in step', () => {
+  it('clears the available offer when the check finds nothing', async () => {
+    checkForUpdate.mockResolvedValue(null)
+    const notice = fakeNotice()
+    const check = createUpdateCheck(notice)
+
+    await check.run()
+
+    expect(notice.clearAvailable).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the offer alone when the check itself failed', async () => {
+    checkForUpdate.mockRejectedValue(new Error('fetch manifest: unexpected status 500'))
+    const notice = fakeNotice()
+    const check = createUpdateCheck(notice)
+
+    await check.run()
+
+    // An error is not "there is no update": taking the offer away would tell a
+    // person their update vanished because the network blinked.
+    expect(notice.clearAvailable).not.toHaveBeenCalled()
+  })
+
+  it('offers what the next check finds even though the saved channel never changed (cold start, review major 1)', async () => {
+    // The cold start's check ran before the socket existed and failed on the
+    // channel read. The connection that followed sees `stable` equal to the
+    // channel the bridge already knows, so only the schedule's readiness can
+    // run this second check — and it must find the offer.
+    let connected = false
+    const bridge = createUpdateChannelBridge({
+      stored: () =>
+        connected ? Promise.resolve('stable') : Promise.reject(new Error('no socket yet')),
+      apply: vi.fn().mockResolvedValue(undefined),
+    })
+    const notice = fakeNotice()
+    const check = createUpdateCheck(notice, bridge)
+
+    checkForUpdate.mockResolvedValue({
+      Version: '0.10.2',
+      NotesURL: NOTES_URL,
+      Channel: 'stable',
+      Commit: '',
+      BuiltAt: '',
+      BuildNumber: '',
+      OfferID: 'stable-offer',
+      HelperProtocolImpact: 'matches',
+    })
+
+    await check.run()
+    expect(check.error()).toContain('update channel:')
+    expect(checkForUpdate).not.toHaveBeenCalled()
+    expect(bridge.last()).toBe('stable')
+
+    connected = true
+    await check.run()
+
+    expect(check.error()).toBeNull()
+    expect(notice.showAvailable).toHaveBeenCalledWith(
+      '0.10.2',
+      NOTES_URL,
+      expect.objectContaining({ channel: 'stable', offerId: 'stable-offer' }),
+    )
+  })
+
+  it('treats an unreadable update.channel as a failed check, never as stable', async () => {
+    const notice = fakeNotice()
+    const bridge = createUpdateChannelBridge({
+      stored: () => Promise.reject(new Error('backend restarting')),
+      apply: vi.fn().mockResolvedValue(undefined),
+    })
+    const check = createUpdateCheck(notice, bridge)
+
+    await expect(check.run()).resolves.toBeNull()
+
+    // No check is run at all: asking the default manifest on a failed read is
+    // what dressed the failure up as a channel choice in the first place.
+    expect(checkForUpdate).not.toHaveBeenCalled()
+    expect(bridge.last()).toBe('stable')
+    expect(check.error()).toContain('update channel:')
+    expect(check.error()).toContain('backend restarting')
+    expect(notice.showAvailable).not.toHaveBeenCalled()
+    // And the offer the window holds survives: a failed read says nothing
+    // about which build is being offered.
+    expect(notice.clearAvailable).not.toHaveBeenCalled()
   })
 })
 
@@ -263,10 +359,11 @@ describe('createUpdateCheck with a channel bridge (nocx-1ebrs.35.1)', () => {
     expect(current).toBe('stable')
   })
 
-  it('runs one check at a time for every caller, not only for the interval (review, .66.1.1)', async () => {
-    // The schedule throttles WHEN checks start; About's button and a channel
-    // switch call run() directly. Two answers arriving out of order would let
-    // the later "no update" overwrite an offer the person can still see.
+  it('serializes a second request behind the one in flight, and drops the superseded answer (review, nocx-vh2hr.1.35)', async () => {
+    // A request arriving while a check is in flight asks about a world that
+    // may have moved — a channel switched, a manual check pressed. It runs
+    // AFTER this one, and the older answer never reaches the interface, so no
+    // "no update" can overwrite an offer the person can still see.
     let resolveFirst: ((value: unknown) => void) | undefined
     checkForUpdate.mockImplementationOnce(
       () =>
@@ -281,13 +378,82 @@ describe('createUpdateCheck with a channel bridge (nocx-1ebrs.35.1)', () => {
     const second = check.run()
     expect(checkForUpdate).toHaveBeenCalledTimes(1)
 
-    resolveFirst?.(null)
+    // The first answer carries an offer, and it is the one that gets dropped.
+    resolveFirst?.({
+      Version: '0.9.0',
+      NotesURL: NOTES_URL,
+      Channel: 'stable',
+      Commit: '',
+      BuiltAt: '',
+      BuildNumber: '',
+      OfferID: 'stale-offer',
+      HelperProtocolImpact: 'matches',
+    })
+    checkForUpdate.mockResolvedValueOnce(null)
     await Promise.all([first, second])
-    expect(checkForUpdate).toHaveBeenCalledTimes(1)
 
-    // The next request is its own check again.
+    expect(checkForUpdate).toHaveBeenCalledTimes(2)
+    expect(notice.showAvailable).not.toHaveBeenCalled()
+    expect(check.lastOutcome()).toEqual({ kind: 'up-to-date', channel: 'stable' })
+
+    // And the next request is its own check again.
     checkForUpdate.mockResolvedValue(null)
     await check.run()
-    expect(checkForUpdate).toHaveBeenCalledTimes(2)
+    expect(checkForUpdate).toHaveBeenCalledTimes(3)
+  })
+
+  it('runs the check a channel switch asks for after the one in flight, and the stale answer clears nothing', async () => {
+    // stable -> nightly while the stable answer is still on its way. The
+    // observer's request used to join the check it can no longer speak for,
+    // and the late `up-to-date` for the channel the person LEFT took the
+    // indicator away (review, major 3).
+    let resolveStable: ((value: unknown) => void) | undefined
+    const store = { channel: 'stable' }
+    const apply = vi.fn<(channel: string) => Promise<void>>().mockImplementation((next) => {
+      store.channel = next
+      return Promise.resolve()
+    })
+    const notice = fakeNotice()
+    const check = createUpdateCheck(
+      notice,
+      createUpdateChannelBridge({ stored: () => Promise.resolve(store.channel), apply }),
+    )
+
+    checkForUpdate.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStable = resolve
+        }),
+    )
+    checkForUpdate.mockResolvedValueOnce({
+      Version: '0.10.1',
+      NotesURL: NOTES_URL,
+      Channel: 'nightly',
+      Commit: '',
+      BuiltAt: '',
+      BuildNumber: '202612090815',
+      OfferID: 'nightly-offer',
+      HelperProtocolImpact: 'matches',
+    })
+
+    const stable = check.run()
+    await vi.waitFor(() => expect(checkForUpdate).toHaveBeenCalledTimes(1))
+
+    // The person switches the channel in Settings while the stable answer is
+    // still in flight; the settings observer asks for a check.
+    store.channel = 'nightly'
+    const nightly = check.run()
+
+    // The stable answer lands now. It is about a channel nobody asks for any
+    // more, so it must not clear an offer or record an outcome.
+    resolveStable?.(null)
+    await Promise.all([stable, nightly])
+
+    expect(apply).toHaveBeenNthCalledWith(1, 'stable')
+    expect(apply).toHaveBeenNthCalledWith(2, 'nightly')
+    expect(notice.clearAvailable).not.toHaveBeenCalled()
+    expect(notice.showAvailable).toHaveBeenCalledTimes(1)
+    expect(check.lastOutcome()?.kind).toBe('available')
+    expect(check.channel()).toBe('nightly')
   })
 })

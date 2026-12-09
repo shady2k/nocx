@@ -44,7 +44,7 @@ import type { ProfileClient, SSHProfile } from './profiles'
 import { adoptAliasProfile, parseQuickConnect } from './profiles'
 import type { AliasSnapshot } from './quick-connect-assembly'
 import { connectionLabel } from './connection-label'
-import { THIS_MACHINE } from './machine-name'
+import { thisMachineName } from './machine-name'
 import { cardQuote } from './overview/overview-model'
 import { NotifyClient } from './notify-client'
 import { showToast } from './ui/toast'
@@ -3533,8 +3533,8 @@ export class PaneManager {
       if (origin.kind === 'local') {
         return {
           sessionId: origin.sessionId,
-          machine: THIS_MACHINE,
-          host: THIS_MACHINE,
+          machine: thisMachineName(),
+          host: thisMachineName(),
           ordinal: 0,
           paneId: pane.id,
           kind: 'local',
@@ -3578,8 +3578,8 @@ export class PaneManager {
     if (!best) return null
     return {
       sessionId: best.sessionId,
-      machine: THIS_MACHINE,
-      host: THIS_MACHINE,
+      machine: thisMachineName(),
+      host: thisMachineName(),
       ordinal: 0,
       paneId: best.paneId,
       kind: 'local' as const,

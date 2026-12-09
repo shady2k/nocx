@@ -267,7 +267,16 @@ func (l *Launcher) Bootstrap(ctx context.Context, req Request) (string, string, 
 		if errors.Is(err, errBridgeVersion) {
 			return "", ReasonDavishIncompatible, nil
 		}
-		return "", ReasonDavishNotInstalled, nil
+		// INSTALLED AND VERIFIED, AND IT DID NOT START. `executable` answered a
+		// path (the resolver refused nothing), so "davish not installed" here is
+		// a lie the person pays for: the panel sends them back to the download
+		// offer, they download the copy they already have, and the same start
+		// fails again — silently, because a reason is not an error and the
+		// surface has no card for it (ALX-3371, found live by ALX-3291). The
+		// launch failure is the answer, and the surface shows it as "Could not
+		// open the panel" with the way out. The reason stays reserved for what
+		// it says: no runnable copy on this machine.
+		return "", "", err
 	}
 	l.mu.Lock()
 	// Close() may have run while the child was starting: the frame must not

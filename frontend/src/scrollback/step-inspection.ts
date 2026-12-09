@@ -29,6 +29,10 @@ interface StepFacts {
   startedAt?: number | null
   durationMs?: number | null
   exitCode?: number | null
+  /** The declared tool name (`session.read`) — the builder's own name for
+   *  what happened, shown in the inspector's facts beside the sentence the
+   *  row reads. Never re-derived from the title. */
+  tool?: string
   payload?: string
   body?: string
   notice?: string
@@ -56,6 +60,19 @@ const labels = {
 }
 
 const relabelStep = new WeakMap<HTMLButtonElement, () => void>()
+
+/** What a KIND is called — `Thinking`, `Tool`, `Cmd`. One owner, because the
+ *  step's row badge and the inspector's leading badge must not drift apart
+ *  when one of them is translated (nocx-gqsk9). */
+function stepKindLabel(kind: StepInspection['kind']): string {
+  return labels[kind]()
+}
+
+/** The badge's spelling of that name: the row's chip is upper case in every
+ *  language, and it is what a person scans down the column. */
+export function stepKindBadge(kind: StepInspection['kind']): string {
+  return stepKindLabel(kind).toLocaleUpperCase()
+}
 
 export function refreshStepLabels(root: HTMLElement, liveTrigger?: HTMLButtonElement): void {
   for (const trigger of root.querySelectorAll<HTMLButtonElement>('button.cmd-step-trigger')) {
@@ -87,8 +104,8 @@ export function stepTrigger(
   const badge = createBadge({ text: '', tone: spec.kind === 'tool' ? 'info' : 'neutral' })
   trigger.prepend(badge)
   const refresh = (): void => {
-    const kind = labels[spec.kind]()
-    badge.textContent = kind.toLocaleUpperCase()
+    const kind = stepKindLabel(spec.kind)
+    badge.textContent = stepKindBadge(spec.kind)
     trigger.setAttribute('aria-label', kind + ' · ' + spec.title())
   }
   relabelStep.set(trigger, refresh)

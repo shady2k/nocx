@@ -8,6 +8,7 @@ import { ViewPlugin } from '@codemirror/view'
 import type { BadgeTone } from './ui/badge'
 import { createModeIndicator, type ModeIndicatorMenuItem } from './ui/mode-indicator'
 import { blockKindRules, type BlockKind } from './scrollback/blocks'
+import { FROZEN_SCREEN_CLASS } from './live-region'
 import { t } from './i18n/locale-model'
 
 export interface GrantBlock {
@@ -35,10 +36,11 @@ export function grantRows(markable: HTMLElement): HTMLElement[] {
   return Array.from(markable.querySelectorAll<HTMLElement>(selector))
 }
 
-/** The frozen screen's own class. A selection lands in one of two markable
- *  surfaces — a scrollback block, or the pinned screen over a running
- *  program — and this names the second. */
-const FROZEN_SCREEN_CLASS = 'nocx-freeze-frame'
+/* The frozen screen's own class lives in live-region.ts, beside the one name
+ *  for "this node belongs to the photograph rather than the grid it covers"
+ *  (ALX-3353): a scrollback block and the pinned screen over a running program
+ *  are the two markable surfaces, and the class a third module now asks about
+ *  must not be spelled twice. */
 
 function selectedWindow(
   blockEl: HTMLElement,

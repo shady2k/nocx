@@ -19,6 +19,8 @@ import (
 	"github.com/shady2k/nocx/internal/discovery"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/serverpanel"
+	"github.com/shady2k/nocx/internal/storage/storagetest"
+	"github.com/shady2k/nocx/internal/update"
 )
 
 func TestDavishBinary_AnExplicitPathThatIsNotThereIsNoBinary(t *testing.T) {
@@ -127,4 +129,47 @@ func (h *panelTestHelper) Call(_ context.Context, _, _ string, _, out any) error
 	h.calls++
 	result.Stdout = []byte(h.name)
 	return nil
+}
+
+// The delivery channel is WHOLE or ABSENT, never half.
+//
+// An address with no keyring installs nothing: the manifest would be verified
+// against nothing, and `panelInstall` refuses to build an installer for it. A
+// keyring with no address is the same half from the other side — the panel
+// would launch a verified cache it can never fill. Both are states a build can
+// be compiled into and only one of them is honest, so the pair is asserted
+// rather than remembered: the two constants live in different packages, and
+// the compile has no opinion about whether they agree.
+//
+// The question is about the two COMPILED constants, so the dev override is
+// cleared first: `componentChannel()` lets NOCX_PANEL_COMPONENT_URL win, and a
+// machine that happens to export it would otherwise decide what this test
+// measures.
+func TestTheComponentChannelIsWholeOrAbsent(t *testing.T) {
+	// panelInstall asks the profile where a cache would live; a test that did
+	// not own one would read the developer's.
+	storagetest.Isolate(t)
+	t.Setenv("NOCX_PANEL_COMPONENT_URL", "")
+	keys, err := update.ComponentKeyring()
+	if err != nil {
+		t.Fatalf("the compiled component keyring does not decode: %v", err)
+	}
+	channel := componentChannelBaseURL
+	install := panelInstall()
+	switch {
+	case channel == "" && len(keys) > 0:
+		t.Fatalf("this build pins %d component key(s) but no channel: the panel could verify a copy it can never download", len(keys))
+	case channel != "" && len(keys) == 0:
+		t.Fatalf("this build names a component channel (%s) with no pinned key: the manifest would verify against nothing", channel)
+	case channel == "":
+		// Both are empty: a build with no delivery channel at all. That is a
+		// state the constants document, so it is not a failure — but it must
+		// not grow an installer, which is the only way "no channel" could
+		// become "download from somewhere".
+		if install != nil {
+			t.Fatal("this build pins no channel and no key, yet offers an install")
+		}
+	case install == nil:
+		t.Fatal("this build names a channel and pins a key, but offers no install")
+	}
 }

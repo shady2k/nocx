@@ -146,11 +146,22 @@ func panelConfig(far *farhelper.Registry, local *localHelperOpener) serverpanel.
 }
 
 // componentChannelBaseURL is where this build downloads the panel's component
-// from. The address and the key that signs it are the owner's decision
-// (ALX-3202); until that decision exists this constant is EMPTY and the panel
-// offers no download — a channel invented here would be a build promising an
-// artifact nobody publishes.
-const componentChannelBaseURL = ""
+// from: the moving channel of the fork's component releases (ALX-3202). It
+// serves `manifest.json` and `manifest.json.sig`; the signed manifest names
+// each binary under the release tag of its version.
+//
+// A VERSIONED TAG IS NOT A FROZEN ONE, and nothing here may claim otherwise:
+// GitHub lets an asset of a published release be replaced and a tag be moved.
+// What makes a component trustworthy is the SHA-256 inside the signed
+// manifest — checked before activation and again before every launch — so
+// replaced bytes are refused rather than run, while the copy already installed
+// keeps working. This address only has to stay constant, and the channel moving
+// between versions is what it is for.
+//
+// The address and the key that signs what it serves are the channel's: an
+// empty one means "this build offers no download", never "download from
+// somewhere" (`update.ErrNoComponentChannel`).
+const componentChannelBaseURL = "https://github.com/shady2k/davish/releases/download/panel-latest/"
 
 // panelInstall is the install a panel with nothing to launch offers, or nil
 // when this build has no delivery channel.

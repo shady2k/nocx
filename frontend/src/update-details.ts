@@ -28,12 +28,25 @@
 import { managedDebrisPath } from './update-failure'
 
 /** The running build's own identity, as `app.about` states it over JSON-RPC
- *  (contracts/app.about.schema.json). Only the two fields the details quote are
+ *  (contracts/app.about.schema.json). Only the fields the details quote are
  *  named here; what the build reports about itself is About's copy, not this
  *  module's. */
 export interface RunningBuild {
+  version: string
   build: string
   platform: string
+}
+
+/** One side of an update: the build that is installed, or the build the failed
+ *  update was for. Said separately (nocx-vh2hr.1.35), because a nightly of the
+ *  version already installed is the normal nightly case — the two sides share a
+ *  version and differ by build, and a report that printed the offered build
+ *  beside `version:`/`build:` could not say which was running. */
+interface BuildIdentity {
+  /** The release number, or `unknown` when it could not be read. */
+  version: string
+  /** The build number (YYYYMMDDHHMM) or commit, or `unknown`. */
+  build: string
 }
 
 /** What the window can say about an update transaction at the moment details
@@ -60,12 +73,19 @@ export interface UpdateFailureFacts {
   stage: string
   /** The backend's own error message, unedited. */
   error: string
-  /** The version the failed update was about. */
-  version: string
-  /** Its build number (YYYYMMDDHHMM), or the commit, or `unknown`. */
-  build: string
-  /** The channel the offer came from, or `unknown`. */
-  channel: string
+  /** The build this window is running: the one bundle's identity when the
+   *  window and its server are the same build, or the window's own build when
+   *  a retained server serves a newer window (`unknown` for what the window
+   *  does not report). */
+  running: BuildIdentity
+  /** The coordinator's identity, ONLY when it is not the build this window
+   *  runs — a retained older server after an update (review of
+   *  nocx-vh2hr.1.35, major 4). Absent when one bundle serves both, where
+   *  [running] already states it. */
+  server?: BuildIdentity
+  /** The build the failed update was for, from the verified offer; `unknown`
+   *  in a field the state could not name. */
+  target: BuildIdentity & { channel: string }
   /** GOOS/GOARCH of the running build (`darwin/arm64`), or `unknown`. */
   platform: string
   /** One phrase for the update state, from [updateStateLine]. */
@@ -151,9 +171,11 @@ export function updateFailureDetails(facts: UpdateFailureFacts): string {
     'nocx update failure',
     `stage: ${facts.stage}`,
     `error: ${facts.error}`,
-    `version: ${facts.version}`,
-    `build: ${facts.build}`,
-    `channel: ${facts.channel}`,
+    `running: version ${facts.running.version}, build ${facts.running.build}`,
+    ...(facts.server === undefined
+      ? []
+      : [`server: version ${facts.server.version}, build ${facts.server.build}`]),
+    `target: version ${facts.target.version}, build ${facts.target.build}, channel ${facts.target.channel}`,
     `platform: ${facts.platform}`,
     `update state: ${facts.state}`,
   ]

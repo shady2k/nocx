@@ -9,7 +9,7 @@ import { showToast, updateToast, dismissToast, type ToastOptions } from './ui/to
 import { confirmLabels } from './i18n/kit-labels'
 import { showConfirm } from './ui/dialog'
 import { log } from './log'
-import { updateFailureMessage } from './update-failure'
+import { isStaleOfferFailure, updateFailureMessage } from './update-failure'
 import {
   downloadFigures,
   updateFailureDetails,
@@ -67,15 +67,17 @@ type UpdateState =
   | {
       kind: 'error'
       message: string
-      retry:
-        AvailableOffer | { kind: 'held'; version: string } | { kind: 'pending'; version: string }
+      /** What the failure can be retried from, or `null` when nothing can:
+       *  an offer the backend refused is not Install-able again (review of
+       *  nocx-vh2hr.1.35, major 2), and only a fresh check can help. */
+      retry: UpdateFailureRetry
     }
 
 /** Which binding the person's click reached — the step a failure is reported
  *  against, the same word the backend logs (`logUpdateFailure` in main.go). */
 type UpdateFailureStage = 'apply' | 'restart' | 'finish'
 
-type UpdateFailureRetry = Extract<UpdateState, { kind: 'available' | 'held' | 'pending' }>
+type UpdateFailureRetry = Extract<UpdateState, { kind: 'available' | 'held' | 'pending' }> | null
 
 export interface UpdateControllerDeps {
   apply?: (offerId: string) => Promise<void>
@@ -94,12 +96,28 @@ export interface UpdateControllerDeps {
    *  none. Absent in an embedding without a backend, where the details say
    *  `unknown`. */
   about?: () => Promise<RunningBuild>
+  /** The build THIS WINDOW runs, when it is not the one serving it — the
+   *  desktop shell reports it when a retained coordinator outlives an update,
+   *  the same fact About's "Window build" row draws (review of
+   *  nocx-vh2hr.1.35, major 4). Absent everywhere else, where one bundle is
+   *  both the window and the server and `app.about` IS the window's build. */
+  windowBuild?: () => string | undefined
+  /** Runs a FRESH check. The one failure it cures is an offer the backend no
+   *  longer holds (nocx-vh2hr.1.35): asking again is the remedy, and retrying
+   *  the dead id is not. Absent where there is no check to run — the failure
+   *  then says what happened and offers no action that would do nothing. */
+  checkAgain?: () => void
 }
 
 export interface UpdateController {
   state: () => UpdateState
   /** Announce an available update from a verified offer. */
   showAvailable: (version: string, notesUrl: string, offer: UpdateOffer) => void
+  /** Retire the offer a check no longer holds (nocx-vh2hr.1.35): the check
+   *  answered `up-to-date`, so the indicator, the notice and the id a failed
+   *  apply would resend all go. A download in flight and a pending or held
+   *  update are nobody's offer and are left alone. */
+  clearAvailable: () => void
   showOffer: () => void
   finishHeldUpdate: () => void
   apply: () => Promise<void>
@@ -199,11 +217,11 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
    *  the fields it would have filled say `unknown`, which is the honest answer
    *  and still worth pasting. */
   const runningBuild = async (): Promise<RunningBuild> => {
-    const unknown: RunningBuild = { build: 'unknown', platform: 'unknown' }
+    const unknown: RunningBuild = { version: 'unknown', build: 'unknown', platform: 'unknown' }
     if (!deps.about) return unknown
     try {
       const about = await deps.about()
-      return { build: about.build, platform: about.platform }
+      return { version: about.version, build: about.build, platform: about.platform }
     } catch (error) {
       log.warn('reading the running build for update details failed', {
         error: error instanceof Error ? error.message : String(error),
@@ -227,17 +245,37 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
    *  facts. No user input, no window content, no token: the fields are named
    *  here and nothing else is read (frontend/src/update-details.ts). */
   const failureDetailsText = async (failure: NonNullable<typeof lastFailure>): Promise<string> => {
-    const about = await runningBuild()
+    const coordinator = await runningBuild()
+    const window = deps.windowBuild?.()
     const retry = failure.retry
-    const offer = retry.kind === 'available' ? retry.offer : null
+    const offer = retry !== null && retry.kind === 'available' ? retry.offer : null
     const reading = await transactionState()
+    // TWO SIDES, SAID SEPARATELY (nocx-vh2hr.1.35): the build this window is
+    // running and the build the failed update was for. The old text printed
+    // the OFFERED version and build under `version:`/`build:`, so a nightly
+    // updating one nightly to the next read as if the offered build were the
+    // one running, and the report could not say where the person started.
+    //
+    // AND THE SERVER IS NOT THE WINDOW (review, major 4): `app.about`
+    // describes the coordinator. When a retained older server serves a newer
+    // window, About already says the two differ; signing the server's version
+    // as the "running" build would be a fact about somebody else.
     return updateFailureDetails({
       stage: failure.stage,
       error: failure.error,
-      version: retry.version,
-      build: offer ? offeredBuildLabel(offer) : about.build,
-      channel: offer ? offer.channel : 'unknown',
-      platform: about.platform,
+      running:
+        window === undefined
+          ? { version: coordinator.version, build: coordinator.build }
+          : { version: 'unknown', build: window },
+      ...(window === undefined
+        ? {}
+        : { server: { version: coordinator.version, build: coordinator.build } }),
+      target: {
+        version: retry === null ? 'unknown' : retry.version,
+        build: offer ? offeredBuildLabel(offer) : 'unknown',
+        channel: offer ? offer.channel : 'unknown',
+      },
+      platform: coordinator.platform,
       state: reading === null ? 'unknown' : updateStateLine(reading),
     })
   }
@@ -263,6 +301,38 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
       })
     }
   }
+  /** The failure's toast, rebuilt wherever it has to be shown again — first
+   *  from [fail], and again when the indicator is opened on a failure that has
+   *  nothing to retry (review, major 2). The safe sentence stays the sentence
+   *  (nocx-vh2hr.1.16): the cause is one click away rather than in a log.
+   *  A stand without a clipboard offers the sentence alone, and a stand
+   *  without a check to run offers no button that would do nothing. */
+  const failureToast = (failure: NonNullable<typeof lastFailure>): ToastOptions => {
+    const checkAgain = deps.checkAgain
+    return {
+      level: 'danger',
+      message: updateFailureMessage(failure.error),
+      actions: [
+        ...(isStaleOfferFailure(failure.error) && checkAgain !== undefined
+          ? [
+              {
+                label: t('update.checkAgain', 'Check again'),
+                variant: 'primary' as const,
+                onClick: () => checkAgain(),
+              },
+            ]
+          : []),
+        ...(deps.clipboard && deps.about
+          ? [
+              {
+                label: t('update.details.copy', 'Copy details'),
+                onClick: () => void copyFailureDetails(),
+              },
+            ]
+          : []),
+      ],
+    }
+  }
   const fail = (
     error: unknown,
     retry: Extract<UpdateState, { kind: 'available' | 'held' | 'pending' }>,
@@ -270,28 +340,19 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
   ): void => {
     const raw = error instanceof Error ? error.message : String(error)
     log.warn('update action failed', { error: raw })
-    const message = updateFailureMessage(error)
-    setState({ kind: 'error', message, retry })
-    lastFailure = { stage, error: raw, retry }
-    // THE SAFE SENTENCE STAYS THE SENTENCE (nocx-vh2hr.1.16): the toast is what
-    // a person glancing at it must be able to read, and the cause is one click
-    // away rather than in a log they cannot reach. No clipboard seam, no
-    // action — a stand without a platform clipboard offers the sentence alone.
-    present({
-      level: 'danger',
-      message,
-      ...(deps.clipboard && deps.about
-        ? {
-            actions: [
-              {
-                label: t('update.details.copy', 'Copy details'),
-                onClick: () => void copyFailureDetails(),
-              },
-            ],
-          }
-        : {}),
-    })
+    // AN OFFER THE BACKEND NO LONGER HOLDS IS NOT RETRIABLE (review of
+    // nocx-vh2hr.1.35, major 2): the id it was given is refused by definition,
+    // so retrying it can only fail again — and the failure card used to keep
+    // it as its retry, so opening the indicator or pressing "Check again"
+    // with the network down offered Install on a dead id. The offer and its
+    // retry go immediately; a fresh check is the only way forward.
+    const stale = isStaleOfferFailure(raw)
+    const kept = stale ? null : retry
+    setState({ kind: 'error', message: updateFailureMessage(error), retry: kept })
+    lastFailure = { stage, error: raw, retry: kept }
+    present(failureToast(lastFailure))
   }
+
   const restart = (): void => {
     const current = state()
     if (current.kind !== 'pending') return
@@ -304,7 +365,7 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
   const finishHeldUpdate = (): void => {
     const current = state()
     const held = current.kind === 'error' ? current.retry : current
-    if (held.kind !== 'held') return
+    if (held === null || held.kind !== 'held') return
     setState({ kind: 'finishing', version: held.version })
     showOffer()
     void Promise.resolve()
@@ -313,7 +374,15 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
   }
   const showOffer = (installLabel = 'Install'): void => {
     const before = state()
-    if (before.kind === 'error') setState(before.retry)
+    if (before.kind === 'error') {
+      if (before.retry === null) {
+        // Nothing to retry: the indicator re-opens the failure itself, whose
+        // only action is the fresh check — never an Install on a dead id.
+        if (lastFailure !== null) present(failureToast(lastFailure))
+        return
+      }
+      setState(before.retry)
+    }
     const current = state()
     switch (current.kind) {
       case 'hidden':
@@ -491,11 +560,32 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
     if (toastId !== null) dismissToast(toastId)
     toastId = null
   }
+  /** Retire the offer a check no longer holds (nocx-vh2hr.1.35). An `available`
+   *  state is the offer itself; an `error` whose retry is one, or which has none
+   *  because the backend refused it, is the same dead id behind a failure — the
+   *  state the bug left on screen, where every Install resent it. Everything
+   *  else (a download, a pending update, a held one) is not an offer and is left
+   *  alone. */
+  const clearAvailable = (): void => {
+    const current = state()
+    const wasFailure =
+      current.kind === 'error' && (current.retry === null || current.retry.kind === 'available')
+    const holdsOffer = current.kind === 'available' || wasFailure
+    if (!holdsOffer) return
+    setState({ kind: 'hidden' })
+    if (toastId !== null) dismissToast(toastId)
+    toastId = null
+    // The failure it clears is about an offer that no longer exists, so the
+    // details behind "Copy details" go with it: a copy of a dead id is not a
+    // report worth keeping.
+    if (wasFailure) lastFailure = null
+  }
   return {
     state,
     showOffer,
     finishHeldUpdate,
     apply,
+    clearAvailable,
     showAvailable: (version, notesUrl, offer) => {
       const current = state()
       if (
@@ -503,12 +593,19 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
         current.kind === 'pending' ||
         current.kind === 'held' ||
         current.kind === 'finishing' ||
-        (current.kind === 'error' && current.retry.kind !== 'available')
+        (current.kind === 'error' && current.retry !== null && current.retry.kind !== 'available')
       )
         return
+      // WHETHER THE PERSON SAW THIS ONE ALREADY (review of nocx-vh2hr.1.35,
+      // major 2): the once-per-run announcement is silenced by "Later" or the
+      // kit's close, which is right for a build nobody asked about. An offer
+      // that arrives as the ANSWER to a failure is different — the person
+      // pressed "Check again" and this is the result, so it is announced even
+      // when the same version was announced before.
+      const recovering = current.kind === 'error'
       setState({ kind: 'available', version, notesUrl, offer })
       const key = offerKey(version, offer)
-      if (!announced.has(key)) {
+      if (recovering || !announced.has(key)) {
         announced.add(key)
         showOffer('Install now')
       }
@@ -529,7 +626,7 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
           showHeldByCoordinator(restored.Version)
         } else if (
           current.kind === 'held' ||
-          (current.kind === 'error' && current.retry.kind === 'held')
+          (current.kind === 'error' && current.retry?.kind === 'held')
         ) {
           setState({ kind: 'hidden' })
           if (toastId !== null) dismissToast(toastId)

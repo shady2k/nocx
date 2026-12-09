@@ -2482,6 +2482,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
     'The update could not be downloaded. Check your connection and try again.',
   'update.failure.verify':
     'The update could not be verified. Check for updates and download it again.',
+  'update.failure.offerChanged':
+    'The update you were offered is no longer available. Check for updates again to get the current one.',
+  'update.checkAgain': 'Check again',
   'update.failure.unpack': 'The update could not be unpacked. Check free space and try again.',
   'update.failure.replace':
     'The update could not replace the app. Allow writes to the app’s folder and try again.',

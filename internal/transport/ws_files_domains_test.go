@@ -49,12 +49,24 @@ func (p *mountProvider) DomainKey(string) filesystem.Domain {
 // mountProviderFactory builds the test's two mounts: hungRoot lists only once
 // release is closed, every other root lists normally. Both are real local
 // providers underneath, so files.open's root acquisition is real.
-func mountProviderFactory(hungRoot string, release <-chan struct{}) FilesystemProviderFactory {
-	hung := make(chan struct{})
+//
+// onEnter, when not nil, is called from INSIDE that hung listing, once it is
+// really in the provider. It is the fact a test about the binding's use-guard
+// has to wait for: the guard is taken before the provider is entered and is
+// held until the call returns, while the failure domain's counter of running
+// workers is a different fact — an abandoned worker keeps counting there
+// after its call settled and its guard was released
+// (internal/operation/domains, "An abandoned worker keeps its permit until it
+// really returns").
+func mountProviderFactory(hungRoot string, release <-chan struct{}, onEnter func()) FilesystemProviderFactory {
 	var once sync.Once
 	wait := func() {
-		once.Do(func() { <-release })
-		_ = hung
+		once.Do(func() {
+			if onEnter != nil {
+				onEnter()
+			}
+			<-release
+		})
 	}
 	return func(sess session.Session, rootPath string) (filesystem.Provider, error) {
 		if sess.Kind() != session.KindLocal {
@@ -169,7 +181,7 @@ func TestFilesOneBlockedMountDoesNotHoldUnrelatedWork(t *testing.T) {
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(unblock)
 
-	env := newFilesTestEnv(t, WithFilesystemProviderFactory(mountProviderFactory(hungRoot, release)))
+	env := newFilesTestEnv(t, WithFilesystemProviderFactory(mountProviderFactory(hungRoot, release, nil)))
 	// The declared capacity is measured in internal/operation/domains; two
 	// here so that two blocked calls saturate the domain and the third must
 	// wait, which is the only way to see the turn bound without a thirty
@@ -281,6 +293,17 @@ func TestFilesOneBlockedMountDoesNotHoldUnrelatedWork(t *testing.T) {
 // must still answer inside the documented drain bound, naming what it left
 // behind. Before stage 4 this waited for ever, which is how a hung disk took
 // shutdown with it (ADR-8eej3e66 §15).
+//
+// THE PREMISE IS THE PROVIDER BEING ENTERED, not the failure domain's
+// running-worker counter. The counter is not the same fact: an abandoned
+// worker keeps counting there after its call settled and its use-guard was
+// released, and files.close is then supposed to succeed (the drain has
+// nothing to wait for; binding.go says so in as many words). Waiting on it
+// also let any other filesystem work in the server satisfy this test. So the
+// wait is on the provider itself — the guard is taken before it is entered
+// and held until the call returns — and an unexpected success prints the
+// facts the first occurrence did not have (nocx-a853o, ci-backend run
+// 48160609509: the test failed with nothing but its own one-line message).
 func TestFilesCloseIsBoundedWhenTheMountIsHung(t *testing.T) {
 	hungRoot := t.TempDir()
 	release := make(chan struct{})
@@ -288,16 +311,27 @@ func TestFilesCloseIsBoundedWhenTheMountIsHung(t *testing.T) {
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(unblock)
 
-	env := newFilesTestEnv(t, WithFilesystemProviderFactory(mountProviderFactory(hungRoot, release)))
+	entered := make(chan struct{}, 1)
+	env := newFilesTestEnv(t, WithFilesystemProviderFactory(mountProviderFactory(hungRoot, release, func() {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+	})))
 	sid := env.openSession(t, 1)
 	hungBid := env.openBinding(t, sid, hungRoot, 2)
 
 	writeRequest(t, env.conn, "files.list", map[string]any{
 		"bindingId": hungBid, "path": hungRoot, "offset": 0, "limit": 1,
 	}, 100)
-	if err := waitForFilesDomains(t, env.ws, func(s domains.Stats) bool { return s.Running == 1 }); err != nil {
-		t.Fatal(err)
-	}
+	waittest.WaitForTimeout(t, "the listing to be inside the provider", 5*time.Second, func() bool {
+		select {
+		case <-entered:
+			return true
+		default:
+			return false
+		}
+	})
 
 	start := time.Now()
 	resp := jsonrpcCallWithID(t, env.conn, "files.close", map[string]any{"bindingId": hungBid}, 101)
@@ -309,7 +343,13 @@ func TestFilesCloseIsBoundedWhenTheMountIsHung(t *testing.T) {
 		t.Fatalf("decode files.close: %v\nraw: %s", err, resp)
 	}
 	if envelope.Error == nil {
-		t.Fatal("files.close answered success while a call was still inside the provider")
+		// Not the shape ADR-8eej3e66 §15 promises, and the facts that decide
+		// which of its causes it was are right here: whether the listing's own
+		// call settled before the close (an answer to id 100 on this
+		// connection), and what the domain counted while it did. The first
+		// occurrence of this printed neither.
+		t.Fatalf("files.close answered success while a listing was inside the provider; domains=%+v; files.list: %s",
+			env.ws.filesDomains.Stats(), readRetainedAnswer(env.conn, 100))
 	}
 	if elapsed > 8*time.Second {
 		t.Fatalf("files.close took %v; the binding drain is bounded at 5 s", elapsed)
@@ -318,11 +358,23 @@ func TestFilesCloseIsBoundedWhenTheMountIsHung(t *testing.T) {
 	unblock()
 }
 
+// readRetainedAnswer reports what the server did with a call whose answer this
+// test never wanted, for a failure message. It reads through the inbox, so a
+// frame it does not want is retained for whoever does, and a bounded wait that
+// finds nothing says that rather than hanging.
+func readRetainedAnswer(conn *websocket.Conn, id int) string {
+	raw, err := awaitFrame(conn, time.Now().Add(500*time.Millisecond), isResponseTo(id))
+	if err != nil {
+		return "no answer arrived within 500ms (" + err.Error() + ")"
+	}
+	return string(raw)
+}
+
 // TestFilesCloseIsCleanOnAHealthyMount is the paired ordinary case: the bound
 // is not a new failure on a working binding.
 func TestFilesCloseIsCleanOnAHealthyMount(t *testing.T) {
 	root := t.TempDir()
-	env := newFilesTestEnv(t, WithFilesystemProviderFactory(mountProviderFactory(t.TempDir(), closedChannel())))
+	env := newFilesTestEnv(t, WithFilesystemProviderFactory(mountProviderFactory(t.TempDir(), closedChannel(), nil)))
 	sid := env.openSession(t, 1)
 	bid := env.openBinding(t, sid, root, 2)
 	resp := jsonrpcCallWithID(t, env.conn, "files.close", map[string]any{"bindingId": bid}, 3)

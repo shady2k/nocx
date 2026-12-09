@@ -38,6 +38,61 @@
   border-left: 0;
 }
 
+/* ── THE REASONING ROW IS A STEP ROW (ALX-3356 / nocx-gqsk9) ─────────────
+
+   `THINKING` is drawn as a native <details> whose summary holds the step's own
+   trigger. Two things follow, and both were wrong before.
+
+   THE NATIVE MARKER GOES. The triangle sits inside the summary, before the
+   content, so the trigger — and with it the badge — started a marker's width
+   to the right of `TOOL`'s badge. The column is the whole reason the turn
+   reads as a list, so the marker is removed at the element that draws it:
+   `display: flex` already suppresses it in Chromium, `list-style: none` and
+   `::marker { content: '' }` say so in Firefox, and the WebKit pseudo covers
+   the engine the shipped app embeds.
+
+   THE ROW IS THE SAME ROW. Same height, same inline inset, same radius and
+   the same hover and selected tints as a tool row, so a turn mixes THINKING,
+   TOOL and CMD without the vertical rhythm or the click feedback changing.
+   The disclosure is still the browser's own control — this is the kit painting
+   its own variance, not a hand-rolled toggle. */
+.ui-disclosure[data-kind='reasoning'] {
+  margin: 0;
+}
+
+.ui-disclosure[data-kind='reasoning'] > .ui-disclosure__summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 28px;
+  padding-inline: var(--space-2);
+  border-radius: var(--control-radius-md);
+  list-style: none;
+}
+
+.ui-disclosure[data-kind='reasoning'] > .ui-disclosure__summary::marker {
+  content: '';
+}
+
+.ui-disclosure[data-kind='reasoning'] > .ui-disclosure__summary::-webkit-details-marker {
+  display: none;
+}
+
+.ui-disclosure[data-kind='reasoning'] > .ui-disclosure__summary:hover {
+  background: var(--color-surface-hover);
+}
+
+/* The step open in the inspector, for the one kind whose row is a disclosure:
+   the same accent tint and leading bar a tool row takes (command-block.css). */
+.ui-disclosure[data-kind='reasoning'][data-step-selected='true'] > .ui-disclosure__summary {
+  background: color-mix(in srgb, var(--color-accent), transparent 90%);
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
+
+.ui-disclosure[data-kind='reasoning'] > .ui-disclosure__body {
+  padding-inline: var(--space-2);
+}
+
 /* A TOOL RESULT IS BOUNDED ON SCREEN, NOT CUT (nocx-hp8p2.13). The store
    already bounds what is kept — a tool's declared result window, 64 KiB —
    so the question here is only how much of it a person's answer is allowed

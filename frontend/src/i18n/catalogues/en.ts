@@ -2607,6 +2607,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'api.table.emptyHeaders': 'No headers.',
   'scrollback.disclosure.reasoning': 'Thinking',
   'scrollback.disclosure.toolResult': 'Sent and returned',
+  'scrollback.turn.failed': 'The turn failed',
   'scrollback.tool.action.files.list': 'List files',
   'scrollback.tool.action.files.search': 'Search files',
   'scrollback.tool.action.files.read': 'Read file',

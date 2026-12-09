@@ -647,7 +647,7 @@ describe('a turn draws the blocks it caused, in order', () => {
     manager.startBlock('ls', '/repo', 0, 'shell')
 
     expect(topLevel(inner)).toEqual([`ask:${QUESTION}`, 'command:ls'])
-    expect(childrenOf(turn.el)).toEqual(['cmd-answer-error'])
+    expect(childrenOf(turn.el)).toEqual(['ui-block-notice'])
   })
 
   it('clearing the scrollback takes a turn and everything inside it', () => {

@@ -93,6 +93,44 @@
   align-items: center;
 }
 
+/* ONE ROW PER STEP (ALX-3356 / nocx-gqsk9).
+
+   The header used to stay a two-column GRID: the call in column one, the
+   status and duration in column two, the second column pinned to the far edge
+   of whatever the pane happened to be. On a 1440px window that put `31ms` a
+   thousand pixels from the call it timed, and nothing in the row said the two
+   were one fact.
+
+   A step row is a FLEX row capped at the step measure, so the meta zone is
+   anchored at the end of a reading span rather than at the end of the screen.
+   On a narrow pane the cap is larger than the pane, so `max-inline-size`
+   simply does nothing and the row is 100% — no breakpoint needed.
+
+   The measure belongs to the row, not to the pane: a person reads a call and
+   its outcome together, and the surface padding still decides how far the
+   column may start. */
+.cmd-block[data-block-kind='tool'] > .cmd-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-inline-size: var(--step-row-max-width);
+  min-height: 28px;
+  padding-inline: var(--space-2);
+  border-radius: var(--control-radius-md);
+}
+
+/* The main area takes the room the meta zone does not, and may shrink to
+   nothing: an ellipsis in the title is the point. */
+.cmd-block[data-block-kind='tool'] > .cmd-header > .cmd-step-title {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.cmd-block[data-block-kind='tool'] > .cmd-header > .cmd-header-right {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+}
+
 .cmd-block[data-block-kind='tool'] .cmd-header-meta {
   display: none;
 }
@@ -140,6 +178,22 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
+}
+
+/* The word beside the glyph for a failure (nocx-gqsk9). A cross alone says
+   "something is not right" in the same glyph the row's own control could use;
+   the spec's matrix spells the outcome out, and a person scanning a turn should
+   not have to open the inspector to learn that the call FAILED. Dropped under
+   the narrow breakpoint, where the room belongs to the call's own words. */
+.cmd-tool-status-word {
+  color: var(--color-danger);
+  font-weight: 500;
+}
+
+@container cmd-block (max-width: 480px) {
+  .cmd-tool-status-word {
+    display: none;
+  }
 }
 
 .cmd-header[data-header-progress] .cmd-header-right {
@@ -370,4 +424,43 @@
   flex: none;
   display: flex;
   align-items: center;
+}
+
+/* ── The tool row's states (ALX-3356 / nocx-gqsk9) ───────────────────────
+   These belong to the frame, not to the surface that places it: `.cmd-header`
+   is this file's element, and a surface painting it is the second vocabulary
+   the CSS integrity gate refuses (surface-paints-kit).
+
+   HOVER is --color-surface-hover and never --color-surface or
+   --color-tab-active: in the light themes those two equal the terminal's own
+   white, so the row would appear to do nothing exactly where the terminal is
+   white.
+
+   `data-step-selected` is the step OPEN IN THE INSPECTOR — the link between
+   the row a person clicked and the panel that appeared. The kit's disclosure
+   owns the same variance for a THINKING row (disclosure.css).
+
+   A FAILED CALL has its own tone and a danger badge, so a person scanning the
+   turn sees which call went wrong before reading any of them. */
+.cmd-block[data-block-kind='tool'] > .cmd-header:hover {
+  background: var(--color-surface-hover);
+}
+
+.cmd-block[data-step-selected='true'] > .cmd-header {
+  background: color-mix(in srgb, var(--color-accent), transparent 90%);
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
+
+.cmd-block[data-block-kind='tool'][data-tool-outcome='failure'] > .cmd-header {
+  background: var(--color-danger-surface);
+  box-shadow: inset 2px 0 0 var(--color-danger);
+}
+
+/* Selection wins over the failure tone's leading bar: the bar says where the
+   step is, the tint says which one is open, and a person must not lose the
+   open row inside a failed one. */
+.cmd-block[data-block-kind='tool'][data-tool-outcome='failure'][data-step-selected='true']
+  > .cmd-header {
+  background: color-mix(in srgb, var(--color-danger), transparent 90%);
+  box-shadow: inset 2px 0 0 var(--color-accent);
 }

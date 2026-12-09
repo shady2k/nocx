@@ -83,6 +83,7 @@ import { ContextMenu, type ContextMenuItem } from '../ui/context-menu'
 import { createIconButton } from '../ui/icon-button-element'
 import { createButton } from '../ui/button-element'
 import {
+  AlertTriangleIcon,
   ArrowDownUpIcon,
   ChevronRightIcon,
   CopyIcon,
@@ -682,6 +683,18 @@ export function drawToolSummary(
 ): void {
   toolSummaries.set(row, { outcome, summary })
   row.dataset.toolOutcome = outcome
+  // THE BADGE WEARS THE OUTCOME (nocx-gqsk9). It used to be `info` for every
+  // tool row whatever happened, so a failed call's badge said the same thing
+  // as a successful one's and only the glyph on the far edge disagreed.
+  const badge = row.querySelector<HTMLElement>(':scope > .cmd-header .cmd-step-trigger .ui-badge')
+  if (badge) {
+    badge.dataset.tone =
+      outcome === 'failure'
+        ? 'danger'
+        : outcome === 'running' || outcome === 'success'
+          ? 'info'
+          : 'neutral'
+  }
   const status = stepStatus[outcome]()
   const preview = summary?.preview
   row.querySelector('.cmd-tool-preview')?.remove()
@@ -705,6 +718,15 @@ export function drawToolSummary(
     })
     mark.setAttribute('aria-label', status)
     cell.appendChild(mark)
+    // A CROSS ALONE DOES NOT SAY "FAILED" (nocx-gqsk9). The glyph is the
+    // matrix's indicator, but a person scanning a turn should not have to open
+    // the inspector to learn what it means; the word is redundant on screen
+    // and dropped under the narrow breakpoint, where the room is the title's.
+    if (outcome === 'failure') {
+      const word = createMeta([status], { tone: 'danger' })
+      word.classList.add('cmd-tool-status-word')
+      cell.appendChild(word)
+    }
     const duration = summary?.durationMs
     if (duration != null) {
       cell.appendChild(durationMeta(formatElapsed(duration, elapsedLabels()), duration))
@@ -4262,6 +4284,7 @@ export class BlockManager {
     let reasoningNote: Disclosure | null = null
     let reasoningTail = ''
     let reasoningPreview: HTMLSpanElement | undefined
+    let previewLine = ''
     let previewComplete = false
     const seenCalls = new Set<string>()
     const toolRows = new Map<string, HTMLElement>()
@@ -4270,6 +4293,7 @@ export class BlockManager {
       reasoningNote = null
       reasoningTail = ''
       reasoningPreview = undefined
+      previewLine = ''
       previewComplete = false
     }
 
@@ -4530,6 +4554,7 @@ export class BlockManager {
               '',
             )
             reasoningPreview = document.createElement('span')
+            reasoningPreview.className = 'cmd-step-preview'
             trigger.append(reasoningPreview)
             note.summary.replaceChildren(trigger)
           }
@@ -4542,13 +4567,21 @@ export class BlockManager {
           else children.appendChild(reasoningNote.el)
         }
         reasoningNote.append(chunk)
+        // THE ROW SHOWS THE FIRST LINE, WHOLE, AND LETS CSS CUT IT (nocx-gqsk9).
+        // It used to be cut here at 96 characters with no ellipsis, in the
+        // middle of a word, so a person read `showing liter` and could not
+        // tell that anything was missing. A JS cut cannot know how wide the
+        // row is; the stylesheet can. The accumulated line is kept in a
+        // closure rather than read back out of the text node, because a long
+        // unbroken thought arrives in many chunks and reading the DOM per
+        // chunk would copy the whole line each time.
         if (reasoningPreview && !previewComplete) {
           const lineEnd = chunk.indexOf('\n')
-          const line =
-            (reasoningPreview.textContent ?? '') + (lineEnd < 0 ? chunk : chunk.slice(0, lineEnd))
-          const chars = Array.from(line)
-          reasoningPreview.textContent = chars.slice(0, 96).join('')
-          previewComplete = lineEnd >= 0 || chars.length >= 96
+          previewLine += lineEnd < 0 ? chunk : chunk.slice(0, lineEnd)
+          reasoningPreview.textContent = previewLine
+          // The preview is one line: once the model's own line break arrives,
+          // the rest belongs to the body and not to the row.
+          previewComplete = lineEnd >= 0
         }
         showTyping()
       },
@@ -4584,13 +4617,25 @@ export class BlockManager {
         // look it up. The value is the ask result's pinned model — this run's
         // fact, never a re-derivation. Last among the children, because it is
         // a caption on the whole turn rather than a piece of it.
-        appendAgentFacts(children, status === 'success' ? model : undefined, usage)
+        //
+        // THE FAILURE COMES FIRST, THE FOOTER LAST (nocx-gqsk9 / ADR-0040's
+        // ordering rule). It used to be the other way round: the token counts
+        // sat above a bare paragraph, so a person read `11470 input · 105
+        // output · 0 from cache` and then a wall of reason with nothing
+        // between them. The reason is the turn's most important sentence and
+        // the footer is a caption on the whole run, so the caption belongs
+        // under it.
         if (error) {
-          const note = document.createElement('div')
-          note.className = 'cmd-answer-error'
-          note.textContent = error
-          children.appendChild(note)
+          const notice = new BlockNotice({
+            tone: 'danger',
+            title: t('scrollback.turn.failed', 'The turn failed'),
+            icon: iconElement(AlertTriangleIcon),
+            text: error,
+          })
+          children.appendChild(notice.root)
+          own(notice.root)
         }
+        appendAgentFacts(children, status === 'success' ? model : undefined, usage)
       },
     }
   }

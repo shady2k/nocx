@@ -389,6 +389,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'api.table.emptyHeaders': 'Заголовков нет.',
   'scrollback.disclosure.reasoning': 'Рассуждение',
   'scrollback.disclosure.toolResult': 'Отправлено и возвращено',
+  'scrollback.turn.failed': 'Ход завершился ошибкой',
   'scrollback.tool.action.files.list': 'Список файлов',
   'scrollback.tool.action.files.search': 'Поиск в файлах',
   'scrollback.tool.action.files.read': 'Прочитать файл',

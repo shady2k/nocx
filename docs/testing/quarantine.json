@@ -116,6 +116,10 @@
     {
       "test": "go:TestChannelCloseEndsForegroundJobWithoutClosingConnection",
       "bead": "nocx-yhkt0"
+    },
+    {
+      "test": "go:TestFilesCloseIsBoundedWhenTheMountIsHung",
+      "bead": "nocx-a853o"
     }
   ]
 }

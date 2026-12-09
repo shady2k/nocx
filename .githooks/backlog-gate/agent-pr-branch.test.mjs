@@ -59,6 +59,12 @@ function fixture(t) {
   const noHooks = join(root, 'no-hooks')
   mkdirSync(noHooks)
   git(work, ['config', 'core.hooksPath', noHooks])
+  // The identity belongs to the test repository, not to the environment that ran
+  // the test: CI has no global `user.name`/`user.email`, and the publisher cuts
+  // its commits in a linked worktree of its own, which reads this repository
+  // config and never the environment `git()` handed to the test's own commits.
+  git(work, ['config', 'user.name', 'Worker'])
+  git(work, ['config', 'user.email', 'worker@example.invalid'])
   writeFileSync(join(work, 'README.md'), 'start\n')
   commit(work, 'docs: the first line (nocx-aaaaa)')
   git(work, ['remote', 'add', 'origin', origin])

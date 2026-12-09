@@ -188,6 +188,11 @@ export class ScrollbackController {
    *  still waiting for its block.closed; applied when the close lands, and
    *  dropped the moment a command owns the live region again. */
   private _idleRequested = false
+  /** The frozen screen a summon is showing, in the running seat's own currency:
+   *  the rows of the photograph and the band of box the assistant's panel
+   *  stands on. Held while the summon is up, `null` otherwise — see
+   *  `holdSummonScreen`. */
+  private _summonScreen: { rows: number; overlay: number } | null = null
   /**
    * Sticky for the life of the command. Once a program has filled the pane the
    * flag stays set until the next idle or the next command start, so it cannot
@@ -674,6 +679,59 @@ export class ScrollbackController {
   }
 
   /**
+   * THE FROZEN SCREEN OWNS THE SEAT'S BOX WHILE IT IS UP (nocx-qoins).
+   *
+   *  A question asked over a running command freezes the screen into a
+   *  photograph of our own DOM and stands the assistant's panel on the bottom
+   *  of the pane. The photograph's rows are taller than the room that is left,
+   *  and until this existed the photograph answered that by scrolling inside a
+   *  box of its own — a second vertical bar standing beside the transcript's.
+   *
+   *  The photograph is not a scroller: it is the screen, at the screen's own
+   *  height, in the transcript's flow. `.scrollback-area` is the one scroller
+   *  the transcript has, so the box it scrolls is held here at exactly those
+   *  rows plus the band the panel stands on — scroll to the end and the last
+   *  row sits above the panel instead of behind it. Nothing about the LIVE
+   *  grid changes: it keeps the height it was painted at, so the program is
+   *  never resized and never sent a SIGWINCH for a question (nocx-hp8p2.6).
+   *
+   *  `rows` is the photograph's content height and `overlay` how far the panel
+   *  reaches up into this box; the summon measures both, because it owns that
+   *  geometry. They are written HERE because this method and `setLiveHeight`
+   *  are the box's only writers — a second writer is the defect, not the fix
+   *  (AD-8).
+   */
+  holdSummonScreen(rows: number | null, overlay = 0): void {
+    this._summonScreen = rows === null ? null : { rows, overlay }
+    const held = this._summonBoxPx()
+    if (held !== null) {
+      if (this.terminalLiveContainer.style.height !== held) {
+        this._settleHeight(() => {
+          this.terminalLiveContainer.style.height = held
+        })
+      }
+      return
+    }
+    // GIVING IT BACK: the live rows' own height, through the one door that
+    // sizes them. The inline height is dropped first, so a pass that cannot
+    // size — a pane with no measurable box yet, where `runningLiveCap` answers
+    // null — leaves the stylesheet's fallback in charge instead of the
+    // photograph's height standing over rows it does not show.
+    this.terminalLiveContainer.style.height = ''
+    this.setLiveHeight(this._lastLiveHeightPx ?? this._liveContentHeight())
+  }
+
+  /** The frozen screen's box, in the currency `setLiveHeight` writes: the
+   *  seat's content height, so the frame filling its padding box is exactly
+   *  the photograph plus the panel's band. */
+  private _summonBoxPx(): string | null {
+    const held = this._summonScreen
+    if (held === null) return null
+    const pad = this._bodyPaddingPx()
+    return `${Math.max(0, held.rows + held.overlay - pad)}px`
+  }
+
+  /**
    * Size the live box, from the height of the frame its rows were painted
    * from.
    *
@@ -705,6 +763,22 @@ export class ScrollbackController {
     }
     if (this._mode !== 'running') return
     this._sizeRunningSeat()
+    // WHILE A FROZEN SCREEN IS UP, IT OWNS THIS BOX (nocx-qoins). Everything
+    // below sizes and translates the LIVE rows, which a summon covers: moving
+    // them would be a second geometry for a box nobody can see, and would
+    // resize a program that must not be resized for a question. The held box
+    // — the photograph's rows plus the panel's band — is written by
+    // `holdSummonScreen` and re-applied here so every other door (a pane
+    // resize, a stored-rows delivery, the per-paint pass) keeps it.
+    const held = this._summonBoxPx()
+    if (held !== null) {
+      if (this.terminalLiveContainer.style.height !== held) {
+        this._settleHeight(() => {
+          this.terminalLiveContainer.style.height = held
+        })
+      }
+      return
+    }
     // The backend anchor and its accepted frame decide the echo shift. Apply
     // it before height guards so a frame update can release the shift even
     // when the measured live box does not change.
@@ -1007,6 +1081,13 @@ export class ScrollbackController {
    *  by its overflow — `top` drawing 34 of the 40 rows it had been given.
    *  A window resize is the same defect with no card in it. */
   private _fillPane(): void {
+    // A frozen screen over an alternate-buffer program owns the box the same
+    // way it does over a running command (nocx-qoins).
+    const held = this._summonBoxPx()
+    if (held !== null) {
+      this.terminalLiveContainer.style.height = held
+      return
+    }
     const grid = this.paneFillHeight
     if (grid <= 0) return
     // The box IS the grid. The gutter is on the layout and the rows

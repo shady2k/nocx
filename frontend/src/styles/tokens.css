@@ -143,6 +143,15 @@ html {
      clearance from the output text it sits beside. */
   --terminal-failure-rail-width: 4px;
   --terminal-failure-rail-gap: 8px;
+  /* The width a step's row may reach before its own content is cut. From the
+     step-row design (ALX-3352, nocx-gqsk9) as 56rem. A step's preview is
+     bounded on the wire (content's StepPreviewRunes) AND drawn by the row
+     with `text-overflow: ellipsis`, so the cell must always be narrower than
+     the text it is given: a cell that grew with the window would make the
+     wire's bound the visible cut again, mid-word and without an ellipsis
+     (nocx-gqsk9.1). One token, so the step-row redesign reuses this name
+     rather than minting a second. */
+  --step-row-max-width: 56rem;
   /* ComposerFrame's Run segment (spec §1.2): the minimum width a full-height
      mode column reserves beside the CM6 field, so a wrapped/continuation
      line still begins after the same segment by construction. */

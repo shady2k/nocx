@@ -18,17 +18,25 @@ import (
 )
 
 // StepPreviewRunes bounds a step's one-line preview, in Unicode code points.
-// It is the width the block-subject cap uses (transport's
-// maxBlockSubjectRunes): both are one line of the same column of the same
-// product, and the renderer may cut further to fit — this is the wire's
-// bound, not a layout decision.
-const StepPreviewRunes = 96
+// It is deliberately NOT the width the block-subject cap uses (transport's
+// maxBlockSubjectRunes): the two want opposite things from one line of one
+// column. A block subject is drawn whole, so the wire has to cut it before a
+// banner grows a second line. A step's preview is drawn by the row itself —
+// `overflow: hidden; text-overflow: ellipsis; white-space: nowrap` — and CSS
+// can only draw the ellipsis where the text is WIDER than the box. At 96 code
+// points the preview was shorter than a desktop row, so nothing overflowed:
+// the box ended at the 96th character, mid-word and with empty space beside
+// it, and the row never got the chance to cut (nocx-gqsk9.1). The wire's
+// bound therefore only has to exceed the widest row; where the text really
+// ends is the row's decision, and the renderer may still cut further.
+const StepPreviewRunes = 256
 
 // summaryPrefixBytes is how much of a retained body one preview read asks
 // for. A code point is at most 4 bytes, so StepPreviewRunes cannot need more
-// than 384; the read asks for more than that so the cap is applied to TEXT
-// rather than to bytes cut mid-glyph, and still asks for a bounded prefix
-// rather than the body. A body longer than this loses nothing a row shows.
+// than four times itself; the read asks for that many bytes so the cap is
+// applied to TEXT rather than to bytes cut mid-glyph, and still asks for a
+// bounded prefix rather than the body. A body longer than this loses nothing
+// a row shows.
 const summaryPrefixBytes = 4 * StepPreviewRunes
 
 // ActionSummary is what a step says about itself before it is opened: how it

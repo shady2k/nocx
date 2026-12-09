@@ -175,6 +175,13 @@
   flex: 0 1 auto;
   max-inline-size: 40%;
   min-inline-size: 0;
+  /* The cell stops at the step row's width, not at the pane's edge. Without
+     this cap a wide window hands the cell the whole pane, the 256-code-point
+     prefix off the wire (content's StepPreviewRunes) is again shorter than
+     the box, nothing overflows, and the wire silently becomes the cut — the
+     same mid-word defect at a wider window (nocx-gqsk9.1). The cap is the
+     step row's own token, which the step-row redesign reuses. */
+  max-inline-size: var(--step-row-max-width);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

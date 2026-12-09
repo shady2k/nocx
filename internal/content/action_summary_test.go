@@ -163,9 +163,10 @@ func TestActionSummary_APreviewIsOneBoundedLineWithoutAnEllipsis(t *testing.T) {
 	envReady(t, led, "local")
 	action := submitStep(t, led, "00000000-0000-7000-8000-0000000000c1", false)
 	execID := startStep(t, led, action)
-	// Two hundred Cyrillic runes: one byte per two, so a byte cut would split
-	// a glyph and a byte bound would return a different count.
-	captureStep(t, led, action, strings.Repeat("я", 200), nil)
+	// More than StepPreviewRunes Cyrillic runes: two bytes each, so a byte cut
+	// would split a glyph and a byte bound would return a different count, and
+	// the body has to outrun the bound or the assertions below test nothing.
+	captureStep(t, led, action, strings.Repeat("я", content.StepPreviewRunes+64), nil)
 	got := finishStep(t, led, execID, content.EntrySuccess)
 	if n := utf8.RuneCountInString(got.Preview); n != content.StepPreviewRunes {
 		t.Fatalf("preview is %d runes, want the %d-rune bound", n, content.StepPreviewRunes)

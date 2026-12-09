@@ -3498,35 +3498,31 @@ export class PaneManager {
    *  host" is answered by machine-name.ts — the session carries no host
    *  field, and inventing one would be the machine lying about itself.
    *
-   *  AN SSH TAB IS NEVER ANSWERED BY A LOCAL ONE. An SSH session reports
-   *  `kind: 'ssh'` the moment it exists and its host only once the
-   *  connection describes itself, so a click during the handshake used to
-   *  fall through to this window's local machine: the person waiting for
-   *  their server got «This machine». The answer here is `null` — there is
-   *  no host to speak for yet — and the caller says so instead of showing a
-   *  different machine.
+   *  A terminal owns its target from the moment its tab is selected.
+   *  Until it has a session and (for SSH) a host, the target is null.
    *
    *  A tab with no origin at all (Settings, API, a viewer) does NOT
    *  dead-end the panel: the window still has a local machine it can serve,
-   *  so the newest local terminal answers — and `PaneManager.newPane()` is
-   *  how a window with no local terminal gets one, because the coordinator
-   *  routes a local panel by SESSION (serverpanel.bootstrap names one), so a
-   *  panel with no session behind it is a request the backend refuses. */
-  serverPanelTarget(): {
-    sessionId: string
-    machine: string
-    host: string
-    /** 1-based position of the terminal that owns this session among the
-     *  terminals on the same host, or 0 when it is the only one. The panel's
-     *  tab strip uses it so two sessions on one host are told apart by the
-     *  terminal they belong to, not by the panel's own position there. A
-     *  local target is always 0: there is one local machine. */
-    ordinal: number
-    paneId: number
-    /** How the session was opened, so the panel's header names the host
-     *  with the right glyph: a server for SSH, this computer for local. */
-    kind: 'ssh' | 'local'
-  } | null {
+   *  so the newest local terminal answers. If there is no local session,
+   *  the caller can open a terminal to supply one for serverpanel.bootstrap. */
+  serverPanelTarget():
+    | {
+        sessionId: string
+        machine: string
+        host: string
+        /** 1-based position of the terminal that owns this session among the
+         *  terminals on the same host, or 0 when it is the only one. The panel's
+         *  tab strip uses it so two sessions on one host are told apart by the
+         *  terminal they belong to, not by the panel's own position there. A
+         *  local target is always 0: there is one local machine. */
+        ordinal: number
+        paneId: number
+        /** How the session was opened, so the panel's header names the host
+         *  with the right glyph: a server for SSH, this computer for local. */
+        kind: 'ssh' | 'local'
+      }
+    | 'needs-local-terminal'
+    | null {
     const pane = this.activePane
     const origin = pane?.content.activeOrigin?.()
     if (pane && origin?.sessionId) {
@@ -3559,7 +3555,8 @@ export class PaneManager {
         }
       }
     }
-    return this.localPanelTarget()
+    if (this.activeTerminalContent() || origin?.kind === 'ssh') return null
+    return this.localPanelTarget() ?? 'needs-local-terminal'
   }
 
   /** The newest local terminal of this window, as a panel target — the

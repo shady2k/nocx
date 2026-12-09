@@ -126,7 +126,7 @@ mkdir -p "$REPO/node_modules" "$REPO/frontend/node_modules" "$REPO/frontend/dist
 
 inner='
 set -euo pipefail
-git config --global --add safe.directory /work
+git config --global --add safe.directory /src
 
 # NO BYTECODE CACHE IN THE CHECKOUT (nocx-u1d51), and this is the flag that
 # keeps it true even if the mount is ever writable again: `python3 -m unittest`
@@ -136,17 +136,17 @@ export PYTHONDONTWRITEBYTECODE=1
 
 if [ "$RUN_FRONTEND" = 1 ]; then
   echo "=== frontend: npm ci ==="
-  (cd /work/frontend && npm ci --silent)
-  echo "=== frontend: format:check ==="; (cd /work/frontend && npm run format:check)
-  echo "=== frontend: lint ===";         (cd /work/frontend && npm run lint)
-  echo "=== frontend: typecheck ===";    (cd /work/frontend && npm run typecheck)
-  echo "=== frontend: test ===";         (cd /work/frontend && npm test)
-  echo "=== frontend: build ===";        (cd /work/frontend && npm run build)
+  (cd /src/frontend && npm ci --silent)
+  echo "=== frontend: format:check ==="; (cd /src/frontend && npm run format:check)
+  echo "=== frontend: lint ===";         (cd /src/frontend && npm run lint)
+  echo "=== frontend: typecheck ===";    (cd /src/frontend && npm run typecheck)
+  echo "=== frontend: test ===";         (cd /src/frontend && npm test)
+  echo "=== frontend: build ===";        (cd /src/frontend && npm run build)
 fi
 
 if [ "$RUN_ROOT" = 1 ]; then
   echo "=== root: npm ci ==="
-  (cd /work && npm ci --silent)
+  (cd /src && npm ci --silent)
   if [ "$RUN_FRONTEND" != 1 ]; then
     # `--root` ALONE USED TO DIE ON ITS FIRST TYPECHECK: the root tsconfig follows
     # the e2e suite into frontend/src, and those imports resolve through
@@ -154,18 +154,18 @@ if [ "$RUN_ROOT" = 1 ]; then
     # both in one job, so this is the same set of installs in the order the
     # isolation of `--root` requires.
     echo "=== root: frontend deps (the e2e typecheck reaches into frontend/) ==="
-    (cd /work/frontend && npm ci --silent)
+    (cd /src/frontend && npm ci --silent)
   fi
-  echo "=== root: typecheck (the e2e suite) ==="; (cd /work && npm run typecheck)
-  echo "=== root: nightly publication decisions ==="; (cd /work && node --test scripts/publish-nightly.test.mjs scripts/product-change.test.mjs)
-  echo "=== root: built artifact refusal tests ==="; (cd /work && python3 -m unittest discover -s scripts -p "verify_built_artifact_test.py")
-  echo "=== root: Go test JSON summarizer tests ==="; (cd /work && node --test scripts/summarize-go-test-json.test.mjs)
-  echo "=== root: lint ===";                      (cd /work && npm run lint)
-  echo "=== root: format:check ===";              (cd /work && npm run format:check)
+  echo "=== root: typecheck (the e2e suite) ==="; (cd /src && npm run typecheck)
+  echo "=== root: nightly publication decisions ==="; (cd /src && node --test scripts/publish-nightly.test.mjs scripts/product-change.test.mjs)
+  echo "=== root: built artifact refusal tests ==="; (cd /src && python3 -m unittest discover -s scripts -p "verify_built_artifact_test.py")
+  echo "=== root: Go test JSON summarizer tests ==="; (cd /src && node --test scripts/summarize-go-test-json.test.mjs)
+  echo "=== root: lint ===";                      (cd /src && npm run lint)
+  echo "=== root: format:check ===";              (cd /src && npm run format:check)
   echo "=== root: every spec file is collected ==="
-  (cd /work && node e2e/check-coverage.mjs)
+  (cd /src && node e2e/check-coverage.mjs)
   echo "=== root: the pre-commit hook frontend lock ==="
-  (cd /work && node --test .githooks/pre-commit.test.mjs)
+  (cd /src && node --test .githooks/pre-commit.test.mjs)
 fi
 '
 
@@ -180,6 +180,17 @@ fi
 # the mount. Same arrangement, and the same reasoning, as
 # e2e/run-in-container.sh — this script was the one runner that never learned
 # it, so `make ci-full` could not complete from a worktree at all (nocx-7wkc).
+#
+# THIS IS WHY THE CHECKOUT IS MOUNTED AT /src AND NOT /work (nocx-u1d51, second
+# review of PR #1046). The common dir has to be mounted at its own absolute
+# path, and the mount target has to be created by docker inside the container.
+# Mount the checkout at /work and a checkout that lives under /work on the host
+# puts that target INSIDE the read-only mount: docker cannot create it there and
+# answers `read-only file system` (exit 125) before the first check — measured
+# in the review box, whose main clone was /work/nocx-u1d51 and whose linked
+# worktree was also under /work. At /src the target always falls in the
+# container's own writable root filesystem, whatever the host layout, and /src
+# is the name scripts/ci-linux.sh already gives it.
 git_flag=()
 if [ -f "$REPO/.git" ]; then
     git_common="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
@@ -190,22 +201,22 @@ printf '=== frontend job on %s — %s cpus ===\n' "$IMAGE" "$CPUS"
 exec docker run --rm -i \
     ${cpu_flag[@]+"${cpu_flag[@]}"} \
     ${git_flag[@]+"${git_flag[@]}"} \
-    -v "$REPO:/work:ro" \
-    -v "$REPO/frontend/dist:/work/frontend/dist" \
-    -v "$FE_ROOT_VOL":/work/node_modules \
-    -v "$FE_FRONTEND_VOL":/work/frontend/node_modules \
+    -v "$REPO:/src:ro" \
+    -v "$REPO/frontend/dist:/src/frontend/dist" \
+    -v "$FE_ROOT_VOL":/src/node_modules \
+    -v "$FE_FRONTEND_VOL":/src/frontend/node_modules \
     -e RUN_UID="$HOST_UID" -e RUN_GID="$HOST_GID" \
     -e HOME=/tmp/nocx-ci-home \
     -e RUN_FRONTEND="$RUN_FRONTEND" \
     -e RUN_ROOT="$RUN_ROOT" \
     -e INNER="$inner" \
-    -w /work \
+    -w /src \
     "$IMAGE" \
     bash -euc '
         # Root for exactly two things: the volumes are chowned before use, and
         # HOME is created where a non-root process can reach it. Every other
         # write this job makes is the host user writing the host user files.
-        chown "$RUN_UID:$RUN_GID" /work/node_modules /work/frontend/node_modules
+        chown "$RUN_UID:$RUN_GID" /src/node_modules /src/frontend/node_modules
         mkdir -p "$HOME" && chown "$RUN_UID:$RUN_GID" "$HOME"
         exec setpriv --reuid="$RUN_UID" --regid="$RUN_GID" --clear-groups \
             bash -euc "$INNER"

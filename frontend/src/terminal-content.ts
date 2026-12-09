@@ -5680,13 +5680,16 @@ export class TerminalContent extends BasePaneContent {
         }
         // AN ORDINARY ANSWER IS STOPPABLE FROM THE KEYBOARD TOO
         // (nocx-hp8p2.14). The branch above is the summoned turn; this is
-        // the same gesture when nothing was summoned, and without it Escape
-        // did nothing at all while the assistant was writing. It runs BEFORE
-        // the editor's own Escape, which would otherwise clear the draft and
-        // report the key as handled while the answer kept streaming — but
-        // only while a turn is actually live, so an idle Escape still
-        // belongs to the draft.
-        if (e.key === 'Escape' && !this._summoned && this._liveAnswer !== null) {
+        // the same gesture when no summon stack is on screen, and without it
+        // Escape did nothing at all while the assistant was writing. It runs
+        // BEFORE the editor's own Escape, which would otherwise clear the
+        // draft and report the key as handled while the answer kept
+        // streaming — but only while a turn is actually live, so an idle
+        // Escape still belongs to the draft. A chat put away behind its chip
+        // is a summon stack too (`_ownsSummonStack`): asking `_summoned`
+        // alone let an Escape from the chip's own button stop a hidden turn
+        // the person had only stowed away (ALX-3364).
+        if (e.key === 'Escape' && !this._ownsSummonStack() && this._liveAnswer !== null) {
           const active = document.activeElement
           if (isTextEntry(active, this.scrollback?.terminalLiveContainer)) return
           if (hasOpenOverlays()) return
@@ -8324,15 +8327,13 @@ export class TerminalContent extends BasePaneContent {
     // this pane leaves the front.
     if (visible) this.reconcileGrantPresentation()
     else {
-      // Tab changes hide rather than unmount this pane. End the summon and
-      // seat its answers at that visibility boundary, so nothing remains
-      // painted over the program when this pane returns — except a chat the
-      // running command still holds, which stays hidden with its chip rather
-      // than being poured into a feed nobody is looking at (ALX-3364).
-      const wasSummoned = this._summoned
-      if (this._summoned && this._keepsHiddenChat()) this._concealSummon()
+      // Tab changes hide rather than unmount this pane, and closing means
+      // here what it means to the key and the ×: one decision, made in
+      // `_putSummonAway` — a running command keeps its chat behind its chip,
+      // a finished one seats it — rather than a second branch that can drift
+      // from it (ALX-3364).
+      if (this._summoned) this._putSummonAway()
       else if (!this._summonHidden || !this.hasRunningCommand()) this._endSummonAndSeatAnswers()
-      if (wasSummoned) this._syncLifecycleOwnership()
       this.markAffordance?.hide()
       this.grantController?.setVisible(false)
       this.scrollback?.blockManager.closeOverflowMenus()
@@ -9692,9 +9693,10 @@ export class TerminalContent extends BasePaneContent {
     if (this._bufferType === type) return
     const thawing = this._bufferType === 'alternate' && type === 'normal'
     this._bufferType = type
-    // The ask interval ends at the program's thaw: clear the frozen
-    // presentation, then seat every answer before normal-buffer ownership
-    // resumes. The shared helper preserves each exact answer node.
+    // The ask interval ends at the program's thaw: the frozen presentation
+    // goes, and the ONE owner of closing decides what happens to the turns
+    // with it. A command still running keeps them behind the chip; a
+    // finished one seats them before normal-buffer ownership resumes.
     if (thawing && this._summoned) this._putSummonAway()
     // Buffer is an axis of its own (ADR-0024 §6); it never restores lifecycle
     // ownership. The runtime's frame supplies this state independently.

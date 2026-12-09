@@ -2612,9 +2612,28 @@ export class BlockManager {
   /** The last element belonging to `el`: its live output when the live
    *  region is this block's, the block itself otherwise. What anything
    *  seated after a block anchors on — the other half of `_liveFollows`,
-   *  read from the seating side (nocx-hp8p2.8). */
+   *  read from the seating side (nocx-hp8p2.8).
+   *
+   *  A FULLSCREEN SEAT BORROWS THE BLOCK'S HEADER (controller `_seatLive`),
+   *  and it stands BETWEEN the block and the live region for as long as the
+   *  program owns the pane: `[block, .cmd-header, liveContainer]`. Reading
+   *  only `el.nextSibling` therefore answered `el`, and anything seated
+   *  after the block landed above the live region and above the turns
+   *  already standing there (ALX-3364). */
   tailOf(el: HTMLElement): ChildNode {
-    return el.nextSibling === this._liveContainer ? this._liveContainer : el
+    let node: ChildNode | null = el.nextSibling
+    while (node !== null && node !== this._liveContainer) {
+      if (node instanceof HTMLElement && node.classList.contains('cmd-header')) {
+        node = node.nextSibling
+        continue
+      }
+      if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim() === '') {
+        node = node.nextSibling
+        continue
+      }
+      return el
+    }
+    return node === this._liveContainer ? this._liveContainer : el
   }
 
   /** Put a COMMAND block in the tail of the scrollback, where every block a

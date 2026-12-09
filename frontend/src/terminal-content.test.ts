@@ -24501,6 +24501,11 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       if (method === 'agent.ask') {
         return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
       }
+      // A TERMINAL ANSWER, as the backend sends it: a click that wrongly
+      // stopped the turn would close the run here, not slip past a mock that
+      // answers everything with a readiness payload (ALX-3364).
+      if (method === 'agent.cancel')
+        return Promise.resolve({ runId: 42, state: 'cancelled', cancelled: true })
       return Promise.resolve({
         answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
@@ -24537,6 +24542,11 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       // Closing is not stopping: the drawer is away, the turn keeps writing.
       expect(ed.isVisible).toBe(false)
       expect(content.pinnedFrame()).toBeNull()
+      // The cancel is what the × used to send, and no assertion about the
+      // drawer can tell "hidden" from "hidden and abandoned" without this.
+      expect(
+        client.dispatcher.call.mock.calls.filter(([method]) => method === 'agent.cancel'),
+      ).toHaveLength(0)
       const chip = (): HTMLElement | null =>
         pane.querySelector<HTMLElement>('.nocx-summon-chip .ui-button')
       expect(chip()?.textContent).toBe('Chat · thinking')
@@ -24604,6 +24614,68 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(later.parentElement).toBe(inner)
       expect(order.indexOf(earlier.el)).toBeGreaterThan(-1)
       expect(order.indexOf(earlier.el)).toBeLessThan(order.indexOf(later))
+    } finally {
+      teardown()
+    }
+  })
+
+  it('seats below the turns already in the feed when a full-screen command ends before its thaw (ALX-3364)', async () => {
+    const client = makeClient()
+    client.dispatcher.call.mockImplementation((method: string) => {
+      if (method === 'agent.ask') {
+        return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
+      }
+      if (method === 'agent.cancel')
+        return Promise.resolve({ runId: 42, state: 'cancelled', cancelled: true })
+      return Promise.resolve({
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
+      })
+    })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      const handler = startCommand(client)
+      const session = (content as unknown as { scrollback: ScrollbackController }).scrollback
+      const inner = session.scrollbackInner
+      // A program that owns the pane WITHOUT releasing it: the live region is
+      // out in the feed and the block's header is borrowed between them.
+      fireBufferState(sessionOf(content), 'alternate', 20)
+      const earlier = session.blockManager.addAnswerBlock('the earlier question', '/repo')
+      await summon(content)
+      const later = await submitQuestion(content, client, 'a later question')
+      const state = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runState',
+      )?.[1] as ((params: unknown) => void) | undefined
+      state?.({ runId: 42, entryId: 'entry-42', state: 'completed', droppedDeltas: 0 })
+
+      // The command ends while the buffer still says `alternate` — the control
+      // plane outran the screen plane, or the program died without restoring
+      // it. Seating here must respect the fullscreen arrangement: under the
+      // live region and under the turn the command already shows.
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-run',
+          state: 'completed',
+          exitCode: 0,
+          fence: commandFence,
+          completedAt: '2026-12-09T12:00:00Z',
+        },
+      })
+      blockClosedHandler(client)('att-run')
+
+      const order = Array.from(inner.children)
+      expect(later.parentElement).toBe(inner)
+      expect(order.indexOf(earlier.el)).toBeGreaterThan(-1)
+      expect(order.indexOf(earlier.el)).toBeLessThan(order.indexOf(later))
+      expect(order.indexOf(session.terminalLiveContainer)).toBeLessThan(order.indexOf(later))
     } finally {
       teardown()
     }

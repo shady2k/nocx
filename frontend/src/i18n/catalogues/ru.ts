@@ -2472,8 +2472,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'rail.dialog.allHidden': 'Сейчас на панели ничего нет. Верните элемент, чтобы он появился снова.',
   'rail.itemKind.panel': 'Боковая панель',
   'rail.itemKind.module': 'Вкладка',
-  'rail.server.connecting.toast':
-    'Соединение ещё не сообщило хост — панель откроется для него, как только сообщит.',
+  'rail.server.connecting.toast': 'Откройте панель ещё раз, когда терминал будет готов.',
+  'rail.server.offline.toast': 'Связь с nocx потеряна. Откройте панель после восстановления связи.',
   'rail.server.saveFailed':
     'Не удалось сохранить раскладку панели — после перезапуска она не восстановится',
   'serverPanel.terminal': 'К терминалу',

@@ -2120,8 +2120,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'rail.dialog.allHidden': 'Nothing is on the rail right now. Show an element to bring it back.',
   'rail.itemKind.panel': 'Side panel',
   'rail.itemKind.module': 'Tab',
-  'rail.server.connecting.toast':
-    'The connection has not reported its host yet — the panel opens for it as soon as it does.',
+  'rail.server.connecting.toast': 'Try opening the panel again when the terminal is ready.',
+  'rail.server.offline.toast':
+    'The nocx backend is disconnected. Try opening the panel after it reconnects.',
   'rail.server.saveFailed': 'Could not save the rail arrangement — it will not survive a restart',
   'machine.this': 'This machine',
   'serverPanel.terminal': 'To terminal',

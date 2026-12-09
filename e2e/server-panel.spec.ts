@@ -21,12 +21,40 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
   const farHome = join(home.root, 'ssh-home')
   mkdirSync(farHome, { recursive: true })
   const sshd = await startSshd({ home: farHome, cwd: farHome })
+  let holdOpen = false
+  let disconnectOnOpen = false
+  let interruptedOpen = false
+  let sendOpen: (() => void) | undefined
   try {
     const endpoint = await backend.start()
     await bindEndpoint(page, endpoint)
+    await page.routeWebSocket('**/session*', (socket) => {
+      const server = socket.connectToServer()
+      socket.onMessage((message) => {
+        if (
+          (holdOpen || disconnectOnOpen) &&
+          typeof message === 'string' &&
+          JSON.parse(message).method === 'open'
+        ) {
+          if (disconnectOnOpen) {
+            disconnectOnOpen = false
+            interruptedOpen = true
+            socket.close({ code: 1011, reason: 'Interrupted terminal open' })
+          } else {
+            holdOpen = false
+            sendOpen = () => server.send(message)
+          }
+          return
+        }
+        server.send(message)
+      })
+    })
     await page.goto('/')
     await promptReady(page)
     await appReadyForInput(page)
+    const localTabId = await page
+      .locator('.nocx-tab[aria-selected="true"]')
+      .getAttribute('data-pane-id')
     mkdirSync(join(backend.isolatedHome, '.ssh'), { recursive: true, mode: 0o700 })
     writeFileSync(join(backend.isolatedHome, '.ssh', 'known_hosts'), `${sshd.knownHosts}\n`)
     await recordHostMethod(page, endpoint, hostKeyFingerprint(sshd.knownHosts), 'raw')
@@ -42,10 +70,12 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     // The rail's Services launcher IS the entry point (nocx-y5jx1): no hub,
     // no popover — the button on the rail opens the panel's tab for the host
     // the active SSH terminal speaks for.
-    await expect(page.locator('[data-server-module="services"]')).toBeVisible({ timeout: 30_000 })
     const terminal = page.locator('.nocx-tab[aria-selected="true"]')
+    await expect(terminal).toContainText('panel-host')
+    await expect(page.locator('.pane.active')).toHaveAttribute('data-session-id', /.+/)
     const terminalId = await terminal.getAttribute('data-pane-id')
-    await page.locator('[data-server-module="services"]').click()
+    const services = page.locator('[data-server-module="services"]')
+    await services.click()
     const panel = page.locator('[data-server-panel]')
     // The way back to the terminal is the Page HEADER's action (ALX-3237) and
     // it is the only one: the install offer answers «Download and open» and
@@ -83,6 +113,7 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     )
     await expect(header).toHaveAttribute('data-server-host', sshd.host)
     await backToTerminal.click()
+    holdOpen = true
     await page.keyboard.press('Control+Shift+P')
     await page.locator('.quick-connect__search input').fill('panel-host')
     await expect(page.locator('.quick-connect__item', { hasText: 'panel-host' })).toBeVisible()
@@ -94,9 +125,26 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     const secondTerminalId = await page
       .locator('.nocx-tab[aria-selected="true"]')
       .getAttribute('data-pane-id')
-    await expect(page.locator('[data-server-module="services"]')).toBeVisible({ timeout: 30_000 })
-    await page.locator('[data-server-module="services"]').click()
+    // The tab is selected before its SSH session exists. Hold the real open
+    // request so the click is made in that interval on a healthy WebSocket.
+    await expect.poll(() => sendOpen).toBeDefined()
+    await services.click()
+    await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(1)
+    await expect(terminal).toHaveAttribute('data-pane-id', secondTerminalId!)
+    await expect(
+      page.getByText('Try opening the panel again when the terminal is ready.'),
+    ).toBeVisible()
+
+    sendOpen!()
+    const secondTerminal = page.locator('.pane.active')
+    await expect(secondTerminal).toHaveAttribute('data-session-id', /.+/)
+    const secondSessionId = await secondTerminal.getAttribute('data-session-id')
+    await services.click()
     await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(2)
+    await expect(page.locator('.pane.active [data-server-panel]')).toHaveAttribute(
+      'data-session-id',
+      secondSessionId!,
+    )
     await expect(page.locator('.pane.active .server-panel__host')).toContainText(sshd.host)
     const panelTab = page.locator('.nocx-tab[aria-selected="true"]')
     await panelTab.locator('.ui-icon-button').click()
@@ -127,6 +175,27 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
       'data-pane-id',
       terminalId!,
     )
+
+    // Settings has no session of its own. With only SSH terminals left,
+    // Services asks for a local terminal before it can open the panel.
+    await page.keyboard.press('Meta+,')
+    const selectedTab = page.locator('.nocx-tab[aria-selected="true"]')
+    await expect(selectedTab).toContainText('Settings')
+    const originalLocalTab = page.locator(`.nocx-tab[data-pane-id="${localTabId!}"]`)
+    await originalLocalTab.getByRole('button', { name: 'Close tab' }).click()
+    await expect(originalLocalTab).toHaveCount(0)
+    await expect(selectedTab).toContainText('Settings')
+
+    disconnectOnOpen = true
+    await services.click()
+    await expect.poll(() => interruptedOpen).toBe(true)
+    await expect(
+      page.getByText(
+        'The nocx backend is disconnected. Try opening the panel after it reconnects.',
+      ),
+    ).toBeVisible()
+    await appReadyForInput(page)
+    await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(1)
   } finally {
     await backend.stop()
     await stopSshd(sshd)

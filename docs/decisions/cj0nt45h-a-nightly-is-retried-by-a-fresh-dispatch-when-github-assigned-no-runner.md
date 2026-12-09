@@ -31,7 +31,11 @@ was cancelled. Only a cancellation carrying the "not acquired by Runner" sentenc
 retried. That sentence is what separates a queue from everything else that produces a
 cancellation, so a build that ran and failed stays red on its first occurrence, a job a
 person cancelled is not undone, and a run that carries a shortage _and_ a real failure is
-not re-dispatched to spend a second night's macOS queue on the same defect. A run whose
+not re-dispatched to spend a second night's macOS queue on the same defect. Every cancellation in
+the run has to be the queue's, not merely one of them: `build / build-macos` and
+`build / build-linux` are independent jobs, so GitHub can drop the first for want of a runner while
+a person stops the second, and a retry would undo that person's decision. The same rule covers an
+annotation that could not be read — the record cannot tell that cancellation from a person's. A run whose
 `publish` job already succeeded is not re-dispatched either: the loss there is a proof, and a
 second build of the same night is not how a proof is recovered (`proof-only` is). The decision
 lives in `scripts/nightly-runner-retry.mjs` and is tested against the two runs' own records,

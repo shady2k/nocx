@@ -104,6 +104,23 @@ export function retryPlan({
   if (shortages.length === 0)
     return { action: 'none', reason: 'no job was cancelled for want of a hosted runner' }
 
+  // EVERY cancellation has to be the queue's, or none is retried. A shortage and
+  // a person's Cancel can sit in the same run — `build / build-macos` and
+  // `build / build-linux` are independent jobs, so GitHub can drop the first for
+  // want of a runner while a person stops the second — and a run whose
+  // annotation could not be read is in the same position, because this cannot
+  // tell its cancellation from that one. Undoing one cancellation while acting
+  // on another is not a decision a queue should make.
+  const unexplained = jobs.filter(
+    (job) => job.conclusion === 'cancelled' && !isRunnerShortage(job, annotations),
+  )
+  if (unexplained.length > 0)
+    return {
+      action: 'none',
+      reason: `${names(unexplained).join(', ')} was cancelled without naming a missing runner, so this run is a person's decision or an unreadable one`,
+      jobs: names(shortages),
+    }
+
   // A run that published has nothing for a re-dispatch to publish: `prepare`
   // would find `main` unmoved since the release it just made, answer `moved:
   // false`, and prove nothing either. The lost leg is a proof, and a proof is
@@ -179,7 +196,8 @@ export function plan({ env = process.env, api = defaultApi }) {
   const record = readRunRecord({ runId, repo, api })
   const depth =
     env.RETRY_DEPTH === undefined || env.RETRY_DEPTH === '' ? 0 : Number(env.RETRY_DEPTH)
-  if (!Number.isInteger(depth)) fail(`RETRY_DEPTH is not a whole number: ${env.RETRY_DEPTH}`)
+  if (!Number.isInteger(depth) || depth < 0)
+    fail(`RETRY_DEPTH is not a whole number: ${env.RETRY_DEPTH}`)
   const maxRetries =
     env.MAX_RETRIES === undefined || env.MAX_RETRIES === '' ? MAX_RETRIES : Number(env.MAX_RETRIES)
   if (!Number.isInteger(maxRetries) || maxRetries < 0)

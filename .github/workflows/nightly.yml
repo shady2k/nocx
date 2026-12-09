@@ -589,9 +589,12 @@ jobs:
   # WHAT IS NOT RETRIED, deliberately: a job that ran and failed (the build must
   # stay red on its first occurrence), a run a person cancelled (no annotation,
   # so nothing to undo), a run that carries both a shortage and a real failure,
-  # any run that publishes nothing (`dry-run`, `linux-only`, `proof-only`), and a
-  # run whose `publish` job already succeeded — that leg's loss is a proof, and a
-  # second build of the same night is not how a proof is recovered.
+  # any run that publishes nothing (`dry-run`, `linux-only`, `proof-only`), a run
+  # with even ONE cancellation that names no missing runner (a person can stop one
+  # independent leg while GitHub drops another, and undoing one cancellation while
+  # acting on the other is not a queue's decision), and a run whose `publish` job
+  # already succeeded — that leg's loss is a proof, and a second build of the same
+  # night is not how a proof is recovered.
   # The chain is bounded by the depth the dispatch carries: three retries, then
   # the run fails naming the reason, and a dispatched Nightly without a positive
   # depth never re-dispatches itself. scripts/nightly-runner-retry.mjs owns every

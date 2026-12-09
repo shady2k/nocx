@@ -77,6 +77,24 @@ test('a scheduled run whose helper signing job was never given a runner is re-di
   assert.deepEqual(plan.jobs, ['build / sign-darwin-helpers'])
 })
 
+test('a cancellation that names no runner blocks the retry, even beside a real shortage', () => {
+  // `build / build-macos` and `build / build-linux` are independent jobs, so
+  // GitHub can drop the first for want of a runner while a person stops the
+  // second. Retrying on the first would undo the person's decision, and the
+  // same is true when the second job's annotation could not be read — the
+  // record then cannot tell one cancellation from the other.
+  const jobs = [
+    { id: 1, name: 'build / build-macos', conclusion: 'cancelled', steps: [] },
+    { id: 2, name: 'build / build-linux', conclusion: 'cancelled', steps: [] },
+    { id: 3, name: 'publish', conclusion: 'skipped', steps: [] },
+  ]
+  for (const annotations of [{ 1: shortage(NOT_ACQUIRED) }, { 1: shortage(NOT_ACQUIRED), 2: [] }]) {
+    const plan = retryPlan({ jobs, annotations, ...scheduled, depth: 0 })
+    assert.equal(plan.action, 'none', JSON.stringify(annotations))
+    assert.match(plan.reason, /build \/ build-linux was cancelled without naming a missing runner/)
+  }
+})
+
 test('a cancellation a person asked for is not a runner shortage', () => {
   // GitHub attaches no annotation to a job cancelled from the UI or the API,
   // so the run stays cancelled: undoing that would publish what somebody stopped.
@@ -229,17 +247,27 @@ test('the run record reads annotations for cancelled jobs only, and fails closed
   assert.equal(retryPlan({ ...record, ...scheduled, depth: 0 }).action, 'retry')
 
   // An unreadable annotation is not a licence to retry: the decision needs the
-  // reason, and "could not read it" is not the reason.
+  // reason, and "could not read it" is not the reason. The failure is asserted
+  // through the call being MADE — a mock that never reaches the annotations
+  // would let the try/catch be deleted while this stays green (the review of PR
+  // #1034 measured exactly that: jobsLen 0, annotationCalls 0).
+  const annotationCalls = []
   const unreadable = readRunRecord({
     runId: 48080423529,
     repo: 'shady2k/nocx',
-    api: (path) =>
-      path.includes('/jobs?')
-        ? run48080423529.jobs
-        : (() => {
-            throw new Error('403')
-          })(),
+    api: (path) => {
+      if (path.includes('/jobs?'))
+        return [{ total_count: run48080423529.jobs.length, jobs: run48080423529.jobs }]
+      annotationCalls.push(path)
+      throw new Error('403')
+    },
   })
+  assert.ok(
+    unreadable.jobs.length > 0,
+    'the mock fed no jobs, so nothing was asked of the annotations',
+  )
+  assert.equal(annotationCalls.length, 1, "the cancelled job's annotation was never requested")
+  assert.deepEqual(unreadable.annotations[147537284216], [])
   assert.equal(retryPlan({ ...unreadable, ...scheduled, depth: 0 }).action, 'none')
 })
 
@@ -281,6 +309,10 @@ test('the plan reads the workflow environment and refuses an unreadable depth', 
   )
   assert.throws(
     () => plan({ env: { ...env, RETRY_DEPTH: 'two' }, api }),
+    /RETRY_DEPTH is not a whole number/,
+  )
+  assert.throws(
+    () => plan({ env: { ...env, RETRY_DEPTH: '-1' }, api }),
     /RETRY_DEPTH is not a whole number/,
   )
   assert.throws(() => plan({ env: { ...env, RUN_ID: '' }, api }), /RUN_ID and GH_REPO are required/)

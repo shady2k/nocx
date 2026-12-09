@@ -23,8 +23,18 @@
  *
  * THE WIRE DRAWS NO GLYPH. `…` is a display fact, so the prefix that crossed
  * the wire must not carry one; the ellipsis a person sees is CSS's.
+ *
+ * THE WINDOW IS NOT THE ROW. The first version of this check measured only a
+ * 1320 px window, and a review found the hole in it: `.cmd-step-title` takes
+ * its width from the pane, so one pane on a 2560 px window made the cell
+ * wider than the 256-code-point prefix again — no overflow, no ellipsis, and
+ * the wire silently the cut once more (ALX-3362). The cell therefore stops at
+ * the step row's own width (`--step-row-max-width`), and this spec measures
+ * both: the desktop window and one pane at 2560 px. It also checks the narrow
+ * container-query layout, where a long preview must not push the status group
+ * out of the row.
  */
-import { expect, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -111,7 +121,7 @@ test.describe('a tool step preview is cut by the row (nocx-gqsk9.1)', () => {
   test.use({ viewport: { width: 1320, height: 900 } })
   test.setTimeout(120_000)
 
-  test('draws the ellipsis the row asks for, and keeps the whole result in the step', async ({
+  test('draws the ellipsis the row asks for at every width, and keeps the whole result in the step', async ({
     page,
   }) => {
     await openApp(page)
@@ -139,28 +149,51 @@ test.describe('a tool step preview is cut by the row (nocx-gqsk9.1)', () => {
     const preview = toolRow.locator('.cmd-tool-preview')
     await expect(preview).toBeVisible()
 
-    // WHAT THE ROW DOES WITH THE TEXT IT WAS GIVEN: the prefix is wider than
-    // the box CSS gave it, so the box overflows and the declared ellipsis is
-    // what a person sees. A wire bound shorter than the row fails here by
-    // construction — nothing overflows, and the box ends on a character.
-    const cut = await preview.evaluate((el) => {
-      const style = getComputedStyle(el)
-      return {
-        text: el.textContent ?? '',
-        clientWidth: el.clientWidth,
-        scrollWidth: el.scrollWidth,
-        textOverflow: style.textOverflow,
-        whiteSpace: style.whiteSpace,
-      }
+    // THE DESKTOP WINDOW. What the row does with the text it was given: the
+    // prefix is wider than the cell CSS gave it, so the cell overflows and
+    // the declared ellipsis is what a person sees. A wire bound shorter than
+    // the row fails here by construction — nothing overflows, and the box
+    // ends on a character.
+    const desktop = await assertTheRowCuts(preview, 'at 1320 px')
+    await page.screenshot({
+      path: `test-results/tool-step-preview-1320-${nonce}.png`,
+      fullPage: true,
     })
-    expect(cut.textOverflow).toBe('ellipsis')
-    expect(cut.whiteSpace).toBe('nowrap')
-    expect(cut.clientWidth).toBeGreaterThan(0)
-    expect(cut.scrollWidth).toBeGreaterThan(cut.clientWidth)
-    // The glyph belongs to the row, not to the wire.
-    expect(cut.text).not.toContain('…')
 
-    await page.screenshot({ path: `test-results/tool-step-preview-${nonce}.png`, fullPage: true })
+    // ONE PANE ON A WIDE WINDOW. The cell must stop at the step row's own
+    // width (`--step-row-max-width`) rather than grow with the pane: a cell
+    // that took the whole window would hand a 1378 px prefix a 2000 px box,
+    // the ellipsis would never be drawn, and the wire's 256 code points would
+    // be the visible cut again (ALX-3362).
+    await page.setViewportSize({ width: 2560, height: 900 })
+    await expect(page.locator('.pane:visible')).toHaveCount(1)
+    const wide = await assertTheRowCuts(preview, 'one pane at 2560 px')
+    const cap = await preview.evaluate((el) => getComputedStyle(el).maxInlineSize)
+    expect(cap, 'the cell carries its own width cap').not.toBe('none')
+    // The cap is what keeps the cell under the text, so the overflow above is
+    // the row's cut and not the pane's edge.
+    expect(parseFloat(cap), `cap ${cap} against ${wide.scrollWidth} px of text`).toBeLessThan(
+      wide.scrollWidth,
+    )
+    await page.screenshot({
+      path: `test-results/tool-step-preview-2560-${nonce}.png`,
+      fullPage: true,
+    })
+
+    // THE NARROW LAYOUT, where the container query moves the status group to
+    // its own row. A capped preview must neither push that group out of the
+    // block nor overflow the row horizontally.
+    await page.setViewportSize({ width: 720, height: 900 })
+    const right = toolRow.locator(':scope > .cmd-header > .cmd-header-right')
+    await expect(right).toBeVisible()
+    const rowOverflow = await toolRow
+      .locator('.cmd-step-title')
+      .evaluate((el) => el.scrollWidth - el.clientWidth)
+    expect(rowOverflow, 'the step row does not overflow horizontally').toBeLessThanOrEqual(1)
+    const [blockBox, rightBox] = await Promise.all([toolRow.boundingBox(), right.boundingBox()])
+    expect(blockBox, 'the tool row is laid out').not.toBeNull()
+    expect(rightBox, 'the status group is laid out').not.toBeNull()
+    expect(rightBox!.x + rightBox!.width).toBeLessThanOrEqual(blockBox!.x + blockBox!.width + 1)
 
     // AND THE WHOLE RESULT IS STILL ONE GESTURE AWAY: opening the step reads
     // the recorded body, whose tail never fitted in the preview.
@@ -170,6 +203,35 @@ test.describe('a tool step preview is cut by the row (nocx-gqsk9.1)', () => {
     const result = inspector.locator('.ui-code-block').filter({ hasText: TAIL })
     await expect(result).toBeVisible({ timeout: 15_000 })
     const shown = await result.innerText()
-    expect([...shown].length).toBeGreaterThan([...cut.text].length)
+    expect([...shown].length).toBeGreaterThan([...desktop.text].length)
   })
 })
+
+interface PreviewCut {
+  text: string
+  clientWidth: number
+  scrollWidth: number
+  textOverflow: string
+  whiteSpace: string
+}
+
+/** Assert that the row, not the wire, decided where this preview ends. */
+async function assertTheRowCuts(preview: Locator, where: string): Promise<PreviewCut> {
+  const cut = await preview.evaluate((el) => {
+    const style = getComputedStyle(el)
+    return {
+      text: el.textContent ?? '',
+      clientWidth: el.clientWidth,
+      scrollWidth: el.scrollWidth,
+      textOverflow: style.textOverflow,
+      whiteSpace: style.whiteSpace,
+    }
+  })
+  expect(cut.textOverflow, `text-overflow ${where}`).toBe('ellipsis')
+  expect(cut.whiteSpace, `white-space ${where}`).toBe('nowrap')
+  expect(cut.clientWidth, `a laid-out cell ${where}`).toBeGreaterThan(0)
+  expect(cut.scrollWidth, `the text overflows its cell ${where}`).toBeGreaterThan(cut.clientWidth)
+  // The glyph belongs to the row, not to the wire.
+  expect(cut.text, `no wire glyph ${where}`).not.toContain('…')
+  return cut
+}

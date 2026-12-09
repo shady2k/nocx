@@ -20950,7 +20950,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
     }
   })
 
-  it('the summoned editor cannot target the shell, so no second command starts over the running one', async () => {
+  it('a second Ctrl+Enter puts the summoned editor away instead of refusing the switch', async () => {
     const client = makeClient()
     const { ed, content, teardown } = await mountTerminal(
       makeClipboard(),
@@ -20963,9 +20963,16 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       startCommand(client)
       await summonChord(content)
       expect(targetNamed(ed)).toBe('agent')
+      expect(paneOf(content).querySelector('.nocx-summon-stack')).not.toBeNull()
 
-      // The chord is now the editor's own — the explicit target switch. It
-      // must refuse the shell while the shell is busy.
+      // The chord itself must never reach the running program as a CR: it is
+      // a target gesture, not input to the command underneath.
+      const session = sessionOf(content)
+      session.intent.mockClear()
+      session.send.mockClear()
+      vi.mocked(showToast).mockClear()
+      // The way out is the gesture a person came in by. It used to answer a
+      // warning and leave the panel standing over the frozen screen.
       viewOf(ed).contentDOM.dispatchEvent(
         new KeyboardEvent('keydown', {
           key: 'Enter',
@@ -20974,23 +20981,74 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
           cancelable: true,
         }),
       )
-      expect(targetNamed(ed)).toBe('agent')
-      // And it says so rather than doing nothing: a control that ignores a
-      // deliberate gesture in silence reads as broken.
-      expect(showToast).toHaveBeenCalled()
 
-      // The direct assertion the criterion asks for: Enter on a typed line
-      // starts no command. A shell submission would paste the line into the
-      // grid and open a running block; a question does neither.
-      const session = sessionOf(content)
-      session.intent.mockClear()
-      session.send.mockClear()
-      ed.insertText('rm -rf /tmp/x')
-      viewOf(ed).contentDOM.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
-      )
-      expect(session.intent).not.toHaveBeenCalled()
+      // No text reached the running program: the focus intent the dismissal
+      // itself sends is not input, and a CR would have been one.
+      expect(session.intent.mock.calls.filter(([kind]) => kind === 'text')).toEqual([])
       expect(session.send).not.toHaveBeenCalled()
+      // One summon, one capture: the chord that closes the panel does not
+      // photograph the screen a second time.
+      expect((content.captureLiveFrame as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1)
+      expect(showToast).not.toHaveBeenCalled()
+      expect(ed.isVisible).toBe(false)
+      // Unwound, not merely hidden: the frozen screen, its marker and the
+      // overlay are gone, and the target the summon displaced is back, so
+      // the prompt that returns belongs to the shell.
+      expect(ed.root.dataset.placement).toBe('inline')
+      expect(content.pinnedFrame()).toBeNull()
+      expect(paneOf(content).querySelector('.nocx-summon-stack')).toBeNull()
+      expect(paneOf(content).querySelector('.nocx-freeze-frame')).toBeNull()
+      expect(targetNamed(ed)).toBe('shell')
+      // And the program has the keys again — which is what the person asked
+      // to get back to.
+      expect(editorOwnsKeyboard(content)).toBe(false)
+    } finally {
+      restore()
+      teardown()
+    }
+  })
+
+  it('a half-typed question survives that dismissal, and is still a question when the prompt returns', async () => {
+    const client = makeClient()
+    const { ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const restore = stubScrolling()
+    try {
+      content.setVisible(true)
+      const handler = startCommand(client)
+      await summonChord(content)
+      ed.insertText('what did that do')
+
+      vi.mocked(showToast).mockClear()
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+
+      // Put away, not thrown away, and said out loud with no warning: the
+      // words are the person's question, and the gesture is not an error.
+      expect(showToast).not.toHaveBeenCalled()
+      expect(ed.isVisible).toBe(false)
+      expect(ed.getDoc()).toBe('what did that do')
+      expect(ed.root.dataset.placement).toBe('inline')
+      // With words in the box the target stays on Ask through the dismissal:
+      // re-pointing a question at the shell is the one thing that must never
+      // happen to it.
+      expect(targetNamed(ed)).toBe('agent')
+
+      finishCommand(handler)
+
+      // The prompt is back and the box returns wearing the question it kept.
+      expect(ed.isVisible).toBe(true)
+      expect(ed.getDoc()).toBe('what did that do')
+      expect(targetNamed(ed)).toBe('agent')
     } finally {
       restore()
       teardown()
@@ -23936,19 +23994,6 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
     return handler
   }
 
-  function dispatchSummon(content: TerminalContent): KeyboardEvent {
-    const grid = (content as unknown as { scrollback: ScrollbackController }).scrollback
-      .terminalLiveContainer
-    const event = new KeyboardEvent('keydown', {
-      key: 'Enter',
-      ctrlKey: true,
-      bubbles: true,
-      cancelable: true,
-    })
-    grid.dispatchEvent(event)
-    return event
-  }
-
   async function summon(content: TerminalContent): Promise<void> {
     // The accepted backend frame is the authority for the live-screen
     // identity used by capture. No renderer dimensions or parser are involved.
@@ -24198,11 +24243,12 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(state).toBeDefined()
       delta!({ runId: 1, entryId: 'entry-1', text: 'first answer' })
       expect(ed.isVisible).toBe(true)
-      const repeatedSummon = dispatchSummon(content)
-      await Promise.resolve()
-      expect(repeatedSummon.defaultPrevented).toBe(true)
-      expect((content.captureLiveFrame as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1)
-      expect(pane.querySelectorAll('.nocx-freeze-frame')).toHaveLength(1)
+      // THE CHORD IS NOT PRESSED AGAIN HERE (ALX-3363). A second ⌘/Ctrl+Enter
+      // while the summon is up is the way OUT of it now, so the question this
+      // line used to ask — does a repeated summon capture a second frame? —
+      // has no state to be asked in. The once-only capture is asserted where
+      // the second press now lives: 'a second Ctrl+Enter puts the summoned
+      // editor away instead of refusing the switch' counts the captures.
       state!({
         runId: 1,
         entryId: 'entry-1',

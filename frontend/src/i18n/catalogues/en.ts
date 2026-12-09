@@ -2574,8 +2574,6 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
     'This connection has stopped accepting input — keystrokes are being dropped.',
   'terminal.assistant.nativeInput':
     'Native input is active — enable command editor to ask the assistant.',
-  'terminal.assistant.runningBlocked':
-    'A command is running. You can ask the assistant about it, but a new command cannot be started over it.',
   'terminal.secrets.savedPartial':
     '{name} saved, but the history rewrite is still owed — retry to finish it.',
   'terminal.secrets.storedName': 'Stored {name} in the vault.',

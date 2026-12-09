@@ -10920,25 +10920,27 @@ export class TerminalContent extends BasePaneContent {
    *  itself has one recogniser too, a capture listener at the document root
    *  (nocx-a7mw7.6); both gestures end here.
    *
-   *  It refuses the shell while the editor is summoned, and that refusal is
-   *  the whole of "a second command cannot be started over a running one":
-   *  the summoned editor's only legal target is the assistant, so there is
-   *  no state from which Enter could reach the pty. Said out loud rather
-   *  than swallowed — a deliberate gesture that does nothing in silence
-   *  reads as a broken control. */
+   *  While the editor is summoned, the other direction is the way BACK:
+   *  this gesture put the panel over the running command, so asking for the
+   *  shell again means "put it away" and unwinds the summon through the
+   *  same dismissal Escape and the close control use. It used to answer a
+   *  warning toast and leave the panel standing (ALX-3363) — the person
+   *  pressed the chord that got them in, and the surface refused to take
+   *  them out.
+   *
+   *  "A second command cannot be started over a running one" is still true,
+   *  and no longer needs a refusal: the dismissal happens first, and
+   *  `_endSummon` hands the shell target back only to an EMPTY box, so a
+   *  half-typed question stays addressed to the assistant and there is no
+   *  state from which Enter could reach the pty with words the person wrote
+   *  as a question. */
   private toggleInputTarget(): void {
     const targets = this.inputTargets
     const current = targets?.active().id
     if (!targets || !current) return
     const next = current === 'shell' ? 'agent' : 'shell'
     if (next === 'shell' && this._summoned) {
-      showToast({
-        level: 'warning',
-        message: t(
-          'terminal.assistant.runningBlocked',
-          'A command is running. You can ask the assistant about it, but a new command cannot be started over it.',
-        ),
-      })
+      this.dismissSummonedEditor()
       return
     }
     if (next === 'shell') {

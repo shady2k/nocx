@@ -316,6 +316,25 @@ test.describe('asking about a command that is still running (nocx-92gfl)', () =>
     // here, so there is no state in which Enter would run something.
     await expect(modeIndicator(page)).toHaveAttribute('data-target', 'agent', { timeout: 10_000 })
 
+    // ── The second chord puts it away (ALX-3363) ─────────────────────────
+    // ⌘/Ctrl+Enter is a toggle: the gesture that opened the panel is the
+    // gesture that gets a person out of it. It used to answer a warning
+    // toast and leave the panel standing over the frozen screen, which from
+    // the keyboard read as "this surface cannot be closed" (the owner's
+    // live run, 09.12). What the person gets back is the program's own
+    // screen — the command is untouched and still running.
+    await page.keyboard.press('ControlOrMeta+Enter')
+    await expect(page.locator(INPUT)).toBeHidden({ timeout: 10_000 })
+    await expect(page.locator('.pane.active .nocx-freeze-frame')).toHaveCount(0)
+    await expect(page.locator(RUNNING_BLOCK)).toHaveCount(1)
+
+    // In again, because the rest of this spec is about the question. Same
+    // gesture, same state: an empty box is summoned over the still-running
+    // command.
+    await page.keyboard.press('ControlOrMeta+Enter')
+    await expect(page.locator(INPUT)).toBeVisible({ timeout: 10_000 })
+    await expect(modeIndicator(page)).toHaveAttribute('data-target', 'agent', { timeout: 10_000 })
+
     // Ctrl+C in the summoned composer still addresses the running command,
     // but the question draft belongs to the composer and survives intact.
     const HALF_TYPED = 'A half-typed question must stay'

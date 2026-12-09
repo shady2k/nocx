@@ -355,8 +355,6 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'Это подключение перестало принимать ввод — нажатия клавиш отбрасываются.',
   'terminal.assistant.nativeInput':
     'Включён собственный ввод — включите редактор команд, чтобы спросить ассистента.',
-  'terminal.assistant.runningBlocked':
-    'Команда выполняется. Можно спросить о ней ассистента, но новую команду поверх неё запустить нельзя.',
   'terminal.secrets.savedPartial':
     '{name} сохранён, но перезапись истории ещё не выполнена — повторите, чтобы завершить.',
   'terminal.secrets.storedName': 'Секрет {name} сохранён в хранилище.',

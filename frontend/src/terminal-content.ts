@@ -4883,6 +4883,12 @@ export class TerminalContent extends BasePaneContent {
             })
           },
           submit: (doc: string, plan?: SubmitPlan) => this.submitFromComposer(doc, plan),
+          // The composer's send control while a turn is being answered: the
+          // SAME one owner a Stop from the block header, Escape or the ⋮ menu
+          // reaches — reserve, one agent.cancel, settle from the reply.
+          stopAnswer: () => {
+            this.stopLiveAnswer()
+          },
           // The session a submit belongs to, for the editor's in-flight token
           // (review round 10): a verdict that outlives its bind must not keep
           // the replacement's first Enter out.
@@ -8448,6 +8454,10 @@ export class TerminalContent extends BasePaneContent {
       this.assistantChatActive || this.readiness?.status?.answering.chatActive === true,
       this.assistantChatChange !== null || this._liveAnswer !== null,
     )
+    // THE SAME ONE WRITER, so the composer's send control follows the turn the
+    // way the block's own header does (ALX-3359): while a turn is being
+    // answered it is Stop, and when the turn ends it is a send control again.
+    this.editor.setAnswerRunning(this._liveAnswer !== null)
   }
 
   /** One shot. A pane is shown many times — every tab switch — and its past
@@ -10646,27 +10656,30 @@ export class TerminalContent extends BasePaneContent {
 
   /** Stop the newest active summoned turn, then thaw its presentation.
    *
-   * The action is the exact object the answer menu received. Its isActive
-   * guard owns run acceptance, terminal state and repeat-stop idempotence;
-   * dismissing through the existing unwind makes repeated Escape a no-op. */
+   * The action is the exact object the answer's menu and its header's `□`
+   * received. Its own single owner reserves the cancellation (a pre-ack turn
+   * included) and refuses a repeat in silence — so this asks nothing of it
+   * before calling, and a person putting the panel away never leaves a turn
+   * running behind a closed panel while believing they stopped it
+   * (ALX-3359, 2026-12-09). This method also returns whether anything was
+   * dismissed, so Escape falls through when it was not. */
+  private stopCurrentSummonedAnswerAndDismiss(): boolean {
+    if (!this._summoned) return false
+    const answer = this._newestActiveSummonedAnswer()
+    // A newer pre-ack or already-stopping turn still owns Escape. Never fall
+    // through and cancel an older conversation the person did not aim at.
+    answer?.running?.stop()
+    return this.dismissSummonedEditor()
+  }
   /** Stop the answer being written outside a summon, if there is one. The
-   *  action is the exact object its ⋮ menu received, so its own isActive
-   *  guard owns run acceptance and repeat-stop idempotence — the same
-   *  contract the summoned path relies on. */
+   *  action is the exact object its ⋮ menu and its header's `□` received, so
+   *  its own guard owns the turn's terminal state and repeat-stop idempotence
+   *  — the same contract the summoned path relies on. */
   private stopLiveAnswer(): boolean {
     const live = this._liveAnswer
     if (live === null || !live.running.isActive(live.el)) return false
     live.running.stop()
     return true
-  }
-
-  private stopCurrentSummonedAnswerAndDismiss(): boolean {
-    if (!this._summoned) return false
-    const answer = this._newestActiveSummonedAnswer()
-    if (answer?.running?.isActive(answer.el) === true) answer.running.stop()
-    // A newer pre-ack or already-stopping turn still owns Escape. Never fall
-    // through and cancel an older conversation the person did not aim at.
-    return this.dismissSummonedEditor()
   }
 
   private readonly _inspectAgentStep = (step: StepInspection): void => {

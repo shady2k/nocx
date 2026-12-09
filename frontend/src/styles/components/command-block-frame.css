@@ -241,6 +241,18 @@
   opacity: 1;
 }
 
+/* A TURN'S STOP IS NOT A HOVER DISCOVERY (nocx-hf6ll). The header's icon
+   buttons come out on hover, because the ⋮ and a frozen block's controls are
+   things a person goes looking for. The Stop of a turn being answered is not:
+   somebody waiting on a turn that may be stuck has to SEE the way out, exactly
+   as a running command's Stop is always visible. Same control, same place —
+   this only says why it stays on screen. */
+.cmd-block[data-block-kind='ask'] > .cmd-header .cmd-header-right > [data-control='stop'] {
+  position: static;
+  flex: none;
+  opacity: 1;
+}
+
 @container cmd-block (max-width: 480px) {
   .cmd-header {
     grid-template-columns: minmax(0, 1fr);

@@ -122,9 +122,29 @@ test('a local pane keeps Nerd Font private-use codepoints whole, and paints them
   //    mean "this face has the glyph" rather than "something moved".
   // A face that cannot load is not an error here — it is the same measurement
   // one step earlier: the chain draws what it has, and the ink says so.
-  await page.evaluate(() =>
-    document.fonts.load('32px "Nerd Symbols Mono"', '\ue0b0').catch(() => []),
-  )
+  //
+  // BOTH FACES THE CHAINS NAME, BEFORE THE FIRST MEASUREMENT (nocx-qoins). A
+  // canvas never waits for a webfont: the first draw that names a family is
+  // what STARTS its fetch, and that draw paints with whatever the browser had
+  // when it began. The comparisons below are two draws in two chains, so a face
+  // arriving between them puts a glyph in one and .notdef in the other — the
+  // same codepoint, two inks, and an assertion about "the fallback carries no
+  // glyph here" that measured the fetch instead. Measured on a red run
+  // (48286824345): the Nordwand fetch began 5ms AFTER the first draw, and the
+  // pair it split disagreed on a codepoint no face carries.
+  //
+  // The sample is not optional: `load()` names no text by default, and a face
+  // whose `unicode-range` excludes it is never fetched for it — the fallback
+  // face's range is the private use area and nothing else (terminal-font.ts,
+  // nocx-peg8e.1.3, which loads its own chain's fallback the same way).
+  await page.evaluate(async () => {
+    const sample = ' \ue0b0\uf0001\uf600'
+    await Promise.all([
+      document.fonts.load('32px "Nordwand Mono"', sample).catch(() => []),
+      document.fonts.load('32px "Nerd Symbols Mono"', sample).catch(() => []),
+    ])
+    await document.fonts.ready
+  })
   const withFallback = '"Nordwand Mono", "Nerd Symbols Mono", monospace'
   const withoutFallback = '"Nordwand Mono", monospace'
   for (const codepoint of [POWERLINE, SUPPLEMENTARY]) {

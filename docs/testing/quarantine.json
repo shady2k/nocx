@@ -128,6 +128,10 @@
     {
       "test": "go:TestFilesCloseIsBoundedWhenTheMountIsHung",
       "bead": "nocx-a853o"
+    },
+    {
+      "test": "e2e:e2e/ssh-acceptance-faults.spec.ts › a slow host opens a shell that takes input and installs no helper (C9)",
+      "bead": "nocx-y5jx1.1"
     }
   ]
 }

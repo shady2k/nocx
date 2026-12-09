@@ -46,6 +46,40 @@ function byteByByte(codepoint: string, pause = 0.06): string {
     .join(`; sleep ${pause}; `)
 }
 
+/** Wait until the two faces the ink chains name have loaded, and say so.
+ *
+ *  A canvas draw resolves the chain against the faces loaded AT THAT MOMENT, so
+ *  a measurement taken while `font-display: swap` still has a face on the wire
+ *  draws a different glyph: with `Nordwand Mono` unavailable, `"Nordwand Mono",
+ *  "Nerd Symbols Mono", monospace` falls through to the fallback's own .notdef
+ *  box (hash 1360615394) while the chain without it draws another box at all
+ *  (3367802413), and once the face lands both chains draw Nordwand's box
+ *  (722212611). The negative control below compares two chains for equality, so
+ *  a pair of measurements straddling that moment disagreed and the spec failed
+ *  for a reason that had nothing to do with the glyph it measures (ALX-3388,
+ *  `ci-e2e (chromium, 1)` run 48286824345: expected 722212611, received
+ *  1360615394).
+ *
+ *  The premise is asserted, not assumed: a face that never loads fails here by
+ *  name instead of turning the ink comparison into a different question. */
+async function fontsSettled(page: import('@playwright/test').Page) {
+  const loaded = await page.evaluate(async () => {
+    await Promise.all([
+      document.fonts.load('32px "Nordwand Mono"', 'A'),
+      document.fonts.load('32px "Nerd Symbols Mono"', '\ue0b0'),
+    ])
+    await document.fonts.ready
+    return {
+      nordwand: document.fonts.check('32px "Nordwand Mono"', 'A'),
+      nerd: document.fonts.check('32px "Nerd Symbols Mono"', '\ue0b0'),
+    }
+  })
+  expect(loaded, 'both faces the ink chains name are loaded before measuring').toEqual({
+    nordwand: true,
+    nerd: true,
+  })
+}
+
 /** The ink of one codepoint drawn with one font chain: a hash of the canvas's
  *  alpha channel, so two chains that draw the same shape hash the same. */
 async function ink(page: import('@playwright/test').Page, family: string, ch: string) {
@@ -120,11 +154,11 @@ test('a local pane keeps Nerd Font private-use codepoints whole, and paints them
   //    plain chain draws as .notdef — and for a codepoint the fallback does not
   //    carry, the two chains agree, which is what makes the first measurement
   //    mean "this face has the glyph" rather than "something moved".
-  // A face that cannot load is not an error here — it is the same measurement
-  // one step earlier: the chain draws what it has, and the ink says so.
-  await page.evaluate(() =>
-    document.fonts.load('32px "Nerd Symbols Mono"', '\ue0b0').catch(() => []),
-  )
+  // Both chains are measured in ONE font state, and the premise that state
+  // rests on is asserted: a chain measured while a face is still loading draws
+  // a different .notdef box, which is the equality failing for a reason that
+  // has nothing to do with the glyph it measures.
+  await fontsSettled(page)
   const withFallback = '"Nordwand Mono", "Nerd Symbols Mono", monospace'
   const withoutFallback = '"Nordwand Mono", monospace'
   for (const codepoint of [POWERLINE, SUPPLEMENTARY]) {

@@ -126,11 +126,6 @@
   min-inline-size: 0;
 }
 
-.cmd-block[data-block-kind='tool'] > .cmd-header > .cmd-header-right {
-  flex: 0 0 auto;
-  margin-inline-start: auto;
-}
-
 .cmd-block[data-block-kind='tool'] .cmd-header-meta {
   display: none;
 }
@@ -161,6 +156,16 @@
   gap: var(--space-2);
   min-width: 0;
   line-height: var(--terminal-ui-line-height);
+}
+
+/* A TOOL ROW's meta zone is the row's end, not the pane's (nocx-gqsk9):
+   the frame above is a flex row for this kind, so the right group keeps its
+   own width and is pushed to the measure's edge by its auto margin. Declared
+   AFTER the base grid rule on purpose — a reader of this file meets the
+   header's own grid first, then the one kind that lays out differently. */
+.cmd-block[data-block-kind='tool'] > .cmd-header > .cmd-header-right {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
 }
 
 .cmd-tool-preview {

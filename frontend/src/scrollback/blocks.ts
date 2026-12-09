@@ -651,6 +651,7 @@ export function enableToolInspection(
           outcome: state?.outcome,
           startedAt: state?.summary?.startedAt,
           durationMs: state?.summary?.durationMs,
+          tool: row.dataset.tool,
           payload: JSON.stringify(args, null, 2),
           notice: state?.summary?.truncated
             ? resultLossLabel[state.summary.truncated]()

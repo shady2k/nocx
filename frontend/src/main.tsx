@@ -889,13 +889,14 @@ function main(): void {
     // panel is routed by, so the ask is answered now (outside this callback,
     // because opening a pane from inside a pane change is the re-entrancy
     // that makes a tab appear twice).
-    if (pendingModule !== null && dispatcher.connected) {
+    const wanted = pendingModule
+    if (wanted !== null) {
       const ready = tm.serverPanelTarget()
       if (ready && ready !== 'needs-local-terminal') {
-        const wanted = pendingModule
-        pendingModule = null
         queueMicrotask(() => {
-          if (dispatcher.connected) openServerModuleFor(wanted, ready)
+          if (pendingModule !== wanted) return
+          pendingModule = null
+          if (canOpenServerModule()) openServerModuleFor(wanted.moduleId, ready)
         })
       }
     }
@@ -1865,20 +1866,27 @@ function main(): void {
    *  session-less bootstrap would be a protocol change this card does not
    *  make, so the app does what the person would have had to do — opens a
    *  local terminal — and opens the module behind it. */
-  let pendingModule: string | null = null
+  let pendingModule: { moduleId: string } | null = null
+
+  const notifyServerModuleOffline = (): void => {
+    showToast({
+      level: 'info',
+      message: t(
+        'rail.server.offline.toast',
+        'The nocx backend is disconnected. Try opening the panel after it reconnects.',
+      ),
+    })
+  }
+
+  const canOpenServerModule = (): boolean => {
+    if (dispatcher.connected) return true
+    notifyServerModuleOffline()
+    return false
+  }
 
   const openServerModule = (moduleId: string): void => {
     pendingModule = null
-    if (!dispatcher.connected) {
-      showToast({
-        level: 'info',
-        message: t(
-          'rail.server.offline.toast',
-          'The nocx backend is disconnected. Try opening the panel after it reconnects.',
-        ),
-      })
-      return
-    }
+    if (!canOpenServerModule()) return
 
     const target = tm.serverPanelTarget()
     if (target === null) {
@@ -1894,7 +1902,7 @@ function main(): void {
     if (target === 'needs-local-terminal') {
       // No local terminal in this window: the app opens one (its ordinary
       // New tab) and comes back here when that pane has a session.
-      pendingModule = moduleId
+      pendingModule = { moduleId }
       tm.newPane()
       return
     }
@@ -2485,6 +2493,10 @@ function main(): void {
 
   dispatcher.onConnectionStateChange((state) => {
     if (state.kind === 'online') return
+    if (pendingModule !== null) {
+      pendingModule = null
+      notifyServerModuleOffline()
+    }
     connectionGeneration += 1
     sidebar?.destroy()
     sidebar = null

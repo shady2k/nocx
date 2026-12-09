@@ -2491,7 +2491,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.incompatibleHint': '{module}: нужна сборка davish, совместимая с этой версией nocx.',
   'serverPanel.toolMissing': '{module}: этот хост не читается',
   'serverPanel.toolMissingHint':
-    'На этом хосте нет менеджера служб, который читает панель, поэтому пока нечего показать.',
+    'На этом хосте нет менеджера служб, который читает панель, поэтому показать нечего.',
   'serverPanel.openFailed': 'Не удалось открыть панель',
   'serverPanel.closeFailed': 'Не удалось подтвердить закрытие кадра панели',
   'serverPanel.retryClose': 'Повторить закрытие',

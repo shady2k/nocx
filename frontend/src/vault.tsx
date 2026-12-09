@@ -117,6 +117,29 @@ function storeLabelName(id: string): string {
   return STORE_NAMES[id]?.() ?? id
 }
 
+/**
+ * Is this store one the build declares out of play? (design D10, ALX-3350)
+ *
+ * `excluded` is the only not-ready reason that is a decision rather than a
+ * fault: nothing was asked of the store, so nothing this build wrote can be in
+ * it. Two surfaces act on that answer — the store list here, which draws no row
+ * for it, and the delete confirmation on the Secrets page — so it is decided
+ * once, from the status the wire already carries.
+ */
+function isOutOfPlayStore(p: ProviderStatus): boolean {
+  return !p.ready && p.reason === 'excluded'
+}
+
+/** The stores this build does not use, from the vault's own status. */
+function outOfPlayStores(status: VaultStatus | null): ProviderStatus[] {
+  return (status?.providers ?? []).filter(isOutOfPlayStore)
+}
+
+/** Whether `providerId` names a store this build does not use. */
+export function storeIsOutOfPlay(status: VaultStatus | null, providerId: string): boolean {
+  return outOfPlayStores(status).some((p) => p.id === providerId)
+}
+
 /** The fallback sentence shown when a store is not answering and its reason
  *  code is not in REASON_MESSAGES. */
 const UNKNOWN_REASON_SENTENCE = 'Not answering: check the store and try again.'
@@ -910,6 +933,16 @@ export interface ResetVaultDialogProps {
   /** Called after the vault has been reset, so the page can refresh. */
   onReset?: () => void
   vaultClient: VaultClient
+  /**
+   * The build does not use the system keychain (design D10, ALX-3350).
+   *
+   * A password an earlier version saved there outlives a reset: nocx forgets
+   * every reference, and the value stays in the keychain where this build
+   * cannot reach it. The confirmation has to say so — the rollup is what the
+   * person is agreeing to, and "every password nocx has saved" is not true of
+   * that one.
+   */
+  keychainOutOfPlay?: boolean
 }
 
 /**
@@ -1015,6 +1048,20 @@ export const ResetVaultDialog: Component<ResetVaultDialogProps> = (props) => {
             'This deletes every password and key passphrase nocx has saved, and cannot be undone. There is no way to recover them afterwards.',
           )}
         </p>
+        {/* THE ONE THING A RESET DOES NOT TOUCH (ALX-3350). A password an
+            earlier version wrote into the login keychain survives: nocx forgets
+            the reference, the value stays where this build cannot reach it.
+            Saying nothing would make the paragraph above a promise the reset
+            does not keep; asking the keychain is what D10 forbids, so the
+            boundary is stated instead of checked. */}
+        <Show when={props.keychainOutOfPlay}>
+          <p class="ui-vault-desc-text">
+            {t(
+              'vault.reset.outOfPlay',
+              'This build does not use the system keychain, so it does not touch anything stored there. A password an earlier version of nocx saved in the keychain stays in the keychain.',
+            )}
+          </p>
+        </Show>
 
         <Show when={preview()}>
           {(p) => (
@@ -1815,9 +1862,8 @@ export function VaultSection(props: VaultSectionProps) {
   // somebody made. The fact that the store is not used is still stated — once,
   // for the section, in the same words the reason table has always had — so
   // removing the row removes no information (ALX-3350).
-  const isOutOfPlay = (p: ProviderStatus) => !p.ready && p.reason === 'excluded'
-  const stored = () => stores().filter((p) => !isOutOfPlay(p))
-  const outOfPlay = () => stores().filter(isOutOfPlay)
+  const stored = () => stores().filter((p) => !isOutOfPlayStore(p))
+  const outOfPlay = () => outOfPlayStores(status())
 
   return (
     <div>
@@ -1980,10 +2026,17 @@ export function VaultSection(props: VaultSectionProps) {
           for="vault-reset"
           label={t('vault.protection.reset.label', 'Reset the vault')}
           orientation="horizontal"
-          description={t(
-            'vault.protection.reset.desc',
-            'Delete every saved password and key passphrase and start again. Cannot be undone.',
-          )}
+          description={
+            storeIsOutOfPlay(status(), 'system')
+              ? t(
+                  'vault.protection.reset.descOutOfPlay',
+                  'Delete every saved password and key passphrase and start again. Cannot be undone. The system keychain is not touched.',
+                )
+              : t(
+                  'vault.protection.reset.desc',
+                  'Delete every saved password and key passphrase and start again. Cannot be undone.',
+                )
+          }
         >
           <Button variant="danger" onClick={() => setDialog('reset')}>
             {t('vault.protection.reset.label', 'Reset the vault')}
@@ -2057,6 +2110,7 @@ export function VaultSection(props: VaultSectionProps) {
         onClose={() => setDialog(null)}
         onReset={() => void props.vaultController.refresh()}
         vaultClient={props.vaultClient}
+        keychainOutOfPlay={storeIsOutOfPlay(status(), 'system')}
       />
       <SetupDialog
         open={dialog() === 'setup'}

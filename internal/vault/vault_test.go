@@ -2873,3 +2873,42 @@ func TestCreateNamedResolved_EmptyNameStaysEmpty(t *testing.T) {
 		t.Errorf("name = %q, want empty (nameless secrets render by fallback)", name)
 	}
 }
+
+// THE SAME RULE, THROUGH THE DOOR A PERSON ACTUALLY MEETS (ALX-3350, review of
+// PR #1041): not Reconcile called directly, but a coordinator starting on a
+// document an earlier version left a `delete/PhasePrepared` entry in. New
+// reconciles before it returns, so the entry must be gone from the PERSISTED
+// document — a cleared-in-memory entry comes back on the next start.
+func TestVault_NewClearsADeleteEntryLeftForAnExcludedStore(t *testing.T) {
+	store := storage.NewDocumentStore(t.TempDir())
+	legacy, err := mintID(ProviderSystem)
+	if err != nil {
+		t.Fatalf("mintID: %v", err)
+	}
+	if saveErr := saveDocument(store, Document{
+		Journal: []JournalEntry{{Op: "delete", NewID: legacy, Phase: PhasePrepared, Kind: "password"}},
+	}); saveErr != nil {
+		t.Fatalf("save: %v", saveErr)
+	}
+
+	reg, err := NewRegistry(&excludedProvider{id: ProviderSystem}, newTestFileProvider(ProviderFile))
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	v, err := New(store, reg, logger)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(v.Close)
+
+	var saved Document
+	if _, err := store.Read(vaultDocName, &saved); err != nil {
+		t.Fatalf("read saved document: %v", err)
+	}
+	for _, entry := range saved.Journal {
+		if entry.NewID == legacy {
+			t.Errorf("saved journal still holds %+v; every start would ask the keychain again", entry)
+		}
+	}
+}

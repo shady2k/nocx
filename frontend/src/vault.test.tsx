@@ -48,6 +48,15 @@ function mockClient() {
   const setDefaultProvider = vi.fn()
   const setAutoSeal = vi.fn()
   const activity = vi.fn()
+  // The reset dialog asks for its preview when it opens, and a page test that
+  // opens it is legitimate — a mock without this made the dialog throw off the
+  // unhandled-error path instead of failing a test.
+  const resetPreview = vi.fn().mockResolvedValue({
+    secretCount: 0,
+    profileCount: 0,
+    systemKeychainReachable: true,
+    vaultInitialized: true,
+  })
   const client = {
     status,
     setup,
@@ -58,6 +67,7 @@ function mockClient() {
     setDefaultProvider,
     setAutoSeal,
     activity,
+    resetPreview,
   } as unknown as VaultClient
   return {
     client,
@@ -1770,6 +1780,50 @@ describe('VaultSection', () => {
     expect(section.textContent).toContain('does not use the system keychain')
   })
 
+  // The page tells the reset flow what the build does not touch, from the same
+  // status the store list already reads: one owner for "excluded", two places
+  // that act on it (ALX-3350).
+  it('carries the excluded stance into the reset flow, at the button and in the dialog', async () => {
+    const status = {
+      state: 'unsealed' as const,
+      hasPassphrase: true,
+      autoSealMinutes: 0,
+      providers: [
+        { id: 'system', writable: true, ready: false, reason: 'excluded' },
+        { id: 'file', writable: true, ready: true },
+      ],
+      defaultProvider: 'file',
+    }
+    await renderVaultSection(status)
+    expect(document.body.textContent).toContain('The system keychain is not touched')
+
+    const open = screen
+      .getAllByText('Reset the vault')
+      .find((el) => el.tagName === 'BUTTON') as HTMLButtonElement
+    fireEvent.click(open)
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('does not use the system keychain')
+    })
+    expect(document.querySelector('.ui-vault-reset-warning')).toBeNull()
+  })
+
+  // The counterpart: a build that DOES use a reachable keychain promises the
+  // whole deletion, and says nothing about a boundary that does not exist.
+  it('keeps the plain reset promise when the build uses the keychain', async () => {
+    const status = {
+      state: 'unsealed' as const,
+      hasPassphrase: true,
+      autoSealMinutes: 0,
+      providers: [
+        { id: 'system', writable: true, ready: true },
+        { id: 'file', writable: true, ready: true },
+      ],
+      defaultProvider: 'system',
+    }
+    await renderVaultSection(status)
+    expect(document.body.textContent).not.toContain('The system keychain is not touched')
+  })
+
   // A store that genuinely is not answering is NOT a build decision: it keeps
   // its row, its error dot and its Test, because the person can act on it.
   it('keeps the row of a store that failed for a reason other than exclusion', async () => {
@@ -1980,6 +2034,34 @@ describe('ResetVaultDialog', () => {
   it('says nothing about the keychain when it is answering', async () => {
     await openReset({ preview: { systemKeychainReachable: true } })
     expect(document.querySelector('.ui-vault-reset-warning')).toBeNull()
+  })
+
+  // THE ONE THING A RESET DOES NOT TOUCH (ALX-3350, review of PR #1041). "Every
+  // password nocx has saved" is not true of a value an earlier version wrote
+  // into the login keychain: this build cannot reach it, so the reset deletes
+  // the reference and the value stays. The confirmation says so before the
+  // choice, and it does not dress the boundary up as a failure — the keychain
+  // is not "not answering", it is not used.
+  it('says the system keychain is not touched when the build excludes it', async () => {
+    clearToasts()
+    const m = mockResetClient()
+    render(() => (
+      <>
+        <ResetVaultDialog
+          open={true}
+          onClose={vi.fn()}
+          vaultClient={m.client}
+          keychainOutOfPlay={true}
+        />
+        <ToastHost labels={toastHostLabels()} />
+      </>
+    ))
+    await vi.waitFor(() => expect(m.resetPreview).toHaveBeenCalled())
+    expect(document.body.textContent).toContain('does not use the system keychain')
+    expect(document.body.textContent).toContain('stays in the keychain')
+    // Neither of the two lies: that the store is broken, or that everything is
+    // gone.
+    expect(document.body.textContent).not.toContain('system keychain is not answering')
   })
 
   // The honest half. Claiming everything was deleted while a store still holds

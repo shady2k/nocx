@@ -982,6 +982,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'vault.protection.reset.label': 'Reset the vault',
   'vault.protection.reset.desc':
     'Delete every saved password and key passphrase and start again. Cannot be undone.',
+  'vault.protection.reset.descOutOfPlay':
+    'Delete every saved password and key passphrase and start again. Cannot be undone. The system keychain is not touched.',
   'vault.state.label': 'State',
   'vault.diagnostics': 'Diagnostics',
   'vault.empty.newHere': 'New secrets go here',
@@ -1054,6 +1056,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'vault.autolock.min.60': '60 min',
   'vault.keychain.unanswered':
     'The system keychain is not answering, so secrets stored there cannot be removed. They will remain readable until it is available and you reset again.',
+  'vault.reset.outOfPlay':
+    'This build does not use the system keychain, so it does not touch anything stored there. A password an earlier version of nocx saved in the keychain stays in the keychain.',
 
   'secrets.load.failedHead': 'Could not load secrets:',
   'secrets.add.kindPassword': 'Password',
@@ -1121,6 +1125,10 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'secrets.delete.usersUnresolvedTail': 'use it, but the connection name could not be resolved.',
   'secrets.delete.noUsers':
     'No connection uses this secret. The stored value is destroyed and cannot be recovered.',
+  'secrets.delete.noUsersOutOfPlay':
+    'No connection uses this secret. nocx forgets the record; a value an earlier version saved in the system keychain stays in the keychain, and this build cannot remove it.',
+  'secrets.delete.outOfPlay':
+    'This build does not use the system keychain: the value an earlier version saved there stays in the keychain, and nocx forgets the record.',
   'secrets.delete.irreversible': 'This cannot be undone.',
 
   'keymat.mode.aria': 'Key input mode',

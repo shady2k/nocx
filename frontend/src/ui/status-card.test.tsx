@@ -131,4 +131,34 @@ describe('StatusCard', () => {
     // `border:` shorthand here would drop the colour the tone rules set.
     expect(body).not.toMatch(/(^|[^-])border\s*:/)
   })
+
+  // COMPACT — THE CARD INSIDE A NARROW PANEL (nocx-gqsk9). The step inspector
+  // shows a card under a tab on a 240px panel; the page density spent its air
+  // on a panel a person is scanning.
+  it('is a page-density card by default', () => {
+    subject()
+    expect(document.querySelector('.ui-status-card')!.hasAttribute('data-density')).toBe(false)
+  })
+
+  it('carries the compact density when it is asked for, and keeps its tone', () => {
+    subject({ density: 'compact', tone: 'danger' })
+    const card = document.querySelector('.ui-status-card')!
+    expect(card.getAttribute('data-density')).toBe('compact')
+    expect(card.getAttribute('data-tone')).toBe('danger')
+  })
+
+  it('the compact rule is less air than the base rule, never a different card', () => {
+    const css = readFileSync(
+      resolve(import.meta.dirname ?? '.', '../styles/components/status-card.css'),
+      'utf8',
+    ).replace(/\/\*[\s\S]*?\*\//g, '')
+    const rule = /\.ui-status-card\[data-density='compact'\]\s*\{([^}]*)\}/.exec(css)
+    expect(rule, 'the compact density has no rule of its own').not.toBeNull()
+    expect(rule![1]).toMatch(/padding:\s*var\(--space-2\) var\(--space-3\)/)
+    expect(rule![1]).toMatch(/gap:\s*var\(--space-2\)/)
+    // The frame and the tone's edge stay the component's: a density that
+    // repainted them would be a second card.
+    expect(rule![1]).not.toMatch(/(^|[^-])border\s*:/)
+    expect(rule![1]).not.toMatch(/background\s*:/)
+  })
 })

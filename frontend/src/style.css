@@ -130,6 +130,7 @@
 @import './styles/surfaces/agent-calibration.css';
 @import './styles/surfaces/agent-rules.css';
 @import './styles/surfaces/git.css';
+@import './styles/surfaces/step-inspector.css';
 @import './styles/surfaces/command-block.css';
 @import './styles/surfaces/composer.css';
 @import './styles/surfaces/rail-arranger.css';

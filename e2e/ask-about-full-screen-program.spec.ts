@@ -629,7 +629,8 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     const readCall = answer.locator(':scope > .cmd-children > .cmd-block[data-block-kind="tool"]')
     await expect(readCall).toHaveCount(1)
     await expect(readCall).toHaveAttribute('data-tool', 'session.read')
-    await expect(readCall.locator('.cmd-header-text')).toContainText('session.read')
+    // An action and its target (nocx-gqsk9), not the wire's tool name.
+    await expect(readCall.locator('.cmd-header-text')).toContainText('Read session')
     await expect(page.locator(FREEZE)).toContainText(INITIAL)
     await expect(page.locator(FREEZE)).not.toContainText(DURING)
     await expect(answerBody).not.toContainText(DURING)

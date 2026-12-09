@@ -52,6 +52,13 @@ export interface StatusCardProps {
    * attached.
    */
   band?: boolean
+  /**
+   * `compact` is the card inside a narrow panel, where the page rhythm is
+   * wrong: the step inspector is 240–420px wide and shows a card as one fact
+   * among several, not as the state the surface exists to report. The same
+   * card, less air (nocx-gqsk9).
+   */
+  density?: 'default' | 'compact'
 }
 
 export function StatusCard(props: StatusCardProps) {
@@ -61,6 +68,7 @@ export function StatusCard(props: StatusCardProps) {
       data-tone={props.tone ?? 'neutral'}
       data-prose={props.prose ? '' : undefined}
       data-band={props.band === true ? '' : undefined}
+      data-density={props.density === 'compact' ? 'compact' : undefined}
     >
       {/* The slot is absent, not empty, when there is no icon: an empty flex
           child still takes its gap, and the text would then sit indented from

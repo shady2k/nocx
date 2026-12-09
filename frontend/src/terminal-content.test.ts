@@ -25432,10 +25432,12 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         error: 'submission expired before execution',
       })
 
-      expect(answer.querySelector('.cmd-answer-error')?.textContent).toBe(
+      // The reason is the kit's notice, not a paragraph: it has a heading, a
+      // glyph and its own leading edge (nocx-gqsk9).
+      expect(answer.querySelector('.ui-block-notice__text')?.textContent).toBe(
         'submission expired before execution',
       )
-      expect(answer.querySelector('.cmd-answer-error')?.textContent).not.toContain('terminal')
+      expect(answer.querySelector('.ui-block-notice__text')?.textContent).not.toContain('terminal')
     } finally {
       teardown()
     }

@@ -32,11 +32,14 @@
  *                   announced id and its command, and the OTHER block on
  *                   screen is ABSENT from it. The absent half is the whole
  *                   assertion — without it, "everything is attached" passes.
- *   3  ANNOUNCED  — the tool child names the tool and the arguments it ran on,
- *                   AND the prose the person reads is DERIVED from the tool's
- *                   real return. A fixed string would say the marker because
- *                   the spec typed it into the fixture; a derived one says it
- *                   only if the marker came back through the tool.
+ *   3  ANNOUNCED  — the tool child says WHAT was read in words a person can
+ *                   use: the action and the session (the pane's own name).
+ *                   The wire's item id is not a name and is asserted ABSENT
+ *                   (nocx-gqsk9), so "which item" is carried by the RESULT —
+ *                   the prose the person reads is DERIVED from the tool's real
+ *                   return. A fixed string would say the marker because the
+ *                   spec typed it into the fixture; a derived one says it only
+ *                   if that block's content came back through the tool.
  *   4  STOPPED BY — the real gesture: the turn's own ⋮ → Stop. Never a client
  *      THE PERSON   call. And the held model response is asserted STILL OPEN
  *                   afterwards, so the turn terminalized because the person
@@ -395,13 +398,30 @@ test.describe('one person, one run, the whole assistant sentence (nocx-hp8p2.2)'
       toolChild,
       'PROMISE 3 (a tool is announced and run): the announcement does not name session.read',
     ).toHaveAttribute('data-tool', 'session.read')
-    // The ARGUMENTS are what tell two calls of one session-scoped tool apart
-    // (ADR-0040), so the announcement has to say which item was read — and the
-    // id it says must be the one the ask announced.
+    // WHAT IT READ, IN WORDS A PERSON CAN USE (nocx-gqsk9). The announcement
+    // used to echo the wire's item id — `id=att-…` — which the new rule
+    // forbids printing: an attachment handle is not a name, and reading it back
+    // tells a person nothing. Identity is carried by what is ON SCREEN now: the
+    // action, and the SESSION it acted on, whose name is the pane's own (one
+    // derivation, shared with the tab strip); a read of a RANGE says
+    // `lines 0–24`, which agent-turn.spec.ts asserts on the call that asks for
+    // one.
+    const announcement = toolChild.locator('.cmd-header-text')
     await expect(
-      toolChild.locator('.cmd-header-text'),
-      'PROMISE 3 (a tool is announced and run): the announcement does not say WHICH item it read',
-    ).toContainText(`id=${announcedId}`)
+      announcement,
+      'PROMISE 3 (a tool is announced and run): the announcement does not read as an action on a session',
+    ).toContainText('Read session')
+    await expect(
+      announcement,
+      'PROMISE 3 (a tool is announced and run): the announcement does not say WHICH session it read',
+    ).toContainText(await page.locator(TITLE).first().innerText())
+    // And the handle the spec knows it read must stay on the wire (nocx-gqsk9).
+    // The "which item" half is the prose below: it says the marked block's
+    // marker only if THAT block's content came back through the tool.
+    await expect(
+      announcement,
+      'PROMISE 3 (a tool is announced and run): the announcement prints the internal item id',
+    ).not.toContainText(announcedId)
 
     // Then that it RAN, proved by the prose the person reads: round 2's text is
     // derived from the session.read RESULT and says the marker only if the

@@ -792,9 +792,18 @@ export function mountSidebar(
   const showInspection = (next: StepInspection | null): void => {
     const source = next ?? untrack(inspection)
     const change = (): void => {
-      untrack(inspection)?.trigger.setAttribute('aria-expanded', 'false')
+      // THE ROW THE PANEL IS SHOWING SAYS SO (nocx-gqsk9). `aria-expanded` is
+      // the trigger's own state for assistive technology; the row carries a
+      // typed attribute because the tint is a visual link between the row a
+      // person clicked and the panel that appeared, and CSS cannot read ARIA
+      // belonging to a child of a different element reliably. Both are cleared
+      // together, so the two can never disagree.
+      const previous = untrack(inspection)
+      previous?.trigger.setAttribute('aria-expanded', 'false')
+      previous?.owner.removeAttribute('data-step-selected')
       setInspection(next)
       next?.trigger.setAttribute('aria-expanded', 'true')
+      next?.owner.setAttribute('data-step-selected', 'true')
       updateInspectorLayout()
     }
     if (source?.trigger.isConnected && source.holdReaderPlace) source.holdReaderPlace(change)
@@ -818,7 +827,14 @@ export function mountSidebar(
     }
   }
   const inspectStep = (step: StepInspection): void => {
-    if (inspection()?.trigger === step.trigger) return
+    // A SECOND CLICK CLOSES WHAT THE FIRST OPENED (nocx-gqsk9). The row is a
+    // toggle, not a one-way door: a person who opened a step to glance at it
+    // used to have to find the panel's × or press Escape, both of which are
+    // further from the row they were reading.
+    if (inspection()?.trigger === step.trigger) {
+      closeInspection()
+      return
+    }
     showInspection(step)
   }
 

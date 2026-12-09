@@ -151,6 +151,20 @@ html {
      the kit's md step, so the input row reads as one line. */
   --terminal-composer-control-size: var(--control-height-md);
 
+  /* ── The agent turn's step column (ALX-3356 / nocx-gqsk9) ────────────────
+     A turn is read as one column of steps. The badge is a FIXED column, so
+     `THINKING`, `TOOL` and `CMD` start their sentences at the same offset
+     and the row reads as a table rather than as three shapes; 5.25rem
+     (84px at the 14px base) holds the longest label in either language
+     without the column moving when one of them is wider.
+
+     The measure is the row's, not the pane's: a 1440px window gave the
+     status and the duration a thousand pixels of air between them and the
+     call they describe. 56rem (~784px) keeps the whole row in one reading
+     span, and a narrow pane takes 100% of what it has. */
+  --step-badge-width: 5.25rem;
+  --step-row-max-width: 56rem;
+
   /* Space the tab bar must leave clear on its leading edge for window controls
      the host draws over it. Zero everywhere by default — only macOS puts its
      traffic lights inside the content area, and reserving the notch on Linux

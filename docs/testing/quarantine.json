@@ -116,6 +116,10 @@
     {
       "test": "go:TestChannelCloseEndsForegroundJobWithoutClosingConnection",
       "bead": "nocx-yhkt0"
+    },
+    {
+      "test": "e2e:e2e/restore-uncertain-adoption.spec.ts › a restore whose live inventory cannot be read (nocx-3an1s.1.5) › a session the backend proves absent still gets a fresh shell",
+      "bead": "nocx-g3dzk"
     }
   ]
 }

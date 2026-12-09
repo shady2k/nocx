@@ -70,6 +70,12 @@ export interface ButtonProps {
   /** The chip variant's semantic colour — `accent` (the default) or
    *  `danger`. Ignored by every other variant, whose colour is its own. */
   tone?: ButtonTone
+  /** The chip's second clause after its fact — `thinking`, `error` — rendered
+   *  after the kit's ` · ` separator in `.ui-button__suffix`. The suffix is the
+   *  part that YIELDS when the row is narrow (button.css), so the fact and the
+   *  control stay and only the word goes; a clause the person must keep (a
+   *  count) belongs in the children, which never yield. */
+  suffix?: string
   /**
    * Selected, for a button that represents a current choice — a navigation row, a
    * segmented control. Rendered as `aria-selected`, so the state is in the
@@ -145,6 +151,7 @@ export function Button(props: ButtonAttrs) {
     'variant',
     'size',
     'tone',
+    'suffix',
     'selected',
     'tabIndex',
     'truncate',
@@ -171,7 +178,17 @@ export function Button(props: ButtonAttrs) {
       onClick={(e: MouseEvent) => local.onClick(e)}
       {...rest}
     >
-      <Show when={local.secondary !== undefined} fallback={local.children}>
+      <Show
+        when={local.secondary !== undefined}
+        fallback={
+          <Show when={local.suffix ? local.suffix : undefined} fallback={local.children}>
+            <span class="ui-button__label">
+              {local.children}
+              <span class="ui-button__suffix">{` · ${local.suffix}`}</span>
+            </span>
+          </Show>
+        }
+      >
         <span class="ui-button__label">{local.children}</span>{' '}
         <span class="ui-button__secondary">{local.secondary}</span>
       </Show>

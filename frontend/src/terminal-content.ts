@@ -1462,9 +1462,15 @@ export class TerminalContent extends BasePaneContent {
    *  first in the running command header's right group, where the person is
    *  already looking at the command it belongs to (ALX-3374 / nocx-ti30g). */
   private _summonChip: HTMLElement | null = null
+  /** The chip's one Button, created once and REPAINTED in place. Replacing
+   *  the node on every state change is what threw away its keyboard focus:
+   *  a person who had tabbed onto `Chat · thinking` lost their place the
+   *  moment the background answer finished, and the next Enter went nowhere
+   *  (review of PR #1056). */
+  private _summonChipButton: HTMLButtonElement | null = null
   /** The chip's last painted state, so a repeat of the same fact does not
-   *  rebuild the control under a pointer resting on it. A change of state does
-   *  rebuild it: the icon and the tone are part of what changed. */
+   *  repaint the control under a pointer resting on it. A change of state does
+   *  repaint it: the icon, the tone and the label are part of what changed. */
   private _summonChipState: string | null = null
   private scrollback: ScrollbackController | null = null
   /** The pane context strip, above `.scrollback-layout` (decision §1 item
@@ -10953,40 +10959,74 @@ export class TerminalContent extends BasePaneContent {
       this._summonedAnswers[this._summonedAnswers.length - 1]?.el.dataset.outcome === 'failure'
     const state = thinking ? 'thinking' : failed ? 'error' : `count:${this._summonedAnswers.length}`
     if (this._summonChip !== null && this._summonChipState === state) return
-    const label = thinking
-      ? t('terminal.assistant.hiddenChatThinking', 'Chat · thinking')
-      : failed
-        ? t('terminal.assistant.hiddenChatError', 'Chat · error')
+    // The FACT is the label and never yields; the state WORD is the suffix and
+    // yields when the row is narrow (button.css), which is the spec's 390px
+    // column: `[Spinner] Chat`, and `Chat · 2` keeps its count because a count
+    // is the fact. Composing the two here — rather than one finished string —
+    // keeps the whole sentence as the visible and accessible name at every
+    // width it is shown at, so `aria-label` has nothing to overwrite: the
+    // hint below is a DESCRIPTION (`title`), not a second name.
+    const fact =
+      thinking || failed
+        ? t('terminal.assistant.hiddenChatFact', 'Chat')
         : tPlural('terminal.assistant.hiddenChat', this._summonedAnswers.length, 'Chat · {count}')
+    const suffix = thinking
+      ? t('terminal.assistant.hiddenChatThinkingSuffix', 'thinking')
+      : failed
+        ? t('terminal.assistant.hiddenChatErrorSuffix', 'error')
+        : ''
     const title = failed
       ? t('terminal.assistant.hiddenChatErrorTitle', 'Assistant error — open chat (⌘/Ctrl+Enter)')
       : t(
           'terminal.assistant.hiddenChatTitle',
           'Open the assistant chat for this command (⌘/Ctrl+Enter)',
         )
-    const control = createButton({
-      label,
-      variant: 'chip',
-      size: 'sm',
-      tone: failed ? 'danger' : 'accent',
-      title,
-      ariaLabel: title,
-      onClick: () => this.revealSummonedChat(),
-    })
-    // The button belongs to the header's control navigation (Alt+F10) and to
-    // the click-target guard that keeps a control's press out of the block's
-    // selection; both are the same shared attribute.
-    control.setAttribute('data-block-control', 'summon-chat')
-    if (thinking) control.prepend(createSpinner({ label, size: 'sm' }))
-    else if (failed) control.prepend(iconElement(AlertTriangleIcon))
+    const control = this._summonChipButton ?? this._createSummonChipButton()
+    control.dataset.tone = failed ? 'danger' : 'accent'
+    control.title = title
+    const label = document.createElement('span')
+    label.className = 'ui-button__label'
+    label.textContent = fact
+    if (suffix !== '') {
+      const tail = document.createElement('span')
+      tail.className = 'ui-button__suffix'
+      tail.textContent = ` · ${suffix}`
+      label.append(tail)
+    }
+    // The leading glyph is the state's too, and it is rebuilt WITH the label:
+    // the button is the node that must survive, not its contents.
+    const lead = thinking
+      ? createSpinner({ label: `${fact} · ${suffix}`, size: 'sm' })
+      : failed
+        ? iconElement(AlertTriangleIcon)
+        : null
+    control.replaceChildren(...(lead === null ? [label] : [lead, label]))
     if (this._summonChip === null) {
       const host = document.createElement('div')
       host.className = 'nocx-summon-chip'
       header.insertBefore(host, header.firstChild)
+      host.append(control)
       this._summonChip = host
     }
-    this._summonChip.replaceChildren(control)
     this._summonChipState = state
+  }
+
+  /** The chip's Button, created once: `[data-block-control]` puts it in the
+   *  header's Alt+F10 navigation, and keeping the element — never a fresh one
+   *  per state — is what lets that focus survive the answer it reports on. */
+  private _createSummonChipButton(): HTMLButtonElement {
+    const control = createButton({
+      label: '',
+      variant: 'chip',
+      size: 'sm',
+      onClick: () => this.revealSummonedChat(),
+    })
+    // The click-target guard that keeps a control's press out of the block's
+    // selection and the header's control navigation are the same shared
+    // attribute.
+    control.setAttribute('data-block-control', 'summon-chat')
+    this._summonChipButton = control
+    return control
   }
 
   /** The running command's right-hand control group, wherever the controller
@@ -11006,6 +11046,7 @@ export class TerminalContent extends BasePaneContent {
   private _clearSummonChip(): void {
     this._summonChip?.remove()
     this._summonChip = null
+    this._summonChipButton = null
     this._summonChipState = null
   }
 

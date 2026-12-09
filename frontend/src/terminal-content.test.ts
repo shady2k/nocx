@@ -24549,6 +24549,13 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(chip().getAttribute('data-variant')).toBe('chip')
       expect(chip().getAttribute('data-tone')).toBe('accent')
       expect(chip().textContent).toBe('Chat · thinking')
+      // The state word is the chip's SUFFIX — the part that yields when the
+      // row is narrow — and the visible text IS the accessible name. The
+      // tooltip says what the control is for; it does not replace the name
+      // with itself, which used to leave `thinking` and the count unspoken.
+      expect(chip().querySelector('.ui-button__suffix')?.textContent).toBe(' · thinking')
+      expect(chip().getAttribute('aria-label')).toBeNull()
+      expect(chip().title).toContain('Open the assistant chat')
 
       state!({
         runId: 1,
@@ -24562,9 +24569,63 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       await vi.waitFor(() => expect(chip().textContent).toBe('Chat · error'))
       expect(chip().getAttribute('data-tone')).toBe('danger')
       expect(chip().title).toContain('error')
+      expect(chip().querySelector('.ui-button__suffix')?.textContent).toBe(' · error')
 
       // The gesture the chip exists for: it reopens the same drawer.
       chip().click()
+      await vi.waitFor(() => expect(editorOf(content).isVisible).toBe(true))
+      expect(pane.querySelector('.nocx-summon-stack')?.getAttribute('data-concealed')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('keeps the keyboard on the chip when the background answer finishes (ALX-3374)', async () => {
+    const client = makeClient()
+    client.dispatcher.call.mockImplementation((method: string) => {
+      if (method === 'agent.ask') {
+        return Promise.resolve({ runId: 1, entryId: 'entry-1', model: 'test-model' })
+      }
+      return Promise.resolve({
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
+      })
+    })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+      const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
+      await submitQuestion(content, client, 'what changed?')
+      const state = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runState',
+      )?.[1] as ((params: unknown) => void) | undefined
+      closeWithEscape(content)
+
+      // The person reaches the chip from the header's controls (Alt+F10 puts
+      // the keyboard on Interrupt; Tab lands here) while the answer is still
+      // being written in the background.
+      const chip = pane.querySelector<HTMLButtonElement>('.nocx-summon-chip .ui-button')!
+      expect(chip.textContent).toBe('Chat · thinking')
+      chip.focus()
+      expect(document.activeElement).toBe(chip)
+
+      state!({ runId: 1, entryId: 'entry-1', state: 'completed', droppedDeltas: 0 })
+
+      // The label follows the answer to its count, and the control the
+      // keyboard is on is the SAME control: a fresh node per state would have
+      // dropped the focus with the old one, and the next Enter would go to
+      // the terminal instead of the chat the person was about to open.
+      await vi.waitFor(() => expect(chip.textContent).toBe('Chat · 1'))
+      expect(pane.querySelector('.nocx-summon-chip .ui-button')).toBe(chip)
+      expect(document.activeElement).toBe(chip)
+      expect(chip.querySelector('.ui-button__suffix')).toBeNull()
+
+      chip.click()
       await vi.waitFor(() => expect(editorOf(content).isVisible).toBe(true))
       expect(pane.querySelector('.nocx-summon-stack')?.getAttribute('data-concealed')).toBeNull()
     } finally {

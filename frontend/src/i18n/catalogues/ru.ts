@@ -356,9 +356,10 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'terminal.assistant.nativeInput':
     'Включён собственный ввод — включите редактор команд, чтобы спросить ассистента.',
   'terminal.assistant.hiddenChat': 'Чат · {count}',
-  'terminal.assistant.hiddenChatThinking': 'Чат · думает',
+  'terminal.assistant.hiddenChatFact': 'Чат',
+  'terminal.assistant.hiddenChatThinkingSuffix': 'думает',
   'terminal.assistant.hiddenChatTitle': 'Открыть чат ассистента по этой команде (Cmd/Ctrl+Enter)',
-  'terminal.assistant.hiddenChatError': 'Чат · ошибка',
+  'terminal.assistant.hiddenChatErrorSuffix': 'ошибка',
   'terminal.assistant.hiddenChatErrorTitle': 'Ошибка ассистента — открыть чат (Cmd/Ctrl+Enter)',
   'terminal.secrets.savedPartial':
     '{name} сохранён, но перезапись истории ещё не выполнена — повторите, чтобы завершить.',

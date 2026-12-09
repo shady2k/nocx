@@ -2599,9 +2599,10 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'terminal.assistant.nativeInput':
     'Native input is active — enable command editor to ask the assistant.',
   'terminal.assistant.hiddenChat': 'Chat · {count}',
-  'terminal.assistant.hiddenChatThinking': 'Chat · thinking',
+  'terminal.assistant.hiddenChatFact': 'Chat',
+  'terminal.assistant.hiddenChatThinkingSuffix': 'thinking',
   'terminal.assistant.hiddenChatTitle': 'Open the assistant chat for this command (Cmd/Ctrl+Enter)',
-  'terminal.assistant.hiddenChatError': 'Chat · error',
+  'terminal.assistant.hiddenChatErrorSuffix': 'error',
   'terminal.assistant.hiddenChatErrorTitle': 'Assistant error — open chat (Cmd/Ctrl+Enter)',
   'terminal.secrets.savedPartial':
     '{name} saved, but the history rewrite is still owed — retry to finish it.',

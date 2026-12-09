@@ -1,17 +1,8 @@
 package app
 
-// The bridge the panel's child talks to: two fixed `systemctl list-units`
-// commands, executed on the connection the tab's session already holds.
-//
-// THE BRIDGE DECIDES NOTHING. Which command runs is fixed by
-// internal/serverpanel (its two `BridgeCommand` values); this adapter only
-// carries that argv out through the far helper and brings back the exit status
-// and the text. A command line, a credential, a host selector or an elevation
-// never crosses the socket, because none of them is representable here
-// (ADR-727g63tr, ADR-5pfm5ste).
-
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,92 +19,94 @@ import (
 	"github.com/shady2k/nocx/internal/update"
 )
 
-// panelBridgeFactory answers with a bridge for ONE helper connection. The
-// launcher asks for it at bootstrap, when the window has told us which session
-// the panel belongs to.
+// panelBridgeFactory takes the helper connection at bootstrap, before its
+// document URL can escape. Neither a local reconnect nor an SSH refresh may
+// give a previously issued frame authority over its replacement.
 type panelBridgeFactory struct {
-	far *farhelper.Registry
-	// local reaches THIS machine's helper. A local session's listing is the local
-	// helper's job, and its id (discovery.LocalTargetID) is a discovery id the
-	// far-helper registry has never heard of — handing it over would make every
-	// local panel say `helper required` on a machine whose helper is running.
-	local func(context.Context) (*helperclient.Client, error)
+	far   func(context.Context, string) (panelBridge, error)
+	local func(context.Context) (panelHelperClient, error)
 }
 
-// For is the factory the launcher calls: one child, one connection.
-func (f panelBridgeFactory) For(connectionID string) serverpanel.Bridge {
+type panelHelperClient interface {
+	Call(context.Context, string, string, any, any) error
+	Done() <-chan struct{}
+}
+
+func (f panelBridgeFactory) For(ctx context.Context, connectionID string) serverpanel.Bridge {
 	if connectionID == discovery.LocalTargetID {
-		return &localPanelBridge{open: f.local}
+		if f.local == nil {
+			return nil
+		}
+		client, err := f.local(ctx)
+		if err != nil || client == nil {
+			return nil
+		}
+		return panelBridge{client: client, lifetime: context.Background()}
 	}
-	return &panelBridge{far: f.far, connectionID: connectionID}
-}
-
-// localPanelBridge runs the two fixed commands on this machine's helper, over
-// the same client the rest of the coordinator uses.
-type localPanelBridge struct {
-	open func(context.Context) (*helperclient.Client, error)
-}
-
-func (b *localPanelBridge) Run(ctx context.Context, cmd serverpanel.BridgeCommand) (serverpanel.BridgeAnswer, error) {
-	format, known := cmd.Format()
-	if !known || b.open == nil {
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
+	if f.far == nil {
+		return nil
 	}
-	client, err := b.open(ctx)
-	if err != nil || client == nil {
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
+	bridge, err := f.far(ctx, connectionID)
+	if err != nil || bridge.client == nil || bridge.disconnected() {
+		return nil
 	}
-	var res proto.ServicesListResult
-	if err := client.Call(ctx, proto.ServiceServices, proto.OpServicesList,
-		proto.ServicesListParams{Format: string(format)}, &res); err != nil {
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
-	}
-	return bridgeAnswer(res)
+	return bridge
 }
 
 type panelBridge struct {
-	far          *farhelper.Registry
-	connectionID string
+	client   panelHelperClient
+	lifetime context.Context
 }
 
-// Run executes the one command the child asked for, on the session's own
-// connection. Every failure — no axis, no lease, a lost connection, an answer
-// this host cannot give — is `unavailable`, which the child turns into its own
-// reason rather than an empty list.
-func (b *panelBridge) Run(ctx context.Context, cmd serverpanel.BridgeCommand) (serverpanel.BridgeAnswer, error) {
-	format, known := cmd.Format()
-	if !known {
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
-	}
-	if b.far == nil {
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
-	}
-	if axis, ok := b.far.Axis(b.connectionID); !ok || axis.State != farhelper.StateServing {
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
-	}
-	lease, err := b.far.Acquire(ctx, b.connectionID)
-	if err != nil {
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
-	}
-	var res proto.ServicesListResult
-	if err := lease.Client().Call(ctx, proto.ServiceServices, proto.OpServicesList,
-		proto.ServicesListParams{Format: string(format)}, &res); err != nil {
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
-	}
-	return bridgeAnswer(res)
-}
-
-// bridgeAnswer is the ONE translation from the helper's listing state to what
-// the child's socket says. `unavailable` is this connection being unable to
-// answer; `ok` with the command's own exit status — including 127, the host that
-// has no systemctl — is an answer the child draws (ADR-5pfm5ste §5).
-func bridgeAnswer(res proto.ServicesListResult) (serverpanel.BridgeAnswer, error) {
-	switch res.State {
-	case proto.ServicesStateAvailable:
-		return serverpanel.BridgeAnswer{Exit: res.Exit, Stdout: res.Stdout}, nil
+func (b panelBridge) disconnected() bool {
+	select {
+	case <-b.client.Done():
+		return true
 	default:
-		return serverpanel.BridgeAnswer{Unavailable: true}, nil
+		return b.lifetime.Err() != nil
 	}
+}
+
+func (b panelBridge) ListUnits(ctx context.Context, format serverpanel.ListFormat) serverpanel.BridgeAnswer {
+	if b.disconnected() {
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
+	}
+	callCtx, cancel := leaseContext(ctx, b.lifetime)
+	defer cancel()
+	answer := systemdListUnits(callCtx, b.client, format)
+	if b.disconnected() {
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
+	}
+	return answer
+}
+
+func systemdListUnits(ctx context.Context, client panelHelperClient, format serverpanel.ListFormat) serverpanel.BridgeAnswer {
+	var res proto.ProbeExecResult
+	err := client.Call(ctx, proto.ServiceSystemd, proto.OpSystemdListUnits,
+		proto.SystemdListUnitsParams{Format: string(format)}, &res)
+	if err != nil {
+		return serverpanel.BridgeAnswer{Failure: systemdFailure(err)}
+	}
+	if res.Truncated {
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureTruncated}
+	}
+	return serverpanel.BridgeAnswer{Exit: res.ExitStatus, Stdout: string(res.Stdout), Stderr: string(res.Stderr)}
+}
+
+func systemdFailure(err error) serverpanel.Failure {
+	if errors.Is(err, helperclient.ErrLost) {
+		return serverpanel.FailureDisconnected
+	}
+	var refusal *helperclient.RefusalError
+	if errors.As(err, &refusal) {
+		switch refusal.Code {
+		case proto.ErrCodeExecProhibited:
+			return serverpanel.FailureDenied
+		case proto.ErrCodeUnknownService, proto.ErrCodeUnknownOp:
+			return serverpanel.FailureUnsupported
+		}
+	}
+	return serverpanel.FailureFailed
 }
 
 // panelConfig is the launcher's configuration for this build: where davish is,
@@ -125,10 +118,22 @@ func bridgeAnswer(res proto.ServicesListResult) (serverpanel.BridgeAnswer, error
 // after a download finished, and would keep launching a copy that was
 // tampered with afterwards.
 func panelConfig(far *farhelper.Registry, local *localHelperOpener) serverpanel.Config {
-	factory := panelBridgeFactory{far: far}
+	var factory panelBridgeFactory
+	if far != nil {
+		factory.far = func(ctx context.Context, id string) (panelBridge, error) {
+			lease, err := far.Acquire(ctx, id)
+			if err != nil {
+				return panelBridge{}, err
+			}
+			return panelBridge{client: lease.Client(), lifetime: lease.Ctx}, nil
+		}
+	}
 	if local != nil {
-		factory.local = func(ctx context.Context) (*helperclient.Client, error) {
+		factory.local = func(ctx context.Context) (panelHelperClient, error) {
 			client, _, err := local.connect(ctx)
+			if client == nil {
+				return nil, err
+			}
 			return client, err
 		}
 	}

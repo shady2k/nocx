@@ -2116,10 +2116,15 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
     'The connection has not reported its host yet — the panel opens for it as soon as it does.',
   'rail.server.saveFailed': 'Could not save the rail arrangement — it will not survive a restart',
   'serverPanel.terminal': 'Terminal',
+  'serverPanel.incompatible': 'Incompatible davish version',
+  'serverPanel.incompatibleHint':
+    '{module} needs a davish build compatible with this version of nocx.',
   'serverPanel.toolMissing': '{module} cannot read this host',
   'serverPanel.toolMissingHint':
     'This host has no service manager the panel can read, so there is nothing to show yet.',
   'serverPanel.openFailed': 'Could not open the panel',
+  'serverPanel.closeFailed': 'Could not confirm that the panel frame closed',
+  'serverPanel.retryClose': 'Retry closing',
   'serverPanel.opening': 'Opening {module}…',
   'serverPanel.unavailableHint':
     'Nothing is broken in this tab — the panel needs its helper on the host before it can open.',

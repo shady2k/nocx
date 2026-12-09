@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"unicode/utf8"
 
 	"github.com/shady2k/nocx/internal/discovery"
 	"github.com/shady2k/nocx/internal/operation/catalog"
@@ -274,9 +275,22 @@ func (h serverPanelHandlers) handleBootstrap(ctx context.Context, w *wsConn, req
 	_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInfo{URL: url, Sandbox: serverpanel.Sandbox, Reason: reason}))
 }
 
-// serverPanelSpecs declares the method. Its own group of one, like app.about:
-// no store, no gate, no operation queue — a nonce is drawn in-process and the
-// answer is a string.
+type serverPanelCloseParams struct {
+	URL string `json:"url"`
+}
+
+func validateServerPanelCloseParams(raw json.RawMessage) string {
+	var p serverPanelCloseParams
+	if why := decodeParamsStrict(raw, &p); why != "" {
+		return why
+	}
+	if p.URL == "" || utf8.RuneCountInString(p.URL) > 128 {
+		return "invalid params: expected the bootstrap URL"
+	}
+	return ""
+}
+
+// serverPanelSpecs declares the two ends of a window's frame lifetime.
 func (s *WSServer) serverPanelSpecs() []methodSpec {
 	return []methodSpec{
 		// The window's connection is part of the request, like `ports.*`: the pane
@@ -285,6 +299,20 @@ func (s *WSServer) serverPanelSpecs() []methodSpec {
 		reg(s.work, catalog.OpServerpanelBootstrap, params(validateServerPanelBootstrapParams), func(w *wsConn, _ *connState, r Responder) handlerFunc {
 			h := serverPanelHandlers{source: s.serverPanelSource, machine: s, r: r}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleBootstrap(ctx, w, req) }
+		}),
+		reg(s.work, catalog.OpServerpanelClose, params(validateServerPanelCloseParams), func(w *wsConn, _ *connState, r Responder) handlerFunc {
+			return func(_ context.Context, req jsonrpcRequest) {
+				var p serverPanelCloseParams
+				if err := json.Unmarshal(req.Params, &p); err != nil {
+					return
+				}
+				if closer, ok := s.serverPanelSource.(interface{ CloseFrame(uint64, string) }); ok {
+					closer.CloseFrame(w.id, p.URL)
+				}
+				if len(req.ID) > 0 {
+					_ = r.TryResult(req.ID, mustMarshal(struct{}{}))
+				}
+			}
 		}),
 		// The install takes everything the method above refuses to frame: no
 		// session, no host, no helper. It is a request about THIS machine's

@@ -534,7 +534,8 @@ import "strconv"
 // UNPARSED text, which is what the panel's child consumes: it parses, filters
 // and sorts itself, so a parsed list on the wire was a shape the child would
 // have had to trust and could not.
-const Version = "46"
+// Version 47 replaces services.list with the named systemd operation.
+const Version = "47"
 
 // FirstLegacyUpdateVersion is v0.8.1’s protocol, the oldest supported by upgrade cleanup.
 const FirstLegacyUpdateVersion = 25

@@ -24,6 +24,8 @@ const (
 	// ReasonDavishNotInstalled: this machine has no runnable davish, so there is
 	// no document to frame and no bridge to answer it.
 	ReasonDavishNotInstalled = "davish not installed"
+	// ReasonDavishIncompatible: the child offered a different panel protocol.
+	ReasonDavishIncompatible = "davish incompatible"
 	// ReasonHelperRequired: no helper is reachable on the session's connection,
 	// so the bridge has no way to read the host it is asked about.
 	ReasonHelperRequired = "helper required"
@@ -107,6 +109,13 @@ func (s *Source) UnavailableReason() string {
 		return reason
 	}
 	return ""
+}
+
+// CloseFrame ends a single frame the window has disposed.
+func (s *Source) CloseFrame(owner uint64, url string) {
+	if s.launcher != nil {
+		s.launcher.CloseFrame(owner, url)
+	}
 }
 
 // CloseSession ends the frames of one session; CloseOwner ends the frames one

@@ -112,6 +112,7 @@ export class ServerPanelContent extends SolidPaneContent {
       // draw — the component really is missing — and the answer says why the
       // download cannot happen (ALX-3202/ALX-3227).
       Promise.resolve({ status: 'refused', reason: 'no delivery channel' }),
+    private readonly closeFrame?: (url: string) => void,
   ) {
     super()
   }
@@ -134,7 +135,16 @@ export class ServerPanelContent extends SolidPaneContent {
 
   renderContent(root: HTMLElement): () => void {
     return render(() => {
-      const [result, { refetch }] = createResource(() => this.bootstrap().catch(() => null))
+      let disposed = false
+      let frameURL: string | undefined
+      const [result, { refetch }] = createResource(async () => {
+        const frame = await this.bootstrap().catch(() => null)
+        if (frame?.url) {
+          if (disposed) this.closeFrame?.(frame.url)
+          else frameURL = frame.url
+        }
+        return frame
+      })
       const [installState, setInstallState] = createSignal<InstallState>({ kind: 'offer' })
       const title = () => serverModuleById(this.moduleId)?.title() ?? this.moduleId
 
@@ -191,6 +201,8 @@ export class ServerPanelContent extends SolidPaneContent {
        *  asked to keep. `renderContent` returns the disposer of the Solid
        *  root, so `onCleanup` is where the tab's own teardown is heard. */
       onCleanup(() => {
+        disposed = true
+        if (frameURL) this.closeFrame?.(frameURL)
         attempt?.abort()
         attempt = undefined
       })
@@ -223,7 +235,7 @@ export class ServerPanelContent extends SolidPaneContent {
         }
       }
 
-      // Three refusal shapes and one failure shape, each with its own
+      // Each refusal and the failure shape, each with its own
       // sentence: the wire's reason when it gave one, the generic sentence
       // when the bootstrap itself failed, and a frame when it did not.
       //
@@ -250,13 +262,38 @@ export class ServerPanelContent extends SolidPaneContent {
         return reason() ?? 'error'
       }
       const opening = () => t('serverPanel.opening', 'Opening {module}…', { module: title() })
-      const toolMissingTitle = () =>
-        t('serverPanel.toolMissing', '{module} cannot read this host', { module: title() })
-      const toolMissingBody = () =>
-        t(
-          'serverPanel.toolMissingHint',
-          'This host has no service manager the panel can read, so there is nothing to show yet.',
-        )
+      const refusalText = () => {
+        switch (reason()) {
+          case 'davish incompatible':
+            return {
+              title: t('serverPanel.incompatible', 'Incompatible davish version'),
+              description: t(
+                'serverPanel.incompatibleHint',
+                '{module} needs a davish build compatible with this version of nocx.',
+                { module: title() },
+              ),
+            }
+          case 'tool missing':
+            return {
+              title: t('serverPanel.toolMissing', '{module} cannot read this host', {
+                module: title(),
+              }),
+              description: t(
+                'serverPanel.toolMissingHint',
+                'This host has no service manager the panel can read, so there is nothing to show yet.',
+              ),
+            }
+          default:
+            if (failed()) return { title: t('serverPanel.openFailed', 'Could not open the panel') }
+            return {
+              title: t('helper.connection', 'The nocx helper is unavailable for this connection.'),
+              description: t(
+                'serverPanel.unavailableHint',
+                'Nothing is broken in this tab — the panel needs its helper on the host before it can open.',
+              ),
+            }
+        }
+      }
       // ONE NODE, ONE OWNER. Solid's JSX builds a real DOM node, so a `<Button>`
       // created here and handed to two slots is a button that MOVES: whatever
       // slot inserts it last takes it out of the other, silently. The Page's
@@ -335,24 +372,7 @@ export class ServerPanelContent extends SolidPaneContent {
       )
 
       const unavailable = () => (
-        <StatusCard
-          tone={failed() ? 'danger' : 'warning'}
-          title={
-            failed()
-              ? t('serverPanel.openFailed', 'Could not open the panel')
-              : reason() === 'tool missing'
-                ? toolMissingTitle()
-                : t('helper.connection', 'The nocx helper is unavailable for this connection.')
-          }
-          description={
-            reason() === 'tool missing'
-              ? toolMissingBody()
-              : t(
-                  'serverPanel.unavailableHint',
-                  'Nothing is broken in this tab — the panel needs its helper on the host before it can open.',
-                )
-          }
-        />
+        <StatusCard tone={failed() ? 'danger' : 'warning'} {...refusalText()} />
       )
 
       return (

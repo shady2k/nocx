@@ -10,7 +10,7 @@
  */
 
 /**
- * The serverpanel.bootstrap JSON-RPC result is what the renderer frames the server panel from (ALX-3108). The page is served by a loopback origin of its own, under the policy the isolation spike measured (spike/iframe-isolation/RESULTS.md): `frame-ancestors wails://localhost`, `no-store`, and a sandbox token list that keeps the page's own storage and script while refusing it the parent. A URL is good for exactly ONE page load; a reload asks for a new bootstrap. Exactly one of `url` and `reason` is present: `reason` and no `url` when the panel cannot show anything — an empty panel reads as "there are no services", which is a different and wrong answer.
+ * The serverpanel.bootstrap JSON-RPC result is what the renderer frames the server panel from (ALX-3108). The page is served by a loopback origin of its own, under the policy the isolation spike measured (spike/iframe-isolation/RESULTS.md): `frame-ancestors wails://localhost`, `no-store`, and a sandbox token list that keeps the page's own storage and script while refusing it the parent. The launcher returns a URL only after the davish-panel-v3 handshake. A URL is good for exactly ONE page load; a reload asks for a new bootstrap. Exactly one of `url` and `reason` is present: `reason` and no `url` when the panel cannot show anything — an empty panel reads as "there are no services", which is a different and wrong answer.
  */
 export type ServerpanelBootstrap = {
   /**
@@ -22,10 +22,14 @@ export type ServerpanelBootstrap = {
    */
   sandbox: string
   /**
-   * Why the panel has nothing to show, as one of the reasons the panel package declares ("helper required", "tool missing"). `davish not installed` means this machine has no launchable component and the panel may offer the download; `davish failed verification` means one is installed and its bytes no longer match the signed manifest, so the answer is a fresh download rather than an install. Present exactly when `url` is absent.
+   * Why the panel has nothing to show, as one of the reasons the panel package declares ("helper required", "tool missing"). `davish not installed` means this machine has no launchable component and the panel may offer the download; `davish failed verification` means one is installed and its bytes no longer match the signed manifest, so the answer is a fresh download rather than an install. `davish incompatible` means the executable spoke a different bridge protocol, so its URL is withheld. Present exactly when `url` is absent.
    */
   reason?:
-    'davish not installed' | 'davish failed verification' | 'helper required' | 'tool missing'
+    | 'davish not installed'
+    | 'davish failed verification'
+    | 'davish incompatible'
+    | 'helper required'
+    | 'tool missing'
 } & {
   [k: string]: unknown
 }

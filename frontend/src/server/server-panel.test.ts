@@ -79,6 +79,7 @@ function fakeHost(): PaneHost & { closed: number } {
 async function mountPanel(
   bootstrap: () => Promise<ServerpanelBootstrap>,
   install?: (signal: AbortSignal) => Promise<ServerpanelInstall>,
+  closeFrame?: (url: string) => void,
 ): Promise<{ root: HTMLElement; host: ReturnType<typeof fakeHost>; dispose: () => void }> {
   const target = document.createElement('div')
   document.body.append(target)
@@ -91,6 +92,7 @@ async function mountPanel(
     () => {},
     bootstrap,
     install,
+    closeFrame,
   )
   const host = fakeHost()
   await panel.mount(target, host, new AbortController().signal)
@@ -167,6 +169,35 @@ describe('server panel frame', () => {
     await vi.waitFor(() => expect(root.textContent).toContain(sentence))
 
     expect(frameOf(root)).toBeNull()
+  })
+
+  it('explains that an installed davish needs a compatible version', async () => {
+    const root = showPanel(() =>
+      Promise.resolve({ sandbox: SANDBOX, reason: 'davish incompatible' }),
+    )
+
+    await vi.waitFor(() => expect(root.textContent).toContain('Incompatible davish version'))
+
+    expect(root.textContent).not.toContain('Download and open')
+    expect(frameOf(root)).toBeNull()
+  })
+
+  it('closes a frame delivered after the user closes the tab', async () => {
+    let finish!: (answer: ServerpanelBootstrap) => void
+    const bootstrap = vi.fn(
+      () =>
+        new Promise<ServerpanelBootstrap>((resolve) => {
+          finish = resolve
+        }),
+    )
+    const closeFrame = vi.fn()
+    const { dispose } = await mountPanel(bootstrap, undefined, closeFrame)
+
+    await vi.waitFor(() => expect(bootstrap).toHaveBeenCalledOnce())
+    dispose()
+    finish({ url: NONCE_URL, sandbox: SANDBOX })
+
+    await vi.waitFor(() => expect(closeFrame).toHaveBeenCalledExactlyOnceWith(NONCE_URL))
   })
 
   it('says the panel could not be opened when the bootstrap itself fails', async () => {

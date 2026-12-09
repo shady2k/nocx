@@ -1559,6 +1559,15 @@ var methodDeclarations = []Declaration{
 		none(),
 		MergeNone, nil,
 		"Opening the server panel", RowPastWait, ExpiredRetryRead),
+	decl("serverpanel.close", KindMethod, OwnerRequest,
+		[]Phase{ph("run", []Resource{}, []Domain{DomainServer})},
+		d(personTurnMillis, BasisRead, personTurnBasis),
+		d(1000, BasisRead, "read: retire the matching process and close its socket"),
+		none(),
+		none(),
+		none(),
+		MergeNone, nil,
+		"Closing the server panel", RowNever, ExpiredRetryRead),
 	// serverpanel.install WRITES: it downloads a signed component and activates
 	// it in the profile's data directory. It is the only method of this group
 	// that touches the disk, which is why its row says so — the resources it

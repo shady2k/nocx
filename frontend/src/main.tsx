@@ -153,6 +153,7 @@ import { createNotesView } from './notes/notes-view'
 import { ServerPanelContent, SURFACE_SERVER_PANEL, serverPanelKey } from './server/server-panel'
 import { SERVER_MODULES, serverModuleById } from './server/modules'
 import type { ServerpanelBootstrap } from './generated/serverpanel.bootstrap'
+import type { ServerpanelClose } from './generated/serverpanel.close'
 import type { ServerpanelInstall } from './generated/serverpanel.install'
 import type { RailItem } from './generated/uistate'
 import { resolveRailLayout, visibleRailIds } from './rail-layout'
@@ -1878,6 +1879,22 @@ function main(): void {
     openServerModuleFor(moduleId, target)
   }
 
+  const closeServerPanelFrame = (url: string): void => {
+    void dispatcher.call<ServerpanelClose>('serverpanel.close', { url }).catch(() => {
+      showToast({
+        level: 'warning',
+        duration: 0,
+        message: t('serverPanel.closeFailed', 'Could not confirm that the panel frame closed'),
+        actions: [
+          {
+            label: t('serverPanel.retryClose', 'Retry closing'),
+            onClick: () => closeServerPanelFrame(url),
+          },
+        ],
+      })
+    })
+  }
+
   const openServerModuleFor = (
     moduleId: string,
     target: NonNullable<ReturnType<typeof tm.serverPanelTarget>>,
@@ -1901,6 +1918,7 @@ function main(): void {
         // the tab) aborts the download, and the answer arrives in the panel
         // that asked rather than in a surface nobody is looking at.
         (signal) => dispatcher.call<ServerpanelInstall>('serverpanel.install', null, signal),
+        closeServerPanelFrame,
       ),
       {
         surfaceType: SURFACE_SERVER_PANEL,

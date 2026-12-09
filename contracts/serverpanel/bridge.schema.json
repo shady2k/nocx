@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "davish-panel-v3 frame",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/helloRequest"
+    },
+    {
+      "$ref": "#/$defs/helloResponse"
+    },
+    {
+      "$ref": "#/$defs/listUnitsRequest"
+    },
+    {
+      "$ref": "#/$defs/listUnitsResult"
+    },
+    {
+      "$ref": "#/$defs/listUnitsError"
+    }
+  ],
+  "$defs": {
+    "helloRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "version", "token"],
+      "properties": {
+        "op": {
+          "const": "hello"
+        },
+        "version": {
+          "const": "davish-panel-v3"
+        },
+        "token": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$"
+        }
+      }
+    },
+    "helloResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "version"],
+      "properties": {
+        "op": {
+          "const": "hello"
+        },
+        "version": {
+          "const": "davish-panel-v3"
+        }
+      }
+    },
+    "listUnitsRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "format"],
+      "properties": {
+        "op": {
+          "const": "systemd.list-units"
+        },
+        "format": {
+          "enum": ["json", "plain"]
+        }
+      }
+    },
+    "listUnitsResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "exit", "stdout", "stderr"],
+      "properties": {
+        "op": {
+          "const": "systemd.list-units"
+        },
+        "exit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "stdout": {
+          "type": "string"
+        },
+        "stderr": {
+          "type": "string"
+        }
+      }
+    },
+    "listUnitsError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "error"],
+      "properties": {
+        "op": {
+          "const": "systemd.list-units"
+        },
+        "error": {
+          "enum": [
+            "cancelled",
+            "deadline",
+            "disconnected",
+            "denied",
+            "unsupported",
+            "truncated",
+            "failed"
+          ]
+        }
+      }
+    }
+  }
+}

@@ -2444,10 +2444,14 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'rail.server.saveFailed':
     'Не удалось сохранить раскладку панели — после перезапуска она не восстановится',
   'serverPanel.terminal': 'Терминал',
+  'serverPanel.incompatible': 'Несовместимая версия davish',
+  'serverPanel.incompatibleHint': '{module}: нужна сборка davish, совместимая с этой версией nocx.',
   'serverPanel.toolMissing': '{module}: этот хост не читается',
   'serverPanel.toolMissingHint':
     'На этом хосте нет менеджера служб, который читает панель, поэтому пока нечего показать.',
   'serverPanel.openFailed': 'Не удалось открыть панель',
+  'serverPanel.closeFailed': 'Не удалось подтвердить закрытие кадра панели',
+  'serverPanel.retryClose': 'Повторить закрытие',
   'serverPanel.opening': 'Открываем: {module}…',
   'serverPanel.unavailableHint':
     'В этой вкладке ничего не сломано — панели нужен хелпер на хосте, прежде чем она откроется.',

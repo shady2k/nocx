@@ -22,7 +22,7 @@ export interface VaultResetPreview {
    */
   profileCount: number
   /**
-   * False when the OS keychain is not answering, so secrets stored there cannot be removed and will remain readable. The user is told this BEFORE confirming, so proceeding is an informed choice rather than a surprise half-way through. True when there is no system keychain on this platform at all: an absent store is not a broken one.
+   * False when the OS keychain is not answering, so secrets stored there cannot be removed and will remain readable. The user is told this BEFORE confirming, so proceeding is an informed choice rather than a surprise half-way through. True when there is nothing a reset could leave behind: no system keychain on this platform at all (an absent store is not a broken one), or a build that declares the keychain out of play (design D10) — nothing such a build wrote can be in a store it never reaches, and reporting its stance as a failure told every shipped user their keychain was broken (ALX-3350).
    */
   systemKeychainReachable: boolean
   /**

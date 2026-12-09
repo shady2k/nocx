@@ -80,8 +80,14 @@ func impactFrom(i profile.SecretReferenceImpact) Impact {
 // Preview is what the confirmation dialog is built from.
 type Preview struct {
 	Impact Impact
-	// SystemKeychainReachable is false when the OS keychain is not answering.
-	// The user is told before confirming, because it decides whether anything
+	// SystemKeychainReachable is false when secrets could be left in the OS
+	// keychain that this reset cannot remove — the store is not answering.
+	//
+	// A store this build declares out of play is NOT that case: nothing this
+	// vault wrote can be in it, so there is nothing removal could fail to
+	// reach, and the preview must not tell the user their keychain is broken
+	// about a store their build never uses (ALX-3350). The user is told
+	// before confirming either way, because it decides whether anything
 	// stored there can be removed at all.
 	SystemKeychainReachable bool
 	// VaultInitialized is false when there is nothing to reset. The action is
@@ -144,7 +150,12 @@ func (s *Service) Preview(ctx context.Context) (Preview, error) {
 func providerReady(snap vault.Snapshot, id vault.ProviderID) bool {
 	for _, p := range snap.Providers {
 		if p.ID == id {
-			return p.Ready
+			// Excluded is the stance (design D10), not a failure: this build
+			// never reads or writes this store, so nothing the vault holds is
+			// there and removal cannot leave anything behind. Readiness alone
+			// said the opposite and put "the system keychain is not answering"
+			// in front of every user of a headless build (ALX-3350).
+			return p.Ready || p.Reason == vault.ReasonExcluded
 		}
 	}
 	// Not registered at all. There is nothing there to be unreachable, so the

@@ -125,6 +125,24 @@ func Reconcile(ctx context.Context, doc *Document, reg *Registry) []JournalEntry
 				*entry = JournalEntry{}
 				continue
 			}
+			// A DELETE IS THE OTHER THING THAT LEAVES A PROVIDER CALL BEHIND, and
+			// its durable half already landed: Vault.Delete drops the catalogue
+			// record in the same journal write, so the replay is only the
+			// provider half and there is no record to consult. A store this
+			// build never reaches clears the entry exactly as Vault.Delete does
+			// — failing here left a pre-v0.4.0 entry, and one whose process died
+			// between the save and the clear, retrying on every start forever
+			// (ALX-3350, review of PR #1041).
+			if entry.Op == "delete" {
+				if err := wp.Delete(ctx, entry.NewID); err != nil && !outOfPlay(err, providerID) {
+					// A transient provider failure — retain so the delete is
+					// retried on the next start, exactly as before.
+					blocked = append(blocked, *entry)
+					continue
+				}
+				*entry = JournalEntry{}
+				continue
+			}
 			if entry.Target == "" {
 				if hasRecord(doc, entry.NewID) {
 					// The create's durable half landed: value and record were

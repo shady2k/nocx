@@ -1246,6 +1246,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'Одноразовый код, восстанавливающий хранилище при потере пароля.',
   'vault.protection.reset.label': 'Сбросить хранилище',
   'vault.protection.reset.desc': 'Удалить все сохранённые пароли и начать заново. Необратимо.',
+  'vault.protection.reset.descOutOfPlay':
+    'Удалить все сохранённые пароли и начать заново. Необратимо. Системная связка ключей не затрагивается.',
   'vault.state.label': 'Состояние',
   'vault.diagnostics': 'Диагностика',
   'vault.empty.newHere': 'Новые секреты добавляются здесь',
@@ -1315,6 +1317,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'vault.autolock.min.60': '60 мин',
   'vault.keychain.unanswered':
     'Связка ключей не отвечает: хранящиеся в ней секреты нельзя удалить. Они останутся читаемыми, пока она не станет доступна и вы не сбросите снова.',
+  'vault.reset.outOfPlay':
+    'Эта сборка не использует системную связку ключей и ничего в ней не трогает. Пароль, сохранённый там более ранней версией nocx, останется в связке.',
   'secrets.load.failedHead': 'Не удалось загрузить секреты:',
   'secrets.add.kindPassword': 'Пароль',
   'secrets.add.kindSudoPassword': 'Пароль sudo',
@@ -1381,6 +1385,10 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'secrets.delete.usersUnresolvedTail': 'используют, но имя подключения не удалось определить.',
   'secrets.delete.noUsers':
     'Его не использует ни одно подключение. Хранимое уничтожается безвозвратно.',
+  'secrets.delete.noUsersOutOfPlay':
+    'Его не использует ни одно подключение. nocx забудет запись; значение, сохранённое там более ранней версией в системной связке ключей, останется, и эта сборка не может его удалить.',
+  'secrets.delete.outOfPlay':
+    'Эта сборка не использует системную связку ключей: значение, сохранённое там более ранней версией, останется в связке, а nocx забудет запись.',
   'secrets.delete.irreversible': 'Это необратимо.',
   'keymat.mode.aria': 'Режим ввода ключа',
   'keymat.mode.chooseFile': 'Файл',

@@ -22,6 +22,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# THE PANEL'S COMPONENT IS NOT IN THIS PACKAGE (docs/panel-component.md).
+#
+# `davish` is a separate GPL-3.0 artifact downloaded on demand and kept in the
+# profile's `panel/` cache. The nocx archive is MIT from top to bottom, so a
+# component binary inside it — under the name the build would give it, or as a
+# copied cache directory — is a licensing defect and a second delivery channel
+# at once. This gate is the one owner of "what rides in the package", which is
+# why the refusal is here rather than in a script of its own.
+COMPONENT_BINARIES = ('davish', 'davish.exe')
+COMPONENT_CACHE = 'panel'
+CACHE_VERSION = re.compile(r'^[0-9A-Za-z][0-9A-Za-z._+-]*$')
+CACHE_DEBRIS = re.compile(r'^(staging|rejected)-.+')
+CACHE_MANIFEST = 'manifest.json'
+
 
 def found(source, data):
     return f'{source} ({len(data)} bytes, first bytes={data[:64]!r})'
@@ -147,6 +161,42 @@ def extract_package(artifact, dest):
     return appdir, 'linux'
 
 
+def is_component_cache(path):
+    """True when `path` is the component cache's own layout, not any directory
+    that happens to be called `panel`: the cache names versions, a `current`
+    marker and staging/rejected debris (internal/update/component_cache.go)."""
+    try:
+        entries = list(path.iterdir())
+    except OSError:
+        # Named `panel` and unreadable: refuse rather than wave through what
+        # cannot be seen.
+        return True
+    for entry in entries:
+        if entry.name == 'current' or CACHE_DEBRIS.match(entry.name):
+            return True
+        if CACHE_VERSION.match(entry.name) and (entry / CACHE_MANIFEST).is_file():
+            return True
+    return False
+
+
+def refuses_bundled_component(package, temp):
+    """Fail when the extracted package carries the separately delivered component."""
+    offenders = []
+    for directory, names, files in os.walk(package):
+        for name in files:
+            if name in COMPONENT_BINARIES:
+                offenders.append(Path(directory) / name)
+        for name in names:
+            candidate = Path(directory) / name
+            if name == COMPONENT_CACHE and is_component_cache(candidate):
+                offenders.append(candidate)
+    require(not offenders, 'component',
+            'the panel component is a separate GPL-3.0 artifact and is downloaded on '
+            'demand, never part of this package (docs/panel-component.md); the archive '
+            'carries ' + ', '.join(f'{path.relative_to(temp).as_posix()} ({describe_file(path)})'
+                                   for path in sorted(offenders)))
+
+
 def expectations(version, build):
     module = read_text(ROOT / 'go.mod')
     wails = re.search(r'github.com/wailsapp/wails/v3\s+(v\S+)', module)
@@ -183,6 +233,7 @@ def inspect(args):
     archive_hash = sha256(artifact)
     with tempfile.TemporaryDirectory(prefix='nocx-artifact-') as temp:
         package, platform = extract(artifact, Path(temp))
+        refuses_bundled_component(package, Path(temp))
         identity = {}
         if platform == 'darwin':
             plist, plist_source = read_plist(package / 'Contents/Info.plist')

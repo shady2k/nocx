@@ -329,6 +329,82 @@ class BuiltArtifactGate(unittest.TestCase):
         self.assertNotEqual(self.run_gate().returncode, 0)
         self.assertFalse((self.root / 'report.json').exists())
 
+    def test_refuses_a_package_that_carries_the_panel_component_binary(self):
+        # The component is a separate GPL-3.0 artifact downloaded on demand
+        # (docs/panel-component.md). A build step that copied it into the
+        # bundle — whatever name it gave it, in whatever directory — must be
+        # refused here, before the archive is published as MIT.
+        for path in ['Contents/MacOS/davish', 'Contents/Resources/davish',
+                     'Contents/Resources/helpers/davish', 'Contents/Resources/davish.exe']:
+            with self.subTest(path=path):
+                target = self.bundle / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b'\x7fELF a component would not be ours')
+                result = self.run_gate()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('component', result.stderr)
+                self.assertIn('nocx.app/' + path, result.stderr)
+                self.assertIn('docs/panel-component.md', result.stderr)
+                self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                target.unlink()
+
+    def test_refuses_a_package_that_carries_the_component_cache(self):
+        # The verified cache has its own layout: version directories holding a
+        # manifest, a `current` marker, staging/rejected debris. All four are
+        # the component, so all four are refused.
+        for entries in [['0.4.2/manifest.json'], ['current'], ['staging-1234/davish'],
+                        ['rejected-99/manifest.json']]:
+            with self.subTest(entries=entries):
+                cache = self.bundle / 'Contents/Resources/panel'
+                for entry in entries:
+                    path = cache / entry
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text('{"version": "0.4.2"}\n')
+                result = self.run_gate()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('nocx.app/Contents/Resources/panel', result.stderr)
+                self.assertIn('docs/panel-component.md', result.stderr)
+                self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                import shutil
+                shutil.rmtree(cache)
+
+    def test_accepts_a_panel_directory_that_is_not_the_cache(self):
+        # "panel" is a word, not a component: only the cache's own layout is
+        # the separately delivered artifact, and a false refusal would stop a
+        # release over a directory name.
+        folder = self.bundle / 'Contents/Resources/panel'
+        folder.mkdir(parents=True)
+        (folder / 'about.txt').write_text('nothing downloadable here\n')
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_refuses_a_linux_appimage_that_carries_the_component(self):
+        self.info['Platform'] = 'linux/amd64'
+        self.write_package()
+        appdir = self.root / 'source-appdir'
+        bindir = appdir / 'usr/bin'
+        bindir.mkdir(parents=True)
+        for name in ['nocx', 'nocx-server']:
+            import shutil
+            shutil.copy2(self.bin / name, bindir / name)
+        component = bindir / 'davish'
+        component.write_bytes(b'\x7fELF a component would not be ours')
+        (appdir / 'AppRun').write_text('#!/bin/sh\nexec "$(dirname "$0")/usr/bin/nocx" "$@"\n')
+        (appdir / 'AppRun').chmod(0o755)
+        appimage = self.root / 'nocx.AppImage'
+        appimage.write_text('#!' + sys.executable + '\nimport shutil, sys\n'
+                            + 'assert sys.argv[1] == "--appimage-extract"\n'
+                            + 'shutil.copytree(' + repr(str(appdir)) + ', "squashfs-root")\n')
+        appimage.chmod(0o755)
+        result = subprocess.run([sys.executable, str(SCRIPT), '--artifact', str(appimage),
+                                 '--version', '0.8.0', '--commit', 'a' * 40,
+                                 '--build', self.build,
+                                 '--report', str(self.root / 'report.json')],
+                                text=True, capture_output=True, check=False)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('squashfs-root/usr/bin/davish', result.stderr)
+        self.assertIn('docs/panel-component.md', result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

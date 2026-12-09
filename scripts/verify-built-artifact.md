@@ -43,6 +43,18 @@ or equal manifest must verify. Network failure, invalid signature, a nil HTTP
 client panic, or a development build fails the gate. The stable endpoint is used
 because an initial nightly does not yet exist before publication.
 
+## The panel's component is not carried
+
+The Server Panel is a separate GPL-3.0 artifact, downloaded on demand and kept in the
+profile's `panel/` cache ([`docs/panel-component.md`](../docs/panel-component.md)). The
+archive this gate inspects is MIT from top to bottom, so the gate refuses one that carries
+the component: any file named `davish` or `davish.exe` anywhere in the extracted tree, and
+a `panel` directory in the cache's own layout (a `current` marker, `staging-*`/`rejected-*`
+debris, or a version directory holding a `manifest.json`). A directory that merely happens
+to be called `panel` is not refused. The refusal names the offending path inside the
+archive and points at the document, because the fix is to stop copying it in, not to
+rename it.
+
 ## Evidence
 
 On success the report is JSON with schema version 1:

@@ -24,6 +24,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/shady2k/nocx/internal/discovery"
+	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/operation/catalog"
 	"github.com/shady2k/nocx/internal/serverpanel"
 	"github.com/shady2k/nocx/internal/session"
@@ -253,6 +254,7 @@ func (h serverPanelHandlers) handleBootstrap(ctx context.Context, w *wsConn, req
 			}
 		}
 		_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInfo{Sandbox: serverpanel.Sandbox, Reason: refuse}))
+		notePanelAnswer(ctx, params, host, "", refuse)
 		return
 	}
 	// The frame continues after this RPC has answered and ends when its
@@ -273,6 +275,31 @@ func (h serverPanelHandlers) handleBootstrap(ctx context.Context, w *wsConn, req
 		return
 	}
 	_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInfo{URL: url, Sandbox: serverpanel.Sandbox, Reason: reason}))
+	notePanelAnswer(ctx, params, host, url, reason)
+}
+
+// notePanelAnswer is the line an open Services tab leaves in nocx.log.
+//
+// IT DID NOT EXIST, and that is what a live report cost (ALX-3419): the owner
+// opened two panel tabs on a Mac, the frame drew nothing, and `grep panel
+// nocx.log` found NO records at all — because a successful bootstrap logged
+// nothing here, the only method-naming line in this package is the `jsonrpc
+// dispatch` record at DEBUG (`internal/transport/ws.go`), and the shipped build
+// logs at info. The failure itself is inside a cross-origin frame this process
+// can never read, so this record is the only account nocx can give: which host
+// and module a tab was opened for, and, when nothing was framed, the reason.
+//
+// THE URL IS NEVER LOGGED. It carries the one-use token that authorises the
+// frame, and a log is copied into issues and artifacts.
+func notePanelAnswer(ctx context.Context, params serverPanelBootstrapParams, host, url, reason string) {
+	switch {
+	case reason != "":
+		log.From(ctx).Info("server panel: nothing to frame",
+			"session_id", params.SessionID, "module", params.Module, "host", host, "reason", reason)
+	case url != "":
+		log.From(ctx).Info("server panel: frame handed out",
+			"session_id", params.SessionID, "module", params.Module, "host", host)
+	}
 }
 
 type serverPanelCloseParams struct {

@@ -474,6 +474,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'endpoint.noServer.remedy': 'Повторите попытку, когда бэкенд будет доступен.',
   'editor.runCommand.aria': 'Выполнить команду',
   'editor.sendQuestion.aria': 'Спросить',
+  'editor.stopAnswer.aria': 'Остановить',
   'editor.hint.run': 'выполнить',
   'editor.hint.ask': 'спросить',
   'editor.hint.newline': 'новая строка',

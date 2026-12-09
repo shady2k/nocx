@@ -141,23 +141,45 @@ export class AgentInputTarget implements InputTarget {
     let runId: number | null = null
     let settled = false
     let cancellationRequested = false
+    /** Ask the backend to stop this run, and settle the block from its
+     *  reserved reply. The response is reserved and arrives after durable
+     *  terminalization; runState is a notification and may be dropped under
+     *  outbound pressure. Whichever arrives first closes the same handle
+     *  exactly once. */
+    const requestCancel = (cancellingRunID: number): void => {
+      void this.seams
+        .cancel(cancellingRunID)
+        .then((result) => this.settleRun(cancellingRunID, result))
+        .catch(() => {
+          // The backend refused the stop; keep the menu/key action retryable.
+          // The turn is still shown running and its Stop stays a live door —
+          // the person's only way out until a terminal fact arrives.
+          cancellationRequested = false
+        })
+    }
     const running: RunningBlockActions = {
       stop: (): void => {
-        if (runId === null || settled || cancellationRequested) return
-        const cancellingRunID = runId
+        if (settled || cancellationRequested) return
         cancellationRequested = true
-        // The response is reserved and arrives after durable terminalization;
-        // runState is a notification and may be dropped under outbound pressure.
-        // Whichever arrives first closes the same handle exactly once.
-        void this.seams
-          .cancel(cancellingRunID)
-          .then((result) => this.settleRun(cancellingRunID, result))
-          .catch(() => {
-            // The backend refused the stop; keep the menu/key action retryable.
-            cancellationRequested = false
-          })
+        // THE RUN MAY NOT BE NAMED YET. The block is on screen the moment the
+        // question is handed over and the backend names the run a round trip
+        // later; a Stop in that window is not a reason to refuse, so the
+        // cancellation is RESERVED and applied by `ask` the instant the id
+        // exists. Refusing here is what let a person press Stop on a turn
+        // that was visibly running and have nothing happen (ALX-3359).
+        if (runId === null) return
+        requestCancel(runId)
       },
-      isActive: (): boolean => runId !== null && !settled && !cancellationRequested,
+      // A TURN SHOWN AS RUNNING IS ACTIVE — until its stop is already on its
+      // way. This is the question every Stop door asks before it acts: a
+      // pre-ack turn has no run id yet and is still active (the reservation
+      // above is applied when the id arrives), while a turn whose cancel is
+      // in flight has nothing left to stop. Answering `true` for the second
+      // made a no-op Stop swallow the next Escape — the one meant for the
+      // draft, or for the program under a dismissed panel (ALX-3366 review,
+      // finding 3). The repeat-stop idempotence itself lives in `stop()`
+      // above, the one owner; this predicate says what the door can still do.
+      isActive: (): boolean => !settled && !cancellationRequested,
     }
     const handle = this.seams.openAnswer(doc, cwd, running)
     let ask: AgentAsk
@@ -185,6 +207,10 @@ export class AgentInputTarget implements InputTarget {
       missingToolStart: false,
       settle: () => (settled = true),
     })
+    // A Stop pressed while the question was still in flight: apply the
+    // reservation now that the run has a name. The entry is in `runs` first,
+    // so the reserved reply's terminal lands on a handle the surface knows.
+    if (cancellationRequested) requestCancel(ask.runId)
   }
 
   /** The conversation's live turn, if one is being answered. The pane's runs

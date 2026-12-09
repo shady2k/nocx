@@ -2866,6 +2866,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'agentAsk.managePermissions': 'Manage permissions',
   'editor.runCommand.aria': 'Run command',
   'editor.sendQuestion.aria': 'Send question',
+  'editor.stopAnswer.aria': 'Stop',
   'editor.hint.run': 'run',
   'editor.hint.ask': 'ask',
   'editor.hint.newline': 'newline',

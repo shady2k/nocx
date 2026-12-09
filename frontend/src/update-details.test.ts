@@ -100,6 +100,21 @@ describe('updateFailureDetails', () => {
     expect(text).toContain('target: version 0.8.1, build unknown, channel unknown')
   })
 
+  it('names the coordinator separately when it is not the build the window runs (review major 4)', () => {
+    // A new window served by a retained older coordinator: the coordinator's
+    // identity is still a fact worth pasting, but it is not the window's.
+    const text = updateFailureDetails({
+      ...facts,
+      running: { version: 'unknown', build: '202612090815' },
+      server: { version: '0.10.0', build: '202612080828' },
+    })
+    const lines = text.split('\n')
+    expect(lines).toContain('running: version unknown, build 202612090815')
+    expect(lines).toContain('server: version 0.10.0, build 202612080828')
+    expect(lines).not.toContain('running: version 0.10.0, build 202612080828')
+    expect(lines).toHaveLength(8)
+  })
+
   it('lists the managed debris the refusal named, redacted the same way', () => {
     const text = updateFailureDetails({
       ...facts,

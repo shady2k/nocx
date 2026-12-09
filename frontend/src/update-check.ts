@@ -64,15 +64,26 @@ export function createUpdateCheck(
   const [lastOutcome, setLastOutcome] = createSignal<UpdateCheckOutcome | null>(null)
   const [appliedChannel, setAppliedChannel] = createSignal('stable')
 
-  /** The check that is in flight, if any. ONE OWNER FOR "one at a time"
-   *  (nocx-1ebrs.66.1.1 review): the schedule throttles WHEN checks start,
-   *  but About's button and a channel switch call `run()` directly, and two
-   *  answers arriving out of order would let the later "no update" overwrite
-   *  an offer the person can still see. Every caller shares this promise, so
-   *  a second request joins the first rather than racing it. */
+  /** The check that is in flight, if any, and the one request that waits
+   *  behind it. ONE OWNER FOR "one at a time" (nocx-1ebrs.66.1.1 review): the
+   *  schedule throttles WHEN checks start, but About's button and a channel
+   *  switch call `run()` directly.
+   *
+   *  A SECOND REQUEST IS A NEWER QUESTION, NOT THE OLD ONE (review of
+   *  nocx-vh2hr.1.35, major 3): joining the check in flight meant a request
+   *  made after the person switched `stable → nightly` was answered by the
+   *  stable manifest — the switch was lost until the next tick — and the late
+   *  `up-to-date` for the channel they LEFT cleared the offer they had. So a
+   *  request arriving mid-check queues one run behind it, and the older answer
+   *  is discarded by [runOnce]'s generation check: no outcome, no error, no
+   *  notice, no clear. Nothing reaches the interface but the newest answer. */
+  let generation = 0
   let inFlight: Promise<UpdateCheckOutcome | null> | null = null
+  let queued: Promise<UpdateCheckOutcome | null> | null = null
 
-  const runOnce = async (): Promise<UpdateCheckOutcome | null> => {
+  const runOnce = async (mine: number): Promise<UpdateCheckOutcome | null> => {
+    // An answer about a world the window has moved past updates nothing.
+    const superseded = (): boolean => mine !== generation
     // The channel is resolved on EVERY run, not cached at startup: the
     // 24-hour interval and a person switching in Settings both read the
     // store's current truth through this one path.
@@ -85,6 +96,7 @@ export function createUpdateCheck(
         // ran a check at all.
         setAppliedChannel(resolved)
       } catch (err) {
+        if (superseded()) return null
         // A channel that could not be applied must not fall through to a
         // check against the wrong manifest: the whole point of the setting
         // is that it selects the channel (nocx-1ebrs.35.1). Surface it
@@ -96,8 +108,10 @@ export function createUpdateCheck(
         return null
       }
     }
+    if (superseded()) return null
     try {
       const info = await CheckForUpdate()
+      if (superseded()) return null
       setError(null)
       if (info) {
         // The build behind the offer, from the signed manifest the check
@@ -130,6 +144,7 @@ export function createUpdateCheck(
       setLastOutcome(current)
       return current
     } catch (err) {
+      if (superseded()) return null
       const reason = err instanceof Error ? err.message : String(err)
       setError(reason)
       log.warn('update check failed', { reason })
@@ -138,8 +153,21 @@ export function createUpdateCheck(
   }
 
   const run = (): Promise<UpdateCheckOutcome | null> => {
-    if (inFlight) return inFlight
-    inFlight = runOnce().finally(() => {
+    generation += 1
+    const mine = generation
+    if (inFlight) {
+      // One queued run, however many requests arrive: they all asked for the
+      // same thing — an answer about NOW.
+      if (!queued) {
+        const behind = (): Promise<UpdateCheckOutcome | null> => {
+          queued = null
+          return run()
+        }
+        queued = inFlight.then(behind, behind)
+      }
+      return queued
+    }
+    inFlight = runOnce(mine).finally(() => {
       inFlight = null
     })
     return inFlight

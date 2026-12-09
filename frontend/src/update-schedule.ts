@@ -22,8 +22,19 @@
  * ONE CHECK IN FLIGHT. A focus arriving while a download-sized check is still
  * running must not start a second one — the second answer would race the first
  * into the same announcement.
+ *
+ * NOTHING IS CHECKED BEFORE THE WINDOW CAN REACH ITS BACKEND (review of
+ * nocx-vh2hr.1.35, major 1). The startup call ran before `dispatcher.start()`,
+ * so the stored channel could not be read and the check failed on its own
+ * settings read; the connection that followed found the saved channel equal to
+ * the one already known and never checked again, so a quiet window sat without
+ * hearing about a release until the four-hour tick. Readiness is therefore a
+ * DEPENDENCY of the schedule, not something the composition root guesses at:
+ * the first check runs when the control plane is online, and a focus or a tick
+ * that arrives before that burns neither the hour nor a check.
  */
 import { log } from './log'
+import type { ConnectionState } from './dispatcher'
 import { documentWakeSource, type WakeSource } from './wake-source'
 
 /** An hour between automatic checks, from whichever trigger fires first. */
@@ -54,6 +65,10 @@ export interface UpdateScheduleDeps {
   /** Where "the machine came back" comes from. Defaults to the document's own
    *  signal, which the pane wake reporter reads through the same owner. */
   wake?: WakeSource
+  /** Resolves once the window can reach its backend — [connectedOnce] on the
+   *  dispatcher. Absent, the first check is due immediately (a test's own
+   *  answer, and an embedding with no socket to wait for). */
+  ready?: Promise<void>
   timers?: UpdateScheduleTimers
   now?: () => number
   /** Overridable for tests; production takes the two constants above. */
@@ -78,9 +93,11 @@ export function startUpdateSchedule(deps: UpdateScheduleDeps): () => void {
   let lastCheck = Number.NEGATIVE_INFINITY
   let inFlight = false
   let stopped = false
+  /** False until the window can reach its backend; no trigger checks before. */
+  let armed = deps.ready === undefined
 
   const runDue = (): void => {
-    if (stopped || inFlight) return
+    if (stopped || inFlight || !armed) return
     const at = now()
     if (at - lastCheck < throttleMs) return
     // Taken BEFORE the call: a check that fails is a check that happened.
@@ -103,6 +120,16 @@ export function startUpdateSchedule(deps: UpdateScheduleDeps): () => void {
   }
 
   runDue()
+  // The first check, once the window has a control plane to ask (review of
+  // nocx-vh2hr.1.35, major 1). A readiness promise that never resolves simply
+  // means this window never reaches its backend, and nothing is due.
+  if (deps.ready) {
+    void deps.ready.then(() => {
+      if (stopped) return
+      armed = true
+      runDue()
+    })
+  }
   const unsubscribe = wake.subscribe(runDue)
   const handle = timers.setInterval(runDue, periodMs)
 
@@ -112,4 +139,27 @@ export function startUpdateSchedule(deps: UpdateScheduleDeps): () => void {
     unsubscribe()
     timers.clearInterval(handle)
   }
+}
+
+/** The connection surface this needs: the dispatcher's own state, named
+ *  structurally so a test needs no socket. */
+export interface ConnectionSurface {
+  readonly connectionState: ConnectionState
+  onConnectionStateChange: (handler: (state: ConnectionState) => void) => () => void
+}
+
+/** A promise that resolves the FIRST time the window is online — the moment
+ *  its control plane can answer, which is what a check needs before it reads
+ *  `update.channel` (review of nocx-vh2hr.1.35, major 1). Already online
+ *  answers at once, and the subscription is dropped either way, so nothing
+ *  stays registered for the life of the window. */
+export function connectedOnce(connection: ConnectionSurface): Promise<void> {
+  if (connection.connectionState.kind === 'online') return Promise.resolve()
+  return new Promise((resolve) => {
+    const off = connection.onConnectionStateChange((state) => {
+      if (state.kind !== 'online') return
+      off()
+      resolve()
+    })
+  })
 }

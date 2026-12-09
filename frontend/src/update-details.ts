@@ -73,8 +73,16 @@ export interface UpdateFailureFacts {
   stage: string
   /** The backend's own error message, unedited. */
   error: string
-  /** The build this window is running, from `app.about`. */
+  /** The build this window is running: the one bundle's identity when the
+   *  window and its server are the same build, or the window's own build when
+   *  a retained server serves a newer window (`unknown` for what the window
+   *  does not report). */
   running: BuildIdentity
+  /** The coordinator's identity, ONLY when it is not the build this window
+   *  runs — a retained older server after an update (review of
+   *  nocx-vh2hr.1.35, major 4). Absent when one bundle serves both, where
+   *  [running] already states it. */
+  server?: BuildIdentity
   /** The build the failed update was for, from the verified offer; `unknown`
    *  in a field the state could not name. */
   target: BuildIdentity & { channel: string }
@@ -164,6 +172,9 @@ export function updateFailureDetails(facts: UpdateFailureFacts): string {
     `stage: ${facts.stage}`,
     `error: ${facts.error}`,
     `running: version ${facts.running.version}, build ${facts.running.build}`,
+    ...(facts.server === undefined
+      ? []
+      : [`server: version ${facts.server.version}, build ${facts.server.build}`]),
     `target: version ${facts.target.version}, build ${facts.target.build}, channel ${facts.target.channel}`,
     `platform: ${facts.platform}`,
     `update state: ${facts.state}`,

@@ -63,7 +63,7 @@ import { apiSidebarAction, registerApiSurface } from './api'
 import { createApiWorkbenchServices, nativePickers } from './api/api-client'
 import { createUpdateCheck } from './update-check'
 import { createUpdateChannelBridge } from './update-channel'
-import { startUpdateSchedule } from './update-schedule'
+import { connectedOnce, startUpdateSchedule } from './update-schedule'
 import { createUpdateController } from './update-controller'
 import { shouldAnnounceUpdateStateFailure } from './update-degrade'
 import { mountConnectionOverlay, type ConnectionOverlayState } from './ui/connection-overlay'
@@ -243,6 +243,11 @@ function main(): void {
   const updateController = createUpdateController({
     clipboard,
     about: () => aboutClient.load(),
+    // The window's OWN build, when a retained server outlives an update — the
+    // same fact About's "Window build" row draws from discovery. `windowBuild`
+    // is declared further down; this is read when "Copy details" is clicked
+    // (review of nocx-vh2hr.1.35, major 4).
+    windowBuild: () => windowBuild(),
     // The one failure a fresh check cures (nocx-vh2hr.1.35): an offer the
     // backend no longer holds. `updateCheck` is declared further down and this
     // closure only runs on the person's click, so it is the live owner by then.
@@ -334,7 +339,7 @@ function main(): void {
               const current = updateController.state()
               return (
                 current.kind !== 'held' &&
-                !(current.kind === 'error' && current.retry.kind === 'held')
+                !(current.kind === 'error' && current.retry?.kind === 'held')
               )
             },
           },
@@ -2301,7 +2306,15 @@ function main(): void {
   // startup and every 24 hours, so a window kept open for days could sit
   // through a whole release; the schedule module owns the rule and the wake
   // signal it listens to (the pane wake reporter reads the same owner).
-  void startUpdateSchedule({ check: () => updateCheck.run() })
+  //
+  // THE FIRST CHECK WAITS FOR THE CONNECTION (review of nocx-vh2hr.1.35, major
+  // 1): it used to run here, ~250 lines before `dispatcher.start()`, so the
+  // settings read it needs could not succeed and the check only recorded a
+  // failure. On the connection that followed, a saved `stable` matched the
+  // channel already known and nothing re-checked — a quiet window missed the
+  // release until the four-hour tick. `connectedOnce` is the dispatcher's own
+  // first `online` state, which is the moment `update.channel` can be read.
+  void startUpdateSchedule({ check: () => updateCheck.run(), ready: connectedOnce(dispatcher) })
 
   // ── Vault dialogs ────────────────────────────────────────────────────
   // Mounted at the app level so they float over every page, not just Settings.

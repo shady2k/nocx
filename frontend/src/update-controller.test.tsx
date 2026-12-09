@@ -906,6 +906,30 @@ describe('copy details on a failed update (nocx-vh2hr.1.16)', () => {
     expect(screen.queryByRole('button', { name: 'Copy details' })).toBeNull()
     expect(controller.state().kind).toBe('error')
   })
+
+  it('does not pass the coordinator’s build off as the window’s (review major 4)', async () => {
+    // A new window served by a retained older coordinator: `app.about`
+    // describes the SERVER, and About already says the two differ. The details
+    // must not sign the server's version as the running window.
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const controller = createUpdateController({
+      apply: vi.fn().mockRejectedValue(new Error(RAW)),
+      about: () =>
+        Promise.resolve({ version: '0.9.9', build: '202610010000', platform: 'darwin/arm64' }),
+      windowBuild: () => '202612090815',
+      clipboard: { writeText },
+    })
+    render(() => <ToastHost labels={toastHostLabels()} />)
+    controller.showAvailable('0.8.1', NOTES, OFFER)
+    fireEvent.click(screen.getByRole('button', { name: 'Install now' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Copy details' }))
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1))
+
+    const text = writeText.mock.calls[0][0] as string
+    expect(text).toContain('running: version unknown, build 202612090815')
+    expect(text).toContain('server: version 0.9.9, build 202610010000')
+    expect(text).not.toContain('running: version 0.9.9')
+  })
 })
 
 // AN OFFER THE BACKEND NO LONGER HOLDS (nocx-vh2hr.1.35)
@@ -951,14 +975,62 @@ describe('an offer the backend no longer holds (nocx-vh2hr.1.35)', () => {
     expect(screen.getByRole('button', { name: 'Update available' })).toBeTruthy()
 
     await controller.apply()
-    // The failure still holds the offer as its retry — that is the dead id.
-    expect(controller.state().kind).toBe('error')
+    // The refused offer is already gone from the state: there is nothing to
+    // retry, because the backend will refuse that id again.
+    expect(controller.state()).toMatchObject({ kind: 'error', retry: null })
 
     controller.clearAvailable()
 
     expect(controller.state().kind).toBe('hidden')
     expect(screen.queryByRole('button', { name: 'Update available' })).toBeNull()
     expect(bar.querySelector('[aria-label="Update available"]')).toBeNull()
+  })
+
+  it('never offers Install for the id the backend refused, even from the indicator (review major 2)', async () => {
+    // The failure is the only card left: opening the indicator again must not
+    // resurrect an Install on the dead offerId, and with the backend still
+    // unreachable a failed fresh check must leave it that way too.
+    const checkAgain = vi.fn()
+    const controller = createUpdateController({
+      apply: vi.fn().mockRejectedValue(new Error(STALE)),
+      checkAgain,
+    })
+    render(() => <ToastHost labels={toastHostLabels()} />)
+    mountIndicator(controller)
+    controller.showAvailable('0.10.0', NOTES, OFFER)
+    await controller.apply()
+
+    for (let round = 0; round < 2; round++) {
+      fireEvent.click(screen.getByRole('button', { name: 'Update available' }))
+      expect(screen.queryByRole('button', { name: /^Install/ })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Check again' })).toBeTruthy()
+    }
+
+    // "Check again" with the network still down: the check fails, the state
+    // does not change, and the next opening is still the failure, not Install.
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(checkAgain).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Update available' }))
+    expect(screen.queryByRole('button', { name: /^Install/ })).toBeNull()
+  })
+
+  it('shows what a fresh check found, even for the same version the stale offer named (review major 2)', async () => {
+    const controller = createUpdateController({
+      apply: vi.fn().mockRejectedValue(new Error(STALE)),
+      checkAgain: vi.fn(),
+    })
+    render(() => <ToastHost labels={toastHostLabels()} />)
+    controller.showAvailable('0.10.0', NOTES, OFFER)
+    await controller.apply()
+
+    // The check answers with a fresh offer for the same version and build
+    // (stable keys on the version alone): the notice must say so, because the
+    // person's action was "check again" and this is its result.
+    controller.showAvailable('0.10.0', NOTES, { ...OFFER, offerId: 'fresh-offer' })
+
+    expect(controller.state()).toMatchObject({ kind: 'available' })
+    expect(screen.getByRole('button', { name: 'Install now' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull()
   })
 
   it('clears a plain available offer too, and leaves a pending or held one alone', async () => {

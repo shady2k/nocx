@@ -982,6 +982,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'vault.protection.reset.label': 'Reset the vault',
   'vault.protection.reset.desc':
     'Delete every saved password and key passphrase and start again. Cannot be undone.',
+  'vault.protection.reset.descOutOfPlay':
+    'Delete every saved password and key passphrase and start again. Cannot be undone. The system keychain is not touched.',
   'vault.state.label': 'State',
   'vault.diagnostics': 'Diagnostics',
   'vault.empty.newHere': 'New secrets go here',
@@ -1054,6 +1056,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'vault.autolock.min.60': '60 min',
   'vault.keychain.unanswered':
     'The system keychain is not answering, so secrets stored there cannot be removed. They will remain readable until it is available and you reset again.',
+  'vault.reset.outOfPlay':
+    'This build does not use the system keychain, so it does not touch anything stored there. A password an earlier version of nocx saved in the keychain stays in the keychain.',
 
   'secrets.load.failedHead': 'Could not load secrets:',
   'secrets.add.kindPassword': 'Password',
@@ -1121,6 +1125,10 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'secrets.delete.usersUnresolvedTail': 'use it, but the connection name could not be resolved.',
   'secrets.delete.noUsers':
     'No connection uses this secret. The stored value is destroyed and cannot be recovered.',
+  'secrets.delete.noUsersOutOfPlay':
+    'No connection uses this secret. nocx forgets the record; a value an earlier version saved in the system keychain stays in the keychain, and this build cannot remove it.',
+  'secrets.delete.outOfPlay':
+    'This build does not use the system keychain: the value an earlier version saved there stays in the keychain, and nocx forgets the record.',
   'secrets.delete.irreversible': 'This cannot be undone.',
 
   'keymat.mode.aria': 'Key input mode',
@@ -2115,7 +2123,19 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'rail.server.connecting.toast':
     'The connection has not reported its host yet — the panel opens for it as soon as it does.',
   'rail.server.saveFailed': 'Could not save the rail arrangement — it will not survive a restart',
-  'serverPanel.terminal': 'Terminal',
+  'machine.this': 'This machine',
+  'serverPanel.terminal': 'To terminal',
+  'serverPanel.status.marker': 'Panel state',
+  'serverPanel.status.connecting': 'Connecting…',
+  'serverPanel.status.connected': 'Connected · via nocx',
+  'serverPanel.status.installing': 'Installing…',
+  'serverPanel.status.needsReinstall': 'Needs reinstall',
+  'serverPanel.status.installFailed': 'Install failed',
+  'serverPanel.status.notInstalled': 'Not installed',
+  'serverPanel.status.helperRequired': 'Helper required',
+  'serverPanel.status.incompatible': 'Incompatible',
+  'serverPanel.status.toolMissing': 'Unavailable',
+  'serverPanel.status.unavailable': 'Unavailable',
   'serverPanel.incompatible': 'Incompatible davish version',
   'serverPanel.incompatibleHint':
     '{module} needs a davish build compatible with this version of nocx.',
@@ -2482,6 +2502,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
     'The update could not be downloaded. Check your connection and try again.',
   'update.failure.verify':
     'The update could not be verified. Check for updates and download it again.',
+  'update.failure.offerChanged':
+    'The update you were offered is no longer available. Check for updates again to get the current one.',
+  'update.checkAgain': 'Check again',
   'update.failure.unpack': 'The update could not be unpacked. Check free space and try again.',
   'update.failure.replace':
     'The update could not replace the app. Allow writes to the app’s folder and try again.',
@@ -2607,6 +2630,21 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'api.table.emptyHeaders': 'No headers.',
   'scrollback.disclosure.reasoning': 'Thinking',
   'scrollback.disclosure.toolResult': 'Sent and returned',
+  'scrollback.turn.failed': 'The turn failed',
+  'scrollback.tool.action.files.list': 'List files',
+  'scrollback.tool.action.files.search': 'Search files',
+  'scrollback.tool.action.files.read': 'Read file',
+  'scrollback.tool.action.files.edit': 'Edit file',
+  'scrollback.tool.action.files.create': 'Create file',
+  'scrollback.tool.action.fetch.url': 'Fetch URL',
+  'scrollback.tool.action.session.list': 'List sessions',
+  'scrollback.tool.action.session.read': 'Read session',
+  'scrollback.tool.action.session.keys': 'Send keys',
+  'scrollback.tool.action.session.message': 'Message session',
+  'scrollback.tool.action.session.run': 'Run in session',
+  'scrollback.tool.action.session.wait': 'Wait for run',
+  'scrollback.tool.action.git.status': 'Git status',
+  'scrollback.tool.lines': 'lines {range}',
   'scrollback.tool.succeeded': 'Succeeded',
   'scrollback.tool.failed': 'Failed',
   'scrollback.tool.interrupted': 'Interrupted',
@@ -2619,6 +2657,11 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'scrollback.step.collapseOutput': 'Collapse output',
   'scrollback.step.expandOutput': 'Expand output',
   'stepInspector.command': 'Command',
+  'stepInspector.summary': 'Summary',
+  'stepInspector.raw': 'Raw',
+  'stepInspector.output': 'Output',
+  'stepInspector.tool': 'Tool',
+  'stepInspector.arguments': 'Arguments (JSON)',
   'stepInspector.status': 'Status',
   'stepInspector.started': 'Started',
   'stepInspector.duration': 'Duration',

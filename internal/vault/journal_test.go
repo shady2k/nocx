@@ -3,6 +3,7 @@ package vault_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -555,5 +556,98 @@ func TestReconcile_MetadataRepointedDropsOldRecord(t *testing.T) {
 	}
 	if len(doc.Secrets) != 1 || doc.Secrets[0].ID != newID {
 		t.Errorf("old record should be dropped, got %v", doc.Secrets)
+	}
+}
+
+// excludedStore is the system provider of every shipped build since v0.4.0:
+// it answers "excluded" to every operation and never touches a keyring
+// (design D10). The vault's own tests carry the same shape; this one lives in
+// the external package because Reconcile's tests do.
+type excludedStore struct{ id vault.ProviderID }
+
+func (p excludedStore) ID() vault.ProviderID { return p.id }
+
+func (p excludedStore) Status(context.Context) vault.Status {
+	return vault.Status{Ready: false, Reason: vault.ReasonExcluded}
+}
+
+func (p excludedStore) Get(context.Context, credential.SecretID) (credential.Secret, error) {
+	return credential.Secret{}, p.refuse()
+}
+
+func (p excludedStore) Put(context.Context, credential.SecretID, credential.Secret) error {
+	return p.refuse()
+}
+
+func (p excludedStore) Delete(context.Context, credential.SecretID) error { return p.refuse() }
+
+func (p excludedStore) refuse() error {
+	return &vault.ProviderError{
+		Provider: p.id,
+		Reason:   vault.ReasonExcluded,
+		Err:      vault.ErrProviderUnavailable,
+	}
+}
+
+// A DELETE LEFT IN THE JOURNAL BY AN EARLIER VERSION MUST NOT RETRY FOREVER
+// (ALX-3350, review of PR #1041). The record is already gone — Delete drops it
+// with the journal write — so the replay is only the provider half, and a
+// reference into a store this build never reaches is cleared exactly as
+// Vault.Delete clears it. This is the state a person was in: an entry from
+// before v0.4.0, and every start asking the keychain again.
+func TestReconcile_DeleteIntoAnExcludedStoreIsCleared(t *testing.T) {
+	ctx := context.Background()
+	legacy := credential.SecretID("sec:v1:system:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	reg, err := vault.NewRegistry(
+		excludedStore{id: vault.ProviderSystem},
+		vaulttest.NewFakeWithID(vault.ProviderFile),
+	)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+
+	doc := &vault.Document{
+		Journal: []vault.JournalEntry{
+			{Op: "delete", NewID: legacy, Phase: vault.PhasePrepared, Kind: "password"},
+		},
+	}
+
+	blocked := vault.Reconcile(ctx, doc, reg)
+
+	if doc.Journal[0].Op != "" {
+		t.Errorf("journal entry = %+v, want it cleared: the store is out of play in this build", doc.Journal[0])
+	}
+	if len(blocked) != 0 {
+		t.Errorf("blocked = %+v, want none", blocked)
+	}
+}
+
+// The counterpart, and the reason the rule is "excluded" and nothing else: a
+// delete the provider could not complete for an ordinary reason must still be
+// retried on the next start, or a transient failure silently keeps a secret
+// alive.
+func TestReconcile_DeleteThatFailedForAnotherReasonIsRetried(t *testing.T) {
+	ctx := context.Background()
+	id := credential.SecretID("sec:v1:file:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	fake := vaulttest.NewFakeWithID(vault.ProviderFile)
+	if err := fake.Put(ctx, id, credential.NewSecret("still here")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	fake.SetFailure(errors.New("keychain is not answering"))
+	reg := mustRegister(t, fake)
+
+	doc := &vault.Document{
+		Journal: []vault.JournalEntry{
+			{Op: "delete", NewID: id, Phase: vault.PhasePrepared, Kind: "password"},
+		},
+	}
+
+	blocked := vault.Reconcile(ctx, doc, reg)
+
+	if doc.Journal[0].Op != "delete" {
+		t.Error("a delete that failed for a transient reason was cleared; it is never retried then")
+	}
+	if len(blocked) != 1 {
+		t.Fatalf("blocked = %+v, want the entry retained", blocked)
 	}
 }

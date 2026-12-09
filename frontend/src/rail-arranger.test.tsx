@@ -155,6 +155,29 @@ describe('RailArranger dialog', () => {
     expect(last!.disabled).toBe(true)
   })
 
+  it('the drag handle is a GRIP, not the Operations arrow', () => {
+    // The grip used `ArrowDownUpIcon`, which is the activity bar's Operations
+    // glyph: one row read `↕ ↕ Operations`, and one mark meant two things one
+    // line apart (ALX-3291). A handle is six dots; an arrow says that
+    // something moves, a grip says what you grab.
+    render(() => (
+      <RailArranger
+        menu={null}
+        onCloseMenu={() => undefined}
+        dialogOpen
+        onDialogChange={() => undefined}
+        layout={items(['files', true], ['ports', true], ['services', false])}
+        onLayoutChange={() => undefined}
+        catalogue={CATALOGUE}
+      />
+    ))
+    const grip = document.querySelector('[data-rail-row="files"] .rail-arranger__grip')
+    expect(grip).not.toBeNull()
+    expect(grip!.querySelectorAll('circle')).toHaveLength(6)
+    // No shaft lines: an arrow would draw paths.
+    expect(grip!.querySelectorAll('path')).toHaveLength(0)
+  })
+
   it('a fully hidden draft says so calmly, and Reset restores the draft', () => {
     render(() => (
       <RailArranger

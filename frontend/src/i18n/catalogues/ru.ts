@@ -389,6 +389,21 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'api.table.emptyHeaders': 'Заголовков нет.',
   'scrollback.disclosure.reasoning': 'Рассуждение',
   'scrollback.disclosure.toolResult': 'Отправлено и возвращено',
+  'scrollback.turn.failed': 'Ход завершился ошибкой',
+  'scrollback.tool.action.files.list': 'Список файлов',
+  'scrollback.tool.action.files.search': 'Поиск в файлах',
+  'scrollback.tool.action.files.read': 'Прочитать файл',
+  'scrollback.tool.action.files.edit': 'Изменить файл',
+  'scrollback.tool.action.files.create': 'Создать файл',
+  'scrollback.tool.action.fetch.url': 'Загрузить URL',
+  'scrollback.tool.action.session.list': 'Список сессий',
+  'scrollback.tool.action.session.read': 'Прочитать сессию',
+  'scrollback.tool.action.session.keys': 'Отправить клавиши',
+  'scrollback.tool.action.session.message': 'Написать в сессию',
+  'scrollback.tool.action.session.run': 'Выполнить в сессии',
+  'scrollback.tool.action.session.wait': 'Дождаться команды',
+  'scrollback.tool.action.git.status': 'Состояние Git',
+  'scrollback.tool.lines': 'строки {range}',
   'scrollback.tool.succeeded': 'Выполнено',
   'scrollback.tool.failed': 'Ошибка',
   'scrollback.tool.interrupted': 'Прервано',
@@ -401,6 +416,11 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'scrollback.step.collapseOutput': 'Свернуть вывод',
   'scrollback.step.expandOutput': 'Развернуть вывод',
   'stepInspector.command': 'Команда',
+  'stepInspector.summary': 'Сводка',
+  'stepInspector.raw': 'Аргументы',
+  'stepInspector.output': 'Вывод',
+  'stepInspector.tool': 'Инструмент',
+  'stepInspector.arguments': 'Аргументы (JSON)',
   'stepInspector.status': 'Статус',
   'stepInspector.started': 'Начало',
   'stepInspector.duration': 'Длительность',
@@ -1226,6 +1246,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'Одноразовый код, восстанавливающий хранилище при потере пароля.',
   'vault.protection.reset.label': 'Сбросить хранилище',
   'vault.protection.reset.desc': 'Удалить все сохранённые пароли и начать заново. Необратимо.',
+  'vault.protection.reset.descOutOfPlay':
+    'Удалить все сохранённые пароли и начать заново. Необратимо. Системная связка ключей не затрагивается.',
   'vault.state.label': 'Состояние',
   'vault.diagnostics': 'Диагностика',
   'vault.empty.newHere': 'Новые секреты добавляются здесь',
@@ -1295,6 +1317,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'vault.autolock.min.60': '60 мин',
   'vault.keychain.unanswered':
     'Связка ключей не отвечает: хранящиеся в ней секреты нельзя удалить. Они останутся читаемыми, пока она не станет доступна и вы не сбросите снова.',
+  'vault.reset.outOfPlay':
+    'Эта сборка не использует системную связку ключей и ничего в ней не трогает. Пароль, сохранённый там более ранней версией nocx, останется в связке.',
   'secrets.load.failedHead': 'Не удалось загрузить секреты:',
   'secrets.add.kindPassword': 'Пароль',
   'secrets.add.kindSudoPassword': 'Пароль sudo',
@@ -1361,6 +1385,10 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'secrets.delete.usersUnresolvedTail': 'используют, но имя подключения не удалось определить.',
   'secrets.delete.noUsers':
     'Его не использует ни одно подключение. Хранимое уничтожается безвозвратно.',
+  'secrets.delete.noUsersOutOfPlay':
+    'Его не использует ни одно подключение. nocx забудет запись; значение, сохранённое там более ранней версией в системной связке ключей, останется, и эта сборка не может его удалить.',
+  'secrets.delete.outOfPlay':
+    'Эта сборка не использует системную связку ключей: значение, сохранённое там более ранней версией, останется в связке, а nocx забудет запись.',
   'secrets.delete.irreversible': 'Это необратимо.',
   'keymat.mode.aria': 'Режим ввода ключа',
   'keymat.mode.chooseFile': 'Файл',
@@ -2375,6 +2403,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'Не удалось загрузить обновление. Проверьте подключение и повторите попытку.',
   'update.failure.verify':
     'Не удалось проверить обновление. Проверьте наличие обновлений и загрузите его снова.',
+  'update.failure.offerChanged':
+    'Предложенное обновление больше не доступно. Проверьте обновления снова, чтобы получить актуальное.',
+  'update.checkAgain': 'Проверить снова',
   'update.failure.unpack':
     'Не удалось распаковать обновление. Проверьте свободное место и повторите попытку.',
   'update.failure.replace':
@@ -2443,7 +2474,19 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'Соединение ещё не сообщило хост — панель откроется для него, как только сообщит.',
   'rail.server.saveFailed':
     'Не удалось сохранить раскладку панели — после перезапуска она не восстановится',
-  'serverPanel.terminal': 'Терминал',
+  'serverPanel.terminal': 'К терминалу',
+  'machine.this': 'Эта машина',
+  'serverPanel.status.marker': 'Состояние панели',
+  'serverPanel.status.connecting': 'Подключение…',
+  'serverPanel.status.connected': 'Подключено · через nocx',
+  'serverPanel.status.installing': 'Установка…',
+  'serverPanel.status.needsReinstall': 'Нужна переустановка',
+  'serverPanel.status.installFailed': 'Ошибка установки',
+  'serverPanel.status.notInstalled': 'Не установлено',
+  'serverPanel.status.helperRequired': 'Нужен helper',
+  'serverPanel.status.incompatible': 'Несовместимо',
+  'serverPanel.status.toolMissing': 'Недоступно',
+  'serverPanel.status.unavailable': 'Недоступно',
   'serverPanel.incompatible': 'Несовместимая версия davish',
   'serverPanel.incompatibleHint': '{module}: нужна сборка davish, совместимая с этой версией nocx.',
   'serverPanel.toolMissing': '{module}: этот хост не читается',

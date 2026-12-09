@@ -2879,7 +2879,7 @@ describe('BlockManager.addAnswerBlock', () => {
     // below a finished answer written from its output.
     expect(flowOf(h)).toEqual([
       'text:let me look',
-      'call:files.read path=/repo/a.txt',
+      'call:Read file · /repo/a.txt',
       'text:line 3 is wrong',
     ])
   })
@@ -2898,7 +2898,7 @@ describe('BlockManager.addAnswerBlock', () => {
       resource: { kind: 'session', id: 'sess-9bb9' },
       opensBlock: false,
     })
-    expect(flowOf(h)).toEqual(['call:readScreen sessionId=home/dev'])
+    expect(flowOf(h)).toEqual(['call:readScreen · home/dev'])
     expect(h.el.textContent).not.toContain('sess-9bb9')
   })
 
@@ -2955,7 +2955,7 @@ describe('BlockManager.addAnswerBlock', () => {
     // An approved egress resume puts the SAME call through the pipeline a
     // second time, so the same announcement arrives twice.
     h.toolCall(call)
-    expect(flowOf(h)).toEqual(['call:files.read'])
+    expect(flowOf(h)).toEqual(['call:Read file'])
   })
 
   it('renders distinct actions when the model reuses a call id', () => {
@@ -2977,7 +2977,7 @@ describe('BlockManager.addAnswerBlock', () => {
     h.toolCall(first)
     h.toolCall(second)
     h.toolCall(second)
-    expect(flowOf(h)).toEqual(['call:files.read', 'call:files.edit'])
+    expect(flowOf(h)).toEqual(['call:Read file', 'call:Edit file'])
   })
 
   it('renders two calls when BOTH lack an id — an empty key is not an identity', () => {
@@ -2988,7 +2988,7 @@ describe('BlockManager.addAnswerBlock', () => {
     // keys collide.
     h.toolCall({ callId: '', tool: 'files.read', effect: 'observe', opensBlock: false })
     h.toolCall({ callId: '', tool: 'files.read', effect: 'observe', opensBlock: false })
-    expect(flowOf(h)).toEqual(['call:files.read', 'call:files.read'])
+    expect(flowOf(h)).toEqual(['call:Read file', 'call:Read file'])
   })
 
   it('puts the thinking in its own note and never in the answer text', () => {
@@ -3000,6 +3000,53 @@ describe('BlockManager.addAnswerBlock', () => {
     expect(flowOf(h)).toEqual(['thinking:the user asks about the screen', 'text:it says hello'])
     const rows = Array.from(h.el.querySelectorAll('.term-line')).map((r) => r.textContent)
     expect(rows).toEqual(['it says hello'])
+  })
+
+  // THE ROW SHOWS THE FIRST LINE, WHOLE (nocx-gqsk9). It used to be cut in JS
+  // at 96 characters with no ellipsis, so a person read `showing liter` — the
+  // middle of a word, with nothing saying anything was missing. The row is as
+  // wide as the stylesheet makes it and the ellipsis is CSS's.
+  it('leaves a long first line of thinking whole for CSS to cut', () => {
+    const { manager } = newManager(undefined, undefined, undefined, () => {})
+    const h = manager.addAnswerBlock('q', '/')
+    const line = 'the model keeps reasoning along one very long line '.repeat(6)
+    h.reasoning(line)
+    expect(h.el.querySelector('.cmd-step-preview')?.textContent).toBe(line)
+  })
+
+  it('the thinking row is the model’s first line only, not the rest of the paragraph', () => {
+    const { manager } = newManager(undefined, undefined, undefined, () => {})
+    const h = manager.addAnswerBlock('q', '/')
+    h.reasoning('first line\nsecond line\nthird')
+    expect(h.el.querySelector('.cmd-step-preview')?.textContent).toBe('first line')
+  })
+
+  // THE TURN'S FAILURE COMES ABOVE ITS FOOTER (nocx-gqsk9; ADR-0040 orders the
+  // children and only the footer moves). The token counts are a caption on the
+  // run, so they are last; the reason is why the run stopped, so it is what
+  // the caption closes.
+  it('puts the failure above the usage footer, never glued below it', () => {
+    const { manager } = newManager()
+    const h = manager.addAnswerBlock('q', '/')
+    h.toolCall({
+      callId: 'c1',
+      tool: 'files.read',
+      args: { path: '/repo/a.txt' },
+      effect: 'observe',
+      opensBlock: false,
+    })
+    h.close('failure', 'the model returned no text', undefined, {
+      input: 104,
+      output: 27,
+      cacheRead: 0,
+      cacheWrite: 0,
+    })
+    const children = Array.from(h.el.querySelector('.cmd-children')!.children).map(
+      (el) => el.className,
+    )
+    expect(children).toEqual(['cmd-block', 'ui-block-notice', 'cmd-agent-usage'])
+    expect(h.el.querySelector('.ui-block-notice__title')?.textContent).toBe('The turn failed')
+    expect(h.el.querySelector('.ui-block-notice__icon svg')).not.toBeNull()
   })
   it('closes a short answer without an empty row before its reasoning note', () => {
     const { manager } = newManager()
@@ -3029,7 +3076,7 @@ describe('BlockManager.addAnswerBlock', () => {
 
     expect(flowOf(h)).toEqual([
       'thinking:loading the file',
-      'call:files.read',
+      'call:Read file',
       'thinking:new thought\n\nsecond paragraph',
       'text:answer',
     ])
@@ -3155,7 +3202,13 @@ describe('BlockManager.addAnswerBlock', () => {
     h.close('failure', 'the model returned no text')
     const rows = Array.from(h.el.querySelectorAll('.term-line')).map((r) => r.textContent)
     expect(rows).toEqual(['partial'])
-    expect(h.el.querySelector('.cmd-answer-error')?.textContent).toBe('the model returned no text')
+    // THE REASON IS A KIT NOTICE, NOT A PARAGRAPH (nocx-gqsk9): it has a
+    // heading, an icon and its own leading edge, and it is announced as an
+    // alert rather than read as one more thing the assistant said.
+    expect(h.el.querySelector('.ui-block-notice__text')?.textContent).toBe(
+      'the model returned no text',
+    )
+    expect(h.el.querySelector('.ui-block-notice')?.getAttribute('role')).toBe('alert')
     expect(h.el.dataset.outcome).toBe('failure')
     const chip = h.el.querySelector(
       ':scope > .cmd-header .cmd-header-right > .ui-meta:not([data-column])',
@@ -3659,7 +3712,7 @@ describe('the block kind owns the grammar (nocx-ex636)', () => {
       h.el.querySelector(':scope > .cmd-header .cmd-header-right > .ui-meta:not([data-column])')
         ?.textContent,
     ).toBe('failed')
-    expect(h.el.querySelector('.cmd-answer-error')?.textContent).toBe(
+    expect(h.el.querySelector('.ui-block-notice__text')?.textContent).toBe(
       'the model did not answer in time',
     )
   })

@@ -1008,6 +1008,68 @@ describe('step inspector in the existing panel', () => {
     }
   })
 
+  // A ROW IS A TOGGLE, AND THE OPEN ONE SAYS SO (nocx-gqsk9). The row a person
+  // clicked and the panel that appeared are one thing: the tint is how they
+  // see which step the panel belongs to, and a second click on that row closes
+  // it instead of doing nothing.
+  it('marks the open step and clears the mark when another is opened or the panel closes', () => {
+    const { bar, panel } = mount()
+    const sidebar = mountSidebar(bar, panel, TWO_VIEWS, [])
+    const ownerA = document.body.appendChild(document.createElement('div'))
+    const ownerB = document.body.appendChild(document.createElement('div'))
+    const first = stepTrigger(
+      { kind: 'tool', title: () => 'Read file · /a', owner: ownerA, facts: () => ({}) },
+      sidebar.inspectStep,
+    )
+    const second = stepTrigger(
+      { kind: 'thinking', title: () => 'Thinking', owner: ownerB, facts: () => ({}) },
+      sidebar.inspectStep,
+    )
+    ownerA.appendChild(first)
+    ownerB.appendChild(second)
+    try {
+      first.click()
+      expect(ownerA.getAttribute('data-step-selected')).toBe('true')
+      expect(first.getAttribute('aria-expanded')).toBe('true')
+      expect(ownerB.hasAttribute('data-step-selected')).toBe(false)
+
+      second.click()
+      expect(ownerB.getAttribute('data-step-selected')).toBe('true')
+      expect(ownerA.hasAttribute('data-step-selected')).toBe(false)
+      expect(first.getAttribute('aria-expanded')).toBe('false')
+    } finally {
+      sidebar.destroy()
+      ownerA.remove()
+      ownerB.remove()
+      panel.remove()
+      bar.remove()
+    }
+  })
+
+  it('a second click on the open row closes it', () => {
+    const { bar, panel } = mount()
+    const sidebar = mountSidebar(bar, panel, TWO_VIEWS, [])
+    const owner = document.body.appendChild(document.createElement('div'))
+    const trigger = stepTrigger(
+      { kind: 'tool', title: () => 'Read file · /a', owner, facts: () => ({}) },
+      sidebar.inspectStep,
+    )
+    owner.appendChild(trigger)
+    try {
+      trigger.click()
+      expect(panelTitle(panel)).toBe('Read file · /a')
+      trigger.click()
+      expect(panelTitle(panel)).not.toBe('Read file · /a')
+      expect(trigger.getAttribute('aria-expanded')).toBe('false')
+      expect(owner.hasAttribute('data-step-selected')).toBe(false)
+    } finally {
+      sidebar.destroy()
+      owner.remove()
+      panel.remove()
+      bar.remove()
+    }
+  })
+
   it.each([null, { view: 'alpha', collapsed: true }, { view: 'beta', collapsed: false }])(
     'closes on the first Ctrl+B and restores %j',
     (ordinary) => {

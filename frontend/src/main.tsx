@@ -62,7 +62,8 @@ import { SurfaceRegistry, SURFACE_ID_SETTINGS } from './surface-registry'
 import { apiSidebarAction, registerApiSurface } from './api'
 import { createApiWorkbenchServices, nativePickers } from './api/api-client'
 import { createUpdateCheck } from './update-check'
-import { startUpdateSchedule } from './update-schedule'
+import { createUpdateChannelBridge } from './update-channel'
+import { connectedOnce, startUpdateSchedule } from './update-schedule'
 import { createUpdateController } from './update-controller'
 import { shouldAnnounceUpdateStateFailure } from './update-degrade'
 import { mountConnectionOverlay, type ConnectionOverlayState } from './ui/connection-overlay'
@@ -242,6 +243,15 @@ function main(): void {
   const updateController = createUpdateController({
     clipboard,
     about: () => aboutClient.load(),
+    // The window's OWN build, when a retained server outlives an update — the
+    // same fact About's "Window build" row draws from discovery. `windowBuild`
+    // is declared further down; this is read when "Copy details" is clicked
+    // (review of nocx-vh2hr.1.35, major 4).
+    windowBuild: () => windowBuild(),
+    // The one failure a fresh check cures (nocx-vh2hr.1.35): an offer the
+    // backend no longer holds. `updateCheck` is declared further down and this
+    // closure only runs on the person's click, so it is the live owner by then.
+    checkAgain: () => void updateCheck.run(),
   })
 
   // A retained coordinator needs an explicit full restart, with its session
@@ -329,7 +339,7 @@ function main(): void {
               const current = updateController.state()
               return (
                 current.kind !== 'held' &&
-                !(current.kind === 'error' && current.retry.kind === 'held')
+                !(current.kind === 'error' && current.retry?.kind === 'held')
               )
             },
           },
@@ -1430,8 +1440,15 @@ function main(): void {
         // the channel the person just chose, rather than making them wait
         // up to 24 hours for the interval to notice (nocx-1ebrs.35.1).
         const nextChannel = snap.values[UPDATE_CHANNEL_KEY]
-        if (typeof nextChannel === 'string' && nextChannel && nextChannel !== lastChannel) {
-          lastChannel = nextChannel
+        // The bridge remembers the channel the store last confirmed, so this
+        // re-checks only on a real change — a nightly-preset install would
+        // otherwise fire one spurious check on its first unrelated settings
+        // change.
+        if (
+          typeof nextChannel === 'string' &&
+          nextChannel &&
+          nextChannel !== updateChannelBridge.last()
+        ) {
           void updateCheck.run()
         }
         // The wrap default is live: flipping it repaints every block nobody
@@ -1908,6 +1925,7 @@ function main(): void {
         target.machine,
         target.kind,
         moduleId,
+        target.ordinal,
         () => tm.returnToSession(target.sessionId),
         () =>
           dispatcher.call<ServerpanelBootstrap>('serverpanel.bootstrap', {
@@ -1926,6 +1944,10 @@ function main(): void {
         // Server layout cannot yet restore surface tabs; ALX-3108 adds that contract.
         restoreDescriptor: null,
         supportsAttention: false,
+        // The panel republishes its own name through `setTitle` on every
+        // locale switch (the tab strip carries a plain record), so this is
+        // the pre-mount fallback only — one shape of the same words, never a
+        // second answer.
         defaultTitle: `${moduleTitle} · ${target.host}${ordinal}`,
       },
     )
@@ -2273,30 +2295,13 @@ function main(): void {
   // hands the stored value across on every check, so no window-side copy of
   // update.channel can drift from the one the person set. Resolved per run,
   // never cached: the 24-hour interval and a switch in Settings both read
-  // the store's current truth through this one path.
-  const updateChannelBridge = {
-    resolve: async () => {
-      try {
-        const snap = await profileClient.getSnapshot()
-        const value = snap.values[UPDATE_CHANNEL_KEY]
-        const channel = typeof value === 'string' && value ? value : 'stable'
-        // Track what was applied so the observer re-checks only on a real
-        // change — a nightly-preset install would otherwise fire one
-        // spurious check on its first unrelated settings change.
-        lastChannel = channel
-        return channel
-      } catch {
-        // The store is unreachable: stay on stable rather than skipping the
-        // check entirely — a person whose backend is restarting still
-        // learns there is an update.
-        return 'stable'
-      }
-    },
+  // the store's current truth through this one path. A read that FAILS is a
+  // failed check, not a choice of stable (nocx-vh2hr.1.35) — that decision is
+  // update-channel.ts's, and this line only says where the value comes from.
+  const updateChannelBridge = createUpdateChannelBridge({
+    stored: async () => (await profileClient.getSnapshot()).values[UPDATE_CHANNEL_KEY],
     apply: (channel: string) => SetUpdateChannel(channel),
-  }
-  // The channel the bridge last applied, so the observer only re-checks on a
-  // real change. Starts at the default; the first resolve corrects it.
-  let lastChannel = 'stable'
+  })
   // One finding enters the window-owned offer, never separate presenters
   // (nocx-1ebrs.66.1.5): the controller owns the state, the activity-bar
   // indicator is its persistent place and the kit toast its announcement.
@@ -2306,7 +2311,15 @@ function main(): void {
   // startup and every 24 hours, so a window kept open for days could sit
   // through a whole release; the schedule module owns the rule and the wake
   // signal it listens to (the pane wake reporter reads the same owner).
-  void startUpdateSchedule({ check: () => updateCheck.run() })
+  //
+  // THE FIRST CHECK WAITS FOR THE CONNECTION (review of nocx-vh2hr.1.35, major
+  // 1): it used to run here, ~250 lines before `dispatcher.start()`, so the
+  // settings read it needs could not succeed and the check only recorded a
+  // failure. On the connection that followed, a saved `stable` matched the
+  // channel already known and nothing re-checked — a quiet window missed the
+  // release until the four-hour tick. `connectedOnce` is the dispatcher's own
+  // first `online` state, which is the moment `update.channel` can be read.
+  void startUpdateSchedule({ check: () => updateCheck.run(), ready: connectedOnce(dispatcher) })
 
   // ── Vault dialogs ────────────────────────────────────────────────────
   // Mounted at the app level so they float over every page, not just Settings.

@@ -401,7 +401,8 @@ test.describe('the assistant reads the screen of the pane it was asked in (nocx-
     // is this session called", read by both surfaces, so they cannot drift
     // apart the way two copies would.
     const title = call.locator('.cmd-header-text')
-    await expect(title).toContainText('session.read')
+    // An action and its target (nocx-gqsk9), not the wire's tool name.
+    await expect(title).toContainText('Read session')
     await expect(title).not.toContainText(sessionId)
     await expect(title).toContainText(await page.locator(TITLE).first().innerText())
 

@@ -9,6 +9,11 @@ const pipelineFiles = new Set([
   'scripts/product-change.test.mjs',
   'scripts/changed-tests.mjs',
   'scripts/changed-tests.test.mjs',
+  // The agent run's publisher and the rule it shares with the commit-link gate:
+  // process tooling, no product behavior (ALX-3370). Its test sits beside the
+  // gate, where ci-backlog's glob already runs it.
+  'scripts/agent-baseline.mjs',
+  'scripts/agent-pr-branch.mjs',
   'scripts/publish-nightly.mjs',
   'scripts/publish-nightly.test.mjs',
   'scripts/helper-hashes.mjs',
@@ -23,6 +28,13 @@ const pipelineFiles = new Set([
   'scripts/release/promotion-github.mjs',
   'scripts/release/promotion.test.mjs',
   'scripts/release/promotion-github.test.mjs',
+  'scripts/release/nightly-schedule-guard.mjs',
+  'scripts/release/nightly-schedule-guard.test.mjs',
+  // The nightly guard's user units: the publication pipeline's own machinery,
+  // which the repository ships beside the script it runs and no product
+  // behaviour depends on (nocx-vh2hr.1.37).
+  'scripts/systemd/nocx-nightly-guard.service',
+  'scripts/systemd/nocx-nightly-guard.timer',
   'scripts/release/generate-casks.py',
   'scripts/release/generate-casks.test.mjs',
   'scripts/release/README.md',

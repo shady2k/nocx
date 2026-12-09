@@ -329,7 +329,11 @@ test.describe('a multi-step turn reads in order, live and after a restart (nocx-
     expect(liveRows[0]).toBe(`text:${PROSE_BEFORE}`)
     expect(liveRows[1]).toBe(`command:${RUN_CMD}`)
     expect(liveRows[2]).toBe(`text:${PROSE_MIDDLE}`)
-    expect(liveRows[3]).toMatch(/^tool:session\.read/)
+    // An action and its target, then the window it asked for (nocx-gqsk9):
+    // the raw tool name and `start=`/`count=` pairs are the wire's spelling and
+    // are no longer what a person reads.
+    expect(liveRows[3]).toMatch(/^tool:Read session · /)
+    expect(liveRows[3]).toContain('lines 0–24')
     expect(liveRows[4]).toBe(`text:${PROSE_AFTER}`)
 
     // ── 2. The `run` child is a REAL command block: its own header, its
@@ -352,10 +356,11 @@ test.describe('a multi-step turn reads in order, live and after a restart (nocx-
     const toolBlock = children.nth(3)
     await expect(toolBlock).toHaveAttribute('data-block-kind', 'tool')
     await expect(toolBlock).toHaveAttribute('data-tool', 'session.read')
-    await expect(toolBlock.locator('.cmd-header-text')).toContainText('session.read')
+    await expect(toolBlock.locator('.cmd-header-text')).toContainText('Read session')
     const toolHeader = await toolBlock.locator('.cmd-header-text').innerText()
-    expect(toolHeader).toContain(`start=${READ_WINDOW.start}`)
-    expect(toolHeader).toContain(`count=${READ_WINDOW.count}`)
+    expect(toolHeader).toContain(
+      `lines ${READ_WINDOW.start}–${READ_WINDOW.start + READ_WINDOW.count}`,
+    )
     // And it is NOT a command block pretending: no output, no exit chip.
     await expect(toolBlock.locator('.cmd-output')).toHaveCount(0)
 
@@ -428,8 +433,8 @@ test.describe('a multi-step turn reads in order, live and after a restart (nocx-
     expect(restoredRows[0]).toBe(liveRows[0])
     expect(restoredRows[1]).toBe(liveRows[1])
     expect(restoredRows[2]).toBe(liveRows[2])
-    expect(restoredRows[3]).toMatch(/^tool:session\.read/)
-    expect(restoredRows[3]).toContain(`count=${READ_WINDOW.count}`)
+    expect(restoredRows[3]).toMatch(/^tool:Read session/)
+    expect(restoredRows[3]).toContain('lines 0–24')
     expect(restoredRows[4]).toBe(liveRows[4])
     const restoredTops = await childTops(page, QUESTION)
     expect(restoredTops).toHaveLength(5)

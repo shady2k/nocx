@@ -1376,6 +1376,11 @@ func (v *Vault) readSecret(ctx context.Context, id credential.SecretID, authoriz
 // Delete removes the secret from its provider. Following ADR-0011 §4, the
 // reference is removed first (journal cleared), then the provider delete is
 // retriable (the entry survives if the provider call fails).
+//
+// A provider that answers "excluded" is the exception to that retry rule: a
+// reference into a store this build never reaches cannot be read by any build
+// with this stance, so forgetting it is the whole of the deletion and the
+// journal is cleared as on success (ALX-3350).
 func (v *Vault) Delete(ctx context.Context, id credential.SecretID) error {
 	t0 := time.Now()
 
@@ -1447,6 +1452,20 @@ func (v *Vault) Delete(ctx context.Context, id credential.SecretID) error {
 		v.logger.Warn("delete result rejected by generation change",
 			"secretID", id, "provider", pID, "duration", time.Since(t0))
 		return ErrVaultSealed
+	}
+
+	// A reference into a store this build never reaches is already unreachable:
+	// no build with this stance can ever read it, so removing it IS complete.
+	// Failing here left the journal entry retrying forever and turned the row
+	// into one Settings → Secrets could never delete (ALX-3350).
+	if delErr != nil && outOfPlay(delErr, pID) {
+		v.clearJournalEntryLocked(id)
+		if saveErr := saveDocument(v.store, v.doc); saveErr != nil {
+			return fmt.Errorf("save after delete: %w", saveErr)
+		}
+		v.logger.Info("secret forgotten: its store is out of play in this build",
+			"secretID", id, "provider", pID, "duration", time.Since(t0))
+		return nil
 	}
 
 	// Clear journal on success; retain on failure so reconciliation retries.

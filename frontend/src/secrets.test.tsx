@@ -921,6 +921,58 @@ it('deletes a secret nothing uses with a plain confirmation', async () => {
   })
 })
 
+// A STORE THIS BUILD DOES NOT USE CANNOT BE EMPTIED (ALX-3350, review of
+// PR #1041). For a record an earlier version left in the login keychain, nocx
+// forgets it; the password itself stays where this build cannot reach it. The
+// confirmation has to say that instead of promising the value is destroyed.
+it('says a record in an excluded store is forgotten, not that its value is destroyed', async () => {
+  const { client, inventory } = mockClient()
+  client.status = vi.fn().mockResolvedValue({
+    ...UNSEALED_STATUS,
+    providers: [
+      { id: 'system', writable: true, ready: false, reason: 'excluded' },
+      { id: 'file', writable: true, ready: true },
+    ],
+    defaultProvider: 'file',
+  })
+  inventory.mockResolvedValue({
+    entries: [{ ...MOCK_ENTRY_2, reachable: false }],
+  })
+
+  const { container } = await mount(client)
+  const del = container.querySelector('button[aria-label^="Delete "]') as HTMLButtonElement
+  del.click()
+
+  await vi.waitFor(() => {
+    expect(container.querySelector('.nocx-dialog')).toBeTruthy()
+  })
+  expect(container.textContent).toContain('stays in the keychain')
+  expect(container.textContent).not.toContain('stored value is destroyed')
+  expect(container.textContent).toContain('cannot be undone')
+})
+
+// The counterpart, so the wording cannot drift onto a store that CAN be
+// emptied: an ordinary record still promises exactly what it did before.
+it('keeps the ordinary delete wording for a store the build does use', async () => {
+  const { client, inventory } = mockClient()
+  client.status = vi.fn().mockResolvedValue({
+    ...UNSEALED_STATUS,
+    providers: [{ id: 'file', writable: true, ready: true }],
+    defaultProvider: 'file',
+  })
+  inventory.mockResolvedValue({ entries: [{ ...MOCK_ENTRY_2, provider: 'file' }] })
+
+  const { container } = await mount(client)
+  const del = container.querySelector('button[aria-label^="Delete "]') as HTMLButtonElement
+  del.click()
+
+  await vi.waitFor(() => {
+    expect(container.querySelector('.nocx-dialog')).toBeTruthy()
+  })
+  expect(container.textContent).toContain('stored value is destroyed')
+  expect(container.textContent).not.toContain('stays in the keychain')
+})
+
 // A secret connections still use NAMES them before it goes. The confirmation
 // says which connections break, and the delete button stays disabled until
 // the names are actually known.

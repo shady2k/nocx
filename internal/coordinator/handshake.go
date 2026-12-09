@@ -332,7 +332,16 @@ import "context"
 // bridge-version refusal, alongside the independent component install contract.
 // Both changes had claimed 87 on their own branch; the merge gives the number
 // to the one that moved second (ADR-0104).
-const ProtocolVersion = 88
+//
+// Version 89 (ALX-3350) is 88's wire with one description restated: what
+// `vault.resetPreview.systemKeychainReachable` means when the build declares
+// the OS keystore out of play (design D10). The answer such a build gives moved
+// — "false" claimed secrets a reset could not remove, about a store the build
+// never reaches — and a schema that still promised the old reading would be the
+// contract lying about the field it defines. The bytes this fingerprint reads
+// are the contract's, so the number moves with them; a window speaks to a
+// coordinator that answers what this schema says (ADR-0104).
+const ProtocolVersion = 89
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

@@ -88,15 +88,45 @@ FE_FRONTEND_VOL="nocx-ci-fe-frontend-${WORKTREE_KEY}"
 docker volume create "$FE_ROOT_VOL" >/dev/null
 docker volume create "$FE_FRONTEND_VOL" >/dev/null
 
-# The container runs as root on a bind mount, so anything it writes lands
-# root-owned in the developer's checkout — and that is what broke `eslint .`
-# and `prettier --check .` on the host (nocx-z9s9.8). Nothing here should
-# write, but the handback costs nothing and the failure it prevents is the very
-# gate this script exists to run.
+# THE CHECKOUT IS MOUNTED READ-ONLY, AND ONE PATH IN IT IS NOT (nocx-u1d51).
+# The container runs as root over the developer's tree, so every write it makes
+# lands root-owned on the host — and one root-owned directory is enough to make
+# `git worktree remove` fail forever. That is not a hypothetical: `python3 -m
+# unittest` wrote scripts/__pycache__ beside the test it imported, the removal
+# step deleted the tree around it and then answered `failed to delete ...
+# Permission denied`, and a task that had already opened its pull request was
+# recorded as a failed run.
+#
+# The trap used to hand `frontend/dist` back to the host user and hope nothing
+# else wrote. A list of paths a tool promises not to write cannot be kept by
+# hoping, so the mount is read-only instead and the ONE path this job builds
+# into — frontend/dist — is bound writable on top of it. Nothing else in the
+# tree can be written at all, by anything, including a tool nobody thought of;
+# and the two node_modules volumes stay writable because they are not the
+# checkout.
+#
+# The mount points for those volumes are created HERE, as the host user: docker
+# creates a missing mount target as root, so a fresh worktree that had never
+# installed dependencies used to come out of a run carrying a root-owned
+# ./node_modules and ./frontend/node_modules.
+mkdir -p "$REPO/node_modules" "$REPO/frontend/node_modules"
+
 inner='
 set -euo pipefail
 git config --global --add safe.directory /work
 
+# PYTHON MUST NOT WRITE ITS BYTECODE CACHE INTO THE CHECKOUT (nocx-u1d51).
+# `python3 -m unittest` writes __pycache__ beside the module it imports, which
+# here is the host tree rather than a volume. The read-only mount refuses that
+# write, and python treats a cache it cannot write as nothing worth reporting,
+# so the outcome would be a tolerated error nobody reads; the flag states it
+# outright, once, above every python step.
+export PYTHONDONTWRITEBYTECODE=1
+
+# The one writable path in the tree, back to the person who will read it. In the
+# EXIT trap, not after the run: the point is the FAILING run, whose artefacts
+# are the ones somebody is about to read. Nothing else needs handing back,
+# because nothing else can be written.
 handback() {
   status=$?
   if [ -n "${HOST_UID:-}" ] && [ -n "${HOST_GID:-}" ]; then
@@ -119,6 +149,15 @@ fi
 if [ "$RUN_ROOT" = 1 ]; then
   echo "=== root: npm ci ==="
   (cd /work && npm ci --silent)
+  if [ "$RUN_FRONTEND" != 1 ]; then
+    # `--root` ALONE USED TO DIE ON ITS FIRST TYPECHECK: the root tsconfig follows
+    # the e2e suite into frontend/src, and those imports resolve through
+    # frontend/node_modules — which only the frontend half installed. CI installs
+    # both in one job, so this is the same set of installs in the order the
+    # isolation of `--root` requires.
+    echo "=== root: frontend deps (the e2e typecheck reaches into frontend/) ==="
+    (cd /work/frontend && npm ci --silent)
+  fi
   echo "=== root: typecheck (the e2e suite) ==="; (cd /work && npm run typecheck)
   echo "=== root: nightly publication decisions ==="; (cd /work && node --test scripts/publish-nightly.test.mjs scripts/product-change.test.mjs)
   echo "=== root: built artifact refusal tests ==="; (cd /work && python3 -m unittest discover -s scripts -p "verify_built_artifact_test.py")
@@ -153,7 +192,8 @@ printf '=== frontend job on %s — %s cpus ===\n' "$IMAGE" "$CPUS"
 exec docker run --rm -i \
     ${cpu_flag[@]+"${cpu_flag[@]}"} \
     ${git_flag[@]+"${git_flag[@]}"} \
-    -v "$REPO:/work" \
+    -v "$REPO:/work:ro" \
+    -v "$REPO/frontend/dist:/work/frontend/dist" \
     -v "$FE_ROOT_VOL":/work/node_modules \
     -v "$FE_FRONTEND_VOL":/work/frontend/node_modules \
     -e RUN_FRONTEND="$RUN_FRONTEND" \

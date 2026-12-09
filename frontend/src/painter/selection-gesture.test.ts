@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi, type Mock } from 'vitest'
 import { createCellModel } from '../cell-model'
 import { DEFAULT_SNAPSHOT } from '../scrollback/serializer'
 import { frameOf, snapshotOf, type CellSpec } from './fixtures'
@@ -903,5 +903,119 @@ describe('a live selection has the lifetime of the text under it (nocx-1ebrs.19)
     gesture.dispose()
     painter.dispose()
     root.remove()
+  })
+})
+
+describe("a press on the frozen screen is not the painter's (ALX-3353)", () => {
+  // THE FROZEN SCREEN IS A PHOTOGRAPH, AND ITS ROWS ARE DOM TEXT (frame/
+  // display.ts) SEATED INSIDE `.terminal-live-container`, over the grid the
+  // summon made read-only. It is inside the live region by its seat, not by
+  // what it is, so this gesture resolved a CELL under the pointer, took the
+  // press for its own and cancelled its default — and the browser's native
+  // selection goes with it: nothing highlights, no Mark offer is made, and the
+  // released drag copies cells of the grid hidden UNDER the opaque frame. The
+  // owner reported it as "cannot select a line to put into the agent's
+  // context" on a running command; `nocx-hp8p2.7`'s unit test never saw it
+  // because it built the Range by hand and no pointer was involved.
+  function frozenScreen(): {
+    root: HTMLElement
+    surface: HTMLElement
+    row: HTMLElement
+    painter: ReturnType<typeof createCellPainter>
+    model: ReturnType<typeof createCellModel>
+    copy: Mock<(text: string) => void>
+    press: (target: HTMLElement, type: string, x: number, y: number) => MouseEvent
+  } {
+    const model = createCellModel()
+    const root = document.createElement('div')
+    // The live region is `.terminal-live-container`, and the frame is its
+    // child — the seat the summon gives it (terminal-content.ts summonEditor).
+    const live = document.createElement('div')
+    live.className = 'terminal-live-container'
+    const surface = document.createElement('div')
+    live.append(surface)
+    const frame = document.createElement('div')
+    frame.className = 'nocx-freeze-frame'
+    const row = document.createElement('div')
+    row.className = 'nocx-freeze-frame__row'
+    row.textContent = 'CSTP connected'
+    frame.append(row)
+    live.append(frame)
+    root.append(live)
+    document.body.append(root)
+    const frameSnapshot = frameOf(
+      1,
+      [
+        [
+          ['a', 1, true],
+          ['b', 1, true],
+          ['c', 1, true],
+          ['d', 1, true],
+        ],
+        [
+          ['e', 1, true],
+          ['f', 1, true],
+          ['g', 1, true],
+          ['h', 1, true],
+        ],
+      ],
+      { x: 0, y: 0, visible: false },
+      { cols: 4, rows: 2, cellWidthPx: 8, cellHeightPx: 20 },
+    )
+    model.apply(frameSnapshot)
+    const painter = createCellPainter({ surface, palette: () => DEFAULT_SNAPSHOT })
+    painter.apply(snapshotOf(frameSnapshot))
+    vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 32,
+      bottom: 40,
+      width: 32,
+      height: 40,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+    const copy = vi.fn<(text: string) => void>()
+    const press = (target: HTMLElement, type: string, x: number, y: number) => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: x,
+        clientY: y,
+      })
+      target.dispatchEvent(event)
+      return event
+    }
+    return { root, surface, row, painter, model, copy, press }
+  }
+
+  it('leaves the press to the browser, so a drag can select the frozen text', () => {
+    const fixture = frozenScreen()
+    const gesture = installLiveSelectionGesture({
+      model: fixture.model,
+      painter: fixture.painter,
+      surface: fixture.surface,
+      gestureRoot: fixture.root,
+      surfaceId: 'live',
+      copy: fixture.copy,
+    })
+    // A press whose default the browser is allowed to take is the only way a
+    // native selection ever begins; cancelling it is what took the selection
+    // and with it the Mark offer.
+    const down = fixture.press(fixture.row, 'pointerdown', 8, 5)
+    expect(down.defaultPrevented).toBe(false)
+
+    // And the drag is not the painter's: no cell selection is painted, and
+    // nothing is copied from the grid the frame is covering.
+    fixture.press(fixture.row, 'pointermove', 24, 5)
+    fixture.press(fixture.row, 'pointerup', 24, 5)
+    expect(fixture.surface.querySelector('.term-grid-selection')).toBeNull()
+    expect(fixture.copy).not.toHaveBeenCalled()
+
+    gesture.dispose()
+    fixture.painter.dispose()
+    fixture.root.remove()
   })
 })

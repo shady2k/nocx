@@ -1,0 +1,21 @@
+/* StepInspector — the right panel's view of one step (ALX-3356 / nocx-gqsk9).
+   One rule today, and it is here rather than in the kit because a thought's
+   text is the SURFACE's reading matter, not a kit component's: the panel shows
+   the model's own paragraphs and its own line breaks, in the UI face. The
+   specification says so explicitly — a thought is not machine output, and the
+   mono dump it used to share with a tool's result is the wrong register for
+   the one thing a person opens to read.
+
+   Nothing here paints a kit component: the panel's body, header and tabs are
+   the kit's own (base.css, tabs.css), which is what `surface-paints-kit`
+   checks and why this file is two declarations and not a layout. */
+.step-inspector-thought {
+  margin: 0;
+  font-family: var(--font-family-ui);
+  font-size: var(--font-size-sm);
+  line-height: 1.55;
+  color: var(--color-text);
+  /* The model's paragraphs are the only structure a thought has. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -407,15 +407,24 @@ test.describe('agent ask about a frozen block (nocx-x8s2.2)', () => {
     const step = answerBlock.locator('[data-block-kind="tool"][data-tool="session.read"]')
     await expect(step).toHaveAttribute('data-tool-outcome', 'success')
     const detail = page.locator('#sidebar')
-    const trigger = step.getByRole('button', { name: /session\.read/ })
+    // The row and the panel NAME THE ACTION (nocx-gqsk9): `Tool · Read session
+    // · …` on the trigger's accessible name, `Read session · …` on the panel's
+    // heading. `session.read` is the wire's word for the tool, not a person's.
+    const trigger = step.getByRole('button', { name: /Read session/ })
     await trigger.click()
-    await expect(detail.getByRole('heading', { name: /session\.read/ })).toBeVisible()
-    await expect(detail.locator('.ui-code-block').last()).toContainText(markerA)
+    await expect(detail.getByRole('heading', { name: /Read session/ })).toBeVisible()
+    // THE RESULT LIVES BEHIND ITS OWN TAB (nocx-gqsk9): Summary states what
+    // happened, Result is the output, Raw the call's arguments. The panel
+    // renders all three, so the assertion is scoped to the panel the person
+    // selected rather than to "the last code block in the DOM".
+    await detail.getByRole('tab', { name: 'Result' }).click()
+    const resultPanel = detail.locator('#ui-tabpanel-result')
+    await expect(resultPanel.locator('pre')).toContainText(markerA)
     await page.setViewportSize({ width: 440, height: 800 })
     await expect(detail).toHaveAttribute('data-inspector-overlay', '')
-    await expect(detail.locator('.ui-code-block').last()).toContainText(markerA)
+    await expect(resultPanel.locator('pre')).toContainText(markerA)
     await trigger.press('Escape')
-    await expect(detail.getByRole('heading', { name: /session\.read/ })).toHaveCount(0)
+    await expect(detail.getByRole('heading', { name: /Read session/ })).toHaveCount(0)
     await expect(trigger).toBeFocused()
     // Answer-block identity: the question's block is the agent's answer
     // block (header = question, [data-answer-body] output, success outcome),

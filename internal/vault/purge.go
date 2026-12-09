@@ -40,6 +40,16 @@ type PurgeFailure struct {
 // decrypts anything — the file provider deletes its blob without reading it,
 // and the keychain entries are removed by service name.
 //
+// # A store this build never reaches is not residue
+//
+// A provider whose stance answers "excluded" reports nothing this function
+// treats as residue: it holds nothing this vault could have put there, so its
+// refusal is the build's stance and not a store that failed to empty itself —
+// reporting it produced a warning about a store the build does not use, on
+// every reset (ALX-3350). The skip is logged, because what an earlier build
+// left in a store this one cannot reach is a fact for the log and not for a
+// toast.
+//
 // # A provider that fails does not stop the vault being cleared
 //
 // The keychain not answering is an ordinary Linux state, not a fault. If
@@ -83,6 +93,19 @@ func (v *Vault) Purge(ctx context.Context) ([]PurgeFailure, error) {
 			continue
 		}
 		if err := purgeable.PurgeAll(ctx); err != nil {
+			// A store this build never reaches is not a store whose material is
+			// left behind: nothing this vault wrote can be in it, and its
+			// refusal is the stance rather than a failure (design D10).
+			// Reporting it put "System keychain could not be cleared, and
+			// still holds secrets" in front of every user of a headless build
+			// on every reset, about a store their build never used
+			// (ALX-3350). A log line, because the fact is worth keeping; not a
+			// toast, because there is nothing a person could do about it.
+			if outOfPlay(err, p.ID()) {
+				v.logger.Info("provider purge skipped: this build never reaches it",
+					"provider", p.ID(), "reason", string(ReasonExcluded))
+				continue
+			}
 			// Named, because the user is told which store still holds
 			// material and a bare "purge failed" cannot say that.
 			failures = append(failures, PurgeFailure{Provider: p.ID(), Err: err})

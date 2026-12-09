@@ -63,3 +63,51 @@ describe('BlockNotice', () => {
     expect(notice.root.dataset.tone).toBe('warning')
   })
 })
+
+// DANGER — THE TURN FAILED (nocx-gqsk9). The failure was a bare paragraph
+// glued to the usage footer: prose's shape, prose's emphasis, and no line
+// between the reason and the token counts. As a notice it is a box with a
+// heading and its own leading edge, and it is announced as an alert because
+// it says why nothing more is coming.
+describe('BlockNotice — a failed turn', () => {
+  it('announces a failure instead of waiting to be read in turn', () => {
+    const notice = new BlockNotice({ text: 'The provider refused the request.', tone: 'danger' })
+    expect(notice.root.getAttribute('role')).toBe('alert')
+    // The role already implies assertive; a polite region beside it would
+    // contradict it.
+    expect(notice.root.hasAttribute('aria-live')).toBe(false)
+    expect(notice.root.dataset.tone).toBe('danger')
+  })
+
+  it('heads the failure and shows its glyph, so the reason is not prose', () => {
+    const glyph = document.createElement('svg')
+    const notice = new BlockNotice({
+      text: 'The provider refused the request.',
+      tone: 'danger',
+      title: 'The turn failed',
+      icon: glyph,
+    })
+    expect(notice.root.querySelector('.ui-block-notice__title')?.textContent).toBe(
+      'The turn failed',
+    )
+    expect(notice.root.querySelector('.ui-block-notice__icon svg')).toBe(glyph)
+  })
+
+  it('omits the heading and the glyph slot when it has neither', () => {
+    const notice = new BlockNotice({ text: 'Saved.' })
+    expect(notice.root.querySelector<HTMLElement>('.ui-block-notice__title')!.hidden).toBe(true)
+    expect(notice.root.querySelector<HTMLElement>('.ui-block-notice__icon')!.hidden).toBe(true)
+    expect(notice.root.hasAttribute('aria-live')).toBe(true)
+  })
+
+  it('restating a saved notice as a failure changes the announcement with it', () => {
+    const notice = new BlockNotice({ text: 'Saved.' })
+    notice.say({ text: 'It failed.', tone: 'danger', title: 'The turn failed' })
+    expect(notice.root.getAttribute('role')).toBe('alert')
+    expect(notice.root.querySelector('.ui-block-notice__title')!.textContent).toBe(
+      'The turn failed',
+    )
+    notice.say({ text: 'Saved again.' })
+    expect(notice.root.getAttribute('role')).toBe('status')
+  })
+})

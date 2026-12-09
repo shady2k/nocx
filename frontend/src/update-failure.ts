@@ -87,8 +87,35 @@ export function managedDebrisPath(text: string): string | null {
   return MANAGED_DEBRIS_PATH.exec(text)?.[1] ?? null
 }
 
+/**
+ * The refusal a stale offer earns (nocx-vh2hr.1.35): the backend no longer
+ * holds the offer whose id the person clicked (main.go's ApplyUpdate). It used
+ * to be read as a signature failure, because the sentence contains the word
+ * "verified" — so somebody whose offer was merely older than their check was
+ * told their download could not be trusted, and told to download it again.
+ *
+ * ONE OWNER for the recognition: [updateFailureMessage] words it, and the
+ * controller asks [isStaleOfferFailure] whether to offer the fresh check that
+ * is the actual remedy.
+ */
+const STALE_OFFER_REFUSAL = /the verified update offer changed/i
+
+/** True when [error] is the backend refusing an offer it no longer holds.
+ *  Recoverable by asking again — never a verification failure. */
+export function isStaleOfferFailure(error: unknown): boolean {
+  return STALE_OFFER_REFUSAL.test(error instanceof Error ? error.message : String(error))
+}
+
 export function updateFailureMessage(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error)
+  // Before the patterns below: "verified" is in this sentence and is a false
+  // friend, and the remedy is a fresh check rather than a new download.
+  if (STALE_OFFER_REFUSAL.test(text)) {
+    return t(
+      'update.failure.offerChanged',
+      'The update you were offered is no longer available. Check for updates again to get the current one.',
+    )
+  }
   if (text.includes(MANAGED_DEBRIS_REFUSAL)) {
     const blocked = managedDebrisPath(text)
     if (blocked) {

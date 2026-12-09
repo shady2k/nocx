@@ -112,6 +112,56 @@ describe('StatusCard', () => {
     expect(document.querySelector('.ui-status-card')!.getAttribute('data-band')).toBe('')
   })
 
+  it('stacks several actions under the sentence when the caller says so', () => {
+    // Two buttons beside a 32rem card squeeze the very sentence that explains
+    // them into a five-line column (ALX-3291). `stacked` is the caller's
+    // declaration — the kit cannot count what a slot holds — and the CSS puts
+    // the actions on a row of their own.
+    subject({
+      actionsLayout: 'stacked',
+      action: (
+        <>
+          <Button variant="primary" size="sm" onClick={() => undefined}>
+            Retry
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => undefined}>
+            Close tab
+          </Button>
+        </>
+      ),
+    })
+    expect(document.querySelector('.ui-status-card')!.getAttribute('data-actions-layout')).toBe(
+      'stacked',
+    )
+    const css = readFileSync(
+      resolve(import.meta.dirname ?? '.', '../styles/components/status-card.css'),
+      'utf8',
+    ).replace(/\/\*[\s\S]*?\*\//g, '')
+    const rule = /\.ui-status-card\[data-actions-layout='stacked'\]\s*\{([^}]*)\}/.exec(css)
+    expect(rule, 'the stacked variance has no rule of its own').not.toBeNull()
+    expect(rule![1]).toMatch(/flex-wrap:\s*wrap/)
+    const action =
+      /\.ui-status-card\[data-actions-layout='stacked'\]\s+\.ui-status-card__action\s*\{([^}]*)\}/.exec(
+        css,
+      )
+    expect(action, 'the stacked action row has no rule of its own').not.toBeNull()
+    expect(action![1]).toMatch(/flex-basis:\s*100%/)
+    expect(action![1]).toMatch(/margin-left:\s*0/)
+  })
+
+  it('keeps the inline action row by default', () => {
+    subject({
+      action: (
+        <Button variant="primary" onClick={() => undefined}>
+          Unlock
+        </Button>
+      ),
+    })
+    expect(document.querySelector('.ui-status-card')!.hasAttribute('data-actions-layout')).toBe(
+      false,
+    )
+  })
+
   it('the band rule gives up the rounded box and the air below it', () => {
     const css = readFileSync(
       resolve(import.meta.dirname ?? '.', '../styles/components/status-card.css'),
@@ -130,5 +180,35 @@ describe('StatusCard', () => {
     // fact, so the band gives up the other three sides and never the left: a
     // `border:` shorthand here would drop the colour the tone rules set.
     expect(body).not.toMatch(/(^|[^-])border\s*:/)
+  })
+
+  // COMPACT — THE CARD INSIDE A NARROW PANEL (nocx-gqsk9). The step inspector
+  // shows a card under a tab on a 240px panel; the page density spent its air
+  // on a panel a person is scanning.
+  it('is a page-density card by default', () => {
+    subject()
+    expect(document.querySelector('.ui-status-card')!.hasAttribute('data-density')).toBe(false)
+  })
+
+  it('carries the compact density when it is asked for, and keeps its tone', () => {
+    subject({ density: 'compact', tone: 'danger' })
+    const card = document.querySelector('.ui-status-card')!
+    expect(card.getAttribute('data-density')).toBe('compact')
+    expect(card.getAttribute('data-tone')).toBe('danger')
+  })
+
+  it('the compact rule is less air than the base rule, never a different card', () => {
+    const css = readFileSync(
+      resolve(import.meta.dirname ?? '.', '../styles/components/status-card.css'),
+      'utf8',
+    ).replace(/\/\*[\s\S]*?\*\//g, '')
+    const rule = /\.ui-status-card\[data-density='compact'\]\s*\{([^}]*)\}/.exec(css)
+    expect(rule, 'the compact density has no rule of its own').not.toBeNull()
+    expect(rule![1]).toMatch(/padding:\s*var\(--space-2\) var\(--space-3\)/)
+    expect(rule![1]).toMatch(/gap:\s*var\(--space-2\)/)
+    // The frame and the tone's edge stay the component's: a density that
+    // repainted them would be a second card.
+    expect(rule![1]).not.toMatch(/(^|[^-])border\s*:/)
+    expect(rule![1]).not.toMatch(/background\s*:/)
   })
 })

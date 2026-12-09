@@ -731,18 +731,27 @@ agentTest.describe('a running command nested in a turn', () => {
     })
     const trigger = command.getByRole('button', { name: 'Cmd · Command' })
     const inspector = page.locator('#sidebar')
-    const result = inspector.locator('.ui-code-block-wrap').filter({
-      has: page.getByText('Result', { exact: true }),
-    })
     await trigger.click()
     await expect(inspector.getByText('Running', { exact: true })).toBeVisible()
+    // THE OUTPUT LIVES BEHIND ITS OWN TAB (nocx-gqsk9). The inspector states
+    // what happened on `Summary` and the command's output on `Output`, so the
+    // output is read through the section a person selects — not as "the last
+    // code block in the panel", which is what the fixed column used to be.
+    await inspector.getByRole('tab', { name: 'Output' }).click()
+    const result = inspector.locator('#ui-tabpanel-output .ui-code-block-wrap')
     await expect(result.locator('pre')).toContainText(NESTED_ROW)
     await expect(result.locator('pre')).not.toContainText(previous)
     await expect(result.locator('pre')).not.toContainText('sleep 300')
     await expect(result.locator('pre')).not.toContainText(NEXT_NESTED_ROW)
     writeFileSync(release, '')
     await expect(result.locator('pre')).toContainText(NEXT_NESTED_ROW)
+    // The status is `Summary`'s fact, and an inactive panel is out of the
+    // accessibility tree and out of layout while another tab is open — so the
+    // claim that the run STILL reads as running is made on the tab that says
+    // it, not on the one a person happens to be reading.
+    await inspector.getByRole('tab', { name: 'Summary' }).click()
     await expect(inspector.getByText('Running', { exact: true })).toBeVisible()
+    await inspector.getByRole('tab', { name: 'Output' }).click()
     await result.getByRole('button', { name: 'Copy code' }).click()
     await expect
       .poll(() => page.evaluate(() => navigator.clipboard.readText()))

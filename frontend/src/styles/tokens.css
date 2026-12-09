@@ -143,6 +143,15 @@ html {
      clearance from the output text it sits beside. */
   --terminal-failure-rail-width: 4px;
   --terminal-failure-rail-gap: 8px;
+  /* The width a step's row may reach before its own content is cut. From the
+     step-row design (ALX-3352, nocx-gqsk9) as 56rem. A step's preview is
+     bounded on the wire (content's StepPreviewRunes) AND drawn by the row
+     with `text-overflow: ellipsis`, so the cell must always be narrower than
+     the text it is given: a cell that grew with the window would make the
+     wire's bound the visible cut again, mid-word and without an ellipsis
+     (nocx-gqsk9.1). One token, so the step-row redesign reuses this name
+     rather than minting a second. */
+  --step-row-max-width: 56rem;
   /* ComposerFrame's Run segment (spec §1.2): the minimum width a full-height
      mode column reserves beside the CM6 field, so a wrapped/continuation
      line still begins after the same segment by construction. */
@@ -150,6 +159,20 @@ html {
   /* The composer's Run segment and submit button share one control height,
      the kit's md step, so the input row reads as one line. */
   --terminal-composer-control-size: var(--control-height-md);
+
+  /* ── The agent turn's step column (ALX-3356 / nocx-gqsk9) ────────────────
+     A turn is read as one column of steps. The badge is a FIXED column, so
+     `THINKING`, `TOOL` and `CMD` start their sentences at the same offset
+     and the row reads as a table rather than as three shapes; 5.25rem
+     (84px at the 14px base) holds the longest label in either language
+     without the column moving when one of them is wider.
+
+     The measure is the row's, not the pane's: a 1440px window gave the
+     status and the duration a thousand pixels of air between them and the
+     call they describe. 56rem (~784px) keeps the whole row in one reading
+     span, and a narrow pane takes 100% of what it has. */
+  --step-badge-width: 5.25rem;
+  --step-row-max-width: 56rem;
 
   /* Space the tab bar must leave clear on its leading edge for window controls
      the host draws over it. Zero everywhere by default — only macOS puts its

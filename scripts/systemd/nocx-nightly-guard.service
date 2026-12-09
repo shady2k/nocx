@@ -1,0 +1,28 @@
+# The day's Nightly, dispatched when GitHub never started the scheduled run
+# (nocx-vh2hr.1.37). Why a systemd timer rather than a GitHub `schedule` or a
+# Multica autopilot is in docs/agents/nightly.md; why the script is taken from
+# this checkout rather than a copy is in the same place.
+[Unit]
+Description=nocx: dispatch the day's Nightly when GitHub never started its scheduled run
+Documentation=https://github.com/shady2k/nocx/blob/main/docs/agents/nightly.md
+
+# The guard reads the cron out of nightly.yml beside it and dispatches that
+# workflow, so it runs from the checkout the workflow lives in: one copy, and a
+# moved cron is the guard's slot from the merge onward. A missing checkout is a
+# skip and shows as one in `list-timers`; `--status` names a guard that has not
+# checked in, which is the case a skip would otherwise hide.
+ConditionPathExists=%h/repos/nocx/scripts/release/nightly-schedule-guard.mjs
+
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/repos/nocx
+# The user unit runs as the owner of the checkout, which is also the account
+# that can read the bot's installation token at /run/gh-app-token/token
+# (dev:users, 0600). No credential is stored in this unit.
+ExecStart=/run/current-system/sw/bin/node %h/repos/nocx/scripts/release/nightly-schedule-guard.mjs
+# A guard that cannot reach GitHub fails loudly here, in the journal, instead of
+# leaving a night unexplained.
+Nice=10

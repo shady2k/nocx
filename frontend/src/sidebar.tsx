@@ -471,10 +471,26 @@ function SidebarSolid(props: SidebarSolidProps) {
     () => props.views.find((v) => v.id === props.state.sidebar.activeViewId) ?? null,
   )
 
+  // THE TOP ZONE IS THE PANEL'S ONLY DOOR. With nothing drawn in it there is
+  // no button that names this panel and none that closes it, so the panel
+  // cannot be open — whatever the tab remembers, whatever a restart restored,
+  // whichever tab asked (ALX-3384 finding 2). The rule lives HERE, where both
+  // facts are: the zone that is drawn and the collapse that is asked for. It
+  // was one-off code in the composition root's rail writer, which saw only the
+  // save that emptied the rail and so missed every path that put a panel back
+  // — the front tab's remembered view (`applyActiveTabPanel`), a restart's
+  // `initialPanel`, and a hide made from a tab with no layout row of its own
+  // (`Services`, where `setActiveTabPanel` is a no-op).
+  //
+  // "Draws nothing" is read from `topZoneIds()`, so a rail that is not there
+  // at all (the dev harness, a test) is the classic rail and never "empty".
+  const railDrawsNothing = createMemo(() => topZoneIds().length === 0)
+
   // Panel is effectively collapsed when the store says collapsed or there is
   // no matching view descriptor (e.g. zero views registered or an orphan id).
   const effectivelyCollapsed = createMemo(
-    () => !props.inspection() && (props.state.sidebar.collapsed || !activeDesc()),
+    () =>
+      !props.inspection() && (railDrawsNothing() || props.state.sidebar.collapsed || !activeDesc()),
   )
 
   // ── Which button gets tabindex="0"? ──────────────────────────────────
@@ -792,9 +808,18 @@ export function mountSidebar(
   const showInspection = (next: StepInspection | null): void => {
     const source = next ?? untrack(inspection)
     const change = (): void => {
-      untrack(inspection)?.trigger.setAttribute('aria-expanded', 'false')
+      // THE ROW THE PANEL IS SHOWING SAYS SO (nocx-gqsk9). `aria-expanded` is
+      // the trigger's own state for assistive technology; the row carries a
+      // typed attribute because the tint is a visual link between the row a
+      // person clicked and the panel that appeared, and CSS cannot read ARIA
+      // belonging to a child of a different element reliably. Both are cleared
+      // together, so the two can never disagree.
+      const previous = untrack(inspection)
+      previous?.trigger.setAttribute('aria-expanded', 'false')
+      previous?.owner.removeAttribute('data-step-selected')
       setInspection(next)
       next?.trigger.setAttribute('aria-expanded', 'true')
+      next?.owner.setAttribute('data-step-selected', 'true')
       updateInspectorLayout()
     }
     if (source?.trigger.isConnected && source.holdReaderPlace) source.holdReaderPlace(change)
@@ -818,7 +843,14 @@ export function mountSidebar(
     }
   }
   const inspectStep = (step: StepInspection): void => {
-    if (inspection()?.trigger === step.trigger) return
+    // A SECOND CLICK CLOSES WHAT THE FIRST OPENED (nocx-gqsk9). The row is a
+    // toggle, not a one-way door: a person who opened a step to glance at it
+    // used to have to find the panel's × or press Escape, both of which are
+    // further from the row they were reading.
+    if (inspection()?.trigger === step.trigger) {
+      closeInspection()
+      return
+    }
     showInspection(step)
   }
 

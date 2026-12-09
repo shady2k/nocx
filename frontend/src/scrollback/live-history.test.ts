@@ -227,6 +227,37 @@ describe('live-history', () => {
     pane.remove()
   })
 
+  // THE FROZEN SCREEN IS A PHOTOGRAPH, NOT THE LIVE OUTPUT (ALX-3353). It sits
+  // inside `.terminal-live-container`, so the click rule above claimed a press
+  // on it and moved the keyboard to the grid's hidden input. A textarea's
+  // caret IS the document selection, so the selection a person had just made
+  // in the frozen screen collapsed — and with it the Mark offer, which the
+  // selection raises. The owner saw it as "the button never appeared".
+  it('leaves a click on the frozen screen to the composer that owns it', () => {
+    const { surface, scroller } = mount()
+    const pane = document.createElement('div')
+    pane.className = 'pane'
+    document.body.append(pane)
+    pane.append(scroller)
+    const input = document.createElement('textarea')
+    input.className = 'ui-terminal-input'
+    pane.append(input)
+    const frame = document.createElement('div')
+    frame.className = 'nocx-freeze-frame'
+    const row = document.createElement('div')
+    row.className = 'nocx-freeze-frame__row'
+    row.textContent = 'CSTP connected'
+    frame.append(row)
+    scroller.querySelector('.terminal-live-container')!.append(frame)
+
+    row.focus()
+    row.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    expect(document.activeElement).not.toBe(input)
+
+    surface.dispose()
+    pane.remove()
+  })
+
   it('pages the emulator to the floor: every row that left the screen is found, oldest painted first', async () => {
     const { surface, scroller } = mount()
     atBottom(scroller)

@@ -31,9 +31,9 @@ import { RailIcon, type RailIconName } from './ui/activity-rail'
 import { IconButton } from './ui/icon-button'
 import {
   ArrowDownIcon,
-  ArrowDownUpIcon,
   ArrowUpIcon,
   EyeIcon,
+  GripVerticalIcon,
   ResetIcon,
   SettingsIcon,
 } from './ui/icons'
@@ -310,7 +310,7 @@ export function RailArranger(props: RailArrangerProps) {
                           title={t('rail.dialog.drag', 'Drag to reorder')}
                           aria-hidden="true"
                         >
-                          <ArrowDownUpIcon />
+                          <GripVerticalIcon />
                         </span>
                         <span class="rail-arranger__icon" aria-hidden="true">
                           <RailIcon name={d().icon} />

@@ -20,9 +20,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import {
   HOUR_MS,
   PERIOD_MS,
+  connectedOnce,
   startUpdateSchedule,
   type UpdateScheduleTimers,
 } from './update-schedule'
+import type { ConnectionState } from './dispatcher'
 import type { WakeSource } from './wake-source'
 
 const { logWarn } = vi.hoisted(() => ({ logWarn: vi.fn() }))
@@ -116,6 +118,51 @@ describe('startUpdateSchedule', () => {
     startUpdateSchedule({ check, wake: fakeWake(), timers: fakeTimers().api, now: time.now })
     await flush()
 
+    expect(check).toHaveBeenCalledTimes(1)
+  })
+
+  // A CHECK RUN BEFORE THE SOCKET EXISTS IS NOT A CHECK (review of
+  // nocx-vh2hr.1.35, major 1): the cold start ran the first check before
+  // `dispatcher.start()`, so the stored channel could not be read at all, and
+  // the connection that followed found `stable` equal to the initial `last()`
+  // and never checked again — a quiet window sat without hearing about a
+  // release until the four-hour tick.
+  it('waits for the window to reach the backend before the first check', async () => {
+    const time = clock()
+    let reach: () => void = () => {}
+    const ready = new Promise<void>((resolve) => {
+      reach = resolve
+    })
+    startUpdateSchedule({ check, wake: fakeWake(), timers: fakeTimers().api, now: time.now, ready })
+    await flush()
+
+    expect(check).not.toHaveBeenCalled()
+
+    reach()
+    await flush()
+
+    expect(check).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not count a trigger that arrives before the backend as the last check', async () => {
+    const time = clock()
+    const wake = fakeWake()
+    let reach: () => void = () => {}
+    const ready = new Promise<void>((resolve) => {
+      reach = resolve
+    })
+    startUpdateSchedule({ check, wake, timers: fakeTimers().api, now: time.now, ready })
+
+    // A focus two hours in, while the window still cannot reach its backend:
+    // nothing is checked and the hour is not burned, so the connection itself
+    // is what runs the check.
+    time.advance(2 * HOUR_MS)
+    wake.wake()
+    await flush()
+    expect(check).not.toHaveBeenCalled()
+
+    reach()
+    await flush()
     expect(check).toHaveBeenCalledTimes(1)
   })
 
@@ -238,6 +285,56 @@ describe('startUpdateSchedule', () => {
   })
 })
 
+describe('connectedOnce (review of nocx-vh2hr.1.35, major 1)', () => {
+  function connectionAt(initial: ConnectionState) {
+    const handlers = new Set<(state: ConnectionState) => void>()
+    let state = initial
+    return {
+      get connectionState() {
+        return state
+      },
+      onConnectionStateChange(handler: (next: ConnectionState) => void) {
+        handlers.add(handler)
+        return () => {
+          handlers.delete(handler)
+        }
+      },
+      enter(next: ConnectionState) {
+        state = next
+        for (const handler of [...handlers]) handler(next)
+      },
+      listeners: () => handlers.size,
+    }
+  }
+
+  it('resolves on the first online state, not before, and unsubscribes itself', async () => {
+    const connection = connectionAt({ kind: 'connecting' })
+    const ready = connectedOnce(connection)
+    let reached = false
+    void ready.then(() => {
+      reached = true
+    })
+    await flush()
+    expect(reached).toBe(false)
+
+    connection.enter({ kind: 'waiting', backoffMs: 1000 })
+    await flush()
+    expect(reached).toBe(false)
+    expect(connection.listeners()).toBe(1)
+
+    connection.enter({ kind: 'online' })
+    await flush()
+    expect(reached).toBe(true)
+    expect(connection.listeners()).toBe(0)
+  })
+
+  it('answers at once when the window is already online', async () => {
+    const connection = connectionAt({ kind: 'online' })
+    await expect(connectedOnce(connection)).resolves.toBeUndefined()
+    expect(connection.listeners()).toBe(0)
+  })
+})
+
 describe('the composition root', () => {
   // The module above is the rule; this is the rule being USED. Without it the
   // window could keep the 24-hour interval that made the bead and every test
@@ -255,5 +352,12 @@ describe('the composition root', () => {
     expect(mainSource).toContain('startUpdateSchedule(')
     expect(mainSource).not.toMatch(/setInterval\(\s*\(\)\s*=>\s*void updateCheck\.run\(\)/)
     expect(mainSource).not.toContain('24 * 60 * 60 * 1000')
+  })
+
+  it('passes the dispatcher’s first online state as the schedule’s readiness (major 1)', () => {
+    // The schedule waits for this; without it the cold start checks a store it
+    // cannot read and the connected window never asks again — the defect the
+    // review found, at the one place a runtime test cannot reach.
+    expect(mainSource).toContain('ready: connectedOnce(dispatcher)')
   })
 })

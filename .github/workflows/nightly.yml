@@ -21,6 +21,10 @@ on:
         description: Explicit first initialization of the Darwin helper store
         type: boolean
         default: false
+      retry-depth:
+        description: Internal — how many times this run may re-dispatch itself after GitHub never assigned a hosted runner; the retry job sets it, a person does not
+        type: string
+        default: '0'
 permissions:
   contents: read
 # The nightly and the stable promotion share one release group: promotion
@@ -562,3 +566,88 @@ jobs:
           path: proof-results/
           if-no-files-found: error
           retention-days: 30
+
+  # A JOB GITHUB NEVER GAVE A RUNNER IS NOT A FAILED BUILD (nocx-vh2hr.1.36).
+  #
+  # Measured twice in two days: on 2026-12-08 run 48080423529 lost
+  # `build / build-macos`, on 2026-12-07 run 47829109951 lost
+  # `build / sign-darwin-helpers`. Both jobs ended `cancelled` with zero steps
+  # and no runner id, carrying GitHub's own annotation "The job was not acquired
+  # by Runner of type hosted even after multiple attempts" — a macOS queue that
+  # never handed over a machine. `publish` and both proofs were then skipped, so
+  # a queue hiccup cost the whole night and the next attempt was a day away.
+  #
+  # This job reads that record and only that record: a fresh dispatch of the
+  # Nightly, never a rerun of this run's failed jobs. docs/agents/nightly.md
+  # records why publication is never recovered that way — the run attempt and the
+  # dated tag are part of the signed provenance — and the same reason decides
+  # this case: `validate` already stamped a build instant here, so re-running the
+  # cancelled legs would publish bytes under a `build.builtAt` at which they were
+  # never built. A dispatch plans and stamps again, so the identity of the
+  # published build stays true.
+  #
+  # WHAT IS NOT RETRIED, deliberately: a job that ran and failed (the build must
+  # stay red on its first occurrence), a run a person cancelled (no annotation,
+  # so nothing to undo), a run that carries both a shortage and a real failure,
+  # any run that publishes nothing (`dry-run`, `linux-only`, `proof-only`), and a
+  # run whose `publish` job already succeeded — that leg's loss is a proof, and a
+  # second build of the same night is not how a proof is recovered.
+  # The chain is bounded by the depth the dispatch carries: three retries, then
+  # the run fails naming the reason, and a dispatched Nightly without a positive
+  # depth never re-dispatches itself. scripts/nightly-runner-retry.mjs owns every
+  # one of those decisions and is tested against the two real runs' records.
+  retry-runner-shortage:
+    needs: [prepare, build, publish, prove-linux, prove-macos]
+    # The job exists for the runs where everything below `build` was skipped, and
+    # a cancelled or failed `needs` skips its dependents unless `always()` says
+    # otherwise. It never fails a healthy run: with no shortage it prints why and
+    # exits 0.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write # re-dispatch the Nightly, and read this run's own jobs
+      checks: read # the annotation that says WHY a job was cancelled
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      # The fields go to $GITHUB_OUTPUT; the account (`retry: no hosted runner
+      # was assigned to build / build-macos`) goes to the log, so a reader sees
+      # which leg was lost and what was decided about it.
+      - id: plan
+        name: Decide from the run's own record whether a hosted runner was ever assigned
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          LINUX_ONLY: ${{ inputs.linux-only }}
+          PROOF_ONLY: ${{ inputs.proof-only }}
+          RETRY_DEPTH: ${{ inputs['retry-depth'] }}
+        run: node scripts/nightly-runner-retry.mjs plan >> "$GITHUB_OUTPUT"
+
+      - name: Re-dispatch the Nightly, which plans and stamps a fresh build
+        if: steps.plan.outputs.retry == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEXT_DEPTH: ${{ steps.plan.outputs.next_depth }}
+        run: |
+          set -euo pipefail
+          echo "::notice::re-dispatching Nightly with retry-depth=$NEXT_DEPTH after a hosted runner was never assigned"
+          gh workflow run nightly.yml --repo "$GH_REPO" --ref main \
+            -f dry-run=false -f linux-only=false -f retry-depth="$NEXT_DEPTH"
+
+      - name: Fail when the retry budget is spent
+        if: steps.plan.outputs.exhausted == 'true'
+        run: |
+          echo "::error::GitHub assigned no hosted runner to this Nightly on every retry attempt, so nothing was published. No build failed and nothing was masked; dispatch the Nightly by hand when the macOS queue has capacity."
+          exit 1

@@ -112,6 +112,56 @@ describe('StatusCard', () => {
     expect(document.querySelector('.ui-status-card')!.getAttribute('data-band')).toBe('')
   })
 
+  it('stacks several actions under the sentence when the caller says so', () => {
+    // Two buttons beside a 32rem card squeeze the very sentence that explains
+    // them into a five-line column (ALX-3291). `stacked` is the caller's
+    // declaration — the kit cannot count what a slot holds — and the CSS puts
+    // the actions on a row of their own.
+    subject({
+      actionsLayout: 'stacked',
+      action: (
+        <>
+          <Button variant="primary" size="sm" onClick={() => undefined}>
+            Retry
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => undefined}>
+            Close tab
+          </Button>
+        </>
+      ),
+    })
+    expect(document.querySelector('.ui-status-card')!.getAttribute('data-actions-layout')).toBe(
+      'stacked',
+    )
+    const css = readFileSync(
+      resolve(import.meta.dirname ?? '.', '../styles/components/status-card.css'),
+      'utf8',
+    ).replace(/\/\*[\s\S]*?\*\//g, '')
+    const rule = /\.ui-status-card\[data-actions-layout='stacked'\]\s*\{([^}]*)\}/.exec(css)
+    expect(rule, 'the stacked variance has no rule of its own').not.toBeNull()
+    expect(rule![1]).toMatch(/flex-wrap:\s*wrap/)
+    const action =
+      /\.ui-status-card\[data-actions-layout='stacked'\]\s+\.ui-status-card__action\s*\{([^}]*)\}/.exec(
+        css,
+      )
+    expect(action, 'the stacked action row has no rule of its own').not.toBeNull()
+    expect(action![1]).toMatch(/flex-basis:\s*100%/)
+    expect(action![1]).toMatch(/margin-left:\s*0/)
+  })
+
+  it('keeps the inline action row by default', () => {
+    subject({
+      action: (
+        <Button variant="primary" onClick={() => undefined}>
+          Unlock
+        </Button>
+      ),
+    })
+    expect(document.querySelector('.ui-status-card')!.hasAttribute('data-actions-layout')).toBe(
+      false,
+    )
+  })
+
   it('the band rule gives up the rounded box and the air below it', () => {
     const css = readFileSync(
       resolve(import.meta.dirname ?? '.', '../styles/components/status-card.css'),

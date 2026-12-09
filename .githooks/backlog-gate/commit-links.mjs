@@ -26,6 +26,12 @@
  * they are listed as such and fail nothing. The committer date is the
  * author's to set, so this is honesty, not enforcement.
  *
+ * A COMMIT THAT CHANGES NO PATH is not checked: it delivers nothing, so there is
+ * no work for it to name (nocx-qo2d5). The rule is the diff against the first
+ * parent and nothing else -- an author or a subject would be one flag away from
+ * a way past the gate for work that does deliver. A merge is never exempt that
+ * way; it keeps the rule above.
+ *
  * A QUARANTINE COMMIT NAMES THE BOOKKEEPING, NOT THE FLAKE (nocx-atpw5.1.8).
  * Adding an entry to docs/testing/quarantine.json is not delivering the bead
  * that entry names; the gate's merged-but-open rule reads any main-line commit
@@ -192,6 +198,29 @@ export function addedQuarantineBeads(base, tip = null) {
   }
   if (after.size <= before.size) return []
   return [...after.entries()].filter(([test]) => !before.has(test)).map(([, entry]) => entry.bead)
+}
+
+// A COMMIT THAT CHANGES NO PATH DELIVERS NOTHING, so there is no work for it to
+// name (nocx-qo2d5). The worktree a platform hands an agent starts with one such
+// marker -- `chore(agent): baseline — the task worktree started here`,
+// byte-identical to its parent -- and requiring a link from it refused every
+// push that carried it, so each card needed a hand cherry-pick onto a branch cut
+// from origin/main.
+//
+// The rule reads the DIFF and nothing else. "Allow the platform's own commit"
+// would be an author and "allow that subject" a line of text: either is one
+// `git commit --author` or one sentence away from a way past the gate for work
+// that does change a path. A commit that changes any path is checked exactly as
+// before, and the diff is all this reads.
+//
+// A MERGE is never classified by its own diff against the first parent: a branch
+// whose changes the other side already has merges to that same tree and still
+// imports its commits. Merges keep their own rule below -- with no link of their
+// own they borrow the links of what they bring in.
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+function changesNoPath(sha, parents) {
+  if (parents.length > 1) return false
+  return spawnSync('git', ['diff', '--quiet', parents[0] ?? EMPTY_TREE, sha]).status === 0
 }
 
 // A merge without its own link borrows links from incoming work under the rule.
@@ -403,6 +432,7 @@ function main() {
 
   const commits = []
   const before = []
+  const unchanged = []
   if (opt.message) {
     const message = readFileSync(opt.message, 'utf8')
     const mergeHead = git('rev-parse', '--git-path', 'MERGE_HEAD').trim()
@@ -483,6 +513,10 @@ function main() {
         before.push(sha)
         continue
       }
+      if (changesNoPath(sha, parents)) {
+        unchanged.push(sha)
+        continue
+      }
       let taskIds = linkedIds(git('log', '-1', '--format=%B', sha))
       if (!taskIds.length && parents.length > 1) {
         taskIds = incoming(parents[0], sha, from, sha)
@@ -502,8 +536,18 @@ function main() {
       `${before.length} commit(s) predate commitLinksFrom (${config.commitLinksFrom}), or are merges bringing in only such commits, and are not checked`,
     )
   }
+  if (unchanged.length) {
+    console.log(
+      `${unchanged.length} commit(s) change no path, so they deliver nothing and can name no task; not checked: ${unchanged
+        .map((sha) => `${sha.slice(0, 10)} ${git('log', '-1', '--format=%s', sha).trim()}`)
+        .join(', ')}`,
+    )
+  }
   if (!commits.length) {
-    console.log('no commit in the range was made under the rule; nothing to check')
+    // The line above is the reason when there was one: "nothing to check" over a
+    // range whose only commits changed no path would read as an empty range.
+    if (!unchanged.length)
+      console.log('no commit in the range was made under the rule; nothing to check')
     return 0
   }
 

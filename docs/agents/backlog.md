@@ -503,6 +503,11 @@ connect` runs this connector before it checks the backlog inputs.
   commits not reached by the target remote's other actual refs or the pushed ref's
   old tip. CI already sees the published ref, so that ref itself is excluded.
   Local-only tags and other remotes cannot hide a commit. A tag is peeled to a commit.
+  A commit that changes no path against its first parent — the platform's empty
+  `chore(agent): baseline` marker on an agent worktree is the everyday one — delivers
+  nothing, so it is not checked and the line says how many and which. The rule reads the
+  diff alone: an author or a subject is a way past the gate that anyone could take. A
+  merge is never exempt this way; it is still linked by what it brings in.
   None says `<ref> introduces no commits: nothing to check`; unreadable input is exit 2.
   `node --test .githooks/backlog-gate/commit-links.test.mjs`.
 - **Local entry points:** `.githooks/commit-msg` (links), `.githooks/pre-push` (links for

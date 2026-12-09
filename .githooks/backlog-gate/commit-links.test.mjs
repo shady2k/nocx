@@ -95,6 +95,83 @@ test('a new commit with no task link is refused, past the branch\'s own "before"
   assert.match(run.stdout, /1 commit\(s\) checked, 1 link problem/)
 })
 
+// THE TASK WORKTREE A PLATFORM HANDS AN AGENT STARTS WITH A MARKER COMMIT that
+// changes no path -- `chore(agent): baseline — the task worktree started here`,
+// byte-identical to its parent. Requiring a link from it refused every push of a
+// branch carrying one, so each card of this project needed a hand cherry-pick
+// onto a branch cut from origin/main (ALX-3353). A commit that changes no path
+// delivers nothing, so there is no work for it to name; the rule reads the DIFF,
+// never the author or the message, because either of those is one `git commit
+// --author` or one line of text away from being a hole (nocx-2qtnw).
+const emptyCommit = (subject) => {
+  git('commit', '-q', '--allow-empty', '-m', subject)
+  return git('rev-parse', 'HEAD')
+}
+
+test('a push that introduces only an empty marker commit needs no task, and says how many it skipped', () => {
+  git('checkout', '-q', '-b', 'marker-only', 'main')
+  const tip = emptyCommit('chore(agent): baseline — the task worktree started here')
+  // The premise, not the message: the marker is its parent's tree exactly.
+  assert.equal(git('rev-parse', `${tip}^{tree}`), git('rev-parse', `${tip}^^{tree}`))
+  git('push', '-q', 'origin', 'marker-only')
+  git('fetch', '-q', 'origin')
+  const run = links('--introduced', tip, '--by', 'refs/heads/marker-only')
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+  assert.match(run.stdout, /1 commit\(s\) change no path/)
+  assert.match(run.stdout, /baseline/)
+  git('checkout', '-q', 'main')
+})
+
+test('an empty commit does not excuse a non-empty unlinked commit in the same range', () => {
+  git('checkout', '-q', '-b', 'marker-and-work', 'main')
+  emptyCommit('chore(agent): baseline — the task worktree started here')
+  const tip = commit('fix: a change that names nothing')
+  git('push', '-q', 'origin', 'marker-and-work')
+  git('fetch', '-q', 'origin')
+  const run = links('--introduced', tip, '--by', 'refs/heads/marker-and-work')
+  assert.equal(run.status, 1, run.stdout + run.stderr)
+  assert.match(run.stdout, /1 commit\(s\) change no path/)
+  assert.match(run.stdout, /1 commit\(s\) checked, 1 link problem/)
+  git('checkout', '-q', 'main')
+})
+
+// The form CI uses (ci-backlog runs `--pull-request`), not only the local hook:
+// the marker commit is inside a pull request's range for the same reason.
+test('a pull request whose range carries the marker commit checks only the linked work', () => {
+  git('checkout', '-q', '-b', 'pr/marker', 'main')
+  const base = git('rev-parse', 'HEAD')
+  emptyCommit('chore(agent): baseline — the task worktree started here')
+  const tip = commit("fix: the pull request's own commit (nocx-t1)")
+  const run = links('--pull-request', base, '--head', tip)
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+  assert.match(run.stdout, /1 commit\(s\) change no path/)
+  assert.match(run.stdout, /1 commit\(s\) checked, 0 link problem/)
+  git('checkout', '-q', 'main')
+})
+
+// A MERGE IS NEVER CLASSIFIED BY ITS OWN DIFF against its first parent: a branch
+// that adds what the other side already has merges to the first parent's tree,
+// and it still imports that branch's commits. So the exemption must not touch
+// merges -- they keep borrowing their links from what they bring in.
+test('a merge that matches its first parent still needs the task its incoming work does not name', () => {
+  git('checkout', '-q', '-b', 'merge/side', 'main')
+  writeFileSync(join(work, 'shared'), 'both sides wrote this\n')
+  git('add', 'shared')
+  git('commit', '-q', '-m', 'chore: work that names nothing')
+  git('checkout', '-q', '-b', 'merge/target', 'main')
+  writeFileSync(join(work, 'shared'), 'both sides wrote this\n')
+  git('add', 'shared')
+  git('commit', '-q', '-m', 'chore: the same path on the other side (nocx-t1)')
+  const base = git('rev-parse', 'HEAD')
+  git('merge', '-q', '--no-ff', 'merge/side', '-m', 'Merge branch merge/side')
+  // The premise: the merge commit's tree is its first parent's tree.
+  assert.equal(git('rev-parse', 'HEAD^{tree}'), git('rev-parse', 'HEAD^1^{tree}'))
+  const run = links('--range', `${base}..HEAD`)
+  assert.equal(run.status, 1, run.stdout + run.stderr)
+  assert.match(run.stdout, /Merge branch merge\/side: no task link/)
+  git('checkout', '-q', 'main')
+})
+
 test('a tag on a new unlinked commit is refused', () => {
   git('checkout', '-q', '--detach')
   const tip = commit('chore: an unlinked release commit')

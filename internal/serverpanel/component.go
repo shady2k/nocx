@@ -44,13 +44,19 @@ import (
 	"github.com/shady2k/nocx/internal/update"
 )
 
-// ComponentProtocol is the bridge identity this build serves: the socket frame
-// schema in bridge.go, version 2 (`hello` v2 and the `services.list` frames).
-// A downloaded component declares the protocol it speaks in its signed
+// ComponentProtocol is the bridge identity this build serves — the same one in
+// bridge.go, `davish-panel-v3` (ADR-x3ky9s8b): one strict protocol with typed
+// forms per operation, which the bridge authenticates its child with on
+// `hello`. A downloaded component declares the protocol it speaks in its signed
 // manifest, and a mismatch is refused before a child starts rather than
-// discovered as a timeout in the panel. It moves in the same commit that moves
-// the frames.
-const ComponentProtocol = "davish-panel-v2"
+// discovered as a timeout in the panel.
+//
+// It is DERIVED from bridgeVersion rather than repeated, because the two
+// spellings are one protocol: they disagreed silently once (the bridge spoke v3
+// while this line still said v2), and then no component could be installed and
+// no installed component could start. Moving the frames moves this with them,
+// and TestComponentProtocolIsTheBridgeProtocol holds the two together.
+const ComponentProtocol = bridgeVersion
 
 // Executable answers the path to launch for one frame, or the reason there is
 // none. It is called on EVERY bootstrap: a component can be installed while the

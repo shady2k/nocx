@@ -32,7 +32,7 @@ func TestVerifyManifest_HappyPath(t *testing.T) {
 	sig := ed25519.Sign(priv, body)
 	sigB64 := base64.StdEncoding.EncodeToString(sig)
 
-	got, err := VerifyManifest(body, sigB64, []ed25519.PublicKey{pub})
+	got, err := VerifyManifest(body, sigB64, []ManifestKey{{Algorithm: Ed25519, Bytes: pub}})
 	if err != nil {
 		t.Fatalf("VerifyManifest returned unexpected error: %v", err)
 	}
@@ -57,7 +57,7 @@ func TestVerifyManifest_TamperedBody(t *testing.T) {
 	// Tamper with the body after signing.
 	tampered := []byte(`{"version":"9.9.9","released":"2026-07-22T10:00:00Z","notesUrl":"https://example.com","artifacts":[]}`)
 
-	_, err = VerifyManifest(tampered, sigB64, []ed25519.PublicKey{pub})
+	_, err = VerifyManifest(tampered, sigB64, []ManifestKey{{Algorithm: Ed25519, Bytes: pub}})
 	if err == nil {
 		t.Fatal("expected error for tampered body, got nil")
 	}
@@ -83,7 +83,7 @@ func TestVerifyManifest_WrongKey(t *testing.T) {
 	sig := ed25519.Sign(priv, body)
 	sigB64 := base64.StdEncoding.EncodeToString(sig)
 
-	_, err = VerifyManifest(body, sigB64, []ed25519.PublicKey{otherPub})
+	_, err = VerifyManifest(body, sigB64, []ManifestKey{{Algorithm: Ed25519, Bytes: otherPub}})
 	if err == nil {
 		t.Fatal("expected error for wrong key, got nil")
 	}
@@ -109,7 +109,7 @@ func TestVerifyManifest_SecondKeyInKeyring(t *testing.T) {
 	sig := ed25519.Sign(priv2, body)
 	sigB64 := base64.StdEncoding.EncodeToString(sig)
 
-	got, err := VerifyManifest(body, sigB64, []ed25519.PublicKey{pub1, pub2})
+	got, err := VerifyManifest(body, sigB64, []ManifestKey{{Algorithm: Ed25519, Bytes: pub1}, {Algorithm: Ed25519, Bytes: pub2}})
 	if err != nil {
 		t.Fatalf("VerifyManifest with second key failed: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestVerifyManifest_BadBase64(t *testing.T) {
 	}
 
 	body := []byte(`{"version":"0.2.0"}`)
-	_, err = VerifyManifest(body, "!!!not-valid-base64!!!", []ed25519.PublicKey{pub})
+	_, err = VerifyManifest(body, "!!!not-valid-base64!!!", []ManifestKey{{Algorithm: Ed25519, Bytes: pub}})
 	if err == nil {
 		t.Fatal("expected error for bad base64, got nil")
 	}
@@ -162,7 +162,7 @@ func TestVerifyManifest_InvalidJSON(t *testing.T) {
 	sig := ed25519.Sign(priv, invalidJSON)
 	sigB64 := base64.StdEncoding.EncodeToString(sig)
 
-	_, err = VerifyManifest(invalidJSON, sigB64, []ed25519.PublicKey{pub})
+	_, err = VerifyManifest(invalidJSON, sigB64, []ManifestKey{{Algorithm: Ed25519, Bytes: pub}})
 	if err == nil {
 		t.Fatal("expected error for invalid JSON, got nil")
 	}
@@ -195,7 +195,7 @@ func TestManifestVerificationAcceptanceMatrix(t *testing.T) {
 		body := makeManifest("0.2.0")
 		sig := ed25519.Sign(priv, body)
 
-		got, err := VerifyManifest(body, base64.StdEncoding.EncodeToString(sig), []ed25519.PublicKey{pub})
+		got, err := VerifyManifest(body, base64.StdEncoding.EncodeToString(sig), []ManifestKey{{Algorithm: Ed25519, Bytes: pub}})
 		if err != nil {
 			t.Fatalf("valid signature was rejected: %v", err)
 		}
@@ -213,7 +213,7 @@ func TestManifestVerificationAcceptanceMatrix(t *testing.T) {
 		sig := ed25519.Sign(priv, original)
 		tampered := makeManifest("9.9.9") // different body, same signature
 
-		_, err = VerifyManifest(tampered, base64.StdEncoding.EncodeToString(sig), []ed25519.PublicKey{pub})
+		_, err = VerifyManifest(tampered, base64.StdEncoding.EncodeToString(sig), []ManifestKey{{Algorithm: Ed25519, Bytes: pub}})
 		if err == nil {
 			t.Fatal("tampered body must be rejected (signature no longer matches)")
 		}
@@ -235,7 +235,7 @@ func TestManifestVerificationAcceptanceMatrix(t *testing.T) {
 		body := makeManifest("0.2.0")
 		sig := ed25519.Sign(priv, body)
 
-		_, err = VerifyManifest(body, base64.StdEncoding.EncodeToString(sig), []ed25519.PublicKey{otherPub})
+		_, err = VerifyManifest(body, base64.StdEncoding.EncodeToString(sig), []ManifestKey{{Algorithm: Ed25519, Bytes: otherPub}})
 		if err == nil {
 			t.Fatal("signature from a key outside the keyring must be rejected")
 		}
@@ -257,7 +257,7 @@ func TestManifestVerificationAcceptanceMatrix(t *testing.T) {
 		body := makeManifest("0.2.0")
 		sig := ed25519.Sign(priv2, body) // signed by key 2
 
-		got, err := VerifyManifest(body, base64.StdEncoding.EncodeToString(sig), []ed25519.PublicKey{pub1, pub2})
+		got, err := VerifyManifest(body, base64.StdEncoding.EncodeToString(sig), []ManifestKey{{Algorithm: Ed25519, Bytes: pub1}, {Algorithm: Ed25519, Bytes: pub2}})
 		if err != nil {
 			t.Fatalf("valid signature from second key in multi-key keyring was rejected: %v", err)
 		}
@@ -275,7 +275,7 @@ func TestManifestVerificationAcceptanceMatrix(t *testing.T) {
 		body := makeManifest("0.2.0")
 		for _, badSig := range []string{"", "!!!not-valid-base64!!!", "aGVsbG8="} {
 			t.Run(fmt.Sprintf("sig=%q", badSig), func(t *testing.T) {
-				_, err := VerifyManifest(body, badSig, []ed25519.PublicKey{pub})
+				_, err := VerifyManifest(body, badSig, []ManifestKey{{Algorithm: Ed25519, Bytes: pub}})
 				if err == nil {
 					t.Fatal("malformed base64 must be rejected with a legible error")
 				}

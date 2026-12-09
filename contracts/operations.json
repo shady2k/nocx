@@ -12369,6 +12369,73 @@
       "preempts": []
     },
     {
+      "id": "serverpanel.install",
+      "kind": "method",
+      "owner": "request",
+      "phases": [
+        {
+          "name": "download",
+          "resources": [
+            {
+              "kind": "barrier",
+              "name": "panel-component",
+              "mode": "exclusive"
+            }
+          ],
+          "dependencies": [
+            "server",
+            "network",
+            "filesystem"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+      },
+      "max": {
+        "millis": 600000,
+        "basis": "read",
+        "note": "no total bound today: the transfer is bounded per phase and per stall (internal/update DownloadClient, downloadStallTimeout = 60s of silence), and a 20 MB artifact plus its manifest is well inside ten minutes on any connection that is not stalled"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "merge": "none",
+      "waiting": "Downloading the server panel",
+      "row": "past-wait",
+      "expired": "retry-read",
+      "resources": [
+        {
+          "kind": "barrier",
+          "name": "panel-component",
+          "mode": "exclusive"
+        }
+      ],
+      "dependencies": [
+        "server",
+        "network",
+        "filesystem"
+      ],
+      "preempts": []
+    },
+    {
       "id": "session.historyPage",
       "kind": "method",
       "owner": "request",

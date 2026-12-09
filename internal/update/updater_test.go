@@ -52,12 +52,12 @@ func (f *mockFetcher) Fetch(_ context.Context) (FetchedManifest, error) {
 
 // makeTestKeyring generates n ed25519 keypairs and returns the public
 // keys as a keyring plus one private key (the last one) for signing.
-func makeTestKeyring(n int) ([]ed25519.PublicKey, ed25519.PrivateKey) {
-	pubs := make([]ed25519.PublicKey, n)
+func makeTestKeyring(n int) ([]ManifestKey, ed25519.PrivateKey) {
+	pubs := make([]ManifestKey, n)
 	var lastPriv ed25519.PrivateKey
 	for i := 0; i < n; i++ {
 		pub, priv, _ := ed25519.GenerateKey(rand.Reader)
-		pubs[i] = pub
+		pubs[i] = ManifestKey{Algorithm: Ed25519, Bytes: pub}
 		if i == n-1 {
 			lastPriv = priv
 		}
@@ -172,7 +172,7 @@ func (f *fakePlatform) Exchange(_ context.Context, a, b string) error {
 
 // newTestUpdater creates an Updater wired for testing against a
 // temp directory's synthetic AppImage "install".
-func newTestUpdater(t *testing.T, installDir string, fetcherBody, fetcherSig []byte, keyring []ed25519.PublicKey) Updater {
+func newTestUpdater(t *testing.T, installDir string, fetcherBody, fetcherSig []byte, keyring []ManifestKey) Updater {
 	t.Helper()
 	installPath := filepath.Join(installDir, "nocx.AppImage")
 	makeMinimalAppImage(t, installPath)

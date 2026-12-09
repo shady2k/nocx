@@ -16,9 +16,9 @@ import type { RailItem } from './generated/uistate'
 afterEach(cleanup)
 
 const CATALOGUE: RailCatalogEntry[] = [
-  { id: 'files', kind: 'panel', title: () => 'Files', icon: () => null },
-  { id: 'ports', kind: 'panel', title: () => 'Ports', icon: () => null },
-  { id: 'services', kind: 'module', title: () => 'Services', icon: () => null },
+  { id: 'files', kind: 'panel', title: () => 'Files', icon: 'ActivityIcon' },
+  { id: 'ports', kind: 'panel', title: () => 'Ports', icon: 'ActivityIcon' },
+  { id: 'services', kind: 'module', title: () => 'Services', icon: 'ActivityIcon' },
 ]
 
 function items(...entries: Array<[string, boolean]>): RailItem[] {

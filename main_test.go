@@ -725,7 +725,7 @@ func bindingKeys(bindings map[string]func(application.Window)) []string {
 // signedUpdateServer serves a signed manifest whose only artefact matches the
 // platform this test runs on, so the check path is exercised the way the
 // shipped app exercises it on every host.
-func signedUpdateServer(t *testing.T, version string) (*httptest.Server, []ed25519.PublicKey) {
+func signedUpdateServer(t *testing.T, version string) (*httptest.Server, []update.ManifestKey) {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -761,12 +761,12 @@ func signedUpdateServer(t *testing.T, version string) (*httptest.Server, []ed255
 		}
 	}))
 	t.Cleanup(srv.Close)
-	return srv, []ed25519.PublicKey{pub}
+	return srv, []update.ManifestKey{{Algorithm: update.Ed25519, Bytes: pub}}
 }
 
 // updaterBuiltAsMainBuildsIt wires the updater exactly as ServiceStartup does
 // — GitHubManifestFetcher over a nil client — pointed at the test server.
-func updaterBuiltAsMainBuildsIt(t *testing.T, srv *httptest.Server, keyring []ed25519.PublicKey) update.Updater {
+func updaterBuiltAsMainBuildsIt(t *testing.T, srv *httptest.Server, keyring []update.ManifestKey) update.Updater {
 	t.Helper()
 	fetcher := update.NewGitHubManifestFetcher(nil)
 	fetcher.BaseURL = srv.URL
@@ -811,7 +811,7 @@ func TestCheckForUpdateReportsAFailedCheckThroughTheAppSeam(t *testing.T) {
 	}))
 	defer srv.Close()
 	w := &WailsApp{
-		updater: updaterBuiltAsMainBuildsIt(t, srv, []ed25519.PublicKey{testPublicKey(t)}),
+		updater: updaterBuiltAsMainBuildsIt(t, srv, []update.ManifestKey{{Algorithm: update.Ed25519, Bytes: testPublicKey(t)}}),
 		logger:  logtest.Slog(t),
 	}
 
@@ -847,7 +847,7 @@ func testPublicKey(t *testing.T) ed25519.PublicKey {
 // signedChannelServer serves TWO signed manifests, one per channel root, with
 // different versions, and records which root each request hit — so a test can
 // prove the SELECTED channel was fetched, not just that a fetch happened.
-func signedChannelServer(t *testing.T, stable, nightly string) (*httptest.Server, []ed25519.PublicKey) {
+func signedChannelServer(t *testing.T, stable, nightly string) (*httptest.Server, []update.ManifestKey) {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -898,13 +898,13 @@ func signedChannelServer(t *testing.T, stable, nightly string) (*httptest.Server
 		_, _ = w.Write(body)
 	}))
 	t.Cleanup(srv.Close)
-	return srv, []ed25519.PublicKey{pub}
+	return srv, []update.ManifestKey{{Algorithm: update.Ed25519, Bytes: pub}}
 }
 
 // channelUpdaterAsMainBuildsIt wires the updater the way ServiceStartup does,
 // both channel roots pointed at the test server, and hands back the fetcher
 // the channel binding flips.
-func channelUpdaterAsMainBuildsIt(t *testing.T, srv *httptest.Server, keyring []ed25519.PublicKey) (update.Updater, *update.GitHubManifestFetcher) {
+func channelUpdaterAsMainBuildsIt(t *testing.T, srv *httptest.Server, keyring []update.ManifestKey) (update.Updater, *update.GitHubManifestFetcher) {
 	t.Helper()
 	fetcher := update.NewGitHubManifestFetcher(nil)
 	fetcher.BaseURL = srv.URL + "/stable"

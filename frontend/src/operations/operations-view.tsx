@@ -100,7 +100,7 @@ export function createOperationsView(
   return {
     id: OPERATIONS_VIEW_ID,
     title,
-    icon: ArrowDownUpIcon,
+    icon: 'ArrowDownUpIcon',
     order: OPERATIONS_VIEW_ORDER,
     // Read by the ACTIVITY BAR, not by the panel: this is the half that has
     // to keep working while the view is not mounted at all.

@@ -144,27 +144,6 @@
   min-height: 0;
 }
 
-/* ── Activity bar ────────────────────────────────────────────────────── */
-
-#activitybar {
-  --wails-draggable: no-drag;
-  flex: 0 0 auto;
-  /* The token, not the literal. It has existed in tokens.css since the shell
-     did and had no users at all, while this rule kept its own copy of the
-     number — the dead twin its own comment warns about. It has a second
-     consumer now: the notification area, which is fixed to the viewport
-     corner the rail occupies and has to step around it (nocx-u5zoc). */
-  width: var(--activity-bar-width);
-  background: var(--color-canvas);
-  /* The divider is an INSET shadow, not a border: with border-box the rail's
-     56px is the whole slot, and a 1px border took one of them, so every
-     button in it measured 55×56 (ALX-3238 §5). A shadow paints the same line
-     and spends no layout pixel. */
-  box-shadow: inset 1px 0 var(--color-divider);
-  -webkit-user-select: none;
-  user-select: none;
-}
-
 /* ── Sidebar panel ─────────────────────────────────────────────────────
    The width is the `--sidebar-width` custom property, set inline by the
    sidebar's width controller (frontend/src/sidebar-width.ts) from the

@@ -1,0 +1,57 @@
+#activitybar {
+  width: var(--activity-bar-width);
+  flex: 0 0 auto;
+}
+
+/* The rail fixture's owner — VIOLATES the contract: the server group has no
+   stretch of its own inside a parent that centres its children, which is the
+   shape that collapsed the button to a strip (nocx-zs789). */
+.activity-bar {
+  display: flex;
+  flex-direction: column;
+}
+
+.activity-bar-zone {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+}
+
+.activity-bar-group {
+  align-self: stretch;
+  flex: none;
+}
+
+.activity-bar-server {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.activity-bar .ui-icon-button {
+  flex: none;
+  width: 100%;
+  height: var(--activity-bar-width);
+}
+
+/* A NEW group, added after the contract was written. It is a column of slots
+   like every other group, and the fixed table knew nothing about it — the
+   review's major 4. The rule recognises a group by what it declares. */
+.activity-bar-newgroup {
+  display: flex;
+  flex-direction: column;
+}
+
+/* A LATE slot size IN THE OWNER: the correct `width: 100%` exists above, so a
+   presence check passes — and the button still collapses. A slot's size has
+   one answer (review, major 4). */
+.activity-bar .ui-icon-button {
+  width: 20px;
+}
+
+.activity-bar-server {
+  align-self: center;
+}
+.activity-bar .ui-icon-button {
+  block-size: 44px;
+}

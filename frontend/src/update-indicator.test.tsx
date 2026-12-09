@@ -7,16 +7,15 @@ import { createUpdateController } from './update-controller'
 import { ToastHost } from './ui/toast'
 import { toastHostLabels } from './i18n/kit-labels'
 
-const TestIcon: Component = () => <svg data-test-icon="1" />
 const TestView: Component = () => <div>Updates test view</div>
 const settings: SidebarAction = {
   id: 'settings',
   title: () => 'Settings',
-  icon: TestIcon,
+  icon: 'ArrowDownIcon',
   onActivate: vi.fn(),
 }
 const views: SidebarViewDescriptor[] = [
-  { id: 'test', title: () => 'Test', icon: TestIcon, view: TestView, order: 0 },
+  { id: 'test', title: () => 'Test', icon: 'ArrowDownIcon', view: TestView, order: 0 },
 ]
 
 afterEach(() => {
@@ -42,7 +41,7 @@ describe('activity bar update indicator', () => {
       undefined,
       {
         title: () => 'Update available',
-        icon: TestIcon,
+        icon: 'ArrowDownIcon',
         level: () => 'neutral',
         available,
         onActivate,
@@ -80,7 +79,7 @@ describe('activity bar update indicator', () => {
     render(() => <ToastHost labels={toastHostLabels()} />)
     mountSidebar(bar, panel, views, [settings], null, undefined, undefined, undefined, {
       title: () => 'Update available',
-      icon: TestIcon,
+      icon: 'ArrowDownIcon',
       level: () => 'neutral',
       available,
       onActivate: controller.showOffer,

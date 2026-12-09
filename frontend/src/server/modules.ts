@@ -25,9 +25,8 @@
  * this module was constructed is the language the app started in.
  */
 
-import type { Component } from 'solid-js'
 import { t } from '../i18n/locale-model'
-import { ActivityIcon } from '../ui/icons'
+import type { RailIconName } from '../ui/activity-rail'
 
 export interface ServerModule {
   /** Stable id, the key the arrangement is stored under. Never the title: a
@@ -37,7 +36,7 @@ export interface ServerModule {
   readonly title: () => string
   /** One line saying what the module shows, for the launcher row. */
   readonly summary: () => string
-  readonly icon: Component
+  readonly icon: RailIconName
 }
 
 export const SERVER_MODULES: readonly ServerModule[] = [
@@ -45,7 +44,7 @@ export const SERVER_MODULES: readonly ServerModule[] = [
     id: 'services',
     title: () => t('rail.server.module.services.title', 'Services'),
     summary: () => t('rail.server.module.services.summary', 'Services running on this host'),
-    icon: ActivityIcon,
+    icon: 'ActivityIcon',
   },
 ]
 

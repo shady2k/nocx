@@ -1,0 +1,5 @@
+/* The rail fixture's violating tree — the gate asserts all three rail-* rules
+   fire against it. */
+@import './styles-bad/tokens.css';
+@import './styles-bad/components/sidebar.css';
+@import './styles-bad/surfaces/late.css';

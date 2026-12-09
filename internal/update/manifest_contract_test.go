@@ -75,7 +75,7 @@ func TestUpdateManifest_OverTheWireConformsToContract(t *testing.T) {
 	// Validate both signed bytes off the socket and the verifier's real result;
 	// accepting input while silently dropping build identity is not conformance.
 	validateManifestContract(t, body)
-	dto, err := VerifyManifest(body, string(sig), []ed25519.PublicKey{ed25519.PublicKey(private[ed25519.SeedSize:])})
+	dto, err := VerifyManifest(body, string(sig), []ManifestKey{{Algorithm: Ed25519, Bytes: ed25519.PublicKey(private[ed25519.SeedSize:])}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func contractBuild(t *testing.T, doc map[string]any) map[string]any {
 
 func TestSignedManifestReportsHelperProtocolImpact(t *testing.T) {
 	private := channelTestKey(t)
-	keys := []ed25519.PublicKey{ed25519.PublicKey(private[ed25519.SeedSize:])}
+	keys := []ManifestKey{{Algorithm: Ed25519, Bytes: ed25519.PublicKey(private[ed25519.SeedSize:])}}
 	var firstOffer string
 	for _, tc := range []struct {
 		protocol, impact string
@@ -162,7 +162,7 @@ func TestSignedManifestReportsHelperProtocolImpact(t *testing.T) {
 
 func TestSignedOfferIDChangesWhenTheSameVersionNamesNewArtifactBytes(t *testing.T) {
 	private := channelTestKey(t)
-	keys := []ed25519.PublicKey{ed25519.PublicKey(private[ed25519.SeedSize:])}
+	keys := []ManifestKey{{Algorithm: Ed25519, Bytes: ed25519.PublicKey(private[ed25519.SeedSize:])}}
 	initial := contractDocument()
 	replacement := bytes.ReplaceAll(initial, []byte(strings.Repeat("c", 64)), []byte(strings.Repeat("d", 64)))
 	check := func(body []byte) *UpdateInfo {

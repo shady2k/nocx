@@ -105,7 +105,7 @@ export function RequestCrumbs(props: RequestCrumbsProps) {
   }
 
   return (
-    <header class="api-crumbs">
+    <div class="api-crumbs">
       <Show when={props.collection !== ''}>
         <span class="api-crumbs__collection">{props.collection}</span>
         <Show when={props.name !== null}>
@@ -210,6 +210,6 @@ export function RequestCrumbs(props: RequestCrumbsProps) {
           </Show>
         </div>
       </Show>
-    </header>
+    </div>
   )
 }

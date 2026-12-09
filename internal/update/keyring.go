@@ -49,8 +49,8 @@ var releaseKeys = []string{
 // either way: an empty or unparseable keyring makes VerifyManifest refuse
 // every manifest, which is the fail-closed direction, and the tests in this
 // package assert the shipped entries decode.
-func ReleaseKeyring() ([]ed25519.PublicKey, error) {
-	keys := make([]ed25519.PublicKey, 0, len(releaseKeys))
+func ReleaseKeyring() ([]ManifestKey, error) {
+	keys := make([]ManifestKey, 0, len(releaseKeys))
 	for i, enc := range releaseKeys {
 		raw, err := base64.StdEncoding.DecodeString(enc)
 		if err != nil {
@@ -60,7 +60,7 @@ func ReleaseKeyring() ([]ed25519.PublicKey, error) {
 			return nil, fmt.Errorf("release keyring: key %d decodes to %d bytes, want %d",
 				i, len(raw), ed25519.PublicKeySize)
 		}
-		keys = append(keys, ed25519.PublicKey(raw))
+		keys = append(keys, ManifestKey{Algorithm: Ed25519, Bytes: raw})
 	}
 	return keys, nil
 }

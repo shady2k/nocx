@@ -3,7 +3,6 @@ import { onCleanup, onMount, type Component } from 'solid-js'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Dispatcher, type ConnectionState } from './dispatcher'
 import { mountSidebar, type SidebarHandle, type SidebarViewDescriptor } from './sidebar'
-import { SettingsIcon } from './ui/icons'
 
 let activeDispatcher: Dispatcher | null = null
 
@@ -26,7 +25,7 @@ const observedView: Component = () => {
 const view: SidebarViewDescriptor = {
   id: 'observed',
   title: () => 'Observed',
-  icon: SettingsIcon,
+  icon: 'SettingsIcon',
   view: observedView,
   order: 0,
 }

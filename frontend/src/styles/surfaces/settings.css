@@ -1,21 +1,6 @@
 /* ── Settings surface — replaces .st-* rules from style.css ─────────────
    All colours are tokens from tokyo-night.css via tokens.css. */
 
-/* ── The surface root — a link in the height chain, not just a namespace ──
-   settings.tsx wraps <Page> in this element to scope the selectors below and
-   to catch keydown. That makes it a node between .surface-host and .ui-page,
-   and every node in that chain has to carry the flex/min-height contract from
-   base.css §6.1: a plain block here gives .ui-page a content-sized parent, so
-   .ui-page__scroll never gets a bounded block size and Settings simply does
-   not scroll (nocx-u7wq.5). */
-
-.ui-settings {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
 /* ── Rail overrides ─────────────────────────────────────────────────── */
 
 /* 28vw put the rail at 358px on a 1280px window to hold three short words.

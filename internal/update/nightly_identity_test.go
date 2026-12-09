@@ -70,7 +70,7 @@ func TestCheckNightlyBuildIdentity(t *testing.T) {
 			fetch := NewGitHubManifestFetcher(nil)
 			fetch.BaseURL, fetch.NightlyBaseURL = srv.URL, srv.URL
 			fetch.SetChannel(tc.channel)
-			keys := []ed25519.PublicKey{ed25519.PublicKey(private[ed25519.SeedSize:])}
+			keys := []ManifestKey{{Algorithm: Ed25519, Bytes: ed25519.PublicKey(private[ed25519.SeedSize:])}}
 			ctx, logger := logtest.New(t)
 			u := NewUpdater(UpdaterConfig{Platform: NewPlatform(), Fetcher: fetch, Keyring: keys, CurrentVersion: "0.8.0", Logger: logger})
 			got, err := u.Check(ctx)
@@ -115,7 +115,7 @@ func TestCheckKeepsItsFetchedChannel(t *testing.T) {
 			defer srv.Close()
 			fetch.BaseURL, fetch.NightlyBaseURL = srv.URL+"/stable", srv.URL+"/nightly"
 			ctx, logger := logtest.New(t)
-			u := NewUpdater(UpdaterConfig{Platform: NewPlatform(), Fetcher: fetch, Keyring: []ed25519.PublicKey{ed25519.PublicKey(private[ed25519.SeedSize:])}, CurrentVersion: "0.8.0", Logger: logger})
+			u := NewUpdater(UpdaterConfig{Platform: NewPlatform(), Fetcher: fetch, Keyring: []ManifestKey{{Algorithm: Ed25519, Bytes: ed25519.PublicKey(private[ed25519.SeedSize:])}}, CurrentVersion: "0.8.0", Logger: logger})
 			got, err := u.Check(ctx)
 			if err != nil {
 				t.Fatalf("channel changed during Check: %v", err)
@@ -135,7 +135,7 @@ func TestCheckNightlyRefusesUntrustedSignature(t *testing.T) {
 	fetch.BaseURL, fetch.NightlyBaseURL = srv.URL, srv.URL
 	fetch.SetChannel(ChannelNightly)
 	ctx, logger := logtest.New(t)
-	u := NewUpdater(UpdaterConfig{Platform: NewPlatform(), Fetcher: fetch, Keyring: []ed25519.PublicKey{ed25519.PublicKey(private[ed25519.SeedSize:])}, CurrentVersion: "0.8.0", Logger: logger})
+	u := NewUpdater(UpdaterConfig{Platform: NewPlatform(), Fetcher: fetch, Keyring: []ManifestKey{{Algorithm: Ed25519, Bytes: ed25519.PublicKey(private[ed25519.SeedSize:])}}, CurrentVersion: "0.8.0", Logger: logger})
 	if got, err := u.Check(ctx); err == nil || got != nil {
 		t.Fatalf("untrusted channel accepted: got=%v err=%v", got, err)
 	}

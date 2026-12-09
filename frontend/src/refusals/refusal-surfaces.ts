@@ -475,6 +475,17 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
     },
     note: 'The tab asks once, when a person opens the module. A refusal it cannot answer becomes the same card as a reason the panel has nothing to show; an empty frame would read as “there are no services”.',
   },
+  {
+    methods: ['serverpanel.install'],
+    origin: 'person',
+    report: {
+      kind: 'own-state',
+      where:
+        'server panel tab: the StatusCard names which check refused the download (channel, already running, network, or the component’s own signature/compatibility/SHA-256) and says nothing was started',
+      retry: 'the card’s Retry, which asks for the download again',
+    },
+    note: 'Only a person asks for the install, by pressing Download and open on the offer. The reason rides the answer as a closed union from the contract, so the card never decides anything by reading text (ADR-ba6xet1b).',
+  },
   // ── dialog
   {
     methods: ['dialog.openFile', 'dialog.openDirectory', 'dialog.openFileForUpload'],

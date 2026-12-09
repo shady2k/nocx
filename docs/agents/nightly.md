@@ -75,6 +75,80 @@ bytes under a `build.builtAt` at which they were not built. When the budget is
 spent the run fails saying the runner was never assigned — no build failed, and
 nothing was masked.
 
+## The night GitHub never started
+
+A scheduled run GitHub drops entirely is the other half of a missed night, and
+the retry above cannot reach it: there is no run to read. On 2026-12-09 nothing
+started for `03:17Z`, and the nightly existed only because a person dispatched it
+by hand at 12:38Z (nocx-vh2hr.1.37,
+[ADR-44smc7an](../decisions/44smc7an-a-missed-nightly-is-dispatched-by-a-guard-after-the-delay-window.md)).
+GitHub delays the schedule by hours on this repository — 8h33m, 10h01m and
+11h04m on 6, 7 and 8 December — so nothing may ask at the slot.
+
+`scripts/release/nightly-schedule-guard.mjs` asks instead, once an hour, from a systemd
+timer on `vm-agents` (`scripts/systemd/nocx-nightly-guard.{service,timer}`). It sits
+under `scripts/release/` because that is where the pipeline's own tooling is
+classified and checked: `ci-pipeline` runs `node --test scripts/release/*.test.*`
+on every pull request, and `scripts/product-change.mjs` reads the directory as
+supporting pipeline work, so a change to the guard owes its own fixture checks and
+publishes no nightly of its own (ADR-0097).
+
+- **The slot is the cron in `nightly.yml`,** read from the file rather than
+  copied into the script, and the guard fails rather than watch nothing if that
+  cron stops being one fixed daily instant (`M H * * *`).
+- **It acts only after `slot + 12h`** (`DELAY_HOURS`), the measured delay
+  rounded up. A run GitHub merely delayed is therefore never duplicated.
+- **Any run since the slot silences it,** in any state and of either event: a
+  failed run is the retry job's, a cancelled one is a person's decision, and a
+  hand-dispatched night is already the night. The guard fills a gap; it does not
+  judge a run and does not race a person.
+- **What it dispatches is the real night:** `dry-run=false`, `linux-only=false`,
+  and `retry-depth=1`, without which a dispatched Nightly never re-dispatches
+  itself after a runner shortage (`ADR-cj0nt45h`).
+- **The credential is the bot's,** read per run from
+  `/run/gh-app-token/token`; a run it starts has
+  `triggering_actor: shady2k-dev-bot[bot]`. No personal token is read, and
+  nothing is stored.
+- **Every check leaves one line** in the unit's journal — slot, deadline, and
+  either the run already there (id, event, state) or the id it dispatched — and
+  writes a heartbeat (`~/.local/state/nocx/nightly-guard.json`). `--status`
+  prints the last check and fails when there is none or it is missing: a guard
+  that says nothing must not be mistaken for one that is running.
+
+On a machine that must guard the schedule:
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp scripts/systemd/nocx-nightly-guard.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now nocx-nightly-guard.timer
+loginctl enable-linger "$USER"          # survives logout and reboot
+node scripts/release/nightly-schedule-guard.mjs --status
+journalctl --user -u nocx-nightly-guard -n 5
+```
+
+The unit takes the script from `~/repos/nocx`, the checkout that holds the
+workflow whose cron it watches — one copy, and a moved cron reaches the guard at
+the merge. A missing checkout is a skip, visible in `systemctl --user
+list-timers`; a guard that stopped while the checkout is there is visible as a
+stale `--status`.
+
+Both arms are provable without waiting for a gap. A past day's real run list is
+the silent arm, and a substituted list is the gap, which dispatches for real so
+the run's `triggering_actor` and inputs can be read back:
+
+```bash
+# a day GitHub delayed by eleven hours: the run is the day, nothing is dispatched
+node scripts/release/nightly-schedule-guard.mjs --now 2026-12-08T15:30:00Z \
+  --runs-file /tmp/runs.json
+# a gap: this dispatches the real Nightly (add --dry-run to only log it)
+echo '{"workflow_runs":[]}' > /tmp/gap.json
+node scripts/release/nightly-schedule-guard.mjs --now 2026-12-09T16:00:00Z --runs-file /tmp/gap.json
+gh api repos/shady2k/nocx/actions/runs/<id> --jq .triggering_actor.login
+```
+
+`NOCX_GUARD_REPO`, `NOCX_GUARD_TOKEN_FILE`, `NOCX_GUARD_API`, `NOCX_GUARD_WORKFLOW`
+and `NOCX_GUARD_STATE_DIR` exist for a rehearsal; the timer sets none of them.
+
 ## Manifest and cask contract
 
 The cask here is the **stable** one (`Casks/nocx.rb`). `nocx-1ebrs.35.4`'s nightly cask and `nocx-1ebrs.66.1.7`'s

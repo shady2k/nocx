@@ -28,6 +28,8 @@ const pipelineFiles = new Set([
   'scripts/release/promotion-github.mjs',
   'scripts/release/promotion.test.mjs',
   'scripts/release/promotion-github.test.mjs',
+  'scripts/release/nightly-schedule-guard.mjs',
+  'scripts/release/nightly-schedule-guard.test.mjs',
   'scripts/release/generate-casks.py',
   'scripts/release/generate-casks.test.mjs',
   'scripts/release/README.md',

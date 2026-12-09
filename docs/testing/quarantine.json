@@ -132,6 +132,10 @@
     {
       "test": "e2e:e2e/ssh-acceptance-faults.spec.ts › a slow host opens a shell that takes input and installs no helper (C9)",
       "bead": "nocx-y5jx1.1"
+    },
+    {
+      "test": "e2e:e2e/nerd-font-symbols.spec.ts › a local pane keeps Nerd Font private-use codepoints whole, and paints them",
+      "bead": "nocx-2atgo"
     }
   ]
 }

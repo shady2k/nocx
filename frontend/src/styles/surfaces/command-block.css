@@ -167,8 +167,15 @@
 /* The sentence itself: the UI face, because it is now words rather than the
    wire's `tool.name key=value`, and one line with an ellipsis — the row's width
    decides where it ends, and the full text is on the row's tooltip and in the
-   inspector. */
+   inspector.
+
+   `min-width: 0` is not decoration: as a flex item its floor would otherwise
+   be its CONTENT's minimum, which for an unbroken path or session name is the
+   whole string — and the title would then push the row instead of being cut
+   by it, which is the defect this row exists to end. */
 .cmd-step-trigger .cmd-header-text {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

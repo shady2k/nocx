@@ -169,6 +169,11 @@
 }
 
 .cmd-tool-preview {
+  /* The step row's main area is a flex row: the sentence takes the room and
+     the preview keeps its own, bounded so a long result preview cannot squeeze
+     the call's own words out of the row (nocx-gqsk9). */
+  flex: 0 1 auto;
+  max-inline-size: 40%;
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;

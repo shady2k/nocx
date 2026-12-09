@@ -24727,6 +24727,298 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
     }
   })
 
+  it('the header’s Stop ends the turn, and the block closes when the cancel reply lands after the panel is gone', async () => {
+    // ALX-3359, 2026-12-09 11:46 MSK: the person pressed Escape on a hung turn,
+    // the summoned panel went away, the backend DID kill the run
+    // (reason=user-killed) and the block still showed `◯ thinking`. Every
+    // order is real, so both are held here: the stop request first, the panel
+    // dismissal second, the reply last.
+    const client = makeClient()
+    const replies: ((value: unknown) => void)[] = []
+    const base = client.dispatcher.call.getMockImplementation()!
+    client.dispatcher.call.mockImplementation(((
+      method: string,
+      params: unknown,
+      ...rest: never[]
+    ) => {
+      if (method === 'agent.cancel') {
+        return new Promise((resolve) => {
+          replies.push(resolve)
+        })
+      }
+      return base(method, params, ...rest)
+    }) as never)
+    const { content, ed, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+      const answer = await submitQuestion(content, client, 'What is running?')
+      await vi.waitFor(() => expect(answer.dataset.entryId).toBeTruthy())
+
+      const stop = answer.querySelector<HTMLElement>(
+        ':scope > .cmd-header .cmd-header-right > [data-control="stop"]',
+      )
+      expect(stop).not.toBeNull()
+      stop!.click()
+      expect(
+        client.dispatcher.call.mock.calls.filter(([method]) => method === 'agent.cancel'),
+      ).toHaveLength(1)
+
+      // The panel is put away while the stop is still in flight — the order
+      // the live report shows.
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+      // Escape is the same one owner: the stop already reserved this run, so
+      // it must not send a second request.
+      expect(
+        client.dispatcher.call.mock.calls.filter(([method]) => method === 'agent.cancel'),
+      ).toHaveLength(1)
+
+      replies.shift()?.({ runId: 1, state: 'cancelled', cancelled: true })
+      await vi.waitFor(() => expect(answer.dataset.turnState).toBe('cancelled'))
+      // Nothing still claims the turn is being answered: no pulse, no Stop,
+      // one frozen figure.
+      expect(answer.querySelector('.cmd-header-waiting')).toBeNull()
+      expect(answer.querySelector('[data-control="stop"]')).toBeNull()
+      expect(
+        answer.querySelectorAll('.cmd-header-right .ui-meta[data-column="duration"]'),
+      ).toHaveLength(1)
+      expect(answer.querySelector('.cmd-answer-typing')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('Escape on a turn whose run is not yet named reserves the stop, and it lands when the run does', async () => {
+    // The window the live report's turn sat in: the question is on screen and
+    // the backend has not named the run yet. Escape is the gesture that both
+    // stops the turn and puts the summoned panel away — and it used to be
+    // gated on the ask surface's `isActive`, which answers false exactly here.
+    // So the panel closed, no cancel was ever sent, and the turn went on being
+    // `◯ thinking` in the feed. The stop is reserved now and applied the
+    // instant the run has a name.
+    const client = makeClient()
+    const base = client.dispatcher.call.getMockImplementation()!
+    let releaseAsk!: () => void
+    const cancelReplies: ((value: unknown) => void)[] = []
+    client.dispatcher.call.mockImplementation(((
+      method: string,
+      params: unknown,
+      ...rest: never[]
+    ) => {
+      if (method === 'agent.ask') {
+        return new Promise((resolve) => {
+          releaseAsk = () => resolve({ runId: 1, entryId: 'entry-1', model: 'test-model' })
+        })
+      }
+      if (method === 'agent.cancel') {
+        return new Promise((resolve) => {
+          cancelReplies.push(resolve)
+        })
+      }
+      return base(method, params, ...rest)
+    }) as never)
+    const { content, ed, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const cancels = (): unknown[] =>
+      client.dispatcher.call.mock.calls.filter(([method]) => method === 'agent.cancel')
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+      const answer = await submitQuestion(content, client, 'What is running?')
+      expect(answer.dataset.entryId).toBeUndefined()
+
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+      expect(cancels()).toHaveLength(0)
+
+      releaseAsk()
+      await vi.waitFor(() => expect(cancels()).toHaveLength(1))
+      cancelReplies.shift()?.({ runId: 1, state: 'cancelled', cancelled: true })
+      await vi.waitFor(() => expect(answer.dataset.turnState).toBe('cancelled'))
+      expect(answer.querySelector('.cmd-header-waiting')).toBeNull()
+      expect(answer.querySelector('[data-control="stop"]')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('the same block closes when the cancel reply arrives BEFORE the panel is dismissed', async () => {
+    const client = makeClient()
+    const base = client.dispatcher.call.getMockImplementation()!
+    client.dispatcher.call.mockImplementation(((
+      method: string,
+      params: unknown,
+      ...rest: never[]
+    ) => {
+      if (method === 'agent.cancel') {
+        return Promise.resolve({ runId: 1, state: 'cancelled', cancelled: true })
+      }
+      return base(method, params, ...rest)
+    }) as never)
+    const { content, ed, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+      const answer = await submitQuestion(content, client, 'What is running?')
+      await vi.waitFor(() => expect(answer.dataset.entryId).toBeTruthy())
+
+      answer
+        .querySelector<HTMLElement>(
+          ':scope > .cmd-header .cmd-header-right > [data-control="stop"]',
+        )!
+        .click()
+      await vi.waitFor(() => expect(answer.dataset.turnState).toBe('cancelled'))
+
+      // Dismissing afterwards is a no-op on the turn: it is already terminal.
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+      await Promise.resolve()
+      expect(
+        client.dispatcher.call.mock.calls.filter(([method]) => method === 'agent.cancel'),
+      ).toHaveLength(1)
+      expect(answer.dataset.turnState).toBe('cancelled')
+      expect(answer.querySelector('[data-control="stop"]')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('the composer’s send control is Stop while a turn runs, and it is the same one request', async () => {
+    // The report's third symptom: the composer kept showing `→` while the
+    // turn was being answered. With an empty draft there is nothing to send
+    // and only one thing to do — and the one owner is the turn's own stop.
+    const client = makeClient()
+    const base = client.dispatcher.call.getMockImplementation()!
+    client.dispatcher.call.mockImplementation(((
+      method: string,
+      params: unknown,
+      ...rest: never[]
+    ) => {
+      if (method === 'agent.cancel') {
+        return Promise.resolve({ runId: 1, state: 'cancelled', cancelled: true })
+      }
+      return base(method, params, ...rest)
+    }) as never)
+    const { content, ed, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      ed.show()
+      // Enter points at Ask through the chord a person presses.
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      const answer = await submitQuestion(content, client, 'what is in this directory?')
+      const button = ed.root.querySelector<HTMLButtonElement>(
+        '.ui-composer-frame__submit .ui-icon-button',
+      )!
+      expect(ed.getDoc()).toBe('')
+      expect(button.getAttribute('aria-label')).toBe('Stop')
+      expect(button.disabled).toBe(false)
+
+      button.click()
+      expect(
+        client.dispatcher.call.mock.calls.filter(([method]) => method === 'agent.cancel'),
+      ).toHaveLength(1)
+      await vi.waitFor(() => expect(answer.dataset.turnState).toBe('cancelled'))
+      // The turn is over, so the control is a send control again — and empty,
+      // so there is nothing to send.
+      expect(button.getAttribute('aria-label')).toBe('Send question')
+      expect(button.disabled).toBe(true)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('a second Escape clears the draft once the stop has already been sent', async () => {
+    // One owner, one request. After the first Escape reserved the stop, the
+    // turn is still on screen but no longer something Escape can act on: a
+    // second Escape is the draft's. Swallowing it — because a stop that would
+    // only be a no-op still answered "handled" — left the person pressing a
+    // key that visibly did nothing (ALX-3366 review, finding 3).
+    const client = makeClient()
+    const base = client.dispatcher.call.getMockImplementation()!
+    const cancelReplies: ((value: unknown) => void)[] = []
+    client.dispatcher.call.mockImplementation(((
+      method: string,
+      params: unknown,
+      ...rest: never[]
+    ) => {
+      if (method === 'agent.cancel') {
+        return new Promise((resolve) => {
+          cancelReplies.push(resolve)
+        })
+      }
+      return base(method, params, ...rest)
+    }) as never)
+    const { content, ed, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const cancels = (): unknown[] =>
+      client.dispatcher.call.mock.calls.filter(([method]) => method === 'agent.cancel')
+    const escape = (): void => {
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+    }
+    try {
+      content.setVisible(true)
+      ed.show()
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      const answer = await submitQuestion(content, client, 'what is in this directory?')
+      ed.insertText('a draft to keep')
+
+      escape()
+      expect(cancels()).toHaveLength(1)
+      // The stop consumed that key, and the draft was not the target.
+      expect(ed.getDoc()).toBe('a draft to keep')
+      expect(answer.dataset.turnState).toBeUndefined()
+
+      // The reply has not landed, so the turn is still shown running — but its
+      // stop is already sent. The next Escape belongs to the draft.
+      escape()
+      expect(ed.getDoc()).toBe('')
+      expect(cancels()).toHaveLength(1)
+    } finally {
+      teardown()
+    }
+  })
+
   it('does not resurrect answers after their running command is cleared', async () => {
     const client = makeClient()
     client.dispatcher.call.mockImplementation((method: string) => {

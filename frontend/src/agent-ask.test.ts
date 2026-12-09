@@ -4,6 +4,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { AgentInputTarget, type AgentAskSeams } from './agent-ask'
 import { CommandSnapshotStore } from './command-snapshot'
 import type { Caused } from './generated/ledger.get'
+import type { AgentCancel } from './generated/agent.cancel'
 import type { GrantBlock } from './ask-entry'
 import { BlockManager, type AnswerBlockHandle, type RunningBlockActions } from './scrollback/blocks'
 import { BlockNotice } from './ui/block-notice'
@@ -20,6 +21,17 @@ class FakeDispatcher {
   /** Answer the oldest held agent.steer. */
   releaseSteer(outcome: 'steered' | 'next_question'): void {
     this.steerWaiters.shift()?.(outcome)
+  }
+
+  /** When true, agent.ask answers only when the test releases it — the
+   *  window in which the block is on screen and the backend has not yet
+   *  named the run. */
+  holdAsk = false
+  private askWaiters: (() => void)[] = []
+
+  /** Accept the oldest held agent.ask, naming its run id then. */
+  releaseAsk(): void {
+    this.askWaiters.shift()?.()
   }
   private subs = new Map<string, (params: unknown) => void>()
   private refusals = new Map<string, string>()
@@ -50,17 +62,25 @@ class FakeDispatcher {
       }) as Promise<T>
     }
     if (method === 'agent.ask') {
-      const res = {
-        runId: this.next.run,
-        entryId: this.next.answerEntry,
-        state: 'prepared',
-        ingestSeq: 1,
-        replayed: false,
-        model: 'qwen3',
+      const accept = (): { runId: number; entryId: string } & Record<string, unknown> => {
+        const res = {
+          runId: this.next.run,
+          entryId: this.next.answerEntry,
+          state: 'prepared',
+          ingestSeq: 1,
+          replayed: false,
+          model: 'qwen3',
+        }
+        this.next.run += 1
+        this.next.answerEntry = `answer-${this.next.run}`
+        return res
       }
-      this.next.run += 1
-      this.next.answerEntry = `answer-${this.next.run}`
-      return Promise.resolve(res) as Promise<T>
+      if (!this.holdAsk) return Promise.resolve(accept()) as Promise<T>
+      // A HELD ask: the block exists and nothing has named its run yet — the
+      // exact window a person's Stop can land in.
+      return new Promise<Record<string, unknown>>((resolve) => {
+        this.askWaiters.push(() => resolve(accept()))
+      }) as Promise<T>
     }
     if (method === 'ledger.get') {
       return Promise.resolve({
@@ -622,6 +642,253 @@ describe('AgentInputTarget', () => {
     dispatcher.emit('agent.runState', { runId: 7, state: 'cancelled' })
     expect(handle.close).toHaveBeenCalledTimes(1)
     expect(onTurnEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it('a Stop pressed before the backend named the run is applied when it is', async () => {
+    // The block is on screen the moment the question is handed over, and the
+    // backend names the run a round trip later. A person who presses Stop in
+    // that window is looking at a turn that IS running: the stop is reserved
+    // and applied to the run when it appears, rather than refused because
+    // there is no id to name yet (ALX-3359, 2026-12-09 11:46 MSK).
+    const dispatcher = new FakeDispatcher()
+    dispatcher.holdAsk = true
+    const handle: AnswerBlockHandle = {
+      id: 1,
+      el: document.createElement('div'),
+      append: vi.fn(),
+      toolCall: vi.fn(),
+      settleTool: vi.fn(() => false),
+      hasRunningTools: vi.fn(() => false),
+      finishTools: vi.fn(),
+      reasoning: vi.fn(),
+      notice: vi.fn(() => new BlockNotice({ text: '' })),
+      steer: vi.fn(),
+      close: vi.fn(),
+    }
+    let actions: RunningBlockActions | undefined
+    const cancel = vi.fn((runId: number) =>
+      Promise.resolve({ runId, state: 'cancelled' as const, cancelled: true as const }),
+    )
+    const target = new AgentInputTarget({
+      dispatcher: dispatcher as never,
+      sessionId: () => 'session-a',
+      cwd: () => '/repo',
+      steer: vi.fn(() => Promise.resolve({ runId: 0, outcome: 'steered' as const })),
+      grants: () => [],
+      consumeGrants: vi.fn(),
+      openAnswer: vi.fn(
+        (_q: string, _cwd: string, provided?: RunningBlockActions): AnswerBlockHandle => {
+          actions = provided
+          return handle
+        },
+      ),
+      cancel,
+      onRefusal: vi.fn(),
+      onTurnEnd: vi.fn(),
+    })
+
+    const submitting = target.submit('stop before the run is named')
+    // The block is on screen and reads as running, even with no run id yet —
+    // this is what every Stop door (Escape, the ⋮ menu, the header's `□`)
+    // asks before it will act.
+    expect(actions).toBeDefined()
+    expect(actions!.isActive(handle.el)).toBe(true)
+
+    actions!.stop()
+    expect(cancel).not.toHaveBeenCalled()
+
+    dispatcher.releaseAsk()
+    await submitting
+
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1))
+    expect(cancel).toHaveBeenCalledWith(7)
+    await vi.waitFor(() =>
+      expect(handle.close).toHaveBeenCalledWith('cancelled', undefined, undefined, undefined),
+    )
+    expect(handle.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('a running turn stays active until its terminal, and one Stop is one request', async () => {
+    // Escape and the header's `□` are two doors to the SAME action object, and
+    // the person can press both — or the same one twice — before the reply
+    // lands. One run, one agent.cancel.
+    const dispatcher = new FakeDispatcher()
+    const handle: AnswerBlockHandle = {
+      id: 1,
+      el: document.createElement('div'),
+      append: vi.fn(),
+      toolCall: vi.fn(),
+      settleTool: vi.fn(() => false),
+      hasRunningTools: vi.fn(() => false),
+      finishTools: vi.fn(),
+      reasoning: vi.fn(),
+      notice: vi.fn(() => new BlockNotice({ text: '' })),
+      steer: vi.fn(),
+      close: vi.fn(),
+    }
+    let actions: RunningBlockActions | undefined
+    const cancel = vi.fn((runId: number) =>
+      Promise.resolve({ runId, state: 'cancelled' as const, cancelled: true as const }),
+    )
+    const target = new AgentInputTarget({
+      dispatcher: dispatcher as never,
+      sessionId: () => 'session-a',
+      cwd: () => '/repo',
+      steer: vi.fn(() => Promise.resolve({ runId: 0, outcome: 'steered' as const })),
+      grants: () => [],
+      consumeGrants: vi.fn(),
+      openAnswer: vi.fn(
+        (_q: string, _cwd: string, provided?: RunningBlockActions): AnswerBlockHandle => {
+          actions = provided
+          return handle
+        },
+      ),
+      cancel,
+      onRefusal: vi.fn(),
+      onTurnEnd: vi.fn(),
+    })
+
+    await target.submit('stop me')
+    expect(actions!.isActive(handle.el)).toBe(true)
+    actions!.stop()
+    actions!.stop()
+    expect(cancel).toHaveBeenCalledTimes(1)
+
+    await vi.waitFor(() => expect(handle.close).toHaveBeenCalledTimes(1))
+    // The turn is no longer shown in flight: every Stop door is closed, and
+    // the header's button is gone with the running header.
+    expect(actions!.isActive(handle.el)).toBe(false)
+    actions!.stop()
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('a turn whose stop is already sent is not active, so the next key is not swallowed', async () => {
+    // `isActive` answers the question a Stop door asks before it acts on a KEY:
+    // would stopping do anything now? While the stop is in flight the answer is
+    // no — `stop()` is a no-op — and the keyboard has to hear that, or the
+    // second Escape that was meant for the draft is eaten by a stop that never
+    // runs. It is not the id question (a pre-ack turn is active) and it is not
+    // the header's question (its `□` is deliberately ungated).
+    const dispatcher = new FakeDispatcher()
+    const handle: AnswerBlockHandle = {
+      id: 1,
+      el: document.createElement('div'),
+      append: vi.fn(),
+      toolCall: vi.fn(),
+      settleTool: vi.fn(() => false),
+      hasRunningTools: vi.fn(() => false),
+      finishTools: vi.fn(),
+      reasoning: vi.fn(),
+      notice: vi.fn(() => new BlockNotice({ text: '' })),
+      steer: vi.fn(),
+      close: vi.fn(),
+    }
+    let actions: RunningBlockActions | undefined
+    const replies: { resolve: (value: AgentCancel) => void; reject: (e: Error) => void }[] = []
+    const cancel = vi.fn(
+      () =>
+        new Promise<AgentCancel>((resolve, reject) => {
+          replies.push({ resolve, reject })
+        }),
+    )
+    const target = new AgentInputTarget({
+      dispatcher: dispatcher as never,
+      sessionId: () => 'session-a',
+      cwd: () => '/repo',
+      steer: vi.fn(() => Promise.resolve({ runId: 0, outcome: 'steered' as const })),
+      grants: () => [],
+      consumeGrants: vi.fn(),
+      openAnswer: vi.fn(
+        (_q: string, _cwd: string, provided?: RunningBlockActions): AnswerBlockHandle => {
+          actions = provided
+          return handle
+        },
+      ),
+      cancel,
+      onRefusal: vi.fn(),
+      onTurnEnd: vi.fn(),
+    })
+
+    await target.submit('stop me and hand Escape back')
+    expect(actions!.isActive(handle.el)).toBe(true)
+    actions!.stop()
+    expect(cancel).toHaveBeenCalledTimes(1)
+    // The request is out; the turn is still shown running, but there is no
+    // second stop to make, so no door may claim the key.
+    expect(actions!.isActive(handle.el)).toBe(false)
+    expect(handle.close).not.toHaveBeenCalled()
+
+    // A refusal is the one thing that gives the door back: the run was not
+    // stopped, so Stop is live again.
+    replies.shift()!.reject(new Error('the request was refused'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(actions!.isActive(handle.el)).toBe(true)
+  })
+
+  it('a refused stop leaves the turn shown as running and the Stop retryable', async () => {
+    // The backend refused the request (a dropped socket, an unknown run):
+    // nothing was stopped, so the block must keep claiming the turn is running
+    // and its Stop must stay a live door — the person's only way out.
+    const dispatcher = new FakeDispatcher()
+    const handle: AnswerBlockHandle = {
+      id: 1,
+      el: document.createElement('div'),
+      append: vi.fn(),
+      toolCall: vi.fn(),
+      settleTool: vi.fn(() => false),
+      hasRunningTools: vi.fn(() => false),
+      finishTools: vi.fn(),
+      reasoning: vi.fn(),
+      notice: vi.fn(() => new BlockNotice({ text: '' })),
+      steer: vi.fn(),
+      close: vi.fn(),
+    }
+    let actions: RunningBlockActions | undefined
+    // The test drives each reply, so "the request was refused" is a fact it
+    // has delivered rather than a race it hopes to have won.
+    const replies: { resolve: (value: AgentCancel) => void; reject: (e: Error) => void }[] = []
+    const cancel = vi.fn(
+      () =>
+        new Promise<AgentCancel>((resolve, reject) => {
+          replies.push({ resolve, reject })
+        }),
+    )
+    const target = new AgentInputTarget({
+      dispatcher: dispatcher as never,
+      sessionId: () => 'session-a',
+      cwd: () => '/repo',
+      steer: vi.fn(() => Promise.resolve({ runId: 0, outcome: 'steered' as const })),
+      grants: () => [],
+      consumeGrants: vi.fn(),
+      openAnswer: vi.fn(
+        (_q: string, _cwd: string, provided?: RunningBlockActions): AnswerBlockHandle => {
+          actions = provided
+          return handle
+        },
+      ),
+      cancel,
+      onRefusal: vi.fn(),
+      onTurnEnd: vi.fn(),
+    })
+
+    await target.submit('stop me twice')
+    actions!.stop()
+    expect(cancel).toHaveBeenCalledTimes(1)
+    replies.shift()!.reject(new Error('the request was refused'))
+    // The refusal is handled on the promise's own microtask chain, which this
+    // turn lets finish before asking the surface whether it is retryable:
+    // nothing on screen changes when a stop is refused (the turn was running
+    // and still is), so the handled refusal is the only fact to wait for.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(actions!.isActive(handle.el)).toBe(true)
+    expect(handle.close).not.toHaveBeenCalled()
+
+    actions!.stop()
+    expect(cancel).toHaveBeenCalledTimes(2)
+    expect(cancel).toHaveBeenLastCalledWith(7)
+    replies.shift()!.resolve({ runId: 7, state: 'cancelled', cancelled: true })
+    await vi.waitFor(() => expect(handle.close).toHaveBeenCalledTimes(1))
+    expect(actions!.isActive(handle.el)).toBe(false)
   })
 
   it('terminalizes once when runState wins the cancel-response race', async () => {

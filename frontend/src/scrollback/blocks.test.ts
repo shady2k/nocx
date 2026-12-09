@@ -3322,6 +3322,239 @@ describe('BlockManager.addAnswerBlock', () => {
   })
 })
 
+// ── The answer turn's own time and its Stop (nocx-hf6ll) ────────────────
+// A running command has shown `Running · 1h 34m` beside a live timer and a
+// `□` Stop for a while; the header of a question being answered showed
+// `◯ thinking` and nothing else — the state a person is most anxious about
+// was the one with neither a figure nor a way out.
+describe("the answer turn's header: a live duration and a Stop (nocx-hf6ll)", () => {
+  /** A manager on its own clock, so the ticker's figure is the test's. */
+  const build = () => {
+    const inner = document.createElement('div')
+    const liveContainer = document.createElement('div')
+    inner.appendChild(liveContainer)
+    document.body.appendChild(inner)
+    let clock = 1000
+    const manager = new BlockManager(inner, liveContainer, {
+      now: () => clock,
+      snapshotStore: freshStore(),
+    })
+    /** Move the manager's clock, then let one tick land. */
+    const at = (elapsedMs: number): void => {
+      clock = 1000 + elapsedMs
+      vi.advanceTimersByTime(100)
+    }
+    return { inner, liveContainer, manager, at }
+  }
+
+  const rightOf = (el: HTMLElement): HTMLElement =>
+    el.querySelector<HTMLElement>(':scope > .cmd-header > .cmd-header-right')!
+
+  const durationOf = (el: HTMLElement): HTMLElement | null =>
+    rightOf(el).querySelector<HTMLElement>('.ui-meta[data-column="duration"]')
+
+  const stopOf = (el: HTMLElement): HTMLButtonElement | null =>
+    el.querySelector<HTMLButtonElement>(
+      ':scope > .cmd-header > .cmd-header-right > [data-control="stop"]',
+    )
+
+  it('ticks the elapsed time beside thinking, from the command timer', () => {
+    vi.useFakeTimers()
+    const { manager, at } = build()
+    try {
+      const h = manager.addAnswerBlock('what is wrong?', '/', {
+        stop: vi.fn(),
+        isActive: () => true,
+      })
+      const right = rightOf(h.el)
+      // Below the floor there is no figure at all: `0.0s` would say "took no
+      // time" rather than "not yet measured" (spec 2026-09-15 §1.7 round 3).
+      expect(durationOf(h.el)).toBeNull()
+      // The waiting word is where it always was, and the figure joins it.
+      expect(right.querySelector('.cmd-header-waiting')).not.toBeNull()
+
+      at(65_000)
+      expect(durationOf(h.el)?.textContent).toBe('1m 5s')
+      expect(right.textContent).toContain('1m 5s')
+      // Word, separator, duration — the same group a running command shows.
+      expect(right.querySelector('.ui-meta__sep')).not.toBeNull()
+
+      at(3_600_000 + 34 * 60_000)
+      expect(durationOf(h.el)?.textContent).toBe('1h 34m')
+    } finally {
+      manager.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops the separator with the waiting word, and keeps the figure', () => {
+    // Once the first delta lands the corner no longer says `thinking`, and a
+    // separator in front of a figure with no word before it reads as half a
+    // group. The duration stays — the turn is still running.
+    vi.useFakeTimers()
+    const { manager, at } = build()
+    try {
+      const h = manager.addAnswerBlock('q', '/', { stop: vi.fn(), isActive: () => true })
+      at(65_000)
+      const right = rightOf(h.el)
+      expect(right.querySelector('.cmd-header-waiting')).not.toBeNull()
+      expect(right.querySelector('.ui-meta__sep')).not.toBeNull()
+
+      h.append('first delta')
+      expect(right.querySelector('.cmd-header-waiting')).toBeNull()
+      expect(right.querySelector('.ui-meta__sep')).toBeNull()
+      expect(durationOf(h.el)?.textContent).toBe('1m 5s')
+    } finally {
+      manager.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows the figure without a leading separator when the word left before the floor', () => {
+    // The other order: a fast model answers before the elapsed time has
+    // crossed `DURATION_FLOOR_MS`, so `thinking` is gone by the time the
+    // figure first appears. Nothing precedes it in the corner, and a
+    // separator in front of a figure with no word before it reads as a
+    // missing half of a group (`· 1m 5s [Stop]`).
+    vi.useFakeTimers()
+    const { manager, at } = build()
+    try {
+      const h = manager.addAnswerBlock('q', '/', { stop: vi.fn(), isActive: () => true })
+      h.append('first delta')
+      expect(rightOf(h.el).querySelector('.cmd-header-waiting')).toBeNull()
+
+      at(65_000)
+      expect(durationOf(h.el)?.textContent).toBe('1m 5s')
+      expect(rightOf(h.el).querySelector('.ui-meta__sep')).toBeNull()
+      expect(stopOf(h.el)).not.toBeNull()
+    } finally {
+      manager.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the kept turn’s timer when a clear boundary keeps it', () => {
+    // The boundary removes every block but one, and that ONE goes on ticking
+    // — whichever kind it is. Clearing the whole timer map on the "not the
+    // running command" branch froze the turn a person was reading the moment
+    // the program erased its display.
+    vi.useFakeTimers()
+    const { manager, at } = build()
+    try {
+      const h = manager.addAnswerBlock('q', '/', { stop: vi.fn(), isActive: () => true })
+      h.el.dataset.entryId = 'keep-entry'
+      at(65_000)
+      expect(durationOf(h.el)?.textContent).toBe('1m 5s')
+
+      manager.applyClearBoundary('keep-entry')
+      expect(h.el.isConnected).toBe(true)
+
+      at(125_000)
+      expect(durationOf(h.el)?.textContent).toBe('2m 5s')
+    } finally {
+      manager.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops ticking when the turn terminalizes, leaving the settled figure', () => {
+    vi.useFakeTimers()
+    const { manager, at } = build()
+    try {
+      const h = manager.addAnswerBlock('q', '/', { stop: vi.fn(), isActive: () => true })
+      at(65_000)
+      expect(durationOf(h.el)?.textContent).toBe('1m 5s')
+
+      h.close('cancelled')
+      const settled = rightOf(h.el).textContent
+      // ONE figure — the settle drew it and the ticker stopped, so it cannot
+      // paint a second one or keep moving after the turn ended.
+      expect(rightOf(h.el).querySelectorAll('.ui-meta[data-column="duration"]')).toHaveLength(1)
+      at(300_000)
+      expect(rightOf(h.el).textContent).toBe(settled)
+    } finally {
+      manager.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows a Stop beside thinking that calls the turn’s own stop exactly as Esc does', () => {
+    const { manager } = build()
+    try {
+      const stop = vi.fn()
+      // isActive is FALSE on purpose: the stop control must not be gated on
+      // the ask surface's heuristic — a pre-ack turn (runId still null) is
+      // running on screen and its Stop has to reach the one owner.
+      const h = manager.addAnswerBlock('q', '/', { stop, isActive: () => false })
+      const btn = stopOf(h.el)
+      expect(btn).not.toBeNull()
+      expect(btn?.getAttribute('aria-label')).toBe('Stop')
+      expect(btn?.title).toBe('Stop')
+      expect(btn?.dataset.size).toBe('sm')
+      expect(btn?.classList.contains('ui-icon-button')).toBe(true)
+      // The shared exclusion attribute the block header's controls carry, so
+      // a click neither selects the block nor bounces the focus.
+      expect(btn?.getAttribute('data-block-control')).toBe('stop')
+      // It is not the ⋮'s identity (one control, one name).
+      expect(btn?.hasAttribute('data-block-actions')).toBe(false)
+
+      btn!.click()
+      expect(stop).toHaveBeenCalledTimes(1)
+    } finally {
+      manager.dispose()
+    }
+  })
+
+  it('drops the Stop once the turn has ended — absent, not disabled and mysterious', () => {
+    const { manager } = build()
+    try {
+      const h = manager.addAnswerBlock('q', '/', { stop: vi.fn(), isActive: () => true })
+      expect(stopOf(h.el)).not.toBeNull()
+      h.close('success')
+      expect(stopOf(h.el)).toBeNull()
+      expect(rightOf(h.el).querySelector('[data-control="stop"]')).toBeNull()
+    } finally {
+      manager.dispose()
+    }
+  })
+
+  it('keeps the turn’s Stop VISIBLE, not a hover discovery', () => {
+    // jsdom computes no layout, so the contract is asserted on the shipped
+    // stylesheet (the same discipline as the stand-in's own style test): the
+    // header's icon buttons are revealed on hover, and a person waiting on a
+    // turn that may be stuck must not have to find the Stop by hovering over
+    // it — the running command's Stop is always on screen, and this is the
+    // same control in the same place.
+    const css = readFileSync(
+      resolve(import.meta.dirname ?? '.', '..', 'styles/components/command-block-frame.css'),
+      'utf8',
+    )
+    const rule = css.match(
+      /\.cmd-block\[data-block-kind='ask'\]\s*>\s*\.cmd-header\s+\.cmd-header-right\s*>\s*\[data-control='stop'\]\s*\{([^}]*)\}/s,
+    )
+    expect(rule).not.toBeNull()
+    expect(rule![1]).toContain('position: static')
+    expect(rule![1]).toContain('opacity: 1')
+  })
+
+  it('keeps a running command’s timer and the turn’s timer at the same time', () => {
+    // The pane can hold both: a question asked about a command that is still
+    // going. One owner, one formatter, two blocks — never a second timer.
+    vi.useFakeTimers()
+    const { manager, at } = build()
+    try {
+      const rec = manager.startBlock('sleep 60', '~', 0)
+      const h = manager.addAnswerBlock('q', '/', { stop: vi.fn(), isActive: () => true })
+      at(65_000)
+      expect(durationOf(rec.el)?.textContent).toBe('1m 5s')
+      expect(durationOf(h.el)?.textContent).toBe('1m 5s')
+    } finally {
+      manager.dispose()
+      vi.useRealTimers()
+    }
+  })
+})
+
 // ── The ONE "working, nothing written yet" stand-in (nocx-vnirv.1) ───────
 // A turn and a running command are two hosts of ONE indicator: the same
 // class, built by the same function, removed by output, by failure and by

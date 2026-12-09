@@ -140,10 +140,6 @@
     {
       "test": "e2e:e2e/server-panel.spec.ts › Services keeps its host when switching tabs and leaves the terminal alive",
       "bead": "nocx-wfcb4"
-    },
-    {
-      "test": "e2e:e2e/tool-step-preview-row-cut.spec.ts › a tool step preview is cut by the row (nocx-gqsk9.1) › draws the ellipsis the row asks for at every width, and keeps the whole result in the step",
-      "bead": "nocx-qoins.1"
     }
   ]
 }

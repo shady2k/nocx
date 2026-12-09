@@ -14,9 +14,13 @@ import (
 // The panel's fork is a different artifact with a different publisher and its
 // own release process; one key that signs both would make a compromise of
 // either reach both. The security design is written down with the delivery
-// channel (ALX-3202); the key below is the one `shady2k/davish` publishes its
-// component releases with (docs/panel-release.md there), and its private seed
-// is held by that release, never here.
+// channel (ALX-3202).
+//
+// The key below is the one `shady2k/davish` publishes its component releases
+// with; the publishing side is that fork's `docs/panel-release.md`, on the
+// `feat/panel-transport` branch until it reaches its `main`. The seed that
+// signs them lives in the team's secret store and never here — a release
+// carries signatures, not key material.
 //
 // # What an empty list means, and what it must never mean
 //

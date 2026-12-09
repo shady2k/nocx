@@ -147,9 +147,16 @@ func panelConfig(far *farhelper.Registry, local *localHelperOpener) serverpanel.
 
 // componentChannelBaseURL is where this build downloads the panel's component
 // from: the moving channel of the fork's component releases (ALX-3202). It
-// serves `manifest.json` and `manifest.json.sig`, and the manifest names its
-// binaries under an immutable release tag, so this address never changes while
-// the bytes it leads to never move either.
+// serves `manifest.json` and `manifest.json.sig`; the signed manifest names
+// each binary under the release tag of its version.
+//
+// A VERSIONED TAG IS NOT A FROZEN ONE, and nothing here may claim otherwise:
+// GitHub lets an asset of a published release be replaced and a tag be moved.
+// What makes a component trustworthy is the SHA-256 inside the signed
+// manifest — checked before activation and again before every launch — so
+// replaced bytes are refused rather than run, while the copy already installed
+// keeps working. This address only has to stay constant, and the channel moving
+// between versions is what it is for.
 //
 // The address and the key that signs what it serves are the channel's: an
 // empty one means "this build offers no download", never "download from

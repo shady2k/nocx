@@ -27,8 +27,13 @@ On first opening the panel nocx offers **Download and open**, shows the download
 the reason when it refuses — the terminal keeps working throughout. The address is the
 moving channel of the fork's component releases,
 `https://github.com/shady2k/davish/releases/download/panel-latest/`, which serves the signed
-manifest; the binaries it names sit under an immutable release tag, so the address never
-changes while the bytes behind it never do. The verified copy is kept
+manifest; that manifest names each binary under the release tag of its version.
+
+The tag is a version's name, not a lock: GitHub lets an asset of a published release be
+replaced and a tag be moved. What makes the bytes trustworthy is the `SHA-256` the signed
+manifest carries — checked before activation and again before every launch — so a replaced
+binary is refused rather than run, and the copy already installed keeps working. The
+channel moving between versions is the point of it. The verified copy is kept
 in the profile's data directory under `panel/`, opens again with the download server
 unreachable, and is re-checked before every launch; a copy that no longer matches is moved
 aside and the panel offers the download again.

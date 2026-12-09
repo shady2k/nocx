@@ -27,6 +27,7 @@
 //     flow (the stylesheet's filled-pane exclusion), so Page Up and the
 //     scrollbar reveal nothing of the primary's history.
 
+import { insideFrozenScreen } from '../live-region'
 import type { SessionHistoryPage } from '../generated/session.historyPage'
 import type { SessionHistoryPageRows } from '../generated/session.historyPageRows'
 import { createCellModel, type ScreenSnapshot } from '../cell-model'
@@ -213,6 +214,15 @@ export class LiveHistorySurface {
     // focus available to assistive-technology users.
     const onLiveOutputClick = (ev: MouseEvent): void => {
       if (ev.detail === 0 || !(ev.target instanceof Element)) return
+      // THE FROZEN SCREEN IS A PHOTOGRAPH, NOT THE LIVE OUTPUT (ALX-3353). It
+      // is seated inside the live container, so the rule below claimed its
+      // press and handed the keyboard to the grid's hidden input — and a
+      // textarea's caret IS the document selection, so the selection the
+      // person had just made collapsed and took the Mark offer with it, a
+      // moment after the offer appeared. In Ask over a frozen screen the
+      // keyboard belongs to the composer in any case; the program underneath
+      // is not reading a press on its photograph.
+      if (insideFrozenScreen(ev.target)) return
       const liveSurface = ev.target.closest('[role="grid"], .terminal-live-container')
       if (liveSurface === null || !opts.scroller.contains(liveSurface)) return
       const pane = opts.scroller.closest('.pane')

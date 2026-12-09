@@ -922,6 +922,21 @@ cherry-pick from the coordinator, and 482 baseline commits sat on agent branches
 the subject and the emptiness together — a commit carrying the subject that _does_ change
 files is work, and dropping or mis-linking it would be the defect this exists to prevent.
 
+**The publisher cuts its commits in a temporary linked worktree, not with
+`git commit-tree`.** The tracker store records a revision only when a connected checkout
+watched it being cut, and `pre-push` reads the link check against that recording — a commit
+built straight into the object store has none, and every push of it is refused with
+`no recording for <sha>` (measured on this very branch, 2026-12-09). A temporary worktree
+shares the repository's hooks, so its cherry-picks are recorded like any other commit. Do not
+"simplify" that step away.
+
+**A new check reaches CI through an existing discovery point, not a new workflow step.** The
+GitHub App's token cannot update `.github/workflows/**`: a push that changes one is rejected
+by the remote with `refusing to allow a GitHub App to create or update workflow` (measured on
+this change). So a tool's test goes where a job already globs it —
+`.githooks/backlog-gate/*.test.mjs` is run on every pull request — and `ci.yml` itself is left
+to the owner, as its `CODEOWNERS` entry says.
+
 ## Engineering rules (non-negotiable)
 
 - **Interface-first + DI.** Every module behind an interface, wired at one composition root.

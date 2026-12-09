@@ -10,10 +10,10 @@ const pipelineFiles = new Set([
   'scripts/changed-tests.mjs',
   'scripts/changed-tests.test.mjs',
   // The agent run's publisher and the rule it shares with the commit-link gate:
-  // process tooling, no product behavior (ALX-3370).
+  // process tooling, no product behavior (ALX-3370). Its test sits beside the
+  // gate, where ci-backlog's glob already runs it.
   'scripts/agent-baseline.mjs',
   'scripts/agent-pr-branch.mjs',
-  'scripts/agent-pr-branch.test.mjs',
   'scripts/publish-nightly.mjs',
   'scripts/publish-nightly.test.mjs',
   'scripts/helper-hashes.mjs',

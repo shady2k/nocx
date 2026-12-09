@@ -1,4 +1,4 @@
-// node --test scripts/agent-pr-branch.test.mjs
+// node --test .githooks/backlog-gate/agent-pr-branch.test.mjs
 //
 // The publisher of an agent run's work as a clean branch (ALX-3370): what it
 // drops, what it refuses, and what it must never do to the run's own worktree.
@@ -12,9 +12,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { isPlatformBaseline } from './agent-baseline.mjs'
+import { isPlatformBaseline } from '../../scripts/agent-baseline.mjs'
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SCRIPT = join(ROOT, 'scripts', 'agent-pr-branch.mjs')
 const BASELINE = 'chore(agent): baseline — the task worktree started here'
 
@@ -101,6 +101,15 @@ test('the platform baseline is dropped and the work keeps its own history', (t) 
   assert.equal(git(work, ['rev-parse', 'HEAD']), head)
   assert.equal(git(work, ['rev-parse', '--abbrev-ref', 'HEAD']), 'agent/agent/alx-1')
   assert.equal(git(work, ['status', '--porcelain']), '')
+  // The worktree was the means of cutting the commits, not something to keep:
+  // `git worktree list` is read by people and by other gates.
+  assert.equal(
+    git(work, ['worktree', 'list', '--porcelain'])
+      .split('\n')
+      .filter((line) => line.startsWith('worktree ')).length,
+    1,
+    'the temporary worktree is left behind',
+  )
 })
 
 test('a branch with no baseline is published exactly as it stands', (t) => {

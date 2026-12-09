@@ -57,7 +57,7 @@ export interface UpdateCheckController {
 }
 
 export function createUpdateCheck(
-  notice: Pick<UpdateController, 'showAvailable'>,
+  notice: Pick<UpdateController, 'showAvailable' | 'clearAvailable'>,
   channel?: UpdateChannelBridge,
 ): UpdateCheckController {
   const [error, setError] = createSignal<string | null>(null)
@@ -120,6 +120,13 @@ export function createUpdateCheck(
         return found
       }
       const current: UpdateCheckOutcome = { kind: 'up-to-date', channel: appliedChannel() }
+      // ONE SOURCE OF TRUTH FOR THE OFFER (nocx-vh2hr.1.35): a check that
+      // answers "up to date" has stopped offering whatever the window was
+      // offering, so the offer goes with it — the indicator, the notice and the
+      // id a failed apply retries. Only a SUCCESSFUL empty answer clears: a
+      // check that failed says nothing about which build is offered, and
+      // taking the offer away over a blinked network would be a lie.
+      notice.clearAvailable()
       setLastOutcome(current)
       return current
     } catch (err) {

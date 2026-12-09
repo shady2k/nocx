@@ -9,7 +9,7 @@ import { showToast, updateToast, dismissToast, type ToastOptions } from './ui/to
 import { confirmLabels } from './i18n/kit-labels'
 import { showConfirm } from './ui/dialog'
 import { log } from './log'
-import { updateFailureMessage } from './update-failure'
+import { isStaleOfferFailure, updateFailureMessage } from './update-failure'
 import {
   downloadFigures,
   updateFailureDetails,
@@ -94,12 +94,22 @@ export interface UpdateControllerDeps {
    *  none. Absent in an embedding without a backend, where the details say
    *  `unknown`. */
   about?: () => Promise<RunningBuild>
+  /** Runs a FRESH check. The one failure it cures is an offer the backend no
+   *  longer holds (nocx-vh2hr.1.35): asking again is the remedy, and retrying
+   *  the dead id is not. Absent where there is no check to run — the failure
+   *  then says what happened and offers no action that would do nothing. */
+  checkAgain?: () => void
 }
 
 export interface UpdateController {
   state: () => UpdateState
   /** Announce an available update from a verified offer. */
   showAvailable: (version: string, notesUrl: string, offer: UpdateOffer) => void
+  /** Retire the offer a check no longer holds (nocx-vh2hr.1.35): the check
+   *  answered `up-to-date`, so the indicator, the notice and the id a failed
+   *  apply would resend all go. A download in flight and a pending or held
+   *  update are nobody's offer and are left alone. */
+  clearAvailable: () => void
   showOffer: () => void
   finishHeldUpdate: () => void
   apply: () => Promise<void>
@@ -199,11 +209,11 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
    *  the fields it would have filled say `unknown`, which is the honest answer
    *  and still worth pasting. */
   const runningBuild = async (): Promise<RunningBuild> => {
-    const unknown: RunningBuild = { build: 'unknown', platform: 'unknown' }
+    const unknown: RunningBuild = { version: 'unknown', build: 'unknown', platform: 'unknown' }
     if (!deps.about) return unknown
     try {
       const about = await deps.about()
-      return { build: about.build, platform: about.platform }
+      return { version: about.version, build: about.build, platform: about.platform }
     } catch (error) {
       log.warn('reading the running build for update details failed', {
         error: error instanceof Error ? error.message : String(error),
@@ -234,9 +244,17 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
     return updateFailureDetails({
       stage: failure.stage,
       error: failure.error,
-      version: retry.version,
-      build: offer ? offeredBuildLabel(offer) : about.build,
-      channel: offer ? offer.channel : 'unknown',
+      // TWO SIDES, SAID SEPARATELY (nocx-vh2hr.1.35): the build this window is
+      // running and the build the failed update was for. The old text printed
+      // the OFFERED version and build under `version:`/`build:`, so a nightly
+      // updating one nightly to the next read as if the offered build were the
+      // one running, and the report could not say where the person started.
+      running: { version: about.version, build: about.build },
+      target: {
+        version: retry.version,
+        build: offer ? offeredBuildLabel(offer) : 'unknown',
+        channel: offer ? offer.channel : 'unknown',
+      },
       platform: about.platform,
       state: reading === null ? 'unknown' : updateStateLine(reading),
     })
@@ -277,19 +295,35 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
     // a person glancing at it must be able to read, and the cause is one click
     // away rather than in a log they cannot reach. No clipboard seam, no
     // action — a stand without a platform clipboard offers the sentence alone.
+    //
+    // AN OFFER THE BACKEND NO LONGER HOLDS IS RECOVERABLE (nocx-vh2hr.1.35):
+    // the remedy is a fresh check, so that is the action offered first. The
+    // dead id is never retried — [clearAvailable] retires the retry as soon as
+    // a check answers, and the check the action runs answers.
+    const checkAgain = deps.checkAgain
+    const stale = isStaleOfferFailure(error) && checkAgain !== undefined
     present({
       level: 'danger',
       message,
-      ...(deps.clipboard && deps.about
-        ? {
-            actions: [
+      actions: [
+        ...(stale
+          ? [
+              {
+                label: t('update.checkAgain', 'Check again'),
+                variant: 'primary' as const,
+                onClick: () => checkAgain(),
+              },
+            ]
+          : []),
+        ...(deps.clipboard && deps.about
+          ? [
               {
                 label: t('update.details.copy', 'Copy details'),
                 onClick: () => void copyFailureDetails(),
               },
-            ],
-          }
-        : {}),
+            ]
+          : []),
+      ],
     })
   }
   const restart = (): void => {
@@ -491,11 +525,30 @@ export function createUpdateController(deps: UpdateControllerDeps = {}): UpdateC
     if (toastId !== null) dismissToast(toastId)
     toastId = null
   }
+  /** Retire the offer a check no longer holds (nocx-vh2hr.1.35). An `available`
+   *  state is the offer itself; an `error` whose retry is one is the same dead
+   *  id behind a failure — the state the bug left on screen, where every
+   *  Install resent it. Everything else (a download, a pending update, a held
+   *  one) is not an offer and is left alone. */
+  const clearAvailable = (): void => {
+    const current = state()
+    const wasFailure = current.kind === 'error' && current.retry.kind === 'available'
+    const holdsOffer = current.kind === 'available' || wasFailure
+    if (!holdsOffer) return
+    setState({ kind: 'hidden' })
+    if (toastId !== null) dismissToast(toastId)
+    toastId = null
+    // The failure it clears is about an offer that no longer exists, so the
+    // details behind "Copy details" go with it: a copy of a dead id is not a
+    // report worth keeping.
+    if (wasFailure) lastFailure = null
+  }
   return {
     state,
     showOffer,
     finishHeldUpdate,
     apply,
+    clearAvailable,
     showAvailable: (version, notesUrl, offer) => {
       const current = state()
       if (

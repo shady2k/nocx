@@ -11,6 +11,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createUpdateCheck } from './update-check'
+import { createUpdateChannelBridge } from './update-channel'
 import type { UpdateController } from './update-controller'
 
 const NOTES_URL = 'https://example.com/releases/0.7.0'
@@ -28,7 +29,8 @@ vi.mock('../bindings/github.com/shady2k/nocx/wailsapp', () => ({
 function fakeNotice() {
   return {
     showAvailable: vi.fn(),
-  } satisfies Pick<UpdateController, 'showAvailable'>
+    clearAvailable: vi.fn(),
+  } satisfies Pick<UpdateController, 'showAvailable' | 'clearAvailable'>
 }
 
 beforeEach(() => {
@@ -126,6 +128,59 @@ describe('createUpdateCheck', () => {
 
     expect(check.error()).toBeNull()
     expect(notice.showAvailable).not.toHaveBeenCalled()
+  })
+})
+
+// ── The check and the offer it holds are one truth (nocx-vh2hr.1.35) ────────
+//
+// The defect: a check that answered `up-to-date` set nothing but the outcome,
+// so the `available` offer the window already held — its indicator, its notice
+// and the id a failed apply retried — outlived the check that had stopped
+// offering it. The backend had dropped the offer, refused it by id, and the
+// person clicked the same dead id for as long as the window stayed open.
+describe('createUpdateCheck keeps the offer and the check in step', () => {
+  it('clears the available offer when the check finds nothing', async () => {
+    checkForUpdate.mockResolvedValue(null)
+    const notice = fakeNotice()
+    const check = createUpdateCheck(notice)
+
+    await check.run()
+
+    expect(notice.clearAvailable).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the offer alone when the check itself failed', async () => {
+    checkForUpdate.mockRejectedValue(new Error('fetch manifest: unexpected status 500'))
+    const notice = fakeNotice()
+    const check = createUpdateCheck(notice)
+
+    await check.run()
+
+    // An error is not "there is no update": taking the offer away would tell a
+    // person their update vanished because the network blinked.
+    expect(notice.clearAvailable).not.toHaveBeenCalled()
+  })
+
+  it('treats an unreadable update.channel as a failed check, never as stable', async () => {
+    const notice = fakeNotice()
+    const bridge = createUpdateChannelBridge({
+      stored: () => Promise.reject(new Error('backend restarting')),
+      apply: vi.fn().mockResolvedValue(undefined),
+    })
+    const check = createUpdateCheck(notice, bridge)
+
+    await expect(check.run()).resolves.toBeNull()
+
+    // No check is run at all: asking the default manifest on a failed read is
+    // what dressed the failure up as a channel choice in the first place.
+    expect(checkForUpdate).not.toHaveBeenCalled()
+    expect(bridge.last()).toBe('stable')
+    expect(check.error()).toContain('update channel:')
+    expect(check.error()).toContain('backend restarting')
+    expect(notice.showAvailable).not.toHaveBeenCalled()
+    // And the offer the window holds survives: a failed read says nothing
+    // about which build is being offered.
+    expect(notice.clearAvailable).not.toHaveBeenCalled()
   })
 })
 

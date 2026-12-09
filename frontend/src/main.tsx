@@ -62,6 +62,7 @@ import { SurfaceRegistry, SURFACE_ID_SETTINGS } from './surface-registry'
 import { apiSidebarAction, registerApiSurface } from './api'
 import { createApiWorkbenchServices, nativePickers } from './api/api-client'
 import { createUpdateCheck } from './update-check'
+import { createUpdateChannelBridge } from './update-channel'
 import { startUpdateSchedule } from './update-schedule'
 import { createUpdateController } from './update-controller'
 import { shouldAnnounceUpdateStateFailure } from './update-degrade'
@@ -242,6 +243,10 @@ function main(): void {
   const updateController = createUpdateController({
     clipboard,
     about: () => aboutClient.load(),
+    // The one failure a fresh check cures (nocx-vh2hr.1.35): an offer the
+    // backend no longer holds. `updateCheck` is declared further down and this
+    // closure only runs on the person's click, so it is the live owner by then.
+    checkAgain: () => void updateCheck.run(),
   })
 
   // A retained coordinator needs an explicit full restart, with its session
@@ -1430,8 +1435,15 @@ function main(): void {
         // the channel the person just chose, rather than making them wait
         // up to 24 hours for the interval to notice (nocx-1ebrs.35.1).
         const nextChannel = snap.values[UPDATE_CHANNEL_KEY]
-        if (typeof nextChannel === 'string' && nextChannel && nextChannel !== lastChannel) {
-          lastChannel = nextChannel
+        // The bridge remembers the channel the store last confirmed, so this
+        // re-checks only on a real change — a nightly-preset install would
+        // otherwise fire one spurious check on its first unrelated settings
+        // change.
+        if (
+          typeof nextChannel === 'string' &&
+          nextChannel &&
+          nextChannel !== updateChannelBridge.last()
+        ) {
           void updateCheck.run()
         }
         // The wrap default is live: flipping it repaints every block nobody
@@ -2273,30 +2285,13 @@ function main(): void {
   // hands the stored value across on every check, so no window-side copy of
   // update.channel can drift from the one the person set. Resolved per run,
   // never cached: the 24-hour interval and a switch in Settings both read
-  // the store's current truth through this one path.
-  const updateChannelBridge = {
-    resolve: async () => {
-      try {
-        const snap = await profileClient.getSnapshot()
-        const value = snap.values[UPDATE_CHANNEL_KEY]
-        const channel = typeof value === 'string' && value ? value : 'stable'
-        // Track what was applied so the observer re-checks only on a real
-        // change — a nightly-preset install would otherwise fire one
-        // spurious check on its first unrelated settings change.
-        lastChannel = channel
-        return channel
-      } catch {
-        // The store is unreachable: stay on stable rather than skipping the
-        // check entirely — a person whose backend is restarting still
-        // learns there is an update.
-        return 'stable'
-      }
-    },
+  // the store's current truth through this one path. A read that FAILS is a
+  // failed check, not a choice of stable (nocx-vh2hr.1.35) — that decision is
+  // update-channel.ts's, and this line only says where the value comes from.
+  const updateChannelBridge = createUpdateChannelBridge({
+    stored: async () => (await profileClient.getSnapshot()).values[UPDATE_CHANNEL_KEY],
     apply: (channel: string) => SetUpdateChannel(channel),
-  }
-  // The channel the bridge last applied, so the observer only re-checks on a
-  // real change. Starts at the default; the first resolve corrects it.
-  let lastChannel = 'stable'
+  })
   // One finding enters the window-owned offer, never separate presenters
   // (nocx-1ebrs.66.1.5): the controller owns the state, the activity-bar
   // indicator is its persistent place and the kit toast its announcement.

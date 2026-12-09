@@ -54,28 +54,50 @@ describe('updateFailureDetails', () => {
     stage: 'apply',
     error:
       'update apply: download write: context deadline exceeded: /Users/ada/Library/Caches/nocx/update.zip',
-    version: '0.8.1',
-    build: '202611021101',
-    channel: 'nightly',
+    running: { version: '0.8.0', build: '202610311830' },
+    target: { version: '0.8.1', build: '202611021101', channel: 'nightly' },
     platform: 'darwin/arm64',
     state: 'a rollback journal is present',
   }
 
-  it('carries the real error, its step, the build and the platform', () => {
+  it('carries the real error, its step, the builds and the platform', () => {
     const text = updateFailureDetails(facts)
     expect(text).toBe(
       [
         'nocx update failure',
         'stage: apply',
         'error: update apply: download write: context deadline exceeded: ~/Library/Caches/nocx/update.zip',
-        'version: 0.8.1',
-        'build: 202611021101',
-        'channel: nightly',
+        'running: version 0.8.0, build 202610311830',
+        'target: version 0.8.1, build 202611021101, channel nightly',
         'platform: darwin/arm64',
         'update state: a rollback journal is present',
       ].join('\n'),
     )
     expect(text).not.toContain('/Users/ada')
+  })
+
+  it('names the running build and the target build separately (nocx-vh2hr.1.35)', () => {
+    // The owner's own failure: one nightly offered over the one already
+    // installed. The old details printed the OFFERED version and build beside
+    // `version:`/`build:`, so a reader could not tell which build the person
+    // was on and which one the update would install.
+    const text = updateFailureDetails({
+      ...facts,
+      running: { version: '0.10.0', build: '202612080828' },
+      target: { version: '0.10.0', build: '202612090815', channel: 'nightly' },
+    })
+    expect(text).toContain('running: version 0.10.0, build 202612080828')
+    expect(text).toContain('target: version 0.10.0, build 202612090815, channel nightly')
+  })
+
+  it('says a build it could not read is unknown, rather than borrowing the other side', () => {
+    const text = updateFailureDetails({
+      ...facts,
+      running: { version: 'unknown', build: 'unknown' },
+      target: { version: '0.8.1', build: 'unknown', channel: 'unknown' },
+    })
+    expect(text).toContain('running: version unknown, build unknown')
+    expect(text).toContain('target: version 0.8.1, build unknown, channel unknown')
   })
 
   it('lists the managed debris the refusal named, redacted the same way', () => {
@@ -91,6 +113,6 @@ describe('updateFailureDetails', () => {
   it('says nothing it was not given: no debris line without one, no other text', () => {
     const text = updateFailureDetails({ ...facts, error: 'update apply: extraction failed in 3 s' })
     expect(text).not.toMatch(/debris/)
-    expect(text.split('\n')).toHaveLength(8)
+    expect(text.split('\n')).toHaveLength(7)
   })
 })

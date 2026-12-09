@@ -2141,7 +2141,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
     '{module} needs a davish build compatible with this version of nocx.',
   'serverPanel.toolMissing': '{module} cannot read this host',
   'serverPanel.toolMissingHint':
-    'This host has no service manager the panel can read, so there is nothing to show yet.',
+    'This host has no service manager the panel can read, so there is nothing to show.',
   'serverPanel.openFailed': 'Could not open the panel',
   'serverPanel.closeFailed': 'Could not confirm that the panel frame closed',
   'serverPanel.retryClose': 'Retry closing',

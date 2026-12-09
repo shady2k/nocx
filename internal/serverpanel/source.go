@@ -29,8 +29,11 @@ const (
 	// ReasonHelperRequired: no helper is reachable on the session's connection,
 	// so the bridge has no way to read the host it is asked about.
 	ReasonHelperRequired = "helper required"
-	// ReasonToolMissing: the helper answered and the host's service manager was
-	// not found there.
+	// ReasonToolMissing: the host has no service manager for the module to
+	// read. It belongs to the applet for a host the applet can reach, and to
+	// THIS package for the local machine, whose PATH is this process's own —
+	// see ADR-6qyx64et and HostTools. Either way it is the contract's own
+	// reason, drawn as a card that names the module and the host.
 	ReasonToolMissing = "tool missing"
 	// ReasonComponentRefused: this machine HAS the component and its copy no
 	// longer passes the checks it passed when it was activated. That is a

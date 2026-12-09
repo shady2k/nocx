@@ -57,6 +57,24 @@ also rejects restoration, the job fails loudly; recover from the immutable dated
 release and its signed provenance. GitHub cannot atomically swap release assets,
 so the moving endpoint can be briefly unavailable during replacement.
 
+A nightly that never reached publication because GitHub assigned no hosted runner
+is re-dispatched by the run itself (`retry-runner-shortage` in `nightly.yml`,
+[ADR-cj0nt45h](../decisions/cj0nt45h-a-nightly-is-retried-by-a-fresh-dispatch-when-github-assigned-no-runner.md)).
+The predicate is GitHub's own check-run annotation "The job was not acquired by
+Runner of type hosted even after multiple attempts", read off the run's cancelled
+jobs; a job that ran and failed, a run a person cancelled, and a rehearsal, a
+Linux-only iteration or `proof-only` are all left alone; so is a run in which any
+cancellation names no missing runner (a person can stop one independent leg while GitHub
+drops another), and a run whose `publish` job already succeeded — the lost leg there is a
+proof, not a publication. The re-dispatch carries
+`retry-depth` (three retries at most) and a dispatched Nightly without a positive
+depth never re-dispatches itself, which is what bounds the chain. It is a fresh
+dispatch rather than a rerun for the reason above: `validate` already stamped a
+build instant in the lost run, so re-running only the lost legs would publish
+bytes under a `build.builtAt` at which they were not built. When the budget is
+spent the run fails saying the runner was never assigned — no build failed, and
+nothing was masked.
+
 ## Manifest and cask contract
 
 The cask here is the **stable** one (`Casks/nocx.rb`). `nocx-1ebrs.35.4`'s nightly cask and `nocx-1ebrs.66.1.7`'s

@@ -270,6 +270,7 @@ was left alone.
 | nh7v6ga1 | 2026-12-07 | [Sudo askpass does not prove the authentication account](nh7v6ga1-sudo-askpass-does-not-prove-the-authentication-account.md) | Accepted (`ALX-3101`; clarifies ADR-07f6fdxw); superseded by ADR-z4dej96g |
 | z4dej96g | 2026-12-07 | [A saved sudo password is confirmed with the command it runs](z4dej96g-a-saved-sudo-password-is-confirmed-with-the-command-it-runs.md) | Accepted (owner's decision, 2026-12-07, `ALX-3131`; implemented in `ALX-3134`; supersedes ADR-nh7v6ga1 and ADR-07f6fdxw's lookup key; protocol 80 → 81) |
 | x3ky9s8b | 2026-12-08 | [One transport for every module, and a panel bridge that speaks v3](x3ky9s8b-one-transport-for-every-module-and-a-panel-bridge-that-speaks-v3.md) | Accepted (team-lead decision, 2026-12-08, `ALX-3249`; owner's decision of 2026-12-08 that the Services-only `svc.Runner` seam is not the upstream patch; extends ADR-727g63tr; supersedes §3 of ADR-5pfm5ste and the bridge half of its consequences) |
+| cj0nt45h | 2026-12-09 | [A Nightly is retried by a fresh dispatch when GitHub never assigned a runner](cj0nt45h-a-nightly-is-retried-by-a-fresh-dispatch-when-github-assigned-no-runner.md) | Accepted (DevOPS decision, 2026-12-09, `ALX-3344`, `nocx-vh2hr.1.36`; works under ADR-0097 and `docs/agents/nightly.md`'s fresh-dispatch rule; supersedes nothing) |
 
 ## Adding one
 

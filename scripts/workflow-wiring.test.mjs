@@ -477,6 +477,37 @@ test('the signing job signs both helper directories, not only the local one', ()
   )
 })
 
+test('a Nightly lost to a missing hosted runner re-dispatches instead of publishing nothing', () => {
+  // nocx-vh2hr.1.36: runs 48080423529 and 47829109951 lost their whole
+  // publication to a macOS queue that never handed over a machine, and the next
+  // attempt was a day away. The decision itself is tested in
+  // scripts/nightly-runner-retry.test.mjs against those two runs' records; this
+  // asserts the job that carries it is wired to run when everything else was
+  // skipped, can re-dispatch, and cannot do it by re-running this run.
+  const text = readFileSync(join(WORKFLOWS, 'nightly.yml'), 'utf8')
+  const nightly = jobBlocks(text)
+  const retry = nightly['retry-runner-shortage']
+  assert.ok(retry, 'nightly.yml has no retry-runner-shortage job')
+  assert.match(
+    retry,
+    /needs: \[prepare, build, publish, prove-linux, prove-macos\]\n(?: {4}#.*\n)* {4}if: always\(\)/,
+    'the retry job must run when the jobs it rescues were skipped or cancelled',
+  )
+  assert.match(retry, /actions: write/, 're-dispatching a workflow run needs actions: write')
+  assert.match(retry, /checks: read/, 'the cancellation reason is a check-run annotation')
+  assert.match(retry, /node scripts\/nightly-runner-retry\.mjs plan >> "\$GITHUB_OUTPUT"/)
+  assert.match(retry, /gh workflow run nightly\.yml --repo "\$GH_REPO" --ref main/)
+  assert.match(retry, /-f dry-run=false -f linux-only=false -f retry-depth="\$NEXT_DEPTH"/)
+  assert.match(retry, /if: steps\.plan\.outputs\.exhausted == 'true'[\s\S]*?exit 1/)
+  // A rerun of this run's cancelled jobs would publish bytes under the build
+  // instant `validate` already stamped, which is the reason nightly.md records
+  // for recovering publication by a fresh dispatch instead.
+  assert.doesNotMatch(retry, /rerun/)
+  // The bound is data, not a comment: the dispatch carries its own depth.
+  assert.match(text, /retry-depth:\n {8}description:.*\n {8}type: string\n {8}default: '0'/)
+  assert.match(retry, /RETRY_DEPTH: \$\{\{ inputs\['retry-depth'\] \}\}/)
+})
+
 test('both build jobs embed the signed helper artifacts', () => {
   const jobs = jobBlocks(releaseBuild())
   for (const name of ['build-macos', 'build-linux']) {

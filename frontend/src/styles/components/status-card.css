@@ -156,3 +156,38 @@
     flex-basis: 100%;
   }
 }
+
+/* COMPACT — THE CARD INSIDE A NARROW PANEL (nocx-gqsk9).
+
+   The step inspector is 240–420px wide and shows this card as one fact among
+   several under a tab, not as the state a whole surface exists to report. At
+   the page density the card spent 32px of padding and 32px of air below on a
+   panel a person is scanning, and pushed everything else out of view.
+
+   One variance, in the component: the same tone, the same frame, less air.
+   A surface that shrank it itself would be repainting a kit component, which
+   is the rule this component exists under. */
+.ui-status-card[data-density='compact'] {
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.ui-status-card[data-density='compact'] .ui-status-card__icon {
+  width: var(--icon-size-md);
+  height: var(--icon-size-md);
+}
+
+.ui-status-card[data-density='compact'] .ui-status-card__icon svg {
+  width: var(--icon-size-md);
+  height: var(--icon-size-md);
+}
+
+.ui-status-card[data-density='compact'] .ui-status-card__title {
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+}
+
+.ui-status-card[data-density='compact'] .ui-status-card__desc {
+  font-size: var(--font-size-xs);
+}

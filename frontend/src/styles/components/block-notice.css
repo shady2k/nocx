@@ -17,9 +17,68 @@
   color: var(--color-text-muted);
 }
 
+/* An absent slot is ABSENT, not an empty box taking its gap. The slots are
+   `hidden` by their owner, and the kit's own `display` would otherwise beat
+   the user agent's `[hidden]` rule. */
+.ui-block-notice [hidden] {
+  display: none;
+}
+
 .ui-block-notice[data-tone='warning'] {
   border-left-color: var(--color-warning, var(--color-danger));
   color: var(--color-text);
+}
+
+/* DANGER — THE TURN ITSELF FAILED (nocx-gqsk9). The failure used to be a bare
+   paragraph glued to the usage footer, which is prose's shape and prose's
+   emphasis; a person read the tokens and the reason as one run-on line. As a
+   notice it is a box with a heading, the reason under it, and the air that
+   separates it from the footer below.
+
+   `--color-danger-surface` and the leading edge are the tones every one of
+   the thirteen themes declares; nothing here is a literal (ADR-0013). */
+.ui-block-notice[data-tone='danger'] {
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--color-danger);
+  border-radius: var(--control-radius-md);
+  background: var(--color-danger-surface);
+  color: var(--color-text);
+}
+
+.ui-block-notice__icon {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  color: var(--color-danger);
+}
+
+.ui-block-notice__icon svg {
+  width: var(--icon-size-md);
+  height: var(--icon-size-md);
+}
+
+.ui-block-notice__body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+/* The heading names the failure; the text says what happened. Only a danger
+   notice carries one, so the element is present and hidden otherwise. */
+.ui-block-notice__title {
+  font-weight: 600;
+  color: var(--color-danger);
+}
+
+.ui-block-notice[data-tone='danger'] .ui-block-notice__text {
+  /* A reason is somebody else's text and may quote what was pasted. */
+  overflow-wrap: anywhere;
+  max-width: 68ch;
+  line-height: 1.45;
 }
 
 .ui-block-notice__text {

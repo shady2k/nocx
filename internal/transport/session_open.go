@@ -35,6 +35,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"syscall"
 
 	"github.com/shady2k/nocx/internal/capability"
 	"github.com/shady2k/nocx/internal/content"
@@ -346,6 +348,14 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 		// existing one names the directory it read from that pane's owner
 		// (nocx-ty5ks).
 		Cwd: spec.Cwd,
+	}
+	if spec.Restore && spec.Kind != "ssh" && cfg.Cwd != "" {
+		// A saved directory may have disappeared between runs. Leave other
+		// failures visible, and never redirect an explicit non-restore open.
+		info, err := os.Stat(cfg.Cwd)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || (err == nil && !info.IsDir()) {
+			cfg.Cwd = ""
+		}
 	}
 	// The claimed parent edge (nocx-9hu9d). Carried into the registry as a
 	// claim; the registry is the single owner of whether it may be recorded,

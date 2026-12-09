@@ -14,6 +14,7 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"testing"
 
 	"github.com/gorilla/websocket"
@@ -41,6 +42,23 @@ func openWorkspace(t *testing.T, conn *websocket.Conn, paneID string, id int) (s
 		t.Fatalf("open: %v\nraw: %s", err, raw)
 	}
 	return env.Result.WorkspaceID, env.Error
+}
+
+func TestRestoredLocalPaneWithMissingDirectoryOpensInHome(t *testing.T) {
+	ws, _ := newLayoutWSServer(t)
+	conn := connectWS(t, ws)
+	seedWire(t, conn)
+	params := map[string]any{
+		"paneId": paneID1, "cols": 80, "rows": 24, "restore": true,
+		"cwd": filepath.Join(t.TempDir(), "removed"),
+	}
+	var result openResult
+	if err := json.Unmarshal(mustLayoutCall(t, conn, "open", params, 10), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Cwd != "~" {
+		t.Errorf("restored local shell started in %q, want home", result.Cwd)
+	}
 }
 
 // The chain answers, and it answers with the workspace the PANE is in — not

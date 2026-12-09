@@ -147,6 +147,22 @@ describe('the renderer draws the chain the backend holds', () => {
     expect(tabs[1].getAttribute('data-pinned')).toBeNull()
   })
 
+  it('opens a fresh shell in each restored local pane’s saved directory', async () => {
+    const backend = await seededBackend()
+    const { client } = await mountPaneManager(undefined, undefined, undefined, undefined, {
+      store: makeLayoutStore(backend).store,
+      backend,
+    })
+    await vi.waitFor(() => {
+      expect(client.openSession.mock.calls.map((call) => call[1])).toEqual(
+        expect.arrayContaining([
+          { paneId: 'pane-a', cwd: '/repos/nocx', restore: true },
+          { paneId: 'pane-b', cwd: '/srv', restore: true },
+        ]),
+      )
+    })
+  })
+
   it('opens no tab of its own when the backend already holds one', async () => {
     const backend = await seededBackend()
     const { manager, backend: b } = await mountPaneManager(

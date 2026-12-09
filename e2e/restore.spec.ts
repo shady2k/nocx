@@ -17,7 +17,7 @@
  * start" is half of what nocx-l21ib promises and the half nobody would
  * notice breaking.
  */
-import { expect } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -25,15 +25,18 @@ import {
   standalone as base,
   appReadyForInput,
   VaultBackend,
-  bindEndpoint,
+  bindResolvableEndpoint,
   endUnattachedSession,
   openControlPlane,
   promptReady,
   clickIntoEditor,
+  resolveBackend,
+  type BackendEndpoint,
   type DisposableRoot,
 } from './harness'
 import { readStand } from './stand'
 import { rpc } from './sshd-fixture'
+import { traceparentForTest } from './trace-context.mts'
 
 const serverBin = () => readStand().server
 
@@ -44,14 +47,56 @@ const RESTORED = '[data-restored="true"]'
 const BOUNDARY = '[data-restore-boundary="true"]'
 const RESTORE_ROW = '.ui-settings-row[data-key="restore.onStartup"]'
 
-const test = base
+const test = base.extend<{
+  restoreBackend: { endpoint: BackendEndpoint; restart(): Promise<void> }
+}>({
+  restoreBackend: [
+    async ({ page }, use, testInfo) => {
+      const home: DisposableRoot = { root: mkdtempSync(join(tmpdir(), 'nocx-restore-')) }
+      const backend = new VaultBackend(serverBin(), home)
+      try {
+        let endpoint = await backend.start()
+        // Two init scripts would race to install their endpoint on the restored page.
+        const traceparent = traceparentForTest(testInfo.testId)
+        await bindResolvableEndpoint(page, async () => ({
+          ok: true,
+          host: '127.0.0.1',
+          ...endpoint,
+          kind: '',
+          message: '',
+          remedy: '',
+          traceparent,
+        }))
+        await page.goto('/')
+        await appReadyForInput(page)
 
-type Endpoint = { port: number; token: string }
+        await use({
+          get endpoint() {
+            return endpoint
+          },
+          async restart() {
+            endpoint = await backend.restart()
+            await page.goto('/')
+            expect(
+              (await resolveBackend(page)).port,
+              'the renderer targets the restarted backend',
+            ).toBe(endpoint.port)
+            await appReadyForInput(page)
+          },
+        })
+      } finally {
+        backend.stop()
+      }
+    },
+    // Cold Vite transforms are setup. Keep their budget outside the restore scenario.
+    { timeout: 60_000 },
+  ],
+})
 
 type LiveSession = { sessionId: string; attached: boolean; replayFrom: number }
 
 /** Read the sessions still held by the helper, independent of the renderer. */
-async function liveSessions(ep: Endpoint): Promise<LiveSession[]> {
+async function liveSessions(ep: BackendEndpoint): Promise<LiveSession[]> {
   const wire = await openControlPlane(ep.port, ep.token)
   try {
     return ((await wire.call('sessions.live', {})) as { sessions: LiveSession[] }).sessions
@@ -66,8 +111,8 @@ async function liveSessions(ep: Endpoint): Promise<LiveSession[]> {
  * sessions; the saved layout and its stored blocks stay untouched here.
  */
 async function endSessionsBeforeRestore(
-  page: import('@playwright/test').Page,
-  ep: Endpoint,
+  page: Page,
+  ep: BackendEndpoint,
   expectedCount: number,
 ): Promise<void> {
   await expect
@@ -122,11 +167,7 @@ async function endSessionsBeforeRestore(
  * stored comes back"), and everything the test CLAIMS is still read off the
  * screen.
  */
-async function stored(
-  page: import('@playwright/test').Page,
-  ep: Endpoint,
-  command: string,
-): Promise<void> {
+async function stored(page: Page, ep: BackendEndpoint, command: string): Promise<void> {
   await expect
     .poll(
       async () => {
@@ -156,28 +197,17 @@ async function stored(
 }
 
 /** Run one command in the active pane and wait for its block to be there. */
-async function run(page: import('@playwright/test').Page, command: string): Promise<void> {
+async function run(page: Page, command: string): Promise<void> {
   await promptReady(page)
   await clickIntoEditor(page)
   await page.keyboard.type(command)
   await page.keyboard.press('Enter')
-  await expect(page.locator(BLOCK, { hasText: command }).first()).toBeVisible({ timeout: 30_000 })
+  await expect(page.locator(`.pane.active ${BLOCK}`, { hasText: command }).last()).toBeVisible({
+    timeout: 30_000,
+  })
 }
 
 test.describe('the application opens on what you left (nocx-l21ib)', () => {
-  let home: DisposableRoot
-  let backend: VaultBackend
-
-  test.beforeEach(() => {
-    home = { root: mkdtempSync(join(tmpdir(), 'nocx-restore-')) }
-    // `true` = no Secret Service for this backend.
-    backend = new VaultBackend(serverBin(), home)
-  })
-
-  test.afterEach(() => {
-    backend?.stop()
-  })
-
   // This spec found three defects, and the third is the one it was marked
   // fixme for (nocx-8won8). Neither end was empty: the first session wrote
   // both blocks, each anchored to its own pane, each with its vt and
@@ -187,32 +217,37 @@ test.describe('the application opens on what you left (nocx-l21ib)', () => {
   // built, so the one show it ever gets finds no scrollback — and "not yet"
   // had no "later", because the tab stays active and a page load is not a
   // reconnect. mount() is the later.
-  test('the tabs, and the output of what ran in them, come back', async ({ page }) => {
-    const ep1 = await backend.start()
-    await bindEndpoint(page, ep1)
-    await page.goto('/')
-    await appReadyForInput(page)
-
+  test('the tabs, and the output of what ran in them, come back', async ({
+    page,
+    restoreBackend,
+  }) => {
     // Two tabs, each having printed something only it printed. Two rather
     // than one because a restore that put every block in every pane would
     // pass a one-tab test.
-    await run(page, 'echo FIRST-TAB-OUTPUT')
+    const firstCommand = 'cd /usr && echo FIRST-TAB-OUTPUT'
+    const secondCommand = 'cd / && echo SECOND-TAB-OUTPUT'
+    await run(page, firstCommand)
     await page.locator(NEW_TAB).click()
     await expect(page.locator(TAB)).toHaveCount(2, { timeout: 30_000 })
-    await run(page, 'echo SECOND-TAB-OUTPUT')
+    await run(page, secondCommand)
 
     // Both commands are in the store, with their bodies, before anything is
     // killed. See `stored` — without this the restart raced the write.
-    await stored(page, ep1, 'echo FIRST-TAB-OUTPUT')
-    await stored(page, ep1, 'echo SECOND-TAB-OUTPUT')
+    await stored(page, restoreBackend.endpoint, firstCommand)
+    await stored(page, restoreBackend.endpoint, secondCommand)
+    await expect
+      .poll(async () => {
+        const layout = (await rpc(page, restoreBackend.endpoint, 'layout.read', {})) as {
+          panes: { cwd: string }[]
+        }
+        return layout.panes.map((pane) => pane.cwd).sort()
+      })
+      .toEqual(['/', '/usr'])
 
     // The helper may re-adopt live shells across coordinator restart. Leave
     // the renderer and end both shells first; the saved panes and ledger stay.
-    await endSessionsBeforeRestore(page, ep1, 2)
-    const ep2 = await backend.restart()
-    await bindEndpoint(page, ep2)
-    await page.goto('/')
-    await appReadyForInput(page)
+    await endSessionsBeforeRestore(page, restoreBackend.endpoint, 2)
+    await restoreBackend.restart()
 
     await expect(page.locator(TAB)).toHaveCount(2, { timeout: 90_000 })
 
@@ -225,6 +260,15 @@ test.describe('the application opens on what you left (nocx-l21ib)', () => {
     // And not the other tab's: a pane's blocks are its own, anchored by its
     // pane id.
     await expect(page.locator('.pane.active').getByText('FIRST-TAB-OUTPUT')).toHaveCount(0)
+    const expectPwd = async (cwd: string) => {
+      await run(page, 'pwd')
+      const output = page
+        .locator('.pane.active')
+        .getByRole('group', { name: 'command block: pwd', exact: true })
+        .locator(':scope > .cmd-output')
+      await expect(output.getByText(cwd, { exact: true })).toBeVisible()
+    }
+    await expectPwd('/')
 
     // The first tab has its own, once it is looked at — the past is drawn on
     // first show, not at boot.
@@ -232,6 +276,7 @@ test.describe('the application opens on what you left (nocx-l21ib)', () => {
     await expect(page.locator('.pane.active').getByText('FIRST-TAB-OUTPUT').first()).toBeVisible({
       timeout: 60_000,
     })
+    await expectPwd('/usr')
   })
 
   // THE PANE BELONGS TO THE PROGRAM, and the restore boundary is part of the
@@ -245,22 +290,17 @@ test.describe('the application opens on what you left (nocx-l21ib)', () => {
   // restore rather than by planting an element: the defect is in the stylesheet,
   // so a test that reads the DOM cannot see it, and a test that reads the class
   // would have been green throughout.
-  test('a program taking the pane hides the previous-session boundary', async ({ page }) => {
-    const ep1 = await backend.start()
-    await bindEndpoint(page, ep1)
-    await page.goto('/')
-    await appReadyForInput(page)
-
+  test('a program taking the pane hides the previous-session boundary', async ({
+    page,
+    restoreBackend,
+  }) => {
     await run(page, 'echo BOUNDARY-ALT-SCREEN')
-    await stored(page, ep1, 'echo BOUNDARY-ALT-SCREEN')
+    await stored(page, restoreBackend.endpoint, 'echo BOUNDARY-ALT-SCREEN')
 
     // This test needs a true previous-session boundary, not just a backend
     // restart that can re-adopt its still-live helper shell.
-    await endSessionsBeforeRestore(page, ep1, 1)
-    const ep2 = await backend.restart()
-    await bindEndpoint(page, ep2)
-    await page.goto('/')
-    await appReadyForInput(page)
+    await endSessionsBeforeRestore(page, restoreBackend.endpoint, 1)
+    await restoreBackend.restart()
 
     await expect(page.locator(TAB)).toHaveCount(1, { timeout: 90_000 })
     await expect(page.locator(`.pane.active ${BOUNDARY}`)).toBeVisible({ timeout: 60_000 })
@@ -287,12 +327,10 @@ test.describe('the application opens on what you left (nocx-l21ib)', () => {
     await expect(page.locator(`.pane.active ${BOUNDARY}`)).toBeVisible({ timeout: 30_000 })
   })
 
-  test('with the setting off, the same restart gives one fresh tab', async ({ page }) => {
-    const ep1 = await backend.start()
-    await bindEndpoint(page, ep1)
-    await page.goto('/')
-    await appReadyForInput(page)
-
+  test('with the setting off, the same restart gives one fresh tab', async ({
+    page,
+    restoreBackend,
+  }) => {
     await run(page, 'echo BEFORE-THE-CLEAN-START')
     await page.locator(NEW_TAB).click()
     await expect(page.locator(TAB)).toHaveCount(2, { timeout: 30_000 })
@@ -309,10 +347,8 @@ test.describe('the application opens on what you left (nocx-l21ib)', () => {
     await expect(toggle).not.toBeChecked()
     await page.keyboard.press('Meta+w')
 
-    const ep2 = await backend.restart()
-    await bindEndpoint(page, ep2)
-    await page.reload()
-    await appReadyForInput(page)
+    await page.goto('about:blank')
+    await restoreBackend.restart()
 
     // One tab, nothing restored, and no boundary — a clean start says
     // nothing about a previous session because it is not showing one.

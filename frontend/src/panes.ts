@@ -3906,7 +3906,7 @@ export class PaneManager {
     // chain happened to hand over — `boot` decides that once, from the pane
     // the person was actually in.
     this.buildLocalPane(
-      { paneId: row.id, registered: Promise.resolve(true) },
+      { paneId: row.id, registered: Promise.resolve(true), startCwd: row.cwd, restore: true },
       false,
       this.adoptionFor(row.id),
     )

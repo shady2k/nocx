@@ -169,7 +169,7 @@ func resolveRun(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, fmt.Errorf("run: resolution: %w", err)
 	}
 	if p.Outcome == "failed" {
-		return nil, fmt.Errorf("run: the renderer could not run the command: %s", p.Error)
+		return nil, &assistant.DispatchRefusalError{Method: "session.run", Reason: p.Error}
 	}
 	body, err := json.Marshal(runResolvedBody{
 		EntryID: p.EntryID, ExitCode: p.ExitCode, Status: p.Status,

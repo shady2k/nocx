@@ -726,31 +726,8 @@ func (h *handle) Read(ctx context.Context, path string, maxBytes int64) (Content
 	if err != nil {
 		return Content{}, err
 	}
-	// Keep the binding's use-guard until the provider actually returns, even
-	// when its underlying I/O ignores cancellation. The caller can then honour
-	// its deadline without closing the provider underneath the outstanding read.
-	// An uninterruptible system call retains its goroutine until it returns;
-	// repeated stalled reads can therefore retain multiple goroutines.
-	if err := ctx.Err(); err != nil {
-		drop()
-		return Content{}, err
-	}
-	type readResult struct {
-		content Content
-		err     error
-	}
-	result := make(chan readResult, 1)
-	go func() {
-		defer drop()
-		content, err := h.b.provider.Read(ctx, path, maxBytes)
-		result <- readResult{content, err}
-	}()
-	select {
-	case <-ctx.Done():
-		return Content{}, ctx.Err()
-	case r := <-result:
-		return r.content, r.err
-	}
+	defer drop()
+	return h.b.provider.Read(ctx, path, maxBytes)
 }
 
 func (h *handle) Canonical(ctx context.Context, path string) (string, error) {

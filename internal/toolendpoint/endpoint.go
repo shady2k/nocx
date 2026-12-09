@@ -1111,10 +1111,6 @@ func personCancelledTurn(err error) bool {
 }
 
 func rpcErrorFor(err error) (code int, message, reason string) {
-	const busyShell = "the shell is not at a ready prompt, so the command was not sent — a previous command still owns this session"
-	if strings.Contains(err.Error(), busyShell) {
-		return rpcDomainError, "worker request refused", busyShell
-	}
 	var screening *assistant.EgressScreeningError
 	if errors.As(err, &screening) {
 		return rpcDomainError, "worker request refused", "the result was withheld because the egress safety check could not complete. Do not repeat the call; tell the person the safety check is unavailable."

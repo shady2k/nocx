@@ -31,6 +31,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/shady2k/nocx/internal/operation/catalog"
+	"github.com/shady2k/nocx/internal/operation/domains"
 
 	"github.com/shady2k/nocx/internal/agenttools"
 	"github.com/shady2k/nocx/internal/apifetch"
@@ -847,8 +848,9 @@ type agentHandlers struct {
 	// runs on, asked per tool call for a short-lived binding of the run's own.
 	// Nil in either builds no file capability at all, which is the honest
 	// refusal rather than a fallback to this machine's disk.
-	filesOpen capability.FilesystemOpenOperation
-	filesBind capability.FilesystemBindingOperation
+	filesOpen    capability.FilesystemOpenOperation
+	filesBind    capability.FilesystemBindingOperation
+	filesDomains *domains.Registry
 	// expansions is the authenticated-channel seam that answers "what does
 	// $HOME read as, in the shell that would run this" for an approval
 	// question (nocx-4h0m7.5, assistant.ExpansionSource). The server
@@ -3099,7 +3101,7 @@ func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control
 			harness: s.agentHarness, harnessID: s.agentHarnessID,
 			fetcher: s.agentFetcher, attemptLedger: attemptLedger, grantFor: s.runGrantFor,
 			requester: s, screenCapture: s, sessions: s, expansions: s, scripts: s, knownMaterial: s.agentKnownMaterial,
-			filesOpen: filesOpen, filesBind: filesBind,
+			filesOpen: filesOpen, filesBind: filesBind, filesDomains: s.filesDomains,
 			workerStore: s.workerStore, paneAccessBinder: s.paneAccessBinder,
 			approvals: s.agentApprovals, pendingRuns: s.pendingRuns,
 			pendingRunsMu:        &s.pendingRunsMu,

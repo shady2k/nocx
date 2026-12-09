@@ -479,25 +479,6 @@ func TestEndpointMapsDispatcherRefusalsToJSONRPC(t *testing.T) {
 // A cancelled dispatch is classified, not "unclassified" (nocx-uhii1): that
 // log line is reserved for a dispatch failure rpcErrorFor could not name, and
 // the endpoint now names this one.
-func TestEndpointBusyShellIsClassifiedWithoutUnclassifiedLog(t *testing.T) {
-	const cause = "the shell is not at a ready prompt, so the command was not sent — a previous command still owns this session"
-	var logs strings.Builder
-	cfg := endpointConfig(t, &testAuthorizer{}, &testDispatcher{err: errors.New("run: the renderer could not run the command: run: " + cause)})
-	cfg.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-	ep := startEndpoint(t, cfg)
-	conn := dialEndpoint(t, ep)
-	if _, err := io.WriteString(conn, `{"jsonrpc":"2.0","id":1,"method":"session.run","params":{}}`+"\n"); err != nil {
-		t.Fatal(err)
-	}
-	response := readResponse(t, conn)
-	if response.Error == nil || response.Error.Code != rpcDomainError || !strings.Contains(response.Error.Data.Reason, cause) {
-		t.Fatalf("busy shell response = %+v", response.Error)
-	}
-	if strings.Contains(logs.String(), "unclassified dispatch failure") {
-		t.Fatalf("busy shell logged as unclassified: %s", logs.String())
-	}
-}
-
 func TestEndpointDoesNotLogACancelledCallAsUnclassified(t *testing.T) {
 	for _, err := range []error{context.Canceled, context.DeadlineExceeded} {
 		t.Run(err.Error(), func(t *testing.T) {

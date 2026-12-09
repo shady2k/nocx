@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/shady2k/nocx/internal/agenttools"
 	"github.com/shady2k/nocx/internal/content"
@@ -327,44 +326,6 @@ func TestExecuteFilesSearchReportsAFailingRead(t *testing.T) {
 	out, err := executeFilesSearch(toolTestContext(), capabilityOver(t, provider, fx, "files.search", fx.root), mustJSON(t, map[string]any{"path": fx.root, "pattern": "needle"}), toolSeams{})
 	if !errors.Is(err, boom) {
 		t.Fatalf("executeFilesSearch = %q, %v — want the provider's read error", out, err)
-	}
-}
-
-type queryStalledProvider struct {
-	filesystem.Provider
-	started chan struct{}
-	release chan struct{}
-}
-
-func (p *queryStalledProvider) Read(context.Context, string, int64) (filesystem.Content, error) {
-	close(p.started)
-	<-p.release
-	return filesystem.Content{}, nil
-}
-
-func TestKernelFilesSearchReturnsWhenReadIgnoresDeadline(t *testing.T) {
-	fx := newQueryFixture(t)
-	provider := &queryStalledProvider{Provider: local.New(), started: make(chan struct{}), release: make(chan struct{})}
-	fs := filesystem.New()
-	id, err := fs.Register(provider, testFilesSession, "", filesystem.Capabilities{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = fs.Close(id) })
-	defer close(provider.release)
-	kernel, _ := kernelForQuery(t, fx.grant)
-	kernel.runSeams.files = &localFileSource{reg: fs, id: id}
-	kernel.runCtx.Files = kernel.runSeams.files
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	_, err = kernel.Invoke(ctx, "files.search", "stalled-call", string(mustJSON(t, map[string]any{"path": fx.root, "pattern": "needle"})))
-	select {
-	case <-provider.started:
-	default:
-		t.Fatal("search never reached the stalled provider")
-	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("search returned %v, want deadline error", err)
 	}
 }
 

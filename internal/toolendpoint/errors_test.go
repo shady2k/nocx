@@ -13,11 +13,11 @@ import (
 	"github.com/shady2k/nocx/internal/workers"
 )
 
-func TestBusyShellIsDomainRefusal(t *testing.T) {
+func TestUnrelatedErrorWithBusyShellTextStaysInternal(t *testing.T) {
 	cause := "the shell is not at a ready prompt, so the command was not sent — a previous command still owns this session"
-	code, _, reason := rpcErrorFor(fmt.Errorf("run: the renderer could not run the command: run: %s", cause))
-	if code != rpcDomainError || !strings.Contains(reason, cause) {
-		t.Fatalf("busy shell = %d, %q; want a domain refusal with the cause", code, reason)
+	code, _, reason := rpcErrorFor(fmt.Errorf("invalid search pattern %q", cause))
+	if code != rpcInternalError || strings.Contains(reason, cause) {
+		t.Fatalf("unrelated error = %d, %q; want an internal error", code, reason)
 	}
 }
 

@@ -13,7 +13,9 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +23,45 @@ import (
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/harness/fakeagent/protocol"
 )
+
+func TestResolveRunPreservesRendererRefusal(t *testing.T) {
+	const reason = "run: the shell is not at a ready prompt, so the command was not sent — a previous command still owns this session"
+	_, err := resolveRun(mustMarshal(runResolvedParams{Outcome: "failed", Error: reason}))
+	var refusal *assistant.DispatchRefusalError
+	if !errors.As(err, &refusal) || refusal.Method != "session.run" || refusal.Reason != reason {
+		t.Fatalf("renderer refusal = %v, want typed session.run refusal carrying %q", err, reason)
+	}
+}
+
+func TestRunBusyShellReturnsRendererRefusalOverTheWire(t *testing.T) {
+	const reason = "run: the shell is not at a ready prompt, so the command was not sent — a previous command still owns this session"
+	resultPath := filepath.Join(t.TempDir(), "tool-result")
+	script := bridgeToolScript("session.run", map[string]any{"command": "df -h"}, "The shell is busy.")
+	script.ResultFile = resultPath
+	script.Steps[0].ResultFile = resultPath
+	h := newAskHarnessWithOpts(t, script, WithAgentPolicy(autonomousPolicyStore(t)))
+	sid := openLocalSession(t, h.conn)
+	if _, rpcErr := askOverWire(t, h.conn, map[string]any{
+		"askId": "busy-shell", "sessionId": sid, "question": "how much disk is left?", "cwd": "/repo",
+	}, 2); rpcErr != nil {
+		t.Fatalf("agent.ask: %+v", rpcErr)
+	}
+	request := readNotification(t, h.conn, "agent.runRequest", 10*time.Second)
+	requestID, _, _ := decodeRunRequest(t, request)
+	jsonrpcCall(t, h.conn, "agent.runResolved", map[string]any{
+		"requestId": requestID, "outcome": "failed", "error": reason,
+	})
+	if result := h.toolResult(); !strings.Contains(result, reason) || strings.Contains(result, "internal error") {
+		t.Fatalf("tool result = %q, want the renderer's refusal", result)
+	}
+	var state agentRunState
+	if err := json.Unmarshal(readNotification(t, h.conn, "agent.runState", 10*time.Second), &state); err != nil {
+		t.Fatal(err)
+	}
+	if state.State != "completed" || state.Error != "" {
+		t.Fatalf("runState = %+v, want a completed turn", state)
+	}
+}
 
 func TestRunRequestUnboundOriginIsExplicitNull(t *testing.T) {
 	body, err := json.Marshal(runRequestParams{SessionID: "session", Command: "command"})

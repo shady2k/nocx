@@ -38,7 +38,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	filesystem "github.com/shady2k/nocx/internal/filesystem"
 	"github.com/shady2k/nocx/internal/filesystem/local"
@@ -716,47 +715,6 @@ func TestWalkReportsAListFailureMidWalk(t *testing.T) {
 	if visited == 0 {
 		t.Fatal("the walk failed before visiting anything: the fixture no longer walks a tree")
 	}
-}
-
-type stalledReadProvider struct {
-	filesystem.Provider
-	started chan struct{}
-	release chan struct{}
-}
-
-func (p *stalledReadProvider) Read(context.Context, string, int64) (filesystem.Content, error) {
-	close(p.started)
-	<-p.release
-	return filesystem.Content{}, nil
-}
-
-func TestSearchDeadlineInterruptsStalledRead(t *testing.T) {
-	fx := newWalkFixture(t)
-	provider := &stalledReadProvider{Provider: local.New(), started: make(chan struct{}), release: make(chan struct{})}
-	reader := readerOver(t, newSourceWithProvider(t, provider, filesystem.Capabilities{}), fx.root, fx.root)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	result := make(chan error, 1)
-	go func() {
-		_, err := reader.Search(ctx, fx.root, "needle", func(filesystem.Match) error { return nil })
-		result <- err
-	}()
-	select {
-	case <-provider.started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("search did not reach provider read")
-	}
-	cancel()
-	select {
-	case err := <-result:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("search returned %v, want cancellation", err)
-		}
-	case <-time.After(time.Second):
-		close(provider.release)
-		t.Fatal("search did not return while provider read was stalled")
-	}
-	close(provider.release)
 }
 
 func TestSearchReportsAReadFailure(t *testing.T) {

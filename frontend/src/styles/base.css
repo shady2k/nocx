@@ -364,28 +364,44 @@ select:focus-visible {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  /* A flex item's floor is its CONTENT, not zero. Without this the header
+     refuses to narrow below its children's intrinsic width and the actions
+     leave the panel instead of the title giving way (nocx-gqsk9). */
+  min-width: 0;
+}
+
+/* The identity slot — the kit Badge a surface may place before its title.
+   Fixed width, so the title column starts at the same offset whichever
+   badge the panel carries. */
+.ui-sidebar-view__leading {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
 }
 
 /* The actions slot (SidebarViewDescriptor.actions) pins to the far edge with
    its own auto margin — never `justify-content: space-between`, which is only
    correct for exactly two children (nocx-a44m). One child (title only) and
-   two children (title + actions) both lay out correctly. */
+   two children (title + actions) both lay out correctly.
+
+   IT DOES NOT SHRINK. An action is a control, and a control narrower than its
+   own label is not a smaller control — it is a clipped one. What gives way is
+   the title, below. */
 .ui-sidebar-view__actions {
   margin-left: auto;
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  /* A flex item's floor is its content, not zero — so without this the
-     actions push themselves past the panel's right edge and get clipped
-     instead of shrinking. The sidebar is narrow and user-resizable, so
-     "it fits on my machine" is not a width the kit may assume. `min-width:
-     0` re-arms shrinking; what shrinks is each action's own decision (the
-     Files path ellipsises, buttons do not). */
+  flex: 0 0 auto;
   min-width: 0;
 }
 
-/* The title never gives up room to an action — losing the panel's name is a
-   worse trade than truncating what sits beside it.
+/* THE TITLE IS THE PART THAT GIVES WAY (nocx-gqsk9). It takes the remaining
+   room, shrinks to it, and ellipsises — one line, never wrapped. `flex: 1 1
+   0` rather than `auto` because the basis is what makes a long unbroken
+   title (an attachment id, a path, a session name) shrink instead of setting
+   its own minimum; `min-width: 0` is what lets a flex item go below its
+   content's floor at all.
 
    AND IT CARRIES NO DEFAULTS OF ITS OWN. This rule set only `flex`, so the
    h2 kept the user agent's `font-size: 1.5em` and `margin: 0.83em 0`: the
@@ -396,11 +412,26 @@ select:focus-visible {
    this one had been missed. `inherit` rather than a token, because the header
    above already declares the size and two declarations would drift. */
 .ui-sidebar-view__header > h2 {
-  flex: 0 0 auto;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   margin: 0;
   font-size: inherit;
   font-weight: inherit;
   line-height: 1.2;
+}
+
+/* `natural` — a title that is a SENTENCE rather than a name: the step
+   inspector's `Read session · mtsvpn`. Uppercase would shout it and would
+   also destroy a session or file name, which is data, not chrome. Slightly
+   smaller, because a sentence is longer than a panel name and the header has
+   to hold the close button too. */
+.ui-sidebar-view__header[data-title-case='natural'] > h2 {
+  text-transform: none;
+  letter-spacing: normal;
+  font-size: var(--font-size-sm);
 }
 
 /* The pinned filter row — the slot `SidebarViewDescriptor.filter` lands in.

@@ -41,6 +41,9 @@ test('release tooling is supporting but CI, stable release and app wiring stay p
     'scripts/publish-nightly.test.mjs',
     'scripts/helper-hashes.mjs',
     'scripts/helper-hashes.test.mjs',
+    'scripts/agent-baseline.mjs',
+    'scripts/agent-pr-branch.mjs',
+    'scripts/agent-pr-branch.test.mjs',
     'scripts/verify-built-artifact.py',
     'Casks/nocx.rb',
     'Casks/nocx@nightly.rb',
@@ -67,6 +70,7 @@ test('new supporting pipeline files always owe ci-pipeline checks', async () => 
   assert.match(job, /scripts\/publish-nightly.test.mjs/)
   assert.match(job, /scripts\/changed-tests.test.mjs/)
   assert.match(job, /scripts\/helper-hashes.test.mjs/)
+  assert.match(job, /scripts\/agent-pr-branch.test.mjs/)
   for (const f of [
     'scripts/release/promotion.mjs',
     'scripts/release/promotion-github.test.mjs',

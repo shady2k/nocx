@@ -2233,6 +2233,10 @@ func New(opts ...Option) (*App, error) {
 	// refusal and a nil dereference.
 	if panelSource != nil {
 		tpOpts = append(tpOpts, transport.WithServerPanelSource(panelSource))
+		// The install is part of the same source: it installs the component the
+		// source's launcher will then find, so a second owner of "where does a
+		// component come from" cannot appear here (AD-8).
+		tpOpts = append(tpOpts, transport.WithServerPanelInstall(panelSource))
 	}
 	tp := transport.NewWSServer(logger, sess, tpOpts...)
 	tp.SetRemoteSudoHost(helperReg)

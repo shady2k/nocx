@@ -62,6 +62,17 @@ type spawner struct {
 	delay    bool
 }
 
+// lastArgv is the argv of the most recent child, for a test that asks which
+// executable a later bootstrap chose.
+func (s *spawner) lastArgv() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.argv) == 0 {
+		return nil
+	}
+	return s.argv[len(s.argv)-1]
+}
+
 func (s *spawner) spawn(_ context.Context, argv []string, env []string) (serverpanel.Process, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -106,10 +117,10 @@ func (b *fakeBridge) Run(_ context.Context, cmd serverpanel.BridgeCommand) (serv
 func launcher(t *testing.T, sp *spawner, br serverpanel.Bridge) *serverpanel.Source {
 	t.Helper()
 	src, err := serverpanel.New(serverpanel.Config{
-		Binary:    "/usr/bin/davish",
-		Origin:    "wails://localhost",
-		BridgeFor: func(string) serverpanel.Bridge { return br },
-		Spawn:     sp.spawn,
+		Executable: fixedExecutable("/usr/bin/davish"),
+		Origin:     "wails://localhost",
+		BridgeFor:  func(string) serverpanel.Bridge { return br },
+		Spawn:      sp.spawn,
 	})
 	if err != nil {
 		t.Fatalf("launcher: %v", err)
@@ -239,7 +250,7 @@ func TestClosingTheLauncherEndsItsChildren(t *testing.T) {
 	t.Parallel()
 	sp := &spawner{}
 	src, err := serverpanel.New(serverpanel.Config{
-		Binary: "/usr/bin/davish", Origin: "wails://localhost",
+		Executable: fixedExecutable("/usr/bin/davish"), Origin: "wails://localhost",
 		BridgeFor: func(string) serverpanel.Bridge { return &fakeBridge{} }, Spawn: sp.spawn,
 	})
 	if err != nil {
@@ -463,10 +474,10 @@ func TestTheChildHandshakesBeforeItPrintsItsURL(t *testing.T) {
 	t.Parallel()
 	sp := &handshakeSpawner{printed: make(chan struct{})}
 	src, err := serverpanel.New(serverpanel.Config{
-		Binary:    "/usr/bin/davish",
-		Origin:    "wails://localhost",
-		BridgeFor: func(string) serverpanel.Bridge { return &fakeBridge{} },
-		Spawn:     sp.spawn,
+		Executable: fixedExecutable("/usr/bin/davish"),
+		Origin:     "wails://localhost",
+		BridgeFor:  func(string) serverpanel.Bridge { return &fakeBridge{} },
+		Spawn:      sp.spawn,
 	})
 	if err != nil {
 		t.Fatalf("launcher: %v", err)
@@ -486,10 +497,10 @@ func TestAFrameWithAnUnknownMemberIsRefused(t *testing.T) {
 	t.Parallel()
 	sp := &handshakeSpawner{mode: "unknown-member", printed: make(chan struct{})}
 	src, err := serverpanel.New(serverpanel.Config{
-		Binary:    "/usr/bin/davish",
-		Origin:    "wails://localhost",
-		BridgeFor: func(string) serverpanel.Bridge { return &fakeBridge{} },
-		Spawn:     sp.spawn,
+		Executable: fixedExecutable("/usr/bin/davish"),
+		Origin:     "wails://localhost",
+		BridgeFor:  func(string) serverpanel.Bridge { return &fakeBridge{} },
+		Spawn:      sp.spawn,
 	})
 	if err != nil {
 		t.Fatalf("launcher: %v", err)
@@ -506,10 +517,10 @@ func TestAFrameOverItsBoundIsRefused(t *testing.T) {
 	t.Parallel()
 	sp := &handshakeSpawner{mode: "huge-frame", printed: make(chan struct{})}
 	src, err := serverpanel.New(serverpanel.Config{
-		Binary:    "/usr/bin/davish",
-		Origin:    "wails://localhost",
-		BridgeFor: func(string) serverpanel.Bridge { return &fakeBridge{} },
-		Spawn:     sp.spawn,
+		Executable: fixedExecutable("/usr/bin/davish"),
+		Origin:     "wails://localhost",
+		BridgeFor:  func(string) serverpanel.Bridge { return &fakeBridge{} },
+		Spawn:      sp.spawn,
 	})
 	if err != nil {
 		t.Fatalf("launcher: %v", err)
@@ -546,5 +557,68 @@ func TestAnUnknownModuleIsRefused(t *testing.T) {
 	}
 	if len(sp.argv) != 0 {
 		t.Fatalf("children started = %d, want none", len(sp.argv))
+	}
+}
+
+// A component installed while the window is open must be launchable without a
+// restart: the launcher asks the resolver on every bootstrap, so the next panel
+// opens a copy that did not exist when this process started.
+func TestAPanelOpensWithAComponentInstalledAfterTheWindowOpened(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	installed := false
+	src, err := serverpanel.New(serverpanel.Config{
+		Executable: func() (string, string) {
+			if !installed {
+				return "", serverpanel.ReasonDavishNotInstalled
+			}
+			return "/cache/1.0.0/davish", ""
+		},
+		Origin:    "wails://localhost",
+		BridgeFor: func(string) serverpanel.Bridge { return &fakeBridge{} },
+		Spawn:     sp.spawn,
+	})
+	if err != nil {
+		t.Fatalf("launcher: %v", err)
+	}
+	t.Cleanup(func() { _ = src.Close() })
+
+	if beforeURL, beforeReason, beforeErr := bootstrap(t, src, "session-1", "services", "conn-1"); beforeErr != nil || beforeURL != "" || beforeReason != serverpanel.ReasonDavishNotInstalled {
+		t.Fatalf("before the install answered (%q, %q, %v); want the reason and no child", beforeURL, beforeReason, beforeErr)
+	}
+	installed = true
+	url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
+	if err != nil {
+		t.Fatalf("after the install: %v", err)
+	}
+	if reason != "" || url == "" {
+		t.Fatalf("after the install answered (%q, %q); want a frame", url, reason)
+	}
+	if argv := sp.lastArgv(); len(argv) == 0 || argv[0] != "/cache/1.0.0/davish" {
+		t.Fatalf("the child was started as %v, not from the verified copy", argv)
+	}
+}
+
+// The refusal a resolver gives about an installed-but-broken component is what
+// the person reads, not "not installed": the answer to the first is a fresh
+// download, and to the second an install.
+func TestAFrameReportsWhyItsComponentWasRefused(t *testing.T) {
+	t.Parallel()
+	src, err := serverpanel.New(serverpanel.Config{
+		Executable: func() (string, string) { return "", serverpanel.ReasonComponentRefused },
+		Origin:     "wails://localhost",
+		BridgeFor:  func(string) serverpanel.Bridge { return &fakeBridge{} },
+		Spawn:      (&spawner{}).spawn,
+	})
+	if err != nil {
+		t.Fatalf("launcher: %v", err)
+	}
+	t.Cleanup(func() { _ = src.Close() })
+
+	if url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1"); err != nil || url != "" || reason != serverpanel.ReasonComponentRefused {
+		t.Fatalf("answered (%q, %q, %v)", url, reason, err)
+	}
+	if reason := src.UnavailableReason(); reason != serverpanel.ReasonComponentRefused {
+		t.Fatalf("UnavailableReason answered %q", reason)
 	}
 }

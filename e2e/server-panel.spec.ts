@@ -47,6 +47,14 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     const terminalId = await terminal.getAttribute('data-pane-id')
     await page.locator('[data-server-module="services"]').click()
     const panel = page.locator('[data-server-panel]')
+    // The way back to the terminal is the Page HEADER's action (ALX-3237) and
+    // it is the only one: the install offer answers «Download and open» and
+    // «Cancel», so a Terminal button in the body would be a second control for
+    // one outcome (ALX-3251). It is looked up on the active pane's page, not
+    // inside the body.
+    const backToTerminal = page
+      .locator('.pane.active .ui-page')
+      .getByRole('button', { name: 'Terminal' })
     // The Page header's meta line names the host; the machine a person names
     // lives one hover away on the same line.
     // The host line is the PAGE's `meta` slot, not the surface's body (ALX-3237).
@@ -56,10 +64,13 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     // (`user@host`), which is the name a person recognises (ALX-3237).
     await expect(header).toHaveAttribute('data-server-host', sshd.host)
     await expect(header).toHaveAttribute('title', new RegExp(sshd.host.replace(/\./g, '\\.')))
-    // The refusal names what this host lacks AND the module it happened to
-    // (ALX-3238 §3) — never one module's name for every module.
-    await expect(panel).toContainText('Services needs its panel runtime on this host')
-    await panel.getByRole('button', { name: 'Terminal' }).click()
+    // A host with no panel component gets the install OFFER, not a dead end
+    // (ALX-3251): the component is missing, and the tab is where a person can
+    // ask for the signed download. The offer is drawn in the same Page body
+    // every other state uses, so the panel's identity is unchanged.
+    await expect(panel).toContainText('Install Server Panel component')
+    await expect(panel).toContainText('Download and open')
+    await backToTerminal.click()
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
       'data-pane-id',
       terminalId!,
@@ -71,7 +82,7 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
       `Services · ${sshd.host}`,
     )
     await expect(header).toHaveAttribute('data-server-host', sshd.host)
-    await panel.getByRole('button', { name: 'Terminal' }).click()
+    await backToTerminal.click()
     await page.keyboard.press('Control+Shift+P')
     await page.locator('.quick-connect__search input').fill('panel-host')
     await expect(page.locator('.quick-connect__item', { hasText: 'panel-host' })).toBeVisible()
@@ -111,7 +122,7 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
       )
       .toContain('NOCXSECOND=42')
     await page.getByRole('tab', { name: /Services/ }).click()
-    await panel.getByRole('button', { name: 'Terminal' }).click()
+    await backToTerminal.click()
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
       'data-pane-id',
       terminalId!,

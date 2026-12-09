@@ -76,8 +76,11 @@ test('the panel says davish is missing and leaving it does not close the termina
     expect(answer).toMatchObject({ reason: 'davish not installed', sandbox: expect.any(String) })
     expect(answer.url ?? '').toBe('')
 
-    // Leaving the panel must not close the terminal it was opened beside.
-    await panel.getByRole('button', { name: 'Terminal' }).click()
+    // Leaving the panel must not close the terminal it was opened beside. The
+    // way back is the Page header's action (ALX-3237) and it is the only one:
+    // with no component installed the body carries the install offer, whose own
+    // answers are «Download and open» and «Cancel» (ALX-3251).
+    await page.locator('.pane.active .ui-page').getByRole('button', { name: 'Terminal' }).click()
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
       'data-pane-id',
       terminalId!,

@@ -6,7 +6,8 @@
  *
  * Variant vocabulary: `default` (neutral), `primary` (accent-filled),
  * `danger` (danger outline), `ghost` (a list row), `dashed` (an empty
- * creation slot), and `workspace` (the full-height coloured tab-strip badge).
+ * creation slot), `workspace` (the full-height coloured tab-strip badge) and
+ * `chip` (a compact pill carrying one fact and its way in).
  *
  * ## When to use each variant
  *
@@ -37,8 +38,13 @@
 import { Show, splitProps } from 'solid-js'
 import type { JSX } from 'solid-js'
 
-export type ButtonVariant = 'default' | 'primary' | 'danger' | 'ghost' | 'dashed' | 'workspace'
+export type ButtonVariant =
+  'default' | 'primary' | 'danger' | 'ghost' | 'dashed' | 'workspace' | 'chip'
 export type ButtonSize = 'sm' | 'md'
+/** The chip's semantic register: the accent's quiet fact by default, danger
+ *  for a fact that went wrong. Only `chip` reads it today; `button.css` owns
+ *  both paints. */
+export type ButtonTone = 'accent' | 'danger'
 
 export interface ButtonProps {
   /**
@@ -61,6 +67,9 @@ export interface ButtonProps {
   type?: 'button' | 'submit' | 'reset'
   variant?: ButtonVariant
   size?: ButtonSize
+  /** The chip variant's semantic colour — `accent` (the default) or
+   *  `danger`. Ignored by every other variant, whose colour is its own. */
+  tone?: ButtonTone
   /**
    * Selected, for a button that represents a current choice — a navigation row, a
    * segmented control. Rendered as `aria-selected`, so the state is in the
@@ -135,6 +144,7 @@ export function Button(props: ButtonAttrs) {
     'type',
     'variant',
     'size',
+    'tone',
     'selected',
     'tabIndex',
     'truncate',
@@ -146,6 +156,7 @@ export function Button(props: ButtonAttrs) {
     <button
       class="ui-button"
       data-variant={local.variant ?? 'default'}
+      data-tone={local.variant === 'chip' ? (local.tone ?? 'accent') : undefined}
       data-secondary={local.secondary !== undefined ? 'true' : undefined}
       {...(local.size && local.size !== 'md' ? { 'data-size': local.size } : {})}
       data-truncate={local.truncate === true ? 'true' : undefined}

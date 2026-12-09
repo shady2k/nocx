@@ -10,12 +10,14 @@
 // Named button-element.ts, not button.ts: `.ts` resolves before `.tsx`, and a
 // button.ts would capture every `from './button'` import in the tree.
 
-import type { ButtonSize, ButtonVariant } from './button'
+import type { ButtonSize, ButtonTone, ButtonVariant } from './button'
 
 export interface CreateButtonOptions {
   label: string
   variant?: ButtonVariant
   size?: ButtonSize
+  /** The chip variant's semantic colour — `accent` (the default) or `danger`. */
+  tone?: ButtonTone
   truncate?: boolean
   mono?: boolean
   title?: string
@@ -28,6 +30,7 @@ export function createButton(opts: CreateButtonOptions): HTMLButtonElement {
   const el = document.createElement('button')
   el.className = 'ui-button'
   el.dataset.variant = opts.variant ?? 'default'
+  if (opts.variant === 'chip') el.dataset.tone = opts.tone ?? 'accent'
   if (opts.size && opts.size !== 'md') el.dataset.size = opts.size
   if (opts.truncate === true) el.dataset.truncate = 'true'
   if (opts.mono === true) el.dataset.mono = 'true'

@@ -22,7 +22,7 @@
      e2e/ask-about-a-running-command.spec.ts, no box does. */
   overflow-x: hidden;
   overflow-y: auto;
-  background: var(--color-canvas);
+  background: var(--terminal-background);
   color: var(--color-text);
   font-family: var(--font-family-mono);
   font-size: var(--font-size-terminal);

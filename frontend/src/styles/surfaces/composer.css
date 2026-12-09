@@ -27,14 +27,6 @@
   box-sizing: border-box;
 }
 
-.nocx-freeze-dismiss {
-  /* Placement only: the kit's IconButton carries its own size, shape and
-     hover (ui/icon-button.css). This cell keeps it on the chrome row's
-     baseline beside the freeze badge it belongs to. */
-  display: inline-flex;
-  align-items: center;
-}
-
 /* Every presentation that is not a prompt REMOVES this card and its box: the
    composer's `hide()` sets `display:none`, and the height goes back to the
    scroller. It kept its box for a while, so a submit could not move a

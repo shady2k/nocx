@@ -223,6 +223,11 @@ export class CommandEditor {
    *  writer that already paints the target chips (`renderTargetChips`), so
    *  the composer and the answer block read one fact, not two. */
   private _answerRunning = false
+  /** Which surface currently places the composer card (ui/composer-frame.ts):
+   *  the pane's own `inline` card, or the drawer's docked `summon` band. The
+   *  hints follow it — in the drawer the chord HIDES the drawer rather than
+   *  flipping the target. */
+  private _composerSurface: 'inline' | 'summon' = 'inline'
   /** Disposes the reactive scope that repaints the composer's words when the
    *  language changes (see the constructor). */
   private disposeLabels: (() => void) | undefined
@@ -482,6 +487,9 @@ export class CommandEditor {
       newline: t('editor.hint.newline', 'newline'),
     })
     this.root.appendChild(this.frame.root)
+    // The card names the surface placing it from its first paint, so the
+    // caller never has to guess whether an absent attribute means `inline`.
+    this.frame.setSurface('inline')
 
     // Focus dims the context (spec §5.3). focusin/focusout on the root rather
     // than CM6's focus tracking: a click on a control keeps the composer
@@ -715,12 +723,33 @@ export class CommandEditor {
     this.repaintSubmit()
   }
 
+  /** Put the composer card on the surface placing it and restate the hints
+   *  that surface makes true (ALX-3374 / nocx-ti30g). In the drawer
+   *  (`summon`) Enter asks, the chord hides the drawer, and Shift+Enter is a
+   *  newline — the target flip is impossible there, so the old `run` hint
+   *  named an action the surface could not perform. */
+  setComposerSurface(surface: 'inline' | 'summon'): void {
+    if (this._composerSurface === surface) return
+    this._composerSurface = surface
+    this.frame.setSurface(surface)
+    this.updateSubmitLabel()
+  }
+
   /** The submit control's accessible name follows the active target (spec
    *  §4: "Run command" / "Send question") — read from the SAME
    *  `handoffToShell` authority `commit()` already reads, at the SAME seam
    *  the host already calls on every switch (setTargetExtensions below),
    *  so no second "which target is active" channel is introduced. */
   private updateSubmitLabel(): void {
+    // The drawer's hints are its own: Enter asks, the chord puts the drawer
+    // away, and there is no target to flip while it is up.
+    if (this._composerSurface === 'summon') {
+      this.repaintSubmit()
+      this.frame.setSubmitHint(t('editor.hint.ask', 'ask'))
+      const mod = currentPlatform() === 'darwin' ? '⌘' : 'Ctrl'
+      this.frame.setSwitchHint([mod, '↵'], t('editor.hint.hide', 'hide'))
+      return
+    }
     const toShell = this.actions.handoffToShell?.() ?? true
     // The name and the icon belong to the ONE painter, which knows whether
     // the control is currently a Stop; this method owns only the hints and

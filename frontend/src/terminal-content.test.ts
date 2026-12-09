@@ -15,6 +15,7 @@
 // editor.test.ts uses, and the selection is seeded through the CM6 view —
 // the same transaction a mouse drag produces.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
 import {
   decideIntegrationMethod,
   trustAndDecideIntegrationMethod,
@@ -20391,7 +20392,9 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       // Ask, not the shell: the summoned editor's only target. Read off the
       // indicator, which is the product's own account of where Enter goes.
       expect(targetNamed(ed)).toBe('agent')
-      const frozen = ed.root.querySelector<HTMLElement>('[role="status"]')
+      const frozen = paneOf(content).querySelector<HTMLElement>(
+        '.nocx-summon-header [role="status"]',
+      )
       expect(frozen?.textContent).toBe('Screen frozen while you ask')
       expect(content.pinnedFrame()?.provenance.source).toBe('live')
       expect(gridOf(content).parentElement?.parentElement?.textContent).toContain('pinned frame')
@@ -20639,7 +20642,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
   // scrolls them and the bottom of what a person froze stays reachable.
   it('holds the live seat at the frozen screen plus the panel, and gives it back (nocx-qoins)', async () => {
     const client = makeClient()
-    const { ed, content, teardown } = await mountTerminal(
+    const { content, teardown } = await mountTerminal(
       makeClipboard(),
       { attachToDocument: true },
       client,
@@ -20721,7 +20724,11 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
 
       // The person's way out gives the live box back, so the program's rows own
       // the pane again the moment the question is done.
-      ed.root.querySelector<HTMLButtonElement>('.nocx-freeze-dismiss .ui-icon-button')!.click()
+      paneOf(content)
+        .querySelector<HTMLButtonElement>(
+          '.nocx-summon-header .nocx-freeze-dismiss .ui-icon-button',
+        )!
+        .click()
       expect(seat.style.height).toBe(liveHeight)
     } finally {
       rectSpy.mockRestore()
@@ -20732,7 +20739,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
 
   it('gives the summon a pointer way out beside its badge (nocx-hp8p2.8)', async () => {
     const client = makeClient()
-    const { ed, content, teardown } = await mountTerminal(
+    const { content, teardown } = await mountTerminal(
       makeClipboard(),
       { attachToDocument: true },
       client,
@@ -20746,8 +20753,8 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
 
       // Escape was the only exit, and a surface whose only way out is a key
       // a person has to already know is one they can be stuck in.
-      const dismiss = ed.root.querySelector<HTMLButtonElement>(
-        '.nocx-freeze-dismiss .ui-icon-button',
+      const dismiss = paneOf(content).querySelector<HTMLButtonElement>(
+        '.nocx-summon-header .nocx-freeze-dismiss .ui-icon-button',
       )
       expect(dismiss).not.toBeNull()
       expect(dismiss?.getAttribute('aria-label')).toContain('Close the assistant')
@@ -20756,7 +20763,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
 
       // The same unwind the key performs — one exit, two ways to reach it.
       expect(content.pinnedFrame()).toBeNull()
-      expect(ed.root.querySelector('[role="status"]')).toBeNull()
+      expect(paneOf(content).querySelector('.nocx-summon-header')).toBeNull()
     } finally {
       restore()
       teardown()
@@ -20780,7 +20787,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       await summonChord(content)
 
       const frame = frameHost.querySelector('.nocx-freeze-frame')
-      const marker = ed.root.querySelector('[role="status"]')
+      const marker = paneOf(content).querySelector('.nocx-summon-header [role="status"]')
       expect(ed.root.dataset.placement).toBe('overlay')
       expect(frameHost.style.position).toBe('relative')
       expect(frame).not.toBeNull()
@@ -20881,7 +20888,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       await summonChord(content, true)
       expect(ed.isVisible).toBe(false)
       expect(content.pinnedFrame()).toBeNull()
-      expect(ed.root.querySelector('[role="status"]')).toBeNull()
+      expect(paneOf(content).querySelector('.nocx-summon-header')).toBeNull()
 
       release(defaultPinnedFrame())
       await vi.waitFor(() => expect(ed.isVisible).toBe(true))
@@ -20909,7 +20916,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       expect(ed.isVisible).toBe(false)
       expect(ed.root.dataset.placement).toBe('inline')
       expect(content.pinnedFrame()).toBeNull()
-      expect(ed.root.querySelector('[role="status"]')).toBeNull()
+      expect(paneOf(content).querySelector('.nocx-summon-header')).toBeNull()
       expect(
         gridOf(content).parentElement?.parentElement?.querySelector('.nocx-freeze-frame'),
       ).toBeNull()
@@ -20950,7 +20957,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       expect(
         gridOf(content).parentElement?.parentElement?.querySelector('.nocx-freeze-frame'),
       ).toBeNull()
-      expect(ed.root.querySelector('[role="status"]')).toBeNull()
+      expect(paneOf(content).querySelector('.nocx-summon-header')).toBeNull()
       // consumes arriving at the session. `q` is what quits `top`, and if
       // the editor still owned input it would be a letter in a draft.
       session.intent.mockClear()
@@ -24332,10 +24339,13 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(first.parentElement).toBe(answerList)
       expect(ed.root.parentElement).toBe(stack)
       // The stack's seats, in order: the draggable seam between the frozen
-      // screen and the assistant, the answers, then the one composer.
+      // screen and the assistant, the drawer's own header, the answers, then
+      // the one composer (ALX-3374 / nocx-ti30g).
       const seam = stack?.querySelector<HTMLElement>('.nocx-summon-seam')
+      const header = stack?.querySelector<HTMLElement>('.nocx-summon-header')
       expect(seam).not.toBeNull()
-      expect(Array.from(stack!.children)).toEqual([seam, answerList, editorRoot])
+      expect(header).not.toBeNull()
+      expect(Array.from(stack!.children)).toEqual([seam, header, answerList, editorRoot])
       expect(editorOwnsKeyboard(content)).toBe(true)
       expect(session.send).not.toHaveBeenCalled()
       expect(session.sendResize).toHaveBeenCalledTimes(resizeCalls)
@@ -24411,6 +24421,156 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
     )
   }
+
+  it('gives the drawer a 32px header of its own between the seam and the answers (ALX-3374)', async () => {
+    const client = makeClient()
+    const { ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+
+      const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
+      const stack = pane.querySelector('.nocx-summon-stack')!
+      const header = stack.querySelector<HTMLElement>('.nocx-summon-header')
+      // Order is the design: seam, the drawer's own header, then the answers
+      // and the docked composer — two parallel frames with no hierarchy are
+      // exactly what this task removed.
+      expect(Array.from(stack.children).slice(0, 3)).toEqual([
+        stack.querySelector('.nocx-summon-seam'),
+        header,
+        stack.querySelector('.nocx-summon-answers'),
+      ])
+      expect(header).not.toBeNull()
+      // The freeze status is a quiet meta beside the kit's warning dot, not
+      // the filled yellow badge that used to sit in the composer's chrome.
+      expect(header!.querySelector('.ui-status-dot')?.getAttribute('data-tone')).toBe('warning')
+      const status = header!.querySelector<HTMLElement>('[role="status"]')
+      expect(status?.textContent).toBe('Screen frozen while you ask')
+      expect(status?.classList.contains('ui-meta')).toBe(true)
+      expect(header!.querySelector('.nocx-summon-escape')?.textContent).toBe('Esc')
+      const dismiss = header!.querySelector<HTMLButtonElement>(
+        '.nocx-freeze-dismiss .ui-icon-button',
+      )
+      expect(dismiss?.getAttribute('aria-label')).toContain('Close the assistant')
+      // The composer's chrome row keeps only the path and the agent controls.
+      const controls = ed.root.querySelector<HTMLElement>('.nocx-editor-controls')!
+      expect(controls.querySelector('[role="status"]')).toBeNull()
+      expect(controls.querySelector('.nocx-freeze-dismiss')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('docks the composer as the summon surface and names the drawer hints (ALX-3374)', async () => {
+    const client = makeClient()
+    const { ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+
+      const frame = ed.root.querySelector<HTMLElement>('.ui-composer-frame')!
+      // The drawer's card drops its frame and margins and names the surface:
+      // no second border, no side gap beside the answers.
+      expect(frame.dataset.surface).toBe('summon')
+      const hints = Array.from(frame.querySelectorAll('.ui-composer-frame__hint-label')).map(
+        (el) => el.textContent,
+      )
+      // Enter asks, the chord hides the drawer (it cannot flip the target
+      // there), Shift+Enter is a newline. `run` was a promise this surface
+      // cannot keep.
+      expect(hints).toEqual(['ask', 'hide', 'newline'])
+      expect(hints).not.toContain('run')
+
+      closeWithEscape(content)
+      expect(frame.dataset.surface).toBe('inline')
+      const inlineHints = Array.from(frame.querySelectorAll('.ui-composer-frame__hint-label')).map(
+        (el) => el.textContent,
+      )
+      expect(inlineHints).toContain('newline')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('seats the hidden chat chip first in the running command header and tones a failure (ALX-3374)', async () => {
+    const client = makeClient()
+    let nextRunId = 0
+    client.dispatcher.call.mockImplementation((method: string) => {
+      if (method === 'agent.ask') {
+        const runId = ++nextRunId
+        return Promise.resolve({ runId, entryId: `entry-${runId}`, model: 'test-model' })
+      }
+      return Promise.resolve({
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
+      })
+    })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+      const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
+      await submitQuestion(content, client, 'where does it write?')
+      const delta = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runDelta',
+      )?.[1] as ((params: unknown) => void) | undefined
+      const state = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runState',
+      )?.[1] as ((params: unknown) => void) | undefined
+      delta!({ runId: 1, entryId: 'entry-1', text: 'half an answer' })
+
+      closeWithEscape(content)
+
+      // The chip belongs to the running command it is about, in that
+      // command's own header — not a floating marker in the pane's corner.
+      const right = pane.querySelector<HTMLElement>(
+        '.cmd-block[data-block-kind="command"] > .cmd-header.ui-command-block-frame[data-variant="running"] > .cmd-header-right',
+      )
+      expect(right).not.toBeNull()
+      expect(right!.firstElementChild?.classList.contains('nocx-summon-chip')).toBe(true)
+      const chip = (): HTMLButtonElement =>
+        right!.querySelector<HTMLButtonElement>('.nocx-summon-chip .ui-button')!
+      expect(chip()).not.toBeNull()
+      expect(chip().getAttribute('data-block-control')).toBe('summon-chat')
+      expect(chip().getAttribute('data-variant')).toBe('chip')
+      expect(chip().getAttribute('data-tone')).toBe('accent')
+      expect(chip().textContent).toBe('Chat · thinking')
+
+      state!({
+        runId: 1,
+        entryId: 'entry-1',
+        state: 'failed',
+        error: 'the run failed',
+        droppedDeltas: 0,
+      })
+      // A failed last answer says so in the danger tone; the tooltip says
+      // what the chip is for rather than repeating the count.
+      await vi.waitFor(() => expect(chip().textContent).toBe('Chat · error'))
+      expect(chip().getAttribute('data-tone')).toBe('danger')
+      expect(chip().title).toContain('error')
+
+      // The gesture the chip exists for: it reopens the same drawer.
+      chip().click()
+      await vi.waitFor(() => expect(editorOf(content).isVisible).toBe(true))
+      expect(pane.querySelector('.nocx-summon-stack')?.getAttribute('data-concealed')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
 
   it('closing the drawer over a running command hides the chat and seats it once, in order, when the command ends (ALX-3364)', async () => {
     const client = makeClient()
@@ -24632,8 +24792,8 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(state).toBeDefined()
       delta!({ runId: 42, entryId: 'entry-42', text: 'the first half' })
 
-      const dismiss = ed.root.querySelector<HTMLButtonElement>(
-        '.nocx-freeze-dismiss .ui-icon-button',
+      const dismiss = pane.querySelector<HTMLButtonElement>(
+        '.nocx-summon-header .nocx-freeze-dismiss .ui-icon-button',
       )
       expect(dismiss).not.toBeNull()
       dismiss!.click()

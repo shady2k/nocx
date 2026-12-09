@@ -61,22 +61,48 @@ function byteByByte(codepoint: string, pause = 0.06): string {
  *  1360615394).
  *
  *  The premise is asserted, not assumed: a face that never loads fails here by
- *  name instead of turning the ink comparison into a different question. */
+ *  name instead of turning the ink comparison into a different question.
+ *
+ *  `document.fonts.check` ALONE DOES NOT ANSWER IT (ALX-3390's review). With no
+ *  matching `@font-face` rule at all it answers true, because it has nothing to
+ *  load — the chains would resolve to `monospace` on both sides, the negative
+ *  control would compare two identical fallbacks and pass, and the spec would
+ *  stop measuring the glyph it exists for. So the faces `document.fonts.load`
+ *  hands back are read too, the way `frontend/src/terminal-font.ts` reads them:
+ *  an empty list is a face the document does not declare, and a face that is not
+ *  `loaded` is one that came back broken. A rejection is the third way, and
+ *  `allSettled` keeps it to the face it happened to instead of failing the
+ *  measurement without a name. */
 async function fontsSettled(page: import('@playwright/test').Page) {
-  const loaded = await page.evaluate(async () => {
-    await Promise.all([
-      document.fonts.load('32px "Nordwand Mono"', 'A'),
-      document.fonts.load('32px "Nerd Symbols Mono"', '\ue0b0'),
-    ])
+  const faces = await page.evaluate(async () => {
+    const wanted = [
+      { key: 'nordwand', family: 'Nordwand Mono', sample: 'A' },
+      { key: 'nerd', family: 'Nerd Symbols Mono', sample: '\ue0b0' },
+    ]
+    const loaded = await Promise.allSettled(
+      wanted.map((face) => document.fonts.load(`32px "${face.family}"`, face.sample)),
+    )
     await document.fonts.ready
-    return {
-      nordwand: document.fonts.check('32px "Nordwand Mono"', 'A'),
-      nerd: document.fonts.check('32px "Nerd Symbols Mono"', '\ue0b0'),
-    }
+    const verdict: Record<string, string> = {}
+    wanted.forEach((face, index) => {
+      const result = loaded[index]
+      if (result.status === 'rejected') {
+        verdict[face.key] = `not loadable: ${String(result.reason)}`
+      } else if (result.value.length === 0) {
+        verdict[face.key] = `no @font-face rule in the document matches it and "${face.sample}"`
+      } else if (result.value.some((one) => one.status !== 'loaded')) {
+        verdict[face.key] = `came back ${result.value.map((one) => one.status).join(', ')}`
+      } else if (!document.fonts.check(`32px "${face.family}"`, face.sample)) {
+        verdict[face.key] = 'is loaded but the document does not resolve it for the sample'
+      } else {
+        verdict[face.key] = 'loaded'
+      }
+    })
+    return verdict
   })
-  expect(loaded, 'both faces the ink chains name are loaded before measuring').toEqual({
-    nordwand: true,
-    nerd: true,
+  expect(faces, 'both faces the ink chains name are loaded before measuring').toEqual({
+    nordwand: 'loaded',
+    nerd: 'loaded',
   })
 }
 

@@ -212,6 +212,63 @@ func TestPreview_ReportsAReachableKeychain(t *testing.T) {
 	}
 }
 
+// THE STANCE IS NOT A FAILURE (design D10, ALX-3350). Every shipped build
+// declares the OS keystore out of play, so `ready: false, reason: excluded` is
+// the ordinary state of the system provider — and the preview told every one of
+// those users that their keychain was not answering and that secrets stored
+// there would survive the reset. Nothing this build wrote can be there, so the
+// warning was about a store the build never used.
+func TestPreview_AnExcludedKeychainIsNotUnreachable(t *testing.T) {
+	order := []string{}
+	v := &fakeVault{
+		snap: vault.Snapshot{
+			State: vault.StateSealed,
+			Providers: []vault.ProviderSnapshot{
+				{ID: vault.ProviderSystem, Writable: true, Ready: false, Reason: vault.ReasonExcluded},
+				{ID: vault.ProviderFile, Writable: true, Ready: true},
+			},
+			DefaultProvider: vault.ProviderFile,
+		},
+		order: &order,
+	}
+	r := &fakeRefs{order: &order}
+
+	got, err := newService(t, v, r).Preview(context.Background())
+	if err != nil {
+		t.Fatalf("Preview: %v", err)
+	}
+	if !got.SystemKeychainReachable {
+		t.Error("a keychain this build excludes was reported as unreachable; nothing the vault holds can be in it")
+	}
+}
+
+// The counterpart, and the reason the rule is "excluded" and not "not ready":
+// a locked keychain in a build that DOES use one leaves secrets the reset cannot
+// reach, and the person has to be told before they confirm.
+func TestPreview_AKeychainThatIsLockedIsStillUnreachable(t *testing.T) {
+	order := []string{}
+	v := &fakeVault{
+		snap: vault.Snapshot{
+			State: vault.StateSealed,
+			Providers: []vault.ProviderSnapshot{
+				{ID: vault.ProviderSystem, Writable: true, Ready: false, Reason: vault.ReasonLocked},
+				{ID: vault.ProviderFile, Writable: true, Ready: true},
+			},
+			DefaultProvider: vault.ProviderSystem,
+		},
+		order: &order,
+	}
+	r := &fakeRefs{order: &order}
+
+	got, err := newService(t, v, r).Preview(context.Background())
+	if err != nil {
+		t.Fatalf("Preview: %v", err)
+	}
+	if got.SystemKeychainReachable {
+		t.Error("a locked keychain was reported as reachable")
+	}
+}
+
 // A store that is not registered is not a store that is broken. Reporting it
 // as unreachable would put a warning in the dialog about a thing that does not
 // exist on this platform.

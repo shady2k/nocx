@@ -159,6 +159,41 @@ func TestVaultKnownMaterial_EmptyVaultReportsNothing(t *testing.T) {
 	}
 }
 
+// TestVaultKnownMaterial_UninitializedVaultScreensNothing: a vault nobody has
+// set up holds no secrets, so there is nothing to compare and nothing to
+// withhold — the run continues. Returning the uninitialized error instead made
+// every agent tool fail on a fresh install, before the person had been asked
+// any question at all (ALX-3350).
+//
+// The sealed case below is the opposite answer for a reason: a sealed vault MAY
+// hold secrets, so it is the person's decision to unlock it, not a fact about
+// the machine.
+func TestVaultKnownMaterial_UninitializedVaultScreensNothing(t *testing.T) {
+	dir := t.TempDir()
+	docStore := storage.NewDocumentStore(dir)
+	reg, err := vault.NewRegistry(file.New(docStore, "vault-blob.json"))
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	logger := slog.New(slog.NewTextHandler(nil, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	v, err := vault.New(docStore, reg, logger)
+	if err != nil {
+		t.Fatalf("vault.New: %v", err)
+	}
+	t.Cleanup(v.Close)
+	if got := v.State(); got != vault.StateUninitialized {
+		t.Fatalf("precondition: state = %v, want uninitialized", got)
+	}
+
+	matches, err := adapterKnownMaterial(v).FindKnown(t.Context(), "anything at all")
+	if err != nil {
+		t.Fatalf("FindKnown on a vault nobody set up: %v — there is nothing to screen, so nothing can be withheld", err)
+	}
+	if len(matches) != 0 {
+		t.Fatalf("an uninitialized vault matched: %+v", matches)
+	}
+}
+
 // TestVaultKnownMaterial_SealedVaultFailsClosed: a sealed vault cannot be
 // compared, and the adapter says so instead of pretending there is nothing
 // to compare — the gate withholds the result, never lets it leave

@@ -1739,10 +1739,12 @@ describe('VaultSection', () => {
     })
   })
 
-  // A store this build deliberately never asked is not a store that failed.
-  // "Not answering" would describe a question nobody put, and an error dot
-  // beside a decision reads as a fault to go and fix (design D10).
-  it('says a keystore the build excluded was never asked, not that it failed', async () => {
+  // A store this build deliberately never asked is not a store that failed,
+  // and it is not a store either: both of the row's controls are promises it
+  // cannot keep, and the warning dot read as a fault to go and fix (design
+  // D10). The fact stays on screen as the section's own explanation, in the
+  // same words the reason table has always used (ALX-3350).
+  it('gives the keystore this build excludes no row, and says so once for the section', async () => {
     const status = {
       state: 'unsealed' as const,
       hasPassphrase: true,
@@ -1755,12 +1757,37 @@ describe('VaultSection', () => {
     }
     await renderVaultSection(status)
 
-    const row = Array.from(document.querySelectorAll('.ui-vault-store')).find((el) =>
-      el.textContent?.includes('System keychain'),
-    )!
-    expect(row).toBeTruthy()
-    expect(row.textContent).not.toContain('Not answering')
-    expect(row.textContent).toContain('does not use the system keychain')
+    const rows = Array.from(document.querySelectorAll('.ui-vault-store'))
+    expect(rows.map((r) => r.querySelector('.ui-vault-store__name')?.textContent)).toEqual([
+      'Encrypted nocx storage',
+    ])
+    // Nothing to press about a store the build does not use: no disabled
+    // "Store new secrets here" and no "Test" whose only answer is refusal.
+    const section = document.querySelector('.ui-page-section')!
+    expect(section.textContent).not.toContain('System keychain')
+    expect(section.textContent).not.toContain('Not answering')
+    // The fact itself survives — once, where the section explains itself.
+    expect(section.textContent).toContain('does not use the system keychain')
+  })
+
+  // A store that genuinely is not answering is NOT a build decision: it keeps
+  // its row, its error dot and its Test, because the person can act on it.
+  it('keeps the row of a store that failed for a reason other than exclusion', async () => {
+    const status = {
+      state: 'unsealed' as const,
+      hasPassphrase: true,
+      autoSealMinutes: 0,
+      providers: [
+        { id: 'system', writable: true, ready: false, reason: 'locked' },
+        { id: 'file', writable: true, ready: true },
+      ],
+      defaultProvider: 'file',
+    }
+    await renderVaultSection(status)
+    const rows = Array.from(document.querySelectorAll('.ui-vault-store'))
+    expect(rows.length).toBe(2)
+    expect(rows[0].textContent).toContain('System keychain')
+    expect(rows[0].textContent).toContain('Not answering')
   })
 
   // ── Diagnostics values are badges ─────────────────────────────────

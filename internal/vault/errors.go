@@ -58,3 +58,16 @@ func (e *ProviderError) Unwrap() error { return ErrProviderUnavailable }
 func unavailable(p ProviderID, r Reason, cause error) error {
 	return &ProviderError{Provider: p, Reason: r, Err: cause}
 }
+
+// outOfPlay reports whether err is pID's own answer that THIS BUILD never
+// reaches the store — ReasonExcluded, design D10.
+//
+// It is the one not-ready reason that is not a failure and not an unknown: the
+// stance was declared before anything was constructed, so nothing was asked of
+// the store and nothing this build wrote can be in it. Operations that would
+// otherwise fail forever against such a store ask this question instead, and
+// answer as if the store held nothing — see Purge and Delete (ALX-3350).
+func outOfPlay(err error, pID ProviderID) bool {
+	var pe *ProviderError
+	return errors.As(err, &pe) && pe.Provider == pID && pe.Reason == ReasonExcluded
+}

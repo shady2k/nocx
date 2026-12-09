@@ -2272,6 +2272,100 @@ func (p *refusingPurgeProvider) PurgeAll(_ context.Context) error {
 	return errors.New("keychain is not answering")
 }
 
+// excludedProvider is the system provider of every shipped build since
+// v0.4.0: registered and writable, and answering "excluded" to every
+// operation without touching a store (design D10).
+type excludedProvider struct{ id ProviderID }
+
+func (p *excludedProvider) ID() ProviderID { return p.id }
+
+func (p *excludedProvider) Status(_ context.Context) Status {
+	return Status{Ready: false, Reason: ReasonExcluded}
+}
+
+func (p *excludedProvider) Get(_ context.Context, _ credential.SecretID) (credential.Secret, error) {
+	return credential.Secret{}, unavailable(p.id, ReasonExcluded, ErrProviderUnavailable)
+}
+
+func (p *excludedProvider) Put(_ context.Context, _ credential.SecretID, _ credential.Secret) error {
+	return unavailable(p.id, ReasonExcluded, ErrProviderUnavailable)
+}
+
+func (p *excludedProvider) Delete(_ context.Context, _ credential.SecretID) error {
+	return unavailable(p.id, ReasonExcluded, ErrProviderUnavailable)
+}
+
+func (p *excludedProvider) PurgeAll(_ context.Context) error {
+	return unavailable(p.id, ReasonExcluded, ErrProviderUnavailable)
+}
+
+// THE STANCE IS NOT RESIDUE (ALX-3350). A reset asks every purgeable provider
+// to destroy what it holds, and the store this build never reaches answered
+// with an error — so every reset on every shipped build reported "System
+// keychain could not be cleared, and still holds secrets" about a store the
+// build does not use. Nothing this vault wrote can be in it.
+func TestVault_Purge_DoesNotReportAStoreThisBuildNeverReaches(t *testing.T) {
+	v, _, capH := testVault(t, &excludedProvider{id: ProviderSystem}, newTestFileProvider(ProviderFile))
+	mustSetup(t, v, "correct horse battery staple")
+
+	failures, err := v.Purge(context.Background())
+	if err != nil {
+		t.Fatalf("Purge: %v", err)
+	}
+	if len(failures) != 0 {
+		t.Errorf("failures = %+v, want none: an excluded store holds nothing this vault could have written", failures)
+	}
+	if got := v.State(); got != StateUninitialized {
+		t.Errorf("state = %v, want uninitialized", got)
+	}
+	// Skipped, not silently ignored: the log is where the fact belongs.
+	if !capH.containsPlaintextRendered("provider purge skipped") {
+		t.Error("the skipped provider left no line in the log")
+	}
+}
+
+// A reference an earlier build wrote into the login keychain can never be read
+// by a build with this stance, so deleting it must complete rather than fail
+// on the provider's refusal. Before this, the row could not be removed from
+// Settings → Secrets at all and its journal entry retried forever (ALX-3350).
+func TestVault_Delete_ForgetsAReferenceIntoAStoreThisBuildNeverReaches(t *testing.T) {
+	v, _, _ := testVault(t, &excludedProvider{id: ProviderSystem}, newTestFileProvider(ProviderFile))
+	mustSetup(t, v, "correct horse battery staple")
+
+	// The reference form a pre-D10 build wrote: the provider is part of it, so
+	// the vault routes it to the store this build excludes.
+	id, err := mintID(ProviderSystem)
+	if err != nil {
+		t.Fatalf("mintID: %v", err)
+	}
+	v.mu.Lock()
+	v.doc.Secrets = append(v.doc.Secrets, SecretRecord{ID: id, Name: "old@example.test", Kind: "password"})
+	if saveErr := saveDocument(v.store, v.doc); saveErr != nil {
+		v.mu.Unlock()
+		t.Fatalf("save: %v", saveErr)
+	}
+	v.mu.Unlock()
+
+	if err := v.Delete(context.Background(), id); err != nil {
+		t.Fatalf("Delete: %v, want nil — the store cannot be reached by this build, so forgetting the reference is the deletion", err)
+	}
+
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	// A cleared entry is zeroed rather than removed, so a live one is one that
+	// still names the id (vault.go's clearJournalEntryLocked).
+	for _, entry := range v.doc.Journal {
+		if entry.NewID == id {
+			t.Errorf("the delete left a live journal entry behind (%+v); it would be retried on every start", entry)
+		}
+	}
+	for _, record := range v.doc.Secrets {
+		if record.ID == id {
+			t.Error("the catalogue record survived the delete")
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // ADR-0016 — the secret owns its name: records
 // ---------------------------------------------------------------------------

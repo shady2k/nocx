@@ -1808,6 +1808,16 @@ export function VaultSection(props: VaultSectionProps) {
   // under the rail that looked like a rendering artefact.
 
   const stores = () => status()?.providers ?? []
+  // A store this build declares out of play has no row (design D10). Every
+  // control the row offers is a promise it cannot keep: "Store new secrets
+  // here" is disabled, "Test" cannot answer because nothing may be asked, and
+  // the warning dot reads as a fault to go and fix rather than as a decision
+  // somebody made. The fact that the store is not used is still stated — once,
+  // for the section, in the same words the reason table has always had — so
+  // removing the row removes no information (ALX-3350).
+  const isOutOfPlay = (p: ProviderStatus) => !p.ready && p.reason === 'excluded'
+  const stored = () => stores().filter((p) => !isOutOfPlay(p))
+  const outOfPlay = () => stores().filter(isOutOfPlay)
 
   return (
     <div>
@@ -1837,9 +1847,13 @@ export function VaultSection(props: VaultSectionProps) {
       </Show>
 
       {/* Where it is stored */}
-      <Show when={stores().length > 0}>
-        <PageSection title={t('vault.storage.title', 'Where it is stored')} divided>
-          <For each={stores()}>
+      <Show when={stored().length > 0}>
+        <PageSection
+          title={t('vault.storage.title', 'Where it is stored')}
+          description={outOfPlay().length > 0 ? REASON_MESSAGES.excluded() : undefined}
+          divided
+        >
+          <For each={stored()}>
             {(p) => {
               const rowStatus = storeRowStatus(p)
               const isDefault = () => status()?.defaultProvider === p.id

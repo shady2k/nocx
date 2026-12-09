@@ -63,11 +63,25 @@ func (k *vaultKnownMaterial) FindKnown(ctx context.Context, text string) ([]assi
 	}
 	if k.unsealer != nil {
 		if err := k.unsealer.EnsureUnsealed(ctx, knownMaterialReason); err != nil {
+			// A vault nobody has set up holds no secrets, so there is nothing
+			// this comparison could find and nothing to withhold the result
+			// for. Until 0.10 it was returned as a screening failure, and every
+			// agent tool was refused on a fresh install — before the person had
+			// been asked any question at all (ALX-3350).
+			if errors.Is(err, vault.ErrVaultUninitialized) {
+				return nil, nil
+			}
 			return nil, err
 		}
 	}
 	inventory, err := k.v.BuildInventory(ctx, nil)
 	if err != nil {
+		// Same reason, at the other seam: the catalogue cannot exist before
+		// the vault does, and a sealed vault is a different answer entirely —
+		// that one is the person's to resolve, so it stays an error.
+		if errors.Is(err, vault.ErrVaultUninitialized) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	var matches []assistant.KnownMatch

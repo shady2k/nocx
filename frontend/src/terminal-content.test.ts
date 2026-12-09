@@ -24495,6 +24495,120 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       teardown()
     }
   })
+  it('the × hides the chat without stopping the turn being written (ALX-3364)', async () => {
+    const client = makeClient()
+    client.dispatcher.call.mockImplementation((method: string) => {
+      if (method === 'agent.ask') {
+        return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
+      }
+      return Promise.resolve({
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
+      })
+    })
+    const { ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+      const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
+      const inner = (content as unknown as { scrollback: ScrollbackController }).scrollback
+        .scrollbackInner
+      const answer = await submitQuestion(content, client, 'close while you write')
+      const delta = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runDelta',
+      )?.[1] as ((params: unknown) => void) | undefined
+      const state = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runState',
+      )?.[1] as ((params: unknown) => void) | undefined
+      expect(delta).toBeDefined()
+      expect(state).toBeDefined()
+      delta!({ runId: 42, entryId: 'entry-42', text: 'the first half' })
+
+      const dismiss = ed.root.querySelector<HTMLButtonElement>(
+        '.nocx-freeze-dismiss .ui-icon-button',
+      )
+      expect(dismiss).not.toBeNull()
+      dismiss!.click()
+
+      // Closing is not stopping: the drawer is away, the turn keeps writing.
+      expect(ed.isVisible).toBe(false)
+      expect(content.pinnedFrame()).toBeNull()
+      const chip = (): HTMLElement | null =>
+        pane.querySelector<HTMLElement>('.nocx-summon-chip .ui-button')
+      expect(chip()?.textContent).toBe('Chat · thinking')
+      expect(inner.querySelectorAll('.cmd-block[data-block-kind="ask"]')).toHaveLength(0)
+      expect(answer.parentElement).toBe(pane.querySelector('.nocx-summon-answers'))
+
+      delta!({ runId: 42, entryId: 'entry-42', text: ' and the rest' })
+      expect(answer.textContent).toContain('and the rest')
+      state!({ runId: 42, entryId: 'entry-42', state: 'completed', droppedDeltas: 0 })
+      expect(chip()?.textContent).toBe('Chat · 1')
+
+      // The same turn comes back whole, not a stopped half.
+      await summon(content)
+      expect(answer.parentElement).toBe(pane.querySelector('.nocx-summon-answers'))
+      expect(answer.textContent).toContain('and the rest')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('seats a new turn below the ones the command already shows in the feed (ALX-3364)', async () => {
+    const client = makeClient()
+    client.dispatcher.call.mockImplementation((method: string) => {
+      if (method === 'agent.ask') {
+        return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
+      }
+      return Promise.resolve({
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
+      })
+    })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      const handler = startCommand(client)
+      const session = (content as unknown as { scrollback: ScrollbackController }).scrollback
+      const inner = session.scrollbackInner
+      // A turn this command ALREADY shows — the shape a ledger restore leaves,
+      // and the state in which anchoring on the command's tail landed a newer
+      // turn above it.
+      const earlier = session.blockManager.addAnswerBlock('the earlier question', '/repo')
+      await summon(content)
+      const later = await submitQuestion(content, client, 'a later question')
+      closeWithChord(content)
+
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-run',
+          state: 'completed',
+          exitCode: 0,
+          fence: commandFence,
+          completedAt: '2026-12-09T12:00:00Z',
+        },
+      })
+      blockClosedHandler(client)('att-run')
+
+      const order = Array.from(inner.children)
+      expect(later.parentElement).toBe(inner)
+      expect(order.indexOf(earlier.el)).toBeGreaterThan(-1)
+      expect(order.indexOf(earlier.el)).toBeLessThan(order.indexOf(later))
+    } finally {
+      teardown()
+    }
+  })
+
   it('keeps the composer available across every call in an active turn', async () => {
     const client = makeClient()
     client.dispatcher.call.mockImplementation((method: string) => {
@@ -25738,7 +25852,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
     }
   })
 
-  it('leaving the alternate buffer seats the answer and clears the frozen frame', async () => {
+  it('leaving the alternate buffer hides the chat with the running command and seats it when the command ends (ALX-3364)', async () => {
     const client = makeClient()
     client.dispatcher.call.mockImplementation((method: string) => {
       if (method === 'agent.ask')
@@ -25754,7 +25868,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
     )
     try {
       content.setVisible(true)
-      startCommand(client)
+      const handler = startCommand(client)
       fireBufferState(sessionOf(content), 'alternate', 20)
       await summon(content)
       const answer = await submitQuestion(content, client, 'leave when the program thaws')
@@ -25764,17 +25878,46 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(answer.isConnected).toBe(true)
       expect(paneElement.querySelector('.nocx-freeze-frame')).not.toBeNull()
 
+      // The program hands the normal screen back WHILE ITS COMMAND STILL RUNS.
+      // The thaw ends the overlay — the frozen frame goes — but a running
+      // command keeps its chat: seating here poured two answers under a live
+      // program and left the reopened drawer empty.
       fireBufferState(sessionOf(content), 'normal', 21)
 
       expect(answer.isConnected).toBe(true)
-      expect(answer.parentElement).toBe(
-        (content as unknown as { scrollback: ScrollbackController }).scrollback.scrollbackInner,
+      expect(answer.parentElement).toBe(paneElement.querySelector('.nocx-summon-answers'))
+      expect(answer.classList.contains('nocx-answer-overlay')).toBe(true)
+      expect(paneElement.querySelector<HTMLElement>('.nocx-summon-stack')?.dataset.concealed).toBe(
+        'true',
       )
-      expect(answer.classList.contains('nocx-answer-overlay')).toBe(false)
-      expect(paneElement.querySelector('.nocx-summon-stack')).toBeNull()
+      expect(paneElement.querySelector('.nocx-summon-chip .ui-button')?.textContent).toBe(
+        'Chat · thinking',
+      )
       expect(paneElement.querySelector('.nocx-freeze-frame')).toBeNull()
       expect(content.pinnedFrame()).toBeNull()
       expect(editorOf(content).isVisible).toBe(false)
+
+      // Only the command's end puts the conversation in the feed.
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-run',
+          state: 'completed',
+          exitCode: 0,
+          fence: commandFence,
+          completedAt: '2026-12-09T12:00:00Z',
+        },
+      })
+      blockClosedHandler(client)('att-run')
+      const inner = (content as unknown as { scrollback: ScrollbackController }).scrollback
+        .scrollbackInner
+      expect(answer.parentElement).toBe(inner)
+      expect(answer.classList.contains('nocx-answer-overlay')).toBe(false)
+      expect(paneElement.querySelector('.nocx-summon-stack')).toBeNull()
+      expect(paneElement.querySelector('.nocx-summon-chip')).toBeNull()
     } finally {
       teardown()
     }

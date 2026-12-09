@@ -9695,7 +9695,7 @@ export class TerminalContent extends BasePaneContent {
     // The ask interval ends at the program's thaw: clear the frozen
     // presentation, then seat every answer before normal-buffer ownership
     // resumes. The shared helper preserves each exact answer node.
-    if (thawing && this._summoned) this._endSummonAndSeatAnswers()
+    if (thawing && this._summoned) this._putSummonAway()
     // Buffer is an axis of its own (ADR-0024 §6); it never restores lifecycle
     // ownership. The runtime's frame supplies this state independently.
     this.lifecycle.setBuffer(type)
@@ -10441,8 +10441,12 @@ export class TerminalContent extends BasePaneContent {
               'Close the assistant and return to the program',
             ),
             title: t('terminal.assistant.closeTitle', 'Close the assistant (Esc)'),
+            // CLOSING IS NOT STOPPING (ALX-3364). The × puts the drawer
+            // away; a turn still being written keeps streaming into the
+            // hidden stack and is there, whole, when the person reopens it.
+            // Stopping stays on Escape and the turn's own Stop.
             onClick: () => {
-              this.stopCurrentSummonedAnswerAndDismiss()
+              this.dismissSummonedEditor()
             },
             children: CloseIcon({}),
           }),
@@ -10778,6 +10782,20 @@ export class TerminalContent extends BasePaneContent {
    *  ordinary editor clear when it was not. */
   private dismissSummonedEditor(): boolean {
     if (!this._summoned) return false
+    this._putSummonAway()
+    // Escape is the discoverable hand-back gesture. Read-only state alone
+    // does not route the next physical key: focus can remain on the hidden
+    // CodeMirror content or an answer control, where q reaches nothing.
+    if (this.hasRunningCommand()) this.takeKeyboardToGrid()
+    return true
+  }
+
+  /** Close the overlay and decide what becomes of the turns it held: a
+   *  running command keeps them behind the chip, a finished one seats them.
+   *  One owner for that decision, because the key, the × and the program's
+   *  own thaw all leave the same state and must leave it the same way. */
+  private _putSummonAway(): void {
+    if (!this._summoned) return
     // Through _endSummon, which is the ONE place a summon is unwound —
     // dismissing it and outliving it are two exits from the same state and
     // must leave the pane in the same condition. Clearing the flag here
@@ -10790,11 +10808,6 @@ export class TerminalContent extends BasePaneContent {
       this._endSummonAndSeatAnswers()
       this._syncLifecycleOwnership()
     }
-    // Escape is the discoverable hand-back gesture. Read-only state alone
-    // does not route the next physical key: focus can remain on the hidden
-    // CodeMirror content or an answer control, where q reaches nothing.
-    if (this.hasRunningCommand()) this.takeKeyboardToGrid()
-    return true
   }
 
   /** Whether closing the overlay must leave the chat whole behind its chip
@@ -10923,8 +10936,23 @@ export class TerminalContent extends BasePaneContent {
     // between `top`'s header and `top`'s own screen.
     const manager = this.scrollback?.blockManager
     const commandTail = manager ? manager.tailOf(command.el) : command.el
+    // A LATE TURN SEATS BELOW THE ONES ALREADY IN THE FEED (ALX-3364). The
+    // command's tail does not move when a reply is seated after it, so
+    // anchoring every seating on the tail put a new turn ABOVE the ones the
+    // command already showed — `command → B → A`, the reverse order this task
+    // exists to remove — and history restored from the ledger is exactly such
+    // a case. The seat is the last turn already standing directly after the
+    // command, read from the feed itself rather than remembered beside it, so
+    // a restore and a live seat cannot disagree.
+    let lastSeat: ChildNode = commandTail
+    for (let node = commandTail.nextSibling; node !== null; node = node.nextSibling) {
+      if (node.nodeType !== Node.ELEMENT_NODE) continue
+      const element = node as Element
+      if (!element.matches('.cmd-block[data-block-kind="ask"]')) break
+      lastSeat = element
+    }
     const seat = () => {
-      let anchor: ChildNode = commandTail.parentNode === parent ? commandTail : command.el
+      let anchor: ChildNode = lastSeat.parentNode === parent ? lastSeat : command.el
       for (const answer of owned) {
         parent.insertBefore(answer.el, anchor.nextSibling)
         answer.el.classList.remove('nocx-answer-overlay')

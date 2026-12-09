@@ -156,11 +156,27 @@ export class ServerPanelContent extends SolidPaneContent {
    *  A function rather than a string because the tab strip keeps a plain
    *  record: republishing through `PaneHost.setTitle` on a locale switch is
    *  what makes an open tab change language, the same way the Settings tab
-   *  does it (settings-content.ts). */
+   *  does it (settings-content.ts).
+   *
+   *  AND IT NAMES THE MACHINE THE WAY THE TAB ALWAYS HAS — the HOST, not
+   *  `user@host`. The two are not interchangeable: the header's line is the
+   *  full reading a person needs to tell two sessions apart, while the tab is
+   *  a narrow label whose second half is the host the `defaultTitle` in
+   *  `main.tsx` spells, so `machineLabel()` inside it renamed every SSH tab to
+   *  `<login>@host` the moment the panel mounted (ALX-3384 finding 1 — the
+   *  reviewer caught it from `e2e/server-panel.spec.ts`, where the login is a
+   *  32-character UUID). */
   private tabTitle(): string {
     const moduleTitle = serverModuleById(this.moduleId)?.title() ?? this.moduleId
     const ordinal = this.ordinal > 0 ? ` (${this.ordinal})` : ''
-    return `${moduleTitle} · ${this.machineLabel()}${ordinal}`
+    return `${moduleTitle} · ${this.tabHost()}${ordinal}`
+  }
+
+  /** What the TAB calls the machine: THIS computer for a local panel — read at
+   *  render, so a language switch reaches it — and the bare host for an SSH
+   *  one. `machineLabel()` stays the header's reading; see `tabTitle()`. */
+  private tabHost(): string {
+    return this.kind === 'local' ? thisMachineName() : this.host
   }
 
   renderContent(root: HTMLElement): () => void {

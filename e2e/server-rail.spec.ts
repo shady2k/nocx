@@ -294,14 +294,26 @@ test('the rail is one customisable list, edited in place, that survives a restar
     }
     await expect(localPanel).not.toContainText('No services')
 
-    // ── 8. An EMPTY rail takes the panel that lived on it ────────────────
-    // The rail is the only way back to a side panel. Hiding the last element
-    // left the open panel on screen with no button that named it and no
-    // button that closed it (ALX-3291); saving a fully hidden list must
-    // collapse it and stay honest about what the tab remembers.
-    await page.locator(RAIL_ITEM('files')).click()
+    // ── 8. An EMPTY rail keeps the panel off, from ANY tab ───────────────
+    // The rail is the only way back to a side panel, so an empty one cannot
+    // leave a panel open with no button that names it and none that closes it
+    // (ALX-3291). The rule is the SIDEBAR's, not the arrangement writer's
+    // (ALX-3384 finding 2): the panel is opened on the SSH tab so that tab
+    // REMEMBERS it, the elements are hidden from the `Services` tab (which has
+    // no layout row of its own), and coming back must not restore a panel
+    // whose rail is empty.
     const sidebar = page.locator('#sidebar')
+    const sshTab = page.getByRole('tab', { name: new RegExp(profileName) })
+    await sshTab.click()
+    await expect(page.locator('.nocx-tab[aria-selected="true"]')).toContainText(sshd.host)
+    if (await sidebar.evaluate((el) => el.className.includes('collapsed'))) {
+      await page.locator(RAIL_ITEM('files')).click()
+    }
     await expect(sidebar).not.toHaveClass(/collapsed/)
+
+    // Hide every element from the Services tab, which holds no panel row.
+    await page.getByRole('tab', { name: /Services/ }).click()
+    await expect(page.locator('[data-server-panel]')).toBeVisible({ timeout: 30_000 })
     await page.locator('[data-action="rail-customize"]').click()
     const emptyDialog = page.locator(DIALOG)
     await expect(emptyDialog).toBeVisible()
@@ -312,10 +324,35 @@ test('the rail is one customisable list, edited in place, that survives a restar
     await emptyDialog.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(emptyDialog).not.toBeVisible()
     await expect(page.locator('[data-rail-item]')).toHaveCount(0)
+
+    // Back to the SSH tab, which remembers `Files`: it must NOT come back,
+    // because nothing on the rail names it any more.
+    await sshTab.click()
+    await expect(page.locator('.nocx-tab[aria-selected="true"]')).toContainText(sshd.host)
+    await expect(page.locator('[data-rail-item]')).toHaveCount(0)
     await expect(sidebar).toHaveClass(/collapsed/)
+
     // The floor keeps its shape: the way back to the arrangement is never an
-    // element of the arrangement, so the rail can be restored from empty.
+    // element of the arrangement, so the rail can be restored from empty —
+    // and a restored element brings back the panel this tab chose, which is
+    // the honest state rather than a collapse the person never asked for.
     await expect(page.locator('[data-action="rail-customize"]')).toBeVisible()
+    await page.locator('[data-action="rail-customize"]').click()
+    const restoreDialog = page.locator(DIALOG)
+    await expect(restoreDialog).toBeVisible()
+    await restoreDialog
+      .locator('[data-rail-row="files"]')
+      .locator('input[type="checkbox"], [role="switch"]')
+      .click()
+    await restoreDialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(restoreDialog).not.toBeVisible()
+    await expect(page.locator(RAIL_ITEM('files'))).toBeVisible()
+    await expect(sidebar).not.toHaveClass(/collapsed/)
+    // And the button that names it still folds and unfolds it.
+    await page.locator(RAIL_ITEM('files')).click()
+    await expect(sidebar).toHaveClass(/collapsed/)
+    await page.locator(RAIL_ITEM('files')).click()
+    await expect(sidebar).not.toHaveClass(/collapsed/)
   } finally {
     if (endpoint !== null && profileId !== null) {
       await rpc(page, endpoint, 'profiles.delete', { id: profileId }).catch(() => {})

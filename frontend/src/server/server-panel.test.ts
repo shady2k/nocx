@@ -510,10 +510,42 @@ describe('the header, and the tab it names', () => {
     // switch — the tab strip carries a plain record, so the content has to
     // publish the new one (ALX-3291).
     const { host } = await mountPanel(() => Promise.resolve({ sandbox: SANDBOX, url: NONCE_URL }))
-    expect(host.titles[host.titles.length - 1]).toBe('Services · machine')
+    expect(host.titles[host.titles.length - 1]).toBe('Services · host.example')
 
     setActiveLocale('ru')
-    await vi.waitFor(() => expect(host.titles[host.titles.length - 1]).toBe('Службы · machine'))
+    await vi.waitFor(() =>
+      expect(host.titles[host.titles.length - 1]).toBe('Службы · host.example'),
+    )
+  })
+
+  it('names the tab by the HOST, and the header by the machine a person reads', async () => {
+    // The tab's second half is the host `defaultTitle` spells; the header's
+    // is `user@host`, the full reading that tells two sessions apart. Using
+    // the header's in the tab renamed every SSH tab to `<login>@host` as soon
+    // as the panel mounted — caught live by e2e/server-panel.spec.ts, where
+    // the login is a 32-character UUID (ALX-3384 finding 1). host and machine
+    // are DIFFERENT here on purpose: the fixture that passed both as 'machine'
+    // could not see the defect.
+    const target = document.createElement('div')
+    document.body.append(target)
+    const panel = new ServerPanelContent(
+      'session-1',
+      '127.0.0.1',
+      '0123456789abcdef0123456789abcdef@127.0.0.1',
+      'ssh',
+      'services',
+      0,
+      () => {},
+      () => Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
+    )
+    const host = fakeHost()
+    await panel.mount(target, host, new AbortController().signal)
+    mounted.push(() => panel.dispose())
+    const root = target.querySelector('.surface-host') as HTMLElement
+
+    expect(host.titles[host.titles.length - 1]).toBe('Services · 127.0.0.1')
+    const meta = root.querySelector('.ui-page__header-meta')
+    expect(meta?.textContent).toContain('0123456789abcdef0123456789abcdef@127.0.0.1')
   })
 
   it('names THIS machine in the language of the moment, in the tab and the header', async () => {

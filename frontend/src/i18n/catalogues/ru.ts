@@ -2492,9 +2492,13 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.status.helperRequired': 'Нужен helper',
   'serverPanel.status.incompatible': 'Несовместимо',
   'serverPanel.status.toolMissing': 'Недоступно',
+  'serverPanel.status.outdated': 'Нужно обновление',
   'serverPanel.status.unavailable': 'Недоступно',
   'serverPanel.incompatible': 'Несовместимая версия davish',
   'serverPanel.incompatibleHint': '{module}: нужна сборка davish, совместимая с этой версией nocx.',
+  'serverPanel.outdated': 'Компонент «Панель сервера» нужно обновить',
+  'serverPanel.outdatedHint':
+    'Установленная копия старше, чем нужно этой версии nocx. Повторная загрузка заменит копию на месте; терминал и сессии не затрагиваются.',
   'serverPanel.toolMissing': '{module}: этот хост не читается',
   'serverPanel.toolMissingHint':
     'На этом хосте нет менеджера служб, который читает панель, поэтому показать нечего.',

@@ -22,11 +22,12 @@ export type ServerpanelBootstrap = {
    */
   sandbox: string
   /**
-   * Why the panel has nothing to show, as one of the reasons the panel package declares ("helper required", "tool missing"). `davish not installed` means this machine has no launchable component and the panel may offer the download; `davish failed verification` means one is installed and its bytes no longer match the signed manifest, so the answer is a fresh download rather than an install. `davish incompatible` means the executable spoke a different bridge protocol, so its URL is withheld. Present exactly when `url` is absent.
+   * Why the panel has nothing to show, as one of the reasons the panel package declares ("helper required", "tool missing"). `davish not installed` means this machine has no launchable component and the panel may offer the download; `davish failed verification` means one is installed and its bytes no longer match the signed manifest, so the answer is a fresh download rather than an install. `davish incompatible` means the executable spoke a different bridge protocol, so its URL is withheld. `davish outdated` means the installed copy verified but is older than the component behaviour this build needs, so it is not launched and the panel offers the same signed download that replaces it. Present exactly when `url` is absent.
    */
   reason?:
     | 'davish not installed'
     | 'davish failed verification'
+    | 'davish outdated'
     | 'davish incompatible'
     | 'helper required'
     | 'tool missing'

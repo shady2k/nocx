@@ -275,6 +275,7 @@ was left alone.
 | 6qyx64et | 2026-12-09 | [A module the local host cannot run is answered, not framed](6qyx64et-a-module-the-local-host-cannot-run-is-answered-not-framed.md) | Accepted (2026-12-09, `ALX-3419`, `nocx-e6kmg.4`; extends ADR-x3ky9s8b; supersedes the half of ADR-5pfm5ste §5 that gives `tool missing` to the applet for every host) |
 | 668rgf1b | 2026-12-10 | [The signed panel pair speaks one closed v4 contract](668rgf1b-the-signed-panel-pair-speaks-one-closed-v4-contract.md) | Accepted (2026-12-10, `ALX-3498`, `nocx-e6kmg.6`; supersedes ADR-x3ky9s8b decision 4 and its pair/manifest consequences); superseded by ADR-95c7kv0s |
 | 95c7kv0s | 2026-12-10 | [The signed v4 pair uses the shared davish transport](95c7kv0s-the-signed-v4-pair-uses-the-shared-davish-transport.md) | Accepted (owner reconfirmation, 2026-12-10, `ALX-3497`, `nocx-e6kmg.17`; supersedes ADR-668rgf1b) |
+| st1sy0yd | 2026-12-10 | [The component's floor is a version, not the protocol](st1sy0yd-the-components-floor-is-a-version-not-the-protocol.md) | Accepted (2026-12-10, `ALX-3470`; extends ADR-x3ky9s8b and ADR-5pfm5ste; supersedes nothing) |
 
 ## Adding one
 

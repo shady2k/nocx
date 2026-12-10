@@ -758,6 +758,11 @@ far away it was, because the question had no object.
 
 ## Git authority
 
+**Before opening a pull request that changes an invariant in `docs/milestones/` or raises
+any gate limit (including the finding budget), obtain the Development Coordinator's
+explicit agreement.** This also applies to a change that contradicts a charter without
+editing the charter file. Record the agreement on the tracked work before opening the PR.
+
 Agents have **standing authority to commit and push** for tracked work. Those operations,
 `close-out`, explicit tracker export and quality gates require no extra approval. Use the
 integration's workflow and commit only what this agent wrote. Branch first on `main`.

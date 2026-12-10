@@ -194,7 +194,7 @@ export function FootprintSection(props: FootprintSectionProps) {
               'nocx has not left shell integration on any host. A host appears here the first time its integration was observed.',
             )}
             action={
-              <Button variant="ghost" size="sm" onClick={refresh}>
+              <Button variant="default" size="sm" onClick={refresh}>
                 <RefreshIcon />
                 {t('footprint.refresh', 'Refresh')}
               </Button>

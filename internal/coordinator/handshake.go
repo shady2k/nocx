@@ -349,7 +349,14 @@ import "context"
 // frame did before the field existed — but a window that sends it and a
 // coordinator that drops it are two programs describing different pictures, so
 // the boundary moves.
-const ProtocolVersion = 90
+//
+// Version 92 (ALX-3494, nocx-rhppd) adds serverpanel.installProgress and
+// requires an installId on serverpanel.install. Progress frames carry that
+// ID so a window can attribute each byte count to the correct tab and
+// install attempt. The wire combines this contract with the theme field
+// already shipped in version 90. Version 91 was used on the install-progress
+// branch before it included the theme field (ADR-0104).
+const ProtocolVersion = 92
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

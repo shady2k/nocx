@@ -912,14 +912,15 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		"agent.rules.delete": {
 			[]byte(`{"agent":"claude"}`),
 		},
-		// The panel's component install takes no params at all: one verified
-		// component per profile, whichever tab asked first, so a session, a
-		// module or a path here would be a second way to choose what runs
-		// (ALX-3250). Both spellings of "nothing" are the ones the window
-		// actually sends, and the decoder must read them as the contract does.
+		// The panel's component install names nothing about the machine: one
+		// verified component per profile, whichever tab asked first, so a
+		// session, a module or a path here would be a second way to choose what
+		// runs (ALX-3250). It names only the attempt, because two tabs of one
+		// window share a socket and the progress frames have to be told apart
+		// (ALX-3512).
 		"serverpanel.install": {
-			[]byte(`null`),
-			[]byte(`{}`),
+			[]byte(`{"installId":"018f4c1a-2b3c-7def-8a01-23456789abcd"}`),
+			[]byte(`{"installId":"018f4c1a-2b3c-7def-8a01-23456789abce"}`),
 		},
 	}
 	for method := range registered {

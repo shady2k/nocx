@@ -2156,6 +2156,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.install.action': 'Download and open',
   'serverPanel.install.cancel': 'Cancel',
   'serverPanel.install.installing': 'Installing the Server Panel component…',
+  'serverPanel.install.downloading': 'Downloading… {done} / {total}',
+  'serverPanel.install.verifying': 'Verifying signature and SHA-256…',
   'serverPanel.install.installingNote':
     'The download is verified against the component signature and its SHA-256 before anything runs.',
   'serverPanel.install.retry': 'Retry',

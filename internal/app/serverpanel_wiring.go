@@ -216,9 +216,8 @@ func panelInstall() *serverpanel.ComponentInstall {
 		return nil
 	}
 	return &serverpanel.ComponentInstall{Installer: update.ComponentInstaller{
-		Cache:    cache,
-		BaseURL:  base,
-		Progress: nil,
+		Cache:   cache,
+		BaseURL: base,
 	}}
 }
 

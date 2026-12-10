@@ -126,7 +126,7 @@ func TestInstallAcceptsAComponentSignedWithThePinnedMLDSA65Key(t *testing.T) {
 
 	in := c.installer(t, pub)
 	in.Cache.Keys = keys
-	if _, err := in.Install(ctx); err != nil {
+	if _, err := in.Install(ctx, nil); err != nil {
 		t.Fatalf("install a component with a full-size ML-DSA-65 signature: %v", err)
 	}
 	c.Close()
@@ -141,7 +141,7 @@ func TestInstallActivatesTheSignedComponent(t *testing.T) {
 	c, pub := newChannel(t, data)
 	in := c.installer(t, pub)
 
-	version, err := in.Install(ctx)
+	version, err := in.Install(ctx, nil)
 	if err != nil {
 		t.Fatalf("install: %v", err)
 	}
@@ -175,6 +175,49 @@ func TestInstallActivatesTheSignedComponent(t *testing.T) {
 	}
 }
 
+// The install reports what it is doing, and the report is the ONLY thing a
+// progress bar may be drawn from: the callback arrives before the bytes move
+// (the size is named at zero), once per read while they arrive, and again for
+// the verification read that counts nothing. A callback that was never called
+// would leave the panel with an invented fraction, which is the defect this
+// test exists to keep out.
+func TestInstallReportsItsPhasesToTheRequestThatAsked(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	data := []byte(strings.Repeat("x", 256<<10))
+	c, pub := newChannel(t, data)
+	in := c.installer(t, pub)
+
+	var frames []InstallProgress
+	if _, err := in.Install(ctx, func(p InstallProgress) { frames = append(frames, p) }); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if len(frames) < 2 {
+		t.Fatalf("install reported %d frames, want at least the download and the verification", len(frames))
+	}
+
+	first := frames[0]
+	if first.Phase != PhaseDownloading || first.Done != 0 || first.Total != int64(len(data)) {
+		t.Fatalf("first report is %+v, want downloading 0/%d", first, len(data))
+	}
+	last := frames[len(frames)-1]
+	if last.Phase != PhaseVerifying {
+		t.Fatalf("last report is %+v, want the verification phase", last)
+	}
+	if last.Done != int64(len(data)) || last.Total != int64(len(data)) {
+		t.Fatalf("verification report is %+v, want the whole artifact behind it", last)
+	}
+	previous := int64(-1)
+	for _, f := range frames {
+		if f.Total != int64(len(data)) {
+			t.Fatalf("a report names total %d, want the declared %d", f.Total, len(data))
+		}
+		if f.Phase == PhaseDownloading && f.Done < previous {
+			t.Fatalf("downloading went backwards: %d after %d", f.Done, previous)
+		}
+		previous = f.Done
+	}
+}
+
 func TestInstallRefusesAnInvalidUpdateAndKeepsTheWorkingCopy(t *testing.T) {
 	for _, scenario := range []struct {
 		name, check string
@@ -200,7 +243,7 @@ func TestInstallRefusesAnInvalidUpdateAndKeepsTheWorkingCopy(t *testing.T) {
 			first := []byte("first panel binary")
 			c, pub := newChannel(t, first)
 			in := c.installer(t, pub)
-			version, err := in.Install(ctx)
+			version, err := in.Install(ctx, nil)
 			if err != nil {
 				t.Fatalf("first install: %v", err)
 			}
@@ -213,7 +256,7 @@ func TestInstallRefusesAnInvalidUpdateAndKeepsTheWorkingCopy(t *testing.T) {
 				scenario.change(t, c)
 			}()
 
-			_, err = in.Install(ctx)
+			_, err = in.Install(ctx, nil)
 			var comp *ComponentError
 			if !errors.As(err, &comp) || comp.Check != scenario.check {
 				t.Fatalf("install refused with %v, want a %s refusal", err, scenario.check)
@@ -247,7 +290,7 @@ func TestInstallRefusesAnIncompatibleComponent(t *testing.T) {
 	signChannelBody(t, c)
 
 	in := c.installer(t, pub)
-	_, err := in.Install(ctx)
+	_, err := in.Install(ctx, nil)
 	if err == nil {
 		t.Fatal("install accepted a component speaking another protocol")
 	}
@@ -269,7 +312,7 @@ func TestInstallRefusesBytesThatDoNotMatchTheManifest(t *testing.T) {
 	c.binary = []byte("somebody else's bytes")
 	c.mu.Unlock()
 
-	_, err := in.Install(ctx)
+	_, err := in.Install(ctx, nil)
 	if err == nil {
 		t.Fatal("install accepted bytes the manifest does not describe")
 	}
@@ -288,7 +331,7 @@ func TestInstallWithoutAChannelNamesThatInsteadOfDownloading(t *testing.T) {
 	ctx, _ := logtest.New(t)
 	t.Setenv("NOCX_PANEL_COMPONENT_URL", "")
 	in := ComponentInstaller{BaseURL: "", Cache: ComponentCache{Dir: t.TempDir(), Keys: []ManifestKey{{Algorithm: MLDSA65}}, Protocol: "panel-v1"}}
-	if _, err := in.Install(ctx); !errors.Is(err, ErrNoComponentChannel) {
+	if _, err := in.Install(ctx, nil); !errors.Is(err, ErrNoComponentChannel) {
 		t.Fatalf("install answered %v, want ErrNoComponentChannel", err)
 	}
 }
@@ -300,12 +343,12 @@ func TestInstallCancelledMidDownloadLeavesNoLaunchableCopy(t *testing.T) {
 	c, pub := newChannel(t, data)
 	in := c.installer(t, pub)
 	var once sync.Once
-	in.Progress = func(p InstallProgress) {
+	progress := func(p InstallProgress) {
 		if p.Phase == PhaseDownloading && p.Done > 0 {
 			once.Do(cancel)
 		}
 	}
-	if _, err := in.Install(ctx); err == nil {
+	if _, err := in.Install(ctx, progress); err == nil {
 		t.Fatal("a cancelled install reported success")
 	}
 	if _, err := in.Cache.ResolveCurrent(); !errors.Is(err, ErrNoComponent) {
@@ -328,7 +371,7 @@ func TestInstallRefusesAVersionThatIsNotADirectoryName(t *testing.T) {
 	c.mu.Unlock()
 	signChannelBody(t, c)
 
-	_, err := c.installer(t, pub).Install(ctx)
+	_, err := c.installer(t, pub).Install(ctx, nil)
 	if err == nil {
 		t.Fatal("install accepted a version that is a path")
 	}

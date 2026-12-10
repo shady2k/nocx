@@ -274,11 +274,18 @@ was left alone.
 | 44smc7an | 2026-12-09 | [A Nightly GitHub never started is dispatched by a guard after the delay window](44smc7an-a-missed-nightly-is-dispatched-by-a-guard-after-the-delay-window.md) | Accepted (DevOPS decision, 2026-12-09, `ALX-3401`, `nocx-vh2hr.1.37`; works under ADR-0097 and ADR-cj0nt45h's fresh-dispatch rule; covers the case that record cannot reach — no run at all; supersedes nothing) |
 | 6qyx64et | 2026-12-09 | [A module the local host cannot run is answered, not framed](6qyx64et-a-module-the-local-host-cannot-run-is-answered-not-framed.md) | Accepted (2026-12-09, `ALX-3419`, `nocx-e6kmg.4`; extends ADR-x3ky9s8b; supersedes the half of ADR-5pfm5ste §5 that gives `tool missing` to the applet for every host) |
 | 668rgf1b | 2026-12-10 | [The signed panel pair speaks one closed v4 contract](668rgf1b-the-signed-panel-pair-speaks-one-closed-v4-contract.md) | Accepted (2026-12-10, `ALX-3498`, `nocx-e6kmg.6`; supersedes ADR-x3ky9s8b decision 4 and its pair/manifest consequences) |
-| st1sy0yd | 2026-12-10 | [The component's floor is a version, not the protocol](st1sy0yd-the-components-floor-is-a-version-not-the-protocol.md) | Accepted (2026-12-10, `ALX-3470`; extends ADR-x3ky9s8b and ADR-5pfm5ste; supersedes nothing) |, headed `# ADR-<identifier> — <title>`, and
-name the file after the decision rather than the area. Write prose: what was wrong, what
-is decided, why this rather than the obvious alternative, and what the next person
-inherits. 3. Add the row above in the same commit, in the date slot its `Date:` line belongs in. 4. Commit. `pre-commit` refuses an identifier another record already holds, and names that
-record's file.
+| st1sy0yd | 2026-12-10 | [The component's floor is a version, not the protocol](st1sy0yd-the-components-floor-is-a-version-not-the-protocol.md) | Accepted (2026-12-10, `ALX-3470`; extends ADR-x3ky9s8b and ADR-5pfm5ste; supersedes nothing) |
+
+## Adding one
+
+1. `node .githooks/adr-identifier.mjs` prints an identifier.
+2. Write `docs/decisions/<identifier>-<slug>.md`, headed `# ADR-<identifier> — <title>`, and
+   name the file after the decision rather than the area. Write prose: what was wrong, what
+   is decided, why this rather than the obvious alternative, and what the next person
+   inherits.
+3. Add the row above in the same commit, in the date slot its `Date:` line belongs in.
+4. Commit. `pre-commit` refuses an identifier another record already holds, and names that
+   record's file.
 
 A change to an accepted record is a **new** record that supersedes it, never an edit. The
 new record names what it supersedes in its own status line; the superseded record's row

@@ -2,6 +2,10 @@
   "schema": 1,
   "tests": [
     {
+      "test": "go:TestStage1_EachCatchableSignalRestoresTheExactTerminal",
+      "bead": "nocx-e6kmg.15"
+    },
+    {
       "test": "go:TestZshAgentWrapperCancelsTheLaunchOnCtrlC",
       "bead": "nocx-6o5xe"
     },

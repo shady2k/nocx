@@ -237,7 +237,9 @@ export function SnippetsSection(props: SnippetsSectionProps) {
     if (
       !(await showConfirm(
         t('snippets.delete.confirm', 'Delete "{title}"?', { title: s.title }),
-        confirmLabels(t('ui.confirm.delete', 'Delete'), t('ui.confirm.cancel', 'Cancel')),
+        confirmLabels(t('ui.confirm.delete', 'Delete'), t('ui.confirm.cancel', 'Cancel'), {
+          danger: true,
+        }),
       ))
     )
       return
@@ -378,12 +380,20 @@ export function SnippetsSection(props: SnippetsSectionProps) {
           actions={
             <>
               <IconButton
+                size="sm"
+                title={t('snippets.row.edit.title', 'Edit')}
                 ariaLabel={`${t('snippets.row.edit.ariaHead', 'Edit')} ${s.title}`}
                 onClick={() => openEdit(s)}
               >
                 <PencilIcon />
               </IconButton>
+              {/* Calm at rest, red under the pointer: a column of danger
+                  Buttons was a wall of alarm down a list nobody is deleting
+                  from at a glance (ALX-3571). */}
               <IconButton
+                size="sm"
+                tone="danger"
+                title={t('snippets.row.delete.title', 'Delete')}
                 ariaLabel={`${t('snippets.row.delete.ariaHead', 'Delete')} ${s.title}`}
                 onClick={() => void remove(s)}
               >
@@ -481,7 +491,9 @@ export function SnippetsSection(props: SnippetsSectionProps) {
               {t('snippets.cancel', 'Cancel')}
             </Button>
             <Button variant="primary" onClick={() => void save()}>
-              {editing() ? 'Save snippet' : 'Create snippet'}
+              {editing()
+                ? t('snippets.save.edit', 'Save snippet')
+                : t('snippets.save.create', 'Create snippet')}
             </Button>
           </>
         }

@@ -262,22 +262,6 @@
   letter-spacing: 0.3px;
 }
 
-/* ── Secret field ─────────────────────────────────────────────────── */
-
-.ui-settings-secret {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.ui-settings-secret-status {
-  font-size: var(--font-size-sm);
-  padding: 4px 10px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--color-accent), transparent 90%);
-  color: var(--color-accent);
-}
-
 /* ── Status states (loading, failed, empty, no-match) ──────────────── */
 
 .ui-settings-status {

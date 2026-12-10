@@ -16,9 +16,9 @@ import { For, Show, Switch, Match, createSignal, createEffect, on, onMount } fro
 import { Button } from './ui/button'
 import { IconButton } from './ui/icon-button'
 import { EmptyState } from './ui/empty-state'
-import { CollectionRow, CollectionView } from './ui/collection-view'
-import { Badge } from './ui/badge'
+import { CollectionView } from './ui/collection-view'
 import { Dialog } from './ui/dialog'
+import { RecordRow } from './ui/record-row'
 import { Stack } from './ui/stack'
 import { TextField } from './ui/text-field'
 import { Select } from './ui/select'
@@ -34,7 +34,7 @@ import {
 } from './key-material-input'
 import type { KeyInputMode } from './key-material-input'
 import { showToast } from './ui/toast'
-import { t } from './i18n/locale-model'
+import { t, tPlural } from './i18n/locale-model'
 import type { VaultClient, InventoryEntry, VaultCreateSecretParams } from './vault-client'
 import { storeIsOutOfPlay, type VaultController } from './vault'
 import type { DialogClient } from './dialog-client'
@@ -90,6 +90,17 @@ const KIND_LABELS: Record<string, string> = {
 const STORE_LABELS: Record<string, string> = {
   system: 'System keychain',
   file: 'Encrypted nocx storage',
+}
+
+/** The row's descriptive line: which store holds it, and what uses it. The
+ *  store is a fact about the record rather than a badge of its own (a record
+ *  has ONE kind badge, and that is what the material IS). */
+function rowMeta(entry: InventoryEntry): string {
+  const store = t(`secrets.store.${entry.provider}`, STORE_LABELS[entry.provider] ?? entry.provider)
+  const usage = entry.sudoBinding
+    ? `${entry.sudoBinding.account}@${entry.sudoBinding.host.includes(':') ? `[${entry.sudoBinding.host}]` : entry.sudoBinding.host}:${entry.sudoBinding.port}`
+    : tPlural('secrets.row.connections', entry.usedBy, '{count} connection')
+  return `${store} · ${usage}`
 }
 // The kinds a user can create on this page. The wire vocabulary is closed and
 // wider; this page offers the kinds people can enter here. Private keys are
@@ -675,75 +686,67 @@ export function SecretsSection(props: SecretsSectionProps) {
               </Show>
             }
           >
-            <For each={visibleEntries()}>
-              {(entry) => (
-                <CollectionRow
-                  info={
-                    <div class="sr-row-info">
-                      <span class="sr-row-icon">
-                        <KeyIcon />
-                      </span>
-                      <div class="sr-row-body">
-                        <span class="sr-row-label">{entry.name}</span>
-                        <span class="sr-row-usage">
-                          {entry.sudoBinding
-                            ? `${entry.sudoBinding.account}@${entry.sudoBinding.host.includes(':') ? `[${entry.sudoBinding.host}]` : entry.sudoBinding.host}:${entry.sudoBinding.port}`
-                            : `${entry.usedBy} ${t('secrets.row.connectionWord', 'connection')}${entry.usedBy === 1 ? '' : 's'}`}
-                        </span>
-                      </div>
-                    </div>
-                  }
-                  actions={
-                    <>
-                      {/* What the material IS, before which store holds it:
-                          two rows with the same generated name (a key and its
-                          passphrase) are told apart by this badge (nocx-mg9r).
-                          The icon alone cannot carry that — both are keys. */}
-                      <Badge tone="info">
-                        {entry.kind === 'sudo-password'
-                          ? t('secrets.add.kindSudoPassword', 'Sudo password')
-                          : (KIND_LABELS[entry.kind] ?? entry.kind)}
-                      </Badge>
-                      {/* Which store holds it is a status, and a status is a
-                          Badge — the same vocabulary the diagnostics and the
-                          unreachable marker beside it already use. As bare
-                          text it read as part of the name and ran into the
-                          row's right edge. */}
-                      <Badge tone="neutral">{STORE_LABELS[entry.provider] ?? entry.provider}</Badge>
-                      <Show when={!entry.reachable}>
-                        <Badge tone="danger">
-                          {t('secrets.row.unreachable', 'Store unreachable')}
-                        </Badge>
-                      </Show>
-                      <IconButton
-                        size="md"
-                        ariaLabel={`${t('secrets.replace.ariaHead', 'Replace value of')} ${entry.name}`}
-                        title={t('secrets.replace.title', 'Replace value')}
-                        onClick={() => openReplace(entry)}
-                      >
-                        <ResetIcon />
-                      </IconButton>
-                      <IconButton
-                        size="md"
-                        ariaLabel={`${t('secrets.rename.aria', 'Rename')} ${entry.name}`}
-                        title={t('secrets.rename.title', 'Rename secret')}
-                        onClick={() => openRename(entry)}
-                      >
-                        <PencilIcon />
-                      </IconButton>
-                      <IconButton
-                        size="md"
-                        ariaLabel={`${t('secrets.delete.aria', 'Delete')} ${entry.name}`}
-                        title={t('secrets.delete.title', 'Delete secret')}
-                        onClick={() => openDelete(entry)}
-                      >
-                        <TrashIcon />
-                      </IconButton>
-                    </>
-                  }
-                />
-              )}
-            </For>
+            <div role="list" aria-label={t('secrets.list.aria', 'Vault secrets')}>
+              <Stack divided dense>
+                <For each={visibleEntries()}>
+                  {(entry) => (
+                    <RecordRow
+                      title={entry.name}
+                      kind={{
+                        label:
+                          entry.kind === 'sudo-password'
+                            ? t('secrets.add.kindSudoPassword', 'Sudo password')
+                            : (KIND_LABELS[entry.kind] ?? entry.kind),
+                        tone: 'info',
+                      }}
+                      meta={rowMeta(entry)}
+                      status={
+                        entry.reachable
+                          ? undefined
+                          : {
+                              tone: 'error' as const,
+                              text: t('secrets.row.unreachable', 'Store unreachable'),
+                            }
+                      }
+                      actions={
+                        <>
+                          {/* Compact, and the destructive one is calm at rest:
+                              three md icon buttons and two badges made the
+                              trailing edge louder than the name it belongs
+                              to. The kind badge moved beside the name and the
+                              store into the meta line (nocx-1lxc5). */}
+                          <IconButton
+                            size="sm"
+                            ariaLabel={`${t('secrets.replace.ariaHead', 'Replace value of')} ${entry.name}`}
+                            title={t('secrets.replace.title', 'Replace value')}
+                            onClick={() => openReplace(entry)}
+                          >
+                            <ResetIcon />
+                          </IconButton>
+                          <IconButton
+                            size="sm"
+                            ariaLabel={`${t('secrets.rename.aria', 'Rename')} ${entry.name}`}
+                            title={t('secrets.rename.title', 'Rename secret')}
+                            onClick={() => openRename(entry)}
+                          >
+                            <PencilIcon />
+                          </IconButton>
+                          <IconButton
+                            size="sm"
+                            tone="danger"
+                            ariaLabel={`${t('secrets.delete.aria', 'Delete')} ${entry.name}`}
+                            title={t('secrets.delete.title', 'Delete secret')}
+                            onClick={() => openDelete(entry)}
+                          >
+                            <TrashIcon />
+                          </IconButton>
+                        </>
+                      }
+                    />
+                  )}
+                </For>
+              </Stack>
+            </div>
           </CollectionView>
         </Match>
       </Switch>
@@ -762,6 +765,12 @@ export function SecretsSection(props: SecretsSectionProps) {
           onSubmit={invokeAdd}
           footer={
             <>
+              {/* One order in every dialog of the app: [Cancel] [Primary].
+                  The primary used to come first, which put the dangerous word
+                  on the left edge of every footer in Settings. */}
+              <Button variant="default" onClick={closeAdd} disabled={addBusy()}>
+                {t('secrets.cancel', 'Cancel')}
+              </Button>
               <Button
                 variant="primary"
                 onClick={invokeAdd}
@@ -771,9 +780,6 @@ export function SecretsSection(props: SecretsSectionProps) {
                 }
               >
                 {t('secrets.add.title', 'Add secret')}
-              </Button>
-              <Button variant="default" onClick={closeAdd} disabled={addBusy()}>
-                {t('secrets.cancel', 'Cancel')}
               </Button>
             </>
           }
@@ -910,15 +916,15 @@ export function SecretsSection(props: SecretsSectionProps) {
             onSubmit={() => void submitReplace()}
             footer={
               <>
+                <Button variant="default" onClick={closeReplace} disabled={replaceBusy()}>
+                  {t('secrets.cancel', 'Cancel')}
+                </Button>
                 <Button
                   variant="primary"
                   onClick={() => void submitReplace()}
                   disabled={replaceBusy()}
                 >
                   {t('secrets.replace.title', 'Replace value')}
-                </Button>
-                <Button variant="default" onClick={closeReplace} disabled={replaceBusy()}>
-                  {t('secrets.cancel', 'Cancel')}
                 </Button>
               </>
             }
@@ -978,15 +984,15 @@ export function SecretsSection(props: SecretsSectionProps) {
             onSubmit={() => void submitRename()}
             footer={
               <>
+                <Button variant="default" onClick={closeRename} disabled={renameBusy()}>
+                  {t('secrets.cancel', 'Cancel')}
+                </Button>
                 <Button
                   variant="primary"
                   onClick={() => void submitRename()}
                   disabled={renameBusy()}
                 >
                   {t('secrets.rename.aria', 'Rename')}
-                </Button>
-                <Button variant="default" onClick={closeRename} disabled={renameBusy()}>
-                  {t('secrets.cancel', 'Cancel')}
                 </Button>
               </>
             }
@@ -1022,15 +1028,20 @@ export function SecretsSection(props: SecretsSectionProps) {
             title={t('secrets.delete.compositeTitle', 'Delete "{name}"?', { name: target().name })}
             footer={
               <>
+                {/* A confirmation is the one dialog where the danger is the
+                    primary: [Cancel, focused] then [Delete]. Cancel takes
+                    focus so a stray Enter cannot destroy a value. */}
+                <Button variant="default" onClick={closeDelete} disabled={deleteBusy()} autofocus>
+                  {t('secrets.cancel', 'Cancel')}
+                </Button>
                 <Button
                   variant="danger"
                   disabled={deleteBusy() || deleteNames() === null || deleteNamesError() !== null}
                   onClick={() => void submitDelete()}
                 >
-                  {deleteBusy() ? 'Deleting…' : t('secrets.delete.title', 'Delete secret')}
-                </Button>
-                <Button variant="default" onClick={closeDelete} disabled={deleteBusy()} autofocus>
-                  {t('secrets.cancel', 'Cancel')}
+                  {deleteBusy()
+                    ? t('secrets.deleting', 'Deleting…')
+                    : t('secrets.delete.title', 'Delete secret')}
                 </Button>
               </>
             }

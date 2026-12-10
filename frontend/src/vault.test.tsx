@@ -1587,14 +1587,24 @@ describe('VaultSection', () => {
 
   // ── Diagnostics section ───────────────────────────────────────────
 
+  /** The diagnostics block is the kit's collapsible Section now: closed until
+   *  asked for, so a test opens it the way a person does — the disclosure. */
+  function openDiagnostics(): HTMLElement {
+    const section = document.querySelector<HTMLElement>('#vault-diagnostics')!
+    expect(section).toBeTruthy()
+    const toggle = section.querySelector<HTMLButtonElement>('.ui-section__disclosure')!
+    expect(toggle).toBeTruthy()
+    if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle)
+    return section
+  }
+
   it('diagnostics section contains raw provider info', async () => {
     await renderVaultSection(UNSEALED_STATUS)
-    const details = document.querySelector('details.ui-vault-diagnostics')
-    expect(details).toBeTruthy()
+    const details = openDiagnostics()
     // The details contains the summary text
-    expect(details!.textContent).toContain('Diagnostics')
+    expect(details.textContent).toContain('Diagnostics')
     // Raw state text appears inside details
-    expect(details!.textContent).toContain('unsealed')
+    expect(details.textContent).toContain('unsealed')
   })
 
   // ── State transitions ─────────────────────────────────────────────
@@ -1858,7 +1868,7 @@ describe('VaultSection', () => {
       defaultProvider: 'file',
     }
     await renderVaultSection(status)
-    const details = document.querySelector('details.ui-vault-diagnostics')!
+    const details = openDiagnostics()
 
     const badges = Array.from(details.querySelectorAll('.ui-badge')).map((b) => [
       b.textContent,
@@ -1886,7 +1896,7 @@ describe('VaultSection', () => {
   // is the thing that cannot be true and unspaced at the same time.
   it('spaces the diagnostics rows with the Stack primitive, not by touching', async () => {
     await renderVaultSection(UNSEALED_STATUS)
-    const details = document.querySelector('details.ui-vault-diagnostics')!
+    const details = openDiagnostics()
     const stack = details.querySelector(':scope > .ui-stack')
     expect(stack).not.toBeNull()
     // Every row is a child of it, not a sibling that missed the rhythm.
@@ -1930,8 +1940,8 @@ describe('VaultSection', () => {
 
   it('does not set the diagnostics block below the page type size', async () => {
     await renderVaultSection(UNSEALED_STATUS)
-    const details = document.querySelector('details.ui-vault-diagnostics')!
-    expect((details as HTMLElement).style.fontSize).toBe('')
+    const details = openDiagnostics()
+    expect(details.style.fontSize).toBe('')
   })
 })
 

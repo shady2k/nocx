@@ -446,10 +446,13 @@ export function SettingsComponent(props: SettingsComponentProps) {
   const [overridden, setOverridden] = createSignal<Set<string>>(new Set())
   const [errors, setErrors] = createStore<Record<string, string>>({})
   const [revision, setRevision] = createSignal(0)
-  const [secretStates, setSecretStates] = createStore<Record<string, boolean>>({})
   const [loadState, setLoadState] = createSignal<LoadState>('loading')
   const [searchQuery, setSearchQuery] = createSignal('')
   const [modifiedOnly, setModifiedOnly] = createSignal(false)
+  /** The built-in system prompt is reference material, not a setting: it sits
+   *  below the person's own instructions, closed, so it cannot push their
+   *  field off the first screen (ALX-3571). */
+  const [promptOpen, setPromptOpen] = createSignal(false)
   const [activeComponentPage, setActiveComponentPage] = createSignal<string | null>(null)
   // A counter rather than a flag: the Connections page has to start a blank
   // profile every time the palette asks, including the second time, and a
@@ -567,22 +570,6 @@ export function SettingsComponent(props: SettingsComponentProps) {
         const nextState = applyAcceptedSnapshot(accepted)
         applyMirror(nextState)
         props.observer?.setRevision(nextState.revision)
-      }
-
-      // Parallel secret-existence probes.
-      const secretDecls = decls.filter((d) => d.control === 'secret')
-      if (secretDecls.length > 0) {
-        const results = await Promise.allSettled(
-          secretDecls.map((d) => props.profileClient.secretExists(d.key)),
-        )
-        for (let i = 0; i < secretDecls.length; i++) {
-          const r = results[i]
-          setSecretStates(secretDecls[i].key, r.status === 'fulfilled' ? r.value.exists : false)
-        }
-      } else {
-        for (const k of Object.keys(secretStates)) {
-          setSecretStates(k, false as never)
-        }
       }
 
       setLoadState(decls.length === 0 ? 'empty' : 'ready')
@@ -1260,44 +1247,6 @@ export function SettingsComponent(props: SettingsComponentProps) {
     }
   }
 
-  async function saveSecret(key: string, value: string): Promise<void> {
-    setErrors(key, undefined as never)
-    try {
-      await props.profileClient.secretSet(key, value)
-      setSecretStates(key, true)
-    } catch (err) {
-      const message = (err as Error).message
-      setErrors(key, message)
-      const decl = declarations().find((d) => d.key === key)
-      showToast({
-        level: 'danger',
-        message: t('settings.saveFailed', 'Could not save "{name}": {reason}', {
-          name: decl ? declLabel(decl) : key,
-          reason: settingSaveErrorSentence(message),
-        }),
-      })
-    }
-  }
-
-  async function deleteSecret(key: string): Promise<void> {
-    setErrors(key, undefined as never)
-    try {
-      await props.profileClient.secretDelete(key)
-      setSecretStates(key, false)
-    } catch (err) {
-      const message = (err as Error).message
-      setErrors(key, message)
-      const decl = declarations().find((d) => d.key === key)
-      showToast({
-        level: 'danger',
-        message: t('settings.clearFailed', 'Could not clear "{name}": {reason}', {
-          name: decl ? declLabel(decl) : key,
-          reason: settingSaveErrorSentence(message),
-        }),
-      })
-    }
-  }
-
   function handleSearchInput(value: string): void {
     setSearchQuery(value)
     // A component page owns the whole body, so typing into the search box while
@@ -1833,27 +1782,6 @@ export function SettingsComponent(props: SettingsComponentProps) {
               />
             </Show>
 
-            <Show when={decl.control === 'secret'}>
-              <div class="ui-settings-secret">
-                <span class="ui-settings-secret-status">
-                  {secretStates[decl.key] ? 'Configured' : 'Not configured'}
-                </span>
-                <Button
-                  variant="default"
-                  onClick={() => {
-                    const value = prompt('Enter new value for "' + declLabel(decl) + '":')
-                    if (value === null) return
-                    void saveSecret(decl.key, value)
-                  }}
-                >
-                  {t('settings.secret.replace', 'Replace')}
-                </Button>
-                <Button variant="danger" onClick={() => void deleteSecret(decl.key)}>
-                  {t('settings.secret.clear', 'Clear')}
-                </Button>
-              </div>
-            </Show>
-
             <ProvenanceBadge decl={decl} />
           </div>
         </Field>
@@ -2007,15 +1935,6 @@ export function SettingsComponent(props: SettingsComponentProps) {
                   title={sectionTitle(section)}
                   divided
                 >
-                  {/* The prompt artifact is generated from the Go renderer and
-                      contains placeholders instead of any focused pane facts.
-                      CodeBlock owns the fixed scroll cap, so this long
-                      read-only text cannot push the person's field away. */}
-                  <Show when={section === INSTRUCTIONS_SECTION}>
-                    <CodeBlock ariaLabel={t('settings.prompt.aria', 'nocx system prompt')}>
-                      {systemPromptText}
-                    </CodeBlock>
-                  </Show>
                   {/* The animal itself, above the controls that govern it.
                       It runs the real overlay over a mock scrollback rather
                       than showing a picture: size, colour, gait and the
@@ -2085,11 +2004,32 @@ export function SettingsComponent(props: SettingsComponentProps) {
                       </For>
                     }
                   >
-                    <Section title={t('settings.added.title', 'What the person added')} divided>
-                      <For each={sectionDecls()}>
-                        {(decl) => <SettingRow decl={decl} visible={visibleKeys().has(decl.key)} />}
-                      </For>
-                    </Section>
+                    <>
+                      <Section title={t('settings.added.title', 'Your instructions')} divided>
+                        <For each={sectionDecls()}>
+                          {(decl) => (
+                            <SettingRow decl={decl} visible={visibleKeys().has(decl.key)} />
+                          )}
+                        </For>
+                      </Section>
+                      {/* The prompt artifact is generated from the Go renderer
+                          and contains placeholders instead of any focused pane
+                          facts. It is REFERENCE, and it used to sit above the
+                          person's own field as a page-sized read-only block —
+                          moving the thing they came to edit below the first
+                          screen. Closed, under their instructions. */}
+                      <Section
+                        id="settings-system-prompt"
+                        title={t('settings.prompt.title', 'Built-in system prompt')}
+                        collapsible
+                        open={promptOpen()}
+                        onToggle={() => setPromptOpen(!promptOpen())}
+                      >
+                        <CodeBlock ariaLabel={t('settings.prompt.aria', 'nocx system prompt')}>
+                          {systemPromptText}
+                        </CodeBlock>
+                      </Section>
+                    </>
                   </Show>
                 </PageSection>
               )

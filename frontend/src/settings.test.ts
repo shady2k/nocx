@@ -1925,7 +1925,7 @@ describe("the person's own instructions to the assistant", () => {
     })
     // No Save button beside it: the row's only controls are the field and
     // the reset affordance every settings row carries.
-    const row = document.getElementById('st-setting-assistant.personalInstructions')!
+    const row = target.querySelector<HTMLElement>('#st-setting-assistant\\.personalInstructions')!
     expect(row.querySelectorAll('button').length).toBeLessThanOrEqual(1)
   })
 
@@ -1967,13 +1967,27 @@ describe("the person's own instructions to the assistant", () => {
     expect(target.querySelector('.ui-settings-error')).toBeNull()
     expect(save).toHaveBeenCalled()
   })
-  it('shows the full static nocx prompt above personal instructions with pane placeholders', async () => {
+  it("keeps the built-in prompt out of the way, below the person's own instructions", async () => {
     const area = await openInstructions()
-    const prompt = target.querySelector<HTMLElement>('.ui-code-block')
+    const row = target.querySelector<HTMLElement>('#st-setting-assistant\\.personalInstructions')
     const heading = Array.from(target.querySelectorAll('h2')).find(
-      (element) => element.textContent === 'What the person added',
+      (element) => element.textContent === 'Your instructions',
     )
-    const row = document.getElementById('st-setting-assistant.personalInstructions')
+    expect(heading).toBeTruthy()
+    expect(row).toBeTruthy()
+    // Closed by default, and BELOW the field a person came to edit: the
+    // prompt is reference material, and it used to sit on top of the page at
+    // page size, pushing that field below the first screen (ALX-3571).
+    const promptSection = target.querySelector<HTMLElement>('#settings-system-prompt')!
+    expect(promptSection).toBeTruthy()
+    expect(
+      promptSection.querySelector('.ui-section__disclosure')?.getAttribute('aria-expanded'),
+    ).toBe('false')
+    expect(
+      row!.compareDocumentPosition(promptSection) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    fireEvent.click(promptSection.querySelector('.ui-section__disclosure') as HTMLElement)
+    const prompt = target.querySelector<HTMLElement>('.ui-code-block')
     expect(prompt).toBeTruthy()
     expect(prompt!.getAttribute('aria-label')).toBe('nocx system prompt')
     expect(prompt!.getAttribute('tabindex')).toBe('0')
@@ -2011,26 +2025,30 @@ describe("the person's own instructions to the assistant", () => {
     expect(row).toBeTruthy()
     expect(heading).toBeTruthy()
     expect(row!.textContent).toContain('Your instructions to the assistant')
-    expect(prompt!.compareDocumentPosition(row!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // THE FIELD COMES FIRST: the prompt follows the person's row and its
+    // heading, rather than leading the page and pushing both below the fold.
+    expect(row!.compareDocumentPosition(prompt!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(
-      prompt!.compareDocumentPosition(heading!) & Node.DOCUMENT_POSITION_FOLLOWING,
+      heading!.compareDocumentPosition(prompt!) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
-    expect(heading!.compareDocumentPosition(row!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(prompt!.compareDocumentPosition(area) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(row!.compareDocumentPosition(area) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it('keeps the long prompt in the kit scroll container so the personal field remains reachable', async () => {
+  it('keeps the long prompt in the kit scroll container once its section is opened', async () => {
     await openInstructions()
+    const section = target.querySelector<HTMLElement>('#settings-system-prompt')!
+    fireEvent.click(section.querySelector('.ui-section__disclosure') as HTMLElement)
     const wrap = target.querySelector<HTMLElement>('.ui-code-block-wrap')
     const prompt = target.querySelector<HTMLElement>('.ui-code-block')
-    const row = document.getElementById('st-setting-assistant.personalInstructions')
+    const row = target.querySelector<HTMLElement>('#st-setting-assistant\\.personalInstructions')
 
     expect(wrap).toBeTruthy()
     expect(prompt).toBeTruthy()
     expect(prompt!.parentElement).toBe(wrap)
     expect(prompt!.getAttribute('tabindex')).toBe('0')
     expect(row).toBeTruthy()
-    expect(prompt!.compareDocumentPosition(row!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // The prompt follows the field now, never leads it.
+    expect(row!.compareDocumentPosition(prompt!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     const codeBlockCss = readFileSync(
       resolve(import.meta.dirname ?? '.', 'styles/components/code-block.css'),
       'utf8',

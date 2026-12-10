@@ -124,7 +124,7 @@ describe('SecretsSection', () => {
     expect(container.querySelector('.ui-empty-state__action')?.textContent).toBe('Unlock vault')
 
     // No rows
-    expect(container.querySelector('.sr-row-label')).toBeNull()
+    expect(container.querySelector('.ui-record-row__title')).toBeNull()
     // No usage count anywhere
     expect(container.textContent).not.toMatch(/\d+\s*connections?/)
     // "Sealed: a locked state and one action. Nothing else." — the surface spec
@@ -151,7 +151,7 @@ describe('SecretsSection', () => {
     expect(emptyTitle).toBeTruthy()
 
     // No rows
-    expect(container.querySelector('.sr-row-label')).toBeNull()
+    expect(container.querySelector('.ui-record-row__title')).toBeNull()
   })
 
   it('shows rows for each entry with label, store, and usage count', async () => {
@@ -162,7 +162,7 @@ describe('SecretsSection', () => {
     const { container } = await mount(client)
 
     await vi.waitFor(() => {
-      expect(container.querySelector('.sr-row-label')).toBeTruthy()
+      expect(container.querySelector('.ui-record-row__title')).toBeTruthy()
     })
 
     // A row is the kit's CollectionRow — no longer a ghost Button, and no
@@ -170,21 +170,20 @@ describe('SecretsSection', () => {
     const rows = Array.from(container.querySelectorAll('.ui-collection-row'))
     expect(rows.length).toBe(2)
 
-    const row1Kind = rows[0].querySelector('.ui-badge')
+    const row1Kind = rows[0].querySelector('.ui-record-row__heading .ui-badge')
     expect(row1Kind?.textContent).toBe('Password')
 
-    const row1Store = rows[0].querySelectorAll('.ui-badge')[1]
-    expect(row1Store?.textContent).toBe('System keychain')
-
-    const row1Usage = rows[0].querySelector('.sr-row-usage')
-    expect(row1Usage?.textContent).toBe('12 connections')
+    // The store is a fact about the record, so it lives in the meta line
+    // beside what uses the secret — one kind badge, and this is not one.
+    const row1Meta = rows[0].querySelector('.ui-record-row__meta-text')
+    expect(row1Meta?.textContent).toBe('System keychain · 12 connections')
 
     // Row 2: usage 0
-    const row2Labels = rows[1].querySelectorAll('.sr-row-label')
+    const row2Labels = rows[1].querySelectorAll('.ui-record-row__title')
     expect(row2Labels[0].textContent).toBe('SSH password for shady@vm-dsm01:22')
 
-    const row2Usage = rows[1].querySelector('.sr-row-usage')
-    expect(row2Usage?.textContent).toBe('0 connections')
+    const row2Meta = rows[1].querySelector('.ui-record-row__meta-text')
+    expect(row2Meta?.textContent).toBe('System keychain · 0 connections')
   })
 
   it('shows "store unreachable" when entry is not reachable', async () => {
@@ -198,15 +197,17 @@ describe('SecretsSection', () => {
 
     const { container } = await mount(client)
 
-    // A status is a Badge, not a bespoke red span the surface drew itself.
+    // A state is the row's status, in the kit's dot-and-text grammar — the
+    // one slot that carries a record's state, never a badge beside the kind.
     await vi.waitFor(() => {
-      expect(container.querySelector('.ui-badge')).toBeTruthy()
+      expect(container.querySelector('.ui-record-row__status')).toBeTruthy()
     })
-
-    const badge = Array.from(container.querySelectorAll('.ui-badge')).find(
-      (b) => b.getAttribute('data-tone') === 'danger',
+    // The dot's text and its accessible name are the same words twice in the
+    // DOM (StatusDot renders one hidden span for assistive tech), so the
+    // assertion is on the words rather than on an exact string.
+    expect(container.querySelector('.ui-record-row__status')?.textContent).toContain(
+      'Store unreachable',
     )
-    expect(badge?.textContent).toBe('Store unreachable')
   })
 
   it('no secret value appears in rendered output and no copy/reveal controls exist', async () => {
@@ -217,7 +218,7 @@ describe('SecretsSection', () => {
     const { container } = await mount(client)
 
     await vi.waitFor(() => {
-      expect(container.querySelector('.sr-row-label')).toBeTruthy()
+      expect(container.querySelector('.ui-record-row__title')).toBeTruthy()
     })
 
     // No copy or reveal buttons
@@ -229,7 +230,7 @@ describe('SecretsSection', () => {
     expect(container.querySelector('input[type="password"]')).toBeNull()
 
     // The label is NOT a secret value — it's metadata
-    const rowLabels = container.querySelectorAll('.sr-row-label')
+    const rowLabels = container.querySelectorAll('.ui-record-row__title')
     expect(rowLabels.length).toBeGreaterThanOrEqual(1)
     // Label is the derived description, NOT the secret
     expect(rowLabels[0].textContent).not.toMatch(/^\*{6,}$/)
@@ -299,7 +300,7 @@ describe('SecretsSection', () => {
     )
   })
 
-  it('states which store holds a secret as a badge, not as bare text', async () => {
+  it("states which store holds a secret in the row's meta line", async () => {
     const { client, inventory } = mockClient()
     client.status = vi.fn().mockResolvedValue(UNSEALED_STATUS)
     inventory.mockResolvedValue({ entries: [MOCK_ENTRY_1] })
@@ -308,9 +309,9 @@ describe('SecretsSection', () => {
     await vi.waitFor(() => {
       expect(container.querySelector('.ui-collection-row')).toBeTruthy()
     })
-    const badges = Array.from(container.querySelectorAll('.ui-badge')).map((b) => b.textContent)
-    expect(badges).toContain('System keychain')
-    expect(container.querySelector('.sr-row-store')).toBeNull()
+    expect(container.querySelector('.ui-record-row__meta-text')?.textContent).toContain(
+      'System keychain',
+    )
   })
 
   it('keeps the never-shown-back promise where a new user reads it', async () => {
@@ -403,7 +404,7 @@ describe('SecretsSection', () => {
     const { container } = await mount(client)
 
     await vi.waitFor(() => {
-      expect(container.querySelector('.sr-row-label')?.textContent).toBe('prod password')
+      expect(container.querySelector('.ui-record-row__title')?.textContent).toBe('prod password')
     })
   })
 
@@ -419,7 +420,7 @@ describe('SecretsSection', () => {
     const { container } = await mount(client)
 
     await vi.waitFor(() => {
-      expect(container.querySelector('.sr-row-label')).toBeTruthy()
+      expect(container.querySelector('.ui-record-row__title')).toBeTruthy()
     })
 
     const addButton = Array.from(container.querySelectorAll('button')).find((b) =>
@@ -468,7 +469,7 @@ describe('SecretsSection', () => {
       return Promise.resolve({ name: 'maintenance' })
     })
     const { container } = await mount(client)
-    await vi.waitFor(() => expect(container.querySelector('.sr-row-label')).toBeTruthy())
+    await vi.waitFor(() => expect(container.querySelector('.ui-record-row__title')).toBeTruthy())
     Array.from(container.querySelectorAll('button'))
       .find((button) => button.textContent?.includes('Add a secret'))!
       .click()
@@ -515,7 +516,7 @@ describe('SecretsSection', () => {
     const { container } = await mount(client)
 
     await vi.waitFor(() => {
-      expect(container.querySelector('.sr-row-label')).toBeTruthy()
+      expect(container.querySelector('.ui-record-row__title')).toBeTruthy()
     })
 
     const renameButton = container.querySelector('[aria-label^="Rename"]') as HTMLButtonElement
@@ -555,10 +556,10 @@ describe('SecretsSection', () => {
     const { container } = await mount(client)
 
     await vi.waitFor(() => {
-      expect(container.querySelector('.sr-row-label')?.textContent).toBe('prod password')
+      expect(container.querySelector('.ui-record-row__title')?.textContent).toBe('prod password')
     })
-    const usage = container.querySelector('.sr-row-usage')
-    expect(usage?.textContent).toBe('0 connections')
+    const usage = container.querySelector('.ui-record-row__meta-text')
+    expect(usage?.textContent).toBe('System keychain · 0 connections')
   })
 })
 
@@ -583,7 +584,7 @@ it('adds a private key from pasted material', async () => {
   const { container } = await mount(client, pc)
 
   await vi.waitFor(() => {
-    expect(container.querySelector('.sr-row-label')).toBeTruthy()
+    expect(container.querySelector('.ui-record-row__title')).toBeTruthy()
   })
 
   const addButton = Array.from(container.querySelectorAll('button')).find((b) =>
@@ -668,7 +669,7 @@ it('adds a private key from a path the backend dereferences', async () => {
 
   const { container } = await mount(client)
   await vi.waitFor(() => {
-    expect(container.querySelector('.sr-row-label')).toBeTruthy()
+    expect(container.querySelector('.ui-record-row__title')).toBeTruthy()
   })
 
   const addButton = Array.from(container.querySelectorAll('button')).find((b) =>
@@ -718,7 +719,7 @@ it('replaces a secret value by its row handle, never showing the old value', asy
 
   const { container } = await mount(client)
   await vi.waitFor(() => {
-    expect(container.querySelector('.sr-row-label')).toBeTruthy()
+    expect(container.querySelector('.ui-record-row__title')).toBeTruthy()
   })
 
   const replaceButton = container.querySelector(
@@ -767,11 +768,36 @@ it('offers rename and replace independently on every row', async () => {
 
   const { container } = await mount(client)
   await vi.waitFor(() => {
-    expect(container.querySelector('.sr-row-label')).toBeTruthy()
+    expect(container.querySelector('.ui-record-row__title')).toBeTruthy()
   })
 
   expect(container.querySelector('[aria-label^="Rename"]')).toBeTruthy()
   expect(container.querySelector('[aria-label^="Replace value of"]')).toBeTruthy()
+})
+
+// A list is scanned, not acted on: a column of danger Buttons is a wall of
+// alarm down a page nobody is deleting from at a glance. The destructive
+// control is the kit's calm-at-rest icon, red only under the pointer.
+it('keeps the row actions compact and the delete calm at rest', async () => {
+  const { client, inventory } = mockClient()
+  client.status = vi.fn().mockResolvedValue(UNSEALED_STATUS)
+  inventory.mockResolvedValue({ entries: [MOCK_ENTRY_1, MOCK_ENTRY_2] })
+
+  const { container } = await mount(client)
+  await vi.waitFor(() => {
+    expect(container.querySelectorAll('.ui-collection-row').length).toBe(2)
+  })
+
+  const rows = Array.from(container.querySelectorAll('.ui-collection-row'))
+  for (const row of rows) {
+    // No danger Button anywhere in a list row.
+    expect(row.querySelectorAll('.ui-button[data-variant="danger"]').length).toBe(0)
+    const actions = row.querySelectorAll('.ui-icon-button')
+    expect(actions.length).toBe(3)
+    for (const action of actions) expect(action.getAttribute('data-size')).toBe('sm')
+    const remove = row.querySelector('[aria-label^="Delete "]')!
+    expect(remove.getAttribute('data-tone')).toBe('danger')
+  }
 })
 
 // Replacing a private-key secret uses the same three-way input the add
@@ -786,7 +812,7 @@ it('replaces a private key secret via the three-way input', async () => {
 
   const { container } = await mount(client)
   await vi.waitFor(() => {
-    expect(container.querySelector('.sr-row-label')).toBeTruthy()
+    expect(container.querySelector('.ui-record-row__title')).toBeTruthy()
   })
 
   const replaceButton = container.querySelector(
@@ -833,21 +859,21 @@ it('states each row kind in readable text beside the storage badge', async () =>
   const { container } = await mount(client)
 
   await vi.waitFor(() => {
-    expect(container.querySelector('.sr-row-label')).toBeTruthy()
+    expect(container.querySelector('.ui-record-row__title')).toBeTruthy()
   })
 
   const rows = Array.from(container.querySelectorAll('.ui-collection-row'))
   expect(rows.length).toBe(2)
 
-  // Same name, same store — the kind badge is what tells them apart.
-  const badges = rows.map((r) =>
-    Array.from(r.querySelectorAll('.ui-badge')).map((b) => b.textContent),
-  )
-  expect(badges[0][0]).toBe('Private key')
-  expect(badges[1][0]).toBe('Key passphrase')
-  expect(badges[0][1]).toBe('System keychain')
-  expect(badges[1][1]).toBe('System keychain')
-  expect(badges[0][0]).not.toBe(badges[1][0])
+  // Same name, same store — the kind badge beside the name is what tells
+  // them apart.
+  const kinds = rows.map((r) => r.querySelector('.ui-record-row__heading .ui-badge')?.textContent)
+  expect(kinds[0]).toBe('Private key')
+  expect(kinds[1]).toBe('Key passphrase')
+  expect(kinds[0]).not.toBe(kinds[1])
+  for (const r of rows) {
+    expect(r.querySelector('.ui-record-row__meta-text')?.textContent).toContain('System keychain')
+  }
 })
 
 // A secret's NAME is not a template (nocx-dej6.3.8's review). The dialog's
@@ -863,7 +889,7 @@ it('names the secret exactly, whatever characters its name carries', async () =>
 
   const { container } = await mount(client)
   await vi.waitFor(() => {
-    expect(container.querySelector('.sr-row-label')).toBeTruthy()
+    expect(container.querySelector('.ui-record-row__title')).toBeTruthy()
   })
   const del = container.querySelector('button[aria-label^="Delete "]') as HTMLButtonElement
   del.click()
@@ -887,7 +913,7 @@ it('deletes a secret nothing uses with a plain confirmation', async () => {
   const { container } = await mount(client)
 
   await vi.waitFor(() => {
-    expect(container.querySelector('.sr-row-label')).toBeTruthy()
+    expect(container.querySelector('.ui-record-row__title')).toBeTruthy()
   })
 
   const del = container.querySelector('button[aria-label^="Delete "]') as HTMLButtonElement
@@ -917,7 +943,7 @@ it('deletes a secret nothing uses with a plain confirmation', async () => {
   // The row is gone from the list after the delete, without a manual refresh:
   // the component reloads the inventory itself.
   await vi.waitFor(() => {
-    expect(container.querySelector('.sr-row-label')).toBeNull()
+    expect(container.querySelector('.ui-record-row__title')).toBeNull()
   })
 })
 
@@ -994,7 +1020,7 @@ it('names the connections a delete would break before offering the danger button
   const { container } = await mount(client, pc)
 
   await vi.waitFor(() => {
-    expect(container.querySelector('.sr-row-label')).toBeTruthy()
+    expect(container.querySelector('.ui-record-row__title')).toBeTruthy()
   })
 
   const del = container.querySelector('button[aria-label^="Delete "]') as HTMLButtonElement
@@ -1017,7 +1043,7 @@ it('names the connections a delete would break before offering the danger button
     expect(deleteSecret).toHaveBeenCalledWith({ id: MOCK_ENTRY_1.id })
   })
   await vi.waitFor(() => {
-    expect(container.querySelector('.sr-row-label')).toBeNull()
+    expect(container.querySelector('.ui-record-row__title')).toBeNull()
   })
 })
 
@@ -1042,7 +1068,7 @@ it('keeps the delete button disabled until the breaking connections are named', 
   const { container } = await mount(client, pc)
 
   await vi.waitFor(() => {
-    expect(container.querySelector('.sr-row-label')).toBeTruthy()
+    expect(container.querySelector('.ui-record-row__title')).toBeTruthy()
   })
 
   const del = container.querySelector('button[aria-label^="Delete "]') as HTMLButtonElement
@@ -1078,7 +1104,7 @@ it('refuses to delete when the breaking connections cannot be named', async () =
   const { container } = await mount(client, pc)
 
   await vi.waitFor(() => {
-    expect(container.querySelector('.sr-row-label')).toBeTruthy()
+    expect(container.querySelector('.ui-record-row__title')).toBeTruthy()
   })
 
   const del = container.querySelector('button[aria-label^="Delete "]') as HTMLButtonElement

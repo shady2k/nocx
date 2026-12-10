@@ -15,7 +15,7 @@
 
 import { Show, createResource } from 'solid-js'
 
-import { PageSection, StatusCard } from './ui'
+import { StatusCard } from './ui'
 import type { AppAbout } from './generated/app.about'
 import { t } from './i18n/locale-model'
 
@@ -32,18 +32,20 @@ export function UpdatesSection(props: UpdatesSectionProps) {
     props.load ? props.load().then((a) => a.platform) : undefined,
   )
 
+  // NO PageSection of its own: the page's `Updates` section is rendered by
+  // the settings surface above this component (it OWNS `update.channel`), so
+  // a second heading here read as two sections with almost the same name
+  // (ALX-3571). The card is the content of the section that already exists.
   return (
     <Show when={platform()?.startsWith('linux')}>
-      <PageSection title={t('updates.section.linuxInstall.title', 'Installing updates on Linux')}>
-        <StatusCard
-          tone="warning"
-          title={t('updates.section.linux.title', 'Linux updates')}
-          description={t(
-            'updates.section.linux.desc',
-            'AppImage installs can update themselves in nocx. deb and rpm installs update through their package manager; that is a different install from the AppImage.',
-          )}
-        />
-      </PageSection>
+      <StatusCard
+        tone="warning"
+        title={t('updates.section.linux.title', 'Linux updates')}
+        description={t(
+          'updates.section.linux.desc',
+          'AppImage installs can update themselves in nocx. deb and rpm installs update through their package manager; that is a different install from the AppImage.',
+        )}
+      />
     </Show>
   )
 }

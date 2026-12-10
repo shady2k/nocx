@@ -66,9 +66,14 @@ func (quietPortTools) Run(_ context.Context, c portsprobe.Command) (*portsprobe.
 // one defect these two tests exist to catch.
 func standUpHelper(t *testing.T, seam sshSeam) *client.Client {
 	t.Helper()
+	return standUpHelperWithSystemd(t, seam, quietPortTools{})
+}
+
+func standUpHelperWithSystemd(t *testing.T, seam sshSeam, runner portsprobe.Runner) *client.Client {
+	t.Helper()
 	helperEnd, coordEnd := net.Pipe()
 	h := host.New(helperEnd, helperEnd, helperHash, "instance-1", discardLog())
-	registerHelperServices(h, stubService{"git-stub"}, stubService{"session-stub"}, stubService{"fs-stub"}, portshostsvc.New(quietPortTools{}), systemd.New(quietPortTools{}), seam)
+	registerHelperServices(h, stubService{"git-stub"}, stubService{"session-stub"}, stubService{"fs-stub"}, portshostsvc.New(quietPortTools{}), systemd.New(runner), seam)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

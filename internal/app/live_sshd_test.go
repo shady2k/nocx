@@ -119,8 +119,9 @@ type liveSshd struct {
 type liveSshdOption func(*liveSshdConfig)
 
 type liveSshdConfig struct {
-	extraConfig string
-	record      bool
+	extraConfig              string
+	record                   bool
+	additionalAuthorizedKeys []gossh.PublicKey
 	// clientKeyFile makes the fixture's own dial use an inline key FILE rather
 	// than an in-memory signer. The two authenticate with the SAME key and
 	// differ only in how the credential is named — which is what a profile
@@ -292,7 +293,11 @@ func startLiveSshd(t *testing.T, allowForward bool, opts ...liveSshdOption) *liv
 	}
 
 	authKeys := filepath.Join(dir, "authorized_keys")
-	if err := os.WriteFile(authKeys, gossh.MarshalAuthorizedKey(clientSigner.PublicKey()), 0o600); err != nil {
+	authorized := gossh.MarshalAuthorizedKey(clientSigner.PublicKey())
+	for _, key := range fxCfg.additionalAuthorizedKeys {
+		authorized = append(authorized, gossh.MarshalAuthorizedKey(key)...)
+	}
+	if err := os.WriteFile(authKeys, authorized, 0o600); err != nil {
 		t.Fatalf("write authorized_keys: %v", err)
 	}
 

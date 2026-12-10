@@ -51,6 +51,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -59,6 +60,7 @@ import (
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/hostconn"
+	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/ssh"
 	gossh "golang.org/x/crypto/ssh"
 )
@@ -787,40 +789,23 @@ func (s *Service) routeOf(ctx context.Context, conn *host.Host, d proto.SSHDesti
 // requester instead (OpPasswordPrompt, round 3) — one relay per subject, not
 // two relays for one.
 func (s *Service) clientConfig(ctx context.Context, conn *host.Host, ep dialEndpoint, acceptOnTrust bool) (*gossh.ClientConfig, error) {
-	auth, err := s.authMethods(ctx, conn, ep)
-	if err != nil {
-		return nil, err
-	}
-	return &gossh.ClientConfig{
+	cfg := &gossh.ClientConfig{
 		User:            ep.User,
-		Auth:            auth,
 		HostKeyCallback: s.hostKeyCallback(ctx, conn, acceptOnTrust, ep.storageAddr()),
 		Timeout:         ProbeTimeout,
-	}, nil
+	}
+	if err := s.configureAuth(ctx, conn, ep, cfg); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
-// authMethods builds the method(s) this dial will send.
-//
-// Every arm but one answers with exactly one method — a STORED secret is
-// never repeated under a second name (clientConfig's own comment). The one
-// exception is SSHAuthInteractive: nothing is stored to spray, so it offers
-// BOTH `password` and `keyboard-interactive`, whichever the server actually
-// speaks, and each is the SAME live person answering the SAME question
-// through the SAME relay (askInteractive) — a password challenge is that
-// relay asked with one synthetic, non-echoed "Password:" question rather
-// than the server's own list, because a plain gossh.PasswordCallback carries
-// no question for a person to be asked and this rung has no stored secret to
-// hand it silently.
-//
-// The password and key arms are LAZY on purpose. A password is asked for at
-// the moment the server challenges for it rather than when the probe is
-// built, so it lives in this process for the duration of a callback and not
-// for the duration of a dial — the same discipline the coordinator's own
-// chain keeps, one hop out.
-func (s *Service) authMethods(ctx context.Context, conn *host.Host, ep dialEndpoint) ([]gossh.AuthMethod, error) {
+// configureAuth builds the authentication policy for one handshake.
+// Credentials are resolved lazily at the server's challenge.
+func (s *Service) configureAuth(ctx context.Context, conn *host.Host, ep dialEndpoint, cfg *gossh.ClientConfig) error {
 	switch ep.Identity.Auth {
 	case proto.SSHAuthPassword:
-		return []gossh.AuthMethod{gossh.PasswordCallback(func() (string, error) {
+		cfg.Auth = []gossh.AuthMethod{gossh.PasswordCallback(func() (string, error) {
 			var out proto.SecretResult
 			err := conn.Ask(ctx, proto.ServiceSSH, proto.OpSecret, proto.SecretParams{
 				Credential: ep.Identity.CredentialOf(),
@@ -830,20 +815,15 @@ func (s *Service) authMethods(ctx context.Context, conn *host.Host, ep dialEndpo
 				return "", askRefusal(err)
 			}
 			return string(out.Secret), nil
-		})}, nil
+		})}
+		return nil
 
 	case proto.SSHAuthInteractive:
-		return s.interactiveMethods(ctx, conn, ep), nil
+		cfg.Auth = s.interactiveMethods(ctx, conn, ep)
+		return nil
 
 	case proto.SSHAuthKey:
-		// ONE method, every key in the queue: `gossh.PublicKeys` sends a
-		// `publickey` QUERY per signer and the server answers each in turn, so a
-		// host that accepts only the third key a person's agent holds is
-		// authenticated by the same handshake that offers the other two. The
-		// private halves stay where they are — each signer is a reference to
-		// the coordinator (reverseSigner), and what crosses per challenge is a
-		// signature.
-		signers := make([]gossh.Signer, 0, len(ep.Identity.Keys))
+		signers := make([]*reverseSigner, 0, len(ep.Identity.Keys))
 		for i, offer := range ep.Identity.Keys {
 			pub, err := gossh.ParsePublicKey(offer.PublicKey)
 			if err != nil {
@@ -851,7 +831,7 @@ func (s *Service) authMethods(ctx context.Context, conn *host.Host, ep dialEndpo
 				// entry before anything is dialed; kept because the alternative
 				// is a nil signer inside the method, which the handshake would
 				// answer for with a panic rather than a refusal.
-				return nil, fmt.Errorf("%w: key %d: public key: %w", errBadProbeParams, i, err)
+				return fmt.Errorf("%w: key %d: public key: %w", errBadProbeParams, i, err)
 			}
 			// EVERY IDENTITY IS NAMED AS IT IS OFFERED, by FINGERPRINT and
 			// never by material (nocx-1ebrs.18). The line exists because "the
@@ -871,22 +851,46 @@ func (s *Service) authMethods(ctx context.Context, conn *host.Host, ep dialEndpo
 				ctx: ctx, conn: conn, cred: offer.Credential, pub: pub, log: s.log,
 			})
 		}
-		// The rung that FOLLOWS the keys (nocx-1ebrs.44): a destination in
-		// auto mode whose discovered keys the server rejects still ends at
-		// the prompt, the way ssh itself does. The methods are the SAME
-		// interactive pair, so the one-method-per-stored-secret rule is
-		// untouched — nothing stored is repeated, and what follows the keys
-		// is a person answering through the coordinator's one ask.
-		methods := []gossh.AuthMethod{gossh.PublicKeys(signers...)}
 		if ep.Identity.PromptAfterKeys {
-			methods = append(methods, s.interactiveMethods(ctx, conn, ep)...)
+			cfg.Auth = s.interactiveMethods(ctx, conn, ep)
 		}
-		return methods, nil
+		cfg.AuthCallback = keyAuthCallback(signers, ep.Identity.PromptAfterKeys)
+		return nil
 	}
-	// validateIdentity has already refused every other value; this arm exists
-	// so a kind added to the wire without a method here is a refusal and not a
-	// nil method the handshake would send.
-	return nil, fmt.Errorf("%w: auth %q is not one this helper knows", errBadProbeParams, ep.Identity.Auth)
+	return fmt.Errorf("%w: auth %q is not one this helper knows", errBadProbeParams, ep.Identity.Auth)
+}
+
+// keyAuthCallback gives each signer its own publickey attempt on the same
+// connection. PublicKeys aborts the method on a signing error, and the static
+// method list cannot retry a name it already tried.
+func keyAuthCallback(signers []*reverseSigner, promptAfterKeys bool) gossh.ClientAuthCallback {
+	return func(auth *gossh.ClientAuthContext) (gossh.AuthMethod, error) {
+		const method = "publickey"
+		next := 0
+		for _, completed := range [][]string{auth.TriedMethods, auth.PartialSuccessMethods} {
+			for _, name := range completed {
+				if name == method {
+					next++
+				}
+			}
+		}
+		if next < len(signers) && slices.Contains(auth.AllowedMethods, method) {
+			return gossh.PublicKeys(signers[next]), nil
+		}
+		if promptAfterKeys && (slices.Contains(auth.AllowedMethods, "password") ||
+			slices.Contains(auth.AllowedMethods, "keyboard-interactive")) {
+			return nil, nil
+		}
+		// A later key rejected on its query can erase x/crypto's last signing
+		// error. Keep an actionable passphrase refusal when keys are exhausted
+		// and the server offers no configured password method.
+		for _, signer := range signers[:next] {
+			if signer.needsPassphrase != nil {
+				return nil, signer.needsPassphrase
+			}
+		}
+		return nil, nil
+	}
 }
 
 // interactiveMethods is the prompt rung, spelled once: the method pair a
@@ -1005,6 +1009,9 @@ type reverseSigner struct {
 	// (nocx-1ebrs.18). Nil is allowed and means the line is skipped, which is
 	// how a test's signer needs nothing wired.
 	log *slog.Logger
+
+	// Set only when a server accepted this public key and signing needs a passphrase.
+	needsPassphrase *proto.Refusal
 }
 
 // AND IT IS AN AlgorithmSigner, which is the whole of nocx-1ebrs.17's fix.
@@ -1080,6 +1087,12 @@ func (s *reverseSigner) sign(data []byte, algorithm string) (*gossh.Signature, e
 		Algorithm:  algorithm,
 	}, &out)
 	if err != nil {
+		var refusal *proto.Refusal
+		if errors.As(err, &refusal) && refusal.Code == proto.ErrCodeNeedsInteractive {
+			s.needsPassphrase = refusal
+		}
+		log.From(s.ctx).Info("ssh: offered identity could not sign",
+			"fingerprint", gossh.FingerprintSHA256(s.pub), "error", err)
 		return nil, askRefusal(err)
 	}
 	var sig gossh.Signature

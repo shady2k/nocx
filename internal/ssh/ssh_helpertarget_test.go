@@ -738,12 +738,9 @@ func TestResolveTargetDiscoversTheDefaultKeysInTheResolversOrder(t *testing.T) {
 	})
 }
 
-// TestResolveTargetFallsThroughALockedDefaultKey is the paired case for the one
-// above, and it is where a locked key belongs: ssh offers the next key and does
-// NOT stop to ask for a passphrase a profile never named. So a default key that
-// is encrypted resolves PAST it — the connection carries a requester and is
-// still never asked anything.
-func TestResolveTargetFallsThroughALockedDefaultKey(t *testing.T) {
+// A locked identity keeps its place in the queue when its public key
+// is available. Resolution never asks for a passphrase.
+func TestResolveTargetOffersALockedIdentityWithoutPromptingDuringDiscovery(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 
 	locked := lockedIdentityFile(t, "id_rsa")
@@ -756,47 +753,31 @@ func TestResolveTargetFallsThroughALockedDefaultKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveTarget with a locked first key: %v", err)
 	}
-	assertOffered(t, "the destination behind a locked key", target, []string{
+	assertOffered(t, "a destination with a locked identity", target, []string{
+		fileOffer(locked.path, locked.public),
 		fileOffer(openPath, openSigner.PublicKey()),
 	})
 	if asker.asks != 0 {
-		t.Fatalf("a locked default key raised %d prompt(s); a profile that never named a passphrase must not ask for one", asker.asks)
+		t.Fatalf("discovery raised %d prompt(s), want none before a server accepts the key", asker.asks)
 	}
 }
 
-// TestResolveTargetRefusesALockedKeyWhenItIsTheOnlyOne takes the same rule to its
-// end: a home whose only default key is encrypted, with no agent to sign for it,
-// has NOTHING to offer — and the locked key itself asks nobody anything.
-//
-// A probe therefore declines by NAME, and a connection that can ask a person
-// reaches the ladder's ordinary prompt rung instead: what it may then ask is the
-// SERVER's question, not a passphrase this process invented for a key the profile
-// never named. Asking for that passphrase would be a credential nobody described,
-// and it is the state a person is in after `ssh-add -D` on an encrypted key.
-func TestResolveTargetRefusesALockedKeyWhenItIsTheOnlyOne(t *testing.T) {
+func TestResolveTargetOffersASoleLockedIdentityInAProbe(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 
 	locked := lockedIdentityFile(t, "id_ed25519")
 	rc := resolvingHostFor(t, "prod.example.com", locked.path)
 
-	_, err := rc.ResolveTarget(context.Background(), "prod.example.com",
-		WithUser("deploy"), WithoutPasswordPrompt())
-	var noMethod *ErrNoAuthMethod
-	if !errors.As(err, &noMethod) {
-		t.Fatalf("a probe whose only key is locked = %v (%T), want *ErrNoAuthMethod", err, err)
-	}
-
-	asker := &countingAsker{}
 	target, err := rc.ResolveTarget(context.Background(), "prod.example.com",
-		WithUser("deploy"), WithPasswordRequester(asker))
+		WithUser("deploy"), WithoutPasswordPrompt())
 	if err != nil {
-		t.Fatalf("ResolveTarget with a locked key and a person available: %v", err)
+		t.Fatalf("ResolveTarget for a probe with a locked key: %v", err)
 	}
-	if target.Auth != DialAuthInteractive {
-		t.Fatalf("auth = %q, want %q", target.Auth, DialAuthInteractive)
-	}
-	if asker.asks != 0 {
-		t.Fatalf("the locked key raised %d ask(s) during resolution; a passphrase no profile named is not asked for", asker.asks)
+	assertOffered(t, "a probe with a locked identity", target, []string{
+		fileOffer(locked.path, locked.public),
+	})
+	if target.Auth != DialAuthKey || target.PromptAfterKeys {
+		t.Fatalf("auth = %q, promptAfterKeys = %v, want the key without a prompt", target.Auth, target.PromptAfterKeys)
 	}
 }
 
@@ -1161,7 +1142,11 @@ func TestWireDestinationCarriesTheRungBesideItsKeys(t *testing.T) {
 
 	// And the interactive kind, resolved where nothing else exists, carries
 	// no flag — the schema forbids it there, and so does the conversion.
+	t.Setenv("SSH_AUTH_SOCK", "")
 	locked := lockedIdentityFile(t, "id_ed25519")
+	if removeErr := os.Remove(locked.path + ".pub"); removeErr != nil {
+		t.Fatal(removeErr)
+	}
 	rc2 := resolvingHostFor(t, "prod.example.com", locked.path)
 	target2, err := rc2.ResolveTarget(context.Background(), "prod.example.com",
 		WithUser("deploy"), WithPasswordRequester(asker))
@@ -1169,7 +1154,7 @@ func TestWireDestinationCarriesTheRungBesideItsKeys(t *testing.T) {
 		t.Fatalf("ResolveTarget (locked key): %v", err)
 	}
 	if target2.Auth != DialAuthInteractive {
-		t.Fatalf("auth = %q, want %q: a locked key falls through and the rung stands alone", target2.Auth, DialAuthInteractive)
+		t.Fatalf("auth = %q, want %q: discovery has no public half to offer", target2.Auth, DialAuthInteractive)
 	}
 	d2 := WireDestination(target2)
 	if d2.Identity.PromptAfterKeys {

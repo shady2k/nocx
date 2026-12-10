@@ -76,7 +76,11 @@ import { mountWindowGeometry } from './window-geometry'
 import type { ApprovalFacts } from './client-host'
 import { mountSudoPasswordRequests } from './sudo-password-card'
 import { mountRunCommandHandler } from './run-command'
-import { bootstrapTheme, reconcileThemeFromGo } from './renderers/theme-bootstrap'
+import {
+  bootstrapTheme,
+  currentColorScheme,
+  reconcileThemeFromGo,
+} from './renderers/theme-bootstrap'
 import { bootstrapLocale, reconcileLocaleFromGo } from './i18n/bootstrap'
 import { bootstrapPlatform, currentPlatform } from './platform'
 import {
@@ -1944,6 +1948,14 @@ function main(): void {
           dispatcher.call<ServerpanelBootstrap>('serverpanel.bootstrap', {
             sessionId: target.sessionId,
             module: moduleId,
+            // THEME IS A LAUNCH PARAMETER (ALX-3496). The launcher hands it to
+            // the child before the first frame, so the panel's document paints
+            // in nocx's scheme rather than flashing its own default. Read at
+            // call time, not captured: a reload after a theme switch must
+            // launch into the theme the window is in now. The scheme, not the
+            // id — the panel's document knows two colours, and this module is
+            // where a theme's row says which one it is.
+            theme: currentColorScheme(),
           }),
         // The install rides the tab's own context: cancelling it (or closing
         // the tab) aborts the download, and the answer arrives in the panel

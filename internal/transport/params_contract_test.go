@@ -149,6 +149,8 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		// same opaque one ports.* accepts.
 		"serverpanel.bootstrap": {
 			[]byte(`{"sessionId":"s-1","module":"services"}`),
+			[]byte(`{"sessionId":"s-1","module":"services","theme":"dark"}`),
+			[]byte(`{"sessionId":"s-1","module":"services","theme":"light"}`),
 			[]byte(`{"sessionId":"0123456789abcdef0123456789abcdef","module":"services"}`),
 		},
 		"serverpanel.close": {
@@ -987,6 +989,16 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 			"tabs.setPanel": {
 				[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c004","collapsed":true}`),
 				[]byte(`{"id":"0198f2b0-0000-7000-8000-00000000c004","view":"ports"}`),
+			},
+			// A panel's scheme is `dark` or `light` and nothing else: a theme
+			// id is the renderer's own catalogue, and the frame has no third
+			// colour to paint it in. Null, an empty string and a number are the
+			// shapes a lenient decoder would read as "no scheme".
+			"serverpanel.bootstrap": {
+				[]byte(`{"sessionId":"s-1","module":"services","theme":"solarized-light"}`),
+				[]byte(`{"sessionId":"s-1","module":"services","theme":""}`),
+				[]byte(`{"sessionId":"s-1","module":"services","theme":null}`),
+				[]byte(`{"sessionId":"s-1","module":"services","theme":1}`),
 			},
 			"sessions.live": {
 				[]byte(`{"retryHelperUpdatePaneId":"my-pane","acknowledgeHelperUpdateSessionId":"0123456789abcdef0123456789abcdef"}`),

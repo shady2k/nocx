@@ -18,6 +18,11 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 64
+    },
+    "theme": {
+      "description": "The colour scheme the window has applied, `dark` or `light`. It is the SCHEME, not a theme id: nocx's catalogue has thirteen themes and the panel's document has two, so the window that owns the catalogue resolves one to the other and the launcher carries only the answer. Optional, and absent is a real answer — a window that sends nothing gets a panel in the document's own default scheme, which is what every frame did before this field existed.",
+      "type": "string",
+      "enum": ["dark", "light"]
     }
   }
 }

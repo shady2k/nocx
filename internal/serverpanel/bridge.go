@@ -12,8 +12,12 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/shady2k/nocx/internal/log"
 )
 
 // The wire's own spellings, from davish's docs/panel-bridge.schema.json.
@@ -287,16 +291,101 @@ func execSpawner(ctx context.Context, argv []string, env []string) (Process, err
 	}
 	// The child's stderr is the launcher's log, not the frame's output: the one
 	// line this side reads is stdout and only stdout.
-	cmd.Stderr = nil
+	//
+	// AND IT IS READ, not dropped (ALX-3419). It used to be `nil`, which sends a
+	// child's stderr to /dev/null: the one process whose own account of a panel
+	// that would not draw could be read wrote to nowhere, and a live report of a
+	// blank Services tab came with an empty log to explain it.
+	output := &componentOutput{ctx: ctx}
+	cmd.Stderr = output
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	return &execProcess{cmd: cmd, stdout: stdout}, nil
+	return &execProcess{cmd: cmd, stdout: stdout, stderr: output}, nil
+}
+
+// Where a child's own diagnostics go: this process's log, one record per line.
+//
+// THE BOUNDS ARE THE POINT. The child is a separately built component, not our
+// code: a loop that writes a line per millisecond would otherwise fill the log
+// file until its ceiling evicted the history somebody is reading. Each line is
+// cut at 4 KiB and the frame forwards 200 of them; past that the component is
+// still running and still writing, and one line says so.
+const (
+	componentLineCap  = 4 << 10
+	componentLinesCap = 200
+)
+
+type componentOutput struct {
+	ctx context.Context
+
+	mu         sync.Mutex
+	pending    []byte
+	lines      int
+	suppressed bool
+}
+
+func (o *componentOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.pending = append(o.pending, p...)
+	for {
+		idx := bytes.IndexByte(o.pending, '\n')
+		if idx < 0 {
+			break
+		}
+		line := o.pending[:idx]
+		o.pending = o.pending[idx+1:]
+		o.record(string(line))
+	}
+	// A child that writes a very long line with no newline must not grow this
+	// buffer without bound either.
+	if len(o.pending) > componentLineCap {
+		o.record(string(o.pending[:componentLineCap]))
+		o.pending = o.pending[:0]
+	}
+	return len(p), nil
+}
+
+// Close flushes a last line that arrived without its newline.
+func (o *componentOutput) Close() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if len(o.pending) > 0 {
+		o.record(string(o.pending))
+		o.pending = o.pending[:0]
+	}
+	return nil
+}
+
+func (o *componentOutput) record(line string) {
+	line = strings.TrimRight(line, "\r")
+	if line == "" {
+		return
+	}
+	if o.suppressed {
+		return
+	}
+	if o.lines >= componentLinesCap {
+		o.suppressed = true
+		log.From(o.ctx).Info("server panel: the component is still talking and its further output is not logged",
+			"lines", o.lines)
+		return
+	}
+	o.lines++
+	if len(line) > componentLineCap {
+		line = line[:componentLineCap]
+	}
+	log.From(o.ctx).Info("server panel: component output", "line", line)
 }
 
 type execProcess struct {
 	cmd    *exec.Cmd
 	stdout io.ReadCloser
+	// stderr is the forwarding writer installed on the child, flushed once the
+	// child is gone: `os/exec` copies into an io.Writer and never closes it, so
+	// a last line printed without its newline would otherwise be lost at exit.
+	stderr *componentOutput
 }
 
 func (p *execProcess) Stdout() io.ReadCloser { return p.stdout }
@@ -312,4 +401,10 @@ func (p *execProcess) Kill() error {
 	return nil
 }
 
-func (p *execProcess) Wait() error { return p.cmd.Wait() }
+func (p *execProcess) Wait() error {
+	err := p.cmd.Wait()
+	if p.stderr != nil {
+		_ = p.stderr.Close()
+	}
+	return err
+}

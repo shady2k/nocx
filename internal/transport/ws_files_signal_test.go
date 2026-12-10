@@ -528,10 +528,9 @@ func TestFilesWatch_HiddenReleaseRetriesAfterDomainRecovers(t *testing.T) {
 	var provider *watchingProvider
 	e := newFilesTestEnv(t, WithFilesystemProviderFactory(watchingFactory(&provider)), func(s *WSServer) {
 		s.log = log.NewSlogAdapter(logger)
-	})
-	e.ws.filesDomains = domains.New(domains.Options{
+	}, WithFilesDomains(domains.New(domains.Options{
 		PerDomain: 2, PersonReserve: 1, AbandonedPerDomain: 1, AbandonedGlobal: 4, HealthyReserve: 1,
-	})
+	})))
 	dir := filesDir(t)
 	sid := e.openSession(t, 1)
 	bid := e.openBinding(t, sid, dir, 2)

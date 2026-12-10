@@ -19,6 +19,8 @@ export interface IconButtonElementOptions {
   square?: boolean
   /** See icon-button.tsx — the accent-filled submit register. */
   appearance?: 'default' | 'primary' | 'submit'
+  /** See icon-button.tsx — the danger hover of a Stop. */
+  tone?: 'danger'
   railIndicator?: boolean
   disabled?: boolean
   title?: string
@@ -32,6 +34,7 @@ export function createIconButton(opts: IconButtonElementOptions): HTMLButtonElem
   const btn = document.createElement('button')
   btn.className = 'ui-icon-button'
   btn.dataset.size = opts.size ?? 'md'
+  if (opts.tone !== undefined) btn.dataset.tone = opts.tone
   if (opts.selected === true) btn.setAttribute('aria-selected', 'true')
   if (opts.square === true) btn.dataset.square = 'true'
   if (opts.appearance && opts.appearance !== 'default') btn.dataset.appearance = opts.appearance

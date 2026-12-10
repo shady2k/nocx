@@ -355,8 +355,12 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'Это подключение перестало принимать ввод — нажатия клавиш отбрасываются.',
   'terminal.assistant.nativeInput':
     'Включён собственный ввод — включите редактор команд, чтобы спросить ассистента.',
-  'terminal.assistant.runningBlocked':
-    'Команда выполняется. Можно спросить о ней ассистента, но новую команду поверх неё запустить нельзя.',
+  'terminal.assistant.hiddenChat': 'Чат · {count}',
+  'terminal.assistant.hiddenChatFact': 'Чат',
+  'terminal.assistant.hiddenChatThinkingSuffix': 'думает',
+  'terminal.assistant.hiddenChatTitle': 'Открыть чат ассистента по этой команде (Cmd/Ctrl+Enter)',
+  'terminal.assistant.hiddenChatErrorSuffix': 'ошибка',
+  'terminal.assistant.hiddenChatErrorTitle': 'Ошибка ассистента — открыть чат (Cmd/Ctrl+Enter)',
   'terminal.secrets.savedPartial':
     '{name} сохранён, но перезапись истории ещё не выполнена — повторите, чтобы завершить.',
   'terminal.secrets.storedName': 'Секрет {name} сохранён в хранилище.',
@@ -473,9 +477,11 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'endpoint.noServer.remedy': 'Повторите попытку, когда бэкенд будет доступен.',
   'editor.runCommand.aria': 'Выполнить команду',
   'editor.sendQuestion.aria': 'Спросить',
+  'editor.stopAnswer.aria': 'Остановить',
   'editor.hint.run': 'выполнить',
   'editor.hint.ask': 'спросить',
   'editor.hint.newline': 'новая строка',
+  'editor.hint.hide': 'скрыть',
   'editor.switch.shell': 'Выполнить',
   'editor.switch.agent': 'Спросить',
   'markAffordance.forQuestion.aria': '{label} для вопроса',
@@ -2470,8 +2476,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'rail.dialog.allHidden': 'Сейчас на панели ничего нет. Верните элемент, чтобы он появился снова.',
   'rail.itemKind.panel': 'Боковая панель',
   'rail.itemKind.module': 'Вкладка',
-  'rail.server.connecting.toast':
-    'Соединение ещё не сообщило хост — панель откроется для него, как только сообщит.',
+  'rail.server.connecting.toast': 'Откройте панель ещё раз, когда терминал будет готов.',
+  'rail.server.offline.toast': 'Связь с nocx потеряна. Откройте панель после восстановления связи.',
   'rail.server.saveFailed':
     'Не удалось сохранить раскладку панели — после перезапуска она не восстановится',
   'serverPanel.terminal': 'К терминалу',
@@ -2491,7 +2497,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.incompatibleHint': '{module}: нужна сборка davish, совместимая с этой версией nocx.',
   'serverPanel.toolMissing': '{module}: этот хост не читается',
   'serverPanel.toolMissingHint':
-    'На этом хосте нет менеджера служб, который читает панель, поэтому пока нечего показать.',
+    'На этом хосте нет менеджера служб, который читает панель, поэтому показать нечего.',
   'serverPanel.openFailed': 'Не удалось открыть панель',
   'serverPanel.closeFailed': 'Не удалось подтвердить закрытие кадра панели',
   'serverPanel.retryClose': 'Повторить закрытие',
@@ -2930,6 +2936,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'footprint.nothingInstalled': 'На {where} ничего не установлено',
   'footprint.removed': 'Вспомогательный файл удалён с {where}',
   'frame.frozen.aria': 'Замороженный кадр терминала',
+  'frame.frozen.dot': 'Замороженный вид',
   'frame.frozen.text': 'Экран заморожен на время вашего вопроса',
   'frame.frozen.title': 'Терминал продолжает работать; это закреплённый снимок его экрана.',
   'git.notRepo.desc.path': '{cwd} находится не внутри git-репозитория.',

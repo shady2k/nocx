@@ -446,7 +446,7 @@ export class ServerPanelContent extends SolidPaneContent {
               }),
               description: t(
                 'serverPanel.toolMissingHint',
-                'This host has no service manager the panel can read, so there is nothing to show yet.',
+                'This host has no service manager the panel can read, so there is nothing to show.',
               ),
             }
           default:

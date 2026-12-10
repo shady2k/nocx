@@ -39,7 +39,7 @@ import { ModelPicker, type ModelPickerOptions } from './model-picker'
 import { cwdLabel } from './cwd-label'
 import { createButton } from './ui/button-element'
 import { createIconButton } from './ui/icon-button-element'
-import { ArrowRightIcon, ChevronDownIcon, iconElement } from './ui/icons'
+import { ArrowRightIcon, ChevronDownIcon, SquareIcon, iconElement } from './ui/icons'
 import { createComposerFrame, type ComposerFrameHandle } from './ui/composer-frame'
 import { markShellCommand } from './ui/shell-command'
 import {
@@ -88,6 +88,13 @@ const MAX_ROWS = 30
 
 export interface EditorActions {
   submit: (doc: string, plan?: SubmitPlan) => void
+  /** Stop the turn the assistant is writing, if one is. The composer's send
+   *  control becomes Stop while a turn runs over an empty draft (ALX-3359),
+   *  and this is the same one owner Escape and the block header's `□` reach.
+   *  Absent in a bare-bones embedding, and then the control stays a send
+   *  control — a button that advertised a stop nothing could perform would be
+   *  worse than no button. */
+  stopAnswer?: () => void
   /** Enter on an empty (or whitespace-only) draft. It is not a command — no
    *  block, no attempt, no ledger record — but it IS a keystroke a shell
    *  answers with a fresh prompt, so the newline still has to reach the pty.
@@ -212,6 +219,15 @@ export class CommandEditor {
    *  (`Run command` / `Send question`), refreshed from setTargetExtensions,
    *  the same seam the host already calls on every switch. */
   private submitButton: HTMLButtonElement
+  /** Whether a turn is being answered right now. Written by the ONE host
+   *  writer that already paints the target chips (`renderTargetChips`), so
+   *  the composer and the answer block read one fact, not two. */
+  private _answerRunning = false
+  /** Which surface currently places the composer card (ui/composer-frame.ts):
+   *  the pane's own `inline` card, or the drawer's docked `summon` band. The
+   *  hints follow it — in the drawer the chord HIDES the drawer rather than
+   *  flipping the target. */
+  private _composerSurface: 'inline' | 'summon' = 'inline'
   /** Disposes the reactive scope that repaints the composer's words when the
    *  language changes (see the constructor). */
   private disposeLabels: (() => void) | undefined
@@ -347,7 +363,7 @@ export class CommandEditor {
   private readonly onViewUpdate = EditorView.updateListener.of((update) => {
     if (!update.docChanged) return
     const text = update.state.doc.toString()
-    this.updateSubmitEnabled(text)
+    this.repaintSubmit()
     if (!this._programmatic) {
       try {
         this.actions.onInputChange?.(text)
@@ -471,6 +487,9 @@ export class CommandEditor {
       newline: t('editor.hint.newline', 'newline'),
     })
     this.root.appendChild(this.frame.root)
+    // The card names the surface placing it from its first paint, so the
+    // caller never has to guess whether an absent attribute means `inline`.
+    this.frame.setSurface('inline')
 
     // Focus dims the context (spec §5.3). focusin/focusout on the root rather
     // than CM6's focus tracking: a click on a control keeps the composer
@@ -606,10 +625,10 @@ export class CommandEditor {
       ariaLabel: t('editor.runCommand.aria', 'Run command'),
       icon: () => iconElement(ArrowRightIcon),
       size: 'sm',
-      onClick: () => this.submit(),
+      onClick: () => this.activateSubmit(),
     })
     this.frame.submit.appendChild(this.submitButton)
-    this.updateSubmitEnabled('')
+    this.repaintSubmit()
     // Establish the correct initial label from `actions` directly, rather
     // than leaving the button's construction-time default ('Run command')
     // to stand until the host's first setTargetExtensions() call. Every
@@ -637,16 +656,83 @@ export class CommandEditor {
     this.root.addEventListener('keydown', this.onKeydown, true)
   }
 
-  /** Enabled only on a non-empty draft — a disabled empty pointer button
-   *  changes nothing about the existing keyboard behaviour for an empty
-   *  Enter (submit() below still runs its own empty-doc branch regardless
-   *  of this button's state; `disabled` governs pointer activation only).
-   *  The outlined submit control keeps its shape in both states; disabled
-   *  opacity communicates that an empty draft cannot be clicked. */
-  private updateSubmitEnabled(text: string): void {
-    const hasDraft = text.trim() !== ''
-    this.submitButton.disabled = !hasDraft
+  /** What a click on the send control does, decided at the click from the two
+   *  facts that define it: a turn being answered, and an empty draft. */
+  private activateSubmit(): void {
+    if (this.stoppingTurn()) {
+      this.actions.stopAnswer?.()
+      return
+    }
+    this.submit()
+  }
+
+  /** True while the control IS the Stop: a turn is being answered and there
+   *  is no draft to send. With text in the box the person is saying something
+   *  to the running turn, and the control stays the send it always was —
+   *  steering is the same Enter, not a second button. */
+  private stoppingTurn(): boolean {
+    return (
+      this._answerRunning &&
+      this.actions.stopAnswer !== undefined &&
+      this.view.state.doc.toString().trim() === ''
+    )
+  }
+
+  /** The submit control's ONE painter — appearance, enabled state, name and
+   *  icon, all from the same two facts.
+   *
+   *  Enabled only on a non-empty draft, EXCEPT while it is the turn's Stop: a
+   *  disabled empty pointer button otherwise changes nothing about the
+   *  existing keyboard behaviour for an empty Enter (submit() below still runs
+   *  its own empty-doc branch regardless of this button's state; `disabled`
+   *  governs pointer activation only). The outlined submit register is kept in
+   *  every state — the button does not change its clothes, only what it says
+   *  and what it does (the kit's variance, placed not repainted). */
+  private repaintSubmit(): void {
+    const hasDraft = this.view.state.doc.toString().trim() !== ''
     this.submitButton.dataset.appearance = 'submit'
+    if (this.stoppingTurn()) {
+      this.submitButton.disabled = false
+      this.submitButton.dataset.submit = 'stop'
+      const label = t('editor.stopAnswer.aria', 'Stop')
+      this.submitButton.setAttribute('aria-label', label)
+      this.submitButton.title = label
+      this.submitButton.replaceChildren(iconElement(SquareIcon))
+      return
+    }
+    delete this.submitButton.dataset.submit
+    this.submitButton.disabled = !hasDraft
+    // The active target's own word, resolved HERE rather than kept in a field
+    // (the catalogue's timing rule: a t() at build time keeps the language the
+    // window started in, and this control is repainted for years afterwards).
+    const toShell = this.actions.handoffToShell?.() ?? true
+    const label = toShell
+      ? t('editor.runCommand.aria', 'Run command')
+      : t('editor.sendQuestion.aria', 'Send question')
+    this.submitButton.setAttribute('aria-label', label)
+    this.submitButton.title = label
+    this.submitButton.replaceChildren(iconElement(ArrowRightIcon))
+  }
+
+  /** Whether a turn is being answered in this pane — the host's word, from
+   *  the one writer that already knows (`renderTargetChips`). Idempotent, so
+   *  a repaint for an unchanged state costs nothing. */
+  setAnswerRunning(running: boolean): void {
+    if (this._answerRunning === running) return
+    this._answerRunning = running
+    this.repaintSubmit()
+  }
+
+  /** Put the composer card on the surface placing it and restate the hints
+   *  that surface makes true (ALX-3374 / nocx-ti30g). In the drawer
+   *  (`summon`) Enter asks, the chord hides the drawer, and Shift+Enter is a
+   *  newline — the target flip is impossible there, so the old `run` hint
+   *  named an action the surface could not perform. */
+  setComposerSurface(surface: 'inline' | 'summon'): void {
+    if (this._composerSurface === surface) return
+    this._composerSurface = surface
+    this.frame.setSurface(surface)
+    this.updateSubmitLabel()
   }
 
   /** The submit control's accessible name follows the active target (spec
@@ -655,12 +741,20 @@ export class CommandEditor {
    *  the host already calls on every switch (setTargetExtensions below),
    *  so no second "which target is active" channel is introduced. */
   private updateSubmitLabel(): void {
+    // The drawer's hints are its own: Enter asks, the chord puts the drawer
+    // away, and there is no target to flip while it is up.
+    if (this._composerSurface === 'summon') {
+      this.repaintSubmit()
+      this.frame.setSubmitHint(t('editor.hint.ask', 'ask'))
+      const mod = currentPlatform() === 'darwin' ? '⌘' : 'Ctrl'
+      this.frame.setSwitchHint([mod, '↵'], t('editor.hint.hide', 'hide'))
+      return
+    }
     const toShell = this.actions.handoffToShell?.() ?? true
-    const label = toShell
-      ? t('editor.runCommand.aria', 'Run command')
-      : t('editor.sendQuestion.aria', 'Send question')
-    this.submitButton.setAttribute('aria-label', label)
-    this.submitButton.title = label
+    // The name and the icon belong to the ONE painter, which knows whether
+    // the control is currently a Stop; this method owns only the hints and
+    // that one repaint.
+    this.repaintSubmit()
     this.frame.setSubmitHint(toShell ? t('editor.hint.run', 'run') : t('editor.hint.ask', 'ask'))
     // The ⌘/Ctrl+Enter chord flips where Enter goes (ADR-0004 §3); the hint
     // names what it does from here. The mark follows the host the person is

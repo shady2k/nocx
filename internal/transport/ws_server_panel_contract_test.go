@@ -12,9 +12,11 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/serverpanel"
@@ -332,5 +334,50 @@ func newServerPanelWSServer(t *testing.T) (*WSServer, func()) {
 func (s *recordingPanelSource) CloseFrame(_ uint64, url string) {
 	if s.closed != nil {
 		s.closed <- url
+	}
+}
+
+// OPENING SERVICES LEAVES A LINE IN nocx.log (ALX-3419), whichever way the
+// answer goes. The owner opened two panel tabs on a Mac, the frame drew nothing,
+// and `grep panel nocx.log` found no records at all: every control handler here
+// is silent on success, the only method-naming line is the dispatch record at
+// DEBUG, and the shipped build logs at info. The failure itself is inside a
+// cross-origin frame nocx cannot read, so this line is the whole account.
+//
+// Both ends are asserted, because a line only on the success path would leave
+// the interesting case — a tab that framed nothing — exactly as blind as before.
+func TestServerpanelBootstrap_LeavesAnInfoLineForBothAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		source *recordingPanelSource
+		want   string
+	}{
+		{name: "a frame was handed out", source: &recordingPanelSource{}, want: "server panel: frame handed out"},
+		{name: "nothing was framed", source: &recordingPanelSource{reason: serverpanel.ReasonDavishIncompatible}, want: "server panel: nothing to frame"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, logger := logtest.New(t)
+			ws := NewWSServer(logger, newRegWithStub(logger), WithServerPanelSource(tc.source))
+			if err := ws.Start(ctx); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			defer func() { _ = ws.Stop(context.Background()) }()
+
+			conn := connectWS(t, ws)
+			sessionID := openPortsPane(t, conn, "0190d3a0-1c2b-7def-8abc-0123456789ab")
+			reply := snippetCall(t, conn, "serverpanel.bootstrap", map[string]any{"sessionId": sessionID, "module": "services"}, 2)
+			if reply.Error != nil {
+				t.Fatalf("serverpanel.bootstrap: %+v", reply.Error)
+			}
+
+			// An INFO line, not a debug one: the shipped build's default level is
+			// info (`internal/log/build_release.go`), and a line nobody ships is
+			// the defect this test was written for.
+			if !logtest.WaitFor(ctx, 5*time.Second, func(r logtest.Record) bool {
+				return r.Message == tc.want && r.Level == slog.LevelInfo
+			}) {
+				t.Fatalf("no info line %q in the log", tc.want)
+			}
+		})
 	}
 }

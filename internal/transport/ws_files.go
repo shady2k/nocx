@@ -2674,16 +2674,10 @@ func (s *WSServer) filesDomainDo(
 	path string,
 	fn func(context.Context) error,
 ) error {
-	key := domains.Key{Kind: "binding", ID: "unknown"}
-	if namer != nil {
-		if d := namer.DomainKey(path); d.ID != "" {
-			key = domains.Key{Kind: d.Kind, ID: d.ID}
-		}
-	}
 	turn, cancelTurn := filesTurnContext(ctx)
 	defer cancelTurn()
 	return s.filesDomains.Do(domains.Request{
-		Key:    key,
+		Key:    filesDomainKey(namer, path),
 		Origin: filesOrigin(ctx),
 		Turn:   turn,
 		// The work's own bound is derived when the permit is taken, not here:
@@ -2695,6 +2689,15 @@ func (s *WSServer) filesDomainDo(
 		},
 		Run: fn,
 	})
+}
+
+func filesDomainKey(namer filesDomainNamer, path string) domains.Key {
+	if namer != nil {
+		if d := namer.DomainKey(path); d.ID != "" {
+			return domains.Key{Kind: d.Kind, ID: d.ID}
+		}
+	}
+	return domains.Key{Kind: "binding", ID: "unknown"}
 }
 
 // filesBoundMillis is the declared bound an expiry should report: the turn

@@ -756,3 +756,84 @@ func TestAFrameReportsWhyItsComponentWasRefused(t *testing.T) {
 		t.Fatalf("UnavailableReason answered %q", reason)
 	}
 }
+
+// A MODULE WHOSE PROGRAM THE HOST DOES NOT HAVE IS ANSWERED, NOT FRAMED
+// (ALX-3419). The local Mac is the machine that bought this: the child started,
+// the frame loaded, and the only thing a person got was one barely readable
+// line inside davish's own page — because there is no `systemctl` on macOS and
+// nobody had asked before starting it.
+//
+// `hasTool` is the local bridge's half of the same fact: the local machine IS
+// this process's machine, so its PATH decides.
+type hasToolBridge struct {
+	fakeBridge
+	present bool
+	asked   []string
+}
+
+func (b *hasToolBridge) HasTool(_ context.Context, name string) bool {
+	b.asked = append(b.asked, name)
+	return b.present
+}
+
+func TestAModuleTheLocalHostCannotRunIsAnsweredInsteadOfFramed(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	bridge := &hasToolBridge{present: false}
+	src := launcher(t, sp, bridge)
+
+	url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
+	if err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if url != "" || reason != serverpanel.ReasonToolMissing {
+		t.Fatalf("bootstrap answered (%q, %q); want no url and %q", url, reason, serverpanel.ReasonToolMissing)
+	}
+	// The question is about the module's own program, and the answer is worth
+	// nothing if a child was started and framed anyway.
+	if len(bridge.asked) != 1 || bridge.asked[0] != "systemctl" {
+		t.Fatalf("asked %v; want just the module's own program", bridge.asked)
+	}
+	if len(sp.argv) != 0 {
+		t.Fatalf("children started = %d, want none: the frame cannot work", len(sp.argv))
+	}
+}
+
+// The paired half, and the one a machine with systemd must keep: the same
+// launcher frames the same module when the program IS there. A test that only
+// proved the refusal would go on passing if the gate answered `tool missing`
+// everywhere — which is every host this product is used on.
+func TestAModuleTheLocalHostCanRunIsFramed(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	bridge := &hasToolBridge{present: true}
+	src := launcher(t, sp, bridge)
+
+	url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
+	if err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if url == "" || reason != "" {
+		t.Fatalf("bootstrap answered (%q, %q); want a framed module", url, reason)
+	}
+	if len(sp.argv) != 1 {
+		t.Fatalf("children started = %d, want 1", len(sp.argv))
+	}
+}
+
+// A bridge that cannot answer for its host is NOT asked, and the lack of an
+// answer is never read as absence: a far host's OS is unknown to nocx, and
+// refusing a module on a host that has the program would be the gate inventing
+// a fact. The applet answers for that host.
+func TestABridgeThatCannotAnswerForItsHostNeverRefusesAModule(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	src := launcher(t, sp, &fakeBridge{})
+
+	if _, reason, err := bootstrap(t, src, "session-1", "services", "conn-1"); err != nil || reason != "" {
+		t.Fatalf("bootstrap = (%q, %v); want a framed module", reason, err)
+	}
+	if len(sp.argv) != 1 {
+		t.Fatalf("children started = %d, want 1", len(sp.argv))
+	}
+}

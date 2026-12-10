@@ -79,6 +79,8 @@ const MARKER = `NOCX-RUNNING-${nonce}`
 /** The OSC 9 body the job writes AFTER the marker — the ordering signal that
  *  says the marker is on the grid. Never a delay. */
 const SIGNAL = `running-ready-${nonce}`
+/** The same ordering signal for the screen-filling job below. */
+const FLOOD_SIGNAL = `flood-ready-${nonce}`
 
 let backend: VaultBackend
 let fake: FakeOpenAI
@@ -86,6 +88,10 @@ let endpoint: { port: number; token: string }
 let fixtureDir = ''
 let scriptPath = ''
 let flagPath = ''
+let floodPath = ''
+let floodFlagPath = ''
+let chipPath = ''
+let chipFlagPath = ''
 
 test.beforeAll(async () => {
   fake = new FakeOpenAI()
@@ -119,12 +125,47 @@ test.beforeAll(async () => {
       '',
     ].join('\n'),
   )
+
+  // THE SHAPE THE OWNER PHOTOGRAPHED (nocx-qoins): a command whose output
+  // fills the pane and then keeps running. Its printed rows reach the bottom
+  // of the screen, so the frozen photograph of that screen is taller than
+  // the room left above the assistant's panel — which is the state in which
+  // the frame used to grow a scrollbar of its own beside the transcript's.
+  floodPath = join(fixtureDir, 'screen-filling-job.sh')
+  floodFlagPath = join(fixtureDir, 'flood-finish')
+  writeFileSync(
+    floodPath,
+    [
+      `trap '' INT`,
+      `i=0`,
+      `while [ $i -lt 120 ]; do printf 'filling row %s\\n' "$i"; i=$((i+1)); done`,
+      `printf '\\033]9;%s\\007' '${FLOOD_SIGNAL}'`,
+      `while [ ! -e '${floodFlagPath}' ]; do sleep 1; done`,
+      '',
+    ].join('\n'),
+  )
+
+  // A command of its own for the chip's keyboard test: two tests share this
+  // file's flags otherwise, and the first one writes its flag at the end.
+  chipPath = join(fixtureDir, 'chip-job.sh')
+  chipFlagPath = join(fixtureDir, 'chip-finish')
+  writeFileSync(
+    chipPath,
+    [
+      `trap '' INT`,
+      `printf 'chip job ready\\n'`,
+      `while [ ! -e '${chipFlagPath}' ]; do sleep 1; done`,
+      '',
+    ].join('\n'),
+  )
 })
 
 test.afterAll(async () => {
-  // Let the job go even if a test failed before releasing it, so the shell
+  // Let the jobs go even if a test failed before releasing them, so the shell
   // is not left with a foreground process for the backend's teardown.
   writeFileSync(flagPath, 'go\n')
+  writeFileSync(floodFlagPath, 'go\n')
+  writeFileSync(chipFlagPath, 'go\n')
   backend?.stop()
   await fake?.stop()
 })
@@ -437,5 +478,265 @@ test.describe('asking about a command that is still running (nocx-92gfl)', () =>
     await expect(page.locator(RUNNING_BLOCK)).toHaveCount(0, { timeout: 30_000 })
     await expect(page.locator(INPUT)).toBeVisible({ timeout: 20_000 })
     await expect(modeIndicator(page)).toHaveAttribute('data-target', 'shell', { timeout: 10_000 })
+  })
+
+  /** ONE SCROLLBAR OVER THE FROZEN SCREEN (nocx-qoins).
+   *
+   *  The owner's photograph: a command fills the pane, the question gesture
+   *  freezes the screen and the assistant's panel stands on part of it — and
+   *  two vertical bars stood side by side, the frozen frame's own and the
+   *  transcript's.
+   *
+   *  This is measured, never restated from CSS: a box is scrollable when the
+   *  engine says it has content past its client box, and the frozen screen is
+   *  "reachable" when its last row lands above the panel after the person
+   *  scrolls that one box to the end. Nothing here waits on a clock. */
+  test('one scrollbar owns the frozen screen while a command fills the pane (nocx-qoins)', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000)
+    const FRAME = '.pane.active .nocx-freeze-frame'
+    const AREA = '.pane.active .scrollback-area'
+    const STACK = '.pane.active .nocx-summon-stack'
+
+    /** Every box inside the active pane that can scroll vertically right now,
+     *  named by class so the answer says which one it is. */
+    const scrollableBoxes = () =>
+      page.evaluate(() => {
+        const pane = document.querySelector('.pane.active')
+        if (pane === null) return []
+        const found: string[] = []
+        for (const node of [pane, ...pane.querySelectorAll<HTMLElement>('*')]) {
+          const style = getComputedStyle(node)
+          if (!/(auto|scroll)/.test(style.overflowY)) continue
+          if (node.scrollHeight - node.clientHeight > 1) found.push(node.className)
+        }
+        return found
+      })
+
+    /** Where the frozen screen's last row is, against the panel that stands on
+     *  it and the box that is supposed to show it. */
+    const frozenGeometry = () =>
+      page.evaluate(
+        ({ frameSel, areaSel, stackSel }) => {
+          const box = (el: Element | null) => {
+            if (el === null) return null
+            const r = el.getBoundingClientRect()
+            return { top: r.top, bottom: r.bottom, height: r.height }
+          }
+          const frame = document.querySelector(frameSel)
+          const rows = frame?.querySelectorAll('.nocx-freeze-frame__row') ?? []
+          return {
+            frame: box(frame),
+            area: box(document.querySelector(areaSel)),
+            stack: box(document.querySelector(stackSel)),
+            firstRow: box(rows[0] ?? null),
+            lastRow: box(rows[rows.length - 1] ?? null),
+            rows: rows.length,
+          }
+        },
+        { frameSel: FRAME, areaSel: AREA, stackSel: STACK },
+      )
+
+    await recordFrames(page)
+    await openApp(page)
+    await configureAssistant(page)
+    await backToTerminal(page)
+
+    // ── A command that fills the pane and keeps running ──────────────────
+    await useTarget(page, 'shell')
+    await page.keyboard.type(`sh ${floodPath}`)
+    await page.keyboard.press('Enter')
+    await expect(page.locator(RUNNING_BLOCK)).toHaveCount(1, { timeout: 20_000 })
+    // The job's own OSC 9 follows its last row on the same byte stream, so
+    // "the screen is full" is an ordering fact, not a duration.
+    await expect
+      .poll(async () => (await recorded(page)).raised.includes(FLOOD_SIGNAL), {
+        timeout: 45_000,
+        message: 'the filling job never reached the screen (no OSC 9 followed it)',
+      })
+      .toBe(true)
+    await expect(page.locator(INPUT)).toBeHidden()
+
+    // ── The summon, over that screen ─────────────────────────────────────
+    // The live rows' own box, before a question changes it: the frozen screen
+    // borrows this seat and has to give it back.
+    const liveSeat = await page.evaluate(
+      () =>
+        document.querySelector<HTMLElement>('.pane.active .terminal-live-container')?.style
+          .height ?? '',
+    )
+    expect(liveSeat).not.toBe('')
+    await page.locator(GRID).click()
+    await page.keyboard.press('ControlOrMeta+Enter')
+    await expect(page.locator(INPUT)).toBeVisible({ timeout: 10_000 })
+    await expect(modeIndicator(page)).toHaveAttribute('data-target', 'agent', { timeout: 10_000 })
+    await expect(page.locator(FRAME)).toBeVisible()
+    await expect(page.locator(`${FRAME} .nocx-freeze-frame__row`).last()).toBeAttached()
+
+    // THE PREMISE, and without it a single scrollbar would prove nothing: the
+    // frozen screen is taller than the room the panel leaves above it, so its
+    // bottom rows can only be read by scrolling something.
+    const filled = await frozenGeometry()
+    expect(filled.firstRow).not.toBeNull()
+    expect(filled.lastRow).not.toBeNull()
+    expect(filled.stack).not.toBeNull()
+    expect(filled.area).not.toBeNull()
+    expect(filled.rows).toBeGreaterThan(10)
+    // Scroll-invariant: the two rects move together, so their distance is the
+    // photograph's own height however the transcript is positioned.
+    const photograph = filled.lastRow!.bottom - filled.firstRow!.top
+    const roomAboveThePanel = filled.stack!.top - filled.area!.top
+    expect(photograph).toBeGreaterThan(roomAboveThePanel)
+
+    // 1. ONE BOX SCROLLS. The frame used to be the second one: a view of the
+    //    whole screen squeezed into the room above the panel.
+    await expect
+      .poll(async () => (await scrollableBoxes()).map((name) => name.split(' ')[0]), {
+        timeout: 10_000,
+        message: 'the pane still scrolls in more than one box',
+      })
+      .toEqual(['scrollback-area'])
+
+    // 2. AND EVERY ROW IS STILL REACHABLE through it. Scrolled to the end, the
+    //    frozen screen's last row is inside the transcript's box and clear of
+    //    the panel — which is exactly what the frame's own scrollbar was for.
+    await page.evaluate(() => {
+      const area = document.querySelector<HTMLElement>('.pane.active .scrollback-area')
+      if (area !== null) area.scrollTop = area.scrollHeight
+    })
+    await expect
+      .poll(
+        async () => {
+          const now = await frozenGeometry()
+          if (now.lastRow === null || now.stack === null || now.area === null) return false
+          return now.lastRow.bottom <= now.stack.top + 1 && now.lastRow.top >= now.area.top - 1
+        },
+        {
+          timeout: 10_000,
+          message: "the frozen screen's last row never became visible above the panel",
+        },
+      )
+      .toBe(true)
+
+    // 3. AND THE PROGRAM'S OWN ROWS GET THE SEAT BACK. The photograph owned the
+    //    box only while the question was up; dismissing it returns the live
+    //    height, so the running command owns the pane again.
+    await page.locator(INPUT).focus()
+    await page.keyboard.press('Escape')
+    await expect(page.locator(FRAME)).toHaveCount(0, { timeout: 10_000 })
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(
+            () =>
+              document.querySelector<HTMLElement>('.pane.active .terminal-live-container')?.style
+                .height ?? '',
+          ),
+        { timeout: 10_000, message: 'the frozen screen never gave the live seat back' },
+      )
+      .toBe(liveSeat)
+
+    // The command is still running under all of it — the freeze is a view, and
+    // nothing above resized the program to make room.
+    await expect(page.locator(RUNNING_BLOCK)).toHaveCount(1)
+  })
+
+  /** THE WAY BACK INTO A HIDDEN CHAT KEEPS THE KEYBOARD (ALX-3374, review of
+   *  PR #1056). The chip is repainted every time the background answer moves —
+   *  `thinking` → a count, `thinking` → `error`. A repaint that REPLACED the
+   *  button took the person's focus with the old node: they had tabbed onto
+   *  it from the running block's controls, the answer finished, and the next
+   *  Enter went to the program instead of the chat they were about to open.
+   *  Only a real browser can say this, because the activation that has to
+   *  survive is the browser's own. */
+  test('the chip that brings a hidden chat back keeps the keyboard when the answer ends (ALX-3374)', async ({
+    page,
+  }) => {
+    test.setTimeout(150_000)
+    await recordFrames(page)
+    await openApp(page)
+    await configureAssistant(page)
+    // A TAB OF ITS OWN. The specs above leave their command running in the
+    // pane they used (the scrollbar test releases it only in afterAll), so this
+    // test asks for a fresh shell instead of depending on which ran first.
+    await page.locator('[aria-label="New tab"]').click()
+    await expect(page.locator(INPUT)).toBeVisible({ timeout: 15_000 })
+
+    // A command that keeps running until this test is done with it.
+    await useTarget(page, 'shell')
+    await page.keyboard.type(`sh ${chipPath}`)
+    await page.keyboard.press('Enter')
+    await expect(page.locator(RUNNING_BLOCK)).toHaveCount(1, { timeout: 20_000 })
+
+    // Summon the drawer and ask, holding the answer open at its last chunk.
+    await page.locator(GRID).click()
+    await page.keyboard.press('ControlOrMeta+Enter')
+    await expect(page.locator(INPUT)).toBeVisible({ timeout: 10_000 })
+    fake.setScript({ chunks: ['The chip job is ', 'still running.'], holdAfter: 1 })
+    const base = fake.requests().length
+    const QUESTION = 'Is the chip job still running?'
+    await page.locator(INPUT).fill(QUESTION)
+    await page.keyboard.press('Enter')
+    const held = (await fake.waitForRequests(base + 1)).at(-1)!
+    await fake.waitForState(held.id, 'streaming', 30_000)
+
+    // Hide the drawer while the answer is still being written: the chat waits
+    // behind the chip, and the terminal has the keyboard again.
+    await page.locator(INPUT).focus()
+    await page.keyboard.press('ControlOrMeta+Enter')
+    await expect(page.locator(INPUT)).toBeHidden({ timeout: 10_000 })
+    const chip = page.locator('.pane.active .nocx-summon-chip .ui-button')
+    await expect(chip).toHaveText('Chat · thinking')
+    await expect(chip).toHaveAttribute('data-block-control', 'summon-chat')
+
+    // Reached the way the header promises: Alt+F10 puts the keyboard on the
+    // running block's controls, and Shift+Tab steps back past Interrupt onto
+    // the chip, which sits first in the group.
+    await page.locator(GRID).click()
+    await page.keyboard.press('Alt+F10')
+    await expect(
+      page.locator('.pane.active .cmd-block-running [data-block-control="interrupt"]'),
+    ).toBeFocused({ timeout: 10_000 })
+    await page.keyboard.press('Shift+Tab')
+    await expect(chip).toBeFocused({ timeout: 10_000 })
+
+    // THE NARROW COLUMN (spec §3.4, 390px): the state word is what yields, so
+    // `Chat · thinking` reads `Chat` while the fact, the spinner and the
+    // control itself stay. Measured from the rendered box, because a rule in a
+    // stylesheet is not a product — and measured in BOTH directions, so a
+    // one-way flag that never came back would not pass.
+    const chipWidthWide = (await chip.boundingBox())!.width
+    await page.setViewportSize({ width: 390, height: 900 })
+    const suffix = chip.locator('.ui-button__suffix')
+    await expect(suffix).toHaveCount(1)
+    await expect(suffix).toBeHidden()
+    // AND THE ROOM COMES BACK. Hiding a word that was already clipped would
+    // free nothing; the compact column exists so the control itself gets
+    // narrower and the running command's own words keep their place.
+    const chipWidthNarrow = (await chip.boundingBox())!.width
+    expect(chipWidthNarrow).toBeLessThan(chipWidthWide - 20)
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await expect(suffix).toBeVisible()
+    expect((await chip.boundingBox())!.width).toBeGreaterThan(chipWidthNarrow + 20)
+
+    // The background answer ends. The chip turns into the count it is...
+    fake.release(held.id)
+    await expect(chip).toHaveText('Chat · 1', { timeout: 30_000 })
+    // ...and the keyboard is still on it: the label, the tone and the glyph
+    // changed under the person's fingers, the control did not.
+    await expect(chip).toBeFocused()
+
+    // Enter is the browser's own activation of the focused button, and it
+    // opens the very drawer the answer was written into.
+    await page.keyboard.press('Enter')
+    await expect(page.locator(INPUT)).toBeVisible({ timeout: 10_000 })
+    await expect(page.locator('.pane.active .nocx-summon-stack')).not.toHaveAttribute(
+      'data-concealed',
+      'true',
+    )
+
+    writeFileSync(chipFlagPath, 'go\n')
+    await expect(page.locator(RUNNING_BLOCK)).toHaveCount(0, { timeout: 30_000 })
   })
 })

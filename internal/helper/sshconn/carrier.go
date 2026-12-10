@@ -29,6 +29,7 @@ import (
 	"sync/atomic"
 
 	"github.com/shady2k/nocx/internal/connkey"
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/hostconn"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/ssh"
@@ -308,6 +309,12 @@ func dialFailure(err error) hostconn.Event {
 	var noMethod *ssh.ErrNoAuthMethod
 	if errors.As(err, &noMethod) {
 		return hostconn.Event{Kind: hostconn.Refused, Cause: hostconn.CauseNoAuthMethod}
+	}
+	// The coordinator can supply the credential after the vault is unlocked.
+	// x/crypto's handshake can wrap this local refusal as an auth error.
+	var refusal *proto.Refusal
+	if errors.As(err, &refusal) && refusal.Code == proto.ErrCodeVaultSealed {
+		return hostconn.Event{Kind: hostconn.NeedsPerson, Wait: hostconn.WaitVaultUnlock}
 	}
 	var auth *ssh.ErrAuthFailed
 	if errors.As(err, &auth) {

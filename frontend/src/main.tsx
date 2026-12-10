@@ -893,12 +893,15 @@ function main(): void {
     // panel is routed by, so the ask is answered now (outside this callback,
     // because opening a pane from inside a pane change is the re-entrancy
     // that makes a tab appear twice).
-    if (pendingModule !== null) {
+    const wanted = pendingModule
+    if (wanted !== null) {
       const ready = tm.serverPanelTarget()
-      if (ready !== null) {
-        const wanted = pendingModule
-        pendingModule = null
-        queueMicrotask(() => openServerModuleFor(wanted, ready))
+      if (ready && ready !== 'needs-local-terminal') {
+        queueMicrotask(() => {
+          if (pendingModule !== wanted) return
+          pendingModule = null
+          if (canOpenServerModule()) openServerModuleFor(wanted.moduleId, ready)
+        })
       }
     }
   }
@@ -1867,36 +1870,46 @@ function main(): void {
    *  session-less bootstrap would be a protocol change this card does not
    *  make, so the app does what the person would have had to do — opens a
    *  local terminal — and opens the module behind it. */
-  let pendingModule: string | null = null
+  let pendingModule: { moduleId: string } | null = null
 
-  /** Open a server module's tab for the host the current state answers
-   *  (nocx-y5jx1). `serverPanelTarget` answers with an active terminal's own
-   *  session, then the newest local one for a tab that speaks for no session.
-   *
-   *  Null has two different meanings and the person hears which: an SSH
-   *  session that has not reported its host yet is «wait a moment» (and must
-   *  never become this machine), and a window with no local terminal at all
-   *  gets one, because that is what the panel is routed by. */
+  const notifyServerModuleOffline = (): void => {
+    showToast({
+      level: 'info',
+      message: t(
+        'rail.server.offline.toast',
+        'The nocx backend is disconnected. Try opening the panel after it reconnects.',
+      ),
+    })
+  }
+
+  const canOpenServerModule = (): boolean => {
+    if (dispatcher.connected) return true
+    notifyServerModuleOffline()
+    return false
+  }
+
   const openServerModule = (moduleId: string): void => {
+    pendingModule = null
+    if (!canOpenServerModule()) return
+
     const target = tm.serverPanelTarget()
-    if (!target) {
-      if (tm.activeOrigin()?.kind === 'ssh') {
-        showToast({
-          level: 'info',
-          message: t(
-            'rail.server.connecting.toast',
-            'The connection has not reported its host yet — the panel opens for it as soon as it does.',
-          ),
-        })
-        return
-      }
+    if (target === null) {
+      showToast({
+        level: 'info',
+        message: t(
+          'rail.server.connecting.toast',
+          'Try opening the panel again when the terminal is ready.',
+        ),
+      })
+      return
+    }
+    if (target === 'needs-local-terminal') {
       // No local terminal in this window: the app opens one (its ordinary
       // New tab) and comes back here when that pane has a session.
-      pendingModule = moduleId
+      pendingModule = { moduleId }
       tm.newPane()
       return
     }
-    pendingModule = null
     openServerModuleFor(moduleId, target)
   }
 
@@ -1918,7 +1931,7 @@ function main(): void {
 
   const openServerModuleFor = (
     moduleId: string,
-    target: NonNullable<ReturnType<typeof tm.serverPanelTarget>>,
+    target: Exclude<ReturnType<typeof tm.serverPanelTarget>, 'needs-local-terminal' | null>,
   ): void => {
     const moduleTitle = serverModuleById(moduleId)?.title() ?? moduleId
     const ordinal = target.ordinal > 0 ? ` (${target.ordinal})` : ''
@@ -2492,6 +2505,10 @@ function main(): void {
 
   dispatcher.onConnectionStateChange((state) => {
     if (state.kind === 'online') return
+    if (pendingModule !== null) {
+      pendingModule = null
+      notifyServerModuleOffline()
+    }
     connectionGeneration += 1
     sidebar?.destroy()
     sidebar = null

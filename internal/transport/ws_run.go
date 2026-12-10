@@ -169,7 +169,13 @@ func resolveRun(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, fmt.Errorf("run: resolution: %w", err)
 	}
 	if p.Outcome == "failed" {
-		return nil, fmt.Errorf("run: the renderer could not run the command: %s", p.Error)
+		// WRAPPED, not replaced. The typed refusal is what the endpoint
+		// classifies (errors.As in rpcErrorFor, toolendpoint/endpoint.go), and
+		// the sentence is what the person and the model read. Swapping one for
+		// the other traded the human answer for the machine one, and both are
+		// part of the contract this path has always had.
+		return nil, fmt.Errorf("run: the renderer could not run the command: %w",
+			&assistant.DispatchRefusalError{Method: "session.run", Reason: p.Error})
 	}
 	body, err := json.Marshal(runResolvedBody{
 		EntryID: p.EntryID, ExitCode: p.ExitCode, Status: p.Status,

@@ -702,36 +702,61 @@ test.describe('asking about a full-screen program without leaving it (nocx-7l4ex
     expect(fileText(resizePath)).toBe(fileText(baselinePath))
     await expect(page.locator(GRID)).toHaveClass(/live-fullscreen/)
 
-    // Owner decision, nocx-7l4ex.18: Escape returns the pane to the
-    // foreground program by seating both answers in scrollback immediately.
-    // The overlay is empty, while the exact answer nodes remain in ask order.
+    // Owner decision of 2026-12-09 (ALX-3364), replacing nocx-7l4ex.18's
+    // immediate seating: Escape returns the pane to the foreground program
+    // and HIDES the whole chat with it — the frozen screen is gone, the live
+    // program owns the pane again, and the conversation waits behind a
+    // compact chip in ask order, not poured under the running command.
     await page.keyboard.press('Escape')
     await expect(page.locator(FREEZE)).toHaveCount(0, { timeout: 10_000 })
     await logFollowProbe(page, 'thaw')
     await expect(page.locator(INPUT)).toBeHidden({ timeout: 10_000 })
     await expect(page.locator(GRID)).toHaveClass(/live-fullscreen/)
     await expect(page.locator(GRID)).toBeVisible()
-    await expect(overlayAnswers).toHaveCount(0)
+    const stack = page.locator('.pane.active .nocx-summon-stack')
+    await expect(stack).toHaveAttribute('data-concealed', 'true')
+    await expect(overlayAnswers).toHaveCount(2)
+    await expect(overlayAnswers.nth(0)).toContainText(question)
+    await expect(overlayAnswers.nth(1)).toContainText(followUpQuestion)
+    // Neither question of THIS command is in the feed — the earlier
+    // prompt-time ask is, and stays, which is why the check names them.
+    await expect
+      .poll(() =>
+        page.evaluate(
+          ({ first, second }) => {
+            const inner = document.querySelector('.pane.active .scrollback-inner')
+            if (!inner) return 'no-inner'
+            const seated = Array.from(
+              inner.querySelectorAll<HTMLElement>('.cmd-block[data-block-kind="ask"]'),
+            )
+            return [first, second].map((text) =>
+              seated.some((el) => el.textContent?.includes(text)) ? 'seated' : 'hidden',
+            )
+          },
+          { first: question, second: followUpQuestion },
+        ),
+      )
+      .toEqual(['hidden', 'hidden'])
+    await expect(page.locator('.pane.active .nocx-summon-chip .ui-button')).toHaveText('Chat · 2')
     await expect(answer).toHaveCount(1)
     await expect(followUpAnswer).toHaveCount(1)
-    const escapedSeating = await followUpAnswer.evaluate(
-      (second, expected) => {
-        const inner = second.parentElement
-        if (!inner) return null
-        const children = Array.from(inner.children)
-        const first = children.find((el) => el.textContent?.includes(expected.first))
-        const secondAnswer = children.find((el) => el.textContent?.includes(expected.second))
-        return {
-          seated: inner.classList.contains('scrollback-inner'),
-          first: first ? children.indexOf(first) : -1,
-          second: secondAnswer ? children.indexOf(secondAnswer) : -1,
-        }
-      },
-      { first: question, second: followUpQuestion },
-    )
-    expect(escapedSeating).toMatchObject({ seated: true })
-    expect(escapedSeating!.first).toBeLessThan(escapedSeating!.second)
     expect(fileText(resizePath)).toBe(fileText(baselinePath))
+
+    // The same chord opens the SAME chat again — the exact nodes, in ask
+    // order — so a second question joins the end of the dialogue.
+    await page.locator(GRID).click()
+    await page.keyboard.press('ControlOrMeta+Enter')
+    await expect(page.locator(INPUT)).toBeVisible({ timeout: 10_000 })
+    await expect(stack).not.toHaveAttribute('data-concealed', 'true')
+    await expect(overlayAnswers).toHaveCount(2)
+    await expect(page.locator('.pane.active .nocx-summon-chip')).toHaveCount(0)
+    // And it closes again symmetrically: the chord that opened it puts it
+    // away (ALX-3364). No freeze left behind, no answers in the feed yet.
+    await page.keyboard.press('ControlOrMeta+Enter')
+    await expect(page.locator(INPUT)).toBeHidden({ timeout: 10_000 })
+    await expect(page.locator(FREEZE)).toHaveCount(0, { timeout: 10_000 })
+    await expect(overlayAnswers).toHaveCount(2)
+    await expect(page.locator('.pane.active .nocx-summon-chip .ui-button')).toHaveText('Chat · 2')
 
     // The program exits normally. Both exact answer nodes then take one
     // consecutive seat after the command, preserving ask order, and ordinary

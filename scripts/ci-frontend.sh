@@ -83,52 +83,89 @@ cpu_flag=()
 # keyed. cksum over the absolute path: POSIX, stable, and short enough to keep
 # `docker volume ls` readable.
 WORKTREE_KEY="$(printf '%s' "$REPO" | cksum | cut -d' ' -f1)"
-FE_ROOT_VOL="nocx-ci-fe-root-${WORKTREE_KEY}"
-FE_FRONTEND_VOL="nocx-ci-fe-frontend-${WORKTREE_KEY}"
+HOST_UID="$(id -u)"
+HOST_GID="$(id -g)"
+FE_ROOT_VOL="nocx-ci-fe-root-${HOST_UID}-${HOST_GID}-${WORKTREE_KEY}"
+FE_FRONTEND_VOL="nocx-ci-fe-frontend-${HOST_UID}-${HOST_GID}-${WORKTREE_KEY}"
 docker volume create "$FE_ROOT_VOL" >/dev/null
 docker volume create "$FE_FRONTEND_VOL" >/dev/null
 
-# The container runs as root on a bind mount, so anything it writes lands
-# root-owned in the developer's checkout — and that is what broke `eslint .`
-# and `prettier --check .` on the host (nocx-z9s9.8). Nothing here should
-# write, but the handback costs nothing and the failure it prevents is the very
-# gate this script exists to run.
+# THE TEST PROCESS IS THE HOST USER, NOT ROOT, AND THE CHECKOUT IS READ-ONLY
+# (nocx-u1d51). This was the last of the three container gates here that ran its
+# job as root over a writable bind mount of the developer's checkout;
+# scripts/ci-linux.sh and .githooks/containerized-tests.sh already start as root
+# only to chown their named volumes and then `exec setpriv` to the host user
+# before the suite. This runner now does the same, and it is the same answer to
+# the same question rather than a third one.
+#
+# Root cost more than it looked. Everything the job wrote landed root-owned on
+# the host, one root-owned directory is enough to make `git worktree remove`
+# fail forever, and an EXIT trap is no defence against SIGKILL — a run killed by
+# an OOM killer or a `docker stop` never runs it. Measured 2026-12-09:
+# `python3 -m unittest` wrote scripts/__pycache__ beside the test it imported,
+# the removal step deleted the tree around it and then answered `failed to
+# delete ... Permission denied`, and a task that had already opened its pull
+# request was recorded as a failed run.
+#
+# So the checkout is mounted read-only, `frontend/dist` — the one path this job
+# builds into — is bound writable on top of it, and the build runs AS THE HOST
+# USER. What lands there is the developer's own file before and after the run:
+# there is no handback to perform and nothing for a killed run to leave behind.
+#
+# The volume names carry uid/gid as well as the worktree. A volume made by an
+# earlier root run holds a root-owned install that a non-root `npm ci` cannot
+# replace, so a changed identity gets a new volume instead of a confusing EACCES
+# in a directory that looks like a cache.
+#
+# All three mount points are created HERE, as the host user: docker creates a
+# missing mount target as root, which is how a fresh worktree came out of a run
+# carrying root-owned ./node_modules and ./frontend/node_modules — and how a
+# `frontend/dist` deleted by hand would come back root-owned and unwritable if
+# the container failed to start.
+mkdir -p "$REPO/node_modules" "$REPO/frontend/node_modules" "$REPO/frontend/dist"
+
 inner='
 set -euo pipefail
-git config --global --add safe.directory /work
+git config --global --add safe.directory /src
 
-handback() {
-  status=$?
-  if [ -n "${HOST_UID:-}" ] && [ -n "${HOST_GID:-}" ]; then
-    chown -R "$HOST_UID:$HOST_GID" /work/frontend/dist 2>/dev/null || true
-  fi
-  return $status
-}
-trap handback EXIT
+# NO BYTECODE CACHE IN THE CHECKOUT (nocx-u1d51), and this is the flag that
+# keeps it true even if the mount is ever writable again: `python3 -m unittest`
+# writes __pycache__ beside the module it imports, which here is the host tree
+# rather than a volume.
+export PYTHONDONTWRITEBYTECODE=1
 
 if [ "$RUN_FRONTEND" = 1 ]; then
   echo "=== frontend: npm ci ==="
-  (cd /work/frontend && npm ci --silent)
-  echo "=== frontend: format:check ==="; (cd /work/frontend && npm run format:check)
-  echo "=== frontend: lint ===";         (cd /work/frontend && npm run lint)
-  echo "=== frontend: typecheck ===";    (cd /work/frontend && npm run typecheck)
-  echo "=== frontend: test ===";         (cd /work/frontend && npm test)
-  echo "=== frontend: build ===";        (cd /work/frontend && npm run build)
+  (cd /src/frontend && npm ci --silent)
+  echo "=== frontend: format:check ==="; (cd /src/frontend && npm run format:check)
+  echo "=== frontend: lint ===";         (cd /src/frontend && npm run lint)
+  echo "=== frontend: typecheck ===";    (cd /src/frontend && npm run typecheck)
+  echo "=== frontend: test ===";         (cd /src/frontend && npm test)
+  echo "=== frontend: build ===";        (cd /src/frontend && npm run build)
 fi
 
 if [ "$RUN_ROOT" = 1 ]; then
   echo "=== root: npm ci ==="
-  (cd /work && npm ci --silent)
-  echo "=== root: typecheck (the e2e suite) ==="; (cd /work && npm run typecheck)
-  echo "=== root: nightly publication decisions ==="; (cd /work && node --test scripts/publish-nightly.test.mjs scripts/product-change.test.mjs)
-  echo "=== root: built artifact refusal tests ==="; (cd /work && python3 -m unittest discover -s scripts -p "verify_built_artifact_test.py")
-  echo "=== root: Go test JSON summarizer tests ==="; (cd /work && node --test scripts/summarize-go-test-json.test.mjs)
-  echo "=== root: lint ===";                      (cd /work && npm run lint)
-  echo "=== root: format:check ===";              (cd /work && npm run format:check)
+  (cd /src && npm ci --silent)
+  if [ "$RUN_FRONTEND" != 1 ]; then
+    # `--root` ALONE USED TO DIE ON ITS FIRST TYPECHECK: the root tsconfig follows
+    # the e2e suite into frontend/src, and those imports resolve through
+    # frontend/node_modules — which only the frontend half installed. CI installs
+    # both in one job, so this is the same set of installs in the order the
+    # isolation of `--root` requires.
+    echo "=== root: frontend deps (the e2e typecheck reaches into frontend/) ==="
+    (cd /src/frontend && npm ci --silent)
+  fi
+  echo "=== root: typecheck (the e2e suite) ==="; (cd /src && npm run typecheck)
+  echo "=== root: nightly publication decisions ==="; (cd /src && node --test scripts/publish-nightly.test.mjs scripts/product-change.test.mjs)
+  echo "=== root: built artifact refusal tests ==="; (cd /src && python3 -m unittest discover -s scripts -p "verify_built_artifact_test.py")
+  echo "=== root: Go test JSON summarizer tests ==="; (cd /src && node --test scripts/summarize-go-test-json.test.mjs)
+  echo "=== root: lint ===";                      (cd /src && npm run lint)
+  echo "=== root: format:check ===";              (cd /src && npm run format:check)
   echo "=== root: every spec file is collected ==="
-  (cd /work && node e2e/check-coverage.mjs)
+  (cd /src && node e2e/check-coverage.mjs)
   echo "=== root: the pre-commit hook frontend lock ==="
-  (cd /work && node --test .githooks/pre-commit.test.mjs)
+  (cd /src && node --test .githooks/pre-commit.test.mjs)
 fi
 '
 
@@ -143,6 +180,17 @@ fi
 # the mount. Same arrangement, and the same reasoning, as
 # e2e/run-in-container.sh — this script was the one runner that never learned
 # it, so `make ci-full` could not complete from a worktree at all (nocx-7wkc).
+#
+# THIS IS WHY THE CHECKOUT IS MOUNTED AT /src AND NOT /work (nocx-u1d51, second
+# review of PR #1046). The common dir has to be mounted at its own absolute
+# path, and the mount target has to be created by docker inside the container.
+# Mount the checkout at /work and a checkout that lives under /work on the host
+# puts that target INSIDE the read-only mount: docker cannot create it there and
+# answers `read-only file system` (exit 125) before the first check — measured
+# in the review box, whose main clone was /work/nocx-u1d51 and whose linked
+# worktree was also under /work. At /src the target always falls in the
+# container's own writable root filesystem, whatever the host layout, and /src
+# is the name scripts/ci-linux.sh already gives it.
 git_flag=()
 if [ -f "$REPO/.git" ]; then
     git_common="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
@@ -153,13 +201,23 @@ printf '=== frontend job on %s — %s cpus ===\n' "$IMAGE" "$CPUS"
 exec docker run --rm -i \
     ${cpu_flag[@]+"${cpu_flag[@]}"} \
     ${git_flag[@]+"${git_flag[@]}"} \
-    -v "$REPO:/work" \
-    -v "$FE_ROOT_VOL":/work/node_modules \
-    -v "$FE_FRONTEND_VOL":/work/frontend/node_modules \
+    -v "$REPO:/src:ro" \
+    -v "$REPO/frontend/dist:/src/frontend/dist" \
+    -v "$FE_ROOT_VOL":/src/node_modules \
+    -v "$FE_FRONTEND_VOL":/src/frontend/node_modules \
+    -e RUN_UID="$HOST_UID" -e RUN_GID="$HOST_GID" \
+    -e HOME=/tmp/nocx-ci-home \
     -e RUN_FRONTEND="$RUN_FRONTEND" \
     -e RUN_ROOT="$RUN_ROOT" \
-    -e HOST_UID="$(id -u)" \
-    -e HOST_GID="$(id -g)" \
-    -w /work \
+    -e INNER="$inner" \
+    -w /src \
     "$IMAGE" \
-    bash -c "$inner"
+    bash -euc '
+        # Root for exactly two things: the volumes are chowned before use, and
+        # HOME is created where a non-root process can reach it. Every other
+        # write this job makes is the host user writing the host user files.
+        chown "$RUN_UID:$RUN_GID" /src/node_modules /src/frontend/node_modules
+        mkdir -p "$HOME" && chown "$RUN_UID:$RUN_GID" "$HOME"
+        exec setpriv --reuid="$RUN_UID" --regid="$RUN_GID" --clear-groups \
+            bash -euc "$INNER"
+    '

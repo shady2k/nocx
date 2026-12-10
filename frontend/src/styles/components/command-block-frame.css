@@ -229,16 +229,88 @@
   gap: var(--space-1);
 }
 
-.cmd-block > .cmd-header .cmd-header-right > .ui-icon-button {
+/* ONLY THE ⋮ HIDES UNTIL HOVER (ALX-3374 / nocx-ti30g). The header's icon
+   buttons used to come out on hover as a group, which made every always-on
+   control need its own exception — Stop, Interrupt and a turn's Stop each
+   re-declared `position: static; opacity: 1` below. The discovery is the
+   MENU's, not the group's: a person goes looking for ⋮, and a control that
+   carries its own reason to be visible says so by simply not being one. */
+.cmd-block > .cmd-header .cmd-header-right > .ui-icon-button[data-block-actions] {
   position: absolute;
   left: calc(100% + var(--space-1));
   opacity: 0;
 }
 
-.cmd-block:hover > .cmd-header .cmd-header-right > .ui-icon-button,
-.cmd-block.cmd-block-selected > .cmd-header .cmd-header-right > .ui-icon-button,
-.cmd-block:focus-within > .cmd-header .cmd-header-right > .ui-icon-button {
+.cmd-block:hover > .cmd-header .cmd-header-right > .ui-icon-button[data-block-actions],
+.cmd-block.cmd-block-selected > .cmd-header .cmd-header-right > .ui-icon-button[data-block-actions],
+.cmd-block:focus-within > .cmd-header .cmd-header-right > .ui-icon-button[data-block-actions] {
   opacity: 1;
+}
+
+/* A TURN'S STOP IS NOT A HOVER DISCOVERY (nocx-hf6ll). The header's icon
+   buttons come out on hover, because the ⋮ and a frozen block's controls are
+   things a person goes looking for. The Stop of a turn being answered is not:
+   somebody waiting on a turn that may be stuck has to SEE the way out, exactly
+   as a running command's Stop is always visible. Same control, same place —
+   this only says why it stays on screen. */
+.cmd-block[data-block-kind='ask'] > .cmd-header .cmd-header-right > [data-control='stop'] {
+  position: static;
+  flex: none;
+  opacity: 1;
+}
+
+/* ── The summoned drawer's density (ALX-3374 / nocx-ti30g) ──────────────
+   A dialogue of two or more turns inside the drawer is one reading column,
+   not a stack of ledger rows: the prompt line above each question repeated
+   `~/path` in every turn, the question wore the command face, turns sat
+   flush against each other, and a divider under the LAST turn ran right
+   against the composer's top edge. These rules belong to the frame — the
+   block's own element is this file's — and are scoped by the surface that
+   places it, so leaving the drawer (the command ends and the turns take
+   their seats in the feed) restores the full header with `~/path` without
+   a second DOM.
+
+   The block still keeps its outcome: `data-outcome` and the settled
+   word/duration are drawn by the same owner, only the duplicated path and
+   the outer rhythm change. */
+.nocx-summon-answers > .cmd-block[data-block-kind='ask'] {
+  padding-block: var(--space-3);
+}
+
+.nocx-summon-answers > .cmd-block[data-block-kind='ask']:first-child {
+  padding-top: var(--space-2);
+}
+
+.nocx-summon-answers > .cmd-block[data-block-kind='ask']:last-child {
+  padding-bottom: var(--space-2);
+}
+
+.nocx-summon-answers > .cmd-block[data-block-kind='ask']:last-child::before {
+  display: none;
+}
+
+.nocx-summon-answers > .cmd-block[data-block-kind='ask'] > .cmd-header {
+  padding: 0 0 var(--space-1);
+  row-gap: 0;
+}
+
+.nocx-summon-answers > .cmd-block[data-block-kind='ask'] > .cmd-header > .cmd-header-meta {
+  display: none;
+}
+
+.nocx-summon-answers > .cmd-block[data-block-kind='ask'] > .cmd-header > .cmd-header-text {
+  grid-row: 1;
+  font-family: var(--font-family-ui);
+  font-size: var(--font-size-md);
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+/* The question and its answer are one fact: the tight 4px link is the
+   turn's own, while the 24px between turns is the pause that separates two
+   facts. */
+.nocx-summon-answers > .cmd-block[data-block-kind='ask'] > .cmd-children {
+  margin-top: var(--space-1);
 }
 
 @container cmd-block (max-width: 480px) {

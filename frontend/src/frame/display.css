@@ -4,28 +4,35 @@
   position: absolute;
   inset: 0;
   z-index: 1;
-  /* THE FROZEN SCREEN IS SHORTER THAN THE SCREEN IT PHOTOGRAPHED, so it has
-     to be scrollable (nocx-hp8p2.6). The assistant's panel is an overlay —
-     the live grid may not be resized, or the program would be sent a
-     SIGWINCH and repaint the very screen being asked about — so the rows the
-     panel stands on are rows this box no longer has room for. Clipping them
-     is not an answer: a person who drags the seam up to read a long answer
-     must still be able to reach the bottom of what they froze.
+  /* THE BOX IS THE PHOTOGRAPH'S OWN HEIGHT, plus the band the assistant's
+     panel stands on (nocx-qoins). A question asked over a running command
+     freezes this screen into a photograph of our own DOM and stands the panel
+     on the bottom of the pane; the summon holds the seat at
+     rows + that band (scrollback/controller.holdSummonScreen), so the rows
+     below the panel are in the transcript's flow rather than clipped away,
+     and `.scrollback-area` — the one scroller the transcript has — brings the
+     last of them above the panel.
 
-     Vertical only: the frame's width always matches the grid it came from,
-     and a horizontal bar there would be a scroller for nothing. */
+     That is why this box is NOT a scroller and why the rows cannot be clipped
+     here: nocx-hp8p2.6 requires the bottom of what a person froze to stay
+     reachable while the live grid is never resized (a resize would SIGWINCH
+     the program and repaint the very screen being asked about). `auto` rather
+     than `hidden` only so a box that ever came up short would show a bar
+     instead of painting rows over the panel; measured in
+     e2e/ask-about-a-running-command.spec.ts, no box does. */
   overflow-x: hidden;
   overflow-y: auto;
-  background: var(--color-canvas);
+  background: var(--terminal-background);
   color: var(--color-text);
   font-family: var(--font-family-mono);
   font-size: var(--font-size-terminal);
   line-height: var(--term-cell-height, 1.2em);
   white-space: pre;
   /* The wheel has to land HERE. It was `none` while the frame was a pure
-     photograph with nothing to reach; now that it scrolls, events passing
-     through to a grid the summon has made read-only would be a scroller
-     nobody can drive. */
+     photograph with nothing to reach; now that these rows move, events have to
+     reach the box that scrolls them instead of passing through to a grid the
+     summon has made read-only. They bubble from here to `.scrollback-area`,
+     the transcript's one scroller (nocx-qoins). */
   pointer-events: auto;
 }
 

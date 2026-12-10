@@ -7,6 +7,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -96,6 +99,39 @@ func TestSystemdUnitCannotBeAnOption(t *testing.T) {
 	var refusal *client.RefusalError
 	if !errors.As(err, &refusal) || refusal.Code != proto.ErrCodeBadParams {
 		t.Fatalf("invalid unit answered %+v, %v, want bad params", got, err)
+	}
+}
+
+func TestSystemdJournalCapturesLargeResponsesWithinTheHelperFrame(t *testing.T) {
+	dir := t.TempDir()
+	journal := "#!/bin/sh\nhead -c \"$NOCX_TEST_JOURNAL_BYTES\" /dev/zero\nhead -c \"$NOCX_TEST_JOURNAL_BYTES\" /dev/zero >&2\n"
+	if err := os.WriteFile(filepath.Join(dir, "journalctl"), []byte(journal), 0o700); err != nil { //nolint:gosec // test-only executable in a private directory
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, tc := range []struct {
+		name      string
+		size      int
+		truncated bool
+	}{
+		{"fits", proto.SystemdJournalOutputCap, false},
+		{"exceeds_limit", proto.SystemdJournalOutputCap + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("NOCX_TEST_JOURNAL_BYTES", strconv.Itoa(tc.size))
+			c, _ := dialSystemdHelper(t, portsprobe.NewExecRunner())
+			var got proto.ProbeExecResult
+			params := proto.SystemdUnitParams{Unit: "postgresql@16.service"}
+			if err := c.Call(t.Context(), proto.ServiceSystemd, proto.OpSystemdJournal, params, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Truncated != tc.truncated || len(got.Stdout) != proto.SystemdJournalOutputCap {
+				t.Fatalf("journal stdout length = %d, truncated = %t", len(got.Stdout), got.Truncated)
+			}
+			if !tc.truncated && (got.ExitStatus != 0 || len(got.Stderr) != tc.size) {
+				t.Fatalf("journal stderr length = %d, exit = %d", len(got.Stderr), got.ExitStatus)
+			}
+		})
 	}
 }
 

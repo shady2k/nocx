@@ -45,6 +45,9 @@ type Command struct {
 	Argv []string
 	// Env is appended to the daemon's environment for this rung only.
 	Env []string
+	// OutputLimit overrides OutputCap per stream when a caller's protocol can
+	// carry a larger response. Zero uses the probe limit.
+	OutputLimit int
 }
 
 // Result is what one rung's program printed and how it ended.
@@ -52,7 +55,7 @@ type Result struct {
 	Stdout     []byte
 	Stderr     []byte
 	ExitStatus int
-	// Truncated reports that a capture hit OutputCap, so the bytes here are a
+	// Truncated reports that a capture exceeded its limit, so the bytes here are a
 	// prefix rather than the whole stream.
 	Truncated bool
 }
@@ -92,8 +95,12 @@ func (r *ExecRunner) Run(ctx context.Context, cmd Command) (*Result, error) {
 	// deadline while its bytes are discarded.
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stdout := &cappedBuffer{limit: r.cap, overflow: cancel}
-	stderr := &cappedBuffer{limit: r.cap, overflow: cancel}
+	limit := r.cap
+	if cmd.OutputLimit > 0 {
+		limit = cmd.OutputLimit
+	}
+	stdout := &cappedBuffer{limit: limit, overflow: cancel}
+	stderr := &cappedBuffer{limit: limit, overflow: cancel}
 
 	child := exec.CommandContext(runCtx, cmd.Argv[0], cmd.Argv[1:]...) // #nosec G204 — argv is this package's own ladder, never caller text
 	child.Env = append(os.Environ(), cmd.Env...)

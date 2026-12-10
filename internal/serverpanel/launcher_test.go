@@ -16,15 +16,13 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/santhosh-tekuri/jsonschema/v6"
-
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/serverpanel"
 )
 
@@ -142,14 +140,18 @@ func (s *spawner) spawn(_ context.Context, argv []string, env []string) (serverp
 }
 
 type fakeBridge struct {
-	answer serverpanel.BridgeAnswer
+	answer   serverpanel.BridgeAnswer
+	requests chan serverpanel.ExecRequest
 }
 
 func (*fakeBridge) HostKind() string { return "ssh" }
 
 func (*fakeBridge) Done() <-chan struct{} { return nil }
 
-func (b *fakeBridge) Exec(_ context.Context, _ serverpanel.ExecRequest) serverpanel.BridgeAnswer {
+func (b *fakeBridge) Exec(_ context.Context, req serverpanel.ExecRequest) serverpanel.BridgeAnswer {
+	if b.requests != nil {
+		b.requests <- req
+	}
 	return b.answer
 }
 
@@ -338,36 +340,50 @@ func TestClosingTheLauncherEndsItsChildren(t *testing.T) {
 
 func TestBridgeOverTheWireConformsToContract(t *testing.T) {
 	t.Parallel()
+	unit := proto.SystemdUnitParams{Unit: "postgresql@16.service"}
+	list := proto.SystemdListUnitsParams{Format: "json"}
+	result := serverpanel.BridgeAnswer{Exit: 1, Stdout: []byte("raw output"), Stderr: []byte("raw error")}
+	resultFrame := map[string]any{"op": "exec", "id": float64(1), "exit": float64(1), "stdout": "cmF3IG91dHB1dA==", "stderr": "cmF3IGVycm9y"}
+	errorFrame := func(reason string) map[string]any {
+		return map[string]any{"op": "exec", "id": float64(1), "error": reason}
+	}
 	for _, tc := range []struct {
 		name   string
+		op     string
+		args   any
 		answer serverpanel.BridgeAnswer
 		want   map[string]any
 	}{
+		{"list", proto.OpSystemdListUnits, list, result, resultFrame},
+		{"status", proto.OpSystemdStatus, unit, result, resultFrame},
+		{"journal", proto.OpSystemdJournal, unit, result, resultFrame},
+		{"uptime", proto.OpSystemdUptime, struct{}{}, result, resultFrame},
 		{
-			"result",
-			serverpanel.BridgeAnswer{Exit: 1, Stdout: []byte("raw output"), Stderr: []byte("raw error")},
-			map[string]any{"op": "exec", "id": float64(1), "exit": float64(1), "stdout": "cmF3IG91dHB1dA==", "stderr": "cmF3IGVycm9y"},
-		},
-		{
-			"truncated",
+			"truncated", proto.OpSystemdListUnits, list,
 			serverpanel.BridgeAnswer{Stdout: make([]byte, 2<<20)},
-			map[string]any{"op": "exec", "id": float64(1), "error": "output_truncated"},
+			errorFrame("output_truncated"),
 		},
 		{
-			"disconnected",
+			"disconnected", proto.OpSystemdListUnits, list,
 			serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected},
-			map[string]any{"op": "exec", "id": float64(1), "error": "disconnected"},
+			errorFrame("disconnected"),
+		},
+		{
+			"utility_unavailable", proto.OpSystemdJournal, unit,
+			serverpanel.BridgeAnswer{Failure: serverpanel.FailureUtilityUnavailable},
+			errorFrame("utility_unavailable"),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sp := &spawner{}
-			src := launcher(t, sp, &fakeBridge{answer: tc.answer})
+			requests := make(chan serverpanel.ExecRequest, 1)
+			src := launcher(t, sp, &fakeBridge{answer: tc.answer, requests: requests})
 			url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
 			if err != nil || url == "" || reason != "" {
 				t.Fatalf("bootstrap = (%q, %q, %v)", url, reason, err)
 			}
-			enc := json.NewEncoder(sp.sockets[0])
-			if err := enc.Encode(map[string]any{"op": "exec", "id": 1, "action": "systemd.list-units", "args": map[string]string{"format": "json"}}); err != nil {
+			frame := map[string]any{"op": "exec", "id": 1, "action": "systemd." + tc.op, "args": tc.args}
+			if err := json.NewEncoder(sp.sockets[0]).Encode(frame); err != nil {
 				t.Fatal(err)
 			}
 			var result map[string]any
@@ -377,6 +393,14 @@ func TestBridgeOverTheWireConformsToContract(t *testing.T) {
 			validateBridgeFrame(t, result)
 			if !reflect.DeepEqual(result, tc.want) {
 				t.Fatalf("got %v, want %v", result, tc.want)
+			}
+			select {
+			case req := <-requests:
+				if req.Operation != tc.op || !reflect.DeepEqual(req.Params, tc.args) {
+					t.Fatalf("helper request = %+v, want %s with %+v", req, tc.op, tc.args)
+				}
+			default:
+				t.Fatal("the frame never reached the helper bridge")
 			}
 		})
 	}
@@ -646,11 +670,7 @@ func TestAnUnknownModuleIsRefused(t *testing.T) {
 
 func validateBridgeFrame(t *testing.T, frame map[string]any) {
 	t.Helper()
-	schema, err := jsonschema.NewCompiler().Compile(filepath.Join("..", "..", "contracts", "serverpanel", "bridge.schema.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := schema.Validate(frame); err != nil {
+	if err := serverpanel.BridgeSchemaForTest(t).Validate(frame); err != nil {
 		t.Fatal(err)
 	}
 }

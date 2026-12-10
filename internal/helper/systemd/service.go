@@ -70,7 +70,11 @@ func (s *Service) Call(ctx context.Context, op string, raw json.RawMessage) (any
 	if argv == nil {
 		return nil, errBadParams
 	}
-	res, err := s.runner.Run(ctx, portsprobe.Command{Argv: argv, Env: []string{"LC_ALL=C"}})
+	command := portsprobe.Command{Argv: argv, Env: []string{"LC_ALL=C"}}
+	if op == proto.OpSystemdJournal {
+		command.OutputLimit = proto.SystemdJournalOutputCap
+	}
+	res, err := s.runner.Run(ctx, command)
 	if err != nil {
 		return nil, err
 	}

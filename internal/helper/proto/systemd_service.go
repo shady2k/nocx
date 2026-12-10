@@ -25,6 +25,11 @@ type SystemdUnitParams struct {
 // ErrCodeSystemdUtilityUnavailable reports a missing program before execution.
 const ErrCodeSystemdUtilityUnavailable = "utility_unavailable"
 
+// SystemdJournalOutputCap bounds stdout and stderr independently. Their
+// combined base64 encoding leaves room for the JSON helper response envelope
+// within MaxFrameBytes and fits the larger panel frame.
+const SystemdJournalOutputCap = 352 << 10
+
 var serviceUnit = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.@\\-]*\.service$`)
 
 func ValidSystemdUnit(unit string) bool {

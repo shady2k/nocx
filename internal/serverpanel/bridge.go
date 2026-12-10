@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -181,11 +182,49 @@ func decodeExec(req execFrame) (ExecRequest, time.Duration, Failure) {
 		if decodeFrame(req.Args, &p) {
 			return ExecRequest{proto.OpSystemdUptime, p}, bridgeJSONTimeout, ""
 		}
-	case "systemd.act", "systemd.remove":
+	case "systemd.act":
 		// Mutations require the shared approval pipeline.
-		return ExecRequest{}, 0, FailureDenied
+		if validSystemdAction(req.Args) {
+			return ExecRequest{}, 0, FailureDenied
+		}
+	case "systemd.remove":
+		if validSystemdRemoval(req.Args) {
+			return ExecRequest{}, 0, FailureDenied
+		}
 	}
 	return ExecRequest{}, 0, FailureUnsupported
+}
+
+func validSystemdAction(args json.RawMessage) bool {
+	var p struct {
+		Unit   string `json:"unit"`
+		Action string `json:"action"`
+	}
+	return decodeFrame(args, &p, "unit", "action") && proto.ValidSystemdUnit(p.Unit) &&
+		(p.Action == "start" || p.Action == "stop" || p.Action == "restart")
+}
+
+var systemdTriggerUnit = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.@\\-]*\.(timer|socket|path|service)$`)
+
+func validSystemdRemoval(args json.RawMessage) bool {
+	var p struct {
+		Unit     string   `json:"unit"`
+		Mode     string   `json:"mode"`
+		File     string   `json:"file"`
+		Triggers []string `json:"triggers"`
+	}
+	if !decodeFrame(args, &p, "unit", "mode", "file", "triggers") || !proto.ValidSystemdUnit(p.Unit) {
+		return false
+	}
+	if p.Mode != "delete" && p.Mode != "mask" && p.Mode != "reset" {
+		return false
+	}
+	for _, trigger := range p.Triggers {
+		if !systemdTriggerUnit.MatchString(trigger) {
+			return false
+		}
+	}
+	return true
 }
 
 func runBridgeCommand(ctx context.Context, bridge Bridge, module string, frame execFrame) BridgeAnswer {

@@ -346,7 +346,7 @@
             "target": {
               "type": "string",
               "maxLength": 4096,
-              "pattern": "^[^\\^@\\r\\n]*$"
+              "pattern": "^[^\\u0000\\r\\n]*$"
             },
             "asRoot": {
               "type": "boolean"

@@ -352,7 +352,7 @@ import "context"
 //
 // Version 91 updates the server panel's bootstrap contract to require the
 // authenticated v4 child handshake (ADR-668rgf1b).
-const ProtocolVersion = 91
+const ProtocolVersion = 92
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

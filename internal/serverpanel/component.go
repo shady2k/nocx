@@ -95,6 +95,9 @@ type ComponentSource interface {
 //
 // An empty value disables the check, which is what a build with no delivery
 // channel wants: it cannot replace what it would refuse.
+//
+// ADR-st1sy0yd is why this is a version and not the protocol, and what a release
+// owes when it raises it.
 const MinimumComponent = "1.16.0-panel.2"
 
 // Locator is the production resolver. Its zero value is not usable: LookPath

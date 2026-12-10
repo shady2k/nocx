@@ -39,7 +39,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/shady2k/nocx/internal/update"
 )
@@ -72,7 +74,28 @@ type ComponentSource interface {
 	// ResolveCurrent returns the verified binary, or update.ErrNoComponent when
 	// nothing is installed.
 	ResolveCurrent() (string, error)
+	// Current names the version the cache would launch, or "" when nothing is
+	// installed. It is asked beside ResolveCurrent because "which bytes" and
+	// "which version" are one decision, and a cache that answered only the
+	// first kept launching a copy this build had already outgrown (ALX-3470).
+	Current() (string, error)
 }
+
+// MinimumComponent is the OLDEST component version this build can use.
+//
+// WHY A VERSION AND NOT THE PROTOCOL. The bridge protocol names a WIRE SHAPE,
+// and a component bugfix keeps the wire it speaks: `1.16.0-panel.2` fixed the
+// panel refusing its own subresources and still spoke `davish-panel-v3`. A cache
+// that compared the protocol alone therefore kept launching a copy whose
+// behaviour this build had already replaced, which is exactly how a published
+// fix never reached the machine that reported the bug (ALX-3419, ALX-3470).
+// This constant is the build saying what it needs; a component release that a
+// shipped build must never run again raises it in the same commit that raises
+// its floor.
+//
+// An empty value disables the check, which is what a build with no delivery
+// channel wants: it cannot replace what it would refuse.
+const MinimumComponent = "1.16.0-panel.2"
 
 // Locator is the production resolver. Its zero value is not usable: LookPath
 // and Cache may be nil, but Env "" with both nil answers "not installed".
@@ -135,12 +158,73 @@ func (l Locator) cachedBinary() (path, reason string, found bool) {
 	path, err := l.Cache.ResolveCurrent()
 	switch {
 	case err == nil:
+		// THE COPY PASSED ITS CHECKS AND MAY STILL BE TOO OLD. It was activated
+		// by an older build, and its bytes are exactly the bytes that build
+		// wanted — a signed, verified copy of behaviour this one replaced. A
+		// version it cannot read is treated the same way: the answer is the
+		// signed download that replaces it, never a child launched on a guess.
+		if l.outdated() {
+			return "", ReasonComponentOutdated, true
+		}
 		return path, "", true
 	case errors.Is(err, update.ErrNoComponent):
 		return "", "", false
 	default:
 		return "", ReasonComponentRefused, true
 	}
+}
+
+// outdated reports whether the cached copy is older than this build's floor.
+//
+// A cache that cannot name its version is NOT evidence that the copy is fine:
+// the floor is the build's, and a build that cannot compare cannot promise the
+// behaviour it asks for. It answers outdated, and the download replaces it.
+func (l Locator) outdated() bool {
+	if MinimumComponent == "" {
+		return false
+	}
+	version, err := l.Cache.Current()
+	if err != nil || version == "" {
+		return true
+	}
+	return !componentAtLeast(version, MinimumComponent)
+}
+
+// componentAtLeast reports whether have is want or newer, comparing the version
+// spellings a component manifest may carry: runs of digits compare as numbers,
+// the rest as text, and a version that runs out first is the older one. It is
+// deliberately small — segment-wise comparison, no ranges, no operators — because
+// the only question asked of it is "is this copy older than what I need".
+func componentAtLeast(have, want string) bool {
+	h, w := versionSegments(have), versionSegments(want)
+	for i := 0; i < len(h) && i < len(w); i++ {
+		a, b := h[i], w[i]
+		if a == b {
+			continue
+		}
+		if an, aerr := strconv.Atoi(a); aerr == nil {
+			if bn, berr := strconv.Atoi(b); berr == nil {
+				return an > bn
+			}
+			// A number and a word at the same place: the number names a versioned
+			// part (1.16.0-panel.2), the word a pre-release label (1.16.0-rc).
+			// The number is the newer spelling.
+			return true
+		}
+		if _, berr := strconv.Atoi(b); berr == nil {
+			return false
+		}
+		return a > b
+	}
+	return len(h) >= len(w)
+}
+
+// versionSegments splits a version on anything that is not a letter or a digit:
+// `1.16.0-panel.2` is 1,16,0,panel,2 — the units a component release bumps.
+func versionSegments(v string) []string {
+	return strings.FieldsFunc(strings.TrimSpace(v), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
 }
 
 func (l Locator) pathBinary() string {

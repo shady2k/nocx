@@ -215,6 +215,10 @@ describe('server panel frame', () => {
     // offer — an install is the fresh download either one asks for.
     ['davish not installed', 'Install Server Panel component'],
     ['davish failed verification', 'Install Server Panel component'],
+    // A verified copy that is too old (ALX-3470): the same download, but the
+    // words say update — the component IS installed, and a person reading
+    // "install" over their own copy would look for the wrong thing.
+    ['davish outdated', 'Server Panel component needs an update'],
     // The other refusals are about the session or the host, so the sentence
     // names what is missing instead of offering a download that cannot help.
     ['helper required', 'The nocx helper is unavailable for this connection.'],
@@ -227,6 +231,18 @@ describe('server panel frame', () => {
     await vi.waitFor(() => expect(root.textContent).toContain(sentence))
 
     expect(frameOf(root)).toBeNull()
+  })
+
+  it('says an outdated component needs an update, not that the copy is broken', async () => {
+    const root = showPanel(() => Promise.resolve({ sandbox: SANDBOX, reason: 'davish outdated' }))
+
+    await vi.waitFor(() =>
+      expect(root.textContent).toContain('Server Panel component needs an update'),
+    )
+    // The distinction this reason exists for: a verified-but-old copy is not a
+    // failed one, and the body must not claim the download failed its checks.
+    expect(root.textContent).not.toContain('did not pass its signature')
+    expect(root.textContent).toContain('Update required')
   })
 
   it('explains that an installed davish needs a compatible version', async () => {

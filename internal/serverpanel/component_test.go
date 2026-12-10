@@ -14,9 +14,29 @@ import (
 type fakeCache struct {
 	path string
 	err  error
+	// version is what the cache says it would launch. The zero value is the
+	// version every test that is not about the floor means: this build's own
+	// minimum, so the cache answers "current" rather than "outdated".
+	version string
+	current error
 }
 
-func (c fakeCache) ResolveCurrent() (string, error) { return c.path, c.err }
+func (c fakeCache) ResolveCurrent() (string, error) {
+	if c.err != nil {
+		return "", c.err
+	}
+	return c.path, nil
+}
+
+func (c fakeCache) Current() (string, error) {
+	if c.current != nil {
+		return "", c.current
+	}
+	if c.version == "" {
+		return serverpanel.MinimumComponent, nil
+	}
+	return c.version, nil
+}
 
 // fakePath is PATH: exactly one name is on it, so a test can tell which step of
 // the order answered.
@@ -136,5 +156,50 @@ func TestFixedExecutableAnswersTheReasonForAnEmptyPath(t *testing.T) {
 	}
 	if path, why := fixedExecutable("")(); path != "" || why != serverpanel.ReasonDavishNotInstalled {
 		t.Fatalf("answered (%q, %q)", path, why)
+	}
+}
+
+// THE FLOOR IS THE VERSION, NOT THE PROTOCOL (ALX-3470). A component bugfix keeps
+// the bridge protocol it speaks, so a cache holding yesterday's verified copy
+// answered "yes" to every question the launcher used to ask — and the fixed
+// component published for the reported bug was never downloaded, never launched,
+// and the person kept the broken screen. These two cases are that bug: the
+// OLDER copy is refused with the reason that offers the download, and the copy
+// at or above the floor still launches.
+func TestLocatorRefusesACopyOlderThanThisBuild(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		version string
+		current error
+		want    string
+	}{
+		{name: "an older component is outdated", version: "1.16.0-panel.1", want: serverpanel.ReasonComponentOutdated},
+		{name: "a much newer component launches", version: "1.17.3-panel.1", want: ""},
+		{name: "the exact floor launches", version: serverpanel.MinimumComponent, want: ""},
+		{name: "a later patch of the same line launches", version: "1.16.0-panel.10", want: ""},
+		{name: "a cache that cannot name its version is replaced", current: errors.New("marker unreadable"), want: serverpanel.ReasonComponentOutdated},
+		{name: "a cache that names nothing is replaced", version: "-", want: serverpanel.ReasonComponentOutdated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			locator := serverpanel.Locator{
+				Cache:    fakeCache{path: "/cache/davish", version: tc.version, current: tc.current},
+				LookPath: fakePath(t, "davish", "/usr/bin/davish"),
+			}
+			path, why := locator.Executable()
+			if why != tc.want {
+				t.Fatalf("reason %q, want %q", why, tc.want)
+			}
+			// An outdated copy is not substituted with an unverified one on PATH,
+			// for the same reason a refused copy is not: the answer is the signed
+			// download, not bytes nobody signed.
+			if tc.want != "" && path != "" {
+				t.Fatalf("an outdated component answered with %q", path)
+			}
+			if tc.want == "" && path != "/cache/davish" {
+				t.Fatalf("a usable component answered with %q", path)
+			}
+		})
 	}
 }

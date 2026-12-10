@@ -100,6 +100,23 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     // every other state uses, so the panel's identity is unchanged.
     await expect(panel).toContainText('Install Server Panel component')
     await expect(panel).toContainText('Download and open')
+    // A SECOND click on the rail's Services button while the panel tab is in
+    // front must focus THAT tab, not ask the window's local machine (ALX-3495:
+    // the panel answered no origin, so the click opened `Services · This
+    // machine` beside the tab the person was looking at).
+    const panelTabId = await page
+      .locator('.nocx-tab[aria-selected="true"]')
+      .getAttribute('data-pane-id')
+    await page.locator('[data-server-module="services"]').click()
+    await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(1)
+    await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
+      'data-pane-id',
+      panelTabId!,
+    )
+    await expect(page.locator('.pane.active .server-panel__host')).toHaveAttribute(
+      'data-server-host',
+      sshd.host,
+    )
     await backToTerminal.click()
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
       'data-pane-id',

@@ -52,7 +52,7 @@ import {
   subscribeColorScheme,
   type ColorScheme,
 } from '../renderers/theme-bootstrap'
-import type { PaneHost, SingletonKey, SurfaceType } from '../pane-content'
+import type { ActiveOrigin, PaneHost, SingletonKey, SurfaceType } from '../pane-content'
 import type { ServerpanelBootstrap } from '../generated/serverpanel.bootstrap'
 import type { ServerpanelInstall } from '../generated/serverpanel.install'
 import { serverModuleById } from './modules'
@@ -167,6 +167,29 @@ export class ServerPanelContent extends SolidPaneContent {
   /** The module this tab IS, for the rail's selected state. */
   activeModuleId(): string | null {
     return this.moduleId
+  }
+
+  /** The machine this panel speaks for (design §5.4, `server-panel-ux.md`
+   *  §2.3): the session the tab was opened for, so a module asked for while a
+   *  panel tab is in front retargets THAT host instead of falling through to
+   *  the window's local machine (ALX-3495 — a click on `Services` from
+   *  `Services · prod` used to open `Services · This machine`).
+   *
+   *  `cwd` is absent and `cwdFollow` is false: a panel has no directory
+   *  opinion, and origin-following surfaces must not move on its account. The
+   *  live connection is deliberately NOT copied here — `PaneManager` reads it
+   *  from the terminal of the same session (see `withLiveConnection`), which is
+   *  the one owner of that axis. */
+  activeOrigin(): Omit<ActiveOrigin, 'paneId'> | null {
+    return {
+      sessionId: this.sessionId,
+      kind: this.kind,
+      cwd: null,
+      cwdVerified: false,
+      cwdFollow: false,
+      host: this.kind === 'local' ? null : this.host,
+      machine: this.machineLabel(),
+    }
   }
 
   /** The tab's own host, captured at mount and used for exactly one thing:

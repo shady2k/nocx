@@ -15,6 +15,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setActiveLocale } from '../i18n/locale-model'
+import { thisMachineName } from '../machine-name'
 import {
   DEFAULT_THEME_ID,
   _resetColorSchemeState,
@@ -51,6 +52,44 @@ describe('server panel identity', () => {
     expect(serverPanelKey('local', 'session-1', 'services')).not.toBe(
       serverPanelKey('ssh', 'session-1', 'services'),
     )
+  })
+})
+
+describe('the machine a server panel tab speaks for (ALX-3495)', () => {
+  // The tab is bound to the SESSION it was opened from, so an origin-following
+  // surface — the rail, another module — must read that binding from the
+  // content. Without it, a click on `Services` from `Services · prod` fell
+  // through to the window's local machine and opened `Services · This machine`.
+  function panel(kind: 'ssh' | 'local'): ServerPanelContent {
+    return new ServerPanelContent(
+      'session-bound',
+      'prod.example',
+      'deploy@prod.example',
+      kind,
+      'services',
+      0,
+      () => {},
+      () => Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
+    )
+  }
+
+  it('answers the bound SSH session, and carries no cwd opinion of its own', () => {
+    expect(panel('ssh').activeOrigin()).toEqual({
+      sessionId: 'session-bound',
+      kind: 'ssh',
+      cwd: null,
+      cwdVerified: false,
+      cwdFollow: false,
+      host: 'prod.example',
+      machine: 'deploy@prod.example',
+    })
+  })
+
+  it('is LOCAL for a local panel, and names this machine rather than carrying a host', () => {
+    const origin = panel('local').activeOrigin()
+    expect(origin?.kind).toBe('local')
+    expect(origin?.host).toBeNull()
+    expect(origin?.machine).toBe(thisMachineName())
   })
 })
 

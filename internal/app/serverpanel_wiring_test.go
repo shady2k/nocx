@@ -12,12 +12,21 @@ package app
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/shady2k/nocx/internal/discovery"
+	"github.com/shady2k/nocx/internal/filesystem"
+	"github.com/shady2k/nocx/internal/filesystem/helperfs"
+	"github.com/shady2k/nocx/internal/filesystem/hostsvc"
+	"github.com/shady2k/nocx/internal/filesystem/local"
+	"github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/host"
+	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/serverpanel"
 	"github.com/shady2k/nocx/internal/storage/storagetest"
 	"github.com/shady2k/nocx/internal/update"
@@ -143,6 +152,87 @@ func TestPanelWriteRechecksTheBindingAfterApproval(t *testing.T) {
 	if _, err := bridge.WriteFile(t.Context(), write); !errors.Is(err, serverpanel.FailureDisconnected) {
 		t.Fatalf("write approved after the pane closed = %v", err)
 	}
+}
+
+func TestApprovedPanelWriteUsesTheVersionFromBeforeTheQuestion(t *testing.T) {
+	root := t.TempDir()
+	name := filepath.Join(root, "panel.conf")
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("read before the question")
+	peer := panelWritePeer(t, root)
+	ctx := t.Context()
+	files := helperfs.NewBoundFiles(peer).Versioned()
+	_, version, err := files.ReadVersion(ctx, name, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := serverpanel.FileWriteRequest{
+		Path: name, Data: []byte("approved update"), Expect: filesystem.Expect{Version: &version},
+	}
+	bridge := panelBridge{client: peer, lifetime: ctx, effects: approvingPanelEffects{approved: func() {
+		write("changed while the question was open")
+	}}}
+	_, err = bridge.WriteFile(ctx, req)
+	if _, stale := errors.AsType[*filesystem.ErrChangedSinceRead](err); !stale {
+		t.Fatalf("stale write = %v", err)
+	}
+	bytes, current, err := files.ReadVersion(ctx, name, 1024)
+	if err != nil || string(bytes) != "changed while the question was open" {
+		t.Fatalf("read after refusal = %q, %v", bytes, err)
+	}
+
+	bridge.effects = approvingPanelEffects{approved: func() {}}
+	req.Expect.Version = &current
+	saved, err := bridge.WriteFile(ctx, req)
+	if err != nil || saved.Version == current || saved.Metadata.Size != int64(len(req.Data)) {
+		t.Fatalf("approved write = %+v, %v", saved, err)
+	}
+	bytes, actual, err := files.ReadVersion(ctx, name, 1024)
+	if err != nil || string(bytes) != "approved update" || actual != saved.Version {
+		t.Fatalf("read after install = %q, %+v, %v", bytes, actual, err)
+	}
+}
+
+func panelWritePeer(t *testing.T, root string) *client.Client {
+	t.Helper()
+	svc, err := hostsvc.New(local.New(local.WithRoot(root)), hostsvc.JournalConfig{
+		Root: t.TempDir(), Hostname: "panel-test", InstanceID: "0123456789abcdef0123456789abcdef",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := svc.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+	agent, coordinator := net.Pipe()
+	logger := logtest.Slog(t)
+	h := host.New(agent, agent, "hash", "instance", logger)
+	h.Register(svc)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = h.Serve(t.Context())
+	}()
+	t.Cleanup(func() {
+		_ = coordinator.Close()
+		_ = agent.Close()
+		<-done
+	})
+	peer, err := client.Dial(t.Context(), client.Config{
+		Exec: client.NewSocketConn(coordinator), ExpectHash: "hash", SentinelTTL: 5 * time.Second, Log: logger,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	return peer
 }
 
 type approvingPanelEffects struct {

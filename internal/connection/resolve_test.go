@@ -761,22 +761,32 @@ func TestPlainSSHUsesTheConfirmedAliasOfASavedAddress(t *testing.T) {
 	_, logger := logtest.New(t)
 	r := NewResolver(store, store, nil, WithConfigResolver(ssh.NewSSHConfigResolver(logger, config, binary)))
 	const address = "192.0.2.25"
+	bastion := savedProfile(t, store, profile.SSHProfile{
+		Base:    profile.Base{ID: "bastion", Name: "Bastion"},
+		Options: profile.StoredSSHProfileOptions{Host: "jump.example"},
+	})
 	for _, tc := range []struct {
 		name string
+		jump *string
 		want string
 	}{
-		{"vm-agents", "vm-agents"},
-		{"other", address},
-		{"other-account", address},
-		{"other-route", address},
-		{"", address},
+		{"vm-agents", nil, "vm-agents"},
+		{"vm-agents", &bastion, "vm-agents"},
+		{"other", nil, address},
+		{"other-account", nil, address},
+		{"other-route", nil, address},
+		{"", nil, address},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		testName := tc.name
+		if tc.jump != nil {
+			testName += "-via-saved-jump"
+		}
+		t.Run(testName, func(t *testing.T) {
 			req := Request{Destination: &Destination{Host: address}}
 			if tc.name != "" {
 				id := savedProfile(t, store, profile.SSHProfile{
 					Base:    profile.Base{ID: tc.name, Name: tc.name},
-					Options: profile.StoredSSHProfileOptions{Host: address},
+					Options: profile.StoredSSHProfileOptions{Host: address, JumpHost: tc.jump},
 				})
 				req = Request{ProfileID: id}
 			}
@@ -797,6 +807,9 @@ func TestPlainSSHUsesTheConfirmedAliasOfASavedAddress(t *testing.T) {
 			}
 			if got := strings.Contains(string(out), "identityfile ~/alias-key\n"); got != (tc.want == "vm-agents") {
 				t.Errorf("system ssh used the alias identity = %t for destination %q", got, tc.want)
+			}
+			if tc.jump != nil && !strings.Contains(string(out), "proxyjump jump.example\n") {
+				t.Errorf("system ssh did not keep the profile's ProxyJump: %v", args)
 			}
 		})
 	}

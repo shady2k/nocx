@@ -32,6 +32,8 @@ import (
 // different next moves.
 var ErrLinkLost = errors.New("hostconn: the connection this reference rides has ended")
 
+var errAuthRejected = errors.New("hostconn: SSH authentication was rejected")
+
 // Key identifies one connection. It IS internal/connkey's key — one type, one
 // derivation (internal/ssh's PooledSpec.Key), so the pool's table and the
 // supervisor's state cannot disagree about which connections are one.
@@ -615,8 +617,11 @@ type Supervisor struct {
 	retryScheduled  bool
 	retryWake       chan struct{}
 	retryManual     bool
-	keep            *Lease
-	attemptRunner   AttemptRunner
+	// A new pane may spend one attempt while the previous refusal is still
+	// visible. Releasing the hold before acquiring withdraws that attempt.
+	retryOnFirstAcquire bool
+	keep                *Lease
+	attemptRunner       AttemptRunner
 	// state is the current point of the machine.
 	state State
 	// steps is the path this supervisor has taken, oldest first, bounded: a
@@ -920,16 +925,24 @@ func (s *Supervisor) Acquire(ctx context.Context, plan Plan) (*Lease, error) {
 
 // externalDialAdmission runs under the supervisor mutex when there is no
 // live connection or in-flight dial. The retry goroutine owns the next dial
-// for a retained connection. Without a retry goroutine, a caller gets the
-// last network error until backoff expires.
+// for a retained connection. When there is no retry goroutine, callers get the
+// refusal or network error until the relevant retry can be attempted.
 func (s *Supervisor) externalDialAdmission() (chan struct{}, error) {
 	if s.retryCancel != nil && s.state.Kind == Reconnecting {
 		return s.changed, nil
 	}
-	authRefused := s.state.Kind == Failed && s.state.Cause == CauseAuthRejected
-	inBackoff := s.state.Kind == Reconnecting && s.clock.Now() < s.retryAt
-	if (authRefused && s.retained > 0) || inBackoff {
-		return nil, s.dialErr
+	inBackoff := s.clock.Now() < s.retryAt
+	if s.state.authRejected() && !s.retryOnFirstAcquire && (s.retained > 0 || inBackoff) {
+		if s.dialErr != nil {
+			return nil, s.dialErr
+		}
+		return nil, errAuthRejected
+	}
+	if s.state.Kind == Reconnecting && inBackoff {
+		if s.dialErr != nil {
+			return nil, s.dialErr
+		}
+		return nil, ErrLinkLost
 	}
 	return nil, nil
 }
@@ -945,6 +958,10 @@ func (s *Supervisor) acquire(ctx context.Context, plan Plan, admitDial func() (c
 			changed  chan struct{}
 		)
 		s.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
 		if l := s.live; l != nil {
 			switch {
 			case l.closing.Load():
@@ -1055,9 +1072,18 @@ func (s *Supervisor) acquire(ctx context.Context, plan Plan, admitDial func() (c
 		}
 		flight := make(chan struct{})
 		s.dialing = flight
+		s.retryOnFirstAcquire = false
+		beforeRetryAt, beforeErr := s.retryAt, s.dialErr
 		s.dialErr = nil
 		beforeState, beforeSince, beforeLook := s.state, s.stateSince, s.lookAnsweredAt
 		beforeSteps := append([]Step(nil), s.steps...)
+		restore := func() {
+			s.state, s.stateSince, s.lookAnsweredAt = beforeState, beforeSince, beforeLook
+			s.retryAt, s.dialErr, s.steps = beforeRetryAt, beforeErr, beforeSteps
+			close(s.changed)
+			s.changed = make(chan struct{})
+			s.notifyLocked()
+		}
 		s.beginAttempt()
 		dialStarted := s.clock.Now()
 		s.mu.Unlock()
@@ -1077,7 +1103,14 @@ func (s *Supervisor) acquire(ctx context.Context, plan Plan, admitDial func() (c
 
 		s.mu.Lock()
 		if err != nil {
-			s.dialErr = err
+			if beforeState.authRejected() && s.state.Kind != Failed &&
+				(ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+				// An interrupted attempt has no new auth verdict. Keep the
+				// previous cooldown even if the pane has already let go.
+				restore()
+			} else {
+				s.dialErr = err
+			}
 			// Before the first lease, the first failed dial owns recovery.
 			// Once a lease is issued, only another admitted holder may
 			// replace its reconnect plan.
@@ -1096,11 +1129,7 @@ func (s *Supervisor) acquire(ctx context.Context, plan Plan, admitDial func() (c
 		}
 		if plan.Admit != nil {
 			if err := plan.Admit(link); err != nil {
-				s.state, s.stateSince, s.lookAnsweredAt = beforeState, beforeSince, beforeLook
-				s.steps = beforeSteps
-				close(s.changed)
-				s.changed = make(chan struct{})
-				s.notifyLocked()
+				restore()
 				s.mu.Unlock()
 				// Keep the dial fenced until the unowned pool reference is
 				// closed, so another acquire cannot join it during teardown.
@@ -1219,7 +1248,7 @@ func (s *Supervisor) Disconnect() bool {
 	s.dropRidersLocked(l)
 	s.notifyWaiters(l, ErrLinkLost)
 	s.mu.Unlock()
-	s.finishFenced(l, Event{Kind: Lost, Cause: CauseLostLink})
+	s.finishFenced(l, Event{Kind: disconnected, Cause: CauseLostLink})
 	return true
 }
 
@@ -1274,7 +1303,12 @@ func (s *Supervisor) advance(event Event) {
 		s.stateSince = s.clock.Now()
 	}
 	if next.Kind == Reconnecting {
-		s.retryAt = s.stateSince + span(retryDelay(next.Attempt))
+		s.retryAt = s.stateSince
+		if event.Kind != disconnected || s.retained > 0 {
+			s.retryAt += span(retryDelay(next.Attempt))
+		}
+	} else if next.authRejected() {
+		s.retryAt = s.stateSince + span(authRetryDelay)
 	}
 	if next.Kind != Stalled {
 		// A look answered for a stall that is over is not evidence about the

@@ -358,8 +358,9 @@ func TestATransportErrorReadsReconnecting(t *testing.T) {
 // nocx-oalo1.4.6: the dead connection leaves the table when its transport ends,
 // so the next acquire dials instead of being given it.
 func TestAnEndedTransportIsNotHandedOutAgain(t *testing.T) {
+	clock := hostconntest.New()
 	carrier := &memoryCarrier{}
-	mgr, sup := manager(t, carrier)
+	mgr, sup := managerOn(t, carrier, clock)
 
 	held, err := mgr.Acquire(context.Background(), plan())
 	if err != nil {
@@ -369,6 +370,7 @@ func TestAnEndedTransportIsNotHandedOutAgain(t *testing.T) {
 	endMemoryLink(first, errors.New("connection reset by peer"))
 	waitFor(t, "the transport's end", func() bool { return sup.Current().Kind == hostconn.Reconnecting })
 
+	clock.Advance(time.Second)
 	fresh, err := mgr.Acquire(context.Background(), plan())
 	if err != nil {
 		t.Fatalf("Acquire after the loss: %v", err)
@@ -419,6 +421,7 @@ func TestAHealthyConnectionIsReusedWithoutADial(t *testing.T) {
 }
 
 func TestReconnectAfterAFailureStartsAFreshAttempt(t *testing.T) {
+	clock := hostconntest.New()
 	refuse := true
 	carrier := &memoryCarrier{dial: func(sink hostconn.EventSink) (hostconn.Link, error) {
 		if refuse {
@@ -429,13 +432,12 @@ func TestReconnectAfterAFailureStartsAFreshAttempt(t *testing.T) {
 		link := newMemoryLink()
 		return link, nil
 	}}
-	mgr, sup := manager(t, carrier)
+	mgr, sup := managerOn(t, carrier, clock)
 
 	if _, err := mgr.Acquire(context.Background(), plan()); err == nil {
 		t.Fatal("the refused dial answered no error")
 	}
-	release := sup.Retain("auto")
-	defer release()
+	clock.Advance(5 * time.Second)
 	refuse = false
 	lease, err := mgr.Acquire(context.Background(), plan())
 	if err != nil {

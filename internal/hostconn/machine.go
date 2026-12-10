@@ -150,6 +150,10 @@ type State struct {
 	Silent time.Duration
 }
 
+func (s State) authRejected() bool {
+	return s.Kind == Failed && s.Cause == CauseAuthRejected
+}
+
 // samePoint reports whether two states say the same thing about the connection,
 // ignoring a measurement that only grew. The history and the log are a path,
 // and a connection that is still stalled has not moved along it.
@@ -206,6 +210,8 @@ const (
 	// reported after a refusal must not resurrect a failed attempt, while a
 	// person's Reconnect must.
 	Attempt
+	// disconnected records an explicit close before a caller asks for a new link.
+	disconnected
 )
 
 // Event is one fact the supervisor feeds the machine.
@@ -251,7 +257,7 @@ func Next(state State, event Event) State {
 			return State{Kind: WaitingPerson, Stage: state.Stage, Wait: event.Wait, Attempt: state.Attempt}
 		case SignedIn:
 			return State{Kind: Connected}
-		case Lost:
+		case Lost, disconnected:
 			return State{Kind: Reconnecting, Attempt: state.Attempt + 1, Cause: event.Cause}
 		case Refused:
 			var kh KnownHostsIssue
@@ -267,7 +273,7 @@ func Next(state State, event Event) State {
 		switch event.Kind {
 		case PersonAnswered:
 			return State{Kind: Opening, Stage: state.Stage, Attempt: state.Attempt}
-		case Lost:
+		case Lost, disconnected:
 			return State{Kind: Reconnecting, Attempt: state.Attempt + 1, Cause: event.Cause}
 		case Closed:
 			return State{Kind: Ended, Cause: event.Cause}
@@ -277,7 +283,7 @@ func Next(state State, event Event) State {
 		switch event.Kind {
 		case Silent:
 			return State{Kind: Stalled, Attempt: state.Attempt, Silent: event.Silent}
-		case Lost:
+		case Lost, disconnected:
 			return State{Kind: Reconnecting, Attempt: state.Attempt + 1, Cause: event.Cause}
 		case Closed:
 			return State{Kind: Ended, Cause: event.Cause}
@@ -291,7 +297,7 @@ func Next(state State, event Event) State {
 			return State{Kind: Stalled, Attempt: state.Attempt, Silent: event.Silent}
 		case Answered:
 			return State{Kind: Connected, Attempt: state.Attempt}
-		case Lost:
+		case Lost, disconnected:
 			return State{Kind: Reconnecting, Attempt: state.Attempt + 1, Cause: event.Cause}
 		case Closed:
 			return State{Kind: Ended, Cause: event.Cause}

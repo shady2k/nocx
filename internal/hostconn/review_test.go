@@ -159,6 +159,7 @@ func TestRidersFollowTheGenerationTheLeaseHolds(t *testing.T) {
 
 	// A replacement with its own rider: releasing the OLD lease must not
 	// subtract the new generation's protection.
+	clock.Advance(time.Second)
 	replacement, err := mgr.Acquire(context.Background(), p)
 	if err != nil {
 		t.Fatalf("Acquire the replacement: %v", err)

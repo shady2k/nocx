@@ -219,20 +219,34 @@ func (r *Resolver) confirmPlainProfileAlias(answer *Answer, name string, origina
 		return
 	}
 	launch := *answer.Plain
+	if len(launch.Jumps) != 0 {
+		// The original lookup preceded the saved route's explicit -J.
+		// Compare the two invocations with the same jump arguments.
+		original = r.resolvePlainLaunchConfig(oracle, launch)
+		if !original.proven() {
+			return
+		}
+	}
 	launch.Alias = name
-	args, err := plainssh.LaunchArgs(launch)
-	if err != nil {
+	candidate := r.resolvePlainLaunchConfig(oracle, launch)
+	if !candidate.proven() {
 		return
 	}
-	hc, err := oracle.ResolveLaunchConfig(r.open.ctx, args, name)
-	if err != nil || hc == nil || !(oracleAnswer{config: hc, exact: true}).proven() {
-		return
-	}
+	hc := candidate.config
 	if ssh.IdentityKey(hc) != ssh.IdentityKey(original.config) ||
 		hc.ProxyJump != original.config.ProxyJump || hc.ProxyCommand != original.config.ProxyCommand {
 		return
 	}
 	answer.Plain, answer.Host, answer.HostConfig = &launch, name, hc
+}
+
+func (r *Resolver) resolvePlainLaunchConfig(oracle launchConfigResolver, launch proto.PlainSSHLaunch) oracleAnswer {
+	args, err := plainssh.LaunchArgs(launch)
+	if err != nil {
+		return oracleAnswer{}
+	}
+	hc, err := oracle.ResolveLaunchConfig(r.open.ctx, args, launch.Alias)
+	return oracleAnswer{config: hc, exact: err == nil && hc != nil}
 }
 
 // resolveStoredRoute keeps the alias's OpenSSH directives when the stored

@@ -91,6 +91,167 @@ func TestBackgroundAcquireWithoutARetainedPaneRespectsBackoff(t *testing.T) {
 	})
 }
 
+func TestBackgroundAcquireAfterALiveLinkBreaksRespectsBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clock := hostconntest.New()
+		carrier := &memoryCarrier{}
+		mgr, sup := managerOn(t, carrier, clock)
+		first, err := mgr.Acquire(t.Context(), plan())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer first.Release()
+		endMemoryLink(first.Link(), errors.New("network dropped"))
+		synctest.Wait()
+		if state := sup.Current(); state.Kind != hostconn.Reconnecting {
+			t.Fatalf("after transport loss: %v, want reconnecting", state)
+		}
+		during, retryErr := mgr.Acquire(t.Context(), plan())
+		if during != nil {
+			during.Release()
+		}
+		if !errors.Is(retryErr, hostconn.ErrLinkLost) {
+			t.Errorf("acquire during backoff = %v, want ErrLinkLost", retryErr)
+		}
+		if got := carrier.dialCount(); got != 1 {
+			t.Errorf("before backoff elapsed got %d dials, want 1", got)
+		}
+		clock.Advance(time.Second)
+		recovered, err := mgr.Acquire(t.Context(), plan())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer recovered.Release()
+		if got := carrier.dialCount(); got != 2 || recovered.Link() == first.Link() {
+			t.Errorf("after backoff got %d dials, want 2 and a fresh link", got)
+		}
+	})
+}
+
+func TestBackgroundAcquireAfterAuthRejectionRespectsCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clock := hostconntest.New()
+		rejected := errors.New("agent: failed to sign challenge")
+		carrier := &memoryCarrier{}
+		mgr, sup := managerOn(t, carrier, clock)
+		other := plan()
+		other.Key.Host = "working.example"
+		live, err := mgr.Acquire(t.Context(), other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer live.Release()
+
+		carrier.dial = func(sink hostconn.EventSink) (hostconn.Link, error) {
+			sink(hostconn.Event{Kind: hostconn.Refused, Cause: hostconn.CauseAuthRejected})
+			return nil, rejected
+		}
+		for range 10 {
+			if _, acquireErr := mgr.Acquire(t.Context(), plan()); !errors.Is(acquireErr, rejected) {
+				t.Fatalf("acquire while the agent refuses = %v", acquireErr)
+			}
+			clock.Advance(400 * time.Millisecond)
+		}
+		if got := sup.Current(); got.Kind != hostconn.Failed || got.Cause != hostconn.CauseAuthRejected {
+			t.Errorf("got %v, want failed(auth-rejected)", got)
+		}
+		reused, err := mgr.Acquire(t.Context(), other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reused.Release()
+		if got := carrier.dialCount(); got != 2 || reused.Link() != live.Link() {
+			t.Errorf("during cooldown got %d dials, want one per host and the working link reused", got)
+		}
+
+		clock.Advance(time.Second)
+		synctest.Wait()
+		if got := carrier.dialCount(); got != 2 {
+			t.Errorf("cooldown expiry started an unattended dial: %d dials, want 2", got)
+		}
+		carrier.dial = nil
+		recovered, err := mgr.Acquire(t.Context(), plan())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer recovered.Release()
+		if got := carrier.dialCount(); got != 3 || sup.Current().Kind != hostconn.Connected {
+			t.Errorf("after cooldown got %d dials and %v, want 3 and connected", got, sup.Current())
+		}
+	})
+}
+
+func TestNewRetainDoesNotLiftAuthCooldownUntilDial(t *testing.T) {
+	clock := hostconntest.New()
+	rejected := errors.New("ssh authentication failed")
+	carrier := &memoryCarrier{dial: func(sink hostconn.EventSink) (hostconn.Link, error) {
+		sink(hostconn.Event{Kind: hostconn.Refused, Cause: hostconn.CauseAuthRejected})
+		return nil, rejected
+	}}
+	mgr, sup := managerOn(t, carrier, clock)
+	if _, err := mgr.Acquire(t.Context(), plan()); !errors.Is(err, rejected) {
+		t.Fatal(err)
+	}
+	release := sup.Retain("auto")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := mgr.Acquire(ctx, plan()); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled pane acquire = %v, want context.Canceled", err)
+	}
+	release()
+	if _, err := mgr.Acquire(t.Context(), plan()); !errors.Is(err, rejected) {
+		t.Fatalf("background acquire = %v, want the outstanding refusal", err)
+	}
+	if got := carrier.dialCount(); got != 1 {
+		t.Errorf("cancelled hold lifted cooldown: %d dials, want 1", got)
+	}
+
+	release = sup.Retain("auto")
+	defer release()
+	carrier.dial = nil
+	lease, err := mgr.Acquire(t.Context(), plan())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	if got := carrier.dialCount(); got != 2 || sup.Current().Kind != hostconn.Connected {
+		t.Errorf("a new pane got %d dials and %v, want 2 and connected", got, sup.Current())
+	}
+}
+
+func TestCancelledRetainedDialPreservesAuthCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clock := hostconntest.New()
+		rejected := errors.New("ssh authentication failed")
+		carrier := &memoryCarrier{dial: func(sink hostconn.EventSink) (hostconn.Link, error) {
+			sink(hostconn.Event{Kind: hostconn.Refused, Cause: hostconn.CauseAuthRejected})
+			return nil, rejected
+		}}
+		mgr, sup := managerOn(t, carrier, clock)
+		if _, err := mgr.Acquire(t.Context(), plan()); !errors.Is(err, rejected) {
+			t.Fatal(err)
+		}
+		release := sup.Retain("auto")
+		defer release()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		carrier.dial = func(hostconn.EventSink) (hostconn.Link, error) {
+			cancel()
+			return nil, ctx.Err()
+		}
+		if _, err := mgr.Acquire(ctx, plan()); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled dial = %v, want context.Canceled", err)
+		}
+		release()
+		if _, err := mgr.Acquire(t.Context(), plan()); !errors.Is(err, rejected) {
+			t.Errorf("background acquire = %v, want the outstanding refusal", err)
+		}
+		if got := carrier.dialCount(); got != 2 {
+			t.Errorf("cancelled dial lifted cooldown: %d dials, want 2", got)
+		}
+	})
+}
+
 func TestRepeatedAcquireAfterAuthRejectionWaitsForExplicitReconnect(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clock := hostconntest.New()

@@ -177,7 +177,7 @@ func TestLocatorRefusesACopyOlderThanThisBuild(t *testing.T) {
 		{name: "an older component is outdated", version: "1.16.0-panel.1", want: serverpanel.ReasonComponentOutdated},
 		{name: "a much newer component launches", version: "1.17.3-panel.1", want: ""},
 		{name: "the exact floor launches", version: serverpanel.MinimumComponent, want: ""},
-		{name: "a later patch of the same line launches", version: "1.16.0-panel.10", want: ""},
+		{name: "a later patch of the same line launches", version: "1.16.1-panel.10", want: ""},
 		{name: "a cache that cannot name its version is replaced", current: errors.New("marker unreadable"), want: serverpanel.ReasonComponentOutdated},
 		{name: "a cache that names nothing is replaced", version: "-", want: serverpanel.ReasonComponentOutdated},
 	} {

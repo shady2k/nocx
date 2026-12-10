@@ -284,7 +284,25 @@ func (s *WSServer) expireIntegrationStartup(sid session.ID) {
 // at all, and so emits nothing: absence is how "conventional by design" is
 // expressed (the schema says so in as many words), and a raw-mode connection
 // has no integration to nag about.
+//
+// A PLAIN SSH SESSION IS THE FIRST OF THOSE, and it is refused before either
+// source is read (nocx-sd82y). That session is a system `ssh` nocx did not
+// author: nothing of ours reports a hello, holds a lifecycle lane or answers
+// at launch, so no transport can ever prove its shell. Registering it
+// `starting` therefore armed the startup bound over a terminal that was
+// already working — the macOS nightly spent ten seconds behind "Checking this
+// shell..." on top of a live `Password:` prompt before
+// expireIntegrationStartup degraded it. The fact is the session's own, taken
+// from the config the opener built it with (session.Config.PlainSSH /
+// AdoptedPlainSSH), so this is a narrow type-assert rather than a second
+// predicate: the same shape the exit projection reads in ws.go. It is
+// deliberately FIRST, ahead of the hosted answer too — the transport must be
+// right whatever an opener puts in its result, which is also why internal/app
+// keeps its own empty-status cutoff for that carrier.
 func (s *WSServer) registerOpenedIntegration(sess session.Session, cfg session.Config, hosted *HostedSessionOpen) {
+	if carrier, ok := sess.(interface{ PlainSSH() bool }); ok && carrier.PlainSSH() {
+		return
+	}
 	// The stand's per-session startup bound, if this build has the seam and
 	// this open names the marker (dev_bind_dev.go). Computed from THIS open's
 	// config and carried into registration, so two concurrent opens cannot see

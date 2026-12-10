@@ -15,7 +15,12 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setActiveLocale } from '../i18n/locale-model'
-import { ServerPanelContent, serverPanelKey } from './server-panel'
+import {
+  DEFAULT_THEME_ID,
+  _resetColorSchemeState,
+  reconcileThemeFromGo,
+} from '../renderers/theme-bootstrap'
+import { PANEL_THEME_MESSAGE, ServerPanelContent, serverPanelKey } from './server-panel'
 import type { PaneHost } from '../pane-content'
 import type { ServerpanelBootstrap } from '../generated/serverpanel.bootstrap'
 import type { ServerpanelInstall } from '../generated/serverpanel.install'
@@ -57,6 +62,7 @@ const mounted: Array<() => void> = []
 afterEach(() => {
   while (mounted.length > 0) mounted.pop()?.()
   document.body.textContent = ''
+  _resetColorSchemeState()
 })
 
 /** The tab's host as the pane hands it to a content: the four things a panel
@@ -212,6 +218,76 @@ describe('server panel frame', () => {
     await vi.waitFor(() => expect(root.textContent).toContain('Could not open the panel'))
 
     expect(frameOf(root)).toBeNull()
+  })
+})
+
+/**
+ * The one thing this surface says to the frame's document (ALX-3496).
+ *
+ * The scheme reaches the child as a launch parameter, so its first frame is
+ * nocx's colour. A theme switch while the tab is open is the other moment, and
+ * a reload is not an answer to it: the bootstrap URL is good for one page load,
+ * so reloading would spend it and restart the child. The observer sees the
+ * message the panel's document listens for, addressed to the frame's own
+ * origin.
+ */
+describe('the scheme the frame is told', () => {
+  type Posted = { message: unknown; origin: string }
+
+  /** jsdom gives an iframe a real browsing context it will never navigate, so
+   *  the observer is placed on the element's window INSTEAD of that context:
+   *  everything else about the mount — the element, its src, the effect that
+   *  reacts to the theme — is the real component's. */
+  function observeFrameMessages(): Posted[] {
+    const posted: Posted[] = []
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow')
+    Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+      configurable: true,
+      get: () => ({
+        postMessage: (message: unknown, origin: string) => posted.push({ message, origin }),
+      }),
+    })
+    afterEach(() => {
+      if (descriptor)
+        Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', descriptor)
+    })
+    return posted
+  }
+
+  it('tells a frame that has just been mounted the scheme it launches in', async () => {
+    const posted = observeFrameMessages()
+    const root = showPanel(() => Promise.resolve({ url: NONCE_URL, sandbox: SANDBOX }))
+
+    await vi.waitFor(() => expect(frameOf(root)).not.toBeNull())
+
+    expect(posted).toEqual([
+      { message: { type: PANEL_THEME_MESSAGE, theme: 'dark' }, origin: 'http://127.0.0.1:52341' },
+    ])
+  })
+
+  it('reaches an open frame when the sender switches to a light theme', async () => {
+    const posted = observeFrameMessages()
+    const root = showPanel(() => Promise.resolve({ url: NONCE_URL, sandbox: SANDBOX }))
+    await vi.waitFor(() => expect(posted).toHaveLength(1))
+
+    // A person picking a theme in Settings: the same call the app makes when
+    // Go's `ui.theme` arrives.
+    reconcileThemeFromGo('light', DEFAULT_THEME_ID)
+
+    expect(posted[posted.length - 1]).toEqual({
+      message: { type: PANEL_THEME_MESSAGE, theme: 'light' },
+      origin: 'http://127.0.0.1:52341',
+    })
+    expect(frameOf(root)).not.toBeNull()
+  })
+
+  it('says nothing to a frame whose page is not the panel', async () => {
+    const posted = observeFrameMessages()
+    const root = showPanel(() => Promise.resolve({ sandbox: SANDBOX, reason: 'helper required' }))
+
+    await vi.waitFor(() => expect(root.textContent).toContain('helper is unavailable'))
+
+    expect(posted).toEqual([])
   })
 })
 

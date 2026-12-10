@@ -341,7 +341,15 @@ import "context"
 // contract lying about the field it defines. The bytes this fingerprint reads
 // are the contract's, so the number moves with them; a window speaks to a
 // coordinator that answers what this schema says (ADR-0104).
-const ProtocolVersion = 89
+//
+// Version 90 (ALX-3496) adds `theme` to serverpanel.bootstrap: the colour scheme
+// the window has applied, so the panel's document starts in nocx's scheme
+// instead of its own default. Optional, and its absence is a real answer — a
+// window that sends nothing gets the document's default, which is what every
+// frame did before the field existed — but a window that sends it and a
+// coordinator that drops it are two programs describing different pictures, so
+// the boundary moves.
+const ProtocolVersion = 90
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

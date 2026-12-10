@@ -47,6 +47,11 @@ import { StatusCard } from '../ui/status-card'
 import { StatusDot, type StatusDotTone } from '../ui/status-dot'
 import { t } from '../i18n/locale-model'
 import { thisMachineName } from '../machine-name'
+import {
+  currentColorScheme,
+  subscribeColorScheme,
+  type ColorScheme,
+} from '../renderers/theme-bootstrap'
 import type { PaneHost, SingletonKey, SurfaceType } from '../pane-content'
 import type { ServerpanelBootstrap } from '../generated/serverpanel.bootstrap'
 import type { ServerpanelInstall } from '../generated/serverpanel.install'
@@ -94,6 +99,41 @@ const INSTALL_OFFERED_FOR: ReadonlySet<NonNullable<ServerpanelBootstrap['reason'
   'davish not installed',
   'davish failed verification',
 ])
+
+/**
+ * The message the frame's document listens for when the scheme changes
+ * (ALX-3496).
+ *
+ * ONE OWNER, TWO MOMENTS. The scheme is a LAUNCH parameter — `serverpanel.bootstrap`
+ * carries it and the launcher hands it to the child, so the document paints in
+ * nocx's scheme on its first frame instead of flashing its own default. This
+ * message is the same value, from the same owner, for the moment a person
+ * switches theme while the frame is open: a reload would spend the one-use
+ * bootstrap URL and restart the child, which is a tab that loses its place to
+ * change a colour.
+ *
+ * The name is the panel's, not nocx's: the fork's build carries no nocx name
+ * (ALX-3499), and a document that answers it is answering whoever embedded it.
+ * A component that predates it has no listener, so the message is one event
+ * nobody reads — the frame keeps working exactly as before.
+ */
+export const PANEL_THEME_MESSAGE = 'davish.panel.theme'
+
+/**
+ * The origin a frame's messages are addressed to, or undefined when the URL is
+ * not one the frame element could be loading.
+ *
+ * It is derived from the URL the element itself carries rather than from the
+ * bootstrap answer held in memory: a frame whose `src` moved (an install's
+ * refetch hands out a new one-use URL) must be addressed where it actually is.
+ */
+function frameOrigin(src: string): string | undefined {
+  try {
+    return new URL(src).origin
+  } catch {
+    return undefined
+  }
+}
 
 export class ServerPanelContent extends SolidPaneContent {
   constructor(
@@ -184,6 +224,32 @@ export class ServerPanelContent extends SolidPaneContent {
       let disposed = false
       let frameURL: string | undefined
 
+      // THE FRAME'S SCHEME. The scheme is a signal so the tell is a REACTION to
+      // both facts that matter — the frame the DOM holds and the scheme the
+      // document applied — rather than a callback fired at one of them. `told`
+      // is what this tab last put on the wire, so a switch between two dark
+      // themes sends nothing and a re-render does not repeat itself.
+      const [frameEl, setFrameEl] = createSignal<HTMLIFrameElement>()
+      const [scheme, setScheme] = createSignal<ColorScheme>(currentColorScheme())
+      const stopScheme = subscribeColorScheme(setScheme)
+      let told: { url: string; scheme: ColorScheme } | undefined
+      const tellFrame = (el: HTMLIFrameElement, url: string, next: ColorScheme) => {
+        if (told?.url === url && told.scheme === next) return
+        const origin = frameOrigin(url)
+        if (!origin) return
+        // The target origin is the frame's own loopback origin and never '*':
+        // a message with no addressee is one any document that ever gets that
+        // window could read.
+        el.contentWindow?.postMessage({ type: PANEL_THEME_MESSAGE, theme: next }, origin)
+        told = { url, scheme: next }
+      }
+      createEffect(() => {
+        const el = frameEl()
+        const url = result()?.url
+        if (disposed || !el || !url) return
+        tellFrame(el, url, scheme())
+      })
+
       // THE TAB IS NAMED IN THE LOCALE OF THE MOMENT. The strip carries a
       // plain record of the title, so a name computed once at open would keep
       // saying «This machine» after a switch to Russian (ALX-3291). Reading
@@ -255,6 +321,7 @@ export class ServerPanelContent extends SolidPaneContent {
        *  root, so `onCleanup` is where the tab's own teardown is heard. */
       onCleanup(() => {
         disposed = true
+        stopScheme()
         if (frameURL) this.closeFrame?.(frameURL)
         attempt?.abort()
         attempt = undefined
@@ -541,6 +608,18 @@ export class ServerPanelContent extends SolidPaneContent {
                     src={url()}
                     sandbox={result()?.sandbox ?? ''}
                     referrerpolicy="no-referrer"
+                    ref={setFrameEl}
+                    // The launch parameter is what the document paints its
+                    // FIRST frame in; this is the same scheme arriving at a
+                    // document that is now listening. A message posted while
+                    // the page is still loading can reach it before its own
+                    // listener exists, so the loaded document is told once
+                    // more rather than assumed.
+                    onLoad={() => {
+                      told = undefined
+                      const el = frameEl()
+                      if (el) tellFrame(el, url(), scheme())
+                    }}
                   />
                 )}
               </Show>

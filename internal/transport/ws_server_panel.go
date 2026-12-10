@@ -117,6 +117,34 @@ type serverPanelInfo struct {
 type serverPanelBootstrapParams struct {
 	SessionID string `json:"sessionId"`
 	Module    string `json:"module"`
+	// Theme is the colour scheme the window has applied, so the frame's
+	// document starts in nocx's own scheme instead of its default one. It is
+	// the SCHEME and not a theme id: the renderer's catalogue is its own, and
+	// the two schemes are the panel's whole vocabulary.
+	//
+	// RAW, so "absent" and "present but not a scheme" stay different answers: a
+	// pointer would have read `null` as absent and let a shape the schema
+	// refuses through, and an older window's omission is the only absence meant
+	// here.
+	Theme json.RawMessage `json:"theme"`
+}
+
+// theme is the scheme this request names, or "" when it names none. It is the
+// ONE reader of the field, so the refusal and the launch cannot disagree about
+// what a request said.
+func (p serverPanelBootstrapParams) theme() serverpanel.Theme {
+	if len(p.Theme) == 0 {
+		return ""
+	}
+	var scheme string
+	if err := json.Unmarshal(p.Theme, &scheme); err != nil {
+		return ""
+	}
+	parsed, ok := serverpanel.ParseTheme(scheme)
+	if !ok {
+		return ""
+	}
+	return parsed
 }
 
 const (
@@ -142,6 +170,12 @@ func validateServerPanelBootstrapParams(raw json.RawMessage) string {
 	}
 	if len(p.Module) > serverPanelModuleMaxLen {
 		return "invalid params: module is longer than the bound"
+	}
+	if len(p.Theme) != 0 && p.theme() == "" {
+		// The scheme is a closed set of two: a third value — a theme id, an
+		// empty string, a number, null — is not a vocabulary the frame has a
+		// colour to paint in.
+		return "invalid params: theme is neither dark nor light"
 	}
 	return ""
 }
@@ -267,6 +301,9 @@ func (h serverPanelHandlers) handleBootstrap(ctx context.Context, w *wsConn, req
 		Host:         host,
 		ConnectionID: connectionID,
 		Owner:        w.id,
+		// Validated above: one of the two schemes, or "" for a window that
+		// named none.
+		Theme: params.theme(),
 	})
 	if err != nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})

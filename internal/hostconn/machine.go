@@ -150,6 +150,10 @@ type State struct {
 	Silent time.Duration
 }
 
+func (s State) authRejected() bool {
+	return s.Kind == Failed && s.Cause == CauseAuthRejected
+}
+
 // samePoint reports whether two states say the same thing about the connection,
 // ignoring a measurement that only grew. The history and the log are a path,
 // and a connection that is still stalled has not moved along it.

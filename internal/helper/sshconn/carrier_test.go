@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/hostconn"
 	"github.com/shady2k/nocx/internal/hostconn/hostconntest"
 	"github.com/shady2k/nocx/internal/log"
@@ -46,6 +47,13 @@ func TestDialFailureMapsTheLibrarysErrors(t *testing.T) {
 			name:  "a refused sign-in is a failure no retry may touch",
 			err:   &ssh.ErrAuthFailed{User: "dev", Host: "host", Err: errors.New("unable to authenticate")},
 			event: hostconn.Event{Kind: hostconn.Refused, Cause: hostconn.CauseAuthRejected},
+		},
+		{
+			name: "a sealed vault still needs action when the handshake wraps the refusal",
+			err: &ssh.ErrAuthFailed{User: "dev", Host: "host", Err: &proto.Refusal{
+				Code: proto.ErrCodeVaultSealed, Message: "the vault is sealed",
+			}},
+			event: hostconn.Event{Kind: hostconn.NeedsPerson, Wait: hostconn.WaitVaultUnlock},
 		},
 		{
 			name:  "nothing to offer is this side's configuration, not the host's answer",

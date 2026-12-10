@@ -19,10 +19,17 @@ func WithAttempt(run AttemptRunner) Option { return func(m *Manager) { m.attempt
 // ErrNoReconnect means the offered state has changed before the action claimed it.
 var ErrNoReconnect = errors.New("hostconn: reconnect is no longer offered")
 
+// An unattended caller can try again after the agent or key becomes usable.
+// A terminal auth refusal never schedules a dial on its own.
+const authRetryDelay = 5 * time.Second
+
 // Retain holds the logical connection for a pane, independently of a transport's
 // channel leases. A shell dying must not erase the pane that needs a retry.
 func (s *Supervisor) Retain(policy string) func() {
 	s.mu.Lock()
+	if s.retained == 0 && s.state.authRejected() {
+		s.retryOnFirstAcquire = true
+	}
 	s.retained++
 	s.reconnectPolicy = policy
 	s.mu.Unlock()
@@ -33,6 +40,7 @@ func (s *Supervisor) Retain(policy string) func() {
 			s.retained--
 			var keep *Lease
 			if s.retained == 0 {
+				s.retryOnFirstAcquire = false
 				if s.retryCancel != nil {
 					s.retryCancel()
 				}
@@ -169,7 +177,7 @@ func (s *Supervisor) retry(ctx context.Context, immediate bool) {
 		}
 		var due <-chan monoclock.Nanos
 		if !immediate {
-			due = s.clock.After(retryDelay(state.Attempt))
+			due = s.clock.After(time.Duration(s.retryAt - s.clock.Now()))
 			s.retryScheduled = true
 		}
 		s.mu.Unlock()
@@ -189,7 +197,7 @@ func (s *Supervisor) retry(ctx context.Context, immediate bool) {
 		default:
 		}
 		s.mu.Unlock()
-		lease, err := s.Acquire(ctx, plan)
+		lease, err := s.acquire(ctx, plan, nil)
 		if err == nil {
 			s.mu.Lock()
 			previous := s.keep

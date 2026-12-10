@@ -201,11 +201,17 @@ test('the probes this spec stands on measure what they claim', async ({ page }) 
   const half = await probe(page, 'ground', '#t9-half')
   expect(near(half, body.map((v) => Math.round(v * 0.5)) as RGB)).toBe(true)
 
-  // The mirror has not drifted from the source.
+  // The mirror has not drifted from the source. The source is now
+  // `THEME_SCHEMES` — one row per theme, saying which of the panel's two
+  // colours it paints in — and `KNOWN_THEME_IDS` is derived from its keys, so
+  // this reads the keys that carry a scheme and nothing else. Reading the
+  // derived set instead would make the probe agree with whatever the file
+  // happened to say (ALX-3496).
   const source = readFileSync(path.join(REPO, 'frontend/src/renderers/theme-bootstrap.ts'), 'utf8')
-  const declared = [
-    ...(source.match(/KNOWN_THEME_IDS[^[]*\[([^\]]*)\]/)?.[1] ?? '').matchAll(/'([^']+)'/g),
-  ].map((m) => m[1])
+  const schemes = source.match(/THEME_SCHEMES\s*=\s*\{([\s\S]*?)\}\s*as const/)?.[1] ?? ''
+  const declared = [...schemes.matchAll(/(?:'([^']+)'|(\w+))\s*:\s*'(?:dark|light)'/g)].map(
+    (m) => m[1] ?? m[2],
+  )
   expect(declared).toEqual([...THEMES])
 
   // The theme path changes a resolved token, not only the attribute.

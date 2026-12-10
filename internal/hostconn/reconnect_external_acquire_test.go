@@ -91,7 +91,7 @@ func TestBackgroundAcquireWithoutARetainedPaneRespectsBackoff(t *testing.T) {
 	})
 }
 
-func TestBackgroundAcquireAfterALiveLinkBreaksRespectsBackoff(t *testing.T) {
+func TestBackgroundAcquireAfterALiveLinkBreaksBacksOffOnlyAfterADialFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clock := hostconntest.New()
 		carrier := &memoryCarrier{}
@@ -106,24 +106,28 @@ func TestBackgroundAcquireAfterALiveLinkBreaksRespectsBackoff(t *testing.T) {
 		if state := sup.Current(); state.Kind != hostconn.Reconnecting {
 			t.Fatalf("after transport loss: %v, want reconnecting", state)
 		}
-		during, retryErr := mgr.Acquire(t.Context(), plan())
-		if during != nil {
-			during.Release()
+		offline := errors.New("no route to host")
+		carrier.dial = func(sink hostconn.EventSink) (hostconn.Link, error) {
+			sink(hostconn.Event{Kind: hostconn.Lost, Cause: hostconn.CauseLostLink})
+			return nil, offline
 		}
-		if !errors.Is(retryErr, hostconn.ErrLinkLost) {
-			t.Errorf("acquire during backoff = %v, want ErrLinkLost", retryErr)
+		for range 3 {
+			if _, retryErr := mgr.Acquire(t.Context(), plan()); !errors.Is(retryErr, offline) {
+				t.Fatalf("acquire after link loss = %v, want the replacement dial's error", retryErr)
+			}
 		}
-		if got := carrier.dialCount(); got != 1 {
-			t.Errorf("before backoff elapsed got %d dials, want 1", got)
+		if got := carrier.dialCount(); got != 2 {
+			t.Errorf("before backoff elapsed got %d dials, want the original dial and one failed replacement", got)
 		}
-		clock.Advance(time.Second)
+		clock.Advance(2 * time.Second)
+		carrier.dial = nil
 		recovered, err := mgr.Acquire(t.Context(), plan())
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer recovered.Release()
-		if got := carrier.dialCount(); got != 2 || recovered.Link() == first.Link() {
-			t.Errorf("after backoff got %d dials, want 2 and a fresh link", got)
+		if got := carrier.dialCount(); got != 3 || recovered.Link() == first.Link() {
+			t.Errorf("after backoff got %d dials, want 3 and a fresh link", got)
 		}
 	})
 }

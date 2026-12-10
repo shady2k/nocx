@@ -358,9 +358,8 @@ func TestATransportErrorReadsReconnecting(t *testing.T) {
 // nocx-oalo1.4.6: the dead connection leaves the table when its transport ends,
 // so the next acquire dials instead of being given it.
 func TestAnEndedTransportIsNotHandedOutAgain(t *testing.T) {
-	clock := hostconntest.New()
 	carrier := &memoryCarrier{}
-	mgr, sup := managerOn(t, carrier, clock)
+	mgr, sup := manager(t, carrier)
 
 	held, err := mgr.Acquire(context.Background(), plan())
 	if err != nil {
@@ -370,7 +369,6 @@ func TestAnEndedTransportIsNotHandedOutAgain(t *testing.T) {
 	endMemoryLink(first, errors.New("connection reset by peer"))
 	waitFor(t, "the transport's end", func() bool { return sup.Current().Kind == hostconn.Reconnecting })
 
-	clock.Advance(time.Second)
 	fresh, err := mgr.Acquire(context.Background(), plan())
 	if err != nil {
 		t.Fatalf("Acquire after the loss: %v", err)

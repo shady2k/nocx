@@ -1248,7 +1248,7 @@ func (s *Supervisor) Disconnect() bool {
 	s.dropRidersLocked(l)
 	s.notifyWaiters(l, ErrLinkLost)
 	s.mu.Unlock()
-	s.finishFenced(l, Event{Kind: disconnected, Cause: CauseLostLink})
+	s.finishFenced(l, Event{Kind: Lost, Cause: CauseLostLink})
 	return true
 }
 
@@ -1303,9 +1303,12 @@ func (s *Supervisor) advance(event Event) {
 		s.stateSince = s.clock.Now()
 	}
 	if next.Kind == Reconnecting {
-		s.retryAt = s.stateSince
-		if event.Kind != disconnected || s.retained > 0 {
-			s.retryAt += span(retryDelay(next.Attempt))
+		// The supervisor delays its own retained retries. Without a hold,
+		// a channel caller can replace a lost link immediately and backs
+		// off only after a dial fails.
+		s.retryAt = 0
+		if s.retained > 0 || s.dialing != nil {
+			s.retryAt = s.stateSince + span(retryDelay(next.Attempt))
 		}
 	} else if next.authRejected() {
 		s.retryAt = s.stateSince + span(authRetryDelay)

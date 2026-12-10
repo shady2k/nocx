@@ -210,8 +210,6 @@ const (
 	// reported after a refusal must not resurrect a failed attempt, while a
 	// person's Reconnect must.
 	Attempt
-	// disconnected records an explicit close before a caller asks for a new link.
-	disconnected
 )
 
 // Event is one fact the supervisor feeds the machine.
@@ -257,7 +255,7 @@ func Next(state State, event Event) State {
 			return State{Kind: WaitingPerson, Stage: state.Stage, Wait: event.Wait, Attempt: state.Attempt}
 		case SignedIn:
 			return State{Kind: Connected}
-		case Lost, disconnected:
+		case Lost:
 			return State{Kind: Reconnecting, Attempt: state.Attempt + 1, Cause: event.Cause}
 		case Refused:
 			var kh KnownHostsIssue
@@ -273,7 +271,7 @@ func Next(state State, event Event) State {
 		switch event.Kind {
 		case PersonAnswered:
 			return State{Kind: Opening, Stage: state.Stage, Attempt: state.Attempt}
-		case Lost, disconnected:
+		case Lost:
 			return State{Kind: Reconnecting, Attempt: state.Attempt + 1, Cause: event.Cause}
 		case Closed:
 			return State{Kind: Ended, Cause: event.Cause}
@@ -283,7 +281,7 @@ func Next(state State, event Event) State {
 		switch event.Kind {
 		case Silent:
 			return State{Kind: Stalled, Attempt: state.Attempt, Silent: event.Silent}
-		case Lost, disconnected:
+		case Lost:
 			return State{Kind: Reconnecting, Attempt: state.Attempt + 1, Cause: event.Cause}
 		case Closed:
 			return State{Kind: Ended, Cause: event.Cause}
@@ -297,7 +295,7 @@ func Next(state State, event Event) State {
 			return State{Kind: Stalled, Attempt: state.Attempt, Silent: event.Silent}
 		case Answered:
 			return State{Kind: Connected, Attempt: state.Attempt}
-		case Lost, disconnected:
+		case Lost:
 			return State{Kind: Reconnecting, Attempt: state.Attempt + 1, Cause: event.Cause}
 		case Closed:
 			return State{Kind: Ended, Cause: event.Cause}

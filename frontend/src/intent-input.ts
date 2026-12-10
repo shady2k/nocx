@@ -670,8 +670,14 @@ export class IntentInput {
       this.angularWheel = angular
     }
     if (angular) {
-      this.reportWheelAxis('y', -wheelDeltaY, 120, cell)
-      this.reportWheelAxis('x', -wheelDeltaX, 120, cell)
+      // The legacy angular fields are integers. If WebKit rounded one
+      // moving axis to zero, preserve that axis's pixel travel at the
+      // ordinary row pitch. Convert it before adding to the angular carry.
+      const needsPitch = (!wheelDeltaX && e.deltaX !== 0) || (!wheelDeltaY && e.deltaY !== 0)
+      const pitch = needsPitch ? (this.lineHeight?.() ?? 0) : 0
+      const unitsPerPixel = pitch > 0 ? 120 / pitch : 0
+      this.reportWheelAxis('y', -wheelDeltaY || e.deltaY * unitsPerPixel, 120, cell)
+      this.reportWheelAxis('x', -wheelDeltaX || e.deltaX * unitsPerPixel, 120, cell)
       if (e.deltaX || e.deltaY || wheelDeltaX || wheelDeltaY) e.preventDefault()
       return
     }

@@ -28061,11 +28061,18 @@ describe('the live region is the painter picture (nocx-zg3k3.2.5)', () => {
       // upward reports, even while the first session response is pending.
       wheel(30.5, -60, 40)
       wheel(30.5, -60, 80)
+      // A slow diagonal gesture can still have pixel travel on an axis
+      // whose angular reading rounded to zero. Half a row on that axis
+      // plus a measured half notch must reach the program as one step.
+      for (let i = 0; i < 32; i++) wheel(0.25, 0, i === 0 ? 120 : 0)
+      wheel(30.5, -60)
       await vi.waitFor(() => {
         expect(session.intent.mock.calls.filter(([kind]) => kind === 'mouse')).toEqual([
           ...Array.from({ length: 8 }, () => ['mouse', 'press wheel-up 2 1']),
           ['mouse', 'press wheel-down 2 1'],
           ['mouse', 'press wheel-left 2 1'],
+          ['mouse', 'press wheel-left 2 1'],
+          ['mouse', 'press wheel-down 2 1'],
         ])
       })
     } finally {

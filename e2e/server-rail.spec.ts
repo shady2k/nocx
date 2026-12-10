@@ -103,6 +103,17 @@ async function sshPaneDrawn(page: Page): Promise<void> {
     .toBe(true)
 }
 
+/** The order ONE step in the customization dialog produces: the element and
+ *  its neighbour on the side it moved to trade places. `moveRailItem` splices
+ *  the row out and back in at the neighbour's index, which for adjacent
+ *  positions is exactly this swap. */
+function swappedByOneStep(order: readonly string[], index: number, step: -1 | 1): string[] {
+  const next = [...order]
+  const neighbour = index + step
+  ;[next[index], next[neighbour]] = [next[neighbour], next[index]]
+  return next
+}
+
 /** The drawn top-zone order, as the DOM carries it. */
 async function railOrder(page: Page): Promise<string[]> {
   return page.evaluate(() =>
@@ -216,32 +227,55 @@ test('the rail is one customisable list, edited in place, that survives a restar
     await page.locator(`${MENU} [data-item-id="customize"]`).click()
     const dialog = page.locator(DIALOG)
     await expect(dialog).toBeVisible()
-    await expect(dialog.locator(`[data-rail-row="${SERVICES_RAIL_ID}"]`)).toBeVisible()
+    const servicesRow = dialog.locator(`[data-rail-row="${SERVICES_RAIL_ID}"]`)
+    await expect(servicesRow).toBeVisible()
+
+    // THE DRAFT'S ORDER BEFORE THE PERSON TOUCHES IT — the one list, hidden
+    // rows included (Services is the only hidden one, from step 3). A move is
+    // asserted against what was on screen, never against a remembered index:
+    // with the eighteen module rows in the list,
+    // `expect(index).toBeLessThan(order.length - 1)` was true of every
+    // position but the last, so it proved nothing (ALX-3501 review).
+    const draftOrder = await dialog
+      .locator('[data-rail-row]')
+      .evaluateAll((rows) => rows.map((row) => (row as HTMLElement).dataset.railRow ?? ''))
+    const draftIndex = draftOrder.indexOf(SERVICES_RAIL_ID)
+    expect(draftIndex, `no ${SERVICES_RAIL_ID} row in the draft order`).toBeGreaterThan(-1)
+    const step: -1 | 1 = draftIndex > 0 ? -1 : 1
+    const movedByOne = draftIndex + step
+    const expectedOrder = swappedByOneStep(draftOrder, draftIndex, step)
 
     // Services was HIDDEN in step 3, so the dialog is also the way back: the
-    // switch shows it again, and it is the last row, so one step up must land
-    // it above its neighbour. The DOM order follows when the dialog closes.
-    const servicesRow = dialog.locator(`[data-rail-row="${SERVICES_RAIL_ID}"]`)
+    // switch shows it again, and one step moves it past exactly ONE neighbour.
+    // The DOM order follows when the dialog closes.
     await servicesRow.locator('input[type="checkbox"], [role="switch"]').click()
-    await dialog.locator(`[data-rail-up="${SERVICES_RAIL_ID}"]`).click()
+    await dialog.locator(`[data-rail-${step < 0 ? 'up' : 'down'}="${SERVICES_RAIL_ID}"]`).click()
     await dialog.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(dialog).not.toBeVisible()
-    const order = await railOrder(page)
-    expect(order.indexOf(SERVICES_RAIL_ID)).toBeGreaterThan(-1)
-    expect(order.indexOf(SERVICES_RAIL_ID)).toBeLessThan(order.length - 1)
 
-    // The order reaches the document too: the last VISIBLE element is no
-    // longer Services — it moved up one step.
+    // THE MOVE IS REAL: the whole order is the one the step predicts, and
+    // Services sits exactly where that step puts it — one position from where
+    // the person saw it, with its neighbour on the other side of it.
+    await expect.poll(() => railOrder(page), { timeout: 15_000 }).toEqual(expectedOrder)
+    expect(expectedOrder.indexOf(SERVICES_RAIL_ID)).toBe(movedByOne)
+    // Its neighbour traded places with it: the row at the index Services
+    // vacated is the one that stood on the side it moved to.
+    expect(expectedOrder[draftIndex]).toBe(draftOrder[movedByOne])
+
+    // THE WRITE REACHES THE DISK BEFORE ANYTHING RESTARTS. The document's
+    // write is debounced, so the barrier is the stored VISIBLE order becoming
+    // equal to the drawn one — the old check only asked that Services was not
+    // the last element, which any ordinary position satisfies, so a lost write
+    // would still have passed it.
     await expect
       .poll(
-        () => {
-          const items = persistedRail(backend).items ?? []
-          const visible = items.filter((i) => i.visible).map((i) => i.id)
-          return visible.length > 0 ? visible[visible.length - 1] : ''
-        },
+        () =>
+          (persistedRail(backend).items ?? [])
+            .filter((item) => item.visible)
+            .map((item) => item.id),
         { timeout: 15_000 },
       )
-      .not.toBe(SERVICES_RAIL_ID)
+      .toEqual(expectedOrder)
 
     // The same dialog, fully hidden draft: the calm line, and no alarm.
     await page.locator('[role="toolbar"][aria-label="Activity bar"]').click({ button: 'right' })
@@ -266,9 +300,10 @@ test('the rail is one customisable list, edited in place, that survives a restar
     await page.reload()
     await appReadyForInput(page)
     await expect(page.locator(RAIL_ITEM('files'))).toBeVisible({ timeout: 30_000 })
-    const orderAfterRestart = await railOrder(page)
-    expect(orderAfterRestart.indexOf(SERVICES_RAIL_ID)).toBeGreaterThan(-1)
-    expect(orderAfterRestart.indexOf(SERVICES_RAIL_ID)).toBeLessThan(orderAfterRestart.length - 1)
+    // The ORDER, element for element — not "Services is somewhere in the
+    // middle": the restart can only find this arrangement if the write above
+    // reached the disk and the store kept it.
+    await expect.poll(() => railOrder(page), { timeout: 30_000 }).toEqual(expectedOrder)
 
     // ── 7. A LOCAL tab in front: Services opens for THIS machine ─────────
     // The rail is not SSH-only. A local terminal names its own session; the

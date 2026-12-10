@@ -157,6 +157,7 @@ import { NotesStore } from './notes/notes-store'
 import { createNotesView } from './notes/notes-view'
 import { ServerPanelContent, SURFACE_SERVER_PANEL, serverPanelKey } from './server/server-panel'
 import { SERVER_MODULES, serverModuleById } from './server/modules'
+import { subscribeInstallProgress } from './server/install-progress'
 import type { ServerpanelBootstrap } from './generated/serverpanel.bootstrap'
 import type { ServerpanelClose } from './generated/serverpanel.close'
 import type { ServerpanelInstall } from './generated/serverpanel.install'
@@ -1960,7 +1961,19 @@ function main(): void {
         // The install rides the tab's own context: cancelling it (or closing
         // the tab) aborts the download, and the answer arrives in the panel
         // that asked rather than in a surface nobody is looking at.
-        (signal) => dispatcher.call<ServerpanelInstall>('serverpanel.install', null, signal),
+        //
+        // Its progress is subscribed for exactly the life of the request, and
+        // ONLY for this attempt: the id travels with the request and comes back
+        // on every frame, because the socket is the window's and two of its tabs
+        // can both be looking at a download (ALX-3512). The subscription is
+        // closed the moment the answer lands, and a retry asks under a new id, so
+        // a frame the cancelled attempt left in flight reaches nobody.
+        (signal, installId, report) => {
+          const unsubscribe = subscribeInstallProgress(dispatcher, installId, report)
+          return dispatcher
+            .call<ServerpanelInstall>('serverpanel.install', { installId }, signal)
+            .finally(unsubscribe)
+        },
         closeServerPanelFrame,
       ),
       {

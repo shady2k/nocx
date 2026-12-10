@@ -2511,6 +2511,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.install.action': 'Скачать и открыть',
   'serverPanel.install.cancel': 'Отмена',
   'serverPanel.install.installing': 'Установка компонента «Панель сервера»…',
+  'serverPanel.install.downloading': 'Загрузка… {done} / {total}',
+  'serverPanel.install.verifying': 'Проверка подписи и SHA-256…',
   'serverPanel.install.installingNote':
     'Перед запуском загрузка проверяется по подписи компонента и его SHA-256.',
   'serverPanel.install.retry': 'Повторить',

@@ -4,7 +4,7 @@
  * rail descriptor inputs. eslint.ui-kit.config.js disables inline config.
  */
 import ts from 'typescript'
-import { resolve, relative } from 'node:path'
+import { basename, resolve, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
@@ -15,6 +15,7 @@ const UI_DIR = resolve(SRC_DIR, 'ui')
 export const PAGE_GATE_RULE_IDS = [
   'nocx/pane-page-root',
   'nocx/no-self-made-header',
+  'nocx/no-ghost-action-button',
   'nocx/no-page-gate-disable',
   'nocx/activity-rail-data',
 ]
@@ -524,6 +525,62 @@ const HEADER_MESSAGES = {
     'role="banner" in an application surface impersonates the page banner Page owns — use Page from ui/page.tsx',
 }
 
+const ACTION_MESSAGES = {
+  ghostAction:
+    'a <Button variant="ghost"> in an action slot ({{slot}}) reads as a list row, not as a button — an action uses variant="default"; the kit reserves ghost for navigation and list rows',
+}
+
+// The kit components whose `action` prop is a slot for real actions, and the
+// group that collects peers. A ghost Button in any of them is the ALX-3494
+// defect: a transparent Cancel beside the action it competes with.
+const ACTION_SLOT_COMPONENTS = new Map([
+  ['empty-state.tsx', 'EmptyState.action'],
+  ['status-card.tsx', 'StatusCard.action'],
+])
+const ACTION_GROUP_FILE = 'action-group.tsx'
+
+/** Is this JSX element the kit component declared in `file`, named `name`? */
+function isKitComponentSymbol(symbol, file, name) {
+  if (!symbol || String(symbol.escapedName) !== name) return false
+  for (const decl of symbol.declarations ?? []) {
+    if (resolve(decl.getSourceFile().fileName) === resolve(UI_DIR, file)) return true
+  }
+  return false
+}
+
+/** The kit file a symbol was declared in, as a bare file name, or ''. */
+function kitFileOf(checker, symbol) {
+  for (const decl of symbol?.declarations ?? []) {
+    const file = resolve(decl.getSourceFile().fileName)
+    if (resolve(file, '..') === resolve(UI_DIR)) return basename(file)
+  }
+  return ''
+}
+
+/** The resolved symbol of a JSX opening/self-closing element's tag, or null. */
+function jsxTagSymbol(checker, element) {
+  const tag = element.tagName
+  if (!tag) return null
+  if (ts.isIdentifier(tag)) return declaredSymbolOf(checker, tag)
+  // `UIKit.Button` / `<EmptyState …>` after a re-export alias both resolve by
+  // the tag's own symbol here.
+  if (ts.isPropertyAccessExpression(tag)) return declaredSymbolOf(checker, tag)
+  return null
+}
+
+/** The literal text of a string-valued JSX attribute, or null when it is not
+ *  a literal this rule can read. */
+function jsxStringAttribute(attribute) {
+  const init = attribute.initializer
+  if (!init) return null
+  if (ts.isStringLiteral(init)) return init.text
+  if (ts.isJsxExpression(init) && init.expression) {
+    const expr = unwrapTs(init.expression)
+    if (expr && ts.isStringLiteral(expr)) return expr.text
+  }
+  return null
+}
+
 const DISABLE_MESSAGES = {
   gateDisabled:
     'eslint-disable names the pane-page gate ({{target}}) — these rules may not be silenced inline in the mandatory pass; fix the surface instead',
@@ -677,6 +734,83 @@ export const panePageRules = {
           const attr = services.esTreeNodeToTSNodeMap.get(node)
           if (!hasBannerRole(attr.initializer, services.program.getTypeChecker())) return
           context.report({ node, messageId: 'bannerRole' })
+        },
+      }
+    },
+  },
+
+  'no-ghost-action-button': {
+    meta: {
+      type: 'problem',
+      docs: {
+        description:
+          'Reject <Button variant="ghost"> inside an action slot (EmptyState.action, StatusCard.action, ActionGroup) — ghost is a list row, actions use default (ALX-3494).',
+      },
+      messages: ACTION_MESSAGES,
+      schema: [],
+    },
+    create(context) {
+      const services = context.sourceCode?.parserServices ?? context.parserServices
+      if (!services?.program || !services.esTreeNodeToTSNodeMap) return {}
+      const checker = services.program.getTypeChecker()
+      const toTs = (node) => services.esTreeNodeToTSNodeMap.get(node)
+
+      /** Why this Button sits in an action slot, or null when it does not. */
+      function actionSlotOf(button) {
+        for (let node = button.parent; node; node = node.parent) {
+          if (ts.isJsxAttribute(node) && node.name.getText() === 'action') {
+            const attributes = node.parent
+            const element = attributes?.parent
+            if (!element) continue
+            const slot = ACTION_SLOT_COMPONENTS.get(
+              // The declaration file is what decides, not the name the import
+              // happened to use.
+              kitFileOf(checker, jsxTagSymbol(checker, element)),
+            )
+            if (slot) return slot
+          }
+          // AN ACTIONGROUP IS A PARENT, NOT AN ANCESTOR OPENING TAG (ALX-3512).
+          // Walking up from the Button, the group arrives as a JsxElement whose
+          // openingElement is a SIBLING of that element, never an ancestor of it
+          // — so the check below, which only ever saw the `<ActionGroup …>`
+          // opening element, could not fire for a plain
+          // `<ActionGroup><Button variant="ghost" /></ActionGroup>` outside an
+          // action slot. The fixture that was supposed to cover it nested the
+          // group inside StatusCard.action, where the outer branch caught the
+          // violation and hid the hole.
+          if (ts.isJsxElement(node)) {
+            if (
+              isKitComponentSymbol(
+                jsxTagSymbol(checker, node.openingElement),
+                ACTION_GROUP_FILE,
+                'ActionGroup',
+              )
+            ) {
+              return 'ActionGroup'
+            }
+          }
+          if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+            if (
+              isKitComponentSymbol(jsxTagSymbol(checker, node), ACTION_GROUP_FILE, 'ActionGroup')
+            ) {
+              return 'ActionGroup'
+            }
+          }
+        }
+        return null
+      }
+
+      return {
+        JSXOpeningElement(esNode) {
+          const node = toTs(esNode)
+          if (!isKitComponentSymbol(jsxTagSymbol(checker, node), 'button.tsx', 'Button')) return
+          const variant = node.attributes.properties.find(
+            (attr) => ts.isJsxAttribute(attr) && attr.name.getText() === 'variant',
+          )
+          if (!variant || jsxStringAttribute(variant) !== 'ghost') return
+          const slot = actionSlotOf(node)
+          if (!slot) return
+          context.report({ node: esNode, messageId: 'ghostAction', data: { slot } })
         },
       }
     },

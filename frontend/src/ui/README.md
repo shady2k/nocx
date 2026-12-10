@@ -213,7 +213,11 @@ kind of action:
   (emphasis is spent by repetition).
 - **default** — everything else that is a real action. This is the default.
 - **danger** — destructive and irreversible.
-- **ghost** — a control that reads as a row rather than a button.
+- **ghost** — a control that reads as a row rather than a button: the
+  settings rail, a tab, a picker row. Never an action, and never inside an
+  action slot (`EmptyState.action`, `StatusCard.action`, `ActionGroup`) —
+  there it is a transparent word beside the primary it competes with, and the
+  UI-kit lint pass refuses it (`nocx/no-ghost-action-button`, ALX-3494).
 - **dashed** — an empty creation slot beside the things it can create.
 - **workspace** — the full-height coloured workspace badge in the tab strip.
 

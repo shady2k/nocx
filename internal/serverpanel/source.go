@@ -89,11 +89,11 @@ func (s *Source) Bootstrap(ctx context.Context, req Request) (url string, reason
 //
 // The context is the request's: closing the tab cancels the download, and a
 // cancelled install leaves the cache exactly as it was.
-func (s *Source) Install(ctx context.Context) (string, error) {
+func (s *Source) Install(ctx context.Context, progress func(InstallProgress)) (string, error) {
 	if s == nil || s.launcher == nil {
 		return "", ErrNoInstaller
 	}
-	return s.launcher.cfg.Install.Install(ctx)
+	return s.launcher.cfg.Install.Install(ctx, progress)
 }
 
 // UnavailableReason is the reason NOTHING can be framed on this machine, or ""

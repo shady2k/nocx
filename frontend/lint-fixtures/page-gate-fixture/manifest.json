@@ -337,5 +337,31 @@
   {
     "file": "ok-render-content-seam.tsx",
     "expect": []
+  },
+  {
+    "file": "pane-ghost-action-button.tsx",
+    "expect": [
+      {
+        "rule": "nocx/no-ghost-action-button",
+        "messageId": "ghostAction"
+      },
+      {
+        "rule": "nocx/no-ghost-action-button",
+        "messageId": "ghostAction"
+      }
+    ]
+  },
+  {
+    "file": "ok-action-buttons.tsx",
+    "expect": []
+  },
+  {
+    "file": "pane-ghost-action-group.tsx",
+    "expect": [
+      {
+        "rule": "nocx/no-ghost-action-button",
+        "messageId": "ghostAction"
+      }
+    ]
   }
 ]

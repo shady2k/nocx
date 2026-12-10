@@ -2,9 +2,15 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/serverpanel.install.params.schema.json",
   "title": "ServerpanelInstallParams",
-  "description": "Params for serverpanel.install. The request names nothing because the install is a fact about THIS machine: one verified component per profile, in the profile's own data directory, whichever panel tab asked first. A session, a module or a path here would be a second way to choose what runs.",
-  "type": ["object", "null"],
+  "description": "Params for serverpanel.install. The request names no session, module, path or channel: the install is a fact about THIS machine — one verified component per profile, in the profile's own data directory, whichever panel tab asked first — and a field that chose what runs would be a second way to say so. It names only ITSELF, because two tabs of one window share one socket: `installId` is the caller's correlation token, echoed on every serverpanel.installProgress frame, and it is how a subscription tells its own download from another tab's. WITHOUT IT A FRAME CANNOT BE ROUTED: the notification is addressed to a socket, an install to a process, and only the id says which of the two requests on that socket a byte count belongs to.",
+  "type": "object",
   "additionalProperties": false,
-  "required": [],
-  "properties": {}
+  "required": ["installId"],
+  "properties": {
+    "installId": {
+      "description": "The caller's own token for this request, minted by the renderer as a UUIDv7 (the same id shape layout objects use, and the wire checks the same way). It identifies the REQUEST, not the install: a cancel and an immediate retry are two requests with two ids, so a frame left over from the first attempt cannot repaint the second. It is not a credential — the request still carries the socket's authority, and a second install is refused by the installer, not by this name.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    }
+  }
 }

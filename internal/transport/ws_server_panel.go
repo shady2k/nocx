@@ -51,7 +51,10 @@ type ServerPanelInstaller interface {
 	// Install fetches, verifies and activates the component, answering the
 	// version it installed. It is safe to call while another install runs: the
 	// answer is the named refusal, never a second download.
-	Install(ctx context.Context) (version string, err error)
+	//
+	// The progress callback is this request's; `serverpanel.installProgress`
+	// carries what it reports to the socket that asked and to no other.
+	Install(ctx context.Context, progress func(serverpanel.InstallProgress)) (version string, err error)
 }
 
 // ServerPanelCloser ends frames the transport knows the end of: a window that
@@ -212,7 +215,107 @@ const (
 	serverPanelInstallRefused = "component refused"
 )
 
-func (h serverPanelHandlers) handleInstall(ctx context.Context, req jsonrpcRequest) {
+// serverPanelInstallParams is the request's whole payload: the caller's own
+// token for this attempt.
+//
+// A SOCKET IS NOT AN IDENTITY. Two tabs of one window share this connection, so
+// addressing progress at the socket is not enough — tab B would draw tab A's
+// download, and, after a cancel and an immediate retry, a frame left from the
+// cancelled attempt would repaint the one that replaced it. The renderer mints
+// the id, because only it knows which attempt is its own.
+type serverPanelInstallParams struct {
+	InstallID string `json:"installId"`
+}
+
+// validateServerPanelInstallParams says WHY a request is refused, in the words
+// the transport already uses for a bad param, and the empty string is the
+// accept. The id shape is the one every renderer-minted id has, checked by the
+// same function the layout methods use: one answer to "may a renderer have
+// minted this?", never a second pattern that can drift from it.
+func validateServerPanelInstallParams(raw json.RawMessage) string {
+	var p serverPanelInstallParams
+	if why := decodeParamsStrict(raw, &p); why != "" {
+		return why
+	}
+	if !validLayoutID(p.InstallID) {
+		return "invalid params: installId must be a UUIDv7"
+	}
+	return ""
+}
+
+// serverPanelInstallProgress is the wire DTO of one progress frame, written
+// beside its schema. `installId` is the request that asked, echoed on every
+// frame: the install's own numbers belong to one attempt on one tab.
+type serverPanelInstallProgress struct {
+	InstallID string `json:"installId"`
+	Phase     string `json:"phase"`
+	Done      int64  `json:"done"`
+	Total     int64  `json:"total"`
+}
+
+// serverPanelProgressEmitter turns one install's reports into notification
+// frames, and DROPS most of them on purpose.
+//
+// DownloadFile reports once per read, which over a 20 MB artifact is thousands
+// of frames the control plane would carry to update a bar a person reads as a
+// fraction. The bar moves in percent, so this emits when the phase changes, at
+// each one-percent boundary, and on the last byte of a phase — value-driven
+// rather than timed, so a fast link and a slow one produce the same handful of
+// frames and no test has to wait for a clock.
+func serverPanelProgressEmitter(installID string, notify func(json.RawMessage)) func(serverpanel.InstallProgress) {
+	var lastPhase string
+	var lastDone int64 = -1
+	return func(p serverpanel.InstallProgress) {
+		phase, ok := serverPanelProgressPhase(p.Phase)
+		if !ok || notify == nil {
+			return
+		}
+		step := p.Total / 100
+		if step < 1 {
+			step = 1
+		}
+		if phase == lastPhase && p.Done != p.Total && p.Done-lastDone < step {
+			return
+		}
+		lastPhase, lastDone = phase, p.Done
+		notify(mustMarshal(serverPanelInstallProgress{
+			InstallID: installID,
+			Phase:     phase,
+			Done:      p.Done,
+			Total:     p.Total,
+		}))
+	}
+}
+
+// serverPanelSocketNotifier addresses the emitter's frames at one socket, and
+// nowhere when the caller has none (a handler test with no connection).
+func serverPanelSocketNotifier(w *wsConn) func(json.RawMessage) {
+	if w == nil {
+		return nil
+	}
+	return func(params json.RawMessage) {
+		_ = w.TryNotify("serverpanel.installProgress", params)
+	}
+}
+
+// serverPanelProgressPhase maps internal/update's phase onto the contract's
+// closed enum, and refuses a phase the enum does not carry rather than sending
+// a token no renderer has words for.
+func serverPanelProgressPhase(phase serverpanel.InstallProgressPhase) (string, bool) {
+	switch phase {
+	case serverpanel.ProgressPhaseDownloading:
+		return "downloading", true
+	case serverpanel.ProgressPhaseVerifying:
+		return "verifying", true
+	}
+	return "", false
+}
+
+func (h serverPanelHandlers) handleInstall(ctx context.Context, w *wsConn, req jsonrpcRequest) {
+	// WHICH ANSWER COMES FIRST IS THE PERSON'S. A build with no channel answers
+	// that fact even to a request whose params are wrong: "there is nowhere to
+	// download from" is what they can act on, and a validation complaint about
+	// a field would send them looking for a defect in their own call.
 	if h.installer == nil {
 		// No channel in this build is not a wiring defect: it is the state the
 		// owner's decision (ALX-3202) leaves the product in, and the panel says
@@ -220,7 +323,13 @@ func (h serverPanelHandlers) handleInstall(ctx context.Context, req jsonrpcReque
 		_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInstallInfo{Status: "refused", Reason: serverPanelInstallNoChannel}))
 		return
 	}
-	version, err := h.installer.Install(ctx)
+	if refuse := validateServerPanelInstallParams(req.Params); refuse != "" {
+		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: refuse})
+		return
+	}
+	var params serverPanelInstallParams
+	_ = json.Unmarshal(req.Params, &params)
+	version, err := h.installer.Install(ctx, serverPanelProgressEmitter(params.InstallID, serverPanelSocketNotifier(w)))
 	if err != nil {
 		_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInstallInfo{Status: "refused", Reason: serverPanelInstallReason(err)}))
 		return
@@ -378,13 +487,15 @@ func (s *WSServer) serverPanelSpecs() []methodSpec {
 				}
 			}
 		}),
-		// The install takes everything the method above refuses to frame: no
-		// session, no host, no helper. It is a request about THIS machine's
-		// component, which is why it needs no params at all — and why a payload
-		// is refused rather than ignored.
-		reg(s.work, catalog.OpServerpanelInstall, noParams(), func(_ *wsConn, _ *connState, r Responder) handlerFunc {
+		// The install takes nothing the method above frames: no session, no
+		// host, no helper — it is a request about THIS machine's component. Its
+		// one field is the caller's own attempt id, because two tabs of one
+		// window share this socket and progress has to be told apart. A field
+		// that named a session, a path or a channel is refused rather than
+		// ignored.
+		reg(s.work, catalog.OpServerpanelInstall, params(validateServerPanelInstallParams), func(w *wsConn, _ *connState, r Responder) handlerFunc {
 			h := serverPanelHandlers{installer: s.serverPanelInstaller, r: r}
-			return func(ctx context.Context, req jsonrpcRequest) { h.handleInstall(ctx, req) }
+			return func(ctx context.Context, req jsonrpcRequest) { h.handleInstall(ctx, w, req) }
 		}),
 	}
 }

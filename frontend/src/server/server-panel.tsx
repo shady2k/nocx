@@ -14,8 +14,9 @@
  *   download is what those two answers are asking for;
  * - helper unavailable / no service manager → a centered StatusCard naming
  *   the reason, with the way back;
- * - installing → a centered EmptyState carrying the kit's Spinner and the
- *   one thing a person can still do, cancel;
+ * - installing → a centered EmptyState carrying the kit's determinate
+ *   ProgressBar and the phase's own words, plus the one thing a person can
+ *   still do, cancel;
  * - install refused → a centered StatusCard with the reason's own sentence,
  *   the "nothing was started" note and Retry;
  * - opening → a centered EmptyState carrying the kit's Spinner;
@@ -23,12 +24,17 @@
  *   `referrerpolicy` the bootstrap contract declares. Nothing else about the
  *   frame is this file's business.
  *
- * NO PROGRESS BAR YET, and that is the honest shape rather than an omission:
- * `serverpanel.install` answers once, when the component is activated or
- * refused, and the wire carries no byte counts. A `ProgressBar` needs a
- * fraction, so until the install reports one (`ALX-3250` adds the
- * notification surface) this surface says what it is doing with a Spinner and
- * a sentence — never a percentage it invented.
+ * THE PROGRESS BAR IS THE INSTALL'S OWN NUMBERS. `serverpanel.install` still
+ * answers once, when the component is activated or refused, but
+ * `serverpanel.installProgress` reports the phase and the bytes while it runs
+ * (ALX-3494), and the kit's determinate `ProgressBar` is what those numbers
+ * are for. Each attempt carries an id the frames come back with, so a second
+ * tab on the same socket — and the retry that follows a cancel — draw only
+ * their own download (ALX-3512). Until the first report arrives the card shows
+ * the Spinner, because a bar with no fraction would be a percentage nobody
+ * measured; from the first measured frame the bar is the whole account of the
+ * work and the Spinner that stays is Band 1's, where §3.4 puts it. The words
+ * are the phase's, never the wire's token.
  *
  * The identity rule is unchanged: the panel IS the (session, module) pair
  * its key names, so the DOM carries both halves.
@@ -42,6 +48,8 @@ import { Button } from '../ui/button'
 import { EmptyState } from '../ui/empty-state'
 import { MonitorIcon, ServerIcon } from '../ui/icons'
 import { Page } from '../ui/page'
+import { ProgressBar } from '../ui/progress-bar'
+import { formatBytes } from '../ui/format-bytes'
 import { Spinner } from '../ui/spinner'
 import { StatusCard } from '../ui/status-card'
 import { StatusDot, type StatusDotTone } from '../ui/status-dot'
@@ -55,7 +63,9 @@ import {
 import type { ActiveOrigin, PaneHost, SingletonKey, SurfaceType } from '../pane-content'
 import type { ServerpanelBootstrap } from '../generated/serverpanel.bootstrap'
 import type { ServerpanelInstall } from '../generated/serverpanel.install'
+import type { ServerpanelInstallProgress } from '../generated/serverpanel.installProgress'
 import { serverModuleById } from './modules'
+import { newInstallId } from './install-progress'
 
 export const SURFACE_SERVER_PANEL = 'nocx.server-panel' as SurfaceType
 
@@ -85,7 +95,7 @@ export function serverPanelKey(
  */
 type InstallState =
   | { kind: 'offer' }
-  | { kind: 'installing' }
+  | { kind: 'installing'; progress?: ServerpanelInstallProgress }
   | { kind: 'failed'; reason?: ServerpanelInstall['reason'] }
 
 /** The two refusals whose answer is a download: nothing installed, and an
@@ -153,8 +163,17 @@ export class ServerPanelContent extends SolidPaneContent {
     private readonly bootstrap: () => Promise<ServerpanelBootstrap>,
     /** Fetch, verify and activate the component. The panel never sees the
      *  mechanism: one request, one answer, and a bootstrap a moment later that
-     *  finds the copy it just installed. */
-    private readonly install: (signal: AbortSignal) => Promise<ServerpanelInstall> = () =>
+     *  finds the copy it just installed.
+     *
+     *  `installId` is this ATTEMPT's own id, minted by the surface a moment
+     *  before the call: progress frames carry it, and the id is how the tab
+     *  tells its own download from another tab's on the same socket, and the
+     *  retry's from the cancelled attempt's (ALX-3512). */
+    private readonly install: (
+      signal: AbortSignal,
+      installId: string,
+      progress: (report: ServerpanelInstallProgress) => void,
+    ) => Promise<ServerpanelInstall> = () =>
       // A build with no delivery channel: the offer is still the honest thing to
       // draw — the component really is missing — and the answer says why the
       // download cannot happen (ALX-3202/ALX-3227).
@@ -299,6 +318,11 @@ export class ServerPanelContent extends SolidPaneContent {
         attempt?.abort()
         attempt = new AbortController()
         const controller = attempt
+        // THIS ATTEMPT'S NAME, minted before the request goes out because the
+        // first progress frame can arrive before any answer does. A retry mints
+        // another, so a frame the cancelled attempt left in flight cannot
+        // repaint the download that replaced it.
+        const installId = newInstallId()
         setInstallState({ kind: 'installing' })
         // WHO ASKED IS PART OF THE ANSWER. A cancelled attempt settles late —
         // an abort races a resolution that is already in the socket — and an
@@ -307,7 +331,12 @@ export class ServerPanelContent extends SolidPaneContent {
         // download runs, taking the only Cancel with it. So every handler
         // first asks whether it is still the attempt the panel is waiting on.
         const current = () => controller === attempt
-        this.install(controller.signal)
+        this.install(controller.signal, installId, (report) => {
+          // The bar belongs to the attempt that asked: a frame from a
+          // cancelled download must not repaint the one that replaced it.
+          if (!current()) return
+          setInstallState({ kind: 'installing', progress: report })
+        })
           .then((answer) => {
             if (!current()) return
             if (answer.status === 'installed') {
@@ -511,7 +540,7 @@ export class ServerPanelContent extends SolidPaneContent {
               <Button variant="primary" size="sm" onClick={startInstall}>
                 {t('serverPanel.install.action', 'Download and open')}
               </Button>
-              <Button variant="ghost" size="sm" onClick={this.returnToTerminal}>
+              <Button variant="default" size="sm" onClick={this.returnToTerminal}>
                 {t('serverPanel.install.cancel', 'Cancel')}
               </Button>
             </ActionGroup>
@@ -519,25 +548,67 @@ export class ServerPanelContent extends SolidPaneContent {
         />
       )
 
-      const installing = () => (
-        <EmptyState
-          icon={
-            <Spinner
-              label={t('serverPanel.install.installing', 'Installing the Server Panel component…')}
-            />
-          }
-          title={t('serverPanel.install.installing', 'Installing the Server Panel component…')}
-          description={t(
-            'serverPanel.install.installingNote',
-            'The download is verified against the component signature and its SHA-256 before anything runs.',
-          )}
-          action={
-            <Button variant="ghost" size="sm" onClick={cancelInstall}>
-              {t('serverPanel.install.cancel', 'Cancel')}
-            </Button>
-          }
-        />
-      )
+      /** What the install is doing, in words a person reads, beside the
+       *  report the wire actually carried. The phase's token is the wire's;
+       *  the sentence is this surface's. */
+      const installPhaseLabel = (report?: ServerpanelInstallProgress) => {
+        if (!report) {
+          return t('serverPanel.install.installing', 'Installing the Server Panel component…')
+        }
+        if (report.phase === 'verifying') {
+          return t('serverPanel.install.verifying', 'Verifying signature and SHA-256…')
+        }
+        return t('serverPanel.install.downloading', 'Downloading… {done} / {total}', {
+          done: formatBytes(report.done),
+          total: formatBytes(report.total),
+        })
+      }
+
+      const installing = () => {
+        const report = () => {
+          const state = installState()
+          return state.kind === 'installing' ? state.progress : undefined
+        }
+        /** Whether the install has named a size yet. Before the first report
+         *  there is nothing to measure and the card says so with the kit's
+         *  Spinner; after it, the bar IS the account of the work and a second
+         *  spinner beside it would be motion that reports nothing (ALX-3512,
+         *  §3.4 keeps the spinner in Band 1). */
+        const measured = () => (report()?.total ?? 0) > 0
+        return (
+          <EmptyState
+            icon={measured() ? undefined : <Spinner label={installPhaseLabel(report())} />}
+            title={installPhaseLabel(report())}
+            description={t(
+              'serverPanel.install.installingNote',
+              'The download is verified against the component signature and its SHA-256 before anything runs.',
+            )}
+            action={
+              <>
+                <Show when={measured()}>
+                  {/* The bar takes the room the row gives it; how wide that
+                      is belongs to this surface, which is why the width sits
+                      on the wrapper and not on the kit component. */}
+                  <div class="server-panel__install-progress">
+                    <ProgressBar
+                      value={
+                        report()?.phase === 'verifying'
+                          ? 1
+                          : (report()?.done ?? 0) / (report()?.total ?? 1)
+                      }
+                      ariaLabel={installPhaseLabel(report())}
+                      size="md"
+                    />
+                  </div>
+                </Show>
+                <Button variant="default" size="sm" onClick={cancelInstall}>
+                  {t('serverPanel.install.cancel', 'Cancel')}
+                </Button>
+              </>
+            }
+          />
+        )
+      }
 
       const installFailed = (code?: ServerpanelInstall['reason']) => (
         <StatusCard
@@ -556,7 +627,7 @@ export class ServerPanelContent extends SolidPaneContent {
               <Button variant="primary" size="sm" onClick={startInstall}>
                 {t('serverPanel.install.retry', 'Retry')}
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => this.paneHost?.requestClose()}>
+              <Button variant="default" size="sm" onClick={() => this.paneHost?.requestClose()}>
                 {t('serverPanel.action.closeTab', 'Close tab')}
               </Button>
             </ActionGroup>
@@ -585,15 +656,26 @@ export class ServerPanelContent extends SolidPaneContent {
                 <span>{this.machineLabel()}</span>
               </span>
               <span aria-hidden="true">·</span>
-              {/* The dot marks the panel's state, and the state is also said in
-                  words beside it: a person who cannot see the colour reads the
-                  same fact, and the hidden name says what the marker is about. */}
-              <StatusDot
-                tone={status().tone}
-                accessibleName={t('serverPanel.status.marker', 'Panel state')}
+              {/* Band 1's readout. A download is the one state that is MOVING,
+                  and §3.4 gives it the kit's Spinner here rather than a redraw
+                  of the same dot every percent: the words stay the same and the
+                  ring says the panel is working. Every other state keeps the
+                  dot, which says what its colour means and carries the dot-less
+                  reading for a person who cannot see it. */}
+              <Show
+                when={stateName() === 'installing'}
+                fallback={
+                  <StatusDot
+                    tone={status().tone}
+                    accessibleName={t('serverPanel.status.marker', 'Panel state')}
+                  >
+                    {status().label}
+                  </StatusDot>
+                }
               >
-                {status().label}
-              </StatusDot>
+                <Spinner size="sm" label={status().label} />
+                <span>{status().label}</span>
+              </Show>
             </>
           }
         >

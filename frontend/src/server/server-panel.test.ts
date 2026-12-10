@@ -25,6 +25,7 @@ import { PANEL_THEME_MESSAGE, ServerPanelContent, serverPanelKey } from './serve
 import type { PaneHost } from '../pane-content'
 import type { ServerpanelBootstrap } from '../generated/serverpanel.bootstrap'
 import type { ServerpanelInstall } from '../generated/serverpanel.install'
+import type { ServerpanelInstallProgress } from '../generated/serverpanel.installProgress'
 
 describe('server panel identity', () => {
   it('deduplicates an SSH module only within the same server session', () => {
@@ -125,9 +126,15 @@ function fakeHost(): PaneHost & { closed: number; titles: string[] } {
 
 /** The surface as it is in the product: mounted into a tab, so `mount` sees
  *  the host and `dispose` is the tab closing. */
+type InstallFn = (
+  signal: AbortSignal,
+  installId: string,
+  progress: (report: ServerpanelInstallProgress) => void,
+) => Promise<ServerpanelInstall>
+
 async function mountPanel(
   bootstrap: () => Promise<ServerpanelBootstrap>,
-  install?: (signal: AbortSignal) => Promise<ServerpanelInstall>,
+  install?: InstallFn,
   closeFrame?: (url: string) => void,
 ): Promise<{ root: HTMLElement; host: ReturnType<typeof fakeHost>; dispose: () => void }> {
   const target = document.createElement('div')
@@ -155,7 +162,7 @@ async function mountPanel(
  *  that are about what is drawn rather than about the tab's lifecycle. */
 function showPanel(
   bootstrap: () => Promise<ServerpanelBootstrap>,
-  install?: (signal: AbortSignal) => Promise<ServerpanelInstall>,
+  install?: InstallFn,
 ): HTMLElement {
   const root = document.createElement('div')
   document.body.append(root)
@@ -357,7 +364,29 @@ describe('server panel component install', () => {
     expect(frameOf(root)?.getAttribute('src')).toBe(NONCE_URL)
   })
 
-  it('says what it is doing while the download runs, and invents no percentage', async () => {
+  // THE ACTION SLOT'S CONTRACT (ALX-3494): a button a person presses to act is
+  // `default`, never `ghost`. Ghost is what the kit paints a navigation row
+  // with, so a ghost Cancel reads as a transparent word beside the primary it
+  // competes with. Read from the painted attribute, because that is what the
+  // person actually sees.
+  it('draws every action in the install states with the action variant', async () => {
+    const root = showPanel(
+      () => Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
+      () => new Promise<ServerpanelInstall>(() => {}),
+    )
+    await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
+    for (const label of ['Download and open', 'Cancel']) {
+      const button = Array.from(root.querySelectorAll('button')).find((candidate) =>
+        (candidate.textContent ?? '').includes(label),
+      )
+      expect(button, `no button labelled "${label}"`).toBeDefined()
+      expect(button?.getAttribute('data-variant'), label).toBe(
+        label === 'Download and open' ? 'primary' : 'default',
+      )
+    }
+  })
+
+  it('shows no bar before the first report, and invents no percentage', async () => {
     const root = showPanel(
       () => Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
       // Never settles: the test reads the surface the request is in flight in.
@@ -370,12 +399,69 @@ describe('server panel component install', () => {
     await vi.waitFor(() =>
       expect(root.textContent).toContain('Installing the Server Panel component…'),
     )
-    // `serverpanel.install` answers once and carries no byte counts, so a
-    // progressbar here would be a fraction nobody measured. The kit has a
-    // Spinner for exactly this, and this surface uses it until a notification
-    // surface reports real bytes.
+    // No fraction has been measured yet, so there is no bar: a ProgressBar with
+    // an invented value is the defect the whole surface refuses.
     expect(root.querySelector('[role="progressbar"]')).toBeNull()
     expect(frameOf(root)).toBeNull()
+  })
+
+  it("draws the install's own bytes in the kit ProgressBar, and names the phase", async () => {
+    let report: ((p: ServerpanelInstallProgress) => void) | undefined
+    const root = showPanel(
+      () => Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
+      (_signal, _installId, progress) => {
+        report = progress
+        return new Promise<ServerpanelInstall>(() => {})
+      },
+    )
+
+    await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
+    clickButton(root, 'Download and open')
+    await vi.waitFor(() => expect(report).toBeDefined())
+
+    report?.({ installId: 'attempt', phase: 'downloading', done: 6_200_000, total: 18_200_000 })
+    await vi.waitFor(() => expect(root.textContent).toContain('Downloading… 6.2 MB / 18.2 MB'))
+
+    const bar = root.querySelector('[role="progressbar"]')
+    expect(bar).not.toBeNull()
+    // The md bar, because on this surface the progress IS the point.
+    expect(bar?.getAttribute('data-size')).toBe('md')
+    expect(bar?.getAttribute('aria-valuenow')).toBe('34')
+    // The bar is named by the same sentence the eye reads, so assistive
+    // technology hears the phase and the numbers rather than "progress".
+    expect(bar?.getAttribute('aria-label')).toBe('Downloading… 6.2 MB / 18.2 MB')
+    expect(frameOf(root)).toBeNull()
+
+    // The verification read counts nothing, so the phase's own words replace
+    // the byte sentence and the bar is full — the bytes are all there.
+    report?.({ installId: 'attempt', phase: 'verifying', done: 18_200_000, total: 18_200_000 })
+    await vi.waitFor(() => expect(root.textContent).toContain('Verifying signature and SHA-256…'))
+    expect(root.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('100')
+  })
+
+  it('draws a failure frame as a sentence, never a bar, and keeps one Cancel', async () => {
+    let report: ((p: ServerpanelInstallProgress) => void) | undefined
+    const root = showPanel(
+      () => Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
+      (_signal, _installId, progress) => {
+        report = progress
+        return new Promise<ServerpanelInstall>(() => {})
+      },
+    )
+
+    await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
+    clickButton(root, 'Download and open')
+    await vi.waitFor(() => expect(report).toBeDefined())
+    report?.({ installId: 'attempt', phase: 'downloading', done: 0, total: 0 })
+    // A total nobody measured has no fraction: the Spinner stays, and no bar
+    // appears with a size invented from zero.
+    await vi.waitFor(() => expect(report).toBeDefined())
+    expect(root.querySelector('[role="progressbar"]')).toBeNull()
+
+    const cancels = Array.from(root.querySelectorAll('button')).filter(
+      (b) => (b.textContent ?? '').trim() === 'Cancel',
+    )
+    expect(cancels).toHaveLength(1)
   })
 
   it('cancels the request in flight and returns to the offer', async () => {
@@ -544,6 +630,70 @@ describe('server panel component install', () => {
     expect(root.textContent).toContain('Installing the Server Panel component…')
     expect(root.textContent).not.toContain('Install Server Panel component')
     expect(signals).toHaveLength(2)
+  })
+
+  // EVERY ATTEMPT HAS ITS OWN NAME (ALX-3512). The id is what a progress frame
+  // is routed by, so a retry that reused the cancelled attempt's id would draw
+  // that attempt's last frames over the new download. Minted per attempt, seen
+  // by the call, and different between the two.
+  it('mints a new id for each attempt, and hands it to the request', async () => {
+    const ids: string[] = []
+    const root = showPanel(
+      () => Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
+      (_signal, installId) => {
+        ids.push(installId)
+        return new Promise<ServerpanelInstall>(() => {})
+      },
+    )
+
+    await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
+    clickButton(root, 'Download and open')
+    await vi.waitFor(() => expect(ids).toHaveLength(1))
+    clickButton(root, 'Cancel')
+    await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
+    clickButton(root, 'Download and open')
+    await vi.waitFor(() => expect(ids).toHaveLength(2))
+
+    expect(ids[0]).not.toBe(ids[1])
+    // The wire checks the shape (a UUIDv7), so the surface cannot mint something
+    // the backend answers with «invalid params».
+    for (const id of ids) {
+      expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    }
+  })
+
+  // THE SPINNER IS BAND 1'S, AND ONLY UNTIL SOMETHING IS MEASURED (ALX-3512,
+  // §3.4). Two spinners and a bar in the same card is motion that reports
+  // nothing; the bar is the account of the download once there is a size.
+  it('keeps the Spinner only before the first measurement, then shows the bar', async () => {
+    let report: ((p: ServerpanelInstallProgress) => void) | undefined
+    const root = showPanel(
+      () => Promise.resolve({ sandbox: SANDBOX, reason: 'davish not installed' }),
+      (_signal, _installId, progress) => {
+        report = progress
+        return new Promise<ServerpanelInstall>(() => {})
+      },
+    )
+
+    await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
+    clickButton(root, 'Download and open')
+    await vi.waitFor(() => expect(report).toBeDefined())
+
+    // Band 1 says the panel is working from the first moment of the request.
+    const meta = root.querySelector('.ui-page__header-meta')
+    await vi.waitFor(() => expect(meta?.querySelector('.ui-spinner')).not.toBeNull())
+
+    // Before any size is named there is no bar, and the card says what it is
+    // doing without inventing a fraction.
+    expect(root.querySelector('[role="progressbar"]')).toBeNull()
+    expect(root.querySelector('.ui-empty-state__icon .ui-spinner')).not.toBeNull()
+
+    report?.({ installId: 'attempt', phase: 'downloading', done: 100, total: 1000 })
+    await vi.waitFor(() => expect(root.querySelector('[role="progressbar"]')).not.toBeNull())
+    // The card's own spinner is gone: the bar is the account now.
+    expect(root.querySelector('.ui-empty-state__icon .ui-spinner')).toBeNull()
+    // Band 1 keeps its spinner for the whole download.
+    expect(meta?.querySelector('.ui-spinner')).not.toBeNull()
   })
 })
 

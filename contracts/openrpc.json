@@ -27098,6 +27098,9 @@
       "$ref": "https://nocx.local/contracts/serverpanel.install.schema.json"
     },
     {
+      "$ref": "https://nocx.local/contracts/serverpanel.installProgress.schema.json"
+    },
+    {
       "$ref": "https://nocx.local/contracts/session.displaced.schema.json"
     },
     {

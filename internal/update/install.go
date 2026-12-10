@@ -91,20 +91,29 @@ type ComponentInstaller struct {
 	// Client fetches the artifact. Nil means DownloadClient: phase timeouts and
 	// a stall timer, never one total bound over a 20 MB body.
 	Client *http.Client
-	// Progress, when set, is called as the install advances. It is never the
-	// source of truth: a caller that passes nil still gets a correct install.
-	Progress func(InstallProgress)
 }
 
 // Install fetches, verifies and activates the component the channel serves. It
 // answers the installed version.
+//
+// `progress`, when not nil, is called as the install advances. It is the
+// CALLER's callback rather than a field of this value for one reason: the
+// installer is shared by the process while an install belongs to one request,
+// and a field written per call would hand one tab's numbers to the next tab's
+// callback. It is never the source of truth — a caller that passes nil still
+// gets a correct install.
 //
 // A FAILED INSTALL LEAVES THE PREVIOUS COPY ALONE. Every write happens in a
 // staging directory the cache will not launch; only a fully verified staging
 // directory is renamed into place. An interrupted download, a bad signature, an
 // incompatible protocol or a hash mismatch all end with `DiscardStage` and the
 // same cache a launch used a minute ago.
-func (i ComponentInstaller) Install(ctx context.Context) (string, error) {
+func (i ComponentInstaller) Install(ctx context.Context, progress func(InstallProgress)) (string, error) {
+	report := func(p InstallProgress) {
+		if progress != nil {
+			progress(p)
+		}
+	}
 	if err := i.configured(); err != nil {
 		return "", err
 	}
@@ -158,10 +167,10 @@ func (i ComponentInstaller) Install(ctx context.Context) (string, error) {
 	if err := i.Cache.stageManifest(stage, body, sig); err != nil {
 		return "", err
 	}
-	i.report(InstallProgress{Phase: PhaseDownloading, Total: artifact.Size})
+	report(InstallProgress{Phase: PhaseDownloading, Total: artifact.Size})
 	if err := DownloadFile(ctx, i.client(), artifactURL, want, artifact.Size,
 		filepath.Join(stage, ComponentBinary), 0, func(done, total int64) {
-			i.report(InstallProgress{Phase: PhaseDownloading, Done: done, Total: total})
+			report(InstallProgress{Phase: PhaseDownloading, Done: done, Total: total})
 		}); err != nil {
 		return "", err
 	}
@@ -175,7 +184,7 @@ func (i ComponentInstaller) Install(ctx context.Context) (string, error) {
 	// The download above already checked the hash; this is the same check the
 	// launch will perform, run over the directory as a whole, so activation
 	// cannot accept something a launch would refuse.
-	i.report(InstallProgress{Phase: PhaseVerifying, Done: artifact.Size, Total: artifact.Size})
+	report(InstallProgress{Phase: PhaseVerifying, Done: artifact.Size, Total: artifact.Size})
 	if err := i.Cache.Activate(stage, manifest.Version); err != nil {
 		return "", err
 	}
@@ -203,12 +212,6 @@ func (i ComponentInstaller) client() *http.Client {
 		return i.Client
 	}
 	return DownloadClient()
-}
-
-func (i ComponentInstaller) report(p InstallProgress) {
-	if i.Progress != nil {
-		i.Progress(p)
-	}
 }
 
 // fetchManifest reads the signed document and its detached signature from the

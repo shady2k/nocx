@@ -25,11 +25,33 @@ import (
 	"github.com/shady2k/nocx/internal/update"
 )
 
+// InstallProgress is one report of an install in flight: the phase, and the
+// bytes that phase has behind it. It is internal/update's own type because that
+// package is the one measuring — a second shape here would be two answers to
+// "how far", and the notification that carries it to the panel would have to
+// choose which one to trust.
+type InstallProgress = update.InstallProgress
+
+// The phase names, re-exported for the same reason: the transport speaks this
+// package's vocabulary and not the installer's internals.
+type InstallProgressPhase = update.InstallPhase
+
+const (
+	// ProgressPhaseDownloading is bytes arriving.
+	ProgressPhaseDownloading = update.PhaseDownloading
+	// ProgressPhaseVerifying is the checks over the bytes that arrived.
+	ProgressPhaseVerifying = update.PhaseVerifying
+)
+
 // Installer is what the panel needs from a component install: the version it
 // activated, or why it could not. internal/update.ComponentInstaller is the
 // production implementation; a test answers without a network.
+//
+// The progress callback is the request's, not the installer's: one install runs
+// at a time and the panel that asked owns the numbers (see the file header on
+// why a second request is refused rather than queued).
 type Installer interface {
-	Install(ctx context.Context) (version string, err error)
+	Install(ctx context.Context, progress func(InstallProgress)) (version string, err error)
 }
 
 // ComponentInstall serialises installs for one application process.
@@ -45,7 +67,7 @@ type ComponentInstall struct {
 var ErrNoInstaller = update.ErrNoComponentChannel
 
 // Install runs one install, or refuses while another is running.
-func (c *ComponentInstall) Install(ctx context.Context) (string, error) {
+func (c *ComponentInstall) Install(ctx context.Context, progress func(InstallProgress)) (string, error) {
 	if c == nil || c.Installer == nil {
 		return "", ErrNoInstaller
 	}
@@ -61,5 +83,5 @@ func (c *ComponentInstall) Install(ctx context.Context) (string, error) {
 		c.inFlight = false
 		c.mu.Unlock()
 	}()
-	return c.Installer.Install(ctx)
+	return c.Installer.Install(ctx, progress)
 }

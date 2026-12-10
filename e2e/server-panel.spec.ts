@@ -117,6 +117,13 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
       'data-server-host',
       sshd.host,
     )
+    // Every action here is the kit's `default`, never `ghost` (ALX-3494): a
+    // ghost Cancel is a transparent word beside the primary it competes with,
+    // which is the UI Kit violation the owner found on the candidate build.
+    await expect(panel.getByRole('button', { name: 'Cancel' })).toHaveAttribute(
+      'data-variant',
+      'default',
+    )
     await backToTerminal.click()
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
       'data-pane-id',

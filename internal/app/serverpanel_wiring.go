@@ -25,6 +25,11 @@ import (
 type panelBridgeFactory struct {
 	far   func(context.Context, string) (panelBridge, error)
 	local func(context.Context) (panelHelperClient, error)
+	// lookPath answers "does THIS machine have this program", and only the local
+	// bridge ever asks it. exec.LookPath in the product; a test hands in its own
+	// so a machine that happens to have a program does not decide what the test
+	// measures.
+	lookPath func(string) (string, error)
 }
 
 type panelHelperClient interface {
@@ -41,7 +46,10 @@ func (f panelBridgeFactory) For(ctx context.Context, connectionID string) server
 		if err != nil || client == nil {
 			return nil
 		}
-		return panelBridge{client: client, lifetime: context.Background()}
+		return localBridge{
+			panelBridge: panelBridge{client: client, lifetime: context.Background()},
+			lookPath:    f.lookPath,
+		}
 	}
 	if f.far == nil {
 		return nil
@@ -56,6 +64,33 @@ func (f panelBridgeFactory) For(ctx context.Context, connectionID string) server
 type panelBridge struct {
 	client   panelHelperClient
 	lifetime context.Context
+}
+
+// localBridge is the bridge to the machine nocx itself runs on, and the one
+// bridge that can say what that machine has installed: the local machine is
+// this machine, so `exec.LookPath` here IS the host's PATH.
+//
+// It is the only bridge that implements serverpanel.HostTools, deliberately. A
+// far host's operating system is not something nocx has learned — the connect
+// path does not ask and the integration hello does not report it
+// (internal/transport/ws_agent.go says the same where the assistant prompt needs
+// the fact and must leave it out) — so a far bridge does not answer the
+// question at all, and the applet answers for its own host instead.
+type localBridge struct {
+	panelBridge
+	lookPath func(string) (string, error)
+}
+
+// HasTool implements serverpanel.HostTools over this machine's own PATH. The
+// default is the product's answer, so a zero localBridge is still the local
+// machine rather than "nothing is installed".
+func (b localBridge) HasTool(_ context.Context, name string) bool {
+	lookPath := b.lookPath
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	_, err := lookPath(name)
+	return err == nil
 }
 
 func (b panelBridge) disconnected() bool {
@@ -137,6 +172,7 @@ func panelConfig(far *farhelper.Registry, local *localHelperOpener) serverpanel.
 			return client, err
 		}
 	}
+	factory.lookPath = exec.LookPath
 	return serverpanel.Config{
 		Executable: panelExecutable(),
 		Origin:     davishLaunchOrigin(),

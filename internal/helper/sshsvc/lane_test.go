@@ -37,6 +37,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,6 +46,9 @@ import (
 	"github.com/shady2k/nocx/internal/helper/endpoint"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/helper/sshsvc"
+	"github.com/shady2k/nocx/internal/hostconn/hostconntest"
+	"github.com/shady2k/nocx/internal/log/logtest"
+	gossh "golang.org/x/crypto/ssh"
 )
 
 // laneGeneration is the content hash a lane is asked for: 64 lowercase hex
@@ -296,6 +300,61 @@ func TestALaneReportsARefusedCredentialAsItsOwnOutcome(t *testing.T) {
 	}
 	if got := len(f.ran()); got != 0 {
 		t.Fatalf("a lane that could not authenticate ran %d commands, want none", got)
+	}
+}
+
+type unlockableLaneSigner struct {
+	gossh.AlgorithmSigner
+	locked atomic.Bool
+}
+
+func (s *unlockableLaneSigner) Sign(r io.Reader, data []byte) (*gossh.Signature, error) {
+	return s.SignWithAlgorithm(r, data, "")
+}
+
+func (s *unlockableLaneSigner) SignWithAlgorithm(r io.Reader, data []byte, algorithm string) (*gossh.Signature, error) {
+	if s.locked.Load() {
+		return nil, errors.New("agent: failed to sign challenge")
+	}
+	return s.AlgorithmSigner.SignWithAlgorithm(r, data, algorithm)
+}
+
+func TestBackgroundLanesDoNotKeepAskingALockedKeyToSign(t *testing.T) {
+	key := newTestKey(t)
+	realSigner, ok := key.signer.(gossh.AlgorithmSigner)
+	if !ok {
+		t.Fatal("fixture key cannot sign with the negotiated algorithm")
+	}
+	signer := &unlockableLaneSigner{AlgorithmSigner: realSigner}
+	signer.locked.Store(true)
+	f := newFixture(t, "", realSigner)
+	f.execPeer = func(_ io.Reader, _ io.Writer) int { return 0 }
+	coord := &coordinator{
+		signer: signer, verdict: proto.HostKeyTrusted, fingerprint: f.hostKeyFingerprint(),
+	}
+	clock := hostconntest.New()
+	stand := newStandOnClock(t, coord, logtest.Slog(t), clock)
+	p := laneParams(t, f)
+	p.Destination = keyProbeParams(t, f, realSigner).Destination
+
+	for range 10 {
+		_, err := stand.lane(t, p)
+		if err == nil || !strings.Contains(err.Error(), "agent: failed to sign challenge") {
+			t.Fatalf("lane with a locked key = %v, want the signing refusal", err)
+		}
+		clock.Advance(400 * time.Millisecond)
+	}
+	if got := len(coord.signedWith()); got != 1 {
+		t.Errorf("background lanes asked the locked key for %d signatures, want 1", got)
+	}
+
+	signer.locked.Store(false)
+	clock.Advance(time.Second)
+	if _, err := stand.lane(t, p); err != nil {
+		t.Fatalf("lane after the signer was unlocked and the cooldown elapsed: %v", err)
+	}
+	if got := len(coord.signedWith()); got != 2 {
+		t.Errorf("after recovery got %d signing requests, want 2 total", got)
 	}
 }
 

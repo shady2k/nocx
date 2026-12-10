@@ -37,7 +37,7 @@ const TITLE = '.nocx-tab-title'
 const INPUT = '.pane.active .nocx-editor-input'
 const GRID = '.pane.active .terminal-live-container'
 const GRANT_CHIP = '.pane.active [data-control="grant"]'
-const FREEZE = '.pane.active .nocx-editor [role="status"]'
+const FREEZE = '.pane.active .nocx-summon-header [role="status"]'
 const RUNNING_BLOCK = '.pane.active .cmd-block.cmd-block-running'
 const APPROVAL_TITLE = 'This action needs your approval'
 
@@ -236,15 +236,11 @@ async function expectFrozenAttachment(
   expect(box!.width, 'the seam collapsed to nothing along its own axis').toBeGreaterThan(20)
 
   const answers = page.locator('.pane.active .nocx-summon-answers')
-  const heightBefore = (await answers.boundingBox())!.height
-  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(box!.x + box!.width / 2, box!.y - 120, { steps: 8 })
-  await page.mouse.up()
-  const heightAfter = (await answers.boundingBox())!.height
-  expect(heightAfter, 'dragging the seam up gave the assistant no room').toBeGreaterThan(
-    heightBefore + 40,
-  )
+  // AN EMPTY CHAT COSTS NOTHING (ALX-3374 / nocx-ti30g): with no turn to show,
+  // the answers list leaves the layout entirely, so there is no box to grow
+  // yet. The seam remains the person's handle; what it gives room to is
+  // measured below, once a turn exists.
+  await expect(answers).toBeHidden()
 
   // HALF TWO: what the model reads. No tool call is scripted — this is a
   // model that answers rather than looking, which is the owner's model.
@@ -257,6 +253,23 @@ async function expectFrozenAttachment(
   const warmup = answers.locator('[data-turn-state]').last()
   await expect(warmup).toHaveAttribute('data-turn-state', 'success')
   await expect(warmup).toContainText('The connection is ready.')
+
+  // AND THE SEAM GIVES THE DIALOGUE ROOM. Now that a turn is in the list, the
+  // drag has something to grow — and only a real pointer in a real layout can
+  // say the handle is wide enough to grab and the list follows it.
+  await expect(answers).toBeVisible()
+  // The seam moved up when the answer grew the list, so the box above is
+  // stale — measure the handle where it is NOW, at the moment of the drag.
+  const dragBox = (await seam.boundingBox())!
+  const heightBefore = (await answers.boundingBox())!.height
+  await page.mouse.move(dragBox.x + dragBox.width / 2, dragBox.y + dragBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(dragBox.x + dragBox.width / 2, dragBox.y - 120, { steps: 8 })
+  await page.mouse.up()
+  const heightAfter = (await answers.boundingBox())!.height
+  expect(heightAfter, 'dragging the seam up gave the assistant no room').toBeGreaterThan(
+    heightBefore + 40,
+  )
   fake.setScript({ chunks: ['I can see the pinned screen.'] })
   const base = fake.requests().length
   await page.locator(INPUT).fill('What is this?')

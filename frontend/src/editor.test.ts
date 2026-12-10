@@ -582,6 +582,49 @@ describe('CommandEditor', () => {
       ed.show()
       expect(submitButton(container).getAttribute('aria-label')).toBe('Run command')
     })
+
+    it('becomes Stop while a turn runs over an empty draft, and stops through the host’s one action', () => {
+      // ALX-3359: the composer kept offering `→` while the agent was answering,
+      // so the only way out was Escape or the block's own menu.
+      const stopAnswer = vi.fn()
+      const { ed, container, submit } = setup({ stopAnswer })
+      ed.show()
+      ed.setAnswerRunning(true)
+      const btn = submitButton(container)
+      expect(btn.getAttribute('aria-label')).toBe('Stop')
+      expect(btn.title).toBe('Stop')
+      // An empty draft is no reason to disable the one control that can end
+      // the turn.
+      expect(btn.disabled).toBe(false)
+      expect(btn.querySelector('svg')).not.toBeNull()
+
+      btn.click()
+      expect(stopAnswer).toHaveBeenCalledTimes(1)
+      expect(submit).not.toHaveBeenCalled()
+    })
+
+    it('stays a send control while a draft exists — the message steers the turn', () => {
+      const stopAnswer = vi.fn()
+      const { ed, container, submit } = setup({ stopAnswer, handoffToShell: () => false })
+      ed.show()
+      ed.setAnswerRunning(true)
+      ed.insertText('actually, check the other branch')
+      const btn = submitButton(container)
+      expect(btn.getAttribute('aria-label')).toBe('Send question')
+      btn.click()
+      expect(submit).toHaveBeenCalledWith('actually, check the other branch')
+      expect(stopAnswer).not.toHaveBeenCalled()
+    })
+
+    it('goes back to the send control when the turn ends', () => {
+      const { ed, container } = setup()
+      ed.show()
+      ed.setAnswerRunning(true)
+      ed.setAnswerRunning(false)
+      const btn = submitButton(container)
+      expect(btn.getAttribute('aria-label')).toBe('Run command')
+      expect(btn.disabled).toBe(true)
+    })
   })
 
   it('rootContains returns true for the input surface and chrome (focus-bounce)', () => {

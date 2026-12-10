@@ -42,6 +42,7 @@ import (
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/filesystem"
 	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/operation/domains"
 	"github.com/shady2k/nocx/internal/pty"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/transport/control"
@@ -196,8 +197,9 @@ func remoteFilesRoute(t *testing.T, far *remotePaneFiles) (remoteFilesHandler, s
 		return far, nil
 	}
 	handler := agentHandlers{
-		filesOpen: capability.NewFilesystemOpenOperation(control.Unrestricted(), sessions, factory, reg),
-		filesBind: capability.NewFilesystemBindingOperation(reg),
+		filesOpen:    capability.NewFilesystemOpenOperation(control.Unrestricted(), sessions, factory, reg),
+		filesBind:    capability.NewFilesystemBindingOperation(reg),
+		filesDomains: domains.New(domains.FilesystemDefaults()),
 	}
 	return remoteFilesHandler{agentHandlers: handler, reg: reg}, sess
 }

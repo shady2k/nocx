@@ -3,6 +3,12 @@
 export interface ComposerFrameHandle {
   /** `.ui-composer-frame` — the outer inset card. */
   root: HTMLElement
+  /** Which surface places the card. `inline` is the pane's own composer
+   *  card; `summon` is the drawer docked under the frozen screen, where the
+   *  card gives up its frame, its side margins and its rounded ground so the
+   *  answers, the composer and the header share one column and one ground
+   *  (ALX-3374 / nocx-ti30g). */
+  setSurface(surface: 'inline' | 'summon'): void
   /** `.ui-composer-frame__field` — the open input row: the target switch,
    *  the CM6 host and the submit control share this ONE row (spec §6: "the
    *  CM6 editor and the mode switch sit inside one box"). */
@@ -69,6 +75,9 @@ export function createComposerFrame(
     field,
     editor,
     submit,
+    setSurface(surface: 'inline' | 'summon'): void {
+      root.dataset.surface = surface
+    },
     setFocused(focused: boolean): void {
       field.dataset.focused = focused ? 'true' : 'false'
     },

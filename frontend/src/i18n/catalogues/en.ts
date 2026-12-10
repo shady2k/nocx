@@ -2120,8 +2120,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'rail.dialog.allHidden': 'Nothing is on the rail right now. Show an element to bring it back.',
   'rail.itemKind.panel': 'Side panel',
   'rail.itemKind.module': 'Tab',
-  'rail.server.connecting.toast':
-    'The connection has not reported its host yet — the panel opens for it as soon as it does.',
+  'rail.server.connecting.toast': 'Try opening the panel again when the terminal is ready.',
+  'rail.server.offline.toast':
+    'The nocx backend is disconnected. Try opening the panel after it reconnects.',
   'rail.server.saveFailed': 'Could not save the rail arrangement — it will not survive a restart',
   'machine.this': 'This machine',
   'serverPanel.terminal': 'To terminal',
@@ -2141,7 +2142,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
     '{module} needs a davish build compatible with this version of nocx.',
   'serverPanel.toolMissing': '{module} cannot read this host',
   'serverPanel.toolMissingHint':
-    'This host has no service manager the panel can read, so there is nothing to show yet.',
+    'This host has no service manager the panel can read, so there is nothing to show.',
   'serverPanel.openFailed': 'Could not open the panel',
   'serverPanel.closeFailed': 'Could not confirm that the panel frame closed',
   'serverPanel.retryClose': 'Retry closing',
@@ -2359,6 +2360,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'footprint.nothingInstalled': 'Nothing was installed on {where}',
   'footprint.removed': 'Removed the helper from {where}',
   'frame.frozen.aria': 'Frozen terminal frame',
+  'frame.frozen.dot': 'Frozen view',
   'frame.frozen.text': 'Screen frozen while you ask',
   'frame.frozen.title': 'The terminal keeps running; this is a pinned view of its screen.',
   'git.notRepo.desc.path': '{cwd} is not inside a git repository.',
@@ -2597,8 +2599,12 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
     'This connection has stopped accepting input — keystrokes are being dropped.',
   'terminal.assistant.nativeInput':
     'Native input is active — enable command editor to ask the assistant.',
-  'terminal.assistant.runningBlocked':
-    'A command is running. You can ask the assistant about it, but a new command cannot be started over it.',
+  'terminal.assistant.hiddenChat': 'Chat · {count}',
+  'terminal.assistant.hiddenChatFact': 'Chat',
+  'terminal.assistant.hiddenChatThinkingSuffix': 'thinking',
+  'terminal.assistant.hiddenChatTitle': 'Open the assistant chat for this command (Cmd/Ctrl+Enter)',
+  'terminal.assistant.hiddenChatErrorSuffix': 'error',
+  'terminal.assistant.hiddenChatErrorTitle': 'Assistant error — open chat (Cmd/Ctrl+Enter)',
   'terminal.secrets.savedPartial':
     '{name} saved, but the history rewrite is still owed — retry to finish it.',
   'terminal.secrets.storedName': 'Stored {name} in the vault.',
@@ -2865,9 +2871,11 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'agentAsk.managePermissions': 'Manage permissions',
   'editor.runCommand.aria': 'Run command',
   'editor.sendQuestion.aria': 'Send question',
+  'editor.stopAnswer.aria': 'Stop',
   'editor.hint.run': 'run',
   'editor.hint.ask': 'ask',
   'editor.hint.newline': 'newline',
+  'editor.hint.hide': 'hide',
   'editor.switch.shell': 'Run',
   'editor.switch.agent': 'Ask',
   'markAffordance.forQuestion.aria': '{label} for the question',

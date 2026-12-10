@@ -2234,7 +2234,14 @@ func (s *WSServer) buildControlPlane() {
 	// attested host, with part of each reserved for a person and a breaker
 	// for a domain that keeps abandoning workers. The whole-domain gate it
 	// replaces is gone, so filesystem is not in domainGates any more.
-	s.filesDomains = domains.New(domains.FilesystemDefaults())
+	//
+	// A COMPOSITION MAY SUPPLY ITS OWN (WithFilesDomains, a test seam): the
+	// registry is wiring, not runtime state, and the server hands it to the
+	// files handlers and to the agent's file tools alike, so every reader of
+	// this field reads the same value for the life of the server.
+	if s.filesDomains == nil {
+		s.filesDomains = domains.New(domains.FilesystemDefaults())
+	}
 	// Every admission leaf this server built, for app.diagnostics. There is no
 	// lane: the leaves are the stores and per-resource orders, the two
 	// serialisation points, and the session gate.

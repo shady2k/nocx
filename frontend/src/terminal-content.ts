@@ -249,8 +249,12 @@ import { NotifyClient } from './notify-client'
 import { render } from 'solid-js/web'
 import { createSignal, type Setter } from 'solid-js'
 import { ResizeHandle } from './ui/resize-handle'
-import { IconButton } from './ui/icon-button'
-import { CloseIcon } from './ui/icons'
+import { createIconButton } from './ui/icon-button-element'
+import { createButton } from './ui/button-element'
+import { createMeta } from './ui/meta'
+import { createSpinner } from './ui/spinner-element'
+import { AlertTriangleIcon, CloseIcon, iconElement } from './ui/icons'
+import { StatusDot } from './ui/status-dot'
 import { createPaneContext, updatePaneContext, type PaneContextFacts } from './ui/pane-context'
 import { cwdLabel, homeRelation } from './cwd-label'
 import { secretReference } from './secret-reference'
@@ -273,7 +277,7 @@ import { createCellFit, type CellFit } from './scrollback/cell-fit'
 import { devicePxToCssPx, displayDpr } from './painter/committed-metric'
 import { measureNaturalAdvance, measureNaturalLineHeight } from './scrollback/cell-metric'
 import { gridRows } from './scrollback/cell-metric'
-import { t } from './i18n/locale-model'
+import { t, tPlural } from './i18n/locale-model'
 import { blockReceiptLabels, completionDropdownLabels, confirmLabels } from './i18n/kit-labels'
 
 // ── The pane's screen-plane test seam (nocx-zg3k3.2.8) ─────────────────────
@@ -1339,11 +1343,12 @@ export class TerminalContent extends BasePaneContent {
   /** Inline position is temporarily set because alternate/fullscreen live
    *  containers do not otherwise establish the frame view's containing block. */
   private _freezeFrameParentPosition: string | null = null
-  private _freezeMarker: HTMLElement | null = null
-  /** The pointer's way out of the summon, beside the badge that says the
-   *  screen is frozen. Escape was the only one. */
-  private _freezeDismiss: HTMLElement | null = null
-  private _freezeDismissDispose: (() => void) | null = null
+  /** Disposes the drawer header's Solid fragment (the kit's StatusDot) with
+   *  the stack it belongs to (ALX-3374 / nocx-ti30g). The header is part of
+   *  the drawer surface, not of the editor, so it lives and dies with the
+   *  stack — that is what lets the frozen screen's status stay on screen for
+   *  the whole dialogue instead of being mounted per summon. */
+  private _summonHeaderDispose: (() => void) | null = null
   /** Prevent two concurrent capture transactions from both summoning. */
   private _summonPending = false
   /** Prevent concurrent visible-editor frame captures from replacing one
@@ -1444,6 +1449,29 @@ export class TerminalContent extends BasePaneContent {
   private _summonAnswersHeight: number | null = null
   private _setSummonAnswersHeight: Setter<number> | null = null
   private _summonEditorHome: { parent: Node; nextSibling: ChildNode | null } | null = null
+  /** The chat outlives its overlay while the command it describes still runs
+   *  (ALX-3364). Closing the drawer over a running command must HIDE the
+   *  conversation — not pour it under the command in the shared feed, where a
+   *  long chat drags the live output off screen and the next one seats above
+   *  it. The answers stay in `_summonedAnswers`, in ask order, in a stack that
+   *  is out of the layout; the chip below is the way back. */
+  private _summonHidden = false
+  /** The compact marker that says a chat exists for the running command and
+   *  opens it again (ALX-3364). A placement wrapper around the kit's own
+   *  Button — the surface places a kit control and never repaints it. It sits
+   *  first in the running command header's right group, where the person is
+   *  already looking at the command it belongs to (ALX-3374 / nocx-ti30g). */
+  private _summonChip: HTMLElement | null = null
+  /** The chip's one Button, created once and REPAINTED in place. Replacing
+   *  the node on every state change is what threw away its keyboard focus:
+   *  a person who had tabbed onto `Chat · thinking` lost their place the
+   *  moment the background answer finished, and the next Enter went nowhere
+   *  (review of PR #1056). */
+  private _summonChipButton: HTMLButtonElement | null = null
+  /** The chip's last painted state, so a repeat of the same fact does not
+   *  repaint the control under a pointer resting on it. A change of state does
+   *  repaint it: the icon, the tone and the label are part of what changed. */
+  private _summonChipState: string | null = null
   private scrollback: ScrollbackController | null = null
   /** The pane context strip, above `.scrollback-layout` (decision §1 item
    *  3). Facts pushed from the same seam that already feeds the composer's
@@ -4699,8 +4727,10 @@ export class TerminalContent extends BasePaneContent {
           // the exact object the menu got — one Stop, two ways to reach it.
           this._liveAnswer = running === undefined ? null : { el: handle.el, running }
           this.renderTargetChips()
-          if (this._summoned && this._summonedCommand !== null) {
-            // Keep every answer in ask order above the composer in the overlay.
+          if ((this._summoned || this._summonHidden) && this._summonedCommand !== null) {
+            // Keep every answer in ask order above the composer in the overlay
+            // — or in the hidden stack while the chat is put away, which is the
+            // same seat the person will reopen (ALX-3364).
             const surface = this._ensureSummonStack()
             if (surface !== null) {
               handle.el.classList.add('nocx-answer-overlay')
@@ -4708,7 +4738,8 @@ export class TerminalContent extends BasePaneContent {
               this._summonedAnswers.push({ el: handle.el, terminal: false, running })
               // A deliberate follow-up moves the answer scroller to its new
               // current turn; subsequent content grows in that visible seat.
-              this._summonTail.toTail(surface.answers)
+              if (!this._summonHidden) this._summonTail.toTail(surface.answers)
+              this._renderSummonChip()
             }
           }
           this.scrollback?.scrollToBottom()
@@ -4788,7 +4819,7 @@ export class TerminalContent extends BasePaneContent {
           this.assistantChatActive = false
           this.renderTargetChips()
           this.refreshReadinessIfShown()
-          if (!this._summoned) this.clearAutomaticFrozenFrame()
+          if (!this._ownsSummonStack()) this.clearAutomaticFrozenFrame()
         },
         beforeAsk: () => {
           const issue = this.readiness?.cachedIssue
@@ -4883,6 +4914,12 @@ export class TerminalContent extends BasePaneContent {
             })
           },
           submit: (doc: string, plan?: SubmitPlan) => this.submitFromComposer(doc, plan),
+          // The composer's send control while a turn is being answered: the
+          // SAME one owner a Stop from the block header, Escape or the ⋮ menu
+          // reaches — reserve, one agent.cancel, settle from the reply.
+          stopAnswer: () => {
+            this.stopLiveAnswer()
+          },
           // The session a submit belongs to, for the editor's in-flight token
           // (review round 10): a verdict that outlives its bind must not keep
           // the replacement's first Enter out.
@@ -5664,13 +5701,16 @@ export class TerminalContent extends BasePaneContent {
         }
         // AN ORDINARY ANSWER IS STOPPABLE FROM THE KEYBOARD TOO
         // (nocx-hp8p2.14). The branch above is the summoned turn; this is
-        // the same gesture when nothing was summoned, and without it Escape
-        // did nothing at all while the assistant was writing. It runs BEFORE
-        // the editor's own Escape, which would otherwise clear the draft and
-        // report the key as handled while the answer kept streaming — but
-        // only while a turn is actually live, so an idle Escape still
-        // belongs to the draft.
-        if (e.key === 'Escape' && !this._summoned && this._liveAnswer !== null) {
+        // the same gesture when no summon stack is on screen, and without it
+        // Escape did nothing at all while the assistant was writing. It runs
+        // BEFORE the editor's own Escape, which would otherwise clear the
+        // draft and report the key as handled while the answer kept
+        // streaming — but only while a turn is actually live, so an idle
+        // Escape still belongs to the draft. A chat put away behind its chip
+        // is a summon stack too (`_ownsSummonStack`): asking `_summoned`
+        // alone let an Escape from the chip's own button stop a hidden turn
+        // the person had only stowed away (ALX-3364).
+        if (e.key === 'Escape' && !this._ownsSummonStack() && this._liveAnswer !== null) {
           const active = document.activeElement
           if (isTextEntry(active, this.scrollback?.terminalLiveContainer)) return
           if (hasOpenOverlays()) return
@@ -8308,12 +8348,13 @@ export class TerminalContent extends BasePaneContent {
     // this pane leaves the front.
     if (visible) this.reconcileGrantPresentation()
     else {
-      // Tab changes hide rather than unmount this pane. End the summon and
-      // seat its answers at that visibility boundary, so nothing remains
-      // painted over the program when this pane returns.
-      const wasSummoned = this._summoned
-      this._endSummonAndSeatAnswers()
-      if (wasSummoned) this._syncLifecycleOwnership()
+      // Tab changes hide rather than unmount this pane, and closing means
+      // here what it means to the key and the ×: one decision, made in
+      // `_putSummonAway` — a running command keeps its chat behind its chip,
+      // a finished one seats it — rather than a second branch that can drift
+      // from it (ALX-3364).
+      if (this._summoned) this._putSummonAway()
+      else if (!this._summonHidden || !this.hasRunningCommand()) this._endSummonAndSeatAnswers()
       this.markAffordance?.hide()
       this.grantController?.setVisible(false)
       this.scrollback?.blockManager.closeOverflowMenus()
@@ -8448,6 +8489,10 @@ export class TerminalContent extends BasePaneContent {
       this.assistantChatActive || this.readiness?.status?.answering.chatActive === true,
       this.assistantChatChange !== null || this._liveAnswer !== null,
     )
+    // THE SAME ONE WRITER, so the composer's send control follows the turn the
+    // way the block's own header does (ALX-3359): while a turn is being
+    // answered it is Stop, and when the turn ends it is a send control again.
+    this.editor.setAnswerRunning(this._liveAnswer !== null)
   }
 
   /** One shot. A pane is shown many times — every tab switch — and its past
@@ -9673,10 +9718,11 @@ export class TerminalContent extends BasePaneContent {
     if (this._bufferType === type) return
     const thawing = this._bufferType === 'alternate' && type === 'normal'
     this._bufferType = type
-    // The ask interval ends at the program's thaw: clear the frozen
-    // presentation, then seat every answer before normal-buffer ownership
-    // resumes. The shared helper preserves each exact answer node.
-    if (thawing && this._summoned) this._endSummonAndSeatAnswers()
+    // The ask interval ends at the program's thaw: the frozen presentation
+    // goes, and the ONE owner of closing decides what happens to the turns
+    // with it. A command still running keeps them behind the chip; a
+    // finished one seats them before normal-buffer ownership resumes.
+    if (thawing && this._summoned) this._putSummonAway()
     // Buffer is an axis of its own (ADR-0024 §6); it never restores lifecycle
     // ownership. The runtime's frame supplies this state independently.
     this.lifecycle.setBuffer(type)
@@ -10358,9 +10404,21 @@ export class TerminalContent extends BasePaneContent {
         return false
       }
 
-      const markerHost = editor.root.querySelector<HTMLElement>('.nocx-editor-controls')
       const frameHost = this.scrollback?.terminalLiveContainer
-      if (markerHost === null || frameHost === undefined) return false
+      if (frameHost === undefined) return false
+      // THE SAME CHAT COMES BACK (ALX-3364). A concealed stack already holds
+      // this command's turns in ask order; re-summoning must reveal that stack,
+      // never start a second conversation beside it.
+      if (this._summonHidden && owner !== null && this._summonedCommand?.el === owner.el) {
+        if (this._summonStack !== null) delete this._summonStack.dataset.concealed
+        this._summonHidden = false
+        this._clearSummonChip()
+      } else if (this._summonHidden || this._summonedAnswers.length > 0) {
+        // A different command's chat was still waiting: seat it before this
+        // one takes the stack, so no turn is ever placed under the wrong
+        // command.
+        this._seatSummonedAnswers()
+      }
       if (!this._placeEditorInSummonStack(editor)) return false
       // THE FROZEN PHOTOGRAPH BELONGS TO THE BLOCK THIS SUMMON IS OVER, and
       // that is `owner` — whichever buffer it paints in. Two things were
@@ -10390,34 +10448,11 @@ export class TerminalContent extends BasePaneContent {
       this._pinnedFrame = frame
       this._freezeFrameView = view
 
-      const marker = createFreezeMarker()
-      markerHost.appendChild(marker)
-      this._freezeMarker = marker
-      // A GESTURE A PERSON CAN SEE. Escape ended the summon and nothing on
-      // screen said so — a surface whose only exit is a key a person has to
-      // already know is a surface they can be stuck in (nocx-hp8p2.8). One
-      // owner for the exit: this is the same call the key makes, not a
-      // second dismissal path.
-      const dismissHost = document.createElement('span')
-      dismissHost.className = 'nocx-freeze-dismiss'
-      this._freezeDismissDispose = render(
-        () =>
-          IconButton({
-            size: 'xs',
-            ariaLabel: t(
-              'terminal.assistant.closeAria',
-              'Close the assistant and return to the program',
-            ),
-            title: t('terminal.assistant.closeTitle', 'Close the assistant (Esc)'),
-            onClick: () => {
-              this.stopCurrentSummonedAnswerAndDismiss()
-            },
-            children: CloseIcon({}),
-          }),
-        dismissHost,
-      )
-      markerHost.appendChild(dismissHost)
-      this._freezeDismiss = dismissHost
+      // THE DRAWER OWNS ITS OWN HEADER (ALX-3374 / nocx-ti30g). The status
+      // and the × used to sit in the composer's 22px chrome row, beside the
+      // path and the agent controls; the header built with the stack says the
+      // same facts in a 32px band of their own and stays there for the whole
+      // dialogue, empty or not.
       // The first paint too, not only later changes: the observer fires on
       // the next frame, and until then the screen would be full height under
       // an assistant that is already on top of it.
@@ -10455,6 +10490,12 @@ export class TerminalContent extends BasePaneContent {
     const root = this.editor?.root
     if (!root) return
     root.dataset.placement = placement
+    // The card itself names the surface placing it (ALX-3374 / nocx-ti30g):
+    // the pane's own composer is an inset card, the drawer's is a docked band
+    // with one shared inset. The hints follow the same placement — in the
+    // drawer Enter asks and the chord hides, so naming `run` there promised
+    // an action the surface cannot perform.
+    this.editor?.setComposerSurface(placement === 'overlay' ? 'summon' : 'inline')
   }
 
   /** Create (once) the presentation-owned absolute stack. The answer list is
@@ -10471,6 +10512,7 @@ export class TerminalContent extends BasePaneContent {
     const answers = document.createElement('div')
     answers.className = 'nocx-summon-answers'
     stack.appendChild(this._buildSummonSeam(pane, answers))
+    stack.appendChild(this._buildSummonHeader())
     stack.appendChild(answers)
     pane.appendChild(stack)
     this._summonStack = stack
@@ -10539,6 +10581,65 @@ export class TerminalContent extends BasePaneContent {
     return seam
   }
 
+  /** The drawer's own 32px header (ALX-3374 / nocx-ti30g): the quiet warning
+   *  that the screen is frozen, the `Esc` hint and the kit's `×` that hides
+   *  the drawer without stopping the background answer.
+   *
+   *  It belongs to the STACK, not to the editor: the summon is a surface the
+   *  person opens, asks in, hides and reopens, and a header mounted per summon
+   *  would re-state a fact the stack never stopped holding. The status dot is
+   *  the kit's own — a bare coloured dot is decoration, so StatusDot carries
+   *  the meaning in its hidden label.
+   *
+   *  The header is not a control row: the composer's chrome row keeps only
+   *  the path and the agent controls, which is what ended the two parallel
+   *  frames with no hierarchy. */
+  private _buildSummonHeader(): HTMLElement {
+    const header = document.createElement('div')
+    header.className = 'nocx-summon-header'
+
+    const status = document.createElement('div')
+    status.className = 'nocx-summon-status'
+    this._summonHeaderDispose = render(
+      () =>
+        StatusDot({
+          tone: 'warning',
+          accessibleName: t('frame.frozen.dot', 'Frozen view'),
+          children: createFreezeMarker(),
+        }),
+      status,
+    )
+
+    const actions = document.createElement('div')
+    actions.className = 'nocx-summon-actions'
+    const escape = document.createElement('span')
+    escape.className = 'nocx-summon-escape'
+    escape.appendChild(createMeta(['Esc'], { tone: 'dim' }))
+    const dismiss = document.createElement('span')
+    dismiss.className = 'nocx-freeze-dismiss'
+    dismiss.appendChild(
+      createIconButton({
+        size: 'xs',
+        ariaLabel: t(
+          'terminal.assistant.closeAria',
+          'Close the assistant and return to the program',
+        ),
+        title: t('terminal.assistant.closeTitle', 'Close the assistant (Esc)'),
+        icon: () => iconElement(CloseIcon),
+        // CLOSING IS NOT STOPPING (ALX-3364). The × puts the drawer away; a
+        // turn still being written keeps streaming into the hidden stack and
+        // is there, whole, when the person reopens it. Stopping stays on
+        // Escape and the turn's own Stop.
+        onClick: () => {
+          this.dismissSummonedEditor()
+        },
+      }),
+    )
+    actions.append(escape, dismiss)
+    header.append(status, actions)
+    return header
+  }
+
   /** The height the seam starts from: what the person last dragged to, or
    *  the box the stylesheet is already painting. Measured rather than
    *  restated, so the default has one owner (style.css). */
@@ -10555,7 +10656,8 @@ export class TerminalContent extends BasePaneContent {
     this._syncFrozenScreenBox()
   }
 
-  /** THE SCREEN IS SHORTENED, NOT COVERED (nocx-hp8p2.6).
+  /** THE SCREEN IS SHORTENED SO THE PANEL CAN STAND ON IT — AND THE SHORTENED
+   *  PART IS SCROLLED, NOT COVERED (nocx-hp8p2.6, nocx-qoins).
    *
    *  The summon stack is an overlay by design — the live grid must keep its
    *  size, because resizing it would send the program a SIGWINCH and repaint
@@ -10564,28 +10666,46 @@ export class TerminalContent extends BasePaneContent {
    *  watches for exactly that resize). So the pane cannot give the assistant
    *  rows by taking them from the terminal.
    *
-   *  What CAN move is the frozen photograph, which is DOM of our own: its box
-   *  ends where the assistant begins. The frame already clips itself
-   *  (`overflow: hidden`), so a shorter box shows fewer rows and the screen
-   *  visibly gives ground as the seam is dragged — with no resize, and with
-   *  the live grid underneath untouched. */
+   *  What CAN move is the frozen photograph, which is DOM of our own. It used
+   *  to move by CLIPPING itself — a shorter box with a scrollbar of its own,
+   *  so the screen gave ground as the seam was dragged while the live grid
+   *  stayed untouched. What that bought in reachability it paid for with a
+   *  second vertical bar standing beside the transcript's, and the person
+   *  asking a question met two scrollers an inch apart.
+   *
+   *  So the rows move into the transcript's own flow instead: the live seat is
+   *  held at the photograph's height plus the band the panel stands on
+   *  (`holdSummonScreen`), `.scrollback-area` — the transcript's one scroller —
+   *  scrolls it, and the last row of the frozen screen is reachable above the
+   *  panel. Nothing here clips a row and nothing resizes the program. */
   private _syncFrozenScreenBox(): void {
     const view = this._freezeFrameView
     const host = view?.parentElement
     if (!view || !host) return
     const stack = this._summonStack
     if (stack === null) {
-      view.style.bottom = ''
+      this.scrollback?.holdSummonScreen(null)
       return
     }
     // MEASURED AS AN OVERLAP, not as the stack's own height. The frame is
     // positioned inside the live container, and the stack is positioned
     // against the PANE — in the structured running layout those two boxes do
     // not share a bottom edge, so the stack's height is not how far it
-    // reaches into this one. What the frame must give up is exactly the part
-    // of itself the stack stands on.
+    // reaches into this one. What the photograph must give up is exactly the
+    // part of itself the stack stands on.
     const overlap = host.getBoundingClientRect().bottom - stack.getBoundingClientRect().top
-    view.style.bottom = `${Math.max(0, overlap)}px`
+    this.scrollback?.holdSummonScreen(this._frozenScreenHeight(view), Math.max(0, overlap))
+  }
+
+  /** The frozen photograph's own height: first row's top to last row's bottom.
+   *  Two rects rather than a sum — a full screen is fifty rows, and the summon
+   *  measures this on every move of the seam. */
+  private _frozenScreenHeight(view: HTMLElement): number {
+    const rows = view.querySelectorAll<HTMLElement>('.nocx-freeze-frame__row')
+    const first = rows[0]
+    const last = rows[rows.length - 1]
+    if (first === undefined || last === undefined) return 0
+    return Math.max(0, last.getBoundingClientRect().bottom - first.getBoundingClientRect().top)
   }
 
   /** Reparent, never recreate, the editor into the stack's final flex seat. */
@@ -10621,11 +10741,17 @@ export class TerminalContent extends BasePaneContent {
     this._summonSeamDispose?.()
     this._summonSeamDispose = null
     this._setSummonAnswersHeight = null
+    this._summonHeaderDispose?.()
+    this._summonHeaderDispose = null
     this._summonStackObserver?.disconnect()
     this._summonStackObserver = null
     this._summonStack?.remove()
     this._summonStack = null
     this._summonAnswerList = null
+    // No stack, no hidden chat: the chip exists only to reopen one
+    // (ALX-3364).
+    this._summonHidden = false
+    this._clearSummonChip()
   }
 
   /** Return the newest answer still owned by the summon list and not yet
@@ -10644,29 +10770,40 @@ export class TerminalContent extends BasePaneContent {
     return this._newestActiveSummonedAnswer()?.el ?? null
   }
 
+  /** Whether answers of the running command are held by the overlay stack,
+   *  visible (the summon is up) or hidden behind its chip (ALX-3364). One
+   *  predicate for both, because the stack keeps the same nodes either way and
+   *  a second derivation would drift at exactly the moment a turn lands. */
+  private _ownsSummonStack(): boolean {
+    return this._summoned || this._summonHidden
+  }
+
   /** Stop the newest active summoned turn, then thaw its presentation.
    *
-   * The action is the exact object the answer menu received. Its isActive
-   * guard owns run acceptance, terminal state and repeat-stop idempotence;
-   * dismissing through the existing unwind makes repeated Escape a no-op. */
+   * The action is the exact object the answer's menu and its header's `□`
+   * received. Its own single owner reserves the cancellation (a pre-ack turn
+   * included) and refuses a repeat in silence — so this asks nothing of it
+   * before calling, and a person putting the panel away never leaves a turn
+   * running behind a closed panel while believing they stopped it
+   * (ALX-3359, 2026-12-09). This method also returns whether anything was
+   * dismissed, so Escape falls through when it was not. */
+  private stopCurrentSummonedAnswerAndDismiss(): boolean {
+    if (!this._summoned) return false
+    const answer = this._newestActiveSummonedAnswer()
+    // A newer pre-ack or already-stopping turn still owns Escape. Never fall
+    // through and cancel an older conversation the person did not aim at.
+    answer?.running?.stop()
+    return this.dismissSummonedEditor()
+  }
   /** Stop the answer being written outside a summon, if there is one. The
-   *  action is the exact object its ⋮ menu received, so its own isActive
-   *  guard owns run acceptance and repeat-stop idempotence — the same
-   *  contract the summoned path relies on. */
+   *  action is the exact object its ⋮ menu and its header's `□` received, so
+   *  its own guard owns the turn's terminal state and repeat-stop idempotence
+   *  — the same contract the summoned path relies on. */
   private stopLiveAnswer(): boolean {
     const live = this._liveAnswer
     if (live === null || !live.running.isActive(live.el)) return false
     live.running.stop()
     return true
-  }
-
-  private stopCurrentSummonedAnswerAndDismiss(): boolean {
-    if (!this._summoned) return false
-    const answer = this._newestActiveSummonedAnswer()
-    if (answer?.running?.isActive(answer.el) === true) answer.running.stop()
-    // A newer pre-ack or already-stopping turn still owns Escape. Never fall
-    // through and cancel an older conversation the person did not aim at.
-    return this.dismissSummonedEditor()
   }
 
   private readonly _inspectAgentStep = (step: StepInspection): void => {
@@ -10701,10 +10838,12 @@ export class TerminalContent extends BasePaneContent {
     owned.terminal = true
     // The close is the authoritative terminal seam. Returning the composer
     // from here avoids deriving completion from text, time, or DOM classes.
-    // Escape can have already thawed the summon while the command remains
-    // live; in that case lifecycle ownership will not seat the answer, so
-    // preserve the terminalized turn in ordinary scrollback directly.
+    // A HIDDEN chat keeps its finished turn where it is (ALX-3364): the
+    // conversation belongs to the command, and the command is still running.
+    // Seating it here is exactly what poured one answer under a live program
+    // while the rest of the chat waited behind the chip.
     if (this._summoned) this._syncLifecycleOwnership()
+    else if (this._summonHidden && this.hasRunningCommand()) this._renderSummonChip()
     else this._seatSummonedAnswers()
   }
 
@@ -10719,6 +10858,7 @@ export class TerminalContent extends BasePaneContent {
     )
     if (this._summonedAnswers.length === before) return
     if (this._summoned) this._syncLifecycleOwnership()
+    else if (this._summonHidden) this._renderSummonChip()
   }
 
   /** Dismiss a summoned editor: the keys go back to the process (nocx-92gfl).
@@ -10731,15 +10871,7 @@ export class TerminalContent extends BasePaneContent {
    *  ordinary editor clear when it was not. */
   private dismissSummonedEditor(): boolean {
     if (!this._summoned) return false
-    // Through _endSummon, which is the ONE place a summon is unwound —
-    // dismissing it and outliving it are two exits from the same state and
-    // must leave the pane in the same condition. Clearing the flag here
-    // instead left the target on Ask after an Escape: the person put the box
-    // away, the command finished, the prompt came back wearing a mode
-    // nobody had chosen, and their next Enter went to the model. Caught by
-    // the e2e, because no unit followed a dismissal past the command's end.
-    this._endSummonAndSeatAnswers()
-    this._syncLifecycleOwnership()
+    this._putSummonAway()
     // Escape is the discoverable hand-back gesture. Read-only state alone
     // does not route the next physical key: focus can remain on the hidden
     // CodeMirror content or an answer control, where q reaches nothing.
@@ -10747,11 +10879,188 @@ export class TerminalContent extends BasePaneContent {
     return true
   }
 
+  /** Close the overlay and decide what becomes of the turns it held: a
+   *  running command keeps them behind the chip, a finished one seats them.
+   *  One owner for that decision, because the key, the × and the program's
+   *  own thaw all leave the same state and must leave it the same way. */
+  private _putSummonAway(): void {
+    if (!this._summoned) return
+    // Through _endSummon, which is the ONE place a summon is unwound —
+    // dismissing it and outliving it are two exits from the same state and
+    // must leave the pane in the same condition. Clearing the flag here
+    // instead left the target on Ask after an Escape: the person put the box
+    // away, the command finished, the prompt came back wearing a mode
+    // nobody had chosen, and their next Enter went to the model. Caught by
+    // the e2e, because no unit followed a dismissal past the command's end.
+    if (this._keepsHiddenChat()) this._concealSummon()
+    else {
+      this._endSummonAndSeatAnswers()
+      this._syncLifecycleOwnership()
+    }
+  }
+
+  /** Whether closing the overlay must leave the chat whole behind its chip
+   *  rather than seat it under the command (ALX-3364). Both conditions are
+   *  load-bearing: a finished command is the moment the transcript belongs in
+   *  the feed, and an empty chat has nothing to preserve. */
+  private _keepsHiddenChat(): boolean {
+    return this.hasRunningCommand() && this._summonedAnswers.length > 0
+  }
+
+  /** Put the overlay away and hide the chat with it, keeping every turn for
+   *  the command still running under it. The one way out that does not lose
+   *  the conversation and does not pour it into the live feed. */
+  private _concealSummon(): void {
+    this._endSummon()
+    this._summonHidden = true
+    if (this._summonStack !== null) this._summonStack.dataset.concealed = 'true'
+    this._syncLifecycleOwnership()
+    this._renderSummonChip()
+  }
+
+  /** Open the hidden chat again — the same stack, the same answers, the same
+   *  order. Pressing Cmd/Ctrl+Enter from the grid reaches the ordinary summon
+   *  path instead; this is the chip's gesture, and it shares that path rather
+   *  than owning a second way in. */
+  private revealSummonedChat(): void {
+    if (!this._summonHidden) return
+    void this.summonEditor(this.canSummonEditor())
+  }
+
+  /** The compact marker of a chat the running command is holding, placed
+   *  first in that command's own header (ALX-3374 / nocx-ti30g). It says how
+   *  much conversation is waiting, that the answer is still being written, or
+   *  that it failed; the kit's chip Button owns the look and this wrapper owns
+   *  the place.
+   *
+   *  Three states, one control: the running command's header is where a person
+   *  is already looking, it stays put in both screen modes, and its
+   *  `[data-block-control]` buttons are the ones Alt+F10 already cycles — so
+   *  the way back into a hidden chat needs no surface of its own. */
+  private _renderSummonChip(): void {
+    if (!this._summonHidden || this._summonedAnswers.length === 0) {
+      this._clearSummonChip()
+      return
+    }
+    const header = this._summonHeaderRight()
+    if (header === null) {
+      this._clearSummonChip()
+      return
+    }
+    // A block can be replaced under the same record (a frozen frame, a
+    // replayed history row); a chip left in the old header is gone from the
+    // product but still in this field.
+    if (this._summonChip !== null && this._summonChip.parentElement !== header) {
+      this._clearSummonChip()
+    }
+    const thinking = this._currentSummonedAnswer() !== null
+    const failed =
+      !thinking &&
+      this._summonedAnswers[this._summonedAnswers.length - 1]?.el.dataset.outcome === 'failure'
+    const state = thinking ? 'thinking' : failed ? 'error' : `count:${this._summonedAnswers.length}`
+    if (this._summonChip !== null && this._summonChipState === state) return
+    // The FACT is the label and never yields; the state WORD is the suffix and
+    // yields when the row is narrow (button.css), which is the spec's 390px
+    // column: `[Spinner] Chat`, and `Chat · 2` keeps its count because a count
+    // is the fact. Composing the two here — rather than one finished string —
+    // keeps the whole sentence as the visible and accessible name at every
+    // width it is shown at, so `aria-label` has nothing to overwrite: the
+    // hint below is a DESCRIPTION (`title`), not a second name.
+    const fact =
+      thinking || failed
+        ? t('terminal.assistant.hiddenChatFact', 'Chat')
+        : tPlural('terminal.assistant.hiddenChat', this._summonedAnswers.length, 'Chat · {count}')
+    const suffix = thinking
+      ? t('terminal.assistant.hiddenChatThinkingSuffix', 'thinking')
+      : failed
+        ? t('terminal.assistant.hiddenChatErrorSuffix', 'error')
+        : ''
+    const title = failed
+      ? t('terminal.assistant.hiddenChatErrorTitle', 'Assistant error — open chat (⌘/Ctrl+Enter)')
+      : t(
+          'terminal.assistant.hiddenChatTitle',
+          'Open the assistant chat for this command (⌘/Ctrl+Enter)',
+        )
+    const control = this._summonChipButton ?? this._createSummonChipButton()
+    control.dataset.tone = failed ? 'danger' : 'accent'
+    control.title = title
+    const label = document.createElement('span')
+    label.className = 'ui-button__label'
+    label.textContent = fact
+    if (suffix !== '') {
+      const tail = document.createElement('span')
+      tail.className = 'ui-button__suffix'
+      tail.textContent = ` · ${suffix}`
+      label.append(tail)
+    }
+    // The leading glyph is the state's too, and it is rebuilt WITH the label:
+    // the button is the node that must survive, not its contents.
+    const lead = thinking
+      ? createSpinner({ label: `${fact} · ${suffix}`, size: 'sm' })
+      : failed
+        ? iconElement(AlertTriangleIcon)
+        : null
+    control.replaceChildren(...(lead === null ? [label] : [lead, label]))
+    if (this._summonChip === null) {
+      const host = document.createElement('div')
+      host.className = 'nocx-summon-chip'
+      header.insertBefore(host, header.firstChild)
+      host.append(control)
+      this._summonChip = host
+    }
+    this._summonChipState = state
+  }
+
+  /** The chip's Button, created once: `[data-block-control]` puts it in the
+   *  header's Alt+F10 navigation, and keeping the element — never a fresh one
+   *  per state — is what lets that focus survive the answer it reports on. */
+  private _createSummonChipButton(): HTMLButtonElement {
+    const control = createButton({
+      label: '',
+      variant: 'chip',
+      size: 'sm',
+      onClick: () => this.revealSummonedChat(),
+    })
+    // The click-target guard that keeps a control's press out of the block's
+    // selection and the header's control navigation are the same shared
+    // attribute.
+    control.setAttribute('data-block-control', 'summon-chat')
+    this._summonChipButton = control
+    return control
+  }
+
+  /** The running command's right-hand control group, wherever the controller
+   *  is currently holding the header. In fullscreen (alternate-screen) mode a
+   *  running block's header is BORROWED out of the block and seated by the
+   *  live region, while `record.header` keeps pointing at the same node
+   *  (ADR-3kqrem7v); looking only inside `el` would put the chip in a header
+   *  the block no longer holds. */
+  private _summonHeaderRight(): HTMLElement | null {
+    const command = this._summonedCommand
+    if (command === null) return null
+    const borrowed = command.header?.querySelector<HTMLElement>(':scope > .cmd-header-right')
+    if (borrowed !== null && borrowed !== undefined) return borrowed
+    return command.el.querySelector<HTMLElement>(':scope > .cmd-header > .cmd-header-right')
+  }
+
+  private _clearSummonChip(): void {
+    this._summonChip?.remove()
+    this._summonChip = null
+    this._summonChipButton = null
+    this._summonChipState = null
+  }
+
   /** Move every existing turn node from the answer stack to consecutive seats
    * after the command it describes. Reparenting, rather than rebuilding, keeps
    * each streaming AnswerBody and ledger identity intact. */
   private _seatSummonedAnswers(): void {
     const command = this._summonedCommand
+    // Whatever happens below, a seated chat is no longer the hidden one: the
+    // chip and the flag go with the seats, or the next command's chat would
+    // open a stack nobody can see (ALX-3364).
+    this._summonHidden = false
+    this._clearSummonChip()
+    if (this._summonStack !== null) delete this._summonStack.dataset.concealed
     if (this._summonedAnswers.length === 0) {
       this._summonedCommand = null
       this._removeSummonStackIfEmpty()
@@ -10789,8 +11098,23 @@ export class TerminalContent extends BasePaneContent {
     // between `top`'s header and `top`'s own screen.
     const manager = this.scrollback?.blockManager
     const commandTail = manager ? manager.tailOf(command.el) : command.el
+    // A LATE TURN SEATS BELOW THE ONES ALREADY IN THE FEED (ALX-3364). The
+    // command's tail does not move when a reply is seated after it, so
+    // anchoring every seating on the tail put a new turn ABOVE the ones the
+    // command already showed — `command → B → A`, the reverse order this task
+    // exists to remove — and history restored from the ledger is exactly such
+    // a case. The seat is the last turn already standing directly after the
+    // command, read from the feed itself rather than remembered beside it, so
+    // a restore and a live seat cannot disagree.
+    let lastSeat: ChildNode = commandTail
+    for (let node = commandTail.nextSibling; node !== null; node = node.nextSibling) {
+      if (node.nodeType !== Node.ELEMENT_NODE) continue
+      const element = node as Element
+      if (!element.matches('.cmd-block[data-block-kind="ask"]')) break
+      lastSeat = element
+    }
     const seat = () => {
-      let anchor: ChildNode = commandTail.parentNode === parent ? commandTail : command.el
+      let anchor: ChildNode = lastSeat.parentNode === parent ? lastSeat : command.el
       for (const answer of owned) {
         parent.insertBefore(answer.el, anchor.nextSibling)
         answer.el.classList.remove('nocx-answer-overlay')
@@ -10892,6 +11216,11 @@ export class TerminalContent extends BasePaneContent {
       frameParent.style.position = this._freezeFrameParentPosition
     }
     this._freezeFrameParentPosition = null
+    // The seat's box goes back to the live rows it was holding room for — the
+    // same door that gave it the photograph's height (nocx-qoins). Released
+    // before the frame is removed, so no frame is ever painted squashed into
+    // the live box on the way out.
+    this.scrollback?.holdSummonScreen(null)
     // A ROW MARK MADE IN THE FROZEN SCREEN GOES WITH THE SCREEN
     // (nocx-hp8p2.7). Its span is resolved against the PINNED frame — that
     // is what makes it cost nothing on the wire — so once the pin is gone
@@ -10906,12 +11235,6 @@ export class TerminalContent extends BasePaneContent {
     this._freezeFrameView = null
     this._pinnedFrame = null
     this._automaticFrameOwner = null
-    this._freezeMarker?.remove()
-    this._freezeMarker = null
-    this._freezeDismissDispose?.()
-    this._freezeDismissDispose = null
-    this._freezeDismiss?.remove()
-    this._freezeDismiss = null
   }
 
   /** The person's ONE explicit target switch: the caret indicator's click
@@ -10920,25 +11243,18 @@ export class TerminalContent extends BasePaneContent {
    *  itself has one recogniser too, a capture listener at the document root
    *  (nocx-a7mw7.6); both gestures end here.
    *
-   *  It refuses the shell while the editor is summoned, and that refusal is
-   *  the whole of "a second command cannot be started over a running one":
-   *  the summoned editor's only legal target is the assistant, so there is
-   *  no state from which Enter could reach the pty. Said out loud rather
-   *  than swallowed — a deliberate gesture that does nothing in silence
-   *  reads as a broken control. */
+   *  While the editor is summoned over a running command, the chord is
+   *  SYMMETRIC: it opened this drawer, so it closes it again (ALX-3364). The
+   *  refusal it used to speak — "a new command cannot be started over it" —
+   *  was never about the drawer the person was closing, and it left them
+   *  pressing the same keys with nothing to show for it. */
   private toggleInputTarget(): void {
     const targets = this.inputTargets
     const current = targets?.active().id
     if (!targets || !current) return
     const next = current === 'shell' ? 'agent' : 'shell'
     if (next === 'shell' && this._summoned) {
-      showToast({
-        level: 'warning',
-        message: t(
-          'terminal.assistant.runningBlocked',
-          'A command is running. You can ask the assistant about it, but a new command cannot be started over it.',
-        ),
-      })
+      this.dismissSummonedEditor()
       return
     }
     if (next === 'shell') {
@@ -11836,7 +12152,13 @@ export class TerminalContent extends BasePaneContent {
     // A lifecycle completion can be an intermediate tool result while the
     // assistant is still answering. Keep that turn and its composer together
     // until its terminal closes the overlay's last active answer.
-    if (!this.hasRunningCommand() && this._currentSummonedAnswer() === null) {
+    //
+    // A HIDDEN chat is the exception (ALX-3364): the person already put the
+    // drawer away, so a still-streaming turn waits no longer than the command
+    // does — the conversation takes its seats in the feed in ask order, and
+    // the stream goes on in the node that was seated.
+    const keepsOverlayForActiveTurn = this._summoned && this._currentSummonedAnswer() !== null
+    if (!this.hasRunningCommand() && !keepsOverlayForActiveTurn) {
       // Restore the editor before removing its stack, then seat all answer
       // nodes consecutively after the command.
       if (this._summoned) this._endSummon()

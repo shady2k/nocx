@@ -15,6 +15,7 @@
 // editor.test.ts uses, and the selection is seeded through the CM6 view —
 // the same transaction a mouse drag produces.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
 import {
   decideIntegrationMethod,
   trustAndDecideIntegrationMethod,
@@ -20391,7 +20392,9 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       // Ask, not the shell: the summoned editor's only target. Read off the
       // indicator, which is the product's own account of where Enter goes.
       expect(targetNamed(ed)).toBe('agent')
-      const frozen = ed.root.querySelector<HTMLElement>('[role="status"]')
+      const frozen = paneOf(content).querySelector<HTMLElement>(
+        '.nocx-summon-header [role="status"]',
+      )
       expect(frozen?.textContent).toBe('Screen frozen while you ask')
       expect(content.pinnedFrame()?.provenance.source).toBe('live')
       expect(gridOf(content).parentElement?.parentElement?.textContent).toContain('pinned frame')
@@ -20631,9 +20634,112 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
     }
   })
 
+  // nocx-qoins. The frozen screen used to be shortened by CLIPPING itself —
+  // its own box ended where the assistant begins and it scrolled inside that
+  // box, which is why two vertical bars stood side by side. The rows are now in
+  // the transcript's flow: the live seat is held at the photograph's height plus
+  // the band the panel stands on, so `.scrollback-area` is the one box that
+  // scrolls them and the bottom of what a person froze stays reachable.
+  it('holds the live seat at the frozen screen plus the panel, and gives it back (nocx-qoins)', async () => {
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const restore = stubScrolling()
+    // jsdom lays nothing out, so the boxes involved are given the geometry a
+    // real pane would have: six rows of 17px photographed over a 300px-tall
+    // live region that the 60px-high band of the panel covers from 340px down,
+    // inside a 500px-tall transcript. Every other element keeps jsdom's zeroes.
+    const ROWS = 6
+    const ROW = 17
+    const OVERLAP = 60
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains('nocx-freeze-frame__row')) {
+          const siblings = Array.from(this.parentElement?.children ?? [])
+          const index = siblings.indexOf(this)
+          const top = 100 + index * ROW
+          return { top, bottom: top + ROW, height: ROW } as DOMRect
+        }
+        if (this.classList.contains('nocx-summon-stack')) {
+          return { top: 340, bottom: 700, height: 360 } as DOMRect
+        }
+        if (this.classList.contains('terminal-live-container')) {
+          return { top: 100, bottom: 400, height: 300 } as DOMRect
+        }
+        if (this.classList.contains('scrollback-area')) {
+          return { top: 0, bottom: 500, height: 500 } as DOMRect
+        }
+        return Element.prototype.getBoundingClientRect.call(this)
+      })
+    try {
+      content.setVisible(true)
+      startCommand(client, 'top')
+      const scrollback = (content as unknown as { scrollback: ScrollbackController }).scrollback
+      scrollback.beginBlock('top', '~', 0)
+      scrollback.blockManager.bindAttempt('att-run')
+      sessionOf(content).fireScreenFrame(
+        screenFrame(1, ['top output'], { cols: 80, rows: 24, cellWidthPx: 8, cellHeightPx: ROW }),
+      )
+      const seat = scrollback.terminalLiveContainer
+      const liveClip = scrollback.terminalLiveViewport
+      const paintedHeight = liveClip.style.height
+      const liveHeight = seat.style.height
+      // The live rows have a height of their own to come back to, and it is the
+      // one the photograph's box replaces — not a passed-down constant.
+      expect(liveHeight).not.toBe('')
+
+      content.captureLiveFrame = vi.fn().mockResolvedValue({
+        rows: Array.from({ length: ROWS }, (_, index) => ({
+          kind: 'cells' as const,
+          cells: Array.from({ length: 8 }, (_, col) =>
+            col < 3
+              ? { char: `r${index}`[col], attrs: emptyAttrs() }
+              : { char: ' ', attrs: emptyAttrs() },
+          ),
+        })),
+        cursor: { line: 0, col: 0 },
+        provenance: {
+          source: 'live',
+          identity: { buffer: { kind: 'normal' }, cols: 8, rows: ROWS, generation: 0 },
+          range: { start: 0, end: ROWS },
+          scrollbackCapLines: 10000,
+        },
+      } satisfies CapturedFrame)
+
+      await summonChord(content)
+
+      // THE BOX IS THE PHOTOGRAPH PLUS THE BAND: exactly what the transcript
+      // has to scroll so the last frozen row can sit above the panel. Not a
+      // pixel less — a shorter box is a clipped row — and it is the seat the
+      // live rows were sized into, so the transcript's scroller owns it.
+      expect(seat.style.height).toBe(`${ROWS * ROW + OVERLAP}px`)
+      // AND THE LIVE GRID IS NOT RESIZED for it: the clip the rows were painted
+      // into keeps its height, which is the whole reason the panel is an overlay
+      // and the frozen screen, not the program, gives ground (nocx-hp8p2.6).
+      expect(liveClip.style.height).toBe(paintedHeight)
+
+      // The person's way out gives the live box back, so the program's rows own
+      // the pane again the moment the question is done.
+      paneOf(content)
+        .querySelector<HTMLButtonElement>(
+          '.nocx-summon-header .nocx-freeze-dismiss .ui-icon-button',
+        )!
+        .click()
+      expect(seat.style.height).toBe(liveHeight)
+    } finally {
+      rectSpy.mockRestore()
+      restore()
+      teardown()
+    }
+  })
+
   it('gives the summon a pointer way out beside its badge (nocx-hp8p2.8)', async () => {
     const client = makeClient()
-    const { ed, content, teardown } = await mountTerminal(
+    const { content, teardown } = await mountTerminal(
       makeClipboard(),
       { attachToDocument: true },
       client,
@@ -20647,8 +20753,8 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
 
       // Escape was the only exit, and a surface whose only way out is a key
       // a person has to already know is one they can be stuck in.
-      const dismiss = ed.root.querySelector<HTMLButtonElement>(
-        '.nocx-freeze-dismiss .ui-icon-button',
+      const dismiss = paneOf(content).querySelector<HTMLButtonElement>(
+        '.nocx-summon-header .nocx-freeze-dismiss .ui-icon-button',
       )
       expect(dismiss).not.toBeNull()
       expect(dismiss?.getAttribute('aria-label')).toContain('Close the assistant')
@@ -20657,7 +20763,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
 
       // The same unwind the key performs — one exit, two ways to reach it.
       expect(content.pinnedFrame()).toBeNull()
-      expect(ed.root.querySelector('[role="status"]')).toBeNull()
+      expect(paneOf(content).querySelector('.nocx-summon-header')).toBeNull()
     } finally {
       restore()
       teardown()
@@ -20681,7 +20787,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       await summonChord(content)
 
       const frame = frameHost.querySelector('.nocx-freeze-frame')
-      const marker = ed.root.querySelector('[role="status"]')
+      const marker = paneOf(content).querySelector('.nocx-summon-header [role="status"]')
       expect(ed.root.dataset.placement).toBe('overlay')
       expect(frameHost.style.position).toBe('relative')
       expect(frame).not.toBeNull()
@@ -20782,7 +20888,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       await summonChord(content, true)
       expect(ed.isVisible).toBe(false)
       expect(content.pinnedFrame()).toBeNull()
-      expect(ed.root.querySelector('[role="status"]')).toBeNull()
+      expect(paneOf(content).querySelector('.nocx-summon-header')).toBeNull()
 
       release(defaultPinnedFrame())
       await vi.waitFor(() => expect(ed.isVisible).toBe(true))
@@ -20810,7 +20916,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       expect(ed.isVisible).toBe(false)
       expect(ed.root.dataset.placement).toBe('inline')
       expect(content.pinnedFrame()).toBeNull()
-      expect(ed.root.querySelector('[role="status"]')).toBeNull()
+      expect(paneOf(content).querySelector('.nocx-summon-header')).toBeNull()
       expect(
         gridOf(content).parentElement?.parentElement?.querySelector('.nocx-freeze-frame'),
       ).toBeNull()
@@ -20851,7 +20957,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       expect(
         gridOf(content).parentElement?.parentElement?.querySelector('.nocx-freeze-frame'),
       ).toBeNull()
-      expect(ed.root.querySelector('[role="status"]')).toBeNull()
+      expect(paneOf(content).querySelector('.nocx-summon-header')).toBeNull()
       // consumes arriving at the session. `q` is what quits `top`, and if
       // the editor still owned input it would be a letter in a draft.
       session.intent.mockClear()
@@ -20950,7 +21056,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
     }
   })
 
-  it('the summoned editor cannot target the shell, so no second command starts over the running one', async () => {
+  it('the chord that opened the drawer closes it again, and starts no second command', async () => {
     const client = makeClient()
     const { ed, content, teardown } = await mountTerminal(
       makeClipboard(),
@@ -20963,21 +21069,26 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       startCommand(client)
       await summonChord(content)
       expect(targetNamed(ed)).toBe('agent')
+      vi.mocked(showToast).mockClear()
 
-      // The chord is now the editor's own — the explicit target switch. It
-      // must refuse the shell while the shell is busy.
-      viewOf(ed).contentDOM.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Enter',
-          ctrlKey: true,
-          bubbles: true,
-          cancelable: true,
-        }),
-      )
-      expect(targetNamed(ed)).toBe('agent')
-      // And it says so rather than doing nothing: a control that ignores a
-      // deliberate gesture in silence reads as broken.
-      expect(showToast).toHaveBeenCalled()
+      // The chord is now the editor's own — the explicit target switch. It is
+      // SYMMETRIC (ALX-3364): the same gesture that opened the drawer closes
+      // it. The old refusal — "a new command cannot be started over it" —
+      // answered a question nobody asked and left the drawer up.
+      const repeated = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      viewOf(ed).contentDOM.dispatchEvent(repeated)
+      expect(repeated.defaultPrevented).toBe(true)
+      expect(ed.isVisible).toBe(false)
+      // An empty draft means the target the summon displaced is back.
+      expect(targetNamed(ed)).toBe('shell')
+      // And it says nothing: a warning here would be the refusal of a gesture
+      // that has a meaning of its own.
+      expect(showToast).not.toHaveBeenCalled()
 
       // The direct assertion the criterion asks for: Enter on a typed line
       // starts no command. A shell submission would paste the line into the
@@ -20985,7 +21096,6 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       const session = sessionOf(content)
       session.intent.mockClear()
       session.send.mockClear()
-      ed.insertText('rm -rf /tmp/x')
       viewOf(ed).contentDOM.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
       )
@@ -24198,11 +24308,16 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(state).toBeDefined()
       delta!({ runId: 1, entryId: 'entry-1', text: 'first answer' })
       expect(ed.isVisible).toBe(true)
+      // The same chord closes the drawer (ALX-3364) rather than starting a
+      // second capture: one gesture, symmetric, and the chat it opened waits
+      // behind its chip.
       const repeatedSummon = dispatchSummon(content)
       await Promise.resolve()
       expect(repeatedSummon.defaultPrevented).toBe(true)
       expect((content.captureLiveFrame as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1)
-      expect(pane.querySelectorAll('.nocx-freeze-frame')).toHaveLength(1)
+      expect(ed.isVisible).toBe(false)
+      expect(pane.querySelectorAll('.nocx-freeze-frame')).toHaveLength(0)
+      expect(pane.querySelector('.nocx-summon-chip')).not.toBeNull()
       state!({
         runId: 1,
         entryId: 'entry-1',
@@ -24210,6 +24325,9 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         error: 'test terminal failure',
         droppedDeltas: 0,
       })
+      // Reopened, it is the SAME chat: the same stack, the same first answer.
+      await summon(content)
+      expect(pane.querySelectorAll('.nocx-freeze-frame')).toHaveLength(1)
 
       const stack = pane.querySelector<HTMLElement>('.nocx-summon-stack')
       const answerList = stack?.querySelector<HTMLElement>('.nocx-summon-answers')
@@ -24221,10 +24339,13 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(first.parentElement).toBe(answerList)
       expect(ed.root.parentElement).toBe(stack)
       // The stack's seats, in order: the draggable seam between the frozen
-      // screen and the assistant, the answers, then the one composer.
+      // screen and the assistant, the drawer's own header, the answers, then
+      // the one composer (ALX-3374 / nocx-ti30g).
       const seam = stack?.querySelector<HTMLElement>('.nocx-summon-seam')
+      const header = stack?.querySelector<HTMLElement>('.nocx-summon-header')
       expect(seam).not.toBeNull()
-      expect(Array.from(stack!.children)).toEqual([seam, answerList, editorRoot])
+      expect(header).not.toBeNull()
+      expect(Array.from(stack!.children)).toEqual([seam, header, answerList, editorRoot])
       expect(editorOwnsKeyboard(content)).toBe(true)
       expect(session.send).not.toHaveBeenCalled()
       expect(session.sendResize).toHaveBeenCalledTimes(resizeCalls)
@@ -24281,6 +24402,605 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       teardown()
     }
   })
+  /** The drawer's own chord, pressed where a person presses it: in the
+   *  composer that is already open. It flips the target, and over a running
+   *  command while it is summoned that means closing the drawer (ALX-3364). */
+  function closeWithChord(content: TerminalContent): KeyboardEvent {
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    viewOf(editorOf(content)).contentDOM.dispatchEvent(event)
+    return event
+  }
+
+  function closeWithEscape(content: TerminalContent): void {
+    viewOf(editorOf(content)).contentDOM.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    )
+  }
+
+  it('gives the drawer a 32px header of its own between the seam and the answers (ALX-3374)', async () => {
+    const client = makeClient()
+    const { ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+
+      const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
+      const stack = pane.querySelector('.nocx-summon-stack')!
+      const header = stack.querySelector<HTMLElement>('.nocx-summon-header')
+      // Order is the design: seam, the drawer's own header, then the answers
+      // and the docked composer — two parallel frames with no hierarchy are
+      // exactly what this task removed.
+      expect(Array.from(stack.children).slice(0, 3)).toEqual([
+        stack.querySelector('.nocx-summon-seam'),
+        header,
+        stack.querySelector('.nocx-summon-answers'),
+      ])
+      expect(header).not.toBeNull()
+      // The freeze status is a quiet meta beside the kit's warning dot, not
+      // the filled yellow badge that used to sit in the composer's chrome.
+      expect(header!.querySelector('.ui-status-dot')?.getAttribute('data-tone')).toBe('warning')
+      const status = header!.querySelector<HTMLElement>('[role="status"]')
+      expect(status?.textContent).toBe('Screen frozen while you ask')
+      expect(status?.classList.contains('ui-meta')).toBe(true)
+      expect(header!.querySelector('.nocx-summon-escape')?.textContent).toBe('Esc')
+      const dismiss = header!.querySelector<HTMLButtonElement>(
+        '.nocx-freeze-dismiss .ui-icon-button',
+      )
+      expect(dismiss?.getAttribute('aria-label')).toContain('Close the assistant')
+      // The composer's chrome row keeps only the path and the agent controls.
+      const controls = ed.root.querySelector<HTMLElement>('.nocx-editor-controls')!
+      expect(controls.querySelector('[role="status"]')).toBeNull()
+      expect(controls.querySelector('.nocx-freeze-dismiss')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('docks the composer as the summon surface and names the drawer hints (ALX-3374)', async () => {
+    const client = makeClient()
+    const { ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+
+      const frame = ed.root.querySelector<HTMLElement>('.ui-composer-frame')!
+      // The drawer's card drops its frame and margins and names the surface:
+      // no second border, no side gap beside the answers.
+      expect(frame.dataset.surface).toBe('summon')
+      const hints = Array.from(frame.querySelectorAll('.ui-composer-frame__hint-label')).map(
+        (el) => el.textContent,
+      )
+      // Enter asks, the chord hides the drawer (it cannot flip the target
+      // there), Shift+Enter is a newline. `run` was a promise this surface
+      // cannot keep.
+      expect(hints).toEqual(['ask', 'hide', 'newline'])
+      expect(hints).not.toContain('run')
+
+      closeWithEscape(content)
+      expect(frame.dataset.surface).toBe('inline')
+      const inlineHints = Array.from(frame.querySelectorAll('.ui-composer-frame__hint-label')).map(
+        (el) => el.textContent,
+      )
+      expect(inlineHints).toContain('newline')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('seats the hidden chat chip first in the running command header and tones a failure (ALX-3374)', async () => {
+    const client = makeClient()
+    let nextRunId = 0
+    client.dispatcher.call.mockImplementation((method: string) => {
+      if (method === 'agent.ask') {
+        const runId = ++nextRunId
+        return Promise.resolve({ runId, entryId: `entry-${runId}`, model: 'test-model' })
+      }
+      return Promise.resolve({
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
+      })
+    })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+      const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
+      await submitQuestion(content, client, 'where does it write?')
+      const delta = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runDelta',
+      )?.[1] as ((params: unknown) => void) | undefined
+      const state = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runState',
+      )?.[1] as ((params: unknown) => void) | undefined
+      delta!({ runId: 1, entryId: 'entry-1', text: 'half an answer' })
+
+      closeWithEscape(content)
+
+      // The chip belongs to the running command it is about, in that
+      // command's own header — not a floating marker in the pane's corner.
+      const right = pane.querySelector<HTMLElement>(
+        '.cmd-block[data-block-kind="command"] > .cmd-header.ui-command-block-frame[data-variant="running"] > .cmd-header-right',
+      )
+      expect(right).not.toBeNull()
+      expect(right!.firstElementChild?.classList.contains('nocx-summon-chip')).toBe(true)
+      const chip = (): HTMLButtonElement =>
+        right!.querySelector<HTMLButtonElement>('.nocx-summon-chip .ui-button')!
+      expect(chip()).not.toBeNull()
+      expect(chip().getAttribute('data-block-control')).toBe('summon-chat')
+      expect(chip().getAttribute('data-variant')).toBe('chip')
+      expect(chip().getAttribute('data-tone')).toBe('accent')
+      expect(chip().textContent).toBe('Chat · thinking')
+      // The state word is the chip's SUFFIX — the part that yields when the
+      // row is narrow — and the visible text IS the accessible name. The
+      // tooltip says what the control is for; it does not replace the name
+      // with itself, which used to leave `thinking` and the count unspoken.
+      expect(chip().querySelector('.ui-button__suffix')?.textContent).toBe(' · thinking')
+      expect(chip().getAttribute('aria-label')).toBeNull()
+      expect(chip().title).toContain('Open the assistant chat')
+
+      state!({
+        runId: 1,
+        entryId: 'entry-1',
+        state: 'failed',
+        error: 'the run failed',
+        droppedDeltas: 0,
+      })
+      // A failed last answer says so in the danger tone; the tooltip says
+      // what the chip is for rather than repeating the count.
+      await vi.waitFor(() => expect(chip().textContent).toBe('Chat · error'))
+      expect(chip().getAttribute('data-tone')).toBe('danger')
+      expect(chip().title).toContain('error')
+      expect(chip().querySelector('.ui-button__suffix')?.textContent).toBe(' · error')
+
+      // The gesture the chip exists for: it reopens the same drawer.
+      chip().click()
+      await vi.waitFor(() => expect(editorOf(content).isVisible).toBe(true))
+      expect(pane.querySelector('.nocx-summon-stack')?.getAttribute('data-concealed')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('keeps the keyboard on the chip when the background answer finishes (ALX-3374)', async () => {
+    const client = makeClient()
+    client.dispatcher.call.mockImplementation((method: string) => {
+      if (method === 'agent.ask') {
+        return Promise.resolve({ runId: 1, entryId: 'entry-1', model: 'test-model' })
+      }
+      return Promise.resolve({
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
+      })
+    })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+      const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
+      await submitQuestion(content, client, 'what changed?')
+      const state = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runState',
+      )?.[1] as ((params: unknown) => void) | undefined
+      closeWithEscape(content)
+
+      // The person reaches the chip from the header's controls (Alt+F10 puts
+      // the keyboard on Interrupt; Tab lands here) while the answer is still
+      // being written in the background.
+      const chip = pane.querySelector<HTMLButtonElement>('.nocx-summon-chip .ui-button')!
+      expect(chip.textContent).toBe('Chat · thinking')
+      chip.focus()
+      expect(document.activeElement).toBe(chip)
+
+      state!({ runId: 1, entryId: 'entry-1', state: 'completed', droppedDeltas: 0 })
+
+      // The label follows the answer to its count, and the control the
+      // keyboard is on is the SAME control: a fresh node per state would have
+      // dropped the focus with the old one, and the next Enter would go to
+      // the terminal instead of the chat the person was about to open.
+      await vi.waitFor(() => expect(chip.textContent).toBe('Chat · 1'))
+      expect(pane.querySelector('.nocx-summon-chip .ui-button')).toBe(chip)
+      expect(document.activeElement).toBe(chip)
+      expect(chip.querySelector('.ui-button__suffix')).toBeNull()
+
+      chip.click()
+      await vi.waitFor(() => expect(editorOf(content).isVisible).toBe(true))
+      expect(pane.querySelector('.nocx-summon-stack')?.getAttribute('data-concealed')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('closing the drawer over a running command hides the chat and seats it once, in order, when the command ends (ALX-3364)', async () => {
+    const client = makeClient()
+    let nextRunId = 0
+    client.dispatcher.call.mockImplementation((method: string) => {
+      if (method === 'agent.ask') {
+        const runId = ++nextRunId
+        return Promise.resolve({ runId, entryId: `entry-${runId}`, model: 'test-model' })
+      }
+      return Promise.resolve({
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
+      })
+    })
+    const { ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      const handler = startCommand(client)
+      await summon(content)
+      const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
+      const session = (content as unknown as { scrollback: ScrollbackController }).scrollback
+      const inner = session.scrollbackInner
+      const first = await submitQuestion(content, client, 'what is the first state?')
+      const delta = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runDelta',
+      )?.[1] as ((params: unknown) => void) | undefined
+      const state = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runState',
+      )?.[1] as ((params: unknown) => void) | undefined
+      expect(delta).toBeDefined()
+      expect(state).toBeDefined()
+      delta!({ runId: 1, entryId: 'entry-1', text: 'first answer' })
+      state!({ runId: 1, entryId: 'entry-1', state: 'completed', droppedDeltas: 0 })
+      const second = await submitQuestion(content, client, 'what changed next?')
+      delta!({ runId: 2, entryId: 'entry-2', text: 'second answer' })
+      state!({ runId: 2, entryId: 'entry-2', state: 'completed', droppedDeltas: 0 })
+
+      const stack = pane.querySelector<HTMLElement>('.nocx-summon-stack')!
+      const answers = stack.querySelector<HTMLElement>('.nocx-summon-answers')!
+      expect(Array.from(answers.children)).toEqual([first, second])
+
+      // Close the drawer while the command still runs. The conversation is
+      // HIDDEN with it — not poured into the feed under the live program,
+      // which used to drag the running output off screen.
+      closeWithEscape(content)
+      expect(ed.isVisible).toBe(false)
+      expect(content.pinnedFrame()).toBeNull()
+      expect(inner.querySelectorAll('.cmd-block[data-block-kind="ask"]')).toHaveLength(0)
+      expect(stack.dataset.concealed).toBe('true')
+      expect(Array.from(answers.children)).toEqual([first, second])
+
+      // A compact marker says the chat is still here, and how much of it.
+      const chip = (): HTMLElement | null =>
+        pane.querySelector<HTMLElement>('.nocx-summon-chip .ui-button')
+      expect(chip()?.textContent).toBe('Chat · 2')
+
+      // The same chord opens the SAME chat again, in the same order.
+      await summon(content)
+      expect(stack.dataset.concealed).toBeUndefined()
+      expect(Array.from(answers.children)).toEqual([first, second])
+      expect(ed.root.parentElement).toBe(stack)
+
+      // A third question joins the end of that list, never the top of it.
+      const third = await submitQuestion(content, client, 'and what now?')
+      delta!({ runId: 3, entryId: 'entry-3', text: 'third answer' })
+      state!({ runId: 3, entryId: 'entry-3', state: 'completed', droppedDeltas: 0 })
+      expect(Array.from(answers.children)).toEqual([first, second, third])
+
+      // Put it away again, and let the command end. Only now does the whole
+      // conversation take its seats, once and in ask order.
+      closeWithChord(content)
+      expect(ed.isVisible).toBe(false)
+      expect(chip()?.textContent).toBe('Chat · 3')
+
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-run',
+          state: 'completed',
+          exitCode: 0,
+          fence: commandFence,
+          completedAt: '2026-12-09T12:00:00Z',
+        },
+      })
+      blockClosedHandler(client)('att-run')
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+
+      const command = inner.querySelector<HTMLElement>('.cmd-block[data-block-kind="command"]')
+      const seated = Array.from(
+        inner.querySelectorAll<HTMLElement>('.cmd-block[data-block-kind="ask"]'),
+      )
+      expect(seated).toEqual([first, second, third])
+      const children = Array.from(inner.children)
+      expect(children.indexOf(command!)).toBeLessThan(children.indexOf(first))
+      expect(children.indexOf(first)).toBeLessThan(children.indexOf(second))
+      expect(children.indexOf(second)).toBeLessThan(children.indexOf(third))
+      expect(pane.querySelector('.nocx-summon-stack')).toBeNull()
+      expect(pane.querySelector('.nocx-summon-chip')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('a turn that finishes while the chat is hidden stays with it until the command ends (ALX-3364)', async () => {
+    const client = makeClient()
+    client.dispatcher.call.mockImplementation((method: string) => {
+      if (method === 'agent.ask') {
+        return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
+      }
+      return Promise.resolve({
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
+      })
+    })
+    const { ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      const handler = startCommand(client)
+      await summon(content)
+      const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
+      const inner = (content as unknown as { scrollback: ScrollbackController }).scrollback
+        .scrollbackInner
+      const answer = await submitQuestion(content, client, 'what is on screen?')
+      const delta = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runDelta',
+      )?.[1] as ((params: unknown) => void) | undefined
+      const state = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runState',
+      )?.[1] as ((params: unknown) => void) | undefined
+      expect(delta).toBeDefined()
+      expect(state).toBeDefined()
+      delta!({ runId: 42, entryId: 'entry-42', text: 'still writing' })
+
+      // Closed while the assistant is still writing: the chip says so.
+      closeWithChord(content)
+      expect(ed.isVisible).toBe(false)
+      const chip = (): HTMLElement | null =>
+        pane.querySelector<HTMLElement>('.nocx-summon-chip .ui-button')
+      expect(chip()?.textContent).toBe('Chat · thinking')
+
+      // The turn finishes in the background. The command it describes is
+      // still running, so the turn keeps its hidden seat instead of landing
+      // under the live program.
+      state!({ runId: 42, entryId: 'entry-42', state: 'completed', droppedDeltas: 0 })
+      expect(inner.querySelectorAll('.cmd-block[data-block-kind="ask"]')).toHaveLength(0)
+      expect(answer.parentElement).toBe(pane.querySelector('.nocx-summon-answers'))
+      expect(chip()?.textContent).toBe('Chat · 1')
+
+      // The command ends: the conversation is seated once, after it.
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-run',
+          state: 'completed',
+          exitCode: 0,
+          fence: commandFence,
+          completedAt: '2026-12-09T12:00:00Z',
+        },
+      })
+      blockClosedHandler(client)('att-run')
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+
+      const command = inner.querySelector<HTMLElement>('.cmd-block[data-block-kind="command"]')
+      const children = Array.from(inner.children)
+      expect(answer.parentElement).toBe(inner)
+      expect(children.indexOf(command!)).toBeLessThan(children.indexOf(answer))
+      expect(pane.querySelector('.nocx-summon-chip')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+  it('the × hides the chat without stopping the turn being written (ALX-3364)', async () => {
+    const client = makeClient()
+    client.dispatcher.call.mockImplementation((method: string) => {
+      if (method === 'agent.ask') {
+        return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
+      }
+      // A TERMINAL ANSWER, as the backend sends it: a click that wrongly
+      // stopped the turn would close the run here, not slip past a mock that
+      // answers everything with a readiness payload (ALX-3364).
+      if (method === 'agent.cancel')
+        return Promise.resolve({ runId: 42, state: 'cancelled', cancelled: true })
+      return Promise.resolve({
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
+      })
+    })
+    const { ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+      const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
+      const inner = (content as unknown as { scrollback: ScrollbackController }).scrollback
+        .scrollbackInner
+      const answer = await submitQuestion(content, client, 'close while you write')
+      const delta = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runDelta',
+      )?.[1] as ((params: unknown) => void) | undefined
+      const state = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runState',
+      )?.[1] as ((params: unknown) => void) | undefined
+      expect(delta).toBeDefined()
+      expect(state).toBeDefined()
+      delta!({ runId: 42, entryId: 'entry-42', text: 'the first half' })
+
+      const dismiss = pane.querySelector<HTMLButtonElement>(
+        '.nocx-summon-header .nocx-freeze-dismiss .ui-icon-button',
+      )
+      expect(dismiss).not.toBeNull()
+      dismiss!.click()
+
+      // Closing is not stopping: the drawer is away, the turn keeps writing.
+      expect(ed.isVisible).toBe(false)
+      expect(content.pinnedFrame()).toBeNull()
+      // The cancel is what the × used to send, and no assertion about the
+      // drawer can tell "hidden" from "hidden and abandoned" without this.
+      expect(
+        client.dispatcher.call.mock.calls.filter(([method]) => method === 'agent.cancel'),
+      ).toHaveLength(0)
+      const chip = (): HTMLElement | null =>
+        pane.querySelector<HTMLElement>('.nocx-summon-chip .ui-button')
+      expect(chip()?.textContent).toBe('Chat · thinking')
+      expect(inner.querySelectorAll('.cmd-block[data-block-kind="ask"]')).toHaveLength(0)
+      expect(answer.parentElement).toBe(pane.querySelector('.nocx-summon-answers'))
+
+      delta!({ runId: 42, entryId: 'entry-42', text: ' and the rest' })
+      expect(answer.textContent).toContain('and the rest')
+      state!({ runId: 42, entryId: 'entry-42', state: 'completed', droppedDeltas: 0 })
+      expect(chip()?.textContent).toBe('Chat · 1')
+
+      // The same turn comes back whole, not a stopped half.
+      await summon(content)
+      expect(answer.parentElement).toBe(pane.querySelector('.nocx-summon-answers'))
+      expect(answer.textContent).toContain('and the rest')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('seats a new turn below the ones the command already shows in the feed (ALX-3364)', async () => {
+    const client = makeClient()
+    client.dispatcher.call.mockImplementation((method: string) => {
+      if (method === 'agent.ask') {
+        return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
+      }
+      return Promise.resolve({
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
+      })
+    })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      const handler = startCommand(client)
+      const session = (content as unknown as { scrollback: ScrollbackController }).scrollback
+      const inner = session.scrollbackInner
+      // A turn this command ALREADY shows — the shape a ledger restore leaves,
+      // and the state in which anchoring on the command's tail landed a newer
+      // turn above it.
+      const earlier = session.blockManager.addAnswerBlock('the earlier question', '/repo')
+      await summon(content)
+      const later = await submitQuestion(content, client, 'a later question')
+      closeWithChord(content)
+
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-run',
+          state: 'completed',
+          exitCode: 0,
+          fence: commandFence,
+          completedAt: '2026-12-09T12:00:00Z',
+        },
+      })
+      blockClosedHandler(client)('att-run')
+
+      const order = Array.from(inner.children)
+      expect(later.parentElement).toBe(inner)
+      expect(order.indexOf(earlier.el)).toBeGreaterThan(-1)
+      expect(order.indexOf(earlier.el)).toBeLessThan(order.indexOf(later))
+    } finally {
+      teardown()
+    }
+  })
+
+  it('seats below the turns already in the feed when a full-screen command ends before its thaw (ALX-3364)', async () => {
+    const client = makeClient()
+    client.dispatcher.call.mockImplementation((method: string) => {
+      if (method === 'agent.ask') {
+        return Promise.resolve({ runId: 42, entryId: 'entry-42', model: 'test-model' })
+      }
+      if (method === 'agent.cancel')
+        return Promise.resolve({ runId: 42, state: 'cancelled', cancelled: true })
+      return Promise.resolve({
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
+      })
+    })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      const handler = startCommand(client)
+      const session = (content as unknown as { scrollback: ScrollbackController }).scrollback
+      const inner = session.scrollbackInner
+      // A program that owns the pane WITHOUT releasing it: the live region is
+      // out in the feed and the block's header is borrowed between them.
+      fireBufferState(sessionOf(content), 'alternate', 20)
+      const earlier = session.blockManager.addAnswerBlock('the earlier question', '/repo')
+      await summon(content)
+      const later = await submitQuestion(content, client, 'a later question')
+      const state = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runState',
+      )?.[1] as ((params: unknown) => void) | undefined
+      state?.({ runId: 42, entryId: 'entry-42', state: 'completed', droppedDeltas: 0 })
+
+      // The command ends while the buffer still says `alternate` — the control
+      // plane outran the screen plane, or the program died without restoring
+      // it. Seating here must respect the fullscreen arrangement: under the
+      // live region and under the turn the command already shows.
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-run',
+          state: 'completed',
+          exitCode: 0,
+          fence: commandFence,
+          completedAt: '2026-12-09T12:00:00Z',
+        },
+      })
+      blockClosedHandler(client)('att-run')
+
+      const order = Array.from(inner.children)
+      expect(later.parentElement).toBe(inner)
+      expect(order.indexOf(earlier.el)).toBeGreaterThan(-1)
+      expect(order.indexOf(earlier.el)).toBeLessThan(order.indexOf(later))
+      expect(order.indexOf(session.terminalLiveContainer)).toBeLessThan(order.indexOf(later))
+    } finally {
+      teardown()
+    }
+  })
+
   it('keeps the composer available across every call in an active turn', async () => {
     const client = makeClient()
     client.dispatcher.call.mockImplementation((method: string) => {
@@ -24628,6 +25348,298 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
     }
   })
 
+  it('the header’s Stop ends the turn, and the block closes when the cancel reply lands after the panel is gone', async () => {
+    // ALX-3359, 2026-12-09 11:46 MSK: the person pressed Escape on a hung turn,
+    // the summoned panel went away, the backend DID kill the run
+    // (reason=user-killed) and the block still showed `◯ thinking`. Every
+    // order is real, so both are held here: the stop request first, the panel
+    // dismissal second, the reply last.
+    const client = makeClient()
+    const replies: ((value: unknown) => void)[] = []
+    const base = client.dispatcher.call.getMockImplementation()!
+    client.dispatcher.call.mockImplementation(((
+      method: string,
+      params: unknown,
+      ...rest: never[]
+    ) => {
+      if (method === 'agent.cancel') {
+        return new Promise((resolve) => {
+          replies.push(resolve)
+        })
+      }
+      return base(method, params, ...rest)
+    }) as never)
+    const { content, ed, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+      const answer = await submitQuestion(content, client, 'What is running?')
+      await vi.waitFor(() => expect(answer.dataset.entryId).toBeTruthy())
+
+      const stop = answer.querySelector<HTMLElement>(
+        ':scope > .cmd-header .cmd-header-right > [data-control="stop"]',
+      )
+      expect(stop).not.toBeNull()
+      stop!.click()
+      expect(
+        client.dispatcher.call.mock.calls.filter(([method]) => method === 'agent.cancel'),
+      ).toHaveLength(1)
+
+      // The panel is put away while the stop is still in flight — the order
+      // the live report shows.
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+      // Escape is the same one owner: the stop already reserved this run, so
+      // it must not send a second request.
+      expect(
+        client.dispatcher.call.mock.calls.filter(([method]) => method === 'agent.cancel'),
+      ).toHaveLength(1)
+
+      replies.shift()?.({ runId: 1, state: 'cancelled', cancelled: true })
+      await vi.waitFor(() => expect(answer.dataset.turnState).toBe('cancelled'))
+      // Nothing still claims the turn is being answered: no pulse, no Stop,
+      // one frozen figure.
+      expect(answer.querySelector('.cmd-header-waiting')).toBeNull()
+      expect(answer.querySelector('[data-control="stop"]')).toBeNull()
+      expect(
+        answer.querySelectorAll('.cmd-header-right .ui-meta[data-column="duration"]'),
+      ).toHaveLength(1)
+      expect(answer.querySelector('.cmd-answer-typing')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('Escape on a turn whose run is not yet named reserves the stop, and it lands when the run does', async () => {
+    // The window the live report's turn sat in: the question is on screen and
+    // the backend has not named the run yet. Escape is the gesture that both
+    // stops the turn and puts the summoned panel away — and it used to be
+    // gated on the ask surface's `isActive`, which answers false exactly here.
+    // So the panel closed, no cancel was ever sent, and the turn went on being
+    // `◯ thinking` in the feed. The stop is reserved now and applied the
+    // instant the run has a name.
+    const client = makeClient()
+    const base = client.dispatcher.call.getMockImplementation()!
+    let releaseAsk!: () => void
+    const cancelReplies: ((value: unknown) => void)[] = []
+    client.dispatcher.call.mockImplementation(((
+      method: string,
+      params: unknown,
+      ...rest: never[]
+    ) => {
+      if (method === 'agent.ask') {
+        return new Promise((resolve) => {
+          releaseAsk = () => resolve({ runId: 1, entryId: 'entry-1', model: 'test-model' })
+        })
+      }
+      if (method === 'agent.cancel') {
+        return new Promise((resolve) => {
+          cancelReplies.push(resolve)
+        })
+      }
+      return base(method, params, ...rest)
+    }) as never)
+    const { content, ed, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const cancels = (): unknown[] =>
+      client.dispatcher.call.mock.calls.filter(([method]) => method === 'agent.cancel')
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+      const answer = await submitQuestion(content, client, 'What is running?')
+      expect(answer.dataset.entryId).toBeUndefined()
+
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+      expect(cancels()).toHaveLength(0)
+
+      releaseAsk()
+      await vi.waitFor(() => expect(cancels()).toHaveLength(1))
+      cancelReplies.shift()?.({ runId: 1, state: 'cancelled', cancelled: true })
+      await vi.waitFor(() => expect(answer.dataset.turnState).toBe('cancelled'))
+      expect(answer.querySelector('.cmd-header-waiting')).toBeNull()
+      expect(answer.querySelector('[data-control="stop"]')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('the same block closes when the cancel reply arrives BEFORE the panel is dismissed', async () => {
+    const client = makeClient()
+    const base = client.dispatcher.call.getMockImplementation()!
+    client.dispatcher.call.mockImplementation(((
+      method: string,
+      params: unknown,
+      ...rest: never[]
+    ) => {
+      if (method === 'agent.cancel') {
+        return Promise.resolve({ runId: 1, state: 'cancelled', cancelled: true })
+      }
+      return base(method, params, ...rest)
+    }) as never)
+    const { content, ed, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      startCommand(client)
+      await summon(content)
+      const answer = await submitQuestion(content, client, 'What is running?')
+      await vi.waitFor(() => expect(answer.dataset.entryId).toBeTruthy())
+
+      answer
+        .querySelector<HTMLElement>(
+          ':scope > .cmd-header .cmd-header-right > [data-control="stop"]',
+        )!
+        .click()
+      await vi.waitFor(() => expect(answer.dataset.turnState).toBe('cancelled'))
+
+      // Dismissing afterwards is a no-op on the turn: it is already terminal.
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+      await Promise.resolve()
+      expect(
+        client.dispatcher.call.mock.calls.filter(([method]) => method === 'agent.cancel'),
+      ).toHaveLength(1)
+      expect(answer.dataset.turnState).toBe('cancelled')
+      expect(answer.querySelector('[data-control="stop"]')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
+  it('the composer’s send control is Stop while a turn runs, and it is the same one request', async () => {
+    // The report's third symptom: the composer kept showing `→` while the
+    // turn was being answered. With an empty draft there is nothing to send
+    // and only one thing to do — and the one owner is the turn's own stop.
+    const client = makeClient()
+    const base = client.dispatcher.call.getMockImplementation()!
+    client.dispatcher.call.mockImplementation(((
+      method: string,
+      params: unknown,
+      ...rest: never[]
+    ) => {
+      if (method === 'agent.cancel') {
+        return Promise.resolve({ runId: 1, state: 'cancelled', cancelled: true })
+      }
+      return base(method, params, ...rest)
+    }) as never)
+    const { content, ed, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      ed.show()
+      // Enter points at Ask through the chord a person presses.
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      const answer = await submitQuestion(content, client, 'what is in this directory?')
+      const button = ed.root.querySelector<HTMLButtonElement>(
+        '.ui-composer-frame__submit .ui-icon-button',
+      )!
+      expect(ed.getDoc()).toBe('')
+      expect(button.getAttribute('aria-label')).toBe('Stop')
+      expect(button.disabled).toBe(false)
+
+      button.click()
+      expect(
+        client.dispatcher.call.mock.calls.filter(([method]) => method === 'agent.cancel'),
+      ).toHaveLength(1)
+      await vi.waitFor(() => expect(answer.dataset.turnState).toBe('cancelled'))
+      // The turn is over, so the control is a send control again — and empty,
+      // so there is nothing to send.
+      expect(button.getAttribute('aria-label')).toBe('Send question')
+      expect(button.disabled).toBe(true)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('a second Escape clears the draft once the stop has already been sent', async () => {
+    // One owner, one request. After the first Escape reserved the stop, the
+    // turn is still on screen but no longer something Escape can act on: a
+    // second Escape is the draft's. Swallowing it — because a stop that would
+    // only be a no-op still answered "handled" — left the person pressing a
+    // key that visibly did nothing (ALX-3366 review, finding 3).
+    const client = makeClient()
+    const base = client.dispatcher.call.getMockImplementation()!
+    const cancelReplies: ((value: unknown) => void)[] = []
+    client.dispatcher.call.mockImplementation(((
+      method: string,
+      params: unknown,
+      ...rest: never[]
+    ) => {
+      if (method === 'agent.cancel') {
+        return new Promise((resolve) => {
+          cancelReplies.push(resolve)
+        })
+      }
+      return base(method, params, ...rest)
+    }) as never)
+    const { content, ed, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const cancels = (): unknown[] =>
+      client.dispatcher.call.mock.calls.filter(([method]) => method === 'agent.cancel')
+    const escape = (): void => {
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+    }
+    try {
+      content.setVisible(true)
+      ed.show()
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      const answer = await submitQuestion(content, client, 'what is in this directory?')
+      ed.insertText('a draft to keep')
+
+      escape()
+      expect(cancels()).toHaveLength(1)
+      // The stop consumed that key, and the draft was not the target.
+      expect(ed.getDoc()).toBe('a draft to keep')
+      expect(answer.dataset.turnState).toBeUndefined()
+
+      // The reply has not landed, so the turn is still shown running — but its
+      // stop is already sent. The next Escape belongs to the draft.
+      escape()
+      expect(ed.getDoc()).toBe('')
+      expect(cancels()).toHaveLength(1)
+    } finally {
+      teardown()
+    }
+  })
+
   it('does not resurrect answers after their running command is cleared', async () => {
     const client = makeClient()
     client.dispatcher.call.mockImplementation((method: string) => {
@@ -24839,7 +25851,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
     }
   })
 
-  it('Escape seats the answer in scrollback before the running program resumes', async () => {
+  it('Escape hides the chat, and the command’s end seats the answer in scrollback', async () => {
     const client = makeClient()
     client.dispatcher.call.mockImplementation((method: string) => {
       if (method === 'agent.ask')
@@ -24857,7 +25869,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
     )
     try {
       content.setVisible(true)
-      startCommand(client)
+      const handler = startCommand(client)
       await summon(content)
       const answer = await submitQuestion(content, client, 'remove this overlay')
       await vi.waitFor(() => expect(answer.dataset.entryId).toBe('entry-42'))
@@ -24873,12 +25885,35 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
       )
 
+      // The overlay is gone and the conversation is HIDDEN with it, not
+      // poured under the running program (ALX-3364).
       expect(answer.isConnected).toBe(true)
+      expect(answer.parentElement).toBe(pane?.querySelector('.nocx-summon-answers'))
+      expect(pane?.querySelector('.nocx-summon-chip')).not.toBeNull()
+      expect(content.pinnedFrame()).toBeNull()
+      expect(content.presentation).toBe('terminal')
+
+      // The command ends: the answer takes its seat, exactly once.
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-run',
+          state: 'completed',
+          exitCode: 0,
+          fence: commandFence,
+          completedAt: '2026-12-09T12:00:00Z',
+        },
+      })
+      blockClosedHandler(client)('att-run')
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+
       expect(answer.parentElement).toBe(scrollback.scrollbackInner)
       expect(answer.classList.contains('nocx-answer-overlay')).toBe(false)
       expect(pane?.querySelector('.nocx-summon-stack')).toBeNull()
-      expect(content.pinnedFrame()).toBeNull()
-      expect(content.presentation).toBe('terminal')
+      expect(pane?.querySelector('.nocx-summon-chip')).toBeNull()
     } finally {
       teardown()
     }
@@ -24907,7 +25942,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
     )
     try {
       content.setVisible(true)
-      startCommand(client)
+      const handler = startCommand(client)
       await summon(content)
       const answer = await submitQuestion(content, client, 'what is on screen?')
       await vi.waitFor(() => expect(answer.dataset.entryId).toBe('entry-42'))
@@ -24936,6 +25971,24 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       document.body.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
       )
+      // Closing hides the chat; the seat — and the scroll that follows it —
+      // happens at the command's end (ALX-3364).
+      expect(answer.parentElement).not.toBe(scrollback.scrollbackInner)
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-run',
+          state: 'completed',
+          exitCode: 0,
+          fence: commandFence,
+          completedAt: '2026-12-09T12:00:00Z',
+        },
+      })
+      blockClosedHandler(client)('att-run')
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
 
       expect(answer.parentElement).toBe(scrollback.scrollbackInner)
       expect(scrollTo).toHaveBeenCalledWith({ top: 4000, behavior: 'instant' })
@@ -25000,7 +26053,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
     )
     try {
       content.setVisible(true)
-      startCommand(client)
+      const handler = startCommand(client)
       await summon(content)
       const answer = await submitQuestion(content, client, 'what is on screen?')
       await vi.waitFor(() => expect(answer.dataset.entryId).toBe('entry-42'))
@@ -25041,6 +26094,23 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       document.body.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
       )
+      // Closing hides the chat; only the command's end seats it (ALX-3364).
+      expect(answer.parentElement).not.toBe(scrollback.scrollbackInner)
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-run',
+          state: 'completed',
+          exitCode: 0,
+          fence: commandFence,
+          completedAt: '2026-12-09T12:00:00Z',
+        },
+      })
+      blockClosedHandler(client)('att-run')
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
       expect(answer.parentElement).toBe(scrollback.scrollbackInner)
 
       const seated = deliveries.find((entry) => entry.el === answer)
@@ -25105,27 +26175,22 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       const inner = scrollback.scrollbackInner
       const live = scrollback.terminalLiveContainer
 
-      // Escape while `top` is STILL running.
+      // Escape while `top` is STILL running: the chat is hidden with it
+      // (ALX-3364), not seated under the live output.
       document.body.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
       )
+      expect(answer.parentElement).not.toBe(inner)
+      expect(
+        answer.closest<HTMLElement>('.pane')?.querySelector('.nocx-summon-chip'),
+      ).not.toBeNull()
 
       const command = inner.querySelector<HTMLElement>('.cmd-block[data-block-kind="command"]')
       expect(command).not.toBeNull()
-      // THE ANSWER GOES BELOW THE COMMAND, AND THE COMMAND'S OWN OUTPUT IS IN
-      // THE COMMAND (ADR-0091): the live region is that block's body while it
-      // runs, so it is not a child of the stack to be ordered against — the
-      // block and everything it holds is one entry.
-      const seatedOrder = (): number[] => {
-        const kids = Array.from(inner.children)
-        return [kids.indexOf(command!), kids.indexOf(answer)]
-      }
-      const [cmdAt, answerAt] = seatedOrder()
-      expect(cmdAt).toBeGreaterThanOrEqual(0)
-      expect(cmdAt).toBeLessThan(answerAt)
       expect(live.parentElement).toBe(command)
 
-      // The order a person watched during the run is the order they keep.
+      // The order a person watched during the run is the order they keep
+      // once the command ends and the conversation takes its seats.
       handler({
         lane: 'lane-1',
         lifecycle: 'running',
@@ -25142,7 +26207,12 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       blockClosedHandler(client)('att-run')
       handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
       const frozen = inner.querySelector<HTMLElement>('.cmd-block[data-block-kind="command"]')
+      // THE ANSWER GOES BELOW THE COMMAND, AND THE COMMAND'S OWN OUTPUT IS IN
+      // THE COMMAND (ADR-0091): the live region is that block's body while it
+      // runs, so it is not a child of the stack to be ordered against — the
+      // block and everything it holds is one entry.
       const afterFreeze = Array.from(inner.children)
+      expect(afterFreeze.indexOf(frozen!)).toBeGreaterThanOrEqual(0)
       expect(afterFreeze.indexOf(frozen!)).toBeLessThan(afterFreeze.indexOf(answer))
 
       // And the next command opens BELOW the answer, which is what makes
@@ -25338,7 +26408,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
     )
     try {
       content.setVisible(true)
-      startCommand(client)
+      const handler = startCommand(client)
       await summon(content)
       const answer = await submitQuestion(content, client, 'stop only this answer')
       await vi.waitFor(() => expect(answer.dataset.entryId).toBe('entry-42'))
@@ -25366,8 +26436,14 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       )
       expect(sessionOf(content).signal).not.toHaveBeenCalled()
       expect(answer.isConnected).toBe(true)
-      expect(answer.parentElement).toBe(scrollbackFor(content).scrollbackInner)
-      expect(answer.classList.contains('nocx-answer-overlay')).toBe(false)
+      // Escape put the drawer away and the stopped turn waits with the chat,
+      // behind the chip, until the command ends (ALX-3364).
+      expect(answer.parentElement).toBe(
+        answer.closest<HTMLElement>('.pane')?.querySelector('.nocx-summon-answers'),
+      )
+      expect(
+        answer.closest<HTMLElement>('.pane')?.querySelector('.nocx-summon-chip'),
+      ).not.toBeNull()
       expect(scrollbackFor(content).blockManager.runningBlock).not.toBeNull()
       expect(content.pinnedFrame()).toBeNull()
       expect(editorOf(content).isVisible).toBe(false)
@@ -25397,6 +26473,25 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         answer.querySelector(':scope > .cmd-header .cmd-header-right > .ui-meta:not([data-column])')
           ?.textContent,
       ).toBe('stopped')
+
+      // The command ends: the stopped answer takes its seat, once.
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-run',
+          state: 'completed',
+          exitCode: 0,
+          fence: commandFence,
+          completedAt: '2026-12-09T12:00:00Z',
+        },
+      })
+      blockClosedHandler(client)('att-run')
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      expect(answer.parentElement).toBe(scrollbackFor(content).scrollbackInner)
+      expect(answer.classList.contains('nocx-answer-overlay')).toBe(false)
     } finally {
       teardown()
     }
@@ -25443,7 +26538,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
     }
   })
 
-  it('leaving the alternate buffer seats the answer and clears the frozen frame', async () => {
+  it('leaving the alternate buffer hides the chat with the running command and seats it when the command ends (ALX-3364)', async () => {
     const client = makeClient()
     client.dispatcher.call.mockImplementation((method: string) => {
       if (method === 'agent.ask')
@@ -25459,7 +26554,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
     )
     try {
       content.setVisible(true)
-      startCommand(client)
+      const handler = startCommand(client)
       fireBufferState(sessionOf(content), 'alternate', 20)
       await summon(content)
       const answer = await submitQuestion(content, client, 'leave when the program thaws')
@@ -25469,17 +26564,46 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       expect(answer.isConnected).toBe(true)
       expect(paneElement.querySelector('.nocx-freeze-frame')).not.toBeNull()
 
+      // The program hands the normal screen back WHILE ITS COMMAND STILL RUNS.
+      // The thaw ends the overlay — the frozen frame goes — but a running
+      // command keeps its chat: seating here poured two answers under a live
+      // program and left the reopened drawer empty.
       fireBufferState(sessionOf(content), 'normal', 21)
 
       expect(answer.isConnected).toBe(true)
-      expect(answer.parentElement).toBe(
-        (content as unknown as { scrollback: ScrollbackController }).scrollback.scrollbackInner,
+      expect(answer.parentElement).toBe(paneElement.querySelector('.nocx-summon-answers'))
+      expect(answer.classList.contains('nocx-answer-overlay')).toBe(true)
+      expect(paneElement.querySelector<HTMLElement>('.nocx-summon-stack')?.dataset.concealed).toBe(
+        'true',
       )
-      expect(answer.classList.contains('nocx-answer-overlay')).toBe(false)
-      expect(paneElement.querySelector('.nocx-summon-stack')).toBeNull()
+      expect(paneElement.querySelector('.nocx-summon-chip .ui-button')?.textContent).toBe(
+        'Chat · thinking',
+      )
       expect(paneElement.querySelector('.nocx-freeze-frame')).toBeNull()
       expect(content.pinnedFrame()).toBeNull()
       expect(editorOf(content).isVisible).toBe(false)
+
+      // Only the command's end puts the conversation in the feed.
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-run',
+          state: 'completed',
+          exitCode: 0,
+          fence: commandFence,
+          completedAt: '2026-12-09T12:00:00Z',
+        },
+      })
+      blockClosedHandler(client)('att-run')
+      const inner = (content as unknown as { scrollback: ScrollbackController }).scrollback
+        .scrollbackInner
+      expect(answer.parentElement).toBe(inner)
+      expect(answer.classList.contains('nocx-answer-overlay')).toBe(false)
+      expect(paneElement.querySelector('.nocx-summon-stack')).toBeNull()
+      expect(paneElement.querySelector('.nocx-summon-chip')).toBeNull()
     } finally {
       teardown()
     }
@@ -25501,7 +26625,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
     )
     try {
       content.setVisible(true)
-      startCommand(client)
+      const handler = startCommand(client)
       await summon(content)
       const answer = await submitQuestion(content, client, 'leave when the tab changes')
       const pane = answer.closest<HTMLElement>('.pane')
@@ -25512,15 +26636,37 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
 
       content.setVisible(false)
 
+      // The pane leaves the front, and the running command's chat stays
+      // hidden with it rather than being poured into a feed nobody is
+      // looking at (ALX-3364).
       expect(answer.isConnected).toBe(true)
+      expect(answer.parentElement).toBe(paneElement.querySelector('.nocx-summon-answers'))
+      expect(paneElement.querySelector('.nocx-summon-chip')).not.toBeNull()
+      expect(paneElement.querySelector('.nocx-freeze-frame')).toBeNull()
+      expect(content.pinnedFrame()).toBeNull()
+      expect(editorOf(content).isVisible).toBe(false)
+
+      // And when the command ends, the answer is seated once, in the feed.
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: {
+          id: 'att-run',
+          state: 'completed',
+          exitCode: 0,
+          fence: commandFence,
+          completedAt: '2026-12-09T12:00:00Z',
+        },
+      })
+      blockClosedHandler(client)('att-run')
+      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
       expect(answer.parentElement).toBe(
         (content as unknown as { scrollback: ScrollbackController }).scrollback.scrollbackInner,
       )
       expect(answer.classList.contains('nocx-answer-overlay')).toBe(false)
       expect(paneElement.querySelector('.nocx-summon-stack')).toBeNull()
-      expect(paneElement.querySelector('.nocx-freeze-frame')).toBeNull()
-      expect(content.pinnedFrame()).toBeNull()
-      expect(editorOf(content).isVisible).toBe(false)
     } finally {
       teardown()
     }

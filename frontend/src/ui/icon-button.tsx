@@ -27,6 +27,9 @@ export interface IconButtonProps {
    *  disabled treatment; the focus ring is the global `button:focus-visible`
    *  rule in base.css, unchanged by either appearance. */
   appearance?: 'default' | 'primary' | 'submit'
+  /** The one semantic hover the icon-only register has: a Stop answers in the
+   *  danger tone while hovered and stays calm at rest. */
+  tone?: 'danger'
   size?: IconButtonSize
   tabIndex?: number
   onClick?: (e: MouseEvent) => void
@@ -58,6 +61,7 @@ export function IconButton(props: IconButtonAttrs) {
     'selected',
     'square',
     'appearance',
+    'tone',
     'size',
     'tabIndex',
     'onClick',
@@ -74,6 +78,7 @@ export function IconButton(props: IconButtonAttrs) {
       class="ui-icon-button"
       data-size={local.size ?? 'md'}
       data-appearance={local.appearance !== 'default' ? local.appearance : undefined}
+      data-tone={local.tone}
       aria-selected={local.selected === true ? 'true' : undefined}
       data-square={local.square === true ? 'true' : undefined}
       data-rail-indicator={local.railIndicator === true ? 'true' : undefined}

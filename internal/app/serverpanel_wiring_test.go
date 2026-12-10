@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -171,5 +172,52 @@ func TestTheComponentChannelIsWholeOrAbsent(t *testing.T) {
 		}
 	case install == nil:
 		t.Fatal("this build names a channel and pins a key, but offers no install")
+	}
+}
+
+// THE LOCAL BRIDGE IS THE ONE THAT CAN ANSWER FOR ITS HOST (ALX-3419), and this
+// asserts the fact that makes the gate honest at all: this machine's PATH is
+// what decides, and a far host is not asked because nocx has never learned its
+// operating system (`internal/transport/ws_agent.go`).
+//
+// Both ends are exercised through the PRODUCT's own bridge type rather than a
+// constant: a program every machine that can run a test has, and a name nothing
+// installs.
+func TestTheLocalBridgeAnswersForThisMachinesOwnPath(t *testing.T) {
+	t.Parallel()
+	bridge := localBridge{lookPath: exec.LookPath}
+	if !bridge.HasTool(context.Background(), "sh") {
+		t.Fatal("this machine has no sh on PATH; the local bridge cannot be trusted to answer")
+	}
+	if bridge.HasTool(context.Background(), "nocx-no-such-program-exists") {
+		t.Fatal("a program nothing installs was reported present")
+	}
+}
+
+// The same two answers when the bridge carries no lookPath at all: the product
+// default is exec.LookPath, so a zero value is THIS machine rather than "nothing
+// is installed" — which would refuse every module on every host.
+func TestTheLocalBridgeWithoutAnInjectedLookupIsStillThisMachine(t *testing.T) {
+	t.Parallel()
+	var bridge localBridge
+	if !bridge.HasTool(context.Background(), "sh") {
+		t.Fatal("a local bridge built without a lookup must fall back to this machine's PATH")
+	}
+}
+
+func TestTheFarBridgeDoesNotClaimToKnowItsHostsTools(t *testing.T) {
+	t.Parallel()
+	var far serverpanel.Bridge = panelBridge{client: &panelTestHelper{done: make(chan struct{}), name: "far"}}
+	if _, ok := far.(serverpanel.HostTools); ok {
+		t.Fatal("a far bridge answered for a host whose OS nocx has never learned")
+	}
+	local := panelBridgeFactory{
+		local: func(context.Context) (panelHelperClient, error) {
+			return &panelTestHelper{done: make(chan struct{}), name: "local"}, nil
+		},
+	}
+	var localBridgeResult serverpanel.Bridge = local.For(context.Background(), discovery.LocalTargetID)
+	if _, ok := localBridgeResult.(serverpanel.HostTools); !ok {
+		t.Fatal("the local bridge cannot answer what this machine has installed")
 	}
 }

@@ -202,13 +202,19 @@
      the canvas; .nocx-summon-answers below paints nothing of its own and
      inherits it. */
   background: var(--terminal-background);
-  /* THE VISIBLE SEAM. The kit's separator is transparent at rest by design —
-     "the pane border beside it is the visible seam" — so a surface that
-     places one owes it that border, or the person is handed a six-pixel
-     invisible strip and told it is draggable (nocx-hp8p2.6). This is the
-     assistant panel's own top edge; the handle sits just inside it and
-     accents on hover. */
-  border-top: 1px solid var(--color-border);
+  /* THE VISIBLE SEAM IS ONE CALM LINE (ALX-3374 / nocx-ti30g). The kit's
+     separator is transparent at rest by design — "the pane border beside it
+     is the visible seam" — so a surface that places one owes it that edge,
+     or the person is handed an invisible strip and told it is draggable
+     (nocx-hp8p2.6). The drawn border is the modifier's quiet divider rather
+     than the pane's hard `--color-border`, and the shadow lifts the drawer
+     off the frozen screen instead of drawing a second frame around it. */
+  border-top: 1px solid var(--color-divider);
+  box-shadow: 0 -6px 20px color-mix(in srgb, var(--color-scrim), transparent 72%);
+  /* The header's `Esc` hint yields to the width of the drawer, not of the
+     window: a pane beside an open sidebar is narrower than any viewport. */
+  container-type: inline-size;
+  container-name: summon-stack;
   display: flex;
   flex-direction: column;
   max-height: 100%;
@@ -229,6 +235,102 @@
      the handle's own width mean the full line it is meant to be. */
   display: block;
   flex: none;
+  /* The six-pixel hit area lies ON the header's top edge rather than in an
+     empty band between the frozen screen and the drawer: the seam a person
+     sees is the seam they can grab (ALX-3374 / nocx-ti30g). */
+  position: relative;
+  z-index: 2;
+  margin-bottom: -6px;
+}
+
+/* ── The drawer's own 32px header (ALX-3374 / nocx-ti30g) ─────────────────
+   A band of its own between the seam and the answers: the frozen view's
+   status, the `Esc` hint and the way out. It used to be a filled warning
+   badge and a `×` squeezed into the composer's 22px chrome row beside the
+   path, model and New chat — one row doing three jobs, with two parallel
+   frames and no hierarchy. The height is the running command header's own
+   32px, so the two chrome bands of one pane read as one system. */
+.nocx-summon-header {
+  flex: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-height-md);
+  padding-inline: var(--pane-inline-padding);
+  background: var(--color-terminal-chrome);
+  border-bottom: 1px solid var(--color-divider);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* The drag affordance, centred and out of the flex line: a capsule that
+   accents while the seam above it is hovered or dragged. Decoration only,
+   so it never takes room the status text needs on a narrow drawer. */
+.nocx-summon-header::before {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 32px;
+  height: 3px;
+  border-radius: var(--control-radius-full);
+  background: var(--color-divider);
+  pointer-events: none;
+  transition: background 120ms ease-out;
+}
+
+.nocx-summon-seam:hover + .nocx-summon-header::before,
+.nocx-summon-seam:focus-within + .nocx-summon-header::before {
+  background: var(--color-accent);
+}
+
+.nocx-summon-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+/* The freeze sentence is a kit Meta: one line, and it yields to the drawer's
+   width with an ellipsis rather than pushing the way out off screen. */
+.nocx-summon-status .ui-meta {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nocx-summon-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.nocx-summon-escape {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Placement only: the kit's IconButton carries its own size, shape and
+   hover (styles/components/icon-button.css). This cell keeps it on the
+   header's baseline beside the freeze status it belongs to. */
+.nocx-freeze-dismiss {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* A drawer narrower than 480px gives its row back to the status and the way
+   out: the `Esc` hint is a convenience, not the last exit. */
+@container summon-stack (max-width: 480px) {
+  .nocx-summon-escape {
+    display: none;
+  }
 }
 
 /* The cap is the feature: this is "ask ABOUT a full-screen program WITHOUT
@@ -247,6 +349,17 @@
   max-height: min(50vh, calc(36em + 6px));
   overflow-y: auto;
   overflow-x: hidden;
+  /* AN EMPTY CHAT COSTS NOTHING (ALX-3374 / nocx-ti30g): with no turn to
+     show, the answers list leaves the layout entirely, so the header and the
+     docked composer are separated by exactly their own one-pixel dividers.
+     When turns exist they sit in one inset band under a divider of their
+     own. */
+  padding-block: var(--space-1);
+  border-bottom: 1px solid var(--color-divider);
+}
+
+.nocx-summon-answers:empty {
+  display: none;
 }
 
 /* An answer in the stack is a row of the ledger before it is seated into
@@ -263,6 +376,26 @@
 .nocx-answer-overlay {
   position: relative;
   flex: none;
+}
+
+/* A CHAT THE RUNNING COMMAND STILL HOLDS (ALX-3364). Closing the drawer hides
+   the conversation instead of pouring it under the live program; the answers
+   stay in this stack, out of the layout, in ask order. Reopening restores the
+   very same nodes. */
+.nocx-summon-stack[data-concealed='true'] {
+  display: none;
+}
+
+/* The way back, placed first in the RUNNING COMMAND's own header (ALX-3374 /
+   nocx-ti30g): one compact chip, where the person is already looking at the
+   command it belongs to. Placement only; the kit's chip Button owns the look
+   and this cell owns the seat. It used to float in the pane's corner, which
+   said nothing about which command was holding the conversation. */
+.nocx-summon-chip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-width: 0;
 }
 
 /* ── Shell syntax highlighting (shell-highlight.ts) ────────────────────

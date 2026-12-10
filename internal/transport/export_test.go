@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/lifecycle"
+	"github.com/shady2k/nocx/internal/operation/domains"
 )
 
 // stopStateKnown reports whether this attempt has a Stop record at all. A
@@ -52,6 +53,18 @@ func WithTransferTicketTTL(d time.Duration) WSServerOption {
 		s.transfers.ttl = d
 		s.transfers.ttlSet = true
 	}
+}
+
+// WithFilesDomains supplies the filesystem's failure-domain registry to the
+// composition instead of taking the production default. A seam, like the two
+// above and for the same reason: the bounds (permits per domain, the breaker
+// budget) are measured in internal/operation/domains, and a test that wants a
+// bound small enough to reach in a second has to start the server already
+// holding it. Setting the field after Start instead is a write to composition
+// state with live readers — a data race, and one the tool's own file
+// capability reads on every call (nocx-f12k2).
+func WithFilesDomains(r *domains.Registry) WSServerOption {
+	return func(s *WSServer) { s.filesDomains = r }
 }
 
 func (s *WSServer) paneRecordOf(paneID string) *paneRecord {

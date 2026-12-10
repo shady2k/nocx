@@ -1903,6 +1903,17 @@ export function createCommandBlock(
   // is nothing to name it, because the intent was the question.
   if (rules.header) {
     const header = createHeader(kind, command, cwd, location, status, store, author)
+    // THE TURN'S WAY OUT (nocx-hf6ll). A question being answered is work in
+    // progress exactly as a command is, and its header carries the same `□`
+    // Stop in the same place — before the ⋮, where a running command's sits.
+    // Ungated (`gate: false`): the block's own lifetime is what says the turn
+    // runs, and the ask surface's stop() is the one owner that reserves a
+    // pre-ack cancellation and refuses a repeat in silence.
+    if (kind === 'ask' && status === 'waiting' && menuActions) {
+      header
+        .querySelector('.cmd-header-right')
+        ?.appendChild(createStopControl(menuActions, wrapper, false))
+    }
     // Overflow menu (P2-9) — always the LAST element of the header-right
     // group (owner directive: ⋮ never shifts position). It reads the block's
     // copyable text from the BLOCK, at click time (nocx-ex636).
@@ -2019,6 +2030,38 @@ function createWorkingIndicator(ariaLabel?: string): HTMLElement {
 }
 
 /**
+ * The `□` Stop a running header carries — ONE control for the two kinds of
+ * header that run (a command and a turn being answered), built from the kit's
+ * IconButton and placed by whoever owns that header.
+ *
+ * `gate` says whether the control re-checks that its block is still live at
+ * the click. A COMMAND's header keeps its nodes when the block is parked or
+ * displaced (ALX-2804), so it must — otherwise a button nobody can act on goes
+ * on advertising. A TURN's header is the turn: its Stop exists only while the
+ * turn does (`settleBlockOutcome` removes it), and gating it on the ask
+ * surface's own liveness heuristic dropped the click in the pre-ack window —
+ * the person saw a Stop, pressed it, and nothing happened.
+ */
+function createStopControl(
+  running: RunningBlockActions,
+  blockEl: HTMLElement,
+  gate: boolean,
+): HTMLButtonElement {
+  return createIconButton({
+    size: 'sm',
+    tone: 'danger',
+    ariaLabel: t('scrollback.chrome.stop', 'Stop'),
+    title: t('scrollback.chrome.stop', 'Stop'),
+    icon: () => iconElement(SquareIcon),
+    attrs: { 'data-block-control': 'stop', 'data-control': 'stop' },
+    onClick: (e) => {
+      e.stopPropagation()
+      if (!gate || running.isActive(blockEl)) running.stop()
+    },
+  })
+}
+
+/**
  * Create a "running" block element — shows a spinner, no output area.
  */
 export function createRunningBlock(
@@ -2067,18 +2110,7 @@ export function createRunningBlock(
       interrupt.setAttribute('aria-keyshortcuts', 'Alt+F10')
       right.appendChild(interrupt)
     }
-    const stop = createIconButton({
-      size: 'sm',
-      ariaLabel: t('scrollback.chrome.stop', 'Stop'),
-      title: t('scrollback.chrome.stop', 'Stop'),
-      icon: () => iconElement(SquareIcon),
-      attrs: { 'data-block-control': 'stop', 'data-control': 'stop' },
-      onClick: (e) => {
-        e.stopPropagation()
-        if (running.isActive(wrapper)) running.stop()
-      },
-    })
-    right.appendChild(stop)
+    right.appendChild(createStopControl(running, wrapper, true))
 
     // Only the running header owns these keys. Inner Tab/Shift+Tab and
     // button activation remain native; program Tab never reaches this node.
@@ -2313,6 +2345,21 @@ type ActionSeatKey = string
 interface ActionSeat {
   readonly turnEntryId: string
   readonly anchor: Comment
+}
+
+/** One block's elapsed-time ticker (see `_startTicker`): the interval, the
+ *  visibility listener it installed, and the document that listener went
+ *  onto. The map in `BlockManager` owns one of these per ticked block. */
+interface BlockTicker {
+  timer: ReturnType<typeof setInterval> | null
+  /** The tab-visibility listener this block's ticker installs — a fresh one
+   *  per block, so the timer's own lifetime (`_startTicker`/`_stopTicker`)
+   *  is what owns it rather than a listener that outlives every block this
+   *  manager will ever make. */
+  visibility: () => void
+  /** The document the visibility listener went onto — the block's own, so
+   *  removing it never reaches for a global `document` that may be gone. */
+  document: Document
 }
 
 export class BlockManager {
@@ -2635,9 +2682,28 @@ export class BlockManager {
   /** The last element belonging to `el`: its live output when the live
    *  region is this block's, the block itself otherwise. What anything
    *  seated after a block anchors on — the other half of `_liveFollows`,
-   *  read from the seating side (nocx-hp8p2.8). */
+   *  read from the seating side (nocx-hp8p2.8).
+   *
+   *  A FULLSCREEN SEAT BORROWS THE BLOCK'S HEADER (controller `_seatLive`),
+   *  and it stands BETWEEN the block and the live region for as long as the
+   *  program owns the pane: `[block, .cmd-header, liveContainer]`. Reading
+   *  only `el.nextSibling` therefore answered `el`, and anything seated
+   *  after the block landed above the live region and above the turns
+   *  already standing there (ALX-3364). */
   tailOf(el: HTMLElement): ChildNode {
-    return el.nextSibling === this._liveContainer ? this._liveContainer : el
+    let node: ChildNode | null = el.nextSibling
+    while (node !== null && node !== this._liveContainer) {
+      if (node instanceof HTMLElement && node.classList.contains('cmd-header')) {
+        node = node.nextSibling
+        continue
+      }
+      if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim() === '') {
+        node = node.nextSibling
+        continue
+      }
+      return el
+    }
+    return node === this._liveContainer ? this._liveContainer : el
   }
 
   /** Put a COMMAND block in the tail of the scrollback, where every block a
@@ -2985,7 +3051,7 @@ export class BlockManager {
     // nobody: a person who focused something else meanwhile keeps it.
     const focused = parked.focused
     if (focused !== null && focused.isConnected && isNobodyFocused(focused)) focused.focus()
-    if (this._runningBlock === rec) this._startTicker(rec.el)
+    if (this._runningBlock === rec) this._startTicker(rec.el, rec.startedAt ?? this._now())
   }
 
   /** `parkBlock`'s body, for a record already in hand — `startBlock` parks the
@@ -2994,7 +3060,7 @@ export class BlockManager {
     if (rec.status !== 'running' || rec.parkedSignals !== undefined) return
     const right = this._headerRight(rec)
     if (right === null) return
-    if (this._runningBlock === rec) this._stopTicker()
+    if (this._runningBlock === rec) this._stopTicker(rec.el)
     const doc = right.ownerDocument
     const hidden: HTMLElement[] = []
     let focused: HTMLElement | null = null
@@ -3617,7 +3683,7 @@ export class BlockManager {
     // decides how it ended (ADR-0024 §5 — see the two tests that hold this).
     if (this._runningBlock) {
       this._reclaimSeatedHeader?.()
-      this._stopTicker()
+      this._stopTicker(this._runningBlock.el)
       this._clearCommandIndicator()
       // AND IT STOPS CLAIMING TO RUN (ALX-2804). The seat is what
       // `RunningBlockActions.isActive` answers for, so `Interrupt`, `Stop`
@@ -3631,7 +3697,8 @@ export class BlockManager {
     }
 
     const id = this._nextId++
-    this._cmdStartTime = this._now()
+    const startedAt = this._now()
+    this._cmdStartTime = startedAt
 
     const el = createRunningBlock(
       id,
@@ -3682,7 +3749,7 @@ export class BlockManager {
     }
     this._blocks.push(rec)
     this._runningBlock = rec
-    this._startTicker(el)
+    this._startTicker(el, startedAt)
 
     return rec
   }
@@ -3692,25 +3759,23 @@ export class BlockManager {
    * display needs (spec 2026-09-15 §1.7: `Running · 12.4s`) — 100ms, not
    * the old once-a-second interval a decimal digit could never have shown.
    *
-   * One timer for the one running block, cleared the moment it stops running
-   * — there is never more than one, so this cannot accumulate the way a
-   * per-block timer would.
+   * ONE TICKER PER TICKED BLOCK, and the map is the owner. There can be two
+   * at a time in a pane — a command still running, and the turn being asked
+   * about it — and a single slot made the second block's start stop the
+   * first block's figure. The entries still cannot accumulate the way an
+   * unowned per-block timer would: every entry is removed by `_stopTicker`
+   * for its own element, and the element leaving the document stops it from
+   * the inside (see `paint`).
    */
-  private _ticker: ReturnType<typeof setInterval> | null = null
-  /** The tab-visibility listener the running ticker installs — a fresh one
-   *  per command, so the timer's own lifetime (`_startTicker`/`_stopTicker`)
-   *  is what owns it, rather than a listener that outlives every command
-   *  this manager will ever run. */
-  private _tickerVisibility: (() => void) | null = null
-  /** The document the visibility listener went onto — the block's own, so
-   *  removing it never reaches for a global `document` that may be gone. */
-  private _tickerDocument: Document | null = null
+  private readonly _tickers = new Map<HTMLElement, BlockTicker>()
 
-  private _startTicker(el: HTMLElement): void {
-    this._stopTicker()
+  /** Start (or restart) the elapsed-time chip of ONE block, measured from the
+   *  instant it started. `started` is the block's own figure, never
+   *  `_cmdStartTime`: a turn and a command that run together have two. */
+  private _startTicker(el: HTMLElement, started: number): void {
+    this._stopTicker(el)
     const right = el.querySelector<HTMLElement>(':scope > .cmd-header .cmd-header-right')
-    const started = this._cmdStartTime
-    if (!right || started === null) return
+    if (!right) return
 
     // Built LAZILY, the moment elapsed first crosses `DURATION_FLOOR_MS` —
     // never at header-build time, when it is always zero (round 3: bare
@@ -3728,7 +3793,7 @@ export class BlockManager {
       // still-running block. Nothing is left to paint; stop the timer rather
       // than write into a DOM that is gone.
       if (!el.isConnected || el.ownerDocument.defaultView === null) {
-        this._stopTicker()
+        this._stopTicker(el)
         return
       }
       const elapsed = this._now() - started
@@ -3741,8 +3806,18 @@ export class BlockManager {
         })
         return
       }
-      const before = right.querySelector('[data-block-control], [data-block-actions]')
-      right.insertBefore(createMetaSeparator({ size: 'terminal' }), before)
+      // Direct children only: the running header's first control may now be the
+      // hidden-chat chip (ALX-3374), whose own button also carries
+      // `data-block-control` and is NOT a sibling of this group's Metas.
+      const before = right.querySelector(
+        ':scope > [data-block-control], :scope > [data-block-actions]',
+      )
+      // The separator belongs to a GROUP and is only owed to one: a fast turn
+      // drops `thinking` before the floor, so nothing precedes the figure and
+      // a leading `·` would read as the missing half of a group.
+      const hasLeading =
+        before !== null ? before.previousElementSibling !== null : right.firstElementChild !== null
+      if (hasLeading) right.insertBefore(createMetaSeparator({ size: 'terminal' }), before)
       meta = durationMeta(formatElapsed(elapsed, elapsedLabels()))
       right.insertBefore(meta, before)
     }
@@ -3758,34 +3833,41 @@ export class BlockManager {
     // per app-visible.ts's own header comment) — only the VALUE has one
     // owner, not the event.
     const resume = (): void => {
-      if (this._ticker !== null) return
+      const entry = this._tickers.get(el)
+      if (!entry || entry.timer !== null) return
       paint()
-      this._ticker = setInterval(paint, 100)
+      entry.timer = setInterval(paint, 100)
     }
     const pause = (): void => {
-      if (this._ticker === null) return
-      clearInterval(this._ticker)
-      this._ticker = null
+      const entry = this._tickers.get(el)
+      if (!entry || entry.timer === null) return
+      clearInterval(entry.timer)
+      entry.timer = null
     }
-    this._tickerVisibility = () => {
-      if (this._appVisibility.visible()) resume()
-      else pause()
+    const entry = {
+      timer: null as ReturnType<typeof setInterval> | null,
+      visibility: (): void => {
+        if (this._appVisibility.visible()) resume()
+        else pause()
+      },
+      document: el.ownerDocument,
     }
-    this._tickerDocument = el.ownerDocument
-    this._tickerDocument.addEventListener('visibilitychange', this._tickerVisibility)
+    this._tickers.set(el, entry)
+    entry.document.addEventListener('visibilitychange', entry.visibility)
     if (this._appVisibility.visible()) resume()
     else paint()
   }
 
-  private _stopTicker(): void {
-    if (this._ticker !== null) {
-      clearInterval(this._ticker)
-      this._ticker = null
-    }
-    if (this._tickerVisibility !== null) {
-      this._tickerDocument?.removeEventListener('visibilitychange', this._tickerVisibility)
-      this._tickerVisibility = null
-      this._tickerDocument = null
+  /** Stop one block's ticker, or every block's when no element is named —
+   *  which is what a cleared scrollback wants and nothing else does. */
+  private _stopTicker(el?: HTMLElement): void {
+    const entries: [HTMLElement, BlockTicker | undefined][] =
+      el === undefined ? [...this._tickers] : [[el, this._tickers.get(el)]]
+    for (const [node, entry] of entries) {
+      if (!entry) continue
+      if (entry.timer !== null) clearInterval(entry.timer)
+      entry.document.removeEventListener('visibilitychange', entry.visibility)
+      this._tickers.delete(node)
     }
   }
   /**
@@ -3861,7 +3943,7 @@ export class BlockManager {
     blockMs?: number | null,
   ): FrozenStatus {
     if (rec === this._runningBlock) {
-      this._stopTicker()
+      this._stopTicker(rec.el)
       this._clearCommandIndicator()
       this._cmdStartTime = null
       this._runningBlock = null
@@ -4257,6 +4339,13 @@ export class BlockManager {
     // (_cmdStartTime); a restored turn shows the store's own figure.
     const now = this._now
     const startedAt = now()
+    // THE SAME TICKER A RUNNING COMMAND HAS, on this turn's own clock. A turn
+    // takes minutes; the figure appeared only at close, which is the one
+    // moment it is no longer needed (nocx-hoeq3, nocx-hf6ll). One owner of
+    // the chip and one formatter — the manager's `_startTicker`, measured
+    // from this block's start, not from the command's.
+    const stopTicker = (): void => this._stopTicker(el)
+    this._startTicker(el, startedAt)
 
     /** Put the stand-in at the END of the children — where the next thing the
      *  turn writes will land (nocx-vnirv.1). Appending an existing node moves
@@ -4274,10 +4363,24 @@ export class BlockManager {
       children.querySelector(':scope > .cmd-answer-typing')?.remove()
     }
     const stopWaiting = (): void => {
-      el.querySelector(':scope > .cmd-header .cmd-header-right > .cmd-header-waiting')?.remove()
+      const right = el.querySelector<HTMLElement>(':scope > .cmd-header .cmd-header-right')
+      const waiting = right?.querySelector<HTMLElement>(':scope > .cmd-header-waiting')
+      if (!right || !waiting) return
+      // The separator the ticker placed BETWEEN the word and the elapsed time
+      // goes with the word (nocx-hf6ll): once the first delta lands there is
+      // no word in front of the figure, and a leading `·` would read as a
+      // missing half of the group.
+      const separator = waiting.nextElementSibling
+      if (
+        separator?.matches('.ui-meta__sep') &&
+        separator.nextElementSibling?.matches('.ui-meta[data-column="duration"]')
+      ) {
+        separator.remove()
+      }
       // The corner stops reporting work when the first answer delta lands.
       // The child marker has a different lifetime: it belongs to the whole
       // run and is removed only by close.
+      waiting.remove()
     }
 
     /** The run of prose being written, and the STORE's id for it. */
@@ -4601,6 +4704,9 @@ export class BlockManager {
       ): void {
         el.dataset.turnState = status
         el.dispatchEvent(new Event('nocx:block-settled'))
+        // The turn is over: its timer stops BEFORE anything repaints the
+        // header, or the settled figure would race a tick and duplicate.
+        stopTicker()
         stopWaiting()
         endProse()
         endThinking()
@@ -4717,7 +4823,9 @@ export class BlockManager {
     }
     this.closeOverflowMenus()
     if (!keepingRunning) {
-      this._stopTicker()
+      // Every ticker is stopped one by one below, except the block that was
+      // KEPT — clearing the whole map here stopped the kept turn's timer for
+      // good, and it is a turn whose figure a person is watching.
       this._clearCommandIndicator()
     }
     for (const [id, waiting] of [...this._awaitingClose]) {
@@ -4735,6 +4843,11 @@ export class BlockManager {
       el.remove()
       this._owned.delete(el)
       removed.push(el)
+    }
+    // A block that leaves the screen stops costing a timer of its own; the
+    // one that was KEPT goes on ticking, whichever kind it is.
+    for (const el of [...this._tickers.keys()]) {
+      if (el !== keep) this._stopTicker(el)
     }
     this._refreshFirstEntry()
     this._onBlocksRemoved?.(removed)

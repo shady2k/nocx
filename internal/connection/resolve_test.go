@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/log/logtest"
+	"github.com/shady2k/nocx/internal/plainssh"
 	"github.com/shady2k/nocx/internal/profile"
 	"github.com/shady2k/nocx/internal/ssh"
 )
@@ -732,6 +734,84 @@ func TestProfileWithoutUserOrPortKeepsAliasConfiguration(t *testing.T) {
 			answer.Config.AuthorizedEndpoint != "work.example:4022" {
 			t.Fatalf("profile lost the alias configuration: %+v", answer.Config)
 		}
+	}
+}
+
+func TestPlainSSHUsesTheConfirmedAliasOfASavedAddress(t *testing.T) {
+	binary, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("OpenSSH is unavailable")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	config := filepath.Join(home, ".ssh", "config")
+	if err := os.MkdirAll(filepath.Dir(config), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte(
+		"Host vm-agents\n  HostName 192.0.2.25\n  IdentityFile ~/alias-key\n"+
+			"Host other\n  HostName 192.0.2.26\n"+
+			"Host other-account\n  HostName 192.0.2.25\n  User other\n"+
+			"Host other-route\n  HostName 192.0.2.25\n  ProxyCommand /bin/false\n"+
+			"Host *\n  User dev\n  IdentityAgent none\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := newStubProfileStore()
+	_, logger := logtest.New(t)
+	r := NewResolver(store, store, nil, WithConfigResolver(ssh.NewSSHConfigResolver(logger, config, binary)))
+	const address = "192.0.2.25"
+	bastion := savedProfile(t, store, profile.SSHProfile{
+		Base:    profile.Base{ID: "bastion", Name: "Bastion"},
+		Options: profile.StoredSSHProfileOptions{Host: "jump.example"},
+	})
+	for _, tc := range []struct {
+		name string
+		jump *string
+		want string
+	}{
+		{"vm-agents", nil, "vm-agents"},
+		{"vm-agents", &bastion, "vm-agents"},
+		{"other", nil, address},
+		{"other-account", nil, address},
+		{"other-route", nil, address},
+		{"", nil, address},
+	} {
+		testName := tc.name
+		if tc.jump != nil {
+			testName += "-via-saved-jump"
+		}
+		t.Run(testName, func(t *testing.T) {
+			req := Request{Destination: &Destination{Host: address}}
+			if tc.name != "" {
+				id := savedProfile(t, store, profile.SSHProfile{
+					Base:    profile.Base{ID: tc.name, Name: tc.name},
+					Options: profile.StoredSSHProfileOptions{Host: address, JumpHost: tc.jump},
+				})
+				req = Request{ProfileID: id}
+			}
+			answer, err := r.ResolveConnection(t.Context(), req)
+			if err != nil || answer.Plain == nil || answer.Reason != PlainReasonIdentityAgent {
+				t.Fatalf("resolve = %+v, %v, want Plain SSH because of IdentityAgent", answer, err)
+			}
+			args, err := plainssh.LaunchArgs(*answer.Plain)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := args[len(args)-1]; got != tc.want {
+				t.Errorf("system ssh destination = %q, want %q", got, tc.want)
+			}
+			out, err := exec.CommandContext(t.Context(), binary, append([]string{"-G"}, args...)...).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(out), "identityfile ~/alias-key\n"); got != (tc.want == "vm-agents") {
+				t.Errorf("system ssh used the alias identity = %t for destination %q", got, tc.want)
+			}
+			if tc.jump != nil && !strings.Contains(string(out), "proxyjump jump.example\n") {
+				t.Errorf("system ssh did not keep the profile's ProxyJump: %v", args)
+			}
+		})
 	}
 }
 

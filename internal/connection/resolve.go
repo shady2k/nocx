@@ -200,8 +200,53 @@ func (r *Resolver) resolveSaved(ctx context.Context, profileID string) (Answer, 
 	answer, err := r.answerForSaved(&prof, oracle.config, dest, true, r.plainReason(oracle.config, eff.ResolvedOptions))
 	if err == nil {
 		answer.ProfileID = prof.ID
+		if answer.Plain != nil {
+			r.confirmPlainProfileAlias(&answer, prof.Name, oracle)
+		}
 	}
 	return answer, err
+}
+
+// Some custom profiles keep a literal address and use the OpenSSH alias as
+// their display name. Only use that name when the actual system SSH invocation
+// confirms it selects the same endpoint and proxy route as the stored address.
+func (r *Resolver) confirmPlainProfileAlias(answer *Answer, name string, original oracleAnswer) {
+	if net.ParseIP(answer.Plain.Alias) == nil || name == answer.Plain.Alias || !original.proven() {
+		return
+	}
+	oracle, ok := r.configResolver.(launchConfigResolver)
+	if !ok {
+		return
+	}
+	launch := *answer.Plain
+	if len(launch.Jumps) != 0 {
+		// The original lookup preceded the saved route's explicit -J.
+		// Compare the two invocations with the same jump arguments.
+		original = r.resolvePlainLaunchConfig(oracle, launch)
+		if !original.proven() {
+			return
+		}
+	}
+	launch.Alias = name
+	candidate := r.resolvePlainLaunchConfig(oracle, launch)
+	if !candidate.proven() {
+		return
+	}
+	hc := candidate.config
+	if ssh.IdentityKey(hc) != ssh.IdentityKey(original.config) ||
+		hc.ProxyJump != original.config.ProxyJump || hc.ProxyCommand != original.config.ProxyCommand {
+		return
+	}
+	answer.Plain, answer.Host, answer.HostConfig = &launch, name, hc
+}
+
+func (r *Resolver) resolvePlainLaunchConfig(oracle launchConfigResolver, launch proto.PlainSSHLaunch) oracleAnswer {
+	args, err := plainssh.LaunchArgs(launch)
+	if err != nil {
+		return oracleAnswer{}
+	}
+	hc, err := oracle.ResolveLaunchConfig(r.open.ctx, args, launch.Alias)
+	return oracleAnswer{config: hc, exact: err == nil && hc != nil}
 }
 
 // resolveStoredRoute keeps the alias's OpenSSH directives when the stored
@@ -879,6 +924,10 @@ type oracleAnswer struct {
 	exact  bool
 }
 
+type launchConfigResolver interface {
+	ResolveLaunchConfig(context.Context, []string, string) (*ssh.HostConfig, error)
+}
+
 func (a oracleAnswer) proven() bool {
 	return a.exact && a.config.HostName != "" && a.config.User != "" && a.config.Port > 0
 }
@@ -906,9 +955,7 @@ func (r *Resolver) askOracleConfig(ctx context.Context, dest Destination, identi
 		return oracleAnswer{config: &ssh.HostConfig{HostName: host}}, nil
 	}
 	resolve := r.configResolver.ResolveConfig
-	oracle, exactLaunch := r.configResolver.(interface {
-		ResolveLaunchConfig(context.Context, []string, string) (*ssh.HostConfig, error)
-	})
+	oracle, exactLaunch := r.configResolver.(launchConfigResolver)
 	forcePlain := r.open.forcePlain
 	exact := dest.User == "" && dest.Port == 0
 	if exactLaunch && (!exact || identity != "" || forcePlain) {

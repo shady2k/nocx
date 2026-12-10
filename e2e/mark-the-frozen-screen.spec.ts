@@ -49,7 +49,7 @@ const TITLE = '.nocx-tab-title'
 const INPUT = '.pane.active .nocx-editor-input'
 const GRID = '.pane.active .terminal-live-container'
 const RUNNING_BLOCK = '.pane.active .cmd-block.cmd-block-running'
-const FREEZE = '.pane.active .nocx-editor [role="status"]'
+const FREEZE = '.pane.active .nocx-summon-header [role="status"]'
 const FRAME = '.pane.active .nocx-freeze-frame'
 const FRAME_ROW = '.pane.active .nocx-freeze-frame__row'
 const OFFER = '.mark-affordance'
@@ -201,6 +201,16 @@ async function openApp(page: Page): Promise<void> {
  *  a synthetic Range would skip the very step this spec is about — the press
  *  whose default action starts the browser's selection. */
 async function dragAcrossRow(row: Locator): Promise<void> {
+  // THE LINE HAS TO BE ON SCREEN BEFORE IT CAN BE DRAGGED (nocx-qoins). The
+  // frozen screen is taller than the room above the panel, so the transcript
+  // scrolls it instead of clipping it, and after the summon its first rows sit
+  // above the transcript's top edge. The running block's header pins at that
+  // edge (measured: header 32px at the top of `.scrollback-area`, row 5 at y=49
+  // while the area begins at y=53), so a press on those rows is the header's,
+  // and no selection starts. A person scrolls to the line they mean before
+  // dragging it; this is that step, and where the whole screen fits the
+  // transcript has nothing to scroll and this moves nothing.
+  await row.evaluate((el) => el.scrollIntoView({ block: 'center' }))
   const box = await row.boundingBox()
   expect(box, 'the row to select has no box to drag across').not.toBeNull()
   const y = box!.y + box!.height / 2

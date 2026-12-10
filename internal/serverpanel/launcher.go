@@ -94,6 +94,36 @@ type Bridge interface {
 	ListUnits(ctx context.Context, format ListFormat) BridgeAnswer
 }
 
+// HostTools is a bridge whose host's TOOLING this process can answer for, and
+// the local bridge is the only one: the local machine is the machine this
+// process runs on, so its PATH is the host's PATH.
+//
+// A FAR HOST IS DELIBERATELY NOT ONE OF THEM. Nothing in nocx has ever learned
+// a remote host's operating system — the connect path does not ask and the
+// integration hello does not report it (internal/transport/ws_agent.go says so
+// where the assistant prompt needs the fact and must leave it out) — and a
+// guess here refuses a module on a host that has the program it needs. A bridge
+// that cannot answer does not implement this interface at all, and the applet
+// answers for its own host instead.
+type HostTools interface {
+	// HasTool reports whether the host resolves the named program.
+	HasTool(ctx context.Context, name string) bool
+}
+
+// moduleTool is the program a module runs on its host, declared BESIDE the
+// module's name rather than at the call site: `--module` and "which program"
+// are one closed set, so a new module cannot arrive with the two disagreeing.
+//
+// It is the program and nothing more. Whether a manager RESOLVES and whether it
+// is RUNNING are different questions, and the second one is the applet's: it
+// reads the command's exit status and says so on its own page.
+func moduleTool(module string) string {
+	if module == ModuleServices {
+		return "systemctl"
+	}
+	return ""
+}
+
 // Process is the child this package started. The seam exists so the launcher's
 // own rules — one line of stdout, the socket's mode, an exited child's cleanup —
 // can be asserted without a real davish on the machine.
@@ -260,6 +290,21 @@ func (l *Launcher) Bootstrap(ctx context.Context, req Request) (string, string, 
 	cancelBind()
 	if bridge == nil {
 		return "", ReasonHelperRequired, nil
+	}
+	// A MODULE WHOSE PROGRAM THIS HOST DOES NOT HAVE IS ANSWERED, NEVER FRAMED
+	// (ALX-3419). The applet's own page is the answer for a host it can reach,
+	// and on a local Mac it is not one: the page a person got was a dark frame
+	// with one barely readable line where `systemctl` is missing from the
+	// machine altogether. This process IS the local host, so the question is
+	// answered here, before a child is started that cannot work.
+	//
+	// The answer is the CONTRACT'S OWN reason: the surface already draws
+	// `tool missing` as a card naming the module and the host, so nothing new is
+	// invented for it.
+	if tools, ok := bridge.(HostTools); ok {
+		if tool := moduleTool(req.Module); tool != "" && !tools.HasTool(ctx, tool) {
+			return "", ReasonToolMissing, nil
+		}
 	}
 	f, url, err := l.start(ctx, frameID, req, executable, bridge)
 	if err != nil {

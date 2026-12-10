@@ -1,6 +1,6 @@
 # ADR-668rgf1b — The signed panel pair speaks one closed v4 contract
 
-- **Status:** proposed for review (2026-12-10)
+- **Status:** accepted (2026-12-10)
 - **Date:** 2026-12-10
 - **From:** `ALX-3497`, `ALX-3498`, `nocx-e6kmg.6`. Supersedes ADR-x3ky9s8b decision 4 and the two compatibility consequences (pair and signed manifest). Its one transport, one embed mode and host authority still apply. Extends its Services-specific dispatch to the typed operations below. ADR-727g63tr §4/C24 and AD-6/AD-7/AD-8 remain binding.
 

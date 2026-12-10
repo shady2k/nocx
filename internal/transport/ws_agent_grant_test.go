@@ -283,7 +283,24 @@ func TestAgentAsk_MissingGrantedItemTerminalizesWithReason(t *testing.T) {
 		t.Fatalf("ask: %+v", errObj)
 	}
 
-	readToolCallPhase(t, h.conn, "started", 15*time.Second)
+	started := readToolCallPhase(t, h.conn, "started", 15*time.Second)
+	settled := readToolCallPhase(t, h.conn, "settled", 15*time.Second)
+	var startFrame struct {
+		ActionEntryID string `json:"actionEntryId"`
+	}
+	var settleFrame struct {
+		ActionEntryID string          `json:"actionEntryId"`
+		Summary       toolSummaryWire `json:"summary"`
+	}
+	if err := json.Unmarshal(started, &startFrame); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(settled, &settleFrame); err != nil {
+		t.Fatal(err)
+	}
+	if startFrame.ActionEntryID == "" || startFrame.ActionEntryID != settleFrame.ActionEntryID || settleFrame.Summary.Outcome != "failure" {
+		t.Fatalf("failed step started=%s settled=%s", started, settled)
+	}
 	raw := readNotification(t, h.conn, "agent.runState", 15*time.Second)
 	var state struct {
 		State string `json:"state"`
@@ -294,6 +311,29 @@ func TestAgentAsk_MissingGrantedItemTerminalizesWithReason(t *testing.T) {
 	}
 	if state.State != "failed" {
 		t.Fatalf("runState = %#v, want failed after missing session item", state)
+	}
+	// A client that missed the live announcement recovers the action from
+	// ledger.get after terminalization, through the same socket.
+	restored := jsonrpcCall(t, h.conn, "ledger.get", map[string]any{"id": askResult.EntryID})
+	var detail struct {
+		Result struct {
+			Caused []struct {
+				EntryID string           `json:"entryId"`
+				Summary *toolSummaryWire `json:"summary"`
+			} `json:"caused"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(restored, &detail); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, row := range detail.Result.Caused {
+		if row.EntryID == startFrame.ActionEntryID && row.Summary != nil && row.Summary.Outcome == "failure" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("terminal ledger does not restore failed step: %s", restored)
 	}
 	if !strings.Contains(state.Error, "tools/call") {
 		t.Fatalf("runState error = %q, want safe bridge failure", state.Error)

@@ -339,4 +339,52 @@ test.describe('a refusal is an answer, and a turn can be stopped (nocx-uvac6.7)'
       'The next answer completed normally.',
     )
   })
+
+  test('the running turn’s header says how long it has been going and offers the Stop', async ({
+    page,
+  }) => {
+    // ALX-3359, the report from a live run: the header of a question being
+    // answered showed `◯ thinking` and nothing else while a running command in
+    // the same pane showed `Running · 1h 34m` and a `□` Stop. The one state a
+    // person is most anxious about was the one with neither a figure nor a way
+    // out. This watches the real block in a real browser: the figure ticks,
+    // and the Stop is on screen WITHOUT hovering it (the header's other icon
+    // buttons only come out on hover, which is why the press below is the
+    // header's own control and not `[data-block-actions]`).
+    test.setTimeout(120_000)
+    await openApp(page)
+    await backToTerminal(page)
+
+    const QUESTION = `How long has this turn been going, ${nonce}?`
+    const PARTIAL = 'This prose is here while the person decides whether to stop.'
+    fake.setScript({ chunks: [PARTIAL], holdAfter: 1 })
+    await askFromPrompt(page, QUESTION)
+
+    const answer = answerBlock(page, QUESTION)
+    await expect(answer).toHaveCount(1, { timeout: 15_000 })
+    const right = answer.locator(':scope > .cmd-header .cmd-header-right')
+    const stop = right.locator(':scope > [data-control="stop"]')
+    await expect(stop).toHaveCount(1, { timeout: 15_000 })
+    // VISIBLE, not merely present: the header's icon buttons are hover-revealed
+    // by default, and a Stop nobody can see is the defect itself. Playwright's
+    // own `toBeVisible` ignores `opacity: 0`, so the two declarations the rule
+    // makes are asserted as CSS rather than inferred from a bounding box.
+    await expect(stop).toHaveCSS('opacity', '1')
+    await expect(stop).toHaveCSS('position', 'static')
+
+    // The figure appears the moment elapsed crosses the floor, and it is the
+    // command timer's own formatter — a duration with a word, not a bare zero.
+    await expect(right.locator('.ui-meta[data-column="duration"]')).toHaveText(/\d/, {
+      timeout: 10_000,
+    })
+
+    await stop.click()
+    await answerState(page, QUESTION, 'stopped')
+    // Nothing still claims the turn is running: no Stop, no live figure beside
+    // it, and the header states the outcome in their place.
+    await expect(
+      answer.locator(':scope > .cmd-header .cmd-header-right > [data-control="stop"]'),
+    ).toHaveCount(0)
+    await expect(answer.locator(':scope > .cmd-header .cmd-header-waiting')).toHaveCount(0)
+  })
 })

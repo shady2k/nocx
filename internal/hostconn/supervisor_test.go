@@ -419,6 +419,7 @@ func TestAHealthyConnectionIsReusedWithoutADial(t *testing.T) {
 }
 
 func TestReconnectAfterAFailureStartsAFreshAttempt(t *testing.T) {
+	clock := hostconntest.New()
 	refuse := true
 	carrier := &memoryCarrier{dial: func(sink hostconn.EventSink) (hostconn.Link, error) {
 		if refuse {
@@ -429,11 +430,12 @@ func TestReconnectAfterAFailureStartsAFreshAttempt(t *testing.T) {
 		link := newMemoryLink()
 		return link, nil
 	}}
-	mgr, sup := manager(t, carrier)
+	mgr, sup := managerOn(t, carrier, clock)
 
 	if _, err := mgr.Acquire(context.Background(), plan()); err == nil {
 		t.Fatal("the refused dial answered no error")
 	}
+	clock.Advance(5 * time.Second)
 	refuse = false
 	lease, err := mgr.Acquire(context.Background(), plan())
 	if err != nil {

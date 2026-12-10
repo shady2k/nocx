@@ -141,7 +141,7 @@ jobs:
   # product suites (nocx-fptlv).
   # A skipped job reports as skipped, which no branch rule on main requires.
   changes:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       product: ${{ steps.classify.outputs.product }}
       # The tests this pull request adds or changes, for the jobs that own
@@ -203,7 +203,7 @@ jobs:
   # Supporting release-pipeline edits still owe their executable checks.
   # Always run, independent of changes.product and draft status.
   ci-pipeline:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -594,7 +594,9 @@ jobs:
   # ci-backend — the PORTABLE half of the Go suite on Linux, with and without a
   # Secret Service. Its OS-specific half is ci-linux, immediately below.
   #
-  # Runner decision: ubuntu-latest is the standard CI Linux image. The macOS
+  # Runner decision: ubuntu-24.04 is the pinned CI Linux image (ubuntu-latest
+  # moved to ubuntu-26.04 20261207.23.1 whose apt index lacks gnome-keyring,
+  # dbus-x11 and zsh, breaking ci-linux/ci-backend — nocx-r8j33). The macOS
   # ci-mac job tests the target OS; this job tests Linux behaviour, which
   # matters because go-keyring's back end is platform-specific and the
   # release pipeline ships a linux/amd64 AppImage.
@@ -612,7 +614,7 @@ jobs:
   ci-backend:
     needs: changes
     if: ${{ needs.changes.outputs.product == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # The evidence the quarantine gate reads: one .log and one .status per test
     # step, written by scripts/ci-run-logged.sh (see the header).
     #
@@ -871,7 +873,7 @@ jobs:
   ci-linux:
     needs: changes
     if: ${{ needs.changes.outputs.product == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # The evidence the quarantine gate reads: one .log and one .status per test
     # step, written by scripts/ci-run-logged.sh (see the header).
     #
@@ -1171,7 +1173,7 @@ jobs:
   ci-frontend:
     needs: changes
     if: ${{ needs.changes.outputs.product == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: frontend
@@ -1284,7 +1286,7 @@ jobs:
   # every day. Node and a full history are the whole toolchain: no npm install,
   # no container, seconds.
   ci-backlog:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1438,7 +1440,7 @@ jobs:
   ci-e2e:
     needs: changes
     if: ${{ needs.changes.outputs.product == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Changed-spec repeats are spread over all four chromium legs. Each uses the
     # ordinary run's measured JSON durations to budget up to three repeats in
     # 40 minutes, with visible reductions/skips; the suite shares this limit.

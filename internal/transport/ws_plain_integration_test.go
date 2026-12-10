@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
-	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
 )
@@ -18,7 +18,7 @@ import (
 // say so by NOT registering the session at all — See
 // registerOpenedIntegration's own comment.
 //
-// The defect this test was written for (nocx-…, nightly 202612100456): the
+// The defect this test was written for (nocx-sd82y, nightly 202612100456): the
 // session reached the remote branch because `cfg.Remote == nil` while
 // Kind() == KindRemote, integrationModeForAck(nil) answered `auto`, and the
 // open registered it `starting` with a 10 s startup bound. The renderer held
@@ -26,7 +26,7 @@ import (
 // expireIntegrationStartup degraded it to handshake-timeout. On macOS
 // (mac-mini, 2026-12-10 09:28) that was exactly ten seconds per open.
 func TestOpenPlainSSHNeverEntersTheIntegrationAxis(t *testing.T) {
-	logger := log.NewSlogAdapter(nil)
+	ctx, logger := logtest.New(t)
 	reg := newRegWithStub(logger)
 	helperID := session.ID("0123456789abcdef0123456789abcf0")
 	opener := &helperOpenTestOpener{reg: reg, id: helperID}
@@ -50,7 +50,6 @@ func TestOpenPlainSSHNeverEntersTheIntegrationAxis(t *testing.T) {
 			PlainReason: "identity-agent",
 		}, nil
 	})
-	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +98,7 @@ func TestOpenPlainSSHNeverEntersTheIntegrationAxis(t *testing.T) {
 // (the helper's hello, then the lifecycle lane) is going to answer for it. The
 // cutoff is Plain SSH's own fact, not "the opener said nothing".
 func TestOpenHostedSSHStillEntersTheIntegrationAxis(t *testing.T) {
-	logger := log.NewSlogAdapter(nil)
+	ctx, logger := logtest.New(t)
 	reg := newRegWithStub(logger)
 	helperID := session.ID("0123456789abcdef0123456789abcf1")
 	opener := &helperOpenTestOpener{reg: reg, id: helperID}
@@ -111,7 +110,6 @@ func TestOpenHostedSSHStillEntersTheIntegrationAxis(t *testing.T) {
 		}),
 		WithHelperSessionOpener(opener),
 	)
-	ctx := context.Background()
 	if err := ws.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

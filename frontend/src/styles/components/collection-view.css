@@ -3,6 +3,13 @@
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
+
+  /* The toolbar must not be able to leave the component. It has no background
+     of its own for the same reason it is clipped here: what a caller sees
+     behind it is the component's paint, not the next section's. Without this,
+     a tall sibling could collapse this box to 0px and the toolbar would
+     overflow it onto whatever follows (nocx-rnz2j). */
+  overflow: hidden;
 }
 
 .ui-collection-view > .ui-toolbar {
@@ -31,8 +38,21 @@
 
 .ui-collection-view__body {
   flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   padding: var(--space-2) 0;
+}
+
+/* Everything below the list, inside the one scroller: the Connections page's
+   remote footprint. The gutter and the divider belong to the component — a
+   surface that drew them would be a second owner of the same rhythm, and the
+   section's heading would drift from the toolbar's text axis the first time
+   either changed (AGENTS.md, UI kit rule 3). */
+.ui-collection-view__after {
+  margin-top: var(--space-6);
+  padding: var(--space-6) var(--space-6) var(--space-8);
+  border-top: 1px solid var(--color-divider);
+  max-width: 72rem;
 }
 
 /* The row's horizontal padding is the list's TEXT GUTTER, and it is the

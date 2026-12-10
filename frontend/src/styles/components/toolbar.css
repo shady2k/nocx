@@ -25,4 +25,14 @@
      where it was used — which is the defect this migration exists to end, in
      miniature. T13 (nocx-jdhy). */
   border-bottom: 1px solid var(--color-divider);
+
+  /* The opaque background is the COMPONENT's, and it is what keeps the bar
+     readable when the body scrolls under it. The connections surface used to
+     own this paint, so the same bar was transparent everywhere else; on a
+     contained page a transparent bar over a collapsed sibling is what put the
+     filter field and the buttons on top of the next section's heading
+     (nocx-rnz2j). `position` + `z-index` keep the bar above the body it heads. */
+  background: var(--color-canvas);
+  position: relative;
+  z-index: 1;
 }

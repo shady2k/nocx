@@ -1,4 +1,4 @@
-import { Show, type JSX } from 'solid-js'
+import { Show, children, type JSX } from 'solid-js'
 import { SearchField } from './search-field'
 import { Toolbar } from './toolbar'
 
@@ -11,12 +11,30 @@ export interface CollectionViewProps {
   hasItems: boolean
   empty: JSX.Element
   children: JSX.Element
+  /** What belongs BELOW the list but inside the same scroll region: the
+   *  Connections page's remote footprint. It travels in `.ui-collection-view__body`
+   *  rather than beside the component because a contained page hands its child
+   *  one bounded box (`.ui-page__contained { overflow: hidden }`): a sibling
+   *  with its own content height cannot be shrunk, so flexbox collapses the
+   *  collection view to 0px and the toolbar — which paints no background of its
+   *  own — falls out of the box onto whatever follows (nocx-rnz2j).
+   *
+   *  Rendered after the `hasItems`/`empty` switch and inside a `.ui-collection-view__after`
+   *  wrapper that owns the gutter and the divider, so a surface places the block
+   *  without painting its spacing (AGENTS.md, UI kit rule 3). */
+  after?: JSX.Element
   /** The toolbar's accessible name. */
   actionsLabel: string
 }
 
 /** Shared searchable manager surface used by Connections and Credentials. */
 export function CollectionView(props: CollectionViewProps) {
+  // Read ONCE, through the kit's own helper: a JSX element handed to a prop is
+  // a getter, and every access rebuilds the subtree it describes (see
+  // tabs.tsx). The slot is read twice below — once as a condition, once as the
+  // content — and without this the surface under it would mount twice.
+  const after = children(() => props.after)
+
   return (
     <div class="ui-collection-view">
       <Toolbar ariaLabel={props.actionsLabel}>
@@ -30,9 +48,18 @@ export function CollectionView(props: CollectionViewProps) {
         </div>
         <div class="ui-collection-view__actions">{props.actions}</div>
       </Toolbar>
-      <Show when={props.hasItems} fallback={props.empty}>
-        <div class="ui-collection-view__body">{props.children}</div>
-      </Show>
+      {/* ONE body for everything under the toolbar — the empty state
+          included, and the caller's `after` block last. A second region drawn
+          beside the body is what competed for a contained page's height and
+          collapsed the list (nocx-rnz2j). */}
+      <div class="ui-collection-view__body">
+        <Show when={props.hasItems} fallback={props.empty}>
+          {props.children}
+        </Show>
+        <Show when={after()}>
+          <div class="ui-collection-view__after">{after()}</div>
+        </Show>
+      </div>
     </div>
   )
 }

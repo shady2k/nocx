@@ -163,6 +163,7 @@ async function mountPanel(
 function showPanel(
   bootstrap: () => Promise<ServerpanelBootstrap>,
   install?: InstallFn,
+  moduleId = 'services',
 ): HTMLElement {
   const root = document.createElement('div')
   document.body.append(root)
@@ -171,7 +172,7 @@ function showPanel(
     'host.example',
     'machine',
     'ssh',
-    'services',
+    moduleId,
     0,
     () => {},
     bootstrap,
@@ -258,11 +259,37 @@ describe('server panel frame', () => {
     await vi.waitFor(() => expect(closeFrame).toHaveBeenCalledExactlyOnceWith(NONCE_URL))
   })
 
-  it('says the panel could not be opened when the bootstrap itself fails', async () => {
+  it('names the module and promises nothing it does not know when the bootstrap fails', async () => {
     const root = showPanel(() => Promise.reject(new Error('the helper went away')))
 
-    await vi.waitFor(() => expect(root.textContent).toContain('Could not open the panel'))
+    await vi.waitFor(() =>
+      expect(root.textContent).toContain('Could not open Services on this host'),
+    )
 
+    // NO INVENTED CAUSE, and no raw wire text. The old sentence said the
+    // helper was unavailable about a host whose helper was running — a module
+    // this build cannot serve answered a lie (nocx-e6kmg.9).
+    expect(root.textContent).not.toContain('helper is unavailable')
+    expect(root.textContent).not.toContain('the helper went away')
+    expect(root.textContent).not.toContain('INTERNAL')
+    expect(frameOf(root)).toBeNull()
+    expect(root.querySelector('[data-server-state="error"]')).not.toBeNull()
+  })
+
+  it('explains a missing tool for the module the catalogue actually names', async () => {
+    const root = showPanel(
+      () => Promise.resolve({ sandbox: SANDBOX, reason: 'tool missing' }),
+      undefined,
+      'docker',
+    )
+
+    await vi.waitFor(() => expect(root.textContent).toContain('Docker cannot read this host'))
+
+    // THE REASON IS THE WIRE'S, AND IT NAMES NO PROGRAM. «no service manager»
+    // was true while Services was the whole catalogue and is a false
+    // explanation under Docker or Nginx.
+    expect(root.textContent).toContain('missing a program Docker reads')
+    expect(root.textContent).not.toContain('service manager')
     expect(frameOf(root)).toBeNull()
   })
 })

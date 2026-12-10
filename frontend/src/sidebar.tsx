@@ -184,14 +184,24 @@ export interface SidebarRailArrangement {
    *  launcher's name and icon. Undefined for an id this build does not
    *  register (the arrangement is repaired upstream, so this is a guard,
    *  not the rule). */
-  readonly extra: (
-    id: string,
-  ) => { readonly title: () => string; readonly icon: RailIconName } | undefined
-  /** Activate a module launcher: open its tab for the current host. */
+  /** `moduleId` is the fork's module name the row opens — the id the panel
+   *  answers with — while `id` is the arrangement's key for the row
+   *  (`module:<id>`), because one list also holds the side panels and three
+   *  module ids are side-panel ids too. */
+  readonly extra: (id: string) =>
+    | {
+        readonly title: () => string
+        readonly icon: RailIconName
+        readonly moduleId: string
+      }
+    | undefined
+  /** Activate a module launcher by its RAIL id: open its tab for the current
+   *  host. */
   readonly onOpenModule: (id: string) => void
-  /** The module whose tab is in front, or null. A module launcher wears the
-   *  same selected state its side-panel neighbours do — a click that opened
-   *  the module must not leave the rail saying nothing is open. */
+  /** The RAIL id of the module whose tab is in front, or null. A module
+   *  launcher wears the same selected state its side-panel neighbours do — a
+   *  click that opened the module must not leave the rail saying nothing is
+   *  open. */
   readonly activeModuleId: () => string | null
   /** A right-click on the bar: on an element button (id) or on the empty
    *  zone (null). The gesture's coordinates and anchor travel so the menu
@@ -666,7 +676,10 @@ function SidebarSolid(props: SidebarSolidProps) {
         railIndicator: view !== undefined,
         data: view
           ? { 'data-view': id, 'data-rail-item': id }
-          : { 'data-server-module': id, 'data-rail-item': id },
+          : // The module's own name, not the arrangement's key: the DOM says
+            // which module this button opens (`data-server-module="docker"`),
+            // and the key it is stored under is the list's business.
+            { 'data-server-module': module?.moduleId ?? id, 'data-rail-item': id },
         get badge() {
           const count = status()?.count ?? 0
           return count > 0 ? { text: count > 99 ? '99+' : String(count) } : undefined

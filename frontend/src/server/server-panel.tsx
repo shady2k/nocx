@@ -496,13 +496,34 @@ export class ServerPanelContent extends SolidPaneContent {
               title: t('serverPanel.toolMissing', '{module} cannot read this host', {
                 module: title(),
               }),
+              // The reason is the WIRE's (`tool missing`) and it carries no
+              // program name, so this sentence names none either: the surface
+              // serves whatever the catalogue lists, and «no service manager»
+              // was true only while Services was the whole catalogue.
               description: t(
                 'serverPanel.toolMissingHint',
-                'This host has no service manager the panel can read, so there is nothing to show.',
+                'This host is missing a program {module} reads, so there is nothing to show.',
+                { module: title() },
               ),
             }
           default:
-            if (failed()) return { title: t('serverPanel.openFailed', 'Could not open the panel') }
+            if (failed()) {
+              // THE BOOTSTRAP ITSELF FAILED — no answer arrived, or the answer
+              // was a transport error. It is not a fact about the helper, and
+              // the old sentence claimed one: a module this build cannot serve
+              // answered «the helper is unavailable» about a host whose helper
+              // was running. The card names what happened and promises nothing
+              // it does not know.
+              return {
+                title: t('serverPanel.openFailed', 'Could not open {module} on this host', {
+                  module: title(),
+                }),
+                description: t(
+                  'serverPanel.openFailedHint',
+                  'The panel asked this host for the module and got no answer it could show. Nothing in your terminal changed, and no empty panel was drawn.',
+                ),
+              }
+            }
             return {
               title: t('helper.connection', 'The nocx helper is unavailable for this connection.'),
               description: t(

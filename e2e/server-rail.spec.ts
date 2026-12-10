@@ -50,6 +50,10 @@ import { readStand } from './stand'
 const serverBin = () => readStand().server
 
 const SERVICES = '[data-server-module="services"]'
+/** The arrangement's key for the Services row. The rail's top zone is one
+ *  list shared with the side panels — `files`, `ports` and `git` are both —
+ *  so a module is stored under `module:<id>` (serverModuleRailId). */
+const SERVICES_RAIL_ID = 'module:services'
 const RAIL_ITEM = (id: string): string => `[data-rail-item="${id}"]`
 const MENU = '.ui-context-menu'
 const DIALOG = 'dialog[open]'
@@ -185,9 +189,12 @@ test('the rail is one customisable list, edited in place, that survives a restar
     // The hide reaches the document on disk: the stored list keeps every
     // element and marks this one invisible.
     await expect
-      .poll(() => persistedRail(backend).items?.some((i) => i.id === 'services' && !i.visible), {
-        timeout: 15_000,
-      })
+      .poll(
+        () => persistedRail(backend).items?.some((i) => i.id === SERVICES_RAIL_ID && !i.visible),
+        {
+          timeout: 15_000,
+        },
+      )
       .toBe(true)
 
     // ── 4. A restart draws the same arrangement ──────────────────────────
@@ -209,19 +216,19 @@ test('the rail is one customisable list, edited in place, that survives a restar
     await page.locator(`${MENU} [data-item-id="customize"]`).click()
     const dialog = page.locator(DIALOG)
     await expect(dialog).toBeVisible()
-    await expect(dialog.locator('[data-rail-row="services"]')).toBeVisible()
+    await expect(dialog.locator(`[data-rail-row="${SERVICES_RAIL_ID}"]`)).toBeVisible()
 
     // Services was HIDDEN in step 3, so the dialog is also the way back: the
     // switch shows it again, and it is the last row, so one step up must land
     // it above its neighbour. The DOM order follows when the dialog closes.
-    const servicesRow = dialog.locator('[data-rail-row="services"]')
+    const servicesRow = dialog.locator(`[data-rail-row="${SERVICES_RAIL_ID}"]`)
     await servicesRow.locator('input[type="checkbox"], [role="switch"]').click()
-    await dialog.locator('[data-rail-up="services"]').click()
+    await dialog.locator(`[data-rail-up="${SERVICES_RAIL_ID}"]`).click()
     await dialog.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(dialog).not.toBeVisible()
     const order = await railOrder(page)
-    expect(order.indexOf('services')).toBeGreaterThan(-1)
-    expect(order.indexOf('services')).toBeLessThan(order.length - 1)
+    expect(order.indexOf(SERVICES_RAIL_ID)).toBeGreaterThan(-1)
+    expect(order.indexOf(SERVICES_RAIL_ID)).toBeLessThan(order.length - 1)
 
     // The order reaches the document too: the last VISIBLE element is no
     // longer Services — it moved up one step.
@@ -234,7 +241,7 @@ test('the rail is one customisable list, edited in place, that survives a restar
         },
         { timeout: 15_000 },
       )
-      .not.toBe('services')
+      .not.toBe(SERVICES_RAIL_ID)
 
     // The same dialog, fully hidden draft: the calm line, and no alarm.
     await page.locator('[role="toolbar"][aria-label="Activity bar"]').click({ button: 'right' })
@@ -260,8 +267,8 @@ test('the rail is one customisable list, edited in place, that survives a restar
     await appReadyForInput(page)
     await expect(page.locator(RAIL_ITEM('files'))).toBeVisible({ timeout: 30_000 })
     const orderAfterRestart = await railOrder(page)
-    expect(orderAfterRestart.indexOf('services')).toBeGreaterThan(-1)
-    expect(orderAfterRestart.indexOf('services')).toBeLessThan(orderAfterRestart.length - 1)
+    expect(orderAfterRestart.indexOf(SERVICES_RAIL_ID)).toBeGreaterThan(-1)
+    expect(orderAfterRestart.indexOf(SERVICES_RAIL_ID)).toBeLessThan(orderAfterRestart.length - 1)
 
     // ── 7. A LOCAL tab in front: Services opens for THIS machine ─────────
     // The rail is not SSH-only. A local terminal names its own session; the

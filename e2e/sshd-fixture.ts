@@ -113,6 +113,16 @@ export interface SshdFixture {
   lines(): readonly string[]
 }
 
+/**
+ * How long a fixture gets to end its own sessions before it is killed.
+ *
+ * The fixture's own bounds are two five-second waits (cmd/e2e-sshd/
+ * shutdown.go), so this is the outer guard that keeps a hung fixture from
+ * hanging a spec — not the wait a healthy shutdown takes, which ends on the
+ * process's exit event.
+ */
+const SHUTDOWN_GRACE_MS = 15_000
+
 export interface StartSshdOptions {
   /** HOME (and the XDG roots under it) for the shells this server spawns. */
   home: string
@@ -152,6 +162,20 @@ export function portsExecs(fixture: SshdFixture): string[] {
 /**
  * End a fixture, and remove what it made.
  *
+ * ASKED, NOT KILLED, AND WAITED FOR (nocx-y5jx1.1, ALX-3525). The fixture's
+ * shells and execs are sessions of their own, so the SIGKILL this used to send
+ * ended `e2e-sshd` and left them running under the account home; an
+ * interactive bash writes `~/.bash_history` as the closed pty hangs it up, and
+ * a caller that removed the home on the exit event got `ENOTEMPTY` from a
+ * removal racing a live writer (CI run 48604641713).
+ *
+ * So SIGTERM first: the fixture hangs up every session it started and exits
+ * only after each is reaped (cmd/e2e-sshd/shutdown.go), which makes this
+ * function's own return the fact a caller needs — nothing it started is still
+ * writing when the fixture's directories, or the account home beside them, are
+ * removed. A fixture that does not answer is killed after the grace, because a
+ * shutdown that waits forever is worse than a leftover directory.
+ *
  * THE PORT-TOOL DIRECTORY IS REMOVED HERE, not only by the server's own
  * `defer`. Specifications end this fixture with a signal — SIGKILL in most of
  * them — and a process killed by a signal runs no deferred function, so the
@@ -159,16 +183,18 @@ export function portsExecs(fixture: SshdFixture): string[] {
  * since the switch was added (nocx-oalo1.13.4 review, ALX-1865 item 7). The
  * server's defer still covers an orderly exit; this covers the teardown a spec
  * actually performs, and both are idempotent.
- *
- * The kill is awaited on the process's own `exit` event, so a caller that
- * removes the fixture's home afterwards is not racing a live helper.
  */
 export async function stopSshd(fixture: SshdFixture): Promise<void> {
   const { proc } = fixture
   if (proc.exitCode === null && proc.signalCode === null) {
-    const exited = new Promise<void>((resolve) => proc.once('exit', () => resolve()))
-    proc.kill('SIGKILL')
+    const exited = new Promise<void>((resolve) => {
+      if (proc.exitCode !== null || proc.signalCode !== null) resolve()
+      else proc.once('exit', () => resolve())
+    })
+    const hard = setTimeout(() => proc.kill('SIGKILL'), SHUTDOWN_GRACE_MS)
+    proc.kill('SIGTERM')
     await exited
+    clearTimeout(hard)
   }
   if (fixture.portsTools !== '') {
     rmSync(fixture.portsTools, { recursive: true, force: true })

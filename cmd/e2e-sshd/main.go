@@ -155,6 +155,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -462,6 +463,28 @@ func run() error {
 	for _, start := range startGates {
 		go start()
 	}
+
+	// A FIXTURE ASKED TO STOP STOPS ITS SHELLS TOO (nocx-y5jx1.1, ALX-3525).
+	//
+	// The shells and execs below run in sessions of their own, so the signal
+	// that ends this process does not reach them: left alone they outlive it,
+	// and an interactive one writes `~/.bash_history` as the closed pty hangs
+	// it up — into the account home a spec removes the moment this process's
+	// exit event fires. shutdown.go states the whole defect; this installs the
+	// half that needs the listener, because the fixture must stop serving and
+	// answer the caller with an exit only after its children are gone.
+	//
+	// SIGINT as well as SIGTERM: a run interrupted by hand is the same race,
+	// one keystroke closer to the person watching it.
+	stopping := make(chan os.Signal, 1)
+	signal.Notify(stopping, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		<-stopping
+		signal.Stop(stopping)
+		ended := endSessions()
+		printLine("SESSIONSENDED=" + strconv.Itoa(len(ended)))
+		_ = ln.Close()
+	}()
 
 	acceptor(ln, f, perConnection(ring, func(conn net.Conn) connConfig {
 		// CONN= is per connection: printed when the client's first userauth
@@ -1507,10 +1530,12 @@ func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 	st.mu.Lock()
 	st.master, st.process = master, cmd.Process
 	st.mu.Unlock()
+	session := trackSession(cmd.Process)
 
 	go func() {
 		_, _ = io.Copy(ch, master)
 		_ = cmd.Wait()
+		session.exited()
 		printLine("PTY_EXIT")
 		// A real ssh client terminates only on an explicit exit-status
 		// followed by channel EOF (the journey's `exit` must end the remote
@@ -1655,9 +1680,11 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 		_, _ = io.Copy(inW, ch)
 		_ = inW.Close()
 	}()
+	session := trackSession(cmd.Process)
 
 	go func() {
 		_ = cmd.Wait()
+		session.exited()
 		code := 0
 		if cmd.ProcessState != nil {
 			code = cmd.ProcessState.ExitCode()

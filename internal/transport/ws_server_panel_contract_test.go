@@ -236,15 +236,17 @@ func TestServerpanelClose_OverTheWireConformsToContract(t *testing.T) {
 //
 // Its default answer is a valid frame so callers can observe its lifetime.
 type recordingPanelSource struct {
-	mu     sync.Mutex
-	ctx    context.Context
-	closed chan string
-	reason string
+	mu      sync.Mutex
+	ctx     context.Context
+	request serverpanel.Request
+	closed  chan string
+	reason  string
 }
 
-func (s *recordingPanelSource) Bootstrap(ctx context.Context, _ serverpanel.Request) (string, string, error) {
+func (s *recordingPanelSource) Bootstrap(ctx context.Context, req serverpanel.Request) (string, string, error) {
 	s.mu.Lock()
 	s.ctx = ctx
+	s.request = req
 	s.mu.Unlock()
 	if s.reason != "" {
 		return "", s.reason, nil
@@ -256,6 +258,58 @@ func (s *recordingPanelSource) frameContext() context.Context {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.ctx
+}
+
+func (s *recordingPanelSource) lastRequest() serverpanel.Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.request
+}
+
+// The scheme the window applied rides the bootstrap, and it is the SCHEME: the
+// renderer owns the catalogue that decides which of its themes is light, and the
+// launcher is handed the answer rather than a second copy of the catalogue
+// (ALX-3496).
+func TestServerpanelBootstrapCarriesTheWindowsScheme(t *testing.T) {
+	source := &recordingPanelSource{}
+	_, logger := logtest.New(t)
+	ws := NewWSServer(logger, newRegWithStub(logger), WithServerPanelSource(source))
+	ctx := t.Context()
+	if err := ws.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.Stop(ctx) })
+
+	conn := connectWS(t, ws)
+	const pane = "0190d3a0-1c2b-7def-8abc-0123456789ab"
+	sessionID := openPortsPane(t, conn, pane)
+	reply := snippetCall(t, conn, "serverpanel.bootstrap", map[string]any{
+		"sessionId": sessionID, "module": "services", "theme": "light",
+	}, 2)
+	if reply.Error != nil {
+		t.Fatalf("serverpanel.bootstrap: %+v", reply.Error)
+	}
+	if got := source.lastRequest().Theme; got != serverpanel.ThemeLight {
+		t.Fatalf("the frame was started for the scheme %q, want %q", got, serverpanel.ThemeLight)
+	}
+}
+
+// A theme ID is not a scheme, and the two vocabularies are close enough that a
+// renderer could send the wrong one without noticing: the wire refuses the third
+// value instead of starting a frame that would paint in the default anyway.
+func TestServerpanelBootstrapRefusesASchemeThePanelCannotPaint(t *testing.T) {
+	ws, stop := newServerPanelWSServer(t)
+	defer stop()
+
+	resp := snippetCall(t, connectWS(t, ws), "serverpanel.bootstrap", map[string]any{
+		"sessionId": "session-1", "module": "services", "theme": "solarized-light",
+	}, 1)
+	if resp.Error == nil {
+		t.Fatalf("a theme id was accepted as a scheme: %s", resp.Result)
+	}
+	if resp.Error.Code != -32602 {
+		t.Fatalf("a theme id answered %d, want -32602", resp.Error.Code)
+	}
 }
 
 func newServerPanelWSServer(t *testing.T) (*WSServer, func()) {

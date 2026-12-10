@@ -342,9 +342,17 @@ import "context"
 // are the contract's, so the number moves with them; a window speaks to a
 // coordinator that answers what this schema says (ADR-0104).
 //
-// Version 90 updates the server panel's bootstrap contract to require the
+// Version 90 (ALX-3496) adds `theme` to serverpanel.bootstrap: the colour scheme
+// the window has applied, so the panel's document starts in nocx's scheme
+// instead of its own default. Optional, and its absence is a real answer — a
+// window that sends nothing gets the document's default, which is what every
+// frame did before the field existed — but a window that sends it and a
+// coordinator that drops it are two programs describing different pictures, so
+// the boundary moves.
+//
+// Version 91 updates the server panel's bootstrap contract to require the
 // authenticated v4 child handshake (ADR-668rgf1b).
-const ProtocolVersion = 90
+const ProtocolVersion = 91
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

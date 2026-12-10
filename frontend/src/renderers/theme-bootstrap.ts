@@ -31,8 +31,40 @@ import { resolveValidatedITheme, setCurrentTheme, DEFAULT_TERMINAL_THEME } from 
 
 export const DEFAULT_THEME_ID = 'graphite'
 
+/** The two schemes the panel's document knows how to paint. */
+export type ColorScheme = 'dark' | 'light'
+
 /** Versioned localStorage key for the bootstrap cache. Cache format v1. */
 export const STORAGE_KEY = 'nocx:bootstrap:theme:v1'
+
+/**
+ * The colour scheme a theme paints in, as the one place outside a CSS file that
+ * answers it. The panel's document has two (`dark` and `light`); nocx's
+ * catalogue has thirteen themes, and which one is which is a property of the
+ * theme rather than a second copy of the catalogue.
+ *
+ * A theme's row is required, not optional, and `theme-catalogue.test.ts` holds
+ * the key set to the files on disk: a theme added without a row fails that test
+ * instead of silently painting the panel dark under a light shell.
+ */
+export const THEME_SCHEMES = {
+  graphite: 'dark',
+  'tokyo-night': 'dark',
+  light: 'light',
+  'ayu-dark': 'dark',
+  'catppuccin-latte': 'light',
+  'catppuccin-mocha': 'dark',
+  dracula: 'dark',
+  'gruvbox-dark': 'dark',
+  nord: 'dark',
+  'one-dark': 'dark',
+  'rose-pine': 'dark',
+  'solarized-dark': 'dark',
+  'solarized-light': 'light',
+} as const satisfies Record<string, ColorScheme>
+
+/** A theme id from the catalogue above. */
+type ThemeId = keyof typeof THEME_SCHEMES
 
 /**
  * Every theme id the frontend will apply. An id outside this set is rewritten to
@@ -40,26 +72,15 @@ export const STORAGE_KEY = 'nocx:bootstrap:theme:v1'
  * stylesheet is not a visible failure — the tokens simply keep the default
  * theme's values and the app looks correct while the setting says otherwise.
  *
+ * DERIVED from `THEME_SCHEMES`, so there is one list rather than two that agree
+ * until a theme is added to one of them.
+ *
  * Exported so theme-catalogue.test.ts can assert it against the files actually
  * on disk. It is the second of the three places a new theme has to be
  * registered; the other two are the `@import` in style.css and the `ui.theme`
  * options in internal/settings/settings.go.
  */
-export const KNOWN_THEME_IDS: ReadonlySet<string> = new Set([
-  'graphite',
-  'tokyo-night',
-  'light',
-  'ayu-dark',
-  'catppuccin-latte',
-  'catppuccin-mocha',
-  'dracula',
-  'gruvbox-dark',
-  'nord',
-  'one-dark',
-  'rose-pine',
-  'solarized-dark',
-  'solarized-light',
-])
+export const KNOWN_THEME_IDS: ReadonlySet<string> = new Set(Object.keys(THEME_SCHEMES))
 
 // ── Bootstrap ───────────────────────────────────────────────────────────
 
@@ -81,6 +102,8 @@ export function bootstrapTheme(): string {
   // and we fall back to the built-in DEFAULT_TERMINAL_THEME.
   const resolved = resolveValidatedITheme()
   setCurrentTheme(resolved ?? DEFAULT_TERMINAL_THEME)
+
+  applyColorScheme(themeId)
 
   return themeId
 }
@@ -146,4 +169,57 @@ export function reconcileThemeFromGo(
   setCurrentTheme(resolved ?? DEFAULT_TERMINAL_THEME)
 
   cacheThemeId(normalizedId)
+  applyColorScheme(normalizedId)
+}
+
+// ── The colour scheme, and who is told about it ──────────────────────────
+//
+// A theme is a palette; a SCHEME is whether that palette is light or dark, and
+// it is the only thing a surface outside this document can act on: the server
+// panel's own document knows `dark` and `light` and nothing about Graphite
+// (ALX-3496). So the scheme is derived here, from the id this module has just
+// applied, and every writer of `data-theme` goes through it — one derivation,
+// not one per consumer.
+
+let _colorScheme: ColorScheme = THEME_SCHEMES[DEFAULT_THEME_ID]
+const _schemeSubscribers = new Set<(scheme: ColorScheme) => void>()
+
+/** The scheme of the theme this document has applied. */
+export function currentColorScheme(): ColorScheme {
+  return _colorScheme
+}
+
+/**
+ * Subscribe to scheme changes. The callback fires only when the derived scheme
+ * actually changes, so a switch between two dark themes notifies nobody: the
+ * frame has nothing to repaint.
+ */
+export function subscribeColorScheme(fn: (scheme: ColorScheme) => void): () => void {
+  _schemeSubscribers.add(fn)
+  return () => {
+    _schemeSubscribers.delete(fn)
+  }
+}
+
+/** The scheme of any theme id, including one this build does not know — which
+ *  is the default theme's, because that is what the unknown id was rewritten
+ *  to before anything was applied. */
+export function colorSchemeOf(themeId: string | null | undefined): ColorScheme {
+  if (themeId !== null && themeId !== undefined && themeId in THEME_SCHEMES) {
+    return THEME_SCHEMES[themeId as ThemeId]
+  }
+  return THEME_SCHEMES[DEFAULT_THEME_ID]
+}
+
+function applyColorScheme(themeId: string): void {
+  const next = colorSchemeOf(themeId)
+  if (next === _colorScheme) return
+  _colorScheme = next
+  for (const fn of _schemeSubscribers) fn(next)
+}
+
+/** Reset module state — for tests only. */
+export function _resetColorSchemeState(): void {
+  _schemeSubscribers.clear()
+  _colorScheme = THEME_SCHEMES[DEFAULT_THEME_ID]
 }

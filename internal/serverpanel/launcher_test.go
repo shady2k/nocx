@@ -213,6 +213,56 @@ func TestTheLauncherStartsOneChildPerFrame(t *testing.T) {
 	}
 }
 
+// The scheme is a launch parameter, and the launch input is the environment for
+// a measured reason: davish's flag parser refuses a flag it does not know, so a
+// child built before the theme existed would print its usage and exit. An
+// environment variable it never reads is nothing at all, which is what keeps an
+// older component framing exactly as it did before (ALX-3496).
+func TestTheAppliedSchemeIsTheChildsLaunchParameter(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	src := launcher(t, sp, &fakeBridge{})
+
+	_, reason, err := src.Bootstrap(context.Background(), serverpanel.Request{
+		SessionID:    "session-1",
+		Module:       "services",
+		Host:         "prod-eu-1",
+		ConnectionID: "conn-1",
+		Owner:        7,
+		Theme:        serverpanel.ThemeLight,
+	})
+	if err != nil || reason != "" {
+		t.Fatalf("bootstrap answered (%q, %v), want a frame", reason, err)
+	}
+
+	var got []string
+	for _, e := range sp.envs[0] {
+		if strings.HasPrefix(e, "DAVISH_PANEL_THEME=") {
+			got = append(got, e)
+		}
+	}
+	if len(got) != 1 || got[0] != "DAVISH_PANEL_THEME=light" {
+		t.Fatalf("the child's theme = %v, want exactly DAVISH_PANEL_THEME=light", got)
+	}
+}
+
+// A window that names no scheme is not a window asking for the default one: the
+// variable is absent, so an older renderer's frames behave as they always did.
+func TestAFrameWithNoSchemeNamedSendsNoTheme(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	src := launcher(t, sp, &fakeBridge{})
+
+	if _, _, err := bootstrap(t, src, "session-1", "services", "conn-1"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	for _, e := range sp.envs[0] {
+		if strings.HasPrefix(e, "DAVISH_PANEL_THEME=") {
+			t.Fatalf("a frame that named no scheme was started with %q", e)
+		}
+	}
+}
+
 func TestTheFramesDirectoryAndSocketArePrivate(t *testing.T) {
 	t.Parallel()
 	sp := &spawner{}

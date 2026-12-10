@@ -148,6 +148,48 @@ const ModuleServices = "services"
 // SupportedModule reports whether the launcher has a module by that name.
 func SupportedModule(name string) bool { return name == ModuleServices }
 
+// Theme is the colour scheme the frame's document paints in.
+//
+// IT IS THE SCHEME, NOT A THEME ID. nocx's catalogue is its own — thirteen
+// themes, one CSS file each — while the panel's document knows two, because
+// davish's tokens.css declares `dark` and `light` and nothing else. Whoever owns
+// the catalogue decides which of its entries is which, and this package carries
+// the answer rather than a second copy of the catalogue.
+type Theme string
+
+const (
+	// ThemeDark is the scheme every non-light nocx theme resolves to.
+	ThemeDark Theme = "dark"
+	// ThemeLight is the scheme the light nocx themes resolve to.
+	ThemeLight Theme = "light"
+)
+
+// ParseTheme reads the wire's spelling of a scheme. ok is false for anything
+// else, the empty string included: "no scheme named" is not a scheme, and a
+// caller that meant the default says so with a value rather than with silence.
+func ParseTheme(raw string) (Theme, bool) {
+	switch Theme(raw) {
+	case ThemeDark:
+		return ThemeDark, true
+	case ThemeLight:
+		return ThemeLight, true
+	default:
+		return "", false
+	}
+}
+
+// themeEnv carries the scheme to the child.
+//
+// AN ENVIRONMENT VARIABLE RATHER THAN A FLAG. davish parses `panel`'s flags
+// strictly — `flag.Parse` answers an unknown one with an error, the command
+// prints its usage and exits — so a fourth argument would be a child that dies
+// at startup on every panel built before the theme existed. An environment
+// variable such a child never reads is nothing at all, which is exactly the
+// behaviour an older component must keep: it paints in its own default scheme
+// and everything else works. The variable is spelled here, beside the socket and
+// the token, because the child's whole launch input is the launcher's to name.
+const themeEnv = "DAVISH_PANEL_THEME"
+
 // Request is one frame's identity. Everything here is decided by the window
 // that asked (internal/transport) and nothing is a command: the session and
 // module name the frame, the host is the label davish draws, and the connection
@@ -163,6 +205,12 @@ type Request struct {
 	Host string
 	// ConnectionID is the session's helper connection.
 	ConnectionID string
+	// Theme is the scheme the window has applied, forwarded to the child as its
+	// launch parameter. Empty means the caller named no scheme — an older
+	// window, or a renderer that has not bootstrapped a theme yet — and then
+	// nothing is put in the child's environment and the panel keeps the
+	// document's own default.
+	Theme Theme
 	// Owner is the window this frame belongs to, so closing that window ends
 	// its children rather than leaving them for the life of the process.
 	Owner uint64
@@ -452,6 +500,9 @@ func (l *Launcher) start(ctx context.Context, frameID string, req Request, execu
 	env := []string{
 		"DAVISH_PANEL_SOCKET=" + socketPath,
 		"DAVISH_PANEL_TOKEN=" + token,
+	}
+	if req.Theme != "" {
+		env = append(env, themeEnv+"="+string(req.Theme))
 	}
 	proc, err := l.spawn(frameCtx, argv, env)
 	if err != nil {

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/helper/systemd.journal.params.schema.json",
+  "title": "HelperSystemdJournalParams",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["unit"],
+  "properties": {
+    "unit": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9:_.@\\\\-]*\\.service$",
+      "maxLength": 256
+    }
+  }
+}

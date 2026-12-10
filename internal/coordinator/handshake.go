@@ -341,7 +341,10 @@ import "context"
 // contract lying about the field it defines. The bytes this fingerprint reads
 // are the contract's, so the number moves with them; a window speaks to a
 // coordinator that answers what this schema says (ADR-0104).
-const ProtocolVersion = 89
+//
+// Version 90 updates the server panel's bootstrap contract to require the
+// authenticated v4 child handshake (ADR-668rgf1b).
+const ProtocolVersion = 90
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

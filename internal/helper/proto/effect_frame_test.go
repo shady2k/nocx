@@ -162,8 +162,8 @@ func TestCommandSnapshotEffectFrameRoundTripsItsTypedPayload(t *testing.T) {
 // number. A version 42 client would leave a withdrawn reverse handler running;
 // a 46 helper does not serve the named systemd operation.
 func TestHelperProtocolVersionBumpedForTheFrameSet(t *testing.T) {
-	if Version != "47" {
-		t.Fatalf("helper protocol version = %q, want 47", Version)
+	if Version != "48" {
+		t.Fatalf("helper protocol version = %q, want 48", Version)
 	}
 }
 

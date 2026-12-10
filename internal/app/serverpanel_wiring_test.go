@@ -82,8 +82,13 @@ func TestPanelKeepsItsBootstrapHelper(t *testing.T) {
 					if old == nil {
 						t.Fatal("could not bootstrap with helper A")
 					}
+					select {
+					case <-old.Done():
+						t.Fatal("helper A already retired")
+					default:
+					}
 					if test.listBeforeReplacement {
-						if answer := old.ListUnits(ctx, serverpanel.FormatJSON); answer.Stdout != "A" || answer.Failure != "" {
+						if answer := old.Exec(ctx, serverpanel.ExecRequest{Operation: proto.OpSystemdListUnits, Params: proto.SystemdListUnitsParams{Format: "json"}}); string(answer.Stdout) != "A" || answer.Failure != "" {
 							t.Fatalf("first listing = %+v, want A", answer)
 						}
 					}
@@ -95,7 +100,12 @@ func TestPanelKeepsItsBootstrapHelper(t *testing.T) {
 						serving = ctx
 					}
 					current = b
-					if answer := old.ListUnits(ctx, serverpanel.FormatJSON); answer.Failure != serverpanel.FailureDisconnected {
+					select {
+					case <-old.Done():
+					default:
+						t.Fatal("retiring helper A did not revoke the old frame")
+					}
+					if answer := old.Exec(ctx, serverpanel.ExecRequest{Operation: proto.OpSystemdListUnits, Params: proto.SystemdListUnitsParams{Format: "json"}}); answer.Failure != serverpanel.FailureDisconnected {
 						t.Fatalf("old frame answered %+v after replacement", answer)
 					}
 					if b.calls != 0 {
@@ -105,7 +115,12 @@ func TestPanelKeepsItsBootstrapHelper(t *testing.T) {
 					if fresh == nil {
 						t.Fatal("could not bootstrap with helper B")
 					}
-					if answer := fresh.ListUnits(ctx, serverpanel.FormatJSON); answer.Stdout != "B" || answer.Failure != "" {
+					select {
+					case <-fresh.Done():
+						t.Fatal("retiring helper A also revoked helper B")
+					default:
+					}
+					if answer := fresh.Exec(ctx, serverpanel.ExecRequest{Operation: proto.OpSystemdListUnits, Params: proto.SystemdListUnitsParams{Format: "json"}}); string(answer.Stdout) != "B" || answer.Failure != "" {
 						t.Fatalf("new frame answered %+v, want B", answer)
 					}
 				})

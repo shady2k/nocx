@@ -17,14 +17,15 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/log"
 )
 
 // The wire's own spellings, from davish's docs/panel-bridge.schema.json.
 const (
 	bridgeOpHello        = "hello"
-	bridgeOpList         = "systemd.list-units"
-	bridgeVersion        = "davish-panel-v3"
+	bridgeOpExec         = "exec"
+	bridgeVersion        = "davish-panel-v4"
 	bridgeHandshakeBound = 10 * time.Second
 )
 
@@ -37,24 +38,29 @@ type helloRequest struct {
 }
 
 type helloReply struct {
-	Op      string `json:"op"`
-	Version string `json:"version"`
+	Op       string `json:"op"`
+	Version  string `json:"version"`
+	HostKind string `json:"hostKind"`
 }
 
-type listRequest struct {
-	Op     string     `json:"op"`
-	Format ListFormat `json:"format"`
+type execFrame struct {
+	Op     string          `json:"op"`
+	ID     uint32          `json:"id"`
+	Action string          `json:"action"`
+	Args   json.RawMessage `json:"args"`
 }
 
-type listResult struct {
+type execResult struct {
 	Op     string `json:"op"`
+	ID     uint32 `json:"id"`
 	Exit   int    `json:"exit"`
-	Stdout string `json:"stdout"`
-	Stderr string `json:"stderr"`
+	Stdout []byte `json:"stdout"`
+	Stderr []byte `json:"stderr"`
 }
 
-type listError struct {
+type execError struct {
 	Op    string  `json:"op"`
+	ID    uint32  `json:"id"`
 	Error Failure `json:"error"`
 }
 
@@ -86,19 +92,19 @@ func (l *Launcher) serveBridge(ctx context.Context, f *frame, ready chan<- error
 		return
 	}
 
-	requests := make(chan listRequest, 1)
+	requests := make(chan execFrame, 16)
 	go readRequests(ctx, cancel, scan, requests)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case req := <-requests:
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || bridgeRetired(f.bridge) {
 				return
 			}
-			answer := runBridgeCommand(ctx, f.bridge, req.Format)
+			answer := runBridgeCommand(ctx, f.bridge, f.module, req)
 			_ = conn.SetWriteDeadline(time.Now().Add(bridgeHandshakeBound))
-			if err := writeFrame(writer, replyFor(answer)); err != nil {
+			if err := writeFrame(writer, replyFor(req.ID, answer)); err != nil {
 				return
 			}
 		}
@@ -124,18 +130,17 @@ func authenticateBridge(conn net.Conn, scan *bufio.Scanner, writer *bufio.Writer
 	if version != bridgeVersion {
 		return errBridgeVersion
 	}
-	if err := writeFrame(writer, helloReply{Op: bridgeOpHello, Version: bridgeVersion}); err != nil {
+	if err := writeFrame(writer, helloReply{Op: bridgeOpHello, Version: bridgeVersion, HostKind: f.bridge.HostKind()}); err != nil {
 		return err
 	}
 	return conn.SetDeadline(time.Time{})
 }
 
-func readRequests(ctx context.Context, cancel context.CancelFunc, scan *bufio.Scanner, requests chan<- listRequest) {
+func readRequests(ctx context.Context, cancel context.CancelFunc, scan *bufio.Scanner, requests chan<- execFrame) {
 	defer cancel()
 	for scan.Scan() {
-		var req listRequest
-		if !decodeFrame(scan.Bytes(), &req, "op", "format") || req.Op != bridgeOpList ||
-			(req.Format != FormatJSON && req.Format != FormatPlain) {
+		var req execFrame
+		if !decodeFrame(scan.Bytes(), &req, "op", "id", "action", "args") || req.Op != bridgeOpExec || req.ID == 0 {
 			return
 		}
 		select {
@@ -148,33 +153,68 @@ func readRequests(ctx context.Context, cancel context.CancelFunc, scan *bufio.Sc
 	}
 }
 
-func runBridgeCommand(ctx context.Context, bridge Bridge, format ListFormat) BridgeAnswer {
-	timeout := bridgeJSONTimeout
-	if format == FormatPlain {
-		timeout = bridgePlainTimeout
+func decodeExec(req execFrame) (ExecRequest, time.Duration, Failure) {
+	switch req.Action {
+	case "systemd.list-units":
+		var p proto.SystemdListUnitsParams
+		if !decodeFrame(req.Args, &p, "format") {
+			break
+		}
+		switch p.Format {
+		case "json":
+			return ExecRequest{proto.OpSystemdListUnits, p}, bridgeJSONTimeout, ""
+		case "plain":
+			return ExecRequest{proto.OpSystemdListUnits, p}, bridgePlainTimeout, ""
+		}
+	case "systemd.status", "systemd.journal":
+		var p proto.SystemdUnitParams
+		if !decodeFrame(req.Args, &p, "unit") || !proto.ValidSystemdUnit(p.Unit) {
+			break
+		}
+		op := proto.OpSystemdStatus
+		if req.Action == "systemd.journal" {
+			op = proto.OpSystemdJournal
+		}
+		return ExecRequest{op, p}, bridgeJSONTimeout, ""
+	case "systemd.uptime":
+		var p struct{}
+		if decodeFrame(req.Args, &p) {
+			return ExecRequest{proto.OpSystemdUptime, p}, bridgeJSONTimeout, ""
+		}
+	case "systemd.act", "systemd.remove":
+		// Mutations require the shared approval pipeline.
+		return ExecRequest{}, 0, FailureDenied
+	}
+	return ExecRequest{}, 0, FailureUnsupported
+}
+
+func runBridgeCommand(ctx context.Context, bridge Bridge, module string, frame execFrame) BridgeAnswer {
+	if module != ModuleServices {
+		return BridgeAnswer{Failure: FailureUnsupported}
+	}
+	req, timeout, failure := decodeExec(frame)
+	if failure != "" {
+		return BridgeAnswer{Failure: failure}
 	}
 	opCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	answer := bridge.ListUnits(opCtx, format)
-	switch opCtx.Err() {
-	case context.Canceled:
+	answer := bridge.Exec(opCtx, req)
+	if opCtx.Err() != nil {
 		return BridgeAnswer{Failure: FailureCancelled}
-	case context.DeadlineExceeded:
-		return BridgeAnswer{Failure: FailureDeadline}
 	}
 	return answer
 }
 
-func replyFor(answer BridgeAnswer) any {
+func replyFor(id uint32, answer BridgeAnswer) any {
 	switch answer.Failure {
-	case FailureCancelled, FailureDeadline, FailureDisconnected, FailureDenied, FailureUnsupported, FailureTruncated, FailureFailed:
-		return listError{Op: bridgeOpList, Error: answer.Failure}
+	case FailureCancelled, FailureDisconnected, FailureDenied, FailureUnsupported, FailureTruncated, FailureFailed, FailureUtilityUnavailable:
+		return execError{Op: bridgeOpExec, ID: id, Error: answer.Failure}
 	case "":
 		if answer.Exit >= 0 && answer.Exit <= 255 {
-			return listResult{Op: bridgeOpList, Exit: answer.Exit, Stdout: answer.Stdout, Stderr: answer.Stderr}
+			return execResult{Op: bridgeOpExec, ID: id, Exit: answer.Exit, Stdout: append([]byte{}, answer.Stdout...), Stderr: append([]byte{}, answer.Stderr...)}
 		}
 	}
-	return listError{Op: bridgeOpList, Error: FailureFailed}
+	return execError{Op: bridgeOpExec, ID: id, Error: FailureFailed}
 }
 
 // consumeToken verifies AND spends the token. One handshake per frame: a second
@@ -266,7 +306,11 @@ func writeFrame(writer *bufio.Writer, frame any) error {
 		return err
 	}
 	if len(payload) >= bridgeFrameCap {
-		payload, err = json.Marshal(listError{Op: bridgeOpList, Error: FailureTruncated})
+		result, ok := frame.(execResult)
+		if !ok {
+			return errors.New("serverpanel: frame exceeds the socket limit")
+		}
+		payload, err = json.Marshal(execError{Op: bridgeOpExec, ID: result.ID, Error: FailureTruncated})
 		if err != nil {
 			return err
 		}

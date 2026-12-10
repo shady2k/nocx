@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "davish-panel-v3 frame",
+  "title": "davish-panel-v4 frame",
+  "description": "One UTF-8 JSON object per newline. Request IDs are nonzero and unique for the connection. Replies echo the operation and request ID. Host, module and elevation authority belong to the launcher connection. Process output uses standard padded base64. Each stream uses its opening request ID for data, cancellation and exactly one terminal reply. A chunk contains at most 32768 decoded bytes. Plain stream.end denotes EOF. Cancellation ends with stream.end, with cancelled when the operation was still running.",
   "oneOf": [
     {
       "$ref": "#/$defs/helloRequest"
@@ -9,16 +10,59 @@
       "$ref": "#/$defs/helloResponse"
     },
     {
-      "$ref": "#/$defs/listUnitsRequest"
+      "$ref": "#/$defs/listUnits"
     },
     {
-      "$ref": "#/$defs/listUnitsResult"
+      "$ref": "#/$defs/unitStatus"
     },
     {
-      "$ref": "#/$defs/listUnitsError"
+      "$ref": "#/$defs/uptime"
+    },
+    {
+      "$ref": "#/$defs/unitJournal"
+    },
+    {
+      "$ref": "#/$defs/actOnUnit"
+    },
+    {
+      "$ref": "#/$defs/removeUnit"
+    },
+    {
+      "$ref": "#/$defs/execResult"
+    },
+    {
+      "$ref": "#/$defs/operationError"
+    },
+    {
+      "$ref": "#/$defs/streamOpenLogs"
+    },
+    {
+      "$ref": "#/$defs/streamCancel"
+    },
+    {
+      "$ref": "#/$defs/streamData"
+    },
+    {
+      "$ref": "#/$defs/streamEnd"
+    },
+    {
+      "$ref": "#/$defs/streamError"
+    },
+    {
+      "$ref": "#/$defs/streamOpenMonitor"
     }
   ],
   "$defs": {
+    "requestID": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "serviceUnit": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9:_.@\\\\-]*\\.service$",
+      "maxLength": 256
+    },
     "helloRequest": {
       "type": "object",
       "additionalProperties": false,
@@ -28,7 +72,7 @@
           "const": "hello"
         },
         "version": {
-          "const": "davish-panel-v3"
+          "const": "davish-panel-v4"
         },
         "token": {
           "type": "string",
@@ -39,36 +83,197 @@
     "helloResponse": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["op", "version"],
+      "required": ["op", "version", "hostKind"],
       "properties": {
         "op": {
           "const": "hello"
         },
         "version": {
-          "const": "davish-panel-v3"
+          "const": "davish-panel-v4"
+        },
+        "hostKind": {
+          "enum": ["local", "ssh"]
         }
       }
     },
-    "listUnitsRequest": {
+    "listUnits": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["op", "format"],
+      "required": ["op", "id", "action", "args"],
       "properties": {
         "op": {
+          "const": "exec"
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
+        },
+        "action": {
           "const": "systemd.list-units"
         },
-        "format": {
-          "enum": ["json", "plain"]
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["format"],
+          "properties": {
+            "format": {
+              "enum": ["json", "plain"]
+            }
+          }
         }
       }
     },
-    "listUnitsResult": {
+    "unitStatus": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["op", "exit", "stdout", "stderr"],
+      "required": ["op", "id", "action", "args"],
       "properties": {
         "op": {
-          "const": "systemd.list-units"
+          "const": "exec"
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
+        },
+        "action": {
+          "const": "systemd.status"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["unit"],
+          "properties": {
+            "unit": {
+              "$ref": "#/$defs/serviceUnit"
+            }
+          }
+        }
+      }
+    },
+    "uptime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "action", "args"],
+      "properties": {
+        "op": {
+          "const": "exec"
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
+        },
+        "action": {
+          "const": "systemd.uptime"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {}
+        }
+      }
+    },
+    "unitJournal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "action", "args"],
+      "properties": {
+        "op": {
+          "const": "exec"
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
+        },
+        "action": {
+          "const": "systemd.journal"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["unit"],
+          "properties": {
+            "unit": {
+              "$ref": "#/$defs/serviceUnit"
+            }
+          }
+        }
+      }
+    },
+    "actOnUnit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "action", "args"],
+      "properties": {
+        "op": {
+          "const": "exec"
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
+        },
+        "action": {
+          "const": "systemd.act"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["unit", "action"],
+          "properties": {
+            "unit": {
+              "$ref": "#/$defs/serviceUnit"
+            },
+            "action": {
+              "enum": ["start", "stop", "restart"]
+            }
+          }
+        }
+      }
+    },
+    "removeUnit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "action", "args"],
+      "properties": {
+        "op": {
+          "const": "exec"
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
+        },
+        "action": {
+          "const": "systemd.remove"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["unit", "mode", "file", "triggers"],
+          "properties": {
+            "unit": {
+              "$ref": "#/$defs/serviceUnit"
+            },
+            "mode": {
+              "enum": ["delete", "mask", "reset"]
+            },
+            "file": {
+              "type": "string"
+            },
+            "triggers": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9:_.@\\\\-]*\\.(timer|socket|path|service)$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "execResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "exit", "stdout", "stderr"],
+      "properties": {
+        "op": {
+          "const": "exec"
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
         },
         "exit": {
           "type": "integer",
@@ -76,31 +281,177 @@
           "maximum": 255
         },
         "stdout": {
-          "type": "string"
+          "$ref": "#/$defs/bytes"
         },
         "stderr": {
-          "type": "string"
+          "$ref": "#/$defs/bytes"
         }
       }
     },
-    "listUnitsError": {
+    "bytes": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+    },
+    "operationError": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["op", "error"],
+      "required": ["op", "id", "error"],
       "properties": {
         "op": {
-          "const": "systemd.list-units"
+          "const": "exec"
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
         },
         "error": {
           "enum": [
+            "helper_unavailable",
+            "utility_unavailable",
+            "unsupported_operation",
+            "policy_denied",
+            "version_conflict",
             "cancelled",
-            "deadline",
             "disconnected",
-            "denied",
-            "unsupported",
-            "truncated",
-            "failed"
+            "not_found",
+            "operation_failed",
+            "limit_exceeded",
+            "output_truncated"
           ]
+        }
+      }
+    },
+    "streamOpenLogs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "kind", "args"],
+      "properties": {
+        "op": {
+          "const": "stream.open"
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
+        },
+        "kind": {
+          "const": "logs.follow"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "target", "asRoot"],
+          "properties": {
+            "kind": {
+              "enum": ["journal", "file", "docker"]
+            },
+            "target": {
+              "type": "string",
+              "maxLength": 4096,
+              "pattern": "^[^\\^@\\r\\n]*$"
+            },
+            "asRoot": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "streamCancel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id"],
+      "properties": {
+        "op": {
+          "const": "stream.cancel"
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
+        }
+      }
+    },
+    "streamData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "data"],
+      "properties": {
+        "op": {
+          "const": "stream.data"
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
+        },
+        "data": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/bytes"
+            },
+            {
+              "minLength": 4,
+              "maxLength": 43692
+            }
+          ]
+        }
+      }
+    },
+    "streamEnd": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id"],
+      "properties": {
+        "op": {
+          "const": "stream.end"
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
+        }
+      }
+    },
+    "streamError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "error"],
+      "properties": {
+        "op": {
+          "const": "stream.end"
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
+        },
+        "error": {
+          "enum": [
+            "helper_unavailable",
+            "utility_unavailable",
+            "unsupported_operation",
+            "policy_denied",
+            "version_conflict",
+            "cancelled",
+            "disconnected",
+            "not_found",
+            "operation_failed",
+            "limit_exceeded",
+            "output_truncated"
+          ]
+        }
+      }
+    },
+    "streamOpenMonitor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "kind", "args"],
+      "properties": {
+        "op": {
+          "const": "stream.open"
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
+        },
+        "kind": {
+          "const": "monitor.sample"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {}
         }
       }
     }

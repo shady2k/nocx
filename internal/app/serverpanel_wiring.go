@@ -93,6 +93,10 @@ func (b localBridge) HasTool(_ context.Context, name string) bool {
 	return err == nil
 }
 
+func (localBridge) HostKind() string { return "local" }
+
+func (panelBridge) HostKind() string { return "ssh" }
+
 func (b panelBridge) disconnected() bool {
 	select {
 	case <-b.client.Done():
@@ -102,30 +106,36 @@ func (b panelBridge) disconnected() bool {
 	}
 }
 
-func (b panelBridge) ListUnits(ctx context.Context, format serverpanel.ListFormat) serverpanel.BridgeAnswer {
+func (b panelBridge) Exec(ctx context.Context, request serverpanel.ExecRequest) serverpanel.BridgeAnswer {
 	if b.disconnected() {
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
 	}
 	callCtx, cancel := leaseContext(ctx, b.lifetime)
 	defer cancel()
-	answer := systemdListUnits(callCtx, b.client, format)
+	answer := panelSystemdRead(callCtx, b.client, request)
 	if b.disconnected() {
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
 	}
 	return answer
 }
 
-func systemdListUnits(ctx context.Context, client panelHelperClient, format serverpanel.ListFormat) serverpanel.BridgeAnswer {
+func (b panelBridge) Done() <-chan struct{} {
+	if done := b.lifetime.Done(); done != nil {
+		return done
+	}
+	return b.client.Done()
+}
+
+func panelSystemdRead(ctx context.Context, client panelHelperClient, request serverpanel.ExecRequest) serverpanel.BridgeAnswer {
 	var res proto.ProbeExecResult
-	err := client.Call(ctx, proto.ServiceSystemd, proto.OpSystemdListUnits,
-		proto.SystemdListUnitsParams{Format: string(format)}, &res)
+	err := client.Call(ctx, proto.ServiceSystemd, request.Operation, request.Params, &res)
 	if err != nil {
 		return serverpanel.BridgeAnswer{Failure: systemdFailure(err)}
 	}
 	if res.Truncated {
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureTruncated}
 	}
-	return serverpanel.BridgeAnswer{Exit: res.ExitStatus, Stdout: string(res.Stdout), Stderr: string(res.Stderr)}
+	return serverpanel.BridgeAnswer{Exit: res.ExitStatus, Stdout: res.Stdout, Stderr: res.Stderr}
 }
 
 func systemdFailure(err error) serverpanel.Failure {
@@ -137,6 +147,8 @@ func systemdFailure(err error) serverpanel.Failure {
 		switch refusal.Code {
 		case proto.ErrCodeExecProhibited:
 			return serverpanel.FailureDenied
+		case proto.ErrCodeSystemdUtilityUnavailable:
+			return serverpanel.FailureUtilityUnavailable
 		case proto.ErrCodeUnknownService, proto.ErrCodeUnknownOp:
 			return serverpanel.FailureUnsupported
 		}

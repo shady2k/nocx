@@ -10,7 +10,7 @@
  */
 
 /**
- * The serverpanel.bootstrap JSON-RPC result is what the renderer frames the server panel from (ALX-3108). The page is served by a loopback origin of its own, under the policy the isolation spike measured (spike/iframe-isolation/RESULTS.md): `frame-ancestors wails://localhost`, `no-store`, and a sandbox token list that keeps the page's own storage and script while refusing it the parent. The launcher returns a URL only after the davish-panel-v3 handshake. A URL is good for exactly ONE page load; a reload asks for a new bootstrap. Exactly one of `url` and `reason` is present: `reason` and no `url` when the panel cannot show anything — an empty panel reads as "there are no services", which is a different and wrong answer.
+ * The serverpanel.bootstrap JSON-RPC result is what the renderer frames the server panel from (ALX-3108). The page is served by a loopback origin of its own, under the policy the isolation spike measured (spike/iframe-isolation/RESULTS.md): `frame-ancestors wails://localhost`, `no-store`, and a sandbox token list that keeps the page's own storage and script while refusing it the parent. The launcher returns a URL only after the davish-panel-v4 handshake. A URL is good for exactly ONE page load; a reload asks for a new bootstrap. Exactly one of `url` and `reason` is present: `reason` and no `url` when the panel cannot show anything — an empty panel reads as "there are no services", which is a different and wrong answer.
  */
 export type ServerpanelBootstrap = {
   /**

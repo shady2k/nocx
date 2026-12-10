@@ -45,7 +45,7 @@ import (
 )
 
 // ComponentProtocol is the bridge identity this build serves — the same one in
-// bridge.go, `davish-panel-v3` (ADR-x3ky9s8b): one strict protocol with typed
+// bridge.go, `davish-panel-v4` (ADR-668rgf1b): one strict protocol with typed
 // forms per operation, which the bridge authenticates its child with on
 // `hello`. A downloaded component declares the protocol it speaks in its signed
 // manifest, and a mismatch is refused before a child starts rather than

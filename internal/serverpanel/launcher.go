@@ -11,9 +11,9 @@ package serverpanel
 //
 // # The contract this file implements, and where it comes from
 //
-// The child authenticates with davish-panel-v3 on a private Unix socket, then
-// prints its one-use bootstrap URL. The socket accepts only systemd.list-units
-// with a named format (ADR-x3ky9s8b).
+// The child authenticates with davish-panel-v4 on a private Unix socket, then
+// prints its one-use bootstrap URL. The socket accepts typed operations
+// scoped to the selected module (ADR-668rgf1b).
 
 import (
 	"bufio"
@@ -57,41 +57,39 @@ const (
 	bridgePlainTimeout = 10 * time.Second
 )
 
-// ListFormat is the spelling the child asks with.
-type ListFormat string
-
-const (
-	// FormatJSON asks for systemd's JSON listing.
-	FormatJSON ListFormat = "json"
-	// FormatPlain asks for the plain listing, which the child requests when a
-	// successful JSON command did not return JSON.
-	FormatPlain ListFormat = "plain"
-)
+// ExecRequest carries a fixed helper operation and the DTO selected by the decoder.
+type ExecRequest struct {
+	Operation string
+	Params    any
+}
 
 // Failure is the closed set of errors the davish bridge understands.
 type Failure string
 
 const (
-	FailureCancelled    Failure = "cancelled"
-	FailureDeadline     Failure = "deadline"
-	FailureDisconnected Failure = "disconnected"
-	FailureDenied       Failure = "denied"
-	FailureUnsupported  Failure = "unsupported"
-	FailureTruncated    Failure = "truncated"
-	FailureFailed       Failure = "failed"
+	FailureCancelled          Failure = "cancelled"
+	FailureDisconnected       Failure = "disconnected"
+	FailureDenied             Failure = "policy_denied"
+	FailureUnsupported        Failure = "unsupported_operation"
+	FailureTruncated          Failure = "output_truncated"
+	FailureFailed             Failure = "operation_failed"
+	FailureUtilityUnavailable Failure = "utility_unavailable"
 )
 
 // BridgeAnswer carries unparsed process output or a typed failure.
 type BridgeAnswer struct {
 	Exit    int
-	Stdout  string
-	Stderr  string
+	Stdout  []byte
+	Stderr  []byte
 	Failure Failure
 }
 
-// Bridge lists units through the connection selected for this frame.
+// Bridge serves typed operations through this frame’s captured host connection.
 type Bridge interface {
-	ListUnits(ctx context.Context, format ListFormat) BridgeAnswer
+	Exec(ctx context.Context, request ExecRequest) BridgeAnswer
+	HostKind() string
+	// Done closes when the captured helper connection loses its authority.
+	Done() <-chan struct{}
 }
 
 // HostTools is a bridge whose host's TOOLING this process can answer for, and
@@ -212,6 +210,7 @@ type frame struct {
 	token  string
 	url    string
 	proc   Process
+	ctx    context.Context
 	cancel context.CancelFunc
 	bridge Bridge
 	// waited is closed when the child has been reaped.
@@ -220,6 +219,7 @@ type frame struct {
 	// it belongs to: both end it (CloseOwner, CloseSession).
 	owner   uint64
 	session string
+	module  string
 }
 
 // NewLauncher builds the launcher. It starts nothing: a frame is started by
@@ -288,7 +288,7 @@ func (l *Launcher) Bootstrap(ctx context.Context, req Request) (string, string, 
 	bindCtx, cancelBind := context.WithTimeout(ctx, frameStartTimeout)
 	bridge := l.cfg.BridgeFor(bindCtx, req.ConnectionID)
 	cancelBind()
-	if bridge == nil {
+	if bridge == nil || bridgeRetired(bridge) {
 		return "", ReasonHelperRequired, nil
 	}
 	// A MODULE WHOSE PROGRAM THIS HOST DOES NOT HAVE IS ANSWERED, NEVER FRAMED
@@ -308,6 +308,9 @@ func (l *Launcher) Bootstrap(ctx context.Context, req Request) (string, string, 
 	}
 	f, url, err := l.start(ctx, frameID, req, executable, bridge)
 	if err != nil {
+		if bridgeRetired(bridge) {
+			return "", ReasonHelperRequired, nil
+		}
 		log.From(ctx).Warn("server panel: the frame did not start", "error", err.Error())
 		if errors.Is(err, errBridgeVersion) {
 			return "", ReasonDavishIncompatible, nil
@@ -324,20 +327,42 @@ func (l *Launcher) Bootstrap(ctx context.Context, req Request) (string, string, 
 		return "", "", err
 	}
 	l.mu.Lock()
+	defer l.mu.Unlock()
 	// Close() may have run while the child was starting: the frame must not
 	// outlive the launcher it was born in (the child would be a process nobody
 	// owns and a directory nobody removes).
 	if l.closed {
 		l.retireLocked(f)
-		l.mu.Unlock()
 		return "", ReasonDavishNotInstalled, nil
+	}
+	if bridgeRetired(bridge) {
+		l.retireLocked(f)
+		return "", ReasonHelperRequired, nil
+	}
+	select {
+	case <-f.waited:
+		l.retireLocked(f)
+		return "", "", errors.New("serverpanel: the child exited before the frame opened")
+	default:
+	}
+	if err := f.ctx.Err(); err != nil {
+		l.retireLocked(f)
+		return "", "", err
 	}
 	if prev := l.live[frameID]; prev != nil {
 		l.retireLocked(prev)
 	}
 	l.live[frameID] = f
-	l.mu.Unlock()
 	return url, "", nil
+}
+
+func bridgeRetired(bridge Bridge) bool {
+	select {
+	case <-bridge.Done():
+		return true
+	default:
+		return false
+	}
 }
 
 // executable asks the configured resolver, defaulting to the fixed answer "not
@@ -353,7 +378,7 @@ func (l *Launcher) executable() (string, string) {
 // one line of stdout.
 //
 // THE BRIDGE IS SERVING BEFORE THE CHILD EXISTS. davish connects to
-// DAVISH_PANEL_SOCKET first, sends `hello` with davish-panel-v3 and waits for the answer before it
+// DAVISH_PANEL_SOCKET first, sends `hello` with davish-panel-v4 and waits for the answer before it
 // prints its URL, so a launcher that read stdout first would hold a child that
 // is waiting for a handshake nobody answers — it would time out, exit, and the
 // panel would say `davish not installed` on a machine that has it. The listener
@@ -391,17 +416,26 @@ func (l *Launcher) start(ctx context.Context, frameID string, req Request, execu
 	token := hex.EncodeToString(raw)
 
 	frameCtx, cancel := context.WithCancel(ctx)
+	go func() {
+		select {
+		case <-bridge.Done():
+			cancel()
+		case <-frameCtx.Done():
+		}
+	}()
 	// The bridge is bound to the connection THIS bootstrap resolved: one child,
 	// one session, one host connection.
 	f := &frame{
 		dir:     dir,
 		socket:  ln,
 		token:   token,
+		ctx:     frameCtx,
 		cancel:  cancel,
 		waited:  make(chan struct{}),
 		bridge:  bridge,
 		owner:   req.Owner,
 		session: req.SessionID,
+		module:  req.Module,
 	}
 
 	// The bridge accepts the child's one connection, so it runs before the child
@@ -428,6 +462,7 @@ func (l *Launcher) start(ctx context.Context, frameID string, req Request, execu
 		return nil, "", errors.New("serverpanel: davish did not start")
 	}
 	f.proc = proc
+	stopFrameWatchdog := context.AfterFunc(frameCtx, func() { _ = proc.Kill() })
 
 	// A child that neither prints nor exits must not hold the frame forever.
 	startCtx, endStart := context.WithTimeout(frameCtx, frameStartTimeout)
@@ -478,6 +513,7 @@ func (l *Launcher) start(ctx context.Context, frameID string, req Request, execu
 	// only Wait on the success path.
 	go func() {
 		_ = proc.Wait()
+		stopFrameWatchdog()
 		close(f.waited)
 		// A child that exits takes its socket with it: the panel's frame is
 		// gone and the next Bootstrap starts a new one.

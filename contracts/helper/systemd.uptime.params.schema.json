@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/helper/systemd.uptime.params.schema.json",
+  "title": "HelperSystemdUptimeParams",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [],
+  "properties": {}
+}

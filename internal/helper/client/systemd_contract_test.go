@@ -3,6 +3,7 @@ package client_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -48,6 +49,71 @@ func TestSystemdListUnitsOverTheWireConformsToContract(t *testing.T) {
 	}
 	if got.ExitStatus != 1 || string(got.Stdout) != "raw output" || string(got.Stderr) != "raw error" || got.Truncated {
 		t.Fatalf("systemd answer = %+v", got)
+	}
+}
+
+func TestSystemdDetailsOverTheWireConformToContract(t *testing.T) {
+	for _, tc := range []struct {
+		op, program string
+		params      any
+	}{
+		{proto.OpSystemdStatus, "systemctl", proto.SystemdUnitParams{Unit: "sshd.service"}},
+		{proto.OpSystemdJournal, "journalctl", proto.SystemdUnitParams{Unit: "sshd.service"}},
+		{proto.OpSystemdUptime, "cat", struct{}{}},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			prefix := "systemd." + tc.op
+			params := loadHelperSchema(t, prefix+".params.schema.json")
+			if err := validateHelperJSON(params, mustMarshal(t, tc.params)); err != nil {
+				t.Fatal(err)
+			}
+			c, _ := dialSystemdHelper(t, oneToolRunner{
+				program: tc.program,
+				result:  &portsprobe.Result{ExitStatus: 1, Stderr: []byte("read refused by host")},
+			})
+			var raw json.RawMessage
+			if err := c.Call(t.Context(), proto.ServiceSystemd, tc.op, tc.params, &raw); err != nil {
+				t.Fatal(err)
+			}
+			if err := validateHelperJSON(loadHelperSchema(t, prefix+".schema.json"), raw); err != nil {
+				t.Fatal(err)
+			}
+			var got proto.ProbeExecResult
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.ExitStatus != 1 || string(got.Stderr) != "read refused by host" {
+				t.Fatalf("helper answer = %+v", got)
+			}
+		})
+	}
+}
+
+func TestSystemdUnitCannotBeAnOption(t *testing.T) {
+	c, _ := dialSystemdHelper(t, oneToolRunner{program: "systemctl", result: &portsprobe.Result{}})
+	var got proto.ProbeExecResult
+	err := c.Call(t.Context(), proto.ServiceSystemd, proto.OpSystemdStatus, proto.SystemdUnitParams{Unit: "--help.service"}, &got)
+	var refusal *client.RefusalError
+	if !errors.As(err, &refusal) || refusal.Code != proto.ErrCodeBadParams {
+		t.Fatalf("invalid unit answered %+v, %v, want bad params", got, err)
+	}
+}
+
+func TestSystemdMissingProgramIsDistinctFromProcessExit(t *testing.T) {
+	params := proto.SystemdUnitParams{Unit: "sshd.service"}
+	missing, _ := dialSystemdHelper(t, oneToolRunner{program: "other"})
+	var got proto.ProbeExecResult
+	err := missing.Call(t.Context(), proto.ServiceSystemd, proto.OpSystemdJournal, params, &got)
+	var refusal *client.RefusalError
+	if !errors.As(err, &refusal) || refusal.Code != proto.ErrCodeSystemdUtilityUnavailable {
+		t.Fatalf("missing journalctl answered %+v, %v", got, err)
+	}
+	present, _ := dialSystemdHelper(t, oneToolRunner{
+		program: "journalctl",
+		result:  &portsprobe.Result{ExitStatus: 127},
+	})
+	if err := present.Call(t.Context(), proto.ServiceSystemd, proto.OpSystemdJournal, params, &got); err != nil || got.ExitStatus != 127 {
+		t.Fatalf("process exit answered %+v, %v", got, err)
 	}
 }
 

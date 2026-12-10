@@ -112,7 +112,7 @@ func (s *spawner) spawn(_ context.Context, argv []string, env []string) (serverp
 	}
 	dec := json.NewDecoder(conn)
 	var reply map[string]any
-	err = json.NewEncoder(conn).Encode(map[string]any{"op": "hello", "version": "davish-panel-v3", "token": token})
+	err = json.NewEncoder(conn).Encode(map[string]any{"op": "hello", "version": "davish-panel-v4", "token": token})
 	if err == nil {
 		err = dec.Decode(&reply)
 	}
@@ -120,7 +120,7 @@ func (s *spawner) spawn(_ context.Context, argv []string, env []string) (serverp
 		_ = conn.Close()
 		return nil, err
 	}
-	if reply["op"] != "hello" || reply["version"] != "davish-panel-v3" || len(reply) != 2 {
+	if reply["op"] != "hello" || reply["version"] != "davish-panel-v4" || reply["hostKind"] != "ssh" || len(reply) != 3 {
 		_ = conn.Close()
 		return nil, fmt.Errorf("unexpected bridge handshake %v", reply)
 	}
@@ -145,7 +145,11 @@ type fakeBridge struct {
 	answer serverpanel.BridgeAnswer
 }
 
-func (b *fakeBridge) ListUnits(_ context.Context, _ serverpanel.ListFormat) serverpanel.BridgeAnswer {
+func (*fakeBridge) HostKind() string { return "ssh" }
+
+func (*fakeBridge) Done() <-chan struct{} { return nil }
+
+func (b *fakeBridge) Exec(_ context.Context, _ serverpanel.ExecRequest) serverpanel.BridgeAnswer {
 	return b.answer
 }
 
@@ -291,18 +295,18 @@ func TestBridgeOverTheWireConformsToContract(t *testing.T) {
 	}{
 		{
 			"result",
-			serverpanel.BridgeAnswer{Exit: 1, Stdout: "raw output", Stderr: "raw error"},
-			map[string]any{"op": "systemd.list-units", "exit": float64(1), "stdout": "raw output", "stderr": "raw error"},
+			serverpanel.BridgeAnswer{Exit: 1, Stdout: []byte("raw output"), Stderr: []byte("raw error")},
+			map[string]any{"op": "exec", "id": float64(1), "exit": float64(1), "stdout": "cmF3IG91dHB1dA==", "stderr": "cmF3IGVycm9y"},
 		},
 		{
 			"truncated",
-			serverpanel.BridgeAnswer{Stdout: strings.Repeat("\x00", 1<<19)},
-			map[string]any{"op": "systemd.list-units", "error": "truncated"},
+			serverpanel.BridgeAnswer{Stdout: make([]byte, 2<<20)},
+			map[string]any{"op": "exec", "id": float64(1), "error": "output_truncated"},
 		},
 		{
 			"disconnected",
 			serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected},
-			map[string]any{"op": "systemd.list-units", "error": "disconnected"},
+			map[string]any{"op": "exec", "id": float64(1), "error": "disconnected"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -313,7 +317,7 @@ func TestBridgeOverTheWireConformsToContract(t *testing.T) {
 				t.Fatalf("bootstrap = (%q, %q, %v)", url, reason, err)
 			}
 			enc := json.NewEncoder(sp.sockets[0])
-			if err := enc.Encode(map[string]any{"op": "systemd.list-units", "format": "json"}); err != nil {
+			if err := enc.Encode(map[string]any{"op": "exec", "id": 1, "action": "systemd.list-units", "args": map[string]string{"format": "json"}}); err != nil {
 				t.Fatal(err)
 			}
 			var result map[string]any
@@ -430,21 +434,21 @@ func (s *handshakeSpawner) spawn(_ context.Context, _ []string, env []string) (s
 			return
 		}
 		defer func() { _ = conn.Close() }()
-		hello := `{"op":"hello","version":"davish-panel-v3","token":"` + token + `"}` + "\n"
+		hello := `{"op":"hello","version":"davish-panel-v4","token":"` + token + `"}` + "\n"
 		switch s.mode {
 		case "v2":
 			hello = `{"op":"hello","version":2,"token":"` + token + `"}` + "\n"
 		case "early-foreign-url":
-			hello = strings.Replace(hello, "davish-panel-v3", "davish-panel-v4", 1)
+			hello = strings.Replace(hello, "davish-panel-v4", "davish-panel-v3", 1)
 			_, _ = pw.Write([]byte("http://127.0.0.1:45678/boot\n"))
 		case "foreign-version":
-			hello = strings.Replace(hello, "davish-panel-v3", "davish-panel-v4", 1)
+			hello = strings.Replace(hello, "davish-panel-v4", "davish-panel-v3", 1)
 		case "wrong-token":
 			hello = strings.Replace(hello, token, strings.Repeat("0", 64), 1)
 		case "unknown-member":
-			hello = `{"op":"hello","version":"davish-panel-v3","token":"` + token + `","extra":1}` + "\n"
+			hello = `{"op":"hello","version":"davish-panel-v4","token":"` + token + `","extra":1}` + "\n"
 		case "huge-frame":
-			hello = `{"op":"hello","version":"davish-panel-v3","token":"` + token + `","pad":"` +
+			hello = `{"op":"hello","version":"davish-panel-v4","token":"` + token + `","pad":"` +
 				strings.Repeat("x", 3<<20) + `"}` + "\n"
 		}
 		if _, writeErr := conn.Write([]byte(hello)); writeErr != nil {
@@ -602,11 +606,16 @@ func validateBridgeFrame(t *testing.T, frame map[string]any) {
 }
 
 type waitingBridge struct {
-	started chan struct{}
-	stopped chan struct{}
+	started  chan struct{}
+	stopped  chan struct{}
+	hostDone <-chan struct{}
 }
 
-func (b waitingBridge) ListUnits(ctx context.Context, _ serverpanel.ListFormat) serverpanel.BridgeAnswer {
+func (waitingBridge) HostKind() string { return "ssh" }
+
+func (b waitingBridge) Done() <-chan struct{} { return b.hostDone }
+
+func (b waitingBridge) Exec(ctx context.Context, _ serverpanel.ExecRequest) serverpanel.BridgeAnswer {
 	close(b.started)
 	<-ctx.Done()
 	close(b.stopped)
@@ -622,7 +631,7 @@ func TestClosingAFrameCancelsItsListing(t *testing.T) {
 	if err != nil || url == "" || reason != "" {
 		t.Fatalf("bootstrap = (%q, %q, %v)", url, reason, err)
 	}
-	if err := json.NewEncoder(sp.sockets[0]).Encode(map[string]any{"op": "systemd.list-units", "format": "plain"}); err != nil {
+	if err := json.NewEncoder(sp.sockets[0]).Encode(map[string]any{"op": "exec", "id": 1, "action": "systemd.list-units", "args": map[string]string{"format": "plain"}}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -641,6 +650,75 @@ func TestClosingAFrameCancelsItsListing(t *testing.T) {
 	case <-br.stopped:
 	case <-time.After(time.Second):
 		t.Fatal("listing outlived its frame")
+	}
+}
+
+func TestLosingTheBoundHelperRetiresTheFrame(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	hostDone := make(chan struct{})
+	br := waitingBridge{started: make(chan struct{}), stopped: make(chan struct{}), hostDone: hostDone}
+	src := launcher(t, sp, br)
+	url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
+	if err != nil || url == "" || reason != "" {
+		t.Fatalf("bootstrap = (%q, %q, %v)", url, reason, err)
+	}
+	if encodeErr := json.NewEncoder(sp.sockets[0]).Encode(map[string]any{"op": "exec", "id": 1, "action": "systemd.list-units", "args": map[string]string{"format": "plain"}}); encodeErr != nil {
+		t.Fatal(encodeErr)
+	}
+	select {
+	case <-br.started:
+	case <-time.After(time.Second):
+		t.Fatal("listing did not start")
+	}
+	close(hostDone)
+	select {
+	case <-br.stopped:
+	case <-time.After(time.Second):
+		t.Fatal("listing outlived its helper")
+	}
+	select {
+	case <-sp.children[0].killed:
+	case <-time.After(time.Second):
+		t.Fatal("panel child outlived its helper")
+	}
+	url, reason, err = bootstrap(t, src, "session-1", "services", "conn-1")
+	if err != nil || url != "" || reason != serverpanel.ReasonHelperRequired || len(sp.children) != 1 {
+		t.Fatalf("bootstrap using a retired generation = (%q, %q, %v), children = %d", url, reason, err, len(sp.children))
+	}
+}
+
+func TestLosingTheBoundHelperDuringBootstrapWithholdsTheURL(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	hostDone := make(chan struct{})
+	src, err := serverpanel.New(serverpanel.Config{
+		Executable: fixedExecutable("/usr/bin/davish"),
+		Origin:     "wails://localhost",
+		BridgeFor: func(context.Context, string) serverpanel.Bridge {
+			return waitingBridge{hostDone: hostDone}
+		},
+		Spawn: func(ctx context.Context, argv, env []string) (serverpanel.Process, error) {
+			child, err := sp.spawn(ctx, argv, env)
+			close(hostDone)
+			return child, err
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = src.Close() })
+	url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
+	if err != nil || url != "" || reason != serverpanel.ReasonHelperRequired {
+		t.Fatalf("bootstrap after helper loss = (%q, %q, %v)", url, reason, err)
+	}
+	if len(sp.children) != 1 {
+		t.Fatalf("started %d children, want one that reached the handshake", len(sp.children))
+	}
+	select {
+	case <-sp.children[0].killed:
+	case <-time.After(time.Second):
+		t.Fatal("revoked bootstrap left a child running")
 	}
 }
 

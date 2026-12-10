@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/helper/systemd.journal.schema.json",
+  "title": "HelperSystemdJournalResult",
+  "description": "The bounded process result from the named systemd helper read.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["stdout", "stderr", "exitStatus", "truncated"],
+  "properties": {
+    "stdout": {
+      "type": ["string", "null"],
+      "contentEncoding": "base64"
+    },
+    "stderr": {
+      "type": ["string", "null"],
+      "contentEncoding": "base64"
+    },
+    "exitStatus": {
+      "type": "integer",
+      "minimum": -1
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  }
+}

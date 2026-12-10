@@ -111,6 +111,37 @@ afterEach(() => {
 })
 
 describe('remote footprint', () => {
+  it('groups twelve helper copies and shell integration under one destination', async () => {
+    const destination = { ...INSTALLED.destinations[0], scriptVersion: '' }
+    const helpers = Array.from({ length: 12 }, (_, index) => {
+      const hash = (47 - index).toString(16).padStart(64, 'a')
+      return {
+        ...WITH_HELPER.helpers![0],
+        identity: destination.identity,
+        hash,
+        path: `/home/pi/.nocx/helper/${47 - index}-linux-amd64-${hash}`,
+        installedAt: new Date(Date.UTC(2026, 11, 10 - index, 12)).toISOString(),
+      }
+    })
+    const { container } = mountWithFootprint({ destinations: [destination], helpers })
+    const section = container.querySelector('#remote-footprint')!
+    await vi.waitFor(() => {
+      expect(section.textContent).toContain('Helper v47')
+    })
+    expect(section.querySelectorAll('.ui-record-row')).toHaveLength(1)
+    expect(section.textContent).toContain('(+11 old copies)')
+    expect(section.textContent).toContain('Updated')
+    expect(section.textContent).not.toContain('Scripts')
+    expect(section.textContent).not.toContain(helpers[0].path)
+    expect(section.textContent).not.toContain(helpers[0].hash)
+    const disclosure = section.querySelector<HTMLButtonElement>('button[aria-expanded]')!
+    fireEvent.click(disclosure)
+    expect(section.textContent).toContain(helpers[0].path)
+    expect(section.textContent).toContain(helpers[11].hash)
+    expect(section.textContent).toContain('Protocol')
+    expect(section.textContent).not.toContain('Scripts')
+  })
+
   it('names what nocx wrote and where, and offers uninstall only where a saved connection exists', async () => {
     const { container } = mountWithFootprint(INSTALLED)
 
@@ -122,19 +153,23 @@ describe('remote footprint', () => {
     // The installed destination shows generation, path, versions and when it
     // was last SEEN — the observation label, never a claim of what is there now.
     expect(text).toContain('v10')
-    expect(text).toContain('~/.nocx')
-    expect(text).toContain('protocol 1')
-    expect(text).toContain('scripts 0.6.0')
-    expect(text).toContain('last seen')
+    expect(text).not.toContain('~/.nocx')
+    fireEvent.click(
+      container.querySelector<HTMLButtonElement>('button[aria-label="pi@192.0.2.93:22"]')!,
+    )
+    expect(container.textContent).toContain('~/.nocx')
+    expect(container.textContent).toContain('Protocol')
+    expect(container.textContent).toContain('0.6.0')
+    expect(container.textContent).toContain('Last seen')
 
     // One Uninstall button: for the destination a saved connection resolves
     // to. The direct-host destination has no button — absence of the saved
     // connection IS the explanation.
-    const uninstallButtons = [...container.querySelectorAll('button')].filter((b) =>
-      b.textContent?.includes('Uninstall'),
+    const uninstallButtons = container.querySelectorAll(
+      '#remote-footprint button[data-tone="danger"]',
     )
     expect(uninstallButtons.length).toBe(1)
-    expect(text).toContain('Removal needs a saved connection')
+    expect(text).toContain('Manual removal only')
     expect(text).toContain('root@10.0.0.7:22')
   })
 
@@ -146,8 +181,8 @@ describe('remote footprint', () => {
     })
 
     // The user asks to remove the host's integration.
-    const uninstallButton = [...container.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('Uninstall'),
+    const uninstallButton = container.querySelector<HTMLButtonElement>(
+      '#remote-footprint button[data-tone="danger"]',
     )!
     fireEvent.click(uninstallButton)
 
@@ -198,7 +233,9 @@ describe('remote footprint', () => {
     await vi.waitFor(() => {
       expect(container.textContent).toContain('Nothing installed')
     })
-    expect(container.textContent).toContain('nocx has not left shell integration on any host')
+    expect(container.textContent).toContain(
+      'nocx has not observed shell integration or a helper installation on any host',
+    )
   })
 
   it('lists the installed helper and offers to remove it where a saved connection exists', async () => {
@@ -208,14 +245,16 @@ describe('remote footprint', () => {
       expect(container.textContent).toContain('u@db01:22')
     })
     const text = container.textContent ?? ''
-    expect(text).toContain('Remote helper')
-    expect(text).toContain('~/.nocx/helper/')
-    expect(text).toContain('hash abcdef012345')
+    expect(text).toContain('Helper v1')
+    expect(text).not.toContain('~/.nocx/helper/')
+    fireEvent.click(container.querySelector<HTMLButtonElement>('button[aria-label="u@db01:22"]')!)
+    expect(container.textContent).toContain('~/.nocx/helper/')
+    expect(container.textContent).toContain('abcdef0123456789')
     // A saved connection resolves to this machine, so the row offers the
     // uninstall action — an action that is valid from the state the user
     // is in (AGENTS.md rule 1).
-    const uninstallButtons = [...container.querySelectorAll('button')].filter((b) =>
-      b.textContent?.includes('Uninstall'),
+    const uninstallButtons = container.querySelectorAll(
+      '#remote-footprint button[data-tone="danger"]',
     )
     expect(uninstallButtons.length).toBe(1)
   })
@@ -231,8 +270,8 @@ describe('remote footprint', () => {
     // list — the observation was forgotten on the backend.
     statusSpy.mockResolvedValueOnce({ destinations: [], helpers: [] })
 
-    const uninstallButton = [...container.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('Uninstall'),
+    const uninstallButton = container.querySelector<HTMLButtonElement>(
+      '#remote-footprint button[data-tone="danger"]',
     )!
     fireEvent.click(uninstallButton)
 
@@ -284,9 +323,9 @@ describe('remote footprint', () => {
       expect(container.textContent).toContain('root@10.0.0.7:22')
     })
     const text = container.textContent ?? ''
-    expect(text).toContain('Removal and consent revocation need a saved connection')
-    const uninstallButtons = [...container.querySelectorAll('button')].filter((b) =>
-      b.textContent?.includes('Uninstall'),
+    expect(text).toContain('Manual removal only')
+    const uninstallButtons = container.querySelectorAll(
+      '#remote-footprint button[data-tone="danger"]',
     )
     expect(uninstallButtons.length).toBe(0)
   })

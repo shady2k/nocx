@@ -112,6 +112,8 @@ export interface RecordRowProps {
   kind?: { label: string; tone?: BadgeTone; description?: string }
   /** The record's descriptive line, under the title and its kind badge. */
   meta?: string
+  /** Wrap concise summaries whose facts must remain readable in narrow rows. */
+  metaLayout?: 'wrap'
   /** The record's current state: the kit's dot + text, never a badge. */
   status?: { tone: StatusDotTone; text: string }
   /** The record's own words, under the meta line: one line, or a few of them
@@ -283,7 +285,7 @@ export function RecordRow(props: RecordRowProps) {
                 )}
               </Show>
             </div>
-            <div class="ui-record-row__meta">
+            <div class="ui-record-row__meta" data-layout={props.metaLayout}>
               <Show when={props.meta}>
                 <span class="ui-record-row__meta-text">{props.meta}</span>
               </Show>

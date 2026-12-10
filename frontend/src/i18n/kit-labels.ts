@@ -39,9 +39,14 @@ export const collisionLabels = (): CollisionLabels => ({
 
 /** The words of a confirm: its two buttons (the caller's own) and the close
  *  control's, which every confirm shares. Built when the dialog opens. */
-export const confirmLabels = (ok: string, cancel: string): ConfirmLabels => ({
+export const confirmLabels = (
+  ok: string,
+  cancel: string,
+  options?: { danger?: boolean },
+): ConfirmLabels => ({
   ok,
   cancel,
+  danger: options?.danger === true,
   closeAria: t('ui.dialog.closeAria', 'Close dialog'),
   closeTitle: t('ui.dialog.closeTitle', 'Close'),
 })

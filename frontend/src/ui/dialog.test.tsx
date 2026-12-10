@@ -417,6 +417,68 @@ describe('Dialog', () => {
 // "Choose file" in the connection editor and then pressing Cancel in the
 // picker closed the whole editor and discarded the form. Reported from the
 // running app.
+describe('Dialog footer', () => {
+  function subject(overrides?: Partial<DialogProps>) {
+    return render(() => (
+      <Dialog
+        open
+        {...closeLabels}
+        onClose={vi.fn()}
+        title="Test Dialog"
+        children="Dialog body content"
+        {...overrides}
+      />
+    ))
+  }
+
+  it('reads [Cancel] [Primary] at the trailing edge', () => {
+    subject({
+      footer: (
+        <>
+          <button type="button" data-testid="cancel">
+            Cancel
+          </button>
+          <button type="button" data-testid="primary">
+            Save
+          </button>
+        </>
+      ),
+    })
+    const footer = document.querySelector('.nocx-dialog__actions')!
+    const ids = [...footer.querySelectorAll('button')].map((b) => b.getAttribute('data-testid'))
+    expect(ids).toEqual(['cancel', 'primary'])
+  })
+
+  // A destructive action that is not the dialog's answer belongs at the
+  // OPPOSITE edge — never between Save and Cancel, where it can be pressed on
+  // the way to Save. The footer's answer stays in `footer`; this is the slot.
+  it('puts a control that is not the answer at the opposite edge', () => {
+    subject({
+      footerStart: (
+        <button type="button" data-testid="delete">
+          Delete
+        </button>
+      ),
+      footer: (
+        <>
+          <button type="button" data-testid="cancel">
+            Cancel
+          </button>
+          <button type="button" data-testid="primary">
+            Save
+          </button>
+        </>
+      ),
+    })
+    const footer = document.querySelector('.nocx-dialog__actions')!
+    expect(
+      [...footer.children].map((el) => el.getAttribute('data-testid') ?? el.className),
+    ).toEqual(['nocx-dialog__actions-start', 'cancel', 'primary'])
+    const start = footer.querySelector('.nocx-dialog__actions-start')!
+    expect(start.querySelector('[data-testid="delete"]')).toBeTruthy()
+  })
+})
+
 describe('Dialog cancel', () => {
   it('closes on its own cancel', () => {
     const onClose = vi.fn()

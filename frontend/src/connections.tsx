@@ -2737,6 +2737,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
         confirmLabels(
           t('connections.editor.deleteConfirmOk', 'Delete'),
           t('connections.common.cancel', 'Cancel'),
+          { danger: true },
         ),
       ))
     )
@@ -3546,8 +3547,34 @@ export function ConnectionsView(props: ConnectionsViewProps) {
               const owner = opening
               if (owner) void saveProfile(owner, profile())
             }}
+            footerStart={
+              <Show when={profile().id}>
+                {/* Delete is not part of the answer this dialog asks for, so
+                    it sits at the opposite edge — never between Save and
+                    Cancel, where it used to be pressed on the way to Save
+                    (ALX-3571). */}
+                <Button
+                  variant="danger"
+                  onClick={() => {
+                    const owner = opening
+                    if (owner) void deleteProfile(owner, profile())
+                  }}
+                >
+                  {t('connections.editor.delete', 'Delete Connection')}
+                </Button>
+              </Show>
+            }
             footer={
               <>
+                <Button
+                  variant="default"
+                  onClick={() => {
+                    const owner = opening
+                    if (owner) closeEditor(owner)
+                  }}
+                >
+                  {t('connections.common.cancel', 'Cancel')}
+                </Button>
                 <Button
                   variant="primary"
                   onClick={() => {
@@ -3558,26 +3585,6 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                   {profile().id
                     ? t('connections.editor.save', 'Save Connection')
                     : t('connections.editor.create', 'Create Connection')}
-                </Button>
-                <Show when={profile().id}>
-                  <Button
-                    variant="danger"
-                    onClick={() => {
-                      const owner = opening
-                      if (owner) void deleteProfile(owner, profile())
-                    }}
-                  >
-                    {t('connections.editor.delete', 'Delete Connection')}
-                  </Button>
-                </Show>
-                <Button
-                  variant="default"
-                  onClick={() => {
-                    const owner = opening
-                    if (owner) closeEditor(owner)
-                  }}
-                >
-                  {t('connections.common.cancel', 'Cancel')}
                 </Button>
               </>
             }
@@ -3627,11 +3634,11 @@ export function ConnectionsView(props: ConnectionsViewProps) {
         onSubmit={handleQuickConnect}
         footer={
           <>
-            <Button variant="primary" onClick={handleQuickConnect}>
-              {t('connections.quick.next', 'Next')}
-            </Button>
             <Button variant="default" onClick={closeQuickConnect}>
               {t('connections.common.cancel', 'Cancel')}
+            </Button>
+            <Button variant="primary" onClick={handleQuickConnect}>
+              {t('connections.quick.next', 'Next')}
             </Button>
           </>
         }
@@ -3665,19 +3672,19 @@ export function ConnectionsView(props: ConnectionsViewProps) {
         size="lg"
         footer={
           <>
-            <Button variant="primary" disabled={importBusy()} onClick={() => void runImport()}>
-              {importBusy()
-                ? t('connections.import.importing', 'Importing…')
-                : importSource() === 'tabby'
-                  ? t('connections.import.previewButton', 'Preview')
-                  : t('connections.import.importButton', 'Import')}
-            </Button>
             <Button
               variant="default"
               disabled={importBusy() && importSource() !== 'tabby'}
               onClick={closeImportDialog}
             >
               {t('connections.common.cancel', 'Cancel')}
+            </Button>
+            <Button variant="primary" disabled={importBusy()} onClick={() => void runImport()}>
+              {importBusy()
+                ? t('connections.import.importing', 'Importing…')
+                : importSource() === 'tabby'
+                  ? t('connections.import.previewButton', 'Preview')
+                  : t('connections.import.importButton', 'Import')}
             </Button>
           </>
         }
@@ -3759,6 +3766,9 @@ export function ConnectionsView(props: ConnectionsViewProps) {
             size="lg"
             footer={
               <>
+                <Button variant="default" disabled={executeBusy()} onClick={closePreview}>
+                  {t('connections.common.cancel', 'Cancel')}
+                </Button>
                 <Button
                   variant="primary"
                   disabled={executeBusy()}
@@ -3767,9 +3777,6 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                   {executeBusy()
                     ? t('connections.import.importing', 'Importing…')
                     : t('connections.import.importButton', 'Import')}
-                </Button>
-                <Button variant="default" disabled={executeBusy()} onClick={closePreview}>
-                  {t('connections.common.cancel', 'Cancel')}
                 </Button>
               </>
             }
@@ -3926,6 +3933,9 @@ export function ConnectionsView(props: ConnectionsViewProps) {
             onSubmit={() => void saveGroup()}
             footer={
               <>
+                <Button variant="default" onClick={closeGroupEditor} disabled={groupApplyBusy()}>
+                  {t('connections.common.cancel', 'Cancel')}
+                </Button>
                 <Button
                   variant={groupImpact()?.dangerous ? 'danger' : 'primary'}
                   disabled={groupApplyBusy() || (groupImpact()?.dangerous && !dangerConfirmed())}
@@ -3936,9 +3946,6 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                     : group().id
                       ? t('connections.group.saveGroup', 'Save Group')
                       : t('connections.group.createGroup', 'Create Group')}
-                </Button>
-                <Button variant="default" onClick={closeGroupEditor} disabled={groupApplyBusy()}>
-                  {t('connections.common.cancel', 'Cancel')}
                 </Button>
               </>
             }
@@ -3964,6 +3971,20 @@ export function ConnectionsView(props: ConnectionsViewProps) {
           }
           footer={
             <>
+              {/* autofocus on Cancel, deliberately. A native showModal()
+                  focuses the first focusable descendant, and this dialog's
+                  body is text — so focus landed on "Delete Group" and one
+                  Enter, pressed by someone who was still typing a moment ago,
+                  destroyed the group. The safe action takes the focus and
+                  comes first; the destructive one has to be aimed at. */}
+              <Button
+                variant="default"
+                onClick={cancelDeleteGroup}
+                disabled={deleteBusy()}
+                autofocus
+              >
+                {t('connections.common.cancel', 'Cancel')}
+              </Button>
               <Button
                 variant="danger"
                 disabled={deleteBusy() || deleteImpact()?.deleteImpact?.action === 'refuse'}
@@ -3974,20 +3995,6 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                   : deleteImpact()?.deleteImpact?.action === 'refuse'
                     ? t('connections.delete.cannotDelete', 'Cannot Delete')
                     : t('connections.delete.deleteGroupButton', 'Delete Group')}
-              </Button>
-              {/* autofocus on Cancel, deliberately. A native showModal()
-                  focuses the first focusable descendant, and this dialog's
-                  body is text — so focus landed on "Delete Group" and one
-                  Enter, pressed by someone who was still typing a moment ago,
-                  destroyed the group. The safe action takes the focus; the
-                  destructive one has to be aimed at. */}
-              <Button
-                variant="default"
-                onClick={cancelDeleteGroup}
-                disabled={deleteBusy()}
-                autofocus
-              >
-                {t('connections.common.cancel', 'Cancel')}
               </Button>
             </>
           }

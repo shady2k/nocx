@@ -58,6 +58,24 @@ export interface DialogProps {
   /** Optional footer / action area. Rendered after children. */
   footer?: JSX.Element
   /**
+   * The footer's opposite edge — the one control a dialog offers that is not
+   * part of its answer: `Delete Connection` in the connection editor, which
+   * used to sit BETWEEN Save and Cancel because the footer is one right
+   * aligned row.
+   *
+   * The rule is the kit's, not a surface's: the footer reads
+   * `[Cancel] [Primary]` at its trailing end, and a destructive action that
+   * is not the dialog's primary belongs at the LEADING end, where it cannot
+   * be pressed on the way to Save (ALX-3571). A slot rather than a
+   * `margin-right: auto` each surface writes for itself, because one rule
+   * with six owners is six rules.
+   *
+   * A CONFIRMATION is the exception and does not use this: where the dialog
+   * exists to ask "delete it?", the danger IS the primary and sits at the
+   * trailing end, after a Cancel that holds the focus.
+   */
+  footerStart?: JSX.Element
+  /**
    * Panel width class. `md` (the default) is the confirm/edit width; `lg` is
    * the palette width, wide enough for a host and its label on one line.
    *
@@ -357,8 +375,13 @@ export const Dialog: Component<DialogProps> = (props) => {
             scroll: content taller than the panel used to be clipped by the
             panel's `overflow: hidden` and simply unreachable. */}
         <div class="nocx-dialog__body">{props.children}</div>
-        <Show when={props.footer}>
-          <div class="nocx-dialog__actions">{props.footer}</div>
+        <Show when={props.footer || props.footerStart}>
+          <div class="nocx-dialog__actions">
+            <Show when={props.footerStart}>
+              <div class="nocx-dialog__actions-start">{props.footerStart}</div>
+            </Show>
+            {props.footer}
+          </div>
         </Show>
       </div>
     </dialog>
@@ -369,6 +392,9 @@ export const Dialog: Component<DialogProps> = (props) => {
  *  caller builds them (kit-labels.ts); the kit holds no English of its own. */
 export interface ConfirmLabels {
   ok: string
+  /** The affirmative action destroys something: a delete confirmation is the
+   *  one dialog where the danger IS the primary, so it is painted as one. */
+  danger?: boolean
   cancel: string
   closeAria: string
   closeTitle: string
@@ -387,10 +413,16 @@ const ConfirmDialog: Component<{
     onClose={() => props.onResolve(false)}
     footer={
       <>
-        <Button variant="default" onClick={() => props.onResolve(false)}>
+        {/* Cancel takes the focus (the Delete Group dialog's own reasoning):
+            a native modal focuses its first control, and one Enter pressed by
+            somebody who was still typing must not answer "yes". */}
+        <Button variant="default" autofocus onClick={() => props.onResolve(false)}>
           {props.labels.cancel}
         </Button>
-        <Button variant="primary" onClick={() => props.onResolve(true)}>
+        <Button
+          variant={props.labels.danger ? 'danger' : 'primary'}
+          onClick={() => props.onResolve(true)}
+        >
           {props.labels.ok}
         </Button>
       </>

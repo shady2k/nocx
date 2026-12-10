@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -65,4 +66,55 @@ func TestPanelDependsOnNoSSHOrSFTPClient(t *testing.T) {
 			t.Fatalf("go list (tags %q) did not include %s", tags, panel)
 		}
 	}
+}
+
+// The schema pins what Davish sends. Keep the launcher's dispatch limited to
+// shared operations even if an extra case never appears in that schema.
+func TestPanelDispatchUsesOnlySharedWireOperations(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"bridge.go", "files.go"} {
+		set := token.NewFileSet()
+		file, err := parser.ParseFile(set, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				checkPanelDispatch(t, set, fn)
+			}
+		}
+	}
+}
+
+func checkPanelDispatch(t *testing.T, set *token.FileSet, decl *ast.FuncDecl) {
+	t.Helper()
+	var allowed []string
+	switch decl.Name.Name {
+	case "decodeBridgeRequest":
+		allowed = []string{"bridgeOpExec", "bridgeOpStream", "exec.cancel", "stream.cancel"}
+	case "isFileOperation":
+		allowed = []string{
+			"file.home", "file.list", "file.stat", "file.lstat", "file.readlink",
+			"file.access", "file.mkdir", "file.rename", "file.read", "file.write",
+		}
+	default:
+		return
+	}
+	ast.Inspect(decl.Body, func(node ast.Node) bool {
+		if clause, ok := node.(*ast.CaseClause); ok {
+			for _, expr := range clause.List {
+				var name string
+				switch v := expr.(type) {
+				case *ast.Ident:
+					name = v.Name
+				case *ast.BasicLit:
+					name, _ = strconv.Unquote(v.Value)
+				}
+				if !slices.Contains(allowed, name) {
+					t.Errorf("%s dispatches %q outside the shared wire operations", set.Position(expr.Pos()), name)
+				}
+			}
+		}
+		return true
+	})
 }

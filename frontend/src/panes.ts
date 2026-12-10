@@ -3526,31 +3526,55 @@ export class PaneManager {
     const pane = this.activePane
     const origin = pane?.content.activeOrigin?.()
     if (pane && origin?.sessionId) {
-      if (origin.kind === 'local') {
+      // THE SESSION IS ANSWERED ONLY WHILE A TERMINAL STILL HOLDS IT. A
+      // Server Panel tab answers the session it was opened from and goes on
+      // answering it after that terminal is closed: routing a module by a
+      // session the backend has already ended is a bootstrap it refuses, and
+      // the tab in front is not a terminal the answer can go back to. The
+      // window's live local terminal answers instead (falling through below),
+      // and an SSH session without one has no host to speak for (ALX-3495
+      // review).
+      const owner = this.paneForSession(origin.sessionId)
+      const holder = owner?.content instanceof TerminalContent ? owner : null
+      if (origin.kind === 'local' && holder) {
         return {
           sessionId: origin.sessionId,
           machine: thisMachineName(),
           host: thisMachineName(),
           ordinal: 0,
-          paneId: pane.id,
+          paneId: holder.id,
           kind: 'local',
         }
       }
       if (origin.kind === 'ssh') {
         // Mid-handshake: the session exists, the host does not yet. That is
         // an SSH answer with nothing to say — never the local machine.
-        if (!origin.host) return null
+        if (!origin.host || !holder) return null
+        // THE NUMBER IS THE TERMINAL'S, AND ONLY A TERMINAL'S. The panel is
+        // bound to a session, so the tab that owns that session is the one
+        // the title disambiguates (`Services · prod (2)` when a second
+        // terminal is on the same host) — never the tab in front, which may
+        // be the panel itself. Counting a Server Panel tab (or a file viewer,
+        // which answers this origin too) among the terminals also invented a
+        // number for a host with one terminal: activating `Services · prod`
+        // and asking for another module produced `Services · prod (3)`
+        // (ALX-3495).
         const siblings = this.panes.filter((candidate) => {
+          if (!(candidate.content instanceof TerminalContent)) return false
           const other = candidate.content.activeOrigin?.()
           return other?.kind === 'ssh' && other.host === origin.host
         })
-        const position = siblings.findIndex((candidate) => candidate.id === pane.id)
+        const position = siblings.findIndex((candidate) => candidate.id === holder.id)
         return {
           sessionId: origin.sessionId,
           machine: origin.machine ?? origin.host,
           host: origin.host,
           ordinal: siblings.length > 1 && position >= 0 ? position + 1 : 0,
-          paneId: pane.id,
+          // The RETURN target is the tab the number belongs to, not the tab
+          // that asked: the panel in front is never where a session goes back
+          // to, and a method whose `paneId` contradicted its own `ordinal`
+          // was a contract disagreeing with itself (ALX-3495 review).
+          paneId: holder.id,
           kind: 'ssh',
         }
       }
@@ -3559,13 +3583,23 @@ export class PaneManager {
     return this.localPanelTarget() ?? 'needs-local-terminal'
   }
 
-  /** The newest local terminal of this window, as a panel target — the
-   *  fallback for a tab that speaks for no session (Settings, API). Null
-   *  when the window has no local terminal at all: there is no session the
-   *  backend could route, and a call that cannot route must not be made up. */
+  /** The newest TERMINAL of this window holding a local session, as a panel
+   *  target — the fallback for a tab that speaks for no session (Settings,
+   *  API). Null when the window has no local terminal at all: there is no
+   *  session the backend could route, and a call that cannot route must not
+   *  be made up.
+   *
+   *  A TERMINAL, never a tab that merely remembers one. A Server Panel tab
+   *  answers the session it was opened from, so it stays the newest local
+   *  "origin" in the window after the terminal that owned that session is
+   *  closed — and answering from it would name a session the backend has
+   *  already ended, in place of a live terminal or of the refusal above.
+   *  `siblings` in `serverPanelTarget()` filters the same way and for the
+   *  same reason (ALX-3495 review). */
   private localPanelTarget() {
     let best: { paneId: number; sessionId: string } | null = null
     for (const candidate of this.panes) {
+      if (!(candidate.content instanceof TerminalContent)) continue
       const origin = candidate.content.activeOrigin?.()
       if (origin?.kind !== 'local' || !origin.sessionId) continue
       if (!best || candidate.id > best.paneId) {
@@ -3641,9 +3675,17 @@ export class PaneManager {
    *  ACTIVE is deliberately not the question. The collection watch and the
    *  import drop both want "a local session this window can address", and the
    *  tab in front is not that question — the workbench pane is usually the one
-   *  in front while either happens. */
+   *  in front while either happens.
+   *
+   *  A TERMINAL is, and only a terminal. A Server Panel tab answers the
+   *  session it was opened from and goes on answering it after that terminal
+   *  is closed, so counting every tab's origin would name exactly the session
+   *  the caller must be refused — the tab the person closed — which is what
+   *  this method's own history is about. `localPanelTarget()` filters the
+   *  same way (ALX-3495 review). */
   anyLocalSession(): string | null {
     for (const pane of this.panes) {
+      if (!(pane.content instanceof TerminalContent)) continue
       const origin = pane.content.activeOrigin?.()
       if (origin && origin.kind === 'local') return origin.sessionId
     }

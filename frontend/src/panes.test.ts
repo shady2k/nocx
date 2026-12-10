@@ -52,6 +52,8 @@ import {
   type SurfaceType,
 } from './pane-content'
 
+import { ServerPanelContent, SURFACE_SERVER_PANEL, serverPanelKey } from './server/server-panel'
+
 // ── Mocks ──────────────────────────────────────────────────────────────────
 
 vi.mock('./ui/toast', () => ({ showToast: vi.fn() }))
@@ -3491,6 +3493,168 @@ describe('activeOrigin — a frozen origin carries the live connection', () => {
     const origin = manager.activeOrigin()
     expect(origin?.kind).toBe('local')
     expect(origin?.connection).toBeNull()
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A Server Panel tab in front speaks for the host it is BOUND to (ALX-3495)
+//
+// The rail asks `serverPanelTarget()` which host a module click is for. A
+// panel tab answers an origin — the session it was opened for — so the click
+// keeps that host instead of falling through to the window's local machine.
+// The number in the title belongs to the TERMINAL that owns the session and
+// to no other tab: counting the panel among the terminals on the host
+// invented `Services · prod (3)` for a host with two terminals.
+// ═══════════════════════════════════════════════════════════════════════════
+describe('a Server Panel tab answers the host it is bound to', () => {
+  /** What the rail acts on: the panel target, never the string a window with
+   *  no session answers instead. Narrowed through `typeof` rather than by
+   *  comparing with that string, so this file compiles whether or not the
+   *  caller's own contract carries it. */
+  type Target = Exclude<
+    NonNullable<ReturnType<PaneManager['serverPanelTarget']>>,
+    'needs-local-terminal'
+  >
+
+  function panelTarget(manager: PaneManager): Target {
+    const target = manager.serverPanelTarget()
+    if (typeof target !== 'object' || target === null) {
+      throw new Error(`the tab answers no panel target: ${String(target)}`)
+    }
+    return target
+  }
+
+  function openPanel(manager: PaneManager, target: Target): void {
+    manager.openPane(
+      new ServerPanelContent(
+        target.sessionId,
+        target.host,
+        target.machine,
+        target.kind,
+        'services',
+        target.ordinal,
+        () => {},
+        () => Promise.resolve({ sandbox: 'allow-scripts', reason: 'davish not installed' }),
+      ),
+      {
+        surfaceType: SURFACE_SERVER_PANEL,
+        singletonKey: serverPanelKey(target.kind, target.sessionId, 'services'),
+        restoreDescriptor: null,
+        supportsAttention: false,
+        defaultTitle: 'Services',
+      },
+    )
+  }
+
+  it('keeps the module on its own SSH host rather than the local machine', async () => {
+    const { manager } = await mountPaneManager()
+    manager.newSSHPane('ssh:test:1', 'host.example.com')
+    await vi.waitFor(() =>
+      expect(manager.activeTerminalContent()?.activeOrigin()?.host).toBe('host.example.com'),
+    )
+    const terminalTarget = panelTarget(manager)
+    expect(terminalTarget.kind).toBe('ssh')
+
+    openPanel(manager, terminalTarget)
+
+    // The panel is in front and answers for itself — this is what the rail
+    // reads when the next module is asked for.
+    expect(manager.activeOrigin()?.kind).toBe('ssh')
+    expect(panelTarget(manager)).toMatchObject({
+      sessionId: terminalTarget.sessionId,
+      kind: 'ssh',
+      host: 'host.example.com',
+      ordinal: 0,
+    })
+  })
+
+  it('numbers the terminals on the host, never the panel tab itself', async () => {
+    const { manager } = await mountPaneManager()
+    manager.newSSHPane('ssh:test:1', 'host.example.com')
+    await vi.waitFor(() =>
+      expect(manager.activeTerminalContent()?.activeOrigin()?.host).toBe('host.example.com'),
+    )
+    // The ONE terminal on the host when it was alone: no number yet.
+    const firstTerminal = panelTarget(manager)
+    expect(firstTerminal).toMatchObject({ kind: 'ssh', host: 'host.example.com', ordinal: 0 })
+
+    manager.newSSHPane('ssh:test:2', 'host.example.com')
+    await vi.waitFor(() =>
+      expect(panelTarget(manager)).toMatchObject({
+        kind: 'ssh',
+        host: 'host.example.com',
+        ordinal: 2,
+      }),
+    )
+
+    // The panel is opened for the FIRST session and is now the tab in front.
+    openPanel(manager, firstTerminal)
+
+    // Before the fix this was 3: two terminals plus the panel were counted as
+    // siblings on the host, and the panel's own position was used.
+    expect(panelTarget(manager)).toMatchObject({
+      sessionId: firstTerminal.sessionId,
+      ordinal: 1,
+    })
+    // And the tab it names as its return target is the terminal the number
+    // belongs to, not the panel that asked.
+    expect(panelTarget(manager).paneId).toBe(firstTerminal.paneId)
+  })
+
+  it('answers a live local terminal, never the panel tab whose terminal is gone', async () => {
+    const { manager, client } = await mountPaneManager()
+
+    // T1, then a live T2, then the panel opened from T1: the panel is the
+    // NEWEST tab in the window that answers a local origin, and the terminal
+    // behind its session is the one a person closes next.
+    manager.newPane()
+    await vi.waitFor(() =>
+      expect(manager.activeTerminalContent()?.activeOrigin()?.sessionId).toBe(
+        client._sessions[1].sessionId,
+      ),
+    )
+    manager.activateByIndex(0)
+    const panelOfFirst = panelTarget(manager)
+    expect(panelOfFirst.kind).toBe('local')
+    openPanel(manager, panelOfFirst)
+
+    // T1 goes, with the panel in front and T2 still live.
+    manager.activateByIndex(0)
+    manager.closeActivePane()
+    manager.activateByIndex(1)
+    expect(manager.activeOrigin()?.sessionId).toBe(panelOfFirst.sessionId)
+
+    // The rail must be routed by the terminal that is running, not by the
+    // session the panel remembers from a tab that is closed.
+    expect(panelTarget(manager)).toMatchObject({
+      kind: 'local',
+      sessionId: client._sessions[1].sessionId,
+      ordinal: 0,
+    })
+    expect(manager.anyLocalSession()).toBe(client._sessions[1].sessionId)
+  })
+
+  it('refuses when the only local session left is the one the panel remembers', async () => {
+    const { manager, client } = await mountPaneManager()
+
+    const onlyTarget = panelTarget(manager)
+    expect(onlyTarget.kind).toBe('local')
+    openPanel(manager, onlyTarget)
+
+    // The terminal behind the panel is closed and no other local one exists.
+    manager.activateByIndex(0)
+    manager.closeActivePane()
+    manager.activateByIndex(0)
+    expect(manager.activeOrigin()?.sessionId).toBe(onlyTarget.sessionId)
+    expect(client._sessions[0].close).toHaveBeenCalled()
+
+    // A refusal — null where this tree's contract ends, the string the merged
+    // one answers with — and never the session whose terminal was closed. The
+    // answer is widened to `unknown` because the two shapes are not both in
+    // either tree's type, and what is asserted is the refusal itself.
+    const none: unknown = manager.serverPanelTarget()
+    expect(none === null || none === 'needs-local-terminal').toBe(true)
+    expect(manager.anyLocalSession()).toBeNull()
   })
 })
 

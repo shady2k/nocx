@@ -356,7 +356,15 @@ import "context"
 // install attempt. The wire combines this contract with the theme field
 // already shipped in version 90. Version 91 was used on the install-progress
 // branch before it included the theme field (ADR-0104).
-const ProtocolVersion = 92
+// Version 93 (nocx-e6kmg.5) adds one value to `serverpanel.bootstrap`'s closed
+// `reason` set: `davish outdated`, the answer for a component copy that verified
+// and is older than the build's floor (ADR-st1sy0yd). Version 91 was used on the
+// install-progress branch before it carried `theme`, and 92 gave `theme` its
+// number (ADR-0104), so this change takes the next free one. The window draws the
+// value as the download that replaces the copy; a window that did not know it
+// would fall through to its generic card, and that is why the closure moving is a
+// protocol change rather than a schema-only edit.
+const ProtocolVersion = 93
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

@@ -108,6 +108,10 @@ type InstallState =
 const INSTALL_OFFERED_FOR: ReadonlySet<NonNullable<ServerpanelBootstrap['reason']>> = new Set([
   'davish not installed',
   'davish failed verification',
+  // A copy that verified and is too old (ALX-3470). Its bytes are signed and
+  // whole — they are just yesterday's behaviour — so the answer is the same
+  // download, and refusing it silently would be the bug this reason exists for.
+  'davish outdated',
 ])
 
 /**
@@ -458,6 +462,14 @@ export class ServerPanelContent extends SolidPaneContent {
               tone: 'neutral',
               label: t('serverPanel.status.notInstalled', 'Not installed'),
             }
+          case 'davish outdated':
+            // The copy is installed, verified, and older than this build needs:
+            // neither "not installed" nor "broken", and the body offers the
+            // download that replaces it.
+            return {
+              tone: 'warning',
+              label: t('serverPanel.status.outdated', 'Update required'),
+            }
           case 'davish failed verification':
             // The copy is on the machine and no longer matches its signature,
             // so the body offers the download that replaces it — and the
@@ -489,6 +501,14 @@ export class ServerPanelContent extends SolidPaneContent {
                 'serverPanel.incompatibleHint',
                 '{module} needs a davish build compatible with this version of nocx.',
                 { module: title() },
+              ),
+            }
+          case 'davish outdated':
+            return {
+              title: t('serverPanel.outdated', 'Server Panel component needs an update'),
+              description: t(
+                'serverPanel.outdatedHint',
+                'The installed copy is older than this version of nocx needs. Downloading it again replaces the copy in place; your terminal and your sessions are untouched.',
               ),
             }
           case 'tool missing':
@@ -527,14 +547,30 @@ export class ServerPanelContent extends SolidPaneContent {
 
       /** The first-run offer: what the component is, what it costs, and the two
        *  things a person can do about it. */
+      // THE OFFER IS AN INSTALL FOR A MACHINE WITHOUT THE COMPONENT AND AN
+      // UPDATE FOR ONE WHOSE COPY IS TOO OLD (ALX-3470). Same button, same
+      // signed download — but a person who already has the component is not
+      // told to install it, and the sentence says the copy is replaced.
+      const offerOutdated = () => reason() === 'davish outdated'
       const offer = () => (
         <EmptyState
           icon={<ServerIcon />}
-          title={t('serverPanel.install.title', 'Install Server Panel component')}
-          description={t(
-            'serverPanel.install.desc',
-            'Server Panel is distributed as a separate signed GPL-3.0 component. It downloads once, verifies its signature and SHA-256, and then works offline from the cache. Your SSH secrets stay in nocx.',
-          )}
+          title={
+            offerOutdated()
+              ? t('serverPanel.outdated', 'Server Panel component needs an update')
+              : t('serverPanel.install.title', 'Install Server Panel component')
+          }
+          description={
+            offerOutdated()
+              ? t(
+                  'serverPanel.outdatedHint',
+                  'The installed copy is older than this version of nocx needs. Downloading it again replaces the copy in place; your terminal and your sessions are untouched.',
+                )
+              : t(
+                  'serverPanel.install.desc',
+                  'Server Panel is distributed as a separate signed GPL-3.0 component. It downloads once, verifies its signature and SHA-256, and then works offline from the cache. Your SSH secrets stay in nocx.',
+                )
+          }
           action={
             <ActionGroup ariaLabel={t('serverPanel.install.actions', 'Install actions')}>
               <Button variant="primary" size="sm" onClick={startInstall}>

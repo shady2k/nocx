@@ -40,6 +40,15 @@ const (
 	// different sentence from "not installed", because the answer is a download
 	// that replaces a copy which is already there.
 	ReasonComponentRefused = "davish failed verification"
+	// ReasonComponentOutdated: this machine HAS a verified copy, and it is OLDER
+	// than the component behaviour this build needs (MinimumComponent). The
+	// protocol alone cannot answer this: a component bugfix keeps the bridge
+	// protocol it speaks, so a cache that only checked `componentProtocol ==
+	// davish-panel-v3` kept launching the broken copy for ever — the defect
+	// ALX-3419 was still showing after the fixed component had been published
+	// (ALX-3470). The answer is the same signed download the panel already
+	// offers, which replaces the copy in the cache and rewrites `current`.
+	ReasonComponentOutdated = "davish outdated"
 )
 
 // Sandbox is the attribute the frame element carries. The measurement behind it

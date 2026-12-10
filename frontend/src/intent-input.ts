@@ -37,13 +37,14 @@
  *  prefixes, committed UTF-8 text, a paste body, a pointer event in cells, or
  *  "in"/"out". */
 import { logKeydown } from './log'
+import { currentPlatform } from './platform'
 import { createTerminalInput } from './ui/terminal-input-element'
 
 export type SessionIntent =
   | { readonly kind: 'key'; readonly payload: string }
   | { readonly kind: 'text'; readonly payload: string }
   | { readonly kind: 'paste'; readonly payload: string; readonly framing?: 'bare' }
-  | { readonly kind: 'mouse'; readonly payload: string }
+  | { readonly kind: 'mouse'; readonly payload: string; readonly orderedWheel?: true }
   | { readonly kind: 'focus'; readonly payload: string }
 
 /** Where a person's actions go. One callback for every kind, because the order
@@ -301,13 +302,10 @@ export class IntentInput {
   private readonly mayAdoptUnclaimedKey: ((e: KeyboardEvent) => boolean) | null
   private readonly listeners: Array<() => void> = []
 
-  /** The wheel's running total per axis, in CSS pixels, and the tracking state
-   *  it was accumulated under (nocx-1ebrs.26). A macOS trackpad emits dozens
-   *  of small deltas per gesture and keeps emitting through momentum after the
-   *  fingers lift, so one report per event told the program the person scrolled
-   *  dozens of times when they scrolled once. Reports are emitted per LINE of
-   *  movement, and the remainder is carried into the next event. */
-  private wheelPx = { x: 0, y: 0 }
+  // Each axis carries the unspent distance in its current unit. Never spend
+  // an angular remainder as pixels or vice versa.
+  private readonly wheelRemainder = { x: 0, y: 0 }
+  private angularWheel = false
   private wheelTracking: boolean | null = null
 
   /** Set while the keydown that produced the text in flight went out as a KEY.
@@ -423,7 +421,7 @@ export class IntentInput {
    *  change of the tracking mode, because the remainder belongs to the gesture
    *  that produced it — not to the next one, and not to the other owner. */
   private resetWheel(): void {
-    this.wheelPx = { x: 0, y: 0 }
+    this.wheelRemainder.x = this.wheelRemainder.y = 0
   }
 
   private onKeydown(e: KeyboardEvent): void {
@@ -639,20 +637,7 @@ export class IntentInput {
     this.emitMouse('motion', this.heldButton ?? button ?? 'none', e)
   }
 
-  /** One wheel REPORT per line of movement, not per event (nocx-1ebrs.26).
-   *
-   *  A wheel event is a press and a release of one step in a single event, so
-   *  it is reported as the press the program's tracking mode is looking for —
-   *  and the count is the point. A high-resolution trackpad sends tens of
-   *  sub-line deltas per flick and keeps going through momentum, so reporting
-   *  each one told the program the person scrolled dozens of times when they
-   *  scrolled once. That is not a speed preference: it is a false statement
-   *  about the input, and the momentum tail arrives after the gesture ended.
-   *
-   *  The deltas are converted to pixels first, as scrollback/live-history.ts
-   *  does for the scroller (`_translateWheel`), so the three `deltaMode`s mean
-   *  the same thing here: a line is a line and must not be divided again, a
-   *  page is a viewport, and only a pixel delta is accumulated. */
+  /** Mouse-tracking programs receive wheel presses, not browser scroll distances. */
   private onWheel(e: WheelEvent): void {
     const tracking = this.mouseTracking?.() ?? false
     if (!tracking) {
@@ -668,6 +653,28 @@ export class IntentInput {
     }
     const cell = this.cellAt?.(e.clientX, e.clientY)
     if (!cell) return
+    // WebKitGTK exposes angular travel in 120ths of a notch. Its pixel
+    // equivalent depends on the viewport, not just on what the user did.
+    // Use the angular unit for smooth input too: a delta is not a device ID.
+    const { wheelDeltaX, wheelDeltaY } = e as WheelEvent & {
+      wheelDeltaX?: number
+      wheelDeltaY?: number
+    }
+    const angular =
+      currentPlatform() === 'linux' &&
+      e.deltaMode === WheelEvent.DOM_DELTA_PIXEL &&
+      typeof wheelDeltaX === 'number' &&
+      typeof wheelDeltaY === 'number'
+    if (this.angularWheel !== angular) {
+      this.resetWheel()
+      this.angularWheel = angular
+    }
+    if (angular) {
+      this.reportWheelAxis('y', -wheelDeltaY, 120, cell)
+      this.reportWheelAxis('x', -wheelDeltaX, 120, cell)
+      if (e.deltaX || e.deltaY || wheelDeltaX || wheelDeltaY) e.preventDefault()
+      return
+    }
     const line = this.lineHeight?.() ?? 0
     if (!(line > 0)) {
       // No row pitch to count in (the pane has no committed metric yet). One
@@ -694,7 +701,7 @@ export class IntentInput {
   private reportWheelAxis(
     axis: 'x' | 'y',
     delta: number,
-    line: number,
+    unitsPerStep: number,
     cell: { x: number; y: number },
   ): boolean {
     if (!delta) return false
@@ -706,18 +713,22 @@ export class IntentInput {
         : delta < 0
           ? 'wheel-left'
           : 'wheel-right'
-    const remainder = this.wheelPx[axis]
-    const pixels = (remainder * delta < 0 ? 0 : remainder) + delta
-    const steps = Math.floor(Math.abs(pixels) / line)
+    const remainder = this.wheelRemainder[axis]
+    const distance = (remainder * delta < 0 ? 0 : remainder) + delta
+    const steps = Math.floor(Math.abs(distance) / unitsPerStep)
     // What the steps did NOT spend, rather than `pixels % line`: on a
     // fractional pitch (17.6px at 125% scaling) `88 % 17.6` is 17.599999999999994
     // — a whole row left over although five steps were just sent — and the next
     // pixel then reported a sixth step nobody scrolled.
-    this.wheelPx[axis] = pixels - Math.sign(pixels) * (steps * line)
+    this.wheelRemainder[axis] = distance - Math.sign(distance) * (steps * unitsPerStep)
     const payload = `press ${button} ${cell.x} ${cell.y}`
     if (steps === 0) this.onPartialWheel?.(payload)
     for (let i = 0; i < steps; i++) {
-      this.emit({ kind: 'mouse', payload })
+      this.emit(
+        this.angularWheel
+          ? { kind: 'mouse', payload, orderedWheel: true }
+          : { kind: 'mouse', payload },
+      )
     }
     return steps > 0
   }

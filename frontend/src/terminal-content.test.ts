@@ -15,6 +15,7 @@
 // editor.test.ts uses, and the selection is seeded through the CM6 view —
 // the same transaction a mouse drag produces.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import * as platform from './platform'
 
 import {
   decideIntegrationMethod,
@@ -28020,6 +28021,55 @@ describe('the live region is the painter picture (nocx-zg3k3.2.5)', () => {
         ['mouse', 'press wheel-up 2 1'],
       ])
     } finally {
+      teardown()
+    }
+  })
+
+  it('delivers Linux wheel angles in order, independently of the pixel distance', async () => {
+    const host = vi.spyOn(platform, 'currentPlatform').mockReturnValue('linux')
+    const client = makeClient()
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      tab.setActive(true)
+      const session = client._sessions[0]
+      const frame = screenFrame(1, ['wheel target'])
+      frame.state.mouseTracking = true
+      session.fireScreenFrame(frame)
+      const live = liveRegionOf(tab.pane)
+      await vi.waitFor(() => expect(live.textContent).toContain('wheel target'))
+      const surface = live.querySelector<HTMLElement>('.term-grid')!
+      surface.getBoundingClientRect = () =>
+        ({ left: 10, top: 20, right: 330, bottom: 84, width: 320, height: 64 }) as DOMRect
+      const wheel = (deltaY: number, y: number, x = 0): void => {
+        const event = new WheelEvent('wheel', {
+          bubbles: true,
+          cancelable: true,
+          deltaY,
+          deltaX: -x,
+          clientX: 26,
+          clientY: 44,
+        })
+        Object.defineProperties(event, { wheelDeltaY: { value: y }, wheelDeltaX: { value: x } })
+        expect(surface.dispatchEvent(event)).toBe(false)
+      }
+      for (let i = 0; i < 8; i++) wheel(i % 2 ? -83 : -61, 120)
+      // Two half notches reverse the wheel. Neither may cancel the last
+      // upward reports, even while the first session response is pending.
+      wheel(30.5, -60, 40)
+      wheel(30.5, -60, 80)
+      await vi.waitFor(() => {
+        expect(session.intent.mock.calls.filter(([kind]) => kind === 'mouse')).toEqual([
+          ...Array.from({ length: 8 }, () => ['mouse', 'press wheel-up 2 1']),
+          ['mouse', 'press wheel-down 2 1'],
+          ['mouse', 'press wheel-left 2 1'],
+        ])
+      })
+    } finally {
+      host.mockRestore()
       teardown()
     }
   })

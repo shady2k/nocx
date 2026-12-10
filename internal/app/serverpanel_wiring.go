@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/shady2k/nocx/internal/discovery"
 	"github.com/shady2k/nocx/internal/farhelper"
@@ -40,6 +41,9 @@ type panelHelperClient interface {
 // The wire adapter never receives a separate execution capability.
 type panelExecEffects interface {
 	Exec(context.Context, serverpanel.Request, panelHelperClient, serverpanel.ExecRequest) serverpanel.BridgeAnswer
+	// WriteFile calls the install callback only after authorizing this exact request.
+	WriteFile(context.Context, serverpanel.Request, serverpanel.FileWriteRequest,
+		func() (serverpanel.FileWriteResult, error)) (serverpanel.FileWriteResult, error)
 }
 
 func (f panelBridgeFactory) For(ctx context.Context, target serverpanel.Request) serverpanel.Bridge {
@@ -135,7 +139,51 @@ func (b panelBridge) Exec(ctx context.Context, request serverpanel.ExecRequest) 
 }
 
 func (b panelBridge) Files() serverpanel.FileReader {
-	return helperfs.NewBoundReader(b.client)
+	return helperfs.NewBoundFiles(b.client)
+}
+
+func (b panelBridge) WriteFile(ctx context.Context, request serverpanel.FileWriteRequest) (serverpanel.FileWriteResult, error) {
+	if b.writeBindingEnded() {
+		return serverpanel.FileWriteResult{}, serverpanel.FailureDisconnected
+	}
+	if b.effects == nil {
+		return serverpanel.FileWriteResult{}, serverpanel.FailureDenied
+	}
+	if request.Backup {
+		return serverpanel.FileWriteResult{}, serverpanel.FailureUnsupported
+	}
+	callCtx, cancel := leaseContext(ctx, b.lifetime)
+	defer cancel()
+	return b.effects.WriteFile(callCtx, b.target, request, func() (serverpanel.FileWriteResult, error) {
+		if b.writeBindingEnded() {
+			return serverpanel.FileWriteResult{}, serverpanel.FailureDisconnected
+		}
+		// The provider budget starts at approval. The effect owner bounds the
+		// question itself, and the captured frame can revoke either phase.
+		ioCtx, endIO := context.WithTimeout(callCtx, 10*time.Second)
+		defer endIO()
+		files := helperfs.NewBoundFiles(b.client)
+		version, err := files.Versioned().Commit(ioCtx, request.Path, request.Data, request.Expect)
+		if err != nil {
+			return serverpanel.FileWriteResult{}, err
+		}
+		meta, err := files.Metadata(ioCtx, request.Path)
+		if err != nil || meta.Size != version.Size || meta.MtimeNs != version.MtimeNs {
+			// The host committed the write, but the full receipt is unavailable.
+			// A refusal here would imply the operation never changed the file.
+			return serverpanel.FileWriteResult{}, serverpanel.FailureFailed
+		}
+		return serverpanel.FileWriteResult{Metadata: meta, Version: version}, nil
+	})
+}
+
+func (b panelBridge) writeBindingEnded() bool {
+	select {
+	case <-b.target.SessionDone:
+		return true
+	default:
+		return b.disconnected()
+	}
 }
 
 func (b panelBridge) Done() <-chan struct{} {
@@ -173,7 +221,6 @@ func panelConfig(far *farhelper.Registry, local *localHelperOpener) serverpanel.
 			return client, err
 		}
 	}
-	factory.lookPath = exec.LookPath
 	factory.lookPath = exec.LookPath
 	return serverpanel.Config{
 		Executable: panelExecutable(),

@@ -15,6 +15,12 @@ var (
 	_ filesystem.VersionedFiles    = (*Provider)(nil)
 )
 
+// Versioned accepts a conditional write on this helper generation. Any
+// authorization and binding checks must happen before the caller commits.
+func (r *BoundFiles) Versioned() filesystem.VersionedFiles {
+	return &r.provider
+}
+
 // Versioned is the conditional-write seam (C27): the host checks the caller's
 // expectation at the rename, so the window between reading a file and
 // replacing it is closed on the machine that owns the file rather than in the
@@ -58,6 +64,9 @@ func (p *Provider) ReadVersion(ctx context.Context, name string, maxBytes int64)
 // finish; and an abort of a session that had already installed its bytes does
 // not undo them, so aborting after a lost reply is safe as well as necessary.
 func (p *Provider) Commit(ctx context.Context, name string, data []byte, expect filesystem.Expect) (filesystem.Version, error) {
+	if p.bound != nil && (expect.Version != nil) == expect.Absent {
+		return filesystem.Version{}, errors.New("helperfs: a bound write requires exactly one expectation")
+	}
 	// `absent` asks whether the caller's NAME is free, so the session opens a
 	// name in the enclosing directory instead of resolving the path the way a
 	// plain write does. Following a final symlink would select the target's

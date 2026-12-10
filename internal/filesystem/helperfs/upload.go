@@ -45,7 +45,7 @@ func (f uploadFS) OpenWrite(ctx context.Context, name string, keepBoth bool) (tr
 // same reason — KeepBoth must not follow a link it was told to leave alone, and
 // `absent` asks whether the name is free rather than what a link points at.
 func (f uploadFS) start(ctx context.Context, name string, noFollow bool) (*uploadWrite, error) {
-	lease, err := f.p.acquire(ctx)
+	opening, err := f.p.uploadPeer(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +53,7 @@ func (f uploadFS) start(ctx context.Context, name string, noFollow bool) (*uploa
 	if _, err = rand.Read(id[:]); err != nil {
 		return nil, err
 	}
-	w := &uploadWrite{p: f.p, ctx: ctx, id: hex.EncodeToString(id[:]), opening: lease, digest: sha256.New()}
+	w := &uploadWrite{p: f.p, ctx: ctx, id: hex.EncodeToString(id[:]), opening: opening, digest: sha256.New()}
 	target := name
 	if noFollow {
 		// Only the directory is selected at open. The caller's target (including
@@ -66,13 +66,13 @@ func (f uploadFS) start(ctx context.Context, name string, noFollow bool) (*uploa
 	// heard the result the transfer has no handle it can clean up.
 	openCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadMutationTimeout)
 	defer cancel()
-	if lease.Ctx.Err() != nil {
+	if !opening.live() {
 		return nil, f.p.unavailable()
 	}
-	callErr := lease.Client().Call(openCtx, proto.ServiceFS, proto.OpWriteOpen, params, &out)
+	callErr := opening.client.Call(openCtx, proto.ServiceFS, proto.OpWriteOpen, params, &out)
 	err = callErr
 	switch {
-	case lease.Ctx.Err() != nil || errors.Is(err, client.ErrLost):
+	case !opening.live() || errors.Is(err, client.ErrLost):
 		err = f.p.unavailable()
 	case drainingRefusal(err):
 		// The daemon has stopped admitting new sessions because it is draining;
@@ -100,25 +100,63 @@ func (f uploadFS) start(ctx context.Context, name string, noFollow bool) (*uploa
 	return w, nil
 }
 
+// writePeer identifies the helper that opened the write. A registry-backed
+// transfer may query the outcome on a replacement. A bound client carries
+// authority for only one generation, so it can never replay on another peer.
+type writePeer struct {
+	client BoundClient
+	lease  *farhelper.Lease
+}
+
+func (p *Provider) uploadPeer(ctx context.Context) (writePeer, error) {
+	if err := ctx.Err(); err != nil {
+		return writePeer{}, err
+	}
+	if p.bound != nil {
+		peer := writePeer{client: p.bound}
+		if !peer.live() {
+			return writePeer{}, p.unavailable()
+		}
+		return peer, nil
+	}
+	lease, err := p.acquire(ctx)
+	if err != nil {
+		return writePeer{}, err
+	}
+	return writePeer{client: lease.Client(), lease: lease}, nil
+}
+
+func (peer writePeer) live() bool {
+	if peer.lease != nil && peer.lease.Ctx.Err() != nil {
+		return false
+	}
+	select {
+	case <-peer.client.Done():
+		return false
+	default:
+		return true
+	}
+}
+
 type uploadWrite struct {
 	p        *Provider
 	ctx      context.Context
 	id       string
 	resolved string
-	opening  *farhelper.Lease
+	opening  writePeer
 	replay   *farhelper.Lease
 	digest   hash.Hash
 	offset   int64
 }
 
 func (w *uploadWrite) Write(data []byte) (int, error) {
-	lease, err := w.p.openingLease(w.ctx, w.opening.Client())
+	peer, err := w.currentPeer(w.ctx)
 	if err != nil {
 		return 0, err
 	}
 	params := proto.FSWriteParams{ID: w.id, Offset: w.offset, Data: data}
 	var out proto.FSWriteResult
-	if err := w.p.callLease(w.ctx, lease, proto.OpWrite, w.resolved, params, &out); err != nil {
+	if err := w.p.callWritePeer(w.ctx, peer, proto.OpWrite, w.resolved, params, &out); err != nil {
 		return 0, err
 	}
 	if size := w.offset + int64(len(data)); out.Size != size {
@@ -127,6 +165,21 @@ func (w *uploadWrite) Write(data []byte) (int, error) {
 	w.offset = out.Size
 	_, _ = w.digest.Write(data)
 	return len(data), nil
+}
+
+func (w *uploadWrite) currentPeer(ctx context.Context) (writePeer, error) {
+	peer, err := w.p.uploadPeer(ctx)
+	if err == nil && peer.lease != nil && peer.lease.Client() != w.opening.lease.Client() {
+		return writePeer{}, w.p.unavailable()
+	}
+	return peer, err
+}
+
+func (p *Provider) callWritePeer(ctx context.Context, peer writePeer, op, name string, params, out any) error {
+	if peer.lease == nil {
+		return p.call(ctx, op, name, params, out)
+	}
+	return p.callLease(ctx, peer.lease, op, name, params, out)
 }
 
 func (w *uploadWrite) Commit(ctx context.Context, name string, size int64, expectAbsent bool) error {
@@ -147,6 +200,11 @@ func (w *uploadWrite) Commit(ctx context.Context, name string, size int64, expec
 // live: the upload sink and the conditional write ask the helper the same
 // question and must not answer it two ways.
 func (w *uploadWrite) commit(ctx context.Context, name string, size int64, expect *proto.FSWriteExpect) (proto.FSWriteCommitResult, error) {
+	// A revoked bound caller may clean up its temporary, but may not start
+	// installing it. Once an install is sent, settle its outcome as usual.
+	if w.opening.lease == nil && ctx.Err() != nil {
+		return proto.FSWriteCommitResult{}, ctx.Err()
+	}
 	params := proto.FSWriteCommitParams{ID: w.id, Path: w.resolved, Size: size, Expect: expect}
 	if expect != nil && expect.Absent != nil && *expect.Absent {
 		// The candidate is lexical within the directory selected at open. Do not
@@ -158,16 +216,17 @@ func (w *uploadWrite) commit(ctx context.Context, name string, size int64, expec
 	// appear determinate. The same budget covers a lost result and its replay.
 	mutationCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadMutationTimeout)
 	defer cancel()
-	lease, err := w.p.openingLease(mutationCtx, w.opening.Client())
+	peer, err := w.currentPeer(mutationCtx)
 	if err != nil {
 		// Nothing attempted the commit yet, so a peer that did not open the
 		// session cannot change what this upload has to answer.
 		return proto.FSWriteCommitResult{}, err
 	}
 	var result proto.FSWriteCommitResult
-	err = lease.Client().Call(mutationCtx, proto.ServiceFS, proto.OpWriteCommit, params, &result)
-	if errors.Is(err, client.ErrLost) {
-		lease, err = w.p.replacementLease(mutationCtx, lease.Client())
+	err = peer.client.Call(mutationCtx, proto.ServiceFS, proto.OpWriteCommit, params, &result)
+	if peer.lease != nil && errors.Is(err, client.ErrLost) {
+		var lease *farhelper.Lease
+		lease, err = w.p.replacementLease(mutationCtx, peer.lease.Client())
 		if err != nil {
 			return proto.FSWriteCommitResult{}, &filesystem.ErrUnknownWriteOutcome{Path: name, Err: err}
 		}
@@ -285,17 +344,17 @@ func (w *uploadWrite) Abort(ctx context.Context) error {
 	defer cancel()
 	// A pane rebind prevents new writes but must not abandon the temporary
 	// on a peer that is still alive. Abort only names the session ID.
-	lease := w.opening
+	peer := w.opening
 	if w.replay != nil {
-		lease = w.replay
+		peer = writePeer{client: w.replay.Client(), lease: w.replay}
 	}
-	if lease.Ctx.Err() != nil {
+	if !peer.live() {
 		// Connection teardown discards the writes that peer still owns.
 		return nil
 	}
 	params := proto.FSWriteAbortParams{ID: w.id}
 	var result proto.FSWriteAbortResult
-	err := lease.Client().Call(ctx, proto.ServiceFS, proto.OpWriteAbort, params, &result)
+	err := peer.client.Call(ctx, proto.ServiceFS, proto.OpWriteAbort, params, &result)
 	if errors.Is(err, client.ErrLost) {
 		return nil
 	} // the dead connection owns cleanup

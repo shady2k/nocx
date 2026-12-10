@@ -27,7 +27,7 @@ type helperPanel struct {
 
 func (b helperPanel) HostKind() string              { return "ssh" }
 func (b helperPanel) Done() <-chan struct{}         { return b.peer.Done() }
-func (b helperPanel) Files() serverpanel.FileReader { return helperfs.NewBoundReader(b.peer) }
+func (b helperPanel) Files() serverpanel.FileReader { return helperfs.NewBoundFiles(b.peer) }
 
 func (b helperPanel) Exec(context.Context, serverpanel.ExecRequest) serverpanel.BridgeAnswer {
 	return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDenied}
@@ -155,6 +155,10 @@ func TestFilesThroughTheAuthenticatedSocketAndHelper(t *testing.T) {
 	rangeValue, ok := ranged["value"].(map[string]any)
 	if !ok || rangeValue["data"] != "ZWxs" || rangeValue["version"] == value["version"] {
 		t.Fatalf("file.read range = %v", ranged)
+	}
+	invalid := call(12, "file.write", map[string]any{"path": target, "data": "bmV3", "expect": rangeValue["version"], "backup": false})
+	if invalid["error"] != "unsupported_operation" {
+		t.Fatalf("a range token authorized a whole-file write: %v", invalid)
 	}
 	write := call(4, "file.write", map[string]any{"path": target, "data": "bmV3", "expect": value["version"], "backup": false})
 	rename := call(5, "file.rename", map[string]any{"from": target, "to": filepath.Join(root, "dangling")})

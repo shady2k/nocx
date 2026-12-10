@@ -3,11 +3,13 @@ package serverpanel
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -27,6 +29,33 @@ type FileReader interface {
 // FileReaderSource exposes the frame's fixed filesystem capability.
 type FileReaderSource interface {
 	Files() FileReader
+}
+
+// FileWriteRequest is a whole-file replacement authorized against the bytes
+// returned by file.read, or a creation that requires the name to be free.
+type FileWriteRequest struct {
+	Path   string
+	Data   []byte
+	Expect filesystem.Expect
+	Backup bool
+}
+
+// FileWriteResult carries the version installed by the host.
+type FileWriteResult struct {
+	Metadata proto.FSStatResult
+	Version  filesystem.Version
+	Backup   string
+}
+
+// FileWriter routes a write through the effect owner of the frame.
+type FileWriter interface {
+	WriteFile(context.Context, FileWriteRequest) (FileWriteResult, error)
+}
+
+type fileSavedReply struct {
+	File    fileMetadata `json:"file"`
+	Version string       `json:"version"`
+	Backup  string       `json:"backup"`
 }
 
 const panelFileLimit = 1 << 20
@@ -72,8 +101,11 @@ func decodeFileRequest(raw []byte, f *frame) (string, uint32, func(context.Conte
 	}
 	return req.Op, req.ID, func(ctx context.Context) any {
 		reply := fileReply{Op: req.Op, ID: req.ID}
-		ctx, cancel := context.WithTimeout(ctx, bridgeFileTimeout)
-		defer cancel()
+		if req.Op != "file.write" {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, bridgeFileTimeout)
+			defer cancel()
+		}
 		reply.Value, reply.Error = runFileCall(ctx, f, req)
 		return reply
 	}, true
@@ -145,7 +177,23 @@ func runFileCall(ctx context.Context, f *frame, req fileCall) (any, Failure) {
 			break
 		}
 		return panelRead(ctx, reader, args.Path, args.Offset, args.Length)
-	case "file.write", "file.rename", "file.mkdir":
+	case "file.write":
+		request, valid := decodeFileWrite(req.Args)
+		if !valid {
+			return nil, FailureUnsupported
+		}
+		writer, ok := f.bridge.(FileWriter)
+		if !ok {
+			return nil, FailureDenied
+		}
+		result, err := writer.WriteFile(ctx, request)
+		meta := result.Metadata
+		return fileValue(fileSavedReply{
+			File:    panelMetadata(request.Path, meta.Mode, meta.UID, meta.GID, result.Version.Size, result.Version.MtimeNs),
+			Version: contentVersion(result.Version),
+			Backup:  result.Backup,
+		}, err)
+	case "file.rename", "file.mkdir":
 		if validFileMutation(req) {
 			// Mutations require the server-panel effect principal.
 			return nil, FailureDenied
@@ -154,17 +202,50 @@ func runFileCall(ctx context.Context, f *frame, req fileCall) (any, Failure) {
 	return nil, FailureUnsupported
 }
 
+func decodeFileWrite(raw json.RawMessage) (FileWriteRequest, bool) {
+	var args struct {
+		Path   string `json:"path"`
+		Data   []byte `json:"data"`
+		Expect string `json:"expect"`
+		Backup bool   `json:"backup"`
+	}
+	if !decodeFrame(raw, &args, "path", "data", "expect", "backup") ||
+		!validPanelPath(args.Path) || len(args.Data) > panelFileLimit {
+		return FileWriteRequest{}, false
+	}
+	expect, ok := writeExpectation(args.Expect)
+	return FileWriteRequest{Path: args.Path, Data: args.Data, Expect: expect, Backup: args.Backup}, ok
+}
+
+func writeExpectation(token string) (filesystem.Expect, bool) {
+	if token == "" {
+		return filesystem.Expect{Absent: true}, true
+	}
+	// Range hashes cannot authorize a whole-file replacement.
+	sizeText, tail, ok := strings.Cut(token, ":")
+	if !ok {
+		return filesystem.Expect{}, false
+	}
+	mtimeText, hash, ok := strings.Cut(tail, ":")
+	if !ok || len(hash) != sha256.Size*2 || strings.ToLower(hash) != hash {
+		return filesystem.Expect{}, false
+	}
+	size, sizeErr := strconv.ParseInt(sizeText, 10, 64)
+	mtime, mtimeErr := strconv.ParseInt(mtimeText, 10, 64)
+	_, hashErr := hex.DecodeString(hash)
+	version := filesystem.Version{Size: size, MtimeNs: mtime, SHA256: hash}
+	if sizeErr != nil || mtimeErr != nil || hashErr != nil || size < 0 || contentVersion(version) != token {
+		return filesystem.Expect{}, false
+	}
+	return filesystem.Expect{Version: &version}, true
+}
+
+func contentVersion(version filesystem.Version) string {
+	return fmt.Sprintf("%d:%d:%s", version.Size, version.MtimeNs, version.SHA256)
+}
+
 func validFileMutation(req fileCall) bool {
 	switch req.Op {
-	case "file.write":
-		var args struct {
-			Path   string `json:"path"`
-			Data   []byte `json:"data"`
-			Expect string `json:"expect"`
-			Backup bool   `json:"backup"`
-		}
-		return decodeFrame(req.Args, &args, "path", "data", "expect", "backup") &&
-			validPanelPath(args.Path) && len(args.Data) <= panelFileLimit && utf8.RuneCountInString(args.Expect) <= 256
 	case "file.rename":
 		var args struct {
 			From string `json:"from"`
@@ -244,7 +325,7 @@ func panelRead(ctx context.Context, reader FileReader, name string, offset, leng
 	meta := panelMetadata(name, result.Mode, result.UID, result.GID, result.FileSize, result.MtimeNs)
 	var version string
 	if result.Version != nil {
-		version = fmt.Sprintf("%d:%d:%s", result.Version.Size, result.Version.MtimeNs, result.Version.SHA256)
+		version = contentVersion(filesystem.Version(*result.Version))
 	} else {
 		version = rangeVersion(meta, offset, result.Data)
 	}
@@ -272,9 +353,18 @@ func panelMetadata(name string, raw, uid, gid uint32, size, mtime int64) fileMet
 }
 
 func fileValue(value any, err error) (any, Failure) {
+	var rejected Failure
+	var changed *filesystem.ErrChangedSinceRead
+	var unknown *filesystem.ErrUnknownWriteOutcome
 	switch {
 	case err == nil:
 		return value, ""
+	case errors.As(err, &rejected):
+		return nil, rejected
+	case errors.As(err, &unknown):
+		return nil, FailureFailed
+	case errors.As(err, &changed):
+		return nil, FailureVersionConflict
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return nil, FailureCancelled
 	case errors.Is(err, fs.ErrNotExist):

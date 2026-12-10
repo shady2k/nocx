@@ -11,6 +11,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -128,6 +129,34 @@ func TestPanelKeepsItsBootstrapHelper(t *testing.T) {
 	}
 }
 
+func TestPanelWriteRechecksTheBindingAfterApproval(t *testing.T) {
+	sessionDone := make(chan struct{})
+	peer := &panelTestHelper{done: make(chan struct{})}
+	bridge := panelBridge{
+		client: peer, lifetime: t.Context(), target: serverpanel.Request{SessionDone: sessionDone},
+	}
+	write := serverpanel.FileWriteRequest{Path: "/etc/panel.conf"}
+	if _, err := bridge.WriteFile(t.Context(), write); !errors.Is(err, serverpanel.FailureDenied) {
+		t.Fatalf("write without the effect owner = %v", err)
+	}
+	bridge.effects = approvingPanelEffects{approved: func() { close(sessionDone) }}
+	if _, err := bridge.WriteFile(t.Context(), write); !errors.Is(err, serverpanel.FailureDisconnected) {
+		t.Fatalf("write approved after the pane closed = %v", err)
+	}
+}
+
+type approvingPanelEffects struct {
+	testPanelEffects
+	approved func()
+}
+
+func (e approvingPanelEffects) WriteFile(_ context.Context, _ serverpanel.Request, _ serverpanel.FileWriteRequest,
+	install func() (serverpanel.FileWriteResult, error),
+) (serverpanel.FileWriteResult, error) {
+	e.approved()
+	return install()
+}
+
 type panelTestHelper struct {
 	done  chan struct{}
 	name  string
@@ -137,7 +166,7 @@ type panelTestHelper struct {
 func (h *panelTestHelper) Done() <-chan struct{} { return h.done }
 
 func (*panelTestHelper) Call(context.Context, string, string, any, any) error {
-	panic("exec must use the effect owner")
+	panic("mutations must use the effect owner and a live binding")
 }
 
 type testPanelEffects struct{}
@@ -152,6 +181,12 @@ func (testPanelEffects) Exec(_ context.Context, target serverpanel.Request, peer
 	}
 	helper.calls++
 	return serverpanel.BridgeAnswer{Stdout: []byte(helper.name)}
+}
+
+func (testPanelEffects) WriteFile(_ context.Context, _ serverpanel.Request, _ serverpanel.FileWriteRequest,
+	_ func() (serverpanel.FileWriteResult, error),
+) (serverpanel.FileWriteResult, error) {
+	return serverpanel.FileWriteResult{}, serverpanel.FailureDenied
 }
 
 // The delivery channel is WHOLE or ABSENT, never half.

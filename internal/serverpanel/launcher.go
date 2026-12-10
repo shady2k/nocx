@@ -80,6 +80,8 @@ const (
 	FailureLimitExceeded           Failure = "limit_exceeded"
 )
 
+func (f Failure) Error() string { return string(f) }
+
 // BridgeAnswer carries unparsed process output or a typed failure.
 type BridgeAnswer struct {
 	Exit    int

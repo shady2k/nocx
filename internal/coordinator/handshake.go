@@ -364,7 +364,10 @@ import "context"
 // value as the download that replaces the copy; a window that did not know it
 // would fall through to its generic card, and that is why the closure moving is a
 // protocol change rather than a schema-only edit.
-const ProtocolVersion = 93
+//
+// Version 94 (nocx-e6kmg.8) requires the authenticated davish-panel-v4
+// handshake before returning a panel bootstrap URL (ADR-95c7kv0s).
+const ProtocolVersion = 94
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

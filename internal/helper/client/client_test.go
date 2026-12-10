@@ -496,6 +496,37 @@ func TestCallWhoseFrameCannotBeWrittenIsATransportLoss(t *testing.T) {
 	}
 }
 
+type cancelWhileEncoding struct{ cancel context.CancelFunc }
+
+func (p cancelWhileEncoding) MarshalJSON() ([]byte, error) {
+	p.cancel()
+	return []byte("{}"), nil
+}
+
+func TestCancelledCallDoesNotWriteARequest(t *testing.T) {
+	lane := &writeFails{lane: newFakeConn(helloOKPeer("testhash", ""))}
+	c, err := client.Dial(t.Context(), client.Config{
+		Exec: lane, Command: "/opt/nocx-helper", ExpectHash: "testhash", SentinelTTL: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	lane.breakWrites()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err = c.CallCancellableRead(ctx, "stub", "ping", cancelWhileEncoding{cancel}, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("CallCancellableRead = %v, want cancellation before writing", err)
+	}
+	select {
+	case <-c.Done():
+		t.Fatal("the cancelled call attempted to write to the helper")
+	default:
+	}
+}
+
 // TestAClientWhoseTransportIsLostEndsItsLane (nocx-ouru5.1.8): a client whose
 // transport is lost has no use for its lane, and until this the lane outlived
 // it. Done closing used to mean the CARRIER had already ended, so every caller

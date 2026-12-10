@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,8 +10,7 @@ import (
 
 	"github.com/shady2k/nocx/internal/discovery"
 	"github.com/shady2k/nocx/internal/farhelper"
-	helperclient "github.com/shady2k/nocx/internal/helper/client"
-	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/filesystem/helperfs"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/serverpanel"
 	"github.com/shady2k/nocx/internal/storage"
@@ -30,6 +28,7 @@ type panelBridgeFactory struct {
 	// so a machine that happens to have a program does not decide what the test
 	// measures.
 	lookPath func(string) (string, error)
+	effects  panelExecEffects
 }
 
 type panelHelperClient interface {
@@ -37,8 +36,15 @@ type panelHelperClient interface {
 	Done() <-chan struct{}
 }
 
-func (f panelBridgeFactory) For(ctx context.Context, connectionID string) serverpanel.Bridge {
-	if connectionID == discovery.LocalTargetID {
+// panelExecEffects owns both authorization and dispatch on the captured host.
+// The wire adapter never receives a separate execution capability.
+type panelExecEffects interface {
+	Exec(context.Context, serverpanel.Request, panelHelperClient, serverpanel.ExecRequest) serverpanel.BridgeAnswer
+}
+
+func (f panelBridgeFactory) For(ctx context.Context, target serverpanel.Request) serverpanel.Bridge {
+	var bridge panelBridge
+	if target.ConnectionID == discovery.LocalTargetID {
 		if f.local == nil {
 			return nil
 		}
@@ -46,17 +52,21 @@ func (f panelBridgeFactory) For(ctx context.Context, connectionID string) server
 		if err != nil || client == nil {
 			return nil
 		}
-		return localBridge{
-			panelBridge: panelBridge{client: client, lifetime: context.Background()},
-			lookPath:    f.lookPath,
+		bridge = panelBridge{client: client, lifetime: context.Background()}
+	} else {
+		if f.far == nil {
+			return nil
+		}
+		var err error
+		bridge, err = f.far(ctx, target.ConnectionID)
+		if err != nil || bridge.client == nil || bridge.disconnected() {
+			return nil
 		}
 	}
-	if f.far == nil {
-		return nil
-	}
-	bridge, err := f.far(ctx, connectionID)
-	if err != nil || bridge.client == nil || bridge.disconnected() {
-		return nil
+	bridge.target = target
+	bridge.effects = f.effects
+	if target.ConnectionID == discovery.LocalTargetID {
+		return localBridge{panelBridge: bridge, lookPath: f.lookPath}
 	}
 	return bridge
 }
@@ -64,6 +74,8 @@ func (f panelBridgeFactory) For(ctx context.Context, connectionID string) server
 type panelBridge struct {
 	client   panelHelperClient
 	lifetime context.Context
+	target   serverpanel.Request
+	effects  panelExecEffects
 }
 
 // localBridge is the bridge to the machine nocx itself runs on, and the one
@@ -93,6 +105,10 @@ func (b localBridge) HasTool(_ context.Context, name string) bool {
 	return err == nil
 }
 
+func (localBridge) HostKind() string { return "local" }
+
+func (panelBridge) HostKind() string { return "ssh" }
+
 func (b panelBridge) disconnected() bool {
 	select {
 	case <-b.client.Done():
@@ -102,46 +118,31 @@ func (b panelBridge) disconnected() bool {
 	}
 }
 
-func (b panelBridge) ListUnits(ctx context.Context, format serverpanel.ListFormat) serverpanel.BridgeAnswer {
+func (b panelBridge) Exec(ctx context.Context, request serverpanel.ExecRequest) serverpanel.BridgeAnswer {
 	if b.disconnected() {
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
 	}
 	callCtx, cancel := leaseContext(ctx, b.lifetime)
 	defer cancel()
-	answer := systemdListUnits(callCtx, b.client, format)
+	if b.effects == nil {
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDenied}
+	}
+	answer := b.effects.Exec(callCtx, b.target, b.client, request)
 	if b.disconnected() {
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
 	}
 	return answer
 }
 
-func systemdListUnits(ctx context.Context, client panelHelperClient, format serverpanel.ListFormat) serverpanel.BridgeAnswer {
-	var res proto.ProbeExecResult
-	err := client.Call(ctx, proto.ServiceSystemd, proto.OpSystemdListUnits,
-		proto.SystemdListUnitsParams{Format: string(format)}, &res)
-	if err != nil {
-		return serverpanel.BridgeAnswer{Failure: systemdFailure(err)}
-	}
-	if res.Truncated {
-		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureTruncated}
-	}
-	return serverpanel.BridgeAnswer{Exit: res.ExitStatus, Stdout: string(res.Stdout), Stderr: string(res.Stderr)}
+func (b panelBridge) Files() serverpanel.FileReader {
+	return helperfs.NewBoundReader(b.client)
 }
 
-func systemdFailure(err error) serverpanel.Failure {
-	if errors.Is(err, helperclient.ErrLost) {
-		return serverpanel.FailureDisconnected
+func (b panelBridge) Done() <-chan struct{} {
+	if done := b.lifetime.Done(); done != nil {
+		return done
 	}
-	var refusal *helperclient.RefusalError
-	if errors.As(err, &refusal) {
-		switch refusal.Code {
-		case proto.ErrCodeExecProhibited:
-			return serverpanel.FailureDenied
-		case proto.ErrCodeUnknownService, proto.ErrCodeUnknownOp:
-			return serverpanel.FailureUnsupported
-		}
-	}
-	return serverpanel.FailureFailed
+	return b.client.Done()
 }
 
 // panelConfig is the launcher's configuration for this build: where davish is,
@@ -172,6 +173,7 @@ func panelConfig(far *farhelper.Registry, local *localHelperOpener) serverpanel.
 			return client, err
 		}
 	}
+	factory.lookPath = exec.LookPath
 	factory.lookPath = exec.LookPath
 	return serverpanel.Config{
 		Executable: panelExecutable(),

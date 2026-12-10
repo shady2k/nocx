@@ -121,6 +121,8 @@ const (
 	// OpRead reads one file: the whole of it with a version, or a range with
 	// the object's identity.
 	OpRead = "read"
+	// OpRename moves one directory entry only while its destination is free.
+	OpRename = "rename"
 )
 
 // FSVersion identifies the bytes a whole-file read returned. It is the fence a
@@ -164,6 +166,12 @@ type FSPathParams struct {
 	Path string `json:"path"`
 }
 
+// FSRenameParams names entries on this helper's host.
+type FSRenameParams struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
 // FSStatResult reports the opened kind and metadata without listing the parent.
 // A symlink is followed. Identity and Size describe the same sampled object,
 // letting a streaming download reject a replacement before its first read.
@@ -173,6 +181,8 @@ type FSStatResult struct {
 	MtimeNs  int64           `json:"mtimeNs"`
 	Mode     uint32          `json:"mode"`
 	Identity string          `json:"identity"`
+	UID      uint32          `json:"uid"`
+	GID      uint32          `json:"gid"`
 }
 
 // FSListParams addresses one page of one directory. Offset and Limit are the
@@ -203,6 +213,8 @@ type FSListEntry struct {
 	// because those are different facts a person acts on differently.
 	LinkTarget string          `json:"linkTarget,omitempty"`
 	LinkKind   filesystem.Kind `json:"linkKind,omitempty"`
+	UID        uint32          `json:"uid"`
+	GID        uint32          `json:"gid"`
 }
 
 // FSListResult is one page of one directory. Entries is never nil: an empty
@@ -253,6 +265,10 @@ type FSReadResult struct {
 	MtimeNs   int64      `json:"mtimeNs"`
 	Changed   bool       `json:"changed"`
 	Version   *FSVersion `json:"version,omitempty"`
+	Mode      uint32     `json:"mode"`
+	UID       uint32     `json:"uid"`
+	GID       uint32     `json:"gid"`
+	FileSize  int64      `json:"fileSize"`
 }
 
 // The write ops, and the session they are a conversation in.

@@ -851,7 +851,7 @@ func connectionOf(ctx context.Context) *host.Host {
 // `write` stay cancellable — abandoning them costs a temporary, which the
 // connection's own closure removes.
 func (s *Service) RefusesCancel(op string) bool {
-	return op == proto.OpWriteCommit || op == proto.OpWriteAbort
+	return op == proto.OpWriteCommit || op == proto.OpWriteAbort || op == proto.OpRename
 }
 
 // session looks one session up. The service lock is held only for the map.

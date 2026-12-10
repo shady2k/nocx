@@ -11,14 +11,12 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/discovery"
-	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/serverpanel"
 	"github.com/shady2k/nocx/internal/storage/storagetest"
 	"github.com/shady2k/nocx/internal/update"
@@ -70,7 +68,8 @@ func TestPanelKeepsItsBootstrapHelper(t *testing.T) {
 					defer retire()
 					current := a
 					factory := panelBridgeFactory{
-						local: func(context.Context) (panelHelperClient, error) { return current, nil },
+						effects: testPanelEffects{},
+						local:   func(context.Context) (panelHelperClient, error) { return current, nil },
 						far: func(_ context.Context, id string) (panelBridge, error) {
 							if id != target {
 								t.Fatalf("bound to %q, want %q", id, target)
@@ -78,12 +77,17 @@ func TestPanelKeepsItsBootstrapHelper(t *testing.T) {
 							return panelBridge{client: current, lifetime: serving}, nil
 						},
 					}
-					old := factory.For(ctx, target)
+					old := factory.For(ctx, serverpanel.Request{ConnectionID: target, SessionID: "pane", Module: "logs"})
 					if old == nil {
 						t.Fatal("could not bootstrap with helper A")
 					}
+					select {
+					case <-old.Done():
+						t.Fatal("helper A already retired")
+					default:
+					}
 					if test.listBeforeReplacement {
-						if answer := old.ListUnits(ctx, serverpanel.FormatJSON); answer.Stdout != "A" || answer.Failure != "" {
+						if answer := old.Exec(ctx, serverpanel.ExecRequest{Argv: []string{"uptime"}}); string(answer.Stdout) != "A" || answer.Failure != "" {
 							t.Fatalf("first listing = %+v, want A", answer)
 						}
 					}
@@ -95,17 +99,27 @@ func TestPanelKeepsItsBootstrapHelper(t *testing.T) {
 						serving = ctx
 					}
 					current = b
-					if answer := old.ListUnits(ctx, serverpanel.FormatJSON); answer.Failure != serverpanel.FailureDisconnected {
+					select {
+					case <-old.Done():
+					default:
+						t.Fatal("retiring helper A did not revoke the old frame")
+					}
+					if answer := old.Exec(ctx, serverpanel.ExecRequest{Argv: []string{"uptime"}}); answer.Failure != serverpanel.FailureDisconnected {
 						t.Fatalf("old frame answered %+v after replacement", answer)
 					}
 					if b.calls != 0 {
 						t.Fatal("the old frame called the replacement helper")
 					}
-					fresh := factory.For(ctx, target)
+					fresh := factory.For(ctx, serverpanel.Request{ConnectionID: target, SessionID: "pane", Module: "logs"})
 					if fresh == nil {
 						t.Fatal("could not bootstrap with helper B")
 					}
-					if answer := fresh.ListUnits(ctx, serverpanel.FormatJSON); answer.Stdout != "B" || answer.Failure != "" {
+					select {
+					case <-fresh.Done():
+						t.Fatal("retiring helper A also revoked helper B")
+					default:
+					}
+					if answer := fresh.Exec(ctx, serverpanel.ExecRequest{Argv: []string{"uptime"}}); string(answer.Stdout) != "B" || answer.Failure != "" {
 						t.Fatalf("new frame answered %+v, want B", answer)
 					}
 				})
@@ -122,14 +136,22 @@ type panelTestHelper struct {
 
 func (h *panelTestHelper) Done() <-chan struct{} { return h.done }
 
-func (h *panelTestHelper) Call(_ context.Context, _, _ string, _, out any) error {
-	result, ok := out.(*proto.ProbeExecResult)
-	if !ok {
-		return fmt.Errorf("unexpected panel result type %T", out)
+func (*panelTestHelper) Call(context.Context, string, string, any, any) error {
+	panic("exec must use the effect owner")
+}
+
+type testPanelEffects struct{}
+
+func (testPanelEffects) Exec(_ context.Context, target serverpanel.Request, peer panelHelperClient, _ serverpanel.ExecRequest) serverpanel.BridgeAnswer {
+	if target.Module != "logs" || target.SessionID != "pane" {
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDenied}
 	}
-	h.calls++
-	result.Stdout = []byte(h.name)
-	return nil
+	helper, ok := peer.(*panelTestHelper)
+	if !ok {
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureFailed}
+	}
+	helper.calls++
+	return serverpanel.BridgeAnswer{Stdout: []byte(helper.name)}
 }
 
 // The delivery channel is WHOLE or ABSENT, never half.
@@ -216,8 +238,21 @@ func TestTheFarBridgeDoesNotClaimToKnowItsHostsTools(t *testing.T) {
 			return &panelTestHelper{done: make(chan struct{}), name: "local"}, nil
 		},
 	}
-	var localBridgeResult serverpanel.Bridge = local.For(context.Background(), discovery.LocalTargetID)
+	var localBridgeResult serverpanel.Bridge = local.For(context.Background(), serverpanel.Request{ConnectionID: discovery.LocalTargetID})
 	if _, ok := localBridgeResult.(serverpanel.HostTools); !ok {
 		t.Fatal("the local bridge cannot answer what this machine has installed")
+	}
+}
+
+func TestPanelExecRefusesWithoutAnEffectOwner(t *testing.T) {
+	factory := panelBridgeFactory{
+		local: func(context.Context) (panelHelperClient, error) {
+			return &panelTestHelper{done: make(chan struct{})}, nil
+		},
+	}
+	target := serverpanel.Request{ConnectionID: discovery.LocalTargetID, SessionID: "pane", Module: "logs"}
+	bridge := factory.For(t.Context(), target)
+	if got := bridge.Exec(t.Context(), serverpanel.ExecRequest{Argv: []string{"uptime"}}); got.Failure != serverpanel.FailureDenied {
+		t.Fatalf("exec = %+v, want a policy refusal", got)
 	}
 }

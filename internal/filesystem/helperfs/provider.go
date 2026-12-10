@@ -20,7 +20,15 @@ type Registry interface {
 }
 
 // Provider holds a connection identity, not a client or an SSH connection.
+// BoundClient is the one helper generation already admitted by a frame.
+type BoundClient interface {
+	Call(context.Context, string, string, any, any) error
+	Done() <-chan struct{}
+}
+
 type Provider struct {
+	bound BoundClient
+
 	reg             Registry
 	connectionID    string
 	rootPath        string
@@ -34,6 +42,25 @@ var (
 
 func New(reg Registry, connectionID, rootPath string) *Provider {
 	return &Provider{reg: reg, connectionID: connectionID, rootPath: rootPath, watchRetryClock: watchRetryTimer{}}
+}
+
+// NewBoundReader binds the filesystem reads to an admitted helper rather than
+// reacquiring through the registry after a reconnect.
+func NewBoundReader(client BoundClient) *BoundReader {
+	return &BoundReader{provider: Provider{bound: client}}
+}
+
+// BoundReader exposes only reads on the fixed helper.
+type BoundReader struct {
+	provider Provider
+}
+
+func (r *BoundReader) Root(ctx context.Context) (filesystem.Root, error) {
+	return r.provider.Root(ctx)
+}
+
+func (r *BoundReader) List(ctx context.Context, name string, page filesystem.Page) (filesystem.Listing, error) {
+	return r.provider.List(ctx, name, page)
 }
 
 // HelperAxis reports the connection's helper axis as the registry holds it
@@ -103,6 +130,18 @@ func (p *Provider) acquire(ctx context.Context) (*farhelper.Lease, error) {
 }
 
 func (p *Provider) call(ctx context.Context, op, name string, params, out any) error {
+	if p.bound != nil {
+		select {
+		case <-p.bound.Done():
+			return &filesystem.ErrUnavailable{Reason: string(farhelper.ReasonHelperLost)}
+		default:
+		}
+		err := p.bound.Call(ctx, proto.ServiceFS, op, params, out)
+		if errors.Is(err, client.ErrLost) {
+			return &filesystem.ErrUnavailable{Reason: string(farhelper.ReasonHelperLost)}
+		}
+		return classifyRefusal(name, params, err)
+	}
 	lease, err := p.acquire(ctx)
 	if err != nil {
 		return err
@@ -179,7 +218,7 @@ func (p *Provider) List(ctx context.Context, name string, page filesystem.Page) 
 		if e.Kind != filesystem.KindUnreadable {
 			mtime = time.Unix(0, e.MtimeNs)
 		}
-		entries = append(entries, filesystem.Entry{Name: e.Name, Path: e.Path, Kind: e.Kind, LinkTarget: e.LinkTarget, LinkKind: e.LinkKind, Size: e.Size, ModTime: mtime, Mode: e.Mode})
+		entries = append(entries, filesystem.Entry{Name: e.Name, Path: e.Path, Kind: e.Kind, LinkTarget: e.LinkTarget, LinkKind: e.LinkKind, Size: e.Size, ModTime: mtime, Mode: e.Mode, UID: e.UID, GID: e.GID})
 	}
 	return filesystem.Listing{Path: out.Path, Canonical: out.Canonical, Entries: entries, Offset: out.Offset, Total: out.Total, HasMore: out.HasMore, Rev: out.Rev}, nil
 }
@@ -215,3 +254,17 @@ func (p *Provider) readWhole(ctx context.Context, name string, limit int64) (pro
 
 // The registry owns the clients and their lifetimes.
 func (*Provider) Close() error { return nil }
+
+// Metadata exposes the same stat the download path uses.
+func (r *BoundReader) Metadata(ctx context.Context, name string) (proto.FSStatResult, error) {
+	return r.provider.stat(ctx, name)
+}
+
+// ReadFile returns bytes and metadata from the same open descriptor. The
+// whole-file mode also returns the host's conditional write version.
+func (r *BoundReader) ReadFile(ctx context.Context, name string, offset, length int64, whole bool) (proto.FSReadResult, error) {
+	if whole {
+		return r.provider.readWhole(ctx, name, length)
+	}
+	return r.provider.readRange(ctx, name, offset, length)
+}

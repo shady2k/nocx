@@ -5,8 +5,23 @@
   "description": "Result of the helper fs service's read op. Data is the bytes returned, base64 on the wire; Size is their count. Identity is the opened object's dev:ino on a unix build, so a caller can tell an append (identity preserved) from a replacement (identity changed) between two reads; it is empty only where the platform cannot say. Version is present ONLY for a whole-file read, where it describes exactly the returned bytes.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["canonical", "identity", "data", "size", "mtimeNs", "changed"],
+  "required": [
+    "canonical",
+    "identity",
+    "data",
+    "size",
+    "mtimeNs",
+    "changed",
+    "uid",
+    "gid",
+    "mode",
+    "fileSize"
+  ],
   "properties": {
+    "uid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "gid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "mode": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "fileSize": { "type": "integer", "minimum": 0 },
     "canonical": {
       "description": "The provider-canonical path of the object actually read — the identity a singleton or a cache keys on.",
       "type": "string"

@@ -3,29 +3,65 @@ package serverpanel
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-func TestBridgeDTOConformsToContract(t *testing.T) {
-	schema, err := jsonschema.NewCompiler().Compile(filepath.Join("..", "..", "contracts", "serverpanel", "bridge.schema.json"))
+func TestExecReplyPreservesBytes(t *testing.T) {
+	t.Parallel()
+	raw := []byte{0xff, 0, 0x80}
+	wire, err := json.Marshal(replyFor(7, BridgeAnswer{Stdout: raw}))
 	if err != nil {
 		t.Fatal(err)
 	}
+	var result struct {
+		ID     uint32 `json:"id"`
+		Stdout string `json:"stdout"`
+	}
+	if err := json.Unmarshal(wire, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.ID != 7 || result.Stdout != base64.StdEncoding.EncodeToString(raw) {
+		t.Fatalf("exec reply = %s, want request 7 and bytes %x", wire, raw)
+	}
+}
+
+func TestExecValidatesTheExactInvocationBeforeDispatch(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{
+		`{}`, `{"argv":[]}`, `{"argv":["","x"]}`, `{"argv":["x", null]}`,
+		`{"argv":["x"],"line":"y"}`, `{"line":""}`, `{"line":"x","line":"y"}`,
+		`{"line":"x","asRoot":true}`, `{"line":"x\u0000y"}`, `{"line":"x","stdin":"!"}`,
+	} {
+		if got := runBridgeCommand(t.Context(), nil, execFrame{Args: []byte(raw)}); got.Failure != FailureUnsupported {
+			t.Errorf("%s = %q, want %q", raw, got.Failure, FailureUnsupported)
+		}
+	}
+	req, valid := decodeExec([]byte(`{"line":"printf hello","stdin":"eA=="}`))
+	if !valid || req.Line != "printf hello" || string(req.Stdin) != "x" || len(req.Argv) != 0 {
+		t.Fatalf("line invocation = %+v, %t", req, valid)
+	}
+}
+
+func TestBridgeDTOConformsToContract(t *testing.T) {
+	schema := BridgeSchemaForTest(t)
 	for _, frame := range []any{
-		helloReply{Op: bridgeOpHello, Version: bridgeVersion},
-		replyFor(BridgeAnswer{Exit: 255, Stderr: "command failed"}),
-		replyFor(BridgeAnswer{Failure: FailureCancelled}),
-		replyFor(BridgeAnswer{Failure: FailureDeadline}),
-		replyFor(BridgeAnswer{Failure: FailureDisconnected}),
-		replyFor(BridgeAnswer{Failure: FailureDenied}),
-		replyFor(BridgeAnswer{Failure: FailureUnsupported}),
-		replyFor(BridgeAnswer{Failure: FailureTruncated}),
-		replyFor(BridgeAnswer{Failure: FailureFailed}),
-		replyFor(BridgeAnswer{Failure: Failure("unknown")}),
+		helloReply{Op: bridgeOpHello, Version: bridgeVersion, HostKind: "ssh"},
+		replyFor(1, BridgeAnswer{Exit: 255, Stderr: []byte("command failed")}),
+		replyFor(1, BridgeAnswer{Failure: FailureCancelled}),
+		replyFor(1, BridgeAnswer{Failure: FailureDisconnected}),
+		replyFor(1, BridgeAnswer{Failure: FailureDenied}),
+		replyFor(1, BridgeAnswer{Failure: FailureUnsupported}),
+		replyFor(1, BridgeAnswer{Failure: FailureTruncated}),
+		replyFor(1, BridgeAnswer{Failure: FailureFailed}),
+		replyFor(1, BridgeAnswer{Failure: FailureUtilityUnavailable}),
+		replyFor(1, BridgeAnswer{Failure: Failure("unknown")}),
 	} {
 		var wire bytes.Buffer
 		if err := writeFrame(bufio.NewWriter(&wire), frame); err != nil {
@@ -39,4 +75,40 @@ func TestBridgeDTOConformsToContract(t *testing.T) {
 			t.Fatalf("frame %s: %v", wire.Bytes(), err)
 		}
 	}
+}
+
+func TestJournalStreamTargetsConformToContract(t *testing.T) {
+	t.Parallel()
+	schema := BridgeSchemaForTest(t)
+	for _, tc := range []struct {
+		target string
+		valid  bool
+	}{
+		{"postgresql@16.service", true},
+		{"getty@tty1.service", true},
+		{"getty\x00.service", false},
+	} {
+		frame := map[string]any{
+			"op": "stream.open", "id": float64(1), "kind": "logs.follow",
+			"args": map[string]any{"kind": "journal", "target": tc.target, "asRoot": false},
+		}
+		if err := schema.Validate(frame); (err == nil) != tc.valid {
+			t.Errorf("journal target %q (want valid = %t): %v", tc.target, tc.valid, err)
+		}
+	}
+}
+
+// BridgeSchemaForTest loads the canonical schema for both DTO and socket tests.
+func BridgeSchemaForTest(t *testing.T) *jsonschema.Schema {
+	t.Helper()
+	compiler := jsonschema.NewCompiler()
+	compiler.UseRegexpEngine(func(pattern string) (jsonschema.Regexp, error) {
+		// JSON Schema's ECMA-262 NUL escape is written as \x00 in Go.
+		return regexp.Compile(strings.ReplaceAll(pattern, `\u0000`, `\x00`))
+	})
+	schema, err := compiler.Compile(filepath.Join("..", "..", "contracts", "serverpanel", "bridge.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return schema
 }

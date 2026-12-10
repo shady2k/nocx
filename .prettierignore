@@ -18,6 +18,9 @@ frontend/bindings/
 contracts/openrpc.json
 contracts/operations.json
 
+# Vendored verbatim from Davish. The bridge contract tests check its digest.
+contracts/serverpanel/bridge.schema.json
+
 frontend/node_modules/
 package-lock.json
 spike/

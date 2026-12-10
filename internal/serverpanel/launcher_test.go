@@ -16,14 +16,11 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/shady2k/nocx/internal/serverpanel"
 )
@@ -112,7 +109,7 @@ func (s *spawner) spawn(_ context.Context, argv []string, env []string) (serverp
 	}
 	dec := json.NewDecoder(conn)
 	var reply map[string]any
-	err = json.NewEncoder(conn).Encode(map[string]any{"op": "hello", "version": "davish-panel-v3", "token": token})
+	err = json.NewEncoder(conn).Encode(map[string]any{"op": "hello", "version": "davish-panel-v4", "token": token})
 	if err == nil {
 		err = dec.Decode(&reply)
 	}
@@ -120,7 +117,7 @@ func (s *spawner) spawn(_ context.Context, argv []string, env []string) (serverp
 		_ = conn.Close()
 		return nil, err
 	}
-	if reply["op"] != "hello" || reply["version"] != "davish-panel-v3" || len(reply) != 2 {
+	if reply["op"] != "hello" || reply["version"] != "davish-panel-v4" || reply["hostKind"] != "ssh" || len(reply) != 3 {
 		_ = conn.Close()
 		return nil, fmt.Errorf("unexpected bridge handshake %v", reply)
 	}
@@ -142,10 +139,18 @@ func (s *spawner) spawn(_ context.Context, argv []string, env []string) (serverp
 }
 
 type fakeBridge struct {
-	answer serverpanel.BridgeAnswer
+	answer   serverpanel.BridgeAnswer
+	requests chan serverpanel.ExecRequest
 }
 
-func (b *fakeBridge) ListUnits(_ context.Context, _ serverpanel.ListFormat) serverpanel.BridgeAnswer {
+func (*fakeBridge) HostKind() string { return "ssh" }
+
+func (*fakeBridge) Done() <-chan struct{} { return nil }
+
+func (b *fakeBridge) Exec(_ context.Context, req serverpanel.ExecRequest) serverpanel.BridgeAnswer {
+	if b.requests != nil {
+		b.requests <- req
+	}
 	return b.answer
 }
 
@@ -154,7 +159,7 @@ func launcher(t *testing.T, sp *spawner, br serverpanel.Bridge) *serverpanel.Sou
 	src, err := serverpanel.New(serverpanel.Config{
 		Executable: fixedExecutable("/usr/bin/davish"),
 		Origin:     "wails://localhost",
-		BridgeFor:  func(context.Context, string) serverpanel.Bridge { return br },
+		BridgeFor:  func(context.Context, serverpanel.Request) serverpanel.Bridge { return br },
 		Spawn:      sp.spawn,
 	})
 	if err != nil {
@@ -314,7 +319,7 @@ func TestClosingTheLauncherEndsItsChildren(t *testing.T) {
 	sp := &spawner{}
 	src, err := serverpanel.New(serverpanel.Config{
 		Executable: fixedExecutable("/usr/bin/davish"), Origin: "wails://localhost",
-		BridgeFor: func(context.Context, string) serverpanel.Bridge { return &fakeBridge{} }, Spawn: sp.spawn,
+		BridgeFor: func(context.Context, serverpanel.Request) serverpanel.Bridge { return &fakeBridge{} }, Spawn: sp.spawn,
 	})
 	if err != nil {
 		t.Fatalf("launcher: %v", err)
@@ -334,36 +339,33 @@ func TestClosingTheLauncherEndsItsChildren(t *testing.T) {
 
 func TestBridgeOverTheWireConformsToContract(t *testing.T) {
 	t.Parallel()
+	args := map[string]any{"argv": []string{"printf", "%s", "hello"}, "stdin": "aW5wdXQ="}
+	invocation := serverpanel.ExecRequest{Argv: []string{"printf", "%s", "hello"}, Stdin: []byte("input")}
+	result := serverpanel.BridgeAnswer{Exit: 1, Stdout: []byte("raw output"), Stderr: []byte("raw error")}
+	resultFrame := map[string]any{"op": "exec", "id": float64(1), "exit": float64(1), "stdout": "cmF3IG91dHB1dA==", "stderr": "cmF3IGVycm9y"}
+	errorFrame := func(reason string) map[string]any {
+		return map[string]any{"op": "exec", "id": float64(1), "error": reason}
+	}
 	for _, tc := range []struct {
 		name   string
 		answer serverpanel.BridgeAnswer
 		want   map[string]any
 	}{
-		{
-			"result",
-			serverpanel.BridgeAnswer{Exit: 1, Stdout: "raw output", Stderr: "raw error"},
-			map[string]any{"op": "systemd.list-units", "exit": float64(1), "stdout": "raw output", "stderr": "raw error"},
-		},
-		{
-			"truncated",
-			serverpanel.BridgeAnswer{Stdout: strings.Repeat("\x00", 1<<19)},
-			map[string]any{"op": "systemd.list-units", "error": "truncated"},
-		},
-		{
-			"disconnected",
-			serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected},
-			map[string]any{"op": "systemd.list-units", "error": "disconnected"},
-		},
+		{"result", result, resultFrame},
+		{"truncated", serverpanel.BridgeAnswer{Stdout: make([]byte, 4<<20)}, errorFrame("output_truncated")},
+		{"disconnected", serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}, errorFrame("disconnected")},
+		{"unavailable", serverpanel.BridgeAnswer{Failure: serverpanel.FailureUtilityUnavailable}, errorFrame("utility_unavailable")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sp := &spawner{}
-			src := launcher(t, sp, &fakeBridge{answer: tc.answer})
+			requests := make(chan serverpanel.ExecRequest, 1)
+			src := launcher(t, sp, &fakeBridge{answer: tc.answer, requests: requests})
 			url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
 			if err != nil || url == "" || reason != "" {
 				t.Fatalf("bootstrap = (%q, %q, %v)", url, reason, err)
 			}
-			enc := json.NewEncoder(sp.sockets[0])
-			if err := enc.Encode(map[string]any{"op": "systemd.list-units", "format": "json"}); err != nil {
+			frame := map[string]any{"op": "exec", "id": 1, "args": args}
+			if err := json.NewEncoder(sp.sockets[0]).Encode(frame); err != nil {
 				t.Fatal(err)
 			}
 			var result map[string]any
@@ -373,6 +375,14 @@ func TestBridgeOverTheWireConformsToContract(t *testing.T) {
 			validateBridgeFrame(t, result)
 			if !reflect.DeepEqual(result, tc.want) {
 				t.Fatalf("got %v, want %v", result, tc.want)
+			}
+			select {
+			case req := <-requests:
+				if !reflect.DeepEqual(req, invocation) {
+					t.Fatalf("helper request = %+v, want %+v", req, invocation)
+				}
+			default:
+				t.Fatal("the frame never reached the helper bridge")
 			}
 		})
 	}
@@ -414,7 +424,7 @@ func TestAnInstalledCopyThatDoesNotStartIsNotReportedAsMissing(t *testing.T) {
 	src, err := serverpanel.New(serverpanel.Config{
 		Executable: fixedExecutable("/usr/bin/davish"),
 		Origin:     "wails://localhost",
-		BridgeFor:  func(context.Context, string) serverpanel.Bridge { return &fakeBridge{} },
+		BridgeFor:  func(context.Context, serverpanel.Request) serverpanel.Bridge { return &fakeBridge{} },
 		Spawn: func(context.Context, []string, []string) (serverpanel.Process, error) {
 			return nil, errors.New("exec: davish is not executable")
 		},
@@ -480,21 +490,21 @@ func (s *handshakeSpawner) spawn(_ context.Context, _ []string, env []string) (s
 			return
 		}
 		defer func() { _ = conn.Close() }()
-		hello := `{"op":"hello","version":"davish-panel-v3","token":"` + token + `"}` + "\n"
+		hello := `{"op":"hello","version":"davish-panel-v4","token":"` + token + `"}` + "\n"
 		switch s.mode {
 		case "v2":
 			hello = `{"op":"hello","version":2,"token":"` + token + `"}` + "\n"
 		case "early-foreign-url":
-			hello = strings.Replace(hello, "davish-panel-v3", "davish-panel-v4", 1)
+			hello = strings.Replace(hello, "davish-panel-v4", "davish-panel-v3", 1)
 			_, _ = pw.Write([]byte("http://127.0.0.1:45678/boot\n"))
 		case "foreign-version":
-			hello = strings.Replace(hello, "davish-panel-v3", "davish-panel-v4", 1)
+			hello = strings.Replace(hello, "davish-panel-v4", "davish-panel-v3", 1)
 		case "wrong-token":
 			hello = strings.Replace(hello, token, strings.Repeat("0", 64), 1)
 		case "unknown-member":
-			hello = `{"op":"hello","version":"davish-panel-v3","token":"` + token + `","extra":1}` + "\n"
+			hello = `{"op":"hello","version":"davish-panel-v4","token":"` + token + `","extra":1}` + "\n"
 		case "huge-frame":
-			hello = `{"op":"hello","version":"davish-panel-v3","token":"` + token + `","pad":"` +
+			hello = `{"op":"hello","version":"davish-panel-v4","token":"` + token + `","pad":"` +
 				strings.Repeat("x", 3<<20) + `"}` + "\n"
 		}
 		if _, writeErr := conn.Write([]byte(hello)); writeErr != nil {
@@ -521,7 +531,7 @@ func TestTheChildHandshakesBeforeItPrintsItsURL(t *testing.T) {
 	src, err := serverpanel.New(serverpanel.Config{
 		Executable: fixedExecutable("/usr/bin/davish"),
 		Origin:     "wails://localhost",
-		BridgeFor:  func(context.Context, string) serverpanel.Bridge { return &fakeBridge{} },
+		BridgeFor:  func(context.Context, serverpanel.Request) serverpanel.Bridge { return &fakeBridge{} },
 		Spawn:      sp.spawn,
 	})
 	if err != nil {
@@ -546,7 +556,7 @@ func TestTheLauncherRejectsV2BeforeReturningAURL(t *testing.T) {
 			src, err := serverpanel.New(serverpanel.Config{
 				Executable: fixedExecutable("/usr/bin/davish"),
 				Origin:     "wails://localhost",
-				BridgeFor:  func(context.Context, string) serverpanel.Bridge { return &fakeBridge{} },
+				BridgeFor:  func(context.Context, serverpanel.Request) serverpanel.Bridge { return &fakeBridge{} },
 				Spawn:      sp.spawn,
 			})
 			if err != nil {
@@ -579,7 +589,7 @@ func TestAFrameWithAnUnknownMemberIsRefused(t *testing.T) {
 	src, err := serverpanel.New(serverpanel.Config{
 		Executable: fixedExecutable("/usr/bin/davish"),
 		Origin:     "wails://localhost",
-		BridgeFor:  func(context.Context, string) serverpanel.Bridge { return &fakeBridge{} },
+		BridgeFor:  func(context.Context, serverpanel.Request) serverpanel.Bridge { return &fakeBridge{} },
 		Spawn:      sp.spawn,
 	})
 	if err != nil {
@@ -599,7 +609,7 @@ func TestAFrameOverItsBoundIsRefused(t *testing.T) {
 	src, err := serverpanel.New(serverpanel.Config{
 		Executable: fixedExecutable("/usr/bin/davish"),
 		Origin:     "wails://localhost",
-		BridgeFor:  func(context.Context, string) serverpanel.Bridge { return &fakeBridge{} },
+		BridgeFor:  func(context.Context, serverpanel.Request) serverpanel.Bridge { return &fakeBridge{} },
 		Spawn:      sp.spawn,
 	})
 	if err != nil {
@@ -642,21 +652,22 @@ func TestAnUnknownModuleIsRefused(t *testing.T) {
 
 func validateBridgeFrame(t *testing.T, frame map[string]any) {
 	t.Helper()
-	schema, err := jsonschema.NewCompiler().Compile(filepath.Join("..", "..", "contracts", "serverpanel", "bridge.schema.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := schema.Validate(frame); err != nil {
+	if err := serverpanel.BridgeSchemaForTest(t).Validate(frame); err != nil {
 		t.Fatal(err)
 	}
 }
 
 type waitingBridge struct {
-	started chan struct{}
-	stopped chan struct{}
+	started  chan struct{}
+	stopped  chan struct{}
+	hostDone <-chan struct{}
 }
 
-func (b waitingBridge) ListUnits(ctx context.Context, _ serverpanel.ListFormat) serverpanel.BridgeAnswer {
+func (waitingBridge) HostKind() string { return "ssh" }
+
+func (b waitingBridge) Done() <-chan struct{} { return b.hostDone }
+
+func (b waitingBridge) Exec(ctx context.Context, _ serverpanel.ExecRequest) serverpanel.BridgeAnswer {
 	close(b.started)
 	<-ctx.Done()
 	close(b.stopped)
@@ -672,7 +683,7 @@ func TestClosingAFrameCancelsItsListing(t *testing.T) {
 	if err != nil || url == "" || reason != "" {
 		t.Fatalf("bootstrap = (%q, %q, %v)", url, reason, err)
 	}
-	if err := json.NewEncoder(sp.sockets[0]).Encode(map[string]any{"op": "systemd.list-units", "format": "plain"}); err != nil {
+	if err := json.NewEncoder(sp.sockets[0]).Encode(map[string]any{"op": "exec", "id": 1, "args": map[string]any{"argv": []string{"true"}}}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -694,6 +705,114 @@ func TestClosingAFrameCancelsItsListing(t *testing.T) {
 	}
 }
 
+func TestLosingTheBoundHelperRetiresTheFrame(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	hostDone := make(chan struct{})
+	br := waitingBridge{started: make(chan struct{}), stopped: make(chan struct{}), hostDone: hostDone}
+	src := launcher(t, sp, br)
+	url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
+	if err != nil || url == "" || reason != "" {
+		t.Fatalf("bootstrap = (%q, %q, %v)", url, reason, err)
+	}
+	if encodeErr := json.NewEncoder(sp.sockets[0]).Encode(map[string]any{"op": "exec", "id": 1, "args": map[string]any{"argv": []string{"true"}}}); encodeErr != nil {
+		t.Fatal(encodeErr)
+	}
+	select {
+	case <-br.started:
+	case <-time.After(time.Second):
+		t.Fatal("listing did not start")
+	}
+	close(hostDone)
+	select {
+	case <-br.stopped:
+	case <-time.After(time.Second):
+		t.Fatal("listing outlived its helper")
+	}
+	select {
+	case <-sp.children[0].killed:
+	case <-time.After(time.Second):
+		t.Fatal("panel child outlived its helper")
+	}
+	url, reason, err = bootstrap(t, src, "session-1", "services", "conn-1")
+	if err != nil || url != "" || reason != serverpanel.ReasonHelperRequired || len(sp.children) != 1 {
+		t.Fatalf("bootstrap using a retired generation = (%q, %q, %v), children = %d", url, reason, err, len(sp.children))
+	}
+}
+
+func TestEndingTheBoundSessionRetiresTheFrameWhileItsHelperStillServes(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	sessionDone := make(chan struct{})
+	br := waitingBridge{started: make(chan struct{}), stopped: make(chan struct{}), hostDone: make(chan struct{})}
+	src := launcher(t, sp, br)
+	req := serverpanel.Request{
+		SessionID: "session-1", SessionDone: sessionDone, Owner: 7,
+		Host: "test-host", Module: "services", ConnectionID: "conn-1",
+	}
+	url, reason, err := src.Bootstrap(t.Context(), req)
+	if err != nil || url == "" || reason != "" {
+		t.Fatalf("bootstrap = (%q, %q, %v)", url, reason, err)
+	}
+	if encodeErr := json.NewEncoder(sp.sockets[0]).Encode(map[string]any{"op": "exec", "id": 1, "args": map[string]any{"argv": []string{"true"}}}); encodeErr != nil {
+		t.Fatal(encodeErr)
+	}
+	select {
+	case <-br.started:
+	case <-time.After(time.Second):
+		t.Fatal("listing did not start")
+	}
+	close(sessionDone)
+	select {
+	case <-br.stopped:
+	case <-time.After(time.Second):
+		t.Fatal("listing outlived its session")
+	}
+	select {
+	case <-sp.children[0].killed:
+	case <-time.After(time.Second):
+		t.Fatal("panel child outlived its session")
+	}
+	url, reason, err = src.Bootstrap(t.Context(), req)
+	if err != nil || url != "" || reason != serverpanel.ReasonHelperRequired || len(sp.children) != 1 {
+		t.Fatalf("bootstrap for an ended session = (%q, %q, %v), children = %d", url, reason, err, len(sp.children))
+	}
+}
+
+func TestLosingTheBoundHelperDuringBootstrapWithholdsTheURL(t *testing.T) {
+	t.Parallel()
+	sp := &spawner{}
+	hostDone := make(chan struct{})
+	src, err := serverpanel.New(serverpanel.Config{
+		Executable: fixedExecutable("/usr/bin/davish"),
+		Origin:     "wails://localhost",
+		BridgeFor: func(context.Context, serverpanel.Request) serverpanel.Bridge {
+			return waitingBridge{hostDone: hostDone}
+		},
+		Spawn: func(ctx context.Context, argv, env []string) (serverpanel.Process, error) {
+			child, err := sp.spawn(ctx, argv, env)
+			close(hostDone)
+			return child, err
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = src.Close() })
+	url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
+	if err != nil || url != "" || reason != serverpanel.ReasonHelperRequired {
+		t.Fatalf("bootstrap after helper loss = (%q, %q, %v)", url, reason, err)
+	}
+	if len(sp.children) != 1 {
+		t.Fatalf("started %d children, want one that reached the handshake", len(sp.children))
+	}
+	select {
+	case <-sp.children[0].killed:
+	case <-time.After(time.Second):
+		t.Fatal("revoked bootstrap left a child running")
+	}
+}
+
 // A component installed while the window is open must be launchable without a
 // restart: the launcher asks the resolver on every bootstrap, so the next panel
 // opens a copy that did not exist when this process started.
@@ -709,7 +828,7 @@ func TestAPanelOpensWithAComponentInstalledAfterTheWindowOpened(t *testing.T) {
 			return "/cache/1.0.0/davish", ""
 		},
 		Origin:    "wails://localhost",
-		BridgeFor: func(context.Context, string) serverpanel.Bridge { return &fakeBridge{} },
+		BridgeFor: func(context.Context, serverpanel.Request) serverpanel.Bridge { return &fakeBridge{} },
 		Spawn:     sp.spawn,
 	})
 	if err != nil {
@@ -741,7 +860,7 @@ func TestAFrameReportsWhyItsComponentWasRefused(t *testing.T) {
 	src, err := serverpanel.New(serverpanel.Config{
 		Executable: func() (string, string) { return "", serverpanel.ReasonComponentRefused },
 		Origin:     "wails://localhost",
-		BridgeFor:  func(context.Context, string) serverpanel.Bridge { return &fakeBridge{} },
+		BridgeFor:  func(context.Context, serverpanel.Request) serverpanel.Bridge { return &fakeBridge{} },
 		Spawn:      (&spawner{}).spawn,
 	})
 	if err != nil {
@@ -835,5 +954,18 @@ func TestABridgeThatCannotAnswerForItsHostNeverRefusesAModule(t *testing.T) {
 	}
 	if len(sp.argv) != 1 {
 		t.Fatalf("children started = %d, want 1", len(sp.argv))
+	}
+}
+
+func TestLauncherAdmitsAllStockHostApplets(t *testing.T) {
+	for _, module := range strings.Fields("monitor services docker logs cron nginx keys packages git ports disk security database ollama deploy snippets widgets files") {
+		t.Run(module, func(t *testing.T) {
+			sp := &spawner{}
+			src := launcher(t, sp, &fakeBridge{})
+			url, reason, err := bootstrap(t, src, "session-1", module, "conn-1")
+			if url == "" || reason != "" || err != nil {
+				t.Fatalf("bootstrap = (%q, %q, %v)", url, reason, err)
+			}
+		})
 	}
 }

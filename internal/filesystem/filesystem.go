@@ -219,6 +219,7 @@ type Entry struct {
 	Size       int64
 	ModTime    time.Time
 	Mode       uint32
+	UID, GID   uint32
 }
 
 // Listing is one page of one directory. Canonical is the provider-canonical

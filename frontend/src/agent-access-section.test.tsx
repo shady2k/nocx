@@ -52,7 +52,13 @@ describe('AgentAccessSection', () => {
     const view = render(() => <AgentAccessSection client={client()} />)
     await waitFor(() => expect(view.container.textContent).toContain(CLAUDE.executable))
     expect(view.container.textContent).toContain('Denied')
-    expect(view.container.textContent).toContain('Every tab in the default workspace')
+    expect(view.container.textContent).toContain('Workspace: default')
+    // The digest is evidence, not a label: folded away until the row is
+    // opened, and it is a FactList then — never a second row grammar.
+    expect(view.container.textContent).not.toContain(CLAUDE.digest)
+    fireEvent.click(view.getByRole('button', { name: CLAUDE.executable }))
+    await waitFor(() => expect(view.container.textContent).toContain(CLAUDE.digest))
+    expect(view.container.querySelector('.ui-fact-list')).toBeTruthy()
     // And WHERE the answer applies (nocx-50w7p.16): an answer about an agent on
     // a host is a different row from one about the same agent here.
     expect(view.container.textContent).toContain('On this machine')
@@ -85,7 +91,11 @@ describe('AgentAccessSection', () => {
       (row.textContent ?? '').includes('deploy@build.example.com'),
     )
     expect(sshRow).toBeTruthy()
-    const button = (sshRow as HTMLElement).querySelector('button')
+    // The row's first button is its disclosure, so the one that acts on the
+    // answer is found by what it says rather than by position.
+    const button = Array.from((sshRow as HTMLElement).querySelectorAll('button')).find((el) =>
+      (el.getAttribute('aria-label') ?? '').startsWith('Forget the answer for'),
+    )
     expect(button).toBeTruthy()
     // The button's own name says which machine it revokes: two rows for one
     // executable are otherwise two identical buttons to anybody who cannot see

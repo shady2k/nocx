@@ -1,15 +1,44 @@
-import { For, Show, createSignal, onMount, untrack } from 'solid-js'
+/**
+ * Terminal agents → Installed & Launch.
+ *
+ * A list of agent records, and one dialog that edits the record you opened —
+ * the same manager shape Connections, Endpoints and Snippets use
+ * (frontend/src/ui/README.md): `<Stack divided dense>` of `<RecordRow>`, a
+ * `<Dialog>` for the form, `showConfirm` for a delete, `Spinner`/`StatusCard`
+ * for the states that have no rows.
+ *
+ * It used to be a wall of always-open forms: one two-textarea card per agent,
+ * the Add form permanently open under them, Save glued to Remove in a bare
+ * div, and Remove acting on one click. A settings page is scanned before it is
+ * edited, so what a person needs at rest is the list, and the form belongs to
+ * the gesture that opened it.
+ */
+import { For, Show, createSignal, onMount } from 'solid-js'
 import type { Agent } from './generated/agentRecords.list'
 import type { AgentRecordDraft, AgentRecordsClient } from './agent-records-client'
-import { Button, Checkbox, PageSection, Section, Stack, TextField } from './ui'
+import { Button } from './ui/button'
+import { Checkbox } from './ui/checkbox'
+import { Dialog, showConfirm } from './ui/dialog'
+import { EmptyState } from './ui/empty-state'
+import { IconButton } from './ui/icon-button'
+import { PencilIcon, TrashIcon } from './ui/icons'
+import { PageSection } from './ui/page-section'
+import { RecordRow } from './ui/record-row'
+import { Spinner } from './ui/spinner'
+import { Stack } from './ui/stack'
+import { StatusCard } from './ui/status-card'
+import { TextField } from './ui/text-field'
+import { showToast } from './ui/toast'
+import { confirmLabels } from './i18n/kit-labels'
 import { t } from './i18n/locale-model'
+import { log } from './log'
 
 export interface AgentRecordsSectionProps {
   client: AgentRecordsClient
 }
 
 function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : 'The agent record could not be saved'
+  return err instanceof Error ? err.message : t('agents.records.saveFailed', 'Could not save it')
 }
 
 function lines(value: string): string[] {
@@ -34,151 +63,24 @@ function draftFromAgent(agent: Agent): AgentRecordDraft {
   }
 }
 
-function AgentRecordCard(props: {
-  agent: Agent
-  client: AgentRecordsClient
-  saved: boolean
-  onSaving: (id: string) => void
-  onSaved: (agent: Agent) => void
-  onRemoved: (id: string) => void
-}) {
-  const [displayName, setDisplayName] = createSignal(untrack(() => props.agent.displayName))
-  const [command, setCommand] = createSignal(untrack(() => props.agent.command))
-  const [args, setArgs] = createSignal(untrack(() => props.agent.args.join('\n')))
-  const [env, setEnv] = createSignal(untrack(() => props.agent.env.join('\n')))
-  const [disabled, setDisabled] = createSignal(untrack(() => props.agent.disabled))
-  const [busy, setBusy] = createSignal(false)
-  const [error, setError] = createSignal('')
-
-  const changeOffering = async (enabled: boolean): Promise<void> => {
-    setBusy(true)
-    setError('')
-    props.onSaving(props.agent.id)
-    try {
-      const result = await props.client.save({ ...draftFromAgent(props.agent), disabled: !enabled })
-      setDisabled(result.agent.disabled)
-      props.onSaved(result.agent)
-    } catch (err) {
-      setError(errorMessage(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const save = async (): Promise<void> => {
-    setBusy(true)
-    setError('')
-    props.onSaving(props.agent.id)
-    try {
-      const result = await props.client.save({
-        ...draftFromAgent(props.agent),
-        displayName: displayName(),
-        command: command(),
-        args: lines(args()),
-        env: lines(env()),
-        disabled: disabled(),
-      })
-      props.onSaved(result.agent)
-    } catch (err) {
-      setError(errorMessage(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const remove = async (): Promise<void> => {
-    setBusy(true)
-    setError('')
-    try {
-      await props.client.remove(props.agent.id)
-      props.onRemoved(props.agent.id)
-    } catch (err) {
-      setError(errorMessage(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <Section title={props.agent.displayName || props.agent.id}>
-      <Stack gap="loose">
-        <p>
-          {t('agents.records.idColon', 'Agent ID:')} {props.agent.id}
-          {props.agent.builtin ? ' · Built in' : ''}
-        </p>
-        <TextField
-          label={t('agents.records.displayName', 'Display name')}
-          value={displayName()}
-          onInput={setDisplayName}
-        />
-        <TextField
-          label={t('agents.records.command', 'Command')}
-          value={command()}
-          onInput={setCommand}
-          required
-        />
-        <TextField
-          label={t('agents.records.args', 'Arguments (one per line)')}
-          value={args()}
-          onInput={setArgs}
-          multiline
-          rows={4}
-        />
-        <TextField
-          label={t('agents.records.env', 'Environment (KEY=VALUE, one per line)')}
-          value={env()}
-          onInput={setEnv}
-          multiline
-          rows={4}
-        />
-        <Checkbox
-          label={t('agents.records.offer', 'Offer this agent in new shells')}
-          variant="switch"
-          checked={props.agent.state !== 'unreadable' && !disabled()}
-          disabled={busy() || props.agent.state === 'unreadable'}
-          onChange={changeOffering}
-        />
-        <Show when={props.agent.state === 'unreadable'}>
-          <p role="alert">
-            {t('agents.records.unreadable', 'This record could not be read:')} {props.agent.problem}
-          </p>
-        </Show>
-        <Show when={props.saved}>
-          <p role="status">
-            {t('agents.records.saved', 'Saved. The next launch will use these settings.')}
-          </p>
-        </Show>
-        <Show when={error()}>
-          <p role="alert">{error()}</p>
-        </Show>
-        <div>
-          <Button variant="primary" disabled={busy()} onClick={() => void save()}>
-            {t('agents.records.save', 'Save agent')}
-          </Button>
-          <Show when={!props.agent.builtin}>
-            <Button variant="danger" disabled={busy()} onClick={() => void remove()}>
-              {t('agents.records.remove', 'Remove agent')}
-            </Button>
-          </Show>
-        </div>
-      </Stack>
-    </Section>
-  )
-}
+const agentName = (agent: Pick<Agent, 'displayName' | 'id'>): string =>
+  agent.displayName || agent.id
 
 export function AgentRecordsSection(props: AgentRecordsSectionProps) {
   const [agents, setAgents] = createSignal<Agent[]>([])
-  const [savedAgentIDs, setSavedAgentIDs] = createSignal<ReadonlySet<string>>(new Set())
   const [loading, setLoading] = createSignal(true)
   const [loadError, setLoadError] = createSignal('')
-  const [newID, setNewID] = createSignal('')
-  const [newName, setNewName] = createSignal('')
-  const [newCommand, setNewCommand] = createSignal('')
-  const [newArgs, setNewArgs] = createSignal('')
-  const [newEnv, setNewEnv] = createSignal('')
-  const [creating, setCreating] = createSignal(false)
-  const [createError, setCreateError] = createSignal('')
-  const [createSaved, setCreateSaved] = createSignal(false)
+
+  /** The dialog. `editing` is the record being edited, or null for a new one. */
+  const [dialogOpen, setDialogOpen] = createSignal(false)
+  const [editing, setEditing] = createSignal<Agent | null>(null)
+  const [editId, setEditId] = createSignal('')
+  const [editName, setEditName] = createSignal('')
+  const [editCommand, setEditCommand] = createSignal('')
+  const [editArgs, setEditArgs] = createSignal('')
+  const [editEnv, setEditEnv] = createSignal('')
+  const [saving, setSaving] = createSignal(false)
+  const [saveError, setSaveError] = createSignal('')
 
   const refresh = async (): Promise<void> => {
     setLoading(true)
@@ -186,74 +88,137 @@ export function AgentRecordsSection(props: AgentRecordsSectionProps) {
     try {
       setAgents((await props.client.list()).agents)
     } catch (err) {
-      setLoadError(`Could not read agent records: ${errorMessage(err)}`)
+      setLoadError(
+        `${t('agents.records.readFailed', 'Could not read the agent records:')} ${errorMessage(err)}`,
+      )
     } finally {
       setLoading(false)
     }
-  }
-
-  const markAgentSaving = (id: string): void => {
-    setSavedAgentIDs((current) => {
-      const next = new Set(current)
-      next.delete(id)
-      return next
-    })
-  }
-
-  const markAgentSaved = (saved: Agent): void => {
-    setSavedAgentIDs((current) => new Set(current).add(saved.id))
-    setAgents((current) => current.map((item) => (item.id === saved.id ? saved : item)))
-  }
-
-  const removeAgent = (id: string): void => {
-    setAgents((current) => current.filter((item) => item.id !== id))
-    setSavedAgentIDs((current) => {
-      const next = new Set(current)
-      next.delete(id)
-      return next
-    })
   }
 
   onMount(() => {
     void refresh()
   })
 
-  const saveNew = async (): Promise<void> => {
-    setCreating(true)
-    setCreateError('')
-    setCreateSaved(false)
+  /** Replace one record in the list, or add it, keeping the id order the
+   *  backend lists in. */
+  const keep = (saved: Agent): void => {
+    setAgents((current) =>
+      [...current.filter((agent) => agent.id !== saved.id), saved].sort((a, b) =>
+        a.id.localeCompare(b.id),
+      ),
+    )
+  }
+
+  const openNew = (): void => {
+    setEditing(null)
+    setEditId('')
+    setEditName('')
+    setEditCommand('')
+    setEditArgs('')
+    setEditEnv('')
+    setSaveError('')
+    setDialogOpen(true)
+  }
+
+  const openEdit = (agent: Agent): void => {
+    setEditing(agent)
+    setEditId(agent.id)
+    setEditName(agent.displayName)
+    setEditCommand(agent.command)
+    setEditArgs(agent.args.join('\n'))
+    setEditEnv(agent.env.join('\n'))
+    setSaveError('')
+    setDialogOpen(true)
+  }
+
+  const closeDialog = (): void => {
+    setDialogOpen(false)
+    setEditing(null)
+    setSaveError('')
+  }
+
+  const save = async (): Promise<void> => {
+    const original = editing()
+    setSaving(true)
+    setSaveError('')
     try {
-      const result = await props.client.save({
-        id: newID(),
-        displayName: newName(),
-        command: newCommand(),
-        args: lines(newArgs()),
-        icon: '',
-        colour: '',
-        disabled: false,
-        env: lines(newEnv()),
-        resume: { sessionIdArgs: [], resumeIdArgs: [], resumeCwdArgs: [] },
+      const result = original
+        ? await props.client.save({
+            ...draftFromAgent(original),
+            displayName: editName(),
+            command: editCommand(),
+            args: lines(editArgs()),
+            env: lines(editEnv()),
+          })
+        : await props.client.save({
+            id: editId().trim(),
+            displayName: editName(),
+            command: editCommand(),
+            args: lines(editArgs()),
+            icon: '',
+            colour: '',
+            disabled: false,
+            env: lines(editEnv()),
+            resume: { sessionIdArgs: [], resumeIdArgs: [], resumeCwdArgs: [] },
+          })
+      keep(result.agent)
+      closeDialog()
+      showToast({
+        level: 'success',
+        message: t('agents.records.saved', 'Saved. The next launch will use these settings.'),
       })
-      setSavedAgentIDs((current) => {
-        const next = new Set(current)
-        next.delete(result.agent.id)
-        return next
-      })
-      setAgents((current) =>
-        [...current.filter((agent) => agent.id !== result.agent.id), result.agent].sort((a, b) =>
-          a.id.localeCompare(b.id),
-        ),
-      )
-      setNewID('')
-      setNewName('')
-      setNewCommand('')
-      setNewArgs('')
-      setNewEnv('')
-      setCreateSaved(true)
     } catch (err) {
-      setCreateError(errorMessage(err))
+      // Stays on the dialog, beside the draft it is about.
+      setSaveError(errorMessage(err))
     } finally {
-      setCreating(false)
+      setSaving(false)
+    }
+  }
+
+  const changeOffering = async (agent: Agent, enabled: boolean): Promise<void> => {
+    try {
+      const result = await props.client.save({ ...draftFromAgent(agent), disabled: !enabled })
+      keep(result.agent)
+    } catch (err) {
+      log.error('Failed to change whether an agent is offered', {
+        id: agent.id,
+        message: errorMessage(err),
+      })
+      showToast({
+        level: 'danger',
+        message: `${t('agents.records.offerFailed', 'Could not change this agent:')} ${errorMessage(err)}`,
+      })
+    }
+  }
+
+  /** True when the record is gone — the dialog closes on the outcome, not on
+   *  the click, so a declined confirmation leaves it open. */
+  const remove = async (agent: Agent): Promise<boolean> => {
+    const name = agentName(agent)
+    const confirmed = await showConfirm(
+      t('agents.records.remove.confirm', 'Remove "{name}" from the agents nocx offers?', {
+        name,
+      }),
+      confirmLabels(t('agents.records.remove.ok', 'Remove'), t('ui.confirm.cancel', 'Cancel'), {
+        danger: true,
+      }),
+    )
+    if (!confirmed) return false
+    try {
+      await props.client.remove(agent.id)
+      setAgents((current) => current.filter((item) => item.id !== agent.id))
+      showToast({
+        level: 'success',
+        message: t('agents.records.removed', '"{name}" was removed.', { name }),
+      })
+      return true
+    } catch (err) {
+      showToast({
+        level: 'danger',
+        message: `${t('agents.records.removeFailed', 'Could not remove it:')} ${errorMessage(err)}`,
+      })
+      return false
     }
   }
 
@@ -264,73 +229,199 @@ export function AgentRecordsSection(props: AgentRecordsSectionProps) {
         'agents.records.desc',
         'Edit the commands nocx offers in new shells. Changes apply to the next agent launch; built-in agents can be edited but not removed.',
       )}
+      actions={
+        <Button variant="primary" onClick={openNew}>
+          {t('agents.records.add', '+ Add agent')}
+        </Button>
+      }
     >
-      <Stack gap="loose">
-        <Show when={loading()}>
-          <p role="status">{t('agents.records.loading', 'Loading agent records…')}</p>
-        </Show>
-        <Show when={loadError()}>
-          <p role="alert">{loadError()}</p>
-        </Show>
-        <For each={agents()}>
-          {(agent) => (
-            <AgentRecordCard
-              agent={agent}
-              client={props.client}
-              saved={savedAgentIDs().has(agent.id)}
-              onSaving={markAgentSaving}
-              onSaved={markAgentSaved}
-              onRemoved={removeAgent}
-            />
-          )}
-        </For>
-        <Section title={t('agents.records.add.title', 'Add an agent')}>
-          <Stack gap="loose">
-            <TextField
-              label={t('agents.records.id', 'Agent ID')}
-              value={newID()}
-              onInput={setNewID}
-              required
-            />
-            <TextField
-              label={t('agents.records.displayName', 'Display name')}
-              value={newName()}
-              onInput={setNewName}
-            />
-            <TextField
-              label={t('agents.records.command', 'Command')}
-              value={newCommand()}
-              onInput={setNewCommand}
-              required
-            />
-            <TextField
-              label={t('agents.records.args', 'Arguments (one per line)')}
-              value={newArgs()}
-              onInput={setNewArgs}
-              multiline
-              rows={4}
-            />
-            <TextField
-              label={t('agents.records.env', 'Environment (KEY=VALUE, one per line)')}
-              value={newEnv()}
-              onInput={setNewEnv}
-              multiline
-              rows={4}
-            />
-            <Show when={createSaved()}>
-              <p role="status">
-                {t('agents.records.added', 'Agent added. It is available in new shells.')}
-              </p>
-            </Show>
-            <Show when={createError()}>
-              <p role="alert">{createError()}</p>
-            </Show>
-            <Button variant="primary" disabled={creating()} onClick={() => void saveNew()}>
-              {t('agents.records.add', 'Add agent')}
+      <Show when={loading()}>
+        <Spinner size="sm" label={t('agents.records.loading', 'Loading agent records…')} />
+      </Show>
+      <Show when={loadError() !== ''}>
+        <StatusCard
+          tone="danger"
+          title={t('agents.records.readFailedTitle', 'The agent records could not be read')}
+          description={loadError()}
+          action={
+            <Button variant="default" onClick={() => void refresh()}>
+              {t('agents.records.retry', 'Try again')}
             </Button>
+          }
+        />
+      </Show>
+      <Show when={!loading() && loadError() === '' && agents().length === 0}>
+        <EmptyState
+          title={t('agents.records.emptyTitle', 'No agents yet')}
+          description={t(
+            'agents.records.emptyDesc',
+            'Add the command of a coding agent and it will be offered in new shells.',
+          )}
+          action={
+            <Button variant="primary" onClick={openNew}>
+              {t('agents.records.add', '+ Add agent')}
+            </Button>
+          }
+        />
+      </Show>
+      <Show when={agents().length > 0}>
+        <div role="list" aria-label={t('agents.records.listAria', 'Agent records')}>
+          <Stack divided dense>
+            <For each={agents()}>
+              {(agent) => (
+                <RecordRow
+                  title={agentName(agent)}
+                  kind={
+                    agent.builtin
+                      ? { label: t('agents.records.builtin', 'Built-in'), tone: 'neutral' }
+                      : { label: t('agents.records.custom', 'Custom'), tone: 'info' }
+                  }
+                  meta={agent.command}
+                  status={
+                    agent.state === 'unreadable'
+                      ? {
+                          tone: 'error' as const,
+                          text: t('agents.records.unreadableStatus', 'Cannot be read'),
+                        }
+                      : agent.disabled
+                        ? {
+                            tone: 'neutral' as const,
+                            text: t('agents.records.notOffered', 'Not offered'),
+                          }
+                        : undefined
+                  }
+                  detail={
+                    agent.state === 'unreadable'
+                      ? `${t('agents.records.unreadable', 'This record could not be read:')} ${agent.problem}`
+                      : undefined
+                  }
+                  state={
+                    <Checkbox
+                      variant="switch"
+                      ariaLabel={`${t('agents.records.offer', 'Offer this agent in new shells')} — ${agentName(agent)}`}
+                      checked={agent.state !== 'unreadable' && !agent.disabled}
+                      disabled={agent.state === 'unreadable'}
+                      onChange={(enabled) => changeOffering(agent, enabled)}
+                    />
+                  }
+                  actions={
+                    <>
+                      <IconButton
+                        size="sm"
+                        ariaLabel={`${t('agents.records.edit', 'Edit')} ${agentName(agent)}`}
+                        title={t('agents.records.edit', 'Edit')}
+                        onClick={() => openEdit(agent)}
+                      >
+                        <PencilIcon />
+                      </IconButton>
+                      <Show when={!agent.builtin}>
+                        <IconButton
+                          size="sm"
+                          tone="danger"
+                          ariaLabel={`${t('agents.records.removeAction', 'Remove')} ${agentName(agent)}`}
+                          title={t('agents.records.removeAction', 'Remove')}
+                          disabled={agent.state === 'unreadable'}
+                          onClick={() => void remove(agent)}
+                        >
+                          <TrashIcon />
+                        </IconButton>
+                      </Show>
+                    </>
+                  }
+                />
+              )}
+            </For>
           </Stack>
-        </Section>
-      </Stack>
+        </div>
+      </Show>
+
+      <Dialog
+        open={dialogOpen()}
+        closeAria={t('ui.dialog.closeAria', 'Close dialog')}
+        closeTitle={t('ui.dialog.closeTitle', 'Close')}
+        onClose={closeDialog}
+        onSubmit={() => void save()}
+        title={
+          editing() === null
+            ? t('agents.records.add.title', 'Add an agent')
+            : t('agents.records.edit.title', 'Edit {name}', { name: agentName(editing()!) })
+        }
+        size="lg"
+        footer={
+          <>
+            <Show when={editing() !== null && !editing()!.builtin}>
+              <Button
+                variant="danger"
+                disabled={saving()}
+                onClick={() => {
+                  const agent = editing()
+                  if (agent)
+                    void remove(agent).then((gone) => {
+                      if (gone) closeDialog()
+                    })
+                }}
+              >
+                {t('agents.records.removeAction', 'Remove')}
+              </Button>
+            </Show>
+            <Button variant="default" onClick={closeDialog}>
+              {t('agents.records.cancel', 'Cancel')}
+            </Button>
+            <Button variant="primary" disabled={saving()} onClick={() => void save()}>
+              {editing() === null
+                ? t('agents.records.add.submit', 'Add agent')
+                : t('agents.records.save', 'Save agent')}
+            </Button>
+          </>
+        }
+      >
+        <Stack>
+          <TextField
+            id="agent-record-id"
+            label={t('agents.records.id', 'Agent ID')}
+            value={editId()}
+            onInput={setEditId}
+            disabled={editing() !== null}
+            required
+          />
+          <TextField
+            id="agent-record-name"
+            label={t('agents.records.displayName', 'Display name')}
+            value={editName()}
+            onInput={setEditName}
+          />
+          <TextField
+            id="agent-record-command"
+            label={t('agents.records.command', 'Command')}
+            value={editCommand()}
+            onInput={setEditCommand}
+            required
+          />
+          <TextField
+            id="agent-record-args"
+            label={t('agents.records.args', 'Arguments (one per line)')}
+            value={editArgs()}
+            onInput={setEditArgs}
+            multiline
+            rows={4}
+          />
+          <TextField
+            id="agent-record-env"
+            label={t('agents.records.env', 'Environment (KEY=VALUE, one per line)')}
+            value={editEnv()}
+            onInput={setEditEnv}
+            multiline
+            rows={4}
+          />
+          <Show when={saveError() !== ''}>
+            <StatusCard
+              tone="danger"
+              title={t('agents.records.saveFailedTitle', 'The agent record was not saved')}
+              description={saveError()}
+            />
+          </Show>
+        </Stack>
+      </Dialog>
     </PageSection>
   )
 }

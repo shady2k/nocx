@@ -475,21 +475,21 @@ test.describe('a multi-step turn reads in order, live and after a restart (nocx-
 
     await openApp(page)
     await openSettings(page, SETTINGS_AGENTS_NAV)
-    // THE FORM, NOT "THE LAST THING WITH THAT LABEL ON THE PAGE". `getByLabel`
-    // matches a SUBSTRING case-insensitively, so the rail's module launcher
-    // `<button aria-label="Saved commands">` became a match for `'Command'`
-    // the moment the eighteen-module catalogue shipped (nocx-e6kmg.9), and
-    // `.last()` aimed the fill at that button instead of the field. Every
-    // field of the add form is asked of the section that IS the form — the
-    // same shape the agent cards below already use (`card.getByLabel(...)`).
+    // The record editor is a dialog now: the list is what a person scans, and
+    // the form belongs to the gesture that opened it (ALX-3571).
+    await page.getByRole('button', { name: '+ Add agent' }).first().click()
+    // THE DIALOG, NOT "THE FIRST THING WITH THAT LABEL ON THE PAGE".
+    // `getByLabel` matches a SUBSTRING case-insensitively, so the rail's module
+    // launcher `<button aria-label="Saved commands">` became a match for
+    // `'Command'` the moment the eighteen-module catalogue shipped
+    // (nocx-e6kmg.9), and an unscoped fill aimed at that button instead of the
+    // field. Every field of the form is asked of the dialog that IS the form.
     //
     // The labels stay non-exact on purpose: a required field's label renders
     // `Agent ID *`, and `getByLabel` matches the label's TEXT, asterisk
-    // included (`exact: true` finds nothing) — inside this one section each
-    // name still matches exactly one field.
-    const addAgent = page
-      .locator('.ui-section')
-      .filter({ has: page.getByRole('heading', { name: 'Add an agent' }) })
+    // included (`exact: true` finds nothing) — inside this one dialog each name
+    // still matches exactly one field.
+    const addAgent = page.getByRole('dialog', { name: 'Add an agent' })
     await expect(addAgent).toHaveCount(1)
     await addAgent.getByLabel('Agent ID').fill(runID)
     await addAgent.getByLabel('Display name').fill(`Configured ${runID}`)
@@ -498,19 +498,29 @@ test.describe('a multi-step turn reads in order, live and after a restart (nocx-
     await addAgent
       .getByLabel('Environment (KEY=VALUE, one per line)')
       .fill('NOCX_AGENT_PROBE=before')
-    await addAgent.getByRole('button', { name: 'Add agent' }).click()
+    await addAgent.getByRole('button', { name: 'Add agent', exact: true }).click()
     await expect(
-      page.getByRole('status').filter({ hasText: 'Agent added. It is available in new shells.' }),
-    ).toHaveText('Agent added. It is available in new shells.')
+      page.getByRole('status').filter({ hasText: 'next launch will use these settings' }),
+    ).toBeVisible()
+    await expect(addAgent).toBeHidden()
 
-    // Edit the durable record through Settings. The next shell is opened while
-    // nocx stays running, so neither the record nor the shell bundle is stale.
-    const card = page.locator('.ui-section').filter({ hasText: `Agent ID: ${runID}` })
-    await expect(card).toBeVisible()
-    await card.getByLabel('Arguments (one per line)').fill('--fresh')
-    await card.getByLabel('Environment (KEY=VALUE, one per line)').fill('NOCX_AGENT_PROBE=after')
-    await card.getByRole('button', { name: 'Save agent' }).click()
-    await expect(card.getByRole('status')).toContainText('next launch will use these settings')
+    // Edit the durable record through Settings — the same dialog, opened from
+    // the row it edits and named after that record. The next shell is opened
+    // while nocx stays running, so neither the record nor the shell bundle is
+    // stale.
+    const record = page.locator('.ui-collection-row').filter({ hasText: `Configured ${runID}` })
+    await expect(record).toBeVisible()
+    await record.getByRole('button', { name: `Edit Configured ${runID}` }).click()
+    const editAgent = page.getByRole('dialog', { name: `Edit Configured ${runID}` })
+    await expect(editAgent).toHaveCount(1)
+    await editAgent.getByLabel('Arguments (one per line)').fill('--fresh')
+    await editAgent
+      .getByLabel('Environment (KEY=VALUE, one per line)')
+      .fill('NOCX_AGENT_PROBE=after')
+    await editAgent.getByRole('button', { name: 'Save agent' }).click()
+    await expect(
+      page.getByRole('status').filter({ hasText: 'next launch will use these settings' }),
+    ).toBeVisible()
 
     await backToTerminal(page)
     const priorPaneID = await page

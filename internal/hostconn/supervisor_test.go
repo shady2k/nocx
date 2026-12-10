@@ -434,6 +434,8 @@ func TestReconnectAfterAFailureStartsAFreshAttempt(t *testing.T) {
 	if _, err := mgr.Acquire(context.Background(), plan()); err == nil {
 		t.Fatal("the refused dial answered no error")
 	}
+	release := sup.Retain("auto")
+	defer release()
 	refuse = false
 	lease, err := mgr.Acquire(context.Background(), plan())
 	if err != nil {

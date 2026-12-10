@@ -610,6 +610,7 @@ type Supervisor struct {
 	planContext     context.Context
 	retained        int
 	reconnectPolicy string
+	retryAt         monoclock.Nanos
 	retryCancel     context.CancelFunc
 	retryScheduled  bool
 	retryWake       chan struct{}
@@ -629,6 +630,9 @@ type Supervisor struct {
 	// instead of starting a second one — the same shape the pool uses for its
 	// own per-key single flight.
 	dialing chan struct{}
+	// dialErr is the error from the last attempt. External callers may hear
+	// it again while a retry is in backoff or an auth refusal needs action.
+	dialErr error
 	// generation is bumped for every link, so a watcher belonging to a link
 	// that has since been replaced cannot move the state of the new one.
 	generation uint64
@@ -911,6 +915,26 @@ const maxSteps = 32
 // exist: before the first call there is a supervisor and no connection, which
 // is the state a person is in while the first dial runs.
 func (s *Supervisor) Acquire(ctx context.Context, plan Plan) (*Lease, error) {
+	return s.acquire(ctx, plan, s.externalDialAdmission)
+}
+
+// externalDialAdmission runs under the supervisor mutex when there is no
+// live connection or in-flight dial. The retry goroutine owns the next dial
+// for a retained connection. Without a retry goroutine, a caller gets the
+// last network error until backoff expires.
+func (s *Supervisor) externalDialAdmission() (chan struct{}, error) {
+	if s.retryCancel != nil && s.state.Kind == Reconnecting {
+		return s.changed, nil
+	}
+	authRefused := s.state.Kind == Failed && s.state.Cause == CauseAuthRejected
+	inBackoff := s.state.Kind == Reconnecting && s.clock.Now() < s.retryAt
+	if (authRefused && s.retained > 0) || inBackoff {
+		return nil, s.dialErr
+	}
+	return nil, nil
+}
+
+func (s *Supervisor) acquire(ctx context.Context, plan Plan, admitDial func() (chan struct{}, error)) (*Lease, error) {
 	for {
 		var (
 			fenced   chan struct{}
@@ -1011,7 +1035,16 @@ func (s *Supervisor) Acquire(ctx context.Context, plan Plan) (*Lease, error) {
 				continue
 			}
 		}
-		if wait := s.dialing; wait != nil {
+		wait := s.dialing
+		if wait == nil && admitDial != nil {
+			var err error
+			wait, err = admitDial()
+			if err != nil {
+				s.mu.Unlock()
+				return nil, err
+			}
+		}
+		if wait != nil {
 			s.mu.Unlock()
 			select {
 			case <-wait:
@@ -1022,6 +1055,7 @@ func (s *Supervisor) Acquire(ctx context.Context, plan Plan) (*Lease, error) {
 		}
 		flight := make(chan struct{})
 		s.dialing = flight
+		s.dialErr = nil
 		beforeState, beforeSince, beforeLook := s.state, s.stateSince, s.lookAnsweredAt
 		beforeSteps := append([]Step(nil), s.steps...)
 		s.beginAttempt()
@@ -1043,6 +1077,7 @@ func (s *Supervisor) Acquire(ctx context.Context, plan Plan) (*Lease, error) {
 
 		s.mu.Lock()
 		if err != nil {
+			s.dialErr = err
 			// Before the first lease, the first failed dial owns recovery.
 			// Once a lease is issued, only another admitted holder may
 			// replace its reconnect plan.
@@ -1237,6 +1272,9 @@ func (s *Supervisor) advance(event Event) {
 	s.state = next
 	if moved || s.stateSince == 0 {
 		s.stateSince = s.clock.Now()
+	}
+	if next.Kind == Reconnecting {
+		s.retryAt = s.stateSince + span(retryDelay(next.Attempt))
 	}
 	if next.Kind != Stalled {
 		// A look answered for a stall that is over is not evidence about the

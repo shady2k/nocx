@@ -23,6 +23,11 @@ var ErrNoReconnect = errors.New("hostconn: reconnect is no longer offered")
 // channel leases. A shell dying must not erase the pane that needs a retry.
 func (s *Supervisor) Retain(policy string) func() {
 	s.mu.Lock()
+	if s.retained == 0 && s.state.Kind == Failed {
+		// The first pane of a new hold can make a fresh attempt after an
+		// earlier refusal. The old error only fences an existing hold.
+		s.dialErr = nil
+	}
 	s.retained++
 	s.reconnectPolicy = policy
 	s.mu.Unlock()
@@ -169,7 +174,7 @@ func (s *Supervisor) retry(ctx context.Context, immediate bool) {
 		}
 		var due <-chan monoclock.Nanos
 		if !immediate {
-			due = s.clock.After(retryDelay(state.Attempt))
+			due = s.clock.After(time.Duration(s.retryAt - s.clock.Now()))
 			s.retryScheduled = true
 		}
 		s.mu.Unlock()
@@ -189,7 +194,7 @@ func (s *Supervisor) retry(ctx context.Context, immediate bool) {
 		default:
 		}
 		s.mu.Unlock()
-		lease, err := s.Acquire(ctx, plan)
+		lease, err := s.acquire(ctx, plan, nil)
 		if err == nil {
 			s.mu.Lock()
 			previous := s.keep

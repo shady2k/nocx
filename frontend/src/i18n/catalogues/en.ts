@@ -2360,6 +2360,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'footprint.nothingInstalled': 'Nothing was installed on {where}',
   'footprint.removed': 'Removed the helper from {where}',
   'frame.frozen.aria': 'Frozen terminal frame',
+  'frame.frozen.dot': 'Frozen view',
   'frame.frozen.text': 'Screen frozen while you ask',
   'frame.frozen.title': 'The terminal keeps running; this is a pinned view of its screen.',
   'git.notRepo.desc.path': '{cwd} is not inside a git repository.',
@@ -2599,8 +2600,11 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'terminal.assistant.nativeInput':
     'Native input is active — enable command editor to ask the assistant.',
   'terminal.assistant.hiddenChat': 'Chat · {count}',
-  'terminal.assistant.hiddenChatThinking': 'Chat · thinking',
+  'terminal.assistant.hiddenChatFact': 'Chat',
+  'terminal.assistant.hiddenChatThinkingSuffix': 'thinking',
   'terminal.assistant.hiddenChatTitle': 'Open the assistant chat for this command (Cmd/Ctrl+Enter)',
+  'terminal.assistant.hiddenChatErrorSuffix': 'error',
+  'terminal.assistant.hiddenChatErrorTitle': 'Assistant error — open chat (Cmd/Ctrl+Enter)',
   'terminal.secrets.savedPartial':
     '{name} saved, but the history rewrite is still owed — retry to finish it.',
   'terminal.secrets.storedName': 'Stored {name} in the vault.',
@@ -2871,6 +2875,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'editor.hint.run': 'run',
   'editor.hint.ask': 'ask',
   'editor.hint.newline': 'newline',
+  'editor.hint.hide': 'hide',
   'editor.switch.shell': 'Run',
   'editor.switch.agent': 'Ask',
   'markAffordance.forQuestion.aria': '{label} for the question',

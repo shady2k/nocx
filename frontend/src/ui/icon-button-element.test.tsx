@@ -30,6 +30,8 @@ const CASES: Array<[string, Omit<IconButtonElementOptions, 'icon'>, SolidCase]> 
     { ariaLabel: 'Files', railIndicator: true },
   ],
   ['disabled', { ariaLabel: 'Close', disabled: true }, { ariaLabel: 'Close', disabled: true }],
+  // The Stop's one semantic hover (ALX-3374 / nocx-ti30g).
+  ['danger tone', { ariaLabel: 'Stop', tone: 'danger' }, { ariaLabel: 'Stop', tone: 'danger' }],
   [
     'title',
     { ariaLabel: 'Close', title: 'Close (Esc)' },

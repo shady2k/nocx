@@ -40,6 +40,25 @@
 .ui-composer-frame:has(.ui-prompt-context[data-remote='true']) {
   border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-divider));
 }
+
+/* ── The summon surface (ALX-3374 / nocx-ti30g) ──────────────────────────
+   The drawer's composer is not a card standing inside something: it IS the
+   drawer's bottom band, docked under the answers and sharing their one
+   `--pane-inline-padding` column. So the card gives up its frame, its side
+   margins, its radius and its translucent-by-contrast ground, and pays one
+   inset instead. The remote edge survives as a leading accent rail — the
+   card has no border left to colour. */
+.ui-composer-frame[data-surface='summon'] {
+  margin: 0;
+  padding: var(--space-2) var(--pane-inline-padding) var(--space-3);
+  border: 0;
+  border-radius: 0;
+  background: var(--color-terminal-chrome);
+}
+
+.ui-composer-frame[data-surface='summon']:has(.ui-prompt-context[data-remote='true']) {
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--color-accent) 60%, var(--color-divider));
+}
 .ui-composer-frame__field {
   position: relative;
   box-sizing: border-box;

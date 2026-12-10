@@ -102,6 +102,14 @@
   color: var(--color-text);
 }
 
+/* The danger register of a Stop (ALX-3374 / nocx-ti30g): the control stays
+   calm at rest — a Stop that is always red is a warning where there is only
+   a way out — and answers in the danger tone under the pointer. */
+.ui-icon-button[data-tone='danger']:hover {
+  color: var(--color-danger);
+  background: var(--color-danger-hover);
+}
+
 .ui-icon-button[data-rail-indicator='true'][aria-selected='true']::before {
   content: '';
   position: absolute;

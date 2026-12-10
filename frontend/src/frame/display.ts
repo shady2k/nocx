@@ -1,6 +1,7 @@
 import './display.css'
 
 import type { CapturedFrame, FrameRow } from './types'
+import { createMeta } from '../ui/meta'
 import { t } from '../i18n/locale-model'
 
 /**
@@ -52,13 +53,16 @@ function createRow(row: FrameRow): HTMLElement {
   return element
 }
 
-/** The kit Badge used to tell the person why the live view is not moving. */
+/** What the drawer's header says about the frozen screen: a fact in the kit's
+ *  quiet `Meta` register, not the filled warning badge that used to sit in the
+ *  composer's chrome row (ALX-3374 / nocx-ti30g). The dot beside it carries
+ *  the mode; the word stays calm because a frozen view is a choice, not a
+ *  fault. `role="status"` keeps it announced when the drawer opens. */
 export function createFreezeMarker(): HTMLElement {
-  const marker = document.createElement('span')
-  marker.className = 'ui-badge'
-  marker.dataset.tone = 'warning'
+  const marker = createMeta([t('frame.frozen.text', 'Screen frozen while you ask')], {
+    tone: 'muted',
+  })
   marker.setAttribute('role', 'status')
-  marker.textContent = t('frame.frozen.text', 'Screen frozen while you ask')
   marker.title = t(
     'frame.frozen.title',
     'The terminal keeps running; this is a pinned view of its screen.',

@@ -2049,6 +2049,7 @@ function createStopControl(
 ): HTMLButtonElement {
   return createIconButton({
     size: 'sm',
+    tone: 'danger',
     ariaLabel: t('scrollback.chrome.stop', 'Stop'),
     title: t('scrollback.chrome.stop', 'Stop'),
     icon: () => iconElement(SquareIcon),
@@ -3805,7 +3806,12 @@ export class BlockManager {
         })
         return
       }
-      const before = right.querySelector('[data-block-control], [data-block-actions]')
+      // Direct children only: the running header's first control may now be the
+      // hidden-chat chip (ALX-3374), whose own button also carries
+      // `data-block-control` and is NOT a sibling of this group's Metas.
+      const before = right.querySelector(
+        ':scope > [data-block-control], :scope > [data-block-actions]',
+      )
       // The separator belongs to a GROUP and is only owed to one: a fast turn
       // drops `thinking` before the floor, so nothing precedes the figure and
       // a leading `·` would read as the missing half of a group.

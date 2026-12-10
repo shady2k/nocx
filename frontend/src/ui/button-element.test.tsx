@@ -21,6 +21,13 @@ const CASES: ReadonlyArray<Omit<CreateButtonOptions, 'onClick'>> = [
   { label: 'deepseek/v4', variant: 'ghost', size: 'sm', truncate: true, mono: true },
   { label: 'Plain' },
   { label: 'Primary', variant: 'primary' },
+  // The chip's two tones are the kit's; the vanilla emitter must carry them
+  // exactly as <Button> does (ALX-3374 / nocx-ti30g).
+  { label: 'Chat · 2', variant: 'chip', size: 'sm', tone: 'accent' },
+  { label: 'Chat · error', variant: 'chip', size: 'sm', tone: 'danger' },
+  // The chip's state word is a SUFFIX the row may drop (ALX-3374): both
+  // emitters must build the same label/suffix structure for it.
+  { label: 'Chat', suffix: 'thinking', variant: 'chip', size: 'sm', tone: 'accent' },
 ]
 
 describe('createButton is the Button, emitted without Solid (spec §6.2)', () => {
@@ -31,6 +38,8 @@ describe('createButton is the Button, emitted without Solid (spec §6.2)', () =>
           onClick={vi.fn<(event: MouseEvent) => void>()}
           variant={c.variant}
           size={c.size}
+          tone={c.tone}
+          suffix={c.suffix}
           truncate={c.truncate}
           mono={c.mono}
           title={c.title}

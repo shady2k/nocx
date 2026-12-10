@@ -274,6 +274,55 @@
   color: var(--color-text);
 }
 
+/* ── Chip — one compact fact and its way in (ALX-3374 / nocx-ti30g) ─────
+   A pill that reports something small and is itself the control: the hidden
+   chat's `Chat · 2` / `Chat · thinking` / `Chat · error` in a running
+   command's header. Height, padding and ink are the kit's, so no surface
+   hand-builds the shape; `data-tone` carries the one semantic difference —
+   the accent's quiet register by default, danger when the last answer
+   failed. */
+.ui-button[data-variant='chip'] {
+  height: var(--control-height-xs);
+  padding: 0 var(--space-2);
+  gap: var(--space-1);
+  border-radius: var(--control-radius-full);
+  font-size: var(--font-size-2xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--color-accent), transparent 88%);
+  border: 1px solid color-mix(in srgb, var(--color-accent), transparent 68%);
+  color: var(--color-accent);
+}
+
+.ui-button[data-variant='chip']:hover {
+  background: color-mix(in srgb, var(--color-accent), transparent 78%);
+  border-color: var(--color-accent);
+}
+
+.ui-button[data-variant='chip'][data-tone='danger'] {
+  background: var(--color-danger-surface);
+  border-color: color-mix(in srgb, var(--color-danger), transparent 55%);
+  color: var(--color-danger);
+}
+
+.ui-button[data-variant='chip'][data-tone='danger']:hover {
+  background: var(--color-danger-hover);
+  border-color: var(--color-danger);
+}
+
+/* ── Chip's suffix yields on a narrow row (ALX-3374 / nocx-ti30g) ────────
+   The spec's 390px column keeps `[Spinner] Chat` and `Chat · 2`, so the chip's
+   second clause is the part that goes: the fact and the control stay. The
+   count is not a suffix for exactly this reason — it is the fact (see
+   `createButton`'s `suffix`). The query is UNNAMED on purpose: it asks the
+   nearest container whether the chip's row is narrow, not which surface the
+   chip is standing in, so the kit names no consumer's container. */
+@container (max-width: 420px) {
+  .ui-button[data-variant='chip'] .ui-button__suffix {
+    display: none;
+  }
+}
+
 /* ── Selected ────────────────────────────────────────────────────────────
    Two registers, one per variant family:
 

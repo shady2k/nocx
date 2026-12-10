@@ -249,9 +249,12 @@ import { NotifyClient } from './notify-client'
 import { render } from 'solid-js/web'
 import { createSignal, type Setter } from 'solid-js'
 import { ResizeHandle } from './ui/resize-handle'
-import { IconButton } from './ui/icon-button'
-import { Button } from './ui/button'
-import { CloseIcon } from './ui/icons'
+import { createIconButton } from './ui/icon-button-element'
+import { createButton } from './ui/button-element'
+import { createMeta } from './ui/meta'
+import { createSpinner } from './ui/spinner-element'
+import { AlertTriangleIcon, CloseIcon, iconElement } from './ui/icons'
+import { StatusDot } from './ui/status-dot'
 import { createPaneContext, updatePaneContext, type PaneContextFacts } from './ui/pane-context'
 import { cwdLabel, homeRelation } from './cwd-label'
 import { secretReference } from './secret-reference'
@@ -1340,11 +1343,12 @@ export class TerminalContent extends BasePaneContent {
   /** Inline position is temporarily set because alternate/fullscreen live
    *  containers do not otherwise establish the frame view's containing block. */
   private _freezeFrameParentPosition: string | null = null
-  private _freezeMarker: HTMLElement | null = null
-  /** The pointer's way out of the summon, beside the badge that says the
-   *  screen is frozen. Escape was the only one. */
-  private _freezeDismiss: HTMLElement | null = null
-  private _freezeDismissDispose: (() => void) | null = null
+  /** Disposes the drawer header's Solid fragment (the kit's StatusDot) with
+   *  the stack it belongs to (ALX-3374 / nocx-ti30g). The header is part of
+   *  the drawer surface, not of the editor, so it lives and dies with the
+   *  stack — that is what lets the frozen screen's status stay on screen for
+   *  the whole dialogue instead of being mounted per summon. */
+  private _summonHeaderDispose: (() => void) | null = null
   /** Prevent two concurrent capture transactions from both summoning. */
   private _summonPending = false
   /** Prevent concurrent visible-editor frame captures from replacing one
@@ -1454,9 +1458,20 @@ export class TerminalContent extends BasePaneContent {
   private _summonHidden = false
   /** The compact marker that says a chat exists for the running command and
    *  opens it again (ALX-3364). A placement wrapper around the kit's own
-   *  Button — the surface places a kit control and never repaints it. */
+   *  Button — the surface places a kit control and never repaints it. It sits
+   *  first in the running command header's right group, where the person is
+   *  already looking at the command it belongs to (ALX-3374 / nocx-ti30g). */
   private _summonChip: HTMLElement | null = null
-  private _summonChipDispose: (() => void) | null = null
+  /** The chip's one Button, created once and REPAINTED in place. Replacing
+   *  the node on every state change is what threw away its keyboard focus:
+   *  a person who had tabbed onto `Chat · thinking` lost their place the
+   *  moment the background answer finished, and the next Enter went nowhere
+   *  (review of PR #1056). */
+  private _summonChipButton: HTMLButtonElement | null = null
+  /** The chip's last painted state, so a repeat of the same fact does not
+   *  repaint the control under a pointer resting on it. A change of state does
+   *  repaint it: the icon, the tone and the label are part of what changed. */
+  private _summonChipState: string | null = null
   private scrollback: ScrollbackController | null = null
   /** The pane context strip, above `.scrollback-layout` (decision §1 item
    *  3). Facts pushed from the same seam that already feeds the composer's
@@ -10389,9 +10404,8 @@ export class TerminalContent extends BasePaneContent {
         return false
       }
 
-      const markerHost = editor.root.querySelector<HTMLElement>('.nocx-editor-controls')
       const frameHost = this.scrollback?.terminalLiveContainer
-      if (markerHost === null || frameHost === undefined) return false
+      if (frameHost === undefined) return false
       // THE SAME CHAT COMES BACK (ALX-3364). A concealed stack already holds
       // this command's turns in ask order; re-summoning must reveal that stack,
       // never start a second conversation beside it.
@@ -10434,38 +10448,11 @@ export class TerminalContent extends BasePaneContent {
       this._pinnedFrame = frame
       this._freezeFrameView = view
 
-      const marker = createFreezeMarker()
-      markerHost.appendChild(marker)
-      this._freezeMarker = marker
-      // A GESTURE A PERSON CAN SEE. Escape ended the summon and nothing on
-      // screen said so — a surface whose only exit is a key a person has to
-      // already know is a surface they can be stuck in (nocx-hp8p2.8). One
-      // owner for the exit: this is the same call the key makes, not a
-      // second dismissal path.
-      const dismissHost = document.createElement('span')
-      dismissHost.className = 'nocx-freeze-dismiss'
-      this._freezeDismissDispose = render(
-        () =>
-          IconButton({
-            size: 'xs',
-            ariaLabel: t(
-              'terminal.assistant.closeAria',
-              'Close the assistant and return to the program',
-            ),
-            title: t('terminal.assistant.closeTitle', 'Close the assistant (Esc)'),
-            // CLOSING IS NOT STOPPING (ALX-3364). The × puts the drawer
-            // away; a turn still being written keeps streaming into the
-            // hidden stack and is there, whole, when the person reopens it.
-            // Stopping stays on Escape and the turn's own Stop.
-            onClick: () => {
-              this.dismissSummonedEditor()
-            },
-            children: CloseIcon({}),
-          }),
-        dismissHost,
-      )
-      markerHost.appendChild(dismissHost)
-      this._freezeDismiss = dismissHost
+      // THE DRAWER OWNS ITS OWN HEADER (ALX-3374 / nocx-ti30g). The status
+      // and the × used to sit in the composer's 22px chrome row, beside the
+      // path and the agent controls; the header built with the stack says the
+      // same facts in a 32px band of their own and stays there for the whole
+      // dialogue, empty or not.
       // The first paint too, not only later changes: the observer fires on
       // the next frame, and until then the screen would be full height under
       // an assistant that is already on top of it.
@@ -10503,6 +10490,12 @@ export class TerminalContent extends BasePaneContent {
     const root = this.editor?.root
     if (!root) return
     root.dataset.placement = placement
+    // The card itself names the surface placing it (ALX-3374 / nocx-ti30g):
+    // the pane's own composer is an inset card, the drawer's is a docked band
+    // with one shared inset. The hints follow the same placement — in the
+    // drawer Enter asks and the chord hides, so naming `run` there promised
+    // an action the surface cannot perform.
+    this.editor?.setComposerSurface(placement === 'overlay' ? 'summon' : 'inline')
   }
 
   /** Create (once) the presentation-owned absolute stack. The answer list is
@@ -10519,6 +10512,7 @@ export class TerminalContent extends BasePaneContent {
     const answers = document.createElement('div')
     answers.className = 'nocx-summon-answers'
     stack.appendChild(this._buildSummonSeam(pane, answers))
+    stack.appendChild(this._buildSummonHeader())
     stack.appendChild(answers)
     pane.appendChild(stack)
     this._summonStack = stack
@@ -10585,6 +10579,65 @@ export class TerminalContent extends BasePaneContent {
       seam,
     )
     return seam
+  }
+
+  /** The drawer's own 32px header (ALX-3374 / nocx-ti30g): the quiet warning
+   *  that the screen is frozen, the `Esc` hint and the kit's `×` that hides
+   *  the drawer without stopping the background answer.
+   *
+   *  It belongs to the STACK, not to the editor: the summon is a surface the
+   *  person opens, asks in, hides and reopens, and a header mounted per summon
+   *  would re-state a fact the stack never stopped holding. The status dot is
+   *  the kit's own — a bare coloured dot is decoration, so StatusDot carries
+   *  the meaning in its hidden label.
+   *
+   *  The header is not a control row: the composer's chrome row keeps only
+   *  the path and the agent controls, which is what ended the two parallel
+   *  frames with no hierarchy. */
+  private _buildSummonHeader(): HTMLElement {
+    const header = document.createElement('div')
+    header.className = 'nocx-summon-header'
+
+    const status = document.createElement('div')
+    status.className = 'nocx-summon-status'
+    this._summonHeaderDispose = render(
+      () =>
+        StatusDot({
+          tone: 'warning',
+          accessibleName: t('frame.frozen.dot', 'Frozen view'),
+          children: createFreezeMarker(),
+        }),
+      status,
+    )
+
+    const actions = document.createElement('div')
+    actions.className = 'nocx-summon-actions'
+    const escape = document.createElement('span')
+    escape.className = 'nocx-summon-escape'
+    escape.appendChild(createMeta(['Esc'], { tone: 'dim' }))
+    const dismiss = document.createElement('span')
+    dismiss.className = 'nocx-freeze-dismiss'
+    dismiss.appendChild(
+      createIconButton({
+        size: 'xs',
+        ariaLabel: t(
+          'terminal.assistant.closeAria',
+          'Close the assistant and return to the program',
+        ),
+        title: t('terminal.assistant.closeTitle', 'Close the assistant (Esc)'),
+        icon: () => iconElement(CloseIcon),
+        // CLOSING IS NOT STOPPING (ALX-3364). The × puts the drawer away; a
+        // turn still being written keeps streaming into the hidden stack and
+        // is there, whole, when the person reopens it. Stopping stays on
+        // Escape and the turn's own Stop.
+        onClick: () => {
+          this.dismissSummonedEditor()
+        },
+      }),
+    )
+    actions.append(escape, dismiss)
+    header.append(status, actions)
+    return header
   }
 
   /** The height the seam starts from: what the person last dragged to, or
@@ -10688,6 +10741,8 @@ export class TerminalContent extends BasePaneContent {
     this._summonSeamDispose?.()
     this._summonSeamDispose = null
     this._setSummonAnswersHeight = null
+    this._summonHeaderDispose?.()
+    this._summonHeaderDispose = null
     this._summonStackObserver?.disconnect()
     this._summonStackObserver = null
     this._summonStack?.remove()
@@ -10872,54 +10927,127 @@ export class TerminalContent extends BasePaneContent {
     void this.summonEditor(this.canSummonEditor())
   }
 
-  /** The compact marker of a chat the running command is holding. Its label
-   *  says how much conversation is waiting, or that the answer is still being
-   *  written; the kit's Button owns the look and this wrapper owns the place. */
+  /** The compact marker of a chat the running command is holding, placed
+   *  first in that command's own header (ALX-3374 / nocx-ti30g). It says how
+   *  much conversation is waiting, that the answer is still being written, or
+   *  that it failed; the kit's chip Button owns the look and this wrapper owns
+   *  the place.
+   *
+   *  Three states, one control: the running command's header is where a person
+   *  is already looking, it stays put in both screen modes, and its
+   *  `[data-block-control]` buttons are the ones Alt+F10 already cycles — so
+   *  the way back into a hidden chat needs no surface of its own. */
   private _renderSummonChip(): void {
     if (!this._summonHidden || this._summonedAnswers.length === 0) {
       this._clearSummonChip()
       return
     }
-    const pane = this._paneTarget
-    if (pane === null) return
-    const label =
-      this._currentSummonedAnswer() !== null
-        ? t('terminal.assistant.hiddenChatThinking', 'Chat · thinking')
+    const header = this._summonHeaderRight()
+    if (header === null) {
+      this._clearSummonChip()
+      return
+    }
+    // A block can be replaced under the same record (a frozen frame, a
+    // replayed history row); a chip left in the old header is gone from the
+    // product but still in this field.
+    if (this._summonChip !== null && this._summonChip.parentElement !== header) {
+      this._clearSummonChip()
+    }
+    const thinking = this._currentSummonedAnswer() !== null
+    const failed =
+      !thinking &&
+      this._summonedAnswers[this._summonedAnswers.length - 1]?.el.dataset.outcome === 'failure'
+    const state = thinking ? 'thinking' : failed ? 'error' : `count:${this._summonedAnswers.length}`
+    if (this._summonChip !== null && this._summonChipState === state) return
+    // The FACT is the label and never yields; the state WORD is the suffix and
+    // yields when the row is narrow (button.css), which is the spec's 390px
+    // column: `[Spinner] Chat`, and `Chat · 2` keeps its count because a count
+    // is the fact. Composing the two here — rather than one finished string —
+    // keeps the whole sentence as the visible and accessible name at every
+    // width it is shown at, so `aria-label` has nothing to overwrite: the
+    // hint below is a DESCRIPTION (`title`), not a second name.
+    const fact =
+      thinking || failed
+        ? t('terminal.assistant.hiddenChatFact', 'Chat')
         : tPlural('terminal.assistant.hiddenChat', this._summonedAnswers.length, 'Chat · {count}')
-    const title = t(
-      'terminal.assistant.hiddenChatTitle',
-      'Open the assistant chat for this command (⌘/Ctrl+Enter)',
-    )
+    const suffix = thinking
+      ? t('terminal.assistant.hiddenChatThinkingSuffix', 'thinking')
+      : failed
+        ? t('terminal.assistant.hiddenChatErrorSuffix', 'error')
+        : ''
+    const title = failed
+      ? t('terminal.assistant.hiddenChatErrorTitle', 'Assistant error — open chat (⌘/Ctrl+Enter)')
+      : t(
+          'terminal.assistant.hiddenChatTitle',
+          'Open the assistant chat for this command (⌘/Ctrl+Enter)',
+        )
+    const control = this._summonChipButton ?? this._createSummonChipButton()
+    control.dataset.tone = failed ? 'danger' : 'accent'
+    control.title = title
+    const label = document.createElement('span')
+    label.className = 'ui-button__label'
+    label.textContent = fact
+    if (suffix !== '') {
+      const tail = document.createElement('span')
+      tail.className = 'ui-button__suffix'
+      tail.textContent = ` · ${suffix}`
+      label.append(tail)
+    }
+    // The leading glyph is the state's too, and it is rebuilt WITH the label:
+    // the button is the node that must survive, not its contents.
+    const lead = thinking
+      ? createSpinner({ label: `${fact} · ${suffix}`, size: 'sm' })
+      : failed
+        ? iconElement(AlertTriangleIcon)
+        : null
+    control.replaceChildren(...(lead === null ? [label] : [lead, label]))
     if (this._summonChip === null) {
       const host = document.createElement('div')
       host.className = 'nocx-summon-chip'
-      pane.appendChild(host)
+      header.insertBefore(host, header.firstChild)
+      host.append(control)
       this._summonChip = host
-      this._summonChipDispose = render(
-        () =>
-          Button({
-            size: 'sm',
-            title,
-            ariaLabel: title,
-            onClick: () => this.revealSummonedChat(),
-            children: label,
-          }),
-        host,
-      )
-      return
     }
-    // Only the count moves while the chat waits, so the label is restated in
-    // place rather than rebuilt — a re-render would drop the focus a click had
-    // already put on the control.
-    const control = this._summonChip.querySelector('.ui-button')
-    if (control !== null) control.textContent = label
+    this._summonChipState = state
+  }
+
+  /** The chip's Button, created once: `[data-block-control]` puts it in the
+   *  header's Alt+F10 navigation, and keeping the element — never a fresh one
+   *  per state — is what lets that focus survive the answer it reports on. */
+  private _createSummonChipButton(): HTMLButtonElement {
+    const control = createButton({
+      label: '',
+      variant: 'chip',
+      size: 'sm',
+      onClick: () => this.revealSummonedChat(),
+    })
+    // The click-target guard that keeps a control's press out of the block's
+    // selection and the header's control navigation are the same shared
+    // attribute.
+    control.setAttribute('data-block-control', 'summon-chat')
+    this._summonChipButton = control
+    return control
+  }
+
+  /** The running command's right-hand control group, wherever the controller
+   *  is currently holding the header. In fullscreen (alternate-screen) mode a
+   *  running block's header is BORROWED out of the block and seated by the
+   *  live region, while `record.header` keeps pointing at the same node
+   *  (ADR-3kqrem7v); looking only inside `el` would put the chip in a header
+   *  the block no longer holds. */
+  private _summonHeaderRight(): HTMLElement | null {
+    const command = this._summonedCommand
+    if (command === null) return null
+    const borrowed = command.header?.querySelector<HTMLElement>(':scope > .cmd-header-right')
+    if (borrowed !== null && borrowed !== undefined) return borrowed
+    return command.el.querySelector<HTMLElement>(':scope > .cmd-header > .cmd-header-right')
   }
 
   private _clearSummonChip(): void {
-    this._summonChipDispose?.()
-    this._summonChipDispose = null
     this._summonChip?.remove()
     this._summonChip = null
+    this._summonChipButton = null
+    this._summonChipState = null
   }
 
   /** Move every existing turn node from the answer stack to consecutive seats
@@ -11107,12 +11235,6 @@ export class TerminalContent extends BasePaneContent {
     this._freezeFrameView = null
     this._pinnedFrame = null
     this._automaticFrameOwner = null
-    this._freezeMarker?.remove()
-    this._freezeMarker = null
-    this._freezeDismissDispose?.()
-    this._freezeDismissDispose = null
-    this._freezeDismiss?.remove()
-    this._freezeDismiss = null
   }
 
   /** The person's ONE explicit target switch: the caret indicator's click

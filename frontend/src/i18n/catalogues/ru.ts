@@ -356,8 +356,11 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'terminal.assistant.nativeInput':
     'Включён собственный ввод — включите редактор команд, чтобы спросить ассистента.',
   'terminal.assistant.hiddenChat': 'Чат · {count}',
-  'terminal.assistant.hiddenChatThinking': 'Чат · думает',
+  'terminal.assistant.hiddenChatFact': 'Чат',
+  'terminal.assistant.hiddenChatThinkingSuffix': 'думает',
   'terminal.assistant.hiddenChatTitle': 'Открыть чат ассистента по этой команде (Cmd/Ctrl+Enter)',
+  'terminal.assistant.hiddenChatErrorSuffix': 'ошибка',
+  'terminal.assistant.hiddenChatErrorTitle': 'Ошибка ассистента — открыть чат (Cmd/Ctrl+Enter)',
   'terminal.secrets.savedPartial':
     '{name} сохранён, но перезапись истории ещё не выполнена — повторите, чтобы завершить.',
   'terminal.secrets.storedName': 'Секрет {name} сохранён в хранилище.',
@@ -478,6 +481,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'editor.hint.run': 'выполнить',
   'editor.hint.ask': 'спросить',
   'editor.hint.newline': 'новая строка',
+  'editor.hint.hide': 'скрыть',
   'editor.switch.shell': 'Выполнить',
   'editor.switch.agent': 'Спросить',
   'markAffordance.forQuestion.aria': '{label} для вопроса',
@@ -2932,6 +2936,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'footprint.nothingInstalled': 'На {where} ничего не установлено',
   'footprint.removed': 'Вспомогательный файл удалён с {where}',
   'frame.frozen.aria': 'Замороженный кадр терминала',
+  'frame.frozen.dot': 'Замороженный вид',
   'frame.frozen.text': 'Экран заморожен на время вашего вопроса',
   'frame.frozen.title': 'Терминал продолжает работать; это закреплённый снимок его экрана.',
   'git.notRepo.desc.path': '{cwd} находится не внутри git-репозитория.',

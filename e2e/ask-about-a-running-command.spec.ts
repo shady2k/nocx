@@ -90,6 +90,8 @@ let scriptPath = ''
 let flagPath = ''
 let floodPath = ''
 let floodFlagPath = ''
+let chipPath = ''
+let chipFlagPath = ''
 
 test.beforeAll(async () => {
   fake = new FakeOpenAI()
@@ -142,6 +144,20 @@ test.beforeAll(async () => {
       '',
     ].join('\n'),
   )
+
+  // A command of its own for the chip's keyboard test: two tests share this
+  // file's flags otherwise, and the first one writes its flag at the end.
+  chipPath = join(fixtureDir, 'chip-job.sh')
+  chipFlagPath = join(fixtureDir, 'chip-finish')
+  writeFileSync(
+    chipPath,
+    [
+      `trap '' INT`,
+      `printf 'chip job ready\\n'`,
+      `while [ ! -e '${chipFlagPath}' ]; do sleep 1; done`,
+      '',
+    ].join('\n'),
+  )
 })
 
 test.afterAll(async () => {
@@ -149,6 +165,7 @@ test.afterAll(async () => {
   // is not left with a foreground process for the backend's teardown.
   writeFileSync(flagPath, 'go\n')
   writeFileSync(floodFlagPath, 'go\n')
+  writeFileSync(chipFlagPath, 'go\n')
   backend?.stop()
   await fake?.stop()
 })
@@ -623,5 +640,103 @@ test.describe('asking about a command that is still running (nocx-92gfl)', () =>
     // The command is still running under all of it — the freeze is a view, and
     // nothing above resized the program to make room.
     await expect(page.locator(RUNNING_BLOCK)).toHaveCount(1)
+  })
+
+  /** THE WAY BACK INTO A HIDDEN CHAT KEEPS THE KEYBOARD (ALX-3374, review of
+   *  PR #1056). The chip is repainted every time the background answer moves —
+   *  `thinking` → a count, `thinking` → `error`. A repaint that REPLACED the
+   *  button took the person's focus with the old node: they had tabbed onto
+   *  it from the running block's controls, the answer finished, and the next
+   *  Enter went to the program instead of the chat they were about to open.
+   *  Only a real browser can say this, because the activation that has to
+   *  survive is the browser's own. */
+  test('the chip that brings a hidden chat back keeps the keyboard when the answer ends (ALX-3374)', async ({
+    page,
+  }) => {
+    test.setTimeout(150_000)
+    await recordFrames(page)
+    await openApp(page)
+    await configureAssistant(page)
+    // A TAB OF ITS OWN. The specs above leave their command running in the
+    // pane they used (the scrollbar test releases it only in afterAll), so this
+    // test asks for a fresh shell instead of depending on which ran first.
+    await page.locator('[aria-label="New tab"]').click()
+    await expect(page.locator(INPUT)).toBeVisible({ timeout: 15_000 })
+
+    // A command that keeps running until this test is done with it.
+    await useTarget(page, 'shell')
+    await page.keyboard.type(`sh ${chipPath}`)
+    await page.keyboard.press('Enter')
+    await expect(page.locator(RUNNING_BLOCK)).toHaveCount(1, { timeout: 20_000 })
+
+    // Summon the drawer and ask, holding the answer open at its last chunk.
+    await page.locator(GRID).click()
+    await page.keyboard.press('ControlOrMeta+Enter')
+    await expect(page.locator(INPUT)).toBeVisible({ timeout: 10_000 })
+    fake.setScript({ chunks: ['The chip job is ', 'still running.'], holdAfter: 1 })
+    const base = fake.requests().length
+    const QUESTION = 'Is the chip job still running?'
+    await page.locator(INPUT).fill(QUESTION)
+    await page.keyboard.press('Enter')
+    const held = (await fake.waitForRequests(base + 1)).at(-1)!
+    await fake.waitForState(held.id, 'streaming', 30_000)
+
+    // Hide the drawer while the answer is still being written: the chat waits
+    // behind the chip, and the terminal has the keyboard again.
+    await page.locator(INPUT).focus()
+    await page.keyboard.press('ControlOrMeta+Enter')
+    await expect(page.locator(INPUT)).toBeHidden({ timeout: 10_000 })
+    const chip = page.locator('.pane.active .nocx-summon-chip .ui-button')
+    await expect(chip).toHaveText('Chat · thinking')
+    await expect(chip).toHaveAttribute('data-block-control', 'summon-chat')
+
+    // Reached the way the header promises: Alt+F10 puts the keyboard on the
+    // running block's controls, and Shift+Tab steps back past Interrupt onto
+    // the chip, which sits first in the group.
+    await page.locator(GRID).click()
+    await page.keyboard.press('Alt+F10')
+    await expect(
+      page.locator('.pane.active .cmd-block-running [data-block-control="interrupt"]'),
+    ).toBeFocused({ timeout: 10_000 })
+    await page.keyboard.press('Shift+Tab')
+    await expect(chip).toBeFocused({ timeout: 10_000 })
+
+    // THE NARROW COLUMN (spec §3.4, 390px): the state word is what yields, so
+    // `Chat · thinking` reads `Chat` while the fact, the spinner and the
+    // control itself stay. Measured from the rendered box, because a rule in a
+    // stylesheet is not a product — and measured in BOTH directions, so a
+    // one-way flag that never came back would not pass.
+    const chipWidthWide = (await chip.boundingBox())!.width
+    await page.setViewportSize({ width: 390, height: 900 })
+    const suffix = chip.locator('.ui-button__suffix')
+    await expect(suffix).toHaveCount(1)
+    await expect(suffix).toBeHidden()
+    // AND THE ROOM COMES BACK. Hiding a word that was already clipped would
+    // free nothing; the compact column exists so the control itself gets
+    // narrower and the running command's own words keep their place.
+    const chipWidthNarrow = (await chip.boundingBox())!.width
+    expect(chipWidthNarrow).toBeLessThan(chipWidthWide - 20)
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await expect(suffix).toBeVisible()
+    expect((await chip.boundingBox())!.width).toBeGreaterThan(chipWidthNarrow + 20)
+
+    // The background answer ends. The chip turns into the count it is...
+    fake.release(held.id)
+    await expect(chip).toHaveText('Chat · 1', { timeout: 30_000 })
+    // ...and the keyboard is still on it: the label, the tone and the glyph
+    // changed under the person's fingers, the control did not.
+    await expect(chip).toBeFocused()
+
+    // Enter is the browser's own activation of the focused button, and it
+    // opens the very drawer the answer was written into.
+    await page.keyboard.press('Enter')
+    await expect(page.locator(INPUT)).toBeVisible({ timeout: 10_000 })
+    await expect(page.locator('.pane.active .nocx-summon-stack')).not.toHaveAttribute(
+      'data-concealed',
+      'true',
+    )
+
+    writeFileSync(chipFlagPath, 'go\n')
+    await expect(page.locator(RUNNING_BLOCK)).toHaveCount(0, { timeout: 30_000 })
   })
 })

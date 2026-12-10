@@ -470,9 +470,16 @@ func run() error {
 	// that ends this process does not reach them: left alone they outlive it,
 	// and an interactive one writes `~/.bash_history` as the closed pty hangs
 	// it up — into the account home a spec removes the moment this process's
-	// exit event fires. shutdown.go states the whole defect; this installs the
-	// half that needs the listener, because the fixture must stop serving and
-	// answer the caller with an exit only after its children are gone.
+	// exit event fires. shutdown.go states the whole defect.
+	//
+	// THE LISTENER SHUTS BEFORE THE SWEEP (ALX-3532 review). Ending the
+	// sessions while the listener is still open lets the product, which is
+	// still connected in the rows that use no fault proxy, open a fresh shell
+	// during the wait — invisible to the sweep's snapshot and outliving it. So
+	// a stop closes the door first (stopServing also refuses sessions already
+	// on their way in), the acceptor returns, and the sweep runs after it. The
+	// handler is installed BEFORE READY for the same reason: a signal delivered
+	// in that window would otherwise kill this process with no teardown at all.
 	//
 	// SIGINT as well as SIGTERM: a run interrupted by hand is the same race,
 	// one keystroke closer to the person watching it.
@@ -481,9 +488,7 @@ func run() error {
 	go func() {
 		<-stopping
 		signal.Stop(stopping)
-		ended := endSessions()
-		printLine("SESSIONSENDED=" + strconv.Itoa(len(ended)))
-		_ = ln.Close()
+		stopServing(ln)
 	}()
 
 	acceptor(ln, f, perConnection(ring, func(conn net.Conn) connConfig {
@@ -505,6 +510,12 @@ func run() error {
 			},
 		}
 	}))
+	// The sweep runs after the acceptor has returned, and only then does this
+	// process answer with an exit: the caller's next act is removing the
+	// account home, and this line is the promise that nothing is left writing
+	// into it (ALX-3532 review).
+	ended := endSessions()
+	printLine("SESSIONSENDED=" + strconv.Itoa(len(ended)))
 	return nil // the listener was closed
 }
 
@@ -1476,6 +1487,12 @@ func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 	if !st.claim() {
 		return
 	}
+	if isStopping() {
+		// The listener is closed and the sweep has its snapshot: a session that
+		// started now would outlive both (ALX-3532 review).
+		_ = ch.Close()
+		return
+	}
 	if program, refused := st.faults.installFault.refusedProgram(command); refused {
 		refuseExec(ch, st, program)
 		return
@@ -1530,13 +1547,24 @@ func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 	st.mu.Lock()
 	st.master, st.process = master, cmd.Process
 	st.mu.Unlock()
-	session := trackSession(cmd.Process)
+	session := trackSession(cmd.Process, master)
 
+	// THE WAIT IS NOT BEHIND THE OUTPUT COPY (ALX-3532 review). It used to run
+	// after `io.Copy(ch, master)`, so a client that stopped reading — or a
+	// foreground job that kept the slave open — held the reap for ever, and the
+	// sweep waited on a process that had already exited. `exited` closes the
+	// moment the child is reaped; the status is still sent after the copy, which
+	// is what keeps the output ahead of the status on the wire.
+	copied := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(ch, master)
+		close(copied)
+	}()
+	go func() {
 		_ = cmd.Wait()
 		session.exited()
 		printLine("PTY_EXIT")
+		<-copied
 		// A real ssh client terminates only on an explicit exit-status
 		// followed by channel EOF (the journey's `exit` must end the remote
 		// session cleanly and hand the real code to the local shell). The
@@ -1625,6 +1653,12 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 	}
 	st.started = true
 	st.mu.Unlock()
+	if isStopping() {
+		// The listener is closed and the sweep has its snapshot: a command that
+		// started now would outlive both (ALX-3532 review).
+		_ = ch.Close()
+		return
+	}
 	if program, refused := st.faults.installFault.refusedProgram(command); refused {
 		refuseExec(ch, st, program)
 		return
@@ -1667,6 +1701,13 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 	cmd.Stdin = inR
 	cmd.Stdout = ch
 	cmd.Stderr = ch.Stderr()
+	// ITS OWN PROCESS GROUP (ALX-3532 review). A pty session is a session
+	// leader (ptySetctty), so `kill(-pid)` is exactly its tree; a pipe session
+	// used to stay in THIS process's group, where the sweep could not signal
+	// the command's children without signalling the fixture itself — and a
+	// child that outlived `bash -c` also kept os/exec's stdout pipe open, so
+	// `Wait` never returned and the sweep waited out both graces.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		_ = inR.Close()
 		_ = inW.Close()
@@ -1680,7 +1721,7 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 		_, _ = io.Copy(inW, ch)
 		_ = inW.Close()
 	}()
-	session := trackSession(cmd.Process)
+	session := trackSession(cmd.Process, nil)
 
 	go func() {
 		_ = cmd.Wait()

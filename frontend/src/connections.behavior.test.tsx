@@ -28,6 +28,7 @@ import type {
   ConnectionTestResult,
   GroupImpactResponse,
   AuthMode,
+  SSHAliasEntry,
 } from './profiles'
 import {
   bindSecretByTyping,
@@ -130,6 +131,8 @@ function createMockClient(overrides?: {
   sessionStatuses?: Record<string, SessionStatus>
   effectiveProfiles?: EffectiveProfileDTO[]
   connectionTestResult?: ConnectionTestResult
+  /** The live ~/.ssh/config aliases the editor checks a new host against. */
+  aliases?: SSHAliasEntry[]
 }) {
   const pc = new ProfileClient(new Dispatcher(fixedEndpoint(9876)))
 
@@ -154,7 +157,12 @@ function createMockClient(overrides?: {
   const setHostMode = vi
     .spyOn(pc, 'setHostMode')
     .mockImplementation((profileId, mode) => Promise.resolve({ profileId, mode }))
-  return { client: pc, connectionTest, trustHostKey, hostMode, setHostMode }
+  // The alias provider is read once per mount for the editor's "this shadows
+  // an alias" hint; a test that is about that hint overrides it.
+  const listSSHAliases = vi
+    .spyOn(pc, 'listSSHAliases')
+    .mockResolvedValue({ aliases: overrides?.aliases ?? [], unavailable: null })
+  return { client: pc, connectionTest, trustHostKey, hostMode, setHostMode, listSSHAliases }
 }
 
 function mount(
@@ -1374,13 +1382,23 @@ function findDialogByTitleContaining(container: HTMLElement, partial: string): H
   return null
 }
 
+// ── Helper: the name a group header carries ──────────────────────────
+//
+// The header's text is the group's name plus its `(N)` count since ALX-3576:
+// the count is data the heading announces, not chrome. A test that wants the
+// header by name strips it instead of depending on which element holds the
+// name — the heading is the kit's Caption now, and a test pinned to the old
+// span would have to be rewritten again the next time the register moves.
+function groupHeadingText(header: Element): string | undefined {
+  const text = header.textContent?.trim() ?? ''
+  return text.replace(/\s*\(\d+\)$/, '')
+}
+
 // ── Helper: open the group editor dialog ────────────────────────────────
 
 async function openGroupEditorByName(container: HTMLElement, groupName: string) {
   const headers = container.querySelectorAll('.cm-group-header')
-  const targetHeader = Array.from(headers).find(
-    (h) => h.querySelector('.cm-group-name')?.textContent === groupName,
-  )
+  const targetHeader = Array.from(headers).find((h) => groupHeadingText(h) === groupName)
   expect(targetHeader, `Group header "${groupName}" not found`).toBeTruthy()
   const editBtn = targetHeader!.querySelector(`[aria-label="Edit group ${groupName}"]`)
   expect(editBtn, `Edit button for "${groupName}" not found`).toBeTruthy()
@@ -2465,9 +2483,7 @@ describe('group editor', () => {
 
     // Find and click the Delete button in the Production group header
     const headers = container.querySelectorAll('.cm-group-header')
-    const prodHeader = Array.from(headers).find(
-      (h) => h.querySelector('.cm-group-name')?.textContent === 'Production',
-    )
+    const prodHeader = Array.from(headers).find((h) => groupHeadingText(h) === 'Production')
     expect(prodHeader).toBeTruthy()
     const deleteBtn = prodHeader!.querySelector('[aria-label="Delete group Production"]')
     expect(deleteBtn).toBeTruthy()
@@ -4154,9 +4170,7 @@ describe('group collapse', () => {
     // The group header has a toggle button with aria-expanded
     const toggle = await vi.waitFor(() => {
       const headers = container.querySelectorAll('.cm-group-header')
-      const prodHeader = Array.from(headers).find(
-        (h) => h.querySelector('.cm-group-name')?.textContent === 'Production',
-      )
+      const prodHeader = Array.from(headers).find((h) => groupHeadingText(h) === 'Production')
       expect(prodHeader, 'Production group header not found').toBeTruthy()
       const btn = prodHeader!.querySelector('.ui-icon-button[aria-expanded]') as HTMLButtonElement
       expect(btn, 'Group toggle button not found').toBeTruthy()
@@ -4231,5 +4245,268 @@ describe('dropdown placeholder text', () => {
 
     expect(placeholderTexts(container)).toContain('\u2014 Not set (inherit) \u2014')
     expectRealEmDashes(placeholderTexts(container))
+  })
+})
+
+// ── The row describes the connection (ALX-3576 §2) ──────────────────────
+//
+// Two saved connections on one host used to read as identical clones: the
+// name was the only difference, the badge said the one thing every row shares
+// here (`SSH`), and the address restated the default port. What a person needs
+// at a glance is which name is which way in, where it goes.
+
+function rowTexts(row: Element): { title?: string; kind?: string; meta?: string } {
+  return {
+    title: row.querySelector('.ui-record-row__title')?.textContent ?? undefined,
+    kind: row.querySelector('.ui-badge')?.textContent ?? undefined,
+    meta: row.querySelector('.ui-record-row__meta-text')?.textContent ?? undefined,
+  }
+}
+
+function rowsOf(container: HTMLElement): Element[] {
+  return Array.from(container.querySelectorAll('.ui-record-row'))
+}
+
+describe('the row says how the connection authenticates', () => {
+  it('names the method instead of an SSH badge, and leaves the default port off the address', async () => {
+    const { container } = mount({
+      profiles: [
+        {
+          id: 'ssh:m1',
+          type: 'ssh',
+          name: 'macmini',
+          options: {
+            host: 'macmini',
+            user: 'shady',
+            port: 22,
+            keyPath: '/home/shady/.ssh/id_ed25519',
+          },
+        },
+        {
+          id: 'ssh:m2',
+          type: 'ssh',
+          name: 'macmini-homelab',
+          options: {
+            host: 'macmini',
+            user: 'shady',
+            port: 22,
+            keyPath: '/home/shady/.ssh/id_work',
+          },
+        },
+      ],
+    })
+    await waitForProfiles(container, 2)
+
+    const rows = rowsOf(container).map(rowTexts)
+    expect(rows.map((r) => r.title)).toEqual(['macmini', 'macmini-homelab'])
+    // The badge is the method now, and never the bare `SSH`.
+    expect(rows.map((r) => r.kind)).toEqual(['Key file', 'Key file'])
+    // Two Key file profiles on one destination are told apart by their key's
+    // name — the only fact that differs between them.
+    expect(rows.map((r) => r.meta)).toEqual([
+      'shady@macmini · id_ed25519',
+      'shady@macmini · id_work',
+    ])
+  })
+
+  it('says Vault key when the key is a stored secret', async () => {
+    const { container } = mount({
+      profiles: [
+        {
+          id: 'ssh:m1',
+          type: 'ssh',
+          name: 'macmini',
+          options: { host: 'macmini', user: 'shady', keySecret: 'sec:key' },
+        },
+      ],
+    })
+    await waitForProfiles(container, 1)
+    expect(rowTexts(rowsOf(container)[0]).kind).toBe('Vault key')
+  })
+
+  it('keeps a port the backend does not assume', async () => {
+    const { container } = mount({
+      profiles: [
+        {
+          id: 'ssh:m1',
+          type: 'ssh',
+          name: 'macmini-lan',
+          options: { host: 'macmini', user: 'shady', port: 2222 },
+        },
+      ],
+    })
+    await waitForProfiles(container, 1)
+    expect(rowTexts(rowsOf(container)[0]).meta).toBe('shady@macmini:2222')
+  })
+
+  it('names the jump host it goes through', async () => {
+    const { container } = mount({
+      profiles: [
+        {
+          id: 'ssh:bastion',
+          type: 'ssh',
+          name: 'bastion',
+          options: { host: 'bastion.example.com' },
+        },
+        {
+          id: 'ssh:m1',
+          type: 'ssh',
+          name: 'macmini',
+          options: { host: 'macmini', user: 'shady', jumpHost: 'ssh:bastion' },
+        },
+      ],
+    })
+    await waitForProfiles(container, 2)
+    const macmini = rowsOf(container)
+      .map(rowTexts)
+      .find((r) => r.title === 'macmini')
+    expect(macmini?.meta).toBe('shady@macmini · via bastion')
+  })
+})
+
+describe('the group heading carries the group and its size', () => {
+  it('shows the name in the kit caption with how many connections it holds', async () => {
+    const { container } = mount({ profiles: MOCK_PROFILES, groups: MOCK_GROUPS })
+    await waitForProfiles(container, 3)
+
+    const headers = Array.from(container.querySelectorAll('.cm-group-header'))
+    const production = headers.find((h) => groupHeadingText(h) === 'Production')
+    expect(production).toBeTruthy()
+    // The name is the kit's caption — one register for every group heading.
+    expect(production!.querySelector('.ui-caption')?.textContent).toBe('Production')
+    // The count is data beside it, and one of the three profiles lives here.
+    expect(production!.querySelector('.cm-group-count')?.textContent).toBe('(1)')
+  })
+})
+
+// ── A new connection cannot silently clone a saved one (ALX-3576 §4) ────
+
+/** Open the full editor on a host the way Quick Connect does. */
+async function newConnectionFromQuickConnect(container: HTMLElement, host: string) {
+  clickButtonByText(container, '+ New connection')
+  await vi.waitFor(() => expect(container.querySelector('#quick-connect-input')).toBeTruthy())
+  fireEvent.input(container.querySelector('#quick-connect-input')!, { target: { value: host } })
+  clickButtonByText(container, 'Next')
+  await vi.waitFor(() => expect(container.querySelector('#profile-name')).toBeTruthy())
+}
+
+describe('a draft that duplicates a saved connection', () => {
+  it('warns, offers the existing connection, and opens that same editor', async () => {
+    const { container } = mount({
+      profiles: [
+        {
+          id: 'ssh:p1',
+          type: 'ssh',
+          name: 'macmini',
+          options: { host: 'macmini', user: 'shady', port: 22, keySecret: 'sec:key' },
+        },
+      ],
+    })
+    await waitForProfiles(container, 1)
+
+    await newConnectionFromQuickConnect(container, 'shady@macmini')
+    await vi.waitFor(() =>
+      expect(container.textContent).toContain('Connection to shady@macmini already exists'),
+    )
+    expect(container.textContent).toContain('Saved as "macmini" (Vault key)')
+
+    // The action opens the profile that already exists, through the same
+    // editor the row's Edit opens — not a second editor.
+    clickButtonByText(container, 'Open existing')
+    await vi.waitFor(() =>
+      expect(findDialogByTitleContaining(container, 'Edit Connection: macmini')).toBeTruthy(),
+    )
+    expect((container.querySelector('#profile-name') as HTMLInputElement).value).toBe('macmini')
+  })
+
+  it('still saves under a different name — the warning is information', async () => {
+    const { container, client } = mount({
+      profiles: [
+        {
+          id: 'ssh:p1',
+          type: 'ssh',
+          name: 'macmini',
+          options: { host: 'macmini', user: 'shady', port: 22, keySecret: 'sec:key' },
+        },
+      ],
+    })
+    const create = vi
+      .spyOn(client, 'createProfile')
+      .mockImplementation((p) => Promise.resolve({ ...p, id: 'ssh:new' }))
+    await waitForProfiles(container, 1)
+
+    await newConnectionFromQuickConnect(container, 'shady@macmini')
+    await vi.waitFor(() => expect(container.textContent).toContain('already exists'))
+    fireEvent.input(container.querySelector('#profile-name')!, {
+      target: { value: 'macmini-work' },
+    })
+    expect(container.textContent).not.toContain('Choose a different name')
+
+    clickButtonByText(container, 'Create Connection')
+    await vi.waitFor(() => expect(create).toHaveBeenCalled())
+    expect(create.mock.calls[0][0].name).toBe('macmini-work')
+  })
+
+  it('refuses a full visual clone — the same destination under the same name', async () => {
+    const { container, client } = mount({
+      profiles: [
+        {
+          id: 'ssh:p1',
+          type: 'ssh',
+          name: 'macmini',
+          options: { host: 'macmini', user: 'shady', port: 22, keySecret: 'sec:key' },
+        },
+      ],
+    })
+    const create = vi.spyOn(client, 'createProfile')
+    await waitForProfiles(container, 1)
+
+    await newConnectionFromQuickConnect(container, 'shady@macmini')
+    // The draft arrives under a free name (`macmini (2)`), so it is not a clone
+    // yet. Typing the saved name back makes the two rows indistinguishable:
+    // the field says so and the save never reaches the backend.
+    await vi.waitFor(() =>
+      expect((container.querySelector('#profile-name') as HTMLInputElement).value).toBe(
+        'macmini (2)',
+      ),
+    )
+    fireEvent.input(container.querySelector('#profile-name')!, { target: { value: 'macmini' } })
+    await vi.waitFor(() =>
+      expect(container.textContent).toContain(
+        'Choose a different name or edit the existing connection',
+      ),
+    )
+    clickButtonByText(container, 'Create Connection')
+    await vi.waitFor(() => expect(create).not.toHaveBeenCalled())
+  })
+
+  it('says the host matches a live ~/.ssh/config alias before it shadows it', async () => {
+    const { container } = mount({
+      aliases: [{ alias: 'macmini', hostName: '192.168.0.25', user: 'shady' }],
+    })
+    await newConnectionFromQuickConnect(container, 'macmini')
+    await vi.waitFor(() =>
+      expect(container.textContent).toContain('Matches alias "macmini" in ~/.ssh/config'),
+    )
+    expect(container.textContent).toContain('Resolves to shady@192.168.0.25')
+  })
+
+  it("names the draft after a free one when the host is already somebody's name", async () => {
+    const { container } = mount({
+      profiles: [
+        {
+          id: 'ssh:p1',
+          type: 'ssh',
+          name: 'macmini',
+          options: { host: 'other-host', user: 'shady' },
+        },
+      ],
+    })
+    await waitForProfiles(container, 1)
+
+    await newConnectionFromQuickConnect(container, 'macmini')
+    const name = container.querySelector('#profile-name') as HTMLInputElement
+    await vi.waitFor(() => expect(name.value).toBe('macmini (2)'))
+    expect(document.activeElement).toBe(name)
   })
 })

@@ -144,13 +144,13 @@ export function languageForName(language: DocumentLanguage): Extension {
   }
 }
 
-const LAST_SEGMENT = /([^/\\]+)$/
+// The basename itself lives in `./path-name` (no imports), because the data
+// modules that need it — `profiles.ts` names a key file — must not pull this
+// module's CodeMirror grammars in with it. Re-exported here so every existing
+// caller keeps its import.
+import { basenameOf } from './path-name'
 
-/** Basename of a provider path, whatever the platform's separator is. */
-export function basenameOf(path: string): string {
-  const m = LAST_SEGMENT.exec(path)
-  return m ? m[1] : path
-}
+export { basenameOf }
 
 /** Lowercased final extension (".json", ".tsx"), or '' when there is none. */
 export function extensionOf(path: string): string {

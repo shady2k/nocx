@@ -29,6 +29,7 @@ import { LOCAL_BACKEND_ID, Pane, PaneManager } from './panes'
 import { PANE_WORK_FINISHED_SETTLE_MS } from './pane-work-finished'
 import { ClipboardGate } from './clipboard'
 import { showToast } from './ui/toast'
+import type { SSHProfile } from './profiles'
 import type { TerminalContent } from './terminal-content'
 import type { WorkersTabCreated } from './generated/workers.tabCreated'
 import type { WorkersTabClosed } from './generated/workers.tabClosed'
@@ -4713,5 +4714,42 @@ describe('a disposed manager releases the window (nocx-gd87c)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+// ── A saved connection is not silently cloned (ALX-3576 §5) ──────────────
+//
+// "Open as connection" and "Save as connection" both called createProfile
+// unconditionally, and the backend mints an id per call — the same host saved
+// twice became two profiles nobody could tell apart. They now ask the same
+// question the Connections editor asks, over the same list.
+describe('a host that is already a saved connection', () => {
+  it('opens the connection that exists instead of minting a second one', async () => {
+    const existing: SSHProfile = {
+      id: 'ssh:saved',
+      type: 'ssh',
+      name: 'macmini',
+      options: { host: 'macmini', user: 'shady' },
+    }
+    const { manager, client, profileClient } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      [existing],
+    )
+
+    manager.openAsConnection('macmini', 'shady')
+
+    await vi.waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Opened existing connection "macmini"' }),
+      ),
+    )
+    // No second profile was minted, and a tab did open on the saved one.
+    expect(profileClient.createProfile).not.toHaveBeenCalled()
+    expect(client.openSession).toHaveBeenCalled()
   })
 })

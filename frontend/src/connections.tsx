@@ -28,6 +28,7 @@ import { Dialog, showConfirm } from './ui/dialog'
 import { confirmLabels } from './i18n/kit-labels'
 import { Radio } from './ui/radio'
 import { Section } from './ui/section'
+import { Caption } from './ui/caption'
 import { Stack } from './ui/stack'
 import { Tabs } from './ui/tabs'
 import type { FootprintClient } from './footprint-client'
@@ -56,6 +57,7 @@ import type {
   SSHProfile,
   ProfileGroup,
   AuthMode,
+  SSHAliasEntry,
   TreeNode,
   EffectiveProfileDTO,
   FieldSourceDTO,
@@ -68,7 +70,12 @@ import type {
   ForwardSpec,
   ForwardDirection,
 } from './profiles'
-import { ProfileClient, buildGroupTree, parseQuickConnect } from './profiles'
+import { ProfileClient, buildGroupTree, parseQuickConnect, describeHostAuth } from './profiles'
+import {
+  connectionTargetKey,
+  findConnectionCollisions,
+  uniqueProfileName,
+} from './connection-collisions'
 import { RpcError } from './dispatcher'
 import { HostKeyDialog } from './host-key-dialog'
 import { PasswordEditor } from './password-editor'
@@ -364,6 +371,26 @@ export interface ConnectionsViewProps {
 
 // ── Component ────────────────────────────────────────────────────────────────
 
+/** `[user@]host[:port]` — a saved connection's address, written the way a
+ *  person reads it. The port rides along only when it is not the one the
+ *  backend assumes: `:22` on every row is a default restated until the rows
+ *  look alike (ALX-3576 §2). */
+function connectionAddress(options: SSHProfile['options']): string {
+  const port = options.port
+  return `${options.user ? `${options.user}@` : ''}${options.host}${
+    port !== undefined && port > 0 && port !== 22 ? `:${port}` : ''
+  }`
+}
+
+/** Where a live `~/.ssh/config` alias actually dials: the resolved HostName,
+ *  which is the fact a person needs before saving a connection over it. */
+function aliasAddress(alias: SSHAliasEntry): string {
+  const port = alias.port
+  return `${alias.user ? `${alias.user}@` : ''}${alias.hostName}${
+    port !== undefined && port > 0 && port !== 22 ? `:${port}` : ''
+  }`
+}
+
 function tabbyWarningText(warning: NonNullable<TabbyPreviewResponse['warnings']>[number]): string {
   switch (warning.reason) {
     case 'multiple-keys':
@@ -533,6 +560,18 @@ export function ConnectionsView(props: ConnectionsViewProps) {
   // ── Quick-connect dialog (creation starts from one field) ─────────────
   const [quickConnectOpen, setQuickConnectOpen] = createSignal(false)
   const [quickConnectValue, setQuickConnectValue] = createSignal('')
+  // The live ~/.ssh/config aliases, for the editor's "this would shadow an
+  // alias" hint. Read once per mount, silently: the hint is information, and
+  // a machine whose config cannot be read simply has no hint (ALX-3576 §4).
+  const [sshAliases, setSshAliases] = createSignal<SSHAliasEntry[]>([])
+  let sshAliasesAsked = false
+  function ensureSshAliases(): void {
+    if (sshAliasesAsked) return
+    sshAliasesAsked = true
+    void Promise.resolve(props.client.listSSHAliases())
+      .then((resp) => setSshAliases(resp?.aliases ?? []))
+      .catch(() => setSshAliases([]))
+  }
   const [importSource, setImportSource] = createSignal<ImportSource>('sshConfig')
   const [importOpen, setImportOpen] = createSignal(false)
   const [importFile, setImportFile] = createSignal<File | null>(null)
@@ -1957,10 +1996,17 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     }
 
     const parsed = parseQuickConnect(q)
+    // A host typed here is usually also the name somebody gave the connection
+    // already. The draft arrives with a name nobody has, so the second
+    // `macmini` is `macmini (2)` before a person ever sees the form — the
+    // silent-clone defect arriving through its most-used door (ALX-3576 §4.3).
+    const typedName = parsed.options.host || 'New connection'
+    const profileName = uniqueProfileName(typedName, profiles())
+    const renamed = profileName !== typedName
     const profile: SSHProfile = {
       id: '',
       type: 'ssh',
-      name: parsed.options.host || 'New connection',
+      name: profileName,
       options: {
         host: parsed.options.host,
         port: parsed.options.port ?? 22,
@@ -1982,6 +2028,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
 
     closeQuickConnect()
     beginOpening()
+    ensureSshAliases()
     setProfileSection('general')
     setHostModeState({ kind: 'draft' })
     setHostModeChoice('auto')
@@ -1995,10 +2042,14 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     setProfileKeyTextError(undefined)
     setDialogOpen(true)
     void loadSecretRows()
+    // The name is where the reason to rename lives, so the form opens on it
+    // when the host already occupied the one that was typed.
+    if (renamed) queueMicrotask(() => document.getElementById('profile-name')?.focus())
   }
 
   function openEditDialog(profile: SSHProfile) {
     const owner = beginOpening()
+    ensureSshAliases()
     setProfileSection('general')
     setEditing(profile)
     void loadHostMode(owner, profile)
@@ -2264,6 +2315,17 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     return editing()
   })
 
+  /** What the draft in the editor would duplicate (ALX-3576 §4). The profile
+   *  list is the truth for a saved destination and a reused name; the live
+   *  ~/.ssh/config aliases — the same read Quick Connect uses — answer the
+   *  "this would shadow an alias" half. Computed from what is already loaded:
+   *  nothing here asks the backend again. */
+  const collisions = createMemo(() => {
+    const draft = formProfile()
+    if (!draft) return {}
+    return findConnectionCollisions(draft, profiles(), sshAliases())
+  })
+
   /**
    * THE owner of "what value does this field resolve to while the editor is
    * open". The inputs paint it and validation reads it, so a fallback the
@@ -2327,10 +2389,21 @@ export function ConnectionsView(props: ConnectionsViewProps) {
       // word order ("X is required"), which cannot be reassembled for
       // Russian. Each rule is one whole-sentence catalogue key instead; en
       // stays byte-identical.
-      name: () =>
-        (formProfile()?.name ?? '').trim() === ''
-          ? t('connections.editor.nameRequired', 'Name is required')
-          : undefined,
+      name: () => {
+        const name = (formProfile()?.name ?? '').trim()
+        if (name === '') return t('connections.editor.nameRequired', 'Name is required')
+        // A full visual clone — the same destination under the same name — is
+        // the one case the editor refuses, and it refuses it on the field that
+        // can fix it. A different name or a different destination saves: two
+        // profiles on one host with their own keys or groups are legitimate.
+        if (collisions().cloneOf) {
+          return t(
+            'connections.collision.cloneBlocked',
+            'Choose a different name or edit the existing connection',
+          )
+        }
+        return undefined
+      },
       host: () =>
         combine(
           (value) =>
@@ -2783,6 +2856,31 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     filteredProfiles().filter((p) => !p.group || !groups().some((g) => g.id === p.group)),
   )
 
+  /** The name a jump server is known by. A profile may name it by id or by
+   *  name (the field accepts both); the list says the name, and an unresolved
+   *  value is shown as it was typed rather than dropped. */
+  function jumpHostName(p: SSHProfile): string | undefined {
+    const jump = p.options.jumpHost
+    if (!jump) return undefined
+    const target = profiles().find((x) => x.id === jump) ?? profiles().find((x) => x.name === jump)
+    return target?.name ?? jump
+  }
+
+  // Two saved connections made by the same key file on one destination read as
+  // the same row once the auth method is what the badge says. The key's name is
+  // the one fact that tells them apart, so it is added to the meta line exactly
+  // when a destination holds more than one Key file profile (ALX-3576 §2).
+  const keyFileTargets = createMemo(() => {
+    const counts = new Map<string, number>()
+    for (const p of filteredProfiles()) {
+      if (!describeHostAuth(p).detail) continue
+      const key = connectionTargetKey(p.options)
+      if (key === '') continue
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    return new Set([...counts].filter(([, n]) => n > 1).map(([key]) => key))
+  })
+
   // Profiles in each group, filtered
   function groupProfiles(groupId: string): SSHProfile[] {
     return filteredProfiles().filter((p) => p.group === groupId)
@@ -2792,6 +2890,18 @@ export function ConnectionsView(props: ConnectionsViewProps) {
   function renderRow(p: SSHProfile) {
     const status = () => sessionStatuses()[p.id]
     const isTesting = () => probeBusy().has(p.id)
+    const auth = () => describeHostAuth(p)
+    // The name is the record's identity and the badge says HOW it connects;
+    // the old pair was the host twice and `SSH` on every row, which is what
+    // made two profiles on one host indistinguishable (ALX-3576 §2).
+    const meta = () => {
+      const parts = [connectionAddress(p.options)]
+      const jump = jumpHostName(p)
+      if (jump) parts.push(`${t('connections.list.via', 'via')} ${jump}`)
+      const detail = auth().detail
+      if (detail && keyFileTargets().has(connectionTargetKey(p.options))) parts.push(detail)
+      return parts.join(' · ')
+    }
     // The row's status: the kit's dot + text, the connections idiom. A live
     // session is the ok tone; a disconnected one is neutral — a state that
     // has nothing to say in colour. The last-used date rides the same
@@ -2810,8 +2920,8 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     return (
       <RecordRow
         title={p.name}
-        kind={{ label: p.type.toUpperCase() }}
-        meta={`${p.options.user ? `${p.options.user}@` : ''}${p.options.host}:${p.options.port || 22}`}
+        kind={{ label: auth().label, tone: auth().tone }}
+        meta={meta()}
         status={statusLine()}
         actions={
           <>
@@ -2857,6 +2967,15 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     return node.children.some((c) => groupHasMatches(c))
   }
 
+  /** Every connection under this group, its subgroups included — the number
+   *  the heading carries, so a collapsed group still says how much it holds. */
+  function groupConnectionCount(node: TreeNode): number {
+    return (
+      groupProfiles(node.id).length +
+      node.children.reduce((sum, child) => sum + groupConnectionCount(child), 0)
+    )
+  }
+
   function renderGroupSection(node: TreeNode) {
     // An empty group used to render nothing at all, so creating one looked
     // like the button had failed — and with no header there was no way to
@@ -2894,7 +3013,8 @@ export function ConnectionsView(props: ConnectionsViewProps) {
           >
             <ChevronDownIcon />
           </IconButton>
-          <span class="cm-group-name">{node.name}</span>
+          <Caption>{node.name}</Caption>
+          <span class="cm-group-count">{`(${groupConnectionCount(node)})`}</span>
           <span class="cm-group-actions">
             <IconButton
               size="sm"
@@ -2906,6 +3026,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
             </IconButton>
             <IconButton
               size="sm"
+              tone="danger"
               title={t('connections.group.delete', 'Delete group')}
               ariaLabel={`${t('connections.group.delete', 'Delete group')} ${node.name}`}
               onClick={() => confirmDeleteGroup(node)}
@@ -3135,6 +3256,80 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                       onBlur={() => profileValidation.touch('port')}
                     />,
                   )}
+                  <Show when={collisions().target}>
+                    {(existing) => (
+                      <StatusCard
+                        tone="warning"
+                        density="compact"
+                        title={t(
+                          'connections.collision.targetTitle',
+                          'Connection to {target} already exists',
+                          { target: connectionAddress(existing().options) },
+                        )}
+                        description={t(
+                          'connections.collision.targetDescription',
+                          'Saved as "{name}" ({auth}). Use a distinct name or group to tell them apart, or open the existing connection.',
+                          {
+                            name: existing().name,
+                            auth: describeHostAuth(existing()).label,
+                          },
+                        )}
+                        action={
+                          <Button
+                            variant="default"
+                            size="sm"
+                            onClick={() => openEditDialog(existing())}
+                          >
+                            {t('connections.collision.openExisting', 'Open existing')}
+                          </Button>
+                        }
+                      />
+                    )}
+                  </Show>
+                  <Show when={!collisions().target && collisions().name}>
+                    {(existing) => (
+                      <StatusCard
+                        tone="warning"
+                        density="compact"
+                        title={t(
+                          'connections.collision.nameTitle',
+                          'A connection named "{name}" already exists',
+                          { name: existing().name },
+                        )}
+                        description={t(
+                          'connections.collision.nameDescription',
+                          'Give this one a different name, or open the existing connection to change that one instead.',
+                        )}
+                        action={
+                          <Button
+                            variant="default"
+                            size="sm"
+                            onClick={() => openEditDialog(existing())}
+                          >
+                            {t('connections.collision.openExisting', 'Open existing')}
+                          </Button>
+                        }
+                      />
+                    )}
+                  </Show>
+                  <Show when={collisions().alias}>
+                    {(alias) => (
+                      <StatusCard
+                        tone="neutral"
+                        density="compact"
+                        title={t(
+                          'connections.collision.aliasTitle',
+                          'Matches alias "{alias}" in ~/.ssh/config',
+                          { alias: alias().alias },
+                        )}
+                        description={t(
+                          'connections.collision.aliasDescription',
+                          'Resolves to {target}. Saving this connection overrides the alias in Quick Connect.',
+                          { target: aliasAddress(alias()) },
+                        )}
+                      />
+                    )}
+                  </Show>
                   <Field for="profile-group" label={t('connections.editor.fieldGroup', 'Group')}>
                     <Select
                       id="profile-group"
@@ -3505,11 +3700,12 @@ export function ConnectionsView(props: ConnectionsViewProps) {
           <For each={tree()}>{(node) => renderGroupSection(node)}</For>
           <Show when={ungrouped().length > 0}>
             <div class="cm-group-header" role="heading" aria-level={2}>
-              <span class="cm-group-name">
+              <Caption>
                 {groups().length > 0
                   ? t('connections.list.ungrouped', 'Ungrouped')
                   : t('connections.list.connections', 'Connections')}
-              </span>
+              </Caption>
+              <span class="cm-group-count">{`(${ungrouped().length})`}</span>
             </div>
             <For each={ungrouped()}>{(p) => renderRow(p)}</For>
           </Show>

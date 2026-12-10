@@ -136,20 +136,16 @@
 
 /* ── Group headers ───────────────────────────────────────────────────────── */
 
-/* Uppercase and letter-spaced, which reads well as a band across the list —
-   but at the body size and in the body colour. It was also shrunk to sm and
-   muted, and those two are what made it look like chrome rather than like the
-   name of a record the user created and can rename. */
+/* A band across the list whose register is the kit's Caption — it used to
+   write its own (600 weight, 0.05em, uppercase), a fifth copy of a vocabulary
+   `caption.css` owns (ALX-3576 §3). The surface places; it does not repaint. */
 .cm-group-header {
-  font-weight: 600;
-  color: var(--color-text);
   /* The list's TEXT GUTTER is var(--space-6) — the toolbar's padding and the
      row's padding both use that token, so a group heading sits on the same
-     axis as the filter above it and the rows below it. It was 12px, which put
-     every heading half a gutter to the left of the list it names. */
+     axis as the filter above it and the rows below it (nocx-rnz2j). It was
+     12px, which put every heading half a gutter to the left of the list it
+     names. */
   padding: var(--space-2) var(--space-6) var(--space-1);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
 }
 
 /* ── Form inside dialog ─────────────────────────────────────────────────── */
@@ -241,7 +237,15 @@
 .cm-group-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+/* How many connections the group holds, counting its subgroups: the count is
+   data, so it keeps a tabular column rather than shifting with its digits. */
+.cm-group-count {
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
 }
 
 /* Chevron rotation when the group is collapsed. The toggle is a kit
@@ -252,9 +256,6 @@
 }
 .cm-group-header[data-collapsed='true'] .ui-icon-button {
   transform: rotate(-90deg);
-}
-.cm-group-name {
-  font-weight: 500;
 }
 
 .cm-group-empty {
@@ -268,6 +269,7 @@
   display: flex;
   gap: var(--space-1);
   flex: 0 0 auto;
+  margin-left: auto;
 }
 
 /* ── Group form inside dialog ────────────────────────────────────────────── */

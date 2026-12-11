@@ -32,8 +32,12 @@ var errNoMachineID = errors.New("this host exposes no machine identifier")
 // 2026-12-11 (nocx-8y0f5): the AppImage gate's Arch image has no
 // /etc/machine-id, and the helper the app installed there exited 1 before it
 // served, so every nightly candidate from that commit on had no terminal.
-// SystemMachineID is the strict read for a caller that must KNOW the machine
-// is the one the operating system reports, and it keeps failing there.
+//
+// There is deliberately no strict sibling: the two answers differ only on the
+// host that has no identity, and a caller that took the strict one is how this
+// began. A caller that must KNOW which machine it is on has to say so in its
+// own terms rather than rely on a second export whose only difference is a
+// refusal this codebase has decided is never the right answer.
 //
 // What is lost when we mint it ourselves is worth naming precisely, because
 // it is less than it appears. The salt already carries the guarantee that
@@ -89,7 +93,3 @@ func loadOrMintMachineID(path string) (string, error) {
 	}
 	return id, nil
 }
-
-// SystemMachineID reads the operating system's identity. A caller that
-// coordinates across shared home directories must never mint it there.
-func SystemMachineID() (string, error) { return readMachineID() }

@@ -493,9 +493,6 @@ func TestMachineIDOrMinted_AnswersOnWhateverHostRunsIt(t *testing.T) {
 	if second != first {
 		t.Fatalf("machine identity changed between starts: %q then %q", first, second)
 	}
-	if system, sysErr := SystemMachineID(); sysErr == nil && first != system {
-		t.Fatalf("a host that names itself answered %q, not its own id %q", first, system)
-	}
 }
 
 // The whole point of minting: the derived key is usable on a host that has

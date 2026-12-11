@@ -104,7 +104,13 @@ type ComponentSource interface {
 // shared transport. Leaving the floor at the v3 copy would let a cache keep
 // launching it and refuse it at the handshake instead of replacing it, so the
 // pair moves together (ADR-95c7kv0s, ALX-3502).
-const MinimumComponent = "1.16.1-panel.2"
+//
+// RAISED AGAIN FOR THE DESIGN P0s: `1.16.1-panel.2` drew the launcher's traffic
+// lights inside the frame and showed raw transport text where the catalogue has
+// a sentence (ALX-3507). The wire did not change, so the protocol cannot carry
+// this, and a floor left at panel.2 keeps launching the copy those findings are
+// about. `1.16.1-panel.3` is the release that replaces it.
+const MinimumComponent = "1.16.1-panel.3"
 
 // Locator is the production resolver. Its zero value is not usable: LookPath
 // and Cache may be nil, but Env "" with both nil answers "not installed".

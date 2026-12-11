@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "panel.exec.params",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [],
+  "properties": {
+    "argv": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "pattern": "^[^\\u0000]*$"
+      }
+    },
+    "line": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 65536,
+      "pattern": "^[^\\u0000]*$"
+    },
+    "stdin": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "maxLength": 961196
+    }
+  },
+  "oneOf": [
+    {
+      "required": ["argv"],
+      "not": {
+        "required": ["line"]
+      }
+    },
+    {
+      "required": ["line"],
+      "not": {
+        "required": ["argv"]
+      }
+    }
+  ]
+}

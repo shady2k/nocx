@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "panel.stream.open.params",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["streamId", "kind"],
+  "properties": {
+    "streamId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "kind": {
+      "enum": ["logs.follow", "monitor.sample"]
+    },
+    "source": {
+      "enum": ["file", "journal", "docker"]
+    },
+    "target": {
+      "type": "string",
+      "maxLength": 4096
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "kind": {
+          "const": "logs.follow"
+        }
+      },
+      "required": ["source"]
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "monitor.sample"
+        }
+      },
+      "not": {
+        "anyOf": [
+          {
+            "required": ["source"]
+          },
+          {
+            "required": ["target"]
+          }
+        ]
+      }
+    }
+  ]
+}

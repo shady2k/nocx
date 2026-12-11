@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -24,6 +25,7 @@ import (
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/deploy"
 	"github.com/shady2k/nocx/internal/helper/host"
+	"github.com/shady2k/nocx/internal/helper/proto"
 	helpersession "github.com/shady2k/nocx/internal/helper/session"
 	"github.com/shady2k/nocx/internal/helper/sshconn"
 	"github.com/shady2k/nocx/internal/helper/sshdial"
@@ -245,6 +247,31 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 	if pids := helperDaemonPIDs(t, installedPath); len(pids) != 1 {
 		t.Fatalf("running far helper under the SSH fixture home: got PIDs %v, want one daemon", pids)
 	}
+	t.Run("panel operations reach the installed SSH helper", func(t *testing.T) {
+		lease, acquireErr := far.Acquire(t.Context(), connectionID)
+		if acquireErr != nil {
+			t.Fatal(acquireErr)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		var result proto.PanelExecResult
+		execErr := lease.Client().CallCancellableRead(ctx, proto.ServicePanel, proto.OpPanelExec,
+			proto.PanelExecParams{Line: "printf helper && exit 7"}, &result)
+		if execErr != nil || string(result.Stdout) != "helper" || result.Exit != 7 {
+			t.Fatalf("far helper exec = %+v, %v", result, execErr)
+		}
+		if runtime.GOOS != "linux" {
+			return
+		}
+		var snapshot strings.Builder
+		_, streamErr := lease.Client().OpenPanelStream(ctx, proto.PanelStreamParams{Kind: "monitor.sample"}, func(p []byte) bool {
+			snapshot.Write(p)
+			return !strings.Contains(snapshot.String(), "@@end\n")
+		})
+		if !errors.Is(streamErr, context.Canceled) || !strings.Contains(snapshot.String(), "@@stat\ncpu") {
+			t.Fatalf("far helper monitor did not deliver a complete Linux snapshot: %v", streamErr)
+		}
+	})
 
 	// A consent-required attempt settles the provisional binding before the
 	// renderer retries the same pane after the person answers.

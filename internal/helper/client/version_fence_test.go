@@ -7,10 +7,8 @@ package client_test
 // both ends are `additionalProperties: false`, so a peer that does not know the
 // field does not ignore it, and a peer that knows it cannot tell an older
 // answer from a malformed one. `proto.Version` therefore moves with every such
-// change — it is 30 now, for the connection table and the link generation each
-// connection observation carries (nocx-oalo1.6.2) — and this file is the
-// evidence that the numbers on either side of a bump refuse each other rather
-// than decode a shape they do not know.
+// change. These tests prove that peers on either side of a bump refuse each
+// other before decoding the changed protocol.
 //
 // The two peers below are deliberately NOT the same as this build's: one speaks
 // the previous generation's number, and one is this build's real host fed the
@@ -38,7 +36,7 @@ import (
 // previousGeneration is the protocol version this bump fences off — the one
 // immediately before it, which is the pair a person meets: a helper installed
 // before this app. It is a literal because that is the fact being asserted.
-const previousGeneration = "29"
+const previousGeneration = "49"
 
 // olderProtocolGeneration is a generation several bumps back, kept as a
 // literal for the same reason: the fence must not depend on the distance
@@ -89,8 +87,8 @@ func previousHelperPeer(version string, received chan<- string) func(io.Reader, 
 }
 
 // TestThisBuildsCoordinatorAndThePreviousHelperRefuseEachOtherAtHello is the
-// direction a person meets first: the coordinator is this build's (30), and
-// the helper on the host is the previous generation (29). The helper says
+// direction a person meets first: the coordinator is this build's, and
+// the helper on the host is the previous generation. The helper says
 // nothing on stdout and exits 42; the coordinator answers ErrVersionMismatch,
 // which is a state the product renders ("this machine's helper is older than
 // this app") rather than a generic launch failure. The OLDER generation is

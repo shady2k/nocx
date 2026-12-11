@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -14,6 +15,8 @@ import (
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/discovery"
 	"github.com/shady2k/nocx/internal/filesystem"
+	helperclient "github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/serverpanel"
 	"github.com/shady2k/nocx/internal/shellintegration"
 )
@@ -35,6 +38,7 @@ type panelEffects struct {
 func newPanelEffects(ledger assistant.AttemptLedger, port assistant.ApprovalPort, tools agenttools.Registry, policy func() content.EffectPolicy, target serverpanel.Request) panelEffects {
 	return panelEffects{
 		executor: assistant.NewEffectExecutor(ledger, port, tools), policy: policy, frame: uuid.NewString(),
+		runExec: runPanelExec,
 		binding: assistant.EffectBinding{
 			Owner: target.Owner, Session: target.SessionID, Connection: target.ConnectionID,
 			Host: target.Host, Module: target.Module, Local: target.ConnectionID == discovery.LocalTargetID,
@@ -42,25 +46,36 @@ func newPanelEffects(ledger assistant.AttemptLedger, port assistant.ApprovalPort
 	}
 }
 
-func (p panelEffects) Exec(ctx context.Context, _ serverpanel.Request, peer panelHelperClient, request serverpanel.ExecRequest) serverpanel.BridgeAnswer {
-	// The helper's generic command provider is installed in the ABI change.
+func (p panelEffects) Exec(ctx context.Context, target serverpanel.Request, peer panelHelperClient, request serverpanel.ExecRequest) serverpanel.BridgeAnswer {
 	if p.runExec == nil {
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDenied}
 	}
 	command := request.Line
 	if len(request.Argv) != 0 {
 		command = shellintegration.QuoteAgentArgv(request.Argv)
+		parsed := assistant.CanonicalInvocation(command)
+		if !parsed.Parsed || len(parsed.Commands) != 1 || !slices.Equal(parsed.Commands[0], request.Argv) {
+			return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDenied}
+		}
 	}
 	stdin := sha256.Sum256(request.Stdin)
 	args, err := json.Marshal(struct {
-		Command     string `json:"command"`
-		StdinSHA256 string `json:"stdinSha256"`
-	}{command, hex.EncodeToString(stdin[:])})
+		Command     string   `json:"command"`
+		StdinSHA256 string   `json:"stdinSha256"`
+		Argv        []string `json:"argv,omitempty"`
+	}{command, hex.EncodeToString(stdin[:]), request.Argv})
 	if err != nil {
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureFailed}
 	}
 	result, err := p.executor.Execute(ctx, p.request(request.RequestID, "session.run", args),
 		func(runCtx context.Context) (json.RawMessage, error) {
+			select {
+			case <-target.SessionDone:
+				return nil, serverpanel.FailureDisconnected
+			case <-peer.Done():
+				return nil, serverpanel.FailureDisconnected
+			default:
+			}
 			answer := p.runExec(runCtx, peer, request)
 			if answer.Failure != "" {
 				return nil, answer.Failure
@@ -83,6 +98,44 @@ func (p panelEffects) Exec(ctx context.Context, _ serverpanel.Request, peer pane
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureFailed}
 	}
 	return answer
+}
+
+func runPanelExec(ctx context.Context, peer panelHelperClient, request serverpanel.ExecRequest) serverpanel.BridgeAnswer {
+	caller, ok := peer.(interface {
+		CallCancellableRead(context.Context, string, string, any, any) error
+	})
+	if !ok {
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureHelperUnavailable}
+	}
+	if len(request.Stdin) > proto.MaxPanelStdin {
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureLimitExceeded}
+	}
+	params := proto.PanelExecParams{Argv: request.Argv, Line: request.Line, Stdin: request.Stdin}
+	var result proto.PanelExecResult
+	err := caller.CallCancellableRead(ctx, proto.ServicePanel, proto.OpPanelExec, params, &result)
+	var refusal *helperclient.RefusalError
+	switch {
+	case err == nil:
+		return serverpanel.BridgeAnswer{Exit: result.Exit, Stdout: result.Stdout, Stderr: result.Stderr}
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureCancelled}
+	case errors.Is(err, helperclient.ErrLost):
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
+	case errors.Is(err, helperclient.ErrRequestTooLarge):
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureLimitExceeded}
+	case errors.Is(err, helperclient.ErrCancelUnconfirmed):
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureCancellationUnconfirmed}
+	case errors.As(err, &refusal):
+		switch refusal.Code {
+		case proto.ErrCodeUnknownService, proto.ErrCodeUnknownOp:
+			return serverpanel.BridgeAnswer{Failure: serverpanel.FailureHelperUnavailable}
+		case proto.ErrCodePanelTool:
+			return serverpanel.BridgeAnswer{Failure: serverpanel.FailureUtilityUnavailable}
+		case proto.ErrCodePanelOutput:
+			return serverpanel.BridgeAnswer{Failure: serverpanel.FailureTruncated}
+		}
+	}
+	return serverpanel.BridgeAnswer{Failure: serverpanel.FailureFailed}
 }
 
 func (p panelEffects) request(id uint32, tool string, args json.RawMessage) assistant.EffectRequest {

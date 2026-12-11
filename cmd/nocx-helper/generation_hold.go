@@ -15,6 +15,13 @@ import (
 
 var errGenerationHeld = errors.New("helper generation is held")
 
+// holdMachineIdentity answers which machine this hold is scoped to. It is a
+// variable for one reason: the fallback it reaches into is chosen by the HOST
+// (a container reports no identity and gets a minted one), so a test that must
+// be that machine instead of the one CI happens to run on can say so
+// (nocx-8y0f5 review). Production code never assigns it.
+var holdMachineIdentity = contentkey.MachineIDOrMinted
+
 // generationHold keeps a machine's lock outside the install directory. The
 // pathname and inode survive retirement, so a daemon racing the rename
 // cannot acquire a new lock just because the old directory has moved.
@@ -28,7 +35,7 @@ func generationHold(directory, generationDir string, kind int) (*os.File, error)
 	// directly was the whole defect — the same refusal the content key had
 	// already been taught to answer by minting one, so that answer is reused
 	// rather than made a second time.
-	machine, err := contentkey.MachineIDOrMinted(directory)
+	machine, err := holdMachineIdentity(directory)
 	if err != nil {
 		return nil, err
 	}

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -118,5 +120,42 @@ func TestConcurrentStartsTakeOneGenerationHold(t *testing.T) {
 	}
 	if got := filepath.Join(runDir, namespaces[0]); filepath.Dir(holds[0].Name()) != got {
 		t.Fatalf("the hold lives at %q, not in the one namespace %q", holds[0].Name(), got)
+	}
+}
+
+// A HOST THAT NAMES ITSELF IS NOT EVERY HOST. Which identity the hold uses is
+// the machine's answer, so a test on a runner with /etc/machine-id only ever
+// exercises the path that never failed; the whole of nocx-8y0f5 is the other
+// one. Here the identity is what such a machine mints, and the lock must be
+// named from it — one name, derived from the id, not from the host's own.
+func TestGenerationHoldTakesTheMintedIdentityOfAHostThatReportsNone(t *testing.T) {
+	home := t.TempDir()
+	runDir := filepath.Join(home, ".nocx", "run")
+	generation := filepath.Join(home, ".nocx", "helper", "51-linux-amd64-"+strings.Repeat("d", 64))
+	exe := deploy.InstalledBinary(generation)
+	if err := os.MkdirAll(generation, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// The id a container's own .nocx/run/machine.id holds — never the one this
+	// host reports.
+	const minted = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+	restore := holdMachineIdentity
+	holdMachineIdentity = func(string) (string, error) { return minted, nil }
+	t.Cleanup(func() { holdMachineIdentity = restore })
+
+	hold, err := holdServingGeneration(runDir, exe)
+	if err != nil || hold == nil {
+		t.Fatalf("hold on a host with no identity of its own = %v, %v", hold, err)
+	}
+	t.Cleanup(func() { _ = hold.Close() })
+
+	namespace := fmt.Sprintf("hold-%x", sha256.Sum256([]byte(minted)))
+	want := filepath.Join(runDir, namespace, filepath.Base(generation)+".lock")
+	if hold.Name() != want {
+		t.Fatalf("hold lives at %q, want %q — the lock is not named from the minted id", hold.Name(), want)
 	}
 }

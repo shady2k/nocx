@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,6 +63,52 @@ func TestLiveSSHConnectionMatrixRefusedSecurityKeyReachesPassword(t *testing.T) 
 	waittest.WaitFor(t, "sshd accepted the security key on query", func() bool {
 		return strings.Contains(server.logBuf.String(), "Accepted key ED25519-SK "+fingerprint)
 	})
+}
+
+func TestLiveSSHConnectionMatrixRefusedSecurityKeyFallsBackToEncryptedIdentityFile(t *testing.T) {
+	key, refused := startRefusingSecurityKeyAgent(t)
+	fixture := startConfigPassphraseJourney(t, key)
+	fixture.pane.prompts.set(&askAfterAgentRefusal{asker: fixture.asker, refusalFile: refused})
+	shell, err := fixture.pane.openSSHByConfigAlias(t, "script", fixture.alias)
+	if err != nil {
+		t.Fatalf("open the shell through the encrypted IdentityFile: %v\nsshd: %s", err, fixture.server.logBuf.String())
+	}
+	t.Cleanup(func() { _ = shell.Close() })
+
+	var output lockedBuffer
+	if err := shell.StartOutput(t.Context(), func(data []byte) error {
+		_, writeErr := output.Write(data)
+		return writeErr
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waittest.WaitForDetail(t, "the remote shell prompt", output.String, func() bool {
+		return strings.Contains(output.String(), "NATIVE_PROMPT> ")
+	})
+	// Split the marker so the terminal's input echo cannot satisfy the check.
+	command := []byte("printf '%s%s\\n' 'nocx-matrix-' 'rsa-shell-ready'\r")
+	if n, err := shell.Write(command); err != nil || n != len(command) {
+		t.Fatalf("write shell command: %d of %d bytes, %v", n, len(command), err)
+	}
+	waittest.WaitForDetail(t, "the authenticated shell prints the command's result", output.String, func() bool {
+		return strings.Contains(output.String(), "nocx-matrix-rsa-shell-ready")
+	})
+
+	fixture.waitForRSALogin(t)
+	fixture.assertSingleAsk(t)
+}
+
+type askAfterAgentRefusal struct {
+	asker       *promptAsker
+	refusalFile string
+}
+
+func (a *askAfterAgentRefusal) RequestConnectionPassword(ctx context.Context, req ssh.PasswordRequest) (ssh.PasswordAnswer, error) {
+	answer, askErr := a.asker.RequestConnectionPassword(ctx, req)
+	if _, err := os.Stat(a.refusalFile); err != nil {
+		return ssh.PasswordAnswer{}, fmt.Errorf("SSH prompt arrived before the agent refused to sign: %w", err)
+	}
+	return answer, askErr
 }
 
 type cancelPasswordRequest struct {

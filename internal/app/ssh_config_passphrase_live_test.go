@@ -55,6 +55,55 @@ func TestLiveSSHAConfigKeysPassphraseOpensThePane(t *testing.T) {
 		PrivateKey: freshAgentPrivates(t, 1)[0], ConfirmBeforeUse: true,
 	})[0]
 
+	fixture := startConfigPassphraseJourney(t, agentKey)
+	shell, err := fixture.pane.openSSHByConfigAlias(t, "script", fixture.alias)
+	if err != nil {
+		t.Fatalf("the pane did not open through the answered passphrase: %v\nsshd: %s", err, fixture.server.logBuf.String())
+	}
+	_ = shell.Close()
+	fixture.assertSingleAsk(t)
+
+	// NOTHING WAS STORED, and the answer went nowhere else: the passphrase
+	// must not appear in any file under the home the config and keys live in,
+	// nor in the product's own log for this attempt. A secret that outlived
+	// the attempt would make the next open silent, which is the decision this
+	// card did NOT take (ADR-zb1e12cx).
+	home := os.Getenv("HOME")
+	if err := filepath.WalkDir(home, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return nil
+		}
+		if strings.Contains(string(data), fixture.passphrase) {
+			t.Errorf("the passphrase was written to %s; the answer is for one attempt and is never stored", path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk the home: %v", err)
+	}
+	if strings.Contains(fixture.server.logBuf.String(), fixture.passphrase) {
+		t.Error("the passphrase reached the far side's own log")
+	}
+
+	fixture.waitForRSALogin(t)
+}
+
+type configPassphraseJourney struct {
+	server     *liveSshd
+	pane       *paneJourney
+	asker      *promptAsker
+	alias      string
+	keyPath    string
+	passphrase string
+	rsaKey     gossh.PublicKey
+}
+
+func startConfigPassphraseJourney(t *testing.T, agentKey gossh.PublicKey) configPassphraseJourney {
+	t.Helper()
+
 	// The configuration-named key: encrypted, with its public half beside it.
 	const passphrase = "the passphrase the owner typed"
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -107,59 +156,43 @@ func TestLiveSSHAConfigKeysPassphraseOpensThePane(t *testing.T) {
 	sshHomeConfig(t, "Host "+alias+"\n  HostName "+host+"\n  Port "+port+"\n  User "+fx.user+
 		"\n  IdentitiesOnly yes\n  IdentityFile "+agentIdentity+"\n  IdentityFile "+idRSA+"\n")
 
-	// THE ACCEPTANCE: one pane open on the alias, no stored credential, a
-	// password-disabled server.
-	if err := journey.openSSHByConfigAlias(t, "script", alias); err != nil {
-		t.Fatalf("the pane did not open through the answered passphrase: %v\nsshd: %s", err, fx.logBuf.String())
+	return configPassphraseJourney{
+		server: fx, pane: journey, asker: asker, alias: alias,
+		keyPath: idRSA, passphrase: passphrase, rsaKey: public,
 	}
+}
+
+func (f configPassphraseJourney) assertSingleAsk(t *testing.T) {
+	t.Helper()
 
 	// The person was asked ONCE, about THIS key.
-	asked := asker.questions()
+	asked := f.asker.questions()
 	if len(asked) != 1 {
 		t.Fatalf("the person was asked %d time(s), want exactly one: %+v", len(asked), asked)
 	}
 	if asked[0].Kind != ssh.AskPassphrase {
 		t.Fatalf("the ask's kind = %q, want %q", asked[0].Kind, ssh.AskPassphrase)
 	}
-	if asked[0].Key != idRSA {
-		t.Fatalf("the ask names key %q, want %q", asked[0].Key, idRSA)
+	if asked[0].Key != f.keyPath {
+		t.Fatalf("the ask names key %q, want %q", asked[0].Key, f.keyPath)
 	}
-	if asked[0].KeyFingerprint != gossh.FingerprintSHA256(public) {
-		t.Fatalf("the ask's fingerprint = %q, want %q", asked[0].KeyFingerprint, gossh.FingerprintSHA256(public))
+	fingerprint := gossh.FingerprintSHA256(f.rsaKey)
+	if asked[0].KeyFingerprint != fingerprint {
+		t.Fatalf("the ask's fingerprint = %q, want %q", asked[0].KeyFingerprint, fingerprint)
 	}
+}
 
-	// NOTHING WAS STORED, and the answer went nowhere else: the passphrase
-	// must not appear in any file under the home the config and keys live in,
-	// nor in the product's own log for this attempt. A secret that outlived
-	// the attempt would make the next open silent, which is the decision this
-	// card did NOT take (ADR-zb1e12cx).
-	home := os.Getenv("HOME")
-	if err := filepath.WalkDir(home, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() {
-			return walkErr
-		}
-		data, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return nil
-		}
-		if strings.Contains(string(data), passphrase) {
-			t.Errorf("the passphrase was written to %s; the answer is for one attempt and is never stored", path)
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("walk the home: %v", err)
-	}
-	if strings.Contains(fx.logBuf.String(), passphrase) {
-		t.Error("the passphrase reached the far side's own log")
-	}
+func (f configPassphraseJourney) waitForRSALogin(t *testing.T) {
+	t.Helper()
+	fingerprint := gossh.FingerprintSHA256(f.rsaKey)
 
 	// AND THE SERVER SAW THAT KEY'S SIGNATURE, not the agent's. The sshd log
 	// is the far side's own record, so this is the fact rather than a
 	// reconstruction of it.
 	waittest.WaitFor(t, "sshd accepted the id_rsa key", func() bool {
-		for line := range strings.SplitSeq(fx.logBuf.String(), "\n") {
-			if strings.Contains(line, "Accepted publickey for "+fx.user) &&
-				strings.Contains(line, gossh.FingerprintSHA256(public)) {
+		for line := range strings.SplitSeq(f.server.logBuf.String(), "\n") {
+			if strings.Contains(line, "Accepted publickey for "+f.server.user) &&
+				strings.Contains(line, fingerprint) {
 				return true
 			}
 		}

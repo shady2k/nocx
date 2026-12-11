@@ -38,6 +38,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -46,6 +47,7 @@ import (
 
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/storage/storagetest"
+	"github.com/shady2k/nocx/internal/waittest"
 	gossh "golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/knownhosts"
@@ -612,38 +614,59 @@ func freshAgentPrivates(t *testing.T, n int) []ed25519.PrivateKey {
 // one this fixture has to be able to build.
 func startAgentHolding(t *testing.T, privates ...ed25519.PrivateKey) []gossh.PublicKey {
 	t.Helper()
-	keyring := agent.NewKeyring()
-	public := make([]gossh.PublicKey, 0, len(privates))
-	for i, priv := range privates {
-		signer, err := gossh.NewSignerFromKey(priv)
-		if err != nil {
-			t.Fatalf("agent signer %d: %v", i, err)
-		}
-		if addErr := keyring.Add(agent.AddedKey{PrivateKey: priv, Comment: "nocx-test"}); addErr != nil {
-			t.Fatalf("add key %d to the agent: %v", i, addErr)
-		}
-		public = append(public, signer.PublicKey())
+	keys := make([]agent.AddedKey, 0, len(privates))
+	for _, priv := range privates {
+		keys = append(keys, agent.AddedKey{PrivateKey: priv, Comment: "nocx-test"})
 	}
-	sock := filepath.Join(storagetest.SocketDir(t), "agent.sock")
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatalf("listen: %v", err)
+	return startSSHAgentWithConfirmation(t, keys...)
+}
+
+// startSSHAgent opens a real isolated OpenSSH agent. A constrained key's
+// confirmation always receives a negative answer.
+func startSSHAgent(t *testing.T, askpass string) agent.ExtendedAgent {
+	t.Helper()
+	sock := filepath.Join(storagetest.SocketDir(t), "confirm.sock")
+	cmd := exec.CommandContext(t.Context(), "ssh-agent", "-D", "-a", sock) // #nosec G204 -- fixture socket
+	cmd.Env = append(os.Environ(), "DISPLAY=nocx-test", "SSH_ASKPASS_REQUIRE=force", "SSH_ASKPASS="+askpass)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start ssh-agent: %v", err)
 	}
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer func() { _ = conn.Close() }()
-				_ = agent.ServeAgent(keyring, conn)
-			}()
-		}
-	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	var conn net.Conn
+	waittest.WaitFor(t, "ssh-agent listening", func() bool {
+		var err error
+		conn, err = net.Dial("unix", sock)
+		return err == nil
+	})
+	t.Cleanup(func() { _ = conn.Close() })
 	t.Setenv("SSH_AUTH_SOCK", sock)
-	return public
+	return agent.NewClient(conn)
+}
+
+func startSSHAgentWithConfirmation(t *testing.T, keys ...agent.AddedKey) []gossh.PublicKey {
+	t.Helper()
+	client := startSSHAgent(t, "/bin/false")
+	pubs := make([]gossh.PublicKey, 0, len(keys))
+	for _, key := range keys {
+		if err := client.Add(key); err != nil {
+			t.Fatalf("add fixture identity to ssh-agent: %v", err)
+		}
+	}
+	listed, err := client.List()
+	if err != nil || len(listed) != len(keys) {
+		t.Fatalf("list ssh-agent keys: got %d, want %d: %v", len(listed), len(keys), err)
+	}
+	for _, key := range listed {
+		pub, err := gossh.ParsePublicKey(key.Blob)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pubs = append(pubs, pub)
+	}
+	return pubs
 }
 
 // assertNoKeyBytesOnTheWire searches BOTH recorded directions for the private

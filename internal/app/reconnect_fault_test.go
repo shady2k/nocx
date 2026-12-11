@@ -22,10 +22,7 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"io"
 	"net"
 	"strconv"
@@ -479,23 +476,10 @@ func factsToProtoEvent(f hostconn.Facts) proto.ConnectionStateEvent {
 	return ev
 }
 
-func newTestEd25519Signer(t *testing.T) gossh.Signer {
-	t.Helper()
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("generate ed25519 key: %v", err)
-	}
-	signer, err := gossh.NewSignerFromKey(priv)
-	if err != nil {
-		t.Fatalf("new signer: %v", err)
-	}
-	return signer
-}
-
 // TestDeadFlowRebootAutoRecoversSameLiveShellWithin60sOnInjectedClock proves Q5
 // + C7 on the shipped supervisor + panedriver + WSServer.ReconnectPane path
 // using an injected clock (hostconntest.New(), zero sleeps):
-//   - A live SSH connection goes through SilenceEstablished (confirmed
+//   - A connection to OpenSSH goes through SilenceEstablished (confirmed
 //     HeldChunks() > 0) -> Reboot behind the dead flow while the far helper
 //     keeps the shell alive.
 //   - Advancing the injected clock makes the real hostconn.Supervisor detect
@@ -505,53 +489,8 @@ func newTestEd25519Signer(t *testing.T) gossh.Signer {
 //     newShell=false and zero extra spawned processes.
 func TestDeadFlowRebootAutoRecoversSameLiveShellWithin60sOnInjectedClock(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	hostSigner := newTestEd25519Signer(t)
-	userSigner := newTestEd25519Signer(t)
-
-	// In-process sshd answering global keepalive requests cleanly so the real
-	// sshconn.Carrier + hostconn.Supervisor runs live liveness probes on clock.
-	sshdLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen sshd: %v", err)
-	}
-	t.Cleanup(func() { _ = sshdLn.Close() })
-	go func() {
-		for {
-			conn, aerr := sshdLn.Accept()
-			if aerr != nil {
-				return
-			}
-			go func(c net.Conn) {
-				defer func() { _ = c.Close() }()
-				cfg := &gossh.ServerConfig{
-					PublicKeyCallback: func(_ gossh.ConnMetadata, key gossh.PublicKey) (*gossh.Permissions, error) {
-						if string(key.Marshal()) == string(userSigner.PublicKey().Marshal()) {
-							return nil, nil
-						}
-						return nil, errors.New("unknown key")
-					},
-				}
-				cfg.AddHostKey(hostSigner)
-				sc, chans, reqs, serr := gossh.NewServerConn(c, cfg)
-				if serr != nil {
-					return
-				}
-				defer func() { _ = sc.Close() }()
-				go func() {
-					for req := range reqs {
-						if req.WantReply {
-							_ = req.Reply(true, nil)
-						}
-					}
-				}()
-				for ch := range chans {
-					_ = ch.Reject(gossh.UnknownChannelType, "test")
-				}
-			}(conn)
-		}
-	}()
-
-	sshProxy := sshtest.NewFaultProxy(t, sshdLn.Addr().String())
+	sshd := startLiveSshd(t, false)
+	sshProxy := sshtest.NewFaultProxy(t, sshd.addr)
 	hostAddr, portStr, err := net.SplitHostPort(sshProxy.Addr())
 	if err != nil {
 		t.Fatalf("split proxy addr: %v", err)
@@ -571,16 +510,18 @@ func TestDeadFlowRebootAutoRecoversSameLiveShellWithin60sOnInjectedClock(t *test
 		Clock: clock,
 	})
 
+	var dialAttempts atomic.Int32
 	spec := ssh.PooledSpec{
 		Host:     hostAddr,
 		Port:     port,
-		User:     "u",
+		User:     sshd.user,
 		Identity: "q5-key",
 		Prepare: func(context.Context) (*gossh.ClientConfig, []ssh.PooledHop, error) {
+			dialAttempts.Add(1)
 			return &gossh.ClientConfig{
-				User:            "u",
-				Auth:            []gossh.AuthMethod{gossh.PublicKeys(userSigner)},
-				HostKeyCallback: gossh.FixedHostKey(hostSigner.PublicKey()),
+				User:            sshd.user,
+				Auth:            []gossh.AuthMethod{gossh.PublicKeys(sshd.signer)},
+				HostKeyCallback: gossh.FixedHostKey(sshd.hostKey),
 				Timeout:         5 * time.Second,
 			}, nil, nil
 		},
@@ -616,42 +557,58 @@ func TestDeadFlowRebootAutoRecoversSameLiveShellWithin60sOnInjectedClock(t *test
 	})
 	defer unwatch()
 
-	// 1. Confirm the established SSH flow is genuinely silenced and holding
-	// keepalive/liveness probe bytes before staging the reboot reset.
+	// Send one keepalive and let the proxy confirm it is parked before
+	// moving the clock anywhere near its deadline.
 	sshProxy.SilenceEstablished()
+	clock.Advance(hostconn.ProbeInterval)
 	waittest.WaitForTimeout(t, "silenced SSH flow buffers a liveness probe chunk", 15*time.Second, func() bool {
-		if sshProxy.HeldChunks() > 0 {
-			return true
-		}
-		clock.Advance(2 * time.Second)
-		return false
+		return sshProxy.HeldChunks() > 0
 	})
 
-	// 2. Stage the dead-flow reboot on the injected clock and advance simulated
-	// time until the supervisor reconnects and panedriver + WSServer.ReconnectPane
-	// reattach the live shell UNAIDED (zero manual ReattachPaneShell calls).
+	// The missed deadline starts a look. Its answer nudges the original
+	// flow, and the proxy returns a reset. Freeze the clock while those
+	// exchanges run, then advance only once the supervisor has seen loss.
 	rebootAt := clock.Now()
 	sshProxy.Reboot()
+	clock.Advance(hostconn.ProbeDeadline)
+	waittest.WaitFor(t, "the supervisor detects loss after the post-look nudge", func() bool {
+		return lease.Current().Kind == hostconn.Reconnecting
+	})
 
+	// Reconnecting is published before the retry goroutine arms its timer.
+	// Wait for that timer so registering it cannot race the clock advance.
+	// The first retry is due sooner than any timer left by the old guard.
+	var backoff time.Duration
+	waittest.WaitFor(t, "the supervisor schedules its first reconnect", func() bool {
+		deadline, armed := clock.NextDeadline()
+		backoff = time.Duration(deadline - clock.Now())
+		return armed && backoff > 0 && backoff < hostconn.ProbeInterval
+	})
+	clock.Advance(backoff)
+
+	// Freeze virtual time while the replacement SSH handshake and the pane
+	// reattach complete. Polling for pane.opened cannot spend the Q5 budget.
 	var opened paneOpenedWire
-	var gotOpened bool
 	waittest.WaitForTimeout(t, "automatic supervisor recovery + pane.opened after dead-flow reboot", 20*time.Second, func() bool {
 		select {
 		case opened = <-stand.openedCh:
-			gotOpened = true
 			return true
 		default:
-			clock.Advance(2 * time.Second)
 			return false
 		}
 	})
-	if !gotOpened {
-		t.Fatal("supervisor did not recover the pane after dead-flow reboot")
-	}
 
 	elapsed := time.Duration(clock.Now() - rebootAt)
 	if elapsed > 60*time.Second {
 		t.Fatalf("simulated recovery took %v on injected clock, want <= 60s (Q5)", elapsed)
+	}
+	if got := dialAttempts.Load(); got != 2 {
+		t.Fatalf("authenticated dial attempts = %d, want one initial dial and one recovery", got)
+	}
+	for _, state := range lease.States() {
+		if state.Kind == hostconn.Failed || state.Cause == hostconn.CauseAuthRejected {
+			t.Fatalf("recoverable transport loss published %s", state)
+		}
 	}
 	if !lostOnce.Load() {
 		t.Fatal("supervisor never transitioned through Reconnecting after dead-flow reboot")

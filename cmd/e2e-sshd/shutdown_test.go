@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -374,4 +375,70 @@ func (f *fixtureRun) stopIfRunning() {
 	_ = f.cmd.Process.Kill()
 	_ = f.cmd.Wait()
 	f.exited = true
+}
+
+// nopListener is a listener a test closes without a socket.
+type nopListener struct{}
+
+func (nopListener) Close() error { return nil }
+
+// TestStartTrackedSession_StartsNothingOnceTheStopHasBegun is the half that
+// makes a sweep's snapshot FINAL rather than merely early: a channel that
+// arrives after the stop would start a shell the sweep can no longer see, so it
+// must not start one.
+func TestStartTrackedSession_StartsNothingOnceTheStopHasBegun(t *testing.T) {
+	registry := newSessionRegistry()
+	registry.stopServing(nopListener{})
+
+	//nolint:gosec // this test's own command, and it is never started
+	cmd := exec.Command("sleep", "300")
+	session, err := registry.start(cmd, nil)
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	if !errors.Is(err, errStopBegan) {
+		t.Fatalf("a start after the stop answered %v, want errStopBegan", err)
+	}
+	if session != nil {
+		t.Fatalf("a start after the stop answered a session for pid %d", session.pid)
+	}
+	if cmd.Process != nil {
+		t.Fatalf("a start after the stop started a child anyway, pid %d", cmd.Process.Pid)
+	}
+}
+
+// TestEndSessions_EndsAndCountsAStartedSession is the sweep's own answer for a
+// session it was given: the pid it reports and the count the caller compares
+// against are the sessions it actually ended.
+func TestEndSessions_EndsAndCountsAStartedSession(t *testing.T) {
+	registry := newSessionRegistry()
+	//nolint:gosec // this test's own command, ended by the sweep
+	cmd := exec.Command("sleep", "300")
+	session, err := registry.start(cmd, nil)
+	if err != nil {
+		t.Fatalf("start a session: %v", err)
+	}
+	reaped := make(chan struct{})
+	go func() {
+		defer close(reaped)
+		_ = cmd.Wait()
+		session.exited()
+	}()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-reaped
+	})
+	ended := registry.endSessions()
+
+	if len(ended) != 1 || ended[0] != session.pid {
+		t.Fatalf("the sweep ended %v, want exactly pid %d", ended, session.pid)
+	}
+	select {
+	case <-session.done:
+	default:
+		t.Fatalf("the sweep returned before pid %d was reaped", session.pid)
+	}
 }

@@ -42,7 +42,9 @@
 package main
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"sync"
 	"syscall"
 	"time"
@@ -62,7 +64,8 @@ const (
 // liveSession is one shell or exec this fixture started, and the channel the
 // goroutine that reaped it closes.
 type liveSession struct {
-	pid int
+	registry *sessionRegistry
+	pid      int
 	// master is the PTY this session owns, or nil for a pty-less exec. The
 	// shutdown closes it: a Wait must not depend on a foreground job letting
 	// go of the slave.
@@ -73,56 +76,75 @@ type liveSession struct {
 	done chan struct{}
 }
 
-var liveSessions = struct {
+type sessionRegistry struct {
 	mu       sync.Mutex
 	m        map[int]*liveSession
 	stopping bool
-}{m: map[int]*liveSession{}}
+}
 
-// trackSession records a child this fixture just started, so a shutdown can end
-// it. The caller hands the returned session to exited once its `cmd.Wait` has
-// returned.
+func newSessionRegistry() *sessionRegistry {
+	return &sessionRegistry{m: make(map[int]*liveSession)}
+}
+
+var liveSessions = newSessionRegistry()
+
+// errStopBegan is the answer to a session whose start reached the registry
+// after the stop began.
+var errStopBegan = errors.New("the fixture is stopping")
+
+// start starts cmd and records it as one live session, as ONE
+// step with respect to a stop, and answers that record. The caller hands it to
+// exited once its `cmd.Wait` has returned.
 //
-// A session that arrives after the stop began is killed rather than served: it
-// would be invisible to the sweep that already took its snapshot, and the whole
-// point of the sweep is that nothing outlives it.
-func trackSession(proc *os.Process, master *os.File) *liveSession {
-	s := &liveSession{pid: proc.Pid, master: master, proc: proc, done: make(chan struct{})}
-	liveSessions.mu.Lock()
-	liveSessions.m[s.pid] = s
-	late := liveSessions.stopping
-	liveSessions.mu.Unlock()
-	if late {
-		_ = proc.Kill()
+// THE CHILD AND ITS RECORD ARE NEVER APART, and that is the defect this shape
+// exists for (ALX-3589). Starting the child and recording it as two steps
+// leaves an interval in which it runs, prints its own pid to the client, and is
+// invisible to a sweep that takes its snapshot inside that interval: the client
+// asked for a stop with a session it has SEEN, and the fixture answered
+// `SESSIONSENDED=0` — the line `TestFixture_StopKillsAShellThatIgnoresTheHangup`
+// went red with on ci-linux (run 48674884314). Measured: widening the interval
+// by 50 ms between the old `cmd.Start()` and `trackSession` reproduces it every
+// run, and that test's pid assertion passes both ways, so only the count
+// reports the leak.
+//
+// The registry's lock is therefore held across the stop decision, the start and
+// the record. A sweep cannot take its snapshot while a child is starting, so it
+// waits and counts it; a start that finds the stop already begun starts
+// NOTHING, which is what makes the snapshot final rather than merely early.
+func (r *sessionRegistry) start(cmd *exec.Cmd, master *os.File) (*liveSession, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopping {
+		return nil, errStopBegan
 	}
-	return s
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	s := &liveSession{registry: r, pid: cmd.Process.Pid, master: master, proc: cmd.Process, done: make(chan struct{})}
+	r.m[s.pid] = s
+	return s, nil
 }
 
 // exited records that the child has been reaped, and is called from the one
 // goroutine that waited for it.
 func (s *liveSession) exited() {
-	liveSessions.mu.Lock()
-	delete(liveSessions.m, s.pid)
-	liveSessions.mu.Unlock()
+	s.registry.remove(s.pid)
 	close(s.done)
 }
 
-// stopServing marks the stop and closes the listener: no new connection, and no
-// new session, starts after this returns.
-func stopServing(ln interface{ Close() error }) {
-	liveSessions.mu.Lock()
-	liveSessions.stopping = true
-	liveSessions.mu.Unlock()
-	_ = ln.Close()
+func (r *sessionRegistry) remove(pid int) {
+	r.mu.Lock()
+	delete(r.m, pid)
+	r.mu.Unlock()
 }
 
-// isStopping reports whether the fixture has been asked to stop. A channel that
-// arrives now is refused instead of started: the sweep has already taken its
-// snapshot.
-func isStopping() bool {
-	liveSessions.mu.Lock()
-	defer liveSessions.mu.Unlock()
-	return liveSessions.stopping
+// stopServing marks the stop and closes the listener: no new connection starts
+// after this returns, and no child starts after the mark.
+func (r *sessionRegistry) stopServing(ln interface{ Close() error }) {
+	r.mu.Lock()
+	r.stopping = true
+	r.mu.Unlock()
+	_ = ln.Close()
 }
 
 // endSessions hangs up every session still live and answers the pids it ended,
@@ -134,14 +156,14 @@ func isStopping() bool {
 // exiting — which is the history write the caller's removal was racing, now
 // finished instead of racing. A shell that ignores it is killed, and the second
 // wait covers that.
-func endSessions() []int {
-	liveSessions.mu.Lock()
-	liveSessions.stopping = true
-	pending := make([]*liveSession, 0, len(liveSessions.m))
-	for _, s := range liveSessions.m {
+func (r *sessionRegistry) endSessions() []int {
+	r.mu.Lock()
+	r.stopping = true
+	pending := make([]*liveSession, 0, len(r.m))
+	for _, s := range r.m {
 		pending = append(pending, s)
 	}
-	liveSessions.mu.Unlock()
+	r.mu.Unlock()
 	if len(pending) == 0 {
 		return nil
 	}

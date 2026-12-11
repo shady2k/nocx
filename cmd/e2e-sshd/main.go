@@ -488,7 +488,7 @@ func run() error {
 	go func() {
 		<-stopping
 		signal.Stop(stopping)
-		stopServing(ln)
+		liveSessions.stopServing(ln)
 	}()
 
 	acceptor(ln, f, perConnection(ring, func(conn net.Conn) connConfig {
@@ -514,7 +514,7 @@ func run() error {
 	// process answer with an exit: the caller's next act is removing the
 	// account home, and this line is the promise that nothing is left writing
 	// into it (ALX-3532 review).
-	ended := endSessions()
+	ended := liveSessions.endSessions()
 	printLine("SESSIONSENDED=" + strconv.Itoa(len(ended)))
 	return nil // the listener was closed
 }
@@ -1487,12 +1487,6 @@ func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 	if !st.claim() {
 		return
 	}
-	if isStopping() {
-		// The listener is closed and the sweep has its snapshot: a session that
-		// started now would outlive both (ALX-3532 review).
-		_ = ch.Close()
-		return
-	}
 	if program, refused := st.faults.installFault.refusedProgram(command); refused {
 		refuseExec(ch, st, program)
 		return
@@ -1532,13 +1526,17 @@ func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 	cmd.Stdout = slave
 	cmd.Stderr = slave
 	cmd.SysProcAttr = ptySetctty()
-	if err := cmd.Start(); err != nil {
-		fmt.Fprintln(os.Stderr, "e2e-sshd: spawn:", err)
+	session, err := liveSessions.start(cmd, master)
+	if err != nil {
+		if !errors.Is(err, errStopBegan) {
+			fmt.Fprintln(os.Stderr, "e2e-sshd: spawn:", err)
+		}
 		_ = slave.Close()
 		_ = master.Close()
 		if inputLog != nil {
 			_ = inputLog.Close()
 		}
+		_ = ch.Close()
 		return
 	}
 	// The child holds the slave through its stdio fds; the parent's copy is
@@ -1547,7 +1545,6 @@ func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 	st.mu.Lock()
 	st.master, st.process = master, cmd.Process
 	st.mu.Unlock()
-	session := trackSession(cmd.Process, master)
 
 	// THE WAIT IS NOT BEHIND THE OUTPUT COPY (ALX-3532 review). It used to run
 	// after `io.Copy(ch, master)`, so a client that stopped reading — or a
@@ -1653,12 +1650,6 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 	}
 	st.started = true
 	st.mu.Unlock()
-	if isStopping() {
-		// The listener is closed and the sweep has its snapshot: a command that
-		// started now would outlive both (ALX-3532 review).
-		_ = ch.Close()
-		return
-	}
 	if program, refused := st.faults.installFault.refusedProgram(command); refused {
 		refuseExec(ch, st, program)
 		return
@@ -1708,10 +1699,14 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 	// child that outlived `bash -c` also kept os/exec's stdout pipe open, so
 	// `Wait` never returned and the sweep waited out both graces.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	session, err := liveSessions.start(cmd, nil)
+	if err != nil {
+		if !errors.Is(err, errStopBegan) {
+			fmt.Fprintln(os.Stderr, "e2e-sshd: spawn:", err)
+		}
 		_ = inR.Close()
 		_ = inW.Close()
-		fmt.Fprintln(os.Stderr, "e2e-sshd: spawn:", err)
+		_ = ch.Close()
 		return
 	}
 	// The child holds its own copy; ours would keep the read end open and
@@ -1721,7 +1716,6 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 		_, _ = io.Copy(inW, ch)
 		_ = inW.Close()
 	}()
-	session := trackSession(cmd.Process, nil)
 
 	go func() {
 		_ = cmd.Wait()

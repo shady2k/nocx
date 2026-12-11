@@ -2,14 +2,19 @@
 
 package sshsvc
 
-// A REFUSED LEASE NAMES THE STEP OF THE ROUTE (ALX-3630 review).
+// A REFUSED LEASE NAMES THE STEP OF THE ROUTE (ALX-3630 review, both rounds).
 //
 // The coordinator builds the sentence a person reads, and it must name the
 // machine that refused: a bastion's "no" reported as the destination's sends
-// somebody to check a profile the server never saw. The route is this side of
-// the wire — the lease dials every hop and the failed handshake names the
-// endpoint — so the step is answered here, as a payload on the refusal the
-// coordinator already switches on.
+// somebody to check a profile the server never saw.
+//
+// THE POSITION COMES FROM THE DIAL. The first round recovered the step by
+// matching the refused address against the route, and that is wrong wherever
+// two steps can look alike: it dropped the port, so a destination and a bastion
+// on one host with different ports were indistinguishable, and two bastions on
+// one host and account could not be told apart either. The handshake now
+// reports the position it was dialing, and these tests are about that number
+// travelling — not about any comparison of addresses.
 
 import (
 	"encoding/json"
@@ -19,22 +24,18 @@ import (
 	"github.com/shady2k/nocx/internal/ssh"
 )
 
-func TestARejectedLeaseNamesTheRouteStepThatRefused(t *testing.T) {
-	route := proto.SSHDestination{
-		Host: "web.example", Port: 22, User: "dev",
-		Jumps: []proto.SSHHop{
-			{Host: "bastion-one", Port: 22, User: "jumper"},
-			{Host: "bastion-two", Port: 2202, User: "inner"},
-		},
-	}
-
+func TestARejectedLeaseCarriesThePositionTheDialReported(t *testing.T) {
 	for name, test := range map[string]struct {
 		failed *ssh.ErrAuthFailed
 		want   proto.AuthRejectionStep
 	}{
-		"a hop": {
-			failed: &ssh.ErrAuthFailed{User: "inner", Host: "bastion-two"},
-			want:   proto.AuthRejectionStep{Jump: 2, Host: "bastion-two", User: "inner"},
+		"the hop connected first": {
+			failed: &ssh.ErrAuthFailed{User: "outer", Host: "bastion-two", Jump: 1},
+			want:   proto.AuthRejectionStep{Jump: 1, Host: "bastion-two", User: "outer"},
+		},
+		"the hop dialed last": {
+			failed: &ssh.ErrAuthFailed{User: "inner", Host: "bastion-one", Jump: 2},
+			want:   proto.AuthRejectionStep{Jump: 2, Host: "bastion-one", User: "inner"},
 		},
 		"the destination": {
 			failed: &ssh.ErrAuthFailed{User: "dev", Host: "web.example"},
@@ -42,7 +43,7 @@ func TestARejectedLeaseNamesTheRouteStepThatRefused(t *testing.T) {
 		},
 	} {
 		refusal := &proto.Refusal{Code: string(proto.ProbeRejected), Message: "no"}
-		nameRefusedStep(refusal, test.failed, route)
+		nameRefusedStep(refusal, test.failed)
 
 		var got proto.AuthRejectionStep
 		if err := json.Unmarshal(refusal.Details, &got); err != nil {
@@ -55,12 +56,12 @@ func TestARejectedLeaseNamesTheRouteStepThatRefused(t *testing.T) {
 }
 
 func TestOnlyARejectedLeaseGainsAStep(t *testing.T) {
-	failed := &ssh.ErrAuthFailed{User: "jumper", Host: "bastion", Err: nil}
+	failed := &ssh.ErrAuthFailed{User: "jumper", Host: "bastion", Jump: 1}
 
 	// A host-key refusal carries its own evidence, and a refusal that is not
 	// about authentication must not gain a payload it does not describe.
 	hostKey := &proto.Refusal{Code: string(proto.ProbeHostKeyUnknown), Message: "unknown key"}
-	nameRefusedStep(hostKey, failed, proto.SSHDestination{Host: "web.example"})
+	nameRefusedStep(hostKey, failed)
 	if len(hostKey.Details) != 0 {
 		t.Fatalf("a host-key refusal gained authentication details: %s", hostKey.Details)
 	}
@@ -68,7 +69,7 @@ func TestOnlyARejectedLeaseGainsAStep(t *testing.T) {
 	// A rejection no endpoint named — an unclassifiable failure classified as
 	// one — stays a rejection with the helper's sentence and no step.
 	unnamed := &proto.Refusal{Code: string(proto.ProbeRejected), Message: "no"}
-	nameRefusedStep(unnamed, &ssh.ErrAuthFailed{}, proto.SSHDestination{Host: "web.example"})
+	nameRefusedStep(unnamed, &ssh.ErrAuthFailed{})
 	if len(unnamed.Details) != 0 {
 		t.Fatalf("a rejection that named no endpoint gained one: %s", unnamed.Details)
 	}

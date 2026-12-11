@@ -12,6 +12,17 @@ import (
 type ErrAuthFailed struct {
 	User string
 	Host string
+	// Jump is the position, in the route's DIAL order, of the step whose
+	// handshake failed: 1 is the hop connected first from this machine, and 0
+	// is the destination (or a route nobody numbered).
+	//
+	// It is here because the sentence a person reads must name the machine a
+	// server refused, and the refused address cannot answer that: two steps of
+	// one route can share a host and an account and differ only in port, so a
+	// reader matching addresses attributes the refusal to whichever it finds
+	// first (ALX-3630 review). The dial knows the position it is dialing, so it
+	// reports it.
+	Jump int
 	Err  error
 }
 

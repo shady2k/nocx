@@ -387,7 +387,7 @@ func (s *Service) acquirePooled(ctx context.Context, conn *host.Host, d proto.SS
 		classified := classifyChannelError(err)
 		var refusal *proto.Refusal
 		if errors.As(classified, &refusal) {
-			nameRefusedStep(refusal, err, d)
+			nameRefusedStep(refusal, err)
 		}
 		return nil, classified
 	}

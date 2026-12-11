@@ -745,10 +745,18 @@ func hopEndpointOf(h proto.SSHHop) dialEndpoint {
 // method, and the host-key callback that asks the coordinator about THIS hop's
 // key.
 //
-// The order is the wire's, which is the coordinator's: Jumps[0] is dialed from
-// this machine and each next hop through the one before it. Nothing is
-// re-ordered or re-derived here — a helper that sorted or de-duplicated a route
-// would be deciding which machines a connection passes through.
+// The order is the wire's, which is the coordinator's: Jumps[0] is the hop
+// adjacent to the destination and the LAST one is dialed first from this
+// machine (ssh.PooledSpec.Route). Nothing is re-ordered or re-derived here — a
+// helper that sorted or de-duplicated a route would be deciding which machines
+// a connection passes through.
+//
+// THE ONE THING STAMPED IS THE DIAL POSITION (ALX-3630 review): the dial
+// connects Jumps[0] first (dialRouteOnce and acquireHop recurse into the prefix
+// before dialing the endpoint they were asked for), so Jumps[0] is step 1. A
+// refusal reports the position it dialed, which is the number a person reads,
+// instead of a reader trying to recover a step from an address two steps can
+// share.
 func (s *Service) routeOf(ctx context.Context, conn *host.Host, d proto.SSHDestination, acceptOnTrust, askPerson bool) ([]ssh.PooledHop, error) {
 	if len(d.Jumps) == 0 {
 		return nil, nil
@@ -765,6 +773,7 @@ func (s *Service) routeOf(ctx context.Context, conn *host.Host, d proto.SSHDesti
 			Host: hop.Host, Port: hop.Port, User: hop.User,
 			Identity: ssh.WireConnectionIdentity(hop.Identity),
 			Config:   cfg,
+			Jump:     i + 1,
 		})
 	}
 	return route, nil

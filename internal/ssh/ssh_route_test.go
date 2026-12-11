@@ -8,10 +8,14 @@ package ssh
 // tests pin the walk that answer is read from, in both shapes a jump route
 // arrives in, and they are the reason the open path cannot ask that question
 // of the destination alone.
+//
+// AND THE NUMBER A PERSON READS IS THE DIAL'S (second review round): the route
+// is built from the destination outward while the dial connects its far end
+// first, so a hop's position has to be the dial's, not the slice's.
 
 import "testing"
 
-func TestTheRouteCarriesEveryHopAndTheDestinationIsNotOne(t *testing.T) {
+func TestTheRouteCarriesEveryHopAndNumbersItInDialOrder(t *testing.T) {
 	cfg := &ConnectConfig{
 		User:     "dev",
 		JumpHost: "bastion-one",
@@ -34,19 +38,29 @@ func TestTheRouteCarriesEveryHopAndTheDestinationIsNotOne(t *testing.T) {
 	if len(steps) != 2 {
 		t.Fatalf("the route has %d hop(s), want 2 — the walk is the chain resolveRoute dials", len(steps))
 	}
+	// THE WALK READS THE CHAIN FROM THE DESTINATION OUTWARD AND THAT IS THE DIAL
+	// ORDER — measured, not assumed: dialRouteOnce and acquireHop recurse into
+	// the prefix before dialing the endpoint they were asked for, so the
+	// destination's own JumpHost is the handshake this machine makes first (a
+	// two-bastion fixture confirmed it: the index-0 hop refused first and its key
+	// was checked before any other).
 	if steps[0].Host != "bastion-one" || steps[0].Jump != 1 || steps[0].User != "jumper" || steps[0].Port != 2201 {
-		t.Errorf("first hop = %+v, want bastion-one as jumper:2201 (position 1)", steps[0])
+		t.Errorf("first walked hop = %+v, want bastion-one as jumper:2201 at DIAL position 1 (the destination's own jump, connected first)", steps[0])
 	}
 	if steps[1].Host != "bastion-two" || steps[1].Jump != 2 || steps[1].User != "inner" {
-		t.Errorf("second hop = %+v, want bastion-two as inner (position 2)", steps[1])
+		t.Errorf("second walked hop = %+v, want bastion-two as inner at DIAL position 2 (reached through the first)", steps[1])
 	}
 	if !steps[0].Credential.UsesVaultSecret() {
 		t.Errorf("the first hop's stored password did not reach its RouteStep: %+v", steps[0].Credential)
 	}
 
-	step, ok := cfg.JumpStep(2)
+	step, ok := cfg.JumpStep(1)
+	if !ok || step.Host != "bastion-one" {
+		t.Fatalf("JumpStep(1) = %+v, %v; want the hop connected first (bastion-one)", step, ok)
+	}
+	step, ok = cfg.JumpStep(2)
 	if !ok || step.Host != "bastion-two" {
-		t.Fatalf("JumpStep(2) = %+v, %v; want the second hop", step, ok)
+		t.Fatalf("JumpStep(2) = %+v, %v; want the hop reached through it (bastion-two)", step, ok)
 	}
 	if _, ok := cfg.JumpStep(3); ok {
 		t.Fatal("JumpStep named a hop the route does not have")

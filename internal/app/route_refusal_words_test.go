@@ -31,11 +31,13 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/shady2k/nocx/internal/credential"
+	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
 )
 
@@ -60,6 +62,27 @@ func storedRoute(t *testing.T, bastion *pwSSHServer, destination *ssh.ConnectCon
 		SecretID:           bastionSecret,
 		AuthorizedEndpoint: bastion.addr,
 	}
+}
+
+// acceptRouteHostKeys accepts the host keys a route reports as unknown, one
+// retry each, exactly as the accept act does: a hop reached through another is
+// stored under its own route identity, and a two-hop chain has one per hop.
+// It returns when an attempt ends at something other than an unknown key, which
+// is the state the test's own open starts from.
+func acceptRouteHostKeys(t *testing.T, seam openSeam, stand *filesStand, cfg session.Config, claim string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	for i := 0; i < 6; i++ {
+		_, _, err := seam.hosted.OpenHosted(ctx, cfg, fmt.Sprintf("%s-%d", claim, i))
+		var unknown *ssh.ErrUnknownHostKey
+		if errors.As(err, &unknown) {
+			appendHostKey(t, stand.khPath, unknown.KnownHostsAddr, mustParseKey(t, unknown.Key))
+			continue
+		}
+		return
+	}
+	t.Fatal("accepting a route's host keys: still unknown after six attempts")
 }
 
 func TestARefusedBastionPasswordNamesTheHopNotTheDestination(t *testing.T) {
@@ -219,4 +242,219 @@ func TestABastionThatEndsByAskingStillOpensThePane(t *testing.T) {
 	if got := bastion.connCount(); got == 0 {
 		t.Fatal("the bastion was never dialed")
 	}
+}
+
+// twoHopRoute puts destination behind `first` behind `second`, in the shape the
+// connection resolver writes: the destination's flat fields name the hop
+// adjacent to it (dialed first), and that hop's own fields name the one reached
+// through it. The dial connects `first` before `second` — dialRouteOnce and
+// acquireHop recurse into the prefix before dialing the endpoint they were
+// asked for — so `first` is the hop that answers first.
+func twoHopRoute(t *testing.T, second, first *pwSSHServer, destination *ssh.ConnectConfig, secrets credential.Resolver, firstSecret, secondSecret credential.SecretID) {
+	t.Helper()
+	destination.JumpHost = "127.0.0.1"
+	destination.JumpUser = "inner"
+	destination.JumpAuthMode = "password"
+	destination.JumpAuthorizedEndpoint = first.addr
+	destination.JumpConfig = &ssh.ConnectConfig{
+		User: "inner", Port: first.port(t), AuthMode: "password",
+		ConnectionName: "The first bastion",
+		Secrets:        secrets, SecretID: firstSecret,
+		JumpHost: "127.0.0.1", JumpUser: "outer", JumpAuthMode: "password",
+		JumpAuthorizedEndpoint: second.addr,
+		JumpConfig: &ssh.ConnectConfig{
+			User: "outer", Port: second.port(t), AuthMode: "password",
+			ConnectionName:     "The second bastion",
+			Secrets:            secrets,
+			SecretID:           secondSecret,
+			AuthorizedEndpoint: second.addr,
+		},
+	}
+}
+
+// WHICH STEP IS "FIRST" IS THE DIAL'S ANSWER, AND IT WAS MEASURED (second
+// review round).
+//
+// The review read `acquireHop`'s `route[len(route)-1]` as "the last element is
+// connected first". It is not: both dial loops recurse into `route[:len-1]`
+// before dialing the endpoint they were asked for, so the destination's own
+// JumpHost — route index 0 — is the handshake this machine makes first, and the
+// far end is reached through it. This test holds the code to the order it
+// actually dials: the FIRST hop is the one that answers first, and a person
+// reads "the first jump host" for it.
+func TestTheHopThatConnectsFirstIsTheFirstJumpHost(t *testing.T) {
+	first := startPasswordSSHServer(t)
+	second := startPasswordSSHServer(t)
+	target := startPasswordSSHServer(t)
+	secrets := &fakeSecrets{material: map[credential.SecretID][]byte{
+		filesFixtureSecret: []byte(openPasswordFixturePassword),
+		// The FIRST hop (the destination's own JumpHost) is the one that
+		// refuses; the hop behind it would have been fine.
+		"sec:first:wrong": []byte("not-the-first-hops-password"),
+		"sec:second:ok":   []byte(openPasswordFixturePassword),
+	}}
+	stand := startFilesStand(t, target, secrets, first, second)
+	seam := openSeamOver(t, stand)
+
+	cfg := paneConfig(target, secrets, "pane-first-refused")
+	twoHopRoute(t, second, first, cfg.Remote, secrets, "sec:first:wrong", "sec:second:ok")
+	acceptRouteHostKeys(t, seam, stand, cfg, "claim-first-refused")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	_, selected, err := seam.hosted.OpenHosted(ctx, cfg, "claim-first-refused-open")
+	if !selected {
+		t.Fatal("the open path declined a remote destination: this machine's helper owns every ssh pane")
+	}
+	if err == nil {
+		t.Fatal("a pane opened through a bastion that refused its password")
+	}
+	if !definitiveAuthRejection(err) {
+		t.Fatalf("the open failed with %v, and nothing in it says the server refused a credential", err)
+	}
+	want := []string{
+		"sign-in for inner@",
+		", the first jump host of this route",
+		"the password stored in the Vault was not accepted",
+	}
+	for _, part := range want {
+		if !strings.Contains(err.Error(), part) {
+			t.Fatalf("the refusal does not say %q: %v", part, err)
+		}
+	}
+	if wrong := "sign-in for outer@"; strings.Contains(err.Error(), wrong) {
+		t.Fatalf("the refusal names the hop behind the one that refused: %v", err)
+	}
+	// THE HOP BEHIND IT WAS NEVER TOUCHED, which is what makes "the first jump
+	// host" a statement about the dial rather than about the sentence: the
+	// refusal happened one step before the second hop was reached at all.
+	if got := second.acceptCount(); got != 0 {
+		t.Fatalf("the hop behind the first answered %d handshake(s), want none: the first refused before it was reached", got)
+	}
+	t.Logf("MEASURED the two-bastion refusal a person reads: %v", err)
+}
+
+// A SECOND HOP THAT LOOKS LIKE THE FIRST IS STILL THE SECOND (second review
+// round, and the defect worth a regression test).
+//
+// The first round recovered the refused step by matching the refused address
+// against the route, and the port never took part: two hops on one host and one
+// account were indistinguishable, so the SECOND hop's refusal was reported as
+// "the first jump host". Here the two hops differ ONLY in port, and the hop
+// dialed second refuses.
+func TestASecondHopSharingTheFirstsAddressAndAccountIsStillTheSecond(t *testing.T) {
+	first := startPasswordSSHServer(t)
+	second := startPasswordSSHServer(t)
+	target := startPasswordSSHServer(t)
+	secrets := &fakeSecrets{material: map[credential.SecretID][]byte{
+		filesFixtureSecret: []byte(openPasswordFixturePassword),
+		// Same account on both hops; the FIRST takes its password, the SECOND
+		// does not. Only the port and the step tell them apart.
+		"sec:first:ok":     []byte(openPasswordFixturePassword),
+		"sec:second:wrong": []byte("not-the-second-hops-password"),
+	}}
+	stand := startFilesStand(t, target, secrets, first, second)
+	seam := openSeamOver(t, stand)
+
+	cfg := paneConfig(target, secrets, "pane-second-refused")
+	twoHopRoute(t, second, first, cfg.Remote, secrets, "sec:first:ok", "sec:second:wrong")
+	// ONE ACCOUNT FOR BOTH HOPS, which is the collision the address match could
+	// not resolve.
+	cfg.Remote.JumpUser = "jumper"
+	cfg.Remote.JumpConfig.User = "jumper"
+	cfg.Remote.JumpConfig.JumpConfig.User = "jumper"
+	acceptRouteHostKeys(t, seam, stand, cfg, "claim-second-refused")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	_, _, err := seam.hosted.OpenHosted(ctx, cfg, "claim-second-refused-open")
+	if err == nil {
+		t.Fatal("a pane opened through a hop that refused its password")
+	}
+	if !definitiveAuthRejection(err) {
+		t.Fatalf("the open failed with %v, and nothing in it says the server refused a credential", err)
+	}
+	if !strings.Contains(err.Error(), ", the second jump host of this route") {
+		t.Fatalf("the refusal does not name the second hop: the step came from an address match rather than from the dial: %v", err)
+	}
+	if strings.Contains(err.Error(), "the first jump host") {
+		t.Fatalf("the refusal blames the first hop although the second refused: %v", err)
+	}
+	// The first hop authenticated once and was never asked to authenticate a
+	// second time (the pool carries its connection); the second never
+	// authenticated at all, because its answer was no.
+	if got := first.connCount(); got != 1 {
+		t.Fatalf("the first hop authenticated %d connection(s), want 1", got)
+	}
+	if got := second.connCount(); got != 0 {
+		t.Fatalf("the second hop authenticated %d connection(s), want none: it refused the credential", got)
+	}
+}
+
+// THE STEP IS THE ONE THAT REFUSED, NOT THE ONE WHOSE ADDRESS LOOKS LIKE IT
+// (second review round).
+//
+// The first round recovered the step by matching the refused address against
+// the route, dropping the port — so a destination and a bastion on one host and
+// one account were indistinguishable, and the destination's refusal was reported
+// as "the first jump host" with the bastion's name implied. Here the two steps
+// differ ONLY in port, and the destination is what refuses.
+func TestADestinationSharingTheHopsAddressIsStillTheDestination(t *testing.T) {
+	bastion := startPasswordSSHServer(t)
+	target := startPasswordSSHServer(t)
+	secrets := &fakeSecrets{material: map[credential.SecretID][]byte{
+		// The bastion takes its password; the destination does not take its own.
+		"sec:bastion:ok":   []byte(openPasswordFixturePassword),
+		filesFixtureSecret: []byte("not-the-destinations-password"),
+	}}
+	stand := startFilesStand(t, target, secrets, bastion)
+	seam := openSeamOver(t, stand)
+
+	cfg := paneConfig(target, secrets, "pane-same-address")
+	// SAME HOST (both are loopback in this stand), SAME ACCOUNT, different port:
+	// only the port tells these two steps apart, and no port travelled in the
+	// refusal's identity.
+	cfg.Remote.User = filesFixtureUser
+	cfg.Remote.JumpHost = "127.0.0.1"
+	cfg.Remote.JumpUser = filesFixtureUser
+	cfg.Remote.JumpAuthMode = "password"
+	cfg.Remote.JumpAuthorizedEndpoint = bastion.addr
+	cfg.Remote.JumpConfig = &ssh.ConnectConfig{
+		User:               filesFixtureUser,
+		Port:               bastion.port(t),
+		AuthMode:           "password",
+		ConnectionName:     "The bastion",
+		Secrets:            secrets,
+		SecretID:           "sec:bastion:ok",
+		AuthorizedEndpoint: bastion.addr,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	// A routed destination's key is its own storage identity: accept it once,
+	// as the accept act does.
+	_, _, err := seam.hosted.OpenHosted(ctx, cfg, "claim-same-address-first-contact")
+	var unknown *ssh.ErrUnknownHostKey
+	if !errors.As(err, &unknown) {
+		t.Fatalf("the first open of a routed destination = %v, want *ssh.ErrUnknownHostKey", err)
+	}
+	appendHostKey(t, stand.khPath, unknown.KnownHostsAddr, mustParseKey(t, unknown.Key))
+
+	_, _, err = seam.hosted.OpenHosted(ctx, cfg, "claim-same-address")
+	if err == nil {
+		t.Fatal("a pane opened with a destination password the far host refused")
+	}
+	if !definitiveAuthRejection(err) {
+		t.Fatalf("the open failed with %v, and nothing in it says the server refused a credential", err)
+	}
+	if !strings.Contains(err.Error(), "sign-in for "+filesFixtureUser+"@") {
+		t.Fatalf("the refusal does not name the destination's account: %v", err)
+	}
+	if strings.Contains(err.Error(), "jump host of this route") {
+		t.Fatalf("the refusal blames a hop although the destination refused: the step came from an address match rather than from the dial: %v", err)
+	}
+	t.Logf("MEASURED the same-address refusal a person reads: %v", err)
 }

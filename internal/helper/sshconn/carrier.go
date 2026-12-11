@@ -387,6 +387,11 @@ func (c *Carrier) acquireHop(ctx context.Context, hop ssh.PooledHop, prefix []ss
 		Identity: hop.Identity,
 		Config:   hop.Config,
 		Route:    prefix,
+		// The hop's own dial position survives into its supervised spec: the
+		// handshake that fails here must report the SAME step number the
+		// route was numbered with, or the sentence it feeds names a different
+		// machine than the one that refused (ALX-3630 review).
+		Jump: hop.Jump,
 	}
 	lease, err := c.conns.Acquire(ctx, PlanFor(spec))
 	if err != nil {

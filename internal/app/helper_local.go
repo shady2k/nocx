@@ -1296,7 +1296,7 @@ func refusedRouteStep(cfg *ssh.ConnectConfig, err error) (ssh.RouteStep, bool) {
 	case errors.As(err, &rejected):
 		user, host, jump = rejected.User, rejected.Host, rejected.Jump
 	case errors.As(err, &failed):
-		user, host = failed.User, failed.Host
+		user, host, jump = failed.User, failed.Host, failed.Jump
 	}
 	if host == "" {
 		return ssh.RouteStep{}, false

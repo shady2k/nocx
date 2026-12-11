@@ -59,12 +59,29 @@ type PooledSpec struct {
 	// before it, and this spec's own destination through the last. Empty for a
 	// direct connection.
 	//
+	// Its index is also a hop's dial position (PooledHop.Jump = index+1), but
+	// only the dial gets to state it: a refusal names the step the failed
+	// handshake was dialing, never a reader's guess at the index (ALX-3630
+	// review).
+	//
 	// Each hop carries its own resolved address, its own identity and its own
 	// client configuration, because a route is a chain of independent
 	// handshakes: the hop's credential and the hop's host key are the
 	// coordinator's answers, one hop at a time, exactly as they are for the
 	// destination.
 	Route []PooledHop
+	// Jump is the position of THIS spec's own endpoint in the route's DIAL
+	// order: 1 is the endpoint connected first from this machine, and 0 is
+	// the destination (or an endpoint whose route nobody numbered).
+	//
+	// It exists because the position a person reads ("the first jump host of
+	// this route") and the position a refusal is about must be the SAME
+	// number, and only the DIAL knows which endpoint refused — reconstructing
+	// it from the refused address is wrong the moment two steps share a host
+	// and account (ALX-3630 review). So the number travels with the endpoint
+	// being dialed, set once where the route is built (sshsvc's routeOf),
+	// and a hop's own supervised dial carries it in the spec built for it.
+	Jump int
 	// ProbeInterval is how often the connection should be asked to answer, or
 	// zero for the connection manager's default (15 s). It is a request for
 	// the one prober's cadence, not an arming: a zero never means "do not
@@ -117,6 +134,11 @@ type PooledHop struct {
 	User     string
 	Identity string
 	Config   *gossh.ClientConfig
+	// Jump is this hop's position in the route's DIAL order (1 = connected
+	// first from this machine), as PooledSpec.Jump defines it. It travels
+	// with the hop so that the handshake that fails can say which step it
+	// was, rather than a reader guessing from the address afterwards.
+	Jump int
 }
 
 // routeHop is one endpoint this package is about to dial: a PooledHop and the
@@ -128,6 +150,10 @@ type routeHop struct {
 	user     string
 	identity string
 	config   *gossh.ClientConfig
+	// jump is the endpoint's position in the route's dial order, or 0 for
+	// the destination. It is carried into ErrAuthFailed so a refusal names
+	// the step the handshake happened on.
+	jump int
 	// wrap is set on the DESTINATION only: a hop's version exchange is not a
 	// stage a person is shown, and reporting one would move the stage path
 	// backwards.
@@ -135,7 +161,7 @@ type routeHop struct {
 }
 
 func (h PooledHop) routeHop() routeHop {
-	return routeHop{host: h.Host, port: h.Port, user: h.User, identity: h.Identity, config: h.Config}
+	return routeHop{host: h.Host, port: h.Port, user: h.User, identity: h.Identity, config: h.Config, jump: h.Jump}
 }
 
 // addr is the dial address of one endpoint.
@@ -404,7 +430,7 @@ func (rc *RealClient) AcquirePooled(ctx context.Context, spec PooledSpec) (*Pool
 		}
 		conn, err := rc.dialRoute(ctx, spec.Route, routeHop{
 			host: spec.Host, port: spec.Port, user: spec.User, identity: spec.Identity, config: &cfg,
-			wrap: spec.WrapConn,
+			jump: spec.Jump, wrap: spec.WrapConn,
 		}, spec.HopAcquire)
 		if err != nil {
 			if len(spec.Route) == 0 {
@@ -452,7 +478,7 @@ func (rc *RealClient) DialAuth(ctx context.Context, spec PooledSpec) (*PooledCon
 	}
 	client, release, err := rc.dialRouteOnce(ctx, spec.Route, routeHop{
 		host: spec.Host, port: spec.Port, user: spec.User, identity: spec.Identity, config: &cfg,
-		wrap: spec.WrapConn,
+		jump: spec.Jump, wrap: spec.WrapConn,
 	})
 	if err != nil {
 		return nil, err
@@ -594,6 +620,13 @@ func (rc *RealClient) dialEndpoint(ctx context.Context, upstream *gossh.Client, 
 	d := &dialer{client: rc}
 	if upstream == nil {
 		client, err := d.dialDirect(ctx, ep.addr(), ep.config, ep.host, ep.user, ep.wrap, ended)
+		// THE STEP THE HANDSHAKE WAS ON travels with the refusal (ALX-3630
+		// review): the direct dial builds the typed error without a route, and
+		// this is the one place that knows which endpoint it just dialed.
+		var failed *ErrAuthFailed
+		if errors.As(err, &failed) {
+			failed.Jump = ep.jump
+		}
 		return client, ended, err
 	}
 	conn, err := upstream.DialContext(ctx, "tcp", ep.addr())
@@ -623,7 +656,7 @@ func (rc *RealClient) dialEndpoint(ctx context.Context, upstream *gossh.Client, 
 		// the handshake happens on.
 		if isAuthError(err) {
 			return nil, nil, fmt.Errorf("ssh client conn through a hop: %w",
-				&ErrAuthFailed{User: ep.user, Host: ep.host, Err: err})
+				&ErrAuthFailed{User: ep.user, Host: ep.host, Jump: ep.jump, Err: err})
 		}
 		return nil, nil, fmt.Errorf("ssh client conn through a hop: %w", err)
 	}

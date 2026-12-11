@@ -15,8 +15,17 @@
 # for "how CI gets zsh" is what stops the next split from re-splitting it.
 set -euo pipefail
 
-sudo apt-get update -qq
-sudo apt-get install -y -qq zsh
+# The Ubuntu 24.04 runner also carries repositories for tools such as Azure CLI.
+# Their outages must not block shell tests, and other CI steps still need their indexes.
+ubuntu_archive=(
+  -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+  -o Dir::Etc::sourceparts=-
+)
+if ! sudo apt-get "${ubuntu_archive[@]}" update -qq --no-list-cleanup ||
+   ! sudo apt-get "${ubuntu_archive[@]}" install -y -qq zsh; then
+  echo "install-zsh-ci: failed to install zsh from the Ubuntu archive" >&2
+  exit 1
+fi
 
 # ubuntu's zsh ships completion directories that are group-writable, so compinit
 # refuses them and asks "Ignore insecure directories and continue [y] or abort

@@ -19,7 +19,16 @@ var errGenerationHeld = errors.New("helper generation is held")
 // pathname and inode survive retirement, so a daemon racing the rename
 // cannot acquire a new lock just because the old directory has moved.
 func generationHold(directory, generationDir string, kind int) (*os.File, error) {
-	machine, err := contentkey.SystemMachineID()
+	// THE NAME MAY BE MINTED, and on a container it always is. What this
+	// directory is scoped to is "one machine as this home sees it", and the
+	// host's own identifier is only one way to answer that: a container
+	// reports none at all (the AppImage gate's Arch image has no
+	// /etc/machine-id), and a helper that refused to serve there took every
+	// nightly candidate down with it (nocx-8y0f5). Asking for the host's id
+	// directly was the whole defect — the same refusal the content key had
+	// already been taught to answer by minting one, so that answer is reused
+	// rather than made a second time.
+	machine, err := contentkey.MachineIDOrMinted(directory)
 	if err != nil {
 		return nil, err
 	}

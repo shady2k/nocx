@@ -114,6 +114,15 @@ cleanup() {
     mkdir -p "/evidence/$MUTATION"
     find "$WORK" -maxdepth 1 -type f \( -name '*.log' -o -name '*.png' -o -name '*.trace' -o -name 'fixture.json' \) \
       -exec cp '{}' "/evidence/$MUTATION/" \;
+    # The local helper's own log. It is the only place a helper that refused to
+    # start says WHY — the daemon is spawned with no inherited streams
+    # (endpoint.startHelper), so the app can report nothing but an exit status,
+    # and this file sat one directory below the sweep above (nocx-8y0f5:
+    # "exited before it served: exit status 1" with no cause anywhere in the
+    # evidence bundle).
+    if [ -f "$HOME/.nocx/helper.log" ]; then
+      cp "$HOME/.nocx/helper.log" "/evidence/$MUTATION/helper.log"
+    fi
   fi
 }
 trap cleanup EXIT

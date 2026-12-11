@@ -225,7 +225,7 @@ func deriveKeyWithSalt(cfg Config, salt []byte) ([]byte, error) {
 		// The salt's own directory is the config directory, which is also
 		// where a minted id belongs when the host exposes none of its own.
 		configDir := filepath.Dir(cfg.SaltPath)
-		machineID = func() (string, error) { return machineIDOrMinted(configDir) }
+		machineID = func() (string, error) { return MachineIDOrMinted(configDir) }
 	}
 	userID := cfg.UserID
 	if userID == nil {

@@ -14,8 +14,8 @@ import (
 // the fallback below can recognise the case without matching on strings.
 var errNoMachineID = errors.New("this host exposes no machine identifier")
 
-// machineIDOrMinted returns the host's own identifier, or — when the host
-// has none — one we mint once and keep beside the salt.
+// MachineIDOrMinted returns the host's own identifier, or — when the host
+// has none — one we mint once and keep in dir.
 //
 // Not every machine has an identity to borrow. A container usually has no
 // /etc/machine-id at all, and our own `go test -race` runs in one, which is
@@ -24,6 +24,16 @@ var errNoMachineID = errors.New("this host exposes no machine identifier")
 // That is not a test-environment quirk to worker away — containers, minimal
 // images and several BSDs are machines a user runs a terminal on, and
 // failing closed would silently cost them the feature.
+//
+// IT IS THE ANSWER FOR ANY CALLER THAT NEEDS A MACHINE-SCOPED NAME, not only
+// for the key: the helper's generation hold names its lock directory this way
+// too (cmd/nocx-helper/generation_hold.go), because a helper that refuses to
+// start where a container cannot name itself is the same failure — measured
+// 2026-12-11 (nocx-8y0f5): the AppImage gate's Arch image has no
+// /etc/machine-id, and the helper the app installed there exited 1 before it
+// served, so every nightly candidate from that commit on had no terminal.
+// SystemMachineID is the strict read for a caller that must KNOW the machine
+// is the one the operating system reports, and it keeps failing there.
 //
 // What is lost when we mint it ourselves is worth naming precisely, because
 // it is less than it appears. The salt already carries the guarantee that
@@ -34,7 +44,7 @@ var errNoMachineID = errors.New("this host exposes no machine identifier")
 // in the same directory as the salt. Migration is backup-and-restore's job
 // anyway (nocx-u0rv), so this trades away the weaker half of the design to
 // keep the feature working, rather than the reverse.
-func machineIDOrMinted(configDir string) (string, error) {
+func MachineIDOrMinted(dir string) (string, error) {
 	id, err := readMachineID()
 	if err == nil {
 		return id, nil
@@ -42,7 +52,7 @@ func machineIDOrMinted(configDir string) (string, error) {
 	if !errors.Is(err, errNoMachineID) {
 		return "", err
 	}
-	return loadOrMintMachineID(filepath.Join(configDir, "machine.id"))
+	return loadOrMintMachineID(filepath.Join(dir, "machine.id"))
 }
 
 // loadOrMintMachineID reads the id we minted on a previous start, or mints

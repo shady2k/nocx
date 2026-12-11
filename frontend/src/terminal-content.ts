@@ -1241,6 +1241,7 @@ function discardReversedWheelSteps(
     if (
       tail.session !== session ||
       tail.intent.kind !== 'mouse' ||
+      tail.intent.orderedWheel ||
       tail.intent.payload !== superseded
     )
       break

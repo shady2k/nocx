@@ -842,24 +842,23 @@ function layoutSegments(
   segments: Segment[],
   elements: Map<string, HTMLElement>,
 ): void {
-  const desired: HTMLElement[] = segments.map((segment) => {
-    const element = elements.get(segment.key)
-    if (element !== undefined) return element
-    throw new Error(`no element for segment ${segment.key}`)
-  })
+  // Remove stale children first: a replaced spacer must not become the
+  // insertion point for every retained row that follows it.
+  const keep = new Set<Node>(elements.values())
+  for (let child = output.firstChild; child !== null;) {
+    const next = child.nextSibling
+    if (!keep.has(child)) output.removeChild(child)
+    child = next
+  }
   let cursor = output.firstChild
-  const keep = new Set<Node>(desired)
-  for (const element of desired) {
+  for (const segment of segments) {
+    const element = elements.get(segment.key)
+    if (element === undefined) throw new Error(`no element for segment ${segment.key}`)
     if (element === cursor) {
       cursor = cursor.nextSibling
       continue
     }
     output.insertBefore(element, cursor)
-  }
-  while (cursor !== null) {
-    const next = cursor.nextSibling
-    if (!keep.has(cursor)) output.removeChild(cursor)
-    cursor = next
   }
 }
 

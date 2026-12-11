@@ -379,7 +379,17 @@ func (s *Service) acquirePooled(ctx context.Context, conn *host.Host, d proto.SS
 		ProbeInterval:   probeInterval,
 	})
 	if err != nil {
-		return nil, classifyChannelError(err)
+		// THE STEP IS NAMED WHERE THE ERROR IS STILL TYPED. Classification
+		// returns a refusal that carries no cause — it is a state, not a
+		// wrapper (proto.Refusal.Unwrap) — so the endpoint the handshake
+		// failed for has to be read off the dial's own error HERE, before it
+		// becomes that state (ALX-3630 review).
+		classified := classifyChannelError(err)
+		var refusal *proto.Refusal
+		if errors.As(classified, &refusal) {
+			nameRefusedStep(refusal, err)
+		}
+		return nil, classified
 	}
 	pooled, ok := sshconn.Pooled(lease.Link())
 	if !ok {

@@ -235,18 +235,87 @@ func TestSavedVaultProfileNamesTheDirectiveBehindSystemSSH(t *testing.T) {
 	}
 }
 
-// TestSavedVaultProfileOpenedOnPlainNamesTheAction is the same sentence for the
-// person's own choice: Open Plain cannot carry a Vault secret either, and the
-// error says which action asked for it rather than naming a directive nobody
-// set.
-func TestSavedVaultProfileOpenedOnPlainNamesTheAction(t *testing.T) {
-	f := newVaultAuthFixture(t, profile.StoredSSHProfileOptions{PasswordSecret: "vault-password"}, "")
-	_, err := f.resolver.ResolveConnection(t.Context(), Request{ProfileID: f.profile, OpenPlain: true})
-	if err == nil {
-		t.Fatal("Open Plain on a Vault connection resolved without a refusal")
+// TestSavedVaultProfileOpenedOnPlainLaunchesTheSystemsSSH is the person's own
+// choice, and the escape hatch's whole claim: Open with plain ssh asks for the
+// system's ssh ITSELF, so it is the one open that never refuses over a Vault
+// secret. OpenSSH signs with its own keys, its agent, or asks in the terminal,
+// and the secret stays unread — which is what makes the action able to reach a
+// host our own transport could not (ALX-3630).
+func TestSavedVaultProfileOpenedOnPlainLaunchesTheSystemsSSH(t *testing.T) {
+	own := filepath.Join(t.TempDir(), "own_ed25519")
+	for _, tc := range []struct {
+		name     string
+		opts     profile.StoredSSHProfileOptions
+		identity string
+	}{
+		{
+			name: "a stored password",
+			opts: profile.StoredSSHProfileOptions{PasswordSecret: "vault-password"},
+		},
+		{
+			name: "a stored key",
+			opts: profile.StoredSSHProfileOptions{KeySecret: "vault-key"},
+		},
+		{
+			// The passphrase stays in the Vault and the FILE is the profile's:
+			// the system's ssh is handed the file and asks in the terminal, which
+			// is still a sign-in a person can complete.
+			name:     "a key file whose passphrase is stored",
+			opts:     profile.StoredSSHProfileOptions{KeyPath: str(own), KeyPassphraseSecret: "vault-passphrase"},
+			identity: own,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVaultAuthFixture(t, tc.opts, "")
+			answer, err := f.resolver.ResolveConnection(t.Context(), Request{ProfileID: f.profile, OpenPlain: true})
+			if err != nil {
+				t.Fatalf("Open with plain ssh was refused over a Vault secret: %v", err)
+			}
+			if answer.Carrier != CarrierPlain || answer.Reason != PlainReasonUserRequested {
+				t.Fatalf("carrier = %q reason = %q, want the system's ssh by the person's request", answer.Carrier, answer.Reason)
+			}
+			if answer.Config != nil {
+				t.Fatalf("config = %+v, want no dial config on a plain launch", answer.Config)
+			}
+			if answer.Plain == nil || answer.Plain.Alias != "fixture" {
+				t.Fatalf("plain launch = %+v, want the opened destination", answer.Plain)
+			}
+			if answer.Plain.IdentityFile != tc.identity {
+				t.Fatalf("identity file = %q, want %q", answer.Plain.IdentityFile, tc.identity)
+			}
+		})
 	}
-	if !strings.Contains(err.Error(), "Open Plain") {
-		t.Fatalf("error does not name the action that asked for system ssh: %v", err)
+}
+
+// TestOpenPlainCarriesTheRouteButNoHopCredential is the same action over a
+// saved jump whose own credential lives in the Vault: `-J` carries a
+// destination and nothing else, and the system's ssh answers for the hop from
+// its own configuration exactly as it does for the destination. Refusing here
+// would take the escape hatch away from every profile that has a bastion.
+func TestOpenPlainCarriesTheRouteButNoHopCredential(t *testing.T) {
+	f := newVaultAuthFixture(t, profile.StoredSSHProfileOptions{PasswordSecret: "vault-password"}, "")
+	hop := savedProfile(t, f.store, profile.SSHProfile{
+		Base: profile.Base{ID: "hop", Name: "Bastion"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "bastion", User: str("pilot"), Port: port(2222), PasswordSecret: "hop-password",
+		},
+	})
+	savedProfile(t, f.store, profile.SSHProfile{
+		Base: profile.Base{ID: "saved", Name: "Saved"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "fixture", PasswordSecret: "vault-password", JumpHost: &hop,
+		},
+	})
+
+	answer, err := f.resolver.ResolveConnection(t.Context(), Request{ProfileID: "saved", OpenPlain: true})
+	if err != nil {
+		t.Fatalf("Open with plain ssh was refused over the hop's Vault secret: %v", err)
+	}
+	if answer.Plain == nil || len(answer.Plain.Jumps) != 1 {
+		t.Fatalf("plain launch = %+v, want one saved jump", answer.Plain)
+	}
+	if jump := answer.Plain.Jumps[0]; jump.Host != "bastion" || jump.User != "pilot" || jump.Port != 2222 {
+		t.Fatalf("jump = %+v, want the saved hop's destination", jump)
 	}
 }
 
@@ -352,18 +421,23 @@ func pinnedConfigSSH(t *testing.T, f vaultAuthFixture) string {
 // a profile that asks for the AGENT is a connection whose dial opens the agent,
 // so a configuration that refuses or relocates one still decides the carrier.
 // The stored secret such a profile may also carry is the ladder's later rung,
-// not the credential this dial presents.
+// not the credential this dial presents — so the carrier is the system's ssh,
+// which HONOURS that configuration, and not the Vault refusal the secret used
+// to raise over it (ALX-3630).
 func TestAgentMethodStillRefusesAnIdentityAgent(t *testing.T) {
 	f := newVaultAuthFixture(t, profile.StoredSSHProfileOptions{
 		PasswordSecret: "vault-password",
 		Auth:           auth(profile.AuthAgent),
 	}, "")
 	answer, err := f.resolver.ResolveConnection(t.Context(), Request{ProfileID: f.profile})
-	if err == nil {
-		t.Fatalf("answer = %+v, want a refusal naming the directive", answer)
+	if err != nil {
+		t.Fatalf("a connection the system's ssh can open was refused: %v", err)
 	}
-	if !strings.Contains(err.Error(), "IdentityAgent") {
-		t.Fatalf("error does not name the directive that decided it: %v", err)
+	if answer.Carrier != CarrierPlain || answer.Reason != PlainReasonIdentityAgent {
+		t.Fatalf("carrier = %q reason = %q, want the system's ssh because of IdentityAgent", answer.Carrier, answer.Reason)
+	}
+	if answer.Plain == nil || answer.Plain.IdentityFile != "" {
+		t.Fatalf("plain launch = %+v, want no identity substituted", answer.Plain)
 	}
 }
 
@@ -392,6 +466,10 @@ func TestDestinationWithoutAVaultProfileStillRefusesAnIdentityAgent(t *testing.T
 // unlock, so the dial falls to OpenSSH's own key discovery — the one arm that
 // opens the agent `IdentityAgent none` refuses. The exception has to be read
 // from the arm the dial takes, which is what ssh.DialCredential owns.
+//
+// The carrier follows the same arm (ALX-3630): a secret the ladder never
+// reaches is not one the system's ssh has to carry, so a row that stays OFF
+// means the system's ssh opens the host, not a Vault refusal.
 func TestOnlyACredentialTheLadderUsesKeepsTheIdentityAgentRowOff(t *testing.T) {
 	own := filepath.Join(t.TempDir(), "own_ed25519")
 	for _, tc := range []struct {
@@ -450,13 +528,14 @@ func TestOnlyACredentialTheLadderUsesKeepsTheIdentityAgentRowOff(t *testing.T) {
 			}
 			// The ladder reaches key discovery, so the agent this configuration
 			// switched off WOULD be consulted: the destination is the system's
-			// ssh, and the sentence says which directive decided that.
-			if err == nil {
-				t.Fatalf("answer = carrier %q reason %q, want a refusal: the dial would open the agent this configuration forbids",
-					answer.Carrier, answer.Reason)
+			// ssh, which honours that configuration. The Vault reference is not a
+			// refusal reason, because the dial never reaches it.
+			if err != nil {
+				t.Fatalf("a connection the system's ssh can open was refused: %v", err)
 			}
-			if !strings.Contains(err.Error(), "IdentityAgent") {
-				t.Fatalf("error does not name the directive that decided it: %v", err)
+			if answer.Carrier != CarrierPlain || answer.Reason != PlainReasonIdentityAgent {
+				t.Fatalf("carrier = %q reason = %q, want the system's ssh with %q",
+					answer.Carrier, answer.Reason, PlainReasonIdentityAgent)
 			}
 		})
 	}

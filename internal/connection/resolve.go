@@ -1016,6 +1016,10 @@ func (r *Resolver) effective(prof profile.SSHProfile) (profile.EffectiveProfile,
 	return eff, nil
 }
 
+// usesVaultCredential is the profile's BINDINGS: does it hold any secret at all,
+// whichever method it chose. It answers "is a credential store needed", never
+// "what will this dial sign with" — that is dialCredential's own question, and
+// UsesVaultSecret the arm of it the system's ssh cannot be handed (ALX-3630).
 func usesVaultCredential(opts profile.SSHProfileOptions) bool {
 	return opts.PasswordSecret != "" || opts.KeySecret != "" || opts.KeyPassphraseSecret != ""
 }
@@ -1023,9 +1027,9 @@ func usesVaultCredential(opts profile.SSHProfileOptions) bool {
 // dialCredential is the profile's chosen method and bound secrets in the four
 // facts the dial's ladder is decided from. One mapping, so "what will this dial
 // authenticate with" is asked about the same fields the dial is built from:
-// buildConfigForHost assigns cfg through it and plainReason reads the ladder's
-// arm from it. A passphrase alone is not a credential here — the ladder reaches
-// it only with a key that owns it.
+// buildConfigForHost assigns cfg through it and plainReason and plainAnswer
+// read the ladder's arm from it. A passphrase alone is not a credential here —
+// the ladder reaches it only with a key that owns it.
 func dialCredential(opts profile.SSHProfileOptions) ssh.DialCredential {
 	return ssh.DialCredential{
 		Mode:             string(opts.Auth),
@@ -1129,7 +1133,17 @@ func (r *Resolver) plainAnswer(dest Destination, hc *ssh.HostConfig, ref refusal
 			return Answer{}, err
 		}
 		opts := eff.ResolvedOptions
-		if usesVaultCredential(opts) {
+		// THE CREDENTIAL THE DIAL WOULD CARRY IS THE ONE THE SYSTEM'S SSH CANNOT
+		// BE HANDED (ALX-3630). A secret the profile kept from an earlier method
+		// is not it: the ladder never reaches such a secret, so refusing on it
+		// took a connection the system's ssh could open and failed it instead.
+		//
+		// And a person who pressed Open with plain ssh has asked for the
+		// system's ssh ITSELF. That action exists to reach a host when ours
+		// cannot, so it is the one open that never refuses over a credential:
+		// OpenSSH signs with its own keys, its agent, or asks in the terminal,
+		// and the Vault's secret simply stays unread.
+		if !r.open.forcePlain && dialCredential(opts).UsesVaultSecret() {
 			return Answer{}, fmt.Errorf("system SSH cannot use the connection's vault credential: %s; configure its identity in OpenSSH", systemSSHReason(ref.configOr(hc), ref.reason, ref.hop))
 		}
 		// The system's ssh is launched with the identity the profile presents.
@@ -1164,8 +1178,14 @@ func (r *Resolver) plainAnswer(dest Destination, hc *ssh.HostConfig, ref refusal
 			return Answer{}, err
 		}
 		opts := eff.ResolvedOptions
-		if usesVaultCredential(opts) || opts.KeyPath != "" ||
-			(opts.Auth != "" && opts.Auth != "auto") {
+		// A forced plain open carries the route and no credential at any hop:
+		// the system's ssh answers for each with its own configuration and its
+		// own question, which is the whole of what the person asked for.
+		// Otherwise a hop the launch cannot describe — its own key file, its
+		// own method, or a secret only the Vault holds — is refused by name,
+		// because `-J` carries a destination and nothing else.
+		if !r.open.forcePlain && (dialCredential(opts).UsesVaultSecret() || opts.KeyPath != "" ||
+			(opts.Auth != "" && opts.Auth != "auto")) {
 			if ref.hop != "" && ref.hop == savedHopName(hop) {
 				return Answer{}, fmt.Errorf("system SSH cannot carry the jump connection %s: %s", ref.hop,
 					systemSSHReason(ref.configOr(hc), ref.reason, ref.hop))

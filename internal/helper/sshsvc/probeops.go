@@ -38,6 +38,7 @@ package sshsvc
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -50,6 +51,7 @@ import (
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/helper/sshconn"
 	"github.com/shady2k/nocx/internal/remoteprobe"
+	"github.com/shady2k/nocx/internal/ssh"
 )
 
 // errBadLeaseParams is a probe this helper will not run: a request that names
@@ -179,6 +181,44 @@ func (s *Service) lease(ctx context.Context, p proto.LeaseParams) (proto.LeaseRe
 	s.leases[id] = &probeLease{id: id, pool: pool, fingerprint: fingerprint}
 	s.mu.Unlock()
 	return proto.LeaseResult{Lease: id, HostKeyFingerprint: fingerprint}, nil
+}
+
+// nameRefusedStep puts WHICH STEP OF THE ROUTE the server refused into a
+// `rejected` lease refusal's Details (ALX-3630 review).
+//
+// The step is not decoration: a lease dials the whole route (acquirePooled →
+// routeOf), so the credential a far side refuses can belong to a bastion, and
+// the coordinator's sentence names the machine a person must go and check.
+//
+// THE POSITION COMES FROM THE DIAL, NEVER FROM THE ADDRESS. The handshake that
+// failed carries the position it was dialing (ssh.ErrAuthFailed.Jump, stamped
+// here from the endpoint's PooledHop.Jump), so two steps sharing a host and an
+// account still report the one that answered — which matching an address
+// against the route cannot do: it also drops the port, so a destination and a
+// bastion on one host with different ports are indistinguishable (ALX-3630
+// review). Nothing on this side needs the route for it any more.
+//
+// Only an authentication refusal carries one. A host-key refusal has its own
+// evidence, and an unreachable host has no step that answered at all.
+func nameRefusedStep(refusal *proto.Refusal, err error) {
+	if refusal == nil || refusal.Code != string(proto.ProbeRejected) {
+		return
+	}
+	var failed *ssh.ErrAuthFailed
+	if !errors.As(err, &failed) || failed.Host == "" {
+		return
+	}
+	raw, merr := json.Marshal(proto.AuthRejectionStep{
+		Jump: failed.Jump,
+		Host: failed.Host,
+		User: failed.User,
+	})
+	if merr != nil {
+		// The sentence is the answer; losing the step degrades it to the
+		// destination's own words rather than to no refusal at all.
+		return
+	}
+	refusal.Details = raw
 }
 
 // unlease releases one reference. An id this helper does not hold is answered

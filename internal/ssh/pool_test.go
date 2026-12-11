@@ -575,3 +575,25 @@ func TestPoolDrainEmptyIsSafe(t *testing.T) {
 		t.Fatalf("Drain empty pool returned %d, want 0", closed)
 	}
 }
+
+// A HOP'S DIAL POSITION TRAVELS WITH IT (ALX-3630 review, second round).
+//
+// The refusal reports the position it DIALED, so the number has to survive the
+// conversions between the route the helper builds and the endpoint it hands the
+// dialer — PooledHop into routeHop, and a hop's own supervised spec into the
+// hop it dials. Without this the sentence a person reads is built from a
+// position nobody dialed.
+func TestAHopsDialPositionTravelsIntoTheHandshake(t *testing.T) {
+	// The refusal reports the position it DIALED, so the number has to survive
+	// the two conversions between the route the helper builds and the endpoint
+	// it hands the dialer: PooledHop → routeHop, and a hop's own supervised
+	// spec → routeHop. Without this the sentence a person reads is built from a
+	// position nobody dialed (second review round).
+	hop := PooledHop{Host: "bastion", Port: 22, User: "jumper", Jump: 2}
+	if got := hop.routeHop().jump; got != 2 {
+		t.Fatalf("routeHop.jump = %d, want the hop's dial position 2", got)
+	}
+	if got := (PooledSpec{Host: "bastion", Jump: 1}).Jump; got != 1 {
+		t.Fatalf("PooledSpec.Jump = %d, want the position a supervised hop carries", got)
+	}
+}

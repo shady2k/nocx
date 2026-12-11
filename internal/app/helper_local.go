@@ -1219,9 +1219,18 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 // What it replaces is the helper's own classified chain — "ssh authentication
 // failed for u@h: ssh: unable to authenticate, attempted methods [none
 // publickey], no supported methods remain" — which is the far side's accounting
-// of its handshake and names nothing a person can do. What a person can do is
-// check the password and the account; the raw chain is kept in the log beside
-// it, which is where a defect report quotes it from.
+// of its handshake and names nothing a person can do. The raw chain is kept in
+// the log beside it, which is where a report quotes the fingerprints from.
+//
+// AND IT NAMES THE CREDENTIAL (ALX-3630). A generic "the password or key it was
+// offered" left the owner unable to tell a wrong secret from a broken client:
+// his profile's Vault secret held a key the host authorises for another
+// account, and nothing on screen said which credential was tried. The
+// credential is read from the config this open was built with, through the
+// ladder's own arm (ssh.ConnectConfig.DialCredential → Describe), so one
+// sentence covers every method and no second switch over the auth fields has
+// to exist. The `Open with plain ssh` pointer is the other half: that action
+// runs the system's ssh, which signs with the machine's own keys.
 //
 // The answer is TYPED, not a bare sentence: ssh.ErrAuthRejected is the error
 // nocx-1ebrs.18's rule reads ("can another attempt possibly succeed" — no),
@@ -1232,16 +1241,102 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 // otherwise unchanged at every other consumer: the retry rules still hold,
 // and the host-key evidence still reaches its sheet
 // (hostKeyErrorFromHelperRefusal runs first at the spawn).
-func paneAuthRejection(ctx context.Context, user, host string, err error) error {
+//
+// AND IT NAMES THE STEP, which is not always the destination (ALX-3630
+// review): a probe dials every hop of the route, so the credential a server
+// refused can be a bastion's, and "for dev@web — the password stored in the
+// Vault was not accepted" sends somebody to check a profile the server never
+// saw. The refused step arrives on the typed error (ErrAuthRejected.Jump, or
+// ErrAuthFailed's own endpoint) and its credential words come from that hop's
+// own facts (RouteStep.Credential), so one sentence covers a route of any
+// length and no call site has to pass the step by hand.
+func paneAuthRejection(ctx context.Context, cfg *ssh.ConnectConfig, user, host string, err error) error {
+	// THE REFUSAL MAY BELONG TO A HOP OF THE ROUTE. A probe dials every step
+	// (resolveRoute), and a bastion that would not take its password is not the
+	// destination: naming the destination there sends a person to check a
+	// profile the server never refused (ALX-3630 review). The refused step is
+	// the dial's own answer, so it wins over the caller's destination.
+	step, isJump := refusedRouteStep(cfg, err)
+	if step.Host != "" {
+		host = step.Host
+		if step.User != "" {
+			user = step.User
+		}
+	}
+	credential, check := credentialWords(cfg)
+	where := ""
+	if isJump {
+		credential, check = step.Credential.Describe()
+		where = fmt.Sprintf(", %s of this route", jumpHostWords(step.Jump))
+	}
 	log.From(ctx).Warn("ssh pane: the server rejected every credential this open offered",
-		"host", host, "user", user, "error", err)
+		"host", host, "user", user, "jump", step.Jump, "credential", credential, "error", err)
 	return &ssh.ErrAuthRejected{
 		Host: host,
 		User: user,
+		Jump: step.Jump,
 		Reason: fmt.Sprintf(
-			"the server rejected the sign-in for %s@%s — the password or key it was offered was not accepted; check the password and the account, then try again",
-			user, host),
+			"the server rejected the sign-in for %s@%s%s — %s was not accepted; check %s, then try again, or use Open with plain ssh",
+			user, host, where, credential, check),
 	}
+}
+
+// refusedRouteStep answers the step of the route a refusal is about: the one
+// the error names, when it names one, and otherwise the destination the caller
+// passed in.
+//
+// It reads the identity off the typed errors this package already switches on
+// rather than off the sentence — a hop's name is not something to parse out of
+// "ssh authentication failed for dev@bastion".
+func refusedRouteStep(cfg *ssh.ConnectConfig, err error) (ssh.RouteStep, bool) {
+	user, host, jump := "", "", 0
+	var rejected *ssh.ErrAuthRejected
+	var failed *ssh.ErrAuthFailed
+	switch {
+	case errors.As(err, &rejected):
+		user, host, jump = rejected.User, rejected.Host, rejected.Jump
+	case errors.As(err, &failed):
+		user, host, jump = failed.User, failed.Host, failed.Jump
+	}
+	if host == "" {
+		return ssh.RouteStep{}, false
+	}
+	step, ok := cfg.JumpStep(jump)
+	if !ok {
+		// A hop the route no longer names — or the destination, which is not a
+		// RouteStep: its credential words are the config's own.
+		return ssh.RouteStep{Host: host, User: user}, false
+	}
+	if step.User == "" {
+		step.User = user
+	}
+	return step, true
+}
+
+// jumpHostWords names a hop's position in the words a person reads. One owner
+// for the phrasing, so the log line and the sentence cannot disagree about
+// which host is meant.
+func jumpHostWords(jump int) string {
+	switch jump {
+	case 1:
+		return "the first jump host"
+	case 2:
+		return "the second jump host"
+	case 3:
+		return "the third jump host"
+	}
+	return fmt.Sprintf("jump host %d", jump)
+}
+
+// credentialWords is what a refused sign-in calls the credential it offered,
+// and the one place an absent config degrades: an open built without one cannot
+// say which method it tried, and naming a method it never used would be worse
+// than saying nothing.
+func credentialWords(cfg *ssh.ConnectConfig) (credential, check string) {
+	if cfg == nil {
+		return "the credential this connection uses", "the credential and the account"
+	}
+	return cfg.DialCredential().Describe()
 }
 
 // remoteIntegrationFacts answers, for a remote shell, what the integration axis
@@ -1538,7 +1633,7 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 			if definitiveAuthRejection(herr) {
 				return hostedSpawnResult{}, fmt.Errorf(
 					"open an ssh pane on this machine's helper: %w",
-					paneAuthRejection(ctx, target.User, target.Host, herr))
+					paneAuthRejection(ctx, cfg.Remote, target.User, target.Host, herr))
 			}
 			if o.log != nil {
 				o.log.Warn("ssh pane: could not hold the connection across the publish; the spawn may re-authenticate",
@@ -1600,7 +1695,7 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 		if definitiveAuthRejection(perr) {
 			return hostedSpawnResult{}, fmt.Errorf(
 				"open an ssh pane on this machine's helper: %w",
-				paneAuthRejection(ctx, target.User, target.Host, perr))
+				paneAuthRejection(ctx, cfg.Remote, target.User, target.Host, perr))
 		}
 		// THE LOGGER IS OPTIONAL and the failure is not: a test that wires an
 		// opener without one must still get the fail-open behaviour below
@@ -1732,7 +1827,7 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 		// A cancelled prompt and a coordinator with nowhere to ask keep their
 		// own answers — a decision and a state, not a rejection.
 		if definitiveAuthRejection(err) {
-			return res, paneAuthRejection(ctx, target.User, target.Host, err)
+			return res, paneAuthRejection(ctx, cfg.Remote, target.User, target.Host, err)
 		}
 		return res, err
 	}

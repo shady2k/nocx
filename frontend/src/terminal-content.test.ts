@@ -29569,6 +29569,57 @@ describe('a pane whose session will not start', () => {
     }
   })
 
+  it('says what the sign-in was tried with when the head carries the failure (ALX-3630)', async () => {
+    // The owner's `vm-agents`: the Vault secret held a key the host authorises
+    // for another account. The head names the cause and offers the action, so
+    // no card is drawn — and dropping the backend's sentence there is how he
+    // ended up with two identical "the server rejected the sign-in" lines and
+    // no way to tell a wrong secret from a broken client.
+    const client = makeClient()
+    const pane = anchoredPane()
+    const refusal =
+      'open a pane on this machine\u2019s helper: the server rejected the sign-in for dev@192.168.0.25 \u2014 the key stored in the Vault was not accepted; check that the host authorises it for this account, then try again, or use Open with plain ssh'
+    client.openSSHSession.mockImplementation(() => {
+      client._firePaneConnection({
+        paneId: pane.paneId,
+        connectionId: 'conn-1',
+        connectionEpoch: 1,
+        generation: 1,
+        instanceId: CONNECTION_INSTANCE,
+        transport: { state: 'failed', cause: 'auth-rejected', stateMs: 0 },
+        helper: { state: 'unavailable', reason: 'connection', action: 'none' },
+        attempt: { shown: 'none', candidate: 'none', reason: '' },
+        observedAt: new Date().toISOString(),
+      })
+      return Promise.reject(new Error(refusal))
+    })
+    vi.mocked(showToast).mockClear()
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        pane,
+        ssh: { profileId: 'ssh:prod', host: '127.0.0.1' },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    try {
+      // ONE REFUSAL, ONE SURFACE: the head keeps the action, and the card stays
+      // away...
+      expect(cardOf(tab.pane)).toBeNull()
+      const head = tab.pane.querySelector('[data-testid="connection-head"]')
+      expect(head?.getAttribute('data-state')).toBe('failed')
+      // ...and the sentence that names the credential and the account is said
+      // rather than dropped.
+      await vi.waitFor(() =>
+        expect(showToast).toHaveBeenCalledWith({ level: 'danger', message: refusal }),
+      )
+    } finally {
+      teardown()
+    }
+  })
+
   it('offers no editor when nothing can open one — a pane assembled without the hook', async () => {
     const client = makeClient()
     client.openSSHSession.mockRejectedValue(new RpcError('host is down', -32603))

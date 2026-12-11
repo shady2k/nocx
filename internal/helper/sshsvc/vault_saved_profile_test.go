@@ -280,6 +280,15 @@ func newSavedVaultStand(t *testing.T, profiles []profile.SSHProfile) *savedVault
 // the dial's ladder reaches key discovery. On PR #954's head the destination
 // still resolved to our own transport, and the discovery arm dialed the agent
 // this machine's configuration switched off.
+//
+// THE CARRIER IS THE SYSTEM'S SSH, NOT A REFUSAL (ALX-3630). The refusal table
+// keeps the IdentityAgent row for this profile — a passphrase is not a
+// credential the ladder uses — and the answer is the system's ssh, which
+// honours that configuration. It used to fail instead, with "system SSH cannot
+// use the connection's vault credential", because the Vault held ANY secret:
+// the same wrong predicate the escape hatch was fixed for. What this test
+// guards is unchanged and is the line below it: the agent socket is never
+// dialed by this process.
 func TestSavedVaultProfileWithOnlyAPassphraseNeverOpensTheAgent(t *testing.T) {
 	stand := newSavedVaultStand(t, []profile.SSHProfile{{
 		Base: profile.Base{ID: "saved", Name: "Saved"},
@@ -305,11 +314,12 @@ func TestSavedVaultProfileWithOnlyAPassphraseNeverOpensTheAgent(t *testing.T) {
 	if got := stand.agentDials.Load(); got != 0 {
 		t.Fatalf("the agent socket was dialed %d time(s) while resolving an open that never names it (resolve error: %v); IdentityAgent none forbids it", got, resolveErr)
 	}
-	if err == nil {
-		t.Fatalf("answer = carrier %q, want a refusal: the dial would open the agent this configuration forbids", answer.Carrier)
+	if err != nil {
+		t.Fatalf("a connection the system's ssh can open was refused: %v", err)
 	}
-	if !strings.Contains(err.Error(), "IdentityAgent") {
-		t.Fatalf("error does not name the directive that decided it: %v", err)
+	if answer.Carrier != connection.CarrierPlain || answer.Reason != connection.PlainReasonIdentityAgent || answer.Plain == nil {
+		t.Fatalf("carrier = %q reason = %q plain = %+v, want the system's ssh because of IdentityAgent",
+			answer.Carrier, answer.Reason, answer.Plain)
 	}
 }
 

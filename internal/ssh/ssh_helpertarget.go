@@ -398,6 +398,70 @@ func (d DialCredential) OwnsIdentity() bool {
 	return true
 }
 
+// UsesVaultSecret reports whether the arm this dial takes signs with material
+// that only this process can read: a key held in the Vault, or a password held
+// there. It is the question the system's ssh refuses on — that carrier can be
+// handed a key FILE and can ask the person, but nothing a Vault holds.
+//
+// A secret the profile kept from an earlier method is not this credential: the
+// ladder never reaches it, so it neither decides the carrier nor can it be
+// refused on. The arm decides, exactly as it does for OwnsIdentity.
+func (d DialCredential) UsesVaultSecret() bool {
+	switch credentialArmFor(d.Mode, d.KeySecretID, d.KeyFile, d.PasswordSecretID) {
+	case credentialArmStoredKey, credentialArmPassword:
+		return true
+	}
+	return false
+}
+
+// Describe names, in words a person reads, the credential this dial presents
+// and what to check about it. It exists for the sentence a refused sign-in
+// carries: "the server rejected the sign-in" says nothing about WHAT was
+// offered, and the right key refused and the wrong key offered are two
+// different defects with one symptom (ALX-3630: a Vault secret holding a key
+// the host authorises for another account). A caller that names the credential
+// turns that sentence into something a person can act on.
+//
+// The two halves are one switch rather than two, because they are one
+// statement about the same arm: what it is, and what a person does next.
+//
+// It describes the ARM, never the material: no fingerprint, no path, no name.
+func (d DialCredential) Describe() (credential, check string) {
+	switch credentialArmFor(d.Mode, d.KeySecretID, d.KeyFile, d.PasswordSecretID) {
+	case credentialArmStoredKey:
+		return "the key stored in the Vault", "that the host authorises it for this account"
+	case credentialArmKeyFile:
+		return "the key file this connection names", "that the host authorises it for this account"
+	case credentialArmAgent:
+		return "the key in your SSH agent", "that the host authorises it for this account"
+	case credentialArmPassword:
+		return "the password stored in the Vault", "the password and the account"
+	case credentialArmKeyboardInteractive:
+		return "the answers to the server's sign-in questions", "the answers and the account"
+	case credentialArmDiscovery:
+		// Discovery ends by asking, when somebody can be asked: naming only the
+		// keys would describe half of what was offered.
+		return "the keys OpenSSH finds on this machine, and the password nocx asks for",
+			"the password, the account, and which keys the host accepts"
+	}
+	return "the password nocx asks for", "the password and the account"
+}
+
+// NeedsPerson reports whether the arm this dial takes can still need somebody
+// at the screen: the prompt rung, the server's own questions, or a discovery
+// that ends by asking. It exists for the one caller that dials WITHOUT a person
+// — the selection probe an open runs first — and must not read that dial's
+// refusal as the last word: the pane's own dial can ask where the probe could
+// not. A credential the profile fully holds (a stored key, a stored password, a
+// key file) signs without anybody, and its refusal is final (ALX-3630).
+func (d DialCredential) NeedsPerson() bool {
+	switch credentialArmFor(d.Mode, d.KeySecretID, d.KeyFile, d.PasswordSecretID) {
+	case credentialArmKeyboardInteractive, credentialArmDiscovery, credentialArmPrompt:
+		return true
+	}
+	return false
+}
+
 // resolveCredential fills in WHAT this endpoint authenticates with.
 //
 // # The order, and why it is the profile's before the ladder's

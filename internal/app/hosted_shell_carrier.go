@@ -202,6 +202,21 @@ func probeHelperPlatformHeld(ctx context.Context, host string, opts []ssh.Connec
 	return hold, fingerprint, platform, true, nil
 }
 
+// probeRefusalIsTheAnswer reports whether the selection probe's refusal is
+// the open's answer rather than a reason to let the pane's own dial speak.
+//
+// Two conditions, and the second is not about the destination: the far side
+// must have DEFINITIVELY refused (definitiveAuthRejection, which is what makes
+// a second handshake pointless — nocx-1ebrs.18), and NO step of the route may
+// sign with a credential only a person can supply (NeedsPersonOnTheRoute). The
+// probe dials every hop, so a bastion that ends by asking is refused here only
+// because a probe has nobody to ask; asking the destination alone let such a
+// route pass as "nobody could answer" and the pane never raised the question
+// it could have answered (ALX-3630 review).
+func probeRefusalIsTheAnswer(cfg *ssh.ConnectConfig, err error) bool {
+	return definitiveAuthRejection(err) && !cfg.NeedsPersonOnTheRoute()
+}
+
 // installedHelper is a COMPLETED install of the helper artifact on one host, in
 // the facts a lane names it by (D7, D21): WHERE it is (the install directory,
 // which is the machine's identity as this level records it — consent.Install
@@ -706,6 +721,34 @@ func (r *helperRegistry) openHoldingLeaseWith(ctx context.Context, cfg session.C
 		var khErr *ssh.ErrKnownHostsParse
 		if errors.As(err, &khErr) {
 			return transport.HostedSessionOpen{}, hold, true, err
+		}
+		// A CREDENTIAL THE FAR HOST HAS ALREADY REFUSED IS THE ANSWER when
+		// nothing about this open could answer differently (ALX-3630,
+		// nocx-1ebrs.18): the local opener's dial a moment later presents the
+		// same stored key or password and earns the same "no", which is one
+		// more failed authentication round in the far host's own journal —
+		// measured on the owner's `vm-agents` as two identical `ssh.lease`
+		// refusals 1 ms apart for one open.
+		//
+		// NeedsPersonOnTheRoute is what keeps this narrow, and it is asked of
+		// the WHOLE ROUTE (ALX-3630 review): the probe dials every hop
+		// (resolveRoute), so a bastion whose credential ends by asking is
+		// refused here only because the probe has nobody to ask, and the
+		// pane's own dial must still get its chance to raise that question.
+		// Asking only the destination's own arm answered a different question
+		// than the dial: a stored password at the destination and a bastion
+		// that ends by asking passed it, and the open ended on the probe's
+		// refusal instead of the person's prompt.
+		//
+		// The sentence is the pane's own, built by the same function the local
+		// path uses, so a person reads one wording either way — and it names
+		// the step the server refused, which is not always the destination.
+		if probeRefusalIsTheAnswer(cfg.Remote, err) {
+			user, host := cfg.Remote.User, cfg.Host
+			if snapshot, ok := ctx.Value(openSSHTargetKey{}).(openSSHTarget); ok && snapshot.host == cfg.Host {
+				user, host = snapshot.target.User, snapshot.target.Host
+			}
+			return transport.HostedSessionOpen{}, hold, true, paneAuthRejection(ctx, cfg.Remote, user, host, err)
 		}
 		// The connect-time helper ask (ADR-0068, owner's decision
 		// 2026-09-16). An unknown or changed host key is the ONE probe

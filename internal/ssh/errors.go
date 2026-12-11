@@ -12,6 +12,17 @@ import (
 type ErrAuthFailed struct {
 	User string
 	Host string
+	// Jump is the position, in the route's DIAL order, of the step whose
+	// handshake failed: 1 is the hop connected first from this machine, and 0
+	// is the destination (or a route nobody numbered).
+	//
+	// It is here because the sentence a person reads must name the machine a
+	// server refused, and the refused address cannot answer that: two steps of
+	// one route can share a host and an account and differ only in port, so a
+	// reader matching addresses attributes the refusal to whichever it finds
+	// first (ALX-3630 review). The dial knows the position it is dialing, so it
+	// reports it.
+	Jump int
 	Err  error
 }
 
@@ -36,10 +47,20 @@ func (e *ErrAuthFailed) Unwrap() error { return e.Err }
 // Error() is the sentence the helper sent, verbatim, because the person reading
 // it is reading the far side's own account of what it would not accept.
 type ErrAuthRejected struct {
-	// Host and User name the destination the answer is about. They are the
+	// Host and User name the endpoint the answer is about. They are the
 	// coordinator's resolved values and not a second parse of the message.
+	//
+	// THE ENDPOINT, NOT NECESSARILY THE DESTINATION: a probe dials every hop of
+	// a route, and a bastion's refusal belongs to the bastion — naming the
+	// destination there sends a person to check a machine the server never
+	// refused (ALX-3630 review). Jump says which step it was.
 	Host string
 	User string
+	// Jump is the refused step's position in dial order — 1-based among the
+	// destination's jump hops, 0 for the destination itself, and 0 as well when
+	// the refusal named no step at all. It is the index RouteStep.Jump uses, so
+	// the step's credential facts can be looked up rather than re-derived.
+	Jump int
 	// Reason is the helper's sentence.
 	Reason string
 }

@@ -1121,6 +1121,10 @@ func TestVaultProfileWithOpenSSHSecurityKey(t *testing.T) {
 	if err := os.WriteFile(key, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	own := filepath.Join(home, "own_ed25519")
+	if err := os.WriteFile(own, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	logger := log.NewSlogAdapter(nil)
 	config := filepath.Join(home, "config")
 	writeConfig := func(options string) {
@@ -1235,10 +1239,14 @@ exec "$NOCX_TEST_OPENSSH" "$@"
 
 	for _, tc := range []struct {
 		name, password, key, passphrase, config string
+		keyPath                                 string
 		forcePlain, quick                       bool
 		wantPlain                               PlainReason
-		wantConflict                            bool
-		probeFails                              bool
+		// wantIdentity is the key file the plain launch carries; empty means
+		// the system's ssh is left to its own configuration and question.
+		wantIdentity string
+		wantConflict bool
+		probeFails   bool
 		// explicitList says this config names the file list that applies to the
 		// fixture host, so the identities reported are the configured ones
 		// rather than OpenSSH's built-in defaults.
@@ -1257,7 +1265,17 @@ exec "$NOCX_TEST_OPENSSH" "$@"
 		{name: "identity under another host", key: "vault-key", config: "Host other\n  IdentityFile ~/.ssh/id_ed25519_sk\n"},
 		{name: "forward", key: "vault-key", config: "  ForwardX11 yes\n", wantConflict: true},
 		{name: "quick connect forward", key: "vault-key", config: "  ForwardX11 yes\n", quick: true, wantPlain: PlainReasonTypedOption},
-		{name: "forced plain", key: "vault-key", forcePlain: true, wantConflict: true},
+		// OPEN WITH PLAIN SSH IS THE ESCAPE HATCH (ALX-3630). The person has
+		// asked for the system's ssh BY NAME, and that carrier answers for a
+		// credential with its own keys, its agent, or a question in the
+		// terminal. Refusing because the Vault also holds a secret removed the
+		// one action that exists to reach a host when ours cannot.
+		{name: "forced plain", key: "vault-key", forcePlain: true, wantPlain: PlainReasonUserRequested},
+		{name: "forced plain with a password", password: "vault-password", forcePlain: true, wantPlain: PlainReasonUserRequested},
+		{
+			name: "forced plain with a key file and its vault passphrase", keyPath: own, passphrase: "vault-passphrase", forcePlain: true,
+			wantPlain: PlainReasonUserRequested, wantIdentity: own,
+		},
 		// The extra lookup that told a configured key from a default one is no
 		// longer asked for a Vault connection, so an ssh that refuses to answer
 		// it changes nothing here.
@@ -1270,7 +1288,7 @@ exec "$NOCX_TEST_OPENSSH" "$@"
 				Base: profile.Base{ID: "saved", Name: "Saved"},
 				Options: profile.StoredSSHProfileOptions{
 					Host: "fixture", PasswordSecret: tc.password,
-					KeySecret: tc.key, KeyPassphraseSecret: tc.passphrase,
+					KeySecret: tc.key, KeyPassphraseSecret: tc.passphrase, KeyPath: str(tc.keyPath),
 				},
 			})
 			binary := sshBin
@@ -1295,6 +1313,12 @@ exec "$NOCX_TEST_OPENSSH" "$@"
 			if tc.wantPlain != "" {
 				if answer.Carrier != CarrierPlain || answer.Reason != tc.wantPlain {
 					t.Fatalf("ResolveConnection = %+v; want Plain SSH reason %q", answer, tc.wantPlain)
+				}
+				if answer.Plain == nil || answer.Config != nil {
+					t.Fatalf("ResolveConnection = %+v; want a plain launch and no dial config", answer)
+				}
+				if tc.wantIdentity != "" && answer.Plain.IdentityFile != tc.wantIdentity {
+					t.Fatalf("plain launch identity file = %q, want %q", answer.Plain.IdentityFile, tc.wantIdentity)
 				}
 				return
 			}

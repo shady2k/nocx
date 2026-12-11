@@ -179,3 +179,14 @@ dialog.nocx-dialog::backdrop {
   margin-top: var(--space-6, 24px);
   flex: 0 0 auto;
 }
+
+/* The footer's opposite edge: the one control that is not part of the
+   dialog's answer (Delete Connection). It takes the space between itself and
+   the right-aligned [Cancel] [Primary] pair, so the destructive action can
+   never be pressed on the way to Save (ALX-3571). */
+.nocx-dialog__actions-start {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+  margin-inline-end: auto;
+}

@@ -1,7 +1,7 @@
 /**
  * BackupRestoreSection — Solid component for Backup & Restore (ADR-0027).
  */
-import { createEffect, on, Show, For } from 'solid-js'
+import { createEffect, on, Show } from 'solid-js'
 import { createStore } from 'solid-js/store'
 import type {
   ProfileClient,
@@ -11,12 +11,42 @@ import type {
   RestoreResult,
 } from './profiles'
 import { readBackupText, MAX_BACKUP_BYTES, downloadText } from './backup-file'
-import { Button, FileInput, Radio, MarkerList, PageSection } from './ui'
+import { Button, Caption, FileInput, MarkerList, PageSection, Radio, Stack, StatusCard } from './ui'
+import { Spinner } from './ui/spinner'
 import { showToast } from './ui/toast'
 import { showConfirm } from './ui/dialog'
 import { confirmLabels } from './i18n/kit-labels'
 import { isNotStartedAnswer } from './dispatcher'
 import { t } from './i18n/locale-model'
+
+/** The omissions as one sentence, because the kit's StatusCard carries a
+ *  title and a description and a list inside it would be a second card. The
+ *  figures keep their `tabular-nums` in the counts table below. */
+function omissionsSentence(omissions: RestorePreview['omissions']): string {
+  const parts: string[] = []
+  if (omissions.credentialBindingsRemoved > 0) {
+    parts.push(
+      t('backup.omissions.credentialBindings', '{count} connection credential binding(s) removed', {
+        count: omissions.credentialBindingsRemoved,
+      }),
+    )
+  }
+  if (omissions.groupCredentialBindingsRemoved > 0) {
+    parts.push(
+      t('backup.omissions.groupCredentialBindings', '{count} group credential binding(s) removed', {
+        count: omissions.groupCredentialBindingsRemoved,
+      }),
+    )
+  }
+  if (omissions.groupDefaultKeysOmitted > 0) {
+    parts.push(
+      t('backup.omissions.groupDefaultKeys', '{count} group default key(s) omitted from backup', {
+        count: omissions.groupDefaultKeysOmitted,
+      }),
+    )
+  }
+  return parts.join(' · ')
+}
 
 interface Props {
   profileClient: ProfileClient
@@ -223,6 +253,10 @@ export function BackupRestoreSection(props: Props) {
       confirmLabels(
         isReplace ? t('backup.confirm.replace', 'Replace') : t('backup.confirm.merge', 'Merge'),
         t('ui.confirm.cancel', 'Cancel'),
+        // `replace` is the destructive half: it resets connections and settings
+        // to the snapshot, and the action it confirms is a danger Button. The
+        // question says the same (ALX-3571).
+        { danger: isReplace },
       ),
     )
     if (!confirmed) return
@@ -306,15 +340,14 @@ export function BackupRestoreSection(props: Props) {
             },
           ]}
         />
-        <div class="backup-restore__warning">
-          <strong>
-            {t('backup.plaintextWarning', 'Plaintext warning:')}{' '}
-            {t(
-              'backup.plaintext.body',
-              'The backup file is plaintext JSON. All settings values, hostnames, connection names, inline usernames, and auth modes are stored without encryption. Credential secrets (passwords, key passphrases) are never included, but the connection metadata may still be sensitive.',
-            )}
-          </strong>
-        </div>
+        <StatusCard
+          tone="warning"
+          title={t('backup.plaintextWarning', 'The backup file is plaintext')}
+          description={t(
+            'backup.plaintext.body',
+            'Settings values, hostnames, connection names, inline usernames and auth modes are stored without encryption. Credential secrets (passwords, key passphrases) are never included, but the connection metadata may still be sensitive.',
+          )}
+        />
         <Button
           variant="primary"
           disabled={busy()}
@@ -322,7 +355,9 @@ export function BackupRestoreSection(props: Props) {
             void handleCreate()
           }}
         >
-          {state.creating ? 'Creating…' : t('backup.create.title', 'Create backup')}
+          {state.creating
+            ? t('backup.creating', 'Creating…')
+            : t('backup.create.title', 'Create backup')}
         </Button>
       </PageSection>
 
@@ -344,49 +379,64 @@ export function BackupRestoreSection(props: Props) {
         />
 
         <Show when={state.contents}>
-          <div class="backup-restore__strategy">
-            <label>{t('backup.strategy', 'Restore strategy')}</label>
-            <Radio
-              name="backup-strategy"
-              value="merge"
-              checked={state.strategy === 'merge'}
-              onChange={(val) => setState('strategy', val as RestoreStrategy)}
-              disabled={busy()}
-              label={t(
-                'backup.strategy.merge',
-                'Merge — apply backup on top of current configuration (default)',
-              )}
-            />
-            <Radio
-              name="backup-strategy"
-              value="replace"
-              checked={state.strategy === 'replace'}
-              onChange={(val) => setState('strategy', val as RestoreStrategy)}
-              disabled={busy()}
-              label={t(
-                'backup.strategy.replace',
-                'Replace — reset to exact backup snapshot (destroys extra connections/settings)',
-              )}
-            />
+          {/* A radiogroup, not a `<Field for>`: the kit's Radio carries no
+              `id`, and a `<label for>` cannot label a GROUP anyway. Caption is
+              the kit's group-caption register and `role="radiogroup"` is the
+              ARIA the group needs (the same shape the Move dialog uses). */}
+          <div
+            class="backup-restore__strategy"
+            role="radiogroup"
+            aria-label={t('backup.strategy', 'Restore strategy')}
+          >
+            <Caption>{t('backup.strategy', 'Restore strategy')}</Caption>
+            <Stack>
+              <Radio
+                name="backup-strategy"
+                value="merge"
+                checked={state.strategy === 'merge'}
+                onChange={(val) => setState('strategy', val as RestoreStrategy)}
+                disabled={busy()}
+                label={t(
+                  'backup.strategy.merge',
+                  'Merge — apply backup on top of current configuration (default)',
+                )}
+              />
+              <Radio
+                name="backup-strategy"
+                value="replace"
+                checked={state.strategy === 'replace'}
+                onChange={(val) => setState('strategy', val as RestoreStrategy)}
+                disabled={busy()}
+                label={t(
+                  'backup.strategy.replace',
+                  'Replace — reset to exact backup snapshot (destroys extra connections/settings)',
+                )}
+              />
+            </Stack>
           </div>
         </Show>
 
         <Show when={state.previewing}>
-          <p class="backup-restore__status">
-            {t('backup.preview.generating', 'Generating preview…')}
-          </p>
+          <Spinner size="sm" label={t('backup.preview.generating', 'Generating preview…')} />
         </Show>
 
         <Show when={state.previewRefused !== null && !state.previewing}>
-          <p class="backup-restore__status" data-testid="backup-preview-refused">
-            {t('backup.preview.refusedHead', 'Could not build the preview.')} {state.previewRefused}
-          </p>
-          <Button
-            disabled={busy()}
-            onClick={() => setState('previewAttempt', state.previewAttempt + 1)}
-          >
-            {t('backup.preview.again', 'Preview again')}
-          </Button>
+          <div data-testid="backup-preview-refused">
+            <StatusCard
+              tone="danger"
+              title={t('backup.preview.refusedHead', 'Could not build the preview')}
+              description={state.previewRefused ?? ''}
+              action={
+                <Button
+                  variant="default"
+                  disabled={busy()}
+                  onClick={() => setState('previewAttempt', state.previewAttempt + 1)}
+                >
+                  {t('backup.preview.again', 'Preview again')}
+                </Button>
+              }
+            />
+          </div>
         </Show>
 
         <Show when={preview()}>
@@ -446,14 +496,13 @@ export function BackupRestoreSection(props: Props) {
               </table>
 
               <Show when={p().connectionsRequiringCredential.length > 0}>
-                <div class="backup-restore__warning">
-                  <strong>
-                    {t('backup.reassign.head', 'Connections requiring credential reassignment:')}
-                  </strong>
-                  <ul>
-                    <For each={p().connectionsRequiringCredential}>{(c) => <li>{c.name}</li>}</For>
-                  </ul>
-                </div>
+                <StatusCard
+                  tone="warning"
+                  title={t('backup.reassign.head', 'Connections requiring credential reassignment')}
+                  description={p()
+                    .connectionsRequiringCredential.map((c) => c.name)
+                    .join(' · ')}
+                />
               </Show>
 
               <Show
@@ -464,38 +513,11 @@ export function BackupRestoreSection(props: Props) {
                   0
                 }
               >
-                <div class="backup-restore__warning">
-                  <strong>{t('backup.omissions.head', 'Omissions:')}</strong>
-                  <ul>
-                    <Show when={p().omissions.credentialBindingsRemoved > 0}>
-                      <li>
-                        {t(
-                          'backup.omissions.credentialBindings',
-                          '{count} connection credential binding(s) removed',
-                          { count: p().omissions.credentialBindingsRemoved },
-                        )}
-                      </li>
-                    </Show>
-                    <Show when={p().omissions.groupCredentialBindingsRemoved > 0}>
-                      <li>
-                        {t(
-                          'backup.omissions.groupCredentialBindings',
-                          '{count} group credential binding(s) removed',
-                          { count: p().omissions.groupCredentialBindingsRemoved },
-                        )}
-                      </li>
-                    </Show>
-                    <Show when={p().omissions.groupDefaultKeysOmitted > 0}>
-                      <li>
-                        {t(
-                          'backup.omissions.groupDefaultKeys',
-                          '{count} group default key(s) omitted from backup',
-                          { count: p().omissions.groupDefaultKeysOmitted },
-                        )}
-                      </li>
-                    </Show>
-                  </ul>
-                </div>
+                <StatusCard
+                  tone="warning"
+                  title={t('backup.omissions.head', 'What the backup leaves out')}
+                  description={omissionsSentence(p().omissions)}
+                />
               </Show>
 
               <Button
@@ -506,10 +528,10 @@ export function BackupRestoreSection(props: Props) {
                 }}
               >
                 {state.restoring
-                  ? 'Restoring…'
+                  ? t('backup.restoring', 'Restoring…')
                   : state.strategy === 'replace'
-                    ? 'Replace configuration'
-                    : 'Merge backup'}
+                    ? t('backup.restore.replace', 'Replace configuration')
+                    : t('backup.restore.merge', 'Merge backup')}
               </Button>
             </div>
           )}

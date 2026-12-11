@@ -44,6 +44,7 @@ import type { AgentRecordsClient } from './agent-records-client'
 import { Button } from './ui/button'
 import { PageSection } from './ui/page-section'
 import { RecordRow } from './ui/record-row'
+import { Stack } from './ui/stack'
 import { StatusCard } from './ui/status-card'
 import type { StatusDotTone } from './ui/status-dot'
 import { RolesSection } from './roles-section'
@@ -208,78 +209,82 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
           aria-label={t('agents.installed.listAria', 'Agents on this computer')}
           aria-busy={busy()}
         >
-          <For each={agents()}>
-            {(agent) => {
-              const entry = () => connector(agent.id)
-              /** The models this agent OFFERS, or undefined when it offers none.
-               *  A length check rather than the bare array: an empty array is
-               *  truthy, and an empty combobox is a control that cannot do what
-               *  it looks like it does. */
-              const offered = () => {
-                if (!props.rolesClient) return undefined
-                const models = entry()?.models
-                return models !== undefined && models.length > 0 ? models : undefined
-              }
-              return (
-                // The wrapper carries the row's identity for a test and for a
-                // person reading the DOM; the appearance stays the kit's.
-                <div data-agent={agent.id}>
-                  <RecordRow
-                    title={agent.displayName}
-                    // One badge says what the record IS: the connector nocx
-                    // speaks to, or a terminal program the assistant can run.
-                    // Both are found by the same detection pass, and only the
-                    // connector has models to choose from.
-                    kind={
-                      entry()
-                        ? {
-                            label: t('agents.installed.connector', 'Assistant connector'),
-                            tone: 'info',
-                          }
-                        : {
-                            label: t('agents.installed.terminalAgent', 'Terminal agent'),
-                            tone: 'neutral',
-                          }
-                    }
-                    meta={agent.version === '' ? undefined : agent.version}
-                    status={
-                      entry()
-                        ? connectorStatus(entry()!.readiness)
-                        : readinessStatus(agent.readiness)
-                    }
-                    detail={connectorDetail(entry())}
-                    // The row is a record: nothing about it is clickable, and
-                    // the only control inside it is the model field. A hover
-                    // that lights the whole row advertises a click it cannot
-                    // deliver.
-                    static
-                    actions={null}
-                  />
-                  {/* The ANSWERING choice lives in the connector's own card,
+          <Stack divided dense>
+            <For each={agents()}>
+              {(agent) => {
+                const entry = () => connector(agent.id)
+                /** The models this agent OFFERS, or undefined when it offers none.
+                 *  A length check rather than the bare array: an empty array is
+                 *  truthy, and an empty combobox is a control that cannot do what
+                 *  it looks like it does. */
+                const offered = () => {
+                  if (!props.rolesClient) return undefined
+                  const models = entry()?.models
+                  return models !== undefined && models.length > 0 ? models : undefined
+                }
+                return (
+                  // The wrapper carries the row's identity for a test and for a
+                  // person reading the DOM; the appearance stays the kit's.
+                  <div data-agent={agent.id}>
+                    <Stack>
+                      <RecordRow
+                        title={agent.displayName}
+                        // One badge says what the record IS: the connector nocx
+                        // speaks to, or a terminal program the assistant can run.
+                        // Both are found by the same detection pass, and only the
+                        // connector has models to choose from.
+                        kind={
+                          entry()
+                            ? {
+                                label: t('agents.installed.connector', 'Assistant connector'),
+                                tone: 'info',
+                              }
+                            : {
+                                label: t('agents.installed.terminalAgent', 'Terminal agent'),
+                                tone: 'neutral',
+                              }
+                        }
+                        meta={agent.version === '' ? undefined : agent.version}
+                        status={
+                          entry()
+                            ? connectorStatus(entry()!.readiness)
+                            : readinessStatus(agent.readiness)
+                        }
+                        detail={connectorDetail(entry())}
+                        // The row is a record: nothing about it is clickable, and
+                        // the only control inside it is the model field. A hover
+                        // that lights the whole row advertises a click it cannot
+                        // deliver.
+                        static
+                        actions={null}
+                      />
+                      {/* The ANSWERING choice lives in the connector's own card,
                       and only where the connector can actually offer models:
                       a not-installed or not-configured agent has no catalogue
                       to choose from, and a field with nothing in it is a
                       control that cannot do what it looks like it does. The
                       per-agent request is keyed by THIS row's id, so one
                       agent's saved model can never render in another's card. */}
-                  {/* The choice is drawn whenever the agent OFFERS models, not
+                      {/* The choice is drawn whenever the agent OFFERS models, not
                       only when its default model is ready: a not-configured
                       default is precisely the state in which the person needs
                       the other models (ALX-2605). The backend asks each
                       connector for its models independently of the verdict. */}
-                  <Show when={offered()}>
-                    {(models) => (
-                      <RolesSection
-                        client={props.rolesClient!}
-                        agentId={agent.id}
-                        models={models()}
-                      />
-                    )}
-                  </Show>
-                </div>
-              )
-            }}
-          </For>
+                      <Show when={offered()}>
+                        {(models) => (
+                          <RolesSection
+                            client={props.rolesClient!}
+                            agentId={agent.id}
+                            models={models()}
+                          />
+                        )}
+                      </Show>
+                    </Stack>
+                  </div>
+                )
+              }}
+            </For>
+          </Stack>
         </div>
       </Show>
     </PageSection>

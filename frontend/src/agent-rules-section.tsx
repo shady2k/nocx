@@ -34,12 +34,14 @@ import type {
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
 import { Checkbox } from './ui/checkbox'
+import { showConfirm } from './ui/dialog'
 import { EmptyState } from './ui/empty-state'
 import { PageSection } from './ui/page-section'
 import { Section } from './ui/section'
 import { Spinner } from './ui/spinner'
 import { StatusCard } from './ui/status-card'
 import { TextField } from './ui/text-field'
+import { confirmLabels } from './i18n/kit-labels'
 import { t } from './i18n/locale-model'
 
 export interface AgentRulesSectionProps {
@@ -56,13 +58,13 @@ function messageOf(e: unknown): string {
 function stateLabel(state: AgentRuleState): string {
   switch (state) {
     case 'shipped':
-      return 'shipped rule'
+      return t('agents.rules.state.shipped', 'shipped rule')
     case 'user':
-      return 'your rule'
+      return t('agents.rules.state.user', 'your rule')
     case 'disabled':
-      return 'detection off'
+      return t('agents.rules.state.disabled', 'detection off')
     case 'unreadable':
-      return 'cannot be read'
+      return t('agents.rules.state.unreadable', 'cannot be read')
   }
 }
 
@@ -88,13 +90,29 @@ function stateTone(state: AgentRuleState): 'neutral' | 'info' | 'warning' | 'dan
 function stateSentence(row: AgentRuleRow): string {
   switch (row.state) {
     case 'shipped':
-      return `nocx is reading ${row.agent} with the rule it ships — the document below is that rule, and saving it gives you a copy of your own to keep.`
+      return t(
+        'agents.rules.sentence.shipped',
+        'nocx is reading {agent} with the rule it ships — the document below is that rule, and saving it gives you a copy of your own to keep.',
+        { agent: row.agent },
+      )
     case 'user':
-      return `nocx is reading ${row.agent} with the document below, in place of the rule it ships.`
+      return t(
+        'agents.rules.sentence.user',
+        'nocx is reading {agent} with the document below, in place of the rule it ships.',
+        { agent: row.agent },
+      )
     case 'disabled':
-      return `Detection is switched off for ${row.agent}: the pane reports “unknown”, which reads as busy, and nocx will not type into it. Your document is still here and switching detection back on returns it.`
+      return t(
+        'agents.rules.sentence.disabled',
+        'Detection is switched off for {agent}: the pane reports “unknown”, which reads as busy, and nocx will not type into it. Your document is still here and switching detection back on returns it.',
+        { agent: row.agent },
+      )
     case 'unreadable':
-      return `Your document for ${row.agent} could not be used, so the pane reports “unknown” and nocx will not type into it — not the shipped rule, because falling back to it would hide from you that your edit is not in force.`
+      return t(
+        'agents.rules.sentence.unreadable',
+        'Your document for {agent} could not be used, so the pane reports “unknown” and nocx will not type into it — not the shipped rule, because falling back to it would hide from you that your edit is not in force.',
+        { agent: row.agent },
+      )
   }
 }
 
@@ -106,6 +124,9 @@ export function AgentRulesSection(props: AgentRulesSectionProps) {
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string | null>(null)
   const [refused, setRefused] = createSignal<Record<string, string>>({})
+  /** Which agent's rule is open. A page of closed sections is the page a
+   *  person scans; the 16-line editor belongs to the one they opened. */
+  const [expanded, setExpanded] = createStore<Record<string, boolean>>({})
 
   /**
    * Adopt an answer as the whole truth. Every write replies with the state it
@@ -181,6 +202,21 @@ export function AgentRulesSection(props: AgentRulesSectionProps) {
   }
 
   const remove = async (row: AgentRuleRow): Promise<void> => {
+    const confirmed = await showConfirm(
+      t(
+        'agents.rules.useShipped.confirm',
+        'Remove your rule for {agent} and go back to the shipped one?',
+        { agent: row.agent },
+      ),
+      confirmLabels(
+        t('agents.rules.useShipped.ok', 'Remove mine'),
+        t('ui.confirm.cancel', 'Cancel'),
+        {
+          danger: true,
+        },
+      ),
+    )
+    if (!confirmed) return
     if (!start()) return
     try {
       adopt(await props.client.remove(row.agent))
@@ -204,7 +240,11 @@ export function AgentRulesSection(props: AgentRulesSectionProps) {
       )}
     >
       <Show when={error()}>
-        <Badge tone="danger">{error()!}</Badge>
+        <StatusCard
+          tone="danger"
+          title={t('agents.rules.readFailedTitle', 'The rules could not be read')}
+          description={error()!}
+        />
       </Show>
       <Show when={!loaded() && error() === null}>
         <Spinner size="sm" label={t('agents.rules.reading.label', 'Reading the rules')} />
@@ -240,9 +280,15 @@ export function AgentRulesSection(props: AgentRulesSectionProps) {
         >
           <For each={rules()}>
             {(row) => (
-              <Section id={`rule-${row.agent}`} title={row.agent}>
+              <Section
+                id={`rule-${row.agent}`}
+                title={row.agent}
+                collapsible
+                open={expanded[row.agent] === true}
+                onToggle={() => setExpanded(row.agent, expanded[row.agent] !== true)}
+                actions={<Badge tone={stateTone(row.state)}>{stateLabel(row.state)}</Badge>}
+              >
                 <div class="st-rules__state" data-rule-state={row.state}>
-                  <Badge tone={stateTone(row.state)}>{stateLabel(row.state)}</Badge>
                   <span class="st-rules__summary">{stateSentence(row)}</span>
                 </div>
 

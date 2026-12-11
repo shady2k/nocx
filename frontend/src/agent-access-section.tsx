@@ -26,11 +26,15 @@
  * next tool call refused and goes on running without nocx's tools.
  */
 import { createSignal, For, onMount, Show } from 'solid-js'
+import { createStore } from 'solid-js/store'
 import { machineKey, machineLabel } from './agent-machine'
 import type { AgentAccessAnswer, AgentAccessClient } from './agent-access-client'
 import { Button } from './ui/button'
+import { EmptyState } from './ui/empty-state'
+import { FactList } from './ui/fact-list'
 import { PageSection } from './ui/page-section'
 import { RecordRow } from './ui/record-row'
+import { Stack } from './ui/stack'
 import { showToast } from './ui/toast'
 import { t } from './i18n/locale-model'
 
@@ -42,6 +46,9 @@ export function AgentAccessSection(props: AgentAccessSectionProps) {
   const [answers, setAnswers] = createSignal<readonly AgentAccessAnswer[]>([])
   const [loaded, setLoaded] = createSignal(false)
   const [busy, setBusy] = createSignal('')
+  /** Which row the person opened. The digest is evidence, not a label: it
+   *  belongs in the disclosure, never in the line a list is scanned by. */
+  const [expanded, setExpanded] = createStore<Record<string, boolean>>({})
 
   const refresh = async () => {
     try {
@@ -100,49 +107,76 @@ export function AgentAccessSection(props: AgentAccessSectionProps) {
         when={answers().length > 0}
         fallback={
           <Show when={loaded()}>
-            <p>
-              {t(
+            <EmptyState
+              title={t('agents.access.empty.title', 'No agent has asked yet')}
+              description={t(
                 'agents.access.noAskYet',
-                'No agent has asked yet. The question comes up the first time you start one in a pane.',
+                'The question comes up the first time you start one in a pane.',
               )}
-            </p>
+            />
           </Show>
         }
       >
-        <For each={answers()}>
-          {(answer) => (
-            <div data-agent-access={key(answer)}>
-              <RecordRow
-                title={answer.executable}
-                meta={t(
-                  'agentAccess.row.meta',
-                  'On {machine} · Every tab in the {workspace} workspace · {digest}',
-                  {
-                    machine: machineLabel(answer.machine),
-                    workspace: answer.workspace,
-                    digest: answer.digest,
-                  },
-                )}
-                status={
-                  answer.answer === 'granted'
-                    ? { tone: 'ok' as const, text: 'Allowed' }
-                    : { tone: 'neutral' as const, text: 'Denied' }
-                }
-                actions={
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={busy() !== ''}
-                    ariaLabel={`${t('agents.access.forget.ariaHead', 'Forget the answer for')} ${answer.executable} ${t('agents.access.forget.ariaOn', 'on')} ${machineLabel(answer.machine)}`}
-                    onClick={() => void forget(answer)}
+        <div role="list" aria-label={t('agents.access.listAria', 'Tool access answers')}>
+          <Stack divided dense>
+            <For each={answers()}>
+              {(answer) => (
+                <div data-agent-access={key(answer)}>
+                  <RecordRow
+                    title={answer.executable}
+                    meta={t('agentAccess.row.meta', 'On {machine} · Workspace: {workspace}', {
+                      machine: machineLabel(answer.machine),
+                      workspace: answer.workspace,
+                    })}
+                    status={
+                      answer.answer === 'granted'
+                        ? { tone: 'ok' as const, text: t('agents.access.allowed', 'Allowed') }
+                        : { tone: 'neutral' as const, text: t('agents.access.denied', 'Denied') }
+                    }
+                    expandable
+                    expanded={expanded[key(answer)] === true}
+                    onToggle={() => setExpanded(key(answer), expanded[key(answer)] !== true)}
+                    actions={
+                      <Button
+                        variant="default"
+                        size="sm"
+                        disabled={busy() !== ''}
+                        ariaLabel={`${t('agents.access.forget.ariaHead', 'Forget the answer for')} ${answer.executable} ${t('agents.access.forget.ariaOn', 'on')} ${machineLabel(answer.machine)}`}
+                        onClick={() => void forget(answer)}
+                      >
+                        {busy() === key(answer)
+                          ? t('agents.access.forgetting', 'Forgetting…')
+                          : t('agents.access.forget', 'Forget')}
+                      </Button>
+                    }
                   >
-                    {busy() === key(answer) ? 'Forgetting…' : 'Forget'}
-                  </Button>
-                }
-              />
-            </div>
-          )}
-        </For>
+                    <FactList
+                      ariaLabel={t('agents.access.detailsAria', 'What this answer covers')}
+                      facts={[
+                        {
+                          name: t('agents.access.detail.digest', 'SHA-256'),
+                          value: answer.digest,
+                          note: t(
+                            'agents.access.detail.digestNote',
+                            'A replaced program is a different answer, and is asked about again.',
+                          ),
+                        },
+                        {
+                          name: t('agents.access.detail.machine', 'Machine'),
+                          value: machineLabel(answer.machine),
+                        },
+                        {
+                          name: t('agents.access.detail.workspace', 'Workspace'),
+                          value: answer.workspace,
+                        },
+                      ]}
+                    />
+                  </RecordRow>
+                </div>
+              )}
+            </For>
+          </Stack>
+        </div>
       </Show>
     </PageSection>
   )

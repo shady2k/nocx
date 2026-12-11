@@ -977,6 +977,17 @@ describe('ChangePassphraseDialog', () => {
     expect(screen.getByLabelText('Confirm new vault passphrase')).toBeTruthy()
   })
 
+  // A Prompt is right-aligned too, so it answers in the same order as every
+  // Dialog in Settings: [Cancel] before the action (ALX-3571).
+  it('reads [Cancel] before Change passphrase', () => {
+    const { client } = mockClient()
+    render(() => <ChangePassphraseDialog open={true} onClose={vi.fn()} vaultClient={client} />)
+    const actions = document.querySelector<HTMLElement>('.ui-prompt__actions')!
+    expect(
+      Array.from(actions.querySelectorAll('button')).map((button) => button.textContent?.trim()),
+    ).toEqual(['Cancel', 'Change passphrase'])
+  })
+
   it('calls changePassphrase with old passphrase on submit', async () => {
     const { client, changePassphrase } = mockClient()
     changePassphrase.mockResolvedValue({})
@@ -1587,14 +1598,24 @@ describe('VaultSection', () => {
 
   // ── Diagnostics section ───────────────────────────────────────────
 
+  /** The diagnostics block is the kit's collapsible Section now: closed until
+   *  asked for, so a test opens it the way a person does — the disclosure. */
+  function openDiagnostics(): HTMLElement {
+    const section = document.querySelector<HTMLElement>('#vault-diagnostics')!
+    expect(section).toBeTruthy()
+    const toggle = section.querySelector<HTMLButtonElement>('.ui-section__disclosure')!
+    expect(toggle).toBeTruthy()
+    if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle)
+    return section
+  }
+
   it('diagnostics section contains raw provider info', async () => {
     await renderVaultSection(UNSEALED_STATUS)
-    const details = document.querySelector('details.ui-vault-diagnostics')
-    expect(details).toBeTruthy()
+    const details = openDiagnostics()
     // The details contains the summary text
-    expect(details!.textContent).toContain('Diagnostics')
+    expect(details.textContent).toContain('Diagnostics')
     // Raw state text appears inside details
-    expect(details!.textContent).toContain('unsealed')
+    expect(details.textContent).toContain('unsealed')
   })
 
   // ── State transitions ─────────────────────────────────────────────
@@ -1858,7 +1879,7 @@ describe('VaultSection', () => {
       defaultProvider: 'file',
     }
     await renderVaultSection(status)
-    const details = document.querySelector('details.ui-vault-diagnostics')!
+    const details = openDiagnostics()
 
     const badges = Array.from(details.querySelectorAll('.ui-badge')).map((b) => [
       b.textContent,
@@ -1886,7 +1907,7 @@ describe('VaultSection', () => {
   // is the thing that cannot be true and unspaced at the same time.
   it('spaces the diagnostics rows with the Stack primitive, not by touching', async () => {
     await renderVaultSection(UNSEALED_STATUS)
-    const details = document.querySelector('details.ui-vault-diagnostics')!
+    const details = openDiagnostics()
     const stack = details.querySelector(':scope > .ui-stack')
     expect(stack).not.toBeNull()
     // Every row is a child of it, not a sibling that missed the rhythm.
@@ -1930,8 +1951,8 @@ describe('VaultSection', () => {
 
   it('does not set the diagnostics block below the page type size', async () => {
     await renderVaultSection(UNSEALED_STATUS)
-    const details = document.querySelector('details.ui-vault-diagnostics')!
-    expect((details as HTMLElement).style.fontSize).toBe('')
+    const details = openDiagnostics()
+    expect(details.style.fontSize).toBe('')
   })
 })
 
@@ -1985,6 +2006,21 @@ describe('ResetVaultDialog', () => {
       .getAllByText('Reset the vault')
       .find((el) => el.tagName === 'BUTTON') as HTMLButtonElement
   }
+
+  // The most consequential dialog in Settings reads like every other one:
+  // [Cancel], focused, before the destructive answer (ALX-3571).
+  it('reads [Cancel] then the reset, with the focus on Cancel', async () => {
+    await openReset()
+    const footer = document.querySelector<HTMLElement>('.nocx-dialog__actions')!
+    const buttons = Array.from(footer.querySelectorAll<HTMLButtonElement>('button'))
+    expect(buttons.map((button) => button.textContent?.trim())).toEqual([
+      'Cancel',
+      'Reset the vault',
+    ])
+    expect(buttons[0].hasAttribute('autofocus')).toBe(true)
+    expect(buttons[1].getAttribute('data-variant')).toBe('danger')
+    await vi.waitFor(() => expect(document.activeElement).toBe(buttons[0]))
+  })
 
   it('says the action cannot be undone, before anything is destroyed', async () => {
     await openReset()

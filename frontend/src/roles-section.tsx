@@ -20,7 +20,7 @@
  * longer lists (`profile.ErrRoleModelGone`).
  */
 import { For, Show, createSignal, onMount } from 'solid-js'
-import { Stack, Button, SuggestionField } from './ui'
+import { Stack, Button, StatusCard, SuggestionField } from './ui'
 import { t } from './i18n/locale-model'
 import type { RolesClient, WireRole } from './roles-client'
 
@@ -79,27 +79,32 @@ export function RolesSection(props: RolesSectionProps) {
   const shown = () => roles().filter((row) => row.role === ANSWERING)
   return (
     <Stack>
-      <p>
-        {t(
-          'roles.agentDefault.desc',
-          'Unassigned roles use this agent’s default. A conversation keeps the model from its first turn; changes apply to new conversations.',
-        )}
-      </p>
       <Show when={props.models.length === 0}>
-        <p>
-          {t(
+        <StatusCard
+          density="compact"
+          title={t(
             'roles.noCatalogue',
             'This agent does not offer model choices. It uses its own default.',
           )}
-        </p>
+        />
       </Show>
+      {/* A failure that arrives after an action is announced, not merely
+          drawn: the card is the state, the live region is what tells somebody
+          who is not looking at it (the shape agent-installed already uses). */}
       <Show when={error()}>
-        <p role="alert">
-          {t('roles.failed', 'Could not read or save model roles:')} {error()}{' '}
-          <Button disabled={busy()} onClick={() => void load()}>
-            {t('roles.retry', 'Retry')}
-          </Button>
-        </p>
+        <div role="alert">
+          <StatusCard
+            tone="danger"
+            density="compact"
+            title={t('roles.failed', 'Could not read or save model roles')}
+            description={error()}
+            action={
+              <Button variant="default" size="sm" disabled={busy()} onClick={() => void load()}>
+                {t('roles.retry', 'Retry')}
+              </Button>
+            }
+          />
+        </div>
       </Show>
       <For each={shown()}>
         {(row) => {
@@ -112,7 +117,9 @@ export function RolesSection(props: RolesSectionProps) {
             { value: '', label: t('roles.agentDefault', 'Agent default') },
             ...props.models.map((model) => ({
               value: model.id,
-              label: `${model.name} (${model.id})`,
+              // One name when the catalogue repeats itself: a provider whose
+              // slug is its display name would otherwise read "gpt-5 (gpt-5)".
+              label: model.name === model.id ? model.id : `${model.name} (${model.id})`,
             })),
             ...(removed() ? [{ value: row.model!, label: row.model! }] : []),
           ]
@@ -123,6 +130,10 @@ export function RolesSection(props: RolesSectionProps) {
               <SuggestionField
                 id={`role-${props.agentId}-${row.role}`}
                 label={roleName(row.role)}
+                description={t(
+                  'roles.agentDefault.desc',
+                  'Unassigned roles use this agent’s default. A conversation keeps the model from its first turn.',
+                )}
                 variant="bound"
                 value={row.model ?? ''}
                 suggestions={options()}
@@ -130,10 +141,14 @@ export function RolesSection(props: RolesSectionProps) {
                 onInput={(model) => void commit(row.role, model)}
               />
               <Show when={removed()}>
-                <p role="alert">
-                  {t('roles.removed', 'The chosen model is no longer listed by this agent:')}{' '}
-                  {row.model}
-                </p>
+                <div role="alert">
+                  <StatusCard
+                    tone="warning"
+                    density="compact"
+                    title={t('roles.removed', 'The chosen model is no longer listed by this agent')}
+                    description={row.model ?? ''}
+                  />
+                </div>
               </Show>
             </div>
           )

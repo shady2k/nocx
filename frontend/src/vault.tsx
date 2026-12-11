@@ -22,13 +22,14 @@ import {
   type Accessor,
 } from 'solid-js'
 import { Dialog } from './ui/dialog'
+import { SegmentedControl } from './ui/segmented-control'
 import { Prompt } from './ui/prompt'
 import { Button } from './ui/button'
 import { Stack } from './ui/stack'
 import { TextField } from './ui/text-field'
 import { CodeBlock } from './ui/code-block'
 import { IconButton } from './ui/icon-button'
-import { PageSection, Select, Field, StatusCard, StatusDot, Badge, Checkbox } from './ui'
+import { PageSection, Select, Field, Section, StatusCard, StatusDot, Badge, Checkbox } from './ui'
 import { insertableSecrets } from './vault-client'
 import type { StatusCardTone, BadgeTone } from './ui'
 import { CopyIcon, LockIcon, LockOpenIcon } from './ui/icons'
@@ -876,6 +877,9 @@ export const SetupDialog: Component<SetupDialogProps> = (props) => {
           }}
           actions={
             <>
+              <Button variant="default" disabled={saving()} onClick={props.onClose}>
+                {t('vault.setup.cancel', 'Cancel')}
+              </Button>
               <Button
                 variant="primary"
                 disabled={saving()}
@@ -886,9 +890,6 @@ export const SetupDialog: Component<SetupDialogProps> = (props) => {
                 {saving()
                   ? t('vault.setup.submitting', 'Setting up…')
                   : t('vault.setup.submit', 'Set Up')}
-              </Button>
-              <Button variant="default" disabled={saving()} onClick={props.onClose}>
-                {t('vault.setup.cancel', 'Cancel')}
               </Button>
             </>
           }
@@ -1024,6 +1025,13 @@ export const ResetVaultDialog: Component<ResetVaultDialogProps> = (props) => {
       title={t('vault.reset.title', 'Reset the vault')}
       footer={
         <>
+          {/* The same order as every other dialog in Settings, and the one
+              place it matters most: this is the only action that cannot be
+              undone. Cancel comes first and takes the focus, so one Enter from
+              somebody still reading cannot destroy the vault (ALX-3571). */}
+          <Button variant="default" disabled={resetting()} autofocus onClick={props.onClose}>
+            {t('vault.setup.cancel', 'Cancel')}
+          </Button>
           <Button
             variant="danger"
             disabled={!confirmed() || resetting()}
@@ -1034,9 +1042,6 @@ export const ResetVaultDialog: Component<ResetVaultDialogProps> = (props) => {
             {resetting()
               ? t('vault.setup.resetBusy', 'Resetting…')
               : t('vault.reset.title', 'Reset the vault')}
-          </Button>
-          <Button variant="default" disabled={resetting()} onClick={props.onClose}>
-            {t('vault.setup.cancel', 'Cancel')}
           </Button>
         </>
       }
@@ -1281,6 +1286,9 @@ export const UnlockDialog: Component<UnlockDialogProps> = (props) => {
       }}
       actions={
         <>
+          <Button variant="default" disabled={unlocking()} onClick={props.onClose}>
+            {t('vault.setup.cancel', 'Cancel')}
+          </Button>
           <Button
             variant="primary"
             disabled={unlocking()}
@@ -1291,9 +1299,6 @@ export const UnlockDialog: Component<UnlockDialogProps> = (props) => {
             {unlocking()
               ? t('vault.unlock.busy', 'Unlocking…')
               : t('vault.unlock.submit', 'Unlock')}
-          </Button>
-          <Button variant="default" disabled={unlocking()} onClick={props.onClose}>
-            {t('vault.setup.cancel', 'Cancel')}
           </Button>
         </>
       }
@@ -1385,15 +1390,6 @@ export const ChangePassphraseDialog: Component<ChangePassphraseDialogProps> = (p
       actions={
         <>
           <Button
-            variant="primary"
-            disabled={changing()}
-            onClick={() => {
-              void handleChange()
-            }}
-          >
-            {changing() ? 'Changing…' : t('vault.protection.passphrase.label', 'Change passphrase')}
-          </Button>
-          <Button
             variant="default"
             disabled={changing()}
             onClick={() => {
@@ -1403,30 +1399,43 @@ export const ChangePassphraseDialog: Component<ChangePassphraseDialogProps> = (p
           >
             {t('vault.setup.cancel', 'Cancel')}
           </Button>
+          <Button
+            variant="primary"
+            disabled={changing()}
+            onClick={() => {
+              void handleChange()
+            }}
+          >
+            {changing()
+              ? t('vault.passphrase.changing', 'Changing…')
+              : t('vault.protection.passphrase.label', 'Change passphrase')}
+          </Button>
         </>
       }
     >
       <Stack>
-        <div class="ui-vault-means-row">
-          <Button
-            variant={mode() === 'passphrase' ? 'primary' : 'default'}
-            onClick={() => {
-              setMode('passphrase')
-              setError('')
-            }}
-          >
-            {t('vault.passphrase.mean', 'I know my passphrase')}
-          </Button>
-          <Button
-            variant={mode() === 'recovery' ? 'primary' : 'default'}
-            onClick={() => {
-              setMode('recovery')
-              setError('')
-            }}
-          >
-            {t('vault.passphrase.haveRecovery', 'I have a recovery code')}
-          </Button>
-        </div>
+        {/* One choice between two means of proving who you are: the kit's
+            segmented control, not a pair of buttons painted as a selection
+            (a Button that means "the other one is selected" is a radio drawn
+            as a verb, ALX-3571). */}
+        <SegmentedControl
+          ariaLabel={t('vault.passphrase.means', 'How you will prove it is you')}
+          value={mode()}
+          onChange={(m: string) => {
+            setMode(m as 'passphrase' | 'recovery')
+            setError('')
+          }}
+          options={[
+            {
+              value: 'passphrase',
+              label: t('vault.passphrase.mean', 'I know my passphrase'),
+            },
+            {
+              value: 'recovery',
+              label: t('vault.passphrase.haveRecovery', 'I have a recovery code'),
+            },
+          ]}
+        />
 
         <Show when={mode() === 'passphrase'}>
           <TextField
@@ -1671,6 +1680,9 @@ export function VaultSection(props: VaultSectionProps) {
   )
   const [sealing, setSealing] = createSignal(false)
   const [lastTestRun, setLastTestRun] = createSignal<Record<string, number>>({})
+  /** The diagnostics disclosure: closed until asked for — it is read when
+   *  something is wrong, not while everything works. */
+  const [diagnosticsOpen, setDiagnosticsOpen] = createSignal(false)
 
   const handleSeal = async () => {
     setSealing(true)
@@ -1975,6 +1987,7 @@ export function VaultSection(props: VaultSectionProps) {
             orientation="horizontal"
           >
             <Select
+              id="vault-auto-lock"
               value={String(status()!.autoSealMinutes)}
               onChange={(v) => void handleSetAutoLock(Number(v))}
               options={autoLockOptions().map((o) => ({
@@ -1994,8 +2007,10 @@ export function VaultSection(props: VaultSectionProps) {
           )}
         >
           <Button
+            id="vault-change-passphrase"
             variant="default"
             disabled={!actionCanRun()}
+            ariaLabel={t('vault.protection.passphrase.label', 'Change passphrase')}
             onClick={() => setDialog('passphrase')}
           >
             {t('vault.protection.passphrase.label', 'Change passphrase')}
@@ -2011,8 +2026,10 @@ export function VaultSection(props: VaultSectionProps) {
           )}
         >
           <Button
+            id="vault-reissue-recovery"
             variant="default"
             disabled={!actionCanRun()}
+            ariaLabel={t('vault.recovery.reissue', 'Reissue recovery code')}
             onClick={() => setDialog('recovery')}
           >
             {t('vault.recovery.reissue', 'Reissue recovery code')}
@@ -2038,60 +2055,70 @@ export function VaultSection(props: VaultSectionProps) {
                 )
           }
         >
-          <Button variant="danger" onClick={() => setDialog('reset')}>
+          <Button
+            id="vault-reset"
+            variant="danger"
+            ariaLabel={t('vault.protection.reset.label', 'Reset the vault')}
+            onClick={() => setDialog('reset')}
+          >
             {t('vault.protection.reset.label', 'Reset the vault')}
           </Button>
         </Field>
       </PageSection>
 
-      {/* Diagnostics disclosure */}
+      {/* Diagnostics disclosure — the kit's collapsible Section, not a
+          hand-rolled <details>: one disclosure vocabulary for the app, and the
+          heading keeps the section's own semantics (ALX-3571). */}
       <Show when={status()}>
-        <details class="ui-vault-diagnostics">
-          <summary>{t('vault.diagnostics', 'Diagnostics')}</summary>
+        <Section
+          id="vault-diagnostics"
+          title={t('vault.diagnostics', 'Diagnostics')}
+          collapsible
+          open={diagnosticsOpen()}
+          onToggle={() => setDiagnosticsOpen(!diagnosticsOpen())}
+        >
           {/* Values are Badges, not fine print. These lines are read while
               something is wrong, by someone comparing "Ready" against "Not
               ready" down a column — the difference has to be visible before
               it is read, and a smaller-than-body type size was working
               directly against that. The tone carries it: `success` says
               nothing to do here, which is the whole reason Badge grew one. */}
-          <Stack>
-            <Field
-              for="vault-state-raw"
-              label={t('vault.state.label', 'State')}
-              orientation="horizontal"
-            >
-              <Badge tone={diagStateTone()}>
-                {status()!.state === 'uninitialized'
-                  ? t('vault.diag.state.uninitialized', 'uninitialized — protection is not set up')
-                  : status()!.state === 'sealed'
-                    ? t('vault.diag.state.sealed', 'sealed — locked')
-                    : t('vault.diag.state.unsealed', 'unsealed — unlocked')}
-              </Badge>
-            </Field>
-            <Show when={status()!.providers.length > 0}>
-              <For each={status()!.providers}>
-                {(p) => (
-                  <Field
-                    for={'vault-diag-' + p.id}
-                    label={storeLabelName(p.id)}
-                    orientation="horizontal"
-                  >
-                    <Badge tone={p.writable ? 'neutral' : 'warning'}>
-                      {p.writable ? 'Writable' : 'Read-only'}
-                    </Badge>
-                    <Badge tone={p.ready ? 'success' : 'danger'}>
-                      {p.ready ? 'Ready' : 'Not ready'}
-                    </Badge>
-                    {/* The reason code, verbatim. Everywhere else the surface
+          <Field
+            for="vault-state-raw"
+            label={t('vault.state.label', 'State')}
+            orientation="horizontal"
+          >
+            <Badge tone={diagStateTone()}>
+              {status()!.state === 'uninitialized'
+                ? t('vault.diag.state.uninitialized', 'uninitialized — protection is not set up')
+                : status()!.state === 'sealed'
+                  ? t('vault.diag.state.sealed', 'sealed — locked')
+                  : t('vault.diag.state.unsealed', 'unsealed — unlocked')}
+            </Badge>
+          </Field>
+          <Show when={status()!.providers.length > 0}>
+            <For each={status()!.providers}>
+              {(p) => (
+                <Field
+                  for={'vault-diag-' + p.id}
+                  label={storeLabelName(p.id)}
+                  orientation="horizontal"
+                >
+                  <Badge tone={p.writable ? 'neutral' : 'warning'}>
+                    {p.writable ? 'Writable' : 'Read-only'}
+                  </Badge>
+                  <Badge tone={p.ready ? 'success' : 'danger'}>
+                    {p.ready ? 'Ready' : 'Not ready'}
+                  </Badge>
+                  {/* The reason code, verbatim. Everywhere else the surface
                         turns it into a sentence; here the raw code is the
                         point — it is what goes in a bug report. */}
-                    <Show when={p.reason}>{(r) => <Badge tone="danger">{r()}</Badge>}</Show>
-                  </Field>
-                )}
-              </For>
-            </Show>
-          </Stack>
-        </details>
+                  <Show when={p.reason}>{(r) => <Badge tone="danger">{r()}</Badge>}</Show>
+                </Field>
+              )}
+            </For>
+          </Show>
+        </Section>
       </Show>
 
       {/* Dialogs */}

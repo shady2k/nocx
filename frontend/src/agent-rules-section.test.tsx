@@ -22,6 +22,12 @@ import type { AgentRules } from './agent-rules-client'
 import { AgentRulesSection } from './agent-rules-section'
 import type { AgentRule } from './generated/agent.rules'
 
+let confirmAnswer = true
+vi.mock('./ui/dialog', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./ui/dialog')>()),
+  showConfirm: () => Promise.resolve(confirmAnswer),
+}))
+
 const DIRECTORY = '/home/someone/.config/nocx-dev/agent-rules'
 
 /** The rule this build ships, as the wire hands it over for editing. */
@@ -86,6 +92,16 @@ function button(container: HTMLElement, action: string): HTMLButtonElement {
   return container.querySelector<HTMLButtonElement>(`[data-rule-action="${action}"]`)!
 }
 
+/** Every rule is a closed section until the person opens the one they came
+ *  for (the editor is 16 lines and five agents of them was a wall). */
+function open(container: HTMLElement, agent = 'claude'): void {
+  const disclosure = [...container.querySelectorAll('button')].find(
+    (el) => el.textContent?.trim() === agent,
+  )
+  if (!disclosure) throw new Error(`no disclosure for ${agent}`)
+  fireEvent.click(disclosure)
+}
+
 afterEach(() => cleanup())
 
 describe('agent rules', () => {
@@ -93,8 +109,11 @@ describe('agent rules', () => {
     const { client } = fakeClient(answer(row()))
     const container = mount(client)
 
+    await waitFor(() => expect(container.textContent).toContain('shipped rule'))
+    // The editor belongs to the section the person opened, not to the page.
+    expect(field(container)).toBeNull()
+    open(container)
     await waitFor(() => expect(field(container).value).toBe(SHIPPED_DOCUMENT))
-    expect(container.textContent).toContain('shipped rule')
     // The shipped rule is what a person edits FROM, so the field holds it and
     // the page says where keeping a copy of their own would put it.
     expect(container.textContent).toContain(DIRECTORY)
@@ -106,6 +125,8 @@ describe('agent rules', () => {
       answer(row({ state: 'user', document: mine })),
     ])
     const container = mount(client)
+    await waitFor(() => expect(container.textContent).toContain('shipped rule'))
+    open(container)
     await waitFor(() => expect(field(container).value).toBe(SHIPPED_DOCUMENT))
 
     fireEvent.input(field(container), { target: { value: mine } })
@@ -121,6 +142,8 @@ describe('agent rules', () => {
       answer(row({ state: 'disabled', document: SHIPPED_DOCUMENT })),
     ])
     const container = mount(client)
+    await waitFor(() => expect(container.textContent).toContain('shipped rule'))
+    open(container)
     await waitFor(() => expect(field(container).value).toBe(SHIPPED_DOCUMENT))
 
     const toggle = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
@@ -139,6 +162,8 @@ describe('agent rules', () => {
   it('offers removal only when there is something of the person’s to remove', async () => {
     const shipped = fakeClient(answer(row()))
     const first = mount(shipped.client)
+    await waitFor(() => expect(first.textContent).toContain('shipped rule'))
+    open(first)
     await waitFor(() => expect(field(first).value).toBe(SHIPPED_DOCUMENT))
     expect(button(first, 'remove').disabled).toBe(true)
 
@@ -146,13 +171,19 @@ describe('agent rules', () => {
     const mine = '{"agent":"claude","anchors":[],"branches":[],"default":"error"}'
     const owned = fakeClient(answer(row({ state: 'user', document: mine })), [answer(row())])
     const second = mount(owned.client)
+    await waitFor(() => expect(second.textContent).toContain('your rule'))
+    open(second)
     await waitFor(() => expect(field(second).value).toBe(mine))
     expect(button(second, 'remove').disabled).toBe(false)
 
+    confirmAnswer = true
     fireEvent.click(button(second, 'remove'))
     await waitFor(() => expect(second.textContent).toContain('shipped rule'))
     expect(owned.calls).toEqual([{ method: 'remove', agent: 'claude' }])
-    expect(field(second).value).toBe(SHIPPED_DOCUMENT)
+    // The field is redrawn from the answer a tick after the badge is: wait on
+    // the value rather than reading it once (a read here caught the text
+    // before the mirror effect ran, not a stale document).
+    await waitFor(() => expect(field(second).value).toBe(SHIPPED_DOCUMENT))
   })
 
   it('keeps the document a person typed when the write is refused, and says why', async () => {
@@ -162,6 +193,8 @@ describe('agent rules', () => {
       Promise.reject(new Error('agent.rules.set: document default "probably_idle" is not a state')),
     )
     const container = mount(client)
+    await waitFor(() => expect(container.textContent).toContain('shipped rule'))
+    open(container)
     await waitFor(() => expect(field(container).value).toBe(SHIPPED_DOCUMENT))
 
     fireEvent.input(field(container), { target: { value: broken } })
@@ -182,7 +215,8 @@ describe('agent rules', () => {
     const container = mount(client)
 
     await waitFor(() => expect(container.textContent).toContain('cannot be read'))
-    expect(container.textContent).toContain('the file is empty')
+    open(container)
+    await waitFor(() => expect(container.textContent).toContain('the file is empty'))
     // No editor: the text on disk is not readable and the shipped rule is not
     // what is in force, so a field filled with either would invite a save that
     // replaces a file its author cannot see.

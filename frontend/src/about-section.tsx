@@ -15,7 +15,8 @@
 
 import { For, Show, createResource, createSignal, type Accessor } from 'solid-js'
 
-import { Badge, Button, PageSection, Stack, StatusCard } from './ui'
+import { ActionGroup, Badge, Button, PageSection, Stack, StatusCard } from './ui'
+import { Spinner } from './ui/spinner'
 import { showToast } from './ui/toast'
 import type { AppAbout } from './generated/app.about'
 import type { AppDiagnostics } from './generated/app.diagnostics'
@@ -192,7 +193,7 @@ export function AboutSection(props: AboutSectionProps) {
       >
         <Show
           when={about()}
-          fallback={<p class="ab-loading">{t('about.reading', 'Reading the build…')}</p>}
+          fallback={<Spinner size="sm" label={t('about.reading', 'Reading the build…')} />}
         >
           {(build) => (
             <Stack gap="loose">
@@ -262,18 +263,22 @@ export function AboutSection(props: AboutSectionProps) {
                 </For>
               </dl>
 
-              <div class="ab-actions">
-                <Button onClick={() => void copy()}>
+              <ActionGroup ariaLabel={t('about.actions.aria', 'About this build')}>
+                <Button variant="default" onClick={() => void copy()}>
                   {t('about.copyDiagnostics', 'Copy diagnostics')}
                 </Button>
                 <Show when={props.onCheckForUpdates}>
-                  <Button onClick={() => void checkForUpdates()} disabled={checking()}>
+                  <Button
+                    variant="default"
+                    onClick={() => void checkForUpdates()}
+                    disabled={checking()}
+                  >
                     {checking()
                       ? t('about.checking', 'Checking…')
                       : t('about.checkForUpdates', 'Check for updates')}
                   </Button>
                 </Show>
-              </div>
+              </ActionGroup>
               {/* The manual check's answer, said where the button that asked
                   for it lives. Only the up-to-date case: an available build
                   is announced by the update toast, and a failure by the

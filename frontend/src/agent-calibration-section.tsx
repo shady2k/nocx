@@ -65,6 +65,7 @@ import {
 import { type TypingClient, type TypingResult } from './typing-client'
 import { PageSection, Section, Select, Badge, Button, EmptyState } from './ui'
 import { Spinner } from './ui/spinner'
+import { StatusCard } from './ui/status-card'
 import { t } from './i18n/locale-model'
 
 /**
@@ -304,7 +305,11 @@ export function AgentCalibrationSection(props: AgentCalibrationSectionProps) {
       )}
     >
       <Show when={error()}>
-        <Badge tone="danger">{error()!}</Badge>
+        <StatusCard
+          tone="danger"
+          title={t('agents.cal.readFailed', 'The calibration page could not be read')}
+          description={error()!}
+        />
       </Show>
       <Show when={!loaded() && error() === null}>
         <Spinner

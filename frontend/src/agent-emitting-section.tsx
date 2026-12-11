@@ -47,6 +47,7 @@ import {
 import { PageSection, Section, Select, Badge, EmptyState, FactList, CodeBlock } from './ui'
 import type { Fact } from './ui'
 import { Spinner } from './ui/spinner'
+import { StatusCard } from './ui/status-card'
 import { t } from './i18n/locale-model'
 
 /**
@@ -187,7 +188,11 @@ export function AgentEmittingSection(props: AgentEmittingSectionProps) {
       )}
     >
       <Show when={error()}>
-        <Badge tone="danger">{`Could not read the pane: ${error()}`}</Badge>
+        <StatusCard
+          tone="danger"
+          title={t('agents.emit.readFailed', 'Could not read the pane')}
+          description={error() ?? ''}
+        />
       </Show>
       <Show when={!loaded() && error() === null}>
         <Spinner
@@ -231,17 +236,25 @@ export function AgentEmittingSection(props: AgentEmittingSectionProps) {
                   <Badge tone={stateTone(r.state)}>{r.state}</Badge>
                   <span class="st-emitting__from">
                     {r.matchedBranch === undefined
-                      ? `no branch matched — this is the rule's fall-through default (${r.fallback})`
-                      : `from branch ${r.matchedBranch}`}
+                      ? t(
+                          'agents.emit.noBranch',
+                          'no branch matched — this is the rule’s fall-through default ({fallback})',
+                          { fallback: r.fallback },
+                        )
+                      : t('agents.emit.fromBranch', 'from branch {branch}', {
+                          branch: r.matchedBranch,
+                        })}
                   </span>
                 </div>
                 <Show when={!r.hasRule}>
-                  <Badge tone="warning">
-                    {t(
+                  <StatusCard
+                    tone="warning"
+                    density="compact"
+                    title={t(
                       'agents.emit.noRule',
                       'nocx has no rule for this agent, so nothing is reading this screen yet',
                     )}
-                  </Badge>
+                  />
                 </Show>
               </Section>
 

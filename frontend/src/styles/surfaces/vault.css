@@ -71,18 +71,6 @@
    belongs to Stack and the integrity gate is right to refuse a surface reaching
    in to set it. The rows used to be a bare <div> and sat flush against each
    other for exactly that reason: nothing was spacing them at all. */
-.ui-vault-diagnostics {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  margin-top: var(--space-6);
-}
-
-.ui-vault-diagnostics summary {
-  cursor: pointer;
-  user-select: none;
-}
-
 /* ── Reset confirmation ─────────────────────────────────────────────────
    The two lines a user reads before deciding. Layout and emphasis only —
    the dialog, the checkbox and the danger button are all kit components. */

@@ -271,6 +271,20 @@ describe('the snippets settings page (nocx-gjnr)', () => {
     expect(spies.reorder).not.toHaveBeenCalled()
   })
 
+  it('draws a row as a record with compact icons, not a wall of red buttons', async () => {
+    const { container } = createHarness([snip({ id: 'a', title: 'one' })])
+    await waitForRows(container, 1)
+
+    const row = container.querySelector<HTMLElement>('.sn-row')!
+    expect(row.querySelector('.ui-record-row__title')?.textContent).toBe('one')
+    expect(row.querySelector('.ui-button[data-variant="danger"]')).toBeNull()
+    const icons = row.querySelectorAll('.ui-icon-button')
+    expect(icons.length).toBe(2)
+    for (const icon of icons) expect(icon.getAttribute('data-size')).toBe('sm')
+    expect(row.querySelector('[aria-label="Delete one"]')?.getAttribute('data-tone')).toBe('danger')
+    expect(row.querySelector('[aria-label="Edit one"]')?.getAttribute('data-tone')).toBeNull()
+  })
+
   it('a delete happens only through the kit confirm, and a cancelled one writes nothing', async () => {
     const { container, spies } = createHarness([snip({ id: 'a', title: 'one' })])
     await waitForRows(container, 1)

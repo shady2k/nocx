@@ -156,7 +156,6 @@ import { approvalScopeCoverage } from './agent-approval-prompt'
 import { t, tPlural } from './i18n/locale-model'
 import {
   ActionGroup,
-  Badge,
   Button,
   Caption,
   Checkbox,
@@ -173,6 +172,7 @@ import {
 } from './ui'
 import { Dialog } from './ui/dialog'
 import { Spinner } from './ui/spinner'
+import { StatusCard } from './ui/status-card'
 import { formatTimestamp } from './ui/format-time'
 
 type Decision = PolicyRow['decision']
@@ -1037,7 +1037,11 @@ export function AssistantPermissionsSection(props: AssistantPermissionsSectionPr
         <RecordRow
           title={`${t('perms.mayQ.title', 'May the assistant')} ${subject}?`}
           meta={placesLine(answer)}
-          status={dormant() ? { tone: 'neutral' as const, text: 'Governs nothing yet' } : undefined}
+          status={
+            dormant()
+              ? { tone: 'neutral' as const, text: t('perms.governsNothing', 'Governs nothing yet') }
+              : undefined
+          }
           actions={
             <>
               {answerSelect(answer)}
@@ -1079,7 +1083,7 @@ export function AssistantPermissionsSection(props: AssistantPermissionsSectionPr
             waiting()
               ? {
                   tone: 'warning' as const,
-                  text: 'Grants nothing until you read what it now means',
+                  text: t('perms.grantsNothing', 'Grants nothing until you read what it now means'),
                 }
               : undefined
           }
@@ -1576,7 +1580,9 @@ export function AssistantPermissionsSection(props: AssistantPermissionsSectionPr
 
   function panelTitle(p: Panel): string {
     const subject = subjectOf(p.on)
-    return p.mode === 'details' ? `Details: ${subject}` : `Forget: ${subject}`
+    return p.mode === 'details'
+      ? t('perms.panel.details', 'Details: {subject}', { subject })
+      : t('perms.panel.forget', 'Forget: {subject}', { subject })
   }
 
   return (
@@ -1588,7 +1594,11 @@ export function AssistantPermissionsSection(props: AssistantPermissionsSectionPr
       )}
     >
       <Show when={loadError()}>
-        <Badge tone="danger">{`Your permissions could not be read: ${loadError()}`}</Badge>
+        <StatusCard
+          tone="danger"
+          title={t('perms.readFailedTitle', 'Your permissions could not be read')}
+          description={loadError() ?? ''}
+        />
       </Show>
       <Show when={view() === null && loadError() === null}>
         <Spinner size="sm" label={t('perms.loading.label', 'Loading your permissions')} />
@@ -1616,7 +1626,14 @@ export function AssistantPermissionsSection(props: AssistantPermissionsSectionPr
               aria-label={t('perms.mayDo.title', 'What the assistant may do')}
               data-answers="questions"
             >
-              <For each={questions()}>{(answer) => questionRow(answer)}</For>
+              {/* The Section's own divided Stack sees ONE child here — the
+                  list — so it draws no separator between the rows. The inner
+                  Stack is the divided one, and the `role="list"` stays on the
+                  wrapper because CollectionRow is a `listitem` that needs a
+                  list to sit in (nocx-1lxc5). */}
+              <Stack divided dense>
+                <For each={questions()}>{(answer) => questionRow(answer)}</For>
+              </Stack>
             </div>
           </Show>
         </Section>
@@ -1636,7 +1653,9 @@ export function AssistantPermissionsSection(props: AssistantPermissionsSectionPr
               aria-label={t('perms.namedCommands.title', 'Commands you have named')}
               data-answers="rules"
             >
-              <For each={standing()}>{(answer) => ruleRow(answer)}</For>
+              <Stack divided dense>
+                <For each={standing()}>{(answer) => ruleRow(answer)}</For>
+              </Stack>
             </div>
           </Section>
         </Show>
@@ -1699,7 +1718,7 @@ export function AssistantPermissionsSection(props: AssistantPermissionsSectionPr
             footer={
               <>
                 <Button variant="default" onClick={closePanel}>
-                  {p.mode === 'forget' ? 'Cancel' : 'Close'}
+                  {p.mode === 'forget' ? t('perms.cancel', 'Cancel') : t('perms.close', 'Close')}
                 </Button>
                 <Show when={p.mode === 'forget' && runsQuestion() === null}>
                   <Button

@@ -310,11 +310,16 @@ func dialFailure(err error) hostconn.Event {
 	if errors.As(err, &noMethod) {
 		return hostconn.Event{Kind: hostconn.Refused, Cause: hostconn.CauseNoAuthMethod}
 	}
-	// The coordinator can supply the credential after the vault is unlocked.
-	// x/crypto's handshake can wrap this local refusal as an auth error.
+	// A credential that needs an answer can be wrapped in an auth error by
+	// x/crypto. Read the coordinator's refusal before classifying the wrapper.
 	var refusal *proto.Refusal
-	if errors.As(err, &refusal) && refusal.Code == proto.ErrCodeVaultSealed {
-		return hostconn.Event{Kind: hostconn.NeedsPerson, Wait: hostconn.WaitVaultUnlock}
+	if errors.As(err, &refusal) {
+		switch refusal.Code {
+		case proto.ErrCodeVaultSealed:
+			return hostconn.Event{Kind: hostconn.NeedsPerson, Wait: hostconn.WaitVaultUnlock}
+		case proto.ErrCodeNeedsInteractive:
+			return hostconn.Event{Kind: hostconn.NeedsPerson, Wait: hostconn.WaitPassphrase}
+		}
 	}
 	var auth *ssh.ErrAuthFailed
 	if errors.As(err, &auth) {

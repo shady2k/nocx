@@ -854,7 +854,7 @@ func (s *Service) configureAuth(ctx context.Context, conn *host.Host, ep dialEnd
 		if ep.Identity.PromptAfterKeys {
 			cfg.Auth = s.interactiveMethods(ctx, conn, ep)
 		}
-		cfg.AuthCallback = keyAuthCallback(signers, ep.Identity.PromptAfterKeys)
+		cfg.AuthCallback = keyAuthCallback(signers)
 		return nil
 	}
 	return fmt.Errorf("%w: auth %q is not one this helper knows", errBadProbeParams, ep.Identity.Auth)
@@ -863,7 +863,7 @@ func (s *Service) configureAuth(ctx context.Context, conn *host.Host, ep dialEnd
 // keyAuthCallback gives each signer its own publickey attempt on the same
 // connection. PublicKeys aborts the method on a signing error, and the static
 // method list cannot retry a name it already tried.
-func keyAuthCallback(signers []*reverseSigner, promptAfterKeys bool) gossh.ClientAuthCallback {
+func keyAuthCallback(signers []*reverseSigner) gossh.ClientAuthCallback {
 	return func(auth *gossh.ClientAuthContext) (gossh.AuthMethod, error) {
 		const method = "publickey"
 		next := 0
@@ -877,13 +877,9 @@ func keyAuthCallback(signers []*reverseSigner, promptAfterKeys bool) gossh.Clien
 		if next < len(signers) && slices.Contains(auth.AllowedMethods, method) {
 			return gossh.PublicKeys(signers[next]), nil
 		}
-		if promptAfterKeys && (slices.Contains(auth.AllowedMethods, "password") ||
-			slices.Contains(auth.AllowedMethods, "keyboard-interactive")) {
-			return nil, nil
-		}
 		// A later key rejected on its query can erase x/crypto's last signing
-		// error. Keep an actionable passphrase refusal when keys are exhausted
-		// and the server offers no configured password method.
+		// error. Once keys are exhausted, preserve the passphrase request
+		// ahead of the account-password fallback in ClientConfig.Auth.
 		for _, signer := range signers[:next] {
 			if signer.needsPassphrase != nil {
 				return nil, signer.needsPassphrase
@@ -1088,10 +1084,12 @@ func (s *reverseSigner) sign(data []byte, algorithm string) (*gossh.Signature, e
 	}, &out)
 	if err != nil {
 		var refusal *proto.Refusal
+		message := "ssh: offered identity could not sign"
 		if errors.As(err, &refusal) && refusal.Code == proto.ErrCodeNeedsInteractive {
 			s.needsPassphrase = refusal
+			message = "ssh: offered identity needs a passphrase"
 		}
-		log.From(s.ctx).Info("ssh: offered identity could not sign",
+		log.From(s.ctx).Info(message,
 			"fingerprint", gossh.FingerprintSHA256(s.pub), "error", err)
 		return nil, askRefusal(err)
 	}

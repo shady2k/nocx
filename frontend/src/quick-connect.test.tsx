@@ -151,6 +151,9 @@ describe('SSHQuickConnectProvider', () => {
           options: { host: 'dev.local', port: 22 },
         },
       ]),
+      // The provider reads the groups with the profiles: the row's
+      // second line names the group path (ALX-3577 §2).
+      listGroups: vi.fn().mockResolvedValue([]),
     }
     const newSSHPane = vi.fn()
     const provider = new SSHQuickConnectProvider(profileClient as never, newSSHPane)
@@ -179,6 +182,9 @@ describe('SSHQuickConnectProvider', () => {
           options: { host: 'x.example.com', port: 47311, user: 'me' },
         },
       ]),
+      // The provider reads the groups with the profiles: the row's
+      // second line names the group path (ALX-3577 §2).
+      listGroups: vi.fn().mockResolvedValue([]),
     }
     const newSSHPane = vi.fn()
     const provider = new SSHQuickConnectProvider(profileClient as never, newSSHPane)
@@ -205,6 +211,9 @@ describe('SSHQuickConnectProvider', () => {
           options: { host: 'y.example.com', user: 'me' },
         },
       ]),
+      // The provider reads the groups with the profiles: the row's
+      // second line names the group path (ALX-3577 §2).
+      listGroups: vi.fn().mockResolvedValue([]),
     }
     const newSSHPane = vi.fn()
     const provider = new SSHQuickConnectProvider(profileClient as never, newSSHPane)
@@ -224,6 +233,9 @@ describe('SSHQuickConnectProvider', () => {
   it('handles empty profile list', async () => {
     const profileClient = {
       listProfiles: vi.fn().mockResolvedValue([]),
+      // The provider reads the groups with the profiles: the row's
+      // second line names the group path (ALX-3577 §2).
+      listGroups: vi.fn().mockResolvedValue([]),
     }
     const newSSHPane = vi.fn()
     const provider = new SSHQuickConnectProvider(profileClient as never, newSSHPane)
@@ -254,6 +266,9 @@ describe('SSHQuickConnectProvider', () => {
           options: { host: '  ', port: 22 },
         },
       ]),
+      // The provider reads the groups with the profiles: the row's
+      // second line names the group path (ALX-3577 §2).
+      listGroups: vi.fn().mockResolvedValue([]),
     }
     const newSSHPane = vi.fn()
     const provider = new SSHQuickConnectProvider(profileClient as never, newSSHPane)
@@ -587,6 +602,9 @@ describe('SSHAliasQuickConnectProvider', () => {
   it('returns items from listSSHAliases', async () => {
     const profileClient = {
       listProfiles: vi.fn().mockResolvedValue([]),
+      // The provider reads the groups with the profiles: the row's
+      // second line names the group path (ALX-3577 §2).
+      listGroups: vi.fn().mockResolvedValue([]),
       listSSHAliases: vi.fn().mockResolvedValue({
         aliases: [
           { alias: 'prod-db', hostName: '10.0.0.1', user: 'deploy', port: 2222 },
@@ -601,7 +619,10 @@ describe('SSHAliasQuickConnectProvider', () => {
     const items = await provider.getItems()
 
     expect(items).toHaveLength(2)
-    expect(items[0].label).toBe('deploy@prod-db')
+    // The picker shows the port the config names — the address alone left two
+    // aliases on one host indistinguishable (ALX-3577 §2). What `ssh` takes is
+    // still `deploy@prod-db`, which is what the assembly keeps for completion.
+    expect(items[0].label).toBe('deploy@prod-db:2222')
     expect(items[0].detail).toBe('10.0.0.1')
     expect(items[0].system).toBe(true)
     expect(items[1].label).toBe('dev-box')
@@ -618,6 +639,9 @@ describe('SSHAliasQuickConnectProvider', () => {
           options: { host: 'prod-db', port: 22, user: 'deploy' },
         },
       ]),
+      // The provider reads the groups with the profiles: the row's
+      // second line names the group path (ALX-3577 §2).
+      listGroups: vi.fn().mockResolvedValue([]),
       listSSHAliases: vi.fn().mockResolvedValue({
         aliases: [
           { alias: 'prod-db', hostName: '10.0.0.1' },
@@ -646,6 +670,9 @@ describe('SSHAliasQuickConnectProvider', () => {
           options: { host: 'prod-db', port: 22, user: 'admin' },
         },
       ]),
+      // The provider reads the groups with the profiles: the row's
+      // second line names the group path (ALX-3577 §2).
+      listGroups: vi.fn().mockResolvedValue([]),
       listSSHAliases: vi.fn().mockResolvedValue({
         aliases: [{ alias: 'prod-db', hostName: '10.0.0.1' }],
         unavailable: null,
@@ -663,6 +690,9 @@ describe('SSHAliasQuickConnectProvider', () => {
   it('opens the alias alone, with the listed user and port only as a snapshot', async () => {
     const profileClient = {
       listProfiles: vi.fn().mockResolvedValue([]),
+      // The provider reads the groups with the profiles: the row's
+      // second line names the group path (ALX-3577 §2).
+      listGroups: vi.fn().mockResolvedValue([]),
       listSSHAliases: vi.fn().mockResolvedValue({
         aliases: [{ alias: 'myserver', hostName: '10.0.0.1', user: 'admin', port: 2222 }],
         unavailable: null,
@@ -684,6 +714,9 @@ describe('SSHAliasQuickConnectProvider', () => {
   it('handles degraded resolver with unavailable', async () => {
     const profileClient = {
       listProfiles: vi.fn(),
+      // The provider reads the groups with the profiles: the row's
+      // second line names the group path (ALX-3577 §2).
+      listGroups: vi.fn().mockResolvedValue([]),
       listSSHAliases: vi.fn().mockResolvedValue({
         aliases: [],
         unavailable: { reason: 'no-ssh-binary', detail: 'ssh binary not found on PATH' },
@@ -703,6 +736,9 @@ describe('SSHAliasQuickConnectProvider', () => {
   it('handles empty aliases list', async () => {
     const profileClient = {
       listProfiles: vi.fn(),
+      // The provider reads the groups with the profiles: the row's
+      // second line names the group path (ALX-3577 §2).
+      listGroups: vi.fn().mockResolvedValue([]),
       listSSHAliases: vi.fn().mockResolvedValue({
         aliases: [],
         unavailable: null,
@@ -719,6 +755,9 @@ describe('SSHAliasQuickConnectProvider', () => {
   it('marks items with system flag', async () => {
     const profileClient = {
       listProfiles: vi.fn().mockResolvedValue([]),
+      // The provider reads the groups with the profiles: the row's
+      // second line names the group path (ALX-3577 §2).
+      listGroups: vi.fn().mockResolvedValue([]),
       listSSHAliases: vi.fn().mockResolvedValue({
         aliases: [{ alias: 'myserver', hostName: '10.0.0.1' }],
         unavailable: null,
@@ -737,6 +776,9 @@ describe('SSHAliasQuickConnectProvider', () => {
   it('carries no snapshot values into the open when the alias lists none', async () => {
     const profileClient = {
       listProfiles: vi.fn().mockResolvedValue([]),
+      // The provider reads the groups with the profiles: the row's
+      // second line names the group path (ALX-3577 §2).
+      listGroups: vi.fn().mockResolvedValue([]),
       listSSHAliases: vi.fn().mockResolvedValue({
         aliases: [{ alias: 'db-prod', hostName: '10.0.0.5' }],
         unavailable: null,
@@ -754,6 +796,9 @@ describe('SSHAliasQuickConnectProvider', () => {
   it('surfaces alias without user or port when config sets none', async () => {
     const profileClient = {
       listProfiles: vi.fn().mockResolvedValue([]),
+      // The provider reads the groups with the profiles: the row's
+      // second line names the group path (ALX-3577 §2).
+      listGroups: vi.fn().mockResolvedValue([]),
       listSSHAliases: vi.fn().mockResolvedValue({
         aliases: [{ alias: 'bare-host', hostName: '10.0.0.1' }],
         unavailable: null,
@@ -819,6 +864,9 @@ describe('SSHAliasQuickConnectProvider', () => {
   it('shows alias without user/port when config provided none', async () => {
     const profileClient = {
       listProfiles: vi.fn().mockResolvedValue([]),
+      // The provider reads the groups with the profiles: the row's
+      // second line names the group path (ALX-3577 §2).
+      listGroups: vi.fn().mockResolvedValue([]),
       listSSHAliases: vi.fn().mockResolvedValue({
         aliases: [{ alias: 'minimal', hostName: '10.0.0.1' }],
         unavailable: null,
@@ -957,7 +1005,10 @@ describe('free-form connect entry', () => {
     const providers: QuickConnectProvider[] = [
       new ActionsQuickConnectProvider(vi.fn(), vi.fn()),
       new SSHQuickConnectProvider(
-        { listProfiles: vi.fn().mockResolvedValue([]) } as never,
+        {
+          listProfiles: vi.fn().mockResolvedValue([]),
+          listGroups: vi.fn().mockResolvedValue([]),
+        } as never,
         vi.fn(),
       ),
       new AdHocQuickConnectProvider(newPaneByHost),
@@ -1007,6 +1058,9 @@ describe('free-form connect entry', () => {
               options: { host: 'example.com', port: 22, user: 'deploy' },
             },
           ]),
+          // The provider reads the groups with the profiles: the row's
+          // second line names the group path (ALX-3577 §2).
+          listGroups: vi.fn().mockResolvedValue([]),
         } as never,
         vi.fn(),
       ),
@@ -1048,7 +1102,10 @@ describe('free-form connect entry', () => {
     const providers: QuickConnectProvider[] = [
       new ActionsQuickConnectProvider(vi.fn(), vi.fn()),
       new SSHQuickConnectProvider(
-        { listProfiles: vi.fn().mockReturnValue(pending) } as never,
+        {
+          listProfiles: vi.fn().mockReturnValue(pending),
+          listGroups: vi.fn().mockResolvedValue([]),
+        } as never,
         vi.fn(),
       ),
       new AdHocQuickConnectProvider(newPaneByHost),
@@ -1138,6 +1195,9 @@ describe('free-form connect entry', () => {
       new SSHAliasQuickConnectProvider(
         {
           listProfiles: vi.fn().mockResolvedValue([]),
+          // The provider reads the groups with the profiles: the row's
+          // second line names the group path (ALX-3577 §2).
+          listGroups: vi.fn().mockResolvedValue([]),
           listSSHAliases: vi.fn().mockResolvedValue({
             aliases: [{ alias: 'example.com', hostName: '10.0.0.1' }],
             unavailable: null,
@@ -1158,7 +1218,9 @@ describe('free-form connect entry', () => {
     const items = container.querySelectorAll('.quick-connect__item')
     expect(items).toHaveLength(1)
     expect(items[0].textContent).toContain('example.com')
-    expect(items[0].textContent).toContain('alias')
+    // A calm source chip at the row's edge, not the shouting `ALIAS` that sat
+    // in the middle of the row (ALX-3577 §2).
+    expect(items[0].textContent).toContain('ssh config')
     expect(items[0].textContent).not.toContain('Connect to')
   })
 
@@ -1245,6 +1307,9 @@ describe('palette and drill-in', () => {
               options: { host: 'example.com', port: 22, user: 'deploy' },
             },
           ]),
+          // The provider reads the groups with the profiles: the row's
+          // second line names the group path (ALX-3577 §2).
+          listGroups: vi.fn().mockResolvedValue([]),
         } as never,
         vi.fn(),
       ),
@@ -1423,6 +1488,9 @@ describe('palette and drill-in', () => {
       new SSHAliasQuickConnectProvider(
         {
           listProfiles: vi.fn().mockResolvedValue([]),
+          // The provider reads the groups with the profiles: the row's
+          // second line names the group path (ALX-3577 §2).
+          listGroups: vi.fn().mockResolvedValue([]),
           listSSHAliases: vi.fn().mockResolvedValue({
             aliases: [],
             unavailable: { reason: 'no-ssh-binary', detail: 'ssh binary not found on PATH' },
@@ -1505,6 +1573,9 @@ describe('the caret offers "New connection" (nocx-d4us)', () => {
               options: { host: 'example.com', port: 2202, user: 'deploy' },
             },
           ]),
+          // The provider reads the groups with the profiles: the row's
+          // second line names the group path (ALX-3577 §2).
+          listGroups: vi.fn().mockResolvedValue([]),
         } as never,
         newSSHPane,
       ),
@@ -1801,5 +1872,179 @@ describe('the secret picker (nocx-fk32)', () => {
 
     expect(rowTexts().some((r) => r.includes('pi@192.0.2.93'))).toBe(true)
     expect(rowTexts().some((r) => r.includes('Unlock the vault'))).toBe(false)
+  })
+})
+
+/* ── Sections and the row's trailing column (ALX-3577) ──────────────────
+ *
+ * The owner's screenshot: two rows reading `shady@macmini`, no headings, a
+ * bare line between groups and `ALIAS` shouted in the middle of a row. What
+ * these cases watch is the surface a person actually sees — rendered sections,
+ * the fact that tells two rows apart, and the keyboard never stopping on a
+ * heading.
+ */
+describe('sections and the row column (ALX-3577)', () => {
+  let container: HTMLDivElement
+
+  beforeEach(() => {
+    container = document.createElement('div')
+    document.body.append(container)
+  })
+
+  afterEach(() => {
+    container.remove()
+  })
+
+  async function waitForItems(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, 0))
+  }
+
+  function typeQuery(input: HTMLInputElement, value: string): void {
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  function input(): HTMLInputElement {
+    return container.querySelector<HTMLInputElement>('.quick-connect__search input')!
+  }
+
+  function rowTexts(): string[] {
+    return Array.from(container.querySelectorAll('.quick-connect__item')).map((el) =>
+      (el.textContent ?? '').trim(),
+    )
+  }
+
+  function headerTexts(): string[] {
+    return Array.from(container.querySelectorAll('.quick-connect__group-header')).map((el) =>
+      (el.textContent ?? '').trim(),
+    )
+  }
+
+  /** Two saved connections on one address, an alias and the caret's own row. */
+  function makePicker(): void {
+    const profileClient = {
+      listProfiles: vi.fn().mockResolvedValue([
+        {
+          id: 'ssh:custom:macmini-home:uuid',
+          type: 'ssh' as const,
+          name: 'macmini (home)',
+          group: 'g-home',
+          options: { host: 'macmini', user: 'shady', keySecret: 'sec:key' },
+        },
+        {
+          id: 'ssh:custom:bastion:uuid',
+          type: 'ssh' as const,
+          name: 'bastion',
+          options: { host: 'bastion.example.com', user: 'root', auth: 'agent' },
+        },
+      ]),
+      listGroups: vi.fn().mockResolvedValue([{ id: 'g-home', name: 'Home' }]),
+      listSSHAliases: vi.fn().mockResolvedValue({
+        aliases: [{ alias: 'proxmox', hostName: '192.168.0.20', user: 'root' }],
+        unavailable: null,
+      }),
+    }
+    const ctrl = new QuickConnectController()
+    afterEach(() => ctrl.destroy())
+    ctrl.mount(container, [
+      new ActionsQuickConnectProvider(vi.fn(), vi.fn()),
+      new SSHQuickConnectProvider(profileClient as never, vi.fn()),
+      new SSHAliasQuickConnectProvider(profileClient as never, vi.fn()),
+      new AdHocQuickConnectProvider(vi.fn()),
+    ])
+    ctrl.show()
+  }
+
+  it('heads every non-empty section, the path one in its own case', async () => {
+    makePicker()
+    await waitForItems()
+
+    // The first section is headed too — the heading was missing at the top as
+    // well as between the groups.
+    expect(headerTexts()).toEqual(['Saved connections', '~/.ssh/config', 'Actions'])
+
+    const headers = Array.from(container.querySelectorAll('.quick-connect__group-header'))
+    // A caption upper-cases, so the path is not one: it is a mono span.
+    expect(headers[0].querySelector('.ui-caption')).toBeTruthy()
+    expect(headers[1].querySelector('.ui-caption')).toBeNull()
+    expect(headers[1].querySelector('.quick-connect__group-path')?.textContent).toBe(
+      '~/.ssh/config',
+    )
+  })
+
+  it('sections the listbox by group, and a heading is never an option', async () => {
+    makePicker()
+    await waitForItems()
+
+    const groups = Array.from(container.querySelectorAll('[role="group"]'))
+    expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual([
+      'Saved connections',
+      '~/.ssh/config',
+      'Actions',
+    ])
+    // Four rows, three headings: the headings are not rows, and no row is a
+    // heading — which is what `role="presentation"` inside the group buys.
+    expect(container.querySelectorAll('.quick-connect__item')).toHaveLength(4)
+    expect(container.querySelectorAll('.quick-connect__group-header[role="option"]')).toHaveLength(
+      0,
+    )
+  })
+
+  it('tells the two connections apart by the facts that differ, in one right column', async () => {
+    makePicker()
+    await waitForItems()
+
+    const rows = rowTexts()
+    // No `shady@macmini   macmini`: the second line says what the address does
+    // not — the name, the group — and the right column says how it signs in.
+    expect(rows[0]).toContain('shady@macmini')
+    expect(rows[0]).toContain('macmini (home) · Home')
+    expect(rows[0]).toContain('Vault key')
+    // The address is not repeated beside itself.
+    expect(rows[0].match(/shady@macmini/g)).toHaveLength(1)
+
+    expect(rows[1]).toContain('SSH agent')
+    // An alias: same row shape, its source as a calm chip at the edge.
+    expect(rows[2]).toContain('root@proxmox')
+    expect(rows[2]).toContain('192.168.0.20')
+    expect(rows[2]).toContain('ssh config')
+    expect(rows[2]).not.toContain('ALIAS')
+  })
+
+  it('filters by the second line and by the method, so two profiles on one address split', async () => {
+    makePicker()
+    await waitForItems()
+    typeQuery(input(), 'macmini home')
+    expect(rowTexts()).toHaveLength(1)
+    expect(rowTexts()[0]).toContain('shady@macmini')
+
+    typeQuery(input(), 'macmini vault')
+    expect(rowTexts()).toHaveLength(1)
+    expect(rowTexts()[0]).toContain('Vault key')
+
+    typeQuery(input(), 'agent')
+    expect(rowTexts()).toHaveLength(1)
+    expect(rowTexts()[0]).toContain('bastion')
+  })
+
+  it('never stops the keyboard on a heading: ↓ crosses sections row by row', async () => {
+    makePicker()
+    await waitForItems()
+
+    const selected = (): string =>
+      container.querySelector<HTMLElement>('.quick-connect__item--selected')?.textContent ?? ''
+
+    expect(selected()).toContain('shady@macmini')
+    // Row 1 is the last of the saved connections; ↓ lands on the first alias
+    // row rather than on the `~/.ssh/config` heading.
+    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    expect(selected()).toContain('bastion')
+    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    expect(selected()).toContain('root@proxmox')
+    // …and up again, still never on a heading.
+    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    expect(selected()).toContain('bastion')
+    expect(container.querySelector('.quick-connect__group-header--selected')).toBeNull()
+    expect(container.querySelectorAll('.quick-connect__item--selected')).toHaveLength(1)
   })
 })

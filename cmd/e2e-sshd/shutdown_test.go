@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -374,4 +375,106 @@ func (f *fixtureRun) stopIfRunning() {
 	_ = f.cmd.Process.Kill()
 	_ = f.cmd.Wait()
 	f.exited = true
+}
+
+// The three tests below hold the CONTRACT the flake of ALX-3589 broke: a child
+// the fixture starts is in the registry before anything outside can see it, and
+// a stop that has already begun starts no child at all. `startTrackedSession`
+// is that one step, and `endSessions` its consumer.
+//
+// What went wrong without it: starting the child and recording it were two
+// calls with a gap between them. A stop that arrived inside the gap swept a
+// registry that did not yet hold a shell already running and already printing
+// its pid to the client, and answered `SESSIONSENDED=0` — measured by widening
+// the gap by 50 ms, which fails every run.
+
+// nopListener is a listener a test closes without a socket.
+type nopListener struct{}
+
+func (nopListener) Close() error { return nil }
+
+// resetStopForTheNextTest clears the process-wide stop a test just set, so the
+// fixture's next test in this process starts sessions again.
+func resetStopForTheNextTest(t *testing.T) {
+	t.Helper()
+	liveSessions.mu.Lock()
+	liveSessions.stopping = false
+	liveSessions.mu.Unlock()
+}
+
+// TestStartTrackedSession_StartsNothingOnceTheStopHasBegun is the half that
+// makes a sweep's snapshot FINAL rather than merely early: a channel that
+// arrives after the stop would start a shell the sweep can no longer see, so it
+// must not start one.
+func TestStartTrackedSession_StartsNothingOnceTheStopHasBegun(t *testing.T) {
+	stopServing(nopListener{})
+	t.Cleanup(func() { resetStopForTheNextTest(t) })
+
+	//nolint:gosec // this test's own command, and it is never started
+	cmd := exec.Command("sleep", "300")
+	session, err := startTrackedSession(cmd, nil)
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	if !errors.Is(err, errStopBegan) {
+		t.Fatalf("a start after the stop answered %v, want errStopBegan", err)
+	}
+	if session != nil {
+		t.Fatalf("a start after the stop answered a session for pid %d", session.pid)
+	}
+	if cmd.Process != nil {
+		t.Fatalf("a start after the stop started a child anyway, pid %d", cmd.Process.Pid)
+	}
+}
+
+// TestStartTrackedSession_RecordsTheChildBeforeItAnswers states the order the
+// sweep rests on: when the start answers, the registry already holds the
+// session whose child is running.
+func TestStartTrackedSession_RecordsTheChildBeforeItAnswers(t *testing.T) {
+	//nolint:gosec // this test's own command, killed below
+	cmd := exec.Command("sleep", "300")
+	session, err := startTrackedSession(cmd, nil)
+	if err != nil {
+		t.Fatalf("start a session: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		session.exited()
+	})
+
+	liveSessions.mu.Lock()
+	recorded, ok := liveSessions.m[session.pid]
+	liveSessions.mu.Unlock()
+	if !ok || recorded != session {
+		t.Fatalf("the registry does not hold pid %d the moment its start answered", session.pid)
+	}
+}
+
+// TestEndSessions_EndsAndCountsAStartedSession is the sweep's own answer for a
+// session it was given: the pid it reports and the count the caller compares
+// against are the sessions it actually ended.
+func TestEndSessions_EndsAndCountsAStartedSession(t *testing.T) {
+	//nolint:gosec // this test's own command, ended by the sweep
+	cmd := exec.Command("sleep", "300")
+	session, err := startTrackedSession(cmd, nil)
+	if err != nil {
+		t.Fatalf("start a session: %v", err)
+	}
+	reaped := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		session.exited()
+		close(reaped)
+	}()
+	ended := endSessions()
+	t.Cleanup(func() { resetStopForTheNextTest(t) })
+
+	if len(ended) != 1 || ended[0] != session.pid {
+		t.Fatalf("the sweep ended %v, want exactly pid %d", ended, session.pid)
+	}
+	<-reaped
 }

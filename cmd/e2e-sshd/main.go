@@ -1487,12 +1487,6 @@ func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 	if !st.claim() {
 		return
 	}
-	if isStopping() {
-		// The listener is closed and the sweep has its snapshot: a session that
-		// started now would outlive both (ALX-3532 review).
-		_ = ch.Close()
-		return
-	}
 	if program, refused := st.faults.installFault.refusedProgram(command); refused {
 		refuseExec(ch, st, program)
 		return
@@ -1532,7 +1526,19 @@ func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 	cmd.Stdout = slave
 	cmd.Stderr = slave
 	cmd.SysProcAttr = ptySetctty()
-	if err := cmd.Start(); err != nil {
+	// A stop that has already begun starts NOTHING: no child, so nothing to
+	// outlive the sweep (startTrackedSession).
+	session, err := startTrackedSession(cmd, master)
+	if errors.Is(err, errStopBegan) {
+		_ = slave.Close()
+		_ = master.Close()
+		if inputLog != nil {
+			_ = inputLog.Close()
+		}
+		_ = ch.Close()
+		return
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "e2e-sshd: spawn:", err)
 		_ = slave.Close()
 		_ = master.Close()
@@ -1547,7 +1553,6 @@ func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 	st.mu.Lock()
 	st.master, st.process = master, cmd.Process
 	st.mu.Unlock()
-	session := trackSession(cmd.Process, master)
 
 	// THE WAIT IS NOT BEHIND THE OUTPUT COPY (ALX-3532 review). It used to run
 	// after `io.Copy(ch, master)`, so a client that stopped reading — or a
@@ -1653,12 +1658,6 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 	}
 	st.started = true
 	st.mu.Unlock()
-	if isStopping() {
-		// The listener is closed and the sweep has its snapshot: a command that
-		// started now would outlive both (ALX-3532 review).
-		_ = ch.Close()
-		return
-	}
 	if program, refused := st.faults.installFault.refusedProgram(command); refused {
 		refuseExec(ch, st, program)
 		return
@@ -1708,7 +1707,16 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 	// child that outlived `bash -c` also kept os/exec's stdout pipe open, so
 	// `Wait` never returned and the sweep waited out both graces.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	// A stop that has already begun starts NOTHING: no child, so nothing to
+	// outlive the sweep (startTrackedSession).
+	session, err := startTrackedSession(cmd, nil)
+	if errors.Is(err, errStopBegan) {
+		_ = inR.Close()
+		_ = inW.Close()
+		_ = ch.Close()
+		return
+	}
+	if err != nil {
 		_ = inR.Close()
 		_ = inW.Close()
 		fmt.Fprintln(os.Stderr, "e2e-sshd: spawn:", err)
@@ -1721,7 +1729,6 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 		_, _ = io.Copy(inW, ch)
 		_ = inW.Close()
 	}()
-	session := trackSession(cmd.Process, nil)
 
 	go func() {
 		_ = cmd.Wait()

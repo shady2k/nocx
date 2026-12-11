@@ -651,12 +651,6 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 	}
 
 	if machine, ok := h.sess.(*WSServer); ok && paneRecord != nil {
-		// A pane can disappear before open has returned a session to close.
-		openCtx, cancel := context.WithCancel(ctx)
-		stop := context.AfterFunc(paneRecord.ctx, cancel)
-		defer func() { stop(); cancel() }()
-		ctx = openCtx
-
 		// FIRST FRAME BEFORE THE OPENER IS ASKED ANYTHING (Q1). The owner's
 		// opening notice is the pane's own attempt at `resolve`; the real
 		// bind replaces it, with the helper's connection id, before a dial.
@@ -689,6 +683,13 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 			}
 		})
 
+		// A pane can disappear while the opener is waiting for a credential.
+		// End that work with the pane. Binding callbacks still use the RPC
+		// context and record identity, even after the opener returns.
+		openCtx, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(paneRecord.ctx, cancel)
+		defer func() { stop(); cancel() }()
+		ctx = openCtx
 	}
 	// takenBack records what the opener's dial answered for the rollback
 	// below: only a shell this open MADE is its to end.

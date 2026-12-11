@@ -95,7 +95,7 @@ func startPaneJourney(t *testing.T, srv *pwSSHServer) *paneJourney {
 // (nocx-1ebrs.17).
 func startPaneJourneyWithSecrets(t *testing.T, srv *pwSSHServer, secrets credential.Resolver, events ...func(string, proto.ConnectionStateEvent)) *paneJourney {
 	t.Helper()
-	journey := startPaneJourneyAt(t, srv, srv.addr, filesFixtureUser, srv.hostSigner.PublicKey(), secrets, nil, events...)
+	journey := startPaneJourneyAt(t, nil, srv.addr, filesFixtureUser, srv.hostSigner.PublicKey(), secrets, nil, events...)
 	journey.srv = srv
 	return journey
 }

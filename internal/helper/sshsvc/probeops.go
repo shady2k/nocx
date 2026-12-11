@@ -45,6 +45,7 @@ import (
 
 	gossh "golang.org/x/crypto/ssh"
 
+	"github.com/shady2k/nocx/internal/helper/deploy"
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/helper/sshconn"
@@ -123,6 +124,7 @@ func (s *Service) probeOps() []string {
 		proto.OpCompletion,
 		proto.OpCommandNames,
 		proto.OpInflate,
+		proto.OpRetireGeneration,
 	}
 }
 
@@ -497,4 +499,13 @@ func mintLeaseID() (proto.LeaseID, error) {
 		return proto.LeaseID{}, fmt.Errorf("mint a lease id: %w", err)
 	}
 	return id, nil
+}
+
+func (s *Service) retireGeneration(ctx context.Context, p proto.RetireGenerationParams) (proto.ProbeExecResult, error) {
+	if !deploy.ValidRetirement(p.Dir, p.Tombstone) {
+		return proto.ProbeExecResult{}, fmt.Errorf("%w: invalid generation retirement paths", errBadLeaseParams)
+	}
+	command := remoteprobe.ShellQuote(deploy.InstalledBinary(p.Dir)) + " " + deploy.RetireCommand +
+		" " + remoteprobe.ShellQuote(p.Dir) + " " + remoteprobe.ShellQuote(p.Tombstone)
+	return s.runProbe(ctx, p.Lease, command)
 }

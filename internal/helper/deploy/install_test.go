@@ -217,10 +217,9 @@ func TestEnsureTwoPlatformsNeverCollide(t *testing.T) {
 	}
 }
 
-// TestPruneKeepsTheNamedDirectory is D25's pruning half: older or
-// superseded installs go, the one named as keep — the version in use —
-// never.
-func TestPruneKeepsTheNamedDirectory(t *testing.T) {
+// Automatic prune preserves canonical directories, including legacy copies
+// whose liveness cannot be proved on this machine.
+func TestPrunePreservesUnverifiableGenerations(t *testing.T) {
 	fs := newFakeFS()
 	installed, _, err := deploy.Ensure(context.Background(), fs, syntheticSource{}, "/home/u", deploy.Platform{"linux", "amd64"}, nil)
 	if err != nil {
@@ -237,14 +236,14 @@ func TestPruneKeepsTheNamedDirectory(t *testing.T) {
 	fs.mkdirAll(filepath.Join("/home/u", ".nocx", "helper", "notes"))
 	fs.touch(filepath.Join("/home/u", ".nocx", "helper", "notes", "todo.txt"))
 
-	if err := deploy.Prune(context.Background(), fs, "/home/u", keep); err != nil {
+	if _, err := deploy.Prune(context.Background(), fs, "/home/u", keep, nil, nil); err != nil {
 		t.Fatalf("prune: %v", err)
 	}
 	if fs.exists(installed) != nil {
 		t.Fatalf("prune removed the directory passed as keep (%s)", keep)
 	}
-	if fs.exists(filepath.Join("/home/u", ".nocx", "helper", "1-linux-amd64-"+strings.Repeat("0", 64))) == nil {
-		t.Fatal("prune left a superseded install directory behind")
+	if fs.exists(stale) != nil {
+		t.Fatal("automatic prune removed an unverifiable generation")
 	}
 	if fs.exists(filepath.Join("/home/u", ".nocx", "helper", "notes", "todo.txt")) != nil {
 		t.Fatal("prune touched a directory that does not match our naming pattern")
@@ -280,9 +279,22 @@ func TestUninstallRemovesTheWholeHelperTree(t *testing.T) {
 	// and must survive an uninstall.
 	fs.touch("/home/u/.nocx/manifest.json")
 	fs.touch("/home/u/notes.txt")
+	var tombstoned []string
 
-	if err := deploy.Uninstall(context.Background(), fs, "/home/u"); err != nil {
+	// A complete generation is retired under its kernel hold before anything
+	// is deleted; the fake answers the lock as an idle daemon's would.
+	retirement := &deploy.Retirement{
+		Held: func(string) bool { return false },
+		RenameHeld: func(_ context.Context, _, tombstone string) (bool, error) {
+			tombstoned = append(tombstoned, tombstone)
+			return true, nil
+		},
+	}
+	if _, err := deploy.Uninstall(context.Background(), fs, "/home/u", retirement); err != nil {
 		t.Fatalf("uninstall: %v", err)
+	}
+	if len(tombstoned) != 2 {
+		t.Fatalf("retired %d generations under the hold, want the two complete installs", len(tombstoned))
 	}
 	if fs.exists("/home/u/.nocx/helper") == nil {
 		t.Fatal("uninstall left ~/.nocx/helper behind")
@@ -303,7 +315,7 @@ func TestUninstallRemovesTheWholeHelperTree(t *testing.T) {
 // remove twice never sees a failure.
 func TestUninstallIsIdempotent(t *testing.T) {
 	fs := newFakeFS()
-	if err := deploy.Uninstall(context.Background(), fs, "/home/u"); err != nil {
+	if _, err := deploy.Uninstall(context.Background(), fs, "/home/u", nil); err != nil {
 		t.Fatalf("uninstall on a bare host: %v", err)
 	}
 }

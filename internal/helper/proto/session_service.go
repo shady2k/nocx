@@ -91,6 +91,23 @@ const (
 	OpCloseClaimedSession = "close-claimed-session"
 	// OpSignal sends one signal to the session's process group.
 	OpSignal = "signal"
+	// OpStop ends this daemon deliberately, and refuses while it holds a
+	// session (ALX-3585).
+	//
+	// WHY IT IS AN OP AND NOT A SIDE EFFECT. A daemon ends by itself when its
+	// last session closes, and a daemon that never owned one ends when its
+	// idle bound expires — two minutes. Neither is usable by a caller that is
+	// about to delete the install tree: the first has nothing to close, and
+	// the second is longer than a person will wait, while the generation hold
+	// it keeps is exactly what refuses the removal. Asking the daemon to end
+	// is the only way to make "no session is left" and "the hold is released"
+	// one observable fact instead of a race.
+	//
+	// A DAEMON WITH A SESSION REFUSES. Ending it would end work nobody asked
+	// to end, and D1a makes that the caller's decision, not this op's: the
+	// answer names the sessions, and the coordinator's own close path is what
+	// ends them.
+	OpStop = "stop"
 	// OpAdoptLifecycle hands a REPLACING coordinator the lifecycle launch the
 	// helper spawned a session's shell with, so it can take over the domain
 	// the shell is still speaking on (nocx-k6p18.31).
@@ -842,6 +859,19 @@ type SessionsParams struct {
 // from "no answer" needs the empty array to arrive as one.
 type SessionsResult struct {
 	Sessions []SessionEntry `json:"sessions"`
+}
+
+// StopParams names nothing: the daemon answering the request is the subject.
+// It exists as a type rather than as "no params" because every op on this wire
+// carries an object, and a shape that is sometimes absent is a shape a decoder
+// has to special-case.
+type StopParams struct{}
+
+// StopResult is a daemon's agreement to end. Stopping is true and never false:
+// a refusal is an error with a code, not a result — an answer that could say
+// "no" in the same shape as "yes" is one a caller reads the wrong way once.
+type StopResult struct {
+	Stopping bool `json:"stopping"`
 }
 
 // SessionEntry is one live host session as the helper knows it.

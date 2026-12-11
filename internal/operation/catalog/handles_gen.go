@@ -216,6 +216,7 @@ var (
 	OpSettingsSet                     = methodHandle("settings.set")
 	OpShellCommandNames               = methodHandle("shell.commandNames")
 	OpShellComplete                   = methodHandle("shell.complete")
+	OpShellFootprintHelperPrune       = methodHandle("shell.footprint.helperPrune")
 	OpShellFootprintHelperUninstall   = methodHandle("shell.footprint.helperUninstall")
 	OpShellFootprintStatus            = methodHandle("shell.footprint.status")
 	OpShellFootprintUninstall         = methodHandle("shell.footprint.uninstall")

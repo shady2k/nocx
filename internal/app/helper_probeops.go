@@ -43,6 +43,7 @@ import (
 	"github.com/shady2k/nocx/internal/commandnames"
 	"github.com/shady2k/nocx/internal/completion"
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/deploy"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/probeoutcome"
 	"github.com/shady2k/nocx/internal/remoteprobe"
@@ -149,6 +150,10 @@ func (p *helperProbes) acquireFor(ctx context.Context, platformProbe bool, host 
 			return nil, err
 		}
 	}
+	return p.acquireResolved(ctx, host, target, hostKeyPinFromOptions(opts))
+}
+
+func (p *helperProbes) acquireResolved(ctx context.Context, host string, target ssh.DialTarget, fingerprint string) (*helperProbeLease, error) {
 	// Resolution FIRST, then the daemon: the destination the helper is handed
 	// must be resolved before anything is dialed, and an unresolvable one is
 	// refused without waking the helper at all.
@@ -157,7 +162,7 @@ func (p *helperProbes) acquireFor(ctx context.Context, platformProbe bool, host 
 		return nil, err
 	}
 	lease, err := helper.AcquireProbeLease(ctx, proto.LeaseParams{
-		HostKeyFingerprint: hostKeyPinFromOptions(opts),
+		HostKeyFingerprint: fingerprint,
 		// The resolved destination, converted by the ONE conversion
 		// (ssh.WireDestination): the address, the account, the credential
 		// reference and the ROUTE. A probe of a host behind a jump host runs
@@ -263,6 +268,7 @@ type probeCommands interface {
 	Completion(ctx context.Context, cwd, line string, pos, limit int, nonce string) (*probeoutcome.Result, error)
 	CommandNames(ctx context.Context, phase proto.CommandNamesPhase, nonce string) (*probeoutcome.Result, error)
 	Inflate(ctx context.Context, path string) (*probeoutcome.Result, error)
+	RetireGeneration(ctx context.Context, dir, tombstone string) (*probeoutcome.Result, error)
 	Fingerprint() string
 	Done() <-chan struct{}
 	LostErr() error
@@ -290,6 +296,24 @@ func (l *helperProbeLease) Home(ctx context.Context) (string, error) { return l.
 // reads it.
 func (l *helperProbeLease) Inflate(ctx context.Context, path string) (*probeoutcome.Result, error) {
 	return l.lease.Inflate(ctx, path)
+}
+
+func (l *helperProbeLease) retireGeneration(ctx context.Context, dir, tombstone string) (bool, error) {
+	result, err := l.lease.RetireGeneration(ctx, dir, tombstone)
+	if err != nil {
+		return false, err
+	}
+	if result.Truncated {
+		return false, errors.New("host retirement result was truncated")
+	}
+	switch result.ExitStatus {
+	case 0:
+		return true, nil
+	case deploy.RetireBusy:
+		return false, nil
+	default:
+		return false, fmt.Errorf("host refused generation retirement (exit %d)", result.ExitStatus)
+	}
 }
 
 // Complete answers completion's ProbeConn: one completion probe, with the typed

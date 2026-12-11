@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "shell.footprint.helperPrune.schema.json",
+  "title": "shell.footprint.helperPrune result",
+  "description": "Outcome of explicit retirement of old remote helper generations for one installation directory.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["removed", "busy"],
+  "properties": {
+    "removed": { "type": "integer", "minimum": 0 },
+    "busy": { "type": "integer", "minimum": 0 }
+  }
+}

@@ -349,6 +349,7 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
       'shell.footprint.status',
       'shell.footprint.uninstall',
       'shell.footprint.helperUninstall',
+      'shell.footprint.helperPrune',
     ],
     origin: 'mixed',
     report: {

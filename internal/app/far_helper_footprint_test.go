@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"reflect"
@@ -124,5 +125,46 @@ func TestFarHelperFootprint(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestFarHelperFindReconcilesAnInterruptedRetirementAfterRestart(t *testing.T) {
+	const home = "/home/remote"
+	const fingerprint = "SHA256:footprint"
+	platform := farhelper.Platform{GOOS: "linux", GOARCH: "amd64"}
+	target := farhelper.Target{HostKeyFingerprint: fingerprint, Destination: proto.SSHDestination{User: "remote", Host: "db.example", Port: 2222}}
+	channel := newFakeInstallConn(home)
+	source := stubArtifacts(t)
+	binary, _, err := deploy.Ensure(t.Context(), installFS{channel}, source, home, deploy.Platform{GOOS: platform.GOOS, GOARCH: platform.GOARCH}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := path.Dir(path.Dir(binary))
+	oldName := fmt.Sprintf("47-linux-amd64-%064x", 1)
+	oldDir := path.Join(root, oldName)
+	tombstone := path.Join(root, ".retired-"+oldName+"-0123456789abcdef")
+	if err := channel.Mkdir(tombstone, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	logger := log.NewSlogAdapter(discardLogger(t))
+	docs := storage.NewDocumentStore(t.TempDir())
+	const name = "installs.json"
+	previous := consent.NewInstallStore(logger, docs, name)
+	if err := previous.Record(consent.Install{Fingerprint: fingerprint, Path: oldDir}); err != nil {
+		t.Fatal(err)
+	}
+	restarted := consent.NewInstallStore(logger, docs, name)
+	installer := farHelperInstall{over: &footprintInstallChannel{conn: channel}, source: source, installs: restarted}
+
+	if _, found, err := installer.Find(t.Context(), target, platform); err != nil || !found {
+		t.Fatalf("find current installation: found=%t, err=%v", found, err)
+	}
+	if _, err := channel.Lstat(tombstone); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("tombstone after startup reconciliation: %v", err)
+	}
+	next := consent.NewInstallStore(logger, docs, name)
+	if rows := next.All(); len(rows) != 1 || rows[0].Path != path.Dir(binary) {
+		t.Fatalf("persisted installations after restart: %+v", rows)
 	}
 }

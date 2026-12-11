@@ -2627,6 +2627,12 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'footprint.removed.files': 'файлов на',
   'footprint.kept.head': 'изменённые файлы оставлены:',
   'footprint.uninstall.failedHead': 'Не удалось удалить:',
+  'footprint.clean.action': 'Очистить старые копии',
+  'footprint.clean.count': 'Очистить старые ({count})',
+  'footprint.clean.confirm':
+    'Очистить старые копии хелпера на {identity}?\nЕсли этот домашний каталог общий с другой машиной, живая сессия на ней может потерять доступ к хелперу.',
+  'footprint.clean.result': 'Снято {removed}, занято {busy}',
+  'footprint.clean.failed': 'Не удалось завершить очистку старых копий хелпера',
   'footprint.confirm.uninstall': 'Удалить',
   'footprint.confirm.uninstallShell':
     'Убрать интеграцию оболочки nocx из {identity}? Удаляются только файлы из манифеста, которые не менялись; изменённые файлы остаются, и об этом сообщается.',
@@ -2877,6 +2883,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'operations.waiting.settings.set': 'Сохраняем настройки',
   'operations.waiting.shell.commandNames': 'Устанавливаем интеграцию с оболочкой',
   'operations.waiting.shell.complete': 'Устанавливаем интеграцию с оболочкой',
+  'operations.waiting.shell.footprint.helperPrune': 'Очистка старых копий хелпера',
   'operations.waiting.shell.footprint.helperUninstall': 'Устанавливаем интеграцию с оболочкой',
   'operations.waiting.shell.footprint.status': 'Устанавливаем интеграцию с оболочкой',
   'operations.waiting.shell.footprint.uninstall': 'Устанавливаем интеграцию с оболочкой',

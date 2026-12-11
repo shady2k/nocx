@@ -193,7 +193,11 @@ func (s *WSServer) shellSpecs(sessionGate control.Admission) []methodSpec {
 			}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleFootprintUninstall(ctx, req) }
 		}),
-		regResponder(s.work, catalog.OpShellFootprintHelperUninstall, params(validateFootprintHelperUninstallRaw), func(r Responder) handlerFunc {
+		regResponder(s.work, catalog.OpShellFootprintHelperPrune, params(validateFootprintHelperMutationRaw), func(r Responder) handlerFunc {
+			h := footprintHandlers{r: r, helperPruner: s.helperPruner, resolver: s.resolver, log: s.log}
+			return h.handleFootprintHelperPrune
+		}),
+		regResponder(s.work, catalog.OpShellFootprintHelperUninstall, params(validateFootprintHelperMutationRaw), func(r Responder) handlerFunc {
 			h := footprintHandlers{
 				r:                 r,
 				helperInstalls:    s.helperInstalls,
@@ -293,18 +297,10 @@ func validateFootprintUninstallRaw(raw json.RawMessage) string {
 	return validateProfileID(p.ProfileID)
 }
 
-// validateFootprintHelperUninstallRaw is the registered validator for
-// shell.footprint.helperUninstall: the profileId names the connection the
-// removal dials, and the fingerprint plus path name the inventory row that
-// is forgotten once the remote directory is gone. All three are required —
-// the handler cannot prove the close-before-remove order (D25) without the
-// fingerprint, and cannot clear the observation without the path.
-func validateFootprintHelperUninstallRaw(raw json.RawMessage) string {
-	var p struct {
-		ProfileID   string `json:"profileId"`
-		Fingerprint string `json:"fingerprint"`
-		Path        string `json:"path"`
-	}
+// validateFootprintHelperMutationRaw checks the saved profile, machine pin
+// and install path shared by the two helper footprint actions.
+func validateFootprintHelperMutationRaw(raw json.RawMessage) string {
+	var p footprintHelperMutationParams
 	if msg := decodeParams(raw, &p); msg != "" {
 		return msg
 	}

@@ -367,6 +367,37 @@ func (l *daemonLifecycle) markSessionEnded() bool {
 	return shouldFire
 }
 
+// requestStop ends the daemon because its caller asked, and answers whether it
+// will: a daemon that holds a session keeps it, because ending work is the
+// coordinator's decision and this op only ever ends an idle generation.
+//
+// It closes admission in the same critical section that decides, so a spawn
+// admitted after the answer cannot exist: the caller is about to delete the
+// tree this daemon executes from, and a session started in that window would
+// be a session with no generation under it.
+func (l *daemonLifecycle) requestStop() bool {
+	if !l.enabled {
+		// A lifecycle with no bound ends nothing by itself (tests, and a
+		// composition that wired no grace), so it holds no session count to
+		// consult either: the request is answered by the only fact there is,
+		// that the daemon asked to end.
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	// Already draining is agreement, not refusal: the daemon is on its way
+	// out for a reason of its own (the last session ended), and a caller
+	// asking it to end gets the same answer either way.
+	if l.draining {
+		return true
+	}
+	if l.sessions > 0 || l.admissions != 0 {
+		return false
+	}
+	l.draining = true
+	return true
+}
+
 func (l *daemonLifecycle) fireDrained(shouldFire bool) {
 	if shouldFire {
 		l.fire()

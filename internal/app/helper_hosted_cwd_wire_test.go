@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -23,6 +24,7 @@ import (
 	"github.com/pkg/sftp"
 	"github.com/shady2k/nocx/internal/farhelper"
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/consent"
 	"github.com/shady2k/nocx/internal/helper/deploy"
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
@@ -39,6 +41,7 @@ import (
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/shellintegration"
 	"github.com/shady2k/nocx/internal/ssh"
+	"github.com/shady2k/nocx/internal/storage"
 	"github.com/shady2k/nocx/internal/transport"
 	"github.com/shady2k/nocx/internal/waittest"
 	gossh "golang.org/x/crypto/ssh"
@@ -210,9 +213,16 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 		KeySecretID: liveFixtureKeyRef, AuthorizedEndpoint: fx.addr,
 		Shell: ssh.ShellBash, RemoteInstaller: installer,
 	}
-	ws := newSSHTestWSServer(sshLog, registry, liveHostedCwdResolver{host: fx.addr, config: resolverConfig},
+	resolver := liveHostedCwdResolver{host: fx.addr, config: resolverConfig}
+	ws := newSSHTestWSServer(sshLog, registry, resolver,
 
 		transport.WithHelperSessionOpener(hosted),
+		transport.WithRemoteHelperPruner(helperPruner{far: far, reg: helperReg, over: overHelper, probes: probes, installs: installs}),
+		// The removal's own two seams: the closer that ends this coordinator's
+		// sessions, and the capability that takes the generation hold.
+		transport.WithHelperChannelCloser(farHelperCloser{far: far, reg: helperReg, installs: installs, probe: overHelper.probeUninstallGeneration}),
+		transport.WithRemoteHelperUninstaller(helperPruner{far: far, reg: helperReg, over: overHelper, probes: probes, installs: installs}),
+		transport.WithHelperInstallStore(installs),
 		transport.WithLifecyclePublisher(lifePub),
 		transport.WithRemoteLauncher(&remoteLauncherAdapter{inner: shellintegration.NewRemoteLauncher(), logger: sshLog}),
 	)
@@ -382,6 +392,13 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 			t.Fatalf("decode metadata frame: %v\n%s", err, frame.Payload)
 		}
 		if doc.State.Cwd != nil && strings.TrimSuffix(doc.State.Cwd.Path, "/") == strings.TrimSuffix(target, "/") {
+			assertLiveHelperPrune(t, ws, installs, helperReg, sid, fingerprint, installedPath, fx.user+"@"+fx.addr)
+			assertLiveHelperUninstall(t, uninstallCase{
+				ws: ws, logger: logger, resolver: resolver, host: fx.addr, profileID: "live-sshd-cwd",
+				cfg: resolverConfig, fingerprint: fingerprint, installed: installedPath,
+				installs: installs, reg: helperReg, sid: sid,
+				pruner: helperPruner{far: far, reg: helperReg, over: overHelper, probes: probes, installs: installs},
+			})
 			return
 		}
 	}
@@ -389,6 +406,310 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 		t.Fatalf("remote shell did not prove `cd` on its public type-1 stream; output=%q", output.String())
 	}
 	t.Fatalf("real remote shell emitted the cd proof on type-1, but no public type-2 frame carried cwd %q for active session %s", target, sid)
+}
+
+func assertLiveHelperPrune(t *testing.T, ws *transport.WSServer, installs *consent.InstallStore, reg *helperRegistry, sid session.ID, fingerprint, installed, identity string) {
+	t.Helper()
+	active := filepath.Dir(installed)
+	root := filepath.Dir(active)
+	record := func(dir string, observedAt time.Time) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// The recorded ROUTE is what an uninstall re-proves before it closes
+		// the generation's sessions, so the fixture states it: a record with
+		// no identity is one the closer cannot check, and it refuses rather
+		// than dialling a route it cannot confirm.
+		// The generation is the name's content hash — the same expression the
+		// installer builds the directory with — because a record without one
+		// names no binary for the closer to dial.
+		name := filepath.Base(dir)
+		if err := installs.Record(consent.Install{
+			Fingerprint: fingerprint, Identity: identity, Path: dir,
+			Hash: name[len(name)-64:], InstalledAt: observedAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 10; i++ {
+		record(filepath.Join(root, fmt.Sprintf("47-linux-amd64-%064x", i)), time.Unix(1, 0))
+	}
+	lockAware := filepath.Join(root, fmt.Sprintf("%s-linux-amd64-%064x", proto.Version, 11))
+	record(lockAware, time.Unix(1, 0))
+	binary, readErr := os.ReadFile(installed)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	//nolint:gosec // A separate copy of the real helper exercises the SSH exec and host lock.
+	if writeErr := os.WriteFile(deploy.InstalledBinary(lockAware), binary, 0o700); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	conn := dialTestWSServer(t, ws)
+	call := func(keep string, removed, busy int) {
+		t.Helper()
+		request := map[string]any{
+			"jsonrpc": "2.0", "id": 2, "method": "shell.footprint.helperPrune",
+			"params": map[string]string{"profileId": "live-sshd-cwd", "fingerprint": fingerprint, "path": keep},
+		}
+		if err := conn.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.WriteJSON(request); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var response struct {
+				ID     int             `json:"id"`
+				Error  json.RawMessage `json:"error"`
+				Result struct {
+					Removed int `json:"removed"`
+					Busy    int `json:"busy"`
+				} `json:"result"`
+			}
+			if err := conn.ReadJSON(&response); err != nil {
+				t.Fatal(err)
+			}
+			if response.ID != 2 {
+				continue
+			}
+			if response.Error != nil || response.Result.Removed != removed || response.Result.Busy != busy {
+				t.Fatalf("cleanup = %+v, error %s, want removed=%d busy=%d", response.Result, response.Error, removed, busy)
+			}
+			return
+		}
+	}
+
+	call(active, 11, 0)
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(active) {
+		t.Fatalf("remote directories after cleanup = %v, %v", entries, err)
+	}
+	if rows := installs.All(); len(rows) != 1 || rows[0].Path != active {
+		t.Fatalf("recorded installs after cleanup = %+v", rows)
+	}
+
+	// Publish a newer observation while the open shell still uses the old
+	// generation. Its recorded directory must survive the cleanup and a
+	// subsequent loss of its bridge.
+	newer := filepath.Join(root, fmt.Sprintf("%s-linux-amd64-%064x", proto.Version, 42))
+	record(newer, time.Now().Add(time.Minute))
+	call(newer, 0, 1)
+	reg.mu.Lock()
+	carrier := reg.hosts[sid]
+	reg.mu.Unlock()
+	if carrier == nil {
+		t.Fatal("prune lost the hosted shell's carrier")
+	}
+	carrier.mu.Lock()
+	oldClient := carrier.client
+	carrier.mu.Unlock()
+	if oldClient == nil {
+		t.Fatal("hosted shell has no bridge to disconnect")
+	}
+	if closeErr := oldClient.Close(); closeErr != nil && !errors.Is(closeErr, helperclient.ErrLost) {
+		t.Fatal(closeErr)
+	}
+	reconnected, handle, err := carrier.screenClient(t.Context(), string(sid))
+	if err != nil || reconnected == oldClient {
+		t.Fatalf("reconnect the same hosted shell: %v", err)
+	}
+	entriesOnHelper, err := reconnected.Sessions(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entriesOnHelper {
+		if entry.HostSessionID == handle {
+			return
+		}
+	}
+	t.Fatalf("reconnected helper lost the previously open shell %v", handle)
+}
+
+// uninstallCase is everything the removal's end-to-end case needs, carried as
+// one value because the two scenarios diverge only in which coordinator asks.
+type uninstallCase struct {
+	ws          *transport.WSServer
+	logger      *slog.Logger
+	resolver    transport.ProfileResolver
+	host        string
+	profileID   string
+	cfg         *ssh.ConnectConfig
+	fingerprint string
+	installed   string
+	installs    *consent.InstallStore
+	reg         *helperRegistry
+	sid         session.ID
+	pruner      helperPruner
+}
+
+// assertLiveHelperUninstall is the removal end to end, with the real helper
+// binary and the real kernel hold — the case the fix for ALX-3585's blocker
+// exists for, and the one no stub can answer.
+//
+// The two scenarios are the two things the removal must tell apart, and each
+// one is arranged so that ONLY the mechanism under test can produce its answer:
+//
+//   - a coordinator that knows NOTHING about this machine — an empty registry
+//     and an empty install store, so `retirement.Held` cannot answer for it —
+//     asks to remove a generation a daemon is executing a session from. The
+//     refusal must be the daemon's own (`sessions_active`, read as "still
+//     holds sessions"); a removal that never asked would take the directory,
+//     and a removal that only asked the kernel lock would report "busy"
+//     without the session sentence. The directory stays.
+//   - a daemon that NEVER spawned anything: a fresh process started from the
+//     installed generation after the live session ended, answering an empty
+//     inventory and holding the generation's lock. This is the state the idle
+//     bound exists for, and the whole tree must still go — without waiting two
+//     minutes, and without the lock refusing a host with nothing on it.
+func assertLiveHelperUninstall(t *testing.T, c uninstallCase) {
+	t.Helper()
+	active := filepath.Dir(c.installed)
+	root := filepath.Dir(active)
+	opts := []ssh.ConnectOption{
+		func(dst *ssh.ConnectConfig) { *dst = *c.cfg },
+		ssh.WithHostKeyPin(c.fingerprint),
+	}
+
+	// The prune case above records generations it invents, and those are
+	// records with no binary behind them: the closer dials every recorded
+	// generation of the machine, so a removal starting from that state would
+	// refuse for a reason that has nothing to do with this case. What is on
+	// the host is what this case is about, so the store is brought back to
+	// the generations that are actually installed.
+	for _, row := range c.installs.All() {
+		if _, statErr := os.Stat(deploy.InstalledBinary(row.Path)); statErr != nil {
+			_ = c.installs.Remove(row.Fingerprint, row.Path)
+		}
+	}
+
+	// (a) A coordinator with no record of this machine at all.
+	foreign := helperPruner{
+		reg:      &helperRegistry{},
+		over:     c.pruner.over,
+		probes:   c.pruner.probes,
+		installs: consent.NewInstallStore(log.NewSlogAdapter(c.logger), storage.NewDocumentStore(t.TempDir()), "foreign-installs.json"),
+	}
+	removed, err := foreign.UninstallHelper(t.Context(), c.host, opts...)
+	if removed || !errors.Is(err, transport.ErrHelperRunning) {
+		t.Fatalf("removal asked by a coordinator with no record of the machine = removed:%t, %v; want the typed refusal", removed, err)
+	}
+	if !strings.Contains(err.Error(), "still holds sessions") {
+		t.Fatalf("refusal = %v; want the daemon's own sessions_active, not the kernel lock answering", err)
+	}
+	if _, statErr := os.Stat(active); statErr != nil {
+		t.Fatalf("the refused removal took the generation a daemon executes from: %v", statErr)
+	}
+
+	// (b) The daemon that owned the live session ends, and a fresh one that
+	// has never spawned takes the generation's lock in its place.
+	c.reg.mu.Lock()
+	carrier := c.reg.hosts[c.sid]
+	c.reg.mu.Unlock()
+	if carrier == nil {
+		t.Fatal("the hosted shell lost its carrier before the removal case")
+	}
+	screen, handle, err := carrier.screenClient(t.Context(), string(c.sid))
+	if err != nil {
+		t.Fatalf("reach the hosted shell's session: %v", err)
+	}
+	if err = screen.CloseSession(t.Context(), handle); err != nil {
+		t.Fatalf("close the live session: %v", err)
+	}
+	waittest.WaitForTimeoutDetail(t, "the daemon that owned the session to exit", 30*time.Second,
+		func() string { return fmt.Sprintf("daemons: %v", helperDaemonPIDs(t, c.installed)) },
+		func() bool { return len(helperDaemonPIDs(t, c.installed)) == 0 })
+
+	idle := dialInstalledGeneration(t, c)
+	inventory, err := idle.Sessions(t.Context())
+	if err != nil {
+		t.Fatalf("ask the idle daemon for its inventory: %v", err)
+	}
+	if len(inventory) != 0 {
+		t.Fatalf("the daemon started for the no-session case holds %d sessions", len(inventory))
+	}
+	if err := idle.Close(); err != nil && !errors.Is(err, helperclient.ErrLost) {
+		t.Fatalf("release the idle daemon's client: %v", err)
+	}
+	waittest.WaitForTimeoutDetail(t, "the idle daemon to keep serving the generation", 15*time.Second,
+		func() string { return fmt.Sprintf("daemons: %v", helperDaemonPIDs(t, c.installed)) },
+		func() bool { return len(helperDaemonPIDs(t, c.installed)) == 1 })
+
+	// (b) This coordinator removes the tree while that idle daemon holds the
+	// generation's lock. Asking it to end is the only reason the lock can be
+	// taken, and the removal answers through the surface the person uses.
+	conn := dialTestWSServer(t, c.ws)
+	removed, message := callHelperUninstall(t, conn, 12, c)
+	if message != "" {
+		t.Fatalf("removal of a host whose only daemon never spawned = %q", message)
+	}
+	if !removed {
+		t.Fatal("removal of a host whose only daemon never spawned reported nothing removed")
+	}
+	if _, statErr := os.Stat(root); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("~/.nocx/helper survived the removal: %v", statErr)
+	}
+}
+
+// dialInstalledGeneration reaches the installed generation, starting its daemon
+// when nothing is serving — a bridge to a generation executes that generation's
+// own binary, so what comes up has served no session.
+func dialInstalledGeneration(t *testing.T, c uninstallCase) *helperclient.Client {
+	t.Helper()
+	generation, err := deploy.GenerationOf(filepath.Dir(c.installed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := sshTargetFor(t.Context(), c.pruner.over.resolve.ResolveTarget, c.host,
+		func(dst *ssh.ConnectConfig) { *dst = *c.cfg })
+	if err != nil {
+		t.Fatalf("resolve %s: %v", c.host, err)
+	}
+	peer, err := (&farHelperDial{over: c.pruner.over, log: c.logger}).Dial(t.Context(),
+		farhelper.Target{HostKeyFingerprint: c.fingerprint, Destination: ssh.WireDestination(target)},
+		farhelper.Installed{Dir: filepath.Dir(c.installed), Generation: generation})
+	if err != nil {
+		t.Fatalf("reach generation %s: %v", generation, err)
+	}
+	return peer
+}
+
+// callHelperUninstall asks the surface's own method over the socket, so the
+// success case is proven through what the person's click reaches.
+func callHelperUninstall(t *testing.T, conn *websocket.Conn, id int, c uninstallCase) (removed bool, message string) {
+	t.Helper()
+	request := map[string]any{
+		"jsonrpc": "2.0", "id": id, "method": "shell.footprint.helperUninstall",
+		"params": map[string]string{"profileId": c.profileID, "fingerprint": c.fingerprint, "path": c.installed},
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(120 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.WriteJSON(request); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var response struct {
+			ID    int `json:"id"`
+			Error *struct {
+				Code    int
+				Message string
+			} `json:"error"`
+			Result struct {
+				Removed bool `json:"removed"`
+			} `json:"result"`
+		}
+		if err := conn.ReadJSON(&response); err != nil {
+			t.Fatal(err)
+		}
+		if response.ID != id {
+			continue
+		}
+		if response.Error != nil {
+			return false, response.Error.Message
+		}
+		return response.Result.Removed, ""
+	}
 }
 
 func attachAndAckRenderer(t *testing.T, conn *websocket.Conn, sid string) {

@@ -936,3 +936,34 @@ generation installs beside the other (D7).
 
 The schemas are frozen from here like every sibling's: a new op degrades, and a
 new FIELD on one of these shapes does not.
+
+## What landed with `ALX-3585`, and why `Version` moved to 51
+
+The **`stop`** op on the `session` service: a coordinator that is about to delete
+the install tree asks the daemon to end, and the daemon answers before it goes.
+
+The number moved because 50 was taken by the panel exec landing of the same
+release, and this is a different agreement: a generation either answers the
+retirement and takes the hold or it does not.
+
+Three decisions in this shape are worth naming:
+
+- **It is an op and not a side effect of the removal.** A daemon ends by itself
+  when its last session closes, and one that never owned a session ends when its
+  connected-idle bound expires — two minutes. Neither is usable by a caller
+  holding the generation's lock: the first has nothing to close, and the second
+  is longer than a person waits. Asking is the only way to make "no session is
+  left" and "the hold is released" one observable fact instead of a race with a
+  process that is already leaving.
+- **A daemon with a session refuses, with its own code.** `sessions_active` is
+  separate from `draining` because the caller's answer differs: draining is
+  "this generation is going away", `sessions_active` is "close the sessions and
+  ask again". Ending work is the person's decision (D14, D1a), never this op's,
+  and a boolean would let the second reading collapse into the first.
+- **The admission gate closes in the same critical section that answers.** A
+  spawn admitted after the agreement would be a session with no generation under
+  it, because the caller is about to delete the directory this daemon executes
+  from.
+
+The shapes are frozen from here like every sibling's: `stopping` is `true` and
+never `false` — a refusal is an error, not an answer that can be misread.

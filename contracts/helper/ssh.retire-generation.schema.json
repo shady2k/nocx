@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/helper/ssh.retire-generation.schema.json",
+  "title": "HelperSSHRetireGenerationResult",
+  "description": "The host command outcome. Status 0 confirms rename and status 3 means the generation is held.",
+  "$ref": "https://nocx.local/contracts/helper/ssh.schema.json#/$defs/probeExecResult"
+}

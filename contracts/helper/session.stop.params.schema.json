@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/helper/session.stop.params.schema.json",
+  "title": "HelperSessionStopParams",
+  "description": "Params of the helper session service's stop op. The daemon answering the request is the subject, so the object is empty and closed: every op on this wire carries an object, and a shape that is sometimes absent is a shape a decoder special-cases.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [],
+  "properties": {}
+}

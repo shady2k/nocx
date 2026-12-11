@@ -79,3 +79,7 @@ func loadOrMintMachineID(path string) (string, error) {
 	}
 	return id, nil
 }
+
+// SystemMachineID reads the operating system's identity. A caller that
+// coordinates across shared home directories must never mint it there.
+func SystemMachineID() (string, error) { return readMachineID() }

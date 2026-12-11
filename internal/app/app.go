@@ -1681,13 +1681,14 @@ func New(opts ...Option) (*App, error) {
 		// shell.footprint.helperUninstall removes its install directory —
 		// no helper may be running out of a directory being deleted.
 		transport.WithHelperChannelCloser(farHelperCloser{far: farHelpers, reg: helperReg, installs: helperInstalls, probe: overHelper.probeUninstallGeneration}),
-		// The helper-removal capability (remote-helper design D25):
-		// *ssh.RealClient satisfies transport.RemoteHelperUninstaller
-		// without an adapter — the signatures are identical. The
-		// capability owns the dial-and-remove (acquire the write-capable
-		// install lease, discover the remote home, run deploy.Uninstall
-		// over SFTP); the raw SSH client never leaves internal/ssh.
-		transport.WithRemoteHelperUninstaller(overHelper),
+		// The helper-removal capability (remote-helper design D25). It is the
+		// PRUNER and not the raw SSH client: a removal over SFTP alone cannot
+		// tell a generation a daemon executes from one nobody is using, and
+		// taking the kernel hold needs the probe lease the pruner already
+		// owns. Everything else about the capability is unchanged — the
+		// write-capable install lease, the remote home, deploy.Uninstall.
+		transport.WithRemoteHelperUninstaller(helperPruner{far: farHelpers, reg: helperReg, over: overHelper, probes: probes, installs: helperInstalls}),
+		transport.WithRemoteHelperPruner(helperPruner{far: farHelpers, reg: helperReg, over: overHelper, probes: probes, installs: helperInstalls}),
 		// The file-manager reveal (nocx-ngf3u): the OS-specific revealer
 		// behind the interface that already exists (FilesRevealer, one
 		// method). This is the same per-OS problem internal/contentkey

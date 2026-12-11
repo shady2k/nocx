@@ -329,26 +329,6 @@ func (h *sshOverHelper) HelperInstallConn(ctx context.Context, host string, opts
 	return conn, nil
 }
 
-// UninstallHelper removes the helper install tree from a host, over the same
-// lease the installer uses. It is the transport.RemoteHelperUninstaller
-// capability the composition root wires (D25).
-//
-// D25's ordering is unchanged and still the caller's: every live helper channel
-// on the machine is closed BEFORE this runs, because no helper may be running
-// out of a directory being deleted.
-func (h *sshOverHelper) UninstallHelper(ctx context.Context, host string, opts ...ssh.ConnectOption) (bool, error) {
-	conn, err := h.HelperInstallConn(ctx, host, opts...)
-	if err != nil {
-		return false, fmt.Errorf("ssh: helper uninstall %s: %w", host, err)
-	}
-	defer func() { _ = conn.Close() }()
-	removed, err := ssh.UninstallHelperTree(ctx, conn)
-	if err != nil {
-		return removed, fmt.Errorf("ssh: helper uninstall %s: %w", host, err)
-	}
-	return removed, nil
-}
-
 // openChannel resolves the destination, asks this machine's helper to open one
 // channel of the given kind, and answers the stream.
 func (h *sshOverHelper) openChannel(ctx context.Context, kind proto.ChannelKind, host string, opts []ssh.ConnectOption) (*helperclient.ChannelStream, error) {

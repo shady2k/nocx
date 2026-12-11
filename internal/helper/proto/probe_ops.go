@@ -88,6 +88,9 @@ const (
 	// the plain upload — this op is an optimisation and never a requirement
 	// (remote-helper design D20, amended).
 	OpInflate = "inflate"
+
+	// OpRetireGeneration atomically renames a generation under its host lock.
+	OpRetireGeneration = "retire-generation"
 )
 
 // LeaseParams asks for one pooled reference to a resolved destination.
@@ -265,3 +268,10 @@ const (
 	// in a remote execve.
 	ErrCodeExecTooLong = "exec_too_long"
 )
+
+// RetireGenerationParams names a canonical install and its adjacent tombstone.
+type RetireGenerationParams struct {
+	ProbeRunParams
+	Dir       string `json:"dir"`
+	Tombstone string `json:"tombstone"`
+}

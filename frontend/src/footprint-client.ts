@@ -17,6 +17,7 @@
 // consent, so the next status call stops listing the host.
 
 import type { Dispatcher } from './dispatcher'
+import type { ShellFootprintHelperPruneResult } from './generated/shell.footprint.helperPrune'
 import type { ShellFootprintHelperUninstallResult } from './generated/shell.footprint.helperUninstall'
 import type { ShellFootprintStatusResult } from './generated/shell.footprint.status'
 import type { ShellFootprintUninstallResult } from './generated/shell.footprint.uninstall'
@@ -38,6 +39,19 @@ export class FootprintClient {
   uninstall(profileId: string): Promise<ShellFootprintUninstallResult> {
     return this.dispatcher.call<ShellFootprintUninstallResult>('shell.footprint.uninstall', {
       profileId,
+    })
+  }
+
+  /** Retire the old copies for the current install without revoking consent. */
+  helperPrune(
+    profileId: string,
+    fingerprint: string,
+    path: string,
+  ): Promise<ShellFootprintHelperPruneResult> {
+    return this.dispatcher.call<ShellFootprintHelperPruneResult>('shell.footprint.helperPrune', {
+      profileId,
+      fingerprint,
+      path,
     })
   }
 

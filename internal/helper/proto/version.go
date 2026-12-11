@@ -540,7 +540,20 @@ import "strconv"
 // ssh.sign for config-named encrypted IdentityFile passphrases (ADR-zb1e12cx).
 // Version 50 carries panel exec and byte streams in place of the
 // Services-only systemd operation.
-const Version = "50"
+// This is 51 rather than 50 because the wire grew the GENERATION RETIREMENT
+// (nocx-helper-generation-hold-90zh5): a helper of this generation takes an
+// exclusive lock for its whole life and answers a named retirement that renames
+// its directory into a tombstone, so a generation a live session needs cannot
+// be deleted under it. With it came `stop`, which ends a daemon that holds no
+// session — what a caller about to retire the tree asks, because a daemon that
+// never owned a session holds its generation's lock for the whole
+// connected-idle bound without holding any work, and asking it to end is the
+// only answer that turns that into a fact about sessions rather than a race
+// with a process that is leaving. A daemon with a session refuses with its own
+// code (`sessions_active`), so a caller cannot read the refusal as agreement.
+// Two peers that disagree refuse each other at hello in both directions, which
+// is what makes the number the whole of the compatibility story.
+const Version = "51"
 
 // FirstLegacyUpdateVersion is v0.8.1’s protocol, the oldest supported by upgrade cleanup.
 const FirstLegacyUpdateVersion = 25

@@ -31,7 +31,7 @@ func installHelperFixture(ctx context.Context, host string, opts []ssh.ConnectOp
 	if err != nil {
 		return installedHelper{}, err
 	}
-	if err := deploy.Prune(ctx, fsys, home, path.Base(path.Dir(command))); err != nil {
+	if _, err := deploy.Prune(ctx, fsys, home, "", nil, nil); err != nil {
 		return installedHelper{}, fmt.Errorf("prune for %s: %w", host, err)
 	}
 	return installedHelper{dir: path.Dir(command), generation: hash, command: command}, nil

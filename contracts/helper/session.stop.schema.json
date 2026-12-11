@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/helper/session.stop.schema.json",
+  "title": "HelperSessionStopResult",
+  "description": "A daemon's agreement to end, answered before it goes away. Stopping is true and never false: a refusal is an error carrying the sessions_active code, because an answer that can say no in the same shape as yes is one a caller reads the wrong way once.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["stopping"],
+  "properties": {
+    "stopping": { "type": "boolean", "const": true }
+  }
+}

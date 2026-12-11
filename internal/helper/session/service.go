@@ -56,20 +56,23 @@ type LifecycleDataPlane interface {
 // `unknown` and never a verdict (level-1 D5).
 var (
 	ErrNoSuchSession = errors.New("session: no such session in this generation")
-	ErrNotAttached   = errors.New("session: subscriber is not attached")
-	ErrBadSubscriber = errors.New("session: subscriber id is not 32 hex characters")
-	ErrAckAhead      = errors.New("session: ack is ahead of what was produced")
-	ErrConfirmAhead  = errors.New("session: the confirmed-written mark is ahead of what departed")
-	ErrAckBehind     = errors.New("session: ack is behind the current cursor")
-	ErrNoWriter      = errors.New("session: no attachment holds the write capability")
-	ErrNotTheWriter  = errors.New("session: this subscriber does not hold the write capability")
-	ErrStaleLease    = errors.New("session: the frame carries a stale lease epoch")
-	ErrBudget        = errors.New("session: the helper's aggregate window budget is exhausted")
-	ErrSpawn         = errors.New("session: the shell could not be started")
-	ErrSignal        = errors.New("session: signal is invalid or unavailable")
-	ErrBadPlainSSH   = errors.New("session: invalid system SSH launch")
-	ErrBadIdleDays   = errors.New("session: idle days must be at least zero")
-	ErrBadKey        = errors.New("session: the idempotency key is longer than the protocol allows")
+	// ErrSessionsActive refuses session.stop: the daemon still holds sessions,
+	// and ending them is the coordinator's decision (D1a), not this op's.
+	ErrSessionsActive = errors.New("session: this generation still holds sessions")
+	ErrNotAttached    = errors.New("session: subscriber is not attached")
+	ErrBadSubscriber  = errors.New("session: subscriber id is not 32 hex characters")
+	ErrAckAhead       = errors.New("session: ack is ahead of what was produced")
+	ErrConfirmAhead   = errors.New("session: the confirmed-written mark is ahead of what departed")
+	ErrAckBehind      = errors.New("session: ack is behind the current cursor")
+	ErrNoWriter       = errors.New("session: no attachment holds the write capability")
+	ErrNotTheWriter   = errors.New("session: this subscriber does not hold the write capability")
+	ErrStaleLease     = errors.New("session: the frame carries a stale lease epoch")
+	ErrBudget         = errors.New("session: the helper's aggregate window budget is exhausted")
+	ErrSpawn          = errors.New("session: the shell could not be started")
+	ErrSignal         = errors.New("session: signal is invalid or unavailable")
+	ErrBadPlainSSH    = errors.New("session: invalid system SSH launch")
+	ErrBadIdleDays    = errors.New("session: idle days must be at least zero")
+	ErrBadKey         = errors.New("session: the idempotency key is longer than the protocol allows")
 	// ErrReplay is a capture the helper will not feed to an emulator: a
 	// geometry it refuses to allocate, marks it cannot honour, or a chunk the
 	// terminal would not take. It is BadParams rather than internal because
@@ -569,6 +572,7 @@ func (s *Service) Ops() []string {
 		proto.OpSnapshot, proto.OpTarget, proto.OpIntent, proto.OpIntentStatus, proto.OpAccessBump,
 		proto.OpSetScrollback,
 		proto.OpHistoryPage, proto.OpOpenSudoTicket, proto.OpRevokeSudoTicket,
+		proto.OpStop,
 	}
 }
 
@@ -582,6 +586,8 @@ func (s *Service) ParamsSchema(op string) *host.Schema {
 		return host.SchemaFor(proto.SSHSpawnParams{})
 	case proto.OpSessions:
 		return host.SchemaFor(proto.SessionsParams{})
+	case proto.OpStop:
+		return host.SchemaFor(proto.StopParams{})
 	case proto.OpAttach:
 		return host.SchemaFor(proto.AttachParams{})
 	case proto.OpAck:
@@ -671,6 +677,8 @@ func (s *Service) Refusal(err error) (string, json.RawMessage) {
 	switch {
 	case errors.Is(err, ErrDraining):
 		return proto.ErrCodeDraining, nil
+	case errors.Is(err, ErrSessionsActive):
+		return proto.ErrCodeSessionsActive, nil
 	case errors.Is(err, ErrNoSuchSession):
 		return proto.ErrCodeNoSuchSession, nil
 	case errors.Is(err, ErrNotAttached), errors.Is(err, ErrBadSubscriber),
@@ -736,6 +744,12 @@ func (s *Service) Call(ctx context.Context, op string, params json.RawMessage) (
 			return nil, err
 		}
 		return s.inventory(p), nil
+	case proto.OpStop:
+		var p proto.StopParams
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		return s.stop()
 	case proto.OpAttach:
 		var p proto.AttachParams
 		if err := decode(params, &p); err != nil {
@@ -2209,6 +2223,20 @@ func (s *Service) clamp(want int64) int64 {
 	return want
 }
 
+// stop answers session.stop: the daemon ends, unless it still holds a session.
+//
+// The refusal is checked in the same critical section that closes admission
+// (lifecycle.requestStop), so a spawn admitted after this answer cannot exist —
+// a session starting under a caller that is deleting the tree would be a
+// session with no generation to run from.
+func (s *Service) stop() (proto.StopResult, error) {
+	s.sweepExpired()
+	if !s.lifecycle.requestStop() {
+		return proto.StopResult{}, ErrSessionsActive
+	}
+	return proto.StopResult{Stopping: true}, nil
+}
+
 // inventory is D10: the helper holds the PTYs, so it is the only thing that
 // can answer. The workspace filter is D15's reservation on the read side and
 // is empty in every level-1 call.
@@ -2617,6 +2645,14 @@ func (s *Service) ResponseWritten(_ context.Context, op string, result any, deli
 		// the answer the caller is waiting for (closedSession's own comment).
 		if closed, ok := result.(closedClaimedSession); ok {
 			s.lifecycle.fireDrained(closed.drains)
+		}
+	case proto.OpStop:
+		// THE SAME ORDER AS THE TWO CLOSES ABOVE, for the same reason: the
+		// daemon's end closes every connection, the one carrying this answer
+		// included, so a caller waiting for "stopping" must have it on the
+		// wire before the daemon starts going away.
+		if stopped, ok := result.(proto.StopResult); ok && stopped.Stopping {
+			s.lifecycle.fireDrained(true)
 		}
 	case proto.OpSpawn, proto.OpSpawnSSH:
 		// THE ANSWER CARRIED THIS SESSION'S ONLY NAME (nocx-ouru5.1.5). If its

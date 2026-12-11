@@ -70,12 +70,15 @@ var _ deploy.File = uninstallFile{}
 // cleanly — a no-op that succeeds — so a user clicking remove twice never sees
 // a failure.
 //
-// The caller must have closed every live helper channel on this machine BEFORE
-// calling (D25): no helper may be running out of a directory being deleted. A
-// helper running from a DIFFERENT nocx instance sharing the same $HOME is out
-// of this caller's reach and stated as such — the design accepts it because the
-// backend can only know about its own channels.
-func UninstallHelperTree(ctx context.Context, conn HelperInstallConn) (removed bool, err error) {
+// The caller closes its own live helper channels BEFORE calling (D25), and that
+// is half the rule rather than the whole of it: it knows only the sessions of
+// THIS coordinator, while a daemon belonging to another one sharing the same
+// $HOME is executing from a directory this call is about to delete. The
+// retirement the caller hands in is the other half — every generation a daemon
+// can execute is retired under the exclusive kernel lock that daemon holds, so
+// a live generation makes the removal REFUSE (deploy.ErrGenerationHeld) instead
+// of taking the directory its sessions need to reconnect.
+func UninstallHelperTree(ctx context.Context, conn HelperInstallConn, retirement *deploy.Retirement) (removed bool, err error) {
 	home, err := conn.Home()
 	if err != nil {
 		return false, fmt.Errorf("ssh: helper uninstall: remote home: %w", err)
@@ -87,7 +90,7 @@ func UninstallHelperTree(ctx context.Context, conn HelperInstallConn) (removed b
 		}
 		return false, fmt.Errorf("ssh: helper uninstall: %w", err)
 	}
-	if err := deploy.Uninstall(ctx, helperUninstallFS{conn}, home); err != nil {
+	if _, err := deploy.Uninstall(ctx, helperUninstallFS{conn}, home, retirement); err != nil {
 		return false, fmt.Errorf("ssh: helper uninstall: %w", err)
 	}
 	return true, nil

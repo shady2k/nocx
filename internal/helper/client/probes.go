@@ -318,3 +318,12 @@ func (c *Client) endLeases(cause error) {
 		l.finishLoss(fmt.Errorf("%w: %v", ErrLost, cause))
 	}
 }
+
+// RetireGeneration runs the fixed retirement operation under the host's kernel lock.
+func (l *ProbeLease) RetireGeneration(ctx context.Context, dir, tombstone string) (*probeoutcome.Result, error) {
+	return l.run(ctx, proto.OpRetireGeneration, proto.RetireGenerationParams{
+		ProbeRunParams: proto.ProbeRunParams{Lease: l.id},
+		Dir:            dir,
+		Tombstone:      tombstone,
+	})
+}

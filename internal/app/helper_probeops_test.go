@@ -181,6 +181,11 @@ func (f *fakeProbeCommands) CommandNames(context.Context, proto.CommandNamesPhas
 func (f *fakeProbeCommands) Inflate(context.Context, string) (*probeoutcome.Result, error) {
 	return nil, errors.New("not asked")
 }
+
+func (f *fakeProbeCommands) RetireGeneration(context.Context, string, string) (*probeoutcome.Result, error) {
+	return nil, errors.New("not asked")
+}
+
 func (f *fakeProbeCommands) Fingerprint() string   { return "SHA256:host" }
 func (f *fakeProbeCommands) Done() <-chan struct{} { return nil }
 func (f *fakeProbeCommands) LostErr() error        { return nil }

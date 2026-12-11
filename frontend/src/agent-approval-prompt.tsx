@@ -500,7 +500,11 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
    * misreport what has already happened to the machine.
    */
   const runLead = () => {
-    if (ask().reason !== 'egress') return 'The assistant wants to run this command'
+    if (ask().reason !== 'egress') {
+      return ask().operationId
+        ? t('approval.serverPanel.command', 'Server Panel wants to run this command')
+        : 'The assistant wants to run this command'
+    }
     // "ran", unconditionally: the where used to hang off this sentence and
     // gave "ran" nowhere to land without a pane to name; the machine and the
     // tab are rows now, so the sentence stands alone either way.

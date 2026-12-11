@@ -46,9 +46,9 @@ func TestBridgeContractDeclaresTheBridgeProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// shady2k/davish@bfa9ef2a8cb01eeb5440b89533d8e587604ab864
+	// shady2k/davish panel-v1.16.1-panel.2 (20e900174689aec3b094c216b1cb69ba02a91a33).
 	sum := sha256.Sum256(raw)
-	if got := hex.EncodeToString(sum[:]); got != "f1369c46322a85b6c6446f340e78eea2bf670289906751ed82cb50a40a3b445f" {
+	if got := hex.EncodeToString(sum[:]); got != "3c31b46c5dd93b9fd5e1e935bad0b9b036afbe5d629f18c7a7b85db2125fb60b" {
 		t.Fatalf("vendored Davish bridge schema digest = %s", got)
 	}
 	var schema struct {

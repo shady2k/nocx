@@ -1,12 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "davish-panel-v4 frame",
-  "description": "One UTF-8 JSON object per newline. Request IDs are nonzero and unique for the connection. Replies echo the operation and request ID. Host, module and elevation authority belong to the launcher connection. Process output uses standard padded base64. Each stream uses its opening request ID for data, cancellation and exactly one terminal reply. A chunk contains at most 32768 decoded bytes. Plain stream.end denotes EOF. Cancellation ends with stream.end, with cancelled when the operation was still running. A frame including its newline is smaller than 2 MiB.",
+  "description": "One UTF-8 JSON object per newline. Request IDs are nonzero and unique for the connection. Replies echo the operation and request ID. Davish waits up to 30 seconds for ordinary calls and 15 minutes for an action that can require human confirmation, including time queued on its finite slot. Cancelling or timing out releases the slot. Davish sends exec.cancel for an interrupted exec and discards late finite replies by ID. Abandoning a file reply does not cancel or roll back the launcher's work. Host, module and elevation authority belong to the launcher connection. Process output uses standard padded base64. Each stream uses its opening request ID for data, cancellation and exactly one terminal reply. A chunk contains at most 32768 decoded bytes. Plain stream.end denotes EOF. Cancellation ends with stream.end, with cancelled when the operation was still running. A frame including its newline is at most 4 MiB.",
   "oneOf": [
     {"$ref": "#/$defs/helloRequest"},
     {"$ref": "#/$defs/helloResponse"},
     {"$ref": "#/$defs/exec"},
     {"$ref": "#/$defs/execResult"},
+    {"$ref": "#/$defs/execCancel"},
     {"$ref": "#/$defs/operationError"},
     {"$ref": "#/$defs/streamOpenLogs"},
     {"$ref": "#/$defs/streamCancel"},
@@ -62,6 +63,16 @@
           },
           "oneOf": [{"required": ["argv"]}, {"required": ["line"]}]
         }
+      }
+    },
+    "execCancel": {
+      "description": "Cancels the exec with this ID if it is still pending. The launcher replies on the original exec ID, with cancelled if cancellation interrupted execution or approval.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id"],
+      "properties": {
+        "op": {"const": "exec.cancel"},
+        "id": {"$ref": "#/$defs/requestID"}
       }
     },
     "execResult": {

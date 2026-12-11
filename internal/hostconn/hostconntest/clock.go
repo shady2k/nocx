@@ -58,6 +58,21 @@ func (c *Clock) After(d time.Duration) <-chan monoclock.Nanos {
 	return ch
 }
 
+// NextDeadline returns the earliest pending timer, including timers a caller
+// may have stopped reading. Tests can wait for registration before advancing.
+func (c *Clock) NextDeadline() (monoclock.Nanos, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.waiters) == 0 {
+		return 0, false
+	}
+	at := c.waiters[0].at
+	for _, w := range c.waiters[1:] {
+		at = min(at, w.at)
+	}
+	return at, true
+}
+
 // Advance moves the clock forward and fires every waiter that is now due, with
 // the clock's reading at delivery. A wait registered while an advance is
 // running is served by a later advance, which is what a test that advances once

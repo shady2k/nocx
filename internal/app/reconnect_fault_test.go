@@ -557,38 +557,46 @@ func TestDeadFlowRebootAutoRecoversSameLiveShellWithin60sOnInjectedClock(t *test
 	})
 	defer unwatch()
 
-	// 1. Confirm the established SSH flow is genuinely silenced and holding
-	// keepalive/liveness probe bytes before staging the reboot reset.
+	// Send one keepalive and let the proxy confirm it is parked before
+	// moving the clock anywhere near its deadline.
 	sshProxy.SilenceEstablished()
+	clock.Advance(hostconn.ProbeInterval)
 	waittest.WaitForTimeout(t, "silenced SSH flow buffers a liveness probe chunk", 15*time.Second, func() bool {
-		if sshProxy.HeldChunks() > 0 {
-			return true
-		}
-		clock.Advance(2 * time.Second)
-		return false
+		return sshProxy.HeldChunks() > 0
 	})
 
-	// 2. Stage the dead-flow reboot on the injected clock and advance simulated
-	// time until the supervisor reconnects and panedriver + WSServer.ReconnectPane
-	// reattach the live shell UNAIDED (zero manual ReattachPaneShell calls).
+	// The missed deadline starts a look. Its answer nudges the original
+	// flow, and the proxy returns a reset. Freeze the clock while those
+	// exchanges run, then advance only once the supervisor has seen loss.
 	rebootAt := clock.Now()
 	sshProxy.Reboot()
+	clock.Advance(hostconn.ProbeDeadline)
+	waittest.WaitFor(t, "the supervisor detects loss after the post-look nudge", func() bool {
+		return lease.Current().Kind == hostconn.Reconnecting
+	})
 
+	// Reconnecting is published before the retry goroutine arms its timer.
+	// Wait for that timer so registering it cannot race the clock advance.
+	// The first retry is due sooner than any timer left by the old guard.
+	var backoff time.Duration
+	waittest.WaitFor(t, "the supervisor schedules its first reconnect", func() bool {
+		deadline, armed := clock.NextDeadline()
+		backoff = time.Duration(deadline - clock.Now())
+		return armed && backoff > 0 && backoff < hostconn.ProbeInterval
+	})
+	clock.Advance(backoff)
+
+	// Freeze virtual time while the replacement SSH handshake and the pane
+	// reattach complete. Polling for pane.opened cannot spend the Q5 budget.
 	var opened paneOpenedWire
-	var gotOpened bool
 	waittest.WaitForTimeout(t, "automatic supervisor recovery + pane.opened after dead-flow reboot", 20*time.Second, func() bool {
 		select {
 		case opened = <-stand.openedCh:
-			gotOpened = true
 			return true
 		default:
-			clock.Advance(2 * time.Second)
 			return false
 		}
 	})
-	if !gotOpened {
-		t.Fatal("supervisor did not recover the pane after dead-flow reboot")
-	}
 
 	elapsed := time.Duration(clock.Now() - rebootAt)
 	if elapsed > 60*time.Second {

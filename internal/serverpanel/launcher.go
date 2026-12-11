@@ -56,9 +56,10 @@ const (
 
 // ExecRequest carries the exact invocation to authorize on the captured host.
 type ExecRequest struct {
-	Argv  []string
-	Line  string
-	Stdin []byte
+	RequestID uint32
+	Argv      []string
+	Line      string
+	Stdin     []byte
 }
 
 // Failure is the closed set of errors the davish bridge understands.

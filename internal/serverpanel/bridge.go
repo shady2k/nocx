@@ -329,6 +329,7 @@ func runBridgeCommand(ctx context.Context, bridge Bridge, frame execFrame) Bridg
 	if ctx.Err() != nil {
 		return BridgeAnswer{Failure: FailureCancelled}
 	}
+	req.RequestID = frame.ID
 	return bridge.Exec(ctx, req)
 }
 

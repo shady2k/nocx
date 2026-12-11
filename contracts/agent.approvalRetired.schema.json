@@ -6,11 +6,14 @@
   "title": "AgentApprovalRetired",
   "description": "Params of agent.approvalRetired: the exact question is no longer answerable, whether answered, expired or withdrawn. Retire only this binding and phase.",
   "required": ["runId", "attempt", "tool", "callId", "argHash", "reason"],
+  "if": { "required": ["operationId"] },
+  "then": { "properties": { "runId": { "const": "" } } },
+  "else": { "properties": { "runId": { "minLength": 1 } } },
   "properties": {
+    "operationId": { "type": "string", "minLength": 1, "maxLength": 128 },
     "runId": {
       "description": "The backend-minted run id the question belongs to \u2014 the value agent.approve echoes back.",
-      "type": "string",
-      "minLength": 1
+      "type": "string"
     },
     "attempt": {
       "description": "The run's attempt \u2014 part of the binding; the answer echoes it back.",

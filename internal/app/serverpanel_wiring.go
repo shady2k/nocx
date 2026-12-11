@@ -28,8 +28,8 @@ type panelBridgeFactory struct {
 	// bridge ever asks it. exec.LookPath in the product; a test hands in its own
 	// so a machine that happens to have a program does not decide what the test
 	// measures.
-	lookPath func(string) (string, error)
-	effects  panelExecEffects
+	lookPath   func(string) (string, error)
+	newEffects func(serverpanel.Request) panelExecEffects
 }
 
 type panelHelperClient interface {
@@ -43,7 +43,7 @@ type panelExecEffects interface {
 	Exec(context.Context, serverpanel.Request, panelHelperClient, serverpanel.ExecRequest) serverpanel.BridgeAnswer
 	// WriteFile calls the install callback only after authorizing this exact request.
 	WriteFile(context.Context, serverpanel.Request, serverpanel.FileWriteRequest,
-		func() (serverpanel.FileWriteResult, error)) (serverpanel.FileWriteResult, error)
+		func(context.Context) (serverpanel.FileWriteResult, error)) (serverpanel.FileWriteResult, error)
 }
 
 func (f panelBridgeFactory) For(ctx context.Context, target serverpanel.Request) serverpanel.Bridge {
@@ -68,7 +68,9 @@ func (f panelBridgeFactory) For(ctx context.Context, target serverpanel.Request)
 		}
 	}
 	bridge.target = target
-	bridge.effects = f.effects
+	if f.newEffects != nil {
+		bridge.effects = f.newEffects(target)
+	}
 	if target.ConnectionID == discovery.LocalTargetID {
 		return localBridge{panelBridge: bridge, lookPath: f.lookPath}
 	}
@@ -154,13 +156,13 @@ func (b panelBridge) WriteFile(ctx context.Context, request serverpanel.FileWrit
 	}
 	callCtx, cancel := leaseContext(ctx, b.lifetime)
 	defer cancel()
-	return b.effects.WriteFile(callCtx, b.target, request, func() (serverpanel.FileWriteResult, error) {
+	return b.effects.WriteFile(callCtx, b.target, request, func(effectCtx context.Context) (serverpanel.FileWriteResult, error) {
 		if b.writeBindingEnded() {
 			return serverpanel.FileWriteResult{}, serverpanel.FailureDisconnected
 		}
 		// The provider budget starts at approval. The effect owner bounds the
 		// question itself, and the captured frame can revoke either phase.
-		ioCtx, endIO := context.WithTimeout(callCtx, 10*time.Second)
+		ioCtx, endIO := context.WithTimeout(effectCtx, 10*time.Second)
 		defer endIO()
 		files := helperfs.NewBoundFiles(b.client)
 		version, err := files.Versioned().Commit(ioCtx, request.Path, request.Data, request.Expect)
@@ -201,8 +203,8 @@ func (b panelBridge) Done() <-chan struct{} {
 // disk, PATH). A path read once at startup would keep saying "not installed"
 // after a download finished, and would keep launching a copy that was
 // tampered with afterwards.
-func panelConfig(far *farhelper.Registry, local *localHelperOpener) serverpanel.Config {
-	var factory panelBridgeFactory
+func panelConfig(far *farhelper.Registry, local *localHelperOpener, newEffects func(serverpanel.Request) panelExecEffects) serverpanel.Config {
+	factory := panelBridgeFactory{newEffects: newEffects}
 	if far != nil {
 		factory.far = func(ctx context.Context, id string) (panelBridge, error) {
 			lease, err := far.Acquire(ctx, id)

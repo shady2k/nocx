@@ -465,6 +465,10 @@ export const standingAnswerReceipt = (
 export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
   const ask = () => props.ask
   const effectLabel = () => EFFECT_LABEL[ask().effect]
+  const title = () =>
+    ask().operationId
+      ? t('approval.serverPanel.title', 'Allow Server Panel action?')
+      : titleFor(ask().reason)
 
   /** What a pane says about a session, through the ONE derivation the tab
    *  strip and the tool-call line read. Null when nothing on screen holds
@@ -822,7 +826,7 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
       // Escape and a click on the scrim are the NARROWEST refusal. Dismissing
       // a question is not answering it for every call to come.
       onClose={() => props.onDecide(false, 'once')}
-      ariaLabel={titleFor(ask().reason)}
+      ariaLabel={title()}
       placement="top-sheet"
       // THE PERSON MAY ANSWER IN WORDS INSTEAD (nocx-a62cl.6.2, ADR-anntnxdj
       // decision 4): typing a message into the composer declines this call
@@ -831,7 +835,7 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
       // composer and the focus guard takes the keyboard back — so this
       // question owns its panel and nothing else.
       modal={false}
-      title={titleFor(ask().reason)}
+      title={title()}
       density="compact"
       actionsLayout={ask().reason === 'egress' ? 'row' : 'stacked'}
       actions={
@@ -903,6 +907,11 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
       }
     >
       <Stack>
+        <Show when={ask().operationId && ask().panelHost}>
+          <p>
+            {t('approval.serverPanel.host', 'Server Panel on {host}', { host: ask().panelHost! })}
+          </p>
+        </Show>
         <Show when={ask().reason === 'egress'}>
           <p>{egressIntro()}</p>
         </Show>
@@ -911,7 +920,9 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
           fallback={
             <>
               <p>
-                {t('approval.askingTool.withArgs', 'The assistant is asking to call')}{' '}
+                {ask().operationId
+                  ? t('approval.serverPanel.action', 'Server Panel is asking to call')
+                  : t('approval.askingTool.withArgs', 'The assistant is asking to call')}{' '}
                 <strong>{ask().tool}</strong>{' '}
                 {t('approval.askingTool.argsTail', 'with these arguments:')}
               </p>
@@ -930,7 +941,9 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
             when={proposedCommand()}
             fallback={
               <p>
-                {t('approval.askingTool.plain', 'The assistant is asking to call')}{' '}
+                {ask().operationId
+                  ? t('approval.serverPanel.action', 'Server Panel is asking to call')
+                  : t('approval.askingTool.plain', 'The assistant is asking to call')}{' '}
                 <strong>{ask().tool}</strong>.
               </p>
             }

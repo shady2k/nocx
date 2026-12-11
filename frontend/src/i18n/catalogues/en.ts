@@ -2699,6 +2699,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'approval.askingTool.withArgs': 'The assistant is asking to call',
   'approval.askingTool.argsTail': 'with these arguments:',
   'approval.askingTool.plain': 'The assistant is asking to call',
+  'approval.serverPanel.title': 'Allow Server Panel action?',
+  'approval.serverPanel.host': 'Server Panel on {host}',
+  'approval.serverPanel.action': 'Server Panel is asking to call',
   'approval.arguments.aria': 'Arguments of {tool}',
   'approval.expanded.lead':
     'With its variables as the shell reads them now. This is what the command means, not what is sent — the line above is what runs, exactly as written:',

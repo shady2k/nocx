@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"path"
 
 	"github.com/shady2k/nocx/internal/filesystem"
 	"github.com/shady2k/nocx/internal/helper/proto"
@@ -75,6 +77,17 @@ func (p *Provider) Commit(ctx context.Context, name string, data []byte, expect 
 	w, err := uploadFS{p}.start(ctx, name, expect.Absent)
 	if err != nil {
 		return filesystem.Version{}, err
+	}
+	// An approval names the target path. The host's resolved write session
+	// must identify that same name before any bytes may be sent.
+	if p.bound != nil {
+		resolved := w.resolved
+		if expect.Absent {
+			resolved = path.Join(path.Dir(resolved), path.Base(name))
+		}
+		if resolved != name {
+			return filesystem.Version{}, w.abortAfter(ctx, &filesystem.ErrPermission{Path: name, Err: fs.ErrPermission})
+		}
 	}
 	size := int64(len(data))
 	err = w.writeAll(data)

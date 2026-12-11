@@ -13,6 +13,7 @@
  * Params of the agent.approve request (nocx-z9hj4, design §7.2): the person's decision on one exact proposal. Carries the FULL binding — run, attempt, tool, call id and the canonical-argument hash — so a yes names the exact proposal the notification showed and nothing else, plus the decision and how far it reaches. The scope travels with the answer because the BACKEND applies it: a renderer that read the matrix, edited a row and wrote it back would be a second owner of the policy document, racing the settings page.
  */
 export interface AgentApprove {
+  operationId?: string
   /**
    * The backend-minted run id — echoed from agent.approvalRequested.
    */

@@ -340,7 +340,7 @@ func TestClosingTheLauncherEndsItsChildren(t *testing.T) {
 func TestBridgeOverTheWireConformsToContract(t *testing.T) {
 	t.Parallel()
 	args := map[string]any{"argv": []string{"printf", "%s", "hello"}, "stdin": "aW5wdXQ="}
-	invocation := serverpanel.ExecRequest{Argv: []string{"printf", "%s", "hello"}, Stdin: []byte("input")}
+	invocation := serverpanel.ExecRequest{RequestID: 1, Argv: []string{"printf", "%s", "hello"}, Stdin: []byte("input")}
 	result := serverpanel.BridgeAnswer{Exit: 1, Stdout: []byte("raw output"), Stderr: []byte("raw error")}
 	resultFrame := map[string]any{"op": "exec", "id": float64(1), "exit": float64(1), "stdout": "cmF3IG91dHB1dA==", "stderr": "cmF3IGVycm9y"}
 	errorFrame := func(reason string) map[string]any {

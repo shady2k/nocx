@@ -457,7 +457,7 @@ function main(): void {
   const approvalBusy = approvals.busy
   dispatcher.subscribe('agent.approvalRequested', (params) => {
     const ask = params as AgentApprovalRequested
-    if (ask?.runId && ask.argHash) approvals.add(ask)
+    if ((ask?.runId || ask?.operationId) && ask.argHash) approvals.add(ask)
   })
   dispatcher.subscribe('agent.approvalRetired', (params) => {
     approvals.retire(params as AgentApprovalRetired)

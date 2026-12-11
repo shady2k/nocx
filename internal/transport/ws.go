@@ -463,6 +463,7 @@ func (rx *sessionRx) queueEffect(wconn *wsConn, offset uint64, waitForBytes bool
 }
 
 type WSServer struct {
+	boundEffectWaits     sync.Map
 	helperUpdateRecovery atomic.Pointer[helperUpdateRecoveryFunc]
 	lifetimeCtx          context.Context
 	log                  log.Logger

@@ -19,6 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shady2k/nocx/internal/agenttools"
+	"github.com/shady2k/nocx/internal/assistant"
+	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/discovery"
 	"github.com/shady2k/nocx/internal/filesystem"
 	"github.com/shady2k/nocx/internal/filesystem/helperfs"
@@ -78,8 +81,8 @@ func TestPanelKeepsItsBootstrapHelper(t *testing.T) {
 					defer retire()
 					current := a
 					factory := panelBridgeFactory{
-						effects: testPanelEffects{},
-						local:   func(context.Context) (panelHelperClient, error) { return current, nil },
+						newEffects: func(serverpanel.Request) panelExecEffects { return testPanelEffects{} },
+						local:      func(context.Context) (panelHelperClient, error) { return current, nil },
 						far: func(_ context.Context, id string) (panelBridge, error) {
 							if id != target {
 								t.Fatalf("bound to %q, want %q", id, target)
@@ -155,12 +158,15 @@ func TestPanelWriteRechecksTheBindingAfterApproval(t *testing.T) {
 }
 
 func TestApprovedPanelWriteUsesTheVersionFromBeforeTheQuestion(t *testing.T) {
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	name := filepath.Join(root, "panel.conf")
 	write := func(text string) {
 		t.Helper()
-		if err := os.WriteFile(name, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
+		if writeErr := os.WriteFile(name, []byte(text), 0o600); writeErr != nil {
+			t.Fatal(writeErr)
 		}
 	}
 	write("read before the question")
@@ -172,11 +178,33 @@ func TestApprovedPanelWriteUsesTheVersionFromBeforeTheQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := serverpanel.FileWriteRequest{
-		Path: name, Data: []byte("approved update"), Expect: filesystem.Expect{Version: &version},
+		RequestID: 1, Path: name, Data: []byte("approved update"), Expect: filesystem.Expect{Version: &version},
 	}
-	bridge := panelBridge{client: peer, lifetime: ctx, effects: approvingPanelEffects{approved: func() {
-		write("changed while the question was open")
-	}}}
+	_, logger := logtest.New(t)
+	db, err := content.Open(ctx, content.Config{
+		Path: filepath.Join(t.TempDir(), "content.db"), Key: make([]byte, 32), Logger: logger,
+		Budget: content.Budget{RetentionBytes: 1 << 30, DiskCeilingBytes: 2 << 30, CompactionFloor: .8},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	target := serverpanel.Request{Owner: 1, SessionID: "test-pane", ConnectionID: discovery.LocalTargetID, Host: "local-host"}
+	approve := func(_ context.Context, q assistant.EffectQuestion) bool {
+		if q.Binding.Session != target.SessionID || q.Tool != "files.edit" || q.Principal != assistant.ServerPanelPrincipal {
+			t.Fatalf("unexpected effect: %+v", q)
+		}
+		if req.RequestID == 1 {
+			write("changed while the question was open")
+		}
+		return true
+	}
+	bridge := panelBridge{
+		client: peer, lifetime: ctx, target: target,
+		effects: newPanelEffects(db.Ledger(), panelApproval(approve), agenttools.Registry{}, func() content.EffectPolicy {
+			return content.EffectPolicy{}
+		}, target),
+	}
 	_, err = bridge.WriteFile(ctx, req)
 	if _, stale := errors.AsType[*filesystem.ErrChangedSinceRead](err); !stale {
 		t.Fatalf("stale write = %v", err)
@@ -186,7 +214,7 @@ func TestApprovedPanelWriteUsesTheVersionFromBeforeTheQuestion(t *testing.T) {
 		t.Fatalf("read after refusal = %q, %v", bytes, err)
 	}
 
-	bridge.effects = approvingPanelEffects{approved: func() {}}
+	req.RequestID = 2
 	req.Expect.Version = &current
 	saved, err := bridge.WriteFile(ctx, req)
 	if err != nil || saved.Version == current || saved.Metadata.Size != int64(len(req.Data)) {
@@ -240,11 +268,11 @@ type approvingPanelEffects struct {
 	approved func()
 }
 
-func (e approvingPanelEffects) WriteFile(_ context.Context, _ serverpanel.Request, _ serverpanel.FileWriteRequest,
-	install func() (serverpanel.FileWriteResult, error),
+func (e approvingPanelEffects) WriteFile(ctx context.Context, _ serverpanel.Request, _ serverpanel.FileWriteRequest,
+	install func(context.Context) (serverpanel.FileWriteResult, error),
 ) (serverpanel.FileWriteResult, error) {
 	e.approved()
-	return install()
+	return install(ctx)
 }
 
 type panelTestHelper struct {
@@ -274,7 +302,7 @@ func (testPanelEffects) Exec(_ context.Context, target serverpanel.Request, peer
 }
 
 func (testPanelEffects) WriteFile(_ context.Context, _ serverpanel.Request, _ serverpanel.FileWriteRequest,
-	_ func() (serverpanel.FileWriteResult, error),
+	_ func(context.Context) (serverpanel.FileWriteResult, error),
 ) (serverpanel.FileWriteResult, error) {
 	return serverpanel.FileWriteResult{}, serverpanel.FailureDenied
 }

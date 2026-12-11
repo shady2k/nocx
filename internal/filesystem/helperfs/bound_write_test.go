@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -66,6 +68,29 @@ func TestBoundCommitDoesNotReplayOnAnotherHelperAfterLosingTheReply(t *testing.T
 	var unknown *filesystem.ErrUnknownWriteOutcome
 	if !errors.As(err, &unknown) || string(readFile(t, name)) != "approved creation" {
 		t.Fatalf("lost reply = %v, file = %q", err, readFile(t, name))
+	}
+	assertNoTemporaries(t, root)
+}
+
+func TestBoundCommitDoesNotReplaceAResolvedAlias(t *testing.T) {
+	root := tempTree(t)
+	target := filepath.Join(root, "original")
+	alias := filepath.Join(root, "alias")
+	writeFile(t, target, []byte("original bytes"))
+	if err := os.Symlink(target, alias); err != nil {
+		t.Fatal(err)
+	}
+	svc := &fsObserver{Service: newHostService(t, local.New(local.WithRoot(root)))}
+	peer, _ := servePeer(t, svc, "instance-1")
+	files := helperfs.NewBoundFiles(peer).Versioned()
+	ctx := testContext(t)
+	_, v, err := files.ReadVersion(ctx, alias, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = files.Commit(ctx, alias, []byte("unauthorized target"), filesystem.Expect{Version: &v})
+	if !errors.Is(err, fs.ErrPermission) || string(readFile(t, target)) != "original bytes" {
+		t.Fatalf("aliased commit = %v, target = %q", err, readFile(t, target))
 	}
 	assertNoTemporaries(t, root)
 }

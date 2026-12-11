@@ -34,10 +34,11 @@ type FileReaderSource interface {
 // FileWriteRequest is a whole-file replacement authorized against the bytes
 // returned by file.read, or a creation that requires the name to be free.
 type FileWriteRequest struct {
-	Path   string
-	Data   []byte
-	Expect filesystem.Expect
-	Backup bool
+	RequestID uint32
+	Path      string
+	Data      []byte
+	Expect    filesystem.Expect
+	Backup    bool
 }
 
 // FileWriteResult carries the version installed by the host.
@@ -186,6 +187,7 @@ func runFileCall(ctx context.Context, f *frame, req fileCall) (any, Failure) {
 		if !ok {
 			return nil, FailureDenied
 		}
+		request.RequestID = req.ID
 		result, err := writer.WriteFile(ctx, request)
 		meta := result.Metadata
 		return fileValue(fileSavedReply{

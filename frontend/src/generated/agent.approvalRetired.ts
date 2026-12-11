@@ -13,6 +13,7 @@
  * Params of agent.approvalRetired: the exact question is no longer answerable, whether answered, expired or withdrawn. Retire only this binding and phase.
  */
 export interface AgentApprovalRetired {
+  operationId?: string
   /**
    * The backend-minted run id the question belongs to — the value agent.approve echoes back.
    */

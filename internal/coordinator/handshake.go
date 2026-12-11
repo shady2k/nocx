@@ -367,7 +367,9 @@ import "context"
 //
 // Version 94 (nocx-e6kmg.8) requires the authenticated davish-panel-v4
 // handshake before returning a panel bootstrap URL (ADR-95c7kv0s).
-const ProtocolVersion = 94
+// Version 95 (nocx-7wm0z) identifies server panel approvals by operation id
+// on the existing approval surface.
+const ProtocolVersion = 95
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

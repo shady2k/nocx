@@ -13,6 +13,8 @@
  * Params of the agent.approvalRequested server-to-client notification (nocx-z9hj4, design §7.2/§7.3): a question reached a person. One kind of question whether the risk was an effect coming in (a policy escalation) or a secret going out (an egress finding). Carries the full binding — run, attempt, tool, call id and the canonical-argument hash — what the person's answer on agent.approve must name, the arguments being decided about, the reason the gate asked, and the egress findings when the gate that asked was the egress gate. Findings are facts — which detector fired, the kind, where — never the secret material itself.
  */
 export interface AgentApprovalRequested {
+  operationId?: string
+  panelHost?: string
   /**
    * The backend-minted run id the question belongs to — the value agent.approve echoes back.
    */

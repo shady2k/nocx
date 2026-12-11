@@ -16,11 +16,15 @@
     "effect",
     "standing"
   ],
+  "if": { "required": ["operationId"] },
+  "then": { "properties": { "runId": { "const": "" } }, "required": ["panelHost"] },
+  "else": { "properties": { "runId": { "minLength": 1 } }, "not": { "required": ["panelHost"] } },
   "properties": {
+    "operationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "panelHost": { "type": "string", "minLength": 1 },
     "runId": {
       "description": "The backend-minted run id the question belongs to — the value agent.approve echoes back.",
-      "type": "string",
-      "minLength": 1
+      "type": "string"
     },
     "attempt": {
       "description": "The run's attempt — part of the binding; the answer echoes it back.",

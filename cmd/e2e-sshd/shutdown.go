@@ -64,7 +64,8 @@ const (
 // liveSession is one shell or exec this fixture started, and the channel the
 // goroutine that reaped it closes.
 type liveSession struct {
-	pid int
+	registry *sessionRegistry
+	pid      int
 	// master is the PTY this session owns, or nil for a pty-less exec. The
 	// shutdown closes it: a Wait must not depend on a foreground job letting
 	// go of the slave.
@@ -75,17 +76,23 @@ type liveSession struct {
 	done chan struct{}
 }
 
-var liveSessions = struct {
+type sessionRegistry struct {
 	mu       sync.Mutex
 	m        map[int]*liveSession
 	stopping bool
-}{m: map[int]*liveSession{}}
+}
+
+func newSessionRegistry() *sessionRegistry {
+	return &sessionRegistry{m: make(map[int]*liveSession)}
+}
+
+var liveSessions = newSessionRegistry()
 
 // errStopBegan is the answer to a session whose start reached the registry
 // after the stop began.
 var errStopBegan = errors.New("the fixture is stopping")
 
-// startTrackedSession starts cmd and records it as one live session, as ONE
+// start starts cmd and records it as one live session, as ONE
 // step with respect to a stop, and answers that record. The caller hands it to
 // exited once its `cmd.Wait` has returned.
 //
@@ -104,35 +111,39 @@ var errStopBegan = errors.New("the fixture is stopping")
 // the record. A sweep cannot take its snapshot while a child is starting, so it
 // waits and counts it; a start that finds the stop already begun starts
 // NOTHING, which is what makes the snapshot final rather than merely early.
-func startTrackedSession(cmd *exec.Cmd, master *os.File) (*liveSession, error) {
-	liveSessions.mu.Lock()
-	defer liveSessions.mu.Unlock()
-	if liveSessions.stopping {
+func (r *sessionRegistry) start(cmd *exec.Cmd, master *os.File) (*liveSession, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopping {
 		return nil, errStopBegan
 	}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	s := &liveSession{pid: cmd.Process.Pid, master: master, proc: cmd.Process, done: make(chan struct{})}
-	liveSessions.m[s.pid] = s
+	s := &liveSession{registry: r, pid: cmd.Process.Pid, master: master, proc: cmd.Process, done: make(chan struct{})}
+	r.m[s.pid] = s
 	return s, nil
 }
 
 // exited records that the child has been reaped, and is called from the one
 // goroutine that waited for it.
 func (s *liveSession) exited() {
-	liveSessions.mu.Lock()
-	delete(liveSessions.m, s.pid)
-	liveSessions.mu.Unlock()
+	s.registry.remove(s.pid)
 	close(s.done)
 }
 
+func (r *sessionRegistry) remove(pid int) {
+	r.mu.Lock()
+	delete(r.m, pid)
+	r.mu.Unlock()
+}
+
 // stopServing marks the stop and closes the listener: no new connection starts
-// after this returns, and no child starts after the mark (startTrackedSession).
-func stopServing(ln interface{ Close() error }) {
-	liveSessions.mu.Lock()
-	liveSessions.stopping = true
-	liveSessions.mu.Unlock()
+// after this returns, and no child starts after the mark.
+func (r *sessionRegistry) stopServing(ln interface{ Close() error }) {
+	r.mu.Lock()
+	r.stopping = true
+	r.mu.Unlock()
 	_ = ln.Close()
 }
 
@@ -145,14 +156,14 @@ func stopServing(ln interface{ Close() error }) {
 // exiting — which is the history write the caller's removal was racing, now
 // finished instead of racing. A shell that ignores it is killed, and the second
 // wait covers that.
-func endSessions() []int {
-	liveSessions.mu.Lock()
-	liveSessions.stopping = true
-	pending := make([]*liveSession, 0, len(liveSessions.m))
-	for _, s := range liveSessions.m {
+func (r *sessionRegistry) endSessions() []int {
+	r.mu.Lock()
+	r.stopping = true
+	pending := make([]*liveSession, 0, len(r.m))
+	for _, s := range r.m {
 		pending = append(pending, s)
 	}
-	liveSessions.mu.Unlock()
+	r.mu.Unlock()
 	if len(pending) == 0 {
 		return nil
 	}

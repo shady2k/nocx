@@ -498,6 +498,50 @@ func TestExec_ReportsItsExitWhileTheClientHoldsStdinOpen(t *testing.T) {
 	}
 }
 
+func TestExec_ClosesChannelWhenTheCommandCannotStart(t *testing.T) {
+	dir := t.TempDir()
+	// LookPath accepts an executable file whose contents the kernel cannot run.
+	//nolint:gosec // this file is private to the test and needs the execute bit to reach Start.
+	if err := os.WriteFile(filepath.Join(dir, "bash"), []byte("invalid executable\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	client := dialFixture(t)
+
+	for _, lane := range []struct {
+		name string
+		pty  bool
+	}{{"pipe", false}, {"pty", true}} {
+		t.Run(lane.name, func(t *testing.T) {
+			sess, err := client.NewSession()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = sess.Close() })
+			if lane.pty {
+				if err := sess.RequestPty("xterm", 24, 80, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := sess.Start("true"); err != nil {
+				t.Fatal(err)
+			}
+
+			done := make(chan error, 1)
+			go func() { done <- sess.Wait() }()
+			select {
+			case err := <-done:
+				var missing *gossh.ExitMissingError
+				if !errors.As(err, &missing) {
+					t.Fatalf("Wait = %v, want channel closed without an exit status", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the SSH channel stayed open after the command failed to start")
+			}
+		})
+	}
+}
+
 // And the paired failure: a command that exits non-zero reports THAT status,
 // not the 255 a signalled child reports. Without this the test above passes
 // against a fixture that answers 0 for everything.

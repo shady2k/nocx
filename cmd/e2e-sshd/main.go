@@ -488,7 +488,7 @@ func run() error {
 	go func() {
 		<-stopping
 		signal.Stop(stopping)
-		stopServing(ln)
+		liveSessions.stopServing(ln)
 	}()
 
 	acceptor(ln, f, perConnection(ring, func(conn net.Conn) connConfig {
@@ -514,7 +514,7 @@ func run() error {
 	// process answer with an exit: the caller's next act is removing the
 	// account home, and this line is the promise that nothing is left writing
 	// into it (ALX-3532 review).
-	ended := endSessions()
+	ended := liveSessions.endSessions()
 	printLine("SESSIONSENDED=" + strconv.Itoa(len(ended)))
 	return nil // the listener was closed
 }
@@ -1526,25 +1526,17 @@ func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 	cmd.Stdout = slave
 	cmd.Stderr = slave
 	cmd.SysProcAttr = ptySetctty()
-	// A stop that has already begun starts NOTHING: no child, so nothing to
-	// outlive the sweep (startTrackedSession).
-	session, err := startTrackedSession(cmd, master)
-	if errors.Is(err, errStopBegan) {
+	session, err := liveSessions.start(cmd, master)
+	if err != nil {
+		if !errors.Is(err, errStopBegan) {
+			fmt.Fprintln(os.Stderr, "e2e-sshd: spawn:", err)
+		}
 		_ = slave.Close()
 		_ = master.Close()
 		if inputLog != nil {
 			_ = inputLog.Close()
 		}
 		_ = ch.Close()
-		return
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "e2e-sshd: spawn:", err)
-		_ = slave.Close()
-		_ = master.Close()
-		if inputLog != nil {
-			_ = inputLog.Close()
-		}
 		return
 	}
 	// The child holds the slave through its stdio fds; the parent's copy is
@@ -1707,19 +1699,14 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 	// child that outlived `bash -c` also kept os/exec's stdout pipe open, so
 	// `Wait` never returned and the sweep waited out both graces.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	// A stop that has already begun starts NOTHING: no child, so nothing to
-	// outlive the sweep (startTrackedSession).
-	session, err := startTrackedSession(cmd, nil)
-	if errors.Is(err, errStopBegan) {
+	session, err := liveSessions.start(cmd, nil)
+	if err != nil {
+		if !errors.Is(err, errStopBegan) {
+			fmt.Fprintln(os.Stderr, "e2e-sshd: spawn:", err)
+		}
 		_ = inR.Close()
 		_ = inW.Close()
 		_ = ch.Close()
-		return
-	}
-	if err != nil {
-		_ = inR.Close()
-		_ = inW.Close()
-		fmt.Fprintln(os.Stderr, "e2e-sshd: spawn:", err)
 		return
 	}
 	// The child holds its own copy; ours would keep the read end open and

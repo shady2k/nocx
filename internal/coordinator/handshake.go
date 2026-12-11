@@ -369,7 +369,7 @@ import "context"
 // handshake before returning a panel bootstrap URL (ADR-95c7kv0s).
 // Version 95 (nocx-7wm0z) identifies server panel approvals by operation id
 // on the existing approval surface.
-const ProtocolVersion = 95
+const ProtocolVersion = 96
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

@@ -14,6 +14,7 @@ package sshsvc_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -166,6 +167,63 @@ func TestAPanesConnectionIsReportedBeforeItsShellExists(t *testing.T) {
 		t.Fatalf("open the shell: %v", got.err)
 	}
 	_ = got.shell.Close()
+}
+
+func TestOpeningPaneForLockedKeyReportsWaitingForPassphrase(t *testing.T) {
+	key := newSigner(t)
+	f := newFixture(t, "", key)
+	stand := newStand(t, &coordinator{
+		signer: key, verdict: proto.HostKeyTrusted, fingerprint: f.hostKeyFingerprint(),
+		signRefusal: &proto.Refusal{Code: proto.ErrCodeNeedsInteractive, Message: "the key is encrypted"},
+	})
+	destination := keyProbeParams(t, f, key).Destination
+	ctx := host.WithConnection(t.Context(), stand.helper)
+	id, err := stand.client.ConnectionID(ctx, destination)
+	if err != nil {
+		t.Fatalf("bind the pane's connection: %v", err)
+	}
+	log := collect(stand)
+	if pane, openErr := stand.paneAt(t, destination); openErr == nil {
+		_ = pane.Close()
+		t.Fatal("a pane opened without the passphrase")
+	}
+	var settled proto.ConnectionStateEvent
+	waittest.WaitForDetail(t, "the pane's authentication state", func() string { return eventsDetail(log.all()) }, func() bool {
+		for _, event := range log.all() {
+			if event.ConnectionID == id && (event.State == proto.ConnectionWaitingPerson || event.State == proto.ConnectionFailed) {
+				settled = event
+				return true
+			}
+		}
+		return false
+	})
+	if settled.State != proto.ConnectionWaitingPerson || settled.Person != "passphrase" {
+		t.Fatalf("pane state = %q, person = %q, cause = %q; want waiting_person(passphrase)", settled.State, settled.Person, settled.Cause)
+	}
+}
+
+func TestOpeningPanePrefersKeyPassphraseOverAccountPassword(t *testing.T) {
+	const password = "account password"
+	key := newSigner(t)
+	f := newFixture(t, password, key)
+	coord := &coordinator{
+		password: password, signer: key, verdict: proto.HostKeyTrusted, fingerprint: f.hostKeyFingerprint(),
+		signRefusal: &proto.Refusal{Code: proto.ErrCodeNeedsInteractive, Message: "the key is encrypted"},
+	}
+	stand := newStand(t, coord)
+	destination := keyThenPromptParams(t, f, key).Destination
+
+	pane, err := stand.paneAt(t, destination)
+	if pane != nil {
+		_ = pane.Close()
+	}
+	if ops := coord.asked(); !contains(ops, proto.OpSign) || contains(ops, proto.OpPasswordPrompt) || contains(ops, proto.OpPrompt) {
+		t.Fatalf("reverse operations = %v; want the key challenge and no account password request", ops)
+	}
+	var refusal *proto.Refusal
+	if !errors.As(err, &refusal) || refusal.Code != proto.ErrCodeNeedsInteractive {
+		t.Fatalf("pane open = %v; want needs-interactive for the key", err)
+	}
 }
 
 // TestABlackholedConnectionReadsStalledWithinThirtySeconds is Q3's harness

@@ -784,6 +784,32 @@ func TestAProbeWhoseKeysAreRejectedAnswersABarePasswordChallenge(t *testing.T) {
 	}
 }
 
+func TestAProbeWhoseOnlyKeyRefusesToSignReachesThePasswordPrompt(t *testing.T) {
+	const answer = "the bare-password answer"
+	key, ok := newTestKey(t).signer.(gossh.AlgorithmSigner)
+	if !ok {
+		t.Fatal("fixture key cannot sign with the negotiated algorithm")
+	}
+	signer := &unlockableLaneSigner{AlgorithmSigner: key}
+	signer.locked.Store(true)
+	f := newFixture(t, answer, key)
+	coord := &coordinator{
+		signer:      signer,
+		password:    answer,
+		verdict:     proto.HostKeyTrusted,
+		fingerprint: f.hostKeyFingerprint(),
+	}
+	stand := newStand(t, coord)
+
+	result, err := stand.probe(t, keyThenPromptParams(t, f, key))
+	if err != nil || result.Outcome != proto.ProbeAccepted {
+		t.Fatalf("probe = %+v, %v, want authentication through the password prompt", result, err)
+	}
+	if !contains(coord.asked(), proto.OpSign) || len(coord.passwordPrompts) != 1 {
+		t.Fatalf("reverse operations = %v, want a signing refusal and one password prompt", coord.asked())
+	}
+}
+
 // TestAProbeWithWorkingKeysNeverRaisesTheRung: the fallback is a FALLBACK.
 // A host that accepts one of the offered keys authenticates on the keys, and
 // the person is asked nothing — the rung exists for the server that says no,

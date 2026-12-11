@@ -415,7 +415,7 @@ func (d DialCredential) OwnsIdentity() bool {
 // password-shaped methods (`password` and `keyboard-interactive`) precisely
 // because it carries no material of its own to pick one in advance — each is
 // the SAME live person answering the SAME question through the coordinator's
-// one ask (sshsvc.authMethods), so a server that speaks either is answered
+// one ask (sshsvc.interactiveMethods), so a server that speaks either is answered
 // once, not sprayed twice.
 //
 // That is what keeps a connection whose profile binds a stored password from
@@ -639,15 +639,12 @@ func agentDialKeys(keys []gossh.PublicKey) []DialKey {
 // the agent holds is admissible is a question about these files, and answering
 // it by suppressing the agent entirely would refuse exactly that setup.
 //
-// A file that cannot be read, cannot be parsed, or is encrypted with a
-// passphrase the profile did not bind is SKIPPED, not fatal — ssh offers the
-// next key, and it does not stop to ask for a passphrase a profile never named.
-// A `.pub` beside such a key is still read, because that public half is what
-// lets the agent's copy of the key stay admissible under IdentitiesOnly.
+// An encrypted identity with a readable public half can still be offered.
+// Only a server that accepts that public key can ask us to sign with it.
 func (rc *RealClient) discoveredKeys(ctx context.Context, resolved *resolvedConfig, cfg *ConnectConfig) []DialKey {
 	type fileKey struct {
-		path   string
-		signer gossh.Signer
+		path string
+		pub  gossh.PublicKey
 	}
 	var (
 		files []fileKey
@@ -655,17 +652,22 @@ func (rc *RealClient) discoveredKeys(ctx context.Context, resolved *resolvedConf
 	)
 	for _, path := range resolved.identityFiles {
 		signer, err := rc.loadKey(ctx, path, cfg)
-		if err != nil {
+		var locked *ErrEncryptedKey
+		isLocked := errors.As(err, &locked)
+		var pub gossh.PublicKey
+		if err == nil {
+			pub = signer.PublicKey()
+		} else if isLocked || resolved.identitiesOnly {
+			pub = publicHalfOf(path)
+		}
+		if pub != nil {
+			named[gossh.FingerprintSHA256(pub)] = true
+		}
+		if pub == nil || (err != nil && !isLocked) {
 			rc.log.Debug("skipping a key file in discovery", "path", path, "error", err)
-			if resolved.identitiesOnly {
-				if pub := publicHalfOf(path); pub != nil {
-					named[gossh.FingerprintSHA256(pub)] = true
-				}
-			}
 			continue
 		}
-		files = append(files, fileKey{path: path, signer: signer})
-		named[gossh.FingerprintSHA256(signer.PublicKey())] = true
+		files = append(files, fileKey{path: path, pub: pub})
 	}
 
 	var keys []DialKey
@@ -690,7 +692,7 @@ func (rc *RealClient) discoveredKeys(ctx context.Context, resolved *resolvedConf
 		seen[string(f.PublicKey)] = true
 	}
 	for _, f := range files {
-		pub := f.signer.PublicKey().Marshal()
+		pub := f.pub.Marshal()
 		if seen[string(pub)] {
 			// The agent already offered this key, and its copy signs for it.
 			continue
@@ -708,12 +710,9 @@ func (rc *RealClient) discoveredKeys(ctx context.Context, resolved *resolvedConf
 // publicHalfOf answers the public key the `.pub` file beside a private key
 // names, and nil when there is none to read.
 //
-// It exists for one case: an ENCRYPTED private key that the agent holds. This
-// process cannot parse the file — that is what encrypted means — and it does not
-// need to, because the signature comes from the agent; all it needs is the
-// public half, to declare the key and to know that IdentitiesOnly admits it.
-// OpenSSH reads exactly this file for exactly this reason
-// (`sshkey_load_public` tries `<path>.pub`).
+// Discovery uses it to offer an encrypted file and to decide which agent
+// identities IdentitiesOnly admits. OpenSSH's sshkey_load_public also checks
+// the public file beside the private one.
 func publicHalfOf(path string) gossh.PublicKey {
 	data, err := readFileFn(path + ".pub")
 	if err != nil {

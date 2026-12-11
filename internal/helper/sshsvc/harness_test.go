@@ -1002,6 +1002,8 @@ type coordinator struct {
 	// server accepts, the probe comes back rejected — a wrong credential,
 	// produced on the far side rather than pretended here.
 	signer gossh.Signer
+	// signRefusal describes a key the coordinator cannot unlock for signing.
+	signRefusal *proto.Refusal
 	// keyring answers a `sign` with the key the named reference holds, which is
 	// what a multi-key identity needs: the helper declares a QUEUE, so the
 	// coordinator has to be able to sign for whichever entry the far side
@@ -1082,6 +1084,9 @@ func (c *coordinator) registry() *client.ReverseRegistry {
 		c.mu.Lock()
 		c.signParams = append(c.signParams, p)
 		c.mu.Unlock()
+		if c.signRefusal != nil {
+			return nil, c.signRefusal
+		}
 		sig, err := signForAlgorithm(signer, p.Challenge, p.Algorithm)
 		if err != nil {
 			return nil, &proto.Refusal{Code: proto.ErrCodeBadParams, Message: err.Error()}

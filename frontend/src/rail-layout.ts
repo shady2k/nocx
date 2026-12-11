@@ -3,7 +3,7 @@
  *
  * WHAT IT IS. The top zone is ONE customisable list: the built-in side panels
  * (`Files`, `Ports`, `Git`, `Notes`, `Operations`, `Notifications`) and the
- * server module launcher (`Services`), each drawn or not. Array order IS the
+ * server module launchers, each drawn or not. Array order IS the
  * order, on the rail and in the customization dialog, because a separate rank
  * is a second place to say where a row goes and the first place the two
  * disagree. The bottom zone is NOT arranged: its actions are a fixed floor
@@ -22,15 +22,16 @@
  * the running build does not register — another build may. Drawing it is
  * impossible and dropping the whole arrangement costs the person their
  * layout, so an unknown id is dropped and every catalogued element the
- * arrangement does not name is APPENDED as visible. That is the default for
- * an element this build added after the arrangement was written, and it is
- * also what an untouched document yields (ADR-0048 §4: a value the app no
- * longer understands is repaired).
+ * arrangement does not name is appended with its default visibility
+ * (ADR-0048 §4: a value the app no longer understands is repaired).
  */
 
 import type { RailItem } from './generated/uistate'
+import { serverModuleRailId, serverModuleIdOfRailId } from './server/modules'
 
 export type { RailItem }
+
+const DEFAULT_MODULES = new Set(['monitor', 'services', 'docker', 'logs'].map(serverModuleRailId))
 
 /** Is this the visibility the wire declares? A persisted document is
  *  hand-editable, so the check is at the boundary rather than a cast. */
@@ -42,8 +43,8 @@ function isVisible(value: unknown): boolean {
  * Resolve a stored arrangement against the catalogue the running build has.
  *
  * The result names EVERY catalogued element exactly once, in stored order,
- * with any catalogued element the arrangement does not name appended as
- * visible. An unknown id, a duplicate and a missing visibility are repaired
+ * with missing elements appended in catalogue order using their default
+ * visibility. An unknown id, a duplicate and a missing visibility are repaired
  * away here; the store repairs the same structural faults at its end, and the
  * two rules agree because each is a subset of what the other accepts.
  */
@@ -59,9 +60,8 @@ export function resolveRailLayout(
     seen.add(entry.id)
     resolved.push({ id: entry.id, visible: isVisible(entry.visible) })
   }
-  for (const id of catalogue) {
-    if (seen.has(id)) continue
-    resolved.push({ id, visible: true })
+  for (const entry of defaultRailLayout(catalogue)) {
+    if (!seen.has(entry.id)) resolved.push(entry)
   }
   return resolved
 }
@@ -146,10 +146,12 @@ export function moveRailItemTo(layout: readonly RailItem[], id: string, index: n
   return next
 }
 
-/** The untouched arrangement against a catalogue: catalogue order, all
- *  visible. */
+/** Built-in views and the four default module shortcuts, in catalogue order. */
 export function defaultRailLayout(catalogue: readonly string[]): RailItem[] {
-  return catalogue.map((id) => ({ id, visible: true as const }))
+  return catalogue.map((id) => ({
+    id,
+    visible: serverModuleIdOfRailId(id) === undefined || DEFAULT_MODULES.has(id),
+  }))
 }
 
 /** Has the person arranged anything?

@@ -130,7 +130,7 @@
 /* ── The body is cut: say so ──────────────────────────────────────────────
    A panel that ran off the screen at least looked wrong. One clipped at a
    hard edge looks finished, so the fade is what tells a reader the facts
-   continue past it. The attributes are MEASURED (prompt.tsx `markOverflow`),
+   continue past it. The attributes are measured by scroll-overflow.ts,
    never assumed — an edge that announces more when there is none cannot be
    checked by looking, which is worse than no edge at all. Same mechanism and
    same argument as the tab strip's horizontal fade (tab-strip.css); each side

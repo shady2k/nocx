@@ -25,6 +25,8 @@ export interface EmptyStateProps {
   description?: string
   /** Optional action button rendered below the description. */
   action?: JSX.Element
+  /** Stack full-width content and a centered action inside the action slot. */
+  actionsLayout?: 'row' | 'stacked'
 }
 
 export function EmptyState(props: EmptyStateProps) {
@@ -38,7 +40,9 @@ export function EmptyState(props: EmptyStateProps) {
         <p class="ui-empty-state__desc">{props.description}</p>
       </Show>
       <Show when={props.action !== undefined}>
-        <div class="ui-empty-state__action">{props.action}</div>
+        <div class="ui-empty-state__action" data-actions-layout={props.actionsLayout}>
+          {props.action}
+        </div>
       </Show>
     </div>
   )

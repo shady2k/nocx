@@ -594,11 +594,11 @@ export class ServerPanelContent extends SolidPaneContent {
           }
           action={
             <ActionGroup ariaLabel={t('serverPanel.install.actions', 'Install actions')}>
-              <Button variant="primary" size="sm" onClick={startInstall}>
-                {t('serverPanel.install.action', 'Download and open')}
-              </Button>
               <Button variant="default" size="sm" onClick={this.returnToTerminal}>
                 {t('serverPanel.install.cancel', 'Cancel')}
+              </Button>
+              <Button variant="primary" size="sm" onClick={startInstall}>
+                {t('serverPanel.install.action', 'Download and open')}
               </Button>
             </ActionGroup>
           }
@@ -640,12 +640,10 @@ export class ServerPanelContent extends SolidPaneContent {
               'serverPanel.install.installingNote',
               'The download is verified against the component signature and its SHA-256 before anything runs.',
             )}
+            actionsLayout="stacked"
             action={
               <>
                 <Show when={measured()}>
-                  {/* The bar takes the room the row gives it; how wide that
-                      is belongs to this surface, which is why the width sits
-                      on the wrapper and not on the kit component. */}
                   <div class="server-panel__install-progress">
                     <ProgressBar
                       value={
@@ -681,11 +679,11 @@ export class ServerPanelContent extends SolidPaneContent {
           )}
           action={
             <ActionGroup ariaLabel={t('serverPanel.install.actions', 'Install actions')}>
-              <Button variant="primary" size="sm" onClick={startInstall}>
-                {t('serverPanel.install.retry', 'Retry')}
-              </Button>
               <Button variant="default" size="sm" onClick={() => this.paneHost?.requestClose()}>
                 {t('serverPanel.action.closeTab', 'Close tab')}
+              </Button>
+              <Button variant="primary" size="sm" onClick={startInstall}>
+                {t('serverPanel.install.retry', 'Retry')}
               </Button>
             </ActionGroup>
           }

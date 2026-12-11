@@ -257,15 +257,17 @@ export function RailArranger(props: RailArrangerProps) {
           onClose={() => props.onDialogChange(false)}
           title={t('rail.dialog.title', 'Customize right rail')}
           size="md"
+          footerStart={
+            <Button
+              variant="default"
+              onClick={() => setDraft(defaultRailLayout(catalogueIds()))}
+              disabled={defaultDraft()}
+            >
+              {t('rail.dialog.reset', 'Reset to default')}
+            </Button>
+          }
           footer={
             <>
-              <Button
-                variant="ghost"
-                onClick={() => setDraft(defaultRailLayout(props.catalogue.map((i) => i.id)))}
-                disabled={defaultDraft()}
-              >
-                {t('rail.dialog.reset', 'Reset to default')}
-              </Button>
               <Button variant="default" onClick={() => props.onDialogChange(false)}>
                 {t('rail.dialog.cancel', 'Cancel')}
               </Button>

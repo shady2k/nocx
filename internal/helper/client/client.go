@@ -123,9 +123,10 @@ type Client struct {
 	// the others are separate: an fs watch id and a probe lease id are
 	// different identities on the same wire, and one map would make one a
 	// possible key for the other.
-	fsWatches map[string]fsHandler
-	nextID    uint64
-	lost      bool
+	fsWatches    map[string]fsHandler
+	panelStreams map[string]*panelStream
+	nextID       uint64
+	lost         bool
 
 	done      chan struct{}
 	hsCh      chan error
@@ -508,6 +509,7 @@ func (c *Client) lose(reason error) {
 		// belong to are re-subscribed on the next one, and a handler left here
 		// would be a subscription to a wire that no longer exists.
 		c.fsWatches = make(map[string]fsHandler)
+		c.panelStreams = nil
 		c.mu.Unlock()
 		close(c.done)
 		for _, s := range channels {
@@ -598,6 +600,11 @@ func (c *Client) sessionNotify(payload []byte) {
 		return
 	}
 	switch n.Service {
+	case proto.ServicePanel:
+		if n.Event == proto.EventPanelStreamData {
+			c.panelStreamData(raw)
+		}
+		return
 	case proto.ServiceFS:
 		// The fs service's one event: a watched directory's digest moved
 		// (watch.go). Routed by id, because the id is what the caller minted

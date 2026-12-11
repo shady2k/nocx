@@ -537,10 +537,10 @@ import "strconv"
 // Version 47 replaces services.list with the named systemd operation.
 // Version 48 carries file metadata and atomic no-replace rename.
 // Version 49 echoes the coordinator's pane-open attempt ID and context on
-// ssh.sign, so the coordinator can ask once about a config-named encrypted
-// IdentityFile
-// (ADR-zb1e12cx).
-const Version = "49"
+// ssh.sign for config-named encrypted IdentityFile passphrases (ADR-zb1e12cx).
+// Version 50 carries panel exec and byte streams in place of the
+// Services-only systemd operation.
+const Version = "50"
 
 // FirstLegacyUpdateVersion is v0.8.1’s protocol, the oldest supported by upgrade cleanup.
 const FirstLegacyUpdateVersion = 25

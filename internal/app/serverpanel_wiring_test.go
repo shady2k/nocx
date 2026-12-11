@@ -11,7 +11,10 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -154,6 +157,68 @@ func TestPanelWriteRechecksTheBindingAfterApproval(t *testing.T) {
 	bridge.effects = approvingPanelEffects{approved: func() { close(sessionDone) }}
 	if _, err := bridge.WriteFile(t.Context(), write); !errors.Is(err, serverpanel.FailureDisconnected) {
 		t.Fatalf("write approved after the pane closed = %v", err)
+	}
+}
+
+func TestPanelExecBindsApprovalToTheInvocationAndLiveSession(t *testing.T) {
+	for _, name := range []string{"approved", "revoked during approval"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			_, logger := logtest.New(t)
+			_, registry, err := assistant.NewClientAndRegistry(logger, content.Floor{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			db, err := content.Open(ctx, content.Config{
+				Path: filepath.Join(t.TempDir(), "content.db"), Key: make([]byte, 32), Logger: logger,
+				Budget: content.Budget{RetentionBytes: 1 << 30, DiskCeilingBytes: 2 << 30, CompactionFloor: .8},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+
+			sessionDone := make(chan struct{})
+			target := serverpanel.Request{
+				Owner: 1, SessionID: "test-pane", SessionDone: sessionDone,
+				ConnectionID: discovery.LocalTargetID, Host: "local-host", Module: "logs",
+			}
+			request := serverpanel.ExecRequest{RequestID: 1, Line: "echo fixture", Stdin: []byte("fixture stdin")}
+			approved := false
+			effects := newPanelEffects(db.Ledger(), panelApproval(func(_ context.Context, q assistant.EffectQuestion) bool {
+				var args struct{ Command, StdinSHA256 string }
+				if err := json.Unmarshal(q.Arguments, &args); err != nil || args.Command != request.Line ||
+					args.StdinSHA256 != fmt.Sprintf("%x", sha256.Sum256(request.Stdin)) ||
+					q.Principal != assistant.ServerPanelPrincipal || q.Binding.Session != target.SessionID {
+					t.Fatalf("approval did not bind the exact panel invocation: %+v, %v", q, err)
+				}
+				approved = true
+				if name == "revoked during approval" {
+					close(sessionDone)
+				}
+				return true
+			}), registry, func() content.EffectPolicy { return content.EffectPolicy{} }, target)
+			calls := 0
+			effects.runExec = func(_ context.Context, _ panelHelperClient, got serverpanel.ExecRequest) serverpanel.BridgeAnswer {
+				if !approved || got.Line != request.Line || string(got.Stdin) != string(request.Stdin) {
+					t.Fatalf("dispatched an unapproved invocation: %+v", got)
+				}
+				calls++
+				return serverpanel.BridgeAnswer{Exit: 7}
+			}
+			peer := &panelTestHelper{done: make(chan struct{})}
+			result := effects.Exec(ctx, target, peer, request)
+			if !approved {
+				t.Fatal("the exact command did not reach approval")
+			}
+			if name == "revoked during approval" {
+				if calls != 0 || result.Failure != serverpanel.FailureDisconnected {
+					t.Fatalf("revoked invocation = %+v, provider calls = %d", result, calls)
+				}
+			} else if calls != 1 || result.Exit != 7 || result.Failure != "" {
+				t.Fatalf("approved invocation = %+v, provider calls = %d", result, calls)
+			}
+		})
 	}
 }
 

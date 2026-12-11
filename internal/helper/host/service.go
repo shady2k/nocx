@@ -10,7 +10,8 @@ import (
 )
 
 // Service is one named surface. Registering a second one is the whole
-// extension point (D2); no service may expose an operation taking argv (D3).
+// extension point (D2). D3 prohibits argv except for the named panel
+// operation in ADR-9k5c1863.
 type Service interface {
 	Name() string
 	Ops() []string

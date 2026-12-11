@@ -8,33 +8,22 @@ import (
 	"github.com/shady2k/nocx/internal/helper/proto"
 )
 
-func TestTheHelperServesSystemdThroughOneOperation(t *testing.T) {
+func TestTheHelperDoesNotExposeLegacySystemdOperations(t *testing.T) {
 	seam, err := holdSSHClient(discardLog())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(seam.release)
 	c := standUpHelper(t, seam)
-	var output proto.ProbeExecResult
-	params := proto.SystemdListUnitsParams{Format: "json"}
-	if err := c.Call(t.Context(), proto.ServiceSystemd, proto.OpSystemdListUnits, params, &output); err != nil {
-		t.Fatalf("the named list operation is not wired: %v", err)
-	}
-	if output.ExitStatus != 127 {
-		t.Fatalf("systemctl absent: exit %d, want 127", output.ExitStatus)
-	}
-	for _, old := range []struct {
-		service string
-		op      string
-		code    string
-	}{
-		{"services", "list", proto.ErrCodeUnknownService},
-		{proto.ServiceSystemd, "exec", proto.ErrCodeUnknownOp},
+	for _, old := range []struct{ service, op string }{
+		{"services", "list"},
+		{"systemd", "list-units"},
+		{"systemd", "exec"},
 	} {
-		err := c.Call(t.Context(), old.service, old.op, params, nil)
+		err := c.Call(t.Context(), old.service, old.op, map[string]string{"format": "json"}, nil)
 		var refusal *client.RefusalError
-		if !errors.As(err, &refusal) || refusal.Code != old.code {
-			t.Fatalf("%s.%s: got %v, want %s", old.service, old.op, err, old.code)
+		if !errors.As(err, &refusal) || refusal.Code != proto.ErrCodeUnknownService {
+			t.Fatalf("%s.%s: got %v, want %s", old.service, old.op, err, proto.ErrCodeUnknownService)
 		}
 	}
 }

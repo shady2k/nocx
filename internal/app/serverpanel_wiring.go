@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"github.com/shady2k/nocx/internal/discovery"
 	"github.com/shady2k/nocx/internal/farhelper"
 	"github.com/shady2k/nocx/internal/filesystem/helperfs"
+	helperclient "github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/serverpanel"
 	"github.com/shady2k/nocx/internal/storage"
@@ -142,6 +145,51 @@ func (b panelBridge) Exec(ctx context.Context, request serverpanel.ExecRequest) 
 
 func (b panelBridge) Files() serverpanel.FileReader {
 	return helperfs.NewBoundFiles(b.client)
+}
+
+func (b panelBridge) Stream(ctx context.Context, request serverpanel.StreamRequest, emit func([]byte) bool) serverpanel.Failure {
+	if b.writeBindingEnded() {
+		return serverpanel.FailureDisconnected
+	}
+	if request.AsRoot {
+		// A request bit does not confer sudo authority.
+		return serverpanel.FailureDenied
+	}
+	if request.Kind == "monitor.sample" && b.target.ConnectionID == discovery.LocalTargetID {
+		return serverpanel.FailureUnsupported
+	}
+	client, ok := b.client.(interface {
+		OpenPanelStream(context.Context, proto.PanelStreamParams, func([]byte) bool) (proto.PanelStreamEnd, error)
+	})
+	if !ok {
+		return serverpanel.FailureHelperUnavailable
+	}
+	callCtx, cancel := leaseContext(ctx, b.lifetime)
+	defer cancel()
+	end, err := client.OpenPanelStream(callCtx, proto.PanelStreamParams{
+		Kind: request.Kind, Source: request.Source, Target: request.Target,
+	}, emit)
+	var refusal *helperclient.RefusalError
+	switch {
+	case b.writeBindingEnded(), errors.Is(err, helperclient.ErrLost):
+		return serverpanel.FailureDisconnected
+	case errors.Is(err, helperclient.ErrPanelStreamLimit):
+		return serverpanel.FailureLimitExceeded
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return serverpanel.FailureCancelled
+	case errors.As(err, &refusal):
+		switch refusal.Code {
+		case proto.ErrCodePanelTool:
+			return serverpanel.FailureUtilityUnavailable
+		case proto.ErrCodeBadParams, "unsupported_operation":
+			return serverpanel.FailureUnsupported
+		case proto.ErrCodeUnknownService, proto.ErrCodeUnknownOp:
+			return serverpanel.FailureHelperUnavailable
+		}
+	case err == nil && end.Exit == 0:
+		return ""
+	}
+	return serverpanel.FailureFailed
 }
 
 func (b panelBridge) WriteFile(ctx context.Context, request serverpanel.FileWriteRequest) (serverpanel.FileWriteResult, error) {

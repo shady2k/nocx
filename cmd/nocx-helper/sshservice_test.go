@@ -20,7 +20,6 @@ import (
 
 	"github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/host"
-	"github.com/shady2k/nocx/internal/helper/systemd"
 	"github.com/shady2k/nocx/internal/portsprobe"
 	portshostsvc "github.com/shady2k/nocx/internal/portsprobe/hostsvc"
 )
@@ -68,7 +67,7 @@ func standUpHelper(t *testing.T, seam sshSeam) *client.Client {
 	t.Helper()
 	helperEnd, coordEnd := net.Pipe()
 	h := host.New(helperEnd, helperEnd, helperHash, "instance-1", discardLog())
-	registerHelperServices(h, stubService{"git-stub"}, stubService{"session-stub"}, stubService{"fs-stub"}, portshostsvc.New(quietPortTools{}), systemd.New(quietPortTools{}), seam)
+	registerHelperServices(h, stubService{"git-stub"}, stubService{"session-stub"}, stubService{"fs-stub"}, portshostsvc.New(quietPortTools{}), seam)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

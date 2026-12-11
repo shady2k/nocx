@@ -159,12 +159,10 @@ func TestCommandSnapshotEffectFrameRoundTripsItsTypedPayload(t *testing.T) {
 
 // The version is PINNED LITERALLY, and that is the whole of what this test is
 // for: the fence's job is to refuse a peer that does not agree about this
-// number. A version 42 client would leave a withdrawn reverse handler running;
-// a 46 helper does not serve the named systemd operation, and a 48 helper signs
-// without the attempt context the passphrase ask needs (ADR-zb1e12cx).
+// number. A version 49 helper does not serve panel exec and byte streams.
 func TestHelperProtocolVersionBumpedForTheFrameSet(t *testing.T) {
-	if Version != "49" {
-		t.Fatalf("helper protocol version = %q, want 49", Version)
+	if Version != "50" {
+		t.Fatalf("helper protocol version = %q, want 50", Version)
 	}
 }
 

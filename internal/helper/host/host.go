@@ -173,7 +173,9 @@ func (h *Host) Register(s Service) {
 			panic(fmt.Sprintf("host: %s.%s declares no params schema", s.Name(), op))
 		}
 		for _, field := range schema.Fields() {
-			if field.IsFreeFormStringList() {
+			// ADR-9k5c1863 grants exactly this operation's argv field.
+			if field.IsFreeFormStringList() &&
+				!(s.Name() == proto.ServicePanel && op == proto.OpPanelExec && field.Name == "Argv") {
 				panic(fmt.Sprintf("host: %s.%s takes %q: no operation may accept argv (D3)", s.Name(), op, field.Name))
 			}
 		}

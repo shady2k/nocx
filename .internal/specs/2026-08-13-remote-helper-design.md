@@ -75,6 +75,11 @@ what they already decided, **before** it says what to build.
 
 ### D3 in full: why there is no `exec` operation, at any privilege
 
+[ADR-9k5c1863](../../docs/decisions/9k5c1863-one-authorized-panel-exec-crosses-the-helper.md)
+supersedes D3 for the single internal `panel.exec` operation. The nocx server
+authorizes the bound invocation before sending it to the helper. D3 still
+applies to every other helper operation.
+
 D16 already rejected a process-shaped seam. This design goes one step further and forbids
 the escape hatch, because we can now price it.
 

@@ -372,7 +372,9 @@ import "context"
 // Version 97 (nocx-9la6l) extends the credential prompt and SSH signing
 // contracts with per-attempt passphrase questions and prompt withdrawal
 // (ADR-zb1e12cx, ADR-0104).
-const ProtocolVersion = 97
+// Version 98 fences coordinators that use helper ABI 50 for panel exec and
+// byte streams (ADR-0104).
+const ProtocolVersion = 98
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

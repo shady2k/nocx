@@ -41,6 +41,7 @@ import (
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/shellintegration"
 	"github.com/shady2k/nocx/internal/ssh"
+	"github.com/shady2k/nocx/internal/storage"
 	"github.com/shady2k/nocx/internal/transport"
 	"github.com/shady2k/nocx/internal/waittest"
 	gossh "golang.org/x/crypto/ssh"
@@ -392,8 +393,12 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 		}
 		if doc.State.Cwd != nil && strings.TrimSuffix(doc.State.Cwd.Path, "/") == strings.TrimSuffix(target, "/") {
 			assertLiveHelperPrune(t, ws, installs, helperReg, sid, fingerprint, installedPath, fx.user+"@"+fx.addr)
-			assertLiveHelperUninstall(t, ws, logger, resolver, fingerprint, installedPath, installs,
-				helperPruner{far: far, reg: helperReg, over: overHelper, probes: probes, installs: installs})
+			assertLiveHelperUninstall(t, uninstallCase{
+				ws: ws, logger: logger, resolver: resolver, host: fx.addr, profileID: "live-sshd-cwd",
+				cfg: resolverConfig, fingerprint: fingerprint, installed: installedPath,
+				installs: installs, reg: helperReg, sid: sid,
+				pruner: helperPruner{far: far, reg: helperReg, over: overHelper, probes: probes, installs: installs},
+			})
 			return
 		}
 	}
@@ -521,68 +526,49 @@ func assertLiveHelperPrune(t *testing.T, ws *transport.WSServer, installs *conse
 	t.Fatalf("reconnected helper lost the previously open shell %v", handle)
 }
 
-// foreignCloser stands in for the coordinator that owns no channel to this
-// daemon: another nocx sharing the same $HOME closes its own sessions and
-// nothing else, which is exactly the removal's hard case.
-type foreignCloser struct{}
-
-func (foreignCloser) CloseHelpersFor(context.Context, string, transport.HelperUninstallRoute) error {
-	return nil
+// uninstallCase is everything the removal's end-to-end case needs, carried as
+// one value because the two scenarios diverge only in which coordinator asks.
+type uninstallCase struct {
+	ws          *transport.WSServer
+	logger      *slog.Logger
+	resolver    transport.ProfileResolver
+	host        string
+	profileID   string
+	cfg         *ssh.ConnectConfig
+	fingerprint string
+	installed   string
+	installs    *consent.InstallStore
+	reg         *helperRegistry
+	sid         session.ID
+	pruner      helperPruner
 }
-func (foreignCloser) FinishHelpersFor(string, bool) {}
 
 // assertLiveHelperUninstall is the removal end to end, with the real helper
 // binary and the real kernel hold — the case the fix for ALX-3585's blocker
 // exists for, and the one no stub can answer.
 //
-// Two answers are asserted against the same live daemon:
+// The two scenarios are the two things the removal must tell apart, and each
+// one is arranged so that ONLY the mechanism under test can produce its answer:
 //
-//   - a coordinator whose closer knows nothing (foreignCloser) cannot remove a
-//     generation a daemon holds a session in: the daemon itself refuses the
-//     stop, the tree stays, and the refusal is the typed one the surface
-//     reads as "close that session and try again";
-//   - this coordinator closes its own sessions first, so the daemon ends and
-//     the whole tree goes — including a generation whose daemon never owned a
-//     session, which would otherwise hold its lock for the idle bound.
-func assertLiveHelperUninstall(t *testing.T, ws *transport.WSServer, logger *slog.Logger, resolver transport.ProfileResolver, fingerprint, installed string, installs *consent.InstallStore, pruner helperPruner) {
+//   - a coordinator that knows NOTHING about this machine — an empty registry
+//     and an empty install store, so `retirement.Held` cannot answer for it —
+//     asks to remove a generation a daemon is executing a session from. The
+//     refusal must be the daemon's own (`sessions_active`, read as "still
+//     holds sessions"); a removal that never asked would take the directory,
+//     and a removal that only asked the kernel lock would report "busy"
+//     without the session sentence. The directory stays.
+//   - a daemon that NEVER spawned anything: a fresh process started from the
+//     installed generation after the live session ended, answering an empty
+//     inventory and holding the generation's lock. This is the state the idle
+//     bound exists for, and the whole tree must still go — without waiting two
+//     minutes, and without the lock refusing a host with nothing on it.
+func assertLiveHelperUninstall(t *testing.T, c uninstallCase) {
 	t.Helper()
-	active := filepath.Dir(installed)
+	active := filepath.Dir(c.installed)
 	root := filepath.Dir(active)
-
-	call := func(conn *websocket.Conn, id int) (removed bool, message string) {
-		t.Helper()
-		request := map[string]any{
-			"jsonrpc": "2.0", "id": id, "method": "shell.footprint.helperUninstall",
-			"params": map[string]string{"profileId": "live-sshd-cwd", "fingerprint": fingerprint, "path": installed},
-		}
-		if err := conn.SetReadDeadline(time.Now().Add(60 * time.Second)); err != nil {
-			t.Fatal(err)
-		}
-		if err := conn.WriteJSON(request); err != nil {
-			t.Fatal(err)
-		}
-		for {
-			var response struct {
-				ID    int `json:"id"`
-				Error *struct {
-					Code    int
-					Message string
-				} `json:"error"`
-				Result struct {
-					Removed bool `json:"removed"`
-				} `json:"result"`
-			}
-			if err := conn.ReadJSON(&response); err != nil {
-				t.Fatal(err)
-			}
-			if response.ID != id {
-				continue
-			}
-			if response.Error != nil {
-				return false, response.Error.Message
-			}
-			return response.Result.Removed, ""
-		}
+	opts := []ssh.ConnectOption{
+		func(dst *ssh.ConnectConfig) { *dst = *c.cfg },
+		ssh.WithHostKeyPin(c.fingerprint),
 	}
 
 	// The prune case above records generations it invents, and those are
@@ -591,44 +577,138 @@ func assertLiveHelperUninstall(t *testing.T, ws *transport.WSServer, logger *slo
 	// refuse for a reason that has nothing to do with this case. What is on
 	// the host is what this case is about, so the store is brought back to
 	// the generations that are actually installed.
-	for _, row := range installs.All() {
+	for _, row := range c.installs.All() {
 		if _, statErr := os.Stat(deploy.InstalledBinary(row.Path)); statErr != nil {
-			_ = installs.Remove(row.Fingerprint, row.Path)
+			_ = c.installs.Remove(row.Fingerprint, row.Path)
 		}
 	}
 
-	// (a) The daemon holds a session this coordinator cannot close.
-	foreignLog := log.NewSlogAdapter(logger)
-	foreign := newSSHTestWSServer(foreignLog, session.New(foreignLog, nil), resolver,
-		transport.WithHelperChannelCloser(foreignCloser{}),
-		transport.WithRemoteHelperUninstaller(pruner),
-		transport.WithHelperInstallStore(installs),
-	)
-	if err := foreign.Start(t.Context()); err != nil {
-		t.Fatalf("start the foreign coordinator's WSServer: %v", err)
+	// (a) A coordinator with no record of this machine at all.
+	foreign := helperPruner{
+		reg:      &helperRegistry{},
+		over:     c.pruner.over,
+		probes:   c.pruner.probes,
+		installs: consent.NewInstallStore(log.NewSlogAdapter(c.logger), storage.NewDocumentStore(t.TempDir()), "foreign-installs.json"),
 	}
-	t.Cleanup(func() { _ = foreign.Stop(context.Background()) })
-	foreignConn := dialTestWSServer(t, foreign)
-	removed, message := call(foreignConn, 11)
-	if removed || !strings.Contains(message, "still running") {
-		t.Fatalf("removal with a live session = removed:%t, message %q; want the typed refusal", removed, message)
+	removed, err := foreign.UninstallHelper(t.Context(), c.host, opts...)
+	if removed || !errors.Is(err, transport.ErrHelperRunning) {
+		t.Fatalf("removal asked by a coordinator with no record of the machine = removed:%t, %v; want the typed refusal", removed, err)
+	}
+	if !strings.Contains(err.Error(), "still holds sessions") {
+		t.Fatalf("refusal = %v; want the daemon's own sessions_active, not the kernel lock answering", err)
 	}
 	if _, statErr := os.Stat(active); statErr != nil {
 		t.Fatalf("the refused removal took the generation a daemon executes from: %v", statErr)
 	}
 
-	// (b) This coordinator closes its sessions, ends the daemon and removes the
-	// tree — the far daemon included.
-	conn := dialTestWSServer(t, ws)
-	removed, message = call(conn, 12)
+	// (b) The daemon that owned the live session ends, and a fresh one that
+	// has never spawned takes the generation's lock in its place.
+	c.reg.mu.Lock()
+	carrier := c.reg.hosts[c.sid]
+	c.reg.mu.Unlock()
+	if carrier == nil {
+		t.Fatal("the hosted shell lost its carrier before the removal case")
+	}
+	screen, handle, err := carrier.screenClient(t.Context(), string(c.sid))
+	if err != nil {
+		t.Fatalf("reach the hosted shell's session: %v", err)
+	}
+	if err := screen.CloseSession(t.Context(), handle); err != nil {
+		t.Fatalf("close the live session: %v", err)
+	}
+	waittest.WaitForTimeoutDetail(t, "the daemon that owned the session to exit", 30*time.Second,
+		func() string { return fmt.Sprintf("daemons: %v", helperDaemonPIDs(t, c.installed)) },
+		func() bool { return len(helperDaemonPIDs(t, c.installed)) == 0 })
+
+	idle := dialInstalledGeneration(t, c)
+	inventory, err := idle.Sessions(t.Context())
+	if err != nil {
+		t.Fatalf("ask the idle daemon for its inventory: %v", err)
+	}
+	if len(inventory) != 0 {
+		t.Fatalf("the daemon started for the no-session case holds %d sessions", len(inventory))
+	}
+	if err := idle.Close(); err != nil && !errors.Is(err, helperclient.ErrLost) {
+		t.Fatalf("release the idle daemon's client: %v", err)
+	}
+	waittest.WaitForTimeoutDetail(t, "the idle daemon to keep serving the generation", 15*time.Second,
+		func() string { return fmt.Sprintf("daemons: %v", helperDaemonPIDs(t, c.installed)) },
+		func() bool { return len(helperDaemonPIDs(t, c.installed)) == 1 })
+
+	// (b) This coordinator removes the tree while that idle daemon holds the
+	// generation's lock. Asking it to end is the only reason the lock can be
+	// taken, and the removal answers through the surface the person uses.
+	conn := dialTestWSServer(t, c.ws)
+	removed, message := callHelperUninstall(t, conn, 12, c)
 	if message != "" {
-		t.Fatalf("removal of a host with no live session left = %q", message)
+		t.Fatalf("removal of a host whose only daemon never spawned = %q", message)
 	}
 	if !removed {
-		t.Fatal("removal of a host with no live session left reported nothing removed")
+		t.Fatal("removal of a host whose only daemon never spawned reported nothing removed")
 	}
 	if _, statErr := os.Stat(root); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("~/.nocx/helper survived the removal: %v", statErr)
+	}
+}
+
+// dialInstalledGeneration reaches the installed generation, starting its daemon
+// when nothing is serving — a bridge to a generation executes that generation's
+// own binary, so what comes up has served no session.
+func dialInstalledGeneration(t *testing.T, c uninstallCase) *helperclient.Client {
+	t.Helper()
+	generation, err := deploy.GenerationOf(filepath.Dir(c.installed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := sshTargetFor(t.Context(), c.pruner.over.resolve.ResolveTarget, c.host,
+		func(dst *ssh.ConnectConfig) { *dst = *c.cfg })
+	if err != nil {
+		t.Fatalf("resolve %s: %v", c.host, err)
+	}
+	peer, err := (&farHelperDial{over: c.pruner.over, log: c.logger}).Dial(t.Context(),
+		farhelper.Target{HostKeyFingerprint: c.fingerprint, Destination: ssh.WireDestination(target)},
+		farhelper.Installed{Dir: filepath.Dir(c.installed), Generation: generation})
+	if err != nil {
+		t.Fatalf("reach generation %s: %v", generation, err)
+	}
+	return peer
+}
+
+// callHelperUninstall asks the surface's own method over the socket, so the
+// success case is proven through what the person's click reaches.
+func callHelperUninstall(t *testing.T, conn *websocket.Conn, id int, c uninstallCase) (removed bool, message string) {
+	t.Helper()
+	request := map[string]any{
+		"jsonrpc": "2.0", "id": id, "method": "shell.footprint.helperUninstall",
+		"params": map[string]string{"profileId": c.profileID, "fingerprint": c.fingerprint, "path": c.installed},
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(120 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.WriteJSON(request); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var response struct {
+			ID    int `json:"id"`
+			Error *struct {
+				Code    int
+				Message string
+			} `json:"error"`
+			Result struct {
+				Removed bool `json:"removed"`
+			} `json:"result"`
+		}
+		if err := conn.ReadJSON(&response); err != nil {
+			t.Fatal(err)
+		}
+		if response.ID != id {
+			continue
+		}
+		if response.Error != nil {
+			return false, response.Error.Message
+		}
+		return response.Result.Removed, ""
 	}
 }
 

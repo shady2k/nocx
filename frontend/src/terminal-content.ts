@@ -6185,6 +6185,20 @@ export class TerminalContent extends BasePaneContent {
     // continues the connection (e2e/ssh-foundation.spec.ts, C14). One
     // refusal, one surface — and it is the surface carrying the action.
     if (this._connectionHead !== null && this._connectionStore.plainOffer() !== null) {
+      // THE HEAD NAMES THE CAUSE; THE BACKEND'S SENTENCE SAYS WHAT WAS TRIED
+      // (ALX-3630). The head's line is a fixed phrase per cause — "the server
+      // rejected the sign-in" — and the card stays out of the way of the
+      // action it would cover. Dropping the message with the card left the
+      // owner with two identical lines and no way to tell a Vault secret
+      // holding another account's key from a broken client, which is exactly
+      // the question a refused sign-in has to answer. So the backend's own
+      // sentence — the credential, the account, what to check, and the one
+      // action that continues — is said once, above the pane, and the head
+      // keeps the button.
+      showToast({
+        level: 'danger',
+        message: err instanceof Error ? err.message : String(err),
+      })
       this._readyResolve(false)
       return
     }

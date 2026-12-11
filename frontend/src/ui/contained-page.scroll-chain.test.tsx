@@ -49,7 +49,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, cleanup, waitFor } from '@solidjs/testing-library'
+import { render, cleanup, waitFor, within } from '@solidjs/testing-library'
 import type { JSX } from 'solid-js'
 import { Page } from './page'
 import { ConnectionsView } from '../connections'
@@ -221,7 +221,7 @@ const ONE_SNIPPET: Snippet = { id: 'snip-1', title: 'Deploy', body: 'make deploy
 
 /** The number of hosts in the footprint fixture: more than a window shows, so
  *  the section is taller than the list above it — the shape that collapsed the
- *  collection view. The review asked for 15+ rows; 16 of each list. */
+ *  collection view. */
 const FOOTPRINT_HOSTS = 16
 
 function destination(i: number): ShellFootprintStatusResult['destinations'][number] {
@@ -248,7 +248,23 @@ function helper(i: number): NonNullable<ShellFootprintStatusResult['helpers']>[n
 }
 
 const DESTINATIONS = Array.from({ length: FOOTPRINT_HOSTS }, (_, i) => destination(i))
-const HELPERS = Array.from({ length: FOOTPRINT_HOSTS }, (_, i) => helper(i))
+const REPLACED_HOSTS = [0, 1].map((i) => {
+  const current = helper(i)
+  const previous = {
+    ...current,
+    fingerprint: `SHA256:${'e'.repeat(8)}${i}`,
+    path: `~/.nocx/helper/46-linux-amd64-${'c'.repeat(8)}${i}/`,
+    hash: `${'d'.repeat(12)}${i}`,
+    installedAt: '2026-12-09T14:20:00Z',
+    removableProfileId: `ssh:previous-${i + 1}`,
+  }
+  return { current, previous }
+})
+const HELPERS = [
+  ...Array.from({ length: FOOTPRINT_HOSTS }, (_, i) => helper(i)),
+  ...REPLACED_HOSTS.map(({ previous }) => previous),
+]
+const FOOTPRINT_ROWS = new Set([...DESTINATIONS, ...HELPERS].map((entry) => entry.identity)).size
 
 /** A ProfileClient whose calls never reach a socket. */
 function mockProfileClient(profiles: SSHProfile[] = ONE_PROFILE): ProfileClient {
@@ -487,16 +503,29 @@ describe('what sits below the list', () => {
     const container = await renderContainedPage('connections')
     const body = container.querySelector('.ui-collection-view__body')!
 
-    const slot = body.querySelector(':scope > .ui-collection-view__after')
+    const slot = body.querySelector<HTMLElement>(':scope > .ui-collection-view__after')
     expect(slot).not.toBeNull()
     expect(slot!.querySelector('#remote-footprint')).not.toBeNull()
 
-    // The populated fixture is the point: 16 destinations and 16 helpers, all
-    // in the slot inside the body — the shape that used to push the list out.
-    expect(DESTINATIONS.length).toBeGreaterThanOrEqual(15)
-    expect(
-      slot!.querySelectorAll('#remote-footprint .ui-record-row').length,
-    ).toBeGreaterThanOrEqual(DESTINATIONS.length + HELPERS.length)
+    // Keep enough addresses to exercise the populated slot. Each address has
+    // one row, with a separate action for each observed machine in its details.
+    expect(FOOTPRINT_ROWS).toBeGreaterThanOrEqual(15)
+    expect(slot!.querySelectorAll('#remote-footprint .ui-record-row')).toHaveLength(FOOTPRINT_ROWS)
+    const footprint = within(slot!.querySelector<HTMLElement>('#remote-footprint')!)
+    for (const { current, previous } of REPLACED_HOSTS) {
+      const disclosure = footprint.getByRole('button', { name: current.identity })
+      const row = within(disclosure.closest<HTMLElement>('.ui-record-row')!)
+      disclosure.click()
+      await waitFor(() => {
+        for (const machine of [current, previous]) {
+          expect(
+            row.getByRole('button', {
+              name: `Uninstall helper for SSH host key ${machine.fingerprint}`,
+            }),
+          ).toBeTruthy()
+        }
+      })
+    }
 
     // And the section is not a sibling of the collection view, by id or by
     // position: the count above is the general form of this, and this is the
@@ -526,9 +555,8 @@ describe('what sits below the list', () => {
       body.querySelector(':scope > .ui-collection-view__after #remote-footprint'),
     ).not.toBeNull()
     expect(
-      body.querySelectorAll(':scope > .ui-collection-view__after #remote-footprint .ui-record-row')
-        .length,
-    ).toBeGreaterThanOrEqual(DESTINATIONS.length + HELPERS.length)
+      body.querySelectorAll(':scope > .ui-collection-view__after #remote-footprint .ui-record-row'),
+    ).toHaveLength(FOOTPRINT_ROWS)
     // No connection list at all: the empty state replaces it and the slot
     // stays below it, in the same scroller.
     expect(body.querySelector('[role="list"][aria-label="Connection list"]')).toBeNull()

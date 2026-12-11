@@ -1,32 +1,14 @@
-/**
- * FootprintSection — the visible, removable footprint of nocx's silent
- * install (nocx-mlm7 P10, delivery-modes design §4.1/§9): what nocx wrote on
- * which host, where, and when it was last seen — and the uninstall action.
- *
- * The data comes from shell.footprint.status, which is fact-backed and NEVER
- * connects: lastObservedAt is "when nocx last SAW this bundle", not a claim
- * about what is on the host right now, and a host wiped since then is
- * described as last seen, never as installed.
- *
- * Uninstall is offered exactly where removableProfileId is present — a saved
- * connection resolves to the destination, so the backend owns credentials
- * and the dial. Absence of that field IS the explanation: the row states
- * plainly that removal needs a saved connection and names ~/.nocx as the
- * path to remove by hand. An action is never offered that would fail at
- * click time (AGENTS.md rule 1).
- *
- * Kit contract: rows are the kit's RecordRow — the composite owns the
- * title / one kind badge / meta / status grammar, so this surface declares
- * no name/meta classes of its own (nocx-pp3y.3); every control is a kit
- * component, never repainted here.
- */
-import { For, Show, createSignal, onMount } from 'solid-js'
-import { t } from './i18n/locale-model'
+/** Recorded remote installations, grouped by the destination they belong to. */
+import { For, Show, createMemo, createSignal, onMount } from 'solid-js'
+import { formatDateTime, t, tPlural } from './i18n/locale-model'
 import { Button } from './ui/button'
 import { RecordRow } from './ui/record-row'
 import { EmptyState } from './ui/empty-state'
 import { PageSection } from './ui/page-section'
-import { Section } from './ui/section'
+import { ActionGroup } from './ui/action-group'
+import { FactList, type Fact } from './ui/fact-list'
+import { IconButton } from './ui/icon-button'
+import { StatusCard } from './ui/status-card'
 import { Spinner } from './ui/spinner'
 import { Stack } from './ui/stack'
 import { showConfirm } from './ui/dialog'
@@ -49,37 +31,122 @@ export interface FootprintSectionProps {
   client?: FootprintClient
 }
 
-/** "last seen" is an observation, never "installed now" (this surface does
- *  not connect): the label says so in the row itself. */
-function formatLastSeen(iso: string): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleString()
+interface HostFootprint {
+  identity: string
+  destination?: FootprintDestination
+  helperMachines: Map<string, HelperInstall[]>
+}
+
+function groupFootprint(status: ShellFootprintStatusResult): HostFootprint[] {
+  const hosts = new Map<string, HostFootprint>()
+  const host = (identity: string) => {
+    const existing = hosts.get(identity)
+    if (existing) return existing
+    const row: HostFootprint = { identity, helperMachines: new Map() }
+    hosts.set(identity, row)
+    return row
+  }
+  for (const destination of status.destinations)
+    host(destination.identity).destination = destination
+  // The install store orders observations newest first within each identity.
+  for (const helper of status.helpers ?? []) {
+    const machines = host(helper.identity).helperMachines
+    const installs = machines.get(helper.fingerprint)
+    if (installs) installs.push(helper)
+    else machines.set(helper.fingerprint, [helper])
+  }
+  return [...hosts.values()].sort((a, b) => a.identity.localeCompare(b.identity))
+}
+
+function helperVersion(install: HelperInstall): string {
+  const directory = install.path.split('/').filter(Boolean).pop()
+  const version = directory?.match(/^v?(\d+)-/u)?.[1]
+  return version
+    ? t('footprint.helper.version', 'Helper v{version}', { version })
+    : t('footprint.helper.title', 'Remote helper')
+}
+
+function shellFacts(shell: FootprintDestination | undefined): Fact[] {
+  const facts: Fact[] = []
+  if (shell) {
+    facts.push(
+      { name: t('footprint.fact.shellPath', 'Shell integration path'), value: shell.path },
+      { name: t('footprint.fact.protocol', 'Protocol'), value: shell.protocolVersion },
+    )
+    if (shell.scriptVersion) {
+      facts.push({ name: t('footprint.fact.scripts', 'Scripts'), value: shell.scriptVersion })
+    }
+    facts.push({ name: t('footprint.fact.lastSeen', 'Last seen'), value: shell.lastObservedAt })
+  }
+  return facts
+}
+
+function helperFacts(installs: HelperInstall[]): Fact[] {
+  const facts: Fact[] = [
+    {
+      name: t('footprint.fact.hostKey', 'SSH host key fingerprint'),
+      value: installs[0].fingerprint,
+    },
+  ]
+  for (const install of installs) {
+    facts.push(
+      { name: helperVersion(install), value: install.path },
+      { name: t('footprint.fact.hash', 'SHA-256'), value: install.hash },
+      { name: t('footprint.fact.recordedAt', 'Installation observed'), value: install.installedAt },
+    )
+  }
+  return facts
+}
+
+function summary(row: HostFootprint, installs: HelperInstall[] = []): string {
+  const parts: string[] = []
+  const shell = row.destination
+  const [latest] = installs
+  if (shell?.scriptVersion && latest) {
+    parts.push(t('footprint.shell.version', 'Shell {version}', { version: shell.generation }))
+  }
+  const oldCopies = installs.length - 1
+  if (oldCopies > 0) {
+    parts.push(tPlural('footprint.oldCopies', oldCopies, '(+{count} old copies)'))
+  }
+  if (row.helperMachines.size > 1) {
+    parts.push(t('footprint.otherHostKeys', 'Other SSH host keys recorded'))
+  }
+  const dates = [shell?.lastObservedAt, latest?.installedAt]
+    .filter((date) => date !== undefined)
+    .map((date) => Date.parse(date))
+    .filter(Number.isFinite)
+  if (dates.length > 0) {
+    parts.push(
+      t('footprint.updated', 'Updated {date}', {
+        date: formatDateTime(Math.max(...dates), {
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+        }),
+      }),
+    )
+  }
+  return parts.join(' · ')
 }
 
 export function FootprintSection(props: FootprintSectionProps) {
-  /** null = loading; [] = loaded, nothing installed. */
-  const [destinations, setDestinations] = createSignal<FootprintDestination[] | null>(null)
-  /** The observed helper footprint (remote-helper design D8); null until
-   *  the first load answers, [] once it has. */
-  const [helpers, setHelpers] = createSignal<HelperInstall[] | null>(null)
-  /** The identity currently being uninstalled, to disable its row. */
+  const [status, setStatus] = createSignal<ShellFootprintStatusResult>()
+  const [readError, setReadError] = createSignal<string>()
+  const [expanded, setExpanded] = createSignal<ReadonlySet<string>>(new Set())
   const [busy, setBusy] = createSignal<string | null>(null)
+  const rows = createMemo(() => {
+    const result = status()
+    return result ? groupFootprint(result) : []
+  })
 
   const load = async (): Promise<void> => {
     if (!props.client) return
+    setReadError(undefined)
     try {
-      const res = await props.client.status()
-      setDestinations(res.destinations)
-      setHelpers(res.helpers ?? [])
+      setStatus(await props.client.status())
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      showToast({
-        level: 'danger',
-        message: `${t('footprint.read.failedHead', 'Could not read the remote footprint:')} ${msg}`,
-      })
-      setDestinations([])
-      setHelpers([])
+      setReadError(e instanceof Error ? e.message : String(e))
     }
   }
 
@@ -100,7 +167,7 @@ export function FootprintSection(props: FootprintSectionProps) {
         t('ui.confirm.cancel', 'Cancel'),
       ),
     )
-    if (!ok) return
+    if (!ok || busy() !== null) return
     setBusy(d.identity)
     try {
       const res = await props.client.uninstall(d.removableProfileId)
@@ -131,15 +198,15 @@ export function FootprintSection(props: FootprintSectionProps) {
     const ok = await showConfirm(
       t(
         'footprint.confirm.uninstallHelper',
-        'Remove the remote helper from {identity}? The whole {path} tree is removed, every live helper-hosted session is ended, and consent for this machine is revoked. This cannot be undone.',
-        { identity: h.identity, path: h.path },
+        'Remove the remote helper from {identity} (SSH host key {fingerprint})? All helper copies in the remote account are removed, every live helper-hosted session is ended, and consent for this machine is revoked. This cannot be undone.',
+        { identity: h.identity, fingerprint: h.fingerprint },
       ),
       confirmLabels(
         t('footprint.confirm.uninstall', 'Uninstall'),
         t('ui.confirm.cancel', 'Cancel'),
       ),
     )
-    if (!ok) return
+    if (!ok || busy() !== null) return
     setBusy(h.identity)
     try {
       const res = await props.client.helperUninstall(h.removableProfileId, h.fingerprint, h.path)
@@ -163,16 +230,20 @@ export function FootprintSection(props: FootprintSectionProps) {
     }
   }
 
-  const refresh = (): void => {
-    setDestinations(null)
-    void load()
+  const toggle = (identity: string) => {
+    const next = new Set(expanded())
+    if (next.has(identity)) next.delete(identity)
+    else next.add(identity)
+    setExpanded(next)
   }
 
-  // Without a client (dev-web harness, tests, surfaces that predate the RPC)
-  // the section renders nothing — never a spinner that spins forever or an
-  // action that cannot run. The condition lives inside JSX rather than as an
-  // early return: a Solid component body runs once, so returning early there
-  // would freeze the decision at first render.
+  const refresh = () => (
+    <Button variant="default" size="sm" onClick={() => void load()}>
+      <RefreshIcon />
+      {t('footprint.refresh', 'Refresh')}
+    </Button>
+  )
+
   return (
     <Show when={props.client}>
       <PageSection
@@ -180,118 +251,167 @@ export function FootprintSection(props: FootprintSectionProps) {
         title={t('footprint.title', 'Remote footprint')}
         description={t(
           'footprint.desc',
-          'nocx installs shell integration on a remote host automatically. This is what it wrote, where, and when it was last seen — no connection is made to show it. Only a saved connection to the host can remove it.',
+          'Last observed shell integration and helper installations. Viewing this list does not connect to remote hosts.',
         )}
       >
-        <Show when={destinations() === null}>
+        <Show when={readError() !== undefined}>
+          <StatusCard
+            tone="danger"
+            title={t('footprint.read.failed', 'Could not read the remote footprint')}
+            description={readError()}
+            action={refresh()}
+          />
+        </Show>
+        <Show when={!status() && readError() === undefined}>
           <Spinner label={t('footprint.loading', 'Loading the remote footprint')} size="sm" />
         </Show>
-        <Show when={destinations() !== null && destinations()!.length === 0}>
+        <Show when={status() && rows().length === 0 && readError() === undefined}>
           <EmptyState
             title={t('footprint.nothing.title', 'Nothing installed')}
             description={t(
               'footprint.nothing.desc',
-              'nocx has not left shell integration on any host. A host appears here the first time its integration was observed.',
+              'nocx has not observed shell integration or a helper installation on any host.',
             )}
-            action={
-              <Button variant="default" size="sm" onClick={refresh}>
-                <RefreshIcon />
-                {t('footprint.refresh', 'Refresh')}
-              </Button>
-            }
+            action={refresh()}
           />
         </Show>
-        <Show when={destinations() !== null && destinations()!.length > 0}>
+        <Show when={rows().length > 0}>
           <Stack divided dense>
-            <For each={destinations()}>
-              {(d) => (
-                <RecordRow
-                  title={d.identity}
-                  kind={{ label: d.generation, tone: 'info' }}
-                  meta={t(
-                    'footprint.row.meta.agent',
-                    '{path} · protocol {protocol} · scripts {scripts} · last seen {seen}',
-                    {
-                      path: d.path,
-                      protocol: d.protocolVersion,
-                      scripts: d.scriptVersion,
-                      seen: formatLastSeen(d.lastObservedAt),
-                    },
-                  )}
-                  actions={
-                    d.removableProfileId !== null ? (
-                      <Button
-                        variant="danger"
-                        size="sm"
-                        disabled={busy() !== null}
-                        onClick={() => void uninstall(d)}
-                        ariaLabel={`${t('footprint.uninstall.ariaHead', 'Uninstall from')} ${d.identity}`}
-                      >
-                        <TrashIcon />
-                        {busy() === d.identity ? 'Removing…' : 'Uninstall'}
-                      </Button>
-                    ) : (
-                      <span>
-                        {t('footprint.manual.head', 'Removal needs a saved connection — remove')}{' '}
-                        {d.path} {t('footprint.manual.byHand', 'by hand')}
-                      </span>
-                    )
-                  }
-                />
-              )}
+            <For each={rows()}>
+              {(row) => {
+                const shell = row.destination
+                const machines = [...row.helperMachines.values()]
+                const primary =
+                  machines.find((installs) => installs[0].removableProfileId) ?? machines[0]
+                const helper = primary?.[0]
+                const removeHelper = Boolean(helper?.removableProfileId)
+                const removeShell = Boolean(shell?.removableProfileId)
+                const shellLabel = () => t('footprint.uninstall.shell', 'Remove shell integration')
+                const helperLabel = () => t('footprint.uninstall.helper', 'Uninstall helper')
+                return (
+                  <RecordRow
+                    static
+                    title={row.identity}
+                    kind={
+                      helper
+                        ? { label: helperVersion(helper), tone: 'info' }
+                        : {
+                            label: t('footprint.shell.version', 'Shell {version}', {
+                              version: shell?.generation ?? '',
+                            }),
+                            tone: 'neutral',
+                          }
+                    }
+                    meta={summary(row, primary)}
+                    metaLayout="wrap"
+                    status={
+                      !removeHelper && !removeShell
+                        ? {
+                            tone: 'neutral',
+                            text: t('footprint.manual.only', 'Manual removal only'),
+                          }
+                        : undefined
+                    }
+                    expandable
+                    expanded={expanded().has(row.identity)}
+                    onToggle={() => toggle(row.identity)}
+                    actions={
+                      <Show when={removeHelper || removeShell}>
+                        <IconButton
+                          size="sm"
+                          tone="danger"
+                          disabled={busy() !== null}
+                          title={
+                            busy() === row.identity
+                              ? t('footprint.removing', 'Removing…')
+                              : removeHelper
+                                ? helperLabel()
+                                : shellLabel()
+                          }
+                          ariaLabel={
+                            removeHelper
+                              ? t('footprint.helper.aria', 'Uninstall helper from {identity}', {
+                                  identity: row.identity,
+                                })
+                              : t(
+                                  'footprint.shell.aria',
+                                  'Remove shell integration from {identity}',
+                                  { identity: row.identity },
+                                )
+                          }
+                          onClick={() => {
+                            if (helper && removeHelper) void uninstallHelper(helper)
+                            else if (shell && removeShell) void uninstall(shell)
+                          }}
+                        >
+                          <TrashIcon />
+                        </IconButton>
+                      </Show>
+                    }
+                  >
+                    <Stack>
+                      <FactList facts={shellFacts(shell)} />
+                      <Show when={removeShell && shell} keyed>
+                        {(target) => (
+                          <ActionGroup ariaLabel={t('footprint.actions', 'Removal actions')}>
+                            <Button
+                              variant="default"
+                              size="sm"
+                              disabled={busy() !== null}
+                              onClick={() => void uninstall(target)}
+                            >
+                              {shellLabel()}
+                            </Button>
+                          </ActionGroup>
+                        )}
+                      </Show>
+                      <For each={machines}>
+                        {(installs) => (
+                          <Stack>
+                            <FactList facts={helperFacts(installs)} />
+                            <Show
+                              when={installs[0].removableProfileId}
+                              fallback={
+                                <StatusCard
+                                  tone="neutral"
+                                  title={t(
+                                    'footprint.hostKey.noRoute',
+                                    'No saved connection trusts this SSH host key',
+                                  )}
+                                  description={t(
+                                    'footprint.hostKey.manual',
+                                    'Use the recorded paths on the machine with this key for manual removal.',
+                                  )}
+                                />
+                              }
+                            >
+                              <ActionGroup ariaLabel={t('footprint.actions', 'Removal actions')}>
+                                <Button
+                                  variant="default"
+                                  size="sm"
+                                  disabled={busy() !== null}
+                                  ariaLabel={t(
+                                    'footprint.helper.ariaKey',
+                                    'Uninstall helper for SSH host key {fingerprint}',
+                                    {
+                                      fingerprint: installs[0].fingerprint,
+                                    },
+                                  )}
+                                  onClick={() => void uninstallHelper(installs[0])}
+                                >
+                                  {helperLabel()}
+                                </Button>
+                              </ActionGroup>
+                            </Show>
+                          </Stack>
+                        )}
+                      </For>
+                    </Stack>
+                  </RecordRow>
+                )
+              }}
             </For>
           </Stack>
-        </Show>
-        <Show when={helpers() !== null && helpers()!.length > 0}>
-          <Section title={t('footprint.helper.title', 'Remote helper')} divided dense>
-            <For each={helpers()}>
-              {(h) => (
-                <RecordRow
-                  title={h.identity}
-                  kind={{ label: t('footprint.helper.word', 'helper'), tone: 'info' }}
-                  meta={t(
-                    'footprint.row.meta.helper',
-                    '{path} · hash {hash}… · installed {installed}',
-                    {
-                      path: h.path,
-                      hash: h.hash.slice(0, 12),
-                      installed: formatLastSeen(h.installedAt),
-                    },
-                  )}
-                  actions={
-                    h.removableProfileId !== null ? (
-                      <Button
-                        variant="danger"
-                        size="sm"
-                        disabled={busy() !== null}
-                        onClick={() => void uninstallHelper(h)}
-                        ariaLabel={`${t('footprint.helper.ariaHead', 'Uninstall the helper from')} ${h.identity}`}
-                      >
-                        <TrashIcon />
-                        {busy() === h.identity ? 'Removing…' : 'Uninstall'}
-                      </Button>
-                    ) : (
-                      <span>
-                        {t(
-                          'footprint.helper.desc',
-                          'The helper serves git and other remote features on this machine.',
-                        )}{' '}
-                        {t(
-                          'footprint.helper.manualHead',
-                          'Removal and consent revocation need a saved connection — remove',
-                        )}{' '}
-                        {h.path}
-                        {t(
-                          'footprint.helper.revokeTail',
-                          ' by hand, then revoke consent from the saved connection',
-                        )}
-                      </span>
-                    )
-                  }
-                />
-              )}
-            </For>
-          </Section>
         </Show>
       </PageSection>
     </Show>

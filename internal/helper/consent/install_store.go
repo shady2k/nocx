@@ -1,8 +1,9 @@
 package consent
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
@@ -157,8 +158,7 @@ func (s *InstallStore) RemoveMachine(fingerprint string) error {
 	return nil
 }
 
-// All returns every recorded install, ordered by identity so the footprint
-// surface never depends on Go map iteration order. Same fail-closed reading
+// All returns every recorded install, ordered by identity, newest observation first, then by path. Same fail-closed reading
 // as the rest of the store: a missing or corrupt document is an empty list.
 func (s *InstallStore) All() []Install {
 	s.mu.Lock()
@@ -168,7 +168,14 @@ func (s *InstallStore) All() []Install {
 	for _, in := range s.installs {
 		out = append(out, in)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Identity < out[j].Identity })
+	slices.SortFunc(out, func(a, b Install) int {
+		return cmp.Or(
+			cmp.Compare(a.Identity, b.Identity),
+			b.InstalledAt.Compare(a.InstalledAt),
+			cmp.Compare(a.Path, b.Path),
+			cmp.Compare(a.Fingerprint, b.Fingerprint),
+		)
+	})
 	return out
 }
 

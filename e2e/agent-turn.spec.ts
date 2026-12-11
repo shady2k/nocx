@@ -475,15 +475,30 @@ test.describe('a multi-step turn reads in order, live and after a restart (nocx-
 
     await openApp(page)
     await openSettings(page, SETTINGS_AGENTS_NAV)
-    await page.getByLabel('Agent ID').fill(runID)
-    await page.getByLabel('Display name').last().fill(`Configured ${runID}`)
-    await page.getByLabel('Command').last().fill(command)
-    await page.getByLabel('Arguments (one per line)').last().fill('--stale')
-    await page
+    // THE FORM, NOT "THE LAST THING WITH THAT LABEL ON THE PAGE". `getByLabel`
+    // matches a SUBSTRING case-insensitively, so the rail's module launcher
+    // `<button aria-label="Saved commands">` became a match for `'Command'`
+    // the moment the eighteen-module catalogue shipped (nocx-e6kmg.9), and
+    // `.last()` aimed the fill at that button instead of the field. Every
+    // field of the add form is asked of the section that IS the form — the
+    // same shape the agent cards below already use (`card.getByLabel(...)`).
+    //
+    // The labels stay non-exact on purpose: a required field's label renders
+    // `Agent ID *`, and `getByLabel` matches the label's TEXT, asterisk
+    // included (`exact: true` finds nothing) — inside this one section each
+    // name still matches exactly one field.
+    const addAgent = page
+      .locator('.ui-section')
+      .filter({ has: page.getByRole('heading', { name: 'Add an agent' }) })
+    await expect(addAgent).toHaveCount(1)
+    await addAgent.getByLabel('Agent ID').fill(runID)
+    await addAgent.getByLabel('Display name').fill(`Configured ${runID}`)
+    await addAgent.getByLabel('Command').fill(command)
+    await addAgent.getByLabel('Arguments (one per line)').fill('--stale')
+    await addAgent
       .getByLabel('Environment (KEY=VALUE, one per line)')
-      .last()
       .fill('NOCX_AGENT_PROBE=before')
-    await page.getByRole('button', { name: 'Add agent' }).click()
+    await addAgent.getByRole('button', { name: 'Add agent' }).click()
     await expect(
       page.getByRole('status').filter({ hasText: 'Agent added. It is available in new shells.' }),
     ).toHaveText('Agent added. It is available in new shells.')

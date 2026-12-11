@@ -83,7 +83,9 @@ test('every rail slot is one square, and a short window scrolls instead of squas
     // module back on so it is an explicit member of the measured set.
     const customize = page.locator('[data-action="rail-customize"]')
     const dialog = page.getByRole('dialog', { name: 'Customize right rail' })
-    const visible = dialog.locator('[data-rail-row="services"]').getByRole('switch')
+    // The arrangement's key for the Services row: the top zone is one list
+    // shared with the side panels, so a module is stored under `module:<id>`.
+    const visible = dialog.locator('[data-rail-row="module:services"]').getByRole('switch')
     await expect(page.locator(PINNED)).toBeVisible()
     await customize.click()
     await visible.click()

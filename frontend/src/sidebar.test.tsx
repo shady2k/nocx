@@ -867,11 +867,16 @@ describe('the activity bar reads as two zones without a rule between them', () =
       undefined,
       undefined,
       {
-        visibleIds: () => ['beta', 'module-x', 'alpha'],
+        // A module row's key is `module:<id>` because one list also holds the
+        // side panels, whose ids three modules share (serverModuleRailId).
+        // The DOM still says which module the button opens.
+        visibleIds: () => ['beta', 'module:x', 'alpha'],
         extra: (id) =>
-          id === 'module-x' ? { title: () => 'Module X', icon: 'ActivityIcon' } : undefined,
+          id === 'module:x'
+            ? { title: () => 'Module X', icon: 'ActivityIcon', moduleId: 'x' }
+            : undefined,
         onOpenModule: () => {},
-        activeModuleId: () => 'module-x',
+        activeModuleId: () => 'module:x',
         onContext: () => {},
       },
     )
@@ -882,19 +887,19 @@ describe('the activity bar reads as two zones without a rule between them', () =
     const drawn = [...zone!.querySelectorAll('[data-rail-item]')].map(
       (el) => (el as HTMLElement).dataset.railItem,
     )
-    expect(drawn).toEqual(['beta', 'module-x', 'alpha'])
+    expect(drawn).toEqual(['beta', 'module:x', 'alpha'])
     // A launcher is not a view: it carries the module marker and no rail
     // indicator of its own — the indicator belongs to the side panels.
-    expect(zone!.querySelector('[data-server-module="module-x"]')).not.toBeNull()
+    expect(zone!.querySelector('[data-server-module="x"]')).not.toBeNull()
     expect(
-      zone!.querySelector('[data-server-module="module-x"]')!.getAttribute('data-rail-indicator'),
+      zone!.querySelector('[data-server-module="x"]')!.getAttribute('data-rail-indicator'),
     ).toBeNull()
     // …and the launcher of the module whose tab is IN FRONT is selected, the
     // way its side-panel neighbours are: a click that opened a module must not
     // leave the rail claiming nothing is open.
-    expect(
-      zone!.querySelector('[data-server-module="module-x"]')!.getAttribute('aria-selected'),
-    ).toBe('true')
+    expect(zone!.querySelector('[data-server-module="x"]')!.getAttribute('aria-selected')).toBe(
+      'true',
+    )
   })
 
   it('without an arrangement the registry order is the draw order', () => {

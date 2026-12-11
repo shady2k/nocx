@@ -156,7 +156,12 @@ import { NotesClient } from './notes/notes-client'
 import { NotesStore } from './notes/notes-store'
 import { createNotesView } from './notes/notes-view'
 import { ServerPanelContent, SURFACE_SERVER_PANEL, serverPanelKey } from './server/server-panel'
-import { SERVER_MODULES, serverModuleById } from './server/modules'
+import {
+  SERVER_MODULES,
+  serverModuleById,
+  serverModuleIdOfRailId,
+  serverModuleRailId,
+} from './server/modules'
 import { subscribeInstallProgress } from './server/install-progress'
 import type { ServerpanelBootstrap } from './generated/serverpanel.bootstrap'
 import type { ServerpanelClose } from './generated/serverpanel.close'
@@ -1737,7 +1742,10 @@ function main(): void {
         icon: view.icon,
       })),
       ...SERVER_MODULES.map((module) => ({
-        id: module.id,
+        // The arrangement's key, not the module id: three modules share their
+        // id with a built-in panel, and one list needs one key per element
+        // (serverModuleRailId).
+        id: serverModuleRailId(module.id),
         kind: 'module' as const,
         title: module.title,
         icon: module.icon,
@@ -1823,11 +1831,20 @@ function main(): void {
       {
         visibleIds: () => visibleRailIds(railResolved()),
         extra: (id) => {
-          const module = SERVER_MODULES.find((m) => m.id === id)
-          return module ? { title: module.title, icon: module.icon } : undefined
+          const moduleId = serverModuleIdOfRailId(id)
+          const module = moduleId ? serverModuleById(moduleId) : undefined
+          return module
+            ? { title: module.title, icon: module.icon, moduleId: module.id }
+            : undefined
         },
-        onOpenModule: openServerModule,
-        activeModuleId: () => activeModule(),
+        onOpenModule: (id) => {
+          const moduleId = serverModuleIdOfRailId(id)
+          if (moduleId) openServerModule(moduleId)
+        },
+        activeModuleId: () => {
+          const moduleId = activeModule()
+          return moduleId === null ? null : serverModuleRailId(moduleId)
+        },
         onContext: (event, id) => {
           setRailMenu({
             x: event.clientX,

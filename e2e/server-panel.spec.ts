@@ -124,6 +124,49 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
       'data-variant',
       'default',
     )
+
+    // ── ANOTHER MODULE FROM THE SAME PANEL TAB IS FOR THAT TAB'S HOST ────
+    // The rail's eighteen module rows open their module for the host the
+    // panel in front is bound to (nocx-e6kmg.9, the whole catalogue's half of
+    // ALX-3495). Without the origin, Docker clicked from `Services · host`
+    // read the panel as a tab that speaks for no machine and opened
+    // `Docker · This machine`.
+    await page.locator('[data-server-module="docker"]').click()
+    await expect(page.getByRole('tab', { name: /Docker/ })).toHaveCount(1)
+    await expect(page.locator('.nocx-tab[aria-selected="true"]')).toContainText(
+      `Docker · ${sshd.host}`,
+    )
+    await expect(page.locator('.pane.active .server-panel__host')).toHaveAttribute(
+      'data-server-host',
+      sshd.host,
+    )
+    // Clicking the SAME module again focuses the tab it already has, and the
+    // Services tab is still beside it: a module is its own tab — the key is
+    // `(session, module)` (design §3.1) — never a replacement for one, and
+    // never a duplicate of itself.
+    const dockerTabId = await page
+      .locator('.nocx-tab[aria-selected="true"]')
+      .getAttribute('data-pane-id')
+    await page.locator('[data-server-module="docker"]').click()
+    await expect(page.getByRole('tab', { name: /Docker/ })).toHaveCount(1)
+    await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
+      'data-pane-id',
+      dockerTabId!,
+    )
+    await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(1)
+    await page.getByRole('tab', { name: /Services/ }).click()
+    await expect(page.locator('.pane.active .server-panel__host')).toHaveAttribute(
+      'data-server-host',
+      sshd.host,
+    )
+    // The Docker tab goes away the way any tab does, and the rest of this
+    // spec is about the ONE panel it opened first: closing it here keeps the
+    // window in the state the remaining steps describe.
+    await page
+      .getByRole('tab', { name: /Docker/ })
+      .getByRole('button', { name: 'Close tab' })
+      .click()
+    await expect(page.getByRole('tab', { name: /Docker/ })).toHaveCount(0)
     await backToTerminal.click()
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
       'data-pane-id',

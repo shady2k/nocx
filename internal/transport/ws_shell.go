@@ -180,6 +180,7 @@ func (s *WSServer) shellSpecs(sessionGate control.Admission) []methodSpec {
 				resolver:       s.resolver,
 				sshCfg:         s.sshConfigResolver,
 				profiles:       s.profiles,
+				hostKeys:       s.hostKeyIndex,
 			}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleFootprintStatus(ctx, req) }
 		}),

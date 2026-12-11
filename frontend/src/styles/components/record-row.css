@@ -97,6 +97,16 @@
   white-space: nowrap;
 }
 
+.ui-record-row__meta[data-layout='wrap'] {
+  flex-wrap: wrap;
+}
+
+.ui-record-row__meta[data-layout='wrap'] .ui-record-row__meta-text {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 /* The status: the kit's dot + text, one unit. The tone drives both the dot
    and the sentence beside it — the connections idiom ("Connected" in
    success, "Disconnected" in muted), where text and dot always agree. */

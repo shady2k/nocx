@@ -736,9 +736,6 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'agentAccess.row.meta':
     'На {machine} · Каждая вкладка в рабочем пространстве {workspace} · {digest}',
   'assistant.placesOnly': 'Только в {places}.',
-  'footprint.row.meta.agent':
-    '{path} · протокол {protocol} · скрипты {scripts} · последний раз виден {seen}',
-  'footprint.row.meta.helper': '{path} · хеш {hash}… · установлен {installed}',
 
   // ── Connections surface, portion 1 (frontend/src/connections.tsx) ──────
   'connection.retryShell': 'Повторить оболочку',
@@ -2596,7 +2593,6 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'kit.personMessage.aria': 'ваше сообщение, пока писался ответ',
   'kit.personMessage.queued': 'спросим, когда закончится этот ответ',
   'kit.personMessage.label': 'Вы',
-  'footprint.read.failedHead': 'Не удалось прочитать состояние хоста:',
   'footprint.removed.head': 'Удалено',
   'footprint.removed.files': 'файлов на',
   'footprint.kept.head': 'изменённые файлы оставлены:',
@@ -2604,27 +2600,47 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'footprint.confirm.uninstall': 'Удалить',
   'footprint.confirm.uninstallShell':
     'Убрать интеграцию оболочки nocx из {identity}? Удаляются только файлы из манифеста, которые не менялись; изменённые файлы остаются, и об этом сообщается.',
-  'footprint.confirm.uninstallHelper':
-    'Удалить удалённого помощника из {identity}? Всё дерево {path} удаляется, все активные сеансы через помощника завершаются, согласие для этой машины отзывается. Это нельзя отменить.',
   'panes.confirm.closeWorkspace': 'Закрыть рабочее пространство',
   'footprint.title': 'Состояние хостов',
-  'footprint.desc':
-    'nocx устанавливает shell-интеграцию на удалённый хост автоматически. Здесь то, что она записала, где и когда была видна в последний раз — чтобы показать это, подключение не устанавливается. Удалить может только сохранённое подключение к хосту.',
   'footprint.loading': 'Чтение состояния хостов',
   'footprint.nothing.title': 'Ничего не установлено',
+  'footprint.read.failed': 'Не удалось прочитать состояние хостов',
+  'footprint.confirm.uninstallHelper':
+    'Удалить удалённого помощника из {identity} (ключ SSH-сервера {fingerprint})? Все копии помощника в удалённой учётной записи будут удалены, все активные сеансы через помощника завершатся, а согласие для этой машины будет отозвано. Это нельзя отменить.',
+  'footprint.desc':
+    'Последние сведения об интеграции оболочки и установках помощника. Для просмотра списка подключение к хостам не требуется.',
   'footprint.nothing.desc':
-    'nocx не устанавливал shell-интеграцию ни на один хост. Хост появится здесь после её установки.',
+    'nocx ещё не обнаружил интеграцию оболочки или установленного помощника ни на одном хосте.',
+  'footprint.helper.version': 'Помощник v{version}',
+  'footprint.shell.version': 'Оболочка {version}',
+  'footprint.fact.shellPath': 'Путь интеграции оболочки',
+  'footprint.fact.protocol': 'Протокол',
+  'footprint.fact.scripts': 'Скрипты',
+  'footprint.fact.lastSeen': 'Последнее наблюдение',
+  'footprint.fact.hash': 'SHA-256',
+  'footprint.fact.recordedAt': 'Установка обнаружена',
+  'footprint.updated': 'Обновлено {date}',
+  'footprint.helper.ariaKey': 'Удалить помощника для ключа SSH {fingerprint}',
+  'footprint.fact.hostKey': 'Отпечаток ключа SSH-сервера',
+  'footprint.otherHostKeys': 'Есть наблюдения с другими ключами SSH',
+  'footprint.hostKey.noRoute': 'Сохранённого подключения с этим ключом SSH нет',
+  'footprint.hostKey.manual':
+    'Для ручного удаления используйте указанные пути на машине с этим ключом.',
+  'footprint.manual.only': 'Только ручное удаление',
+  'footprint.actions': 'Действия по удалению',
+  'footprint.uninstall.shell': 'Удалить интеграцию оболочки',
+  'footprint.uninstall.helper': 'Удалить помощника',
+  'footprint.shell.aria': 'Удалить интеграцию оболочки с {identity}',
+  'footprint.helper.aria': 'Удалить помощника с {identity}',
+  'footprint.removing': 'Удаление…',
+  'footprint.oldCopies': {
+    one: '(+{count} старая копия)',
+    few: '(+{count} старые копии)',
+    many: '(+{count} старых копий)',
+    other: '(+{count} старой копии)',
+  },
   'footprint.refresh': 'Обновить',
-  'footprint.uninstall.ariaHead': 'Удалить интеграцию с',
-  'footprint.manual.head': 'Для удаления нужно сохранённое подключение — удалите',
-  'footprint.manual.byHand': 'вручную',
-  'footprint.helper.title': 'Удалённый helper',
-  'footprint.helper.word': 'helper',
-  'footprint.helper.ariaHead': 'Удалить helper с',
-  'footprint.helper.desc': 'Helper обслуживает git и другие удалённые функции на этой машине.',
-  'footprint.helper.manualHead':
-    'Удаление и отзыв согласия требуют сохранённого подключения — удалите',
-  'footprint.helper.revokeTail': ' вручную, затем отзовите согласие в сохранённом подключении',
+  'footprint.helper.title': 'Удалённый помощник',
   'vault.diag.state.uninitialized': 'uninitialized — защита не настроена',
   'vault.diag.state.sealed': 'sealed — заблокировано',
   'vault.diag.state.unsealed': 'unsealed — разблокировано',

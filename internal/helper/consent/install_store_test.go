@@ -47,6 +47,35 @@ func TestInstallStoreRecordThenAll(t *testing.T) {
 	}
 }
 
+func TestInstallStoreOrdersEachDestinationNewestFirst(t *testing.T) {
+	store := newTestInstallStore(t)
+	older := testInstall("SHA256:one")
+	older.Path = "/remote/helper/1"
+	older.InstalledAt = time.Unix(1, 0)
+	newer := older
+	newer.Path = "/remote/helper/3"
+	newer.InstalledAt = older.InstalledAt.Add(time.Second)
+	tied := newer
+	tied.Path = "/remote/helper/2"
+	other := older
+	other.Identity = "a@another:22"
+	other.Fingerprint = "SHA256:other"
+	want := []Install{other, tied, newer, older}
+	for _, install := range []Install{older, newer, other, tied} {
+		if err := store.Record(install); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 20 {
+		got := store.All()
+		for index, install := range want {
+			if got[index] != install {
+				t.Fatalf("All()[%d] = %+v, want %+v", index, got[index], install)
+			}
+		}
+	}
+}
+
 // TestInstallStoreRecordEmptyFingerprintRefused: an observation with no
 // machine key would list under nothing; refuse it like a grant.
 func TestInstallStoreRecordEmptyFingerprintRefused(t *testing.T) {

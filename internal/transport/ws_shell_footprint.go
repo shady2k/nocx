@@ -159,6 +159,7 @@ type footprintHandlers struct {
 	resolver          *resolverHolder // profile resolver, readable post-construction
 	sshCfg            ssh.ConfigResolver
 	profiles          profile.ProfileRepository
+	hostKeys          HostKeyIndex
 	log               log.Logger
 }
 
@@ -226,10 +227,8 @@ type shellFootprintHelper struct {
 	// InstalledAt is when nocx last observed this install complete.
 	InstalledAt time.Time `json:"installedAt"`
 	// RemovableProfileID names a saved connection that resolves to this
-	// destination and can remove it — the same removable pass the
-	// destinations use, so one spelling of "which profile reaches this
-	// machine" answers both row kinds. Absence IS the explanation: the
-	// surface renders the manual-removal note and offers no button.
+	// destination and trusts this recorded fingerprint. Without a matching
+	// route the observation stays visible for manual removal.
 	RemovableProfileID *string `json:"removableProfileId"`
 }
 
@@ -277,9 +276,17 @@ type shellFootprintHelperUninstallResult struct {
 // says removal needs a saved connection rather than offering a button that
 // would fail at click time.
 func (h footprintHandlers) handleFootprintStatus(ctx context.Context, req jsonrpcRequest) {
+	var installs []consent.Install
+	if h.helperInstalls != nil {
+		installs = h.helperInstalls.All()
+	}
+	helperDestinations := make(map[string]bool)
+	for _, in := range installs {
+		helperDestinations[in.Identity] = true
+	}
+	removable, removableHelpers := h.removableProfiles(ctx, helperDestinations)
 	destinations := make([]shellFootprintDestination, 0)
 	if h.facts != nil {
-		removable := h.removableProfiles(ctx)
 		for _, f := range h.facts.All() {
 			destinations = append(destinations, shellFootprintDestination{
 				Identity:           f.Identity,
@@ -294,19 +301,16 @@ func (h footprintHandlers) handleFootprintStatus(ctx context.Context, req jsonrp
 	}
 	// The helper footprint (D8): recorded installs only — an observation,
 	// never a claim about what is on the host right now.
-	helpers := make([]shellFootprintHelper, 0)
-	if h.helperInstalls != nil {
-		removable := h.removableProfiles(ctx)
-		for _, in := range h.helperInstalls.All() {
-			helpers = append(helpers, shellFootprintHelper{
-				Identity:           in.Identity,
-				Fingerprint:        in.Fingerprint,
-				Path:               in.Path,
-				Hash:               in.Hash,
-				InstalledAt:        in.InstalledAt,
-				RemovableProfileID: removable[in.Identity],
-			})
-		}
+	helpers := make([]shellFootprintHelper, 0, len(installs))
+	for _, in := range installs {
+		helpers = append(helpers, shellFootprintHelper{
+			Identity:           in.Identity,
+			Fingerprint:        in.Fingerprint,
+			Path:               in.Path,
+			Hash:               in.Hash,
+			InstalledAt:        in.InstalledAt,
+			RemovableProfileID: removableHelpers[footprintMachine{in.Identity, in.Fingerprint}],
+		})
 	}
 	_ = h.r.TryResult(req.ID, mustMarshal(shellFootprintStatusResult{
 		Destinations: destinations,
@@ -402,33 +406,50 @@ func (h footprintHandlers) handleFootprintHelperUninstall(ctx context.Context, r
 	_ = h.r.TryResult(req.ID, mustMarshal(shellFootprintHelperUninstallResult{Removed: removed}))
 }
 
-// removableProfiles maps resolved destination identity → saved profile id,
-// for every profile that resolves. Fail-closed: any missing dependency
-// (no profile store, no resolver, no oracle) or any resolution failure
-// yields an empty map — nothing is claimed removable that cannot be proven.
-func (h footprintHandlers) removableProfiles(ctx context.Context) map[string]*string {
+type footprintMachine struct {
+	identity    string
+	fingerprint string
+}
+
+// removableProfiles matches shell facts by destination. A helper observation
+// also needs a saved route whose known_hosts contains its recorded key. This
+// is local evidence only: the uninstall still pins and verifies the peer.
+func (h footprintHandlers) removableProfiles(ctx context.Context, helperDestinations map[string]bool) (map[string]*string, map[footprintMachine]*string) {
 	byIdentity := map[string]*string{}
+	byMachine := map[footprintMachine]*string{}
 	if h.profiles == nil || h.resolver == nil || h.sshCfg == nil {
-		return byIdentity
+		return byIdentity, byMachine
 	}
 	profs, err := h.profiles.LoadProfiles()
 	if err != nil {
-		return byIdentity
+		return byIdentity, byMachine
 	}
 	for _, p := range profs {
 		host, cfg, err := h.resolver.Resolve(p.ID)
 		if err != nil {
-			continue // a profile we cannot build a config for cannot be proven removable
+			continue
 		}
 		argv := profileOracleArgv(host, cfg.User, cfg.Port)
 		hc, err := h.sshCfg.ResolveArgv(ctx, argv)
 		if err != nil {
-			continue // the oracle cannot answer; do not guess the mapping
+			continue
 		}
 		id := p.ID
-		byIdentity[ssh.IdentityKey(hc)] = &id
+		identity := ssh.IdentityKey(hc)
+		byIdentity[identity] = &id
+		if h.hostKeys == nil || !helperDestinations[identity] {
+			continue
+		}
+		fingerprints, err := h.hostKeys.FingerprintsFor(ctx, host, cfg)
+		if err != nil {
+			log.From(ctx).Warn("cannot match helper footprint to saved host keys", "profileId", id, "error", err)
+			continue
+		}
+		for _, fingerprint := range fingerprints {
+			byMachine[footprintMachine{identity, fingerprint}] = &id
+		}
 	}
-	return byIdentity
+	return byIdentity, byMachine
 }
 
 // profileOracleArgv builds the ssh -G oracle argv for a saved connection:

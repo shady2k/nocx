@@ -104,7 +104,7 @@ type ComponentSource interface {
 // shared transport. Leaving the floor at the v3 copy would let a cache keep
 // launching it and refuse it at the handshake instead of replacing it, so the
 // pair moves together (ADR-95c7kv0s, ALX-3502).
-const MinimumComponent = "1.16.1-panel.1"
+const MinimumComponent = "1.16.1-panel.2"
 
 // Locator is the production resolver. Its zero value is not usable: LookPath
 // and Cache may be nil, but Env "" with both nil answers "not installed".

@@ -38,11 +38,14 @@ func TestComponentAtLeast(t *testing.T) {
 // user sees a panel that does not start.
 func TestTheFloorRefusesTheV3Component(t *testing.T) {
 	t.Parallel()
-	if MinimumComponent != "1.16.1-panel.1" {
-		t.Fatalf("MinimumComponent = %q, want the released v4 pair 1.16.1-panel.1", MinimumComponent)
+	if MinimumComponent != "1.16.1-panel.2" {
+		t.Fatalf("MinimumComponent = %q, want the v4 pair version 1.16.1-panel.2", MinimumComponent)
 	}
 	if componentAtLeast("1.16.0-panel.2", MinimumComponent) {
 		t.Fatalf("the v3 component 1.16.0-panel.2 passes the floor %q; it must be replaced", MinimumComponent)
+	}
+	if componentAtLeast("1.16.1-panel.1", MinimumComponent) {
+		t.Fatal("the first v4 build predates the embedded module bindings")
 	}
 	if !componentAtLeast(MinimumComponent, MinimumComponent) {
 		t.Fatalf("the floor %q does not admit itself", MinimumComponent)

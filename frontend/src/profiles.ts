@@ -324,6 +324,19 @@ export function describeHostAuth(profile: SSHProfile): HostAuthDescription {
   if (options.keySecret) {
     return { label: t('connections.auth.vaultKey', 'Vault key'), tone: 'info' }
   }
+  // An explicit publicKey mode answers with the key it was told to use. A
+  // password secret left on the profile from an earlier mode is not a fact
+  // about this one: reporting it would name a method the connection does not
+  // offer, and hide the key file that decides the row's identity.
+  if (options.auth === 'publicKey') {
+    return options.keyPath
+      ? {
+          label: t('connections.auth.keyFile', 'Key file'),
+          tone: 'neutral',
+          detail: basenameOf(options.keyPath),
+        }
+      : { label: t('connections.auth.auto', 'Auto'), tone: 'neutral' }
+  }
   if (options.passwordSecret) {
     return { label: t('connections.auth.vaultPassword', 'Vault password'), tone: 'info' }
   }

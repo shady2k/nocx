@@ -71,6 +71,48 @@ describe('findConnectionCollisions', () => {
     expect(found.target?.id).toBe('ssh:1')
   })
 
+  it('is not fooled by a profile that only shares the alias name', () => {
+    // The saved profile is called `macmini` but dials another machine. It is
+    // somebody's label, not a route into the alias, so the alias is still
+    // uncovered — the comparison that used to decide this compared a profile's
+    // name with its own host and answered "covered".
+    const unrelated = saved('ssh:9', 'macmini', { host: '10.0.0.9', user: 'shady' })
+    const found = findConnectionCollisions(
+      draft({ host: 'macmini' }, 'another'),
+      [unrelated],
+      [alias()],
+    )
+    expect(found.alias?.alias).toBe('macmini')
+  })
+
+  it('points at the clone itself when a destination holds more than one profile', () => {
+    // Two legitimate profiles on one host; the draft reuses the SECOND one's
+    // name. `Open existing` must open that second row, not whichever profile
+    // happens to be first at that destination.
+    const first = saved('ssh:1', 'macmini', { user: 'shady', port: 22 })
+    const second = saved('ssh:2', 'macmini-homelab', { user: 'shady', port: 22 })
+    const found = findConnectionCollisions(
+      draft({ user: 'shady' }, 'MacMini-Homelab'),
+      [first, second],
+      [],
+    )
+    expect(found.cloneOf?.id).toBe('ssh:2')
+    expect(found.target?.id).toBe('ssh:2')
+    expect(found.name?.id).toBe('ssh:2')
+  })
+
+  it('still reports a shared destination as only a warning when the names differ', () => {
+    const first = saved('ssh:1', 'macmini', { user: 'shady', port: 22 })
+    const second = saved('ssh:2', 'macmini-homelab', { user: 'shady', port: 22 })
+    const found = findConnectionCollisions(
+      draft({ user: 'shady' }, 'macmini-office'),
+      [first, second],
+      [],
+    )
+    expect(found.cloneOf).toBeUndefined()
+    expect(found.target?.id).toBe('ssh:1')
+  })
+
   it('points at the live ~/.ssh/config alias when no profile covers it', () => {
     const found = findConnectionCollisions(draft({ host: 'macmini' }), [], [alias()])
     expect(found.alias?.alias).toBe('macmini')

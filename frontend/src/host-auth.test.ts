@@ -73,6 +73,21 @@ describe('describeHostAuth', () => {
     expect(auth.detail).toBeUndefined()
   })
 
+  it('an explicit publicKey mode answers with its key file, not a stale password', () => {
+    // The password secret was bound under an earlier mode and the person has
+    // since chosen a key file. The mode is the statement of what this
+    // connection offers; a leftover binding is not.
+    const auth = describeHostAuth(
+      profile({
+        host: 'macmini',
+        auth: 'publicKey',
+        keyPath: '/home/shady/.ssh/id_ed25519',
+        passwordSecret: 'sec:old-pass',
+      }),
+    )
+    expect(auth).toEqual({ label: 'Key file', tone: 'neutral', detail: 'id_ed25519' })
+  })
+
   it('an explicit publicKey mode with no key is still described', () => {
     expect(describeHostAuth(profile({ host: 'macmini', auth: 'publicKey' })).label).toBe('Auto')
   })

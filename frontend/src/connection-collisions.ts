@@ -74,19 +74,28 @@ export function findConnectionCollisions(
   const targetKey = connectionTargetKey(draft.options)
   const draftName = nameKey(draft)
 
+  // A full clone is looked for FIRST, and it is what `target` and `name` name
+  // when one exists. A destination may hold several legitimate profiles (the
+  // same host with a different key or group), so taking the first profile at
+  // that destination would report a collision with one person never meant and
+  // hand `Open existing` the wrong record. The clone is the only profile that
+  // is a collision in both halves at once.
+  const canClone = targetKey !== '' && draftName !== ''
+  const clone = canClone
+    ? others.find((p) => connectionTargetKey(p.options) === targetKey && nameKey(p) === draftName)
+    : undefined
+
   const target =
-    targetKey === '' ? undefined : others.find((p) => connectionTargetKey(p.options) === targetKey)
-  const name = draftName === '' ? undefined : others.find((p) => nameKey(p) === draftName)
+    clone ??
+    (targetKey === ''
+      ? undefined
+      : others.find((p) => connectionTargetKey(p.options) === targetKey))
+  const name =
+    clone ?? (draftName === '' ? undefined : others.find((p) => nameKey(p) === draftName))
 
   const alias = targetKey === '' ? undefined : aliasShadowedBy(draft, profiles, aliases)
 
-  return {
-    target,
-    name,
-    alias,
-    cloneOf:
-      target !== undefined && name !== undefined && target.id === name.id ? target : undefined,
-  }
+  return { target, name, alias, cloneOf: clone }
 }
 
 /**
@@ -99,14 +108,17 @@ function aliasShadowedBy(
   profiles: readonly SSHProfile[],
   aliases: readonly SSHAliasEntry[],
 ): SSHAliasEntry | undefined {
-  const host = (draft.options.host ?? '').trim().toLowerCase()
-  const alias = aliases.find((a) => a.alias.trim().toLowerCase() === host)
+  const draftHost = (draft.options.host ?? '').trim().toLowerCase()
+  const alias = aliases.find((a) => a.alias.trim().toLowerCase() === draftHost)
   if (!alias) return undefined
-  const covered = profiles.some((p) => {
-    const name = nameKey(p)
-    const host = (p.options.host ?? '').trim().toLowerCase()
-    return name === host || host === alias.alias.trim().toLowerCase()
-  })
+  // What `covered` means is the picker's own rule, not a second one: Quick
+  // Connect suppresses every alias some saved profile already targets by HOST
+  // (`quick-connect-assembly.ts`, aliasRows' coveredAliases). A profile that
+  // merely shares the alias's NAME is somebody's label, not a route into it —
+  // comparing a profile's name with its own host was the defect this line used
+  // to be, and it reported an unrelated profile as covering the alias.
+  const aliasName = alias.alias.trim().toLowerCase()
+  const covered = profiles.some((p) => (p.options.host ?? '').trim().toLowerCase() === aliasName)
   return covered ? undefined : alias
 }
 

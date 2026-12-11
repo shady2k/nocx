@@ -2920,7 +2920,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     return (
       <RecordRow
         title={p.name}
-        kind={{ label: auth().label, tone: auth().tone }}
+        kind={{ label: auth().label, tone: auth().tone, description: auth().detail }}
         meta={meta()}
         status={statusLine()}
         actions={

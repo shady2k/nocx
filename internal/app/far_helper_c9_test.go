@@ -133,7 +133,7 @@ func TestFarHelperInstallWaitsForLiveSSHChannelAndHealthyQuality(t *testing.T) {
 			}
 			// Subscribe the actual callback and warm this destination before the
 			// pane opens. The lease also keeps the same link through pane close.
-			warm, err := stand.opener.holdConnection(ctx, target)
+			warm, err := stand.opener.holdConnection(ctx, target, "")
 			if err != nil {
 				t.Fatal(err)
 			}

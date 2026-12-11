@@ -3044,11 +3044,44 @@ func TestConnectionsPasswordRequest_DTOConformsToContract(t *testing.T) {
 		"user":       "deploy",
 		"host":       "web.example.com",
 		"reason":     "no password is stored for this connection",
+		"kind":       "password",
 	})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
 	validateJSON(t, schema, raw, "connections.passwordRequest params DTO")
+}
+
+func TestConnectionsPasswordRequest_ClosedDTOConformsToContract(t *testing.T) {
+	schema := loadSchema(t, "connections.passwordRequest.schema.json")
+	params := map[string]any{
+		"requestId": "withdrawn", "connection": "macmini", "user": "alice", "host": "example.test",
+		"reason": "encrypted key", "kind": "passphrase", "key": "/keys/id_rsa", "closed": true,
+	}
+	validateJSON(t, schema, mustMarshal(params), "connections.passwordRequest withdrawal DTO")
+}
+
+// TestConnectionsPasswordRequest_PassphraseKindConformsToContract is the
+// second kind on the same notification (ADR-zb1e12cx): the passphrase of a
+// config-named encrypted key names the key it opens, and the DTO a future
+// deliverer would build is exactly this shape.
+func TestConnectionsPasswordRequest_PassphraseKindConformsToContract(t *testing.T) {
+	schema := loadSchema(t, "connections.passwordRequest.schema.json")
+	raw, err := json.Marshal(map[string]any{
+		"requestId":      "abc124",
+		"connection":     "macmini",
+		"user":           "shady",
+		"host":           "macmini.local",
+		"port":           22,
+		"reason":         "the key /Users/shady/.ssh/id_rsa is encrypted and no passphrase is stored",
+		"kind":           "passphrase",
+		"key":            "/Users/shady/.ssh/id_rsa",
+		"keyFingerprint": "SHA256:fixture",
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	validateJSON(t, schema, raw, "connections.passwordRequest passphrase params DTO")
 }
 
 func TestConnectionsPasswordRequest_OverTheWireConformsToContract(t *testing.T) {

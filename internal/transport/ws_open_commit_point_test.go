@@ -266,6 +266,94 @@ func TestOpenCancelledBeforeTheAnswerLeavesNothing(t *testing.T) {
 	}
 }
 
+// passphraseOpen keeps the actual open request in flight at its credential ask.
+type passphraseOpen struct {
+	ws *WSServer
+}
+
+func (o *passphraseOpen) OpenHosted(ctx context.Context, _ session.Config, _ string) (HostedSessionOpen, bool, error) {
+	_, err := o.ws.RequestConnectionPassword(ctx, ssh.PasswordRequest{
+		Kind: ssh.AskPassphrase, Host: "remote.example", User: "alice", Key: "/keys/id_rsa",
+	})
+	return HostedSessionOpen{}, true, err
+}
+
+func TestOpenCancellationRetiresPassphraseOverTheWire(t *testing.T) {
+	for _, how := range []string{"rpc.cancel", "tabs.close"} {
+		t.Run(how, func(t *testing.T) {
+			ctx, logger := logtest.New(t)
+			opener := &passphraseOpen{}
+			reg := session.New(logger, nil)
+			ws := newSSHTestServer(logger, reg,
+				WithHelperSessionOpener(opener), WithContentDB(newLayoutStore(t)),
+				WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
+					return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
+				}}))
+			opener.ws = ws
+			if err := ws.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = ws.Stop(ctx) })
+			conn := connectWS(t, ws)
+			defer func() { _ = conn.Close() }()
+			seedWire(t, conn)
+			open := commitPointParams()
+			open.PaneID = paneID1
+			if err := conn.WriteJSON(map[string]any{
+				"jsonrpc": "2.0", "id": 100, "method": "open", "params": open,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			schema := loadSchema(t, "connections.passwordRequest.schema.json")
+			ask := readNotification(t, conn, "connections.passwordRequest", wantWithin)
+			validateJSON(t, schema, ask, "the passphrase request")
+			var p struct {
+				RequestID string `json:"requestId"`
+				Closed    bool   `json:"closed"`
+			}
+			if err := json.Unmarshal(ask, &p); err != nil || p.RequestID == "" || p.Closed {
+				t.Fatalf("expected an active passphrase request: %s (%v)", ask, err)
+			}
+			id := p.RequestID
+			if how == "rpc.cancel" {
+				if err := conn.WriteJSON(map[string]any{
+					"jsonrpc": "2.0", "id": 101, "method": "rpc.cancel", "params": map[string]any{"id": 100},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				mustLayoutCall(t, conn, "tabs.close", map[string]any{"id": tabID1, "replacement": aReplacement()}, 101)
+			}
+			retired := readNotification(t, conn, "connections.passwordRequest", wantWithin)
+			validateJSON(t, schema, retired, "the withdrawn passphrase request")
+			p = struct {
+				RequestID string `json:"requestId"`
+				Closed    bool   `json:"closed"`
+			}{}
+			if err := json.Unmarshal(retired, &p); err != nil || p.RequestID != id || !p.Closed {
+				t.Fatalf("expected withdrawal for %q: %s (%v)", id, retired, err)
+			}
+			resp := vaultCall(t, conn, "connections.passwordResolved", map[string]any{
+				"requestId": id, "outcome": "submitted", "password": "late answer", "kind": "passphrase", "key": "/keys/id_rsa",
+			}, 102)
+			if resp.Error != nil {
+				t.Fatalf("the late answer should be acknowledged: %+v", resp.Error)
+			}
+			raw, err := awaitFrame(conn, time.Now().Add(wantWithin), isResponseTo(100))
+			if err != nil {
+				t.Fatalf("the cancelled open did not finish: %v", err)
+			}
+			var opened vaultRPCResult
+			if err := json.Unmarshal(raw, &opened); err != nil || opened.Error == nil {
+				t.Fatalf("a withdrawn attempt should refuse the open: %s (%v)", raw, err)
+			}
+			if len(reg.List()) != 0 {
+				t.Fatal("an answer to a withdrawn request opened a session")
+			}
+		})
+	}
+}
+
 // TestPaneClosedAfterTheAnswerEndsTheSessionOnce: the pane leaving after the
 // answer is not a lost socket. It ends the session, and it does so once —
 // whoever claims the teardown first, the pane's closer or the open's own

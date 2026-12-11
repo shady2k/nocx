@@ -627,6 +627,11 @@ export class ProfileClient {
     outcome: 'submitted' | 'cancelled'
     password?: string
     remember?: boolean
+    /** What the answer is for (ADR-zb1e12cx): absent is the old wire, which
+     *  carried passwords only. A `passphrase` answer names the key it opens;
+     *  `remember` has no meaning for it. */
+    kind?: 'password' | 'passphrase'
+    key?: string
   }): Promise<Record<string, never>> {
     return this.call('connections.passwordResolved', params)
   }

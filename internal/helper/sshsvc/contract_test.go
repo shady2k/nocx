@@ -239,6 +239,103 @@ func TestTheSSHServiceOpsConformToTheirContractsOverTheWire(t *testing.T) {
 	}
 }
 
+func TestSSHSignAttemptOverTheWireConformsToContract(t *testing.T) {
+	key := newTestKey(t)
+	f := newFixture(t, "", key.signer)
+	stand := newStand(t, &coordinator{
+		signer: key.signer, verdict: proto.HostKeyTrusted, fingerprint: f.hostKeyFingerprint(),
+	})
+	d := keyProbeParams(t, f, key.signer).Destination
+	d.ConnectionName, d.ProfileID, d.SignAttemptID = "macmini", "profile-1", "pane-open-1"
+	lease, err := stand.client.AcquireProbeLease(t.Context(), proto.LeaseParams{Destination: d})
+	if err != nil {
+		t.Fatalf("acquire the SSH lease: %v", err)
+	}
+	defer func() { _ = lease.Close() }()
+
+	leaseSchema := loadHelperSchema(t, "ssh.lease.params.schema.json")
+	leases := 0
+	for _, payload := range framesOf(t, stand.toCoord.bytes(), proto.TypeRequest) {
+		req := decodeRequest(t, payload)
+		if req.Op != proto.OpLease {
+			continue
+		}
+		if err := validateHelperJSON(leaseSchema, req.Params); err != nil {
+			t.Fatalf("ssh.lease: %v", err)
+		}
+		leases++
+	}
+	if leases != 1 {
+		t.Fatalf("recorded %d lease requests, want one", leases)
+	}
+
+	schema := loadHelperSchema(t, "ssh.sign.params.schema.json")
+	want := proto.SignAttempt{
+		ID: d.SignAttemptID, Connection: d.ConnectionName, ProfileID: d.ProfileID,
+		Host: d.Host, Port: d.Port, User: d.User, Interactive: true,
+	}
+	signs := 0
+	for _, payload := range framesOf(t, stand.toHelper.bytes(), proto.TypeRequest) {
+		req := decodeRequest(t, payload)
+		if req.Op != proto.OpSign {
+			continue
+		}
+		if err := validateHelperJSON(schema, req.Params); err != nil {
+			t.Fatalf("ssh.sign: %v", err)
+		}
+		var got proto.SignParams
+		if err := json.Unmarshal(req.Params, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Attempt == nil || *got.Attempt != want {
+			t.Fatalf("ssh.sign attempt = %+v, want %+v", got.Attempt, want)
+		}
+		signs++
+	}
+	if signs != 1 {
+		t.Fatalf("recorded %d sign requests, want one", signs)
+	}
+}
+
+// TestSignParamsAttemptConformsToContract validates the DTO a future deliverer
+// would build for the widened sign request (ADR-zb1e12cx): the attempt is what
+// binds the signature to the dial the coordinator has in flight, and a schema
+// that accepted an attempt naming no address would let that binding be
+// asserted against nothing.
+func TestSignParamsAttemptConformsToContract(t *testing.T) {
+	schema := loadHelperSchema(t, "ssh.sign.params.schema.json")
+	raw, err := json.Marshal(proto.SignParams{
+		Credential: proto.SSHCredential{Ref: "file:/home/shady/.ssh/id_rsa"},
+		Challenge:  []byte("a challenge"),
+		Algorithm:  "ssh-ed25519",
+		Attempt: &proto.SignAttempt{
+			ID: "pane-open-1", Connection: "macmini", ProfileID: "profile-1",
+			Host: "macmini.local", Port: 22, User: "shady", Interactive: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if validateErr := validateHelperJSON(schema, raw); validateErr != nil {
+		t.Fatalf("the sign params DTO does not satisfy its contract:\n%v", validateErr)
+	}
+
+	// An attempt that names no address is not an attempt, and the schema says
+	// so rather than leaving the coordinator to guess which dial was meant.
+	raw, err = json.Marshal(proto.SignParams{
+		Credential: proto.SSHCredential{Ref: "file:/home/shady/.ssh/id_rsa"},
+		Challenge:  []byte("a challenge"),
+		Algorithm:  "ssh-ed25519",
+		Attempt:    &proto.SignAttempt{Host: "", Port: 22, User: "shady", Interactive: true},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if validateErr := validateHelperJSON(schema, raw); validateErr == nil {
+		t.Fatal("an attempt with no host was accepted by the contract")
+	}
+}
+
 // TestProbeOutcomeSpellingsMatchTheSSHVocabulary is the drift guard between the
 // wire's closed set and the package that produces it.
 //

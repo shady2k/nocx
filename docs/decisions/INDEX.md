@@ -276,6 +276,7 @@ was left alone.
 | 668rgf1b | 2026-12-10 | [The signed panel pair speaks one closed v4 contract](668rgf1b-the-signed-panel-pair-speaks-one-closed-v4-contract.md) | Accepted (2026-12-10, `ALX-3498`, `nocx-e6kmg.6`; supersedes ADR-x3ky9s8b decision 4 and its pair/manifest consequences); superseded by ADR-95c7kv0s |
 | 95c7kv0s | 2026-12-10 | [The signed v4 pair uses the shared davish transport](95c7kv0s-the-signed-v4-pair-uses-the-shared-davish-transport.md) | Accepted (owner reconfirmation, 2026-12-10, `ALX-3497`, `nocx-e6kmg.17`; supersedes ADR-668rgf1b) |
 | st1sy0yd | 2026-12-10 | [The component's floor is a version, not the protocol](st1sy0yd-the-components-floor-is-a-version-not-the-protocol.md) | Accepted (2026-12-10, `ALX-3470`; extends ADR-x3ky9s8b and ADR-5pfm5ste; supersedes nothing) |
+| zb1e12cx | 2026-12-11 | [A config-named key's passphrase is asked for one attempt](zb1e12cx-a-config-named-keys-passphrase-is-asked-for-one-attempt.md) | Accepted (coordinator decision, 2026-12-11, `ALX-3590`; implementation `ALX-3591`, `nocx-9la6l`; extends ADR-0015 and ADR-0017; supersedes nothing) |
 
 ## Adding one
 

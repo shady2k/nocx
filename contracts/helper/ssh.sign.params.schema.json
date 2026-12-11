@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/helper/ssh.sign.params.schema.json",
   "title": "HelperSSHSignParams",
-  "description": "The helper asking the coordinator for one signature, because the private key is the coordinator's and never the helper's. Two fields of material-bearing shape and no more: which credential, and what to sign. There is deliberately no way to ask WHO a credential is — the public half travels in the probe's identity, which is where the party that holds the key already put it — so an empty challenge is refused rather than reinterpreted as a discovery question.",
+  "description": "The helper asking the coordinator for one signature, because the private key is the coordinator's and never the helper's. Two fields of material-bearing shape and no more: which credential, and what to sign. There is deliberately no way to ask WHO a credential is \u2014 the public half travels in the probe's identity, which is where the party that holds the key already put it \u2014 so an empty challenge is refused rather than reinterpreted as a discovery question. An optional attempt names the dial the signature belongs to and states whether a person could answer during it; the coordinator alone decides whether to ask (ADR-zb1e12cx).",
   "type": "object",
   "additionalProperties": false,
   "required": ["credentialRef", "challenge", "algorithm"],
@@ -11,14 +11,17 @@
       "$ref": "https://nocx.local/contracts/helper/ssh.schema.json#/$defs/credential"
     },
     "challenge": {
-      "description": "The bytes the peer asked to be signed, exactly as x/crypto/ssh handed them to the signer — the session id and the userauth request. Base64, required, and refused when empty: signing nothing is a request nobody makes.",
+      "description": "The bytes the peer asked to be signed, exactly as x/crypto/ssh handed them to the signer \u2014 the session id and the userauth request. Base64, required, and refused when empty: signing nothing is a request nobody makes.",
       "type": "string",
       "minLength": 1
     },
     "algorithm": {
-      "description": "The signature algorithm the caller expects, as the public key's own type string (`ssh-ed25519`, `ssh-rsa`, …). It is checked against the key the credential resolves to, so a mismatch is refused where the key is rather than producing a signature the peer would reject with a message about algorithms.",
+      "description": "The signature algorithm the caller expects, as the public key's own type string (`ssh-ed25519`, `ssh-rsa`, \u2026). It is checked against the key the credential resolves to, so a mismatch is refused where the key is rather than producing a signature the peer would reject with a message about algorithms.",
       "type": "string",
       "minLength": 1
+    },
+    "attempt": {
+      "$ref": "https://nocx.local/contracts/helper/ssh.schema.json#/$defs/signAttempt"
     }
   }
 }

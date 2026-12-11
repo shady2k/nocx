@@ -202,6 +202,70 @@ func TestOpeningPaneForLockedKeyReportsWaitingForPassphrase(t *testing.T) {
 	}
 }
 
+func TestReconnectRegistersBeforeDialAndWaitsForKeyPassphrase(t *testing.T) {
+	key := newSigner(t)
+	f := newFixture(t, "", key)
+	proxy := sshtest.NewFaultProxy(t, f.addr)
+	coord := &coordinator{
+		signer: key, verdict: proto.HostKeyTrusted, fingerprint: f.hostKeyFingerprint(),
+		signRefusal: &proto.Refusal{Code: proto.ErrCodeNeedsInteractive, Message: "the key is encrypted"},
+	}
+	stand := newStand(t, coord)
+	destination := destinationAt(t, proxy.Addr())
+	destination.Identity = keyProbeParams(t, f, key).Destination.Identity
+	ctx := host.WithConnection(t.Context(), stand.helper)
+	id, err := stand.client.BindConnection(ctx, destination, "locked-key", "ask")
+	if err != nil {
+		t.Fatalf("hold the pane: %v", err)
+	}
+	defer func() { _ = stand.client.ReleaseConnection(ctx, "locked-key") }()
+	log := collect(stand)
+
+	paneOpen := destination
+	paneOpen.SignAttemptID = "initial-pane-open"
+	if pane, err := stand.paneAt(t, paneOpen); err == nil {
+		_ = pane.Close()
+		t.Fatal("the locked key opened a pane")
+	}
+	waiting := func(after uint64) proto.ConnectionStateEvent {
+		var found proto.ConnectionStateEvent
+		waittest.WaitForDetail(t, "waiting for the key passphrase", func() string { return eventsDetail(log.all()) }, func() bool {
+			for _, ev := range log.all() {
+				if ev.ConnectionID == id && ev.Seq > after && ev.State == proto.ConnectionWaitingPerson && ev.Person == "passphrase" {
+					found = ev
+					return true
+				}
+			}
+			return false
+		})
+		return found
+	}
+	initial := waiting(0)
+
+	// Registration must return while the SSH handshake is held at its
+	// first byte, long before anyone could be asked for a passphrase.
+	proxy.HoldBanner()
+	registerCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := stand.client.RegisterReconnect(registerCtx, destination, initial.Seq); err != nil {
+		t.Fatalf("register before releasing the handshake: %v", err)
+	}
+	proxy.Release()
+	waiting(initial.Seq)
+
+	coord.mu.Lock()
+	defer coord.mu.Unlock()
+	if len(coord.signParams) != 2 {
+		t.Fatalf("signature requests = %d, want initial dial and reconnect", len(coord.signParams))
+	}
+	if got := coord.signParams[0].Attempt; got == nil || got.ID != paneOpen.SignAttemptID {
+		t.Fatalf("initial sign attempt = %+v, want %q", got, paneOpen.SignAttemptID)
+	}
+	if got := coord.signParams[1].Attempt; got == nil || got.ID != "" {
+		t.Fatalf("reconnect sign attempt = %+v, want context without pane-open permission", got)
+	}
+}
+
 func TestOpeningPanePrefersKeyPassphraseOverAccountPassword(t *testing.T) {
 	const password = "account password"
 	key := newSigner(t)

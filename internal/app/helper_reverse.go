@@ -103,6 +103,11 @@ type profilePasswordAsker interface {
 type helperPrompt struct {
 	mu    sync.RWMutex
 	asker ssh.ConnectionPasswordRequester
+	// attempts records the dials this coordinator has in flight, so a
+	// passphrase question is asked only for one of them (ADR-zb1e12cx). Nil
+	// means "never ask", which is the wiring of a test double that exercises
+	// no ask.
+	attempts *attemptRegistry
 	// profiles is the per-profile asker factory (*connection.Resolver), set
 	// once more, later still, for the composition root's own reason
 	// set's comment gives: the resolver is built after the transport is
@@ -299,8 +304,18 @@ func (h *helperReverse) sign(ctx context.Context, raw json.RawMessage) (any, err
 		return nil, err
 	}
 
-	signature, signed, err := h.client.SignWithCredentialRef(ctx, h.secrets, ref, passphrase, p.Challenge, p.Algorithm)
+	signature, signed, err := h.client.SignWithCredentialRef(ctx, h.secrets, ref, passphrase, nil, p.Challenge, p.Algorithm)
+	var lockedKey *ssh.ErrEncryptedKey
+	if errors.As(err, &lockedKey) && passphrase.Kind() == "" && ref.Kind() == ssh.CredentialFile && h.prompts != nil {
+		if attemptCtx, claimed := h.prompts.attempts.claimAsk(p.Credential.Ref, p.Attempt); claimed {
+			signature, signed, err = h.signWithPassphrase(ctx, attemptCtx, ref, p, lockedKey)
+		}
+	}
 	if err != nil {
+		var refusal *proto.Refusal
+		if errors.As(err, &refusal) {
+			return nil, refusal
+		}
 		if errors.Is(err, ssh.ErrSignatureAlgorithm) {
 			// The key is fine and the REQUEST is wrong: an algorithm this key
 			// format does not have. That is the helper's mistake rather than a
@@ -331,6 +346,47 @@ func (h *helperReverse) sign(ctx context.Context, raw json.RawMessage) (any, err
 			"the credential's key signs as %s and the request asked to sign as %s", signed, p.Algorithm))
 	}
 	return proto.SignResult{Signature: signature}, nil
+}
+
+// signWithPassphrase keeps the renderer ask and the answer inside both the
+// reverse request and the pane open. Only the signature leaves the coordinator.
+func (h *helperReverse) signWithPassphrase(ctx, attemptCtx context.Context, ref ssh.CredentialRef, p proto.SignParams, lockedKey *ssh.ErrEncryptedKey) ([]byte, string, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(attemptCtx, cancel)
+	defer func() { stop(); cancel() }()
+
+	answer, err := h.prompts.RequestConnectionPassword(ctx, ssh.PasswordRequest{
+		Kind:           ssh.AskPassphrase,
+		Connection:     p.Attempt.Connection,
+		User:           p.Attempt.User,
+		Host:           p.Attempt.Host,
+		Port:           p.Attempt.Port,
+		Key:            ref.ID(),
+		KeyFingerprint: ssh.PublicFingerprintOfKeyFile(ref.ID()),
+		Reason:         fmt.Sprintf("the key %s is encrypted and no passphrase is stored", ref.ID()),
+	})
+	if err != nil {
+		return nil, "", h.promptRefusal(ctx, err)
+	}
+	if answer.Password == "" {
+		return nil, "", lockedKey
+	}
+	if err := attemptCtx.Err(); err != nil {
+		return nil, "", h.promptRefusal(ctx, err)
+	}
+	ephemeral := []byte(answer.Password)
+	defer zeroBytes(ephemeral)
+	return h.client.SignWithCredentialRef(ctx, h.secrets, ref, ssh.CredentialRef{}, ephemeral, p.Challenge, p.Algorithm)
+}
+
+// zeroBytes clears a secret the moment its one use is over. It is not a
+// guarantee about copies a runtime may have made — nothing in Go is — and it
+// is the interval this handler can honestly close: the answer does not outlive
+// the sign it was given for.
+func zeroBytes(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
 }
 
 // prompt asks the PERSON at this coordinator's UI the questions a server asked

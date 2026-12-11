@@ -161,7 +161,7 @@ func ParseCredentialRef(s string) (CredentialRef, error) {
 // happen (nocx-1ebrs.17).
 func (rc *RealClient) SignWithCredentialRef(
 	ctx context.Context, secrets credential.Resolver,
-	ref CredentialRef, passphrase CredentialRef, challenge []byte, algorithm string,
+	ref CredentialRef, passphrase CredentialRef, ephemeral []byte, challenge []byte, algorithm string,
 ) (signature []byte, signed string, err error) {
 	switch ref.Kind() {
 	case CredentialVault:
@@ -178,6 +178,10 @@ func (rc *RealClient) SignWithCredentialRef(
 		cfg := &ConnectConfig{
 			KeyFile: ref.ID(),
 			Secrets: secrets,
+			// A passphrase a person typed for THIS attempt (ADR-zb1e12cx).
+			// It is memory, not a store: no reference names it and nothing
+			// but this parse reads it.
+			EphemeralPassphrase: ephemeral,
 		}
 		if passphrase.Kind() == CredentialVault {
 			cfg.PassphraseSecretID = credential.SecretID(passphrase.ID())
@@ -193,7 +197,7 @@ func (rc *RealClient) SignWithCredentialRef(
 		return gossh.Marshal(sig), signed, nil
 
 	case CredentialAgent:
-		if passphrase.Kind() != "" {
+		if passphrase.Kind() != "" || len(ephemeral) > 0 {
 			// An agent key is not parsed here and has no passphrase to unlock:
 			// an agent that holds an encrypted key has already asked the person
 			// for it, on their own desktop, when the key was added.

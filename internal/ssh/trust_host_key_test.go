@@ -361,6 +361,13 @@ func TestTrustHostKey_ExistingFileKeepsModeAndAppends(t *testing.T) {
 	if err := os.WriteFile(khPath, []byte(strings.Join(existing, "\n")+"\n"), 0o644); err != nil { //nolint:gosec // the point of the test is that a mode we did not choose survives
 		t.Fatalf("write known_hosts: %v", err)
 	}
+	// The mode is SET rather than hoped for: WriteFile applies the process
+	// umask, and a machine whose umask is 0077 made this fixture's 0644 into
+	// 0600 — so the test asserted the mode it thought it had asked for rather
+	// than the one this test is about (the mode the append PRESERVES).
+	if err := os.Chmod(khPath, 0o644); err != nil { //nolint:gosec // the fixture's mode is the subject of this test
+		t.Fatalf("set known_hosts mode: %v", err)
+	}
 	client := newTrustClient(t)
 
 	key := srv.hostSigner.PublicKey()

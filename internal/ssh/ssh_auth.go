@@ -114,6 +114,19 @@ func (rc *RealClient) loadKey(ctx context.Context, path string, cfg *ConnectConf
 			return nil, fmt.Errorf("parse key %s: %w", path, err)
 		}
 
+		// The answer a person gave for this attempt wins over a stored one:
+		// it was asked about THIS key and THIS dial (ADR-zb1e12cx).
+		if cfg != nil && len(cfg.EphemeralPassphrase) > 0 {
+			withPw, parseErr := gossh.ParsePrivateKeyWithPassphrase(data, cfg.EphemeralPassphrase)
+			if parseErr != nil {
+				// A wrong passphrase is the same state for a person as an
+				// absent one — the key cannot be opened — and the caller
+				// must report one typed refusal, not a parse failure.
+				return nil, &ErrEncryptedKey{Path: path}
+			}
+			return withPw, nil
+		}
+
 		// Attempt stored passphrase if the caller threaded a config.
 		if cfg == nil || cfg.Secrets == nil || cfg.PassphraseSecretID == "" {
 			return nil, &ErrEncryptedKey{Path: path}

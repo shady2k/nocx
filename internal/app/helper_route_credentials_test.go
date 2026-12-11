@@ -621,13 +621,13 @@ func startAgentHolding(t *testing.T, privates ...ed25519.PrivateKey) []gossh.Pub
 	return startSSHAgentWithConfirmation(t, keys...)
 }
 
-// A key constrained by ssh-agent itself can be listed and offered, but the
-// agent declines the real sign request after askpass denies confirmation.
-func startSSHAgentWithConfirmation(t *testing.T, keys ...agent.AddedKey) []gossh.PublicKey {
+// startSSHAgent opens a real isolated OpenSSH agent. A constrained key's
+// confirmation always receives a negative answer.
+func startSSHAgent(t *testing.T, askpass string) agent.ExtendedAgent {
 	t.Helper()
 	sock := filepath.Join(storagetest.SocketDir(t), "confirm.sock")
 	cmd := exec.CommandContext(t.Context(), "ssh-agent", "-D", "-a", sock) // #nosec G204 -- fixture socket
-	cmd.Env = append(os.Environ(), "DISPLAY=nocx-test", "SSH_ASKPASS_REQUIRE=force", "SSH_ASKPASS=/bin/false")
+	cmd.Env = append(os.Environ(), "DISPLAY=nocx-test", "SSH_ASKPASS_REQUIRE=force", "SSH_ASKPASS="+askpass)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start ssh-agent: %v", err)
 	}
@@ -642,7 +642,13 @@ func startSSHAgentWithConfirmation(t *testing.T, keys ...agent.AddedKey) []gossh
 		return err == nil
 	})
 	t.Cleanup(func() { _ = conn.Close() })
-	client := agent.NewClient(conn)
+	t.Setenv("SSH_AUTH_SOCK", sock)
+	return agent.NewClient(conn)
+}
+
+func startSSHAgentWithConfirmation(t *testing.T, keys ...agent.AddedKey) []gossh.PublicKey {
+	t.Helper()
+	client := startSSHAgent(t, "/bin/false")
 	pubs := make([]gossh.PublicKey, 0, len(keys))
 	for _, key := range keys {
 		if err := client.Add(key); err != nil {
@@ -660,7 +666,6 @@ func startSSHAgentWithConfirmation(t *testing.T, keys ...agent.AddedKey) []gossh
 		}
 		pubs = append(pubs, pub)
 	}
-	t.Setenv("SSH_AUTH_SOCK", sock)
 	return pubs
 }
 

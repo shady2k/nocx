@@ -55,6 +55,7 @@ import (
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/shellintegration"
 	"github.com/shady2k/nocx/internal/ssh"
+	gossh "golang.org/x/crypto/ssh"
 )
 
 // paneJourney is one real helper hosting panes for one fixture host: the
@@ -86,11 +87,18 @@ func startPaneJourney(t *testing.T, srv *pwSSHServer) *paneJourney {
 // (nocx-1ebrs.17).
 func startPaneJourneyWithSecrets(t *testing.T, srv *pwSSHServer, secrets credential.Resolver, events ...func(string, proto.ConnectionStateEvent)) *paneJourney {
 	t.Helper()
+	journey := startPaneJourneyForHost(t, srv.addr, srv.hostSigner.PublicKey(), secrets, events...)
+	journey.srv = srv
+	return journey
+}
+
+func startPaneJourneyForHost(t *testing.T, addr string, hostKey gossh.PublicKey, secrets credential.Resolver, events ...func(string, proto.ConnectionStateEvent)) *paneJourney {
+	t.Helper()
 	logger := discardLogger(t)
 	sshLog := log.NewSlogAdapter(logger)
 
 	_, khPath := homeForKnownHosts(t)
-	writeKnownHostsFor(t, khPath, srv)
+	recordHostKey(t, khPath, addr, hostKey)
 	rc, err := ssh.NewReal(sshLog)
 	if err != nil {
 		t.Fatalf("ssh.NewReal: %v", err)
@@ -179,7 +187,6 @@ func startPaneJourneyWithSecrets(t *testing.T, srv *pwSSHServer, secrets credent
 	impl := shellintegration.New(log.NewSlogAdapter(logger))
 
 	return &paneJourney{
-		srv: srv,
 		carrier: &remoteInstallerAdapter{
 			inner: impl,
 			bundle: &helperBundlePublisher{

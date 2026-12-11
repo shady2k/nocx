@@ -122,6 +122,7 @@ type liveSshdConfig struct {
 	extraConfig              string
 	record                   bool
 	additionalAuthorizedKeys []gossh.PublicKey
+	allowPassword            bool
 	// clientKeyFile makes the fixture's own dial use an inline key FILE rather
 	// than an in-memory signer. The two authenticate with the SAME key and
 	// differ only in how the credential is named — which is what a profile
@@ -388,6 +389,10 @@ func startLiveSshd(t *testing.T, allowForward bool, opts ...liveSshdOption) *liv
 	if !allowForward {
 		forward = "no"
 	}
+	password := "no"
+	if fxCfg.allowPassword {
+		password = "yes"
+	}
 	// The install lease resolves "." over SFTP. SetEnv sets HOME for exec
 	// sessions, so set the SFTP working directory explicitly as well.
 	cfg := fmt.Sprintf(`Port %d
@@ -397,7 +402,7 @@ PidFile %s
 AuthorizedKeysFile %s
 StrictModes no
 UsePAM no
-PasswordAuthentication no
+PasswordAuthentication %s
 KbdInteractiveAuthentication no
 ChallengeResponseAuthentication no
 PubkeyAuthentication yes
@@ -407,7 +412,7 @@ Subsystem sftp internal-sftp -d %s
 SetEnv %s
 LogLevel VERBOSE
 %s
-`, port, hostKeyPath, filepath.Join(dir, "sshd.pid"), authKeys, forward, home,
+`, port, hostKeyPath, filepath.Join(dir, "sshd.pid"), authKeys, password, forward, home,
 		strings.Join(sessionEnv, " "), fxCfg.extraConfig)
 	cfgPath := filepath.Join(dir, "sshd_config")
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {

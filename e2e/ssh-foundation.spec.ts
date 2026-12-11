@@ -2145,3 +2145,168 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
     rmSync(hostRoot, { recursive: true, force: true })
   }
 })
+
+/**
+ * C15: OPEN WITH PLAIN SSH IS THE ESCAPE HATCH, AND A VAULT SECRET DOES NOT TAKE
+ * IT AWAY.
+ *
+ * ## What the owner met
+ *
+ * A saved profile whose credential is a password in the Vault failed its
+ * sign-in, and the one action that exists for exactly that moment — the head's
+ * `Open with plain ssh` — answered `system SSH cannot use the connection's vault
+ * credential` instead of starting `ssh`. The escape hatch refused on the
+ * credential it exists to work around, so a person whose Vault password was
+ * wrong had nothing left to press (ALX-3630).
+ *
+ * ## What this proves
+ *
+ * The profile's Vault password is the wrong one for the host, and the host
+ * refuses it — the pane really is `failed · auth-rejected`, read from the
+ * backend's own `pane.connection` frame. The machine's `~/.ssh/config` names a
+ * key the host accepts, so the system's ssh CAN get in while ours cannot. The
+ * press then reaches a working shell, and the fixture's own count says who
+ * signed in: one authenticated connection, the system ssh's.
+ *
+ * ## Why the backend is its own
+ *
+ * The vault that holds the refused password is this spec's stand; the shared
+ * one would carry its sealed state and its profile into every other spec.
+ */
+const C15_PASSPHRASE = 'e2e-c15-vault-passphrase'
+const C15_PROFILE = 'C15 vault password refused'
+/** Deliberately not the host's: the sign-in this spec starts must fail. */
+const C15_REFUSED_PASSWORD = 'c15-not-the-password'
+
+standalone(
+  'a refused Vault password does not take Open with plain ssh away (C15)',
+  async ({ browser }) => {
+    standalone.setTimeout(300_000)
+    const hostRoot = mkdtempSync(path.join(tmpdir(), 'nocx-c15-host-'))
+    const remoteHome = path.join(hostRoot, 'home')
+    mkdirSync(remoteHome, { recursive: true, mode: 0o700 })
+    const backend = new VaultBackend(readStand().server, {
+      root: mkdtempSync(path.join(tmpdir(), 'nocx-c15-')),
+    })
+    let fixture: SshdFixture | null = null
+    let context: BrowserContext | null = null
+    try {
+      // KEY AUTH ONLY: the fixture refuses every key on `-password` and refuses
+      // every password without it, so each carrier has exactly one way in.
+      fixture = await startSshd({ home: remoteHome, cwd: remoteHome })
+      const endpoint = await backend.start()
+      const sshDir = path.join(backend.isolatedHome, '.ssh')
+      mkdirSync(sshDir, { recursive: true, mode: 0o700 })
+      const hosts = path.join(sshDir, 'known_hosts')
+      const configPath = path.join(sshDir, 'config')
+      const alias = 'nocx-c15-vault-host'
+      writeFileSync(hosts, `${fixture.knownHosts}\n`, { mode: 0o600 })
+      // THE MACHINE'S OWN CONFIGURATION is the whole escape route: no identity on
+      // the profile, so the system's ssh signs with the key named here — and the
+      // agent is switched off, which is the directive that keeps coming back.
+      writeFileSync(
+        configPath,
+        [
+          `Host ${alias}`,
+          `  HostName ${fixture.host}`,
+          `  Port ${fixture.port}`,
+          '  User e2e',
+          `  IdentityFile "${fixture.userKey}"`,
+          '  IdentitiesOnly yes',
+          'Host *',
+          '  IdentityAgent none',
+          `  UserKnownHostsFile "${hosts}"`,
+          '  GlobalKnownHostsFile none',
+          '  StrictHostKeyChecking yes',
+          '  BatchMode yes',
+        ].join('\n') + '\n',
+        { mode: 0o600 },
+      )
+
+      await ask(endpoint, 'vault.setup', { passphrase: C15_PASSPHRASE })
+      const minted = await ask<{ row: string }>(endpoint, 'secrets.savePassword', {
+        password: C15_REFUSED_PASSWORD,
+        name: `e2e@${fixture.host}:${fixture.port}`,
+      })
+      await ask(endpoint, 'profiles.create', {
+        type: 'ssh',
+        name: C15_PROFILE,
+        options: {
+          host: alias,
+          port: fixture.port,
+          user: 'e2e',
+          auth: 'password',
+          passwordSecret: minted.row,
+        },
+      })
+
+      const client = await createBackendPage(browser, endpoint)
+      context = client.context
+      const page = client.page
+      const observations: string[] = []
+      page.on('websocket', (ws) => {
+        if (!ws.url().includes('/session')) return
+        ws.on('framereceived', ({ payload }) => {
+          if (typeof payload === 'string' && payload.includes('"method":"pane.connection"')) {
+            observations.push(payload)
+          }
+        })
+      })
+      await page.goto('/')
+      await appReadyForInput(page)
+      await startConnection(page, C15_PROFILE)
+
+      const head = page.locator(HEAD)
+      const openPlain = head.getByRole('button', { name: 'Open with plain ssh' })
+      // THE FAILURE IS THE PRECONDITION, read from the backend's own word: a
+      // refused sign-in, not a timeout, a lost channel or a changed host key.
+      await expect(head).toHaveAttribute('data-state', 'failed', { timeout: 60_000 })
+      await expect
+        .poll(() => observations.some((f) => f.includes('"cause":"auth-rejected"')), {
+          message: 'the pane never reported an auth-rejected connection',
+        })
+        .toBe(true)
+      await expect(openPlain).toBeEnabled()
+      // AND NOBODY SIGNED IN YET: the Vault password was the only credential our
+      // dial offered, and the host refused it. The action below is therefore the
+      // ONLY way this host is reachable from here.
+      expect(
+        authenticatedConnectionsForUser(fixture, 'e2e'),
+        'the refused Vault password must not have signed in',
+      ).toBe(0)
+
+      await openPlain.click()
+      await expect
+        .poll(
+          () =>
+            observations.some(
+              (f) => f.includes('"state":"plain"') && f.includes('"reason":"user-requested"'),
+            ),
+          { message: 'the press never reached the plain carrier' },
+        )
+        .toBe(true)
+      await expect(head).toHaveAttribute('data-state', 'plain', { timeout: 60_000 })
+      // A WORKING SHELL, not merely a launched process: the marker is echoed by a
+      // command the far shell ran.
+      await page.locator(`${PANE} .terminal-live-container`).click()
+      await page.keyboard.type('echo "NOCX""C15-PLAIN-ROUND-TRIP"')
+      await page.keyboard.press('Enter')
+      await expect(page.locator(PANE)).toContainText('NOCXC15-PLAIN-ROUND-TRIP', {
+        timeout: 60_000,
+      })
+      // WHO SIGNED IN: the system's ssh, with the configuration's key. How many
+      // connections it opened is OpenSSH's business — the pane's own probes ride
+      // the same config — so the claim is the sign-in itself, which the refused
+      // Vault credential had made impossible.
+      expect(
+        authenticatedConnectionsForUser(fixture, 'e2e'),
+        'the plain open reached a shell without the host ever accepting a sign-in',
+      ).toBeGreaterThan(0)
+    } finally {
+      await context?.close().catch(() => {})
+      backend.stop()
+      if (fixture !== null) fixture.proc.kill('SIGKILL')
+      rmSync(hostRoot, { recursive: true, force: true })
+    }
+  },
+)

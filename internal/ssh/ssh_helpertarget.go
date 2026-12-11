@@ -398,6 +398,22 @@ func (d DialCredential) OwnsIdentity() bool {
 	return true
 }
 
+// UsesVaultSecret reports whether the arm this dial takes signs with material
+// that only this process can read: a key held in the Vault, or a password held
+// there. It is the question the system's ssh refuses on — that carrier can be
+// handed a key FILE and can ask the person, but nothing a Vault holds.
+//
+// A secret the profile kept from an earlier method is not this credential: the
+// ladder never reaches it, so it neither decides the carrier nor can it be
+// refused on. The arm decides, exactly as it does for OwnsIdentity.
+func (d DialCredential) UsesVaultSecret() bool {
+	switch credentialArmFor(d.Mode, d.KeySecretID, d.KeyFile, d.PasswordSecretID) {
+	case credentialArmStoredKey, credentialArmPassword:
+		return true
+	}
+	return false
+}
+
 // resolveCredential fills in WHAT this endpoint authenticates with.
 //
 // # The order, and why it is the profile's before the ladder's

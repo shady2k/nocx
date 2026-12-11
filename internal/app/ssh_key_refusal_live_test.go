@@ -7,13 +7,11 @@ import (
 	"crypto/rsa"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/ssh"
-	"github.com/shady2k/nocx/internal/storage/storagetest"
 	"github.com/shady2k/nocx/internal/waittest"
 	gossh "golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -134,47 +132,4 @@ func TestLiveSSHAliasOffersEncryptedIdentityOnlyWhenSSHDWantsIt(t *testing.T) {
 			}
 		})
 	}
-}
-
-// A key constrained by ssh-agent itself can be listed and offered, but the
-// agent declines the real sign request after askpass denies confirmation.
-func startSSHAgentWithConfirmation(t *testing.T, keys ...agent.AddedKey) []gossh.PublicKey {
-	t.Helper()
-	sock := filepath.Join(storagetest.SocketDir(t), "confirm.sock")
-	cmd := exec.CommandContext(t.Context(), "ssh-agent", "-D", "-a", sock) // #nosec G204 -- fixture socket
-	cmd.Env = append(os.Environ(), "DISPLAY=nocx-test", "SSH_ASKPASS_REQUIRE=force", "SSH_ASKPASS=/bin/false")
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start ssh-agent: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	})
-	var conn net.Conn
-	waittest.WaitFor(t, "ssh-agent listening", func() bool {
-		var err error
-		conn, err = net.Dial("unix", sock)
-		return err == nil
-	})
-	t.Cleanup(func() { _ = conn.Close() })
-	client := agent.NewClient(conn)
-	pubs := make([]gossh.PublicKey, 0, len(keys))
-	for _, key := range keys {
-		if err := client.Add(key); err != nil {
-			t.Fatalf("add fixture identity to ssh-agent: %v", err)
-		}
-	}
-	listed, err := client.List()
-	if err != nil || len(listed) != len(keys) {
-		t.Fatalf("list ssh-agent keys: got %d, want %d: %v", len(listed), len(keys), err)
-	}
-	for _, key := range listed {
-		pub, err := gossh.ParsePublicKey(key.Blob)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pubs = append(pubs, pub)
-	}
-	t.Setenv("SSH_AUTH_SOCK", sock)
-	return pubs
 }

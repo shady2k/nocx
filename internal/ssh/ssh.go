@@ -580,6 +580,12 @@ type ConnectConfig struct {
 	// PassphraseSecretID is the opaque reference to the stored key
 	// passphrase in the SecretStore.
 	PassphraseSecretID credential.SecretID
+	// EphemeralPassphrase is a passphrase the person typed for ONE attempt
+	// (ADR-zb1e12cx), held in memory only for the parse it unlocks. It takes
+	// precedence over PassphraseSecretID because it is the answer to the
+	// question about THIS use of the key, and it is never stored, logged or
+	// written anywhere. The caller zeroes it after the sign.
+	EphemeralPassphrase []byte
 	// KeySecretID is the opaque reference to the stored private key
 	// material in the SecretStore, resolved from the credential version's
 	// KeyMaterialSecretID. Mutually exclusive with KeyFile: when set, the

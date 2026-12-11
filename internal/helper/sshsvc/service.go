@@ -471,11 +471,14 @@ func (s *Service) probe(ctx context.Context, p proto.ProbeParams) (proto.ProbeRe
 		return proto.ProbeResult{}, err
 	}
 	ep := endpointOf(p.Destination)
-	route, err := s.routeOf(ctx, conn, p.Destination, p.AcceptOnTrust)
+	// A probe answers a question the product asked itself: it never stops to
+	// ask a person, so its signatures carry no passphrase request
+	// (ADR-zb1e12cx).
+	route, err := s.routeOf(ctx, conn, p.Destination, p.AcceptOnTrust, false)
 	if err != nil {
 		return proto.ProbeResult{}, err
 	}
-	gcfg, err := s.clientConfig(ctx, conn, ep, p.AcceptOnTrust)
+	gcfg, err := s.clientConfig(ctx, conn, ep, p.AcceptOnTrust, false)
 	if err != nil {
 		return proto.ProbeResult{}, err
 	}
@@ -745,14 +748,14 @@ func hopEndpointOf(h proto.SSHHop) dialEndpoint {
 // this machine and each next hop through the one before it. Nothing is
 // re-ordered or re-derived here — a helper that sorted or de-duplicated a route
 // would be deciding which machines a connection passes through.
-func (s *Service) routeOf(ctx context.Context, conn *host.Host, d proto.SSHDestination, acceptOnTrust bool) ([]ssh.PooledHop, error) {
+func (s *Service) routeOf(ctx context.Context, conn *host.Host, d proto.SSHDestination, acceptOnTrust, askPerson bool) ([]ssh.PooledHop, error) {
 	if len(d.Jumps) == 0 {
 		return nil, nil
 	}
 	route := make([]ssh.PooledHop, 0, len(d.Jumps))
 	for i, hop := range d.Jumps {
 		ep := hopEndpointOf(hop)
-		cfg, err := s.clientConfig(ctx, conn, ep, acceptOnTrust)
+		cfg, err := s.clientConfig(ctx, conn, ep, acceptOnTrust, askPerson)
 		if err != nil {
 			return nil, fmt.Errorf("route hop %d: %w", i, err)
 		}
@@ -788,13 +791,13 @@ func (s *Service) routeOf(ctx context.Context, conn *host.Host, d proto.SSHDesti
 // credential and is asked through the coordinator's connection-password
 // requester instead (OpPasswordPrompt, round 3) — one relay per subject, not
 // two relays for one.
-func (s *Service) clientConfig(ctx context.Context, conn *host.Host, ep dialEndpoint, acceptOnTrust bool) (*gossh.ClientConfig, error) {
+func (s *Service) clientConfig(ctx context.Context, conn *host.Host, ep dialEndpoint, acceptOnTrust, askPerson bool) (*gossh.ClientConfig, error) {
 	cfg := &gossh.ClientConfig{
 		User:            ep.User,
 		HostKeyCallback: s.hostKeyCallback(ctx, conn, acceptOnTrust, ep.storageAddr()),
 		Timeout:         ProbeTimeout,
 	}
-	if err := s.configureAuth(ctx, conn, ep, cfg); err != nil {
+	if err := s.configureAuth(ctx, conn, ep, cfg, askPerson); err != nil {
 		return nil, err
 	}
 	return cfg, nil
@@ -802,7 +805,7 @@ func (s *Service) clientConfig(ctx context.Context, conn *host.Host, ep dialEndp
 
 // configureAuth builds the authentication policy for one handshake.
 // Credentials are resolved lazily at the server's challenge.
-func (s *Service) configureAuth(ctx context.Context, conn *host.Host, ep dialEndpoint, cfg *gossh.ClientConfig) error {
+func (s *Service) configureAuth(ctx context.Context, conn *host.Host, ep dialEndpoint, cfg *gossh.ClientConfig, askPerson bool) error {
 	switch ep.Identity.Auth {
 	case proto.SSHAuthPassword:
 		cfg.Auth = []gossh.AuthMethod{gossh.PasswordCallback(func() (string, error) {
@@ -849,6 +852,18 @@ func (s *Service) configureAuth(ctx context.Context, conn *host.Host, ep dialEnd
 				"fingerprint", gossh.FingerprintSHA256(pub), "keyType", pub.Type())
 			signers = append(signers, &reverseSigner{
 				ctx: ctx, conn: conn, cred: offer.Credential, pub: pub, log: s.log,
+				// The attempt the signature belongs to, echoed from the
+				// destination the coordinator handed this dial, and whether
+				// this dial may stop to ask a person (ADR-zb1e12cx). The
+				// coordinator decides whether it actually asks.
+				attempt: proto.SignAttempt{
+					Connection:  ep.ConnectionName,
+					ProfileID:   ep.ProfileID,
+					Host:        ep.Host,
+					Port:        ep.Port,
+					User:        ep.User,
+					Interactive: askPerson,
+				},
 			})
 		}
 		if ep.Identity.PromptAfterKeys {
@@ -1008,6 +1023,12 @@ type reverseSigner struct {
 
 	// Set only when a server accepted this public key and signing needs a passphrase.
 	needsPassphrase *proto.Refusal
+
+	// attempt is the dial this signature belongs to, as the coordinator named
+	// it on the destination, and whether this dial may ask a person
+	// (ADR-zb1e12cx). The coordinator binds it to the attempt it has in
+	// flight; this side only states it.
+	attempt proto.SignAttempt
 }
 
 // AND IT IS AN AlgorithmSigner, which is the whole of nocx-1ebrs.17's fix.
@@ -1077,11 +1098,16 @@ func (s *reverseSigner) sign(data []byte, algorithm string) (*gossh.Signature, e
 			"algorithm", algorithm)
 	}
 	var out proto.SignResult
-	err := s.conn.Ask(s.ctx, proto.ServiceSSH, proto.OpSign, proto.SignParams{
+	params := proto.SignParams{
 		Credential: s.cred,
 		Challenge:  data,
 		Algorithm:  algorithm,
-	}, &out)
+	}
+	if s.attempt.Host != "" {
+		attempt := s.attempt
+		params.Attempt = &attempt
+	}
+	err := s.conn.Ask(s.ctx, proto.ServiceSSH, proto.OpSign, params, &out)
 	if err != nil {
 		var refusal *proto.Refusal
 		message := "ssh: offered identity could not sign"

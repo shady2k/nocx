@@ -1183,6 +1183,11 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'keymat.passphrase.encryptedNote':
     'This key is encrypted. The passphrase you save here opens it — not the vault, not a connection password.',
   'keymat.passphrase.ariaHead': 'Passphrase for',
+  'keymat.passphrase.enterError': 'Enter the key passphrase',
+  'keymat.passphrase.sendFailed': 'Could not send the passphrase',
+  'keymat.passphrase.ephemeralNote': 'It is used for this connection only and is not stored.',
+  'keymat.passphrase.use': 'Connect',
+  'keymat.passphrase.cancel': 'Cancel',
   'keymat.fingerprint': 'Fingerprint:',
 
   'pw.copied': 'Password copied',

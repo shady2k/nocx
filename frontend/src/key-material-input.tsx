@@ -28,6 +28,7 @@ import { SegmentedControl } from './ui/segmented-control'
 import { TextField } from './ui/text-field'
 import { Field } from './ui/field'
 import { Select } from './ui/select'
+import type { ConnectionsPasswordRequest } from './generated/connections.passwordRequest'
 import { Button } from './ui/button'
 import { FileInput } from './ui/file-input'
 import { Prompt } from './ui/prompt'
@@ -297,17 +298,29 @@ export interface KeyPassphrasePromptProps {
   /** The key this passphrase belongs to — the prompt names it, so a vault
    *  passphrase can never be typed into it by mistake (nocx-s8jn). */
   keyName: string
-  /** Row handle of the key secret whose passphrase is wanted (ADR-0017). */
-  keyRow: string
+  /** Row handle of the key secret whose passphrase is wanted (ADR-0017).
+   *  Required in the vault mode below, absent in the ephemeral one. */
+  keyRow?: string
   /** The display name the minted passphrase secret owns (ADR-0016) — the
    *  key's own name ("Key for root@host") is not it: the prompt stores a
    *  passphrase, and says so ("Passphrase for root@host"). */
-  passphraseName: string
+  passphraseName?: string
   client: ProfileClient
   /** 'saved' when a VERIFIED passphrase was stored — the minted passphrase
    *  row rides along so the caller can bind it; 'skipped' when declined
    *  (the key stays stored, and the connection asks at connect time). */
-  onResult: (outcome: 'saved' | 'skipped', row?: string) => void
+  onResult?: (outcome: 'saved' | 'skipped', row?: string) => void
+  /**
+   * The EPHEMERAL mode (ADR-zb1e12cx): the ask a config-discovered encrypted
+   * key raised while a connection is opening. The answer travels over
+   * connections.passwordResolved and is used for that attempt only — it is
+   * never stored, so `Remember` does not exist here and the vault branch
+   * below is untouched. One component, two modes; a second dialog for the
+   * same question is the duplicate surface AD-8 refuses.
+   */
+  ephemeral?: ConnectionsPasswordRequest
+  /** Fired when the ephemeral ask is answered (submitted or cancelled). */
+  onDone?: () => void
 }
 
 /**
@@ -322,7 +335,38 @@ export function KeyPassphrasePrompt(props: KeyPassphrasePromptProps) {
   const [error, setError] = createSignal('')
   const [saving, setSaving] = createSignal(false)
 
+  /** answerEphemeral sends the typed passphrase back for the ONE attempt
+   *  that asked (ADR-zb1e12cx). Nothing about it is stored. */
+  const answerEphemeral = async (ask: ConnectionsPasswordRequest) => {
+    if (!passphrase()) {
+      setError(t('keymat.passphrase.enterError', 'Enter the key passphrase'))
+      return
+    }
+    setError('')
+    setSaving(true)
+    try {
+      await props.client.passwordResolved({
+        requestId: ask.requestId,
+        outcome: 'submitted',
+        password: passphrase(),
+        kind: 'passphrase',
+        key: ask.key ?? '',
+      })
+      props.onDone?.()
+    } catch (e) {
+      setSaving(false)
+      setError(
+        (e as Error).message || t('keymat.passphrase.sendFailed', 'Could not send the passphrase'),
+      )
+    }
+  }
+
   const save = async () => {
+    const ask = props.ephemeral
+    if (ask) {
+      await answerEphemeral(ask)
+      return
+    }
     if (!passphrase()) {
       setError('Enter the key passphrase')
       return
@@ -334,7 +378,7 @@ export function KeyPassphrasePrompt(props: KeyPassphrasePromptProps) {
       // passphrase, and it says so. The stored name is the caller's
       // passphraseName — never the key's own name ("Key for root@host").
       const result = await props.client.saveKeyPassphrase(
-        props.keyRow,
+        props.keyRow ?? '',
         passphrase(),
         props.passphraseName,
       )
@@ -342,7 +386,7 @@ export function KeyPassphrasePrompt(props: KeyPassphrasePromptProps) {
         level: 'success',
         message: t('keymat.passphrase.saved', 'Key passphrase stored.'),
       })
-      props.onResult('saved', result.row)
+      props.onResult?.('saved', result.row)
     } catch (e) {
       setSaving(false)
       if (
@@ -369,6 +413,21 @@ export function KeyPassphrasePrompt(props: KeyPassphrasePromptProps) {
   /** Declining is allowed: the key stays stored, and the interface says the
    *  connection will ask for the passphrase when it connects. */
   const decline = () => {
+    const ask = props.ephemeral
+    if (ask) {
+      // A dismissal is the person's answer: the attempt ends, and nothing is
+      // asked again (ADR-zb1e12cx).
+      props.client
+        .passwordResolved({
+          requestId: ask.requestId,
+          outcome: 'cancelled',
+          kind: 'passphrase',
+          key: ask.key ?? '',
+        })
+        .catch(() => {})
+      props.onDone?.()
+      return
+    }
     showToast({
       level: 'info',
       message: t(
@@ -376,7 +435,7 @@ export function KeyPassphrasePrompt(props: KeyPassphrasePromptProps) {
         'No passphrase stored — the connection will ask for it when it connects.',
       ),
     })
-    props.onResult('skipped')
+    props.onResult?.('skipped')
   }
 
   return (
@@ -393,20 +452,39 @@ export function KeyPassphrasePrompt(props: KeyPassphrasePromptProps) {
       actions={
         <>
           <Button variant="primary" disabled={saving()} onClick={() => void save()}>
-            {saving() ? 'Saving…' : 'Save passphrase'}
+            {saving()
+              ? 'Saving…'
+              : props.ephemeral
+                ? t('keymat.passphrase.use', 'Connect')
+                : 'Save passphrase'}
           </Button>
           <Button variant="default" disabled={saving()} onClick={decline}>
-            {t('keymat.passphrase.notNow', 'Not now')}
+            {props.ephemeral
+              ? t('keymat.passphrase.cancel', 'Cancel')
+              : t('keymat.passphrase.notNow', 'Not now')}
           </Button>
         </>
       }
     >
       <Stack>
         <p class="ui-vault-desc-text">
-          {t(
-            'keymat.passphrase.encryptedNote',
-            'This key is encrypted. The passphrase you save here opens it — not the vault, not a connection password.',
-          )}
+          <Show
+            when={props.ephemeral}
+            fallback={t(
+              'keymat.passphrase.encryptedNote',
+              'This key is encrypted. The passphrase you save here opens it — not the vault, not a connection password.',
+            )}
+          >
+            {(ask) => (
+              <>
+                {ask().reason}{' '}
+                {t(
+                  'keymat.passphrase.ephemeralNote',
+                  'It is used for this connection only and is not stored.',
+                )}
+              </>
+            )}
+          </Show>
         </p>
         <TextField
           id="key-passphrase"

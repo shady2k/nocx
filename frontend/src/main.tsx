@@ -32,6 +32,7 @@ import type { SecretPickerSource } from './ui/secret-picker'
 import { DialogClient } from './dialog-client'
 import { createVaultState, createVaultSecretSource, SetupDialog, UnlockDialog } from './vault'
 import { ConnectionPasswordPrompt } from './connection-password-prompt'
+import { KeyPassphrasePrompt } from './key-material-input'
 import type { ConnectionsPasswordRequest } from './generated/connections.passwordRequest'
 import { AgentApprovalPrompt } from './agent-approval-prompt'
 import type { AgentApprove } from './generated/agent.approve'
@@ -2419,16 +2420,35 @@ function main(): void {
             reason={vaultController.unlockReason()}
           />
         </Show>
+        {/* ONE surface, two kinds (ADR-zb1e12cx): a connection password is
+            the ordinary ask, and the passphrase of a config-named encrypted
+            key is the same ask answered through the SAME key-passphrase
+            component the vault path uses — never a second dialog. */}
         <Show when={pendingConnectionPassword()}>
           {(ask) => (
-            <ConnectionPasswordPrompt
-              open
-              ask={ask()}
-              client={profileClient}
-              onDone={() => {
-                setPendingConnectionPassword(null)
-              }}
-            />
+            <Show
+              when={ask().kind === 'passphrase'}
+              fallback={
+                <ConnectionPasswordPrompt
+                  open
+                  ask={ask()}
+                  client={profileClient}
+                  onDone={() => {
+                    setPendingConnectionPassword(null)
+                  }}
+                />
+              }
+            >
+              <KeyPassphrasePrompt
+                open
+                keyName={ask().key || `${ask().user}@${ask().host}`}
+                client={profileClient}
+                ephemeral={ask()}
+                onDone={() => {
+                  setPendingConnectionPassword(null)
+                }}
+              />
+            </Show>
           )}
         </Show>
         <Show when={activeAgentHostApproval()} keyed>

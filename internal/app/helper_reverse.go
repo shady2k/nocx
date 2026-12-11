@@ -103,6 +103,11 @@ type profilePasswordAsker interface {
 type helperPrompt struct {
 	mu    sync.RWMutex
 	asker ssh.ConnectionPasswordRequester
+	// attempts records the dials this coordinator has in flight, so a
+	// passphrase question is asked only for one of them (ADR-zb1e12cx). Nil
+	// means "never ask", which is the wiring of a test double that exercises
+	// no ask.
+	attempts *attemptRegistry
 	// profiles is the per-profile asker factory (*connection.Resolver), set
 	// once more, later still, for the composition root's own reason
 	// set's comment gives: the resolver is built after the transport is
@@ -299,7 +304,48 @@ func (h *helperReverse) sign(ctx context.Context, raw json.RawMessage) (any, err
 		return nil, err
 	}
 
-	signature, signed, err := h.client.SignWithCredentialRef(ctx, h.secrets, ref, passphrase, p.Challenge, p.Algorithm)
+	signature, signed, err := h.client.SignWithCredentialRef(ctx, h.secrets, ref, passphrase, nil, p.Challenge, p.Algorithm)
+	var lockedKey *ssh.ErrEncryptedKey
+	if errors.As(err, &lockedKey) && passphrase.Kind() == "" && ref.Kind() == ssh.CredentialFile &&
+		h.askingAllowed(p.Credential.Ref, p.Attempt) {
+		// The key is one the CONFIGURATION named and it is locked, and this
+		// attempt is one a person started: ask, once, exactly as `ssh` does
+		// (ADR-zb1e12cx). The answer is memory for this call only — it is
+		// zeroed before the handler returns and never logged, stored or sent
+		// anywhere.
+		answer, askErr := h.prompts.RequestConnectionPassword(ctx, ssh.PasswordRequest{
+			Kind:           ssh.AskPassphrase,
+			Connection:     p.Attempt.Connection,
+			User:           p.Attempt.User,
+			Host:           p.Attempt.Host,
+			Port:           p.Attempt.Port,
+			Key:            ref.ID(),
+			KeyFingerprint: keyFingerprintOf(p.Credential.Ref, p.Attempt),
+			Reason:         fmt.Sprintf("the key %s is encrypted and no passphrase is stored", ref.ID()),
+		})
+		if askErr != nil {
+			return nil, h.promptRefusal(ctx, askErr)
+		}
+		if answer.Password == "" {
+			// An empty answer is not a passphrase: a person who sent nothing
+			// gets the same typed answer as a key nobody can open, never a
+			// second question.
+			return nil, &proto.Refusal{Code: proto.ErrCodeNeedsInteractive, Message: lockedKey.Error()}
+		}
+		ephemeral := []byte(answer.Password)
+		defer zeroBytes(ephemeral)
+		signature, signed, err = h.client.SignWithCredentialRef(
+			ctx, h.secrets, ref, passphrase, ephemeral, p.Challenge, p.Algorithm)
+		if err != nil {
+			// A wrong passphrase is ONE typed refusal for this key: the
+			// person retries by opening the connection again, never by this
+			// handler asking a second time.
+			var stillLocked *ssh.ErrEncryptedKey
+			if errors.As(err, &stillLocked) {
+				return nil, &proto.Refusal{Code: proto.ErrCodeNeedsInteractive, Message: stillLocked.Error()}
+			}
+		}
+	}
 	if err != nil {
 		if errors.Is(err, ssh.ErrSignatureAlgorithm) {
 			// The key is fine and the REQUEST is wrong: an algorithm this key
@@ -331,6 +377,39 @@ func (h *helperReverse) sign(ctx context.Context, raw json.RawMessage) (any, err
 			"the credential's key signs as %s and the request asked to sign as %s", signed, p.Algorithm))
 	}
 	return proto.SignResult{Signature: signature}, nil
+}
+
+// askingAllowed answers whether this sign may raise a question about one
+// credential: the coordinator must have a surface to ask on, and the helper's
+// request must match a dial this coordinator has in flight that itself allowed
+// asking (helper_attempts.go). The helper's `interactive` flag alone is never
+// enough — ADR-zb1e12cx.
+func (h *helperReverse) askingAllowed(ref string, at *proto.SignAttempt) bool {
+	return h.prompts != nil && h.prompts.attempts.allowsAsk(ref, at)
+}
+
+// keyFingerprintOf names the public half of the key file a question is about.
+// Empty when the file has no `.pub` beside it, which is the same limitation
+// that keeps such a key from being offered at all.
+func keyFingerprintOf(ref string, at *proto.SignAttempt) string {
+	if at == nil {
+		return ""
+	}
+	parsed, err := ssh.ParseCredentialRef(ref)
+	if err != nil || parsed.Kind() != ssh.CredentialFile {
+		return ""
+	}
+	return ssh.PublicFingerprintOfKeyFile(parsed.ID())
+}
+
+// zeroBytes clears a secret the moment its one use is over. It is not a
+// guarantee about copies a runtime may have made — nothing in Go is — and it
+// is the interval this handler can honestly close: the answer does not outlive
+// the sign it was given for.
+func zeroBytes(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
 }
 
 // prompt asks the PERSON at this coordinator's UI the questions a server asked

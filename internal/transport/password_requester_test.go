@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,6 +183,136 @@ func TestPasswordRequest_SubmittedWithRemember(t *testing.T) {
 	}
 	if answer.Password != "hunter2" || !answer.Remember {
 		t.Errorf("answer = %+v, want the submitted password with remember", answer)
+	}
+}
+
+// TestPasswordRequest_PassphraseKindRoundTrips is the second kind on the one
+// ask surface (ADR-zb1e12cx): the question names the key it opens and the
+// answer echoes the same kind and key, so a passphrase can never be mistaken
+// for a connection's password. A passphrase answer may not ask to be
+// remembered — a config-named key has no profile to bind it to.
+func TestPasswordRequest_PassphraseKindRoundTrips(t *testing.T) {
+	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
+		WithVaultLifecycle(newFakeVaultLifecycle()))
+	ctx := context.Background()
+	if err := ws.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = ws.Stop(ctx) }()
+
+	conn := connectWS(t, ws)
+	defer conn.Close() //nolint:errcheck
+	waitForConns(t, ws, 1)
+
+	done := make(chan error, 1)
+	var answer ssh.PasswordAnswer
+	go func() {
+		var err error
+		answer, err = ws.RequestConnectionPassword(ctx, ssh.PasswordRequest{
+			Kind: ssh.AskPassphrase, Connection: "macmini", User: "shady", Host: "macmini.local",
+			Port: 22, Key: "/home/shady/.ssh/id_rsa", Reason: "the key is encrypted",
+		})
+		done <- err
+	}()
+
+	_ = conn.SetReadDeadline(time.Now().Add(wantWithin))
+	_, data, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read notification: %v", err)
+	}
+	var notif struct {
+		Params struct {
+			RequestID string `json:"requestId"`
+			Kind      string `json:"kind"`
+			Key       string `json:"key"`
+			Port      int    `json:"port"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(data, &notif); err != nil {
+		t.Fatalf("unmarshal notification: %v", err)
+	}
+	if notif.Params.Kind != string(ssh.AskPassphrase) || notif.Params.Key != "/home/shady/.ssh/id_rsa" || notif.Params.Port != 22 {
+		t.Fatalf("the ask does not name the passphrase it wants: %+v", notif.Params)
+	}
+
+	resp := vaultCall(t, conn, "connections.passwordResolved", map[string]any{
+		"requestId": notif.Params.RequestID,
+		"outcome":   "submitted",
+		"password":  "the passphrase",
+		"kind":      "passphrase",
+		"key":       "/home/shady/.ssh/id_rsa",
+	}, 2)
+	if resp.Error != nil {
+		t.Fatalf("passwordResolved error: %s", resp.Error.Message)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("RequestConnectionPassword: %v", err)
+		}
+	case <-time.After(wantWithin):
+		t.Fatal("RequestConnectionPassword did not resolve")
+	}
+	if answer.Password != "the passphrase" || answer.Remember {
+		t.Errorf("answer = %+v, want the passphrase with no remember", answer)
+	}
+}
+
+// TestPasswordRequest_PassphraseAnswerCannotBeRemembered keeps the ephemeral
+// decision honest over the wire: a renderer that asked to remember a
+// config-named key's passphrase is refused rather than silently storing it
+// nowhere (ADR-zb1e12cx).
+func TestPasswordRequest_PassphraseAnswerCannotBeRemembered(t *testing.T) {
+	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
+		WithVaultLifecycle(newFakeVaultLifecycle()))
+	ctx := context.Background()
+	if err := ws.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = ws.Stop(ctx) }()
+
+	conn := connectWS(t, ws)
+	defer conn.Close() //nolint:errcheck
+	waitForConns(t, ws, 1)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := ws.RequestConnectionPassword(ctx, ssh.PasswordRequest{
+			Kind: ssh.AskPassphrase, Connection: "macmini", User: "shady", Host: "macmini.local",
+			Key: "/home/shady/.ssh/id_rsa", Reason: "the key is encrypted",
+		})
+		done <- err
+	}()
+
+	_ = conn.SetReadDeadline(time.Now().Add(wantWithin))
+	_, data, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read notification: %v", err)
+	}
+	var notif struct {
+		Params struct {
+			RequestID string `json:"requestId"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(data, &notif); err != nil {
+		t.Fatalf("unmarshal notification: %v", err)
+	}
+	resp := vaultCall(t, conn, "connections.passwordResolved", map[string]any{
+		"requestId": notif.Params.RequestID,
+		"outcome":   "submitted",
+		"password":  "the passphrase",
+		"remember":  true,
+	}, 2)
+	if resp.Error != nil {
+		t.Fatalf("passwordResolved error: %s", resp.Error.Message)
+	}
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "cannot be remembered") {
+			t.Fatalf("a remembered passphrase answered %v, want the refusal", err)
+		}
+	case <-time.After(wantWithin):
+		t.Fatal("RequestConnectionPassword did not resolve")
 	}
 }
 

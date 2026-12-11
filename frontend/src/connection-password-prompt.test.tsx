@@ -22,6 +22,7 @@ const ASK = {
   user: 'deploy',
   host: 'web.example.com',
   reason: 'no password is stored for this connection',
+  kind: 'password' as const,
 }
 
 function fakeClient(overrides?: Partial<ProfileClient>): ProfileClient {

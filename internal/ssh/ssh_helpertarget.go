@@ -725,6 +725,18 @@ func publicHalfOf(path string) gossh.PublicKey {
 	return key
 }
 
+// PublicFingerprintOfKeyFile answers the SHA256 fingerprint of the public key
+// the `.pub` file beside a private key names, or "" when there is none.
+//
+// It exists for the passphrase ask (ADR-zb1e12cx): the question a person reads
+// names the KEY, and a path alone would not tell two keys at one path apart.
+func PublicFingerprintOfKeyFile(path string) string {
+	if pub := publicHalfOf(path); pub != nil {
+		return gossh.FingerprintSHA256(pub)
+	}
+	return ""
+}
+
 // resolveInteractiveCredential resolves the keyboard-interactive rung, which
 // exists only where a person can be asked.
 func (rc *RealClient) resolveInteractiveCredential(resolved *resolvedConfig, cfg *ConnectConfig, endpoint *DialEndpoint) error {

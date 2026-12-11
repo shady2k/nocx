@@ -1442,6 +1442,12 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'keymat.passphrase.notNow': 'Не сейчас',
   'keymat.passphrase.encryptedNote': 'Ключ зашифрован. Сохранённая здесь фраза его открывает.',
   'keymat.passphrase.ariaHead': 'Парольная фраза для',
+  'keymat.passphrase.enterError': 'Введите парольную фразу ключа',
+  'keymat.passphrase.sendFailed': 'Не удалось отправить парольную фразу',
+  'keymat.passphrase.ephemeralNote':
+    'Она используется только для этого подключения и не сохраняется.',
+  'keymat.passphrase.use': 'Подключиться',
+  'keymat.passphrase.cancel': 'Отмена',
   'keymat.fingerprint': 'Отпечаток:',
   'pw.copied': 'Пароль скопирован',
   'pw.copyFailedHead': 'Не удалось скопировать пароль:',

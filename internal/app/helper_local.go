@@ -326,7 +326,11 @@ func (b *spawnTokens) Forget(sid session.ID) {
 type localHelperOpener struct {
 	reconnectPolicy func() string
 	log             *slog.Logger
-	registry        *session.Reg
+	// attempts records every dial this opener has in flight, so a helper's
+	// question can be bound to one of them (ADR-zb1e12cx). Nil is a legitimate
+	// wiring for a test double: nothing asks.
+	attempts *attemptRegistry
+	registry *session.Reg
 	// A helper scopes its hold to the pane id. Serialize a recovery's bind and
 	// cleanup with the next open or close of that pane.
 	paneHoldsMu sync.Mutex
@@ -1404,6 +1408,11 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 	if err != nil {
 		return hostedSpawnResult{}, fmt.Errorf("resolve the ssh pane's destination: %w", err)
 	}
+	// A pane a person opened may stop and ask a question about a key the
+	// configuration names (ADR-zb1e12cx). The record lives for exactly this
+	// attempt: a background reconnect dials with none open.
+	endAttempt := o.attempts.begin(target, true)
+	defer endAttempt()
 	binding, err := o.bindSSHConnection(ctx, cfg, spawn.client, target)
 	if err != nil {
 		return hostedSpawnResult{}, err

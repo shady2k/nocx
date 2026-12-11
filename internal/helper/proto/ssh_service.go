@@ -499,6 +499,19 @@ type SecretResult struct {
 // where it is.
 type SignParams struct {
 	Credential SSHCredential `json:"credentialRef"`
+	// Attempt is the dial this signature belongs to, when the helper knows it:
+	// the connection, the account, the address, and whether the coordinator
+	// launched that dial for a person. It is OPTIONAL, and absent is the old
+	// wire: a helper generation installed before this field existed signs
+	// without it, and a coordinator then answers exactly as it always did — an
+	// encrypted key is `needs-interactive`, never a question nobody asked
+	// (ADR-zb1e12cx).
+	//
+	// It is context and not permission. `interactive` is the helper saying a
+	// person could answer during this dial; the coordinator decides whether
+	// they are asked, from the dials it itself has in flight. A helper's word
+	// alone raises no dialog.
+	Attempt *SignAttempt `json:"attempt,omitempty"`
 	// Challenge is the bytes the peer asked to be signed, exactly as
 	// x/crypto/ssh handed them to the signer — the session id and the
 	// userauth request, already hashed by nothing and hashed by the signer.
@@ -521,6 +534,29 @@ type SignParams struct {
 	// actually used; a key that cannot produce it is a refusal here rather
 	// than a signature the peer will not accept.
 	Algorithm string `json:"algorithm"`
+}
+
+// SignAttempt is the attempt a signature belongs to, echoed by the helper from
+// the destination the coordinator handed it.
+//
+// Host, Port and User are the RESOLVED values, because they are what the ask
+// names to the person and never re-derived by the asker. Connection and
+// ProfileID are empty for a direct host or a jump hop — a destination with no
+// saved profile — which is a real state: the ask then names the address it has.
+//
+// Interactive is the helper's statement that this signature is requested while
+// the connection may still stop and ask a person. It is a REQUEST: the
+// coordinator binds it to the dial it actually has in flight, so a helper that
+// set it on a reconnect, or invented it, still raises no question.
+//
+// See ADR-zb1e12cx.
+type SignAttempt struct {
+	Connection  string `json:"connection,omitempty"`
+	ProfileID   string `json:"profileId,omitempty"`
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	User        string `json:"user"`
+	Interactive bool   `json:"interactive"`
 }
 
 // SignResult is the signature, in the wire encoding of an ssh signature

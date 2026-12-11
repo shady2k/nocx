@@ -834,9 +834,14 @@ func New(opts ...Option) (*App, error) {
 	// profile itself. A closure rather than a list, so an edit reaches the next
 	// pane; and wired from the SAME store the published bundle reads, so the
 	// set a shell offers and the set the record describes have one owner.
+	// THE DIALS IN FLIGHT, for the one question a signature may raise
+	// (ADR-zb1e12cx). It is the same record the reverse handlers consult, so
+	// "the coordinator started this attempt" and "a person may be asked" are
+	// one fact rather than two that have to be kept in step.
+	sshAttempts := &attemptRegistry{}
 	localOpener := &localHelperOpener{
 		log: slogger, procs: procs, spawnTokens: &spawnTokens{}, hostKeys: hostKeys,
-		agentNames: agentRecords.EnabledNames,
+		agentNames: agentRecords.EnabledNames, attempts: sshAttempts,
 	}
 	// THE REGISTRY HAS NO LOCAL PTY FACTORY, and that is the point of
 	// nocx-ie23r.3 rather than an omission. There is exactly one constructor
@@ -1154,7 +1159,7 @@ func New(opts ...Option) (*App, error) {
 	// the client exist. The prompt seam is filled in below, once the transport
 	// that raises the question is built: this root builds the transport late,
 	// so the holder is what lets one registry be complete either way.
-	helperPrompts := &helperPrompt{log: slogger}
+	helperPrompts := &helperPrompt{log: slogger, attempts: sshAttempts}
 	localOpener.setReverseHandlers(helperReverseHandlers(sshClient, credResolver, helperPrompts, hostKeys, slogger))
 	// The destination half of the same client (nocx-50w7p.5): an ssh pane is
 	// hosted by THIS machine's helper, so the opener must resolve the address and

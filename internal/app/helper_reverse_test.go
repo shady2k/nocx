@@ -403,6 +403,210 @@ func TestTheSignHandlerReportsALockedKeyAsNeedsInteractive(t *testing.T) {
 	}
 }
 
+// ── the passphrase of a config-named encrypted key (ADR-zb1e12cx) ───────
+
+// encryptedKeyFile writes an encrypted private key and its `.pub` beside it,
+// the way the configuration names one, and answers the path.
+func encryptedKeyFile(t *testing.T, passphrase string) (path string, signer gossh.Signer) {
+	t.Helper()
+	keyPEM, signer := testKeyMaterial(t, passphrase)
+	dir := t.TempDir()
+	path = filepath.Join(dir, "id_rsa")
+	if err := os.WriteFile(path, keyPEM, 0o600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+	if err := os.WriteFile(path+".pub", gossh.MarshalAuthorizedKey(signer.PublicKey()), 0o600); err != nil {
+		t.Fatalf("write public half: %v", err)
+	}
+	return path, signer
+}
+
+// passphraseAttempt is the context a helper sends for a dial a person started.
+func passphraseAttempt(interactive bool) *proto.SignAttempt {
+	return &proto.SignAttempt{
+		Connection: "macmini", ProfileID: "profile-1",
+		Host: "example.test", Port: 22, User: "deploy",
+		Interactive: interactive,
+	}
+}
+
+// beginFileAttempt records the dial a sign below belongs to, exactly as a pane
+// open does, and answers the fixture with the asker and registry wired.
+func beginFileAttempt(t *testing.T, f *reverseFixture, path string, public gossh.PublicKey, ask bool, asker ssh.ConnectionPasswordRequester) func() {
+	t.Helper()
+	reg := &attemptRegistry{}
+	f.handlers.prompts = &helperPrompt{asker: asker, attempts: reg, log: logtest.Slog(t)}
+	return reg.begin(ssh.DialTarget{
+		DialEndpoint: ssh.DialEndpoint{
+			Host: "example.test", Port: 22, User: "deploy",
+			Auth:           ssh.DialAuthKey,
+			Keys:           []ssh.DialKey{{Credential: ssh.FileRef(path), PublicKey: public.Marshal()}},
+			ConnectionName: "macmini",
+			ProfileID:      "profile-1",
+		},
+	}, ask)
+}
+
+// TestTheSignHandlerAsksForAConfigKeysPassphraseOnceAndSigns is the card's
+// unit-level acceptance: an encrypted key the configuration names gets its
+// passphrase asked for through the shipped seam, once, and the challenge is
+// signed with it. Nothing about the answer is stored.
+func TestTheSignHandlerAsksForAConfigKeysPassphraseOnceAndSigns(t *testing.T) {
+	const passphrase = "the passphrase that opens this key"
+	path, signer := encryptedKeyFile(t, passphrase)
+	f := newReverseFixture(t, nil)
+	asker := &promptAsker{answer: passphrase}
+	end := beginFileAttempt(t, f, path, signer.PublicKey(), true, asker)
+	defer end()
+
+	challenge := []byte("the challenge the server asked to be signed")
+	result, err := f.handlers.sign(context.Background(), params(t, proto.SignParams{
+		Credential: proto.SSHCredential{Ref: ssh.FileRef(path).String()},
+		Challenge:  challenge,
+		Algorithm:  signer.PublicKey().Type(),
+		Attempt:    passphraseAttempt(true),
+	}))
+	if err != nil {
+		t.Fatalf("sign with an answered passphrase: %v", err)
+	}
+	got, ok := result.(proto.SignResult)
+	if !ok {
+		t.Fatalf("result type = %T, want proto.SignResult", result)
+	}
+	var sig gossh.Signature
+	if err := gossh.Unmarshal(got.Signature, &sig); err != nil {
+		t.Fatalf("the signature is not an ssh signature: %v", err)
+	}
+	if err := signer.PublicKey().Verify(challenge, &sig); err != nil {
+		t.Fatalf("the signature does not verify: %v", err)
+	}
+
+	asked := asker.questions()
+	if len(asked) != 1 {
+		t.Fatalf("the person was asked %d time(s), want exactly one", len(asked))
+	}
+	if asked[0].Kind != ssh.AskPassphrase {
+		t.Fatalf("the ask's kind = %q, want %q", asked[0].Kind, ssh.AskPassphrase)
+	}
+	if asked[0].Key != path {
+		t.Fatalf("the ask names key %q, want %q", asked[0].Key, path)
+	}
+	if asked[0].KeyFingerprint != gossh.FingerprintSHA256(signer.PublicKey()) {
+		t.Fatalf("the ask's fingerprint = %q, want %q", asked[0].KeyFingerprint, gossh.FingerprintSHA256(signer.PublicKey()))
+	}
+	if asked[0].Host != "example.test" || asked[0].User != "deploy" || asked[0].Connection != "macmini" {
+		t.Fatalf("the ask does not name the connection it belongs to: %+v", asked[0])
+	}
+}
+
+// TestTheSignHandlerAsksAboutNoKeyItJustAnswered is the one-ask bound: a wrong
+// passphrase is ONE typed refusal, and the handler does not ask again.
+func TestTheSignHandlerAsksAboutNoKeyItJustAnswered(t *testing.T) {
+	path, signer := encryptedKeyFile(t, "the right passphrase")
+	f := newReverseFixture(t, nil)
+	asker := &promptAsker{answer: "the wrong passphrase"}
+	end := beginFileAttempt(t, f, path, signer.PublicKey(), true, asker)
+	defer end()
+
+	_, err := f.handlers.sign(context.Background(), params(t, proto.SignParams{
+		Credential: proto.SSHCredential{Ref: ssh.FileRef(path).String()},
+		Challenge:  []byte("challenge"),
+		Algorithm:  signer.PublicKey().Type(),
+		Attempt:    passphraseAttempt(true),
+	}))
+	if code := reverseRefusalCode(t, err); code != proto.ErrCodeNeedsInteractive {
+		t.Fatalf("code = %q, want %q: a wrong passphrase is the titled refusal, not a parse failure", code, proto.ErrCodeNeedsInteractive)
+	}
+	if got := len(asker.questions()); got != 1 {
+		t.Fatalf("the person was asked %d time(s), want one — a wrong answer is not retried", got)
+	}
+}
+
+// TestTheSignHandlerDoesNotAskWhenTheAttemptIsNotInFlight is the binding's
+// negative half: the helper's `interactive` flag alone raises nothing. This is
+// what a background reconnect looks like — the helper dials on its own, the
+// coordinator has no attempt open, and the pane waits for a person instead of a
+// dialog appearing out of nowhere.
+func TestTheSignHandlerDoesNotAskWhenTheAttemptIsNotInFlight(t *testing.T) {
+	path, signer := encryptedKeyFile(t, "the passphrase")
+	f := newReverseFixture(t, nil)
+	asker := &promptAsker{answer: "the passphrase"}
+	// The registry is wired, but this dial was never begun.
+	f.handlers.prompts = &helperPrompt{asker: asker, attempts: &attemptRegistry{}, log: logtest.Slog(t)}
+
+	_, err := f.handlers.sign(context.Background(), params(t, proto.SignParams{
+		Credential: proto.SSHCredential{Ref: ssh.FileRef(path).String()},
+		Challenge:  []byte("challenge"),
+		Algorithm:  signer.PublicKey().Type(),
+		Attempt:    passphraseAttempt(true),
+	}))
+	if code := reverseRefusalCode(t, err); code != proto.ErrCodeNeedsInteractive {
+		t.Fatalf("code = %q, want %q", code, proto.ErrCodeNeedsInteractive)
+	}
+	if got := len(asker.questions()); got != 0 {
+		t.Fatalf("a sign for an attempt that is not in flight asked %d question(s), want none", got)
+	}
+}
+
+// TestTheSignHandlerDoesNotAskOnAProbeOrAReconnect is the other half of the
+// binding: an attempt the coordinator registered as one that may NOT ask (a
+// `connectionTest`, a background reconnect's registration) stays silent even
+// when the helper asks.
+func TestTheSignHandlerDoesNotAskOnAProbeOrAReconnect(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		allowAsk    bool
+		interactive bool
+	}{
+		{name: "a probe never asks", allowAsk: false, interactive: true},
+		{name: "a helper that claims interactive still needs the coordinator's leave", allowAsk: true, interactive: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, signer := encryptedKeyFile(t, "the passphrase")
+			f := newReverseFixture(t, nil)
+			asker := &promptAsker{answer: "the passphrase"}
+			end := beginFileAttempt(t, f, path, signer.PublicKey(), tc.allowAsk, asker)
+			defer end()
+
+			_, err := f.handlers.sign(context.Background(), params(t, proto.SignParams{
+				Credential: proto.SSHCredential{Ref: ssh.FileRef(path).String()},
+				Challenge:  []byte("challenge"),
+				Algorithm:  signer.PublicKey().Type(),
+				Attempt:    passphraseAttempt(tc.interactive),
+			}))
+			if code := reverseRefusalCode(t, err); code != proto.ErrCodeNeedsInteractive {
+				t.Fatalf("code = %q, want %q", code, proto.ErrCodeNeedsInteractive)
+			}
+			if got := len(asker.questions()); got != 0 {
+				t.Fatalf("the person was asked %d time(s), want none", got)
+			}
+		})
+	}
+}
+
+// TestTheSignHandlerEndsACancelledAskAsItsOwnAnswer: a dismissal is the
+// person's answer, not a credential failure and not a second question.
+func TestTheSignHandlerEndsACancelledAskAsItsOwnAnswer(t *testing.T) {
+	path, signer := encryptedKeyFile(t, "the passphrase")
+	f := newReverseFixture(t, nil)
+	asker := &promptAsker{err: transport.ErrPasswordPromptCancelled}
+	end := beginFileAttempt(t, f, path, signer.PublicKey(), true, asker)
+	defer end()
+
+	_, err := f.handlers.sign(context.Background(), params(t, proto.SignParams{
+		Credential: proto.SSHCredential{Ref: ssh.FileRef(path).String()},
+		Challenge:  []byte("challenge"),
+		Algorithm:  signer.PublicKey().Type(),
+		Attempt:    passphraseAttempt(true),
+	}))
+	if code := reverseRefusalCode(t, err); code != proto.ErrCodePromptCancelled {
+		t.Fatalf("code = %q, want %q", code, proto.ErrCodePromptCancelled)
+	}
+	if got := len(asker.questions()); got != 1 {
+		t.Fatalf("the person was asked %d time(s), want one", got)
+	}
+}
+
 func TestTheSignHandlerRefusesWhatItMustNotSign(t *testing.T) {
 	keyPEM, signer := testKeyMaterial(t, "")
 	f := newReverseFixture(t, map[credential.SecretID][]byte{"key-1": keyPEM})

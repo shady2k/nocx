@@ -1,7 +1,16 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, fireEvent } from '@solidjs/testing-library'
-import { KeyMaterialInput, publicKeyMistake, secretOptions } from './key-material-input'
+// The assertions below read vi.fn() spies for their call record and never
+// invoke them, which is the opposite concern from a detached method.
+/* eslint-disable @typescript-eslint/unbound-method */
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
+import { cleanup, render, fireEvent } from '@solidjs/testing-library'
+import {
+  KeyMaterialInput,
+  KeyPassphrasePrompt,
+  publicKeyMistake,
+  secretOptions,
+} from './key-material-input'
+import type { ProfileClient } from './profiles'
 import { toasts, clearToasts } from './ui/toast'
 import type { InventoryEntry } from './vault-client'
 
@@ -229,5 +238,106 @@ describe('KeyMaterialInput secret mode', () => {
     const { container } = renderSecret({ onSecretChange })
     fireEvent.change(picker(container), { target: { value: '' } })
     expect(onSecretChange).toHaveBeenCalledWith(undefined)
+  })
+})
+
+// The passphrase ask has ONE component and two modes (ADR-zb1e12cx): a key the
+// Vault holds stores its answer, and a key `~/.ssh/config` names is asked for
+// once for the attempt that is using it. The distinction that matters to a
+// person is what happens to what they typed — nothing, in the second case — so
+// these tests assert the wire call and the absence of a store, not the pixels.
+describe('KeyPassphrasePrompt', () => {
+  afterEach(cleanup)
+
+  function fakeClient() {
+    return {
+      saveKeyPassphrase: vi.fn().mockResolvedValue({ row: 'secrow:pass' }),
+      passwordResolved: vi.fn().mockResolvedValue({}),
+    } as unknown as ProfileClient & {
+      saveKeyPassphrase: ReturnType<typeof vi.fn>
+      passwordResolved: ReturnType<typeof vi.fn>
+    }
+  }
+
+  const ask = {
+    requestId: 'ask-1',
+    connection: 'macmini',
+    user: 'shady',
+    host: 'macmini.local',
+    port: 22,
+    reason: 'the key is encrypted and no passphrase is stored',
+    kind: 'passphrase' as const,
+    key: '/Users/shady/.ssh/id_rsa',
+    keyFingerprint: 'SHA256:fixture',
+  }
+
+  function type(container: HTMLElement, value: string) {
+    const input = container.querySelector('#key-passphrase') as HTMLInputElement
+    expect(input, 'the key passphrase field was not rendered').toBeTruthy()
+    fireEvent.input(input, { target: { value } })
+  }
+
+  it('answers an ephemeral ask over connections.passwordResolved and stores nothing', async () => {
+    const client = fakeClient()
+    const onDone = vi.fn()
+    const { container, getByText } = render(() => (
+      <KeyPassphrasePrompt open keyName={ask.key} client={client} ephemeral={ask} onDone={onDone} />
+    ))
+    type(container, 'the passphrase')
+    fireEvent.click(getByText('Connect'))
+    await vi.waitFor(() =>
+      expect(client.passwordResolved).toHaveBeenCalledWith({
+        requestId: 'ask-1',
+        outcome: 'submitted',
+        password: 'the passphrase',
+        kind: 'passphrase',
+        key: '/Users/shady/.ssh/id_rsa',
+      }),
+    )
+    expect(client.saveKeyPassphrase).not.toHaveBeenCalled()
+    expect(onDone).toHaveBeenCalled()
+  })
+
+  it('ends a dismissed ephemeral ask as cancelled and stores nothing', () => {
+    const client = fakeClient()
+    const onDone = vi.fn()
+    const { getByText } = render(() => (
+      <KeyPassphrasePrompt open keyName={ask.key} client={client} ephemeral={ask} onDone={onDone} />
+    ))
+    fireEvent.click(getByText('Cancel'))
+    expect(client.passwordResolved).toHaveBeenCalledWith({
+      requestId: 'ask-1',
+      outcome: 'cancelled',
+      kind: 'passphrase',
+      key: '/Users/shady/.ssh/id_rsa',
+    })
+    expect(client.saveKeyPassphrase).not.toHaveBeenCalled()
+    expect(onDone).toHaveBeenCalled()
+  })
+
+  it('still stores the passphrase of a vault key, unchanged', async () => {
+    const client = fakeClient()
+    const onResult = vi.fn()
+    const { container, getByText } = render(() => (
+      <KeyPassphrasePrompt
+        open
+        keyName="Key for prod-web"
+        keyRow="secrow:key-1"
+        passphraseName="Passphrase for prod-web"
+        client={client}
+        onResult={onResult}
+      />
+    ))
+    type(container, 'the vault key passphrase')
+    fireEvent.click(getByText('Save passphrase'))
+    await vi.waitFor(() =>
+      expect(client.saveKeyPassphrase).toHaveBeenCalledWith(
+        'secrow:key-1',
+        'the vault key passphrase',
+        'Passphrase for prod-web',
+      ),
+    )
+    expect(client.passwordResolved).not.toHaveBeenCalled()
+    expect(onResult).toHaveBeenCalledWith('saved', 'secrow:pass')
   })
 })

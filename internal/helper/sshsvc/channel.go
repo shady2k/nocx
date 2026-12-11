@@ -324,14 +324,14 @@ func (s *Service) acquirePooled(ctx context.Context, conn *host.Host, d proto.SS
 	// the route — it names a connection and cannot be turned back into one.
 	s.rememberDestination(d)
 	ep := endpointOf(d)
-	cfg, err := s.clientConfig(ctx, conn, ep, acceptOnTrust)
+	cfg, err := s.clientConfig(ctx, conn, ep, acceptOnTrust, true)
 	if err != nil {
 		return nil, err
 	}
 	if fingerprint != "" {
 		cfg.HostKeyCallback = pinnedHostKey(cfg.HostKeyCallback, fingerprint)
 	}
-	route, err := s.routeOf(ctx, conn, d, acceptOnTrust)
+	route, err := s.routeOf(ctx, conn, d, acceptOnTrust, true)
 	if err != nil {
 		return nil, err
 	}
@@ -353,14 +353,14 @@ func (s *Service) acquirePooled(ctx context.Context, conn *host.Host, d proto.SS
 		Config:   cfg,
 		Route:    route,
 		Prepare: func(attemptCtx context.Context) (*gossh.ClientConfig, []ssh.PooledHop, error) {
-			fresh, configErr := s.clientConfig(attemptCtx, conn, ep, acceptOnTrust)
+			fresh, configErr := s.clientConfig(attemptCtx, conn, ep, acceptOnTrust, true)
 			if configErr != nil {
 				return nil, nil, configErr
 			}
 			if fingerprint != "" {
 				fresh.HostKeyCallback = pinnedHostKey(fresh.HostKeyCallback, fingerprint)
 			}
-			hops, routeErr := s.routeOf(attemptCtx, conn, d, acceptOnTrust)
+			hops, routeErr := s.routeOf(attemptCtx, conn, d, acceptOnTrust, true)
 			return fresh, hops, routeErr
 		},
 		HoldsPlainShell: holdsPlainShell,

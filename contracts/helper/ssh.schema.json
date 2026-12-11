@@ -373,6 +373,42 @@
           "minLength": 1
         }
       }
+    },
+    "signAttempt": {
+      "title": "SSHSignAttempt",
+      "description": "The dial a signature belongs to, echoed by the helper from the destination the coordinator handed it. Present only on a helper new enough to carry it; absent is the old wire and answers needs-interactive where a person would have been asked (ADR-zb1e12cx).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["host", "port", "user", "interactive"],
+      "properties": {
+        "connection": {
+          "type": "string",
+          "description": "The saved profile's display name, echoed from SSHDestination.ConnectionName. Empty for a destination with no saved profile."
+        },
+        "profileId": {
+          "type": "string",
+          "description": "The saved profile's id, echoed from SSHDestination.ProfileID. Empty for a destination with no saved profile."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The resolved host this dial reached \u2014 what a question about the credential names."
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "user": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The resolved account this dial asked for."
+        },
+        "interactive": {
+          "type": "boolean",
+          "description": "The helper's statement that this signature is requested during a dial that may stop and ask a person. A request, not a permission: the coordinator binds it to the attempt it has in flight."
+        }
+      }
     }
   }
 }

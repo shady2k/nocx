@@ -781,6 +781,33 @@ func TestResolveTargetOffersASoleLockedIdentityInAProbe(t *testing.T) {
 	}
 }
 
+// TestResolveTargetDoesNotOfferALockedKeyWithNoPublicHalf pins the LIMITATION
+// the passphrase ask inherits (ADR-zb1e12cx): a configuration-named encrypted
+// key with no `.pub` beside it has no public half to declare, so it is not
+// offered at all. No later change may report a success it did not observe —
+// such a key is a connection that needs OpenSSH, not one nocx can sign for.
+func TestResolveTargetDoesNotOfferALockedKeyWithNoPublicHalf(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+
+	path := filepath.Join(t.TempDir(), "id_ed25519")
+	if err := os.WriteFile(path, encryptedTestKey(t), 0o600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+	// And one open key beside it, so "nothing offered" is not just an empty
+	// discovery: the open key is what a working setup still gets.
+	openPath, openSigner := identityFileKey(t, "id_ed25519_other")
+	rc := resolvingHostFor(t, "prod.example.com", path, openPath)
+
+	target, err := rc.ResolveTarget(context.Background(), "prod.example.com",
+		WithUser("deploy"))
+	if err != nil {
+		t.Fatalf("ResolveTarget with a locked key that has no .pub: %v", err)
+	}
+	assertOffered(t, "a locked identity with no public half", target, []string{
+		fileOffer(openPath, openSigner.PublicKey()),
+	})
+}
+
 // TestResolveTargetOffersEveryKeyTheAgentHolds is the multi-key half of the
 // criterion at the resolution seam: an agent holding three keys resolves to three
 // offered keys, in the agent's own order, each naming its own fingerprint.

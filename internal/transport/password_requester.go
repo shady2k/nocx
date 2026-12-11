@@ -35,13 +35,31 @@ func (s *WSServer) RequestConnectionPassword(ctx context.Context, req ssh.Passwo
 		return ssh.PasswordAnswer{}, err
 	}
 
-	if err := s.broadcastAsk("connections.passwordRequest", map[string]any{
+	kind := req.Kind
+	if kind == "" {
+		// The old caller's meaning, and the only kind that existed before
+		// ADR-zb1e12cx: a request that does not say what it wants wants the
+		// connection's password.
+		kind = ssh.AskPassword
+	}
+	ask := map[string]any{
 		"requestId":  rid,
 		"connection": req.Connection,
 		"user":       req.User,
 		"host":       req.Host,
 		"reason":     req.Reason,
-	}, ErrPasswordNoClientConnected); err != nil {
+		"kind":       string(kind),
+	}
+	if req.Key != "" {
+		ask["key"] = req.Key
+	}
+	if req.KeyFingerprint != "" {
+		ask["keyFingerprint"] = req.KeyFingerprint
+	}
+	if req.Port != 0 {
+		ask["port"] = req.Port
+	}
+	if err := s.broadcastAsk("connections.passwordRequest", ask, ErrPasswordNoClientConnected); err != nil {
 		s.asks.drop(rid)
 		return ssh.PasswordAnswer{}, err
 	}
@@ -54,6 +72,9 @@ func (s *WSServer) RequestConnectionPassword(ctx context.Context, req ssh.Passwo
 		var payload passwordAnswerPayload
 		if err := json.Unmarshal(res.result, &payload); err != nil {
 			return ssh.PasswordAnswer{}, fmt.Errorf("decode password answer: %w", err)
+		}
+		if err := payload.belongsTo(req, kind); err != nil {
+			return ssh.PasswordAnswer{}, err
 		}
 		return ssh.PasswordAnswer{Password: payload.Password, Remember: payload.Remember}, nil
 	case <-ctx.Done():
@@ -84,12 +105,38 @@ var ErrPasswordNoClientConnected = errors.New("no client connected to ask for th
 var ErrPasswordPromptCancelled = errors.New("connection password prompt cancelled")
 
 // passwordAnswerPayload is the wire shape of a submitted answer. It is the
-// only place the password crosses as a JSON value; it is deliberately a
+// only place the secret crosses as a JSON value; it is deliberately a
 // transport-local type so the ssh package's answer struct never becomes a
 // serialization contract.
 type passwordAnswerPayload struct {
 	Password string `json:"password"`
 	Remember bool   `json:"remember"`
+	// Kind and Key are the answer's own statement of what it answers
+	// (ADR-zb1e12cx). Both are optional — the old renderer sends neither —
+	// and a statement that disagrees with the ask is refused rather than
+	// used: a passphrase typed into a password ask is a wrong secret in the
+	// wrong connection.
+	Kind string `json:"kind,omitempty"`
+	Key  string `json:"key,omitempty"`
+}
+
+// belongsTo refuses an answer that names a different question than the one it
+// was given for. An answer that names nothing is the old renderer and is
+// accepted, because the request id it arrived on already binds it to this ask.
+func (p passwordAnswerPayload) belongsTo(req ssh.PasswordRequest, kind ssh.AskKind) error {
+	if p.Kind != "" && ssh.AskKind(p.Kind) != kind {
+		return fmt.Errorf("the answer is a %s and the ask is a %s", p.Kind, kind)
+	}
+	if p.Key != "" && req.Key != "" && p.Key != req.Key {
+		return fmt.Errorf("the answer names key %q and the ask names %q", p.Key, req.Key)
+	}
+	if kind == ssh.AskPassphrase && p.Remember {
+		// A passphrase may not be remembered by this route: there is no
+		// profile to bind a config-named key to, and a stored answer would
+		// outlive the file it unlocks (ADR-zb1e12cx).
+		return fmt.Errorf("a key passphrase cannot be remembered")
+	}
+	return nil
 }
 
 // handlePasswordResolved handles the connections.passwordResolved RPC from
@@ -100,6 +147,8 @@ func (h askResolverHandlers) handlePasswordResolved(req jsonrpcRequest) {
 		Outcome   string `json:"outcome"`
 		Password  string `json:"password,omitempty"`
 		Remember  bool   `json:"remember,omitempty"`
+		Kind      string `json:"kind,omitempty"`
+		Key       string `json:"key,omitempty"`
 	}
 	if err := json.Unmarshal(req.Params, &params); err != nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params"})
@@ -113,7 +162,12 @@ func (h askResolverHandlers) handlePasswordResolved(req jsonrpcRequest) {
 
 	switch params.Outcome {
 	case "submitted":
-		payload, err := json.Marshal(passwordAnswerPayload{Password: params.Password, Remember: params.Remember})
+		payload, err := json.Marshal(passwordAnswerPayload{
+			Password: params.Password,
+			Remember: params.Remember,
+			Kind:     params.Kind,
+			Key:      params.Key,
+		})
 		if err != nil {
 			pa.ch <- askResolution{err: fmt.Errorf("encode password answer: %w", err)}
 		} else {

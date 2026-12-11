@@ -1534,7 +1534,13 @@ describe('a connection opened from the palette comes back on its profile (nocx-x
     // manager's own opener — not a lambda this test wrote, which is exactly
     // where the port used to be dropped.
     const provider = new SSHQuickConnectProvider(
-      { listProfiles: () => Promise.resolve([fixtureProfile]) } as never,
+      {
+        listProfiles: () => Promise.resolve([fixtureProfile]),
+        // The provider reads the groups with the profiles: a row's second line
+        // names the group path (ALX-3577 §2). A client that answers one and not
+        // the other is not a client.
+        listGroups: () => Promise.resolve([]),
+      } as never,
       first.manager.newSSHPane.bind(first.manager),
     )
     const rows = await provider.getItems()

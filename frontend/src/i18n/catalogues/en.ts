@@ -376,6 +376,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'operations.waiting.settings.set': 'Saving your settings',
   'operations.waiting.shell.commandNames': 'Installing shell integration',
   'operations.waiting.shell.complete': 'Installing shell integration',
+  'operations.waiting.shell.footprint.helperPrune': 'Cleaning old helper copies',
   'operations.waiting.shell.footprint.helperUninstall': 'Installing shell integration',
   'operations.waiting.shell.footprint.status': 'Installing shell integration',
   'operations.waiting.shell.footprint.uninstall': 'Installing shell integration',
@@ -2272,6 +2273,12 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'footprint.removed.files': 'file(s) from',
   'footprint.kept.head': 'modified file(s) kept:',
   'footprint.uninstall.failedHead': 'Uninstall failed:',
+  'footprint.clean.action': 'Clean old copies',
+  'footprint.clean.count': 'Clean old ({count})',
+  'footprint.clean.confirm':
+    'Clean old helper copies on {identity}?\nIf this home directory is shared with another machine, a live session there can lose access to its helper.',
+  'footprint.clean.result': 'Removed {removed}, busy {busy}',
+  'footprint.clean.failed': 'Could not finish cleaning old helper copies',
   'footprint.confirm.uninstall': 'Uninstall',
   'footprint.confirm.uninstallShell':
     "Remove nocx's shell integration from {identity}? Only manifest-owned, unmodified files are removed; anything you changed stays and is reported.",

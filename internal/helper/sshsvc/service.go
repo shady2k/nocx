@@ -267,6 +267,8 @@ func (s *Service) ParamsSchema(op string) *host.Schema {
 		return host.SchemaFor(proto.CommandNamesParams{})
 	case proto.OpInflate:
 		return host.SchemaFor(proto.InflateParams{})
+	case proto.OpRetireGeneration:
+		return host.SchemaFor(proto.RetireGenerationParams{})
 	case proto.OpLane:
 		return host.SchemaFor(proto.LaneParams{})
 	case proto.OpToolSocket:
@@ -428,6 +430,12 @@ func (s *Service) Call(ctx context.Context, op string, params json.RawMessage) (
 			}
 		}
 		return s.inflate(ctx, p)
+	case proto.OpRetireGeneration:
+		var p proto.RetireGenerationParams
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, fmt.Errorf("%w: %w", errBadLeaseParams, err)
+		}
+		return s.retireGeneration(ctx, p)
 	case proto.OpCommandNames:
 		var p proto.CommandNamesParams
 		if len(params) > 0 {

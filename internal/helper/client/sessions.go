@@ -166,6 +166,24 @@ func (c *Client) Sessions(ctx context.Context) ([]SessionEntry, error) {
 	return entries, nil
 }
 
+// StopDaemon ends a daemon that holds no session, and answers
+// ErrSessionsActive while it holds one (proto.ErrCodeSessionsActive).
+//
+// It is what a caller that is about to delete the install tree asks: a daemon
+// that never owned a session lingers for its connected-idle bound while holding
+// the generation's lock, and the removal needs that lock to prove nothing is
+// executing from the directory it is about to retire.
+func (c *Client) StopDaemon(ctx context.Context) error {
+	var result proto.StopResult
+	if err := c.Call(ctx, proto.ServiceSession, proto.OpStop, proto.StopParams{}, &result); err != nil {
+		return err
+	}
+	if !result.Stopping {
+		return errors.New("helper: the daemon did not agree to stop")
+	}
+	return nil
+}
+
 // CloseSession deliberately ends one helper-hosted session. The helper owns
 // the PTY, so closing this client connection is not a substitute: the daemon
 // remains reachable and the session is removed only by this operation.

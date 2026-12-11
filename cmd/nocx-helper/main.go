@@ -46,6 +46,7 @@ import (
 	filesystemlocal "github.com/shady2k/nocx/internal/filesystem/local"
 	"github.com/shady2k/nocx/internal/git/hostsvc"
 	"github.com/shady2k/nocx/internal/git/local"
+	"github.com/shady2k/nocx/internal/helper/deploy"
 	"github.com/shady2k/nocx/internal/helper/endpoint"
 	"github.com/shady2k/nocx/internal/helper/fishchannel"
 	"github.com/shady2k/nocx/internal/helper/host"
@@ -160,6 +161,23 @@ func main() {
 		log.Error("executable", "err", err)
 		os.Exit(1)
 	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		log.Error("home", "err", err)
+		os.Exit(1)
+	}
+	dir := endpoint.Dir(home)
+	startupCtx := nocxlog.WithLogger(ctx, nocxlog.NewSlogAdapter(log))
+	if len(args) == 3 && args[0] == deploy.RetireCommand {
+		if retireErr := retireGeneration(dir, exe, args[1], args[2]); retireErr != nil {
+			if errors.Is(retireErr, errGenerationHeld) {
+				os.Exit(deploy.RetireBusy)
+			}
+			nocxlog.From(startupCtx).Error("retire helper generation", "err", retireErr)
+			os.Exit(1)
+		}
+		return
+	}
 	contentHash, err := hashFile(exe)
 	if err != nil {
 		log.Error("content hash", "err", err)
@@ -171,15 +189,19 @@ func main() {
 	// exact install that minted it and needs no lookup service (D10).
 	generation := proto.GenerationID(contentHash)
 
-	home, err := os.UserHomeDir()
-	if err != nil {
-		log.Error("home", "err", err)
-		os.Exit(1)
-	}
-	dir := endpoint.Dir(home)
-
 	switch {
 	case len(args) == 1 && args[0] == endpoint.ServeCommand:
+		// Use the deployed spelling if a home component was resolved by
+		// os.Executable. The hold must name the same generation as SFTP.
+		managedExe := exe
+		if invoked := os.Args[0]; deploy.IsGenerationDir(filepath.Dir(invoked)) {
+			managedExe = invoked
+		}
+		hold, err := holdServingGeneration(dir, managedExe)
+		if err != nil {
+			nocxlog.From(startupCtx).Error("hold helper generation", "err", err)
+			os.Exit(1)
+		}
 		// The DAEMON gets a file; the bridge keeps stderr alone, which is
 		// where D22 puts it and where somebody is actually reading (servelog.go).
 		serveLog, logFile := openServeLog(home, string(generation))
@@ -194,6 +216,9 @@ func main() {
 		crash.stop(ctx)
 		if logFile != nil {
 			_ = logFile.Close()
+		}
+		if hold != nil {
+			_ = hold.Close()
 		}
 		os.Exit(code)
 	case len(args) == 2 && args[0] == endpoint.BridgeCommand:

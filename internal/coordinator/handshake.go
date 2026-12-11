@@ -374,7 +374,11 @@ import "context"
 // (ADR-zb1e12cx, ADR-0104).
 // Version 98 fences coordinators that use helper ABI 50 for panel exec and
 // byte streams (ADR-0104).
-const ProtocolVersion = 98
+// Version 99 (nocx-helper-generation-hold-90zh5) grows the footprint result with
+// the helper copies that can be retired and adds the operation that retires
+// them, so a coordinator learns the age of the helper it is talking to before
+// asking a far host to answer for it.
+const ProtocolVersion = 99
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

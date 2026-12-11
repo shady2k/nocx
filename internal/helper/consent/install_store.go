@@ -3,6 +3,7 @@ package consent
 import (
 	"cmp"
 	"fmt"
+	"path"
 	"slices"
 	"sync"
 	"time"
@@ -158,6 +159,25 @@ func (s *InstallStore) RemoveMachine(fingerprint string) error {
 	return nil
 }
 
+// LatestForRoot returns the newest observation for one machine and account.
+func (s *InstallStore) LatestForRoot(fingerprint, root string) (Install, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loadLocked()
+	var newest Install
+	for _, in := range s.installs {
+		if in.Fingerprint == fingerprint && path.Dir(in.Path) == root &&
+			(newest.Path == "" || compareInstallAge(in, newest) < 0) {
+			newest = in
+		}
+	}
+	return newest, newest.Path != ""
+}
+
+func compareInstallAge(a, b Install) int {
+	return cmp.Or(b.InstalledAt.Compare(a.InstalledAt), cmp.Compare(a.Path, b.Path))
+}
+
 // All returns every recorded install, ordered by identity, newest observation first, then by path. Same fail-closed reading
 // as the rest of the store: a missing or corrupt document is an empty list.
 func (s *InstallStore) All() []Install {
@@ -171,8 +191,7 @@ func (s *InstallStore) All() []Install {
 	slices.SortFunc(out, func(a, b Install) int {
 		return cmp.Or(
 			cmp.Compare(a.Identity, b.Identity),
-			b.InstalledAt.Compare(a.InstalledAt),
-			cmp.Compare(a.Path, b.Path),
+			compareInstallAge(a, b),
 			cmp.Compare(a.Fingerprint, b.Fingerprint),
 		)
 	})

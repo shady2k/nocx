@@ -89,6 +89,10 @@ function mountWithFootprint(status: ShellFootprintStatusResult) {
   const helperUninstallSpy = vi
     .spyOn(footprintClient, 'helperUninstall')
     .mockResolvedValue({ removed: true })
+  const helperPruneSpy = vi.spyOn(footprintClient, 'helperPrune').mockResolvedValue({
+    removed: 11,
+    busy: 0,
+  })
   const container = document.body.appendChild(document.createElement('div'))
   render(
     () => (
@@ -101,7 +105,7 @@ function mountWithFootprint(status: ShellFootprintStatusResult) {
     ),
     { container },
   )
-  return { container, statusSpy, uninstallSpy, helperUninstallSpy }
+  return { container, statusSpy, uninstallSpy, helperUninstallSpy, helperPruneSpy }
 }
 
 afterEach(() => {
@@ -140,6 +144,43 @@ describe('remote footprint', () => {
     expect(section.textContent).toContain(helpers[11].hash)
     expect(section.textContent).toContain('Protocol')
     expect(section.textContent).not.toContain('Scripts')
+  })
+
+  it('warns before cleaning and reloads the footprint with the action result', async () => {
+    const current = { ...WITH_HELPER.helpers![0], path: '/home/pi/.nocx/helper/current' }
+    const legacy = { ...current, path: '/home/pi/.nocx/helper/legacy' }
+    const { container, helperPruneSpy, statusSpy } = mountWithFootprint({
+      destinations: [],
+      helpers: [current, legacy],
+    })
+    helperPruneSpy.mockResolvedValue({ removed: 1, busy: 0 })
+    const button = () =>
+      [...container.querySelectorAll('button')].find((item) => item.textContent === 'Clean old (1)')
+    await vi.waitFor(() => expect(button()).toBeDefined())
+    statusSpy.mockResolvedValue({ destinations: [], helpers: [current] })
+    fireEvent.click(button()!)
+    const cleanupDialog = () =>
+      [...document.querySelectorAll('dialog')].find((item) =>
+        item.textContent?.includes('shared with another machine'),
+      )
+    await vi.waitFor(() => expect(cleanupDialog()).toBeDefined())
+    const dialog = cleanupDialog()!
+    expect(helperPruneSpy).not.toHaveBeenCalled()
+    const confirm = [...dialog.querySelectorAll('button')].find(
+      (item) => item.textContent === 'Clean old copies',
+    )!
+    expect(confirm.dataset.variant).toBe('danger')
+    expect(confirm.previousElementSibling?.textContent).toBe('Cancel')
+    fireEvent.click(confirm)
+    await vi.waitFor(() => {
+      expect(helperPruneSpy).toHaveBeenCalledWith(
+        current.removableProfileId,
+        current.fingerprint,
+        current.path,
+      )
+      expect(button()).toBeUndefined()
+      expect(toasts().some((toast) => toast.message === 'Removed 1, busy 0')).toBe(true)
+    })
   })
 
   it('shows a previous host key separately and never offers to uninstall it via the replacement', async () => {

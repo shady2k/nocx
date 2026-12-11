@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -883,6 +884,43 @@ func TestFootprintHelperUninstall_ForgetFailureIsSurfaced(t *testing.T) {
 	}
 	if !strings.Contains(resp.Error.Message, "removed") {
 		t.Errorf("error = %q, want it to say the helper WAS removed and only the listing failed", resp.Error.Message)
+	}
+}
+
+// TestFootprintHelperUninstall_RefusesWhileAGenerationExecutes: the removal
+// capability reports a daemon it cannot stop — one belonging to another
+// coordinator sharing this home — and the surface says "close that session and
+// try again" rather than a generic failure, with the observed row kept so the
+// retry is offered from the same state.
+func TestFootprintHelperUninstall_RefusesWhileAGenerationExecutes(t *testing.T) {
+	installs := consent.NewInstallStore(
+		log.NewSlogAdapter(nil), storage.NewDocumentStore(t.TempDir()), "helper-installs.json")
+	const fingerprint = "SHA256:running"
+	if err := installs.Record(consent.Install{
+		Fingerprint: fingerprint,
+		Identity:    "u@db01:22",
+		Path:        "~/.nocx/helper/50-linux-amd64-abc/",
+		Hash:        "abc",
+		InstalledAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	remover := &recordingHelperUninstaller{err: fmt.Errorf("%w: a live daemon holds it", ErrHelperRunning)}
+	ws, _ := footprintHelperUninstallHarness(t, installs, &recordingHelperCloser{}, remover)
+	conn := connectWS(t, ws)
+	defer func() { _ = conn.Close() }()
+
+	resp := vaultCall(t, conn, "shell.footprint.helperUninstall", map[string]any{
+		"profileId": "p_01", "fingerprint": fingerprint, "path": "~/.nocx/helper/50-linux-amd64-abc/",
+	}, 1)
+	if resp.Error == nil || resp.Error.Code != -32603 {
+		t.Fatalf("uninstall while a generation executes: got %+v, want -32603", resp.Error)
+	}
+	if !strings.Contains(resp.Error.Message, "still running") {
+		t.Errorf("error = %q, want the refusal to name the running helper", resp.Error.Message)
+	}
+	if got := installs.All(); len(got) != 1 {
+		t.Fatalf("install observation after the refusal = %v, want the row kept for the retry", got)
 	}
 }
 

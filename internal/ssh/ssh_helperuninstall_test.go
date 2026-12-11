@@ -162,7 +162,7 @@ func TestUninstallHelper_RemovesTheWholeTreeAndNothingElse(t *testing.T) {
 	}
 	defer func() { _ = conn.Close() }()
 
-	removed, err := UninstallHelperTree(context.Background(), conn)
+	removed, err := UninstallHelperTree(context.Background(), conn, nil)
 	if err != nil {
 		t.Fatalf("UninstallHelperTree: %v", err)
 	}
@@ -178,7 +178,7 @@ func TestUninstallHelper_RemovesTheWholeTreeAndNothingElse(t *testing.T) {
 
 	// A host with nothing installed uninstalls cleanly: a second click is
 	// a no-op that succeeds, reported as such.
-	removed, err = UninstallHelperTree(context.Background(), conn)
+	removed, err = UninstallHelperTree(context.Background(), conn, nil)
 	if err != nil {
 		t.Fatalf("second UninstallHelperTree on a bare host: %v", err)
 	}

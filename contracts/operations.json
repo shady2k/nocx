@@ -13538,6 +13538,63 @@
       "preempts": []
     },
     {
+      "id": "shell.footprint.helperPrune",
+      "kind": "method",
+      "owner": "request",
+      "phases": [
+        {
+          "name": "run",
+          "resources": [],
+          "dependencies": [
+            "filesystem",
+            "helper",
+            "ssh",
+            "config"
+          ]
+        }
+      ],
+      "turn": {
+        "millis": 30000,
+        "basis": "read",
+        "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+      },
+      "max": {
+        "millis": 120000,
+        "basis": "read",
+        "note": "read: shell integration reads local files; helper install is a transfer; no explicit bound today"
+      },
+      "silence": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "answer": {
+        "kind": "none",
+        "millis": 0,
+        "basis": "",
+        "note": ""
+      },
+      "recovery": {
+        "kind": "deadline",
+        "millis": 30000,
+        "basis": "read",
+        "note": "retirement may have completed before its reply arrived"
+      },
+      "merge": "none",
+      "waiting": "Cleaning old helper copies",
+      "row": "past-wait",
+      "expired": "outcome-unknown",
+      "resources": [],
+      "dependencies": [
+        "filesystem",
+        "helper",
+        "ssh",
+        "config"
+      ],
+      "preempts": []
+    },
+    {
       "id": "shell.footprint.helperUninstall",
       "kind": "method",
       "owner": "request",

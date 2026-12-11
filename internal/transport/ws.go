@@ -826,6 +826,7 @@ type WSServer struct {
 	// answers an error and removes nothing — the status surface never
 	// offers the button without it.
 	helperUninstaller RemoteHelperUninstaller
+	helperPruner      RemoteHelperPruner
 	// helperCloser closes every live helper channel on a machine before
 	// its install directory is removed — the D25 order (remote-helper
 	// design D25). Wired through WithHelperChannelCloser; when nil,

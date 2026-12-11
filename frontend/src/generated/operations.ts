@@ -1795,6 +1795,16 @@ const CALL_OPERATIONS: Readonly<Record<string, CallOperationDeclaration>> = {
     maxMs: 120000,
     answerMs: null,
   },
+  'shell.footprint.helperPrune': {
+    waiting: 'Cleaning old helper copies',
+    row: 'past-wait',
+    expired: 'outcome-unknown',
+    merge: 'none',
+    domain: 'filesystem',
+    turnMs: 30000,
+    maxMs: 120000,
+    answerMs: null,
+  },
   'shell.footprint.helperUninstall': {
     waiting: 'Installing shell integration',
     row: 'past-wait',

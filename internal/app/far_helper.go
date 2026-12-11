@@ -131,6 +131,9 @@ func (i *farHelperInstall) Find(ctx context.Context, target farhelper.Target, pl
 	if !found {
 		return farhelper.Installed{}, false, nil
 	}
+	if err := i.sweepRetired(ctx, conn, target, home); err != nil {
+		return farhelper.Installed{}, false, err
+	}
 	installed := farhelper.Installed{Dir: path.Dir(binary), Generation: hash}
 	if err := i.record(target, installed); err != nil {
 		return farhelper.Installed{}, false, err
@@ -190,14 +193,23 @@ func (i *farHelperInstall) Install(ctx context.Context, target farhelper.Target,
 	if err != nil {
 		return farhelper.Installed{}, classifyFarHelperRefusal(err)
 	}
-	if err := deploy.Prune(ctx, installFS{conn}, home, path.Base(path.Dir(command))); err != nil {
-		return farhelper.Installed{}, fmt.Errorf("prune after install: %w", err)
+	if err := i.sweepRetired(ctx, conn, target, home); err != nil {
+		return farhelper.Installed{}, err
 	}
 	installed := farhelper.Installed{Dir: path.Dir(command), Generation: hash}
 	if err := i.record(target, installed); err != nil {
 		return farhelper.Installed{}, err
 	}
 	return installed, nil
+}
+
+func (i *farHelperInstall) sweepRetired(ctx context.Context, conn ssh.HelperInstallConn, target farhelper.Target, home string) error {
+	if _, err := deploy.Prune(ctx, installFS{conn}, home, "", nil, func(dir string) error {
+		return i.installs.Remove(target.HostKeyFingerprint, dir)
+	}); err != nil {
+		return fmt.Errorf("sweep retired helper installations: %w", err)
+	}
+	return nil
 }
 
 // record keeps the footprint surface's durable observation beside the remote

@@ -26,6 +26,7 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -101,15 +102,25 @@ type HelperUninstallRoute struct {
 }
 
 // RemoteHelperUninstaller removes a helper install from a remote host,
-// owning the dial-and-call end to end (D25). The single implementation is
-// *ssh.RealClient, whose UninstallHelper acquires the same write-capable
-// SFTP lease an install uses and delegates deploy.Uninstall to it — the
-// raw SSH client never leaves internal/ssh. Wired at the composition root;
-// when not wired, shell.footprint.helperUninstall answers an error and
-// removes nothing.
+// owning the dial-and-call end to end (D25). The implementation is
+// internal/app's pruner, whose UninstallHelper acquires the same write-capable
+// SFTP lease an install uses, ends every daemon that holds no session, and
+// delegates the retirement to deploy.Uninstall — the raw SSH client never
+// leaves internal/ssh. It is the pruner and not the client because taking a
+// generation's kernel hold needs the probe lease the pruner already owns.
+// Wired at the composition root; when not wired, shell.footprint.helperUninstall
+// answers an error and removes nothing.
 type RemoteHelperUninstaller interface {
 	UninstallHelper(ctx context.Context, host string, opts ...ssh.ConnectOption) (removed bool, err error)
 }
+
+// ErrHelperRunning is the answer of a removal that would delete a generation a
+// helper daemon executes from. It is a refusal and not a failure: the caller
+// closes its own channels first, and this is the daemon nobody here knows —
+// another coordinator on the same machine sharing the home. Reporting it apart
+// from a transport failure is what lets the person read it as "close that
+// session and try again" rather than as a broken host.
+var ErrHelperRunning = errors.New("transport: a helper generation on the host is still executing")
 
 // WithHelperChannelCloser attaches the D25 channel closer behind
 // shell.footprint.helperUninstall. Without it the method refuses: an
@@ -126,6 +137,16 @@ func WithHelperChannelCloser(c HelperChannelCloser) WSServerOption {
 // AGENTS.md rule 1 forbids.
 func WithRemoteHelperUninstaller(u RemoteHelperUninstaller) WSServerOption {
 	return func(s *WSServer) { s.helperUninstaller = u }
+}
+
+// RemoteHelperPruner retires old copies while preserving live generations.
+type RemoteHelperPruner interface {
+	PruneHelpers(ctx context.Context, route HelperUninstallRoute, fingerprint, path string) (removed, busy int, err error)
+}
+
+// WithRemoteHelperPruner attaches the helper generation retirement capability.
+func WithRemoteHelperPruner(p RemoteHelperPruner) WSServerOption {
+	return func(s *WSServer) { s.helperPruner = p }
 }
 
 // footprintHandlers answers shell.footprint.status and
@@ -155,6 +176,7 @@ type footprintHandlers struct {
 	// BEFORE the tree is removed — the order D25 is written around. Both
 	// nil means shell.footprint.helperUninstall refuses.
 	helperUninstaller RemoteHelperUninstaller
+	helperPruner      RemoteHelperPruner
 	closer            HelperChannelCloser
 	resolver          *resolverHolder // profile resolver, readable post-construction
 	sshCfg            ssh.ConfigResolver
@@ -318,6 +340,45 @@ func (h footprintHandlers) handleFootprintStatus(ctx context.Context, req jsonrp
 	}))
 }
 
+type shellFootprintHelperPruneResult struct {
+	Removed int `json:"removed"`
+	Busy    int `json:"busy"`
+}
+
+type footprintHelperMutationParams struct {
+	ProfileID   string `json:"profileId"`
+	Fingerprint string `json:"fingerprint"`
+	Path        string `json:"path"`
+}
+
+func (h footprintHandlers) handleFootprintHelperPrune(ctx context.Context, req jsonrpcRequest) {
+	var params footprintHelperMutationParams
+	if err := json.Unmarshal(req.Params, &params); err != nil {
+		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "invalid helper cleanup parameters"})
+		return
+	}
+	if h.resolver == nil || h.helperPruner == nil {
+		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: "helper cleanup is not available"})
+		return
+	}
+	host, cfg, err := h.resolver.Resolve(params.ProfileID)
+	if err != nil {
+		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "unknown profile"})
+		return
+	}
+	route := HelperUninstallRoute{Host: host, Options: []ssh.ConnectOption{
+		func(dst *ssh.ConnectConfig) { *dst = *cfg },
+		ssh.WithHostKeyPin(params.Fingerprint),
+	}}
+	removed, busy, err := h.helperPruner.PruneHelpers(ctx, route, params.Fingerprint, params.Path)
+	if err != nil {
+		log.From(ctx).Warn("helper cleanup failed", "profileId", params.ProfileID, "error", err)
+		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: "helper cleanup failed"})
+		return
+	}
+	_ = h.r.TryResult(req.ID, mustMarshal(shellFootprintHelperPruneResult{Removed: removed, Busy: busy}))
+}
+
 // handleFootprintHelperUninstall serves shell.footprint.helperUninstall:
 // remove the helper install tree on the host a saved profile connects to
 // (remote-helper design D25), then forget the observation so the surface
@@ -336,11 +397,7 @@ func (h footprintHandlers) handleFootprintStatus(ctx context.Context, req jsonrp
 // observed row, the same key the listing used; profileId is where nocx owns
 // credentials, exactly as shell.footprint.uninstall requires.
 func (h footprintHandlers) handleFootprintHelperUninstall(ctx context.Context, req jsonrpcRequest) {
-	var params struct {
-		ProfileID   string `json:"profileId"`
-		Fingerprint string `json:"fingerprint"`
-		Path        string `json:"path"`
-	}
+	var params footprintHelperMutationParams
 	if err := json.Unmarshal(req.Params, &params); err != nil || params.ProfileID == "" || params.Fingerprint == "" || params.Path == "" {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "profileId, fingerprint and path are required"})
 		return
@@ -387,6 +444,14 @@ func (h footprintHandlers) handleFootprintHelperUninstall(ctx context.Context, r
 	}
 	installInvalidated = true
 	removed, err := h.helperUninstaller.UninstallHelper(ctx, host, opts...)
+	if errors.Is(err, ErrHelperRunning) {
+		h.log.Warn("helper uninstall refused while a helper is executing", "profileId", params.ProfileID, "error", err)
+		_ = h.r.TryError(req.ID, RPCError{
+			Code:    -32603,
+			Message: "a helper is still running on this host, so its files were kept: close that session and remove it again",
+		})
+		return
+	}
 	if err != nil {
 		h.log.Warn("shell.footprint.helperUninstall failed", "profileId", params.ProfileID, "error", err)
 		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: "helper uninstall failed"})

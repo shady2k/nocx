@@ -98,6 +98,12 @@ function helperFacts(installs: HelperInstall[]): Fact[] {
   return facts
 }
 
+function siblingCopies(installs: HelperInstall[]): number {
+  const parent = (path: string) => path.slice(0, path.lastIndexOf('/'))
+  return installs.slice(1).filter((install) => parent(install.path) === parent(installs[0].path))
+    .length
+}
+
 function summary(row: HostFootprint, installs: HelperInstall[] = []): string {
   const parts: string[] = []
   const shell = row.destination
@@ -105,7 +111,7 @@ function summary(row: HostFootprint, installs: HelperInstall[] = []): string {
   if (shell?.scriptVersion && latest) {
     parts.push(t('footprint.shell.version', 'Shell {version}', { version: shell.generation }))
   }
-  const oldCopies = installs.length - 1
+  const oldCopies = siblingCopies(installs)
   if (oldCopies > 0) {
     parts.push(tPlural('footprint.oldCopies', oldCopies, '(+{count} old copies)'))
   }
@@ -189,6 +195,48 @@ export function FootprintSection(props: FootprintSectionProps) {
         message: `${t('footprint.uninstall.failedHead', 'Uninstall failed:')} ${msg}`,
       })
     } finally {
+      setBusy(null)
+    }
+  }
+
+  const cleanOld = async (install: HelperInstall): Promise<void> => {
+    const client = props.client
+    const profileId = install.removableProfileId
+    if (!client || !profileId || busy() !== null) return
+    const ok = await showConfirm(
+      t(
+        'footprint.clean.confirm',
+        'Clean old helper copies on {identity}?\nIf this home directory is shared with another machine, a live session there can lose access to its helper.',
+        { identity: install.identity },
+      ),
+      confirmLabels(
+        t('footprint.clean.action', 'Clean old copies'),
+        t('ui.confirm.cancel', 'Cancel'),
+        { danger: true },
+      ),
+    )
+    if (!ok || busy() !== null) return
+    setBusy(install.identity)
+    try {
+      const { removed, busy: held } = await client.helperPrune(
+        profileId,
+        install.fingerprint,
+        install.path,
+      )
+      showToast({
+        level: held > 0 ? 'warning' : 'success',
+        message: t('footprint.clean.result', 'Removed {removed}, busy {busy}', {
+          removed,
+          busy: held,
+        }),
+      })
+    } catch {
+      showToast({
+        level: 'danger',
+        message: t('footprint.clean.failed', 'Could not finish cleaning old helper copies'),
+      })
+    } finally {
+      await load()
       setBusy(null)
     }
   }
@@ -285,6 +333,7 @@ export function FootprintSection(props: FootprintSectionProps) {
                   machines.find((installs) => installs[0].removableProfileId) ?? machines[0]
                 const helper = primary?.[0]
                 const removeHelper = Boolean(helper?.removableProfileId)
+                const oldCopies = primary ? siblingCopies(primary) : 0
                 const removeShell = Boolean(shell?.removableProfileId)
                 const shellLabel = () => t('footprint.uninstall.shell', 'Remove shell integration')
                 const helperLabel = () => t('footprint.uninstall.helper', 'Uninstall helper')
@@ -316,37 +365,53 @@ export function FootprintSection(props: FootprintSectionProps) {
                     expanded={expanded().has(row.identity)}
                     onToggle={() => toggle(row.identity)}
                     actions={
-                      <Show when={removeHelper || removeShell}>
-                        <IconButton
-                          size="sm"
-                          tone="danger"
-                          disabled={busy() !== null}
-                          title={
-                            busy() === row.identity
-                              ? t('footprint.removing', 'Removing…')
-                              : removeHelper
-                                ? helperLabel()
-                                : shellLabel()
-                          }
-                          ariaLabel={
-                            removeHelper
-                              ? t('footprint.helper.aria', 'Uninstall helper from {identity}', {
-                                  identity: row.identity,
-                                })
-                              : t(
-                                  'footprint.shell.aria',
-                                  'Remove shell integration from {identity}',
-                                  { identity: row.identity },
-                                )
-                          }
-                          onClick={() => {
-                            if (helper && removeHelper) void uninstallHelper(helper)
-                            else if (shell && removeShell) void uninstall(shell)
-                          }}
-                        >
-                          <TrashIcon />
-                        </IconButton>
-                      </Show>
+                      <>
+                        <Show when={removeHelper && oldCopies > 0 && helper} keyed>
+                          {(install) => (
+                            <Button
+                              variant="default"
+                              size="sm"
+                              disabled={busy() !== null}
+                              onClick={() => void cleanOld(install)}
+                            >
+                              {t('footprint.clean.count', 'Clean old ({count})', {
+                                count: oldCopies,
+                              })}
+                            </Button>
+                          )}
+                        </Show>
+                        <Show when={removeHelper || removeShell}>
+                          <IconButton
+                            size="sm"
+                            tone="danger"
+                            disabled={busy() !== null}
+                            title={
+                              busy() === row.identity
+                                ? t('footprint.removing', 'Removing…')
+                                : removeHelper
+                                  ? helperLabel()
+                                  : shellLabel()
+                            }
+                            ariaLabel={
+                              removeHelper
+                                ? t('footprint.helper.aria', 'Uninstall helper from {identity}', {
+                                    identity: row.identity,
+                                  })
+                                : t(
+                                    'footprint.shell.aria',
+                                    'Remove shell integration from {identity}',
+                                    { identity: row.identity },
+                                  )
+                            }
+                            onClick={() => {
+                              if (helper && removeHelper) void uninstallHelper(helper)
+                              else if (shell && removeShell) void uninstall(shell)
+                            }}
+                          >
+                            <TrashIcon />
+                          </IconButton>
+                        </Show>
+                      </>
                     }
                   >
                     <Stack>
@@ -386,6 +451,16 @@ export function FootprintSection(props: FootprintSectionProps) {
                               }
                             >
                               <ActionGroup ariaLabel={t('footprint.actions', 'Removal actions')}>
+                                <Show when={siblingCopies(installs) > 0}>
+                                  <Button
+                                    variant="default"
+                                    size="sm"
+                                    disabled={busy() !== null}
+                                    onClick={() => void cleanOld(installs[0])}
+                                  >
+                                    {t('footprint.clean.action', 'Clean old copies')}
+                                  </Button>
+                                </Show>
                                 <Button
                                   variant="default"
                                   size="sm"

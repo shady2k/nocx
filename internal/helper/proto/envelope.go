@@ -97,6 +97,12 @@ const (
 	// deliberate retirement as a broken helper and replay against a daemon on
 	// its way out (review m1).
 	ErrCodeDraining = "draining"
+	// ErrCodeSessionsActive answers session.stop with the fact that ended the
+	// request: the daemon still holds sessions, so it is not the caller's to
+	// end. It is separate from draining because the caller's answer differs —
+	// draining is "come back after this generation is gone", this is "close
+	// the sessions and ask again".
+	ErrCodeSessionsActive = "sessions_active"
 	// ErrCodeSpawnFailed is the shell or its PTY not starting.
 	ErrCodeSpawnFailed = "spawn_failed"
 	// ErrCodeNoSSHClient is a spawn-ssh on a helper built without

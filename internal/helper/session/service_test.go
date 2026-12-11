@@ -1252,6 +1252,10 @@ func TestTheServiceIsNamedAfterTheReservedNameAndTakesNoArgv(t *testing.T) {
 		// Both sudo ticket operations take only the host session and
 		// attempt identifiers. The writer's command still uses the PTY.
 		proto.OpOpenSudoTicket: true, proto.OpRevokeSudoTicket: true,
+		// Ending the daemon itself (ALX-3585) carries an EMPTY object: it
+		// names no session and no string at all, which is the strongest
+		// form of this list's rule rather than an exception to it.
+		proto.OpStop: true,
 	}
 	for _, op := range svc.Ops() {
 		if !want[op] {
@@ -1471,4 +1475,68 @@ func TestLifecycleWindowReplaysAfterConnectionReplacement(t *testing.T) {
 	awaitSink(t, second, "the lifecycle frame after connection replacement", func() bool {
 		return string(lifecycleBytes(second)) == payload
 	})
+}
+
+// TestStopEndsAnIdleDaemonAndRefusesOneThatHoldsWork is session.stop's whole
+// contract, and both halves are asserted because they are one decision: a
+// caller about to delete the generation's directory may end a daemon with
+// nothing in it, and may not end one whose sessions are somebody's work
+// (D1a, D14). The refusal names the sessions rather than returning a "false"
+// answer, so a caller cannot read it as agreement.
+func TestStopEndsAnIdleDaemonAndRefusesOneThatHoldsWork(t *testing.T) {
+	spawner := &fakeSpawner{}
+	sink := newSink()
+	drained := make(chan struct{})
+	var once sync.Once
+	svc := session.New(session.Options{
+		Generation: "gen-under-test",
+		Spawner:    spawner,
+		Log:        discardLog(),
+		OnDrained:  func() { once.Do(func() { close(drained) }) },
+	})
+	release := bindTo(svc, sink)
+	t.Cleanup(func() {
+		release()
+		svc.Close()
+	})
+
+	entry := spawnOne(t, svc)
+	if _, err := svc.Call(callCtx(), proto.OpStop, mustJSON(t, proto.StopParams{})); err == nil {
+		t.Fatal("stop ended a daemon that still held a session")
+	} else {
+		code, _ := svc.Refusal(err)
+		if code != proto.ErrCodeSessionsActive {
+			t.Fatalf("refusal code = %q, want %q", code, proto.ErrCodeSessionsActive)
+		}
+	}
+	select {
+	case <-drained:
+		t.Fatal("a refused stop drained the daemon anyway")
+	default:
+	}
+
+	if _, err := svc.Call(callCtx(), proto.OpCloseSession, mustJSON(t, proto.CloseSessionParams{Session: entry.Session})); err != nil {
+		t.Fatalf("close-session: %v", err)
+	}
+	// The session is closed but the daemon's drain is the answer's write, so
+	// the stop is asked here with no session left and no admission open.
+	result, err := svc.Call(callCtx(), proto.OpStop, mustJSON(t, proto.StopParams{}))
+	if err != nil {
+		t.Fatalf("stop of an idle daemon: %v", err)
+	}
+	stopped, ok := result.(proto.StopResult)
+	if !ok || !stopped.Stopping {
+		t.Fatalf("stop result = %#v, want stopping", result)
+	}
+	select {
+	case <-drained:
+		t.Fatal("the daemon ended before its answer reached the caller")
+	default:
+	}
+	svc.ResponseWritten(callCtx(), proto.OpStop, result, host.AnswerDelivery{})
+	select {
+	case <-drained:
+	default:
+		t.Fatal("stop did not end the daemon once its answer was written")
+	}
 }

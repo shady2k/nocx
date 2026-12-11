@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/helper/ssh.retire-generation.params.schema.json",
+  "title": "HelperSSHRetireGenerationParams",
+  "description": "The pinned SSH lease, canonical generation directory, and adjacent nonce-bearing tombstone.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["lease", "dir", "tombstone"],
+  "properties": {
+    "lease": {
+      "$ref": "https://nocx.local/contracts/helper/ssh.schema.json#/$defs/leaseId"
+    },
+    "dir": { "type": "string", "minLength": 1 },
+    "tombstone": { "type": "string", "minLength": 1 }
+  }
+}

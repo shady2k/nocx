@@ -54,6 +54,46 @@
   min-height: 0;
   overflow-y: auto;
   padding-top: var(--space-2);
+  /* A sticky section heading covers the top `32px` of the list. Without this
+     the row `ArrowUp` selects sits UNDER that heading: the browser scrolls the
+     row to the very top of the box, where the heading is painted over it. */
+  scroll-padding-top: 32px;
+}
+
+/* ── Sections ─────────────────────────────────────────────────────────── */
+
+/* One per provider, so a heading belongs to its rows and the sticky heading
+   stops at the end of its own section rather than riding over the next. */
+.quick-connect__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* The boundary between two populated sections: the bare 1px rule this
+   replaces said "something changes here" without saying what. */
+.quick-connect__group + .quick-connect__group {
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-divider);
+}
+
+/* Sticky, because a section that scrolls away leaves its rows belonging to
+   nothing; opaque, because rows scroll underneath it. */
+.quick-connect__group-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: var(--space-1) var(--space-2);
+  background: var(--color-surface);
+}
+
+/* A section named by the file its rows come from (`~/.ssh/config`) is drawn
+   in the mono register and in its own case — it is a path, not a caption. */
+.quick-connect__group-path {
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-2xs);
+  color: var(--color-text-dim);
 }
 
 .quick-connect__item {
@@ -72,30 +112,38 @@
    text meant for the accent fill — dark on near-black. Hovering also SETS the
    selection (onMouseEnter), so that unreadable state was every row under the
    pointer, not a corner case. */
-/* Between two populated groups only — the actions above, the connections below.
-   It is rendered from the boundary between adjacent items rather than after the
-   action group, so with no connections defined (or with a filter that empties
-   one side) there is no line left hanging over nothing. */
-.quick-connect__separator {
-  height: 1px;
-  margin: var(--space-2) 0;
-  background: var(--color-divider);
-  flex: 0 0 auto;
-}
-
 .quick-connect__item:not(.quick-connect__item--selected):hover {
   background: var(--color-surface-hover);
 }
 
 /* The keyboard selection has to be distinguishable from a hover, since arrow
-   keys move it while the pointer sits still. */
-.quick-connect__item--selected {
-  background: var(--color-accent);
-}
+   keys move it while the pointer sits still.
 
-.quick-connect__item--selected .quick-connect__item-label,
-.quick-connect__item--selected .quick-connect__item-detail {
-  color: var(--color-canvas);
+   It used to invert: a solid `--color-accent` fill with the row's text forced
+   to `--color-canvas`. Every kit element inside a row then lost its own
+   contrast — a neutral `Badge` (dim text on the raised surface it paints) and
+   `StatusDot tone="ok"` both landed on an accent they were never measured
+   against, and making them legible would have meant repainting kit components
+   inside a surface, which the UI Kit rules forbid. So the selected row takes a
+   ground the text tokens are measured against anyway, and the accent is a ring
+   rather than a fill (ALX-3577 §4, decision ALX-3572).
+
+   The ground is `--color-surface-active`: the kit's ground for the row the
+   keyboard is on (`ui-collection-row[data-focused]`, a folder-picker's chosen
+   row), not the softer one for the row a surface merely previews. The ring is
+   the accent, and the text keeps its own tokens — no `color: …` override on a
+   child, which is what the old inversion was.
+
+   Measured, not eyeballed, over the 13 themes in `styles/themes/` (WCAG 1.4.3
+   relative luminance): `--color-text` on this ground is 6.04:1 or better
+   everywhere; `--color-text-dim` is 3.35–5.36:1 and falls under 4.5:1 in six
+   themes (catppuccin-mocha, dracula, nord, one-dark, rose-pine,
+   solarized-dark). That pair is not this surface's to fix — the kit's own
+   keyboard-target grounds carry the same dim text — so it is filed rather than
+   patched here with a per-state colour rule (nocx-vitqo). */
+.quick-connect__item--selected {
+  background: var(--color-surface-active);
+  box-shadow: inset 0 0 0 1px var(--color-accent);
 }
 
 .quick-connect__item-label {
@@ -115,29 +163,42 @@
 
 /* ── System entries (SSH aliases) ────────────────────────────────────── */
 
-/* System entries are visually distinguishable from saved connections:
-   smaller row area and a subtle badge rather than a full-height row. */
-.quick-connect__item--system {
-  padding-top: 3px;
-  padding-bottom: 3px;
-}
+/* System entries (an `~/.ssh/config` alias) are told apart by what they say,
+   not by being set smaller: the section heading above them and the `ssh config`
+   badge at their edge already name the source, and two different type sizes in
+   one list read as two different kinds of thing. So the row keeps the height
+   and the type size of a saved connection (ALX-3577 §2) and
+   `.quick-connect__item--system` deliberately carries no paint at all — it
+   stays on the element because it is how `e2e/*` tells a saved row from an
+   alias one. */
 
-.quick-connect__item--system .quick-connect__item-label {
-  font-size: var(--font-size-sm);
-}
-
+/* The badge is a kit `Badge`, placed at the row's trailing edge. PLACEMENT
+   ONLY: the chip paints itself, and this surface may not repaint it. */
 .quick-connect__item-badge {
-  display: inline-block;
+  margin-left: auto;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* The row's trailing column: how this destination signs in. The same register
+   as the badge beside it, so one column reads down the list. */
+.quick-connect__item-method {
+  margin-left: auto;
+  flex: 0 0 auto;
   font-size: var(--font-size-2xs);
-  line-height: 1;
-  padding: 1px 4px;
-  margin-left: 6px;
-  border-radius: 3px;
-  background: var(--color-surface-hover);
+  line-height: 1.4;
   color: var(--color-text-dim);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  vertical-align: middle;
+  white-space: nowrap;
+}
+
+/* A phone is narrower than the two facts want to be. The address and its
+   second line stay — they are what the row IS — and the trailing column yields
+   rather than squeezing the address into an ellipsis (ALX-3577 §5). */
+@media (max-width: 480px) {
+  .quick-connect__item-method {
+    display: none;
+  }
 }
 
 /* ── Empty state ──────────────────────────────────────────────────────── */

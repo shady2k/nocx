@@ -1175,9 +1175,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'quickConnect.kind.secret': 'Секрет',
   'quickConnect.kind.snippet': 'Сниппет',
   // Provider group headings.
-  'quickConnect.group.commands': 'Команды',
-  'quickConnect.group.ssh': 'SSH-подключения',
-  'quickConnect.group.sshAliases': 'Алиасы SSH',
+  'quickConnect.group.commands': 'Действия',
+  'quickConnect.group.ssh': 'Сохранённые подключения',
+  'quickConnect.group.sshAliases': '~/.ssh/config',
   'quickConnect.group.secrets': 'Секреты',
   'quickConnect.group.quickConnect': 'Быстрое подключение',
   // The commands provider's rows.
@@ -1222,7 +1222,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'quickConnect.aria.filterSnippets': 'Фильтр сниппетов',
   'quickConnect.aria.filterPalette': 'Фильтр палитры команд',
   // Row fallbacks.
-  'quickConnect.item.aliasBadge': 'алиас',
+  'quickConnect.item.aliasBadge': 'ssh config',
+  // Вторая строка строки, которая подключается через другой хост.
+  'quickConnect.row.via': 'через',
   // The vault offers, keyed at this surface — the words themselves are the
   // picker's exported sentences (ui/secret-picker.ts), which never imports
   // i18n.

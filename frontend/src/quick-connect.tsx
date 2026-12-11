@@ -64,6 +64,8 @@ import {
 import { render } from 'solid-js/web'
 import { parseQuickConnect, type ProfileClient } from './profiles'
 import type { Pane } from './panes'
+import { Caption } from './ui/caption'
+import { Badge } from './ui/badge'
 import { Dialog } from './ui/dialog'
 import { IconButton } from './ui/icon-button'
 import { SearchField } from './ui/search-field'
@@ -106,11 +108,22 @@ export interface QuickConnectItem {
    *  command does). */
   readonly detail?: string
   /** When true, this entry comes from a system source (e.g. ~/.ssh/config),
-   *  not from a user-saved connection. Visually distinguished from saved
-   *  connections. */
+   *  not from a user-saved connection. It reads at the same height and size as
+   *  a saved row — the section heading and the source badge are what say where
+   *  it came from — so this flag now decides the badge and the
+   *  `quick-connect__item--system` observable, not a smaller row. */
   readonly system?: boolean
-  /** Badge text for system entries; defaults to "alias". */
+  /** Badge text for a row whose source is not ours — an `~/.ssh/config`
+   *  alias, the ad-hoc entry. A kit `Badge` at the row's trailing edge, so it
+   *  never reads louder than the row it belongs to. */
   readonly badge?: string
+  /** The row's trailing column: HOW this destination signs in, from the one
+   *  description of it (`profiles.describeHostAuth`, ALX-3576). Text, not a
+   *  badge, so the column reads evenly down a list of saved connections
+   *  (ALX-3577 §2). Never derived here — a second branch over
+   *  `keySecret`/`passwordSecret`/`keyPath`/`auth` would be a second owner
+   *  (AD-8). */
+  readonly method?: string
   /** The row's type, shown as a badge on the right in palette mode. */
   readonly kind: QuickConnectItemKind
   /** When true, this row may appear in the caret's plain server list even
@@ -149,7 +162,14 @@ export interface QuickConnectItem {
 
 export interface QuickConnectProvider {
   readonly id: string
+  /** The section this provider's rows sit under. Rendered by the picker as a
+   *  kit `Caption` — which upper-cases — so a label that is a literal path
+   *  says so with `labelIsPath` and is drawn as the path it is. */
   readonly label: string
+  /** The label is a literal path (`~/.ssh/config`), not a caption: drawn in
+   *  the mono register and in its own case, because `CAPTION` would turn
+   *  `~/.ssh/config` into `~/.SSH/CONFIG`. */
+  readonly labelIsPath?: boolean
   /**
    * The kinds this provider can produce — declared, so a variant that shows
    * none of them is never CONSULTED (nocx-8rtr, owner review).
@@ -258,7 +278,10 @@ export class ActionsQuickConnectProvider implements QuickConnectProvider {
   readonly id = 'actions'
   /** Display-only; a getter so a locale switch is picked up. */
   get label(): string {
-    return t('quickConnect.group.commands', 'Commands')
+    // "Actions", not "Commands": the same provider's rows are the palette's
+    // command group and the caret's single "New connection" row, and one
+    // section header has to be true over both (ALX-3577 §1).
+    return t('quickConnect.group.commands', 'Actions')
   }
   readonly kinds = ['command', 'host'] as const
 
@@ -376,7 +399,7 @@ export class SSHQuickConnectProvider<
   readonly id = 'ssh'
   /** Display-only; a getter so a locale switch is picked up. */
   get label(): string {
-    return t('quickConnect.group.ssh', 'SSH Connections')
+    return t('quickConnect.group.ssh', 'Saved connections')
   }
   readonly kinds = ['host'] as const
 
@@ -394,12 +417,25 @@ export class SSHQuickConnectProvider<
     // (quick-connect-assembly.ts): the picker and completion list the same
     // rows — only the run callback is this provider's. A profile saved
     // before its host was filled in is filtered out there, not here.
-    const profiles = profileRows(await this.profileClient.listProfiles())
-    return profiles.map((p) => ({
+    //
+    // The groups are read together with the profiles because the row's second
+    // line names the group path: two profiles on one address differ by group
+    // as often as by name. A groups failure is not a hosts failure — the
+    // group is a fact ABOUT a row, not the row — so it degrades to "no group
+    // path" instead of taking the connections down with it (the dialog reads a
+    // thrown host provider as "the saved list is unknown").
+    const [profiles, groups] = await Promise.all([
+      this.profileClient.listProfiles(),
+      this.profileClient.listGroups().catch(() => []),
+    ])
+    return profileRows(profiles, groups).map((p) => ({
       id: p.id,
       kind: 'host' as const,
-      label: p.label,
-      detail: p.detail,
+      // `displayLabel` carries the port a person reads; `label` is what `ssh`
+      // takes and stays the completion's insert text.
+      label: p.displayLabel,
+      detail: p.subtitle,
+      method: p.method,
       // `detail` IS the saved connection's display name on a profile row
       // (profileRows: `detail: p.name`), and it is what the tab and the
       // composer's place line name first, beside the host (nocx-ouru5.1.2).
@@ -416,10 +452,13 @@ export class SSHAliasQuickConnectProvider<
   F extends AliasPaneOpener = AliasPaneOpener,
 > implements QuickConnectProvider {
   readonly id = 'ssh-aliases'
-  /** Display-only; a getter so a locale switch is picked up. */
+  /** Display-only; a getter so a locale switch is picked up. The section is
+   *  the file the rows come from, so it is drawn as the path it is — not as a
+   *  caption, which would upper-case it (ALX-3577 §1). */
   get label(): string {
-    return t('quickConnect.group.sshAliases', 'SSH Aliases')
+    return t('quickConnect.group.sshAliases', '~/.ssh/config')
   }
+  readonly labelIsPath = true
   readonly kinds = ['host'] as const
 
   constructor(
@@ -465,9 +504,10 @@ export class SSHAliasQuickConnectProvider<
     return aliases.map((a) => ({
       id: a.id,
       kind: 'host' as const,
-      label: a.label,
+      label: a.displayLabel,
       detail: a.detail,
       system: true,
+      badge: t('quickConnect.item.aliasBadge', 'ssh config'),
       // THE ALIAS AND NOTHING ELSE opens this row. The user and port the
       // config listed are a snapshot for the actions that persist a profile,
       // not values to send: the backend resolves the alias when it dials, and
@@ -745,6 +785,36 @@ interface QuickConnectDialogProps {
  */
 interface GroupedItem extends QuickConnectItem {
   readonly providerId: string
+  /** The section's heading, from the provider the row came from — `undefined`
+   *  for the drill's rows, whose path is the breadcrumb above the filter. */
+  readonly groupLabel?: string
+  /** The heading is a literal path, not a caption (see the provider field). */
+  readonly groupLabelIsPath?: boolean
+}
+
+/** A section of the rendered list: consecutive rows from one provider. The
+ *  flat `selectedIndex` still indexes `filteredItems()`, so `offset` is what
+ *  turns a row's place inside its section into that index. */
+interface QuickConnectSection {
+  readonly id: string
+  readonly label?: string
+  readonly labelIsPath: boolean
+  readonly offset: number
+  readonly items: readonly GroupedItem[]
+}
+
+/** Attach the provider's identity and section heading to its rows. One
+ *  function so a new row source cannot arrive without them. */
+function grouped(
+  provider: QuickConnectProvider,
+  items: readonly QuickConnectItem[],
+): GroupedItem[] {
+  return items.map((item) => ({
+    ...item,
+    providerId: provider.id,
+    groupLabel: provider.label,
+    groupLabelIsPath: provider.labelIsPath === true,
+  }))
 }
 
 /** The in-flight drill: the command and the steps chosen so far. */
@@ -756,11 +826,31 @@ interface DrillState {
 /** Group id for drill rows — one group, so no separator can appear. */
 const DRILL_GROUP_ID = '__drill__'
 
-/** The label/detail substring match both modes filter with. */
-function matchesText(label: string, detail: string | undefined, q: string): boolean {
-  return (
-    label.toLowerCase().includes(q) || (detail !== undefined && detail.toLowerCase().includes(q))
-  )
+/**
+ * The match both modes filter with: every word of the query has to appear in
+ * what the row says about itself.
+ *
+ * `extra` is the row's trailing column — the method — and it is what makes
+ * `macmini vault` and `macmini home` find their own profile: the address is
+ * on every row, the fact that picks one out is beside it (ALX-3577 §3). The
+ * second line (`detail`) carries the group path, so a group name matches too.
+ * Words are split because a person types what they see along the row, not one
+ * substring of it.
+ */
+function matchesText(
+  label: string,
+  detail: string | undefined,
+  q: string,
+  extra: readonly (string | undefined)[] = [],
+): boolean {
+  const hay = [label, detail, ...extra]
+    .filter((part): part is string => part !== undefined && part !== '')
+    .join(' ')
+    .toLowerCase()
+  return q
+    .split(/\s+/)
+    .filter((word) => word !== '')
+    .every((word) => hay.includes(word))
 }
 
 const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
@@ -811,7 +901,7 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
       try {
         const providerItems = await provider.getItems()
         if (currentGen !== gen) return
-        all.push(...providerItems.map((item) => ({ ...item, providerId: provider.id })))
+        all.push(...grouped(provider, providerItems))
       } catch {
         // Provider failure is not user-visible — skip silently. It is not
         // "nothing matched" either, and the one thing that must not follow is
@@ -981,11 +1071,12 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
     const trailing: GroupedItem[] = []
     for (const provider of props.providers) {
       const providerItems = (provider.getTrailingItems?.(query()) ?? []).filter((it) => admits(it))
-      trailing.push(...providerItems.map((item) => ({ ...item, providerId: provider.id })))
+      trailing.push(...grouped(provider, providerItems))
     }
 
     const matched = items().filter(
-      (it) => admits(it) && (q === '' || matchesText(it.label, it.detail, q)),
+      (it) =>
+        admits(it) && (q === '' || matchesText(it.label, it.detail, q, [it.method, it.badge])),
     )
     if (matched.length > 0) {
       if (props.variant === 'hosts') {
@@ -1022,9 +1113,34 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
     const queryItems: GroupedItem[] = []
     for (const provider of props.providers) {
       const providerItems = provider.getQueryItems?.(query()) ?? []
-      queryItems.push(...providerItems.map((item) => ({ ...item, providerId: provider.id })))
+      queryItems.push(...grouped(provider, providerItems))
     }
     return [...queryItems, ...trailing]
+  })
+
+  // The rendered list, cut into the sections the headings name. Derived from
+  // the flat filtered list, so a filter that empties a section leaves no
+  // heading behind, and the keyboard's `selectedIndex` keeps indexing rows
+  // rather than sections — a header is never a stop on `ArrowUp`/`ArrowDown`.
+  const sections = createMemo<QuickConnectSection[]>(() => {
+    const out: QuickConnectSection[] = []
+    let offset = 0
+    for (const item of filteredItems()) {
+      const last = out[out.length - 1]
+      if (last !== undefined && last.id === item.providerId) {
+        ;(last.items as GroupedItem[]).push(item)
+      } else {
+        out.push({
+          id: item.providerId,
+          label: item.groupLabel,
+          labelIsPath: item.groupLabelIsPath === true,
+          offset,
+          items: [item],
+        })
+      }
+      offset += 1
+    }
+    return out
   })
 
   // Parse-failure notice for the empty state. Reuses the connections.tsx
@@ -1208,66 +1324,107 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
             role="listbox"
             aria-label={t('quickConnect.aria.connectionList', 'Connection list')}
           >
-            <For each={filteredItems()}>
-              {(item, index) => (
-                <>
-                  <Show
-                    when={
-                      index() > 0 && filteredItems()[index() - 1]?.providerId !== item.providerId
-                    }
-                  >
-                    <div class="quick-connect__separator" role="presentation" />
+            {/* One section per provider, headed by the provider's own name.
+                The wrapper is `role="group"`: a bare `role="presentation"`
+                heading inside `role="listbox"` gives a screen reader nothing,
+                while `group` is exactly how ARIA sections a list — and the
+                heading is not an `option`, so the keyboard never stops on it
+                (ALX-3577 §1). */}
+            <For each={sections()}>
+              {(section) => (
+                <div
+                  class="quick-connect__group"
+                  role="group"
+                  aria-label={section.label}
+                  data-section={section.id}
+                >
+                  <Show when={section.label !== undefined}>
+                    <div class="quick-connect__group-header" role="presentation">
+                      <Show
+                        when={section.labelIsPath}
+                        fallback={<Caption>{section.label}</Caption>}
+                      >
+                        {/* A path, drawn as one: the Caption's upper-case
+                            register would spell `~/.SSH/CONFIG`. */}
+                        <span class="quick-connect__group-path">{section.label}</span>
+                      </Show>
+                    </div>
                   </Show>
-                  <div
-                    class="quick-connect__item"
-                    classList={{
-                      'quick-connect__item--selected': selectedIndex() === index(),
-                      'quick-connect__item--system': item.system === true,
-                    }}
-                    role="option"
-                    aria-selected={selectedIndex() === index()}
-                    // The row is not a focus target: the field is. Without
-                    // this the mouse silently moves the caret out of the
-                    // one place this surface takes input, and the next
-                    // keystroke goes nowhere.
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => activate(index())}
-                    onMouseEnter={() => setSelectedIndex(index())}
-                  >
-                    <span class="quick-connect__item-label">{item.label}</span>
-                    <Show when={item.system === true}>
-                      <span class="quick-connect__item-badge">
-                        {item.badge ?? t('quickConnect.item.aliasBadge', 'alias')}
-                      </span>
-                    </Show>
-                    <Show when={item.detail !== undefined}>
-                      <span class="quick-connect__item-detail">{item.detail}</span>
-                    </Show>
-                    <Show when={props.variant === 'palette' && drill() === null}>
-                      <span class="quick-connect__item-kind">{kindLabel(item.kind)}</span>
-                    </Show>
-                    <Show when={item.action !== undefined} keyed>
-                      <span class="quick-connect__item-action">
-                        <IconButton
-                          ariaLabel={item.action!.ariaLabel}
-                          title={item.action!.ariaLabel}
-                          size="sm"
-                          // Out of the roving order: see QuickConnectItem.action.
-                          tabIndex={-1}
-                          onClick={(e: MouseEvent) => {
-                            // The row's own onClick would activate the PRIMARY
-                            // action underneath this one, so the second
-                            // destination would always fire the first as well.
-                            e.stopPropagation()
-                            item.action!.run()
+                  <For each={section.items}>
+                    {(item, i) => {
+                      // The flat index the keyboard and Enter speak: the row's
+                      // place in the whole filtered list, not in its section.
+                      const index = () => section.offset + i()
+                      return (
+                        <div
+                          class="quick-connect__item"
+                          classList={{
+                            'quick-connect__item--selected': selectedIndex() === index(),
+                            // Marks a row that is not ours (an alias, the
+                            // ad-hoc entry). It carries NO styling any more —
+                            // a system row reads at the same height and size as
+                            // a saved one — but it is the only observable that
+                            // tells the two sources apart from outside
+                            // (`e2e/*` select a saved row by :not(--system)).
+                            'quick-connect__item--system': item.system === true,
                           }}
+                          role="option"
+                          aria-selected={selectedIndex() === index()}
+                          // The row is not a focus target: the field is. Without
+                          // this the mouse silently moves the caret out of the
+                          // one place this surface takes input, and the next
+                          // keystroke goes nowhere.
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => activate(index())}
+                          onMouseEnter={() => setSelectedIndex(index())}
                         >
-                          {item.action!.icon()}
-                        </IconButton>
-                      </span>
-                    </Show>
-                  </div>
-                </>
+                          <span class="quick-connect__item-label">{item.label}</span>
+                          <Show when={item.detail !== undefined}>
+                            <span class="quick-connect__item-detail">{item.detail}</span>
+                          </Show>
+                          {/* The trailing column. In the caret it is HOW the
+                              connection signs in — or where a row that is not
+                              ours came from — because that is the fact the
+                              address above it does not carry. The palette keeps
+                              its type badge instead. */}
+                          <Show when={props.variant === 'hosts' && item.method !== undefined}>
+                            <span class="quick-connect__item-method">{item.method}</span>
+                          </Show>
+                          <Show when={item.system === true}>
+                            <span class="quick-connect__item-badge">
+                              <Badge tone="neutral">
+                                {item.badge ?? t('quickConnect.item.aliasBadge', 'ssh config')}
+                              </Badge>
+                            </span>
+                          </Show>
+                          <Show when={props.variant === 'palette' && drill() === null}>
+                            <span class="quick-connect__item-kind">{kindLabel(item.kind)}</span>
+                          </Show>
+                          <Show when={item.action !== undefined} keyed>
+                            <span class="quick-connect__item-action">
+                              <IconButton
+                                ariaLabel={item.action!.ariaLabel}
+                                title={item.action!.ariaLabel}
+                                size="sm"
+                                // Out of the roving order: see QuickConnectItem.action.
+                                tabIndex={-1}
+                                onClick={(e: MouseEvent) => {
+                                  // The row's own onClick would activate the PRIMARY
+                                  // action underneath this one, so the second
+                                  // destination would always fire the first as well.
+                                  e.stopPropagation()
+                                  item.action!.run()
+                                }}
+                              >
+                                {item.action!.icon()}
+                              </IconButton>
+                            </span>
+                          </Show>
+                        </div>
+                      )
+                    }}
+                  </For>
+                </div>
               )}
             </For>
           </div>

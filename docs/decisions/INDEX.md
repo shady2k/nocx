@@ -276,6 +276,7 @@ was left alone.
 | 668rgf1b | 2026-12-10 | [The signed panel pair speaks one closed v4 contract](668rgf1b-the-signed-panel-pair-speaks-one-closed-v4-contract.md) | Accepted (2026-12-10, `ALX-3498`, `nocx-e6kmg.6`; supersedes ADR-x3ky9s8b decision 4 and its pair/manifest consequences); superseded by ADR-95c7kv0s |
 | 95c7kv0s | 2026-12-10 | [The signed v4 pair uses the shared davish transport](95c7kv0s-the-signed-v4-pair-uses-the-shared-davish-transport.md) | Accepted (owner reconfirmation, 2026-12-10, `ALX-3497`, `nocx-e6kmg.17`; supersedes ADR-668rgf1b) |
 | st1sy0yd | 2026-12-10 | [The component's floor is a version, not the protocol](st1sy0yd-the-components-floor-is-a-version-not-the-protocol.md) | Accepted (2026-12-10, `ALX-3470`; extends ADR-x3ky9s8b and ADR-5pfm5ste; supersedes nothing) |
+| 9k5c1863 | 2026-12-11 | [One authorized panel exec crosses the helper](9k5c1863-one-authorized-panel-exec-crosses-the-helper.md) | Accepted (Development Coordinator decision, `ALX-3500`, `nocx-e6kmg.8`; extends ADR-95c7kv0s; supersedes the remote-helper design D3 only for the named panel operation) |
 
 ## Adding one
 

@@ -650,6 +650,29 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connections.list.connected': 'Connected',
   'connections.list.disconnected': 'Disconnected',
   'connections.list.lastUsed': '· last used',
+  'connections.list.via': 'via',
+  // How a saved connection authenticates — the one description both the list
+  // and Quick Connect draw (ALX-3576 §1). 'Auto' is the fallback chain the
+  // backend resolves when the profile names nothing of its own.
+  'connections.auth.vaultKey': 'Vault key',
+  'connections.auth.vaultPassword': 'Vault password',
+  'connections.auth.keyFile': 'Key file',
+  'connections.auth.agent': 'SSH agent',
+  'connections.auth.interactive': 'Interactive',
+  'connections.auth.auto': 'Auto',
+  // What a draft duplicates, and what a full visual clone is refused with
+  // (ALX-3576 §4). The warning is information; only the clone blocks a save.
+  'connections.collision.targetTitle': 'Connection to {target} already exists',
+  'connections.collision.targetDescription':
+    'Saved as "{name}" ({auth}). Use a distinct name or group to tell them apart, or open the existing connection.',
+  'connections.collision.nameTitle': 'A connection named "{name}" already exists',
+  'connections.collision.nameDescription':
+    'Give this one a different name, or open the existing connection to change that one instead.',
+  'connections.collision.openExisting': 'Open existing',
+  'connections.collision.cloneBlocked': 'Choose a different name or edit the existing connection',
+  'connections.collision.aliasTitle': 'Matches alias "{alias}" in ~/.ssh/config',
+  'connections.collision.aliasDescription':
+    'Resolves to {target}. Saving this connection overrides the alias in Quick Connect.',
   'connections.filter.emptyTitle': 'Nothing matches this filter',
   'connections.filter.emptyHead': "No connection's name, host or user contains",
   'connections.common.cancel': 'Cancel',
@@ -2962,6 +2985,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'panes.connection.saved': 'Saved "{host}" as a connection',
   'panes.save.failed': 'Could not save: {message}',
   'panes.connection.opened': 'Opened "{host}" as a connection',
+  'panes.connection.openedExisting': 'Opened existing connection "{name}"',
+  'panes.connection.alreadySaved': 'Already saved as "{name}"',
   'panes.connect.failed': 'Could not connect to {host}: {message}',
   'panes.createWorkspace.failed': 'Could not create the workspace: {message}',
   'main.ports.label': 'Ports: {state}',

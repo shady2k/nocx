@@ -42,6 +42,7 @@ import { type ClipboardAccess, type ClipboardGate } from './clipboard'
 import type { ClipboardBanner } from './banner'
 import type { ProfileClient, SSHProfile } from './profiles'
 import { adoptAliasProfile, parseQuickConnect } from './profiles'
+import { findConnectionCollisions } from './connection-collisions'
 import type { AliasSnapshot } from './quick-connect-assembly'
 import { connectionLabel } from './connection-label'
 import { thisMachineName } from './machine-name'
@@ -2345,6 +2346,38 @@ export class PaneManager {
     return pane
   }
 
+  /**
+   * The profile a "save this host as a connection" action should end on: the
+   * one already saved at that destination, or a newly created one.
+   *
+   * Both actions used to call `createProfile` unconditionally, and the backend
+   * mints an id per call — so the same host saved twice made two profiles
+   * nobody could tell apart. "Is this already saved" is
+   * `findConnectionCollisions`'s question (ALX-3576 §5), asked of the same
+   * list the Connections page shows, so the pane and the editor cannot answer
+   * it differently.
+   */
+  private async resolveProfileFor(
+    profile: SSHProfile,
+  ): Promise<{ saved: SSHProfile; created: boolean }> {
+    let existing: SSHProfile | undefined
+    try {
+      const profiles = await this.profileClient.listProfiles()
+      existing = findConnectionCollisions(profile, profiles, []).target
+    } catch (err) {
+      // A list that cannot be read is not a reason to refuse the save: the
+      // guard is a courtesy, the backend is still the authority on what a
+      // profile is, and the next open shows what exists.
+      const message = err instanceof Error ? err.message : String(err)
+      log.warn('nocx: could not check for an existing connection', {
+        host: profile.options.host,
+        error: message,
+      })
+    }
+    if (existing) return { saved: existing, created: false }
+    return { saved: await this.profileClient.createProfile(profile), created: true }
+  }
+
   /** Adopt an SSH alias as a saved nocx profile. Creates the profile and switches
    *  the tab to track the saved profile. */
   private _adoptAlias(
@@ -2355,12 +2388,21 @@ export class PaneManager {
   ): void {
     const profile = adoptAliasProfile(host, user, port)
 
-    void this.profileClient
-      .createProfile(profile)
-      .then((saved) => {
+    void this.resolveProfileFor(profile)
+      .then(({ saved, created }) => {
         // Use what the backend returned: the id is minted there, so `profile.id`
         // is still empty here.
         tab.setAdoptState(false, () => {})
+        if (!created) {
+          log.info('nocx: alias already saved', { host, profileId: saved.id })
+          showToast({
+            level: 'info',
+            message: t('panes.connection.alreadySaved', 'Already saved as "{name}"', {
+              name: saved.name,
+            }),
+          })
+          return
+        }
         log.info('nocx: alias adopted', { host, profileId: saved.id })
         showToast({
           level: 'success',
@@ -2388,11 +2430,23 @@ export class PaneManager {
    *  (W2). */
   openAsConnection(host: string, user: string | undefined): void {
     const profile = adoptAliasProfile(host, user, undefined)
-    void this.profileClient
-      .createProfile(profile)
-      .then((saved) => {
-        log.info('nocx: opened host as a connection', { host, profileId: saved.id })
+    void this.resolveProfileFor(profile)
+      .then(({ saved, created }) => {
         this.newSSHPane(saved.id, host, user)
+        if (!created) {
+          log.info('nocx: opened the connection already saved for this host', {
+            host,
+            profileId: saved.id,
+          })
+          showToast({
+            level: 'info',
+            message: t('panes.connection.openedExisting', 'Opened existing connection "{name}"', {
+              name: saved.name,
+            }),
+          })
+          return
+        }
+        log.info('nocx: opened host as a connection', { host, profileId: saved.id })
         showToast({
           level: 'success',
           message: t('panes.connection.opened', 'Opened "{host}" as a connection', { host }),

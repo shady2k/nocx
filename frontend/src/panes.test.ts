@@ -29,6 +29,7 @@ import { LOCAL_BACKEND_ID, Pane, PaneManager } from './panes'
 import { PANE_WORK_FINISHED_SETTLE_MS } from './pane-work-finished'
 import { ClipboardGate } from './clipboard'
 import { showToast } from './ui/toast'
+import type { SSHProfile } from './profiles'
 import type { TerminalContent } from './terminal-content'
 import type { WorkersTabCreated } from './generated/workers.tabCreated'
 import type { WorkersTabClosed } from './generated/workers.tabClosed'
@@ -4713,5 +4714,106 @@ describe('a disposed manager releases the window (nocx-gd87c)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+// ── A saved connection is not silently cloned (ALX-3576 §5) ──────────────
+//
+// "Open as connection" and "Save as connection" both called createProfile
+// unconditionally, and the backend mints an id per call — the same host saved
+// twice became two profiles nobody could tell apart. They now ask the same
+// question the Connections editor asks, over the same list.
+describe('a host that is already a saved connection', () => {
+  it('opens the connection that exists instead of minting a second one', async () => {
+    const existing: SSHProfile = {
+      id: 'ssh:saved',
+      type: 'ssh',
+      name: 'macmini',
+      options: { host: 'macmini', user: 'shady' },
+    }
+    const { manager, client, profileClient } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      [existing],
+    )
+
+    manager.openAsConnection('macmini', 'shady')
+
+    await vi.waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Opened existing connection "macmini"' }),
+      ),
+    )
+    // No second profile was minted, and the tab that opened is the SAVED
+    // connection's — the open carries its id, and a freshly minted profile
+    // would carry another.
+    expect(profileClient.createProfile).not.toHaveBeenCalled()
+    expect(client.openSession).toHaveBeenCalled()
+    await vi.waitFor(() => {
+      const opened = client.dispatcher.call.mock.calls.filter(([method]) => method === 'open')
+      expect(opened[opened.length - 1]?.[1]).toMatchObject({ profileId: 'ssh:saved' })
+    })
+  })
+
+  it('"Save as connection" keeps the saved profile and says so', async () => {
+    const existing: SSHProfile = {
+      id: 'ssh:saved',
+      type: 'ssh',
+      name: 'macmini',
+      options: { host: 'macmini', user: 'shady' },
+    }
+    const { manager, profileClient } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      [existing],
+    )
+    const pane = manager.newSSHPane('ssh:local', 'local.example.com')
+    const adopt = vi.spyOn(pane, 'setAdoptState')
+
+    // The pane's own "Save as connection" callback, reached the way the
+    // content reaches it (the method is private to the manager, not to the
+    // behaviour a person triggers).
+    ;(manager as unknown as { _adoptAlias: (...args: unknown[]) => void })._adoptAlias(
+      'macmini',
+      'shady',
+      undefined,
+      pane,
+    )
+
+    await vi.waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Already saved as "macmini"' }),
+      ),
+    )
+    expect(profileClient.createProfile).not.toHaveBeenCalled()
+    expect(adopt).toHaveBeenCalledWith(false, expect.any(Function))
+  })
+
+  it('creates the profile when the saved list cannot be read', async () => {
+    const { manager, client, profileClient } = await mountPaneManager()
+    profileClient.listProfiles.mockRejectedValueOnce(new Error('backend unavailable'))
+    profileClient.createProfile.mockImplementationOnce((profile: SSHProfile) =>
+      Promise.resolve<SSHProfile>({ ...profile, id: 'ssh:minted' }),
+    )
+
+    manager.openAsConnection('fresh.example.com', 'shady')
+
+    await vi.waitFor(() => expect(profileClient.createProfile).toHaveBeenCalled())
+    // The guard is a courtesy, not the authority: a list nobody could read
+    // must not stop the person from opening the host they typed.
+    expect(client.openSession).toHaveBeenCalled()
+    await vi.waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Opened "fresh.example.com" as a connection' }),
+      ),
+    )
   })
 })

@@ -14,6 +14,8 @@ import type { BackupSaveFileResult as SaveFileResult } from './generated/backup.
 import type { SettingsDescribe } from './generated/settings.describe'
 import type { TabbyImportResult } from './generated/profiles.tabbyExecute'
 import type { TabbyPreviewResponse } from './generated/profiles.tabbyPreview'
+import { t } from './i18n/locale-model'
+import { basenameOf } from './ui/path-name'
 
 export type { TabbyPreviewResponse } from './generated/profiles.tabbyPreview'
 
@@ -282,6 +284,70 @@ export function adoptAliasProfile(
   if (user) profile.options.user = user
   if (port) profile.options.port = port
   return profile
+}
+
+/** How a saved profile authenticates, in the closed vocabulary both surfaces
+ *  that list a connection describe it with (ALX-3576 §1).
+ *
+ *  It is a DERIVATION of the profile's own facts — no surface keeps a second
+ *  answer, and Quick Connect reads this one (AD-8). `detail` is the single
+ *  fact that tells two profiles of one kind apart: the key file's name, never
+ *  its path. */
+export interface HostAuthDescription {
+  readonly label: string
+  readonly tone: 'info' | 'neutral'
+  readonly detail?: string
+}
+
+/**
+ * Describe how `profile` authenticates.
+ *
+ * The explicit mode answers first where it names a method with no binding of
+ * its own: a profile told to use the agent does not become a key profile
+ * because an old secret is still attached to it. `Auto` and `publicKey` both
+ * fall back to the chain the backend resolves, and that chain's first answer
+ * is whichever binding the profile carries.
+ */
+export function describeHostAuth(profile: SSHProfile): HostAuthDescription {
+  const options = profile.options
+  if (options.auth === 'agent') {
+    return { label: t('connections.auth.agent', 'SSH agent'), tone: 'neutral' }
+  }
+  if (options.auth === 'keyboardInteractive') {
+    return { label: t('connections.auth.interactive', 'Interactive'), tone: 'neutral' }
+  }
+  if (options.auth === 'password') {
+    return options.passwordSecret
+      ? { label: t('connections.auth.vaultPassword', 'Vault password'), tone: 'info' }
+      : { label: t('connections.auth.password', 'Password'), tone: 'neutral' }
+  }
+  if (options.keySecret) {
+    return { label: t('connections.auth.vaultKey', 'Vault key'), tone: 'info' }
+  }
+  // An explicit publicKey mode answers with the key it was told to use. A
+  // password secret left on the profile from an earlier mode is not a fact
+  // about this one: reporting it would name a method the connection does not
+  // offer, and hide the key file that decides the row's identity.
+  if (options.auth === 'publicKey') {
+    return options.keyPath
+      ? {
+          label: t('connections.auth.keyFile', 'Key file'),
+          tone: 'neutral',
+          detail: basenameOf(options.keyPath),
+        }
+      : { label: t('connections.auth.auto', 'Auto'), tone: 'neutral' }
+  }
+  if (options.passwordSecret) {
+    return { label: t('connections.auth.vaultPassword', 'Vault password'), tone: 'info' }
+  }
+  if (options.keyPath) {
+    return {
+      label: t('connections.auth.keyFile', 'Key file'),
+      tone: 'neutral',
+      detail: basenameOf(options.keyPath),
+    }
+  }
+  return { label: t('connections.auth.auto', 'Auto'), tone: 'neutral' }
 }
 
 // ── Effective profile types (wire format from profiles.effective) ──────────

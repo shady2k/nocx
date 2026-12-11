@@ -1413,7 +1413,7 @@ export async function mountPaneManager(
   uiState: UIStateClient
   /** The profile client the manager was built with — `listProfiles` is a
    *  spy, so a test can assert the saved connections were read. */
-  profileClient: { listProfiles: Mock; listGroups: Mock }
+  profileClient: { listProfiles: Mock; listGroups: Mock; createProfile: Mock }
 }> {
   const { bar, panes } = setupTabBarDOM()
   const c = client ?? makeClient()
@@ -1423,6 +1423,15 @@ export async function mountPaneManager(
   const pc = {
     listProfiles: vi.fn().mockResolvedValue(profiles ?? []),
     listGroups: vi.fn().mockResolvedValue([]),
+    // "Save as connection" and "Open as connection" no longer mint a profile
+    // blindly: they ask `listProfiles` first (ALX-3576 §5). A fake without
+    // createProfile would make that path throw for a reason the test did not
+    // mean, so the mint is stubbed here and asserted where it matters.
+    createProfile: vi
+      .fn()
+      .mockImplementation((profile: SSHProfile) =>
+        Promise.resolve({ ...profile, id: 'ssh:minted' }),
+      ),
   }
   const l = layout ?? makeLayoutStore()
   // Read before the manager is built, exactly as the composition root does:

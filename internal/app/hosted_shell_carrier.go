@@ -707,6 +707,24 @@ func (r *helperRegistry) openHoldingLeaseWith(ctx context.Context, cfg session.C
 		if errors.As(err, &khErr) {
 			return transport.HostedSessionOpen{}, hold, true, err
 		}
+		// A CREDENTIAL THE FAR HOST HAS ALREADY REFUSED IS THE ANSWER when
+		// nothing about this open could answer differently (ALX-3630,
+		// nocx-1ebrs.18): the local opener's dial a moment later presents the
+		// same stored key or password and earns the same "no", which is one
+		// more failed authentication round in the far host's own journal —
+		// measured on the owner's `vm-agents` as two identical `ssh.lease`
+		// refusals 1 ms apart for one open. NeedsPerson is what keeps this
+		// narrow: a prompt or discovery arm is refused HERE only because a
+		// probe has nobody to ask, and the pane's own dial must still get its
+		// chance. The sentence is the pane's own, built by the same function
+		// the local path uses, so a person reads one wording either way.
+		if definitiveAuthRejection(err) && !cfg.Remote.DialCredential().NeedsPerson() {
+			user, host := cfg.Remote.User, cfg.Host
+			if snapshot, ok := ctx.Value(openSSHTargetKey{}).(openSSHTarget); ok && snapshot.host == cfg.Host {
+				user, host = snapshot.target.User, snapshot.target.Host
+			}
+			return transport.HostedSessionOpen{}, hold, true, paneAuthRejection(ctx, cfg.Remote, user, host, err)
+		}
 		// The connect-time helper ask (ADR-0068, owner's decision
 		// 2026-09-16). An unknown or changed host key is the ONE probe
 		// failure that also carries a fingerprint (deterministic from the

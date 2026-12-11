@@ -624,6 +624,28 @@ type ConnectConfig struct {
 	CredentialID string
 }
 
+// DialCredential reads this connection's chosen method and bound secrets back
+// in the four facts the dial's ladder is decided from.
+//
+// IT EXISTS SO A CALLER THAT HOLDS A BUILT CONFIG can ask the same questions
+// the resolver asked about the profile — which arm will sign, does it reach a
+// Vault secret, how to name it to a person — without a second switch over the
+// auth fields somewhere else (AD-8). The profile→facts direction stays in
+// internal/connection, which is the package that has profiles; this is the
+// facts→dial direction, and both end at credentialArmFor, the one owner of the
+// ladder's order.
+func (c *ConnectConfig) DialCredential() DialCredential {
+	if c == nil {
+		return DialCredential{}
+	}
+	return DialCredential{
+		Mode:             c.AuthMode,
+		KeySecretID:      c.KeySecretID,
+		KeyFile:          c.KeyFile,
+		PasswordSecretID: c.SecretID,
+	}
+}
+
 // WithHostKeyPin requires the acquired connection to carry this host key.
 // An empty fingerprint leaves the operation unpinned.
 func WithHostKeyPin(fingerprint string) ConnectOption {

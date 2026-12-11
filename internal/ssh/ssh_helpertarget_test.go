@@ -1189,8 +1189,8 @@ func TestWireDestinationCarriesTheRungBesideItsKeys(t *testing.T) {
 	}
 }
 
-// TestDialCredentialSaysWhichArmsUseAVaultSecret pins the two predicates the
-// carrier decision reads, arm by arm. They are asked about the SAME four facts
+// TestDialCredentialSaysWhichArmsUseAVaultSecret pins the questions the
+// carrier decision and the refused sign-in's sentence ask, arm by arm. They are asked about the SAME four facts
 // the dial is built from, so a row here is the statement "this is what the
 // ladder would sign with" — and the system's ssh can be handed a key FILE and
 // a question, but nothing the Vault holds (ALX-3630).
@@ -1200,16 +1200,33 @@ func TestDialCredentialSaysWhichArmsUseAVaultSecret(t *testing.T) {
 		d     DialCredential
 		owns  bool
 		vault bool
+		words string
 	}{
-		{name: "a stored key", d: DialCredential{KeySecretID: "vault-key"}, owns: true, vault: true},
-		{name: "a stored password", d: DialCredential{PasswordSecretID: "vault-password"}, owns: true, vault: true},
-		{name: "a key file", d: DialCredential{KeyFile: "/home/person/.ssh/id_ed25519"}, owns: true},
-		{name: "the agent the profile asks for", d: DialCredential{Mode: "agent", PasswordSecretID: "vault-password"}},
 		{
-			name: "discovery, with a password left behind on a publicKey profile",
-			d:    DialCredential{Mode: "publicKey", PasswordSecretID: "unused"},
+			name: "a stored key", d: DialCredential{KeySecretID: "vault-key"}, owns: true, vault: true,
+			words: "the key stored in the Vault",
 		},
-		{name: "the person's own answer", d: DialCredential{Mode: "keyboardInteractive"}, owns: true},
+		{
+			name: "a stored password", d: DialCredential{PasswordSecretID: "vault-password"}, owns: true, vault: true,
+			words: "the password stored in the Vault",
+		},
+		{
+			name: "a key file", d: DialCredential{KeyFile: "/home/person/.ssh/id_ed25519"}, owns: true,
+			words: "the key file this connection names",
+		},
+		{
+			name: "the agent the profile asks for", d: DialCredential{Mode: "agent", PasswordSecretID: "vault-password"},
+			words: "the key in your SSH agent",
+		},
+		{
+			name:  "discovery, with a password left behind on a publicKey profile",
+			d:     DialCredential{Mode: "publicKey", PasswordSecretID: "unused"},
+			words: "the keys OpenSSH finds on this machine, and the password nocx asks for",
+		},
+		{
+			name: "the person's own answer", d: DialCredential{Mode: "keyboardInteractive"}, owns: true,
+			words: "the answers to the server's sign-in questions",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.d.OwnsIdentity(); got != tc.owns {
@@ -1217,6 +1234,12 @@ func TestDialCredentialSaysWhichArmsUseAVaultSecret(t *testing.T) {
 			}
 			if got := tc.d.UsesVaultSecret(); got != tc.vault {
 				t.Errorf("UsesVaultSecret = %v, want %v", got, tc.vault)
+			}
+			if got, _ := tc.d.Describe(); got != tc.words {
+				t.Errorf("Describe = %q, want %q", got, tc.words)
+			}
+			if _, check := tc.d.Describe(); check == "" {
+				t.Error("Describe returned no check for a person to make")
 			}
 		})
 	}

@@ -48,6 +48,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -369,4 +370,60 @@ func TestACancelledConsentOpenStillReleasesItsConnection(t *testing.T) {
 	}
 	waittest.WaitForTimeout(t, "cancelled consent open's connection to close", 5*time.Second,
 		func() bool { return srv.liveConns() == 0 })
+}
+
+// TestARefusedCredentialCostsTheFarHostOneHandshake is the same count on the
+// answer that is a NO (ALX-3630; nocx-1ebrs.18).
+//
+// The selection probe and the pane's own open are one click, and the probe
+// normally SWALLOWS its failure so the local opener can produce the pane's real
+// refusal a moment later — right for a platform probe that could not answer,
+// wrong for a credential the host has already refused: the second dial presents
+// the same credential and earns the same "no", which is one more failed
+// authentication round in the far host's own journal (measured on the owner's
+// `vm-agents`: two identical `ssh.lease` refusals 1 ms apart, per open).
+//
+// So the criterion is the far host's own count of handshakes, and the sentence
+// the person reads names the credential that was refused. A generic "the
+// password or key it was offered" is what left the owner unable to tell a
+// wrong secret from a broken client.
+func TestARefusedCredentialCostsTheFarHostOneHandshake(t *testing.T) {
+	srv := startPasswordSSHServer(t)
+	secrets := &fakeSecrets{material: map[credential.SecretID][]byte{
+		filesFixtureSecret: []byte("not-the-password-this-host-takes"),
+	}}
+	stand := startFilesStand(t, srv, secrets)
+	seam := openSeamOver(t, stand)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	_, _, err := seam.hosted.OpenHosted(ctx, paneConfig(srv, secrets, "pane-refused"), "claim-refused")
+	if err == nil {
+		t.Fatal("a pane opened with a password the far host refused")
+	}
+	if !definitiveAuthRejection(err) {
+		t.Fatalf("the open failed with %v, and nothing in it says the server refused the credential", err)
+	}
+	// THE SENTENCE NAMES WHAT WAS TRIED, and the account it was tried for
+	// (ALX-3630). "the password or key it was offered" is the same sentence for
+	// every method, which is how a Vault secret holding the wrong account's key
+	// looks exactly like a broken client.
+	want := []string{
+		"the server rejected the sign-in for " + filesFixtureUser + "@",
+		"the password stored in the Vault was not accepted",
+		"Open with plain ssh",
+	}
+	for _, part := range want {
+		if !strings.Contains(err.Error(), part) {
+			t.Fatalf("the refusal does not say %q: %v", part, err)
+		}
+	}
+	// ONE CLICK, ONE HANDSHAKE: the far host was asked to authenticate this
+	// credential once, which is the count that matters to MaxAuthTries,
+	// fail2ban and pam_faillock.
+	if got := srv.acceptCount(); got != 1 {
+		t.Fatalf("the far host answered %d handshake(s) for one refused credential, want exactly 1 — "+
+			"each further one is another failed authentication round (%v)", got, err)
+	}
 }

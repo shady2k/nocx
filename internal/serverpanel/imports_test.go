@@ -40,10 +40,11 @@ func TestPanelHostAdapterUsesTheSharedTransport(t *testing.T) {
 	})
 }
 
-func TestPanelDependsOnNoSSHOrSFTPClient(t *testing.T) {
+func TestPanelDoesNotDependOnTransportOrSSHClients(t *testing.T) {
 	const panel = "github.com/shady2k/nocx/internal/serverpanel"
 	forbidden := []string{
 		"github.com/shady2k/nocx/internal/ssh",
+		"github.com/shady2k/nocx/internal/transport",
 		"golang.org/x/crypto/ssh",
 		"github.com/pkg/sftp",
 	}

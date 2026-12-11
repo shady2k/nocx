@@ -58,7 +58,16 @@ func TestStreamCancellationWaitsForTheProducerWithoutBlockingExec(t *testing.T) 
 
 func sendFrame(t *testing.T, enc *json.Encoder, frame map[string]any) {
 	t.Helper()
-	if err := enc.Encode(frame); err != nil {
+	wire, err := json.Marshal(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var instance map[string]any
+	if err := json.Unmarshal(wire, &instance); err != nil {
+		t.Fatal(err)
+	}
+	validateBridgeFrame(t, instance)
+	if err := enc.Encode(json.RawMessage(wire)); err != nil {
 		t.Fatal(err)
 	}
 }

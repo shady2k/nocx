@@ -2,7 +2,8 @@ package app
 
 // THE RATCHET, IN THE ONLY FORM THAT SURVIVES THE NEXT PERSON.
 //
-// D3 says no free-form exec crosses the helper wire: the helper runs a CLOSED
+// Outside the panel operation in ADR-9k5c1863, D3 says no free-form exec
+// crosses the helper wire: the helper runs a CLOSED
 // SET of named probes whose command text lives in internal/remoteprobe, and the
 // coordinator names one rather than composing one (nocx-50w7p.9). That is a
 // property of the whole tree and of every change made after it, and a runtime
@@ -14,7 +15,7 @@ package app
 //  1. the exec-shaped ssh seam exists in the coordinator's production code in
 //     exactly one place, and the list of those places is closed;
 //  2. the text of a probe command exists in exactly one package;
-//  3. no helper params schema carries a command, a script or an argv.
+//  3. only the exact top-level panel.exec argv field may carry argv (ADR-9k5c1863).
 //
 // Together they are a source walk, and a source walk proves where a NAME
 // appears, not what runs: a file could alias the type, reach exec through a
@@ -167,7 +168,11 @@ func TestNoHelperParamsCarryACommand(t *testing.T) {
 		if err := json.Unmarshal(raw, &doc); err != nil {
 			t.Fatalf("parse %s: %v", name, err)
 		}
-		walkSchemaProperties(name, doc, forbidden, t)
+		var allowed string
+		if name == "panel.exec.params.schema.json" {
+			allowed = "argv"
+		}
+		walkSchemaProperties(name, doc, forbidden, allowed, t)
 		checked++
 	}
 	if checked < 10 {
@@ -176,23 +181,23 @@ func TestNoHelperParamsCarryACommand(t *testing.T) {
 }
 
 // walkSchemaProperties reports any property whose NAME says it could carry a
-// command, at any depth.
-func walkSchemaProperties(schema string, node any, forbidden map[string]bool, t *testing.T) {
+// command, at any depth. The one exception applies to the root properties only.
+func walkSchemaProperties(schema string, node any, forbidden map[string]bool, allowed string, t *testing.T) {
 	switch v := node.(type) {
 	case map[string]any:
 		if props, ok := v["properties"].(map[string]any); ok {
 			for prop := range props {
-				if forbidden[strings.ToLower(prop)] {
-					t.Errorf("%s declares a %q property: a params shape may name a probe, never carry a command", schema, prop)
+				if prop != allowed && forbidden[strings.ToLower(prop)] {
+					t.Errorf("%s declares a %q property outside the panel.exec exception", schema, prop)
 				}
 			}
 		}
 		for _, child := range v {
-			walkSchemaProperties(schema, child, forbidden, t)
+			walkSchemaProperties(schema, child, forbidden, "", t)
 		}
 	case []any:
 		for _, child := range v {
-			walkSchemaProperties(schema, child, forbidden, t)
+			walkSchemaProperties(schema, child, forbidden, "", t)
 		}
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/shady2k/nocx/internal/helper/host"
+	"github.com/shady2k/nocx/internal/helper/panel"
 )
 
 // The services one connection answers, registered in ONE place.
@@ -34,5 +35,6 @@ func registerHelperServices(h *host.Host, git host.Service, sessions host.Servic
 	h.Register(sessions)
 	h.Register(fs)
 	h.Register(ports)
+	h.Register(panel.Service{})
 	sshCap.register(h)
 }

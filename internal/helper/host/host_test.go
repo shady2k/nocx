@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/host"
+	"github.com/shady2k/nocx/internal/helper/panel"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	nocxlog "github.com/shady2k/nocx/internal/log"
 )
@@ -634,7 +635,7 @@ func TestRoutineSessionRequestsUseDebugAndRefusalsStayAtWarn(t *testing.T) {
 // a list of strings destined for a command line turns this helper into a
 // remote shell, and the closed set of named operations into a fiction. orca
 // kept exactly one such operation and paid for it with a 300-line allowlist
-// validator; we keep none, and this test is why that stays true.
+// validator. ADR-9k5c1863 authorizes one exact panel operation.
 func TestNoOperationAcceptsArgv(t *testing.T) {
 	h := host.New(nil, io.Discard, "h", "i", discardLogger())
 	h.Register(&fakeService{
@@ -647,16 +648,25 @@ func TestNoOperationAcceptsArgv(t *testing.T) {
 			return nil, nil
 		},
 	})
+	h.Register(panel.Service{})
+	allowed := 0
 	for _, svc := range h.Services() {
 		for _, op := range svc.Ops() {
 			schema := svc.ParamsSchema(op) // every op declares its params type
 			for _, field := range schema.Fields() {
 				if field.IsFreeFormStringList() {
+					if svc.Name() == proto.ServicePanel && op == proto.OpPanelExec && field.Name == "Argv" {
+						allowed++
+						continue
+					}
 					t.Errorf("%s.%s takes %q: no operation may accept argv (D3)",
 						svc.Name(), op, field.Name)
 				}
 			}
 		}
+	}
+	if allowed != 1 {
+		t.Fatalf("found %d fields covered by the panel argv exception, want 1", allowed)
 	}
 }
 
@@ -709,20 +719,22 @@ func TestRegisterPanicsOnFreeFormList(t *testing.T) {
 	type argvParams struct {
 		Args []string
 	}
-	h := host.New(nil, io.Discard, "h", "i", discardLogger())
-	svc := &fakeService{
-		name: "test",
-		ops:  map[string]any{"run": argvParams{}},
-		callFn: func(ctx context.Context, op string, params json.RawMessage) (any, error) {
-			return nil, nil
-		},
+	for _, tt := range []struct{ service, op string }{
+		{"test", "run"},
+		{"test", proto.OpPanelExec},
+		{proto.ServicePanel, proto.OpPanelStreamOpen},
+		{proto.ServicePanel, proto.OpPanelExec}, // An Args field cannot use the exception.
+	} {
+		t.Run(tt.service+"."+tt.op, func(t *testing.T) {
+			h := host.New(nil, io.Discard, "h", "i", discardLogger())
+			defer func() {
+				if recover() == nil {
+					t.Fatal("want Register to panic for a free-form string list (D3)")
+				}
+			}()
+			h.Register(&fakeService{name: tt.service, ops: map[string]any{tt.op: argvParams{}}})
+		})
 	}
-	defer func() {
-		if r := recover(); r == nil {
-			t.Fatal("want Register to panic for a free-form string list (D3)")
-		}
-	}()
-	h.Register(svc)
 }
 
 // schemaLessService claims an op in Ops() but declares no params type for

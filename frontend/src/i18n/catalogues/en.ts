@@ -2212,7 +2212,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'footprint.nothing.title': 'Nothing installed',
   'footprint.read.failed': 'Could not read the remote footprint',
   'footprint.confirm.uninstallHelper':
-    'Remove the remote helper from {identity}? All helper copies in the remote account are removed, every live helper-hosted session is ended, and consent for this machine is revoked. This cannot be undone.',
+    'Remove the remote helper from {identity} (SSH host key {fingerprint})? All helper copies in the remote account are removed, every live helper-hosted session is ended, and consent for this machine is revoked. This cannot be undone.',
   'footprint.desc':
     'Last observed shell integration and helper installations. Viewing this list does not connect to remote hosts.',
   'footprint.nothing.desc':
@@ -2226,6 +2226,12 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'footprint.fact.hash': 'SHA-256',
   'footprint.fact.recordedAt': 'Installation observed',
   'footprint.updated': 'Updated {date}',
+  'footprint.helper.ariaKey': 'Uninstall helper for SSH host key {fingerprint}',
+  'footprint.fact.hostKey': 'SSH host key fingerprint',
+  'footprint.otherHostKeys': 'Other SSH host keys recorded',
+  'footprint.hostKey.noRoute': 'No saved connection trusts this SSH host key',
+  'footprint.hostKey.manual':
+    'Use the recorded paths on the machine with this key for manual removal.',
   'footprint.manual.only': 'Manual removal only',
   'footprint.actions': 'Removal actions',
   'footprint.uninstall.shell': 'Remove shell integration',

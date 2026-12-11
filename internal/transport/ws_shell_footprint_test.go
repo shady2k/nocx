@@ -139,24 +139,78 @@ func TestProfileOracleArgv(t *testing.T) {
 // footprintStatusHarness builds a WSServer with the status surface's seams:
 // a real fact store, the stub resolver (same shape as the planner's), a
 // profile resolver, and a profile repo.
-func footprintStatusHarness(t *testing.T, facts *ssh.InstalledFactStore, profs []profile.SSHProfile) (*WSServer, *launcherTestResolver) {
+func footprintStatusHarness(t *testing.T, facts *ssh.InstalledFactStore, profs []profile.SSHProfile, extra ...WSServerOption) (*WSServer, *launcherTestResolver) {
 	t.Helper()
 	ctx := context.Background()
 	resolver := newLauncherTestResolver()
 	resolver.add("pi@192.0.2.93", ssh.HostConfig{User: "pi", HostName: "192.0.2.93", Port: 22})
 
-	ws := newSSHTestServer(
-		log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
+	options := []WSServerOption{
 		WithInstalledFactStore(facts),
 		WithSSHConfigResolver(resolver, "/nonexistent/config"),
 		WithProfileResolver(&openProfileResolver{host: "pi@192.0.2.93"}),
 		WithProfileRepository(&footprintTestProfileRepo{profiles: profs}),
-	)
+	}
+	ws := newSSHTestServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)), append(options, extra...)...)
 	if err := ws.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	t.Cleanup(func() { _ = ws.Stop(ctx) })
 	return ws, resolver
+}
+
+func TestFootprintStatus_OnlyOffersRemovalForMatchingHelperHostKey(t *testing.T) {
+	installs := consent.NewInstallStore(log.NewSlogAdapter(nil), storage.NewDocumentStore(t.TempDir()), "helper-installs.json")
+	for _, fingerprint := range []string{"SHA256:old", "SHA256:trusted"} {
+		if err := installs.Record(consent.Install{
+			Identity: "pi@192.0.2.93:22", Fingerprint: fingerprint, Path: "/home/pi/.nocx/helper/1",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profiles := []profile.SSHProfile{{
+		Base: profile.Base{ID: "p_01"}, Options: profile.StoredSSHProfileOptions{Host: "pi@192.0.2.93"},
+	}}
+	cases := []struct {
+		name  string
+		index *fakeHostKeyIndex
+		want  string
+	}{
+		{"replacement key trusted", &fakeHostKeyIndex{fingerprints: []string{"SHA256:trusted"}}, "p_01"},
+		{"no trusted key", &fakeHostKeyIndex{}, ""},
+		{"key index unreadable", &fakeHostKeyIndex{err: errors.New("unreadable known_hosts")}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ws, _ := footprintStatusHarness(t, nil, profiles, WithHelperInstallStore(installs), WithHostKeyIndex(tc.index))
+			conn := connectWS(t, ws)
+			defer func() { _ = conn.Close() }()
+			resp := vaultCall(t, conn, "shell.footprint.status", map[string]any{}, 1)
+			if resp.Error != nil {
+				t.Fatalf("shell.footprint.status: %+v", resp.Error)
+			}
+			var got shellFootprintStatusResult
+			if err := json.Unmarshal(resp.Result, &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Helpers) != 2 {
+				t.Fatalf("helpers = %+v, want both observations", got.Helpers)
+			}
+			for _, helper := range got.Helpers {
+				want := ""
+				if helper.Fingerprint == "SHA256:trusted" {
+					want = tc.want
+				}
+				id := ""
+				if helper.RemovableProfileID != nil {
+					id = *helper.RemovableProfileID
+				}
+				if id != want {
+					t.Errorf("%s removableProfileId = %q, want %q", helper.Fingerprint, id, want)
+				}
+			}
+		})
+	}
 }
 
 func footprintFact(identity string) ssh.InstalledFact {

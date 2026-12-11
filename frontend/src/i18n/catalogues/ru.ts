@@ -2566,7 +2566,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'footprint.nothing.title': 'Ничего не установлено',
   'footprint.read.failed': 'Не удалось прочитать состояние хостов',
   'footprint.confirm.uninstallHelper':
-    'Удалить удалённого помощника из {identity}? Все копии помощника в удалённой учётной записи будут удалены, все активные сеансы через помощника завершатся, а согласие для этой машины будет отозвано. Это нельзя отменить.',
+    'Удалить удалённого помощника из {identity} (ключ SSH-сервера {fingerprint})? Все копии помощника в удалённой учётной записи будут удалены, все активные сеансы через помощника завершатся, а согласие для этой машины будет отозвано. Это нельзя отменить.',
   'footprint.desc':
     'Последние сведения об интеграции оболочки и установках помощника. Для просмотра списка подключение к хостам не требуется.',
   'footprint.nothing.desc':
@@ -2580,6 +2580,12 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'footprint.fact.hash': 'SHA-256',
   'footprint.fact.recordedAt': 'Установка обнаружена',
   'footprint.updated': 'Обновлено {date}',
+  'footprint.helper.ariaKey': 'Удалить помощника для ключа SSH {fingerprint}',
+  'footprint.fact.hostKey': 'Отпечаток ключа SSH-сервера',
+  'footprint.otherHostKeys': 'Есть наблюдения с другими ключами SSH',
+  'footprint.hostKey.noRoute': 'Сохранённого подключения с этим ключом SSH нет',
+  'footprint.hostKey.manual':
+    'Для ручного удаления используйте указанные пути на машине с этим ключом.',
   'footprint.manual.only': 'Только ручное удаление',
   'footprint.actions': 'Действия по удалению',
   'footprint.uninstall.shell': 'Удалить интеграцию оболочки',

@@ -142,6 +142,56 @@ describe('remote footprint', () => {
     expect(section.textContent).not.toContain('Scripts')
   })
 
+  it('shows a previous host key separately and never offers to uninstall it via the replacement', async () => {
+    const current = WITH_HELPER.helpers![0]
+    const previous = {
+      ...current,
+      fingerprint: 'SHA256:previous',
+      path: '/old/home/.nocx/helper/3-linux-amd64-abc',
+      installedAt: '2026-08-09T09:00:00Z',
+      removableProfileId: null,
+    }
+    const { container, statusSpy, helperUninstallSpy } = mountWithFootprint({
+      destinations: [],
+      helpers: [current, previous],
+    })
+    const section = container.querySelector('#remote-footprint')!
+    await vi.waitFor(() => {
+      expect(section.textContent).toContain('Other SSH host keys recorded')
+    })
+    statusSpy.mockResolvedValueOnce({ destinations: [], helpers: [previous] })
+    expect(section.querySelectorAll('.ui-record-row')).toHaveLength(1)
+    expect(section.textContent).not.toContain('old copy')
+    expect(section.textContent).not.toContain(previous.fingerprint)
+    fireEvent.click(section.querySelector<HTMLButtonElement>('button[aria-expanded]')!)
+    expect(section.textContent).toContain(current.fingerprint)
+    expect(section.textContent).toContain(previous.fingerprint)
+    expect(section.textContent).toContain('No saved connection trusts this SSH host key')
+    fireEvent.click(section.querySelector<HTMLButtonElement>('button[data-tone="danger"]')!)
+    await vi.waitFor(() => {
+      const dialog = [...document.querySelectorAll('dialog')].find((item) =>
+        item.textContent?.includes(current.fingerprint),
+      )
+      expect(dialog).toBeDefined()
+    })
+    const dialog = [...document.querySelectorAll('dialog')].find((item) =>
+      item.textContent?.includes(current.fingerprint),
+    )!
+    fireEvent.click(
+      [...dialog.querySelectorAll('button')].find((button) => button.textContent === 'Uninstall')!,
+    )
+    await vi.waitFor(() => {
+      expect(helperUninstallSpy).toHaveBeenCalledWith(
+        current.removableProfileId,
+        current.fingerprint,
+        current.path,
+      )
+      expect(section.textContent).toContain(previous.path)
+      expect(section.textContent).not.toContain(current.fingerprint)
+      expect(section.querySelector('button[data-tone="danger"]')).toBeNull()
+    })
+  })
+
   it('names what nocx wrote and where, and offers uninstall only where a saved connection exists', async () => {
     const { container } = mountWithFootprint(INSTALLED)
 

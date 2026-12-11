@@ -2,10 +2,8 @@ package contentkey
 
 import (
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 )
@@ -36,7 +34,7 @@ func TestMachineIDConcurrentFirstInitializationNamesOneMachine(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			ids[i], errs[i] = loadOrMintMachineID(path)
+			ids[i], errs[i] = loadOrMintMachineID(path, readMintedID)
 		}(i)
 	}
 	close(start)
@@ -120,7 +118,7 @@ func TestPublishMachineIDDoesNotCallAnUnreadableNameDamaged(t *testing.T) {
 
 	// And the minting path refuses it the same way rather than deleting it and
 	// minting a second name.
-	if _, err := loadOrMintMachineID(path); err == nil || errors.Is(err, errMachineIDDamaged) {
+	if _, err := loadOrMintMachineID(path, readMintedID); err == nil || errors.Is(err, errMachineIDDamaged) {
 		t.Fatalf("loadOrMintMachineID = %v, want a read error", err)
 	}
 	if info, statErr := os.Lstat(path); statErr != nil || !info.IsDir() {
@@ -138,12 +136,17 @@ func TestEmptyMachineIDFileIsReplacedRatherThanRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	id, err := loadOrMintMachineID(path)
+	id, err := loadOrMintMachineID(path, readMintedID)
 	if err != nil {
 		t.Fatalf("an abandoned empty id must not refuse a start: %v", err)
 	}
 	if id == "" {
 		t.Fatal("answered an empty id")
+	}
+	lockPath := path + ".lock"
+	lock, err := os.Stat(lockPath)
+	if err != nil {
+		t.Fatalf("the repair did not leave a persistent lock: %v", err)
 	}
 	published, err := readMintedID(path)
 	if err != nil {
@@ -152,101 +155,35 @@ func TestEmptyMachineIDFileIsReplacedRatherThanRefused(t *testing.T) {
 	if published != id {
 		t.Fatalf("published %q, answered %q", published, id)
 	}
-	again, err := loadOrMintMachineID(path)
+	again, err := loadOrMintMachineID(path, readMintedID)
 	if err != nil || again != id {
 		t.Fatalf("second start answered %q (%v), want %q", again, err, id)
 	}
-}
-
-// THE RETIREMENT IS BOUND TO WHAT WAS READ. An unlink is by name, so a repair
-// that checked only the name would delete the id another start had already
-// published under it: two names, two locks, and a second derived key — the
-// sequence the review found (nocx-8y0f5). Here the descriptor is taken first
-// and the name is then replaced, which is exactly that window, without a race.
-func TestRemoveUnchangedRefusesANameThatMovedOn(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "machine.id")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	held, err := os.OpenFile(path, os.O_RDONLY, 0) //nolint:gosec // fixture under t.TempDir
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = held.Close() })
-
-	// Another start repaired first: the same name now holds a published id.
-	if renameErr := os.Rename(path, filepath.Join(dir, ".machine-id-old")); renameErr != nil {
-		t.Fatal(renameErr)
-	}
-	if writeErr := os.WriteFile(path, []byte("published-id"), 0o600); writeErr != nil {
-		t.Fatal(writeErr)
-	}
-	removed, err := removeUnchanged(path, held)
-	if err != nil {
-		t.Fatalf("remove an entry this call did not read: %v", err)
-	}
-	if removed {
-		t.Fatal("a published id was removed by a repair that only knew the name")
-	}
-	if onDisk, err := os.ReadFile(path); err != nil || string(onDisk) != "published-id" { //nolint:gosec // fixture under t.TempDir
-		t.Fatalf("the published id is %q (%v), want it intact", onDisk, err)
+	sameLock, err := os.Stat(lockPath)
+	if err != nil || !os.SameFile(lock, sameLock) {
+		t.Fatalf("second start did not keep the lock inode: %v", err)
 	}
 }
 
-// The other half of the same check: the entry this call DID read, still empty,
-// is retired — otherwise the repair would never make progress.
-func TestRemoveUnchangedRetiresTheEmptyEntryItRead(t *testing.T) {
+func TestMachineIDReadFailurePreservesPublishedIdentity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "machine.id")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
+	const published = "published-id"
+	if err := os.WriteFile(path, []byte(published), 0o600); err != nil {
 		t.Fatal(err)
-	}
-	held, err := os.OpenFile(path, os.O_RDONLY, 0) //nolint:gosec // fixture under t.TempDir
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = held.Close() })
-
-	removed, err := removeUnchanged(path, held)
-	if err != nil || !removed {
-		t.Fatalf("retire the empty entry = %v, %v", removed, err)
-	}
-	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("the empty entry is still there: %v", err)
-	}
-}
-
-// A writer of the OLD kind holds an empty inode it created and writes into it
-// after a repair has read it. The size is therefore read again once the name
-// has been compared: an inode that has become an identity is not retired.
-func TestRemoveUnchangedRefusesAnInodeThatBecameAnIdentity(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "machine.id")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	held, err := os.OpenFile(path, os.O_RDONLY, 0) //nolint:gosec // fixture under t.TempDir
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = held.Close() })
-	// The legacy writer's own descriptor, into which it writes late.
-	writer, err := os.OpenFile(path, os.O_WRONLY, 0o600) //nolint:gosec // fixture under t.TempDir
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = writer.Close() })
-	if _, writeErr := writer.WriteString(strings.Repeat("a", 32)); writeErr != nil {
-		t.Fatal(writeErr)
 	}
 
-	removed, err := removeUnchanged(path, held)
-	if err != nil {
-		t.Fatalf("remove: %v", err)
+	readErr := errors.New("machine-id read failed")
+	id, err := loadOrMintMachineID(path, func(name string) (string, error) {
+		if name != path {
+			t.Fatalf("read %q, want %q", name, path)
+		}
+		return "", readErr
+	})
+	if id != "" || !errors.Is(err, readErr) {
+		t.Fatalf("load or mint after read failure = %q, %v", id, err)
 	}
-	if removed {
-		t.Fatal("an inode that now holds an identity was retired")
-	}
-	if onDisk, err := os.ReadFile(path); err != nil || len(onDisk) != 32 { //nolint:gosec // fixture under t.TempDir
-		t.Fatalf("the identity is %q (%v), want it intact", onDisk, err)
+	id, err = loadOrMintMachineID(path, readMintedID)
+	if err != nil || id != published {
+		t.Fatalf("after read failure, identity = %q, %v, want %q", id, err, published)
 	}
 }

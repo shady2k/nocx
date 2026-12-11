@@ -3491,6 +3491,15 @@ export function ConnectionsView(props: ConnectionsViewProps) {
             }
           />
         }
+        after={
+          /* The remote footprint (nocx-mlm7 P10): hosts nocx has installed
+             shell integration on, and the uninstall action for the ones a
+             saved connection reaches. It travels INSIDE the list's scroller
+             (nocx-rnz2j) — as a sibling it could not shrink, so flexbox
+             collapsed the list to 0px and the toolbar landed on this
+             section's heading. Placed here, never repainted. */
+          <FootprintSection client={props.footprintClient} />
+        }
       >
         <div role="list" aria-label={t('connections.list.ariaLabel', 'Connection list')}>
           <For each={tree()}>{(node) => renderGroupSection(node)}</For>
@@ -3515,11 +3524,6 @@ export function ConnectionsView(props: ConnectionsViewProps) {
           />
         </Show>
       </CollectionView>
-
-      {/* The remote footprint (nocx-mlm7 P10): hosts nocx has installed
-          shell integration on, and the uninstall action for the ones a
-          saved connection reaches. Placed here, never repainted. */}
-      <FootprintSection client={props.footprintClient} />
 
       {/* Editor Dialog */}
       <Show when={editing()}>

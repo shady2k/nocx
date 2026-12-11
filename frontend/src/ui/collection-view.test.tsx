@@ -31,7 +31,7 @@ describe('CollectionView', () => {
     expect(container.querySelector('.ui-collection-view__actions')?.textContent).toBe('Add')
   })
 
-  it('renders the supplied empty state without a list body', () => {
+  it('renders the supplied empty state inside the body, with no rows', () => {
     const { container } = render(() => (
       <CollectionView
         actionsLabel="Collection actions"
@@ -48,7 +48,91 @@ describe('CollectionView', () => {
     ))
 
     expect(container.textContent).toContain('No things')
-    expect(container.querySelector('.ui-collection-view__body')).toBeNull()
+    expect(container.textContent).not.toContain('Hidden')
+    // The empty state is the body's content, not a plate drawn beside it: a
+    // plate of its own height above a `after` block is what pushed content
+    // out of a short window (nocx-rnz2j). No row survives either way.
+    expect(container.querySelector('.ui-collection-view__body')?.textContent).toContain('No things')
+    expect(container.querySelector('.ui-collection-row')).toBeNull()
+  })
+
+  it('renders the after slot inside the one scrolling body, after the list', () => {
+    const { container } = render(() => (
+      <CollectionView
+        actionsLabel="Collection actions"
+        searchValue=""
+        onSearch={() => undefined}
+        searchPlaceholder="Filter things"
+        searchLabel="Filter things"
+        actions={null}
+        hasItems
+        empty={<p>No things</p>}
+        after={<section id="below-the-list">Below</section>}
+      >
+        <span>Item</span>
+      </CollectionView>
+    ))
+
+    const body = container.querySelector('.ui-collection-view__body')!
+    const slot = body.querySelector('.ui-collection-view__after')
+    expect(slot).not.toBeNull()
+    expect(slot?.querySelector('#below-the-list')).not.toBeNull()
+    // It is the LAST thing in the body — the list stays above it, so the
+    // list and the block under it share one scroller instead of competing
+    // for the contained page's height (nocx-rnz2j).
+    expect(body.lastElementChild).toBe(slot)
+    // And it is never a sibling of the body, which is what fell out of the
+    // collapsed collection view.
+    expect(container.querySelector('.ui-collection-view > #below-the-list')).toBeNull()
+  })
+
+  it('draws no after wrapper when the caller passes none', () => {
+    const { container } = render(() => (
+      <CollectionView
+        actionsLabel="Collection actions"
+        searchValue=""
+        onSearch={() => undefined}
+        searchPlaceholder="Filter things"
+        searchLabel="Filter things"
+        actions={null}
+        hasItems
+        empty={<p>No things</p>}
+      >
+        <span>Item</span>
+      </CollectionView>
+    ))
+
+    expect(container.querySelector('.ui-collection-view__after')).toBeNull()
+  })
+
+  it('keeps the empty state and the after slot in one body when there is no list', () => {
+    const { container } = render(() => (
+      <CollectionView
+        actionsLabel="Collection actions"
+        searchValue=""
+        onSearch={() => undefined}
+        searchPlaceholder="Filter things"
+        searchLabel="Filter things"
+        actions={null}
+        hasItems={false}
+        empty={<p>No things</p>}
+        after={<section id="below-the-list">Below</section>}
+      >
+        <span>Hidden</span>
+      </CollectionView>
+    ))
+
+    const bodies = container.querySelectorAll('.ui-collection-view__body')
+    expect(bodies).toHaveLength(1)
+    const body = bodies[0]
+
+    // Both are the body's children, in that order: the empty state replaces
+    // the list and the slot stays under it, in the same scroller. A caller's
+    // empty list must not push the slot outside the body — that is the state
+    // the Connections page opens in on a new profile (nocx-rnz2j).
+    expect(body.querySelector(':scope > p')?.textContent).toBe('No things')
+    expect(body.querySelector(':scope > .ui-collection-view__after #below-the-list')).not.toBeNull()
+    expect(container.textContent).not.toContain('Hidden')
   })
 })
 

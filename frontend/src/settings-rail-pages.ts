@@ -51,24 +51,46 @@ export type SettingsPage =
   // Component because such a page needs context the registry does not have —
   // Connections needs the ProfileClient and the connect callback — and binding
   // that at registration is what keeps the registry from having to know it.
-  // scrollMode (design spec §3.8): 'page' — PageScroller owns vertical scroll;
-  // 'contained' — Page provides a bounded content area and the surface assigns
-  // its own scroll owners (e.g. Connections' two-column panels).
   // groupId names a group from the Go-declared catalogue (settings.describe);
   // undefined means the page renders at top level beside the groups.
-  // ownsSection names a declared section whose rows this page renders itself,
-  // above its own content. The section mints no generated page — see above.
-  | {
-      kind: 'component'
-      id: string
-      title: string
-      groupId?: string
-      description?: string
-      actions?: JSX.Element
-      scrollMode: 'page' | 'contained'
+  //
+  // The two scroll modes are SEPARATE members, not one member with a mode
+  // field, because they carry different obligations — see ownsSection below.
+  // scrollMode (design spec §3.8): 'page' — PageScroller owns vertical scroll;
+  // 'contained' — Page provides a bounded content area and the surface assigns
+  // its own scroll owners.
+  | (ComponentPageFields & {
+      scrollMode: 'page'
+      /** Names a declared section whose rows this page renders itself, above
+       *  its own content. The section mints no generated page — see above. */
       ownsSection?: string
-      renderContent: () => JSX.Element
-    }
+    })
+  | (ComponentPageFields & {
+      scrollMode: 'contained'
+      /** NEVER, and the compiler is what says so (nocx-rnz2j). A contained
+       *  page's frame is `.ui-page__contained` — `overflow: hidden`, one
+       *  bounded box. `settings.tsx` renders an owned section as a
+       *  `<PageSection>` ABOVE the page's content, and a `PageSection` keeps
+       *  `min-height: auto`: it cannot shrink, so flexbox collapses the
+       *  collection view beneath it to 0px and the list disappears. That is
+       *  the defect this contract exists to make unrepresentable — a page
+       *  that wants settings rows and a list on one screen is not a contained
+       *  page, and no volume of test assertions can undo a type that allows
+       *  it. */
+      ownsSection?: never
+    })
+
+/** What both component-page shapes have in common — the half the scroll mode
+ *  does not decide. */
+type ComponentPageFields = {
+  kind: 'component'
+  id: string
+  title: string
+  groupId?: string
+  description?: string
+  actions?: JSX.Element
+  renderContent: () => JSX.Element
+}
 
 /** What a page is called in a refusal — enough for the reader to know which
  *  end to edit, because the two ends are in different languages. */

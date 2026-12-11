@@ -8,10 +8,6 @@
   min-height: 0;
 }
 
-.cm-root > .ui-toolbar {
-  flex: 0 0 auto;
-}
-
 .cm-tip {
   font-size: var(--font-size-sm);
   color: var(--color-text-muted);
@@ -147,7 +143,11 @@
 .cm-group-header {
   font-weight: 600;
   color: var(--color-text);
-  padding: 8px 12px 4px;
+  /* The list's TEXT GUTTER is var(--space-6) — the toolbar's padding and the
+     row's padding both use that token, so a group heading sits on the same
+     axis as the filter above it and the rows below it. It was 12px, which put
+     every heading half a gutter to the left of the list it names. */
+  padding: var(--space-2) var(--space-6) var(--space-1);
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }
@@ -259,7 +259,7 @@
 
 .cm-group-empty {
   margin: 0;
-  padding: 2px 12px 8px;
+  padding: 2px var(--space-6) var(--space-2);
   color: var(--color-text-muted);
   font-style: italic;
 }

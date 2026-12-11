@@ -191,17 +191,14 @@ func main() {
 
 	switch {
 	case len(args) == 1 && args[0] == endpoint.ServeCommand:
-		// Use the deployed spelling if a home component was resolved by
-		// os.Executable. The hold must name the same generation as SFTP.
-		managedExe := exe
-		if invoked := os.Args[0]; deploy.IsGenerationDir(filepath.Dir(invoked)) {
-			managedExe = invoked
-		}
-		hold, err := holdServingGeneration(dir, managedExe)
-		if err != nil {
-			nocxlog.From(startupCtx).Error("hold helper generation", "err", err)
-			os.Exit(1)
-		}
+		// THE FILE OPENS BEFORE THE FIRST THING THAT CAN REFUSE. The daemon
+		// is started with no inherited streams (endpoint.startHelper), so a
+		// refusal logged to stderr reaches /dev/null and the app has nothing
+		// but "exit status 1" to report — measured 2026-12-11 (nocx-8y0f5):
+		// the hold below refused in the AppImage gate's container and no
+		// file, log or message anywhere said why. Everything from here
+		// answers the daemon's own file.
+		//
 		// The DAEMON gets a file; the bridge keeps stderr alone, which is
 		// where D22 puts it and where somebody is actually reading (servelog.go).
 		serveLog, logFile := openServeLog(home, string(generation))
@@ -211,6 +208,20 @@ func main() {
 		// generation's log file when one opened).
 		ctx = nocxlog.WithLogger(ctx, nocxlog.NewSlogAdapter(serveLog))
 		nocxlog.SetRoot(nocxlog.NewSlogAdapter(serveLog))
+		// Use the deployed spelling if a home component was resolved by
+		// os.Executable. The hold must name the same generation as SFTP.
+		managedExe := exe
+		if invoked := os.Args[0]; deploy.IsGenerationDir(filepath.Dir(invoked)) {
+			managedExe = invoked
+		}
+		hold, err := holdServingGeneration(dir, managedExe)
+		if err != nil {
+			nocxlog.From(ctx).Error("hold helper generation", "err", err)
+			if logFile != nil {
+				_ = logFile.Close()
+			}
+			os.Exit(1)
+		}
 		crash := startCrashReceiver(ctx, exe, home, string(generation))
 		code := serve(ctx, serveLog, dir, home, generation, contentHash, exe)
 		crash.stop(ctx)

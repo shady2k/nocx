@@ -446,14 +446,14 @@ func TestMintedMachineID_IsStableAcrossStartsAndPrivate(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "machine.id")
 
-	first, err := loadOrMintMachineID(path)
+	first, err := loadOrMintMachineID(path, readMintedID)
 	if err != nil {
 		t.Fatalf("first start: %v", err)
 	}
 	if first == "" {
 		t.Fatal("minted an empty machine id")
 	}
-	second, err := loadOrMintMachineID(path)
+	second, err := loadOrMintMachineID(path, readMintedID)
 	if err != nil {
 		t.Fatalf("second start: %v", err)
 	}
@@ -470,14 +470,41 @@ func TestMintedMachineID_IsStableAcrossStartsAndPrivate(t *testing.T) {
 	}
 }
 
+// Whatever host runs it, the tolerant answer is an answer: the host's own id
+// when it has one, and a minted one when it does not. The second half is not
+// the content key's private business — the helper's generation hold names its
+// lock directory with this too, and a hold named by an identity the host does
+// not have is a helper that refuses to serve at all (nocx-8y0f5: the AppImage
+// gate's Arch image has no /etc/machine-id, and every nightly candidate from
+// that commit on opened no terminal).
+func TestMachineIDOrMinted_AnswersOnWhateverHostRunsIt(t *testing.T) {
+	dir := t.TempDir()
+	first, err := MachineIDOrMinted(dir)
+	if err != nil {
+		t.Fatalf("machine identity: %v", err)
+	}
+	if first == "" {
+		t.Fatal("machine identity is empty")
+	}
+	second, err := MachineIDOrMinted(dir)
+	if err != nil {
+		t.Fatalf("machine identity, second start: %v", err)
+	}
+	if second != first {
+		t.Fatalf("machine identity changed between starts: %q then %q", first, second)
+	}
+}
+
 // The whole point of minting: the derived key is usable on a host that has
 // no identity to borrow, and it is the SAME key on the next start.
 func TestDerivedKey_IsStableOnAHostWithNoMachineID(t *testing.T) {
 	dir := t.TempDir()
 	cfg := Config{
-		SaltPath:  filepath.Join(dir, "contentkey.salt"),
-		MachineID: func() (string, error) { return loadOrMintMachineID(filepath.Join(dir, "machine.id")) },
-		UserID:    func() (string, error) { return "1000", nil },
+		SaltPath: filepath.Join(dir, "contentkey.salt"),
+		MachineID: func() (string, error) {
+			return loadOrMintMachineID(filepath.Join(dir, "machine.id"), readMintedID)
+		},
+		UserID: func() (string, error) { return "1000", nil },
 	}
 	salt := make([]byte, saltLen)
 	for i := range salt {

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/helper/deploy"
@@ -47,5 +50,109 @@ func TestGenerationHoldProtectsCanonicalPathUntilTheDaemonReleasesIt(t *testing.
 	}
 	if _, err := holdServingGeneration(runDir, filepath.Join(tombstone, filepath.Base(exe))); err == nil {
 		t.Fatal("a retired generation could start its daemon")
+	}
+}
+
+// THE HOLD'S NAME IS THE MACHINE'S NAME, so two daemons starting at once must
+// land on ONE lock: a second name is a second lock, and a retirement holding
+// the first would then rename a directory the daemon on the second is
+// executing from — the guarantee the hold exists to give (3b251f7de, and the
+// first-start race in contentkey under it, nocx-8y0f5 review).
+//
+// The starters share no state, only the run directory and the id file in it,
+// so this is the boundary the finding was about rather than a unit of one
+// function: everything below the call is the real lock on the real path.
+func TestConcurrentStartsTakeOneGenerationHold(t *testing.T) {
+	home := t.TempDir()
+	runDir := filepath.Join(home, ".nocx", "run")
+	generation := filepath.Join(home, ".nocx", "helper", "51-linux-amd64-"+strings.Repeat("c", 64))
+	exe := deploy.InstalledBinary(generation)
+	if err := os.MkdirAll(generation, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const starters = 16
+	var (
+		holds = make([]*os.File, starters)
+		errs  = make([]error, starters)
+		wg    sync.WaitGroup
+		start = make(chan struct{})
+	)
+	for i := 0; i < starters; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			holds[i], errs[i] = holdServingGeneration(runDir, exe)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i := range holds {
+		if errs[i] != nil || holds[i] == nil {
+			t.Fatalf("starter %d: hold = %v, err = %v", i, holds[i], errs[i])
+		}
+		t.Cleanup(func() { _ = holds[i].Close() })
+	}
+	for i := 1; i < starters; i++ {
+		if holds[i].Name() != holds[0].Name() {
+			t.Fatalf("two starts took two locks: %q and %q — a retirement under one can rename what the other is executing",
+				holds[0].Name(), holds[i].Name())
+		}
+	}
+
+	entries, err := os.ReadDir(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var namespaces []string
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), "hold-") {
+			namespaces = append(namespaces, entry.Name())
+		}
+	}
+	if len(namespaces) != 1 {
+		t.Fatalf("concurrent starts named %d hold namespaces (%v), want 1", len(namespaces), namespaces)
+	}
+	if got := filepath.Join(runDir, namespaces[0]); filepath.Dir(holds[0].Name()) != got {
+		t.Fatalf("the hold lives at %q, not in the one namespace %q", holds[0].Name(), got)
+	}
+}
+
+// Run on a host without a system machine ID to exercise the fallback all the
+// way from serving a managed generation to the real, persisted hold name.
+func TestGenerationHoldTakesTheMintedIdentityOfAHostThatReportsNone(t *testing.T) {
+	home := t.TempDir()
+	runDir := filepath.Join(home, ".nocx", "run")
+	generation := filepath.Join(home, ".nocx", "helper", "51-linux-amd64-"+strings.Repeat("d", 64))
+	exe := deploy.InstalledBinary(generation)
+	if err := os.MkdirAll(generation, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	hold, err := holdServingGeneration(runDir, exe)
+	if err != nil || hold == nil {
+		t.Fatalf("hold = %v, %v", hold, err)
+	}
+	t.Cleanup(func() { _ = hold.Close() })
+
+	minted, err := os.ReadFile(filepath.Join(runDir, "machine.id")) //nolint:gosec // fixture under t.TempDir
+	if errors.Is(err, os.ErrNotExist) {
+		t.Skip("requires a host without a system machine ID")
+	}
+	if err != nil || len(minted) != 32 {
+		t.Fatalf("minted identity length = %d, error = %v", len(minted), err)
+	}
+	namespace := fmt.Sprintf("hold-%x", sha256.Sum256(minted))
+	want := filepath.Join(runDir, namespace, filepath.Base(generation)+".lock")
+	if hold.Name() != want {
+		t.Fatalf("hold lives at %q, want %q", hold.Name(), want)
 	}
 }

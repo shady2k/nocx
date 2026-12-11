@@ -26,6 +26,13 @@
      miniature. T13 (nocx-jdhy). */
   border-bottom: 1px solid var(--color-divider);
 
+  /* A row of peers keeps its own height in a flex column: without this, the
+     default `flex-shrink: 1` lets a tall body squeeze the bar down to a few
+     pixels once the content overflows. It was declared only on
+     `.ui-collection-view > .ui-toolbar`, which made "the toolbar does not
+     shrink" true of one parent rather than of the component (nocx-rnz2j). */
+  flex: 0 0 auto;
+
   /* The opaque background is the COMPONENT's, and it is what keeps the bar
      readable when the body scrolls under it. The connections surface used to
      own this paint, so the same bar was transparent everywhere else; on a

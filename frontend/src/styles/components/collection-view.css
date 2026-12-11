@@ -4,16 +4,12 @@
   flex: 1 1 auto;
   min-height: 0;
 
-  /* The toolbar must not be able to leave the component. It has no background
-     of its own for the same reason it is clipped here: what a caller sees
-     behind it is the component's paint, not the next section's. Without this,
-     a tall sibling could collapse this box to 0px and the toolbar would
-     overflow it onto whatever follows (nocx-rnz2j). */
+  /* The toolbar must not be able to leave the component. What a caller sees
+     behind it is the component's own paint (`.ui-toolbar`'s background), never
+     the next section's, and clipping is the half of that contract CSS can
+     enforce: without it a tall sibling could collapse this box to 0px and the
+     toolbar would overflow onto whatever follows (nocx-rnz2j). */
   overflow: hidden;
-}
-
-.ui-collection-view > .ui-toolbar {
-  flex: 0 0 auto;
 }
 
 .ui-collection-view__search {

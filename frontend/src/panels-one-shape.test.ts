@@ -11,7 +11,7 @@
  * The rules below are the shell's, so they hold for a panel nobody has
  * written yet. They are asserted against the SHIPPED stylesheet rather than
  * a rendered box because jsdom computes no cascade — the pattern
- * `connections.scroll-chain.test.tsx` established for exactly this reason.
+ * `ui/contained-page.scroll-chain.test.tsx` established for exactly this reason.
  */
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -36,7 +36,7 @@ const STYLESHEETS = [
 type Rule = { selectors: string[]; body: string }
 
 /** Top-level rules only — a declaration that holds at one viewport width
- *  does not hold. Lifted from connections.scroll-chain.test.tsx. */
+ *  does not hold. Lifted from ui/contained-page.scroll-chain.test.tsx. */
 function topLevelRules(css: string): Rule[] {
   const rules: Rule[] = []
   const source = css.replace(/\/\*[\s\S]*?\*\//g, '')

@@ -86,3 +86,57 @@ describe('reconcileRailPages', () => {
     ])
   })
 })
+
+// ── The compile-time gate (nocx-rnz2j) ─────────────────────────────────────
+//
+// The invariant "a contained page owns no section" cannot be expressed as a
+// runtime assertion anyone will remember to write, and the structural test in
+// `ui/contained-page.scroll-chain.test.tsx` mounts the surface directly — past
+// `settings.tsx` — so it would stay green while the rail rendered an owned
+// `<PageSection>` above it again. So the registry's TYPE carries it, and the
+// two tests below are the proof that the type still carries it: one object that
+// must be refused, one that must be accepted.
+//
+// `@ts-expect-error` is the assertion. `tsc --noEmit -p tsconfig.test.json`
+// fails on an unused directive, so it goes red the moment the union goes back
+// to one member with `ownsSection?: string` — which is exactly the regression
+// that matters (measured: reverting the union makes `tsc` report
+// "Unused '@ts-expect-error' directive" on this line).
+describe('the contained page contract', () => {
+  it('refuses ownsSection on a contained page at compile time', () => {
+    const page: SettingsPage = {
+      kind: 'component',
+      id: 'skills',
+      title: 'Skills',
+      scrollMode: 'contained',
+      // @ts-expect-error a contained page owns no section: settings.tsx would
+      // render the section as an unshrinkable <PageSection> above the page's
+      // content inside `.ui-page__contained`, collapsing the collection view
+      // below it to 0px (nocx-rnz2j). Move the page to scrollMode: 'page'.
+      ownsSection: 'Skills',
+      renderContent: () => null,
+    }
+    // The object still exists at runtime — the refusal is the compiler's, and
+    // that is the point: nothing here has to be remembered at review time.
+    expect(page.kind).toBe('component')
+  })
+
+  it('accepts ownsSection on a page-mode page, and a contained page without it', () => {
+    const owning: SettingsPage = {
+      kind: 'component',
+      id: 'updates',
+      title: 'Updates',
+      scrollMode: 'page',
+      ownsSection: 'Updates',
+      renderContent: () => null,
+    }
+    const contained: SettingsPage = {
+      kind: 'component',
+      id: 'connections',
+      title: 'Connections',
+      scrollMode: 'contained',
+      renderContent: () => null,
+    }
+    expect(reconcileRailPages([owning, contained])).toEqual([owning, contained])
+  })
+})

@@ -104,6 +104,36 @@ describe('CollectionView', () => {
 
     expect(container.querySelector('.ui-collection-view__after')).toBeNull()
   })
+
+  it('keeps the empty state and the after slot in one body when there is no list', () => {
+    const { container } = render(() => (
+      <CollectionView
+        actionsLabel="Collection actions"
+        searchValue=""
+        onSearch={() => undefined}
+        searchPlaceholder="Filter things"
+        searchLabel="Filter things"
+        actions={null}
+        hasItems={false}
+        empty={<p>No things</p>}
+        after={<section id="below-the-list">Below</section>}
+      >
+        <span>Hidden</span>
+      </CollectionView>
+    ))
+
+    const bodies = container.querySelectorAll('.ui-collection-view__body')
+    expect(bodies).toHaveLength(1)
+    const body = bodies[0]
+
+    // Both are the body's children, in that order: the empty state replaces
+    // the list and the slot stays under it, in the same scroller. A caller's
+    // empty list must not push the slot outside the body — that is the state
+    // the Connections page opens in on a new profile (nocx-rnz2j).
+    expect(body.querySelector(':scope > p')?.textContent).toBe('No things')
+    expect(body.querySelector(':scope > .ui-collection-view__after #below-the-list')).not.toBeNull()
+    expect(container.textContent).not.toContain('Hidden')
+  })
 })
 
 describe('CollectionRow', () => {

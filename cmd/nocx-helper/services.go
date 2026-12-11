@@ -29,14 +29,10 @@ import (
 // deployed artifact can answer "what listens here" for the connection it is
 // already serving. It is constructed per accepted connection beside the others,
 // because its probe selection is that connection's.
-func registerHelperServices(h *host.Host, git host.Service, sessions host.Service, fs host.Service, ports host.Service, systemd host.Service, sshCap sshSeam) {
+func registerHelperServices(h *host.Host, git host.Service, sessions host.Service, fs host.Service, ports host.Service, sshCap sshSeam) {
 	h.Register(git)
 	h.Register(sessions)
 	h.Register(fs)
 	h.Register(ports)
-	// The Services panel's list (ALX-3108): the same connection the tab's
-	// terminal already holds, and a question about that host rather than a
-	// second way to reach it.
-	h.Register(systemd)
 	sshCap.register(h)
 }

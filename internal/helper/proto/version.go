@@ -536,7 +536,8 @@ import "strconv"
 // have had to trust and could not.
 // Version 47 replaces services.list with the named systemd operation.
 // Version 48 carries file metadata and atomic no-replace rename.
-const Version = "48"
+// Version 49 retires the Services-only systemd operation.
+const Version = "49"
 
 // FirstLegacyUpdateVersion is v0.8.1’s protocol, the oldest supported by upgrade cleanup.
 const FirstLegacyUpdateVersion = 25

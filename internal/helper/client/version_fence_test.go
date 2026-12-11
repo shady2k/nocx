@@ -38,7 +38,7 @@ import (
 // previousGeneration is the protocol version this bump fences off — the one
 // immediately before it, which is the pair a person meets: a helper installed
 // before this app. It is a literal because that is the fact being asserted.
-const previousGeneration = "29"
+const previousGeneration = "48"
 
 // olderProtocolGeneration is a generation several bumps back, kept as a
 // literal for the same reason: the fence must not depend on the distance

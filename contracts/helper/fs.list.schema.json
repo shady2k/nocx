@@ -47,8 +47,10 @@
       "description": "One row. Path is LEXICAL — the absolute spelling joined onto the directory the caller asked about, symlinks unresolved — so the tree a client draws keeps the shape it requested; Canonical describes the directory actually read.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "path", "kind", "size", "mtimeNs", "mode"],
+      "required": ["name", "path", "kind", "size", "mtimeNs", "mode", "uid", "gid"],
       "properties": {
+        "uid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "gid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
         "name": {
           "description": "The entry's name, never a path.",
           "type": "string"

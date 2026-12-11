@@ -8,7 +8,7 @@ import (
 )
 
 // ComputeRev is the cheap digest of a complete, ordered listing (spec §5.1):
-// every entry's name, size, mtime, mode, kind, LinkTarget and LinkKind, plus
+// every entry's name, size, mtime, mode, owner, kind, LinkTarget and LinkKind, plus
 // the canonical identity of the directory itself.
 //
 // The last inclusion is deliberately beyond the spec's enumeration. A
@@ -40,6 +40,9 @@ func ComputeRev(canonical string, entries []Entry) string {
 		h.Write(b[:])
 		binary.BigEndian.PutUint32(b[:4], e.Mode)
 		h.Write(b[:4])
+		binary.BigEndian.PutUint32(b[:4], e.UID)
+		binary.BigEndian.PutUint32(b[4:], e.GID)
+		h.Write(b[:])
 		h.Write([]byte(e.Kind))
 		h.Write([]byte(e.LinkKind))
 		writeString(h, e.LinkTarget)

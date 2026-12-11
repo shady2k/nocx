@@ -3,7 +3,15 @@ import type { AgentApprovalRequested } from './generated/agent.approvalRequested
 import type { AgentApprovalRetired } from './generated/agent.approvalRetired'
 
 function identity(ask: AgentApprovalRetired): string {
-  return JSON.stringify([ask.runId, ask.attempt, ask.tool, ask.callId, ask.argHash, ask.reason])
+  return JSON.stringify([
+    ask.runId,
+    ask.operationId,
+    ask.attempt,
+    ask.tool,
+    ask.callId,
+    ask.argHash,
+    ask.reason,
+  ])
 }
 
 /** One queue owns both phases, including questions arriving before an answer's RPC response. */

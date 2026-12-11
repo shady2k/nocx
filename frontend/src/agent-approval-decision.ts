@@ -71,6 +71,7 @@ export async function recordApprovalDecision(
   try {
     const result = await seams.dispatcher.call<AgentApproveResult>('agent.approve', {
       runId: ask.runId,
+      ...(ask.operationId ? { operationId: ask.operationId } : {}),
       attempt: ask.attempt,
       tool: ask.tool,
       callId: ask.callId,

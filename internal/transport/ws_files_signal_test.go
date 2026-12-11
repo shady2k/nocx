@@ -218,7 +218,8 @@ func TestFilesWatch_ProviderWatchEmitsOneChangeAndRunsNoLadder(t *testing.T) {
 
 	// The provider announces a change; the transport re-lists that one path
 	// and emits exactly one files.changed carrying the new revision.
-	changeDirFile(t, dir, "note.txt", "two")
+	// Change the size so the listing revision also moves on a coarse clock.
+	changeDirFile(t, dir, "note.txt", "changed")
 	w.fire()
 	params := readNotificationMap(t, e.conn, "files.changed", 5*time.Second)
 	if params["bindingId"] != bid || params["path"] != dir {

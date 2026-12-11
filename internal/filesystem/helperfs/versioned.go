@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"path"
 
 	"github.com/shady2k/nocx/internal/filesystem"
 	"github.com/shady2k/nocx/internal/helper/proto"
@@ -14,6 +16,12 @@ var (
 	_ filesystem.VersionedProvider = (*Provider)(nil)
 	_ filesystem.VersionedFiles    = (*Provider)(nil)
 )
+
+// Versioned accepts a conditional write on this helper generation. Any
+// authorization and binding checks must happen before the caller commits.
+func (r *BoundFiles) Versioned() filesystem.VersionedFiles {
+	return &r.provider
+}
 
 // Versioned is the conditional-write seam (C27): the host checks the caller's
 // expectation at the rename, so the window between reading a file and
@@ -58,6 +66,9 @@ func (p *Provider) ReadVersion(ctx context.Context, name string, maxBytes int64)
 // finish; and an abort of a session that had already installed its bytes does
 // not undo them, so aborting after a lost reply is safe as well as necessary.
 func (p *Provider) Commit(ctx context.Context, name string, data []byte, expect filesystem.Expect) (filesystem.Version, error) {
+	if p.bound != nil && (expect.Version != nil) == expect.Absent {
+		return filesystem.Version{}, errors.New("helperfs: a bound write requires exactly one expectation")
+	}
 	// `absent` asks whether the caller's NAME is free, so the session opens a
 	// name in the enclosing directory instead of resolving the path the way a
 	// plain write does. Following a final symlink would select the target's
@@ -66,6 +77,17 @@ func (p *Provider) Commit(ctx context.Context, name string, data []byte, expect 
 	w, err := uploadFS{p}.start(ctx, name, expect.Absent)
 	if err != nil {
 		return filesystem.Version{}, err
+	}
+	// An approval names the target path. The host's resolved write session
+	// must identify that same name before any bytes may be sent.
+	if p.bound != nil {
+		resolved := w.resolved
+		if expect.Absent {
+			resolved = path.Join(path.Dir(resolved), path.Base(name))
+		}
+		if resolved != name {
+			return filesystem.Version{}, w.abortAfter(ctx, &filesystem.ErrPermission{Path: name, Err: fs.ErrPermission})
+		}
 	}
 	size := int64(len(data))
 	err = w.writeAll(data)

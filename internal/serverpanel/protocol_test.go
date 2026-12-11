@@ -1,16 +1,18 @@
 package serverpanel
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
-// The protocol ADR-x3ky9s8b decided, spelled once here. A version bump is a
+// The protocol ADR-95c7kv0s decided, spelled once here. A version bump is a
 // deliberate act: it moves bridgeVersion and this line together, and the
 // decision that authorized it.
-const decidedProtocol = "davish-panel-v3"
+const decidedProtocol = "davish-panel-v4"
 
 // ComponentProtocol is what a downloaded component must declare in its signed
 // manifest; bridgeVersion is what the bridge authenticates its child with. They
@@ -44,10 +46,17 @@ func TestBridgeContractDeclaresTheBridgeProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// shady2k/davish panel-v1.16.1-panel.2 (20e900174689aec3b094c216b1cb69ba02a91a33).
+	sum := sha256.Sum256(raw)
+	if got := hex.EncodeToString(sum[:]); got != "3c31b46c5dd93b9fd5e1e935bad0b9b036afbe5d629f18c7a7b85db2125fb60b" {
+		t.Fatalf("vendored Davish bridge schema digest = %s", got)
+	}
 	var schema struct {
 		Defs map[string]struct {
-			Properties map[string]struct {
-				Const string `json:"const"`
+			Properties struct {
+				Version struct {
+					Const string `json:"const"`
+				} `json:"version"`
 			} `json:"properties"`
 		} `json:"$defs"`
 	}
@@ -56,7 +65,7 @@ func TestBridgeContractDeclaresTheBridgeProtocol(t *testing.T) {
 	}
 
 	for _, def := range []string{"helloRequest", "helloResponse"} {
-		got := schema.Defs[def].Properties["version"].Const
+		got := schema.Defs[def].Properties.Version.Const
 		if got != ComponentProtocol {
 			t.Errorf("contracts/serverpanel/bridge.schema.json %s.version = %q, want %q", def, got, ComponentProtocol)
 		}

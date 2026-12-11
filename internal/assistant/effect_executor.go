@@ -1,0 +1,239 @@
+package assistant
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path"
+	"sync"
+
+	"github.com/shady2k/nocx/internal/agenttools"
+	"github.com/shady2k/nocx/internal/content"
+)
+
+// EffectPrincipal is the subject whose policy and approvals govern a call.
+type EffectPrincipal string
+
+const ServerPanelPrincipal EffectPrincipal = "server-panel"
+
+var (
+	ErrEffectDenied   = errors.New("effect denied")
+	ErrEffectConflict = errors.New("effect operation id already used")
+)
+
+// EffectBinding is supplied by the host that admitted the effect.
+type EffectBinding struct {
+	Owner                             uint64
+	Session, Connection, Host, Module string
+	Local                             bool
+}
+
+type EffectRequest struct {
+	Principal   EffectPrincipal
+	OperationID string
+	Binding     EffectBinding
+	Tool        string
+	Arguments   json.RawMessage
+	// Policy stays live across approval. The composition root selects the
+	// principal's own store before an untrusted caller can supply arguments.
+	Policy func() content.EffectPolicy
+}
+
+type EffectQuestion struct {
+	Principal   EffectPrincipal
+	OperationID string
+	Binding     EffectBinding
+	Tool        string
+	Arguments   json.RawMessage
+	ArgHash     string
+	Effect      content.Effect
+}
+
+// ApprovalPort presents an effect question through the existing approval surface.
+type ApprovalPort interface {
+	ApproveEffect(context.Context, EffectQuestion) bool
+}
+
+type effectExecution struct {
+	principal EffectPrincipal
+	binding   EffectBinding
+	cancel    context.CancelFunc
+}
+
+// EffectExecutor owns pending operations for one admitted host binding.
+// The ledger retains settled identities and refuses their replay.
+type EffectExecutor struct {
+	tools   agenttools.Registry
+	ledger  AttemptLedger
+	port    ApprovalPort
+	mu      sync.Mutex
+	pending map[string]*effectExecution
+}
+
+func NewEffectExecutor(ledger AttemptLedger, port ApprovalPort, tools agenttools.Registry) *EffectExecutor {
+	return &EffectExecutor{tools: tools, ledger: ledger, port: port, pending: make(map[string]*effectExecution)}
+}
+
+func (e *EffectExecutor) Execute(ctx context.Context, req EffectRequest, run func(context.Context) (json.RawMessage, error)) (json.RawMessage, error) {
+	if req.Principal != ServerPanelPrincipal || req.OperationID == "" || req.Binding.Owner == 0 ||
+		req.Binding.Session == "" || req.Binding.Connection == "" || e.ledger == nil || req.Policy == nil || run == nil {
+		return nil, ErrEffectDenied
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	req.Arguments = append(json.RawMessage(nil), req.Arguments...)
+	q := EffectQuestion{
+		Principal: req.Principal, OperationID: req.OperationID, Binding: req.Binding,
+		Tool: req.Tool, Arguments: req.Arguments, ArgHash: canonicalArgHash(string(req.Arguments)),
+	}
+	effectCtx, cancel := context.WithCancel(ctx)
+	e.mu.Lock()
+	if _, pending := e.pending[req.OperationID]; pending {
+		e.mu.Unlock()
+		cancel()
+		return nil, ErrEffectConflict
+	}
+	e.pending[req.OperationID] = &effectExecution{principal: req.Principal, binding: req.Binding, cancel: cancel}
+	e.mu.Unlock()
+	defer func() {
+		e.Cancel(req.Principal, req.Binding, req.OperationID)
+		e.mu.Lock()
+		delete(e.pending, req.OperationID)
+		e.mu.Unlock()
+	}()
+	return e.execute(effectCtx, req, q, run)
+}
+
+// Cancel revokes a call on its original binding. Completed effects are final.
+func (e *EffectExecutor) Cancel(principal EffectPrincipal, binding EffectBinding, id string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if op := e.pending[id]; op != nil &&
+		op.principal == principal && op.binding == binding {
+		op.cancel()
+	}
+}
+
+func (e *EffectExecutor) execute(ctx context.Context, req EffectRequest, q EffectQuestion, run func(context.Context) (json.RawMessage, error)) (out json.RawMessage, err error) {
+	effect, decision, grant := e.effectDecision(req.Policy(), q)
+	q.Effect = effect
+	if q.Effect == "" {
+		return nil, ErrEffectDenied
+	}
+	kernel := effectKernel{ledger: e.ledger, grant: grant}
+	execution, err := openBoundEffect(ctx, e.ledger, kernel.grant, q)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		reason, status := content.TermCompleted, content.EntrySuccess
+		switch {
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			reason, status = content.TermInterrupted, content.EntryInterrupted
+		case errors.Is(err, ErrEffectDenied):
+			reason, status = content.TermInterrupted, content.EntryInterrupted
+		case err != nil:
+			reason, status = content.TermFailed, content.EntryFailure
+		}
+		err = errors.Join(err, kernel.finishAttempt(ctx, execution, reason, status, nil))
+	}()
+	approved := false
+	if decision == content.DecisionAsk && e.port != nil {
+		approved = e.port.ApproveEffect(ctx, q)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	_, current, _ := e.effectDecision(req.Policy(), q)
+	if decision == content.DecisionRefuse || current == content.DecisionRefuse ||
+		((decision == content.DecisionAsk || current == content.DecisionAsk) && !approved) {
+		return nil, ErrEffectDenied
+	}
+	return run(ctx)
+}
+
+func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q EffectQuestion) (content.Effect, content.Decision, content.Grant) {
+	switch q.Tool {
+	case "files.edit":
+		var args struct{ Path string }
+		if json.Unmarshal(q.Arguments, &args) != nil || !path.IsAbs(args.Path) || path.Clean(args.Path) != args.Path {
+			return "", content.DecisionRefuse, content.Grant{}
+		}
+		effect := content.EffectMutateDestructive
+		scopes := []content.GrantScope{{Kind: content.ResourcePath, ID: args.Path}}
+		grant := policy.AsGrant(scopes)
+		if _, denied := grant.Policy.FloorRefusal(content.Invocation{}, scopes); denied {
+			return effect, content.DecisionRefuse, grant
+		}
+		verdict := grant.Policy.EvaluateResources(effect, grant.Policy.DecisionFor(effect), scopes, grant.Policy.RunFence())
+		return effect, scopedEffectDecision(verdict), grant
+	case "session.run":
+		var args struct{ Command string }
+		if json.Unmarshal(q.Arguments, &args) != nil {
+			return "", content.DecisionRefuse, content.Grant{}
+		}
+		grant := policy.AsGrant(policy.RunFence())
+		inv := CanonicalInvocation(args.Command)
+		tool, declared := e.tools.Lookup(q.Tool)
+		if !declared {
+			return "", content.DecisionRefuse, content.Grant{}
+		}
+		tool.Effect = ClassifyInvocation(inv, tool.Declaration.Effect)
+		effect := tool.Effect
+		if !inv.Parsed || inv.Disqualified || len(inv.Resources.Unresolved) != 0 {
+			return effect, content.DecisionRefuse, grant
+		}
+		if _, denied := policy.FloorRawCommandRefusal(args.Command); denied {
+			return effect, content.DecisionRefuse, grant
+		}
+		if _, denied := policy.FloorRefusal(inv, nil); denied {
+			return effect, content.DecisionRefuse, grant
+		}
+		kernel := effectKernel{grant: grant}
+		return effect, scopedEffectDecision(kernel.verdict(tool, nil, false, inv)), grant
+	}
+	return "", content.DecisionRefuse, content.Grant{}
+}
+
+func scopedEffectDecision(verdict content.Verdict) content.Decision {
+	if verdict.Cause != "" {
+		return content.DecisionRefuse
+	}
+	return verdict.Decision
+}
+
+func openBoundEffect(ctx context.Context, ledger AttemptLedger, grant content.Grant, q EffectQuestion) (int64, error) {
+	kind, endpoint := content.EnvSSH, q.Binding.Host
+	var remote *string
+	if q.Binding.Local {
+		kind, endpoint = content.EnvLocal, ""
+	} else {
+		remote = &endpoint
+	}
+	env := content.Environment{ID: content.EnvironmentIDFor(kind, endpoint), Kind: kind, Endpoint: remote}
+	if err := ledger.EnsureEnvironment(ctx, env); err != nil {
+		return 0, err
+	}
+	payload, err := json.Marshal(map[string]any{
+		"tool": q.Tool, "effect": q.Effect, "args": q.Arguments, "principal": q.Principal,
+		"operationId": q.OperationID, "sessionId": q.Binding.Session, "host": q.Binding.Host,
+		"connectionId": q.Binding.Connection, "module": q.Binding.Module,
+	})
+	if err != nil {
+		return 0, err
+	}
+	entry, err := ledger.Submit(ctx, content.SubmitEntry{
+		ID: q.OperationID, Client: string(q.Principal), EnvironmentID: env.ID, Cwd: "/",
+		Kind: content.EntryAction, Source: content.SourceUser, Intent: q.Tool, Payload: string(payload),
+	})
+	if entry.Replayed || errors.Is(err, content.ErrIDConflict) {
+		return 0, ErrEffectConflict
+	}
+	if err != nil {
+		return 0, err
+	}
+	return ledger.StartExecution(ctx, content.StartExecution{
+		EntryID: entry.ID, Attempt: 1, Executor: new(string(q.Principal)), Grant: &grant, PinRoutineIfNone: true,
+	})
+}

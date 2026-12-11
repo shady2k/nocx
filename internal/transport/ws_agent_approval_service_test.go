@@ -244,7 +244,7 @@ func TestAgentApprovalRetired_OverTheWireConformsToContract(t *testing.T) {
 
 func TestAgentApprovalRetired_DTOConformsToContract(t *testing.T) {
 	for _, phase := range []string{"policy", "egress"} {
-		raw, err := json.Marshal(agentApprovalRetired{"7", 1, "files.read", "call_1", "hash", phase})
+		raw, err := json.Marshal(agentApprovalRetired{RunID: "7", Attempt: 1, Tool: "files.read", CallID: "call_1", ArgHash: "hash", Reason: phase})
 		if err != nil {
 			t.Fatal(err)
 		}

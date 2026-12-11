@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/helper/fs.rename.schema.json",
+  "title": "HelperFSRenameResult",
+  "description": "The host moved the source entry without replacing the destination.",
+  "const": true
+}

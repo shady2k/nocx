@@ -10,10 +10,12 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
 	nocxlog "github.com/shady2k/nocx/internal/log"
@@ -211,6 +213,22 @@ func (c *Client) LostErr() error {
 // wrapping ErrLost; ctx cancellation returns ctx.Err(). out, when non-nil,
 // receives the decoded result.
 func (c *Client) Call(ctx context.Context, service, op string, params, out any) error {
+	return c.call(ctx, service, op, params, out, false)
+}
+
+// CallCancellableRead waits for the helper's terminal reply after cancellation.
+// It is for operations whose handlers honor TypeCancel. Other calls keep their
+// existing cancellation behavior.
+func (c *Client) CallCancellableRead(ctx context.Context, service, op string, params, out any) error {
+	return c.call(ctx, service, op, params, out, true)
+}
+
+var ErrCancelUnconfirmed = errors.New("helper: cancelled read did not settle")
+
+func (c *Client) call(ctx context.Context, service, op string, params, out any, settleCancellation bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	id := c.mintID()
 
 	var raw json.RawMessage
@@ -263,6 +281,12 @@ func (c *Client) Call(ctx context.Context, service, op string, params, out any) 
 	}()
 
 	c.writeMu.Lock()
+	// Authority can end while the request waits for the shared writer.
+	// Sending a cancel frame afterward cannot prevent a handler from starting.
+	if cancelErr := ctx.Err(); cancelErr != nil {
+		c.writeMu.Unlock()
+		return cancelErr
+	}
 	_, err = c.conn.Stdin().Write(proto.EncodeFrame(proto.TypeRequest, 0, 0, payload))
 	c.writeMu.Unlock()
 	if err != nil {
@@ -292,7 +316,10 @@ func (c *Client) Call(ctx context.Context, service, op string, params, out any) 
 		// honours the cancel is the operation's decision: a mutation
 		// refuses it (D11).
 		c.Cancel(id)
-		return ctx.Err()
+		if !settleCancellation {
+			return ctx.Err()
+		}
+		return c.awaitReadCancellation(ctx.Err(), ch)
 	case <-c.done:
 		// A draining helper can close immediately after its last answer.
 		// Prefer the answer the read pump has already delivered.
@@ -311,6 +338,22 @@ func (c *Client) Call(ctx context.Context, service, op string, params, out any) 
 		}
 	}
 	return nil
+}
+
+func (c *Client) awaitReadCancellation(cause error, response <-chan proto.Response) error {
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case reply := <-response:
+		if reply.Error != nil && reply.Error.Code == proto.ErrCodeCancelRefused {
+			return ErrCancelUnconfirmed
+		}
+		return cause
+	case <-c.done:
+		return ErrLost
+	case <-timer.C:
+		return ErrCancelUnconfirmed
+	}
 }
 
 // Cancel sends a TypeCancel frame naming the request. Whether the helper

@@ -29,3 +29,25 @@ func TestComponentAtLeast(t *testing.T) {
 		}
 	}
 }
+
+// THE FLOOR IS THE V4 PAIR'S (ADR-95c7kv0s, ALX-3502). This build's bridge
+// speaks `davish-panel-v4` with the shared transport; the component that speaks
+// `davish-panel-v3` over its one operation must be REPLACED by the cache, not
+// launched and refused at the handshake. A build that never opens a panel on a
+// machine with the old copy has a floor that lets that copy through, and the
+// user sees a panel that does not start.
+func TestTheFloorRefusesTheV3Component(t *testing.T) {
+	t.Parallel()
+	if MinimumComponent != "1.16.1-panel.2" {
+		t.Fatalf("MinimumComponent = %q, want the v4 pair version 1.16.1-panel.2", MinimumComponent)
+	}
+	if componentAtLeast("1.16.0-panel.2", MinimumComponent) {
+		t.Fatalf("the v3 component 1.16.0-panel.2 passes the floor %q; it must be replaced", MinimumComponent)
+	}
+	if componentAtLeast("1.16.1-panel.1", MinimumComponent) {
+		t.Fatal("the first v4 build predates the embedded module bindings")
+	}
+	if !componentAtLeast(MinimumComponent, MinimumComponent) {
+		t.Fatalf("the floor %q does not admit itself", MinimumComponent)
+	}
+}

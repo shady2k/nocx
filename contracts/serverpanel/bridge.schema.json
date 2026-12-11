@@ -1,108 +1,476 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "davish-panel-v3 frame",
+  "title": "davish-panel-v4 frame",
+  "description": "One UTF-8 JSON object per newline. Request IDs are nonzero and unique for the connection. Replies echo the operation and request ID. Davish waits up to 30 seconds for ordinary calls and 15 minutes for an action that can require human confirmation, including time queued on its finite slot. Cancelling or timing out releases the slot. Davish sends exec.cancel for an interrupted exec and discards late finite replies by ID. Abandoning a file reply does not cancel or roll back the launcher's work. Host, module and elevation authority belong to the launcher connection. Process output uses standard padded base64. Each stream uses its opening request ID for data, cancellation and exactly one terminal reply. A chunk contains at most 32768 decoded bytes. Plain stream.end denotes EOF. Cancellation ends with stream.end, with cancelled when the operation was still running. A frame including its newline is at most 4 MiB.",
   "oneOf": [
-    {
-      "$ref": "#/$defs/helloRequest"
-    },
-    {
-      "$ref": "#/$defs/helloResponse"
-    },
-    {
-      "$ref": "#/$defs/listUnitsRequest"
-    },
-    {
-      "$ref": "#/$defs/listUnitsResult"
-    },
-    {
-      "$ref": "#/$defs/listUnitsError"
-    }
+    {"$ref": "#/$defs/helloRequest"},
+    {"$ref": "#/$defs/helloResponse"},
+    {"$ref": "#/$defs/exec"},
+    {"$ref": "#/$defs/execResult"},
+    {"$ref": "#/$defs/execCancel"},
+    {"$ref": "#/$defs/operationError"},
+    {"$ref": "#/$defs/streamOpenLogs"},
+    {"$ref": "#/$defs/streamCancel"},
+    {"$ref": "#/$defs/streamData"},
+    {"$ref": "#/$defs/streamEnd"},
+    {"$ref": "#/$defs/streamError"},
+    {"$ref": "#/$defs/streamOpenMonitor"},
+    {"$ref": "#/$defs/fileError"},
+    {"$ref": "#/$defs/fileRequest"},
+    {"$ref": "#/$defs/fileReply"}
   ],
   "$defs": {
+    "requestID": {"type": "integer", "minimum": 1, "maximum": 4294967295},
     "helloRequest": {
       "type": "object",
       "additionalProperties": false,
       "required": ["op", "version", "token"],
       "properties": {
-        "op": {
-          "const": "hello"
-        },
-        "version": {
-          "const": "davish-panel-v3"
-        },
-        "token": {
-          "type": "string",
-          "pattern": "^[0-9a-fA-F]{64}$"
-        }
+        "op": {"const": "hello"},
+        "version": {"const": "davish-panel-v4"},
+        "token": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}
       }
     },
     "helloResponse": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["op", "version"],
+      "required": ["op", "version", "hostKind"],
       "properties": {
-        "op": {
-          "const": "hello"
-        },
-        "version": {
-          "const": "davish-panel-v3"
+        "op": {"const": "hello"},
+        "version": {"const": "davish-panel-v4"},
+        "hostKind": {"enum": ["local", "ssh"]}
+      }
+    },
+    "exec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "args"],
+      "properties": {
+        "op": {"const": "exec"},
+        "id": {"$ref": "#/$defs/requestID"},
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "argv": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 65536,
+              "items": {"type": "string", "maxLength": 65536}
+            },
+            "line": {"type": "string", "minLength": 1, "maxLength": 65536},
+            "stdin": {"type": "string", "contentEncoding": "base64", "maxLength": 1398104}
+          },
+          "oneOf": [{"required": ["argv"]}, {"required": ["line"]}]
         }
       }
     },
-    "listUnitsRequest": {
+    "execCancel": {
+      "description": "Cancels the exec with this ID if it is still pending. The launcher replies on the original exec ID, with cancelled if cancellation interrupted execution or approval.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["op", "format"],
+      "required": ["op", "id"],
       "properties": {
-        "op": {
-          "const": "systemd.list-units"
-        },
-        "format": {
-          "enum": ["json", "plain"]
-        }
+        "op": {"const": "exec.cancel"},
+        "id": {"$ref": "#/$defs/requestID"}
       }
     },
-    "listUnitsResult": {
+    "execResult": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["op", "exit", "stdout", "stderr"],
+      "required": ["op", "id", "exit", "stdout", "stderr"],
       "properties": {
-        "op": {
-          "const": "systemd.list-units"
-        },
-        "exit": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 255
-        },
-        "stdout": {
-          "type": "string"
-        },
-        "stderr": {
-          "type": "string"
-        }
+        "op": {"const": "exec"},
+        "id": {"$ref": "#/$defs/requestID"},
+        "exit": {"type": "integer", "minimum": 0, "maximum": 255},
+        "stdout": {"$ref": "#/$defs/bytes"},
+        "stderr": {"$ref": "#/$defs/bytes"}
       }
     },
-    "listUnitsError": {
+    "bytes": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+    },
+    "operationError": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["op", "error"],
+      "required": ["op", "id", "error"],
       "properties": {
-        "op": {
-          "const": "systemd.list-units"
-        },
+        "op": {"const": "exec"},
+        "id": {"$ref": "#/$defs/requestID"},
         "error": {
           "enum": [
+            "helper_unavailable",
+            "utility_unavailable",
+            "unsupported_operation",
+            "policy_denied",
+            "version_conflict",
             "cancelled",
-            "deadline",
             "disconnected",
-            "denied",
-            "unsupported",
-            "truncated",
-            "failed"
+            "not_found",
+            "operation_failed",
+            "limit_exceeded",
+            "output_truncated"
           ]
         }
       }
+    },
+    "streamOpenLogs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "kind", "args"],
+      "properties": {
+        "op": {"const": "stream.open"},
+        "id": {"$ref": "#/$defs/requestID"},
+        "kind": {"const": "logs.follow"},
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "target", "asRoot"],
+          "properties": {
+            "kind": {"enum": ["journal", "file", "docker"]},
+            "target": {"type": "string", "maxLength": 4096, "pattern": "^[^\\u0000\\r\\n]*$"},
+            "asRoot": {"type": "boolean"}
+          }
+        }
+      }
+    },
+    "streamCancel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id"],
+      "properties": {"op": {"const": "stream.cancel"}, "id": {"$ref": "#/$defs/requestID"}}
+    },
+    "streamData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "data"],
+      "properties": {
+        "op": {"const": "stream.data"},
+        "id": {"$ref": "#/$defs/requestID"},
+        "data": {"allOf": [{"$ref": "#/$defs/bytes"}, {"minLength": 4, "maxLength": 43692}]}
+      }
+    },
+    "streamEnd": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id"],
+      "properties": {"op": {"const": "stream.end"}, "id": {"$ref": "#/$defs/requestID"}}
+    },
+    "streamError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "error"],
+      "properties": {
+        "op": {"const": "stream.end"},
+        "id": {"$ref": "#/$defs/requestID"},
+        "error": {
+          "enum": [
+            "helper_unavailable",
+            "utility_unavailable",
+            "unsupported_operation",
+            "policy_denied",
+            "version_conflict",
+            "cancelled",
+            "disconnected",
+            "not_found",
+            "operation_failed",
+            "limit_exceeded",
+            "output_truncated"
+          ]
+        }
+      }
+    },
+    "streamOpenMonitor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "kind", "args"],
+      "properties": {
+        "op": {"const": "stream.open"},
+        "id": {"$ref": "#/$defs/requestID"},
+        "kind": {"const": "monitor.sample"},
+        "args": {"type": "object", "additionalProperties": false, "required": [], "properties": {}}
+      }
+    },
+    "fileMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "mode", "uid", "gid", "size", "modTime"],
+      "properties": {
+        "path": {"$ref": "#/$defs/absolutePath"},
+        "mode": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "uid": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "gid": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "size": {"type": "integer", "minimum": 0},
+        "modTime": {"type": "integer"}
+      }
+    },
+    "fileListEntry": {
+      "description": "The filesystem owner returns link resolution with the listing. linkTarget is the stored link text, or empty if unavailable or not a link. targetIsDir is true only for a link whose target resolves to a directory.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "mode", "uid", "gid", "size", "modTime", "linkTarget", "targetIsDir"],
+      "properties": {
+        "path": {"$ref": "#/$defs/absolutePath"},
+        "mode": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "uid": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "gid": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "size": {"type": "integer", "minimum": 0},
+        "modTime": {"type": "integer"},
+        "linkTarget": {"type": "string", "maxLength": 4096},
+        "targetIsDir": {"type": "boolean"}
+      }
+    },
+    "fileContents": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "version", "data"],
+      "properties": {
+        "file": {"$ref": "#/$defs/fileMetadata"},
+        "version": {"type": "string", "minLength": 1, "maxLength": 256},
+        "data": {"type": "string", "contentEncoding": "base64", "maxLength": 1398104}
+      }
+    },
+    "fileSaved": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "version", "backup"],
+      "properties": {
+        "file": {"$ref": "#/$defs/fileMetadata"},
+        "version": {"type": "string", "minLength": 1, "maxLength": 256},
+        "backup": {
+          "anyOf": [
+            {"type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^/[^\\u0000]*$"},
+            {"const": ""}
+          ]
+        }
+      }
+    },
+    "fileError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "error"],
+      "properties": {
+        "op": {
+          "enum": [
+            "file.home",
+            "file.list",
+            "file.stat",
+            "file.lstat",
+            "file.readlink",
+            "file.access",
+            "file.mkdir",
+            "file.rename",
+            "file.read",
+            "file.write"
+          ]
+        },
+        "id": {"$ref": "#/$defs/requestID"},
+        "error": {
+          "enum": [
+            "helper_unavailable",
+            "utility_unavailable",
+            "unsupported_operation",
+            "policy_denied",
+            "version_conflict",
+            "cancelled",
+            "disconnected",
+            "not_found",
+            "already_exists",
+            "permission_denied",
+            "operation_failed",
+            "limit_exceeded",
+            "output_truncated"
+          ]
+        }
+      }
+    },
+    "filePathArgument": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {"path": {"$ref": "#/$defs/absolutePath"}}
+    },
+    "absolutePath": {"type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^/[^\\u0000]*$"},
+    "fileRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "args"],
+      "properties": {
+        "op": {
+          "enum": [
+            "file.home",
+            "file.list",
+            "file.stat",
+            "file.lstat",
+            "file.readlink",
+            "file.access",
+            "file.mkdir",
+            "file.rename",
+            "file.read",
+            "file.write"
+          ]
+        },
+        "id": {"$ref": "#/$defs/requestID"},
+        "args": {}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"op": {"enum": ["file.home"]}}},
+          "then": {
+            "properties": {
+              "args": {
+                "additionalProperties": false,
+                "properties": {},
+                "required": [],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "file.list",
+                  "file.stat",
+                  "file.lstat",
+                  "file.readlink",
+                  "file.access",
+                  "file.mkdir"
+                ]
+              }
+            }
+          },
+          "then": {"properties": {"args": {"$ref": "#/$defs/filePathArgument"}}}
+        },
+        {
+          "if": {"properties": {"op": {"enum": ["file.rename"]}}},
+          "then": {
+            "properties": {
+              "args": {
+                "additionalProperties": false,
+                "properties": {
+                  "from": {"$ref": "#/$defs/absolutePath"},
+                  "to": {"$ref": "#/$defs/absolutePath"}
+                },
+                "required": ["from", "to"],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"op": {"enum": ["file.read"]}}},
+          "then": {
+            "properties": {
+              "args": {
+                "additionalProperties": false,
+                "properties": {
+                  "length": {"maximum": 1048576, "minimum": 0, "type": "integer"},
+                  "offset": {"minimum": 0, "type": "integer"},
+                  "path": {"$ref": "#/$defs/absolutePath"}
+                },
+                "required": ["path", "offset", "length"],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"op": {"enum": ["file.write"]}}},
+          "then": {
+            "properties": {
+              "args": {
+                "additionalProperties": false,
+                "properties": {
+                  "backup": {"type": "boolean"},
+                  "data": {"contentEncoding": "base64", "maxLength": 1398104, "type": "string"},
+                  "expect": {
+                    "description": "Empty requires that the path does not exist. Otherwise this is the opaque content version from file.read/file.write.",
+                    "maxLength": 256,
+                    "minLength": 0,
+                    "type": "string"
+                  },
+                  "path": {"$ref": "#/$defs/absolutePath"}
+                },
+                "required": ["path", "data", "expect", "backup"],
+                "type": "object"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "fileReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "value"],
+      "properties": {
+        "op": {
+          "enum": [
+            "file.home",
+            "file.list",
+            "file.stat",
+            "file.lstat",
+            "file.readlink",
+            "file.access",
+            "file.mkdir",
+            "file.rename",
+            "file.read",
+            "file.write"
+          ]
+        },
+        "id": {"$ref": "#/$defs/requestID"},
+        "value": {}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"op": {"enum": ["file.home"]}}},
+          "then": {
+            "properties": {
+              "value": {
+                "maxLength": 4096,
+                "minLength": 1,
+                "pattern": "^/[^\\u0000]*$",
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties": {"op": {"enum": ["file.list"]}}},
+          "then": {
+            "properties": {"value": {"items": {"$ref": "#/$defs/fileListEntry"}, "type": "array"}}
+          }
+        },
+        {
+          "if": {"properties": {"op": {"enum": ["file.stat", "file.lstat"]}}},
+          "then": {"properties": {"value": {"$ref": "#/$defs/fileMetadata"}}}
+        },
+        {
+          "if": {"properties": {"op": {"enum": ["file.readlink"]}}},
+          "then": {"properties": {"value": {"type": "string"}}}
+        },
+        {
+          "if": {"properties": {"op": {"enum": ["file.access"]}}},
+          "then": {"properties": {"value": {"type": "boolean"}}}
+        },
+        {
+          "if": {"properties": {"op": {"enum": ["file.mkdir", "file.rename"]}}},
+          "then": {"properties": {"value": {"const": true}}}
+        },
+        {
+          "if": {"properties": {"op": {"enum": ["file.read"]}}},
+          "then": {"properties": {"value": {"$ref": "#/$defs/fileContents"}}}
+        },
+        {
+          "if": {"properties": {"op": {"enum": ["file.write"]}}},
+          "then": {"properties": {"value": {"$ref": "#/$defs/fileSaved"}}}
+        }
+      ]
     }
   }
 }

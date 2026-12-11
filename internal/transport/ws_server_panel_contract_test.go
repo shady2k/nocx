@@ -20,6 +20,7 @@ import (
 
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/serverpanel"
+	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/waittest"
 )
 
@@ -191,12 +192,19 @@ func TestServerpanelBootstrap_FrameContextLivesWithTheConnection(t *testing.T) {
 	if resp.Error != nil {
 		t.Fatalf("serverpanel.bootstrap refused: %+v", resp.Error)
 	}
-	frameCtx := source.frameContext()
+	frameCtx, target := source.frameBinding()
 	if frameCtx == nil {
 		t.Fatalf("the answer came back without the frame's source ever being asked")
 	}
 	if err := frameCtx.Err(); err != nil {
 		t.Fatalf("the frame's context was already over while the panel was still open: %v", err)
+	}
+	sess, err := ws.registry.Get(session.ID(sessionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.SessionDone == nil || target.SessionDone != sess.Done() {
+		t.Fatal("the frame did not capture the owning session's channel lifetime")
 	}
 
 	_ = conn.Close()
@@ -254,10 +262,10 @@ func (s *recordingPanelSource) Bootstrap(ctx context.Context, req serverpanel.Re
 	return "http://127.0.0.1:52341/" + strings.Repeat("a", 64) + "/", "", nil
 }
 
-func (s *recordingPanelSource) frameContext() context.Context {
+func (s *recordingPanelSource) frameBinding() (context.Context, serverpanel.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.ctx
+	return s.ctx, s.request
 }
 
 func (s *recordingPanelSource) lastRequest() serverpanel.Request {

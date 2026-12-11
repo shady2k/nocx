@@ -191,7 +191,7 @@ func (s *Service) Name() string { return proto.ServiceFS }
 // at hello, not one it learns about by writing.
 func (s *Service) Ops() []string {
 	return []string{
-		proto.OpRoot, proto.OpStat, proto.OpList, proto.OpCanonical, proto.OpRead,
+		proto.OpRoot, proto.OpStat, proto.OpList, proto.OpCanonical, proto.OpRead, proto.OpRename,
 		proto.OpWriteOpen, proto.OpWrite, proto.OpWriteCommit, proto.OpWriteAbort,
 		proto.OpInventory, proto.OpWatch, proto.OpUnwatch,
 	}
@@ -211,6 +211,8 @@ func (s *Service) ParamsSchema(op string) *host.Schema {
 		return host.SchemaFor(proto.FSListParams{})
 	case proto.OpRead:
 		return host.SchemaFor(proto.FSReadParams{})
+	case proto.OpRename:
+		return host.SchemaFor(proto.FSRenameParams{})
 	case proto.OpWriteOpen:
 		return host.SchemaFor(proto.FSWriteOpenParams{})
 	case proto.OpWrite:
@@ -247,6 +249,8 @@ func (s *Service) Call(ctx context.Context, op string, params json.RawMessage) (
 		return s.canonical(ctx, params)
 	case proto.OpRead:
 		return s.read(ctx, params)
+	case proto.OpRename:
+		return s.renameEntry(ctx, params)
 	case proto.OpWriteOpen:
 		return s.writeOpen(ctx, params)
 	case proto.OpWrite:
@@ -308,7 +312,9 @@ func (s *Service) stat(ctx context.Context, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	uid, gid := local.Owner(info)
 	return proto.FSStatResult{
+		UID: uid, GID: gid,
 		Kind:     filesystem.KindOf(info.Mode()),
 		Identity: fileIdentity(info),
 		Size:     info.Size(),
@@ -343,6 +349,7 @@ func (s *Service) list(ctx context.Context, raw json.RawMessage) (any, error) {
 			Size:       e.Size,
 			MtimeNs:    e.ModTime.UnixNano(),
 			Mode:       e.Mode,
+			UID:        e.UID, GID: e.GID,
 		})
 	}
 	return proto.FSListResult{
@@ -475,7 +482,9 @@ func (s *Service) readWhole(ctx context.Context, f *os.File, p proto.FSReadParam
 			data = []byte{}
 		}
 		sum := sha256.Sum256(data)
+		uid, gid := local.Owner(after)
 		return proto.FSReadResult{
+			Mode: uint32(after.Mode()), UID: uid, GID: gid, FileSize: int64(len(data)),
 			Canonical: canonical,
 			Identity:  identity,
 			Data:      data,
@@ -508,7 +517,9 @@ func readRange(f *os.File, p proto.FSReadParams, canonical, identity string, inf
 	if data == nil {
 		data = []byte{}
 	}
+	uid, gid := local.Owner(info)
 	return proto.FSReadResult{
+		Mode: uint32(info.Mode()), UID: uid, GID: gid, FileSize: info.Size(),
 		Canonical: canonical,
 		Identity:  identity,
 		Data:      data,

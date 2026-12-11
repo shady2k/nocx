@@ -6,11 +6,14 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["runId", "attempt", "tool", "callId", "argHash", "approved", "scope"],
+  "if": { "required": ["operationId"] },
+  "then": { "properties": { "runId": { "const": "" }, "scope": { "const": "once" } } },
+  "else": { "properties": { "runId": { "minLength": 1 } } },
   "properties": {
+    "operationId": { "type": "string", "minLength": 1, "maxLength": 128 },
     "runId": {
       "description": "The backend-minted run id — echoed from agent.approvalRequested.",
-      "type": "string",
-      "minLength": 1
+      "type": "string"
     },
     "attempt": {
       "description": "The run's attempt — echoed from agent.approvalRequested.",

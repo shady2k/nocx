@@ -147,43 +147,49 @@ func (s approvalService) wait(ctx context.Context, runIDText, tool, reason strin
 	s.handlers.beginAnswerWait(runID, wait, reason)
 	defer s.handlers.endAnswerWait(runID, wait)
 
-	wait.begin()
-	defer func() {
-		_ = s.handlers.r.TryNotify("agent.approvalRetired", mustMarshal(agentApprovalRetired{runIDText, proposal.Attempt, proposal.Tool, proposal.CallID, proposal.ArgHash, reason}))
-	}()
-	if err := s.handlers.r.TryNotify("agent.approvalRequested", mustMarshal(question)); err != nil {
-		// Nobody can be asked on this connection: the question is withdrawn,
-		// not left pending for an answer that can no longer reach the call.
-		wait.stop()
+	defer s.handlers.approvals.Withdraw(proposal)
+	return exchangeApproval(ctx, s.handlers.r, wait, question, agentApprovalRetired{
+		RunID: runIDText, Attempt: proposal.Attempt, Tool: proposal.Tool,
+		CallID: proposal.CallID, ArgHash: proposal.ArgHash, Reason: reason,
+	}, func() {
 		s.handlers.approvals.Withdraw(proposal)
+		// Only a real run transitions back to streaming before retirement.
+		_ = s.handlers.op.Run(ctx, func(ctx context.Context, svc capability.AgentService) error {
+			return svc.TransitionRun(ctx, runID, content.RunStreaming)
+		})
+	})
+}
+
+// exchangeApproval owns publication, settlement and retirement for either
+// kind of caller. A failed publication never leaves an answerable question.
+func exchangeApproval(ctx context.Context, r Responder, wait *answerWait, question agentApprovalRequested, retired agentApprovalRetired, afterAnswer func()) assistant.Answer {
+	if err := ctx.Err(); err != nil {
+		wait.settle(assistant.Unanswered{Err: err})
 		return assistant.Unanswered{Err: err}
 	}
-
-	answer := wait.result(ctx)
-	wait.stop()
-	// A wait that ended without a person's answer leaves nothing for a later
-	// agent.approve to settle: a proposal still pending here is one nobody
-	// answered. A person's answer already moved it out of pending.
-	if s.handlers.approvals.IsPending(proposal) {
-		s.handlers.approvals.Withdraw(proposal)
+	wait.begin()
+	defer wait.stop()
+	defer func() { _ = r.TryNotify("agent.approvalRetired", mustMarshal(retired)) }()
+	if err := r.TryNotify("agent.approvalRequested", mustMarshal(question)); err != nil {
+		wait.settle(assistant.Unanswered{Err: err})
+		return assistant.Unanswered{Err: err}
 	}
-	// The call goes on: the run is streaming again for the guards, the
-	// attempt and the one execution that follow. A cancelled call fails this
-	// and its own terminal path owns the outcome.
-	_ = s.handlers.op.Run(ctx, func(ctx context.Context, svc capability.AgentService) error {
-		return svc.TransitionRun(ctx, runID, content.RunStreaming)
-	})
+	answer := wait.result(ctx)
+	if afterAnswer != nil {
+		afterAnswer()
+	}
 	return answer
 }
 
 // agentApprovalRetired withdraws one exact question, including its phase.
 type agentApprovalRetired struct {
-	RunID   string `json:"runId"`
-	Attempt int    `json:"attempt"`
-	Tool    string `json:"tool"`
-	CallID  string `json:"callId"`
-	ArgHash string `json:"argHash"`
-	Reason  string `json:"reason"`
+	OperationID string `json:"operationId,omitempty"`
+	RunID       string `json:"runId"`
+	Attempt     int    `json:"attempt"`
+	Tool        string `json:"tool"`
+	CallID      string `json:"callId"`
+	ArgHash     string `json:"argHash"`
+	Reason      string `json:"reason"`
 }
 
 // egressQuestion is the agent.approvalRequested notification a screen's

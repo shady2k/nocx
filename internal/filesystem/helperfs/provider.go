@@ -20,7 +20,15 @@ type Registry interface {
 }
 
 // Provider holds a connection identity, not a client or an SSH connection.
+// BoundClient is the one helper generation already admitted by a frame.
+type BoundClient interface {
+	Call(context.Context, string, string, any, any) error
+	Done() <-chan struct{}
+}
+
 type Provider struct {
+	bound BoundClient
+
 	reg             Registry
 	connectionID    string
 	rootPath        string
@@ -34,6 +42,25 @@ var (
 
 func New(reg Registry, connectionID, rootPath string) *Provider {
 	return &Provider{reg: reg, connectionID: connectionID, rootPath: rootPath, watchRetryClock: watchRetryTimer{}}
+}
+
+// NewBoundFiles binds filesystem operations to an admitted helper rather than
+// reacquiring through the registry after a reconnect.
+func NewBoundFiles(client BoundClient) *BoundFiles {
+	return &BoundFiles{provider: Provider{bound: client}}
+}
+
+// BoundFiles exposes reads and conditional writes on the fixed helper.
+type BoundFiles struct {
+	provider Provider
+}
+
+func (r *BoundFiles) Root(ctx context.Context) (filesystem.Root, error) {
+	return r.provider.Root(ctx)
+}
+
+func (r *BoundFiles) List(ctx context.Context, name string, page filesystem.Page) (filesystem.Listing, error) {
+	return r.provider.List(ctx, name, page)
 }
 
 // HelperAxis reports the connection's helper axis as the registry holds it
@@ -54,6 +81,11 @@ func (p *Provider) HelperAxis() (filesystem.HelperAxis, bool) {
 // the reason a panel draws and the reason a failed call carries are the same
 // answer rather than two that agree until they do not (C28).
 func (p *Provider) axis() filesystem.HelperAxis {
+	if p.bound != nil {
+		return filesystem.HelperAxis{
+			State: string(farhelper.StateUnavailable), Reason: string(farhelper.ReasonHelperLost), Action: string(farhelper.ActionNone),
+		}
+	}
 	status, known := p.reg.Axis(p.connectionID)
 	if !known {
 		// The connection was unbound, or never reached the registry: the
@@ -103,6 +135,18 @@ func (p *Provider) acquire(ctx context.Context) (*farhelper.Lease, error) {
 }
 
 func (p *Provider) call(ctx context.Context, op, name string, params, out any) error {
+	if p.bound != nil {
+		select {
+		case <-p.bound.Done():
+			return &filesystem.ErrUnavailable{Reason: string(farhelper.ReasonHelperLost)}
+		default:
+		}
+		err := p.bound.Call(ctx, proto.ServiceFS, op, params, out)
+		if errors.Is(err, client.ErrLost) {
+			return &filesystem.ErrUnavailable{Reason: string(farhelper.ReasonHelperLost)}
+		}
+		return classifyRefusal(name, params, err)
+	}
 	lease, err := p.acquire(ctx)
 	if err != nil {
 		return err
@@ -127,21 +171,6 @@ func (p *Provider) callLease(ctx context.Context, lease *farhelper.Lease, op, na
 		return p.unavailable()
 	}
 	return classifyRefusal(name, params, err)
-}
-
-// openingLease acquires the axis and refuses every peer but the one that opened
-// the write session. A helper that never saw the session answers the next chunk
-// or the replay with bad-session, which is not an answer about this upload, and
-// the bytes must not be offered to it in the first place.
-func (p *Provider) openingLease(ctx context.Context, opening *client.Client) (*farhelper.Lease, error) {
-	lease, err := p.acquire(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if lease.Ctx.Err() != nil || lease.Client() != opening {
-		return nil, p.unavailable()
-	}
-	return lease, nil
 }
 
 func (p *Provider) Root(ctx context.Context) (filesystem.Root, error) {
@@ -179,7 +208,7 @@ func (p *Provider) List(ctx context.Context, name string, page filesystem.Page) 
 		if e.Kind != filesystem.KindUnreadable {
 			mtime = time.Unix(0, e.MtimeNs)
 		}
-		entries = append(entries, filesystem.Entry{Name: e.Name, Path: e.Path, Kind: e.Kind, LinkTarget: e.LinkTarget, LinkKind: e.LinkKind, Size: e.Size, ModTime: mtime, Mode: e.Mode})
+		entries = append(entries, filesystem.Entry{Name: e.Name, Path: e.Path, Kind: e.Kind, LinkTarget: e.LinkTarget, LinkKind: e.LinkKind, Size: e.Size, ModTime: mtime, Mode: e.Mode, UID: e.UID, GID: e.GID})
 	}
 	return filesystem.Listing{Path: out.Path, Canonical: out.Canonical, Entries: entries, Offset: out.Offset, Total: out.Total, HasMore: out.HasMore, Rev: out.Rev}, nil
 }
@@ -215,3 +244,17 @@ func (p *Provider) readWhole(ctx context.Context, name string, limit int64) (pro
 
 // The registry owns the clients and their lifetimes.
 func (*Provider) Close() error { return nil }
+
+// Metadata exposes the same stat the download path uses.
+func (r *BoundFiles) Metadata(ctx context.Context, name string) (proto.FSStatResult, error) {
+	return r.provider.stat(ctx, name)
+}
+
+// ReadFile returns bytes and metadata from the same open descriptor. The
+// whole-file mode also returns the host's conditional write version.
+func (r *BoundFiles) ReadFile(ctx context.Context, name string, offset, length int64, whole bool) (proto.FSReadResult, error) {
+	if whole {
+		return r.provider.readWhole(ctx, name, length)
+	}
+	return r.provider.readRange(ctx, name, offset, length)
+}

@@ -1441,6 +1441,7 @@ func New(opts ...Option) (*App, error) {
 	// Settings save applies without a restart. An unset or unreadable
 	// store IS a policy — the zero matrix, which asks — never an error.
 	policyStore := assistant.NewGlobalPolicyStore(docStore, "agent-policy.json")
+	floor := content.NewFloor(paths.ConfigDir(), paths.DataDir())
 
 	// The file-manager revealer (nocx-ngf3u): per-OS behind the interface
 	// the transport already declares (FilesRevealer). macOS: `open -R`;
@@ -1457,7 +1458,14 @@ func New(opts ...Option) (*App, error) {
 	// spike measured (spike/iframe-isolation/RESULTS.md) is the product's and
 	// not a property of the parent page. It is opened here, with the process,
 	// and closed in Shutdown — never per connection.
-	panelSource, panelErr := serverpanel.New(panelConfig(farHelpers, localOpener))
+	panelPolicy := assistant.NewGlobalPolicyStore(docStore, "server-panel-policy.json")
+	var panelApprovalPort panelApproval
+	var panelRegistry agenttools.Registry
+	panelSource, panelErr := serverpanel.New(panelConfig(farHelpers, localOpener, func(target serverpanel.Request) panelExecEffects {
+		return newPanelEffects(contentDB.Ledger(), panelApprovalPort, panelRegistry, func() content.EffectPolicy {
+			return panelPolicy.Policy().WithFloor(floor)
+		}, target)
+	}))
 	if panelErr != nil {
 		// No request context exists here: the source opens with the process.
 		// The panel's own answer carries the consequence (serverpanel.bootstrap
@@ -2161,11 +2169,11 @@ func New(opts ...Option) (*App, error) {
 	// The floor is fixed here from the same roots that own nocx's policy,
 	// vault, ledger, and shell-integration documents; no policy layer can
 	// widen it.
-	floor := content.NewFloor(paths.ConfigDir(), paths.DataDir())
 	assistantClient, agentToolRegistry, err := assistant.NewClientAndRegistry(logger, floor)
 	if err != nil {
 		return nil, err
 	}
+	panelRegistry = agentToolRegistry
 	tpOpts = append(tpOpts,
 		transport.WithAssistantClient(assistantClient),
 		transport.WithAgentToolRegistry(agentToolRegistry),
@@ -2239,6 +2247,7 @@ func New(opts ...Option) (*App, error) {
 		tpOpts = append(tpOpts, transport.WithServerPanelInstall(panelSource))
 	}
 	tp := transport.NewWSServer(logger, sess, tpOpts...)
+	panelApprovalPort = tp.ApproveEffect
 	tp.SetRemoteSudoHost(helperReg)
 	// A DROPPED SSH CONNECTION COMES BACK INTO THE SAME SHELL, when a far
 	// helper still holds it (design §5.4, C16). The transport asks before it

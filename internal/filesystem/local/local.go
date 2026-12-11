@@ -290,6 +290,7 @@ func buildEntry(de fs.DirEntry, canonicalParent, lexicalParent string) filesyste
 	e.Size = info.Size()
 	e.ModTime = info.ModTime()
 	e.Mode = uint32(info.Mode())
+	e.UID, e.GID = Owner(info)
 	if e.Kind == filesystem.KindSymlink {
 		canonicalPath := filepath.Join(canonicalParent, de.Name())
 		target, err := os.Readlink(canonicalPath)
@@ -471,4 +472,12 @@ func wrapPathErr(op, path string, err error) error {
 	default:
 		return err
 	}
+}
+
+// Owner reports numeric ownership of a native metadata sample.
+func Owner(info fs.FileInfo) (uint32, uint32) {
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		return stat.Uid, stat.Gid
+	}
+	return 0, 0
 }

@@ -385,7 +385,7 @@ func (h serverPanelHandlers) handleBootstrap(ctx context.Context, w *wsConn, req
 		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: unknown module"})
 		return
 	}
-	connectionID, host, refuse := h.machine.panelTargetFor(w, params.SessionID)
+	target, refuse := h.machine.panelTargetFor(w, params.SessionID)
 	if refuse != "" {
 		// The refusal is one of the reasons the contract's enum already carries.
 		// A machine with no davish at all answers THAT first: it is the fact a
@@ -397,7 +397,7 @@ func (h serverPanelHandlers) handleBootstrap(ctx context.Context, w *wsConn, req
 			}
 		}
 		_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInfo{Sandbox: serverpanel.Sandbox, Reason: refuse}))
-		notePanelAnswer(ctx, params, host, "", refuse)
+		notePanelAnswer(ctx, params, target.Host, "", refuse)
 		return
 	}
 	// The frame continues after this RPC has answered and ends when its
@@ -406,22 +406,15 @@ func (h serverPanelHandlers) handleBootstrap(ctx context.Context, w *wsConn, req
 	if !ok {
 		frameCtx = ctx
 	}
-	url, reason, err := h.source.Bootstrap(frameCtx, serverpanel.Request{
-		SessionID:    params.SessionID,
-		Module:       params.Module,
-		Host:         host,
-		ConnectionID: connectionID,
-		Owner:        w.id,
-		// Validated above: one of the two schemes, or "" for a window that
-		// named none.
-		Theme: params.theme(),
-	})
+	target.Module = params.Module
+	target.Theme = params.theme()
+	url, reason, err := h.source.Bootstrap(frameCtx, target)
 	if err != nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})
 		return
 	}
 	_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInfo{URL: url, Sandbox: serverpanel.Sandbox, Reason: reason}))
-	notePanelAnswer(ctx, params, host, url, reason)
+	notePanelAnswer(ctx, params, target.Host, url, reason)
 }
 
 // notePanelAnswer is the line an open Services tab leaves in nocx.log.
@@ -511,7 +504,7 @@ func (s *WSServer) serverPanelSpecs() []methodSpec {
 // panelTargetFor answers the connection AND the host label one session's panel
 // needs. The host label is not decoration: davish refuses to start without one,
 // and a second session to the same machine is still that machine's name.
-func (s *WSServer) panelTargetFor(w *wsConn, sessionID string) (connectionID, host, reason string) {
+func (s *WSServer) panelTargetFor(w *wsConn, sessionID string) (serverpanel.Request, string) {
 	var current session.Session
 	for _, sess := range s.registry.List() {
 		if sess.ID() == session.ID(sessionID) && (current == nil || sess.OpenedAt().After(current.OpenedAt())) {
@@ -519,9 +512,9 @@ func (s *WSServer) panelTargetFor(w *wsConn, sessionID string) (connectionID, ho
 		}
 	}
 	if current == nil {
-		return "", "", serverPanelHelperUnavailable
+		return serverpanel.Request{}, serverPanelHelperUnavailable
 	}
-	host = current.Host()
+	host := current.Host()
 	if current.Kind() == session.KindLocal {
 		// A local session's own label, not the profile's: davish draws it in its
 		// chrome, and `local` is not a machine anybody recognises.
@@ -532,25 +525,32 @@ func (s *WSServer) panelTargetFor(w *wsConn, sessionID string) (connectionID, ho
 	if host == "" {
 		// A child started with an empty `--host` exits on its first line; better
 		// to say the helper has nothing to read than to start a child that dies.
-		return "", "", serverPanelHelperUnavailable
+		return serverpanel.Request{}, serverPanelHelperUnavailable
 	}
 	s.paneMu.Lock()
 	defer s.paneMu.Unlock()
 	rec := s.paneRecords[current.PaneID()]
 	if rec == nil || rec.wconn != w {
-		return "", "", serverPanelHelperUnavailable
+		return serverpanel.Request{}, serverPanelHelperUnavailable
 	}
+	connectionID := rec.connectionID
 	if current.Kind() == session.KindLocal {
 		// The local pane's listing runs on the local helper, which is reached by
 		// the discovery scheduler's own id; the bridge factory handles that id
 		// itself rather than handing it to the far-helper registry, which has
 		// never heard of it.
-		return discovery.LocalTargetID, host, ""
+		connectionID = discovery.LocalTargetID
 	}
-	if rec.connectionID == "" {
-		return "", "", serverPanelHelperUnavailable
+	if connectionID == "" {
+		return serverpanel.Request{Host: host}, serverPanelHelperUnavailable
 	}
-	return rec.connectionID, host, ""
+	return serverpanel.Request{
+		SessionID:    sessionID,
+		SessionDone:  current.Done(),
+		Host:         host,
+		ConnectionID: connectionID,
+		Owner:        w.id,
+	}, ""
 }
 
 const (

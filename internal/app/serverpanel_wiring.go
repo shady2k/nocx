@@ -2,17 +2,16 @@ package app
 
 import (
 	"context"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/shady2k/nocx/internal/discovery"
 	"github.com/shady2k/nocx/internal/farhelper"
-	helperclient "github.com/shady2k/nocx/internal/helper/client"
-	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/filesystem/helperfs"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/serverpanel"
 	"github.com/shady2k/nocx/internal/storage"
@@ -29,7 +28,8 @@ type panelBridgeFactory struct {
 	// bridge ever asks it. exec.LookPath in the product; a test hands in its own
 	// so a machine that happens to have a program does not decide what the test
 	// measures.
-	lookPath func(string) (string, error)
+	lookPath   func(string) (string, error)
+	newEffects func(serverpanel.Request) panelExecEffects
 }
 
 type panelHelperClient interface {
@@ -37,8 +37,18 @@ type panelHelperClient interface {
 	Done() <-chan struct{}
 }
 
-func (f panelBridgeFactory) For(ctx context.Context, connectionID string) serverpanel.Bridge {
-	if connectionID == discovery.LocalTargetID {
+// panelExecEffects owns both authorization and dispatch on the captured host.
+// The wire adapter never receives a separate execution capability.
+type panelExecEffects interface {
+	Exec(context.Context, serverpanel.Request, panelHelperClient, serverpanel.ExecRequest) serverpanel.BridgeAnswer
+	// WriteFile calls the install callback only after authorizing this exact request.
+	WriteFile(context.Context, serverpanel.Request, serverpanel.FileWriteRequest,
+		func(context.Context) (serverpanel.FileWriteResult, error)) (serverpanel.FileWriteResult, error)
+}
+
+func (f panelBridgeFactory) For(ctx context.Context, target serverpanel.Request) serverpanel.Bridge {
+	var bridge panelBridge
+	if target.ConnectionID == discovery.LocalTargetID {
 		if f.local == nil {
 			return nil
 		}
@@ -46,17 +56,23 @@ func (f panelBridgeFactory) For(ctx context.Context, connectionID string) server
 		if err != nil || client == nil {
 			return nil
 		}
-		return localBridge{
-			panelBridge: panelBridge{client: client, lifetime: context.Background()},
-			lookPath:    f.lookPath,
+		bridge = panelBridge{client: client, lifetime: context.Background()}
+	} else {
+		if f.far == nil {
+			return nil
+		}
+		var err error
+		bridge, err = f.far(ctx, target.ConnectionID)
+		if err != nil || bridge.client == nil || bridge.disconnected() {
+			return nil
 		}
 	}
-	if f.far == nil {
-		return nil
+	bridge.target = target
+	if f.newEffects != nil {
+		bridge.effects = f.newEffects(target)
 	}
-	bridge, err := f.far(ctx, connectionID)
-	if err != nil || bridge.client == nil || bridge.disconnected() {
-		return nil
+	if target.ConnectionID == discovery.LocalTargetID {
+		return localBridge{panelBridge: bridge, lookPath: f.lookPath}
 	}
 	return bridge
 }
@@ -64,6 +80,8 @@ func (f panelBridgeFactory) For(ctx context.Context, connectionID string) server
 type panelBridge struct {
 	client   panelHelperClient
 	lifetime context.Context
+	target   serverpanel.Request
+	effects  panelExecEffects
 }
 
 // localBridge is the bridge to the machine nocx itself runs on, and the one
@@ -93,6 +111,10 @@ func (b localBridge) HasTool(_ context.Context, name string) bool {
 	return err == nil
 }
 
+func (localBridge) HostKind() string { return "local" }
+
+func (panelBridge) HostKind() string { return "ssh" }
+
 func (b panelBridge) disconnected() bool {
 	select {
 	case <-b.client.Done():
@@ -102,46 +124,75 @@ func (b panelBridge) disconnected() bool {
 	}
 }
 
-func (b panelBridge) ListUnits(ctx context.Context, format serverpanel.ListFormat) serverpanel.BridgeAnswer {
+func (b panelBridge) Exec(ctx context.Context, request serverpanel.ExecRequest) serverpanel.BridgeAnswer {
 	if b.disconnected() {
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
 	}
 	callCtx, cancel := leaseContext(ctx, b.lifetime)
 	defer cancel()
-	answer := systemdListUnits(callCtx, b.client, format)
+	if b.effects == nil {
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDenied}
+	}
+	answer := b.effects.Exec(callCtx, b.target, b.client, request)
 	if b.disconnected() {
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDisconnected}
 	}
 	return answer
 }
 
-func systemdListUnits(ctx context.Context, client panelHelperClient, format serverpanel.ListFormat) serverpanel.BridgeAnswer {
-	var res proto.ProbeExecResult
-	err := client.Call(ctx, proto.ServiceSystemd, proto.OpSystemdListUnits,
-		proto.SystemdListUnitsParams{Format: string(format)}, &res)
-	if err != nil {
-		return serverpanel.BridgeAnswer{Failure: systemdFailure(err)}
-	}
-	if res.Truncated {
-		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureTruncated}
-	}
-	return serverpanel.BridgeAnswer{Exit: res.ExitStatus, Stdout: string(res.Stdout), Stderr: string(res.Stderr)}
+func (b panelBridge) Files() serverpanel.FileReader {
+	return helperfs.NewBoundFiles(b.client)
 }
 
-func systemdFailure(err error) serverpanel.Failure {
-	if errors.Is(err, helperclient.ErrLost) {
-		return serverpanel.FailureDisconnected
+func (b panelBridge) WriteFile(ctx context.Context, request serverpanel.FileWriteRequest) (serverpanel.FileWriteResult, error) {
+	if b.writeBindingEnded() {
+		return serverpanel.FileWriteResult{}, serverpanel.FailureDisconnected
 	}
-	var refusal *helperclient.RefusalError
-	if errors.As(err, &refusal) {
-		switch refusal.Code {
-		case proto.ErrCodeExecProhibited:
-			return serverpanel.FailureDenied
-		case proto.ErrCodeUnknownService, proto.ErrCodeUnknownOp:
-			return serverpanel.FailureUnsupported
+	if b.effects == nil {
+		return serverpanel.FileWriteResult{}, serverpanel.FailureDenied
+	}
+	if request.Backup {
+		return serverpanel.FileWriteResult{}, serverpanel.FailureUnsupported
+	}
+	callCtx, cancel := leaseContext(ctx, b.lifetime)
+	defer cancel()
+	return b.effects.WriteFile(callCtx, b.target, request, func(effectCtx context.Context) (serverpanel.FileWriteResult, error) {
+		if b.writeBindingEnded() {
+			return serverpanel.FileWriteResult{}, serverpanel.FailureDisconnected
 		}
+		// The provider budget starts at approval. The effect owner bounds the
+		// question itself, and the captured frame can revoke either phase.
+		ioCtx, endIO := context.WithTimeout(effectCtx, 10*time.Second)
+		defer endIO()
+		files := helperfs.NewBoundFiles(b.client)
+		version, err := files.Versioned().Commit(ioCtx, request.Path, request.Data, request.Expect)
+		if err != nil {
+			return serverpanel.FileWriteResult{}, err
+		}
+		meta, err := files.Metadata(ioCtx, request.Path)
+		if err != nil || meta.Size != version.Size || meta.MtimeNs != version.MtimeNs {
+			// The host committed the write, but the full receipt is unavailable.
+			// A refusal here would imply the operation never changed the file.
+			return serverpanel.FileWriteResult{}, serverpanel.FailureFailed
+		}
+		return serverpanel.FileWriteResult{Metadata: meta, Version: version}, nil
+	})
+}
+
+func (b panelBridge) writeBindingEnded() bool {
+	select {
+	case <-b.target.SessionDone:
+		return true
+	default:
+		return b.disconnected()
 	}
-	return serverpanel.FailureFailed
+}
+
+func (b panelBridge) Done() <-chan struct{} {
+	if done := b.lifetime.Done(); done != nil {
+		return done
+	}
+	return b.client.Done()
 }
 
 // panelConfig is the launcher's configuration for this build: where davish is,
@@ -152,8 +203,8 @@ func systemdFailure(err error) serverpanel.Failure {
 // disk, PATH). A path read once at startup would keep saying "not installed"
 // after a download finished, and would keep launching a copy that was
 // tampered with afterwards.
-func panelConfig(far *farhelper.Registry, local *localHelperOpener) serverpanel.Config {
-	var factory panelBridgeFactory
+func panelConfig(far *farhelper.Registry, local *localHelperOpener, newEffects func(serverpanel.Request) panelExecEffects) serverpanel.Config {
+	factory := panelBridgeFactory{newEffects: newEffects}
 	if far != nil {
 		factory.far = func(ctx context.Context, id string) (panelBridge, error) {
 			lease, err := far.Acquire(ctx, id)

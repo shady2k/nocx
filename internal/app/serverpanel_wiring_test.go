@@ -11,14 +11,25 @@ package app
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/shady2k/nocx/internal/agenttools"
+	"github.com/shady2k/nocx/internal/assistant"
+	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/discovery"
-	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/filesystem"
+	"github.com/shady2k/nocx/internal/filesystem/helperfs"
+	"github.com/shady2k/nocx/internal/filesystem/hostsvc"
+	"github.com/shady2k/nocx/internal/filesystem/local"
+	"github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/host"
+	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/serverpanel"
 	"github.com/shady2k/nocx/internal/storage/storagetest"
 	"github.com/shady2k/nocx/internal/update"
@@ -70,7 +81,8 @@ func TestPanelKeepsItsBootstrapHelper(t *testing.T) {
 					defer retire()
 					current := a
 					factory := panelBridgeFactory{
-						local: func(context.Context) (panelHelperClient, error) { return current, nil },
+						newEffects: func(serverpanel.Request) panelExecEffects { return testPanelEffects{} },
+						local:      func(context.Context) (panelHelperClient, error) { return current, nil },
 						far: func(_ context.Context, id string) (panelBridge, error) {
 							if id != target {
 								t.Fatalf("bound to %q, want %q", id, target)
@@ -78,12 +90,17 @@ func TestPanelKeepsItsBootstrapHelper(t *testing.T) {
 							return panelBridge{client: current, lifetime: serving}, nil
 						},
 					}
-					old := factory.For(ctx, target)
+					old := factory.For(ctx, serverpanel.Request{ConnectionID: target, SessionID: "pane", Module: "logs"})
 					if old == nil {
 						t.Fatal("could not bootstrap with helper A")
 					}
+					select {
+					case <-old.Done():
+						t.Fatal("helper A already retired")
+					default:
+					}
 					if test.listBeforeReplacement {
-						if answer := old.ListUnits(ctx, serverpanel.FormatJSON); answer.Stdout != "A" || answer.Failure != "" {
+						if answer := old.Exec(ctx, serverpanel.ExecRequest{Argv: []string{"uptime"}}); string(answer.Stdout) != "A" || answer.Failure != "" {
 							t.Fatalf("first listing = %+v, want A", answer)
 						}
 					}
@@ -95,23 +112,167 @@ func TestPanelKeepsItsBootstrapHelper(t *testing.T) {
 						serving = ctx
 					}
 					current = b
-					if answer := old.ListUnits(ctx, serverpanel.FormatJSON); answer.Failure != serverpanel.FailureDisconnected {
+					select {
+					case <-old.Done():
+					default:
+						t.Fatal("retiring helper A did not revoke the old frame")
+					}
+					if answer := old.Exec(ctx, serverpanel.ExecRequest{Argv: []string{"uptime"}}); answer.Failure != serverpanel.FailureDisconnected {
 						t.Fatalf("old frame answered %+v after replacement", answer)
 					}
 					if b.calls != 0 {
 						t.Fatal("the old frame called the replacement helper")
 					}
-					fresh := factory.For(ctx, target)
+					fresh := factory.For(ctx, serverpanel.Request{ConnectionID: target, SessionID: "pane", Module: "logs"})
 					if fresh == nil {
 						t.Fatal("could not bootstrap with helper B")
 					}
-					if answer := fresh.ListUnits(ctx, serverpanel.FormatJSON); answer.Stdout != "B" || answer.Failure != "" {
+					select {
+					case <-fresh.Done():
+						t.Fatal("retiring helper A also revoked helper B")
+					default:
+					}
+					if answer := fresh.Exec(ctx, serverpanel.ExecRequest{Argv: []string{"uptime"}}); string(answer.Stdout) != "B" || answer.Failure != "" {
 						t.Fatalf("new frame answered %+v, want B", answer)
 					}
 				})
 			}
 		})
 	}
+}
+
+func TestPanelWriteRechecksTheBindingAfterApproval(t *testing.T) {
+	sessionDone := make(chan struct{})
+	peer := &panelTestHelper{done: make(chan struct{})}
+	bridge := panelBridge{
+		client: peer, lifetime: t.Context(), target: serverpanel.Request{SessionDone: sessionDone},
+	}
+	write := serverpanel.FileWriteRequest{Path: "/etc/panel.conf"}
+	if _, err := bridge.WriteFile(t.Context(), write); !errors.Is(err, serverpanel.FailureDenied) {
+		t.Fatalf("write without the effect owner = %v", err)
+	}
+	bridge.effects = approvingPanelEffects{approved: func() { close(sessionDone) }}
+	if _, err := bridge.WriteFile(t.Context(), write); !errors.Is(err, serverpanel.FailureDisconnected) {
+		t.Fatalf("write approved after the pane closed = %v", err)
+	}
+}
+
+func TestApprovedPanelWriteUsesTheVersionFromBeforeTheQuestion(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(root, "panel.conf")
+	write := func(text string) {
+		t.Helper()
+		if writeErr := os.WriteFile(name, []byte(text), 0o600); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+	}
+	write("read before the question")
+	peer := panelWritePeer(t, root)
+	ctx := t.Context()
+	files := helperfs.NewBoundFiles(peer).Versioned()
+	_, version, err := files.ReadVersion(ctx, name, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := serverpanel.FileWriteRequest{
+		RequestID: 1, Path: name, Data: []byte("approved update"), Expect: filesystem.Expect{Version: &version},
+	}
+	_, logger := logtest.New(t)
+	db, err := content.Open(ctx, content.Config{
+		Path: filepath.Join(t.TempDir(), "content.db"), Key: make([]byte, 32), Logger: logger,
+		Budget: content.Budget{RetentionBytes: 1 << 30, DiskCeilingBytes: 2 << 30, CompactionFloor: .8},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	target := serverpanel.Request{Owner: 1, SessionID: "test-pane", ConnectionID: discovery.LocalTargetID, Host: "local-host"}
+	approve := func(_ context.Context, q assistant.EffectQuestion) bool {
+		if q.Binding.Session != target.SessionID || q.Tool != "files.edit" || q.Principal != assistant.ServerPanelPrincipal {
+			t.Fatalf("unexpected effect: %+v", q)
+		}
+		if req.RequestID == 1 {
+			write("changed while the question was open")
+		}
+		return true
+	}
+	bridge := panelBridge{
+		client: peer, lifetime: ctx, target: target,
+		effects: newPanelEffects(db.Ledger(), panelApproval(approve), agenttools.Registry{}, func() content.EffectPolicy {
+			return content.EffectPolicy{}
+		}, target),
+	}
+	_, err = bridge.WriteFile(ctx, req)
+	if _, stale := errors.AsType[*filesystem.ErrChangedSinceRead](err); !stale {
+		t.Fatalf("stale write = %v", err)
+	}
+	bytes, current, err := files.ReadVersion(ctx, name, 1024)
+	if err != nil || string(bytes) != "changed while the question was open" {
+		t.Fatalf("read after refusal = %q, %v", bytes, err)
+	}
+
+	req.RequestID = 2
+	req.Expect.Version = &current
+	saved, err := bridge.WriteFile(ctx, req)
+	if err != nil || saved.Version == current || saved.Metadata.Size != int64(len(req.Data)) {
+		t.Fatalf("approved write = %+v, %v", saved, err)
+	}
+	bytes, actual, err := files.ReadVersion(ctx, name, 1024)
+	if err != nil || string(bytes) != "approved update" || actual != saved.Version {
+		t.Fatalf("read after install = %q, %+v, %v", bytes, actual, err)
+	}
+}
+
+func panelWritePeer(t *testing.T, root string) *client.Client {
+	t.Helper()
+	svc, err := hostsvc.New(local.New(local.WithRoot(root)), hostsvc.JournalConfig{
+		Root: t.TempDir(), Hostname: "panel-test", InstanceID: "0123456789abcdef0123456789abcdef",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := svc.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+	agent, coordinator := net.Pipe()
+	logger := logtest.Slog(t)
+	h := host.New(agent, agent, "hash", "instance", logger)
+	h.Register(svc)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = h.Serve(t.Context())
+	}()
+	t.Cleanup(func() {
+		_ = coordinator.Close()
+		_ = agent.Close()
+		<-done
+	})
+	peer, err := client.Dial(t.Context(), client.Config{
+		Exec: client.NewSocketConn(coordinator), ExpectHash: "hash", SentinelTTL: 5 * time.Second, Log: logger,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	return peer
+}
+
+type approvingPanelEffects struct {
+	testPanelEffects
+	approved func()
+}
+
+func (e approvingPanelEffects) WriteFile(ctx context.Context, _ serverpanel.Request, _ serverpanel.FileWriteRequest,
+	install func(context.Context) (serverpanel.FileWriteResult, error),
+) (serverpanel.FileWriteResult, error) {
+	e.approved()
+	return install(ctx)
 }
 
 type panelTestHelper struct {
@@ -122,14 +283,28 @@ type panelTestHelper struct {
 
 func (h *panelTestHelper) Done() <-chan struct{} { return h.done }
 
-func (h *panelTestHelper) Call(_ context.Context, _, _ string, _, out any) error {
-	result, ok := out.(*proto.ProbeExecResult)
-	if !ok {
-		return fmt.Errorf("unexpected panel result type %T", out)
+func (*panelTestHelper) Call(context.Context, string, string, any, any) error {
+	panic("mutations must use the effect owner and a live binding")
+}
+
+type testPanelEffects struct{}
+
+func (testPanelEffects) Exec(_ context.Context, target serverpanel.Request, peer panelHelperClient, _ serverpanel.ExecRequest) serverpanel.BridgeAnswer {
+	if target.Module != "logs" || target.SessionID != "pane" {
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDenied}
 	}
-	h.calls++
-	result.Stdout = []byte(h.name)
-	return nil
+	helper, ok := peer.(*panelTestHelper)
+	if !ok {
+		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureFailed}
+	}
+	helper.calls++
+	return serverpanel.BridgeAnswer{Stdout: []byte(helper.name)}
+}
+
+func (testPanelEffects) WriteFile(_ context.Context, _ serverpanel.Request, _ serverpanel.FileWriteRequest,
+	_ func(context.Context) (serverpanel.FileWriteResult, error),
+) (serverpanel.FileWriteResult, error) {
+	return serverpanel.FileWriteResult{}, serverpanel.FailureDenied
 }
 
 // The delivery channel is WHOLE or ABSENT, never half.
@@ -216,8 +391,21 @@ func TestTheFarBridgeDoesNotClaimToKnowItsHostsTools(t *testing.T) {
 			return &panelTestHelper{done: make(chan struct{}), name: "local"}, nil
 		},
 	}
-	var localBridgeResult serverpanel.Bridge = local.For(context.Background(), discovery.LocalTargetID)
+	var localBridgeResult serverpanel.Bridge = local.For(context.Background(), serverpanel.Request{ConnectionID: discovery.LocalTargetID})
 	if _, ok := localBridgeResult.(serverpanel.HostTools); !ok {
 		t.Fatal("the local bridge cannot answer what this machine has installed")
+	}
+}
+
+func TestPanelExecRefusesWithoutAnEffectOwner(t *testing.T) {
+	factory := panelBridgeFactory{
+		local: func(context.Context) (panelHelperClient, error) {
+			return &panelTestHelper{done: make(chan struct{})}, nil
+		},
+	}
+	target := serverpanel.Request{ConnectionID: discovery.LocalTargetID, SessionID: "pane", Module: "logs"}
+	bridge := factory.For(t.Context(), target)
+	if got := bridge.Exec(t.Context(), serverpanel.ExecRequest{Argv: []string{"uptime"}}); got.Failure != serverpanel.FailureDenied {
+		t.Fatalf("exec = %+v, want a policy refusal", got)
 	}
 }

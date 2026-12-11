@@ -1880,3 +1880,40 @@ describe('AgentApprovalPrompt — the script a command names (nocx-872jc.3)', ()
     expect(decisions).toEqual([[true, 'once']])
   })
 })
+
+describe('Server Panel uses the existing approval prompt', () => {
+  afterEach(cleanup)
+
+  it('attributes a command request to the panel', () => {
+    const view = renderPrompt({
+      ask: {
+        ...POLICY_ASK,
+        runId: '',
+        operationId: 'bound-command',
+        panelHost: 'fixture.example',
+        tool: 'session.run',
+        arguments: '{"command":"df -h"}',
+      },
+    })
+    expect(view.getByText(/Server Panel wants to run this command/)).toBeTruthy()
+    expect(view.queryByText(/The assistant wants to run/)).toBeNull()
+  })
+
+  it('shows the host and accepts a one-time answer for the panel operation', () => {
+    const { onDecide, decisions } = recordDecisions()
+    const view = renderPrompt({
+      ask: {
+        ...POLICY_ASK,
+        runId: '',
+        operationId: 'bound-operation',
+        panelHost: 'fixture.example',
+        tool: 'files.edit',
+      },
+      onDecide,
+    })
+    expect(view.getByText('Server Panel on fixture.example')).toBeTruthy()
+    expect(view.queryByText(/The assistant is asking/)).toBeNull()
+    fireEvent.click(view.getByRole('button', { name: /^Allow once/ }))
+    expect(decisions).toEqual([[true, 'once']])
+  })
+})

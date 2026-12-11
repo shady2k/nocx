@@ -593,13 +593,15 @@ type agentRunState struct {
 // gate asked, and the egress findings when the gate that asked was the
 // egress gate. Findings are facts, never the material.
 type agentApprovalRequested struct {
-	RunID     string `json:"runId"`
-	Attempt   int    `json:"attempt"`
-	Tool      string `json:"tool"`
-	CallID    string `json:"callId"`
-	ArgHash   string `json:"argHash"`
-	Arguments string `json:"arguments"`
-	Reason    string `json:"reason"` // "policy" | "egress"
+	OperationID string `json:"operationId,omitempty"`
+	PanelHost   string `json:"panelHost,omitempty"`
+	RunID       string `json:"runId"`
+	Attempt     int    `json:"attempt"`
+	Tool        string `json:"tool"`
+	CallID      string `json:"callId"`
+	ArgHash     string `json:"argHash"`
+	Arguments   string `json:"arguments"`
+	Reason      string `json:"reason"` // "policy" | "egress"
 	// Effect is the effect class the gate decided on — the row a standing
 	// answer writes. It crosses the wire because the renderer must never
 	// derive an effect from a tool name (ADR-0028 decision 4); it is filled
@@ -751,12 +753,13 @@ const (
 // (contracts/agent.approve.schema.json) pins it: additionalProperties false,
 // every field required.
 type approveParams struct {
-	RunID    string `json:"runId"`
-	Attempt  int    `json:"attempt"`
-	Tool     string `json:"tool"`
-	CallID   string `json:"callId"`
-	ArgHash  string `json:"argHash"`
-	Approved bool   `json:"approved"`
+	OperationID string `json:"operationId,omitempty"`
+	RunID       string `json:"runId"`
+	Attempt     int    `json:"attempt"`
+	Tool        string `json:"tool"`
+	CallID      string `json:"callId"`
+	ArgHash     string `json:"argHash"`
+	Approved    bool   `json:"approved"`
 	// Scope is how far the answer reaches: this proposal only, every call
 	// of the same effect in this session, or the standing policy. It has no
 	// default — an absent scope is refused, because a default here would be
@@ -812,16 +815,17 @@ type agentAskEvent struct {
 // ask ids — per connection, so a reconnect mints a new one) and the
 // Responder; never the *WSServer.
 type agentHandlers struct {
-	op         capability.AgentOperation  // nil → content store not wired
-	configOp   capability.ConfigOperation // role choices
-	noteOp     capability.NoteOperation
-	snippetOp  capability.SnippetOperation
-	agentTools agenttools.Registry
-	log        log.Logger
-	client     assistant.Client
-	harness    agentharness.Harness
-	harnessID  string
-	askSub     control.Submission
+	answerEffect func(approveParams) bool
+	op           capability.AgentOperation  // nil → content store not wired
+	configOp     capability.ConfigOperation // role choices
+	noteOp       capability.NoteOperation
+	snippetOp    capability.SnippetOperation
+	agentTools   agenttools.Registry
+	log          log.Logger
+	client       assistant.Client
+	harness      agentharness.Harness
+	harnessID    string
+	askSub       control.Submission
 	// fetcher is the guarded direct-network seam for fetch.url.
 	fetcher apifetch.TextFetcher
 	// attemptLedger is the ledger seam the tool-call pipeline records its
@@ -2242,17 +2246,25 @@ func isSteerNotTaken(err error) bool {
 // a withheld result has nothing to continue with. A stale or unknown approval
 // id is answered honestly and wakes nothing.
 func (h agentHandlers) handleApprove(ctx context.Context, req jsonrpcRequest) {
+	var p approveParams
+	if err := json.Unmarshal(req.Params, &p); err != nil {
+		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: params must be an object"})
+		return
+	}
+	if p.OperationID != "" {
+		if h.answerEffect == nil || !h.answerEffect(p) {
+			_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: no matching panel approval"})
+			return
+		}
+		_ = h.r.TryResult(req.ID, mustMarshal(agentApproveResponse{State: "settled"}))
+		return
+	}
 	if h.op == nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32601, Message: "method not found: content store not wired"})
 		return
 	}
 	if h.approvals == nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: "approval store not wired"})
-		return
-	}
-	var p approveParams
-	if err := json.Unmarshal(req.Params, &p); err != nil {
-		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: params must be an object"})
 		return
 	}
 	ap := assistant.Approval{RunID: p.RunID, Attempt: p.Attempt, Tool: p.Tool, CallID: p.CallID, ArgHash: p.ArgHash}
@@ -2694,7 +2706,11 @@ func validateAgentApproveRaw(raw json.RawMessage) string {
 	if msg := decodeParams(raw, &p); msg != "" {
 		return msg
 	}
-	if strings.TrimSpace(p.RunID) == "" || utf8.RuneCountInString(p.RunID) > maxIDRunes {
+	if p.OperationID != "" {
+		if p.RunID != "" || len(p.OperationID) > maxIDRunes || p.Scope != approveScopeOnce {
+			return "a panel approval requires an operation id and once scope"
+		}
+	} else if strings.TrimSpace(p.RunID) == "" || utf8.RuneCountInString(p.RunID) > maxIDRunes {
 		return "runId is required and bounded"
 	}
 	if p.Attempt <= 0 {
@@ -3139,6 +3155,7 @@ func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control
 		h := buildFor(r)
 		h.state = state
 		h.clientID = connectionID(w)
+		h.answerEffect = func(p approveParams) bool { return s.answerBoundEffect(w.id, p) }
 		return h
 	}
 	return []methodSpec{

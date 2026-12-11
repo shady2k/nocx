@@ -1241,17 +1241,91 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 // otherwise unchanged at every other consumer: the retry rules still hold,
 // and the host-key evidence still reaches its sheet
 // (hostKeyErrorFromHelperRefusal runs first at the spawn).
+//
+// AND IT NAMES THE STEP, which is not always the destination (ALX-3630
+// review): a probe dials every hop of the route, so the credential a server
+// refused can be a bastion's, and "for dev@web — the password stored in the
+// Vault was not accepted" sends somebody to check a profile the server never
+// saw. The refused step arrives on the typed error (ErrAuthRejected.Jump, or
+// ErrAuthFailed's own endpoint) and its credential words come from that hop's
+// own facts (RouteStep.Credential), so one sentence covers a route of any
+// length and no call site has to pass the step by hand.
 func paneAuthRejection(ctx context.Context, cfg *ssh.ConnectConfig, user, host string, err error) error {
+	// THE REFUSAL MAY BELONG TO A HOP OF THE ROUTE. A probe dials every step
+	// (resolveRoute), and a bastion that would not take its password is not the
+	// destination: naming the destination there sends a person to check a
+	// profile the server never refused (ALX-3630 review). The refused step is
+	// the dial's own answer, so it wins over the caller's destination.
+	step, isJump := refusedRouteStep(cfg, err)
+	if step.Host != "" {
+		host = step.Host
+		if step.User != "" {
+			user = step.User
+		}
+	}
 	credential, check := credentialWords(cfg)
+	where := ""
+	if isJump {
+		credential, check = step.Credential.Describe()
+		where = fmt.Sprintf(", %s of this route", jumpHostWords(step.Jump))
+	}
 	log.From(ctx).Warn("ssh pane: the server rejected every credential this open offered",
-		"host", host, "user", user, "credential", credential, "error", err)
+		"host", host, "user", user, "jump", step.Jump, "credential", credential, "error", err)
 	return &ssh.ErrAuthRejected{
 		Host: host,
 		User: user,
+		Jump: step.Jump,
 		Reason: fmt.Sprintf(
-			"the server rejected the sign-in for %s@%s — %s was not accepted; check %s, then try again, or use Open with plain ssh",
-			user, host, credential, check),
+			"the server rejected the sign-in for %s@%s%s — %s was not accepted; check %s, then try again, or use Open with plain ssh",
+			user, host, where, credential, check),
 	}
+}
+
+// refusedRouteStep answers the step of the route a refusal is about: the one
+// the error names, when it names one, and otherwise the destination the caller
+// passed in.
+//
+// It reads the identity off the typed errors this package already switches on
+// rather than off the sentence — a hop's name is not something to parse out of
+// "ssh authentication failed for dev@bastion".
+func refusedRouteStep(cfg *ssh.ConnectConfig, err error) (ssh.RouteStep, bool) {
+	user, host, jump := "", "", 0
+	var rejected *ssh.ErrAuthRejected
+	var failed *ssh.ErrAuthFailed
+	switch {
+	case errors.As(err, &rejected):
+		user, host, jump = rejected.User, rejected.Host, rejected.Jump
+	case errors.As(err, &failed):
+		user, host = failed.User, failed.Host
+	}
+	if host == "" {
+		return ssh.RouteStep{}, false
+	}
+	step, ok := cfg.JumpStep(jump)
+	if !ok {
+		// A hop the route no longer names — or the destination, which is not a
+		// RouteStep: its credential words are the config's own.
+		return ssh.RouteStep{Host: host, User: user}, false
+	}
+	if step.User == "" {
+		step.User = user
+	}
+	return step, true
+}
+
+// jumpHostWords names a hop's position in the words a person reads. One owner
+// for the phrasing, so the log line and the sentence cannot disagree about
+// which host is meant.
+func jumpHostWords(jump int) string {
+	switch jump {
+	case 1:
+		return "the first jump host"
+	case 2:
+		return "the second jump host"
+	case 3:
+		return "the third jump host"
+	}
+	return fmt.Sprintf("jump host %d", jump)
 }
 
 // credentialWords is what a refused sign-in calls the credential it offered,

@@ -541,9 +541,28 @@ func decodeHostKeyEvidence(raw json.RawMessage) (proto.HostKeyEvidence, bool) {
 	return ev, true
 }
 
+// decodeAuthRejectionStep reads the structured half of a `rejected` refusal:
+// which step of the route the server refused. The same discipline as the
+// host-key evidence beside it — a payload that will not decode is not an error
+// of its own, because the refusal is what a caller acts on and an unnamed step
+// degrades to the destination's own words rather than to no answer (ALX-3630
+// review). A payload with neither a name nor a position says nothing.
+func decodeAuthRejectionStep(raw json.RawMessage) (proto.AuthRejectionStep, bool) {
+	if len(raw) == 0 {
+		return proto.AuthRejectionStep{}, false
+	}
+	var step proto.AuthRejectionStep
+	if err := json.Unmarshal(raw, &step); err != nil {
+		return proto.AuthRejectionStep{}, false
+	}
+	if step.Host == "" || step.Jump < 0 {
+		return proto.AuthRejectionStep{}, false
+	}
+	return step, true
+}
+
 // installLeaseRoutes is the composition root's answer to "who serves this
-// lease", for the factory that needs three of them.
-//
+// lease", for the factory that needs three of them.//
 // It is a DISPATCH and not a policy, exactly like hostedOpeners: each method is
 // one lease and each lease has exactly one owner. Every lease this factory
 // needs is this machine's helper's: the exec lane a remote helper's bridge

@@ -612,6 +612,19 @@ func (rc *RealClient) dialEndpoint(ctx context.Context, upstream *gossh.Client, 
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
 		}
+		// A REFUSED CREDENTIAL IS TYPED HERE TOO (ALX-3630 review). The
+		// direct dial answers a rejected sign-in with ErrAuthFailed, and the
+		// routed one used to answer a bare handshake failure — so a
+		// DESTINATION behind a bastion had its refusal classified as
+		// "unclassifiable", the caller that must not dial a refused
+		// credential again could not see it, and the open went on to the
+		// spawn for a second, identical failed authentication
+		// (nocx-1ebrs.18). One shape for one fact, whichever side of a hop
+		// the handshake happens on.
+		if isAuthError(err) {
+			return nil, nil, fmt.Errorf("ssh client conn through a hop: %w",
+				&ErrAuthFailed{User: ep.user, Host: ep.host, Err: err})
+		}
 		return nil, nil, fmt.Errorf("ssh client conn through a hop: %w", err)
 	}
 	return client, ended, nil

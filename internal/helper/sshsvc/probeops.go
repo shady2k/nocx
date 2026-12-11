@@ -38,6 +38,7 @@ package sshsvc
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -49,6 +50,7 @@ import (
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/helper/sshconn"
 	"github.com/shady2k/nocx/internal/remoteprobe"
+	"github.com/shady2k/nocx/internal/ssh"
 )
 
 // errBadLeaseParams is a probe this helper will not run: a request that names
@@ -177,6 +179,46 @@ func (s *Service) lease(ctx context.Context, p proto.LeaseParams) (proto.LeaseRe
 	s.leases[id] = &probeLease{id: id, pool: pool, fingerprint: fingerprint}
 	s.mu.Unlock()
 	return proto.LeaseResult{Lease: id, HostKeyFingerprint: fingerprint}, nil
+}
+
+// nameRefusedStep puts WHICH STEP OF THE ROUTE the server refused into a
+// `rejected` lease refusal's Details (ALX-3630 review).
+//
+// The step is not decoration: a lease dials the whole route (acquirePooled →
+// routeOf), so the credential a far side refuses can belong to a bastion, and
+// the coordinator's sentence names the machine a person must go and check. It
+// is derived HERE because this is where the route is: the failed handshake
+// names the endpoint (ssh.ErrAuthFailed.Host, the address the dial used), the
+// destination names its hops in dial order, and the two are the same route.
+//
+// Only an authentication refusal carries one. A host-key refusal has its own
+// evidence, and an unreachable host has no step that answered at all.
+func nameRefusedStep(refusal *proto.Refusal, err error, d proto.SSHDestination) {
+	if refusal == nil || refusal.Code != string(proto.ProbeRejected) {
+		return
+	}
+	var failed *ssh.ErrAuthFailed
+	if !errors.As(err, &failed) || failed.Host == "" {
+		return
+	}
+	step := proto.AuthRejectionStep{Host: failed.Host, User: failed.User}
+	for i, hop := range d.Jumps {
+		if hop.Host != failed.Host {
+			continue
+		}
+		if hop.User != "" && failed.User != "" && hop.User != failed.User {
+			continue
+		}
+		step.Jump = i + 1
+		break
+	}
+	raw, merr := json.Marshal(step)
+	if merr != nil {
+		// The sentence is the answer; losing the step degrades it to the
+		// destination's own words rather than to no refusal at all.
+		return
+	}
+	refusal.Details = raw
 }
 
 // unlease releases one reference. An id this helper does not hold is answered

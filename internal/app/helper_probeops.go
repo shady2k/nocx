@@ -431,9 +431,17 @@ func translateProbeRefusal(host string, err error) error {
 		// meets one must stop the open instead of letting the spawn
 		// authenticate a second time with something the server has already
 		// said no to. The sentence stays the helper's own.
-		return fmt.Errorf("ssh: probe lease for %s: %w", host, &ssh.ErrAuthRejected{
-			Host: host, Reason: refusal.Message,
-		})
+		//
+		// THE STEP TRAVELS WITH IT. A probe dials every hop of the route, and a
+		// bastion's refusal belongs to the bastion: reporting it as the
+		// destination's sends a person to check a profile the server never
+		// refused (ALX-3630 review). A helper that names no step — an older
+		// generation, or a direct connection — leaves this exactly as it was.
+		rejected := &ssh.ErrAuthRejected{Host: host, Reason: refusal.Message}
+		if step, ok := decodeAuthRejectionStep(refusal.Details); ok {
+			rejected.Host, rejected.User, rejected.Jump = step.Host, step.User, step.Jump
+		}
+		return fmt.Errorf("ssh: probe lease for %s: %w", host, rejected)
 	case string(proto.ProbeUnreachable):
 		if isLocalNetworkDialRefusal(err) {
 			return fmt.Errorf("ssh: probe lease for %s: %w", host, err)

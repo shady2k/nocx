@@ -1219,3 +1219,28 @@ type KnownHostsFailure struct {
 	Path string `json:"path"`
 	Line int    `json:"line,omitempty"`
 }
+
+// AuthRejectionStep is WHICH STEP OF THE ROUTE a server refused the
+// credential of, carried on a `rejected` refusal's Details.
+//
+// A connection behind a jump host is several handshakes in a row, and the
+// sentence a person reads must name the machine to go and look at: a refusal
+// reported as the destination's when the bastion is the one that would not
+// take its password sends somebody to check the wrong profile (ALX-3630
+// review). The step's own name travels as well as its position, because the
+// coordinator's route and the helper's are the same route in the same order
+// and a caller that matched them by hostname would be reading an address
+// resolution may have rewritten.
+//
+// Absent means "the step was not named" — an older helper, or a refusal that
+// is not about a route at all — and the coordinator then says exactly what it
+// said before.
+type AuthRejectionStep struct {
+	// Jump is the refused step's position in dial order, 1-based among the
+	// destination's jump hops, and 0 for the destination itself.
+	Jump int `json:"jump,omitempty"`
+	// Host and User are the endpoint the handshake was against, as the dial
+	// resolved it.
+	Host string `json:"host"`
+	User string `json:"user,omitempty"`
+}

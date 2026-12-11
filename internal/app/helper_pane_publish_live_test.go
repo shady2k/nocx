@@ -334,7 +334,7 @@ func (j *paneJourney) openSSHWithKey(t *testing.T, mode string, secrets credenti
 // is the owner's own shape (`Host macmini` + `IdentityFile ~/.ssh/id_rsa`).
 // AuthMode is left empty so the resolver reads the answer from the oracle
 // (ADR-0015), exactly as the tab that reproduced ALX-3564 did.
-func (j *paneJourney) openSSHByConfigAlias(t *testing.T, mode, alias string) error {
+func (j *paneJourney) openSSHByConfigAlias(t *testing.T, mode, alias string) (session.Session, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -352,13 +352,13 @@ func (j *paneJourney) openSSHByConfigAlias(t *testing.T, mode, alias string) err
 			RemoteInstaller:    j.carrier,
 		},
 	}, "")
-	if err == nil {
-		_ = opened.Session.Close()
-	}
 	if !selected {
 		t.Fatalf("this machine's opener declined an ssh pane (selected=false)")
 	}
-	return err
+	if err != nil {
+		return nil, err
+	}
+	return opened.Session, nil
 }
 
 // TestAnSSHPaneOpenedByThisMachinesHelperPublishesTheBundleItsLaunchNeeds is

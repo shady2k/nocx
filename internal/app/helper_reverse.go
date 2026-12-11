@@ -306,47 +306,16 @@ func (h *helperReverse) sign(ctx context.Context, raw json.RawMessage) (any, err
 
 	signature, signed, err := h.client.SignWithCredentialRef(ctx, h.secrets, ref, passphrase, nil, p.Challenge, p.Algorithm)
 	var lockedKey *ssh.ErrEncryptedKey
-	if errors.As(err, &lockedKey) && passphrase.Kind() == "" && ref.Kind() == ssh.CredentialFile &&
-		h.askingAllowed(p.Credential.Ref, p.Attempt) {
-		// The key is one the CONFIGURATION named and it is locked, and this
-		// attempt is one a person started: ask, once, exactly as `ssh` does
-		// (ADR-zb1e12cx). The answer is memory for this call only — it is
-		// zeroed before the handler returns and never logged, stored or sent
-		// anywhere.
-		answer, askErr := h.prompts.RequestConnectionPassword(ctx, ssh.PasswordRequest{
-			Kind:           ssh.AskPassphrase,
-			Connection:     p.Attempt.Connection,
-			User:           p.Attempt.User,
-			Host:           p.Attempt.Host,
-			Port:           p.Attempt.Port,
-			Key:            ref.ID(),
-			KeyFingerprint: keyFingerprintOf(p.Credential.Ref, p.Attempt),
-			Reason:         fmt.Sprintf("the key %s is encrypted and no passphrase is stored", ref.ID()),
-		})
-		if askErr != nil {
-			return nil, h.promptRefusal(ctx, askErr)
-		}
-		if answer.Password == "" {
-			// An empty answer is not a passphrase: a person who sent nothing
-			// gets the same typed answer as a key nobody can open, never a
-			// second question.
-			return nil, &proto.Refusal{Code: proto.ErrCodeNeedsInteractive, Message: lockedKey.Error()}
-		}
-		ephemeral := []byte(answer.Password)
-		defer zeroBytes(ephemeral)
-		signature, signed, err = h.client.SignWithCredentialRef(
-			ctx, h.secrets, ref, passphrase, ephemeral, p.Challenge, p.Algorithm)
-		if err != nil {
-			// A wrong passphrase is ONE typed refusal for this key: the
-			// person retries by opening the connection again, never by this
-			// handler asking a second time.
-			var stillLocked *ssh.ErrEncryptedKey
-			if errors.As(err, &stillLocked) {
-				return nil, &proto.Refusal{Code: proto.ErrCodeNeedsInteractive, Message: stillLocked.Error()}
-			}
+	if errors.As(err, &lockedKey) && passphrase.Kind() == "" && ref.Kind() == ssh.CredentialFile && h.prompts != nil {
+		if attemptCtx, claimed := h.prompts.attempts.claimAsk(p.Credential.Ref, p.Attempt); claimed {
+			signature, signed, err = h.signWithPassphrase(ctx, attemptCtx, ref, p, lockedKey)
 		}
 	}
 	if err != nil {
+		var refusal *proto.Refusal
+		if errors.As(err, &refusal) {
+			return nil, refusal
+		}
 		if errors.Is(err, ssh.ErrSignatureAlgorithm) {
 			// The key is fine and the REQUEST is wrong: an algorithm this key
 			// format does not have. That is the helper's mistake rather than a
@@ -379,27 +348,35 @@ func (h *helperReverse) sign(ctx context.Context, raw json.RawMessage) (any, err
 	return proto.SignResult{Signature: signature}, nil
 }
 
-// askingAllowed answers whether this sign may raise a question about one
-// credential: the coordinator must have a surface to ask on, and the helper's
-// request must match a dial this coordinator has in flight that itself allowed
-// asking (helper_attempts.go). The helper's `interactive` flag alone is never
-// enough — ADR-zb1e12cx.
-func (h *helperReverse) askingAllowed(ref string, at *proto.SignAttempt) bool {
-	return h.prompts != nil && h.prompts.attempts.allowsAsk(ref, at)
-}
+// signWithPassphrase keeps the renderer ask and the answer inside both the
+// reverse request and the pane open. Only the signature leaves the coordinator.
+func (h *helperReverse) signWithPassphrase(ctx, attemptCtx context.Context, ref ssh.CredentialRef, p proto.SignParams, lockedKey *ssh.ErrEncryptedKey) ([]byte, string, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(attemptCtx, cancel)
+	defer func() { stop(); cancel() }()
 
-// keyFingerprintOf names the public half of the key file a question is about.
-// Empty when the file has no `.pub` beside it, which is the same limitation
-// that keeps such a key from being offered at all.
-func keyFingerprintOf(ref string, at *proto.SignAttempt) string {
-	if at == nil {
-		return ""
+	answer, err := h.prompts.RequestConnectionPassword(ctx, ssh.PasswordRequest{
+		Kind:           ssh.AskPassphrase,
+		Connection:     p.Attempt.Connection,
+		User:           p.Attempt.User,
+		Host:           p.Attempt.Host,
+		Port:           p.Attempt.Port,
+		Key:            ref.ID(),
+		KeyFingerprint: ssh.PublicFingerprintOfKeyFile(ref.ID()),
+		Reason:         fmt.Sprintf("the key %s is encrypted and no passphrase is stored", ref.ID()),
+	})
+	if err != nil {
+		return nil, "", h.promptRefusal(ctx, err)
 	}
-	parsed, err := ssh.ParseCredentialRef(ref)
-	if err != nil || parsed.Kind() != ssh.CredentialFile {
-		return ""
+	if answer.Password == "" {
+		return nil, "", lockedKey
 	}
-	return ssh.PublicFingerprintOfKeyFile(parsed.ID())
+	if err := attemptCtx.Err(); err != nil {
+		return nil, "", h.promptRefusal(ctx, err)
+	}
+	ephemeral := []byte(answer.Password)
+	defer zeroBytes(ephemeral)
+	return h.client.SignWithCredentialRef(ctx, h.secrets, ref, ssh.CredentialRef{}, ephemeral, p.Challenge, p.Algorithm)
 }
 
 // zeroBytes clears a secret the moment its one use is over. It is not a

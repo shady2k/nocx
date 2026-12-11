@@ -1411,7 +1411,7 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 	// A pane a person opened may stop and ask a question about a key the
 	// configuration names (ADR-zb1e12cx). The record lives for exactly this
 	// attempt: a background reconnect dials with none open.
-	endAttempt := o.attempts.begin(target, true)
+	attemptID, endAttempt := o.attempts.begin(ctx, target)
 	defer endAttempt()
 	binding, err := o.bindSSHConnection(ctx, cfg, spawn.client, target)
 	if err != nil {
@@ -1496,7 +1496,7 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 	if remote := cfg.Remote; integrationReason == ssh.ReasonNone && remote != nil && (o.modes != nil ||
 		(remote.RemoteInstaller != nil && hostmode.Mode(remote.IntegrationMode).DeliversScripts())) {
 		endHold := diagnostics.Stage(ctx, diagnostics.StageHold)
-		hold, herr := o.holdConnection(ctx, target)
+		hold, herr := o.holdConnection(ctx, target, attemptID)
 		endHold(herr)
 		if herr == nil {
 			authenticatedFingerprint = hold.Fingerprint()
@@ -1617,6 +1617,7 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 		diagnostics.NotePublish(ctx, "failed:"+string(publishFailure))
 	}
 	params := o.sshSpawnParams(cfg, target, claim, hostmode.Mode(cfg.Remote.IntegrationMode), authenticatedFingerprint)
+	params.Destination.SignAttemptID = attemptID
 	// THE SHELL IS OPENED THROUGH THE OPEN ORDER WHEN THERE IS ONE TO RACE
 	// (design §5.2, nocx-oalo1.8.3). A destination this build can integrate
 	// gets channel 1 and, when it has not proved itself inside the pause, the
@@ -2079,14 +2080,14 @@ func (o *localHelperOpener) publishForPane(ctx context.Context, cfg session.Conf
 // The lease is a probeCommands and never asked a probe: acquiring it is the
 // whole of what it is for, and the caller releases it once the spawn has had
 // its chance to acquire its own.
-func (o *localHelperOpener) holdConnection(ctx context.Context, target ssh.DialTarget) (probeCommands, error) {
+func (o *localHelperOpener) holdConnection(ctx context.Context, target ssh.DialTarget, attemptID string) (probeCommands, error) {
 	helper, err := o.probeHelper(ctx)
 	if err != nil {
 		return nil, err
 	}
-	lease, err := helper.AcquireProbeLease(ctx, proto.LeaseParams{
-		Destination: ssh.WireDestination(target),
-	})
+	destination := ssh.WireDestination(target)
+	destination.SignAttemptID = attemptID
+	lease, err := helper.AcquireProbeLease(ctx, proto.LeaseParams{Destination: destination})
 	if err != nil {
 		// TRANSLATED, so the caller can act on WHY rather than only on the
 		// sentence: a refused credential is *ssh.ErrAuthRejected after this,

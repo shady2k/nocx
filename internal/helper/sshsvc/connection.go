@@ -366,6 +366,7 @@ func (s *Service) disconnect(p proto.DisconnectParams) (proto.DisconnectResult, 
 // second call site for the record would be a second chance to forget.
 func (s *Service) rememberDestination(d proto.SSHDestination) connkey.Key {
 	key := ssh.ConnectionKey(d)
+	d.SignAttemptID = ""
 	s.mu.Lock()
 	if s.destinations == nil {
 		s.destinations = make(map[string]proto.SSHDestination)

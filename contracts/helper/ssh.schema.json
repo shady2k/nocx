@@ -165,6 +165,11 @@
       "additionalProperties": false,
       "required": ["host", "port", "user", "identity"],
       "properties": {
+        "signAttemptId": {
+          "description": "An opaque id set by the coordinator for a person-initiated pane open and echoed by the helper on ssh.sign.",
+          "type": "string",
+          "minLength": 1
+        },
         "host": {
           "description": "The dial target: an address, never an alias, because it is what the coordinator's own dial path resolved.",
           "type": "string",
@@ -381,6 +386,11 @@
       "additionalProperties": false,
       "required": ["host", "port", "user", "interactive"],
       "properties": {
+        "id": {
+          "description": "The pane-open attempt id echoed from the coordinator's destination. Without it the coordinator does not raise a passphrase question.",
+          "type": "string",
+          "minLength": 1
+        },
         "connection": {
           "type": "string",
           "description": "The saved profile's display name, echoed from SSHDestination.ConnectionName. Empty for a destination with no saved profile."

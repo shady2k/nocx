@@ -10,13 +10,17 @@
  */
 
 /**
- * Params of the connections.passwordRequest server-to-client notification. The backend asks the renderer for a credential a connection needs from a person, naming which connection and account it is asking about (nocx-s8jn — every password prompt must say which password it is asking for) and WHAT kind of answer it wants: a connection password, or the passphrase of a config-named encrypted private key that is being used for one attempt (ADR-zb1e12cx). The renderer turns this into the connection-password prompt or the key-passphrase prompt and answers via connections.passwordResolved.
+ * Params of the connections.passwordRequest server-to-client notification. The backend asks the renderer for a credential a connection needs from a person, naming which connection and account it is asking about (nocx-s8jn — every password prompt must say which password it is asking for) and WHAT kind of answer it wants: a connection password, or the passphrase of a config-named encrypted private key that is being used for one attempt (ADR-zb1e12cx). The renderer turns this into the connection-password prompt or the key-passphrase prompt and answers via connections.passwordResolved. The same notification marks a withdrawn request as closed.
  */
 export interface ConnectionsPasswordRequest {
   /**
    * Server-assigned opaque id that the connections.passwordResolved response echoes back.
    */
   requestId: string
+  /**
+   * True when the operation withdrew this request. Dismiss the matching prompt by requestId. An answer that races the withdrawal is acknowledged and discarded.
+   */
+  closed?: true
   /**
    * The saved profile's display name the prompt is asking for. Empty for a DIRECT-HOST open (nocx-1ebrs.44): the connect UI's unsaved entry names no saved connection, there is nothing for a remember to bind to, and the renderer shows no remember checkbox for an ask that carries no connection name.
    */

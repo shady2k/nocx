@@ -444,17 +444,24 @@ function main(): void {
   })
 
   // ── Backend-initiated connection-password asks ─────────────────────
-  // The OTHER backend→renderer ask (same shape as the vault unlock above,
-  // different meaning): the auth ladder raised a prompt-password rung and
-  // the renderer must supply the connection password, naming which
-  // connection and account it is asking about (nocx-s8jn). One ask at a
-  // time — the ladder blocks until this is answered.
-  const [pendingConnectionPassword, setPendingConnectionPassword] =
-    createSignal<ConnectionsPasswordRequest | null>(null)
+  // Connection credentials share one dialog surface. Each request keeps its
+  // own identity until answered or withdrawn, even when two tabs open together.
+  const [connectionPasswordRequests, setConnectionPasswordRequests] = createSignal<
+    ConnectionsPasswordRequest[]
+  >([])
+  const pendingConnectionPassword = () => connectionPasswordRequests()[0]
+  const dismissConnectionPassword = (id: string) =>
+    setConnectionPasswordRequests((requests) =>
+      requests.filter(({ requestId }) => requestId !== id),
+    )
   dispatcher.subscribe('connections.passwordRequest', (params) => {
-    const p = params as ConnectionsPasswordRequest
-    if (!p || !p.requestId) return
-    setPendingConnectionPassword(p)
+    const ask = params as ConnectionsPasswordRequest
+    if (!ask?.requestId) return
+    if (ask.closed) {
+      dismissConnectionPassword(ask.requestId)
+    } else {
+      setConnectionPasswordRequests((requests) => [...requests, ask])
+    }
   })
 
   // The queue retains each exact call and phase while a previous answer is in flight.
@@ -2424,29 +2431,25 @@ function main(): void {
             the ordinary ask, and the passphrase of a config-named encrypted
             key is the same ask answered through the SAME key-passphrase
             component the vault path uses — never a second dialog. */}
-        <Show when={pendingConnectionPassword()}>
+        <Show when={pendingConnectionPassword()} keyed>
           {(ask) => (
             <Show
-              when={ask().kind === 'passphrase'}
+              when={ask.kind === 'passphrase'}
               fallback={
                 <ConnectionPasswordPrompt
                   open
-                  ask={ask()}
+                  ask={ask}
                   client={profileClient}
-                  onDone={() => {
-                    setPendingConnectionPassword(null)
-                  }}
+                  onDone={() => dismissConnectionPassword(ask.requestId)}
                 />
               }
             >
               <KeyPassphrasePrompt
                 open
-                keyName={ask().key || `${ask().user}@${ask().host}`}
+                keyName={ask.key || `${ask.user}@${ask.host}`}
                 client={profileClient}
-                ephemeral={ask()}
-                onDone={() => {
-                  setPendingConnectionPassword(null)
-                }}
+                ephemeral={ask}
+                onDone={() => dismissConnectionPassword(ask.requestId)}
               />
             </Show>
           )}
@@ -2539,7 +2542,7 @@ function main(): void {
     vaultController.closeSetup()
     vaultController.closeUnlock()
     pendingBackendUnlock = null
-    setPendingConnectionPassword(null)
+    setConnectionPasswordRequests([])
     approvals.clear()
     while (pendingOpenHostKey()) {
       pendingOpenHostKey()!.abort()

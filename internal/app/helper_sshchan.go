@@ -160,8 +160,6 @@ func (h *sshOverHelper) ProbeWithResult(ctx context.Context, host string, cfg *s
 	// A probe asks a question the product asked itself, so it never stops to
 	// ask a person: an encrypted key is answered needs-interactive, exactly as
 	// it was (ADR-zb1e12cx).
-	endAttempt := h.local.attempts.begin(target, false)
-	defer endAttempt()
 	var result proto.ProbeResult
 	if err := local.Call(ctx, proto.ServiceSSH, proto.OpProbe, proto.ProbeParams{
 		// The resolved destination in full — address, account, credential and

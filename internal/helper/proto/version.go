@@ -536,8 +536,9 @@ import "strconv"
 // have had to trust and could not.
 // Version 47 replaces services.list with the named systemd operation.
 // Version 48 carries file metadata and atomic no-replace rename.
-// Version 49 carries the attempt context on ssh.sign, so a config-named
-// encrypted IdentityFile can be asked about once by the coordinator
+// Version 49 echoes the coordinator's pane-open attempt ID and context on
+// ssh.sign, so the coordinator can ask once about a config-named encrypted
+// IdentityFile
 // (ADR-zb1e12cx).
 const Version = "49"
 

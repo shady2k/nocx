@@ -30,6 +30,9 @@ import (
 // reference, ADR-0017), and only reports success once the reference
 // persisted.
 func (s *WSServer) RequestConnectionPassword(ctx context.Context, req ssh.PasswordRequest) (ssh.PasswordAnswer, error) {
+	if err := ctx.Err(); err != nil {
+		return ssh.PasswordAnswer{}, err
+	}
 	rid, ch, err := s.asks.register()
 	if err != nil {
 		return ssh.PasswordAnswer{}, err
@@ -82,6 +85,8 @@ func (s *WSServer) RequestConnectionPassword(ctx context.Context, req ssh.Passwo
 		// retire gives: this ask reached a renderer, so the person may answer
 		// the prompt they were shown after the operation that asked gave up.
 		s.asks.retire(rid)
+		ask["closed"] = true
+		_ = s.broadcastAsk("connections.passwordRequest", ask, ErrPasswordNoClientConnected)
 		return ssh.PasswordAnswer{}, ctx.Err()
 	}
 }

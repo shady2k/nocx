@@ -57,6 +57,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/host"
@@ -323,6 +324,13 @@ func (s *Service) acquirePooled(ctx context.Context, conn *host.Host, d proto.SS
 	// connection id is a digest over the account, the credential principal and
 	// the route — it names a connection and cannot be turned back into one.
 	s.rememberDestination(d)
+	attemptID := d.SignAttemptID
+	d.SignAttemptID = ""
+	// The supervisor keeps Prepare for later reconnects. Only the initial
+	// dial for this acquisition may echo the pane-open attempt ID.
+	var initialDial atomic.Bool
+	initialDial.Store(attemptID != "")
+	defer initialDial.Store(false)
 	ep := endpointOf(d)
 	cfg, err := s.clientConfig(ctx, conn, ep, acceptOnTrust, true)
 	if err != nil {
@@ -353,14 +361,18 @@ func (s *Service) acquirePooled(ctx context.Context, conn *host.Host, d proto.SS
 		Config:   cfg,
 		Route:    route,
 		Prepare: func(attemptCtx context.Context) (*gossh.ClientConfig, []ssh.PooledHop, error) {
-			fresh, configErr := s.clientConfig(attemptCtx, conn, ep, acceptOnTrust, true)
+			dial := d
+			if initialDial.Swap(false) {
+				dial.SignAttemptID = attemptID
+			}
+			fresh, configErr := s.clientConfig(attemptCtx, conn, endpointOf(dial), acceptOnTrust, true)
 			if configErr != nil {
 				return nil, nil, configErr
 			}
 			if fingerprint != "" {
 				fresh.HostKeyCallback = pinnedHostKey(fresh.HostKeyCallback, fingerprint)
 			}
-			hops, routeErr := s.routeOf(attemptCtx, conn, d, acceptOnTrust, true)
+			hops, routeErr := s.routeOf(attemptCtx, conn, dial, acceptOnTrust, true)
 			return fresh, hops, routeErr
 		},
 		HoldsPlainShell: holdsPlainShell,

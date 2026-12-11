@@ -551,6 +551,7 @@ type SignParams struct {
 //
 // See ADR-zb1e12cx.
 type SignAttempt struct {
+	ID          string `json:"id,omitempty"`
 	Connection  string `json:"connection,omitempty"`
 	ProfileID   string `json:"profileId,omitempty"`
 	Host        string `json:"host"`
@@ -724,9 +725,12 @@ type TrustHostKeyResult struct {
 // three typed facts and a spelling of them would have to be parsed again on
 // the far side by something that is not allowed to guess.
 type SSHDestination struct {
-	Host string `json:"host"`
-	Port int    `json:"port"`
-	User string `json:"user"`
+	// SignAttemptID identifies a coordinator-started pane open. It is echoed
+	// on ssh.sign and never contributes to the pooled connection identity.
+	SignAttemptID string `json:"signAttemptId,omitempty"`
+	Host          string `json:"host"`
+	Port          int    `json:"port"`
+	User          string `json:"user"`
 	// Identity is what to authenticate with and, for a key, the public half
 	// the helper must declare before it is asked to sign. Required: a channel
 	// with no credential is not a question this op can answer.

@@ -1,128 +1,95 @@
 package app
 
-// The dials this coordinator has in flight, so a helper asking to raise a
-// question can be bound to one of them (ADR-zb1e12cx).
-//
-// # Why a registry rather than a flag on the request
-//
-// `ssh.sign` carries the attempt's context — the connection, the account, the
-// address and whether a person could answer — because the ask has to name what
-// it is about. It does NOT carry the PERMISSION: the helper's word alone would
-// let a helper raise a dialog on a dial nobody started, which is exactly what a
-// background reconnect is. So the coordinator records each dial it starts, with
-// the keys it resolved for it, and a question is asked only when the sign
-// arrives for one of those records while it is still open.
-//
-// The registry is bounded by construction: an entry lives from the moment a
-// helper op is sent to the moment it answers, and the deferred end removes it.
-// A reconnect — the helper re-dialing on its own after a lost link — happens
-// when no entry is open, so it never asks; the pane stays at
-// `waiting_person(passphrase)` until a person opens it explicitly.
-//
-// The keys are the coordinator's own credential references (`file:…`,
-// `vault:…`, `agent:…`), which is what the sign request echoes back. A sign for
-// a key this attempt never resolved is not this attempt's sign.
-
 import (
+	"context"
+	"crypto/rand"
 	"sync"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/ssh"
 )
 
-// attemptRegistry is the set of this coordinator's dials that are in flight.
-// The zero value is usable; a nil pointer is a composition that does not ask,
-// which is a legitimate wiring for a test double.
+// attemptRegistry authorizes a config-key question only while its pane open is
+// live (ADR-zb1e12cx). An attempt ID keeps identical simultaneous opens and
+// background reconnects from borrowing each other's permission.
 type attemptRegistry struct {
 	mu   sync.Mutex
-	live map[*attemptRecord]struct{}
+	live map[string]*attemptRecord
 }
 
-// attemptRecord is one dial in flight.
 type attemptRecord struct {
-	connection string
-	profileID  string
-	host       string
-	port       int
-	user       string
-	// keys are the credential references this dial resolved, as their wire
-	// spelling. A sign for anything else is not this dial's.
-	keys map[string]bool
-	// ask says whether this dial may stop and ask a person. A probe is a
-	// question the product asked itself and answers `needs-interactive`
-	// instead; a pane open a person started may ask.
-	ask bool
+	ctx   context.Context
+	keys  map[attemptEndpoint]map[string]bool
+	asked map[string]bool
 }
 
-// begin records one dial and answers the function that ends it. A nil registry
-// is a no-op: the caller's `defer end()` is always safe.
-func (r *attemptRegistry) begin(target ssh.DialTarget, ask bool) func() {
+type attemptEndpoint struct {
+	host, user, connection, profileID string
+	port                              int
+}
+
+func (r *attemptRegistry) begin(ctx context.Context, target ssh.DialTarget) (string, func()) {
 	if r == nil {
-		return func() {}
+		return "", func() {}
 	}
+	id := rand.Text()
+	ctx, cancel := context.WithCancel(ctx)
 	rec := &attemptRecord{
-		connection: target.ConnectionName,
-		profileID:  target.ProfileID,
-		host:       target.Host,
-		port:       target.Port,
-		user:       target.User,
-		keys:       make(map[string]bool, len(target.Keys)),
-		ask:        ask,
+		ctx: ctx, keys: make(map[attemptEndpoint]map[string]bool), asked: make(map[string]bool),
 	}
-	for _, k := range target.Keys {
-		if ref := k.Credential.String(); ref != "" {
-			rec.keys[ref] = true
-		}
-	}
-	// The hops are part of the same dial: a route's keys are offered by the
-	// same handshake chain, and a question about a hop's key belongs to it.
+	rec.addKeys(target.DialEndpoint)
 	for _, hop := range target.Route {
-		for _, k := range hop.Keys {
-			if ref := k.Credential.String(); ref != "" {
-				rec.keys[ref] = true
-			}
-		}
+		// The helper describes a hop by its address and account.
+		hop.ConnectionName, hop.ProfileID = "", ""
+		rec.addKeys(hop)
 	}
 	r.mu.Lock()
 	if r.live == nil {
-		r.live = make(map[*attemptRecord]struct{})
+		r.live = make(map[string]*attemptRecord)
 	}
-	r.live[rec] = struct{}{}
+	r.live[id] = rec
 	r.mu.Unlock()
-	return func() {
+	return id, func() {
+		cancel()
 		r.mu.Lock()
-		delete(r.live, rec)
+		delete(r.live, id)
 		r.mu.Unlock()
 	}
 }
 
-// allowsAsk answers whether a sign request may raise a question about one
-// credential: the request must say a person could answer, and it must match a
-// dial this coordinator has in flight, for the same address and account, that
-// itself allowed asking and resolved this key.
-func (r *attemptRegistry) allowsAsk(ref string, at *proto.SignAttempt) bool {
-	if r == nil || at == nil || !at.Interactive || ref == "" {
-		return false
+func (r *attemptRecord) addKeys(ep ssh.DialEndpoint) {
+	endpoint := attemptEndpoint{
+		host: ep.Host, user: ep.User, port: ep.Port,
+		connection: ep.ConnectionName, profileID: ep.ProfileID,
 	}
-	if at.Host == "" || at.User == "" || at.Port <= 0 {
-		return false
+	for _, key := range ep.Keys {
+		if key.Credential.Kind() != ssh.CredentialFile || key.Passphrase.Kind() != "" {
+			continue
+		}
+		if r.keys[endpoint] == nil {
+			r.keys[endpoint] = make(map[string]bool)
+		}
+		r.keys[endpoint][key.Credential.String()] = true
+	}
+}
+
+// claimAsk consumes the question before any renderer can see it. It returns
+// the pane's lifetime so a reverse request cannot hold a prompt open after
+// its pane has gone, even if the helper is still finishing a shared dial.
+func (r *attemptRegistry) claimAsk(ref string, at *proto.SignAttempt) (context.Context, bool) {
+	if r == nil || at == nil || at.ID == "" || !at.Interactive {
+		return nil, false
+	}
+	endpoint := attemptEndpoint{
+		host: at.Host, user: at.User, port: at.Port,
+		connection: at.Connection, profileID: at.ProfileID,
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for rec := range r.live {
-		if !rec.ask || !rec.keys[ref] {
-			continue
-		}
-		if rec.host != at.Host || rec.port != at.Port || rec.user != at.User {
-			continue
-		}
-		// A requested profile must be the one this dial was for. An empty
-		// profile on either side is a direct host, which has no profile to
-		// disagree about.
-		if rec.profileID != "" && at.ProfileID != "" && rec.profileID != at.ProfileID {
-			continue
-		}
-		return true
+	rec := r.live[at.ID]
+	if rec == nil || rec.ctx.Err() != nil || !rec.keys[endpoint][ref] || rec.asked[ref] {
+		return nil, false
 	}
-	return false
+	rec.asked[ref] = true
+	return rec.ctx, true
 }

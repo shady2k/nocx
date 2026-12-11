@@ -706,6 +706,7 @@ type dialEndpoint struct {
 	// remember checkbox could bind to.
 	ConnectionName string
 	ProfileID      string
+	SignAttemptID  string
 }
 
 // addr is the dial address of one endpoint.
@@ -726,7 +727,7 @@ func endpointOf(d proto.SSHDestination) dialEndpoint {
 	return dialEndpoint{
 		Host: d.Host, Port: d.Port, User: d.User,
 		Identity: d.Identity, KnownHostsAddr: d.KnownHostsAddr,
-		ConnectionName: d.ConnectionName, ProfileID: d.ProfileID,
+		ConnectionName: d.ConnectionName, ProfileID: d.ProfileID, SignAttemptID: d.SignAttemptID,
 	}
 }
 
@@ -755,6 +756,7 @@ func (s *Service) routeOf(ctx context.Context, conn *host.Host, d proto.SSHDesti
 	route := make([]ssh.PooledHop, 0, len(d.Jumps))
 	for i, hop := range d.Jumps {
 		ep := hopEndpointOf(hop)
+		ep.SignAttemptID = d.SignAttemptID
 		cfg, err := s.clientConfig(ctx, conn, ep, acceptOnTrust, askPerson)
 		if err != nil {
 			return nil, fmt.Errorf("route hop %d: %w", i, err)
@@ -857,6 +859,7 @@ func (s *Service) configureAuth(ctx context.Context, conn *host.Host, ep dialEnd
 				// this dial may stop to ask a person (ADR-zb1e12cx). The
 				// coordinator decides whether it actually asks.
 				attempt: proto.SignAttempt{
+					ID:          ep.SignAttemptID,
 					Connection:  ep.ConnectionName,
 					ProfileID:   ep.ProfileID,
 					Host:        ep.Host,

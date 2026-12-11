@@ -422,9 +422,9 @@ func encryptedKeyFile(t *testing.T, passphrase string) (path string, signer goss
 }
 
 // passphraseAttempt is the context a helper sends for a dial a person started.
-func passphraseAttempt(interactive bool) *proto.SignAttempt {
+func passphraseAttempt(id string, interactive bool) *proto.SignAttempt {
 	return &proto.SignAttempt{
-		Connection: "macmini", ProfileID: "profile-1",
+		ID: id, Connection: "macmini", ProfileID: "profile-1",
 		Host: "example.test", Port: 22, User: "deploy",
 		Interactive: interactive,
 	}
@@ -432,11 +432,11 @@ func passphraseAttempt(interactive bool) *proto.SignAttempt {
 
 // beginFileAttempt records the dial a sign below belongs to, exactly as a pane
 // open does, and answers the fixture with the asker and registry wired.
-func beginFileAttempt(t *testing.T, f *reverseFixture, path string, public gossh.PublicKey, ask bool, asker ssh.ConnectionPasswordRequester) func() {
+func beginFileAttempt(t *testing.T, f *reverseFixture, path string, public gossh.PublicKey, asker ssh.ConnectionPasswordRequester) (string, func()) {
 	t.Helper()
 	reg := &attemptRegistry{}
 	f.handlers.prompts = &helperPrompt{asker: asker, attempts: reg, log: logtest.Slog(t)}
-	return reg.begin(ssh.DialTarget{
+	return reg.begin(t.Context(), ssh.DialTarget{
 		DialEndpoint: ssh.DialEndpoint{
 			Host: "example.test", Port: 22, User: "deploy",
 			Auth:           ssh.DialAuthKey,
@@ -444,7 +444,7 @@ func beginFileAttempt(t *testing.T, f *reverseFixture, path string, public gossh
 			ConnectionName: "macmini",
 			ProfileID:      "profile-1",
 		},
-	}, ask)
+	})
 }
 
 // TestTheSignHandlerAsksForAConfigKeysPassphraseOnceAndSigns is the card's
@@ -456,7 +456,7 @@ func TestTheSignHandlerAsksForAConfigKeysPassphraseOnceAndSigns(t *testing.T) {
 	path, signer := encryptedKeyFile(t, passphrase)
 	f := newReverseFixture(t, nil)
 	asker := &promptAsker{answer: passphrase}
-	end := beginFileAttempt(t, f, path, signer.PublicKey(), true, asker)
+	id, end := beginFileAttempt(t, f, path, signer.PublicKey(), asker)
 	defer end()
 
 	challenge := []byte("the challenge the server asked to be signed")
@@ -464,7 +464,7 @@ func TestTheSignHandlerAsksForAConfigKeysPassphraseOnceAndSigns(t *testing.T) {
 		Credential: proto.SSHCredential{Ref: ssh.FileRef(path).String()},
 		Challenge:  challenge,
 		Algorithm:  signer.PublicKey().Type(),
-		Attempt:    passphraseAttempt(true),
+		Attempt:    passphraseAttempt(id, true),
 	}))
 	if err != nil {
 		t.Fatalf("sign with an answered passphrase: %v", err)
@@ -505,17 +505,20 @@ func TestTheSignHandlerAsksAboutNoKeyItJustAnswered(t *testing.T) {
 	path, signer := encryptedKeyFile(t, "the right passphrase")
 	f := newReverseFixture(t, nil)
 	asker := &promptAsker{answer: "the wrong passphrase"}
-	end := beginFileAttempt(t, f, path, signer.PublicKey(), true, asker)
+	id, end := beginFileAttempt(t, f, path, signer.PublicKey(), asker)
 	defer end()
 
-	_, err := f.handlers.sign(context.Background(), params(t, proto.SignParams{
+	request := params(t, proto.SignParams{
 		Credential: proto.SSHCredential{Ref: ssh.FileRef(path).String()},
 		Challenge:  []byte("challenge"),
 		Algorithm:  signer.PublicKey().Type(),
-		Attempt:    passphraseAttempt(true),
-	}))
-	if code := reverseRefusalCode(t, err); code != proto.ErrCodeNeedsInteractive {
-		t.Fatalf("code = %q, want %q: a wrong passphrase is the titled refusal, not a parse failure", code, proto.ErrCodeNeedsInteractive)
+		Attempt:    passphraseAttempt(id, true),
+	})
+	for range 2 {
+		_, err := f.handlers.sign(t.Context(), request)
+		if code := reverseRefusalCode(t, err); code != proto.ErrCodeNeedsInteractive {
+			t.Fatalf("code = %q, want %q after a wrong passphrase", code, proto.ErrCodeNeedsInteractive)
+		}
 	}
 	if got := len(asker.questions()); got != 1 {
 		t.Fatalf("the person was asked %d time(s), want one — a wrong answer is not retried", got)
@@ -538,7 +541,7 @@ func TestTheSignHandlerDoesNotAskWhenTheAttemptIsNotInFlight(t *testing.T) {
 		Credential: proto.SSHCredential{Ref: ssh.FileRef(path).String()},
 		Challenge:  []byte("challenge"),
 		Algorithm:  signer.PublicKey().Type(),
-		Attempt:    passphraseAttempt(true),
+		Attempt:    passphraseAttempt("unregistered", true),
 	}))
 	if code := reverseRefusalCode(t, err); code != proto.ErrCodeNeedsInteractive {
 		t.Fatalf("code = %q, want %q", code, proto.ErrCodeNeedsInteractive)
@@ -549,9 +552,8 @@ func TestTheSignHandlerDoesNotAskWhenTheAttemptIsNotInFlight(t *testing.T) {
 }
 
 // TestTheSignHandlerDoesNotAskOnAProbeOrAReconnect is the other half of the
-// binding: an attempt the coordinator registered as one that may NOT ask (a
-// `connectionTest`, a background reconnect's registration) stays silent even
-// when the helper asks.
+// binding: a probe or reconnect cannot borrow the permission of
+// an identical pane open that happens to be in flight.
 func TestTheSignHandlerDoesNotAskOnAProbeOrAReconnect(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -565,14 +567,17 @@ func TestTheSignHandlerDoesNotAskOnAProbeOrAReconnect(t *testing.T) {
 			path, signer := encryptedKeyFile(t, "the passphrase")
 			f := newReverseFixture(t, nil)
 			asker := &promptAsker{answer: "the passphrase"}
-			end := beginFileAttempt(t, f, path, signer.PublicKey(), tc.allowAsk, asker)
+			id, end := beginFileAttempt(t, f, path, signer.PublicKey(), asker)
 			defer end()
+			if !tc.allowAsk {
+				id = ""
+			}
 
 			_, err := f.handlers.sign(context.Background(), params(t, proto.SignParams{
 				Credential: proto.SSHCredential{Ref: ssh.FileRef(path).String()},
 				Challenge:  []byte("challenge"),
 				Algorithm:  signer.PublicKey().Type(),
-				Attempt:    passphraseAttempt(tc.interactive),
+				Attempt:    passphraseAttempt(id, tc.interactive),
 			}))
 			if code := reverseRefusalCode(t, err); code != proto.ErrCodeNeedsInteractive {
 				t.Fatalf("code = %q, want %q", code, proto.ErrCodeNeedsInteractive)
@@ -584,20 +589,67 @@ func TestTheSignHandlerDoesNotAskOnAProbeOrAReconnect(t *testing.T) {
 	}
 }
 
+func TestTheSignHandlerDoesNotAskForMismatchedAttempt(t *testing.T) {
+	path, signer := encryptedKeyFile(t, "passphrase")
+	f := newReverseFixture(t, nil)
+	asker := &promptAsker{answer: "passphrase"}
+	id, end := beginFileAttempt(t, f, path, signer.PublicKey(), asker)
+	defer end()
+	otherKey := path + ".other"
+	keyData, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherKey, keyData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		change func(*proto.SignParams)
+	}{
+		{"another attempt", func(p *proto.SignParams) { p.Attempt.ID = "another-attempt" }},
+		{"another host", func(p *proto.SignParams) { p.Attempt.Host = "other.test" }},
+		{"another port", func(p *proto.SignParams) { p.Attempt.Port++ }},
+		{"another user", func(p *proto.SignParams) { p.Attempt.User = "other" }},
+		{"another connection", func(p *proto.SignParams) { p.Attempt.Connection = "other" }},
+		{"another profile", func(p *proto.SignParams) { p.Attempt.ProfileID = "other" }},
+		{"omitted profile", func(p *proto.SignParams) { p.Attempt.ProfileID = "" }},
+		{"a key outside the attempt", func(p *proto.SignParams) { p.Credential.Ref = ssh.FileRef(otherKey).String() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := proto.SignParams{
+				Credential: proto.SSHCredential{Ref: ssh.FileRef(path).String()},
+				Challenge:  []byte("challenge"),
+				Algorithm:  signer.PublicKey().Type(),
+				Attempt:    passphraseAttempt(id, true),
+			}
+			tc.change(&request)
+			_, err := f.handlers.sign(t.Context(), params(t, request))
+			if code := reverseRefusalCode(t, err); code != proto.ErrCodeNeedsInteractive {
+				t.Fatalf("code = %q, want needs-interactive", code)
+			}
+			if got := len(asker.questions()); got != 0 {
+				t.Fatalf("the request raised %d questions, want none", got)
+			}
+		})
+	}
+}
+
 // TestTheSignHandlerEndsACancelledAskAsItsOwnAnswer: a dismissal is the
 // person's answer, not a credential failure and not a second question.
 func TestTheSignHandlerEndsACancelledAskAsItsOwnAnswer(t *testing.T) {
 	path, signer := encryptedKeyFile(t, "the passphrase")
 	f := newReverseFixture(t, nil)
 	asker := &promptAsker{err: transport.ErrPasswordPromptCancelled}
-	end := beginFileAttempt(t, f, path, signer.PublicKey(), true, asker)
+	id, end := beginFileAttempt(t, f, path, signer.PublicKey(), asker)
 	defer end()
 
 	_, err := f.handlers.sign(context.Background(), params(t, proto.SignParams{
 		Credential: proto.SSHCredential{Ref: ssh.FileRef(path).String()},
 		Challenge:  []byte("challenge"),
 		Algorithm:  signer.PublicKey().Type(),
-		Attempt:    passphraseAttempt(true),
+		Attempt:    passphraseAttempt(id, true),
 	}))
 	if code := reverseRefusalCode(t, err); code != proto.ErrCodePromptCancelled {
 		t.Fatalf("code = %q, want %q", code, proto.ErrCodePromptCancelled)

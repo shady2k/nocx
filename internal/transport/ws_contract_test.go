@@ -3052,6 +3052,15 @@ func TestConnectionsPasswordRequest_DTOConformsToContract(t *testing.T) {
 	validateJSON(t, schema, raw, "connections.passwordRequest params DTO")
 }
 
+func TestConnectionsPasswordRequest_ClosedDTOConformsToContract(t *testing.T) {
+	schema := loadSchema(t, "connections.passwordRequest.schema.json")
+	params := map[string]any{
+		"requestId": "withdrawn", "connection": "macmini", "user": "alice", "host": "example.test",
+		"reason": "encrypted key", "kind": "passphrase", "key": "/keys/id_rsa", "closed": true,
+	}
+	validateJSON(t, schema, mustMarshal(params), "connections.passwordRequest withdrawal DTO")
+}
+
 // TestConnectionsPasswordRequest_PassphraseKindConformsToContract is the
 // second kind on the same notification (ADR-zb1e12cx): the passphrase of a
 // config-named encrypted key names the key it opens, and the DTO a future

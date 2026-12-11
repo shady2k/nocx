@@ -613,7 +613,7 @@ func assertLiveHelperUninstall(t *testing.T, c uninstallCase) {
 	if err != nil {
 		t.Fatalf("reach the hosted shell's session: %v", err)
 	}
-	if err := screen.CloseSession(t.Context(), handle); err != nil {
+	if err = screen.CloseSession(t.Context(), handle); err != nil {
 		t.Fatalf("close the live session: %v", err)
 	}
 	waittest.WaitForTimeoutDetail(t, "the daemon that owned the session to exit", 30*time.Second,

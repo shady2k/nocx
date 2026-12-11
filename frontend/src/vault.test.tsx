@@ -977,6 +977,17 @@ describe('ChangePassphraseDialog', () => {
     expect(screen.getByLabelText('Confirm new vault passphrase')).toBeTruthy()
   })
 
+  // A Prompt is right-aligned too, so it answers in the same order as every
+  // Dialog in Settings: [Cancel] before the action (ALX-3571).
+  it('reads [Cancel] before Change passphrase', () => {
+    const { client } = mockClient()
+    render(() => <ChangePassphraseDialog open={true} onClose={vi.fn()} vaultClient={client} />)
+    const actions = document.querySelector<HTMLElement>('.ui-prompt__actions')!
+    expect(
+      Array.from(actions.querySelectorAll('button')).map((button) => button.textContent?.trim()),
+    ).toEqual(['Cancel', 'Change passphrase'])
+  })
+
   it('calls changePassphrase with old passphrase on submit', async () => {
     const { client, changePassphrase } = mockClient()
     changePassphrase.mockResolvedValue({})
@@ -1995,6 +2006,21 @@ describe('ResetVaultDialog', () => {
       .getAllByText('Reset the vault')
       .find((el) => el.tagName === 'BUTTON') as HTMLButtonElement
   }
+
+  // The most consequential dialog in Settings reads like every other one:
+  // [Cancel], focused, before the destructive answer (ALX-3571).
+  it('reads [Cancel] then the reset, with the focus on Cancel', async () => {
+    await openReset()
+    const footer = document.querySelector<HTMLElement>('.nocx-dialog__actions')!
+    const buttons = Array.from(footer.querySelectorAll<HTMLButtonElement>('button'))
+    expect(buttons.map((button) => button.textContent?.trim())).toEqual([
+      'Cancel',
+      'Reset the vault',
+    ])
+    expect(buttons[0].hasAttribute('autofocus')).toBe(true)
+    expect(buttons[1].getAttribute('data-variant')).toBe('danger')
+    await vi.waitFor(() => expect(document.activeElement).toBe(buttons[0]))
+  })
 
   it('says the action cannot be undone, before anything is destroyed', async () => {
     await openReset()

@@ -76,6 +76,25 @@ function client(overrides: Partial<AgentRecordsClient> = {}): AgentRecordsClient
   } as unknown as AgentRecordsClient
 }
 
+/** The footer of the dialog titled `title` — the row a person reads before
+ *  answering it. */
+function footerOf(container: HTMLElement, title: string): HTMLElement {
+  const dialog = [...container.querySelectorAll<HTMLElement>('.nocx-dialog')].find((element) =>
+    element.querySelector('.nocx-dialog__title')?.textContent?.includes(title),
+  )
+  if (!dialog) throw new Error(`no dialog titled ${title}`)
+  return dialog.querySelector('.nocx-dialog__actions') as HTMLElement
+}
+
+/** What the footer reads, left to right, with the leading slot named. */
+function footerOrder(footer: HTMLElement): string[] {
+  return [...footer.children].map((element) =>
+    element.classList.contains('nocx-dialog__actions-start')
+      ? `start:${element.querySelector('button')?.textContent?.trim() ?? ''}`
+      : (element.textContent?.trim() ?? ''),
+  )
+}
+
 /** The disclosure-free row for one agent, found by its name. */
 function row(container: HTMLElement, name: string): HTMLElement {
   const el = [...container.querySelectorAll<HTMLElement>('.ui-collection-row')].find((item) =>
@@ -260,6 +279,49 @@ describe('AgentRecordsSection', () => {
     expect(screen.getByLabelText<HTMLInputElement>(/^Command/).value).toBe('/nope')
   })
 
+  // The editor's footer follows the kit's one order: the answer at the
+  // trailing end, the action that is NOT the answer at the opposite edge —
+  // never between Save and Cancel, where it is pressed on the way to Save
+  // (ALX-3571). The built-in case has no leading control at all.
+  it('puts Remove at the opposite edge of the editor footer', async () => {
+    const own = custom({
+      id: 'reviewer',
+      displayName: 'Review agent',
+      command: 'reviewer',
+      args: [],
+      icon: '',
+      colour: '',
+      disabled: false,
+      env: [],
+      resume: { sessionIdArgs: [], resumeIdArgs: [], resumeCwdArgs: [] },
+    })
+    const view = render(() => (
+      <AgentRecordsSection
+        client={client({ list: vi.fn().mockResolvedValue({ agents: [own, CLAUDE] }) })}
+      />
+    ))
+    await waitFor(() => expect(view.container.textContent).toContain('Review agent'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Review agent' }))
+    await waitFor(() => expect(footerOf(view.container, 'Edit Review agent')).toBeTruthy())
+    expect(footerOrder(footerOf(view.container, 'Edit Review agent'))).toEqual([
+      'start:Remove',
+      'Cancel',
+      'Save agent',
+    ])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save agent' })).toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Claude Code' }))
+    await waitFor(() => expect(footerOf(view.container, 'Edit Claude Code')).toBeTruthy())
+    // A built-in record can be edited but never removed: no leading control,
+    // and no empty strip where one would have been.
+    expect(footerOrder(footerOf(view.container, 'Edit Claude Code'))).toEqual([
+      'Cancel',
+      'Save agent',
+    ])
+  })
+
   it('makes an unavailable record list visible instead of drawing an empty registry', async () => {
     const view = render(() => (
       <AgentRecordsSection
@@ -272,5 +334,13 @@ describe('AgentRecordsSection', () => {
       expect(view.container.textContent).toContain('record directory unavailable'),
     )
     expect(view.container.textContent).not.toContain('No agents yet')
+    // The title says WHAT failed and the description says WHY: the same
+    // sentence twice over one card reads like a stutter (ALX-3571).
+    expect(view.container.querySelector('.ui-status-card__title')?.textContent).toBe(
+      'The agent records could not be read',
+    )
+    expect(view.container.querySelector('.ui-status-card__desc')?.textContent).toBe(
+      'record directory unavailable',
+    )
   })
 })

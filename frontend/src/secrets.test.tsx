@@ -3,6 +3,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { cleanup, fireEvent, render } from '@solidjs/testing-library'
 import { SecretsSection } from './secrets'
 import { createVaultState } from './vault'
+import { setActiveLocale } from './i18n/locale-model'
 import type { VaultClient, VaultInventory, InventoryEntry } from './vault-client'
 import type { ProfileClient } from './profiles'
 
@@ -91,6 +92,27 @@ const MOCK_ENTRY_2: InventoryEntry = {
   ownerId: 'cred:shady',
   usedBy: 0,
   reachable: true,
+}
+
+/** The footer of the dialog titled `title`, left to right. */
+function footerOf(container: HTMLElement, title: string): HTMLElement {
+  const dialog = [...container.querySelectorAll<HTMLElement>('.nocx-dialog')].find((element) =>
+    element.querySelector('.nocx-dialog__title')?.textContent?.includes(title),
+  )
+  if (!dialog) throw new Error(`no dialog titled ${title}`)
+  return dialog.querySelector('.nocx-dialog__actions') as HTMLElement
+}
+
+function clickFooterButton(footer: HTMLElement, label: string): void {
+  const button = [...footer.querySelectorAll<HTMLButtonElement>('button')].find(
+    (element) => element.textContent?.trim() === label,
+  )
+  if (!button) throw new Error(`no ${label} button in the footer`)
+  button.click()
+}
+
+function footerOrder(footer: HTMLElement): string[] {
+  return [...footer.querySelectorAll('button')].map((button) => button.textContent?.trim() ?? '')
 }
 
 /** Mount the SecretsSection with mocked client and controller. */
@@ -542,6 +564,74 @@ describe('SecretsSection', () => {
         name: 'the prod password',
       })
     })
+  })
+
+  // The kind is a catalogue word, not an English constant: a Russian window
+  // says «Пароль» where the wire says `password` (ALX-3571).
+  it('names the kind of secret in the interface language', async () => {
+    const { client, inventory } = mockClient()
+    client.status = vi.fn().mockResolvedValue(UNSEALED_STATUS)
+    inventory.mockResolvedValue({ entries: [MOCK_ENTRY_1] })
+    const { container } = await mount(client)
+    await vi.waitFor(() => {
+      expect(container.querySelector('.ui-record-row__heading .ui-badge')?.textContent).toBe(
+        'Password',
+      )
+    })
+
+    setActiveLocale('ru')
+    try {
+      await vi.waitFor(() => {
+        expect(container.querySelector('.ui-record-row__heading .ui-badge')?.textContent).toBe(
+          'Пароль',
+        )
+      })
+    } finally {
+      setActiveLocale('en')
+    }
+  })
+
+  // Every dialog of this surface reads the same way: the answer at the
+  // trailing end, [Cancel] before it, and the destructive answer as the
+  // trailing one of a confirmation whose Cancel holds the focus (ALX-3571).
+  it('puts [Cancel] before the answer in every dialog, and focuses Cancel on a delete', async () => {
+    const { client, inventory } = mockClient()
+    client.status = vi.fn().mockResolvedValue(UNSEALED_STATUS)
+    inventory.mockResolvedValue({ entries: [MOCK_ENTRY_1] })
+
+    const { container } = await mount(client)
+    await vi.waitFor(() => {
+      expect(container.querySelector('.ui-record-row__title')).toBeTruthy()
+    })
+
+    const add = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Add a secret'),
+    )!
+    add.click()
+    await vi.waitFor(() => expect(footerOf(container, 'Add secret')).toBeTruthy())
+    expect(footerOrder(footerOf(container, 'Add secret'))).toEqual(['Cancel', 'Add secret'])
+    clickFooterButton(footerOf(container, 'Add secret'), 'Cancel')
+
+    container.querySelector<HTMLElement>('[aria-label^="Rename "]')!.click()
+    await vi.waitFor(() => expect(footerOf(container, 'Rename ')).toBeTruthy())
+    expect(footerOrder(footerOf(container, 'Rename '))).toEqual(['Cancel', 'Rename'])
+    clickFooterButton(footerOf(container, 'Rename '), 'Cancel')
+
+    container.querySelector<HTMLElement>('[aria-label^="Replace value of "]')!.click()
+    await vi.waitFor(() => expect(footerOf(container, 'Replace value of')).toBeTruthy())
+    expect(footerOrder(footerOf(container, 'Replace value of'))).toEqual([
+      'Cancel',
+      'Replace value',
+    ])
+    clickFooterButton(footerOf(container, 'Replace value of'), 'Cancel')
+
+    container.querySelector<HTMLElement>('[aria-label^="Delete "]')!.click()
+    await vi.waitFor(() => expect(footerOf(container, 'Delete "')).toBeTruthy())
+    const del = footerOf(container, 'Delete "')
+    expect(footerOrder(del)).toEqual(['Cancel', 'Delete secret'])
+    const [cancel, remove] = Array.from(del.querySelectorAll<HTMLButtonElement>('button'))
+    expect(cancel.hasAttribute('autofocus')).toBe(true)
+    expect(remove.getAttribute('data-variant')).toBe('danger')
   })
 
   // An unowned secret — no connection uses it — is a row like any other: that

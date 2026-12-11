@@ -2416,6 +2416,54 @@ describe('group editor', () => {
     expect(applySpy).not.toHaveBeenCalled()
   })
 
+  // The editor's footer follows the kit's one order (ALX-3571): the answer
+  // at the trailing end, and Delete Connection — which is NOT the answer this
+  // dialog asks for — at the opposite edge, where it cannot be pressed on the
+  // way to Save. A new connection has no leading control at all.
+  it('puts Delete Connection at the opposite edge of the editor footer', async () => {
+    const { container } = mount({ profiles: MOCK_PROFILES, groups: MOCK_GROUPS })
+    await waitForProfiles(container, 3)
+
+    const row = Array.from(container.querySelectorAll('.ui-collection-row')).find((r) =>
+      r.textContent?.includes('prod-web'),
+    )
+    expect(row, 'the prod-web row is not in the list').toBeTruthy()
+    ;(row!.querySelector('[aria-label^="Edit "]') as HTMLElement).click()
+    await vi.waitFor(() => {
+      expect(findDialogByTitleContaining(container, 'prod-web')).toBeTruthy()
+    })
+    const editor = findDialogByTitleContaining(container, 'prod-web')!
+    const footer = editor.querySelector<HTMLElement>('.nocx-dialog__actions')!
+    expect(
+      [...footer.children].map((element) =>
+        element.classList.contains('nocx-dialog__actions-start')
+          ? `start:${element.textContent?.trim() ?? ''}`
+          : (element.textContent?.trim() ?? ''),
+      ),
+    ).toEqual(['start:Delete Connection', 'Cancel', 'Save Connection'])
+
+    clickButtonByText(container, 'Cancel', editor)
+    await vi.waitFor(() => {
+      expect(findDialogByTitleContaining(container, 'prod-web')).toBeFalsy()
+    })
+
+    clickButtonByText(container, '+ New connection')
+    await vi.waitFor(() => expect(container.querySelector('#quick-connect-input')).toBeTruthy())
+    fireEvent.input(container.querySelector('#quick-connect-input')!, {
+      target: { value: 'deploy@new.example.com' },
+    })
+    clickButtonByText(container, 'Next')
+    await vi.waitFor(() => expect(container.querySelector('#profile-name')).toBeTruthy())
+    const fresh = findDialogByTitleContaining(container, 'New Connection')!
+    const freshFooter = fresh.querySelector<HTMLElement>('.nocx-dialog__actions')!
+    // No Delete on a connection that does not exist yet — and no empty strip
+    // reserved for one either.
+    expect([...freshFooter.children].map((element) => element.textContent?.trim())).toEqual([
+      'Cancel',
+      'Create Connection',
+    ])
+  })
+
   it('confirms a connection delete with the English words the box always had (nocx-5dqdm)', async () => {
     const { container } = mount({
       profiles: MOCK_PROFILES,

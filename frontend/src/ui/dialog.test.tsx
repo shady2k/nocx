@@ -431,24 +431,6 @@ describe('Dialog footer', () => {
     ))
   }
 
-  it('reads [Cancel] [Primary] at the trailing edge', () => {
-    subject({
-      footer: (
-        <>
-          <button type="button" data-testid="cancel">
-            Cancel
-          </button>
-          <button type="button" data-testid="primary">
-            Save
-          </button>
-        </>
-      ),
-    })
-    const footer = document.querySelector('.nocx-dialog__actions')!
-    const ids = [...footer.querySelectorAll('button')].map((b) => b.getAttribute('data-testid'))
-    expect(ids).toEqual(['cancel', 'primary'])
-  })
-
   // A destructive action that is not the dialog's answer belongs at the
   // OPPOSITE edge — never between Save and Cancel, where it can be pressed on
   // the way to Save. The footer's answer stays in `footer`; this is the slot.
@@ -839,6 +821,58 @@ describe('showConfirm', () => {
 
     cancel!.click()
     await promise
+  })
+
+  it('reads [Cancel] [affirmative], with the focus on Cancel', async () => {
+    const promise = showConfirm(
+      'Delete "prod-web"?',
+      confirmLabels('Delete', 'Cancel', { danger: true }),
+    )
+    await vi.waitFor(() => {
+      expect(document.querySelector<HTMLDialogElement>('dialog.nocx-dialog')).toBeTruthy()
+    })
+    const dialog = document.querySelector<HTMLDialogElement>('dialog.nocx-dialog')!
+    const buttons = Array.from(
+      dialog.querySelectorAll<HTMLButtonElement>('.nocx-dialog__actions button'),
+    )
+    // The order a person reads and the order the keyboard visits are one fact.
+    expect(buttons.map((button) => button.textContent?.trim())).toEqual(['Cancel', 'Delete'])
+    const cancel = buttons[0]
+    // Cancel takes the focus so one Enter, pressed by somebody who was still
+    // typing a moment ago, cannot answer "yes" (ALX-3571).
+    expect(cancel.hasAttribute('autofocus')).toBe(true)
+    expect(cancel.getAttribute('data-variant')).toBe('default')
+    await vi.waitFor(() => expect(document.activeElement).toBe(cancel))
+
+    cancel.click()
+    expect(await promise).toBe(false)
+  })
+
+  it('paints the affirmative action as danger only when the labels say it destroys', async () => {
+    const destructive = showConfirm(
+      'Delete it?',
+      confirmLabels('Delete', 'Cancel', { danger: true }),
+    )
+    await vi.waitFor(() => {
+      expect(document.querySelector<HTMLDialogElement>('dialog.nocx-dialog')).toBeTruthy()
+    })
+    const ok = document.querySelectorAll<HTMLButtonElement>(
+      'dialog.nocx-dialog .nocx-dialog__actions button',
+    )[1]
+    expect(ok.getAttribute('data-variant')).toBe('danger')
+    ok.click()
+    await destructive
+
+    const routine = showConfirm('Continue?', confirmLabels('Continue', 'Cancel'))
+    await vi.waitFor(() => {
+      expect(document.querySelector<HTMLDialogElement>('dialog.nocx-dialog')).toBeTruthy()
+    })
+    const affirmative = document.querySelectorAll<HTMLButtonElement>(
+      'dialog.nocx-dialog .nocx-dialog__actions button',
+    )[1]
+    expect(affirmative.getAttribute('data-variant')).toBe('primary')
+    affirmative.click()
+    await routine
   })
 
   it('resolves to false on cancel click', async () => {

@@ -25,8 +25,14 @@ vi.mock('./ui/toast', () => ({
 }))
 
 let confirmAnswer = true
+/** Every question the surface asked, with the words and the paint it asked
+ *  them in. A mock that discards the labels cannot see a wrong confirmation. */
+const confirmations: { message: string; ok: string; danger?: boolean }[] = []
 vi.mock('./ui/dialog', () => ({
-  showConfirm: () => Promise.resolve(confirmAnswer),
+  showConfirm: (message: string, labels: { ok: string; danger?: boolean }) => {
+    confirmations.push({ message, ok: labels.ok, danger: labels.danger })
+    return Promise.resolve(confirmAnswer)
+  },
 }))
 
 const downloaded: { fileName: string; contents: string }[] = []
@@ -270,6 +276,42 @@ describe('restoring a backup', () => {
     await waitFor(() =>
       expect(toasts.some((t) => t.message.includes('Restore complete'))).toBe(true),
     )
+  })
+
+  // `replace` is the destructive strategy, and the confirmation says so: the
+  // action it asks about is a danger Button, so its affirmative answer is
+  // painted as danger too (ALX-3571).
+  it('paints the confirmation danger for the destructive strategy', async () => {
+    confirmAnswer = false
+    confirmations.length = 0
+    const { client } = mockClient()
+    render(() => <BackupRestoreSection profileClient={client} />)
+    await chooseFile()
+    await waitFor(() => expect(screen.getByText(/My Server/)).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('radio', { name: /Replace/i }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Replace configuration/i })).toBeTruthy(),
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Replace configuration/i }))
+    await waitFor(() => expect(confirmations.length).toBe(1))
+    expect(confirmations[0]).toMatchObject({ ok: 'Replace', danger: true })
+  })
+
+  // ...and a merge is not a destruction, so its confirmation is not painted
+  // as one: red is a claim about what the answer does.
+  it('leaves the merge confirmation out of the danger paint', async () => {
+    confirmAnswer = false
+    confirmations.length = 0
+    const { client } = mockClient()
+    render(() => <BackupRestoreSection profileClient={client} />)
+    await chooseFile()
+    await waitFor(() => expect(screen.getByText(/My Server/)).toBeTruthy())
+
+    fireEvent.click(await screen.findByRole('button', { name: /Merge backup/i }))
+    await waitFor(() => expect(confirmations.length).toBe(1))
+    expect(confirmations[0]).toMatchObject({ ok: 'Merge' })
+    expect(confirmations[0].danger).toBeFalsy()
   })
 
   it('does not restore when the user declines the confirmation', async () => {

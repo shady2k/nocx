@@ -140,6 +140,14 @@
     {
       "test": "e2e:e2e/server-panel.spec.ts › Services keeps its host when switching tabs and leaves the terminal alive",
       "bead": "nocx-wfcb4"
+    },
+    {
+      "test": "e2e:e2e/restore.spec.ts › the application opens on what you left (nocx-l21ib) › the tabs, and the output of what ran in them, come back",
+      "bead": "nocx-89drz"
+    },
+    {
+      "test": "e2e:e2e/ssh-foundation.spec.ts › six tabs on one host sign in once, and a tab on another account signs in apart (Q6, C4)",
+      "bead": "nocx-2dy8t"
     }
   ]
 }

@@ -1946,8 +1946,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'agents.access.title': 'Доступ к инструментам',
   'agents.access.desc':
     'Агенты, запущенные в панели, с ответами на их запросы к инструментам nocx — запуск других агентов в новых вкладках, наблюдение и остановка. Если забыть ответ, агент при следующем запуске спросит снова.',
-  'agents.access.noAskYet':
-    'Агент ещё ничего не спрашивал. Вопрос появится при первом запуске агента в панели.',
+  'agents.access.noAskYet': 'Вопрос появится при первом запуске агента в панели.',
   'agents.access.forget.ariaHead': 'Забыть ответ для',
   'agents.access.forget.ariaOn': 'на',
   'agents.installed.title': 'Агенты на этом компьютере',
@@ -2303,7 +2302,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'backup.strategy': 'Стратегия восстановления',
   'backup.strategy.merge': 'Слияние — применить копию поверх текущей конфигурации (по умолчанию)',
   'backup.strategy.replace':
-    'Замена — сброс к точному снимку копии (лишняя конфигурация будет удалена)',
+    'Замена — сброс к точному снимку копии (лишние подключения и настройки будут удалены)',
   'backup.preview.generating': 'Генерация предпросмотра…',
   'backup.preview.refusedHead': 'Не удалось построить предпросмотр',
   'backup.preview.again': 'Ещё раз',
@@ -2318,7 +2317,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'backup.diff.added': 'Добавлено',
   'backup.diff.changed': 'Изменено',
   'backup.diff.removed': 'Удалено/Сброшено',
-  'backup.reassign.head': 'Подключения, требующие переназначения учётных данных:',
+  'backup.reassign.head': 'Подключения, требующие переназначения учётных данных',
   'backup.omissions.head': 'Что не попадает в копию',
   'backup.choose.buttonLabel': 'Выберите файл копии…',
   'backup.discarded': 'Копия отменена — сохранение прервано.',
@@ -2649,7 +2648,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'backup.markers.secretsOut':
     'Записи учётных данных, ссылки на секреты, материал связки ключей ОС, ContentDB и объявленные значения по умолчанию.',
   'backup.plaintext.body':
-    'Файл резервной копии — это JSON в открытом виде. Все значения настроек, имена хостов, имена подключений, инлайн-имена пользователей и режимы аутентификации хранятся без шифрования. Секреты учётных данных (пароли, парольные фразы ключей) не включаются никогда, но метаданные подключений всё равно могут быть чувствительными.',
+    'Значения настроек, имена хостов, имена подключений, инлайн-имена пользователей и режимы аутентификации хранятся без шифрования. Секреты учётных данных (пароли, парольные фразы ключей) не включаются никогда, но метаданные подключений всё равно могут быть чувствительными.',
   'about.checking': 'Проверка…',
   'about.checkForUpdates': 'Проверить обновления',
 
@@ -2901,9 +2900,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'Неназначенные роли используют модель агента по умолчанию. Разговор сохраняет модель первого ответа.',
   'roles.noCatalogue':
     'Этот агент не предлагает выбор модели. Используется его модель по умолчанию.',
-  'roles.failed': 'Не удалось прочитать или сохранить модели ролей:',
+  'roles.failed': 'Не удалось прочитать или сохранить модели ролей',
   'roles.agentDefault': 'По умолчанию агента',
-  'roles.removed': 'Выбранной модели больше нет в каталоге агента:',
+  'roles.removed': 'Выбранной модели больше нет в каталоге агента',
   'roles.answering.name': 'Ответы',
   'roles.classifier.name': 'Классификация',
   'roles.summarizing.name': 'Сводки',
@@ -3145,4 +3144,6 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'snippets.save.create': 'Создать сниппет',
   'vault.passphrase.changing': 'Меняем…',
   'vault.passphrase.means': 'Чем вы подтвердите, что это вы',
+  'secrets.kindPublicKey': 'Публичный ключ',
+  'secrets.kindOtpSeed': 'Семя OTP',
 }

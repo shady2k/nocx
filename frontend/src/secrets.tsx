@@ -92,6 +92,29 @@ const STORE_LABELS: Record<string, string> = {
   file: 'Encrypted nocx storage',
 }
 
+/** What the secret's material IS, in the catalogue's words. `KIND_LABELS` is
+ *  the English table the wire vocabulary is written in; a row reads the same
+ *  key the Add dialog offers, so the two cannot name one kind two ways —
+ *  and `t()` is what makes the word Russian (ALX-3571). */
+function kindLabel(kind: string): string {
+  switch (kind) {
+    case 'password':
+      return t('secrets.add.kindPassword', 'Password')
+    case 'key-passphrase':
+      return t('secrets.add.kindKeyPassphrase', 'Key passphrase')
+    case 'private-key':
+      return t('secrets.add.kindPrivateKey', 'Private key')
+    case 'public-key':
+      return t('secrets.kindPublicKey', 'Public key')
+    case 'otp-seed':
+      return t('secrets.kindOtpSeed', 'OTP seed')
+    case 'sudo-password':
+      return t('secrets.add.kindSudoPassword', 'Sudo password')
+    default:
+      return KIND_LABELS[kind] ?? kind
+  }
+}
+
 /** The row's descriptive line: which store holds it, and what uses it. The
  *  store is a fact about the record rather than a badge of its own (a record
  *  has ONE kind badge, and that is what the material IS). */
@@ -692,13 +715,7 @@ export function SecretsSection(props: SecretsSectionProps) {
                   {(entry) => (
                     <RecordRow
                       title={entry.name}
-                      kind={{
-                        label:
-                          entry.kind === 'sudo-password'
-                            ? t('secrets.add.kindSudoPassword', 'Sudo password')
-                            : (KIND_LABELS[entry.kind] ?? entry.kind),
-                        tone: 'info',
-                      }}
+                      kind={{ label: kindLabel(entry.kind), tone: 'info' }}
                       meta={rowMeta(entry)}
                       status={
                         entry.reachable

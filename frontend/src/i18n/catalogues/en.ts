@@ -1693,8 +1693,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'agents.access.title': 'Tool access',
   'agents.access.desc':
     "Agents you started in a pane and answered for when they asked to use nocx's tools — starting other agents in new tabs, watching them, and stopping them. Forgetting an answer means the next start of that agent asks again.",
-  'agents.access.noAskYet':
-    'No agent has asked yet. The question comes up the first time you start one in a pane.',
+  'agents.access.noAskYet': 'The question comes up the first time you start one in a pane.',
   'agents.access.forget.ariaHead': 'Forget the answer for',
   'agents.access.forget.ariaOn': 'on',
   'agents.installed.title': 'Agents on this computer',
@@ -1977,7 +1976,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'backup.strategy': 'Restore strategy',
   'backup.strategy.merge': 'Merge — apply backup on top of current configuration (default)',
   'backup.strategy.replace':
-    'Replace — reset to exact backup snapshot (destroys extra configuration)',
+    'Replace — reset to exact backup snapshot (destroys extra connections and settings)',
   'backup.preview.generating': 'Generating preview…',
   'backup.preview.refusedHead': 'Could not build the preview',
   'backup.preview.again': 'Preview again',
@@ -1992,7 +1991,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'backup.diff.added': 'Added',
   'backup.diff.changed': 'Changed/Updated',
   'backup.diff.removed': 'Removed/Reset',
-  'backup.reassign.head': 'Connections requiring credential reassignment:',
+  'backup.reassign.head': 'Connections requiring credential reassignment',
   'backup.omissions.head': 'What the backup leaves out',
   'backup.choose.buttonLabel': 'Choose backup file…',
   'backup.discarded': 'Backup discarded — save was cancelled.',
@@ -2297,7 +2296,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'backup.markers.secretsOut':
     'Credential records, secret references, OS keychain material, ContentDB, and declared defaults.',
   'backup.plaintext.body':
-    'The backup file is plaintext JSON. All settings values, hostnames, connection names, inline usernames, and auth modes are stored without encryption. Credential secrets (passwords, key passphrases) are never included, but the connection metadata may still be sensitive.',
+    'Settings values, hostnames, connection names, inline usernames and auth modes are stored without encryption. Credential secrets (passwords, key passphrases) are never included, but the connection metadata may still be sensitive.',
   'about.checking': 'Checking…',
   'about.checkForUpdates': 'Check for updates',
 
@@ -2593,9 +2592,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'roles.agentDefault.desc':
     'Unassigned roles use this agent’s default. A conversation keeps the model from its first turn.',
   'roles.noCatalogue': 'This agent does not offer model choices. It uses its own default.',
-  'roles.failed': 'Could not read or save model roles:',
+  'roles.failed': 'Could not read or save model roles',
   'roles.agentDefault': 'Agent default',
-  'roles.removed': 'The chosen model is no longer listed by this agent:',
+  'roles.removed': 'The chosen model is no longer listed by this agent',
   'roles.answering.name': 'Answering',
   'roles.classifier.name': 'Classifier',
   'roles.summarizing.name': 'Summarizing',
@@ -3115,4 +3114,6 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'snippets.save.create': 'Create snippet',
   'vault.passphrase.changing': 'Changing…',
   'vault.passphrase.means': 'How you will prove it is you',
+  'secrets.kindPublicKey': 'Public key',
+  'secrets.kindOtpSeed': 'OTP seed',
 }

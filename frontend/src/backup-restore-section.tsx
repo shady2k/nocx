@@ -253,6 +253,10 @@ export function BackupRestoreSection(props: Props) {
       confirmLabels(
         isReplace ? t('backup.confirm.replace', 'Replace') : t('backup.confirm.merge', 'Merge'),
         t('ui.confirm.cancel', 'Cancel'),
+        // `replace` is the destructive half: it resets connections and settings
+        // to the snapshot, and the action it confirms is a danger Button. The
+        // question says the same (ALX-3571).
+        { danger: isReplace },
       ),
     )
     if (!confirmed) return

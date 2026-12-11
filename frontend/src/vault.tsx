@@ -877,6 +877,9 @@ export const SetupDialog: Component<SetupDialogProps> = (props) => {
           }}
           actions={
             <>
+              <Button variant="default" disabled={saving()} onClick={props.onClose}>
+                {t('vault.setup.cancel', 'Cancel')}
+              </Button>
               <Button
                 variant="primary"
                 disabled={saving()}
@@ -887,9 +890,6 @@ export const SetupDialog: Component<SetupDialogProps> = (props) => {
                 {saving()
                   ? t('vault.setup.submitting', 'Setting up…')
                   : t('vault.setup.submit', 'Set Up')}
-              </Button>
-              <Button variant="default" disabled={saving()} onClick={props.onClose}>
-                {t('vault.setup.cancel', 'Cancel')}
               </Button>
             </>
           }
@@ -1025,6 +1025,13 @@ export const ResetVaultDialog: Component<ResetVaultDialogProps> = (props) => {
       title={t('vault.reset.title', 'Reset the vault')}
       footer={
         <>
+          {/* The same order as every other dialog in Settings, and the one
+              place it matters most: this is the only action that cannot be
+              undone. Cancel comes first and takes the focus, so one Enter from
+              somebody still reading cannot destroy the vault (ALX-3571). */}
+          <Button variant="default" disabled={resetting()} autofocus onClick={props.onClose}>
+            {t('vault.setup.cancel', 'Cancel')}
+          </Button>
           <Button
             variant="danger"
             disabled={!confirmed() || resetting()}
@@ -1035,9 +1042,6 @@ export const ResetVaultDialog: Component<ResetVaultDialogProps> = (props) => {
             {resetting()
               ? t('vault.setup.resetBusy', 'Resetting…')
               : t('vault.reset.title', 'Reset the vault')}
-          </Button>
-          <Button variant="default" disabled={resetting()} onClick={props.onClose}>
-            {t('vault.setup.cancel', 'Cancel')}
           </Button>
         </>
       }
@@ -1282,6 +1286,9 @@ export const UnlockDialog: Component<UnlockDialogProps> = (props) => {
       }}
       actions={
         <>
+          <Button variant="default" disabled={unlocking()} onClick={props.onClose}>
+            {t('vault.setup.cancel', 'Cancel')}
+          </Button>
           <Button
             variant="primary"
             disabled={unlocking()}
@@ -1292,9 +1299,6 @@ export const UnlockDialog: Component<UnlockDialogProps> = (props) => {
             {unlocking()
               ? t('vault.unlock.busy', 'Unlocking…')
               : t('vault.unlock.submit', 'Unlock')}
-          </Button>
-          <Button variant="default" disabled={unlocking()} onClick={props.onClose}>
-            {t('vault.setup.cancel', 'Cancel')}
           </Button>
         </>
       }
@@ -1386,6 +1390,16 @@ export const ChangePassphraseDialog: Component<ChangePassphraseDialogProps> = (p
       actions={
         <>
           <Button
+            variant="default"
+            disabled={changing()}
+            onClick={() => {
+              reset()
+              props.onClose()
+            }}
+          >
+            {t('vault.setup.cancel', 'Cancel')}
+          </Button>
+          <Button
             variant="primary"
             disabled={changing()}
             onClick={() => {
@@ -1395,16 +1409,6 @@ export const ChangePassphraseDialog: Component<ChangePassphraseDialogProps> = (p
             {changing()
               ? t('vault.passphrase.changing', 'Changing…')
               : t('vault.protection.passphrase.label', 'Change passphrase')}
-          </Button>
-          <Button
-            variant="default"
-            disabled={changing()}
-            onClick={() => {
-              reset()
-              props.onClose()
-            }}
-          >
-            {t('vault.setup.cancel', 'Cancel')}
           </Button>
         </>
       }

@@ -3547,12 +3547,11 @@ export function ConnectionsView(props: ConnectionsViewProps) {
               const owner = opening
               if (owner) void saveProfile(owner, profile())
             }}
+            // A conditional ELEMENT rather than a <Show>: a Show element is
+            // truthy whether or not its condition holds, so the leading slot
+            // would be an empty strip on the new-connection dialog as well.
             footerStart={
-              <Show when={profile().id}>
-                {/* Delete is not part of the answer this dialog asks for, so
-                    it sits at the opposite edge — never between Save and
-                    Cancel, where it used to be pressed on the way to Save
-                    (ALX-3571). */}
+              profile().id ? (
                 <Button
                   variant="danger"
                   onClick={() => {
@@ -3562,7 +3561,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                 >
                   {t('connections.editor.delete', 'Delete Connection')}
                 </Button>
-              </Show>
+              ) : undefined
             }
             footer={
               <>

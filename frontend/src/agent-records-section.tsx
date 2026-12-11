@@ -88,9 +88,9 @@ export function AgentRecordsSection(props: AgentRecordsSectionProps) {
     try {
       setAgents((await props.client.list()).agents)
     } catch (err) {
-      setLoadError(
-        `${t('agents.records.readFailed', 'Could not read the agent records:')} ${errorMessage(err)}`,
-      )
+      // The reason alone: the card's title already says what failed, and the
+      // same sentence twice over one description reads like a stutter.
+      setLoadError(errorMessage(err))
     } finally {
       setLoading(false)
     }
@@ -320,7 +320,6 @@ export function AgentRecordsSection(props: AgentRecordsSectionProps) {
                           tone="danger"
                           ariaLabel={`${t('agents.records.removeAction', 'Remove')} ${agentName(agent)}`}
                           title={t('agents.records.removeAction', 'Remove')}
-                          disabled={agent.state === 'unreadable'}
                           onClick={() => void remove(agent)}
                         >
                           <TrashIcon />
@@ -347,23 +346,28 @@ export function AgentRecordsSection(props: AgentRecordsSectionProps) {
             : t('agents.records.edit.title', 'Edit {name}', { name: agentName(editing()!) })
         }
         size="lg"
+        // A conditional ELEMENT, not a <Show>: a Show is truthy whether or not
+        // its condition holds, so the leading slot would exist as an empty
+        // strip on the add dialog too.
+        footerStart={
+          editing() !== null && !editing()!.builtin ? (
+            <Button
+              variant="danger"
+              disabled={saving()}
+              onClick={() => {
+                const agent = editing()
+                if (agent)
+                  void remove(agent).then((gone) => {
+                    if (gone) closeDialog()
+                  })
+              }}
+            >
+              {t('agents.records.removeAction', 'Remove')}
+            </Button>
+          ) : undefined
+        }
         footer={
           <>
-            <Show when={editing() !== null && !editing()!.builtin}>
-              <Button
-                variant="danger"
-                disabled={saving()}
-                onClick={() => {
-                  const agent = editing()
-                  if (agent)
-                    void remove(agent).then((gone) => {
-                      if (gone) closeDialog()
-                    })
-                }}
-              >
-                {t('agents.records.removeAction', 'Remove')}
-              </Button>
-            </Show>
             <Button variant="default" onClick={closeDialog}>
               {t('agents.records.cancel', 'Cancel')}
             </Button>

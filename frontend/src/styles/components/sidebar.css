@@ -42,9 +42,8 @@
    nothing here; the case that must not happen is the server group pushing
    API/Settings/Update off the floor of the window, where they cannot be
    reached at all. `min-height: 0` re-arms shrinking inside the flex column so
-   the cap is the window's height and not the content's, and the scrollbar is
-   the platform's own overlay — a rail 56px wide cannot spend 10 of them on a
-   gutter. */
+   the cap is the window's height and not the content's. The fade marks each
+   edge with more buttons beyond it without taking space from the slots. */
 .activity-bar-top {
   min-height: 0;
   overflow-y: auto;
@@ -53,6 +52,25 @@
 
 .activity-bar-top::-webkit-scrollbar {
   display: none;
+}
+
+.activity-bar-top[data-overflow-start],
+.activity-bar-top[data-overflow-end] {
+  mask-image: linear-gradient(
+    to bottom,
+    var(--rail-fade-start, #000),
+    #000 var(--space-4),
+    #000 calc(100% - var(--space-4)),
+    var(--rail-fade-end, #000)
+  );
+}
+
+.activity-bar-top[data-overflow-start] {
+  --rail-fade-start: transparent;
+}
+
+.activity-bar-top[data-overflow-end] {
+  --rail-fade-end: transparent;
 }
 
 /* The top zone's buttons are one COLUMN inside that scroller, and they are

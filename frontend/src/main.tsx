@@ -1761,7 +1761,7 @@ function main(): void {
     ]
     // The stored arrangement resolved against THIS build's catalogue: every
     // element once, in stored order, unknown ids repaired away and new
-    // elements appended visible.
+    // elements appended with their default visibility.
     const railResolved = () =>
       resolveRailLayout(
         railModules(),

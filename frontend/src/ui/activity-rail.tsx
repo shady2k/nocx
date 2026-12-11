@@ -1,9 +1,10 @@
 /** The right rail owns its layout, focus order, and IconButton slots. */
-import { For, Show, type JSX } from 'solid-js'
+import { For, Show, onCleanup, onMount, type JSX } from 'solid-js'
 import { Dynamic } from 'solid-js/web'
 import { Badge } from './badge'
 import { IconButton } from './icon-button'
 import { ProgressBar } from './progress-bar'
+import { observeVerticalOverflow } from './scroll-overflow'
 import { StatusDot, type StatusDotTone } from './status-dot'
 
 import {
@@ -165,6 +166,10 @@ export function ActivityRailHost() {
 
 export function ActivityRail(props: ActivityRailProps) {
   let rail: HTMLDivElement | undefined
+  let topZone: HTMLDivElement | undefined
+  onMount(() => {
+    if (topZone) onCleanup(observeVerticalOverflow(topZone))
+  })
 
   /**
    * Roving tabindex over the whole toolbar (the sidebar's keyboard model).
@@ -286,7 +291,7 @@ export function ActivityRail(props: ActivityRailProps) {
           a group is what a screen reader announces as one set, so a surface's
           group nested inside it would be read out as side-panel views
           (nocx-zs789). */}
-      <div class="activity-bar-zone activity-bar-top">
+      <div ref={topZone} class="activity-bar-zone activity-bar-top">
         <For each={props.top}>{group}</For>
       </div>
 

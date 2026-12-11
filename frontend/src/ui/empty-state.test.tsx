@@ -34,6 +34,12 @@ describe('EmptyState', () => {
     expect(screen.getByText('New connection')).toBeTruthy()
   })
 
+  it('can stack content and a button in the action slot', () => {
+    subject({ actionsLayout: 'stacked', action: <button>Cancel</button> })
+    const slot = screen.getByRole('button', { name: 'Cancel' }).parentElement
+    expect(slot?.getAttribute('data-actions-layout')).toBe('stacked')
+  })
+
   it('does not render action container when no action', () => {
     subject()
     expect(document.querySelector('.ui-empty-state__action')).toBeNull()

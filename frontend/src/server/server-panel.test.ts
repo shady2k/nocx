@@ -437,6 +437,9 @@ describe('server panel component install', () => {
     )
 
     await vi.waitFor(() => expect(root.textContent).toContain('Install Server Panel component'))
+    expect(
+      [...root.querySelectorAll('.ui-action-group button')].map((button) => button.textContent),
+    ).toEqual(['Cancel', 'Download and open'])
     clickButton(root, 'Download and open')
 
     await vi.waitFor(() =>
@@ -467,6 +470,8 @@ describe('server panel component install', () => {
 
     const bar = root.querySelector('[role="progressbar"]')
     expect(bar).not.toBeNull()
+    const stack = bar?.closest('[data-actions-layout="stacked"]')
+    expect(stack?.lastElementChild?.textContent).toBe('Cancel')
     // The md bar, because on this surface the progress IS the point.
     expect(bar?.getAttribute('data-size')).toBe('md')
     expect(bar?.getAttribute('aria-valuenow')).toBe('34')

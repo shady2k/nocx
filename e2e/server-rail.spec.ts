@@ -244,6 +244,10 @@ test('the rail is one customisable list, edited in place, that survives a restar
     const step: -1 | 1 = draftIndex > 0 ? -1 : 1
     const movedByOne = draftIndex + step
     const expectedOrder = swappedByOneStep(draftOrder, draftIndex, step)
+    const previouslyVisible = new Set(await railOrder(page))
+    const expectedVisibleOrder = expectedOrder.filter(
+      (id) => id === SERVICES_RAIL_ID || previouslyVisible.has(id),
+    )
 
     // Services was HIDDEN in step 3, so the dialog is also the way back: the
     // switch shows it again, and one step moves it past exactly ONE neighbour.
@@ -256,7 +260,7 @@ test('the rail is one customisable list, edited in place, that survives a restar
     // THE MOVE IS REAL: the whole order is the one the step predicts, and
     // Services sits exactly where that step puts it — one position from where
     // the person saw it, with its neighbour on the other side of it.
-    await expect.poll(() => railOrder(page), { timeout: 15_000 }).toEqual(expectedOrder)
+    await expect.poll(() => railOrder(page), { timeout: 15_000 }).toEqual(expectedVisibleOrder)
     expect(expectedOrder.indexOf(SERVICES_RAIL_ID)).toBe(movedByOne)
     // Its neighbour traded places with it: the row at the index Services
     // vacated is the one that stood on the side it moved to.
@@ -275,7 +279,7 @@ test('the rail is one customisable list, edited in place, that survives a restar
             .map((item) => item.id),
         { timeout: 15_000 },
       )
-      .toEqual(expectedOrder)
+      .toEqual(expectedVisibleOrder)
 
     // The same dialog, fully hidden draft: the calm line, and no alarm.
     await page.locator('[role="toolbar"][aria-label="Activity bar"]').click({ button: 'right' })
@@ -283,11 +287,11 @@ test('the rail is one customisable list, edited in place, that survives a restar
     await page.locator(`${MENU} [data-item-id="customize"]`).click()
     const dialog2 = page.locator(DIALOG)
     await expect(dialog2).toBeVisible()
-    for (const row of await dialog2.locator('[data-rail-row]').all()) {
-      await row.locator('input[type="checkbox"], [role="switch"]').click()
+    for (const toggle of await dialog2.getByRole('switch').all()) {
+      await toggle.uncheck()
     }
     await expect(dialog2.locator('[data-rail-all-hidden]')).toBeVisible()
-    // Reset puts every switch back without saving.
+    // Reset restores the ten default slots in the draft.
     await dialog2.getByRole('button', { name: 'Reset to default', exact: true }).click()
     await expect(dialog2.locator('[data-rail-all-hidden]')).toHaveCount(0)
     await dialog2.getByRole('button', { name: 'Cancel', exact: true }).click()
@@ -303,7 +307,7 @@ test('the rail is one customisable list, edited in place, that survives a restar
     // The ORDER, element for element — not "Services is somewhere in the
     // middle": the restart can only find this arrangement if the write above
     // reached the disk and the store kept it.
-    await expect.poll(() => railOrder(page), { timeout: 30_000 }).toEqual(expectedOrder)
+    await expect.poll(() => railOrder(page), { timeout: 30_000 }).toEqual(expectedVisibleOrder)
 
     // ── 7. A LOCAL tab in front: Services opens for THIS machine ─────────
     // The rail is not SSH-only. A local terminal names its own session; the
@@ -359,8 +363,8 @@ test('the rail is one customisable list, edited in place, that survives a restar
     await page.locator('[data-action="rail-customize"]').click()
     const emptyDialog = page.locator(DIALOG)
     await expect(emptyDialog).toBeVisible()
-    for (const row of await emptyDialog.locator('[data-rail-row]').all()) {
-      await row.locator('input[type="checkbox"], [role="switch"]').click()
+    for (const toggle of await emptyDialog.getByRole('switch').all()) {
+      await toggle.uncheck()
     }
     await expect(emptyDialog.locator('[data-rail-all-hidden]')).toBeVisible()
     await emptyDialog.getByRole('button', { name: 'Save', exact: true }).click()

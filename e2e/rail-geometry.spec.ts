@@ -83,6 +83,10 @@ test('every rail slot is one square, and a short window scrolls instead of squas
     // module back on so it is an explicit member of the measured set.
     const customize = page.locator('[data-action="rail-customize"]')
     const dialog = page.getByRole('dialog', { name: 'Customize right rail' })
+    const topZone = page.locator('.activity-bar-top')
+    await expect(topZone.locator('button')).toHaveCount(10)
+    await expect(topZone).toHaveCSS('mask-image', 'none')
+
     // The arrangement's key for the Services row: the top zone is one list
     // shared with the side panels, so a module is stored under `module:<id>`.
     const visible = dialog.locator('[data-rail-row="module:services"]').getByRole('switch')
@@ -109,6 +113,18 @@ test('every rail slot is one square, and a short window scrolls instead of squas
     expect(normal.some((box) => box.name.startsWith('module:'))).toBe(true)
     expect(normal.some((box) => box.name.startsWith('action:'))).toBe(true)
     expect(normal.some((box) => box.name === 'files' || box.name === 'git')).toBe(true)
+
+    // Enable the rest of the catalogue in the same viewport. The fade must
+    // respond to added content as well as to a window resize.
+    await customize.click()
+    for (const toggle of await dialog.getByRole('switch').all()) {
+      await toggle.check()
+    }
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(topZone.locator('button')).toHaveCount(24)
+    await expect(topZone).toHaveAttribute('data-overflow-end', '')
+    await expect(topZone).not.toHaveAttribute('data-overflow-start', '')
+    await expect(topZone).not.toHaveCSS('mask-image', 'none')
 
     // ── A short window: the top zone scrolls, the floor stays put ─────────
     await page.setViewportSize({ width: 1280, height: 320 })
@@ -157,6 +173,8 @@ test('every rail slot is one square, and a short window scrolls instead of squas
       const zone = document.querySelector('.activity-bar-top') as HTMLElement | null
       if (zone) zone.scrollTop = zone.scrollHeight
     })
+    await expect(topZone).toHaveAttribute('data-overflow-start', '')
+    await expect(topZone).not.toHaveAttribute('data-overflow-end', '')
     await expect
       .poll(
         async () =>

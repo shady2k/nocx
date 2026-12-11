@@ -2516,17 +2516,18 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.status.needsReinstall': 'Нужна переустановка',
   'serverPanel.status.installFailed': 'Ошибка установки',
   'serverPanel.status.notInstalled': 'Не установлено',
-  'serverPanel.status.helperRequired': 'Нужен helper',
+  'serverPanel.status.helperRequired': 'Нужен helper nocx',
   'serverPanel.status.incompatible': 'Несовместимо',
   'serverPanel.status.toolMissing': 'Недоступно',
   'serverPanel.status.outdated': 'Нужно обновление',
   'serverPanel.status.unavailable': 'Недоступно',
-  'serverPanel.incompatible': 'Несовместимая версия davish',
-  'serverPanel.incompatibleHint': '{module}: нужна сборка davish, совместимая с этой версией nocx.',
+  'serverPanel.incompatible': 'Несовместимая версия компонента «Панель сервера»',
+  'serverPanel.incompatibleHint':
+    '{module}: требуется компонент «Панель сервера», совместимый с этой версией nocx.',
   'serverPanel.outdated': 'Компонент «Панель сервера» нужно обновить',
   'serverPanel.outdatedHint':
     'Установленная копия старше, чем нужно этой версии nocx. Повторная загрузка заменит копию на месте; терминал и сессии не затрагиваются.',
-  'serverPanel.toolMissing': '{module}: этот хост не читается',
+  'serverPanel.toolMissing': '{module}: нет данных с этого хоста',
   'serverPanel.toolMissingHint':
     'На этом хосте нет программы, которую читает {module}, поэтому показать нечего.',
   'serverPanel.openFailed': 'Не удалось открыть {module} на этом хосте',
@@ -2534,9 +2535,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'Панель запросила модуль у этого хоста и не получила ответа, который можно показать. В терминале ничего не изменилось, и пустая панель не открывалась.',
   'serverPanel.closeFailed': 'Не удалось подтвердить закрытие кадра панели',
   'serverPanel.retryClose': 'Повторить закрытие',
-  'serverPanel.opening': 'Открываем: {module}…',
-  'serverPanel.unavailableHint':
-    'В этой вкладке ничего не сломано — панели нужен хелпер на хосте, прежде чем она откроется.',
+  'serverPanel.opening': 'Открытие «{module}»…',
+  'serverPanel.unavailableHint': 'Чтобы открыть панель, на этом хосте нужно запустить helper nocx.',
   'serverPanel.install.title': 'Установить компонент «Панель сервера»',
   'serverPanel.install.desc':
     '«Панель сервера» поставляется отдельным подписанным компонентом (GPL-3.0). Он скачивается один раз, проверяет подпись и SHA-256 и дальше работает офлайн из кэша. Ваши SSH-секреты остаются в nocx.',

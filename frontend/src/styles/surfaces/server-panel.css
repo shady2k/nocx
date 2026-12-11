@@ -39,14 +39,9 @@
   max-width: 32rem;
 }
 
-/* The install's progress bar sits in the EmptyState's action row beside
-   Cancel, which is the one thing a person can still do. Placement only: the
-   bar's own height and paint are the kit's, and this says how much of the row
-   it may take. */
+/* Give the progress track the available width on a narrow panel. */
 .server-panel__install-progress {
-  display: flex;
-  flex: 1 1 14rem;
-  max-inline-size: 18rem;
+  inline-size: min(100%, 18rem);
 }
 
 /* The header's meta line names the host; the glyph rides it. Kit sizing

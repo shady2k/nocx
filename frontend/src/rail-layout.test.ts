@@ -18,27 +18,33 @@ import {
   withRailVisibility,
   type RailItem,
 } from './rail-layout'
+import { SERVER_MODULES, serverModuleRailId } from './server/modules'
 
-const CATALOGUE = ['files', 'ports', 'git', 'notes', 'operations', 'notifications', 'services']
+const VIEWS = ['files', 'ports', 'git', 'notes', 'operations', 'notifications']
+const CATALOGUE = [...VIEWS, ...SERVER_MODULES.map((module) => serverModuleRailId(module.id))]
+const DEFAULT_VISIBLE = [
+  ...VIEWS,
+  ...['monitor', 'services', 'docker', 'logs'].map(serverModuleRailId),
+]
 
 const items = (...entries: Array<[string, boolean]>): RailItem[] =>
   entries.map(([id, visible]) => ({ id, visible }))
 
 describe('resolveRailLayout', () => {
-  it('an untouched document draws every catalogue element, visible, in order', () => {
-    expect(resolveRailLayout([], CATALOGUE)).toEqual(CATALOGUE.map((id) => ({ id, visible: true })))
+  it('an untouched document draws the default slots in catalogue order', () => {
+    expect(resolveRailLayout([], CATALOGUE)).toEqual(defaultRailLayout(CATALOGUE))
   })
 
   it('the stored order is the draw order, and visibility travels with it', () => {
-    const stored = items(['services', false], ['files', true], ['git', false])
+    const savedModule = serverModuleRailId('widgets')
+    const stored = items([savedModule, true], ['files', true], ['git', false])
     expect(resolveRailLayout(stored, CATALOGUE)).toEqual([
-      { id: 'services', visible: false },
+      { id: savedModule, visible: true },
       { id: 'files', visible: true },
       { id: 'git', visible: false },
-      ...CATALOGUE.filter((id) => !['services', 'files', 'git'].includes(id)).map((id) => ({
-        id,
-        visible: true,
-      })),
+      ...defaultRailLayout(CATALOGUE).filter(
+        ({ id }) => ![savedModule, 'files', 'git'].includes(id),
+      ),
     ])
   })
 
@@ -56,10 +62,13 @@ describe('resolveRailLayout', () => {
     expect(resolveRailLayout(stored, CATALOGUE)).toHaveLength(CATALOGUE.length)
   })
 
-  it('a new catalogue element is appended visible at the end', () => {
+  it('new catalogue elements are appended with their default visibility', () => {
     const stored = items(['files', false])
-    const resolved = resolveRailLayout(stored, ['files', 'ports', 'services'])
-    expect(resolved[resolved.length - 1]).toEqual({ id: 'services', visible: true })
+    const services = serverModuleRailId('services')
+    const widgets = serverModuleRailId('widgets')
+    expect(resolveRailLayout(stored, ['files', services, widgets])).toEqual(
+      items(['files', false], [services, true], [widgets, false]),
+    )
   })
 
   it('a hand-edited document cannot smuggle a non-boolean visibility', () => {
@@ -69,7 +78,10 @@ describe('resolveRailLayout', () => {
 })
 
 // The catalogue minus `files`, the one entry the repair tests above remove.
-const CATALOGUE_MINUS_FILES = CATALOGUE.slice(1).map((id) => ({ id, visible: true }))
+const CATALOGUE_MINUS_FILES = CATALOGUE.slice(1).map((id) => ({
+  id,
+  visible: DEFAULT_VISIBLE.includes(id),
+}))
 
 describe('visibleRailIds', () => {
   it('hidden elements are undrawn', () => {
@@ -145,20 +157,18 @@ describe('moveRailItemTo', () => {
 })
 
 describe('defaultRailLayout', () => {
-  it('is the catalogue, all visible', () => {
-    expect(defaultRailLayout(['files', 'services'])).toEqual([
-      { id: 'files', visible: true },
-      { id: 'services', visible: true },
-    ])
+  it('keeps the full catalogue in order with ten slots visible and fourteen hidden', () => {
+    const layout = defaultRailLayout(CATALOGUE)
+    expect(layout.map(({ id }) => id)).toEqual(CATALOGUE)
+    expect(visibleRailIds(layout)).toEqual(DEFAULT_VISIBLE)
+    expect(layout.filter(({ visible }) => !visible)).toHaveLength(14)
   })
 })
 
 describe('isCustomRailLayout', () => {
   it('an empty document and the untouched default are not arrangements', () => {
     expect(isCustomRailLayout([], CATALOGUE)).toBe(false)
-    // The resolved list a surface is handed on a fresh profile: the whole
-    // catalogue, all visible. Non-empty, and NOT arranged.
-    expect(isCustomRailLayout(defaultRailLayout(CATALOGUE), CATALOGUE)).toBe(false)
+    expect(isCustomRailLayout(resolveRailLayout([], CATALOGUE), CATALOGUE)).toBe(false)
   })
 
   it('a hidden element, a reorder or a missing element IS an arrangement', () => {

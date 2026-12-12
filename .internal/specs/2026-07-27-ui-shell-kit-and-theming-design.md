@@ -512,8 +512,11 @@ contradiction. The rule is:
 
 - `PageScroller` is the **content** scroll owner. Every page has exactly one.
 - `PageRail` may scroll **only** as a bounded rail, and only when its own content exceeds its
-  height. At the narrow breakpoint the rail stacks above the content and does not scroll
-  independently.
+  height. At the narrow breakpoint the rail stacks above the content and **keeps that same
+  role**: it is still a bounded column, it scrolls its own list when the list does not fit,
+  and its bound is a share of the page body (45%) rather than the whole of it. A stacked rail
+  that takes the pane takes the page with it — 21 Settings sections at 640×844 left the
+  content 0px tall (ADR-m9yxpbh4, `nocx-vuhkm`).
 - No third scroll container. A test asserts that a page's subtree contains no other node with
   a computed `overflow` of `auto`/`scroll`, rail excepted.
 
@@ -524,6 +527,15 @@ positioning.
 
 This is an enforceable invariant, not a guarantee: portaled overlays and any future nested
 `overflow` still have to be checked by the test above. "Cannot recur" was too strong.
+
+The narrow clause was amended on 2026-12-12 (ADR-m9yxpbh4). It used to say the stacked rail
+"does not scroll independently", which was written when the rail was shorter than the pane and
+silently assumed that. It is not a bound on anything: `min-height: auto` makes the list the
+rail's floor, so a catalogue that grows past the window pushes the content out of the pane
+entirely, and the two ways out that look obvious are both worse — the rail may not swallow a
+third scroll owner's job, and trimming chrome buys a row or two before the same wall. The
+rail scrolling INSIDE a bound is the rule the side-by-side layout already follows, applied to
+the other axis.
 
 ### 6.3 One seam, not two
 

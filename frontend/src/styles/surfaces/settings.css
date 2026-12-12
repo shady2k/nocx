@@ -12,9 +12,14 @@
    and nav are peers here and are this surface's primary navigation rather than fine
    print. That is an editorial choice about content, not about the component. */
 /* Sizing the rail is the surface's call — how wide a navigation column needs to be
-   is a property of what is in it. */
-.ui-settings .ui-page__rail {
-  flex: 0 0 clamp(200px, 18vw, 260px);
+   is a property of what is in it. WIDE ONLY: in the stacked layout the rail's main
+   axis is the block axis, so this basis would silently become the rail's HEIGHT and
+   take the pane's height from the content — the defect of nocx-vuhkm, arrived at a
+   second way. The stacked rail's height is the kit's bound (base.css, ADR-m9yxpbh4). */
+@media (min-width: 641px) {
+  .ui-settings .ui-page__rail {
+    flex: 0 0 clamp(200px, 18vw, 260px);
+  }
 }
 
 /* One type size for the whole column: search, filter and nav are peers here and are
@@ -66,8 +71,9 @@
    for the whole column keeps search/filter/nav peers, and tighter gutters —
    the GroupedRail component's own narrow rules and the rail's compact
    chrome (base.css, where PageRail owns its breakpoint) do the rest. The
-   rail must not scroll at this breakpoint (scroll-ownership §6.2), so the
-   stacked layout shrinks instead of gaining a scroller. */
+   stacked rail is bounded and scrolls its own list (scroll-ownership §6.2 as
+   amended by ADR-m9yxpbh4); compacting it is still what keeps the list from
+   being a second pane under the content it navigates. */
 @media (max-width: 640px) {
   .ui-settings-rail {
     font-size: var(--font-size-sm);

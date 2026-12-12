@@ -354,9 +354,28 @@ select:focus-visible {
   .ui-page__body {
     flex-direction: column;
   }
+
+  /* THE STACKED RAIL IS BOUNDED, AND SCROLLS ITS OWN LIST (ADR-m9yxpbh4).
+
+     In the column layout the rail's basis is a HEIGHT, and its content is a
+     navigation list that grows with the catalogue. With `min-height: auto`
+     and `overflow-y: visible` that content was the rail's floor: at the app's
+     own minimum window (640x844) Settings' 21 sections measured ~780px, the
+     rail took the whole body, and the content below it opened at 0px — every
+     section of every Settings page was unreachable (nocx-vuhkm).
+
+     So the rail keeps the role it has in the side-by-side layout: a bounded
+     column that may scroll when its own list is taller than the bound. The
+     bound is a share of the BODY, not of the window — the rail must never
+     take the pane from the content, whatever chrome sits above it. */
   .ui-page__rail {
     width: auto;
-    overflow-y: visible;
+    flex: 0 0 auto;
+    max-height: 45%;
+    /* Not `min-height: auto`: the automatic minimum size is the list's own
+       height, which would make the bound above advisory. */
+    min-height: 0;
+    overflow-y: auto;
     /* The stacked rail trims its own chrome: at the narrow breakpoint the
        rail's footprint competes with the content for the pane's height, and
        a compact rail is a rail property — the surface that hosts it must

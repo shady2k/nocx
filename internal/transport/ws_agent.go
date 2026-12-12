@@ -815,7 +815,7 @@ type agentAskEvent struct {
 // ask ids — per connection, so a reconnect mints a new one) and the
 // Responder; never the *WSServer.
 type agentHandlers struct {
-	answerEffect func(approveParams) bool
+	answerEffect func(approveParams) (agentApproveResponse, bool)
 	op           capability.AgentOperation  // nil → content store not wired
 	configOp     capability.ConfigOperation // role choices
 	noteOp       capability.NoteOperation
@@ -2252,11 +2252,16 @@ func (h agentHandlers) handleApprove(ctx context.Context, req jsonrpcRequest) {
 		return
 	}
 	if p.OperationID != "" {
-		if h.answerEffect == nil || !h.answerEffect(p) {
+		var result agentApproveResponse
+		var ok bool
+		if h.answerEffect != nil {
+			result, ok = h.answerEffect(p)
+		}
+		if !ok {
 			_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: no matching panel approval"})
 			return
 		}
-		_ = h.r.TryResult(req.ID, mustMarshal(agentApproveResponse{State: "settled"}))
+		_ = h.r.TryResult(req.ID, mustMarshal(result))
 		return
 	}
 	if h.op == nil {
@@ -2575,6 +2580,9 @@ func (h agentHandlers) applyStandingAnswer(p approveParams, ap assistant.Approva
 		return refusedStandingAnswer(standingReason)
 	}
 	rule.Decision = d
+	if effect, ok := h.approvals.EffectFor(ap); ok && d == content.DecisionPermit {
+		rule.GrantedUnder = effect
+	}
 	if p.Scope == approveScopeSession {
 		h.sessionPolicy.SetRule(sid, rule)
 		return standingAnswerOutcome{saved: true, rule: rule.Label()}
@@ -2707,8 +2715,8 @@ func validateAgentApproveRaw(raw json.RawMessage) string {
 		return msg
 	}
 	if p.OperationID != "" {
-		if p.RunID != "" || len(p.OperationID) > maxIDRunes || p.Scope != approveScopeOnce {
-			return "a panel approval requires an operation id and once scope"
+		if p.RunID != "" || len(p.OperationID) > maxIDRunes || (p.Scope != approveScopeOnce && (p.Scope != approveScopeAlways || !p.Approved)) {
+			return "a panel answer requires an operation id and either once scope or always approval"
 		}
 	} else if strings.TrimSpace(p.RunID) == "" || utf8.RuneCountInString(p.RunID) > maxIDRunes {
 		return "runId is required and bounded"
@@ -3155,7 +3163,7 @@ func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control
 		h := buildFor(r)
 		h.state = state
 		h.clientID = connectionID(w)
-		h.answerEffect = func(p approveParams) bool { return s.answerBoundEffect(w.id, p) }
+		h.answerEffect = func(p approveParams) (agentApproveResponse, bool) { return s.answerBoundEffect(w.id, p) }
 		return h
 	}
 	return []methodSpec{

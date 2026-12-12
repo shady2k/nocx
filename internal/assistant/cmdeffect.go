@@ -3,6 +3,7 @@ package assistant
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/shady2k/nocx/internal/content"
@@ -32,7 +33,10 @@ func CanonicalInvocation(command string) content.Invocation {
 // the wrong field.
 func parseCanonicalInvocation(command string) content.Invocation {
 	subcommands, disqualified, ok := splitCommand(command)
-	inv := content.Invocation{Parsed: ok, Disqualified: disqualified}
+	inv := content.Invocation{
+		Parsed: ok, Disqualified: disqualified, AskEveryTime: len(subcommands) > 1,
+		DynamicSyntax: strings.ContainsAny(command, "\r\x00") || strings.Contains(command, "\\\n"),
+	}
 	if !ok {
 		return finalizeInvocation(inv, command)
 	}
@@ -49,6 +53,25 @@ func parseCanonicalInvocation(command string) content.Invocation {
 			words = append(words, fact.value)
 		}
 		inv.Commands = append(inv.Commands, words)
+		program := allowListProgram(words[0])
+		rule, listed := readPrograms[program]
+		switch {
+		case len(facts) == 3 && words[0] == "sh" && words[1] == "-c" && staticCommandWords(facts):
+			if inner, ok := simpleShellRead(words[2]); ok {
+				inv.Resources.Resources = append(inv.Resources.Resources, inner.Resources.Resources...)
+				inv.DefaultRead = len(subcommands) == 1 && inner.DefaultRead
+				continue
+			}
+		case listed && len(subcommands) == 1 && staticCommandWords(facts):
+			inv.DefaultRead = rule.readByDefault(words)
+		}
+		rejectedRead := listed && rule.defaultRead && !rule.accepts(words[1:])
+		if rejectedRead || program == "rm" || program == "sudo" ||
+			shellExecution(program) || slices.ContainsFunc(facts, func(f commandWordFact) bool {
+			return isRedirection(f.value)
+		}) {
+			inv.AskEveryTime = true
+		}
 		if disqualifyingWords(words) {
 			inv.Disqualified = true
 		}
@@ -57,6 +80,9 @@ func parseCanonicalInvocation(command string) content.Invocation {
 		)
 		if redirectionDisqualifies(facts) {
 			inv.Disqualified = true
+		}
+		if !staticCommandWords(facts) {
+			inv.DynamicSyntax = true
 		}
 	}
 	if reason := shellFeatureReason(command); strings.HasPrefix(reason, "runs in the background") {
@@ -68,6 +94,9 @@ func parseCanonicalInvocation(command string) content.Invocation {
 }
 
 func finalizeInvocation(inv content.Invocation, command string) content.Invocation {
+	if inv.Disqualified || inv.AskEveryTime || inv.DynamicSyntax {
+		inv.DefaultRead = false
+	}
 	if inv.Disqualified && len(inv.Resources.Unresolved) == 0 {
 		inv.Resources.Unresolved = append(inv.Resources.Unresolved, content.UnresolvedResource{
 			Path: command, Verb: content.ResourceUnknown,
@@ -95,11 +124,9 @@ func commandSelection(inv content.Invocation, declared []content.Effect) content
 // tool's reachable effect set. It is a PURE function of those facts: no
 // registry lookup, settings read, shell invocation, or runtime state.
 //
-// The parser deliberately does not pretend to be the person's shell. An alias
-// or shell function can make `ls` mean something else in their rc files, which
-// nocx does not read. A lowered call therefore becomes `observe`, whose
-// default policy is still "Ask every time"; a mistaken alias classification
-// loses only the blanket grant, not the chance to ask.
+// The parser does not resolve aliases or shell functions from the user's
+// environment. The invocation policy consumes the static resource report and
+// the classifier's closed set of default reads.
 //
 // The class is derived from the structural resource report. A report with only
 // resolved resources selects its mapped member; writes, deletes, network
@@ -130,7 +157,26 @@ func ClassifyInvocation(inv content.Invocation, declared []content.Effect) conte
 }
 
 type readProgramRule struct {
+	subcommands  []string
 	disqualifies func([]string) bool
+	defaultRead  bool
+	readDefault  func([]string) bool
+}
+
+func (r readProgramRule) accepts(args []string) bool {
+	if len(r.subcommands) != 0 && (len(args) == 0 || !slices.Contains(r.subcommands, args[0])) {
+		return false
+	}
+	return r.disqualifies == nil || !r.disqualifies(args)
+}
+
+func (r readProgramRule) readByDefault(words []string) bool {
+	// A basename is useful when describing resources, but it cannot give an
+	// arbitrary executable stored under that name a built-in permit.
+	if words[0] != allowListProgram(words[0]) || !r.accepts(words[1:]) {
+		return false
+	}
+	return r.defaultRead || (r.readDefault != nil && r.readDefault(words[1:]))
 }
 
 // readPrograms is the one closed allowlist for commands whose ordinary forms
@@ -140,7 +186,7 @@ type readProgramRule struct {
 // Side-effect-free output commands such as echo are included because their
 // no-resource form is also observe.
 var readPrograms = map[string]readProgramRule{
-	"cat":    {},
+	"cat":    {readDefault: func(args []string) bool { return slices.Equal(args, []string{"/proc/uptime"}) }},
 	"cut":    {},
 	"df":     {},
 	"du":     {},
@@ -162,6 +208,118 @@ var readPrograms = map[string]readProgramRule{
 	"uptime": {},
 	"wc":     {},
 	"whoami": {},
+	"systemctl": {
+		subcommands: []string{
+			"list-units", "list-unit-files", "list-timers", "list-sockets",
+			"list-dependencies", "show", "status", "cat", "is-active", "is-enabled", "is-failed", "--version",
+		},
+		disqualifies: func(args []string) bool { return args[0] == "--version" && len(args) != 1 },
+		defaultRead:  true,
+	},
+	"docker":     containerReadRule,
+	"podman":     containerReadRule,
+	"journalctl": {disqualifies: journalUnverifiedOptions, defaultRead: true},
+	"command":    {disqualifies: commandExecutes, defaultRead: true},
+	"type":       {defaultRead: true},
+	"which":      {defaultRead: true},
+}
+
+var containerReadRule = readProgramRule{
+	subcommands: []string{"ps", "images", "inspect", "logs", "version", "info", "stats", "volume", "network"},
+	disqualifies: func(args []string) bool {
+		switch args[0] {
+		case "ps":
+			return slices.ContainsFunc(args[1:], func(arg string) bool {
+				return arg == "--sync" || strings.HasPrefix(arg, "--sync=")
+			})
+		case "stats":
+			return !slices.Contains(args[1:], "--no-stream") || slices.ContainsFunc(args[1:], func(arg string) bool {
+				return strings.HasPrefix(arg, "--no-stream=")
+			}) || slices.Contains(args[1:], "--")
+		case "volume", "network":
+			return len(args) < 2 || args[1] != "ls"
+		default:
+			return false
+		}
+	},
+	defaultRead: true,
+}
+
+func journalUnverifiedOptions(args []string) bool {
+	// journalctl accepts abbreviated long options. Accept full spellings of
+	// read options so an abbreviation of an administrative verb cannot pass.
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if !strings.HasPrefix(arg, "--") {
+			continue
+		}
+		option, _, _ := strings.Cut(arg, "=")
+		switch option {
+		case "--after-cursor", "--all", "--boot", "--case-sensitive", "--catalog", "--cursor", "--disk-usage",
+			"--dmesg", "--facility", "--field", "--fields", "--follow", "--full",
+			"--grep", "--identifier", "--invocation", "--lines", "--list-boots",
+			"--merge", "--namespace", "--no-full", "--no-hostname", "--no-pager", "--no-tail",
+			"--output", "--output-fields", "--pager-end", "--priority", "--quiet", "--reverse",
+			"--show-cursor", "--since", "--system", "--unit", "--until", "--user", "--user-unit",
+			"--utc", "--verify", "--version":
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+func commandExecutes(args []string) bool {
+	// POSIX -p by itself runs the named command with the default PATH.
+	// Only -v and -V (including with -p) turn it into a lookup.
+	lookup := false
+	for _, arg := range args {
+		switch arg {
+		case "-v", "-V":
+			lookup = true
+		case "-p":
+		default:
+			return !lookup || strings.HasPrefix(arg, "-")
+		}
+	}
+	return true
+}
+
+func shellExecution(program string) bool {
+	switch program {
+	case "sh", "bash", "dash", "ash", "ksh", "zsh", "fish", "csh", "tcsh", "eval", "exec", "source", ".":
+		return true
+	default:
+		return false
+	}
+}
+
+func staticCommandWords(facts []commandWordFact) bool {
+	return !slices.ContainsFunc(facts, func(fact commandWordFact) bool {
+		return fact.dynamic || fact.shellSyntax || isRedirection(fact.value)
+	})
+}
+
+func simpleShellRead(script string) (content.Invocation, bool) {
+	// The line must round-trip through the same tokenizer and contain
+	// neither shell structure nor a command alias inferred from a path.
+	parts, indirect, ok := splitCommand(script)
+	if !ok || indirect || len(parts) != 1 || strings.ContainsAny(script, "\\\r") {
+		return content.Invocation{}, false
+	}
+	facts, ok := commandWordFacts(parts[0])
+	if !ok || len(facts) == 0 || !staticCommandWords(facts) {
+		return content.Invocation{}, false
+	}
+	rule, known := readPrograms[facts[0].value]
+	if !known {
+		return content.Invocation{}, false
+	}
+	inv := parseCanonicalInvocation(script)
+	return inv, !inv.Disqualified && len(inv.Resources.Unresolved) == 0 &&
+		rule.accepts(inv.Commands[0][1:]) && inv.Resources.Effect([]content.Effect{content.EffectObserve, content.EffectDelegate}) == content.EffectObserve
 }
 
 func sortWrites(args []string) bool {
@@ -199,6 +357,7 @@ type commandWordFact struct {
 	value       string
 	dynamic     bool
 	fdDupTarget bool
+	shellSyntax bool
 }
 
 func appendResourceReport(report content.ResourceReport, subcommand string, facts []commandWordFact) content.ResourceReport {
@@ -343,11 +502,17 @@ func appendResourceReport(report content.ResourceReport, subcommand string, fact
 		return addResource(report, commandWordFact{value: "kubectl cluster"}, content.ResourceNetwork)
 	}
 
-	if _, known := readPrograms[program]; !known {
+	rule, known := readPrograms[program]
+	if !known {
 		if isExecutablePath(facts[0].value) && !disqualified {
 			return addResource(report, facts[0], content.ResourceExecute)
 		}
-		return unresolvedCommand(report, program, "is not a recognized resource access form")
+		report = unresolvedCommand(report, program, "is not a recognized resource access form")
+		report.Unresolved[len(report.Unresolved)-1].UnclassifiedProgram = true
+		return report
+	}
+	if !rule.accepts(words[1:]) {
+		return unresolvedCommand(report, program, "does not use a recognized read form")
 	}
 	for _, operand := range readOperands(program, args, &report) {
 		report = addResource(report, operand, content.ResourceRead)
@@ -374,7 +539,7 @@ func appendDynamicUnresolved(report content.ResourceReport, facts []commandWordF
 		}
 		alreadyUnresolved := false
 		for _, unresolved := range report.Unresolved {
-			if unresolved.Path == fact.value {
+			if unresolved.Path == fact.value && !unresolved.UnclassifiedProgram {
 				alreadyUnresolved = true
 				break
 			}
@@ -950,6 +1115,7 @@ func commandWordFacts(command string) ([]commandWordFact, bool) {
 	wordStarted := false
 	wordDynamic := false
 	wordFDDupTarget := false
+	wordShellSyntax := false
 
 	flush := func() {
 		if wordStarted {
@@ -957,11 +1123,13 @@ func commandWordFacts(command string) ([]commandWordFact, bool) {
 				value:       word.String(),
 				dynamic:     wordDynamic,
 				fdDupTarget: wordFDDupTarget,
+				shellSyntax: wordShellSyntax,
 			})
 			word.Reset()
 			wordStarted = false
 			wordDynamic = false
 			wordFDDupTarget = false
+			wordShellSyntax = false
 		}
 	}
 
@@ -1032,6 +1200,9 @@ func commandWordFacts(command string) ([]commandWordFact, bool) {
 			}
 			flush()
 		default:
+			if strings.ContainsRune("#*?[]~(){}", rune(c)) {
+				wordShellSyntax = true
+			}
 			if c == '&' && i > 0 && (command[i-1] == '>' || command[i-1] == '<') {
 				wordFDDupTarget = true
 			}

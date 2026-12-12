@@ -27,6 +27,9 @@ type UnresolvedResource struct {
 	Path   string       `json:"path"`
 	Verb   ResourceVerb `json:"verb"`
 	Reason string       `json:"reason"`
+	// UnclassifiedProgram distinguishes missing effect knowledge from a
+	// token whose value can change between executions.
+	UnclassifiedProgram bool `json:"-"`
 }
 
 // ResourceReport is the parser's structural account of resource access.

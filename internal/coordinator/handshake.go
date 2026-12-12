@@ -386,7 +386,9 @@ import "context"
 // over helper ABI 53 (ADR-0104).
 // Version 102 (nocx-e6kmg.29) reserves Server Panel Files downloads on the
 // authenticated window connection before native save.
-const ProtocolVersion = 102
+// Version 103 (nocx-e6kmg.36) accepts an exact standing answer to a bound
+// Server Panel approval.
+const ProtocolVersion = 103
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

@@ -309,6 +309,12 @@ func (p EffectPolicy) evaluateInvocation(e Effect, inv Invocation, fence []Grant
 		return Verdict{Decision: DecisionAsk}
 	}
 	base := p.DecisionFor(e)
+	if e == EffectObserve && p.rowFor(e).Decision == "" && inv.DefaultRead {
+		base = DecisionPermit
+	}
+	if inv.AskEveryTime && base == DecisionPermit {
+		base = DecisionAsk
+	}
 	tr.step(TraceStep{Kind: TraceEffectRow, Effect: e, Decision: base})
 	if base == DecisionRefuse {
 		tr.step(TraceStep{
@@ -350,7 +356,8 @@ func (p EffectPolicy) evaluateInvocation(e Effect, inv Invocation, fence []Grant
 				Kind: TraceRuleStale, RuleID: rule.ID, Decision: rule.Decision,
 				Detail: fmt.Sprintf(
 					"agreed to under reading %d of commands; commands are read as %d now, so it waits for a person",
-					rule.EvaluatorVersion, EvaluatorVersion),
+					rule.EvaluatorVersion, EvaluatorVersion,
+				),
 			})
 			continue
 		}
@@ -374,7 +381,7 @@ func (p EffectPolicy) evaluateInvocation(e Effect, inv Invocation, fence []Grant
 	}
 	if matched {
 		switch {
-		case base == DecisionAsk && ruleDecision == DecisionPermit:
+		case base == DecisionAsk && ruleDecision == DecisionPermit && !inv.AskEveryTime:
 			decision = DecisionPermit
 		case restrictiveRank(ruleDecision) > restrictiveRank(base):
 			decision = ruleDecision

@@ -1914,6 +1914,21 @@ describe('Server Panel uses the existing approval prompt', () => {
     expect(view.queryByText(/The assistant wants to run/)).toBeNull()
   })
 
+  it('offers only an exact standing approval when the panel backend can save it', () => {
+    const { onDecide, decisions } = recordDecisions()
+    const view = renderPrompt({
+      ask: {
+        ...PANEL_ASK,
+        standing: { available: true, rule: 'unknown-command status', reason: '' },
+      },
+      onDecide,
+    })
+    expect(view.queryByRole('button', { name: /this session/i })).toBeNull()
+    expect(view.getAllByRole('button', { name: /always/i })).toHaveLength(1)
+    fireEvent.click(view.getByRole('button', { name: /^Always allow this exact command/ }))
+    expect(decisions).toEqual([[true, 'always']])
+  })
+
   it('shows the host and accepts a one-time answer for the panel operation', () => {
     const { onDecide, decisions } = recordDecisions()
     const view = renderPrompt({

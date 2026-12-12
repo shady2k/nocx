@@ -2,6 +2,7 @@ package content
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -12,10 +13,13 @@ import (
 // Disqualified are parser facts, not operator input and are omitted from the
 // persisted rule form.
 type Invocation struct {
-	Commands     [][]string     `json:"commands,omitempty"`
-	Parsed       bool           `json:"-"`
-	Disqualified bool           `json:"-"`
-	Resources    ResourceReport `json:"-"`
+	Commands      [][]string     `json:"commands,omitempty"`
+	Parsed        bool           `json:"-"`
+	Disqualified  bool           `json:"-"`
+	Resources     ResourceReport `json:"-"`
+	DefaultRead   bool           `json:"-"`
+	AskEveryTime  bool           `json:"-"`
+	DynamicSyntax bool           `json:"-"`
 }
 
 // FeatureWritesOptionNamedPath names the one semantic feature a rule may
@@ -42,9 +46,8 @@ const FeatureWritesOptionNamedPath = "writes-option-named-path"
 // those rules were evaluated under; the classifier aliases this name rather
 // than declaring a second one.
 //
-// It is 2: the reading changed once, when a path named by an option VALUE
-// became a written resource rather than a skipped token (nocx-3j47q).
-const EvaluatorVersion = 2
+// Version 3 recognizes service, container and journal reads (nocx-e6kmg.36).
+const EvaluatorVersion = 3
 
 // RuleSource is where a rule came from, and it is a closed set of two. A rule
 // a person answered into being and a rule an operator wrote by hand are
@@ -192,19 +195,19 @@ func LiteralInvocationRule(inv Invocation, decision Decision) (InvocationRule, e
 	if inv.Disqualified {
 		return InvocationRule{}, fmt.Errorf("invocation is disqualified")
 	}
-	if len(inv.Resources.Unresolved) > 0 {
-		unresolved := inv.Resources.Unresolved[0]
-		if unresolved.Reason != "" {
-			return InvocationRule{}, fmt.Errorf(
-				"the command contains unresolved input %q: %s; its meaning can change between executions",
-				unresolved.Path, unresolved.Reason,
-			)
-		}
+	if inv.AskEveryTime {
+		return InvocationRule{}, fmt.Errorf("the command requires confirmation each time")
+	}
+	if unresolved, ok := inv.unstableResource(); ok {
 		return InvocationRule{}, fmt.Errorf(
-			"the command contains unresolved input %q; its meaning can change between executions",
-			unresolved.Path,
+			"the command contains unresolved input %q: %s; its meaning can change between executions",
+			unresolved.Path, unresolved.Reason,
 		)
 	}
+	if inv.DynamicSyntax {
+		return InvocationRule{}, fmt.Errorf("the command contains a pattern or shell syntax")
+	}
+
 	rule := InvocationRule{
 		// NO ID, and that is the decision (nocx-2019q). An id is the
 		// DOCUMENT's name for a rule — what a page takes it back by and
@@ -246,8 +249,8 @@ func LiteralInvocationRule(inv Invocation, decision Decision) (InvocationRule, e
 
 // StandingRule returns the only invocation rule a person may be offered from
 // this canonical parse. A standing answer must show one complete command:
-// compound, disqualified, unparsed, unresolved and pattern-bearing invocations
-// are not representable without granting more than the question showed.
+// compound, disqualified, unparsed and dynamic invocations cannot be saved.
+// An unclassified program can be covered when every token is literal.
 //
 // The boundary is that a standing rule may only be saved over text whose
 // meaning cannot change between the reading and the next match.
@@ -311,20 +314,36 @@ func ruleTokenLabel(token string) string {
 	return "'" + strings.ReplaceAll(token, "'", "'\\''") + "'"
 }
 
+// unstableResource identifies uncertainty that changes what an exact rule
+// would cover. An unknown effect alone still has deterministic tokens.
+func (inv Invocation) unstableResource() (UnresolvedResource, bool) {
+	for _, unresolved := range inv.Resources.Unresolved {
+		if !unresolved.UnclassifiedProgram {
+			return unresolved, true
+		}
+	}
+	return UnresolvedResource{}, false
+}
+
 // Matches reports whether this rule's selector covers the complete canonical
 // invocation. It answers SHAPE alone: whether a matching permit actually
 // reaches the call is the GrantedUnder guard in EvaluateInvocation, which is
 // the only place the effect the call classified as is known.
 //
-// The soundness bar is the same for all three variants, and it is the one the
-// exact form has always applied: an unparsed, disqualified or unresolved
-// invocation matches no rule, because its meaning can differ between the
-// reading and the next execution. A refusal that therefore does not fire
-// falls back to the row, which is the fail-toward-asking default.
+// Unparsed and disqualified invocations match no rule. When the only
+// unresolved fact is a program's effect, an answered rule can match its
+// complete literal invocation. Wider selectors require a resolved report.
 func (r InvocationRule) Matches(inv Invocation) bool {
-	if !inv.Parsed || inv.Disqualified || len(inv.Resources.Unresolved) != 0 ||
-		len(inv.Commands) == 0 {
+	if !inv.Parsed || inv.Disqualified || len(inv.Commands) == 0 {
 		return false
+	}
+	if len(inv.Resources.Unresolved) != 0 {
+		if _, unstable := inv.unstableResource(); unstable || inv.DynamicSyntax || inv.AskEveryTime ||
+			r.Source != SourceAnswered || len(r.Selector.Exact) != 1 || len(inv.Commands) != 1 ||
+			(r.Decision == DecisionPermit && r.GrantedUnder == "") {
+			return false
+		}
+		return slices.Equal(r.Selector.Exact[0], inv.Commands[0])
 	}
 	return r.Selector.matches(inv)
 }
@@ -426,7 +445,8 @@ func validateInvocationRules(rules []InvocationRule) error {
 			if first, dup := seen[rule.ID]; dup {
 				return fmt.Errorf(
 					"rule %d: id %q is already used by rule %d; a rule is taken back by its id",
-					i, rule.ID, first)
+					i, rule.ID, first,
+				)
 			}
 			seen[rule.ID] = i
 		}
@@ -452,7 +472,8 @@ func validateInvocationRules(rules []InvocationRule) error {
 		if set != 1 {
 			return fmt.Errorf(
 				"rule %d: selector must set exactly one of exact, program or hasFeature, not %d",
-				i, set)
+				i, set,
+			)
 		}
 		switch {
 		case rule.Selector.HasFeature != nil:
@@ -460,7 +481,8 @@ func validateInvocationRules(rules []InvocationRule) error {
 			// nobody was shown, so it may narrow and never widen.
 			if rule.Decision == DecisionPermit {
 				return fmt.Errorf(
-					"rule %d: a hasFeature selector may not permit; a loose matcher may only narrow", i)
+					"rule %d: a hasFeature selector may not permit; a loose matcher may only narrow", i,
+				)
 			}
 			if rule.Selector.HasFeature.Program == "" {
 				return fmt.Errorf("rule %d: hasFeature names no program", i)
@@ -468,14 +490,16 @@ func validateInvocationRules(rules []InvocationRule) error {
 			if _, ok := knownInvocationFeatures[rule.Selector.HasFeature.Feature]; !ok {
 				return fmt.Errorf(
 					"rule %d: %q is not a feature the classifier records; the vocabulary is closed",
-					i, rule.Selector.HasFeature.Feature)
+					i, rule.Selector.HasFeature.Feature,
+				)
 			}
 		case rule.Selector.Program != "":
 			// A program selector covers every argument list, so a permit
 			// is only as narrow as the effect it is bound to.
 			if rule.Decision == DecisionPermit && rule.GrantedUnder == "" {
 				return fmt.Errorf(
-					"rule %d: a program selector may not permit without the effect it was granted under", i)
+					"rule %d: a program selector may not permit without the effect it was granted under", i,
+				)
 			}
 		default:
 			for j, command := range rule.Selector.Exact {

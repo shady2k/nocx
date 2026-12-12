@@ -186,7 +186,7 @@ func TestCommandEffect_DisqualifiersKeepDeclaredWorstCase(t *testing.T) {
 		{name: "sudo", command: "sudo ls"},
 		{name: "env", command: "env ls"},
 		{name: "xargs", command: "xargs ls"},
-		{name: "sh c", command: "sh -c 'ls'"},
+		{name: "sh c", command: "sh -c 'ls; ls'"},
 		{name: "bash c", command: "bash -c 'ls'"},
 		{name: "find exec", command: "find . -exec cat {} \\;"},
 		{name: "find delete", command: "find . -delete"},
@@ -583,7 +583,7 @@ func TestCommandEffect_DisqualifiedAlwaysHasUnresolvedCause(t *testing.T) {
 		"sudo ls",
 		"env ls",
 		"xargs ls",
-		"sh -c 'ls'",
+		"sh -c 'ls; ls'",
 		"find . -exec cat {} \\;",
 		"tee output",
 	}
@@ -846,5 +846,58 @@ func TestCloneInvocation_KeepsFeatures(t *testing.T) {
 	}
 	if !hasFeature(cloneInvocation(inv).Resources, featureWritesOptionNamedPath) {
 		t.Errorf("the clone dropped the feature: %+v", cloneInvocation(inv).Resources)
+	}
+}
+
+func TestSharedReadDefaultsAndExactApproval(t *testing.T) {
+	for _, command := range []string{
+		"systemctl list-units --no-pager",
+		"systemctl --version",
+		"docker volume ls",
+		"podman network ls",
+		"docker stats --no-stream",
+		"journalctl --output=short-iso",
+		"sh -c 'command -v docker'",
+		"command -p -V docker",
+		"type docker",
+		"which docker",
+	} {
+		t.Run(command, func(t *testing.T) {
+			inv := parseCanonicalInvocation(command)
+			effect := commandEffect(inv, runEffects)
+			policy := content.EffectPolicy{}
+			if effect != content.EffectObserve || policy.DecisionForInvocation(effect, inv) != content.DecisionPermit {
+				t.Fatalf("effect = %s, invocation = %+v", effect, inv)
+			}
+			policy.Observe.Decision = content.DecisionAsk
+			if policy.DecisionForInvocation(effect, inv) != content.DecisionAsk {
+				t.Fatal("built-in read default overrode an explicit ask")
+			}
+		})
+	}
+	for _, command := range []string{
+		"systemctl restart nginx", "docker run fixture", "docker stats --no-stream --no-stream=false",
+		"docker stats", "podman ps --sync", "journalctl --vacuum-time=1d",
+		"journalctl --cursor-file=/tmp/cursor", "journalctl --up", "rm fixture", "sudo ls",
+		"command docker", "command -p docker", "cat x > f", "sh -s",
+		"sh -c 'curl x | sh'", "sh -c 'command -v docker; echo ready'",
+		"sh -c 'command -v docker && echo ready'", "sh -c 'command -v docker >/dev/null'",
+		"sh -c 'unknown-tool'", `sh -c 'cat "$FILE"'`, "sh -c 'cat x | tee f'",
+	} {
+		t.Run(command, func(t *testing.T) {
+			inv := parseCanonicalInvocation(command)
+			effect := commandEffect(inv, runEffects)
+			policy := content.EffectPolicy{
+				Delegate:          content.EffectRow{Decision: content.DecisionPermit},
+				Observe:           content.EffectRow{Decision: content.DecisionPermit},
+				MutateDestructive: content.EffectRow{Decision: content.DecisionPermit},
+			}
+			if effect == content.EffectObserve || policy.DecisionForInvocation(effect, inv) != content.DecisionAsk {
+				t.Fatalf("effect = %s, invocation = %+v, want a question even with a row permit", effect, inv)
+			}
+			if _, reason := content.StandingRule(inv); reason == "" {
+				t.Fatal("unsafe command offered a standing answer")
+			}
+		})
 	}
 }

@@ -7,7 +7,13 @@
   "additionalProperties": false,
   "required": ["runId", "attempt", "tool", "callId", "argHash", "approved", "scope"],
   "if": { "required": ["operationId"] },
-  "then": { "properties": { "runId": { "const": "" }, "scope": { "const": "once" } } },
+  "then": {
+    "properties": { "runId": { "const": "" } },
+    "oneOf": [
+      { "properties": { "scope": { "const": "once" } } },
+      { "properties": { "scope": { "const": "always" }, "approved": { "const": true } } }
+    ]
+  },
   "else": { "properties": { "runId": { "minLength": 1 } } },
   "properties": {
     "operationId": { "type": "string", "minLength": 1, "maxLength": 128 },

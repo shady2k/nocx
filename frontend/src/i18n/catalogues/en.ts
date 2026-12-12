@@ -2849,6 +2849,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'approval.serverPanel.host': 'Server Panel on {host}',
   'approval.serverPanel.action': 'Server Panel is asking to call',
   'approval.serverPanel.command': 'Server Panel wants to run this command',
+  'approval.serverPanel.allowExact': 'Always allow this exact command',
   'approval.arguments.aria': 'Arguments of {tool}',
   'approval.expanded.lead':
     'With its variables as the shell reads them now. This is what the command means, not what is sent — the line above is what runs, exactly as written:',

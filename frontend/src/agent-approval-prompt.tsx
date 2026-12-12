@@ -848,8 +848,12 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
    * non-command proposal. The button repeats that binding's coverage without
    * reconstructing one from arguments.
    */
-  const offeredScopes = () =>
-    scopes().filter(({ scope }) => scope === 'once' || ask().standing.available)
+  const offeredScopes = (approved: boolean) =>
+    scopes().filter(
+      ({ scope }) =>
+        scope === 'once' ||
+        (ask().standing.available && (!ask().operationId || (approved && scope === 'always'))),
+    )
 
   /**
    * The fact that a resource fell outside a bound, or null when nothing did
@@ -899,18 +903,29 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
           : t('approval.group.refuse', 'Refuse this action')
       }
     >
-      <For each={offeredScopes()}>
-        {({ scope }) => (
-          <Button
-            variant={scope === 'once' ? variant : 'default'}
-            secondary={`— ${approvalScopeCoverage(scope, ask().standing, effectLabel())}`}
-            disabled={props.busy}
-            ariaLabel={answerAriaLabel(verb, scope)}
-            onClick={() => props.onDecide(approved, scope)}
-          >
-            {answerLabel(verb, scope)}
-          </Button>
-        )}
+      <For each={offeredScopes(approved)}>
+        {({ scope }) => {
+          const exactPanelAnswer = () => Boolean(ask().operationId) && scope === 'always'
+          const label = () =>
+            exactPanelAnswer()
+              ? t('approval.serverPanel.allowExact', 'Always allow this exact command')
+              : answerLabel(verb, scope)
+          return (
+            <Button
+              variant={scope === 'once' ? variant : 'default'}
+              secondary={`— ${approvalScopeCoverage(scope, ask().standing, effectLabel())}`}
+              disabled={props.busy}
+              ariaLabel={
+                exactPanelAnswer()
+                  ? `${label()} — ${ask().standing.rule}`
+                  : answerAriaLabel(verb, scope)
+              }
+              onClick={() => props.onDecide(approved, scope)}
+            >
+              {label()}
+            </Button>
+          )
+        }}
       </For>
     </ActionGroup>
   )
@@ -1231,7 +1246,7 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
           */}
           <p>{wideningRefused()}</p>
         </Show>
-        <Show when={ask().reason === 'policy' && ask().standing.available}>
+        <Show when={ask().reason === 'policy' && ask().standing.available && !ask().operationId}>
           <p>
             {t(
               'approval.standing.lead',

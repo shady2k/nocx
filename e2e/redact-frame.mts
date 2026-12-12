@@ -66,15 +66,20 @@ export interface IntentOutcome {
  *  request): a response removes its entry. */
 export type PendingCalls = Map<string, string>
 
-/** Parse one frame's text and keep only the fields declared above. Returns
- *  null for anything that is not a JSON object — a ping/pong control frame or
- *  a payload this suite does not recognise as JSON-RPC is not reported as a
- *  frame at all, rather than reported empty. */
-export function redactFrame(
-  direction: FrameDirection,
-  raw: string,
-  calls: PendingCalls = new Map(),
-): RedactedFrame | null {
+/**
+ * Decode one control-plane frame's text, or null for anything that is not a
+ * JSON object — a ping/pong control frame or a payload this suite does not
+ * recognise as JSON-RPC is not a frame at all, rather than an empty one.
+ *
+ * THE ONE DECODER. A page's frames are read by one listener
+ * (e2e/control-plane.ts), which decodes each text payload here once and hands
+ * the decoded value to every consumer — this module's redaction for the
+ * failure report, and `e2e/pane-connections.ts`'s narrow observation reader.
+ * Two listeners each decoding every frame was the state this replaced
+ * (nocx-o7knq review): the same bytes parsed twice on every page of both
+ * fixtures, for two readers that between them need one object each.
+ */
+export function decodeFrame(raw: string): Record<string, unknown> | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -82,7 +87,18 @@ export function redactFrame(
     return null
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
-  const obj = parsed as Record<string, unknown>
+  return parsed as Record<string, unknown>
+}
+
+/** Reduce one DECODED control-plane frame to what a failure report may print
+ *  (nocx-n14oo.11): method, id and error — never params, never result. The
+ *  frame is decoded once, by the listener, and handed here as a value; this
+ *  function keeps no part of it that it does not name below. */
+export function redactFrame(
+  direction: FrameDirection,
+  obj: Record<string, unknown>,
+  calls: PendingCalls = new Map(),
+): RedactedFrame {
   const out: RedactedFrame = { direction }
   if (typeof obj.method === 'string') out.method = obj.method
   if ('id' in obj) {

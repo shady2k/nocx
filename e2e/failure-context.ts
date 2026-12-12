@@ -58,6 +58,7 @@ import { existsSync, readFileSync } from 'node:fs'
 
 import type { Page, TestInfo } from '@playwright/test'
 
+import { observeControlPlane } from './control-plane'
 import { formatFrame, redactFrame, type PendingCalls, type RedactedFrame } from './redact-frame.mts'
 import { standBackendLogTail } from './stand'
 import { linesForTrace } from './trace-context.mts'
@@ -244,21 +245,11 @@ export function attachFailureDiagnostics(page: Page): PageDiagnostics {
   page.on('pageerror', (err) => {
     consoleLines.push(`[pageerror] ${err.message}`)
   })
-  page.on('websocket', (ws) => {
-    // Only the control plane is text; the data plane is binary frames on the
-    // same socket (AD-1), which arrive here as a Buffer and are skipped —
-    // never redacted, never printed, because PTY bytes can carry exactly
-    // what a person typed (AGENTS.md).
-    ws.on('framesent', (f) => {
-      if (typeof f.payload !== 'string') return
-      const r = redactFrame('sent', f.payload, calls)
-      if (r) frames.push(r)
-    })
-    ws.on('framereceived', (f) => {
-      if (typeof f.payload !== 'string') return
-      const r = redactFrame('received', f.payload, calls)
-      if (r) frames.push(r)
-    })
+  // The frames this page exchanges, reduced to what a report may print. The
+  // DECODING is the one listener's (e2e/control-plane.ts): this consumer reads
+  // the decoded message and keeps only method, id and error.
+  observeControlPlane(page, ({ direction, message }) => {
+    frames.push(redactFrame(direction, message, calls))
   })
 
   return {

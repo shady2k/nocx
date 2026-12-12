@@ -4,7 +4,14 @@ import { tmpdir } from 'node:os'
 import { once } from 'node:events'
 import path from 'node:path'
 
-import { appReadyForInput, test, expect, resolveBackend, promptReady } from './harness'
+import {
+  appReadyForInput,
+  expect,
+  promptReady,
+  promptReadyForOpenedShell,
+  resolveBackend,
+  test,
+} from './harness'
 import { hostKeyFingerprint, recordHostMethod, startSshd, rpc } from './sshd-fixture'
 import { readStand } from './stand'
 
@@ -61,7 +68,11 @@ for (const shell of ['bash', 'zsh']) {
       await expect(page.locator('.quick-connect__item', { hasText: name })).toBeVisible()
       await page.keyboard.press('Enter')
       await expect(page.locator('.nocx-tab')).toHaveCount(2, { timeout: 60_000 })
-      await promptReady(page)
+      // THE HELPER'S CONTRACT, not the shell it chose: it returns only once the
+      // pane is bound to the shell the order adopted, so the command below is
+      // executed — instead of coming back to the composer as a draft that the
+      // quiet swap deliberately does not run (ALX-2189; nocx-o7knq).
+      await promptReadyForOpenedShell(page)
 
       const editor = page.locator('.pane.active .nocx-editor-input')
       await editor.click()

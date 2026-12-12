@@ -23,16 +23,25 @@ import (
 func TestServicesPolicyOverPanelSocket(t *testing.T) {
 	list := []string{"systemctl", "list-units", "--type=service", "--all", "--no-pager", "--output=json"}
 	plain := []string{"systemctl", "list-units", "--type=service", "--all", "--no-pager", "--plain", "--no-legend"}
+	status := []string{
+		"systemctl", "show", "getty@tty1.service", "--no-pager", "-p",
+		"Description,LoadState,ActiveState,SubState,UnitFileState,ActiveEnterTimestampMonotonic,MainPID,MemoryCurrent,NRestarts,Result,FragmentPath,TriggeredBy",
+	}
+	uptime := []string{"cat", "/proc/uptime"}
+	journal := []string{"journalctl", "-u", "getty@tty1.service", "-n", "200", "--no-pager", "-o", "short-iso"}
+	otherUnit := append([]string(nil), status...)
+	otherUnit[2] = "getty.socket"
 	for _, tc := range []struct {
-		name, connection, module      string
-		argv                          []string
-		line                          string
-		stdin                         []byte
-		refuseRead, permitRead, allow bool
-		approval                      content.Effect
-		approve, refuseWrite          bool
-		readScope                     string
-		reason                        string
+		name, connection, module string
+		argv                     []string
+		line                     string
+		stdin                    []byte
+		refuseRead, allow        bool
+		approval                 content.Effect
+		approve, refuseWrite     bool
+		readScope                string
+		reason                   string
+		inspector                bool
 	}{
 		{name: "local list", connection: discovery.LocalTargetID, argv: list, allow: true},
 		{name: "ssh list", connection: "remote", argv: list, allow: true},
@@ -42,7 +51,20 @@ func TestServicesPolicyOverPanelSocket(t *testing.T) {
 		{name: "plain list shell line", line: strings.Join(plain, " "), approval: content.EffectObserve, reason: "requires confirmation"},
 		{name: "plain list explicit refusal", argv: plain, refuseRead: true, reason: "policy prohibits"},
 		{name: "plain list outside project scope", argv: plain, readScope: "/srv/project", reason: "requested resource"},
-		{name: "journal", argv: []string{"journalctl", "-u", "cron.service", "-n", "200", "--no-pager", "-o", "short-iso"}, permitRead: true, allow: true},
+		{name: "Inspector on a clean profile", inspector: true, allow: true},
+		{name: "Inspector in the wrong module", module: "logs", argv: status, approval: content.EffectObserve, reason: "requires confirmation"},
+		{name: "Inspector with stdin", argv: status, stdin: []byte("input"), approval: content.EffectObserve, reason: "requires confirmation"},
+		{name: "Inspector nonstandard properties", argv: append(append([]string{}, status[:5]...), "Environment"), approval: content.EffectObserve, reason: "requires confirmation"},
+		{name: "Inspector non-service unit", argv: otherUnit, approval: content.EffectObserve, reason: "requires confirmation"},
+		{name: "Inspector explicit refusal", argv: journal, refuseRead: true, reason: "policy prohibits"},
+		{name: "Inspector resource scope", argv: uptime, readScope: "/srv/project", reason: "requested resource"},
+		{name: "opaque shell", argv: []string{"sh", "-c", "printf hi; unknown-program"}, reason: "could not safely determine"},
+		{name: "Docker version", module: "docker", argv: []string{"docker", "--version"}, allow: true},
+		{name: "Podman version", module: "docker", argv: []string{"podman", "--version"}, allow: true},
+		{name: "Docker list", module: "docker", argv: []string{"docker", "ps", "-a", "--no-trunc", "--format", "{{json .}}"}, allow: true},
+		{name: "Docker stats", module: "docker", argv: []string{"docker", "stats", "--no-stream", "--no-trunc", "--format", "{{json .}}"}, allow: true},
+		{name: "Podman stats", module: "docker", argv: []string{"podman", "stats", "--no-stream", "--no-trunc", "--format", "{{.ID}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.PIDs}}"}, allow: true},
+		{name: "Docker version from Services", argv: []string{"docker", "--version"}, approval: content.EffectObserve, reason: "requires confirmation"},
 		{name: "restart approved", argv: []string{"systemctl", "restart", "cron.service"}, approval: content.EffectMutateReversible, approve: true, allow: true},
 		{name: "restart declined", argv: []string{"systemctl", "restart", "cron.service"}, approval: content.EffectMutateReversible, reason: "requires confirmation"},
 		{name: "restart prohibited", argv: []string{"systemctl", "restart", "cron.service"}, refuseWrite: true, reason: "policy prohibits"},
@@ -90,14 +112,15 @@ func TestServicesPolicyOverPanelSocket(t *testing.T) {
 					Selector: content.InvocationSelector{Exact: [][]string{tc.argv}}, Decision: content.DecisionRefuse,
 				})
 			}
-			if tc.permitRead {
-				policy.Observe.Decision = content.DecisionPermit
-			}
 			if tc.refuseWrite {
 				policy.MutateReversible.Decision = content.DecisionRefuse
 			}
 			questions := make(chan assistant.EffectQuestion, 1)
 			port := panelApproval(func(_ context.Context, question assistant.EffectQuestion) bool {
+				if tc.inspector {
+					t.Errorf("Inspector asked for approval: %s", question.Effect)
+					return false
+				}
 				questions <- question
 				return tc.approve
 			})
@@ -107,12 +130,21 @@ func TestServicesPolicyOverPanelSocket(t *testing.T) {
 				if owner != target.Owner {
 					t.Errorf("toast owner = %d, want %d", owner, target.Owner)
 				}
-				toasts <- event
+				select {
+				case toasts <- event:
+				default:
+					t.Error("operation raised more than one toast")
+				}
 				return nil
 			}
-			effects.runExec = func(context.Context, panelHelperClient, serverpanel.ExecRequest) serverpanel.BridgeAnswer {
+			effects.runExec = func(_ context.Context, _ panelHelperClient, request serverpanel.ExecRequest) serverpanel.BridgeAnswer {
 				if !tc.allow {
 					t.Error("a denied command reached the helper")
+				}
+				if tc.inspector {
+					return serverpanel.BridgeAnswer{Stdout: []byte(map[string]string{
+						"systemctl": "ActiveState=active", "cat": "73.0 19.0", "journalctl": "fixture journal entry",
+					}[request.Argv[0]])}
 				}
 				return serverpanel.BridgeAnswer{Stdout: []byte("ssh.service")}
 			}
@@ -120,6 +152,34 @@ func TestServicesPolicyOverPanelSocket(t *testing.T) {
 				client: &panelTestHelper{done: make(chan struct{})}, lifetime: t.Context(), target: target, effects: effects,
 			}
 			socket, replies := openServicesSocket(t, ctx, target, bridge)
+			if tc.inspector {
+				for i, step := range []struct {
+					argv []string
+					want string
+				}{{status, "ActiveState=active"}, {uptime, "73.0 19.0"}, {journal, "fixture journal entry"}} {
+					id := i + 1
+					if err := json.NewEncoder(socket).Encode(map[string]any{
+						"op": "exec", "id": id, "args": map[string]any{"argv": step.argv},
+					}); err != nil {
+						t.Fatal(err)
+					}
+					var result struct {
+						ID     int
+						Error  serverpanel.Failure
+						Stdout []byte
+					}
+					if err := replies.Decode(&result); err != nil {
+						t.Fatal(err)
+					}
+					if result.ID != id || result.Error != "" || string(result.Stdout) != step.want {
+						t.Errorf("Inspector reply %d = %+v, want %q", id, result, step.want)
+					}
+				}
+				if len(toasts) != 0 {
+					t.Error("Inspector triggered a refusal toast")
+				}
+				return
+			}
 			args := map[string]any{}
 			if tc.line != "" {
 				args["line"] = tc.line

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path"
+	"slices"
 	"sync"
 
 	"github.com/shady2k/nocx/internal/agenttools"
@@ -192,12 +193,18 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q EffectQue
 		verdict := grant.Policy.EvaluateResources(effect, grant.Policy.DecisionFor(effect), scopes, grant.Policy.RunFence())
 		return describeEffectDecision(effect, verdict), grant
 	case "session.run":
-		var args struct{ Command string }
+		var args struct {
+			Command, StdinSHA256 string
+			Argv                 []string
+		}
 		if json.Unmarshal(q.Arguments, &args) != nil {
 			return invalidEffect()
 		}
 		grant := policy.AsGrant(policy.RunFence())
 		inv := parseInvocation(args.Command, panelCommandResources)
+		if len(args.Argv) != 0 && (len(inv.Commands) != 1 || !slices.Equal(args.Argv, inv.Commands[0])) {
+			return invalidEffect()
+		}
 		tool, declared := e.tools.Lookup(q.Tool)
 		if !declared {
 			return invalidEffect()
@@ -214,6 +221,15 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q EffectQue
 		}
 		if reason, denied := policy.FloorInvocationRefusal(inv); denied {
 			return EffectDenial{Effect: effect, Decision: content.DecisionRefuse, Reason: reason}, grant
+		}
+		if effect == content.EffectObserve && args.StdinSHA256 == emptyPanelStdinSHA256 &&
+			len(args.Argv) != 0 && stockPanelRead(q.Binding.Module, inv.Commands[0]) {
+			grant.Policy = grant.Policy.WithRule(content.InvocationRule{
+				Selector:     content.InvocationSelector{Exact: inv.Commands},
+				GrantedUnder: content.EffectObserve,
+				Decision:     content.DecisionPermit,
+				Source:       content.SourceWritten,
+			})
 		}
 		// session.run declares alternatives. The classifier selects the row
 		// and ExplainInvocation evaluates it with the grant's existing fence.

@@ -211,6 +211,18 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
+
+      # THE LOCKFILES NAME WHERE NPM FETCHES FROM, and a runner is the first
+      # party that cannot reach a private host (ALX-3842). A lockfile resolved
+      # from a workstation pointed at the owner's Nexus made this job fail in
+      # 1.4 minutes on 2026-12-12 while the eight ci-e2e legs it had already
+      # started ran on for 21-27 minutes each, ~185 runner-minutes spent proving
+      # what this step answers in a second. `npm ci` is what fails on a runner,
+      # so the refusal is the first step after the toolchain is set up — before
+      # `Executable invariants`, whose `npm ci` is the very install it guards,
+      # and before the jobs whose `needs` include this one are allowed to start.
+      - name: Lockfiles resolve from sources a runner can reach
+        run: node scripts/check-lockfile-registry.mjs
       # The connection-owner ratchet below is a TYPE-CHECKED analysis since the
       # review of nocx-oalo1.3.4 (aliases, constants and object identity are
       # what decide it, not spelling), so this job needs the Go toolchain the
@@ -294,17 +306,6 @@ jobs:
           shopt -s nullglob
           tests=(scripts/release/*.test.*)
           if [ "${#tests[@]}" -gt 0 ]; then node --test "${tests[@]}"; fi
-
-      # THE LOCKFILES NAME WHERE NPM FETCHES FROM, and a runner is the first
-      # party that cannot reach a private host (ALX-3842). A lockfile resolved
-      # from a workstation pointed at the owner's Nexus made this job fail in
-      # 1.4 minutes on 2026-12-12 while the eight ci-e2e legs it had already
-      # started ran on for 21-27 minutes each, ~185 runner-minutes spent proving
-      # what this step answers in a second. `npm ci` is what fails on a runner,
-      # so the refusal belongs here — before anything installs, and before the
-      # jobs whose `needs` include this one are allowed to start.
-      - name: Lockfiles resolve from sources a runner can reach
-        run: node scripts/check-lockfile-registry.mjs
 
   ci-mac:
     needs: changes

@@ -557,11 +557,32 @@ test('ci-e2e starts only after the cheap invariants pass', () => {
   }
 })
 
-test('ci-pipeline refuses a lockfile a runner cannot reach', () => {
+// The gate is only cheap while nothing has installed ahead of it: `npm ci` is
+// what a private registry kills, and the job's own `Executable invariants` step
+// installs before it checks anything (measured on PR #1118's merge, ALX-3878).
+// So the order here is functional, not cosmetic, and it is asserted rather than
+// left to the comment above the step.
+test('ci-pipeline refuses a lockfile before anything installs from it', () => {
   const workflow = readFileSync(join(WORKFLOWS, 'ci.yml'), 'utf8')
   const job = jobBlocks(workflow)['ci-pipeline']
   assert.match(job, /run: node scripts\/check-lockfile-registry\.mjs/)
   assert.match(job, /scripts\/check-lockfile-registry\.test\.mjs/)
+
+  const gate = job.indexOf('- name: Lockfiles resolve from sources a runner can reach')
+  assert.ok(gate !== -1, 'ci-pipeline lost the lockfile registry step')
+  for (const later of ['- uses: actions/setup-go@v7', '- name: Executable invariants']) {
+    const index = job.indexOf(later)
+    assert.ok(index !== -1, `ci-pipeline lost ${later}`)
+    assert.ok(
+      gate < index,
+      `the lockfile gate runs after ${later}, so npm ci reaches a private registry first`,
+    )
+  }
+  assert.match(
+    job.slice(gate),
+    /^ {6}- name: Executable invariants$/m,
+    'the step the gate guards is no longer named the same, so the order is unproven',
+  )
 })
 
 // ── The commit hook judges the index, because the index is what ships ────────

@@ -12,7 +12,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -27,7 +27,8 @@ import {
   report,
 } from './check-lockfile-registry.mjs'
 
-const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'check-lockfile-registry.mjs')
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const SCRIPT = join(ROOT, 'scripts/check-lockfile-registry.mjs')
 
 const lockfile = (...resolved) =>
   JSON.stringify(
@@ -215,4 +216,20 @@ test('the CLI refuses an argument it does not own', () => {
   const result = cli(checkout(), '--index')
   assert.equal(result.status, 2)
   assert.match(result.stderr, /unknown argument: --index/)
+})
+
+// ONE OWNER, and the merge on PR #1118 is why this exists (ALX-3878): the
+// branch's `invariants/check.mjs` had grown its own lockfile rule with a
+// one-host allowlist, and after `main` brought this script the two ran side by
+// side and disagreed — a public `registry.yarnpkg.com` tarball passed here and
+// was refused there, with the repair that `ALX-3867` removed. The duplicate was
+// deleted; this keeps it deleted, because two rules for one question agree
+// everywhere anyone looks and disagree where nobody does.
+test('no second copy of the rule lives in invariants/', () => {
+  const source = readFileSync(join(ROOT, 'invariants/check.mjs'), 'utf8')
+  assert.doesNotMatch(
+    source,
+    /package-lock\.json/,
+    "invariants/check.mjs reads lockfiles again: this script is the rule's only owner",
+  )
 })

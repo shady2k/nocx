@@ -30,6 +30,10 @@
       "bead": "nocx-1ebrs.73.7"
     },
     {
+      "test": "e2e:e2e/agent-ask.spec.ts › agent ask about a frozen block (nocx-x8s2.2) › a message typed while the first answer streams steers it, in the same block",
+      "bead": "nocx-djbek"
+    },
+    {
       "test": "job:ci-mac#575",
       "bead": "nocx-1ebrs.66.1.29"
     },

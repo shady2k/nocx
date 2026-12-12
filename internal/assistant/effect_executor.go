@@ -197,7 +197,7 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q EffectQue
 			return invalidEffect()
 		}
 		grant := policy.AsGrant(policy.RunFence())
-		inv := CanonicalInvocation(args.Command)
+		inv := parseInvocation(args.Command, panelCommandRead)
 		tool, declared := e.tools.Lookup(q.Tool)
 		if !declared {
 			return invalidEffect()

@@ -28,6 +28,7 @@ func TestServicesPolicyOverPanelSocket(t *testing.T) {
 		line                     string
 		stdin                    []byte
 		refuseRead, allow        bool
+		readScope                string
 		reason                   string
 	}{
 		{name: "local list", connection: discovery.LocalTargetID, argv: list, allow: true},
@@ -39,6 +40,8 @@ func TestServicesPolicyOverPanelSocket(t *testing.T) {
 		{name: "stdin", argv: list, stdin: []byte("input"), reason: "requires confirmation"},
 		{name: "shell line", line: strings.Join(list, " "), reason: "requires confirmation"},
 		{name: "explicit refusal", argv: list, refuseRead: true, reason: "policy prohibits"},
+		{name: "project scope excludes host units", argv: list, readScope: "/srv/project", reason: "requested resource"},
+		{name: "host-wide scope includes host units", argv: list, readScope: "/", allow: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, logger := logtest.New(t)
@@ -65,6 +68,11 @@ func TestServicesPolicyOverPanelSocket(t *testing.T) {
 				target.Module = tc.module
 			}
 			var policy content.EffectPolicy
+			if tc.readScope != "" {
+				policy.Observe = content.EffectRow{Decision: content.DecisionAsk, Scopes: []content.GrantScope{
+					{Kind: content.ResourcePath, ID: tc.readScope},
+				}}
+			}
 			if tc.refuseRead {
 				policy = policy.WithRule(content.InvocationRule{
 					Selector: content.InvocationSelector{Exact: [][]string{list}}, Decision: content.DecisionRefuse,

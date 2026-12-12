@@ -1343,10 +1343,28 @@ describe('SettingsContent', () => {
           max: 2000,
           unit: 'characters',
         },
+        {
+          // A minimum of one, which is where a single form per range breaks:
+          // the field says "1 минута", not "1 минут" (review of ALX-3756 §3).
+          key: 'assistant.runWallClockMinutes',
+          section: 'History',
+          label: 'Stop waiting after',
+          description: 'How long one command may run.',
+          control: 'number',
+          dataClass: 'publicConfig',
+          default: 1,
+          min: 1,
+          max: 240,
+          unit: 'minutes',
+        },
       ]
       mockReady(client, {
         declarations: decls,
-        values: { 'history.retentionDays': 30, 'assistant.instructions': '' },
+        values: {
+          'history.retentionDays': 30,
+          'assistant.instructions': '',
+          'assistant.runWallClockMinutes': 1,
+        },
       })
       await content.mount(target, host, signal)
       openSection(target, 'History')
@@ -1357,21 +1375,36 @@ describe('SettingsContent', () => {
       const units = Array.from(target.querySelectorAll('.ui-text-field__unit')).map(
         (e) => e.textContent,
       )
-      expect(units).toEqual(['дней'])
+      // The value beside the unit decides its form: 30 days is "дней", 1
+      // minute is "минута" — one string per declaration cannot say both.
+      expect(units).toEqual(['дней', 'минута'])
       const captions = Array.from(target.querySelectorAll('.ui-text-field__caption')).map(
         (e) => e.textContent,
       )
-      expect(captions).toEqual(['0 – 3650 дней', '0 / 2000 символов'])
+      // A range takes the form of the bound that ends it.
+      expect(captions).toEqual(['0 – 3650 дней', '0 / 2000 символов', '1 – 240 минут'])
       expect(target.textContent).not.toContain('days')
       expect(target.textContent).not.toContain('characters')
 
       // A refusal, in the same words the field is: the bound is the same fact
       // and it may not change language with the value it is about.
-      const daysInput = target.querySelector<HTMLInputElement>('input[type="number"]')!
+      const [daysInput, minutesInput] = Array.from(
+        target.querySelectorAll<HTMLInputElement>('input[type="number"]'),
+      )
       fireEvent.input(daysInput, { target: { value: '5000' } })
       await vi.waitFor(() => {
-        const slot = target.querySelector('.ui-text-field__caption[data-tone="error"]')
-        expect(slot?.textContent).toBe('Не больше 3650 дней')
+        const slot = target.querySelector('[data-tone="error"]')
+        expect(slot?.textContent).toBe('Максимум: 3650 дней')
+      })
+
+      // The bound of one declines with the number it is: «Не меньше 1 минут»
+      // was the defect this form exists to prevent (review of ALX-3756 §3).
+      fireEvent.input(minutesInput, { target: { value: '0' } })
+      await vi.waitFor(() => {
+        const slots = Array.from(target.querySelectorAll('[data-tone="error"]')).map(
+          (e) => e.textContent,
+        )
+        expect(slots).toContain('Минимум: 1 минута')
       })
     } finally {
       setActiveLocale('en')

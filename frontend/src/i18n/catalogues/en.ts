@@ -1299,12 +1299,26 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   // The units a declaration names (`Declaration.unit`) and the two refusal
   // sentences built around a bound. The backend declares the unit as typed
   // data — "days", "minutes", "characters" — and the words are the
-  // catalogue's, so a Russian Settings page does not end its ranges in an
-  // English noun (ALX-3739). An unknown unit renders as declared.
-  'settings.unit.days': 'days',
-  'settings.unit.minutes': 'minutes',
-  'settings.unit.characters': 'characters',
-  'settings.unit.lines': 'lines',
+  // catalogue's, so a Settings page does not end its ranges in the wrong
+  // language (ALX-3739). A unit that DECLINES is a plural object, because the
+  // number beside it decides the form: `1 minute`, not `1 minutes` (review of
+  // ALX-3756 §3). An unknown unit renders as declared.
+  'settings.unit.days': {
+    one: 'day',
+    other: 'days',
+  },
+  'settings.unit.minutes': {
+    one: 'minute',
+    other: 'minutes',
+  },
+  'settings.unit.characters': {
+    one: 'character',
+    other: 'characters',
+  },
+  'settings.unit.lines': {
+    one: 'line',
+    other: 'lines',
+  },
   'settings.unit.px': 'px',
   'settings.unit.MiB': 'MiB',
   'settings.unit.MB': 'MB',

@@ -27,41 +27,60 @@ import type { Declaration } from './generated/settings.describe'
 export type { Declaration, SettingsGroup } from './generated/settings.describe'
 
 /**
- * A catalogue lookup, handed in by the surface that renders.
+ * The catalogue lookups, handed in by the surface that renders.
  *
  * This module stays framework-neutral (no Solid import, no signal), so it
- * cannot read `t()` itself; the surface passes it, and the `t` signature fits
- * exactly. The default answers the declared English, which is what a unit or a
- * sentence falls back to when the catalogue has no entry.
+ * cannot read `t()`/`tPlural()` itself; the surface passes both, and their
+ * signatures fit these two fields exactly. The default answers the declared
+ * English, which is what a unit or a sentence falls back to when the catalogue
+ * has no entry.
+ *
+ * `count` exists because a unit is a WORD and Russian declines it by the
+ * number it follows: one declension per range ("1 – 240 минут") is wrong the
+ * moment a field holds `1` ("1 минут") or a minimum of one is refused
+ * ("Не меньше 1 минут") — review of ALX-3756 §3, and the reason the unit is
+ * resolved with the number in hand rather than once per declaration.
  */
-type Resolve = (key: string, english: string, params?: Record<string, string | number>) => string
+export interface Copy {
+  /** One finished string: the catalogue's, or the English the caller passed. */
+  text(key: string, english: string, params?: Record<string, string | number>): string
+  /** One count-dependent word: the catalogue's plural forms, or the English
+   *  the caller passed (which carries its own number where it needs one). */
+  count(key: string, count: number, english: string): string
+}
 
-const ENGLISH: Resolve = (_key, english) => english
+const ENGLISH: Copy = {
+  text: (_key, english) => english,
+  count: (_key, _count, english) => english,
+}
 
 /**
- * The unit a declaration names, in the active locale.
+ * The unit a declaration names, for a particular number, in the active
+ * locale.
  *
  * `Declaration.unit` is TYPED DATA from the backend ("days", "minutes",
  * "characters"), and the words a person reads are the catalogue's. The unit
  * used to be printed verbatim, which put an English word at the end of every
- * range on a Russian Settings page — "≥ 0 дней"'s predecessor read
- * "≥ 0 days", "1 – 240 minutes", "0 / 2000 characters" (ALX-3739).
+ * range on a Russian Settings page — "≥ 0 дней"'s predecessor read "≥ 0
+ * days", "1 – 240 minutes", "0 / 2000 characters" (ALX-3739).
  *
- * A unit with no catalogue entry renders as declared: a unit added on the
- * backend shows up exactly as it does today instead of vanishing, and the
- * catalogue is where its translation is added.
+ * `count` is the number the unit stands beside, and it is what picks the
+ * Russian form: the field's own value, or the bound the caption states. A unit
+ * with no catalogue entry renders as declared, so a unit added on the backend
+ * shows up instead of vanishing.
  */
 export function unitLabel(
   unit: string | undefined,
-  resolve: Resolve = ENGLISH,
+  count: number,
+  copy: Copy = ENGLISH,
 ): string | undefined {
   if (unit === undefined) return undefined
-  return resolve(`settings.unit.${unit}`, unit)
+  return copy.count(`settings.unit.${unit}`, count, unit)
 }
 
 /** ` 12 days`, or nothing at all when the declaration names no unit. */
-function unitSuffix(decl: Declaration, resolve: Resolve): string {
-  const label = unitLabel(decl.unit, resolve)
+function unitSuffix(decl: Declaration, count: number, copy: Copy): string {
+  const label = unitLabel(decl.unit, count, copy)
   return label === undefined ? '' : ' ' + label
 }
 
@@ -74,22 +93,23 @@ function unitSuffix(decl: Declaration, resolve: Resolve): string {
  * field reading "0" above "0 – 3650 days" tells a user nothing about what
  * zero does. Away from the sentinel the range comes back.
  *
- * `resolve` is the surface's catalogue lookup: the sentinel sentence is
- * resolved through its own minted key and the unit through
- * [unitLabel], so the caption is in the language the rest of the row is
- * (ALX-3739).
+ * `copy` is the surface's catalogue lookup: the sentinel sentence is resolved
+ * through its own minted key and the unit through [unitLabel], so the caption
+ * is in the language the rest of the row is (ALX-3739). A range states one
+ * unit for two numbers, so it takes the form of the bound that ends it — the
+ * maximum when there is one, else the minimum.
  */
 export function numberRangeCaption(
   decl: Declaration,
   value?: number,
-  resolve: Resolve = ENGLISH,
+  copy: Copy = ENGLISH,
 ): string | undefined {
   if (value === 0 && decl.zeroLabel !== undefined) {
     return decl.zeroLabelKey === undefined
       ? decl.zeroLabel
-      : resolve(decl.zeroLabelKey, decl.zeroLabel)
+      : copy.text(decl.zeroLabelKey, decl.zeroLabel)
   }
-  const suffix = unitSuffix(decl, resolve)
+  const suffix = unitSuffix(decl, decl.max ?? decl.min ?? 0, copy)
   if (decl.min !== undefined && decl.max !== undefined) {
     return `${decl.min} – ${decl.max}${suffix}`
   }
@@ -105,18 +125,36 @@ export function numberRangeCaption(
 export function numberRangeError(
   decl: Declaration,
   value: number,
-  resolve: Resolve = ENGLISH,
+  copy: Copy = ENGLISH,
 ): string | undefined {
-  const suffix = unitSuffix(decl, resolve)
   if (decl.min !== undefined && value < decl.min) {
-    const bound = `${decl.min}${suffix}`
-    return resolve('settings.range.atLeast', `Must be at least ${bound}`, { value: bound })
+    return boundSentence(decl, decl.min, 'settings.range.atLeast', 'Must be at least', copy)
   }
   if (decl.max !== undefined && value > decl.max) {
-    const bound = `${decl.max}${suffix}`
-    return resolve('settings.range.atMost', `Must be at most ${bound}`, { value: bound })
+    return boundSentence(decl, decl.max, 'settings.range.atMost', 'Must be at most', copy)
   }
   return undefined
+}
+
+/**
+ * One bound sentence — `Must be at least 3650 days`, `Минимум: 1 минута`.
+ *
+ * The unit is resolved WITH the bound, so a minimum of one declines (`1
+ * минута`, not `1 минут`): the number inside the sentence and the number beside
+ * the field are the same number and may not disagree about its form. The
+ * catalogue's Russian says `Минимум: …` rather than `Не меньше …` because the
+ * nominative the unit takes beside a number is the form a colon introduces,
+ * while `не меньше` would demand a genitive singular the field never shows.
+ */
+function boundSentence(
+  decl: Declaration,
+  bound: number,
+  key: string,
+  englishHead: string,
+  copy: Copy,
+): string {
+  const value = `${bound}${unitSuffix(decl, bound, copy)}`
+  return copy.text(key, `${englishHead} ${value}`, { value })
 }
 
 /**
@@ -142,10 +180,10 @@ function textLength(value: string): number {
 export function textLengthCaption(
   decl: Declaration,
   value: string,
-  resolve: Resolve = ENGLISH,
+  copy: Copy = ENGLISH,
 ): string | undefined {
   if (decl.max === undefined) return undefined
-  const suffix = unitSuffix(decl, resolve)
+  const suffix = unitSuffix(decl, decl.max, copy)
   return `${textLength(value)} / ${decl.max}${suffix}`
 }
 
@@ -157,11 +195,10 @@ export function textLengthCaption(
 export function textLengthError(
   decl: Declaration,
   value: string,
-  resolve: Resolve = ENGLISH,
+  copy: Copy = ENGLISH,
 ): string | undefined {
   if (decl.max === undefined || textLength(value) <= decl.max) return undefined
-  const bound = `${decl.max}${unitSuffix(decl, resolve)}`
-  return resolve('settings.range.atMost', `Must be at most ${bound}`, { value: bound })
+  return boundSentence(decl, decl.max, 'settings.range.atMost', 'Must be at most', copy)
 }
 
 /**

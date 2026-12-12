@@ -1558,20 +1558,44 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'settings.section.updates': 'Обновления',
   'settings.section.worktrees': 'Рабочие деревья',
   'settings.section.notifications': 'Уведомления',
-  // Units a declaration names. Genitive plural throughout, because every
-  // number they follow is a range or a limit ("≥ 0 дней", "1 – 240 минут",
-  // "0 / 2000 символов") and never a count of one; a unit the catalogue does
-  // not carry renders exactly as the backend declared it.
-  'settings.unit.days': 'дней',
-  'settings.unit.minutes': 'минут',
-  'settings.unit.characters': 'символов',
-  'settings.unit.lines': 'строк',
+  // Units a declaration names, declined by the number they follow: a range
+  // takes the form of the bound that ends it ("0 – 3650 дней", "1 – 240
+  // минут", "0 / 2000 символов"), and the field's own value takes its own
+  // ("1 минута"). A unit the catalogue does not carry renders exactly as the
+  // backend declared it.
+  'settings.unit.days': {
+    one: 'день',
+    few: 'дня',
+    many: 'дней',
+    other: 'дня',
+  },
+  'settings.unit.minutes': {
+    one: 'минута',
+    few: 'минуты',
+    many: 'минут',
+    other: 'минуты',
+  },
+  'settings.unit.characters': {
+    one: 'символ',
+    few: 'символа',
+    many: 'символов',
+    other: 'символа',
+  },
+  'settings.unit.lines': {
+    one: 'строка',
+    few: 'строки',
+    many: 'строк',
+    other: 'строки',
+  },
   'settings.unit.px': 'пикс.',
   'settings.unit.MiB': 'МиБ',
   'settings.unit.MB': 'МБ',
   'settings.unit.KB': 'КБ',
-  'settings.range.atLeast': 'Не меньше {value}',
-  'settings.range.atMost': 'Не больше {value}',
+  // `Минимум:` rather than `Не меньше:` — after `не меньше` the unit would
+  // need a genitive singular (`1 минуты`) that the field beside it never
+  // shows (`1 минута`); a colon introduces the value as it is written.
+  'settings.range.atLeast': 'Минимум: {value}',
+  'settings.range.atMost': 'Максимум: {value}',
   'settings.history.retentionDays.zeroLabel': 'Не отключать автоматически',
   'settings.worktrees.idleDays.zeroLabel': 'Не удалять автоматически',
   'settings.sessions.idleDays.zeroLabel': 'Никогда не завершать сеансы без присмотра',

@@ -121,6 +121,60 @@ describe('the answers and the facts are in the question’s language', () => {
     expect(container.textContent ?? '').toContain('читать и просматривать')
   })
 
+  it('widens in Russian too — the visible words and the accessible name', () => {
+    setActiveLocale('ru')
+    // The widening answer's resource fell outside a row selector, so the
+    // backend offers the fourth answer; its verb used to be a literal 'Allow'
+    // glued to the translated rest.
+    const { container } = render(() => (
+      <AgentApprovalPrompt
+        open={true}
+        ask={{
+          ...ASK,
+          arguments: '{"path":"/repo/secrets/b.txt"}',
+          resource: { kind: 'path', id: '/repo/secrets/b.txt' },
+          outOfScope: {
+            cause: 'row-scope',
+            resource: { kind: 'path', id: '/repo/secrets/b.txt' },
+            widening: { available: true, reason: '' },
+          },
+        }}
+        busy={false}
+        onDecide={vi.fn()}
+      />
+    ))
+    const widen = Array.from(container.querySelectorAll('.ui-button')).find((button) =>
+      (button.textContent ?? '').startsWith('Разрешить и расширить до'),
+    )
+    expect(widen).toBeTruthy()
+    expect(widen!.getAttribute('aria-label')).toBe(
+      'Разрешить и расширить до /repo/secrets/b.txt — читать и просматривать — теперь и для него, во всех сеансах, с этого момента',
+    )
+  })
+
+  it('answers an egress question in Russian: the visible words and the accessible names', () => {
+    setActiveLocale('ru')
+    // Egress keeps two answers, both `once`, and its aria labels were built
+    // from literal 'Allow'/'Deny' too.
+    const { container } = render(() => (
+      <AgentApprovalPrompt
+        open={true}
+        ask={{ ...ASK, reason: 'egress', findings: [] }}
+        busy={false}
+        onDecide={vi.fn()}
+      />
+    ))
+    const buttons = Array.from(container.querySelectorAll('.ui-button'))
+    const visible = buttons.map((button) => button.textContent ?? '').join('\n')
+    expect(visible).toContain('Разрешить один раз')
+    expect(visible).toContain('Отклонить один раз')
+    expect(visible).not.toContain('Allow')
+    expect(visible).not.toContain('Deny')
+    const names = buttons.map((button) => button.getAttribute('aria-label') ?? '')
+    expect(names).toContain('Разрешить один раз — только этот вызов')
+    expect(names).toContain('Отклонить один раз — только этот вызов')
+  })
+
   it('keeps the English wording exactly — a saved answer repeats it character for character', () => {
     const { container } = renderPrompt()
     const words = buttons(container)

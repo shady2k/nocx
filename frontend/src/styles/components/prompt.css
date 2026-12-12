@@ -253,12 +253,20 @@
   pointer-events: auto;
 }
 
-/* A NOTIFICATION NEVER COVERS THE QUESTION (ALX-3501 round 4). The toast host
-   re-parents itself into the topmost overlay (`overlayHostBelow`), which is
-   this one while a question is open — so without a layer inside the overlay a
-   toast is painted above the panel it is reporting about. The notification
-   area keeps its place on the scrim and its own clicks; the question sits over
-   it. */
-.ui-prompt-overlay > .ui-toast-host {
+/* A NOTIFICATION NEVER COVERS THE QUESTION (ALX-3501 round 4, corrected in
+   the review). The toast host portals itself into the topmost overlay's
+   element (`topOverlayElement`), which is this one while a question is open —
+   so without a layer inside the overlay a toast is painted above the panel it
+   is reporting about. The notification area keeps its place on the scrim and
+   its own clicks; the question sits over it.
+
+   A DESCENDANT, not a child. Solid's `<Portal mount={…}>` always inserts a
+   wrapper `<div>` between the mount target and the portalled content, so the
+   real tree is `.ui-prompt-overlay > div > .ui-toast-host` and the child
+   combinator matched nothing at all. The wrapper is `position: static` and
+   creates no stacking context, so the toast host kept `z-index: 300` from
+   toast.css and went on covering the answer buttons — the defect the rule was
+   written for, one `<div>` away from working. */
+.ui-prompt-overlay .ui-toast-host {
   z-index: 0;
 }

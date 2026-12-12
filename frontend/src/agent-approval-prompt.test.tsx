@@ -1974,6 +1974,54 @@ describe('Server Panel uses the existing approval prompt', () => {
     )
   })
 
+  it('keeps an argv that merely contains the same words in another order', () => {
+    // `command.includes(word)` is true of a reordered argv, and `cp a b`
+    // against `mc cp a b` is a different command to run.
+    const view = renderPrompt({
+      ask: {
+        ...PANEL_ASK,
+        arguments: JSON.stringify({ command: 'cp a b', argv: ['cp', 'b', 'a'] }),
+      },
+    })
+    expect(names(view.container)).toContain('argv')
+  })
+
+  it('keeps an argv whose words are only a prefix of the command', () => {
+    // `["rm","-rf","/"]` is not `rm -rf /tmp/foo`, however many of its words
+    // the command contains.
+    const view = renderPrompt({
+      ask: {
+        ...PANEL_ASK,
+        arguments: JSON.stringify({ command: 'rm -rf /tmp/foo', argv: ['rm', '-rf', '/'] }),
+      },
+    })
+    expect(names(view.container)).toContain('argv')
+  })
+
+  it('keeps an argv whose wrapper the sentence dropped', () => {
+    // The command runs `echo systemctl restart nginx`; the argv describes the
+    // inner call, and only one of them is what the shell will do.
+    const view = renderPrompt({
+      ask: {
+        ...PANEL_ASK,
+        arguments: JSON.stringify({
+          command: 'echo systemctl restart nginx',
+          argv: ['systemctl', 'restart', 'nginx'],
+        }),
+      },
+    })
+    expect(names(view.container)).toContain('argv')
+  })
+
+  it('keeps an empty argv — an array with nothing in it says nothing, not everything', () => {
+    // `[].every(...)` is true, so the first version hid it as "the same
+    // command": an absence was treated as agreement.
+    const view = renderPrompt({
+      ask: { ...PANEL_ASK, arguments: JSON.stringify({ command: 'df -h', argv: [] }) },
+    })
+    expect(names(view.container)).toContain('argv')
+  })
+
   it('keeps an argv that says something else, and a hash of real input', () => {
     const view = renderPrompt({
       ask: {

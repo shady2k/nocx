@@ -311,6 +311,22 @@ const isMachineText = (value: string): boolean => value.includes('\n')
  *  command will read. */
 const EMPTY_STDIN_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 
+/** The bytes that make a shell read a token as more than one word, or as
+ *  syntax rather than data — the same set `shellintegration.needsQuoting`
+ *  (internal/shellintegration/placeholders.go) quotes for, mirrored here
+ *  because it is the backend's own answer to "would the shell split this
+ *  differently". */
+const SHELL_SYNTAX = /['"\\$`;&|()<>*?[#~\s]/
+
+/** The words of a command, when it is nothing but words — null when it uses
+ *  any shell syntax, because then its text is not its argv and comparing the
+ *  two as bare strings is how a different command gets hidden. */
+function plainCommandWords(command: string): string[] | null {
+  const words = command.trim().split(/\s+/)
+  if (words.length === 0 || words.some((word) => SHELL_SYNTAX.test(word))) return null
+  return words
+}
+
 export interface AgentApprovalPromptProps {
   open: boolean
   /** The question as the backend sent it — the full binding plus the ask. */
@@ -657,24 +673,31 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
    */
   /**
    * An argument the window already states in a better form, or one whose
-   * value carries nothing on this screen (ALX-3501 round 4).
+   * value carries nothing on this screen (ALX-3501 round 4; argv corrected in
+   * the review).
    *
-   * `argv` beside a command block is the same command in another spelling:
-   * the array adds a second way to read one proposal, and a person comparing
-   * the two is reading our formatting instead of the command. It is dropped
-   * only when every word of it actually appears in the block — an argv that
-   * differs (a `shell -c` wrapper, a rewritten argument) is a DIFFERENT
-   * command and stays, because that difference is the thing to see.
+   * `argv` beside a command block is the same command in another spelling and
+   * adds nothing — but it is dropped ONLY when it is exactly that command's
+   * words, in order, with the same length. The first version asked whether
+   * each word appeared somewhere in the block, which is true of a reordered
+   * argv (`mc cp` against `cp mc`), of a prefix (`["rm","-rf","/"]` against
+   * `rm -rf /tmp/foo`), of an argv with its wrapper dropped (`echo systemctl
+   * restart nginx`), and — vacuously — of an empty array. Every one of those
+   * is a different command, and hiding it is the lie this row exists to
+   * prevent.
    *
    * `stdinSha256` is dropped only for the digest of empty input; a hash of
    * real bytes is the one handle a person has on what the command will read.
    */
   const redundantArgument = (key: string, value: unknown): boolean => {
     if (key === 'stdinSha256') return value === EMPTY_STDIN_SHA256
-    if (key !== 'argv' || !Array.isArray(value)) return false
+    if (key !== 'argv' || !Array.isArray(value) || value.length === 0) return false
+    if (!value.every((word) => typeof word === 'string')) return false
     const command = proposedCommand()
     if (command === null) return false
-    return value.every((word) => typeof word === 'string' && command.includes(word))
+    const words = plainCommandWords(command)
+    if (words === null || words.length !== value.length) return false
+    return value.every((word, index) => word === words[index])
   }
 
   const partitionedArguments = (): { rows: Fact[]; blocks: ArgumentBlock[] } => {
@@ -921,7 +944,7 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
                 variant="primary"
                 secondary={`— ${approvalScopeCoverage('once', ask().standing, effectLabel())}`}
                 disabled={props.busy}
-                ariaLabel={answerAriaLabel('Allow', 'once')}
+                ariaLabel={answerAriaLabel(approvalAnswerVerb(true), 'once')}
                 onClick={() => props.onDecide(true, 'once')}
               >
                 {t('approval.allowOnce', 'Allow once')}
@@ -930,7 +953,7 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
                 variant="danger"
                 secondary={`— ${approvalScopeCoverage('once', ask().standing, effectLabel())}`}
                 disabled={props.busy}
-                ariaLabel={answerAriaLabel('Deny', 'once')}
+                ariaLabel={answerAriaLabel(approvalAnswerVerb(false), 'once')}
                 onClick={() => props.onDecide(false, 'once')}
               >
                 {t('approval.denyOnce', 'Deny once')}
@@ -969,10 +992,10 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
                   variant="default"
                   secondary={`— ${approvalScopeCoverage('expand', ask().standing, effectLabel())}`}
                   disabled={props.busy}
-                  ariaLabel={answerAriaLabel('Allow', 'expand')}
+                  ariaLabel={answerAriaLabel(approvalAnswerVerb(true), 'expand')}
                   onClick={() => props.onDecide(true, 'expand')}
                 >
-                  {answerLabel('Allow', 'expand')}
+                  {answerLabel(approvalAnswerVerb(true), 'expand')}
                 </Button>
               </ActionGroup>
             </Show>

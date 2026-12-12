@@ -239,6 +239,31 @@ describe('Prompt', () => {
     })
   })
 
+  it('is matched by the descendant rule that puts it under the question', async () => {
+    render(() => (
+      <>
+        <Prompt open ariaLabel="Password" onClose={() => undefined} actions={null}>
+          Secret
+        </Prompt>
+        <ToastHost labels={toastHostLabels()} />
+      </>
+    ))
+
+    showToast({ level: 'warning', message: 'Careful.' })
+
+    await vi.waitFor(() => {
+      const overlay = document.querySelector('.ui-prompt-overlay')
+      expect(overlay).not.toBeNull()
+      // THE RULE prompt.css ACTUALLY CARRIES must reach this element. Solid's
+      // `<Portal mount>` inserts a wrapper `<div>`, so the host is a
+      // GRANDCHILD: `.ui-prompt-overlay > .ui-toast-host` matched nothing,
+      // the host kept toast.css's z-index 300, and the toast covered the
+      // answer buttons (the review's blocker).
+      expect(document.querySelector('.ui-prompt-overlay .ui-toast-host')).not.toBeNull()
+      expect(document.querySelector('.ui-prompt-overlay > .ui-toast-host')).toBeNull()
+    })
+  })
+
   // ── Layering: the reported bug, in a test ────────────────────────────
   // A Prompt is a plain div in the normal layer, while Dialog uses
   // showModal() and renders in the browser's top layer — which is above
@@ -791,9 +816,12 @@ describe('the prompt’s layer, colour and answer grid', () => {
   })
 
   it('keeps a notification out of the question’s way', () => {
-    // The toast host re-parents into the topmost overlay, which is this one
-    // while a question is open — so the ordering has to be made inside it.
-    expect(CSS).toMatch(/\.ui-prompt-overlay\s*>\s*\.ui-toast-host\s*\{[^}]*z-index:\s*0/)
+    // The toast host portals into the topmost overlay, which is this one while
+    // a question is open — so the ordering has to be made inside it. A
+    // DESCENDANT selector, because Solid's `<Portal>` inserts a wrapper <div>
+    // between the overlay and the host; the child form matched nothing and
+    // the DOM test beside this one is the half that proves it.
+    expect(CSS).toMatch(/\.ui-prompt-overlay\s+\.ui-toast-host\s*\{[^}]*z-index:\s*0/)
     expect(block('.ui-prompt')).toMatch(/z-index:\s*1/)
   })
 

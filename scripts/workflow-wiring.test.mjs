@@ -543,3 +543,31 @@ test('the helper build carries no per-commit VCS stamp', () => {
     "the helper build re-acquired Go's VCS stamp: every commit would then be a new darwin code identity",
   )
 })
+
+// ── A cheap refusal spends no runner-minutes on the expensive jobs ───────────
+//
+// Measured 2026-12-12 (ALX-3842): a pull request's lockfile named the owner's
+// private Nexus, ci-pipeline said so in 1.4 minutes, and the eight ci-e2e legs
+// had already started — 21–27 minutes each, ~185 runner-minutes spent proving
+// what the cheap job had answered. The dependency is what makes that
+// impossible, and it is one line that a future edit can quietly delete, so the
+// wiring itself is asserted here rather than trusted to a comment.
+test('ci-e2e starts only after the cheap invariants pass', () => {
+  const workflow = readFileSync(join(WORKFLOWS, 'ci.yml'), 'utf8')
+  const job = workflow.slice(workflow.indexOf('  ci-e2e:'))
+  assert.match(job.slice(0, 400), /^ {4}needs: \[changes, ci-pipeline\]$/m)
+
+  // The product suites keep running beside ci-pipeline rather than behind it:
+  // their own result is the signal, and waiting would only delay the answer.
+  for (const name of ['ci-mac', 'ci-backend', 'ci-linux', 'ci-frontend']) {
+    const blocks = jobBlocks(workflow)
+    assert.match(blocks[name], /^ {4}needs: changes$/m, `${name} gained a dependency`)
+  }
+})
+
+test('ci-pipeline refuses a lockfile a runner cannot reach', () => {
+  const workflow = readFileSync(join(WORKFLOWS, 'ci.yml'), 'utf8')
+  const job = jobBlocks(workflow)['ci-pipeline']
+  assert.match(job, /run: node scripts\/check-lockfile-registry\.mjs/)
+  assert.match(job, /scripts\/check-lockfile-registry\.test\.mjs/)
+})

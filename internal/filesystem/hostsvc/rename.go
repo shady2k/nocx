@@ -19,12 +19,12 @@ func (s *Service) renameEntry(ctx context.Context, raw json.RawMessage) (any, er
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, err
 	}
-	fromParent, fromName, err := s.openRenameParent(ctx, p.From)
+	fromParent, fromName, err := s.openEntryParent(ctx, p.From)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = fromParent.Close() }()
-	toParent, toName, err := s.openRenameParent(ctx, p.To)
+	toParent, toName, err := s.openEntryParent(ctx, p.To)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +42,7 @@ func (s *Service) renameEntry(ctx context.Context, raw json.RawMessage) (any, er
 	return err == nil, err
 }
 
-func (s *Service) openRenameParent(ctx context.Context, path string) (*os.File, string, error) {
+func (s *Service) openEntryParent(ctx context.Context, path string) (*os.File, string, error) {
 	dir, name := filepath.Split(path)
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || name == "" || name == "." || name == ".." || strings.ContainsRune(name, 0) {
 		return nil, "", &badParams{reason: "expected an absolute directory entry"}
@@ -51,7 +51,7 @@ func (s *Service) openRenameParent(ctx context.Context, path string) (*os.File, 
 	if err != nil {
 		return nil, "", err
 	}
-	f, err := os.OpenFile(parent, os.O_RDONLY|syscall.O_DIRECTORY, 0) //nolint:gosec // a directory supplied to the host-owned rename
+	f, err := os.OpenFile(parent, os.O_RDONLY|syscall.O_DIRECTORY, 0) //nolint:gosec // a parent supplied to a host-owned filesystem operation
 	if err != nil {
 		return nil, "", err
 	}

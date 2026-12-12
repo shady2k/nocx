@@ -123,6 +123,8 @@ const (
 	OpRead = "read"
 	// OpRename moves one directory entry only while its destination is free.
 	OpRename = "rename"
+	// OpMkdir creates one directory while its name is free.
+	OpMkdir = "mkdir"
 )
 
 // FSVersion identifies the bytes a whole-file read returned. It is the fence a
@@ -159,9 +161,7 @@ type FSRootResult struct {
 	InferredReason string `json:"inferredReason"`
 }
 
-// FSPathParams is the params of fs.stat and fs.canonical: one path. The two
-// ops take the same shape because they take the same question — which object
-// is this path — and one declaration keeps them from drifting apart.
+// FSPathParams names a single path for fs.stat, fs.canonical and fs.mkdir.
 type FSPathParams struct {
 	Path string `json:"path"`
 }

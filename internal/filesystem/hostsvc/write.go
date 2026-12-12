@@ -844,14 +844,12 @@ func connectionOf(ctx context.Context) *host.Host {
 	return conn
 }
 
-// RefusesCancel declares the two ends of a session uncancellable (D11): a
-// commit that is half way through the rename would either land untracked or
-// report an outcome nobody can act on, and an abort that lost its race with a
-// commit would answer a caller that no longer exists. Reads, `write-open` and
-// `write` stay cancellable — abandoning them costs a temporary, which the
-// connection's own closure removes.
+// RefusesCancel keeps a commit, abort, rename or mkdir running through its
+// reply once admitted. Cancellation cannot reliably tell the caller whether
+// the filesystem change landed. Reads and write-session preparation remain
+// cancellable, and connection closure cleans up abandoned temporaries.
 func (s *Service) RefusesCancel(op string) bool {
-	return op == proto.OpWriteCommit || op == proto.OpWriteAbort || op == proto.OpRename
+	return op == proto.OpWriteCommit || op == proto.OpWriteAbort || op == proto.OpRename || op == proto.OpMkdir
 }
 
 // session looks one session up. The service lock is held only for the map.

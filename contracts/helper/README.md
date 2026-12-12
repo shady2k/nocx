@@ -89,6 +89,13 @@ algorithms the library offers by default remain available so a changed key
 can reach verification. Both peers must agree on protocol 53 before exchanging
 this shape. The corresponding window/coordinator discovery version is 101.
 
+## Directory creation and protocol 54
+
+`fs.mkdir` takes one absolute directory-entry path. It creates a single directory
+using the host user's permissions and umask. Success is `true`. An occupied name
+returns `exists`. Helper protocol 54 and window/coordinator discovery protocol 103
+fence the peers that can use the new operation.
+
 ## What is deliberately not here
 
 - **The data plane.** AD-1 governs this wire as it governs the WebSocket: raw PTY bytes

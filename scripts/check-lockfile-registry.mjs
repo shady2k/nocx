@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The lockfiles name where npm will fetch from, and CI is the first party that
-// cannot reach a private host.
+// cannot reach this workspace's private host.
 //
 // Measured 2026-12-12 (ALX-3842): a pull request rewrote `package-lock.json`
 // from a workstation whose npm was pointed at `artifacts.inside.shady2k.ru`,
@@ -10,70 +10,49 @@
 // downloading images and running for 21–27 minutes each. ~185 runner-minutes
 // were spent proving what a two-line check answers in a second.
 //
-// The gate is deterministic and reads the two files npm installs from:
+// THE RULE IS EXACTLY ONE: no URL in either lockfile may name
+// `inside.shady2k.ru` or a subdomain of it. That is the host a GitHub runner
+// cannot reach, and the one this workspace's npm resolves against by default.
+// Every other source passes — `registry.npmjs.org`, `registry.yarnpkg.com`, a
+// GitHub tarball, any other public registry — because this gate does not own
+// what a dependency pins: `npm ci` answers that, and a list of blessed hosts
+// here would refuse a tree for being unusual rather than for being
+// unreachable. Measured 2026-12-12 (ALX-3859): a public `registry.yarnpkg.com`
+// tarball exited 1 under the first version of this file, which had a
+// `PUBLIC_HOSTS` allowlist.
 //
-//   node scripts/check-lockfile-registry.mjs
+// THE VALUES, NOT THE RAW TEXT (ALX-3859): the lockfile is parsed and every
+// string in it is read, so `https:\/\/nexus.inside.shady2k.ru\/...` and
+// `https://nexus.inside.shady2k.ru/...` are one address. A regex over the
+// source text read the first spelling as a different string and passed it.
 //
-// Every HTTP(S) `resolved` (and legacy `_resolved`) URL must point at a public
-// source a runner can reach — `registry.npmjs.org` for ordinary tarballs, and
-// the git hosts npm uses when a dependency is a repository. Anything else is
-// refused by name, because the class of defect is "this lockfile was resolved
-// against something only one machine can see", not one host: a private mirror,
-// a LAN IP, a `.internal` name and `localhost` all fail the same way on a
-// runner and all fail here.
+// THE INDEX, NOT THE WORKING TREE, under `--staged` (ALX-3859): what ships is
+// what git staged, and a lockfile fixed in the editor after `git add` without
+// restaging it still lands with the private host in it. `git show :<path>` is
+// what the commit will carry, which is why `.githooks/pre-commit` runs that
+// mode. Without it the gate reads the two files `npm ci` installs from, which
+// is what CI wants.
 //
-// A private host anywhere in the file is refused too, not only inside a
-// `resolved` value: npm keeps the registry it used in more than one place, and
-// a check that reads one of them is a check that misses the next shape.
+//   node scripts/check-lockfile-registry.mjs            # the working tree
+//   node scripts/check-lockfile-registry.mjs --staged   # the commit's index
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** The lockfiles `npm ci` installs from. */
 export const LOCKFILES = ['package-lock.json', 'frontend/package-lock.json']
 
+/** The host, with everything under it, that a GitHub runner cannot reach. */
+export const PRIVATE_HOST = 'inside.shady2k.ru'
+
 /**
- * Hosts a GitHub runner can reach for a tarball or a repository. Extend it
- * deliberately — a new entry is a new public source, which is the thing being
- * promised here — never to admit a mirror.
+ * True for the private host and its subdomains. This is the gate's whole
+ * refusal rule — a lockfile naming anything else is `npm ci`'s business.
  */
-export const PUBLIC_HOSTS = new Set([
-  'registry.npmjs.org',
-  'github.com',
-  'codeload.github.com',
-  'objects.githubusercontent.com',
-  'gitlab.com',
-  'bitbucket.org',
-])
-
-/** True for an address that only exists inside a network nobody else is on. */
 export function isPrivateHost(host) {
-  const h = host.toLowerCase()
-  if (h === 'localhost' || h === '0.0.0.0') return true
-  if (/^(?:127|10)\./.test(h)) return true
-  if (/^192\.168\./.test(h)) return true
-  if (/^172\.(?:1[6-9]|2\d|3[01])\./.test(h)) return true
-  if (/^169\.254\./.test(h)) return true
-  if (h.startsWith('[') || h.includes(':')) return true // any IPv6 literal
-  if (/\.(?:local|localdomain|internal|intranet|lan|corp|home\.arpa)$/.test(h)) return true
-  // This workspace's own private services: the Nexus that leaked, its mirror
-  // names, and anything else the owner runs under the domain.
-  if (/(?:^|\.)shady2k\.(?:ru|local)$/.test(h)) return true
-  return false
-}
-
-/** Every `"resolved": "<url>"` (and legacy `_resolved`) an HTTP(S) URL names. */
-export function resolvedUrls(text) {
-  const found = []
-  for (const match of text.matchAll(/"(?:_?resolved)":\s*"(https?:\/\/[^"]+)"/g)) {
-    found.push(match[1])
-  }
-  return found
-}
-
-/** Every HTTP(S) URL in the file, whatever field it sits in. */
-export function httpUrls(text) {
-  return [...text.matchAll(/https?:\/\/[^\s"'\\)]+/g)].map((match) => match[0])
+  const h = String(host).toLowerCase().replace(/\.$/, '')
+  return h === PRIVATE_HOST || h.endsWith(`.${PRIVATE_HOST}`)
 }
 
 /** The host of a URL, or '' when it cannot be read. */
@@ -86,47 +65,66 @@ export function hostOf(url) {
 }
 
 /**
+ * Every HTTP(S) URL a parsed lockfile holds, in any string field: `resolved`
+ * and `_resolved` are where npm installs from, and `from`, `link` and whatever
+ * npm adds next are where the same private host will turn up next.
+ */
+export function lockfileUrls(lockfile) {
+  const found = []
+  const walk = (value) => {
+    if (typeof value === 'string') {
+      for (const match of value.matchAll(/https?:\/\/[^\s"'\\]+/g)) found.push(match[0])
+    } else if (Array.isArray(value)) {
+      for (const item of value) walk(item)
+    } else if (value && typeof value === 'object') {
+      for (const item of Object.values(value)) walk(item)
+    }
+  }
+  walk(lockfile)
+  return [...new Set(found)]
+}
+
+/**
  * What is wrong with one lockfile's text, as `{ url, reason }` entries. An empty
  * array is a pass.
  */
 export function lockfileProblems(text) {
+  let lockfile
+  try {
+    lockfile = JSON.parse(text)
+  } catch {
+    return [{ url: '', reason: 'the lockfile is not valid JSON' }]
+  }
   const problems = []
-  for (const url of resolvedUrls(text)) {
+  for (const url of lockfileUrls(lockfile)) {
     const host = hostOf(url)
     if (!host) {
       problems.push({ url, reason: 'the URL cannot be parsed' })
-      continue
-    }
-    if (isPrivateHost(host)) {
+    } else if (isPrivateHost(host)) {
       problems.push({ url, reason: `a GitHub runner cannot reach ${host}` })
-      continue
-    }
-    if (!PUBLIC_HOSTS.has(host.toLowerCase())) {
-      problems.push({
-        url,
-        reason: `${host} is not a public source this repository resolves from`,
-      })
-    }
-  }
-  // `resolved` is the field npm installs from; this catches the same private
-  // host left in any other field, which is where the next leak will be.
-  for (const url of httpUrls(text)) {
-    const host = hostOf(url)
-    if (host && isPrivateHost(host)) {
-      const known = problems.some((problem) => problem.url === url)
-      if (!known) problems.push({ url, reason: `a GitHub runner cannot reach ${host}` })
     }
   }
   return problems
 }
 
-/** The same answer for the files a checkout has, as one list of lines. */
-export function checkLockfiles(root = process.cwd()) {
+/** One lockfile's text: from the index under `--staged`, else from disk. */
+function lockfileText(root, file, { staged }) {
+  if (!staged) return readFileSync(join(root, file), 'utf8')
+  return execFileSync('git', ['show', `:${file}`], {
+    cwd: root,
+    encoding: 'utf8',
+    maxBuffer: 256 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  })
+}
+
+/** The same answer for the files this checkout holds, as one list of findings. */
+export function checkLockfiles(root = process.cwd(), { staged = false } = {}) {
   const failures = []
   for (const file of LOCKFILES) {
     let text
     try {
-      text = readFileSync(join(root, file), 'utf8')
+      text = lockfileText(root, file, { staged })
     } catch {
       failures.push({ file, url: '', reason: 'the lockfile is missing' })
       continue
@@ -136,26 +134,44 @@ export function checkLockfiles(root = process.cwd()) {
   return failures
 }
 
+/** The command that re-resolves one lockfile against the public registry. */
+export function reResolveCommand(file) {
+  const dir = dirname(file)
+  const command = 'npm install --package-lock-only --registry=https://registry.npmjs.org'
+  return dir === '.' ? command : `(cd ${dir} && ${command})`
+}
+
 /** The gate's one-line-per-finding report; `null` when it passes. */
 export function report(failures) {
   if (failures.length === 0) return null
-  const lines = [
-    'A lockfile resolves against something a CI runner cannot reach:',
+  const files = [...new Set(failures.map(({ file }) => file))]
+  return [
+    'A lockfile names something a GitHub runner cannot reach:',
     ...failures.map(({ file, url, reason }) => `  ${file}: ${url || '(none)'} — ${reason}`),
     '',
-    'Re-resolve the lockfile against the public registry (npm config set',
-    'registry https://registry.npmjs.org/ && rm -rf node_modules && npm install)',
-    'and commit the result. Do not hand-edit a URL into the public shape.',
-  ]
-  return lines.join('\n')
+    'Re-resolve it against the public registry, from the directory that holds it.',
+    'Deleting node_modules is not enough on its own: the URLs already recorded in',
+    'the lockfile are what npm re-reads.',
+    ...files.map((file) => `  ${reResolveCommand(file)}`),
+    'Commit the result. Do not hand-edit a URL into the public shape.',
+  ].join('\n')
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const failures = checkLockfiles()
+  const args = process.argv.slice(2)
+  const unknown = args.filter((arg) => arg !== '--staged')
+  if (unknown.length > 0) {
+    console.error(`check-lockfile-registry: unknown argument: ${unknown[0]}`)
+    process.exit(2)
+  }
+  const staged = args.includes('--staged')
+  const failures = checkLockfiles(process.cwd(), { staged })
   const text = report(failures)
   if (text) {
     console.error(text)
     process.exit(1)
   }
-  console.log(`lockfiles resolve from public sources (${LOCKFILES.join(', ')})`)
+  console.log(
+    `${staged ? 'staged l' : 'l'}ockfiles resolve from public sources (${LOCKFILES.join(', ')})`,
+  )
 }

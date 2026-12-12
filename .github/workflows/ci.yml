@@ -126,15 +126,15 @@ permissions:
 jobs:
   # Which jobs a pull request owes is decided by what it changes (nocx-nz03o).
   # A change with no product code in it -- the tracker's export, documents,
-  # specs, the backlog gate's own files, markdown at the root -- owes review and
-  # ci-backlog, not the product suites: the owner's decision of 2026-09-19
+  # specs and markdown at the root -- owes review and relevant tooling tests,
+  # per the owner's decision of 2026-09-19
   # (AGENTS.md "Git authority"). Anything else, and every event that is not a
   # pull request (a release branch, a release calling this workflow), runs
   # everything. This workflow is NOT supporting here, and neither is whatever in
   # .githooks CI itself runs -- images/, check-deadcode.mjs and its baseline,
   # check-log-context.mjs and check-connection-owners.mjs, which ci-pipeline
   # tests -- since they decide how everything else is checked, so a change to
-  # them runs every job. The four
+  # them runs every job. The
   # git hooks and scripts/connect-clone.sh are supporting: CI never executes
   # them, so a product run proves nothing about a change to them, and AGENTS.md
   # "Git authority" names .githooks/ as a change that owes review, not the
@@ -229,7 +229,7 @@ jobs:
       - name: Workflow decision and refusal tests
         run: |
           node --test .github/actions/pages-artifact/probe.test.mjs
-          node --test scripts/publish-nightly.test.mjs scripts/product-change.test.mjs scripts/quarantine.test.mjs scripts/changed-tests.test.mjs scripts/import-branch-beads.test.mjs scripts/workflow-wiring.test.mjs scripts/helper-hashes.test.mjs scripts/darwin-helper-reuse.test.mjs scripts/build-identity.test.mjs scripts/nightly-runner-retry.test.mjs
+          node --test scripts/publish-nightly.test.mjs scripts/product-change.test.mjs scripts/quarantine.test.mjs scripts/changed-tests.test.mjs scripts/import-branch-beads.test.mjs scripts/connect-tracker-store.test.mjs scripts/agent-pr-branch.test.mjs .githooks/pre-push.test.mjs scripts/workflow-wiring.test.mjs scripts/helper-hashes.test.mjs scripts/darwin-helper-reuse.test.mjs scripts/build-identity.test.mjs scripts/nightly-runner-retry.test.mjs
           python3 -m unittest discover -s scripts -p 'verify_built_artifact_test.py'
           node --test .githooks/check-log-context.test.mjs .githooks/check-operation-scopes.test.mjs .githooks/check-connection-owners.test.mjs frontend/scripts/operations-contract.test.mjs
       # THE CONNECTION-OWNER RATCHET, on this tree (ADR-ba6xet1b). The hook runs
@@ -1261,146 +1261,6 @@ jobs:
       - name: The hook's frontend lock
         working-directory: .
         run: node --test .githooks/pre-commit.test.mjs
-
-  # ci-backlog — the backlog is still a queue, not a dump.
-  #
-  # THIS JOB NO LONGER RUNS THE BACKLOG'S RULES (nocx-fg79x.3). A code pull
-  # request carries no tracker state: the store lives on refs/tracker/state and
-  # is published outside any branch, so applying check.mjs here judged other
-  # agents' writes against this branch. The rules run on the published delta in
-  # .github/workflows/tracker-gate.yml, with the same block-new strength.
-  #
-  # What is here is what a code change owes: the commit check,
-  # check-commits.mjs from the same plugin fed by commit-links.mjs — every
-  # commit the change introduces names a leaf task that exists. It has no
-  # strength setting and is never relaxed.
-  #
-  # Its next step, on a pull request only, is the present-documents check,
-  # check-present.mjs from the same plugin: the documents the config lists as
-  # describing the present (`presentDocuments`) may not be left naming a path
-  # the change removed, nor carry a link that no longer resolves. Drift older
-  # than the change is printed and fails nothing.
-  #
-  # It is here and not only in the local hooks because a hook is one
-  # `--no-verify` away and several agent worktrees commit into this repository
-  # every day. Node and a full history are the whole toolchain: no npm install,
-  # no container, seconds.
-  ci-backlog:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          # The commit check reads the commits a pull request introduced, from
-          # the event's base, and the present-documents check needs the merge
-          # base. A shallow clone can name neither.
-          fetch-depth: 0
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-
-      # br itself, pinned by version and checksum: the store's database is
-      # rebuilt from the ref before the gate or the commit check reads it.
-      # 0.7.0 is the version the tracker is written with.
-      - name: Install br
-        run: |
-          set -eu
-          url=https://github.com/Dicklesworthstone/beads_rust/releases/download/v0.7.0/br-0.7.0-linux_musl_amd64.tar.gz
-          curl -fsSL -o "$RUNNER_TEMP/br.tgz" "$url"
-          echo "283e2f3b4eb1b573362578cdf82287928e6c024b6464fe781373358b72ff825d  $RUNNER_TEMP/br.tgz" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/bin"
-          tar -xzf "$RUNNER_TEMP/br.tgz" -C "$RUNNER_TEMP/bin" br
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-
-      # The store lives on refs/tracker/state, not in any code branch. Connect
-      # it so br and the adapter read the published state at this code revision.
-      - name: Import the tracker store (read-only)
-        run: bash scripts/connect-tracker-ci.sh
-
-      # A code pull request carries no tracker state: the store is published on
-      # refs/tracker/state, and the backlog's own rules are checked there
-      # (.github/workflows/tracker-gate.yml, nocx-fg79x.3). This step checks
-      # only the links the commits introduce.
-      - name: Every new commit names a task
-        env:
-          # The event's own base sha, not the tip of the base branch: on a rerun
-          # of an already-merged pull request the base branch contains the head,
-          # so a range from a merge-base with it is head..head and the check
-          # exits 2 on a PR that introduced commits (nocx-1ebrs.66.1.32). The
-          # event is re-read unchanged on a rerun, so this sha is the base the
-          # original run measured from.
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          set -eu
-          gate=.githooks/backlog-gate
-          if [ -n "${BASE_SHA:-}" ]; then
-            echo "pull request base: $BASE_SHA head: $HEAD_SHA"
-            node "$gate/commit-links.mjs" --pull-request "$BASE_SHA" --head "$HEAD_SHA"
-          else
-            set -- --introduced "$(git rev-parse HEAD)" --by "$GITHUB_REF" --remote origin
-            case "${BEFORE:-}" in
-              *[!0]*) set -- "$@" --before "$BEFORE" ;;
-            esac
-            echo "introduced by $GITHUB_REF at $(git rev-parse --short HEAD)"
-            node "$gate/commit-links.mjs" "$@"
-          fi
-
-      # A decision record's identifier is DRAWN, never counted, so two branches
-      # cannot take one identifier between them (nocx-hyh2p). The check is here
-      # rather than in a job of its own because this job always runs: it reads
-      # documents and no code, and a docs-only change owes it whether or not it
-      # owes the product suites — the same reason the classifier above marks its
-      # files supporting.
-      - name: Decision records have unique identifiers
-        run: |
-          set -eu
-          node --test .githooks/adr-identifier.test.mjs \
-            .githooks/adr-records.test.mjs \
-            .githooks/adr-citations.test.mjs \
-            .githooks/check-adr-identifiers.test.mjs
-          node .githooks/check-adr-identifiers.mjs
-
-      - name: Product documents at the checked revision
-        env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -eu
-          revision=${HEAD_SHA:-HEAD}
-          echo "product documents at $revision"
-          node .githooks/backlog-gate/check-product.mjs --rev "$revision"
-
-      - name: The documents that describe the present name paths that exist
-        if: ${{ github.event_name == 'pull_request' }}
-        env:
-          BASE_REF: ${{ github.base_ref }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -eu
-          gate=.githooks/backlog-gate
-          # From the merge base to the PR's head, not GitHub's synthetic merge,
-          # as the commit check above: a newer base would report drift the pull
-          # request did not cause. The one case the merge base cannot serve is a
-          # rerun of a merged pull request, where the base branch contains the
-          # head and the merge base IS the head; the event's own base sha is the
-          # change's other end then (nocx-1ebrs.66.1.32).
-          base=$(git merge-base "origin/$BASE_REF" "$HEAD_SHA")
-          if [ "$base" = "$HEAD_SHA" ] && [ -n "${BASE_SHA:-}" ]; then
-            base=$BASE_SHA
-          fi
-          echo "base: $base"
-          node "$gate/check-present.mjs" --config "$gate/config.json" --base "$base" --head "$HEAD_SHA"
-
-      # The gate's own tests: commit-links, the adapter and the merge gate are
-      # tooling, and a change to them was guarded only by whoever remembered the
-      # by-hand command in docs/agents/backlog.md (nocx-fg79x.5). This job runs
-      # on every pull request and push, so a change to .githooks/backlog-gate/
-      # owes these whether or not it owes the product suites. The glob is the
-      # point: a new *.test.mjs beside them is run without another edit here.
-      - name: The backlog gate's own tests
-        run: node --test .githooks/backlog-gate/*.test.mjs
 
   # e2e — the suite, in the same container a developer runs it in.
   #

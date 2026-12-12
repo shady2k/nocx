@@ -58,11 +58,11 @@ test('only an open bead quarantines; a closed one protects nothing; an unknown o
     /entry/,
   )
   assert.deepEqual(
-    readQuarantineState(doc([{ test: 'job:ci-backlog#557', bead: 'nocx-a' }]), issues).open,
-    { 'job:ci-backlog#557': 'nocx-a' },
+    readQuarantineState(doc([{ test: 'job:ci-pipeline#557', bead: 'nocx-a' }]), issues).open,
+    { 'job:ci-pipeline#557': 'nocx-a' },
   )
   assert.throws(
-    () => readQuarantineState(doc([{ test: 'job:ci-backlog', bead: 'nocx-a' }]), issues),
+    () => readQuarantineState(doc([{ test: 'job:ci-pipeline', bead: 'nocx-a' }]), issues),
     /entry/,
   )
   assert.throws(() => readQuarantineState('{"schema":2,"tests":[]}', issues), /quarantine/)

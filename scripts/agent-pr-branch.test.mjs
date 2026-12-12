@@ -1,4 +1,4 @@
-// node --test .githooks/backlog-gate/agent-pr-branch.test.mjs
+// node --test scripts/agent-pr-branch.test.mjs
 //
 // The publisher of an agent run's work as a clean branch (ALX-3370): what it
 // drops, what it refuses, and what it must never do to the run's own worktree.
@@ -9,13 +9,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { isPlatformBaseline } from '../../scripts/agent-baseline.mjs'
+import { isPlatformBaseline } from './agent-baseline.mjs'
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
-const SCRIPT = join(ROOT, 'scripts', 'agent-pr-branch.mjs')
+const SCRIPT = fileURLToPath(new URL('./agent-pr-branch.mjs', import.meta.url))
 const BASELINE = 'chore(agent): baseline — the task worktree started here'
 
 function git(cwd, args) {

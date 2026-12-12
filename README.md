@@ -299,8 +299,6 @@ only — nothing below is executed, only read (`nocx-hzsiv`):
 - `eslint` — frontend lint, plus the fixture and dead-export ratchets
 - `contracts:check` — the generated wire types match the schemas
 - `tsc --noEmit` — the frontend and the e2e suite
-- backlog rules and commit task links — through the project integration
-- product-document form and references — staged content only
 
 **No test runs on commit**, and no container is started: the hook needs no
 docker daemon. Tests live at three addresses instead — `make test` on demand,
@@ -309,19 +307,12 @@ every pull request. The trade is deliberate: a commit can be made whose tests
 do not pass, in exchange for a gate that takes seconds and cannot be starved
 into misreporting which check failed (`nocx-y6d9j`).
 
-The pre-push hook checks the commits that the target remote does not already hold.
-Every introduced commit must name an existing leaf task; its published backlog
-must add no new problems. A new tag or branch on commits already held by that
-remote passes visibly without rechecking history. Empty hook input or unreadable
-gate inputs refuse the push and name `make connect`; no product suite runs here.
-
 The tracker travels on `refs/tracker/state`, outside every code branch. The sync
 watcher publishes a write within seconds; pushing that ref starts no code CI.
 
-There are no post-merge or post-rewrite hooks. `git pull` brings a colleague's
-export in as a file change; the database can also hold newer local work.
-Reconcile them through [Backlog integration](docs/agents/backlog.md) before
-tracker writes or publication. Never use `br sync --merge` merely because the
+The tracker watcher synchronizes the store independently of code pulls. Reconcile
+newer local tracker work through [Backlog integration](docs/agents/backlog.md)
+before tracker writes or publication. Never use `br sync --merge` merely because the
 database is ahead: it can remove tasks that have not reached the export.
 
 **The tracker was `bd` (Go beads, embedded Dolt) until 2026-09-05.** It moved to
@@ -334,8 +325,7 @@ every worktree on the machine queued behind it (`nocx-v48vl`). The store went fr
 did it — `scripts/bd-to-br-transform.py` and `scripts/bd-to-br-verify.py` — are
 kept so a second machine can repeat and re-check it.
 
-If `br` or a required gate input is missing in a configured tree, the push is refused;
-`make connect` reports what must be supplied.
+`make connect` reports missing tracker and hook prerequisites.
 
 Claiming a task is the one moment where a stale backlog actually costs something;
 `AGENTS.md` has the claim protocol.
@@ -420,8 +410,7 @@ linted, type-checked and contract-current — nothing about whether it works.
 
 CI (`ci.yml`) runs on every pull request to `main`, on release branches
 (`release/**`) and manual dispatch. `ci-mac` runs on macos-latest; `ci-backend`,
-`ci-linux`, `ci-frontend`, `ci-e2e` and the `changes`, `ci-pipeline` and
-`ci-backlog` jobs run on ubuntu-latest. A release does not start it: the
+`ci-linux`, `ci-frontend`, `ci-e2e`, `changes` and `ci-pipeline` run on ubuntu-latest. A release does not start it: the
 `Release` workflow is dispatched by hand and promotes a nightly whose own proof
 runs are already green, so no version tag calls `ci.yml`. The pull-request run is
 what enforces **no merge without green** on `main`. `make ci` runs host-side checks.
@@ -444,9 +433,9 @@ The executable backlog lives in beads, outside the code branches on
 ```bash
 br ready                     # the queue (--epic/--parent/-t/-l to narrow)
 br show <id>                 # view an issue
-node .githooks/backlog-gate/tracker-sync.mjs publish \
+node scripts/tracker/tracker-sync.mjs publish \
   --repo "$(git rev-parse --show-toplevel)" \
-  --recipe .githooks/backlog-gate/trackers/br.mjs
+  --recipe scripts/tracker/trackers/br.mjs
 ```
 
 Choosing and claiming work is `take-task`, filing is `to-backlog`, and closing is

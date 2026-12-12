@@ -18,10 +18,6 @@
       "bead": "nocx-1ebrs.66.1.33"
     },
     {
-      "test": "job:ci-backlog#557",
-      "bead": "nocx-1ebrs.66.1.32"
-    },
-    {
       "test": "e2e:e2e/running-block-body-seam.spec.ts › the body of a running block that has outgrown its screen › keeps one row pitch across the rows the record holds and the rows still live",
       "bead": "nocx-atpw5.1.3"
     },

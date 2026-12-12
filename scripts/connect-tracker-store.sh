@@ -22,13 +22,13 @@ set -euo pipefail
 
 repo=$(git rev-parse --show-toplevel)
 cd "$repo"
-gate=.githooks/backlog-gate
-mechanism="$gate/tracker-sync.mjs"
-recipe="$gate/trackers/br.mjs"
-policy="$gate/tracker-policy.yaml"
+tracker=scripts/tracker
+mechanism="$tracker/tracker-sync.mjs"
+recipe="$tracker/trackers/br.mjs"
+policy="$tracker/tracker-policy.yaml"
 ref=refs/tracker/state
 remote=origin
-for path in "$mechanism" "$recipe" "$policy" "$gate/argv.mjs" "$gate/regular-file.mjs" "$gate/tracker-sync.version"; do
+for path in "$mechanism" "$recipe" "$policy" "$tracker/argv.mjs" "$tracker/regular-file.mjs" "$tracker/tracker-sync.version"; do
     [ -r "$path" ] || { printf 'tracker connect: %s is missing; run setup-shady2k-skills\n' "$path" >&2; exit 2; }
 done
 command -v node >/dev/null 2>&1 || { printf 'tracker connect: node is missing\n' >&2; exit 2; }
@@ -109,7 +109,7 @@ git config --worktree core.hooksPath "$hooks"
 machine_mech_dir="$state_base/$machine_key/mechanism"
 mkdir -p "$machine_mech_dir/trackers"
 for f in tracker-sync.mjs argv.mjs regular-file.mjs tracker-sync.version; do
-    install -m 0644 "$gate/$f" "$machine_mech_dir/$f"
+    install -m 0644 "$tracker/$f" "$machine_mech_dir/$f"
 done
 install -m 0644 "$recipe" "$machine_mech_dir/trackers/br.mjs"
 rm -f "$machine_mech_dir/br-tracker.mjs"
@@ -143,21 +143,23 @@ install -m 0644 "$policy" "$store/.beads/policy.yaml"
 
 # ---- 3. hooks and a readable tracker, before anything is published ---------
 # tracker-sync owns the post-* hooks; the project still owns these local gates.
-for hook in pre-commit commit-msg pre-merge-commit pre-push; do
+for hook in pre-commit pre-merge-commit pre-push; do
     if [ -e "$hooks/$hook" ] && [ ! -L "$hooks/$hook" ]; then
         printf 'tracker connect: refusing to replace existing hook %s\n' "$hooks/$hook" >&2
         exit 1
     fi
     ln -sfn "$repo/.githooks/$hook" "$hooks/$hook"
 done
+if [ -L "$hooks/commit-msg" ] &&
+    [ "$(readlink "$hooks/commit-msg")" = "$repo/.githooks/commit-msg" ]; then
+    rm "$hooks/commit-msg"
+fi
 
 # The mechanism installs its own post-commit/post-merge/post-checkout hooks in
-# the same folder, and it does so after the push it could not make. Without
-# them this clone records no revision, and the commit check refuses a push for
-# the missing recording (commit-links.mjs reads the recording at the tip). The
-# hooks are the mechanism's to write; the line is what a person needs to know.
+# the same folder, and it does so after the push it could not make.
+# Without them this clone does not record tracker state at code revisions.
 if [ ! -e "$hooks/post-commit" ]; then
-    printf 'tracker connect: the mechanism could not install its record hooks (they follow the same push), so this clone records no revision and a push from it is refused for a missing recording until a connect that can push runs\n' >&2
+    printf 'tracker connect: the mechanism could not install its record hooks (they follow the same push), so this clone records no revision until a connect that can publish tracker state runs\n' >&2
 fi
 
 br where --json >/dev/null ||

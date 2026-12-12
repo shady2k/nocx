@@ -5,11 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 
-// A push that introduces no commit reads no tracker state (nocx-fg79x.3): the
-// backlog's rules run when the store is published, and pre-push keeps only the
-// commit-link check, which reads the commits the push introduces. The fake `br`
-// leaves a marker if anything on this path calls it.
-test('a push that introduces no commit does not read the tracker', () => {
+// Pushing code must not consult the tracker, even for an introduced commit.
+test('a push that introduces a commit does not read the tracker', () => {
   const bin = mkdtempSync(join(tmpdir(), 'nocx-pre-push-'))
   const marker = join(bin, 'br-ran')
   try {
@@ -18,7 +15,7 @@ test('a push that introduces no commit does not read the tracker', () => {
     const chmod = spawnSync('chmod', ['+x', br])
     assert.equal(chmod.status, 0)
     const zero = '0'.repeat(40)
-    const input = `(delete) ${zero} refs/heads/gone ${zero}\n`
+    const input = `HEAD ${'1'.repeat(40)} refs/heads/work ${zero}\n`
     const result = spawnSync(
       'sh',
       ['.githooks/pre-push', 'origin', 'https://example.invalid/repo.git'],

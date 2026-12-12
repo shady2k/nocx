@@ -15,8 +15,18 @@
      `--tab-height` is the strip's own row height (tokens.css), the same token
      `.tabbar` reads. The bead named `--tabbar-height`, which this tree has
      never declared; inventing a second name for one number is what the token
-     layer exists to prevent. */
-  top: calc(var(--tab-height) + var(--space-3));
+     layer exists to prevent.
+
+     AND UNDER BAND 1 (ALX-3501 round 3). A pane's context band is the second
+     row a tab can carry — the server panel's `[To terminal]` action and the
+     Monitor's `1m 5m 15m` switch live there — and it is as much `nocx`'s
+     chrome as the strip is. Stopping at the strip put the first toast of a
+     run directly over those controls, which is the same defect as the
+     bottom-right corner, one row lower: the two things a person presses to
+     answer the message were the two it covered. The band is reserved for
+     EVERY pane, because the row is the pane context's (`base.css`) and not a
+     state that comes and goes with a surface. */
+  top: calc(var(--tab-height) + var(--terminal-context-height) + var(--space-3));
   bottom: auto;
   /* Past the activity bar, not merely inside the viewport: the rail is at the
      window's trailing edge and its bottom zone holds global actions — the API

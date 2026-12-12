@@ -1044,11 +1044,12 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connections.delete.deleting': 'Удаление…',
   'connections.delete.cannotDelete': 'Нельзя удалить',
   'connections.delete.deleteGroupButton': 'Удалить группу',
-  'connections.delete.cannotDeleteHere':
-    'Эту группу нельзя удалить в текущем виде, и ничего не изменено. Сначала перенесите её подключения или подгруппы, затем повторите.',
+  'connections.delete.refused': 'Не удалось удалить группу. Обновите список и попробуйте снова.',
   'connections.delete.promoteHead': 'Удалить группу',
   'connections.delete.promoteTail':
     'Её подключения и подгруппы перейдут на верхний уровень; вместе с группой ничего не удаляется.',
+  'connections.delete.impactNone':
+    'Ни одна подгруппа не переместится, и настройки подключений не изменятся.',
   'connections.delete.noSubgroups': 'В этой группе нет подгрупп.',
   'connections.delete.subgroupsPromoted': {
     one: '{count} подгруппа перейдёт на верхний уровень.',

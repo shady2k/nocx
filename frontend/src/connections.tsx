@@ -447,22 +447,42 @@ function tabbySkippedReason(
 }
 
 /**
- * What deleting a group does to its SUBGROUPS, in the product's words and from
- * the typed count the backend sends.
+ * What deleting this group does to everything else, in the product's words and
+ * from the typed fields the backend sends.
  *
- * The backend's `reason` is prose about HOW it chose the action, not what the
- * person is agreeing to, and rendering it raw put English from another
- * vocabulary on a Russian dialog: a group holding five connections showed
- * "group has no children" — about the wrong fact, in the wrong language
- * (ALX-3739). `affectedGroupIds` is the count; the sentence is ours.
+ * The backend also sends `reason`, and it is prose about HOW the evaluator
+ * chose the action — "group has no children" — not what the person is agreeing
+ * to. Rendered raw it read as an English statement about the wrong fact on a
+ * dialog whose every other word was Russian (ALX-3739).
+ *
+ * The sentences below are the real behaviour, which the earlier version of
+ * this function got wrong: a group with no subgroups is not refused, it is
+ * deleted with its children promoted (`internal/transport/ws_groups.go`,
+ * `internal/profile/store.go`). `refuse` is a different case entirely, and it
+ * has no count to speak of — see the dialog.
+ *
+ * Three states, all from the typed counts:
+ *
+ * - nothing moves and no connection's settings change. The sentence says what
+ *   CHANGES rather than calling the group empty, because a group holding
+ *   connections but no inheritable defaults lands here too;
+ * - no subgroup, but connections are affected: the group is a leaf, and they
+ *   are listed under "Affected Connections";
+ * - subgroups move to the top level, in the Russian plural form.
  */
-function subgroupImpact(subgroupCount: number): string {
-  if (subgroupCount === 0) {
+function deleteImpactSentence(subgroups: number, affectedConnections: number): string {
+  if (subgroups === 0 && affectedConnections === 0) {
+    return t(
+      'connections.delete.impactNone',
+      'No subgroup moves, and no connection\u2019s settings change.',
+    )
+  }
+  if (subgroups === 0) {
     return t('connections.delete.noSubgroups', 'This group has no subgroups.')
   }
   return tPlural(
     'connections.delete.subgroupsPromoted',
-    subgroupCount,
+    subgroups,
     '{count} subgroups move to the top level.',
   )
 }
@@ -4225,10 +4245,16 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                   <div class="cm-impact-danger-badge" role="alert">
                     {t('connections.delete.cannotDelete', 'Cannot Delete')}
                   </div>
+                  {/* A refusal is the group having gone between opening this
+                      dialog and the preview (`ws_groups.go` refuses a delete
+                      impact only for an unknown group or a tree the removal
+                      would break). Nothing the person can move is in the way,
+                      so the sentence sends them to refresh, never to shuffle
+                      connections inside a group that may not exist. */}
                   <p>
                     {t(
-                      'connections.delete.cannotDeleteHere',
-                      'This group cannot be deleted as it stands, and nothing has been changed. Move its connections or subgroups out of it first, then try again.',
+                      'connections.delete.refused',
+                      'Could not delete this group. Refresh the list and try again.',
                     )}
                   </p>
                 </Show>
@@ -4247,13 +4273,12 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                       'Its connections and subgroups move to the top level; nothing is deleted with it.',
                     )}
                   </p>
-                  {/* The impact in the product's words, from the typed counts
-                      the backend sent. The backend's own `reason` is prose
-                      about WHY it chose this action, and it rendered raw: on
-                      a group holding five connections it read "group has no
-                      children", which is English, ungrammatical and about
-                      the wrong fact (ALX-3739). */}
-                  <p class="cm-delete-reason">{subgroupImpact(di.affectedGroupIds?.length ?? 0)}</p>
+                  <p class="cm-delete-reason">
+                    {deleteImpactSentence(
+                      di.affectedGroupIds?.length ?? 0,
+                      deleteImpact()?.affectedProfiles?.length ?? 0,
+                    )}
+                  </p>
                   <Show
                     when={
                       deleteImpact()?.affectedProfiles &&

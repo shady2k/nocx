@@ -1349,7 +1349,36 @@ const IMPACT_DELETE_PROMOTE: GroupImpactResponse = {
   dangerous: false,
   deleteImpact: {
     action: 'promote_to_root',
-    reason: 'The group contains child profiles that will be reparented.',
+    // The backend's own prose, which the dialog must never print.
+    reason: '2 child groups will be promoted to root',
+    affectedGroupIds: ['group:staging', 'group:beta'],
+  },
+  affectedProfiles: IMPACT_COSMETIC.affectedProfiles,
+}
+
+/**
+ * Deleting a group that HAS no subgroups is not a refusal: the backend answers
+ * `promote_to_root` and `DeleteGroupAtomic` removes it (review of ALX-3756 §2).
+ * The `reason` here is the real string for that case, and it is about a fact
+ * the person is not agreeing to.
+ */
+const IMPACT_DELETE_LEAF: GroupImpactResponse = {
+  dangerous: false,
+  deleteImpact: {
+    action: 'promote_to_root',
+    reason: 'group has no children',
+    affectedGroupIds: [],
+  },
+}
+
+/** `refuse` is the group having gone between opening the dialog and the
+ *  preview — `ws_groups.go` answers it only for an unknown group or a tree the
+ *  removal would break. */
+const IMPACT_DELETE_REFUSED: GroupImpactResponse = {
+  dangerous: false,
+  deleteImpact: {
+    action: 'refuse',
+    reason: 'group "group:prod" not found',
     affectedGroupIds: [],
   },
 }
@@ -2519,17 +2548,21 @@ describe('group editor', () => {
     expect(names).toContain('Cancel')
   })
 
-  it('delete states what happens to children before confirming', async () => {
+  /**
+   * Open the Delete Group dialog with the impact the backend would answer, and
+   * hand back the box the person reads.
+   *
+   * The impact is stubbed BEFORE the click because the dialog asks for it as
+   * soon as it opens.
+   */
+  async function openDeleteDialog(impact: GroupImpactResponse) {
     const { container, client } = mount({
       profiles: MOCK_PROFILES,
       groups: MOCK_GROUPS,
     })
     await waitForProfiles(container, 3)
+    const impactSpy = vi.spyOn(client, 'groupImpact').mockResolvedValue(impact)
 
-    // Spy BEFORE clicking delete — computeDeleteImpact calls groupImpact immediately
-    const impactSpy = vi.spyOn(client, 'groupImpact').mockResolvedValue(IMPACT_DELETE_PROMOTE)
-
-    // Find and click the Delete button in the Production group header
     const headers = container.querySelectorAll('.cm-group-header')
     const prodHeader = Array.from(headers).find((h) => groupHeadingText(h) === 'Production')
     expect(prodHeader).toBeTruthy()
@@ -2537,28 +2570,66 @@ describe('group editor', () => {
     expect(deleteBtn).toBeTruthy()
     ;(deleteBtn! as HTMLElement).click()
 
-    // Wait for delete dialog. Matched loosely: the title now names the group
-    // it is about to destroy, which is the point of the confirmation.
     await vi.waitFor(() => {
       expect(findDialogByTitleContaining(container, 'Delete Group')).toBeTruthy()
     })
-
-    const deleteDialog = findDialogByTitleContaining(container, 'Delete Group')!
-    expect(deleteDialog.textContent).toContain('Production')
-
-    // The question the person answers, with the name inside it and no space
-    // before the mark — and the impact in the product's words, never in the
-    // backend's `reason` (ALX-3739).
+    const dialog = findDialogByTitleContaining(container, 'Delete Group')!
     await vi.waitFor(() => {
-      const deleteText = deleteDialog.querySelector('.cm-delete-impact')
-      expect(deleteText).toBeTruthy()
-      expect(deleteText!.textContent).toContain('Delete the group Production?')
-      expect(deleteText!.textContent).toContain('This group has no subgroups.')
-      expect(deleteText!.textContent).not.toContain('reparented')
-      expect(deleteText!.textContent).not.toContain('child profiles')
+      expect(dialog.querySelector('.cm-delete-impact')).toBeTruthy()
     })
+    return { dialog, impactSpy }
+  }
 
+  /** The destructive button, which is the one that deletes — or refuses. */
+  function deleteButton(dialog: HTMLElement): HTMLButtonElement {
+    const button = Array.from(dialog.querySelectorAll('button')).find((b) =>
+      ['Delete Group', 'Cannot Delete'].includes(b.textContent?.trim() ?? ''),
+    )
+    expect(button, 'the Delete Group button').toBeTruthy()
+    return button!
+  }
+
+  it('delete states what happens to children before confirming', async () => {
+    const { dialog, impactSpy } = await openDeleteDialog(IMPACT_DELETE_PROMOTE)
+
+    expect(dialog.textContent).toContain('Production')
+    // The question the person answers, with the name inside it and no space
+    // before the mark, then the impact from the typed counts — never the
+    // backend's `reason` (ALX-3739, ALX-3756 §2).
+    const impact = dialog.querySelector('.cm-delete-impact')!
+    expect(impact.textContent).toContain('Delete the group Production?')
+    expect(impact.textContent).toContain('2 subgroups move to the top level.')
+    expect(impact.textContent).toContain('Affected Connections')
+    expect(impact.textContent).not.toContain('will be promoted to root')
+    expect(deleteButton(dialog).disabled).toBe(false)
     expect(impactSpy).toHaveBeenCalled()
+  })
+
+  it('a group with no subgroups is deleted, not refused, and says only what changes', async () => {
+    const { dialog } = await openDeleteDialog(IMPACT_DELETE_LEAF)
+
+    const impact = dialog.querySelector('.cm-delete-impact')!
+    // The real behaviour: nothing is nested, and nothing else changes. The
+    // backend's "group has no children" is neither what happens nor English
+    // the person should meet here.
+    expect(impact.textContent).toContain('No subgroup moves, and no connection’s settings change.')
+    expect(impact.textContent).not.toContain('group has no children')
+    expect(dialog.textContent).not.toContain('Cannot Delete')
+    expect(deleteButton(dialog).disabled).toBe(false)
+  })
+
+  it('a refusal sends the person to refresh, never to move things out of a group that may be gone', async () => {
+    const { dialog } = await openDeleteDialog(IMPACT_DELETE_REFUSED)
+
+    const impact = dialog.querySelector('.cm-delete-impact')!
+    expect(impact.textContent).toContain(
+      'Could not delete this group. Refresh the list and try again.',
+    )
+    // The backend's reason names an internal id in English, and the group it
+    // names need not exist any more.
+    expect(impact.textContent).not.toContain('not found')
+    expect(impact.textContent).not.toContain('Move its connections')
+    expect(deleteButton(dialog).disabled).toBe(true)
   })
 })
 

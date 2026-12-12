@@ -776,11 +776,11 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connections.delete.deleting': 'Deleting…',
   'connections.delete.cannotDelete': 'Cannot Delete',
   'connections.delete.deleteGroupButton': 'Delete Group',
-  'connections.delete.cannotDeleteHere':
-    'This group cannot be deleted as it stands, and nothing has been changed. Move its connections or subgroups out of it first, then try again.',
+  'connections.delete.refused': 'Could not delete this group. Refresh the list and try again.',
   'connections.delete.promoteHead': 'Delete the group',
   'connections.delete.promoteTail':
     'Its connections and subgroups move to the top level; nothing is deleted with it.',
+  'connections.delete.impactNone': 'No subgroup moves, and no connection\u2019s settings change.',
   'connections.delete.noSubgroups': 'This group has no subgroups.',
   'connections.delete.subgroupsPromoted': {
     one: '{count} subgroup moves to the top level.',

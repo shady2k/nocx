@@ -487,6 +487,16 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
     note: 'The tab has already been dismissed when its frame is retired. Retry asks to retire that same frame.',
   },
   {
+    methods: ['serverpanel.download'],
+    origin: 'person',
+    report: {
+      kind: 'own-state',
+      where: 'the embedded Files alert names the file that could not be downloaded',
+      retry: 'press Download again for the selected file',
+    },
+    note: 'Download starts reserve and save. A refusal in either returns a failed outcome to the Files frame, which shows the alert. A refused reservation drop is silent cleanup.',
+  },
+  {
     methods: ['serverpanel.install'],
     origin: 'person',
     report: {

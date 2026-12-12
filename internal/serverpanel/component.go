@@ -118,7 +118,13 @@ type ComponentSource interface {
 // that starts without system WebKitGTK. Nothing on the wire changed, so the
 // protocol cannot say this either; the floor is what makes an installed panel.3
 // be replaced rather than kept (`nocx-e6kmg.5`).
-const MinimumComponent = "1.16.1-panel.5"
+//
+// RAISED FOR THE CLEAN LINE: `1.16.1-panel.5` was built from the fork tree the
+// owner retired on 12.12 (ALX-3831 §2.4), so it carries a base nobody maintains.
+// `1.16.2-panel.6` is the panel on Davish v1.16.2 with the same host transport
+// and the same wire, and the floor is what makes an installed panel.5 be
+// replaced by it (`nocx-e6kmg.10`).
+const MinimumComponent = "1.16.2-panel.6"
 
 // Locator is the production resolver. Its zero value is not usable: LookPath
 // and Cache may be nil, but Env "" with both nil answers "not installed".

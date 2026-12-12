@@ -1,20 +1,21 @@
 # AGENTS.md — Working rules for AI agents on `nocx`
 
-`nocx` is a local-first, Warp-style terminal (Go backend + TypeScript frontend + Wails v3 desktop). This is
-the contract for any AI agent here: each rule in binding form, its failure in the detail document named.
+This is the contract for any AI agent on `nocx`, a local-first, Warp-style terminal (Go backend +
+TypeScript frontend + Wails v3 desktop): each rule in binding form, its failure in a detail document.
 
 ## Read first
 
-- [`docs/vision.md`](docs/vision.md), [`docs/architecture.md`](docs/architecture.md) — **`AD-1`…`AD-10` are
-  binding**; the module map follows them.
+- [`docs/vision.md`](docs/vision.md), [`docs/architecture.md`](docs/architecture.md) — **`AD-1`…`AD-10` bind**;
+  the module map follows them.
 - [`frontend/src/ui/README.md`](frontend/src/ui/README.md) — before any UI element.
 - [README setup](README.md#agent-tooling) — the toolchain; **`make init` installs none of it**, and a fresh
-  clone also needs `make connect` for this machine's tracker copy.
+  clone needs `make connect` for this machine's tracker. Read `AGENTS.local.md` at the checkout root
+  **if it exists** — this machine's own setup, never committed.
 
 **Detail:** [tracker](docs/agents/tracker.md) · [work selection](docs/agents/work-selection.md) ·
 [testing](docs/agents/testing.md) · [fixing bugs](docs/agents/fixing-bugs.md) ·
 [broken is ours](docs/agents/a-broken-thing-is-ours.md) · [git](docs/agents/git-authority.md) ·
-[engineering](docs/agents/engineering.md).
+[dev environment](docs/agents/dev-environment.md) · [engineering](docs/agents/engineering.md).
 
 ## Work goes through the skills
 
@@ -23,21 +24,19 @@ All retained work and commits belong to tracked tasks: file through `to-backlog`
 
 **Filing is the skill, not the tracker command** — `to-backlog` picks the lane, labels and finding budget.
 Skills are the shady2k-skills plugin, installed once from the main checkout (`plugin marketplace add
-shady2k/skills`, then its own install command); `setup-shady2k-skills` when one says the install is stale.
+shady2k/skills`); `setup-shady2k-skills` when one says the install is stale.
 
 ## Language
 
-**Every document in this repository is written in English** — code, comments, `docs/`, specs, commit
-messages, bead titles and bodies. **Speak to the developer in the language they used.**
+**Every document here is English** — code, comments, `docs/`, specs, commit messages, bead
+titles and bodies. **Speak to the developer in their language.**
 
 ## Repository layout
 
-`docs/` — `vision.md`, `architecture.md`, `decisions/` (ADRs), `agents/` (this file's detail). `contracts/` —
-one JSON Schema per JSON-RPC result shape. `CLAUDE.md` points here; code directories follow the module map in
-`docs/architecture.md`. **Stack:** Go backend (`pty`, `ssh`, `session`, `transport`, `settings`; one core,
-multiple build targets), TypeScript frontend (CodeMirror 6; the live grid painted from screen frames by the
-client's cell model and painter), Wails v3 shell, one WebSocket — binary data plane + JSON-RPC 2.0 control
-plane (AD-1).
+`docs/` — `vision.md`, `architecture.md`, `decisions/` (ADRs), `agents/` (detail). `contracts/` — one JSON
+Schema per JSON-RPC result shape. `CLAUDE.md` points here; code directories follow its module map. **Stack:**
+Go backend + TypeScript frontend (CodeMirror 6), Wails v3 shell, one WebSocket — binary data plane + JSON-RPC
+2.0 control plane (AD-1).
 
 ## The tracker: `br`
 
@@ -48,16 +47,16 @@ machine at `$XDG_STATE_HOME/nocx/tracker`, reached through `.beads` in every che
   delta:
 
   ```bash
-  node .githooks/backlog-gate/tracker-sync.mjs publish \
-    --repo "$(git rev-parse --show-toplevel)" \
+  node .githooks/backlog-gate/tracker-sync.mjs publish --repo "$(git rev-parse --show-toplevel)" \
     --recipe .githooks/backlog-gate/trackers/br.mjs
   ```
 
-- **Never `br sync --merge` when the database is ahead** — it tombstones every issue the JSONL lacks; use
-  `--reconcile-additive`.
+- **`br sync --merge` only when both copies changed the SAME records.** It tombstones every issue your database
+  holds that the JSONL lacks — a database merely ahead, or a bead the JSONL never saw, is deleted;
+  `--reconcile-additive` adds without deleting.
 - **A claim is refused while somebody else holds the bead**; a coordinator claims for a worker with
   `--actor <worker>`.
-- **TodoWrite, TaskCreate and markdown TODO lists are forbidden**; `br` tracks even your own checklists.
+- **TodoWrite, TaskCreate and markdown TODO lists are forbidden**; `br` tracks your checklists.
 
 ## Your machine is not the product's
 
@@ -67,9 +66,9 @@ machine at `$XDG_STATE_HOME/nocx/tracker`, reached through `.beads` in every che
   build. `~/.local/share/nocx-dev/nocx.log` **is not a file to paste into an issue, bead or PR.**
 - **The e2e suite gets a disposable `$HOME`**, but **`$HOME` cannot move a per-user OS service** — so the
   keystore stance is DECLARED before anything is built (design D10) and `app.New` refuses an undeclared test.
-- **Run e2e in the container** — **where heavy suites run is the developer's choice**, the containerized
-  runners being the default because they mirror CI, and `AGENTS.local.md` at the checkout root holding this
-  machine's setup. **Its failure set is not CI's**: a failing spec prints its own context, and CI is truth.
+- **Where heavy suites run is the developer's choice; the containerized runners are the default** because
+  they mirror CI; run e2e there. **Its failure set is not CI's**: a failing spec prints its own context, and CI
+  is truth.
 
 ## How we work
 
@@ -85,10 +84,11 @@ Subordinate to whatever the user asked for; `br` will not run any git step.
 
 1. **File retained discoveries through `to-backlog`**, which decides their lane and budget.
 2. **Run the quality gates** if code changed (see [Git authority](#git-authority)).
-3. **Accept and close through `close-out`**, never merely because implementation ended; handed-in work keeps
-   `submitted` or `implemented` until acceptance.
+3. **Accept and close through `close-out`**, never because implementation ended; handed-in work keeps
+   `submitted` or `implemented` until acceptance, **an external wait gets a durable record**, and **unfinished
+   work is released** the moment its holder stops, or `br ready` never shows it.
 4. **Publish only your tracker delta** — the store can hold another agent's work — and **write down anything
-   that was bought** in this file.
+   that was bought** in this file, under the three tests in [`engineering.md`](docs/agents/engineering.md).
 5. **Hand off through `handoff`** — evidence, tracker status, branch and blockers.
 
 ## Testing: five rules, each bought by a green suite over a broken product
@@ -105,22 +105,24 @@ Subordinate to whatever the user asked for; `br` will not run any git step.
    succeeds".
 4. **Do not let the author of the code be the only author of its tests** — criteria as assertions in the bead;
    where a defect is costly, someone else writes them from the spec.
-5. **The wire is a party to the contract**: each result shape declared once in `contracts/`, renderer types
-   generated (committed), the Go side validated by `npm run contracts:check`, `…_DTOConformsToContract` and
-   `…_OverTheWireConformsToContract` — **the real result, off the real socket**.
+5. **The wire is a party to the contract**: each result shape is declared once in `contracts/` with
+   `additionalProperties: false` and an explicit `required`, and a changed RPC gets its schema in the same
+   commit. Renderer types are generated, committed and never hand-edited; `npm run contracts:check` proves
+   they match, `…_DTOConformsToContract` the marshalled Go struct, `…_OverTheWireConformsToContract` **the
+   real result, off the real socket**.
 
 **A soft degrade must be visible in the product, not only a log.** **After an asynchronous action assert
-through a waiting matcher on what it produces**, never by a single read. **A test may not depend on timing.**
+through a waiting matcher on what it produces**, never a single read. **A test may not depend on timing.**
 
 ## There is no "not ours"
 
 **"Not mine, it was already broken" is not a finding and never an answer.** Whoever looks at the broken thing
 owns it: name the failing assertion, say where it lives (`git diff origin/main...HEAD -- <path>`), then fix
 it. "A bead already tracks it" is no licence to walk past the red, and the rule binds a coordinator as hard
-as a worker. Fix the adjacent broken thing, not the adjacent feature; **when you genuinely cannot fix it in
-this session**, say so with what is left and what it takes. **A rerun is legitimate exactly once**; **a flake
-is a defect, not weather** — never a wider timeout or a retry, but a **known flake quarantined by its open
-bead** (`{test, bead}` in `docs/testing/quarantine.json`).
+as a worker. Fix the adjacent broken thing, not the adjacent feature; **when you cannot fix it**, say what
+is left and what it takes. **A rerun is legitimate exactly once**; **a flake is a defect, not weather** —
+never a wider timeout or a retry, but a **known flake quarantined by its open bead** (`{test, bead}` in
+`docs/testing/quarantine.json`).
 
 ## Before you fix anything
 
@@ -142,7 +144,7 @@ origin/main...HEAD -- <path> | grep '^-'`), and **detach long runs with `setsid`
 ## What to work on next
 
 Asked to "keep going", use `take-task`; its commands and claim protocol live in
-[`backlog.md`](docs/agents/backlog.md), not a competing workflow here.
+[`backlog.md`](docs/agents/backlog.md).
 
 - The feature must have an owner; never `--claim` a container as a worker task.
 - **Only real prerequisites or file conflicts block work**, on the consuming leaf; priority is not a
@@ -163,10 +165,12 @@ Asked to "keep going", use `take-task`; its commands and claim protocol live in
 
 ## Git authority
 
-- **A PR that changes an invariant in `docs/milestones/` or raises any gate limit (including the finding
-  budget) needs the Development Coordinator's agreement**, recorded on the tracked work first.
-- Agents have **standing authority to commit and push** for tracked work, and for `close-out`, tracker export
-  and quality gates; commit only what this agent wrote, and branch first on `main`.
+- **Get the Development Coordinator's explicit agreement before opening a PR** that changes an invariant in
+  `docs/milestones/`, raises any gate limit (including the finding budget), or contradicts a charter without
+  editing its file; record it on the tracked work. **The owner decides architecture, goals, scope and
+  priorities.**
+- Agents have **standing authority to commit and push** tracked work, `close-out`, tracker export and quality
+  gates; commit only what this agent wrote, and branch first on `main`.
 - **A PR whose required checks are all green is merged by the coordinator, without separate owner approval.**
   A check red or pending is never merged; `--no-verify` and force-push to `main` are the owner's alone.
 - **Run the gate CI runs, not a subset:** `make ci-full`, `make ci` (host gates), `./scripts/ci-linux.sh`,
@@ -174,7 +178,7 @@ Asked to "keep going", use `take-task`; its commands and claim protocol live in
 - **The gate belongs to whoever integrates, and to nobody else.** A worker runs the unit tests for the files
   it changed; the coordinator runs all of it **once, on the merged tree, before `git push` to `main`** —
   unless nothing can touch product code (documents, `.beads/`, `.githooks/`, tooling), which owes review and
-  its own tests. **When it goes red, send it back to the worker**, so worktrees stay.
+  its own tests. **A red merged gate goes back to the worker**, so worktrees stay.
 - **`backend` is the one job with no container**: `internal/pty` hangs on a developer Mac while green in CI,
   so read a local red against that. CI is the source of truth.
 
@@ -184,8 +188,7 @@ Asked to "keep going", use `take-task`; its commands and claim protocol live in
 <type>(<scope>): <imperative subject, lower case, no full stop> (<bead-id>)
 
 <body: what was wrong, what changed, and why this way rather than the obvious
-alternative. Wrap at 80. Prose, not bullets — a bullet list records what you did
-and loses the reasoning, which is the only part worth keeping.>
+alternative. Wrap at 80. Prose, not bullets — a bullet list loses the reasoning.>
 
 Co-Authored-By: ...
 ```
@@ -200,21 +203,22 @@ every id in the header paragraph must be an existing **leaf**.
 
 **The agent platform baseline is not yours to link.** A Multica run starts with `chore(agent): baseline — the
 task worktree started here`, whose tree equals its parent's; that branch is a delivery scratch, never the pull
-request. Publish with `node scripts/agent-pr-branch.mjs <branch-name>`: it drops that baseline and nothing
-else, cuts commits in a linked worktree (`pre-push` refuses a commit no connected checkout watched being cut)
-and pushes with `--force-with-lease`.
+request. Publish with `node scripts/agent-pr-branch.mjs <branch-name>`: it drops that baseline only, cuts
+commits in a linked worktree (`pre-push` refuses a commit no connected checkout watched being cut) and pushes
+with `--force-with-lease`.
 
 ## Engineering rules (non-negotiable)
 
 - **Interface-first + DI**: every module behind an interface, wired at one composition root.
 - **Quality gates from every commit** — format, lint, test; Go and TypeScript alike.
-- **Observability**: `log/slog` behind the logging interface, never a `fmt.Println`; the logger comes from
-  `log.From(ctx)` (`internal/log`), never a stored field, and a ratchet refuses a new call that does not. In a
-  test use `internal/log/logtest.New(t)`.
+- **Observability**: `log/slog` behind the logging interface, never `fmt.Println`; the logger comes from
+  `log.From(ctx)` (`internal/log`), never a stored field — module, request, trace and span arrive from the
+  context, not from the call site — and a ratchet refuses a call that does not. In a test use
+  `internal/log/logtest.New(t)`.
 - **Clean-only**: no compatibility shims, no dead code, no quick-win hacks. YAGNI.
-- **Respect the spine**: never wrap PTY bytes in JSON-RPC (AD-1), the backend never sniffs the byte stream
-  (AD-6), session-id is server-authoritative (AD-7). An `AD` is changed in `docs/architecture.md`, not routed
-  around.
+- **Respect the spine**: never wrap PTY bytes in JSON-RPC (AD-1), session-id is server-authoritative (AD-7),
+  and the session runtime's emulator owns the VT stream — read AD-6 in `docs/architecture.md`, where ADR-0066
+  superseded "the backend never sniffs the byte stream". An `AD` is changed there, not routed around.
 
 **Look for the existing answer before you write a second one** — does something already decide this (grep
 the concept, not your name for it)? Can it be extended? **Two surfaces may never own the same input.**
@@ -228,6 +232,5 @@ component and never **repaints** it — repainting means a missing variant.
 
 `docs/agents/` is the skills' view of this file: [`issue-tracker.md`](docs/agents/issue-tracker.md),
 [`triage-labels.md`](docs/agents/triage-labels.md), [`domain.md`](docs/agents/domain.md),
-[`backlog.md`](docs/agents/backlog.md). They restate; where one disagrees, this file wins. Translate any
-tracker command in a skill to `br` and believe the binary over it; a `beads-superpowers` install is not used
-here (its tracker half targets the retired Go `bd`).
+[`backlog.md`](docs/agents/backlog.md). They restate; this file wins. Translate a skill's tracker command to
+`br` and believe the binary; `beads-superpowers` **must be disabled**, or its hook calls the retired `bd`.

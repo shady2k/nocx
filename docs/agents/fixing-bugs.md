@@ -75,7 +75,7 @@ how two agents ship two answers to one question.
    ```
 
    Read `internal/app/app.go` and confirm the thing is wired in. Then check the other
-   direction too — rule 2 above: a package can be reachable and still have a dead half.
+   direction too — [rule 2 of testing](testing.md): a package can be reachable and still have a dead half.
 
    When you are the one PLANNING the work, this check has a second edge: a task that adds a
    Go package lands together with the wiring that makes it reachable, or its commit cannot

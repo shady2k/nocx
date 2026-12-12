@@ -47,7 +47,7 @@ stop that loop.
   `remote-host` `assistant` `api` `connmgr` `vault` `sandbox` `lifecycle` `content`
   `workspace` `files` `git` `editor` `update` `coordinator` `notify` `pets` `e2e`
   `infra` `docs` — the rest of the tree. `remote-host` keeps that name, not `helper`,
-  because this file and `architecture.md` both cite `br list --label remote-host`.
+  because `AGENTS.md` and `architecture.md` both cite `br list --label remote-host`.
 
   Label by the area that **owns the behaviour**, not every area the bead touches: a tab
   strip that fails to show a badge is `ui`, not `content`. Needing two labels usually means
@@ -98,7 +98,7 @@ stop that loop.
    finish it? "Persistence" and "Quality gates" were areas — every new bug landed in them,
    so they could never finish.
 2. **Unless it is a chore, name what a user can do that they could not before, and the one
-   end-to-end check that watches them do it** (rule 2 above). No such sentence means it is a
+   end-to-end check that watches them do it** ([rule 2 of testing](testing.md)). No such sentence means it is a
    chore — label it — or an area of code wearing an epic's clothes.
 3. **A criterion that stops being false exactly once**, plus what is deliberately out.
    Enforced by review, not by the tool.

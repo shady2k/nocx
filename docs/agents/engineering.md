@@ -64,6 +64,17 @@ A surface may **place** a kit component (`flex`, `margin`, `width`, `order`, `al
 it there. If the kit is genuinely wrong, change the kit deliberately, the way an `AD` gets
 changed.
 
+## Observability
+
+**Structured logging via `log/slog` behind the logging interface — no ad-hoc `fmt.Println`.** Get the logger
+with `log.From(ctx)` (`internal/log`), never a stored field: it carries module, request id, trace and span
+from whatever the context holds, with no call site passing any of the four by hand, and a pre-commit ratchet
+refuses a new call that does not go through it (`.githooks/check-log-context.mjs`). In a test, get the logger
+from `internal/log/logtest.New(t)` instead of a discard sink: it is private to that test and prints itself,
+grouped by trace, only when the test fails — never hand production code a bare `io.Discard`-backed logger
+again. `go test -tags gtk3 -failfast -run '<Name>' ./<pkg>` is the local command that shows a failing test's
+own debug log this way.
+
 ## Installing the skills plugin
 
 Install once from the main checkout, then run setup in a new session of that agent:
@@ -78,12 +89,24 @@ Install once from the main checkout, then run setup in a new session of that age
 
 When a skill reports the installation is out of date, run `setup-shady2k-skills`.
 
+**A `beads-superpowers` install from an older setup is not used here: disable the plugin in your agent.** Its
+tracker half was written for the retired Go `bd` under a different binary name, and its `SessionStart` hook
+calls `bd` when it finds one on `PATH` or offers to install it, so a session begun with the plugin active
+sends an agent back to the retired binary. The skills this repository works through — `shady2k-skills` for the
+backlog and planning, `mattpocock/skills` for engineering practice — are installed on their own, and nothing
+replaces the hook.
+
 ## Durable rules
 
-A durable rule goes in `AGENTS.md`, not in a recall index, and only if all three tests hold: it is not
-derivable from the repository (code structure, git history and what `AGENTS.md` already says are not rules);
-it carries evidence a stranger can check — a number, a command with its output, a date, a file; and it would
-change what somebody does.
+**A durable rule goes in `AGENTS.md` — the root contract — and nowhere else: not into a detail document, not
+into a recall index.** If a lesson is worth carrying it is worth reviewing, and the root is what gets read.
+Only if all three tests hold:
 
-Never write down what the code should carry instead: if the lesson is "this must be called before that", the
-fix is an assertion or a test, not a sentence.
+- **Not derivable from the repository.** Code structure, git history and what `AGENTS.md` already says are
+  not rules.
+- **Evidence a stranger can check** — a number, a command with its output, a date, a file. "Indexing is
+  heavy" is not a rule.
+- **It would change what somebody does.** Otherwise it is trivia.
+
+And **never write down what the code should carry instead** — if the lesson is "this must be called before
+that", the fix is an assertion or a test, not a sentence.

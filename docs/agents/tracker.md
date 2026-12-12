@@ -75,15 +75,3 @@ all work, including your own checklists.
 **A transcript is evidence of what somebody did, not of what is true now.** It carries the
 wrong turn as faithfully as the fix, and the fix may be three sessions later. Read the date,
 and confirm against the tree before acting on it.
-
-**Durable rules go in this file, not in a recall index.** If a lesson is worth carrying, it
-is worth reviewing, and this file is what gets read. Three tests, all of which must hold:
-
-- **Not derivable from the repository.** Code structure, git history and what this file
-  already says are not rules.
-- **Evidence a stranger can check** — a number, a command with its output, a date, a file.
-  "Indexing is heavy" is not a rule.
-- **It would change what somebody does.** Otherwise it is trivia.
-
-And **never write down what the code should carry instead** — if the lesson is "this must be
-called before that", the fix is an assertion or a test.

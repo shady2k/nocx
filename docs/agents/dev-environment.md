@@ -78,7 +78,7 @@ macOS, where the removal refused every checkout as "not ours", the close answere
 not read this checkout" instead of "it holds uncommitted work", the sweep could remove a
 checkout a live pane was standing in, and a removal could answer removed while removing
 nothing. Four of that stage's five CI rounds were this one defect. The code half is settled
-— one canonical owner for the spelling, per "Look for the existing answer" below — and the
+— one canonical owner for the spelling, per [`engineering.md`](engineering.md)'s "existing answer" — and the
 half no assertion can carry is the test: **put the directory behind a symlink, and the
 Linux run fails too.**
 

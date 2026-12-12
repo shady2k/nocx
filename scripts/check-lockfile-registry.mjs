@@ -37,7 +37,7 @@
 //   node scripts/check-lockfile-registry.mjs --staged   # the commit's index
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** The lockfiles `npm ci` installs from. */
@@ -137,7 +137,11 @@ export function checkLockfiles(root = process.cwd(), { staged = false } = {}) {
 /** The command that re-resolves one lockfile against the public registry. */
 export function reResolveCommand(file) {
   const dir = dirname(file)
-  const command = 'npm install --package-lock-only --registry=https://registry.npmjs.org'
+  const name = basename(file)
+  // Moving the old lockfile aside is the step, not a tidy-up: npm re-reads the
+  // `resolved` URLs already recorded in it and answers "up to date", so the
+  // file comes back byte-identical with the private host still in it.
+  const command = `mv ${name} ${name}.stale && npm install --package-lock-only --registry=https://registry.npmjs.org && rm ${name}.stale`
   return dir === '.' ? command : `(cd ${dir} && ${command})`
 }
 
@@ -149,11 +153,12 @@ export function report(failures) {
     'A lockfile names something a GitHub runner cannot reach:',
     ...failures.map(({ file, url, reason }) => `  ${file}: ${url || '(none)'} — ${reason}`),
     '',
-    'Re-resolve it against the public registry, from the directory that holds it.',
-    'Deleting node_modules is not enough on its own: the URLs already recorded in',
-    'the lockfile are what npm re-reads.',
+    'Move the old lockfile aside and let npm write a new one against the public',
+    'registry, from the directory that holds it: npm re-reads the `resolved` URLs',
+    'already recorded in the file, so re-resolving it in place is a no-op.',
     ...files.map((file) => `  ${reResolveCommand(file)}`),
-    'Commit the result. Do not hand-edit a URL into the public shape.',
+    'Read the diff before committing: versions can shift with the new resolution.',
+    'Do not hand-edit a URL into the public shape.',
   ].join('\n')
 }
 

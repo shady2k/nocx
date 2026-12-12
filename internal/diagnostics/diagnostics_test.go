@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	helperclient "github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/ssh"
@@ -207,6 +209,34 @@ func TestFailedOpenNamesTheFailingStage(t *testing.T) {
 				return
 			}
 			t.Fatal("no open failed entry")
+		})
+	}
+}
+
+func TestHelperRefusalDetailUsesOnlyKnownCodes(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		want string
+	}{
+		{string(proto.ProbeUnreachable), "the SSH host could not be reached"},
+		{string(proto.ProbeNeedsInteractive), "the SSH key needs a passphrase"},
+		{proto.ErrCodeNeedsInteractive, "the SSH key needs a passphrase"},
+		{proto.ErrCodeVaultSealed, "the credential vault is locked"},
+		{proto.ErrCodeNoAuthChannel, "no authentication prompt channel was available"},
+		{proto.ErrCodePromptCancelled, "the authentication prompt was cancelled"},
+		{proto.ErrCodeChannelRefused, "the SSH server refused to open a channel"},
+		{proto.ErrCodeDraining, "the helper is shutting down"},
+		{"private.example", "the open failed with an unclassified error"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			err := fmt.Errorf("failed to open: %w", &helperclient.RefusalError{
+				Code:    tc.code,
+				Message: "private.example /home/alice/.ssh/key",
+				Details: json.RawMessage(`{"fingerprint":"SHA256:private"}`),
+			})
+			if got := openFailureDetail(err); got != tc.want {
+				t.Errorf("detail = %q, want %q", got, tc.want)
+			}
 		})
 	}
 }

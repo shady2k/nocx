@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/shady2k/nocx/internal/diagnostics"
 	"github.com/shady2k/nocx/internal/log"
@@ -13,10 +14,13 @@ import (
 	"github.com/shady2k/nocx/internal/ssh"
 )
 
-type failedProbeOpener struct{ err error }
+type probeThenRefuseOpener struct {
+	probeErr error
+	err      error
+}
 
-func (o failedProbeOpener) OpenHosted(ctx context.Context, _ session.Config, _ string) (HostedSessionOpen, bool, error) {
-	diagnostics.Stage(ctx, diagnostics.StageProbe)(o.err)
+func (o probeThenRefuseOpener) OpenHosted(ctx context.Context, _ session.Config, _ string) (HostedSessionOpen, bool, error) {
+	diagnostics.Stage(ctx, diagnostics.StageProbe)(o.probeErr)
 	return HostedSessionOpen{}, true, o.err
 }
 
@@ -33,7 +37,7 @@ func TestHelperProbeRefusalSendsTheReasonToThePane(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, logger := logtest.New(t)
 			ws := newSSHTestServer(logger, session.New(logger, nil),
-				WithHelperSessionOpener(failedProbeOpener{err: tc.err}),
+				WithHelperSessionOpener(probeThenRefuseOpener{probeErr: tc.err, err: tc.err}),
 				WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
 					return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
 				}}))
@@ -52,6 +56,54 @@ func TestHelperProbeRefusalSendsTheReasonToThePane(t *testing.T) {
 			}
 			if reply.Error == nil || reply.Error.Message != tc.want {
 				t.Fatalf("open response = %s, want error message %q", raw, tc.want)
+			}
+		})
+	}
+}
+
+func TestOpenRefusalAfterSuccessfulProbeRecordsDialDetail(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"helper consent", NewHelperConsentNeeded("saved", "private.example", "SHA256:private", nil), "permission to use the SSH helper is required"},
+		{"local network", RefuseLocalNetworkUnreachable(), "the SSH host could not be reached on the local network"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, logger := logtest.New(t)
+			rec := diagnostics.NewRecorder()
+			ws := newSSHTestServer(logger, session.New(logger, nil),
+				WithDiagnostics(rec, stubDiagnosticsProvider{}),
+				WithHelperSessionOpener(probeThenRefuseOpener{err: tc.err}),
+				WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
+					return "private.example", &ssh.ConnectConfig{User: "alice"}, nil
+				}}))
+			if err := ws.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = ws.Stop(ctx) }()
+			conn := connectWS(t, ws)
+			defer func() { _ = conn.Close() }()
+			jsonrpcCall(t, conn, "open", map[string]any{
+				"kind": "ssh", "profileId": "saved", "cols": 80, "rows": 24, "paneId": helperOpenPane,
+			})
+
+			recent := rec.Snapshot().Recent
+			if len(recent) != 1 || recent[0].Detail != tc.want {
+				t.Errorf("open record = %+v, want detail %q", recent, tc.want)
+			}
+			if !logtest.WaitFor(ctx, time.Second, func(record logtest.Record) bool {
+				if record.Message != "open failed" {
+					return false
+				}
+				fields := make(map[string]string)
+				for _, attr := range record.Attrs {
+					fields[attr.Key] = attr.Value.String()
+				}
+				return fields["last_stage"] == "dial" && fields["detail"] == tc.want
+			}) {
+				t.Errorf("missing open failed log with last_stage=dial and detail=%q", tc.want)
 			}
 		})
 	}

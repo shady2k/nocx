@@ -205,6 +205,10 @@ func openFailureMessage(message string) string {
 
 func (e *openRefusal) Unwrap() error { return e.cause }
 
+func (e *openRefusal) Is(target error) bool {
+	return target == diagnostics.ErrLocalNetworkUnreachable && e.code == localNetworkUnreachableCode
+}
+
 // refuse builds a refusal carrying a sentence.
 func refuse(code int, message string) error {
 	return &openRefusal{code: code, message: message}

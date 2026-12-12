@@ -74,6 +74,21 @@ const STANDING_ASK: AgentApprovalRequested = {
   standing: { available: true, rule: 'df -h', reason: '' },
 }
 
+/** A Server Panel question: `operationId` is what makes it the panel's, and
+ *  `panelHost` names the host it was asked on. */
+const PANEL_ASK: AgentApprovalRequested = {
+  ...POLICY_ASK,
+  runId: '',
+  operationId: 'bound-operation',
+  panelHost: 'fixture.example',
+  tool: 'session.run',
+  arguments: '{"command":"df -h"}',
+}
+
+/** SHA-256 of the empty string — the digest a proposal carries when its stdin
+ *  is empty, and the row the acceptance found on the first screen. */
+const EMPTY_STDIN_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+
 function renderPrompt(overrides?: Partial<Parameters<typeof AgentApprovalPrompt>[0]>) {
   const props = {
     open: true,
@@ -154,10 +169,10 @@ describe('AgentApprovalPrompt — a session is named, never numbered (nocx-vnzek
     const { container } = renderPrompt({ ask: SESSION_ASK, sessionWhere: () => HERE })
     expect(container.querySelector('.ui-code-block')).toBeNull()
     expect(rows(container)).toEqual([
-      ['machine', 'this machine'],
-      ['tab', 'home/dev'],
-      ['cwd', '/home/dev'],
-      ['effect', 'read and inspect'],
+      ['Host', 'this machine'],
+      ['Source', 'home/dev'],
+      ['Directory', '/home/dev'],
+      ['Effect', 'read and inspect'],
     ])
     expect(container.textContent ?? '').not.toContain(SID)
   })
@@ -168,7 +183,7 @@ describe('AgentApprovalPrompt — a session is named, never numbered (nocx-vnzek
     // screen can name is still an id, so it stays off the surface.
     expect(rows(container)).toEqual([
       ['sessionId', 'a session no tab in this window holds'],
-      ['effect', 'read and inspect'],
+      ['Effect', 'read and inspect'],
     ])
     expect(container.textContent ?? '').not.toContain(SID)
   })
@@ -190,7 +205,7 @@ describe('AgentApprovalPrompt — a session is named, never numbered (nocx-vnzek
     })
     expect(rows(container)).toEqual([
       ['sessionId', 'home/dev on this machine'],
-      ['effect', 'read and inspect'],
+      ['Effect', 'read and inspect'],
     ])
     expect(container.textContent ?? '').not.toContain(SID)
   })
@@ -204,7 +219,7 @@ describe('AgentApprovalPrompt — a session is named, never numbered (nocx-vnzek
     // the effect closes the list.
     expect(rows(container)).toEqual([
       ['path', '/repo/a.txt'],
-      ['effect', 'read and inspect'],
+      ['Effect', 'read and inspect'],
     ])
   })
 })
@@ -364,12 +379,12 @@ describe('AgentApprovalPrompt — what the call does, where (nocx-njn8s, nocx-0m
       },
       sessionWhere: () => LOCAL,
     })
-    expect(names(container)).toEqual(['machine', 'tab', 'cwd', 'timeoutMs', 'effect'])
-    expect(rows(container)[0]).toEqual(['machine', 'this machine'])
-    expect(rows(container)[1]).toEqual(['tab', 'home/dev'])
-    expect(rows(container)[2]).toEqual(['cwd', '/home/dev'])
+    expect(names(container)).toEqual(['Host', 'Source', 'Directory', 'timeoutMs', 'Effect'])
+    expect(rows(container)[0]).toEqual(['Host', 'this machine'])
+    expect(rows(container)[1]).toEqual(['Source', 'home/dev'])
+    expect(rows(container)[2]).toEqual(['Directory', '/home/dev'])
     expect(rows(container)[3]).toEqual(['timeoutMs', '5000'])
-    expect(rows(container)[4]).toEqual(['effect', 'make changes that cannot be undone'])
+    expect(rows(container)[4]).toEqual(['Effect', 'make changes that cannot be undone'])
   })
 
   it('leads with ONE sentence — the machine and the tab are rows, not prose', () => {
@@ -382,10 +397,10 @@ describe('AgentApprovalPrompt — what the call does, where (nocx-njn8s, nocx-0m
     // The command itself, verbatim and alone — not wrapped in JSON.
     expect(container.querySelector('.ui-code-block')?.textContent).toBe('df -h')
     expect(rows(container)).toEqual([
-      ['machine', 'this machine'],
-      ['tab', 'home/dev'],
-      ['cwd', '/home/dev'],
-      ['effect', 'make changes that cannot be undone'],
+      ['Host', 'this machine'],
+      ['Source', 'home/dev'],
+      ['Directory', '/home/dev'],
+      ['Effect', 'make changes that cannot be undone'],
     ])
   })
 
@@ -404,7 +419,7 @@ describe('AgentApprovalPrompt — what the call does, where (nocx-njn8s, nocx-0m
         cwdVerified: true,
       }),
     })
-    expect(rows(container)[0]).toEqual(['machine', 'deploy@srv-01.example.com'])
+    expect(rows(container)[0]).toEqual(['Host', 'deploy@srv-01.example.com'])
     const text = container.textContent ?? ''
     // "this machine" would be a lie about where the command lands.
     expect(text).not.toContain('this machine')
@@ -451,7 +466,7 @@ describe('AgentApprovalPrompt — what the call does, where (nocx-njn8s, nocx-0m
     expect(container.querySelector('.ui-code-block')?.textContent).toBe('not json')
     // Where a call lands does not depend on its arguments parsing
     // (nocx-0mvpy.2): the pane's rows and the effect render beside the blob.
-    expect(names(container)).toEqual(['machine', 'tab', 'cwd', 'effect'])
+    expect(names(container)).toEqual(['Host', 'Source', 'Directory', 'Effect'])
   })
 
   it('names the machine for every other tool too — as its own row (nocx-0mvpy.2)', () => {
@@ -471,8 +486,8 @@ describe('AgentApprovalPrompt — what the call does, where (nocx-njn8s, nocx-0m
     })
     // Where the call lands is stated ONCE: the machine and tab rows cover
     // the session argument, so no sessionId row repeats it.
-    expect(names(container)).toEqual(['machine', 'tab', 'cwd', 'effect'])
-    expect(rows(container)[0]).toEqual(['machine', 'deploy@srv-01.example.com'])
+    expect(names(container)).toEqual(['Host', 'Source', 'Directory', 'Effect'])
+    expect(rows(container)[0]).toEqual(['Host', 'deploy@srv-01.example.com'])
   })
 
   it('does not say the assistant WANTS to run a command that has already run', () => {
@@ -490,7 +505,7 @@ describe('AgentApprovalPrompt — what the call does, where (nocx-njn8s, nocx-0m
     expect(container.querySelector('.ui-code-block')?.textContent).toBe('df -h')
     // The effect row is a POLICY fact: an egress question is about what a
     // result may do, not about the call that already happened.
-    expect(names(container)).not.toContain('effect')
+    expect(names(container)).not.toContain('Effect')
   })
 
   it('states that fetch.url reaches the network from this machine', () => {
@@ -507,14 +522,14 @@ describe('AgentApprovalPrompt — what the call does, where (nocx-njn8s, nocx-0m
     expect(rows(container)).toEqual([
       ['url', 'https://example.test/page'],
       ['network', 'reaches the network from this machine'],
-      ['effect', EFFECT_LABEL['cross-boundary']],
+      ['Effect', EFFECT_LABEL['cross-boundary']],
     ])
   })
 
   it('says what the call can do, in the effect vocabulary and never from the tool name', () => {
     const { container } = renderPrompt({ ask: RUN_ASK, sessionWhere: () => LOCAL })
-    expect(rows(container).find(([name]) => name === 'effect')).toEqual([
-      'effect',
+    expect(rows(container).find(([name]) => name === 'Effect')).toEqual([
+      'Effect',
       'make changes that cannot be undone',
     ])
   })
@@ -524,8 +539,8 @@ describe('AgentApprovalPrompt — what the call does, where (nocx-njn8s, nocx-0m
       ask: { ...RUN_ASK, effect: 'delegate' },
       sessionWhere: () => LOCAL,
     })
-    expect(rows(container).find(([name]) => name === 'effect')).toEqual([
-      'effect',
+    expect(rows(container).find(([name]) => name === 'Effect')).toEqual([
+      'Effect',
       'hand work to another agent',
     ])
   })
@@ -578,7 +593,7 @@ describe('AgentApprovalPrompt — the facts, not the JSON (nocx-n7xha)', () => {
     // machine, tab, cwd and effect are rows too (nocx-0mvpy.2); the parsed
     // arguments sit between the directory and the effect, in the model's
     // own order, and the session argument is covered by the pane's rows.
-    expect(names(container)).toEqual(['machine', 'tab', 'cwd', 'region', 'why', 'effect'])
+    expect(names(container)).toEqual(['Host', 'Source', 'Directory', 'region', 'why', 'Effect'])
     expect(rows(container)[3]).toEqual(['region', '{"start":0,"end":24}'])
     expect(rows(container)[4]).toEqual(['why', 'because'])
   })
@@ -596,7 +611,7 @@ describe('AgentApprovalPrompt — the facts, not the JSON (nocx-n7xha)', () => {
       ['target', 'prod'],
       ['force', 'true'],
       ['retries', '3'],
-      ['effect', 'read and inspect'],
+      ['Effect', 'read and inspect'],
     ])
     expect(container.textContent ?? '').toContain('git.status')
   })
@@ -610,13 +625,13 @@ describe('AgentApprovalPrompt — the facts, not the JSON (nocx-n7xha)', () => {
     // The blob is the fallback for the ARGUMENTS; the where and the effect
     // are rows in both branches, because where a call lands does not depend
     // on the arguments parsing.
-    expect(names(container)).toEqual(['machine', 'tab', 'cwd', 'effect'])
+    expect(names(container)).toEqual(['Host', 'Source', 'Directory', 'Effect'])
     expect(container.textContent ?? '').toContain('with these arguments')
   })
 
   it('names the working directory the shell confirmed, and says the shell confirmed it', () => {
     const { container } = renderPrompt({ ask: SESSION_ASK, sessionWhere: () => HERE })
-    const row = rows(container).find(([name]) => name === 'cwd')
+    const row = rows(container).find(([name]) => name === 'Directory')
     expect(row?.[1]).toContain('/home/dev')
     const note = container.querySelector('.ui-fact-list__note')?.textContent ?? ''
     expect(note).toContain('reported by the shell')
@@ -631,7 +646,7 @@ describe('AgentApprovalPrompt — the facts, not the JSON (nocx-n7xha)', () => {
       ask: SESSION_ASK,
       sessionWhere: () => ({ ...HERE, cwd: '~/Documents', cwdVerified: false }),
     })
-    const row = rows(container).find(([name]) => name === 'cwd')
+    const row = rows(container).find(([name]) => name === 'Directory')
     expect(row?.[1]).toContain('~/Documents')
     const note = container.querySelector('.ui-fact-list__note')?.textContent ?? ''
     expect(note).toContain('has not confirmed')
@@ -643,7 +658,7 @@ describe('AgentApprovalPrompt — the facts, not the JSON (nocx-n7xha)', () => {
       ask: SESSION_ASK,
       sessionWhere: () => ({ ...HERE, cwd: '', cwdVerified: false }),
     })
-    expect(names(container)).toEqual(['machine', 'tab', 'effect'])
+    expect(names(container)).toEqual(['Host', 'Source', 'Effect'])
   })
 
   it("names run's directory too, in the same list as the machine and the tab", () => {
@@ -666,10 +681,10 @@ describe('AgentApprovalPrompt — the facts, not the JSON (nocx-n7xha)', () => {
     // sessionId as the pane's rows — are not repeated: where a call lands
     // has one owner on this surface, not two.
     expect(rows(container)).toEqual([
-      ['machine', 'this machine'],
-      ['tab', 'home/dev'],
-      ['cwd', '/home/dev'],
-      ['effect', 'make changes that cannot be undone'],
+      ['Host', 'this machine'],
+      ['Source', 'home/dev'],
+      ['Directory', '/home/dev'],
+      ['Effect', 'make changes that cannot be undone'],
     ])
   })
 
@@ -679,7 +694,7 @@ describe('AgentApprovalPrompt — the facts, not the JSON (nocx-n7xha)', () => {
       sessionWhere: () => HERE,
     })
     const text = container.textContent ?? ''
-    const facts = text.indexOf('effect')
+    const facts = text.indexOf('Effect')
     const covers = text.indexOf('Approving covers this call')
     const lasts = text.indexOf('An answer in this session lasts')
     expect(facts).toBeGreaterThan(-1)
@@ -1915,5 +1930,124 @@ describe('Server Panel uses the existing approval prompt', () => {
     expect(view.queryByText(/The assistant is asking/)).toBeNull()
     fireEvent.click(view.getByRole('button', { name: /^Allow once/ }))
     expect(decisions).toEqual([[true, 'once']])
+  })
+
+  it('says what the answer covers in the panel’s terms, and that the principals stay separate', () => {
+    const view = renderPrompt({ ask: PANEL_ASK })
+    const text = view.container.textContent ?? ''
+    expect(text).toContain('this one operation of Server Panel')
+    // The assistant's turn wording describes a mechanism that is not asking.
+    expect(text).not.toContain('in this response')
+    expect(text).not.toContain('earlier in this batch')
+    expect(text).toContain('never give the assistant (pi) anything')
+  })
+
+  it('owns the window, while the assistant’s question stays answerable in the composer', () => {
+    const panel = renderPrompt({ ask: PANEL_ASK })
+    expect(
+      panel.container.querySelector('.ui-prompt-overlay')?.getAttribute('data-modal'),
+    ).toBeNull()
+    cleanup()
+    const assistant = renderPrompt({ ask: POLICY_ASK })
+    expect(
+      assistant.container.querySelector('.ui-prompt-overlay')?.getAttribute('data-modal'),
+    ).toBe('false')
+  })
+
+  it('does not print an argv the command block already spells, nor a hash of no input', () => {
+    const view = renderPrompt({
+      ask: {
+        ...PANEL_ASK,
+        arguments: JSON.stringify({
+          command: 'systemctl show box-grow-rootfs',
+          argv: ['systemctl', 'show', 'box-grow-rootfs'],
+          stdinSha256: EMPTY_STDIN_SHA256,
+        }),
+      },
+    })
+    const drawn = names(view.container)
+    expect(drawn).not.toContain('argv')
+    expect(drawn).not.toContain('stdinSha256')
+    // The command itself is still on the first screen, once.
+    expect(view.container.querySelector('.ui-code-block')?.textContent).toBe(
+      'systemctl show box-grow-rootfs',
+    )
+  })
+
+  it('keeps an argv that merely contains the same words in another order', () => {
+    // `command.includes(word)` is true of a reordered argv, and `cp a b`
+    // against `mc cp a b` is a different command to run.
+    const view = renderPrompt({
+      ask: {
+        ...PANEL_ASK,
+        arguments: JSON.stringify({ command: 'cp a b', argv: ['cp', 'b', 'a'] }),
+      },
+    })
+    expect(names(view.container)).toContain('argv')
+  })
+
+  it('keeps an argv whose words are only a prefix of the command', () => {
+    // `["rm","-rf","/"]` is not `rm -rf /tmp/foo`, however many of its words
+    // the command contains.
+    const view = renderPrompt({
+      ask: {
+        ...PANEL_ASK,
+        arguments: JSON.stringify({ command: 'rm -rf /tmp/foo', argv: ['rm', '-rf', '/'] }),
+      },
+    })
+    expect(names(view.container)).toContain('argv')
+  })
+
+  it('keeps an argv whose wrapper the sentence dropped', () => {
+    // The command runs `echo systemctl restart nginx`; the argv describes the
+    // inner call, and only one of them is what the shell will do.
+    const view = renderPrompt({
+      ask: {
+        ...PANEL_ASK,
+        arguments: JSON.stringify({
+          command: 'echo systemctl restart nginx',
+          argv: ['systemctl', 'restart', 'nginx'],
+        }),
+      },
+    })
+    expect(names(view.container)).toContain('argv')
+  })
+
+  it('keeps an argv whose words the shell would have had to quote', () => {
+    // `join(' ')` here IS the command, and it is still not the same proposal:
+    // the quote is syntax, and comparing across it would hide a command the
+    // shell reads differently from the array.
+    const view = renderPrompt({
+      ask: {
+        ...PANEL_ASK,
+        arguments: JSON.stringify({ command: "bash -c 'x'", argv: ['bash', '-c', "'x'"] }),
+      },
+    })
+    expect(names(view.container)).toContain('argv')
+  })
+
+  it('keeps an empty argv — an array with nothing in it says nothing, not everything', () => {
+    // `[].every(...)` is true, so the first version hid it as "the same
+    // command": an absence was treated as agreement.
+    const view = renderPrompt({
+      ask: { ...PANEL_ASK, arguments: JSON.stringify({ command: 'df -h', argv: [] }) },
+    })
+    expect(names(view.container)).toContain('argv')
+  })
+
+  it('keeps an argv that says something else, and a hash of real input', () => {
+    const view = renderPrompt({
+      ask: {
+        ...PANEL_ASK,
+        arguments: JSON.stringify({
+          command: 'bash -c "cat"',
+          argv: ['bash', '-c', 'cat > /tmp/x'],
+          stdinSha256: 'ab12',
+        }),
+      },
+    })
+    const drawn = names(view.container)
+    expect(drawn).toContain('argv')
+    expect(drawn).toContain('stdinSha256')
   })
 })

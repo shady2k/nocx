@@ -63,3 +63,124 @@ describe('the approval question is resolved in the language it is asked in', () 
     expect(buttons.some((b) => b.includes('once'))).toBe(true)
   })
 })
+
+// ── THE VERB, THE COVERAGE AND THE FIXED FACTS (ALX-3501 round 4) ────────
+//
+// The title and the widths were translated; the VERB in front of them and the
+// sentence after them were English literals, so a Russian question read
+// `Allow один раз — this proposal only` — half a sentence in each language.
+// The same builder also reports a SAVED answer back to the person who gave it
+// (`standingAnswerReceipt`), so English has to keep saying what it said.
+describe('the answers and the facts are in the question’s language', () => {
+  const buttons = (container: HTMLElement): string =>
+    Array.from(container.querySelectorAll('.ui-prompt__actions .ui-button'))
+      .map((button) => button.textContent ?? '')
+      .join('\n')
+
+  const factNames = (container: HTMLElement): string[] =>
+    Array.from(container.querySelectorAll('.ui-fact-list__name')).map((n) => n.textContent ?? '')
+
+  it('answers in Russian: the verb, the width and what the answer covers', () => {
+    setActiveLocale('ru')
+    const { container } = renderPrompt()
+    const words = buttons(container)
+    expect(words).toContain('Разрешить один раз')
+    expect(words).toContain('Разрешить всегда')
+    expect(words).toContain('Отклонить один раз')
+    expect(words).toContain('только этот вызов')
+    expect(words).toContain('до конца этого сеанса терминала')
+    for (const latin of ['Allow', 'Deny', 'this proposal only', 'until this terminal session']) {
+      expect(words).not.toContain(latin)
+    }
+  })
+
+  it('names the fixed facts and the effect in Russian, and the arguments as the model named them', () => {
+    setActiveLocale('ru')
+    // A session resource, so the pane's machine/tab/cwd rows exist beside the
+    // effect: those four are the words this surface owns.
+    const { container } = render(() => (
+      <AgentApprovalPrompt
+        open={true}
+        ask={{
+          ...ASK,
+          tool: 'session.read',
+          arguments: '{"sessionId":"abc"}',
+          resource: { kind: 'session', id: 'abc' },
+        }}
+        busy={false}
+        onDecide={vi.fn()}
+        sessionWhere={() => ({
+          tab: 'home/dev',
+          machine: '',
+          cwd: '/home/dev',
+          cwdVerified: true,
+        })}
+      />
+    ))
+    expect(factNames(container)).toEqual(['Хост', 'Источник', 'Каталог', 'Эффект'])
+    expect(container.textContent ?? '').toContain('читать и просматривать')
+  })
+
+  it('widens in Russian too — the visible words and the accessible name', () => {
+    setActiveLocale('ru')
+    // The widening answer's resource fell outside a row selector, so the
+    // backend offers the fourth answer; its verb used to be a literal 'Allow'
+    // glued to the translated rest.
+    const { container } = render(() => (
+      <AgentApprovalPrompt
+        open={true}
+        ask={{
+          ...ASK,
+          arguments: '{"path":"/repo/secrets/b.txt"}',
+          resource: { kind: 'path', id: '/repo/secrets/b.txt' },
+          outOfScope: {
+            cause: 'row-scope',
+            resource: { kind: 'path', id: '/repo/secrets/b.txt' },
+            widening: { available: true, reason: '' },
+          },
+        }}
+        busy={false}
+        onDecide={vi.fn()}
+      />
+    ))
+    const widen = Array.from(container.querySelectorAll('.ui-button')).find((button) =>
+      (button.textContent ?? '').startsWith('Разрешить и расширить до'),
+    )
+    expect(widen).toBeTruthy()
+    expect(widen!.getAttribute('aria-label')).toBe(
+      'Разрешить и расширить до /repo/secrets/b.txt — читать и просматривать — теперь и для него, во всех сеансах, с этого момента',
+    )
+  })
+
+  it('answers an egress question in Russian: the visible words and the accessible names', () => {
+    setActiveLocale('ru')
+    // Egress keeps two answers, both `once`, and its aria labels were built
+    // from literal 'Allow'/'Deny' too.
+    const { container } = render(() => (
+      <AgentApprovalPrompt
+        open={true}
+        ask={{ ...ASK, reason: 'egress', findings: [] }}
+        busy={false}
+        onDecide={vi.fn()}
+      />
+    ))
+    const buttons = Array.from(container.querySelectorAll('.ui-button'))
+    const visible = buttons.map((button) => button.textContent ?? '').join('\n')
+    expect(visible).toContain('Разрешить один раз')
+    expect(visible).toContain('Отклонить один раз')
+    expect(visible).not.toContain('Allow')
+    expect(visible).not.toContain('Deny')
+    const names = buttons.map((button) => button.getAttribute('aria-label') ?? '')
+    expect(names).toContain('Разрешить один раз — только этот вызов')
+    expect(names).toContain('Отклонить один раз — только этот вызов')
+  })
+
+  it('keeps the English wording exactly — a saved answer repeats it character for character', () => {
+    const { container } = renderPrompt()
+    const words = buttons(container)
+    expect(words).toContain('Allow once')
+    expect(words).toContain('this proposal only')
+    expect(words).toContain('until this terminal session ends')
+    expect(words).not.toContain('Разрешить')
+  })
+})

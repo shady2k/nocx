@@ -112,7 +112,10 @@ export async function promptReady(page: Page): Promise<void> {
  * testing (e2e/shell-startup-visibility.spec.ts,
  * e2e/ssh-submit-after-prompt.spec.ts).
  */
-export async function promptReadyForOpenedShell(page: Page): Promise<void> {
+export async function promptReadyForOpenedShell(
+  page: Page,
+  onBindMismatch?: (actual: string | null, expected: string) => void,
+): Promise<void> {
   const head = page.locator('.pane.active [data-testid="connection-head"]')
   await baseExpect(head).toHaveAttribute('data-attempt', 'integrated:none', { timeout: 120_000 })
   const pane = page.locator('.pane.active')
@@ -121,7 +124,10 @@ export async function promptReadyForOpenedShell(page: Page): Promise<void> {
       async () => {
         const adopted = shownIntegratedSession(page)
         if (adopted === undefined) return false
-        return (await pane.getAttribute('data-session-id')) === adopted
+        const bound = await pane.getAttribute('data-session-id')
+        if (bound === adopted) return true
+        onBindMismatch?.(bound, adopted)
+        return false
       },
       { timeout: 120_000 },
     )

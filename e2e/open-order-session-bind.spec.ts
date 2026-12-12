@@ -28,7 +28,8 @@
  *     two network waits in `_adoptPromotedShell` — so the window stays open
  *     while it looks;
  *  3. with the head at `integrated:none` and the pane's `data-session-id` still
- *     the replaced shell's, `promptReadyForOpenedShell` must NOT be finished;
+ *     the replaced shell's, `promptReadyForOpenedShell` must observe the
+ *     mismatch before it can finish;
  *  4. released, the helper finishes, the pane is bound to the adopted session,
  *     and the first command typed at that composer produces its block.
  *
@@ -41,6 +42,7 @@ import path from 'node:path'
 import {
   appReadyForInput,
   expect,
+  promptReady,
   promptReadyForOpenedShell,
   resolveBackend,
   test,
@@ -114,9 +116,7 @@ test('the open order is ready only once the pane is bound to the shell it adopte
   // the head already opened. Nothing here is a delay: the answer is released
   // when this spec decides, and every round trip in between is an assertion on
   // the state the product is in.
-  let armed = false
   let adopted: string | null = null
-  const heldRequests = new Set<string | number>()
   const heldAnswers: Array<() => void> = []
   let announceHeld!: () => void
   const answerHeld = new Promise<void>((resolve) => {
@@ -134,10 +134,17 @@ test('the open order is ready only once the pane is bound to the shell it adopte
   try {
     await page.routeWebSocket('**/session*', (socket) => {
       const server = socket.connectToServer()
+      const heldRequests = new Set<string | number>()
+      let armed = false
       socket.onMessage((message) => {
         if (typeof message === 'string') {
           const request = frameOf(message)
-          if (armed && request?.method === 'sessions.live' && request.id !== undefined) {
+          if (
+            !released &&
+            armed &&
+            request?.method === 'sessions.live' &&
+            request.id !== undefined
+          ) {
             heldRequests.add(request.id)
           }
         }
@@ -149,7 +156,7 @@ test('the open order is ready only once the pane is bound to the shell it adopte
           return
         }
         const frame = frameOf(message)
-        if (frame?.method === 'pane.connection') {
+        if (!released && frame?.method === 'pane.connection') {
           const params = frame.params as
             { sessionId?: unknown; attempt?: { shown?: unknown } } | undefined
           if (params?.attempt?.shown === 'integrated' && typeof params.sessionId === 'string') {
@@ -160,8 +167,7 @@ test('the open order is ready only once the pane is bound to the shell it adopte
             armed = true
           }
         }
-        if (frame?.id !== undefined && heldRequests.has(frame.id)) {
-          heldRequests.delete(frame.id)
+        if (frame?.id !== undefined && heldRequests.delete(frame.id) && !released) {
           heldAnswers.push(() => socket.send(message))
           announceHeld()
           return
@@ -216,29 +222,27 @@ test('the open order is ready only once the pane is bound to the shell it adopte
     // THE HEAD IS THERE, THE BIND IS NOT — the exact moment the shards typed
     // into, held open by the answer this spec has not delivered.
     await expect(head).toHaveAttribute('data-attempt', 'integrated:none')
-    expect(await pane.getAttribute('data-session-id')).not.toBe(adopted)
+    await promptReady(page)
+    expect(await pane.getAttribute('data-session-id')).toBe(shownBefore)
 
-    // THE BARRIER IS THE FIRST OF TWO FACTS, AND IT IS NOT A PAUSE. While the
-    // answer is held exactly two things can arrive, and whichever comes first
-    // decides this test: the helper finishing, or the window read back off the
-    // page. A helper that waits for the bind cannot finish at all — the swap is
-    // blocked on the answer this spec holds — so for it the window is the only
-    // outcome there is; a helper that read only the head has nothing to wait
-    // for and finishes, which is the defect. A duration cannot say either of
-    // those things, because on a loaded machine it decides for the helper.
-    const helper = promptReadyForOpenedShell(page)
-    const firstOutcome = await Promise.race([
-      helper.then(() => 'helper-finished' as const),
-      (async () => {
-        await expect(head).toHaveAttribute('data-attempt', 'integrated:none')
-        expect(await pane.getAttribute('data-session-id')).not.toBe(adopted)
-        return 'window-old' as const
-      })(),
+    // Release only after the helper's own poll sees the old bind. A helper
+    // that skips the poll returns while the adoption's reply is still held.
+    let announceMismatch!: (ids: { actual: string | null; expected: string }) => void
+    const mismatch = new Promise<{ actual: string | null; expected: string }>((resolve) => {
+      announceMismatch = resolve
+    })
+    const helper = promptReadyForOpenedShell(page, (actual, expected) => {
+      announceMismatch({ actual, expected })
+    })
+    const observed = await Promise.race([
+      mismatch,
+      helper.then(() => {
+        throw new Error(
+          'the helper returned before observing the old bind while the sessions.live reply was held',
+        )
+      }),
     ])
-    expect(
-      firstOutcome,
-      'the helper finished while the pane was still bound to the shell the observation replaced',
-    ).toBe('window-old')
+    expect(observed).toEqual({ actual: shownBefore, expected: adopted })
 
     // RELEASED: the claim completes and this time the bind moves.
     releaseHeldAnswers()

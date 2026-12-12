@@ -32,7 +32,7 @@ node --test --test-reporter=tap scripts/release/promotion*.test.mjs
    `**Status:**` line must name `` `vX.Y.Z` `` and link
    `docs/release-notes/vX.Y.Z.md` on that same line. There is no `VERSION` file
    to edit: a nightly's `X.Y` is the open milestone in
-   `.githooks/backlog-gate/config.json` (`v0-9` is `0.9`) and its patch is the
+   `scripts/tracker/milestones.json` (`v0-9` is `0.9`) and its patch is the
    next one after the highest stable tag on that line, so open the release's
    milestone, prepare its README and notes, merge them, and that nightly
    already carries `X.Y.Z`.

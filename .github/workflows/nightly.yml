@@ -112,20 +112,20 @@ jobs:
           // Dated nightly tags are reachable here too — both spellings — and the
           // module skips them, so a nightly tag never counts as a release.
           const tags = git(['tag', '--list', '--merged', sha]).split('\n').filter(Boolean);
-          // The milestone label owns MAJOR.MINOR and the gate's own registry says
+          // The milestone label owns MAJOR.MINOR and the milestone registry says
           // which labels are milestones at all: an unregistered `v0-99` would
           // otherwise name a release line nobody opened. Nothing is guessed from
           // an absent milestone, and a value that is present but unreadable
           // fails the plan instead of publishing nothing for ever.
-          const backlogConfig = JSON.parse(readFileSync('.githooks/backlog-gate/config.json', 'utf8'));
+          const milestoneConfig = JSON.parse(readFileSync('scripts/tracker/milestones.json', 'utf8'));
           const plan = prepare({
             sha,
             previous,
             previousVersion,
             files,
             tags,
-            milestone: backlogConfig.currentMilestone,
-            milestoneLabels: backlogConfig.milestoneLabels,
+            milestone: milestoneConfig.currentMilestone,
+            milestoneLabels: milestoneConfig.milestoneLabels,
           });
           // The tag is NOT decided here: its suffix is the build's own signed
           // instant, which release-build chooses and signs (nocx-vh2hr.1.17).

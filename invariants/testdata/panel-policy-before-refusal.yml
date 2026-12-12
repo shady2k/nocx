@@ -1,0 +1,40 @@
+id: panel-policy-before-refusal
+valid:
+  - |
+    func decide(inv Invocation) Decision {
+      if reason, denied := policy.FloorInvocationRefusal(inv); denied {
+        return EffectDenial{Decision: content.DecisionRefuse, Reason: reason}
+      }
+      return policy.ExplainInvocation(effect, inv)
+    }
+  - |
+    func decide(inv Invocation) Decision {
+      if !inv.Parsed {
+        if _, denied := policy.FloorRawCommandRefusal(command); denied {
+          return effect, content.DecisionRefuse, grant
+        }
+      }
+      return policy.ExplainInvocation(effect, inv)
+    }
+invalid:
+  - |
+    func decide(inv Invocation) Decision {
+      if !inv.Parsed || inv.Disqualified || len(inv.Resources.Unresolved) != 0 {
+        return effect, content.DecisionRefuse, grant
+      }
+      return policy.ExplainInvocation(effect, inv)
+    }
+  - |
+    func decide(invocation Invocation) Decision {
+      if invocation.Disqualified {
+        return EffectDenial{Decision: content.DecisionRefuse}
+      }
+      return policy.ExplainInvocation(effect, invocation)
+    }
+  - |
+    func decide(inv Invocation) Decision {
+      if len(inv.Resources.Unresolved) != 0 {
+        return effect, content.DecisionRefuse, grant
+      }
+      return policy.ExplainInvocation(effect, inv)
+    }

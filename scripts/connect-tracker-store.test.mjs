@@ -82,6 +82,7 @@ function fixture(t, { breakObjects = false, trackerRef = true } = {}) {
   // checkout, so the checkout carries this tree's hooks and the script itself.
   cpSync(join(REPO, '.githooks'), join(checkout, '.githooks'), { recursive: true })
   mkdirSync(join(checkout, 'scripts'))
+  cpSync(join(REPO, 'scripts/tracker'), join(checkout, 'scripts/tracker'), { recursive: true })
   cpSync(
     join(REPO, 'scripts/connect-tracker-store.sh'),
     join(checkout, 'scripts/connect-tracker-store.sh'),
@@ -152,7 +153,7 @@ function fixture(t, { breakObjects = false, trackerRef = true } = {}) {
   return { dir, origin, checkout, state, store, hooks, run }
 }
 
-const HOOKS = ['pre-commit', 'commit-msg', 'pre-merge-commit', 'pre-push']
+const HOOKS = ['pre-commit', 'pre-merge-commit', 'pre-push']
 
 test('a refused push leaves the hooks linked and says the clone cannot publish', (t) => {
   const f = fixture(t)
@@ -224,9 +225,7 @@ test('a connect that stopped at its push still leaves a connected clone', (t) =>
   assert.match(result.said, /cannot publish tracker state/)
   // The pointer was installed from the store, which is where the recipe keeps it.
   assert.match(readFileSync(result.marker, 'utf8'), new RegExp(`pointer-install ${f.store}`))
-  // The record hooks are the mechanism's and follow its push, so the clone is
-  // told that its revisions are not recorded yet rather than finding out at a
-  // push that is refused for a missing recording.
+  // The record hooks are the mechanism's and follow its push, so the clone reports that its revisions are not recorded yet.
   assert.match(result.said, /could not install its record hooks/)
   for (const hook of HOOKS) assert.ok(existsSync(join(f.hooks, hook)), `${hook} is not linked`)
 })

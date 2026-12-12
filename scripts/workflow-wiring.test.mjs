@@ -2,14 +2,7 @@
 //
 // A workflow names files that must exist in the tree it runs from, and GitHub
 // resolves none of them: a step that imports a moved module fails at run time,
-// on its schedule, long after the rename was reviewed. Measured 2026-11-01
-// (nocx-fg79x.6): the tracker mechanism's recipe moved from
-// .githooks/backlog-gate/br-tracker.mjs to .githooks/backlog-gate/trackers/br.mjs
-// and every reference moved with it except the one in
-// .github/workflows/tracker-gate.yml. The scheduled gate then stopped at its
-// first step with ERR_MODULE_NOT_FOUND, and the two steps after it -- the gate
-// itself and the push that records the checked head -- had never run in CI
-// (nocx-pknm1).
+// on its schedule, long after the rename was reviewed.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -31,9 +24,9 @@ const WORKFLOWS = join(ROOT, '.github/workflows')
 
 // A path-shaped module reference: it carries a directory component, so a bare
 // `check.mjs` named beside a `$gate/` variable is not one, and neither is a
-// `$gate/commit-links.mjs` -- that is a shell expansion and the variable is
-// resolved at run time. The leading lookbehind drops it and any word-adjacent
-// suffix of it.
+// `$gate/module.mjs` -- that is a shell expansion and the variable is resolved
+// at run time. The leading lookbehind drops it and any word-adjacent suffix of
+// it.
 const MODULE = /(?<![$\w])[\w.-]+(?:\/[\w.-]+)+\.mjs\b/g
 
 const referenced = (text) => [...text.matchAll(MODULE)].map((match) => match[0])
@@ -81,20 +74,10 @@ test('every module a workflow names exists in the tree', () => {
   assert.deepEqual(missing, [], `workflows name modules that do not exist:\n${missing.join('\n')}`)
 })
 
-// THE REF NAME HAS ONE OWNER, and it is the recipe the mechanism reads
-// (tracker-sync.mjs refuses a recipe whose ref is a branch or a tag). The
-// workflow derives the ref by importing that recipe instead of carrying a
-// second copy of the name, so this test asks the module the workflow names.
-test('the tracker gate takes the store ref from the recipe, not a copy of the name', async () => {
-  const workflow = readFileSync(join(WORKFLOWS, 'tracker-gate.yml'), 'utf8')
-  const imported = workflow.match(/import\(\s*['"]([^'"]+)['"]\s*\)/)
-  assert.ok(imported, 'the workflow imports no module; the ref has no owner left')
-  const recipe = await import(pathToFileURL(join(ROOT, imported[1].replace(/^\.\//, ''))).href)
+test('tracker synchronization uses the external tracker ref', async () => {
+  const recipe = await import(pathToFileURL(join(ROOT, 'scripts/tracker/trackers/br.mjs')).href)
   assert.match(recipe.default?.ref ?? '', /^refs\//)
   assert.doesNotMatch(recipe.default.ref, /^refs\/(heads|tags)\//)
-  // A literal here would be a second owner, and the two would agree until one
-  // of them moved.
-  assert.doesNotMatch(workflow, /refs\/tracker\/state/)
 })
 
 // THE NATIVE FISH ARCHIVE'S CACHE IDENTITY HAS ONE OWNER (nocx-ouru5.1.12).
@@ -574,11 +557,32 @@ test('ci-e2e starts only after the cheap invariants pass', () => {
   }
 })
 
-test('ci-pipeline refuses a lockfile a runner cannot reach', () => {
+// The gate is only cheap while nothing has installed ahead of it: `npm ci` is
+// what a private registry kills, and the job's own `Executable invariants` step
+// installs before it checks anything (measured on PR #1118's merge, ALX-3878).
+// So the order here is functional, not cosmetic, and it is asserted rather than
+// left to the comment above the step.
+test('ci-pipeline refuses a lockfile before anything installs from it', () => {
   const workflow = readFileSync(join(WORKFLOWS, 'ci.yml'), 'utf8')
   const job = jobBlocks(workflow)['ci-pipeline']
   assert.match(job, /run: node scripts\/check-lockfile-registry\.mjs/)
   assert.match(job, /scripts\/check-lockfile-registry\.test\.mjs/)
+
+  const gate = job.indexOf('- name: Lockfiles resolve from sources a runner can reach')
+  assert.ok(gate !== -1, 'ci-pipeline lost the lockfile registry step')
+  for (const later of ['- uses: actions/setup-go@v7', '- name: Executable invariants']) {
+    const index = job.indexOf(later)
+    assert.ok(index !== -1, `ci-pipeline lost ${later}`)
+    assert.ok(
+      gate < index,
+      `the lockfile gate runs after ${later}, so npm ci reaches a private registry first`,
+    )
+  }
+  assert.match(
+    job.slice(gate),
+    /^ {6}- name: Executable invariants$/m,
+    'the step the gate guards is no longer named the same, so the order is unproven',
+  )
 })
 
 // ── The commit hook judges the index, because the index is what ships ────────

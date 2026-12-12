@@ -47,8 +47,8 @@ machine at `$XDG_STATE_HOME/nocx/tracker`, reached through `.beads` in every che
   delta:
 
   ```bash
-  node .githooks/backlog-gate/tracker-sync.mjs publish --repo "$(git rev-parse --show-toplevel)" \
-    --recipe .githooks/backlog-gate/trackers/br.mjs
+  node scripts/tracker/tracker-sync.mjs publish --repo "$(git rev-parse --show-toplevel)" \
+    --recipe scripts/tracker/trackers/br.mjs
   ```
 
 - **`br sync --merge` only when both copies changed the SAME records.** It tombstones every issue your database
@@ -75,7 +75,7 @@ machine at `$XDG_STATE_HOME/nocx/tracker`, reached through `.beads` in every che
 1. Run `take-task` for the next admitted task.
 2. Read the relevant `AD`(s) before touching a boundary.
 3. **TDD**: red → green → refactor. The failing test comes first.
-4. Keep it green: `pre-commit` is static and takes seconds; `pre-push` only checks commit task links.
+4. Keep it green: `pre-commit` is static and takes seconds.
 5. Update the bead; record any non-obvious decision as an ADR in `docs/decisions/`.
 
 ## Session completion
@@ -131,8 +131,8 @@ A bug report is a symptom, not a mandate to edit. Five checks, in order:
    **hides closed matches**; search the behaviour, not your name for it, then **confirm against the tree**.
 2. **Deliberate?** `docs/vision.md` and the owning epic say what is explicitly out.
 3. **Which `AD`?** Check before, not after.
-4. **Decided in an ADR?** **An accepted ADR is never edited — a change is a NEW record superseding it**, its
-   identifier drawn with `node .githooks/adr-identifier.mjs`.
+4. **Decided in an ADR?** **An accepted ADR is never edited — a change is a NEW record superseding it**,
+   with a freshly drawn eight-character Crockford base32 identifier.
 5. **Is the code reachable?** A file on `main` is not a feature: `deadcode`, who constructs it, and
    `internal/app/app.go`. **A `TODO` is not a task — file the bead.**
 
@@ -198,13 +198,13 @@ Co-Authored-By: ...
   go in the body. **No bead?** Then there is no task — file one first.
 - **Every release updates the README**: status line names the version and links its notes.
 
-Enforced by `.githooks/commit-msg`, `ci-backlog` and `pre-push` (`.githooks/backlog-gate/commit-links.mjs`):
-every id in the header paragraph must be an existing **leaf**.
+The commit convention is how delivery is traced from code to the tracker; review checks that a commit
+names its leaf task.
 
 **The agent platform baseline is not yours to link.** A Multica run starts with `chore(agent): baseline — the
 task worktree started here`, whose tree equals its parent's; that branch is a delivery scratch, never the pull
 request. Publish with `node scripts/agent-pr-branch.mjs <branch-name>`: it drops that baseline only, cuts
-commits in a linked worktree (`pre-push` refuses a commit no connected checkout watched being cut) and pushes
+commits in a linked worktree and pushes
 with `--force-with-lease`.
 
 ## Engineering rules (non-negotiable)

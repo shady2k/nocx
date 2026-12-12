@@ -1,0 +1,34 @@
+id: panel-module-is-metadata
+language: Go
+severity: error
+message: Keep panel module identifiers in binding metadata.
+note: A module-based classifier gives the same command different authority across applets. Pass the invocation to the shared policy and carry the module only as binding metadata.
+files:
+  - internal/assistant/**/*.go
+ignores:
+  - internal/assistant/**/*_test.go
+utils:
+  module-literal:
+    kind: interpreted_string_literal
+    regex: '^"(docker|svc|services|sysmon|logs|containers|caddy|inspector|security)"$'
+rule:
+  any:
+    - kind: selector_expression
+      regex: '\.\s*Binding\s*\.\s*Module$'
+      not:
+        inside:
+          kind: keyed_element
+          stopBy: end
+          has:
+            field: key
+            regex: '^"module"$'
+    - matches: module-literal
+      inside:
+        kind: expression_list
+        inside:
+          kind: expression_case
+          field: value
+    - matches: module-literal
+      inside:
+        kind: binary_expression
+        regex: '==|!='

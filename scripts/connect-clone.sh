@@ -21,25 +21,21 @@ command -v git >/dev/null 2>&1 || need "git is not on PATH"
 command -v bash >/dev/null 2>&1 ||
     need "bash is not on PATH — pre-commit preserves staged filenames with NUL-delimited reads"
 command -v node >/dev/null 2>&1 ||
-    need "node is not on PATH — the backlog and commit-link hooks run on it; install Node.js from https://nodejs.org/"
+    need "node is not on PATH — tracker sync and local checks run on it; install Node.js from https://nodejs.org/"
 command -v npm >/dev/null 2>&1 ||
     need "npm is not on PATH — root formatting and linting run on it"
 command -v br >/dev/null 2>&1 ||
-    need "br is not on PATH — the commit-link hook resolves tasks through it; see README.md#agent-tooling"
+    need "br is not on PATH — the tracker uses it; see README.md#agent-tooling"
 
-gate=.githooks/backlog-gate
-for f in pre-commit commit-msg pre-merge-commit pre-push; do
+for f in pre-commit pre-merge-commit pre-push; do
     [ -r ".githooks/$f" ] || need ".githooks/$f is missing or unreadable"
-done
-for f in adapter.mjs check.mjs check-present.mjs check-docs.mjs check-product.mjs \
-    check-commits.mjs time-format.mjs document-format.mjs regular-file.mjs argv.mjs merge-gate.mjs commit-links.mjs config.json; do
-    [ -r "$gate/$f" ] || need "$gate/$f is missing or unreadable"
 done
 [ -r scripts/check-site.sh ] || need "scripts/check-site.sh is missing or unreadable"
 for f in package.json package-lock.json eslint.config.mjs .prettierrc.json .prettierignore \
     .githooks/check-control-goroutines.mjs .githooks/control-goroutines-baseline.json \
     .githooks/check-log-context.mjs .githooks/log-context-baseline.json \
     .githooks/check-connection-owners.mjs .githooks/connection-owners-baseline.json \
+    invariants/check.mjs invariants/sgconfig.yml \
     scripts/site-forbidden-phrases.txt; do
     [ -r "$f" ] || need "$f is missing or unreadable"
 done
@@ -50,13 +46,10 @@ if [ "$missing" = 1 ]; then
     exit 1
 fi
 
-node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$gate/config.json" || {
-    printf 'connect: %s/config.json is not readable JSON\n' "$gate" >&2
-    exit 1
-}
 # Bootstrap only the root tooling; no frontend, Go or product build is needed.
-if [ ! -x node_modules/.bin/prettier ] || [ ! -x node_modules/.bin/eslint ]; then
-    printf 'connect: installing root formatting and linting tools from package-lock.json\n'
+if [ ! -x node_modules/.bin/prettier ] || [ ! -x node_modules/.bin/eslint ] ||
+    [ ! -x node_modules/.bin/ast-grep ]; then
+    printf 'connect: installing root tools from package-lock.json\n'
     npm ci --ignore-scripts --no-audit --no-fund || {
         printf 'connect: root tools could not be installed; hooks were not connected\n' >&2
         exit 1
@@ -78,14 +71,12 @@ br where >/dev/null 2>&1 || {
     exit 1
 }
 
-# Git silently skips readable hooks without executable permission. Repair only
-# these four project-owned entry points before connecting the configuration.
-if ! chmod +x .githooks/pre-commit .githooks/commit-msg \
-    .githooks/pre-merge-commit .githooks/pre-push; then
+# Git silently skips hooks without executable permission.
+if ! chmod +x .githooks/pre-commit .githooks/pre-merge-commit .githooks/pre-push; then
     printf 'connect: tracker connection completed, but hook executable permissions could not be repaired\n' >&2
     exit 1
 fi
-for f in pre-commit commit-msg pre-merge-commit pre-push; do
+for f in pre-commit pre-merge-commit pre-push; do
     [ -x ".githooks/$f" ] || need ".githooks/$f is not executable"
 done
 if [ "$missing" = 1 ]; then

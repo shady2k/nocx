@@ -16,6 +16,7 @@ import {
 } from './failure-context'
 import { PER_TEST_LOG_BYTES, tailOf } from './log-tail.mts'
 import { reportStandingModals } from './modal-report'
+import { recordPaneConnections, shownIntegratedSession } from './pane-connections'
 import { readStand } from './stand'
 import { traceIdForTest, traceparentForTest } from './trace-context.mts'
 
@@ -78,20 +79,33 @@ export async function promptReady(page: Page): Promise<void> {
  * the open order own the same composer: the pane's editor takes a keystroke
  * while the plain half is on screen, and keeps taking them after the proved
  * integrated shell has replaced it. A line typed in between belongs to the
- * bind it was typed into — when the plain half answers first and the candidate
- * is swapped in a moment later, the held line is released to a bind that no
- * longer exists and is never written anywhere (terminal-content.ts,
- * BindState). The far shell then runs nothing, no block appears, and a spec
- * waiting for that block burns its whole timeout on a command nobody received.
- * That is what the WebKit shards of PR #1099 and PR #1105 hit (nocx-o7knq).
+ * bind it was typed into, and a quiet swap replaces that bind whole: the line
+ * is written to NEITHER shell and comes back to the composer as the person's
+ * own draft, because a new bind settles what the old one held
+ * (terminal-content.ts, `_settleDeferredShellSubmissions`). So no command runs,
+ * no block appears, and a spec waiting for that block burns its whole timeout
+ * on a command nobody executed. That is what the WebKit shards of PR #1099 and
+ * PR #1105 hit (nocx-o7knq).
  *
- * The pane states which shell the order chose in its own head: `data-attempt`
- * is the order's `shown:candidate` pair (design §5.2), `plain:*` while the
- * plain half is what the person has, `integrated:none` once the integrated
- * shell is the one on screen with no candidate beside it. Typing after
- * `integrated:none` is typing at the shell whose block the command will
- * produce; in a healthy open the attribute's history is just
- * `["integrated:none"]`, so the wait costs nothing on the path that works.
+ * THE HEAD IS NOT THE BIND, and waiting for it alone still types at the wrong
+ * shell. `data-attempt` is the order's `shown:candidate` pair (design §5.2):
+ * `plain:*` while the plain half is what the person has, `integrated:none`
+ * once the integrated shell is the one on screen with no candidate beside it.
+ * But the renderer learns that from a `pane.connection` observation, and the
+ * observation arrives BEFORE the pane is bound to the shell it announces: the
+ * quiet swap then asks the backend which session holds the pane
+ * (`sessions.live`) and claims it, and only the resulting bind writes the
+ * pane's `data-session-id` (terminal-content.ts, `markAsFileDropTarget`). For
+ * the whole round trip the head already says `integrated:none` while the
+ * composer still belongs to the plain shell — the window nocx-o7knq's shard
+ * typed into, which is why waiting for the head alone was not the fix.
+ *
+ * So the wait has two facts, and the second is the one that matters: the head
+ * says the order chose the integrated shell, and the pane's `data-session-id`
+ * IS the session that observation named. `e2e/pane-connections.ts` keeps the
+ * observations the page received, so this reads the same notification the
+ * renderer read rather than a new attribute or a timer. e2e/open-order-session-
+ * bind.spec.ts holds the adoption's own answer to prove the difference.
  *
  * Specs that are ABOUT the race must not use this. They wait for `plain:*`
  * first and for the swap afterwards, because the plain half is what they are
@@ -101,6 +115,17 @@ export async function promptReady(page: Page): Promise<void> {
 export async function promptReadyForOpenedShell(page: Page): Promise<void> {
   const head = page.locator('.pane.active [data-testid="connection-head"]')
   await baseExpect(head).toHaveAttribute('data-attempt', 'integrated:none', { timeout: 120_000 })
+  const pane = page.locator('.pane.active')
+  await baseExpect
+    .poll(
+      async () => {
+        const adopted = shownIntegratedSession(page)
+        if (adopted === undefined) return false
+        return (await pane.getAttribute('data-session-id')) === adopted
+      },
+      { timeout: 120_000 },
+    )
+    .toBe(true)
   await promptReady(page)
 }
 
@@ -491,6 +516,10 @@ export const test = base.extend<{ failureContext: void }, { appReady: void }>({
     // listeners are cheap and a passing test never prints what they collect.
     // The fixture owns this page, so the harness must not close it.
     const diagnostics = watchPageForTest(info.testId, page, 'page', { closeAfterReport: false })
+    // BEFORE the navigation below, for the same reason: a pane's observations
+    // are how `promptReadyForOpenedShell` learns which session the open order
+    // adopted, and a socket that already exists cannot be given them.
+    recordPaneConnections(page)
     // One trace per Playwright test, derived from its own id — stable across
     // a retry, distinct from every other test's — so its own connection's
     // backend lines are findable by trace_id alone (e2e/trace-context.ts).
@@ -555,6 +584,7 @@ export const standalone = base.extend<{ failureContext: void }>({
 
   page: async ({ page }, use, info) => {
     const diagnostics = watchPageForTest(info.testId, page, 'page', { closeAfterReport: false })
+    recordPaneConnections(page)
     await use(page)
     await reportStandingModals(page, info)
     // Same as the `test` object's page fixture: read on the way out of a

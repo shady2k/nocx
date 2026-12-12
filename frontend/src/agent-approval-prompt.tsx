@@ -312,20 +312,19 @@ const isMachineText = (value: string): boolean => value.includes('\n')
 const EMPTY_STDIN_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 
 /** The bytes that make a shell read a token as more than one word, or as
- *  syntax rather than data — the same set `shellintegration.needsQuoting`
- *  (internal/shellintegration/placeholders.go) quotes for, mirrored here
- *  because it is the backend's own answer to "would the shell split this
- *  differently". */
-const SHELL_SYNTAX = /['"\\$`;&|()<>*?[#~\s]/
-
-/** The words of a command, when it is nothing but words — null when it uses
- *  any shell syntax, because then its text is not its argv and comparing the
- *  two as bare strings is how a different command gets hidden. */
-function plainCommandWords(command: string): string[] | null {
-  const words = command.trim().split(/\s+/)
-  if (words.length === 0 || words.some((word) => SHELL_SYNTAX.test(word))) return null
-  return words
-}
+ *  syntax rather than data — the set `shellintegration.needsQuoting`
+ *  (internal/shellintegration/placeholders.go) wraps in quotes.
+ *
+ *  WHITESPACE IS NOT IN THIS SET, deliberately. The comparison below is exact
+ *  — `argv.join(' ')` reproduces single spaces between words and nothing else
+ *  — so a tab or a double space in the command already breaks the equality
+ *  without a character test, and including whitespace here would make every
+ *  multi-word command "syntactic", hiding nothing at all.
+ *
+ *  This is a CHARACTER test, never a reading of the command: nothing here
+ *  splits a command line, because the program word on a permission surface is
+ *  the backend's answer (`policy.classify`, AD-8). */
+const SHELL_SYNTAX = /['"\\$`;&|()<>*?[#~]/
 
 export interface AgentApprovalPromptProps {
   open: boolean
@@ -673,18 +672,25 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
    */
   /**
    * An argument the window already states in a better form, or one whose
-   * value carries nothing on this screen (ALX-3501 round 4; argv corrected in
-   * the review).
+   * value carries nothing on this screen (ALX-3501 round 4; argv corrected
+   * twice — the review's cases, then the AD-8 gate).
    *
    * `argv` beside a command block is the same command in another spelling and
-   * adds nothing — but it is dropped ONLY when it is exactly that command's
-   * words, in order, with the same length. The first version asked whether
-   * each word appeared somewhere in the block, which is true of a reordered
-   * argv (`mc cp` against `cp mc`), of a prefix (`["rm","-rf","/"]` against
-   * `rm -rf /tmp/foo`), of an argv with its wrapper dropped (`echo systemctl
-   * restart nginx`), and — vacuously — of an empty array. Every one of those
-   * is a different command, and hiding it is the lie this row exists to
-   * prevent.
+   * adds nothing — but it is dropped only when comparing the two as STRINGS
+   * proves it: a non-empty array of non-empty words with no whitespace inside
+   * any of them, a command that carries no byte the shell would have had to
+   * quote, and `join(' ')` equal to the command character for character.
+   *
+   * THE COMMAND LINE IS NOT SPLIT HERE. The first version asked whether each
+   * word appeared somewhere in the block — true of a reordered argv, of a
+   * prefix, of an argv whose wrapper the sentence dropped, and of an empty
+   * array. The version that replaced it tokenized the command, which is a
+   * second READING of a command on a permission surface: the program word is
+   * the backend's answer (`policy.classify`, AD-8;
+   * `policy-explain-is-not-reimplemented.test.ts` refuses that shape). With an
+   * exact join, every case the review named stays visible by construction —
+   * a reordered argv, a prefix, a dropped wrapper and an empty array all fail
+   * `join(' ') === command`.
    *
    * `stdinSha256` is dropped only for the digest of empty input; a hash of
    * real bytes is the one handle a person has on what the command will read.
@@ -692,12 +698,12 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
   const redundantArgument = (key: string, value: unknown): boolean => {
     if (key === 'stdinSha256') return value === EMPTY_STDIN_SHA256
     if (key !== 'argv' || !Array.isArray(value) || value.length === 0) return false
-    if (!value.every((word) => typeof word === 'string')) return false
+    if (!value.every((word) => typeof word === 'string' && word !== '' && !/\s/.test(word))) {
+      return false
+    }
     const command = proposedCommand()
-    if (command === null) return false
-    const words = plainCommandWords(command)
-    if (words === null || words.length !== value.length) return false
-    return value.every((word, index) => word === words[index])
+    if (command === null || SHELL_SYNTAX.test(command)) return false
+    return (value as string[]).join(' ') === command
   }
 
   const partitionedArguments = (): { rows: Fact[]; blocks: ArgumentBlock[] } => {

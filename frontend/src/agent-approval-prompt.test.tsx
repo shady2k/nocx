@@ -2013,6 +2013,19 @@ describe('Server Panel uses the existing approval prompt', () => {
     expect(names(view.container)).toContain('argv')
   })
 
+  it('keeps an argv whose words the shell would have had to quote', () => {
+    // `join(' ')` here IS the command, and it is still not the same proposal:
+    // the quote is syntax, and comparing across it would hide a command the
+    // shell reads differently from the array.
+    const view = renderPrompt({
+      ask: {
+        ...PANEL_ASK,
+        arguments: JSON.stringify({ command: "bash -c 'x'", argv: ['bash', '-c', "'x'"] }),
+      },
+    })
+    expect(names(view.container)).toContain('argv')
+  })
+
   it('keeps an empty argv — an array with nothing in it says nothing, not everything', () => {
     // `[].every(...)` is true, so the first version hid it as "the same
     // command": an absence was treated as agreement.

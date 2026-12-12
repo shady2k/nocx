@@ -31,16 +31,26 @@ export function panelDownloadTicket(
 export async function savePreparedPanelDownload(
   request: (action: PanelDownloadAction) => Promise<ServerpanelDownload>,
   signal: AbortSignal,
+  cancelTransfer: (transferId: string) => Promise<unknown>,
 ): Promise<PanelDownloadOutcome> {
-  if (!hasNativeDownloadSaver() || signal.aborted) return 'failed'
+  if (signal.aborted) return 'cancelled'
+  if (!hasNativeDownloadSaver()) return 'failed'
   const saver = createNativeDownloadSaver()
   let reserved = false
   let destinationId = ''
   let transferId = ''
-  const cancel = () => {
-    if (transferId) void saver.cancel(transferId).catch(() => {})
+  const cancel = async () => {
+    if (!transferId) return
+    const id = transferId
+    transferId = ''
+    // The native cancel stops the local writer. The coordinator must also
+    // release the source, including when no writer has claimed it yet.
+    await Promise.allSettled([saver.cancel(id), cancelTransfer(id)])
   }
-  signal.addEventListener('abort', cancel, { once: true })
+  const onAbort = () => {
+    void cancel()
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
   try {
     const { name } = await request('reserve')
     reserved = true
@@ -53,7 +63,10 @@ export async function savePreparedPanelDownload(
     const transfer = await request('save')
     reserved = false
     transferId = transfer.transferId
-    if (signal.aborted) return 'cancelled'
+    if (signal.aborted) {
+      await cancel()
+      return 'cancelled'
+    }
     const result = await saver.save(destinationId, transferId, transfer.ticket)
     destinationId = ''
     if (result.outcome === 'saved' || result.outcome === 'cancelled') return result.outcome
@@ -61,7 +74,7 @@ export async function savePreparedPanelDownload(
   } catch {
     return 'failed'
   } finally {
-    signal.removeEventListener('abort', cancel)
+    signal.removeEventListener('abort', onAbort)
     if (destinationId) await saver.drop(destinationId).catch(() => {})
     if (reserved) await request('drop').catch(() => {})
   }

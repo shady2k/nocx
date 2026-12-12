@@ -11,6 +11,7 @@ import { log } from './log'
 import { mountSettingsShortcut } from './settings-shortcut'
 import { t } from './i18n/locale-model'
 import { hasWailsWebview, installBrowserTransport } from './wails-runtime'
+import { createDownloadServices } from './files/download-client'
 import { installNativeFileDrop } from './files/native-drop'
 import { WSClient } from './ipc'
 import { createDesktopEndpointProvider } from './endpoint-desktop'
@@ -294,6 +295,7 @@ function main(): void {
   // renderer owns when to attempt and how often to retry.
   const [windowBuild, setWindowBuild] = createSignal<string>()
   const dispatcher = new Dispatcher(createDesktopEndpointProvider(setWindowBuild))
+  const downloadServices = createDownloadServices(dispatcher)
   // What build this is, for the About page (nocx-8bbp). Constructed here with
   // every other client: the page is registered unconditionally, so the client
   // has to exist for it to have anything to read.
@@ -2012,6 +2014,7 @@ function main(): void {
                 sessionId: target.sessionId,
               }),
             signal,
+            (transferId) => downloadServices.cancel(transferId),
           ),
       ),
       {

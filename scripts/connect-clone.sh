@@ -35,6 +35,7 @@ for f in package.json package-lock.json eslint.config.mjs .prettierrc.json .pret
     .githooks/check-control-goroutines.mjs .githooks/control-goroutines-baseline.json \
     .githooks/check-log-context.mjs .githooks/log-context-baseline.json \
     .githooks/check-connection-owners.mjs .githooks/connection-owners-baseline.json \
+    invariants/check.mjs invariants/sgconfig.yml \
     scripts/site-forbidden-phrases.txt; do
     [ -r "$f" ] || need "$f is missing or unreadable"
 done
@@ -46,8 +47,9 @@ if [ "$missing" = 1 ]; then
 fi
 
 # Bootstrap only the root tooling; no frontend, Go or product build is needed.
-if [ ! -x node_modules/.bin/prettier ] || [ ! -x node_modules/.bin/eslint ]; then
-    printf 'connect: installing root formatting and linting tools from package-lock.json\n'
+if [ ! -x node_modules/.bin/prettier ] || [ ! -x node_modules/.bin/eslint ] ||
+    [ ! -x node_modules/.bin/ast-grep ]; then
+    printf 'connect: installing root tools from package-lock.json\n'
     npm ci --ignore-scripts --no-audit --no-fund || {
         printf 'connect: root tools could not be installed; hooks were not connected\n' >&2
         exit 1

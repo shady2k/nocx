@@ -6,8 +6,56 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/shady2k/nocx/internal/diagnostics"
 	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/log/logtest"
+	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/ssh"
 )
+
+type failedProbeOpener struct{ err error }
+
+func (o failedProbeOpener) OpenHosted(ctx context.Context, _ session.Config, _ string) (HostedSessionOpen, bool, error) {
+	diagnostics.Stage(ctx, diagnostics.StageProbe)(o.err)
+	return HostedSessionOpen{}, true, o.err
+}
+
+func TestHelperProbeRefusalSendsTheReasonToThePane(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"rejected without text", &ssh.ErrAuthRejected{}, "the SSH server rejected the sign-in"},
+		{"rejected with text", &ssh.ErrAuthRejected{Reason: "the SSH server refused the saved key"}, "the SSH server refused the saved key"},
+		{"unclassified without text", errors.New(" "), "The session could not be opened. Try again."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, logger := logtest.New(t)
+			ws := newSSHTestServer(logger, session.New(logger, nil),
+				WithHelperSessionOpener(failedProbeOpener{err: tc.err}),
+				WithProfileResolver(&fakeResolver{resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
+					return "remote.example", &ssh.ConnectConfig{User: "alice"}, nil
+				}}))
+			if err := ws.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = ws.Stop(ctx) }()
+			conn := connectWS(t, ws)
+			defer func() { _ = conn.Close() }()
+			raw := jsonrpcCall(t, conn, "open", map[string]any{
+				"kind": "ssh", "profileId": "saved", "cols": 80, "rows": 24, "paneId": helperOpenPane,
+			})
+			var reply jsonrpcResponse
+			if err := json.Unmarshal(raw, &reply); err != nil {
+				t.Fatalf("decode open response: %v (%s)", err, raw)
+			}
+			if reply.Error == nil || reply.Error.Message != tc.want {
+				t.Fatalf("open response = %s, want error message %q", raw, tc.want)
+			}
+		})
+	}
+}
 
 // The three refusals `open` answers before anything is dialed had no test at
 // all, which is how a refactor of this handler silently turns a sentence a

@@ -12,6 +12,7 @@ import (
 
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/log/logtest"
+	"github.com/shady2k/nocx/internal/ssh"
 )
 
 // testCtx is one logger and one context on the same buffer: the ctx carries
@@ -125,6 +126,36 @@ func TestAClosedLifecycleChannelNamesWhoClosedIt(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("text lacks %q:\n%s", want, text)
 		}
+	}
+}
+
+func TestFailedHelperProbeRecordsTheRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"rejection without text", &ssh.ErrAuthRejected{}, "the SSH server rejected the sign-in"},
+		{"rejection with text", &ssh.ErrAuthRejected{Reason: "the server rejected the key for a private host"}, "the SSH server rejected the sign-in"},
+		{"host key mismatch", &ssh.ErrHostKeyMismatch{Addr: "private host"}, "the SSH host key changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := testCtx(t)
+			rec := NewRecorder()
+			ctx, open := rec.Begin(ctx, OpenInfo{Kind: "ssh", Key: "saved"})
+			Stage(ctx, StageProbe)(tc.err)
+			open.Finish(tc.err)
+
+			if got := rec.Snapshot().Recent[0].Detail; got != tc.want {
+				t.Fatalf("recorded detail = %q, want %q", got, tc.want)
+			}
+			if !logtest.WaitFor(ctx, time.Second, func(r logtest.Record) bool {
+				detail, _ := attrOf(r, "detail")
+				return r.Message == "open failed" && detail == tc.want
+			}) {
+				t.Fatal("the failed open did not log the refusal")
+			}
+		})
 	}
 }
 

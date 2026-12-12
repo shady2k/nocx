@@ -38,6 +38,7 @@ package diagnostics
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"sort"
@@ -45,7 +46,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/shady2k/nocx/internal/helper/deploy"
 	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/ssh"
 )
 
 // The stages an open passes through. They are the vocabulary the owner asked
@@ -594,6 +597,7 @@ func (t *Trace) Finish(err error) {
 	}
 	if err != nil {
 		t.outcome = "failed"
+		t.detail = openFailureDetail(err)
 	} else {
 		t.outcome = "opened"
 	}
@@ -625,6 +629,43 @@ func (t *Trace) Finish(err error) {
 		}
 	}
 	t.rec.mu.Unlock()
+}
+
+// The record is copied into support reports. Use typed causes rather than
+// error text, which may include connection identifiers or credentials.
+func openFailureDetail(err error) string {
+	var rejected *ssh.ErrAuthRejected
+	var noAuth *ssh.ErrNoAuthMethod
+	var knownHosts *ssh.ErrKnownHostsParse
+	switch {
+	case errors.As(err, &rejected):
+		return "the SSH server rejected the sign-in"
+	case errors.As(err, &noAuth):
+		return "no SSH credential was available"
+	case errors.As(err, &knownHosts):
+		return "the SSH known-hosts file could not be read or parsed"
+	case errors.Is(err, deploy.ErrUnsupportedPlatform):
+		return "no helper artifact is available for the host platform"
+	case errors.Is(err, context.Canceled):
+		return "the open was cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "the open timed out"
+	}
+	outcome, _, _ := ssh.ClassifyProbeError(err)
+	switch outcome {
+	case ssh.OutcomeRejected:
+		return "SSH authentication failed"
+	case ssh.OutcomeHostKeyUnknown:
+		return "the SSH host key has not been trusted"
+	case ssh.OutcomeHostKeyChanged:
+		return "the SSH host key changed"
+	case ssh.OutcomeNeedsInteractive:
+		return "the SSH key needs a passphrase"
+	case ssh.OutcomeUnreachable:
+		return "the SSH host could not be reached"
+	default:
+		return "the open failed with an unclassified error"
+	}
 }
 
 func (t *Trace) finishLocked(err error) {

@@ -389,13 +389,13 @@ func (h openHandlers) answerOpenFailure(ctx context.Context, r Responder, req js
 			// the renderer acts on: rpcErrorFor carries the reason the
 			// unlock prompt is raised from, so flattening it to a message
 			// would replace a dialog with an error.
-			_ = r.TryError(req.ID, rpcErrorFor(refusal.code, "", refusal.cause))
+			_ = r.TryError(req.ID, rpcErrorFor(refusal.code, "", refusal))
 			return
 		}
 		// The sentence a person reads, and — when the refusal has one — the
 		// machine-readable half beside it: what failed and what to do, for a
 		// surface that keys on values rather than on prose.
-		resp := newJSONRPCError(req.ID, refusal.code, refusal.message)
+		resp := newJSONRPCError(req.ID, refusal.code, refusal.Error())
 		if refusal.data != nil {
 			resp.Error.Data = refusal.data
 		}
@@ -466,7 +466,7 @@ func (h openHandlers) answerOpenFailure(ctx context.Context, r Responder, req js
 	} else {
 		msg = err.Error() // unclassifiable — use the raw wrapped error
 	}
-	resp := newJSONRPCError(req.ID, -32603, msg)
+	resp := newJSONRPCError(req.ID, -32603, openFailureMessage(msg))
 	// The response queue can overtake pane.connection. Carry the order's
 	// typed refusal so the renderer can mount for Reconnect in either order.
 	var noChannel *panedriver.NoChannelError

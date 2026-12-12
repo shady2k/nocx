@@ -331,7 +331,8 @@ func (c *Client) call(ctx context.Context, service, op string, params, out any, 
 		}
 	}
 	if resp.Error != nil {
-		return &RefusalError{Code: resp.Error.Code, Message: resp.Error.Message, Details: resp.Error.Details}
+		refusal := proto.Refusal{Code: resp.Error.Code, Message: resp.Error.Message}
+		return &RefusalError{Code: refusal.Code, Message: refusal.Error(), Details: resp.Error.Details}
 	}
 	if out != nil && len(resp.Result) > 0 {
 		if err := json.Unmarshal(resp.Result, out); err != nil {

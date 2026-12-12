@@ -277,7 +277,7 @@ jobs:
       - name: Workflow decision and refusal tests
         run: |
           node --test .github/actions/pages-artifact/probe.test.mjs
-          node --test scripts/publish-nightly.test.mjs scripts/product-change.test.mjs scripts/quarantine.test.mjs scripts/changed-tests.test.mjs scripts/import-branch-beads.test.mjs scripts/connect-tracker-store.test.mjs scripts/agent-pr-branch.test.mjs .githooks/pre-push.test.mjs scripts/workflow-wiring.test.mjs scripts/helper-hashes.test.mjs scripts/darwin-helper-reuse.test.mjs scripts/build-identity.test.mjs scripts/nightly-runner-retry.test.mjs
+          node --test scripts/publish-nightly.test.mjs scripts/product-change.test.mjs scripts/quarantine.test.mjs scripts/changed-tests.test.mjs scripts/import-branch-beads.test.mjs scripts/connect-tracker-store.test.mjs scripts/agent-pr-branch.test.mjs .githooks/pre-push.test.mjs scripts/workflow-wiring.test.mjs scripts/helper-hashes.test.mjs scripts/darwin-helper-reuse.test.mjs scripts/build-identity.test.mjs scripts/nightly-runner-retry.test.mjs scripts/check-lockfile-registry.test.mjs
           python3 -m unittest discover -s scripts -p 'verify_built_artifact_test.py'
           node --test .githooks/check-log-context.test.mjs .githooks/check-operation-scopes.test.mjs .githooks/check-connection-owners.test.mjs frontend/scripts/operations-contract.test.mjs
       # THE CONNECTION-OWNER RATCHET, on this tree (ADR-ba6xet1b). The hook runs
@@ -294,6 +294,17 @@ jobs:
           shopt -s nullglob
           tests=(scripts/release/*.test.*)
           if [ "${#tests[@]}" -gt 0 ]; then node --test "${tests[@]}"; fi
+
+      # THE LOCKFILES NAME WHERE NPM FETCHES FROM, and a runner is the first
+      # party that cannot reach a private host (ALX-3842). A lockfile resolved
+      # from a workstation pointed at the owner's Nexus made this job fail in
+      # 1.4 minutes on 2026-12-12 while the eight ci-e2e legs it had already
+      # started ran on for 21-27 minutes each, ~185 runner-minutes spent proving
+      # what this step answers in a second. `npm ci` is what fails on a runner,
+      # so the refusal belongs here — before anything installs, and before the
+      # jobs whose `needs` include this one are allowed to start.
+      - name: Lockfiles resolve from sources a runner can reach
+        run: node scripts/check-lockfile-registry.mjs
 
   ci-mac:
     needs: changes
@@ -1345,8 +1356,24 @@ jobs:
   # No shards, and workers stays at 1 until each worker can be given its own
   # backend and home — the DocumentStore consumers rewrite whole documents, so
   # concurrency without that is a race (nocx-8rda).
+  #
+  # IT ALSO WAITS FOR ci-pipeline (ALX-3842). `needs: changes` alone meant the
+  # eight legs started as soon as the classifier answered, so a pull request
+  # that failed a fast invariant — a lockfile naming the owner's private Nexus,
+  # a ratchet, a drifted contract — paid for eight runners building the e2e
+  # image and running 21-27 minutes each to learn what ci-pipeline had already
+  # said. Measured 2026-12-12 on PR #1118: ci-pipeline red at 1.4 minutes, the
+  # eight legs already running, ~185 runner-minutes burned. The cost of the
+  # dependency is 1.4 minutes on a green run; the cost of not having it is a
+  # pool the whole account shares losing hours at a time.
+  #
+  # Only this job gains the edge, deliberately. ci-mac, ci-backend, ci-linux and
+  # ci-frontend are the product suites themselves — that is the signal a cheap
+  # invariant check cannot produce — so delaying them behind ci-pipeline would
+  # buy a slower answer, not a saved one. The e2e legs are the only heavy set
+  # whose outcome the cheap job already decides.
   ci-e2e:
-    needs: changes
+    needs: [changes, ci-pipeline]
     if: ${{ needs.changes.outputs.product == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-24.04
     # Changed-spec repeats are spread over all four chromium legs. Each uses the

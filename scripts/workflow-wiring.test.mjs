@@ -5,8 +5,17 @@
 // on its schedule, long after the rename was reviewed.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -525,4 +534,93 @@ test('the helper build carries no per-commit VCS stamp', () => {
     /-buildvcs=false/,
     "the helper build re-acquired Go's VCS stamp: every commit would then be a new darwin code identity",
   )
+})
+
+// ── A cheap refusal spends no runner-minutes on the expensive jobs ───────────
+//
+// Measured 2026-12-12 (ALX-3842): a pull request's lockfile named the owner's
+// private Nexus, ci-pipeline said so in 1.4 minutes, and the eight ci-e2e legs
+// had already started — 21–27 minutes each, ~185 runner-minutes spent proving
+// what the cheap job had answered. The dependency is what makes that
+// impossible, and it is one line that a future edit can quietly delete, so the
+// wiring itself is asserted here rather than trusted to a comment.
+test('ci-e2e starts only after the cheap invariants pass', () => {
+  const workflow = readFileSync(join(WORKFLOWS, 'ci.yml'), 'utf8')
+  const job = workflow.slice(workflow.indexOf('  ci-e2e:'))
+  assert.match(job.slice(0, 400), /^ {4}needs: \[changes, ci-pipeline\]$/m)
+
+  // The product suites keep running beside ci-pipeline rather than behind it:
+  // their own result is the signal, and waiting would only delay the answer.
+  for (const name of ['ci-mac', 'ci-backend', 'ci-linux', 'ci-frontend']) {
+    const blocks = jobBlocks(workflow)
+    assert.match(blocks[name], /^ {4}needs: changes$/m, `${name} gained a dependency`)
+  }
+})
+
+test('ci-pipeline refuses a lockfile a runner cannot reach', () => {
+  const workflow = readFileSync(join(WORKFLOWS, 'ci.yml'), 'utf8')
+  const job = jobBlocks(workflow)['ci-pipeline']
+  assert.match(job, /run: node scripts\/check-lockfile-registry\.mjs/)
+  assert.match(job, /scripts\/check-lockfile-registry\.test\.mjs/)
+})
+
+// ── The commit hook judges the index, because the index is what ships ────────
+//
+// Measured 2026-12-12 (ALX-3859): a lockfile staged with the owner's Nexus and
+// then fixed on disk WITHOUT restaging it was committed with the Nexus in it,
+// and the hook passed, because the hook read the working tree. The gate is one
+// line in `.githooks/pre-commit`, so the wiring is asserted here: deleting the
+// call, or dropping `--staged`, fails this test instead of silently reopening
+// the hole the reviewer reproduced.
+const LOCKFILE_GATE = /^host_gate "[^"]+" (node scripts\/check-lockfile-registry\.mjs(?: --\w+)?)$/m
+const CLEAN_LOCKFILE = '{"lockfileVersion":3,"packages":{}}'
+const NEXUS_LOCKFILE =
+  '{"lockfileVersion":3,"packages":{"node_modules/x":{"version":"1.0.0",' +
+  '"resolved":"https://nexus.inside.shady2k.ru/repository/npm/x/-/x-1.0.0.tgz"}}}'
+
+function stagedLockfileCheckout() {
+  const root = mkdtempSync(join(tmpdir(), 'pre-commit-lockfile-'))
+  const write = (name, text) => {
+    mkdirSync(dirname(join(root, name)), { recursive: true })
+    writeFileSync(join(root, name), text)
+  }
+  write('package-lock.json', CLEAN_LOCKFILE)
+  write('frontend/package-lock.json', CLEAN_LOCKFILE)
+  // The hook's own command line needs the script at the path it names.
+  mkdirSync(join(root, 'scripts'), { recursive: true })
+  copyFileSync(
+    join(ROOT, 'scripts/check-lockfile-registry.mjs'),
+    join(root, 'scripts/check-lockfile-registry.mjs'),
+  )
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  git('init', '-q')
+  git('add', '.')
+  git('-c', 'user.email=gate@example.com', '-c', 'user.name=gate', 'commit', '-q', '-m', 'clean')
+  // The commit's own case: staged with the Nexus, fixed on disk, not restaged.
+  write('package-lock.json', NEXUS_LOCKFILE)
+  git('add', 'package-lock.json')
+  write('package-lock.json', CLEAN_LOCKFILE)
+  return root
+}
+
+test('the commit hook refuses a staged lockfile the working tree hides', () => {
+  const hook = readFileSync(join(ROOT, '.githooks/pre-commit'), 'utf8')
+  const call = hook.match(LOCKFILE_GATE)
+  assert.ok(call, 'the lockfile gate is not invoked from .githooks/pre-commit')
+  assert.equal(
+    call[1].split(/\s+/).pop(),
+    '--staged',
+    'the hook reads the working tree: a lockfile fixed after `git add` is not what it judges',
+  )
+
+  const root = stagedLockfileCheckout()
+  const [binary, ...argv] = call[1].split(/\s+/)
+  const run = (args) => spawnSync(binary, args, { cwd: root, encoding: 'utf8' })
+
+  // The working tree is clean, so only the stale index can fail the staged run.
+  assert.equal(run(argv.filter((arg) => arg !== '--staged')).status, 0)
+  const refused = run(argv)
+  assert.equal(refused.status, 1, 'the hook passed a commit whose index names the private host')
+  assert.match(refused.stderr, /package-lock\.json: https:\/\/nexus\.inside\.shady2k\.ru/)
 })

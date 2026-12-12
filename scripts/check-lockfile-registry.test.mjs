@@ -165,23 +165,27 @@ test('the report names the file, the URL and the command that re-resolves it', (
     },
   ])
   assert.match(text, /package-lock\.json: https:\/\/nexus\.inside\.shady2k\.ru\/a\.tgz/)
-  assert.match(text, /mv package-lock\.json package-lock\.json\.stale/)
+  assert.match(text, /rm -rf node_modules package-lock\.json/)
   assert.match(text, /npm install --package-lock-only --registry=https:\/\/registry\.npmjs\.org/)
-  assert.match(text, /\(cd frontend && mv package-lock\.json package-lock\.json\.stale/)
-  assert.match(text, /no-op/, 'the report must say why re-resolving in place fails')
+  assert.match(text, /\(cd frontend && rm -rf node_modules package-lock\.json/)
+  assert.match(
+    text,
+    /node_modules\/\.package-lock\.json/,
+    'the report must say why removing node_modules alone is not enough',
+  )
   assert.match(text, /Read the diff before committing/)
 })
 
 test('the re-resolve command names the lockfile’s own directory', () => {
   assert.equal(
     reResolveCommand('package-lock.json'),
-    'mv package-lock.json package-lock.json.stale && npm install --package-lock-only ' +
-      '--registry=https://registry.npmjs.org && rm package-lock.json.stale',
+    'rm -rf node_modules package-lock.json && npm install --package-lock-only ' +
+      '--registry=https://registry.npmjs.org',
   )
   assert.equal(
     reResolveCommand('frontend/package-lock.json'),
-    '(cd frontend && mv package-lock.json package-lock.json.stale && npm install ' +
-      '--package-lock-only --registry=https://registry.npmjs.org && rm package-lock.json.stale)',
+    '(cd frontend && rm -rf node_modules package-lock.json && npm install ' +
+      '--package-lock-only --registry=https://registry.npmjs.org)',
   )
 })
 
@@ -204,10 +208,7 @@ test('the CLI refuses the private host, in either slash spelling, and passes pub
   const alsoRefused = cli(escaped)
   assert.equal(alsoRefused.status, 1)
   assert.match(alsoRefused.stderr, /frontend\/package-lock\.json.*nexus\.inside\.shady2k\.ru/)
-  assert.match(
-    alsoRefused.stderr,
-    /\(cd frontend && mv package-lock\.json package-lock\.json\.stale/,
-  )
+  assert.match(alsoRefused.stderr, /\(cd frontend && rm -rf node_modules package-lock\.json/)
 })
 
 test('the CLI refuses an argument it does not own', () => {

@@ -134,14 +134,15 @@ export function checkLockfiles(root = process.cwd(), { staged = false } = {}) {
   return failures
 }
 
-/** The command that re-resolves one lockfile against the public registry. */
 export function reResolveCommand(file) {
   const dir = dirname(file)
   const name = basename(file)
-  // Moving the old lockfile aside is the step, not a tidy-up: npm re-reads the
-  // `resolved` URLs already recorded in it and answers "up to date", so the
-  // file comes back byte-identical with the private host still in it.
-  const command = `mv ${name} ${name}.stale && npm install --package-lock-only --registry=https://registry.npmjs.org && rm ${name}.stale`
+  // Both stores of a recorded URL go, and this is the whole point: npm answers
+  // "up to date" from the lockfile alone, and reuses `node_modules/.package-lock.json`
+  // when it is there — measured 2026-12-12 (ALX-3867): the Nexus survived a
+  // command that removed only the lockfile, and survived one that removed only
+  // `node_modules`. The old lockfile is in git, so deleting it costs nothing.
+  const command = `rm -rf node_modules ${name} && npm install --package-lock-only --registry=https://registry.npmjs.org`
   return dir === '.' ? command : `(cd ${dir} && ${command})`
 }
 
@@ -153,11 +154,11 @@ export function report(failures) {
     'A lockfile names something a GitHub runner cannot reach:',
     ...failures.map(({ file, url, reason }) => `  ${file}: ${url || '(none)'} — ${reason}`),
     '',
-    'Move the old lockfile aside and let npm write a new one against the public',
-    'registry, from the directory that holds it: npm re-reads the `resolved` URLs',
-    'already recorded in the file, so re-resolving it in place is a no-op.',
+    'Rebuild it against the public registry, from the directory that holds it:',
+    'the URLs npm resolves through are recorded both in the lockfile and in',
+    'node_modules/.package-lock.json, so both have to go.',
     ...files.map((file) => `  ${reResolveCommand(file)}`),
-    'Read the diff before committing: versions can shift with the new resolution.',
+    'Read the diff before committing: a clean build can move versions.',
     'Do not hand-edit a URL into the public shape.',
   ].join('\n')
 }

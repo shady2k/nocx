@@ -197,7 +197,7 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q EffectQue
 			return invalidEffect()
 		}
 		grant := policy.AsGrant(policy.RunFence())
-		inv := parseInvocation(args.Command, panelCommandRead)
+		inv := parseInvocation(args.Command, panelCommandResources)
 		tool, declared := e.tools.Lookup(q.Tool)
 		if !declared {
 			return invalidEffect()
@@ -212,7 +212,7 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q EffectQue
 		if reason, denied := policy.FloorRawCommandRefusal(args.Command); denied {
 			return EffectDenial{Effect: effect, Decision: content.DecisionRefuse, Reason: reason}, grant
 		}
-		if reason, denied := policy.FloorRefusal(inv, nil); denied {
+		if reason, denied := policy.FloorInvocationRefusal(inv); denied {
 			return EffectDenial{Effect: effect, Decision: content.DecisionRefuse, Reason: reason}, grant
 		}
 		// session.run declares alternatives. The classifier selects the row

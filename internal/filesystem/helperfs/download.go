@@ -81,3 +81,8 @@ func downloadError(err error) error {
 	}
 	return err
 }
+
+// Downloader uses the same read stream on a fixed helper generation.
+func (r *BoundFiles) Downloader() transfer.Source {
+	return r.provider.Source()
+}

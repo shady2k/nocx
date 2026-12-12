@@ -34,11 +34,12 @@ type FileReaderSource interface {
 // FileWriteRequest is a whole-file replacement authorized against the bytes
 // returned by file.read, or a creation that requires the name to be free.
 type FileWriteRequest struct {
-	RequestID uint32
-	Path      string
-	Data      []byte
-	Expect    filesystem.Expect
-	Backup    bool
+	RequestID     uint32
+	Path          string
+	Data          []byte
+	ContentSHA256 string
+	Expect        filesystem.Expect
+	Backup        bool
 }
 
 // FileWriteResult carries the version installed by the host.

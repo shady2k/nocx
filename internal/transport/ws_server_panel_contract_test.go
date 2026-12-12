@@ -11,16 +11,25 @@ package transport
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+
+	"github.com/shady2k/nocx/internal/downloadsave"
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/serverpanel"
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/transfer"
 	"github.com/shady2k/nocx/internal/waittest"
 )
 
@@ -388,4 +397,155 @@ func TestServerpanelBootstrap_LeavesAnInfoLineForBothAnswers(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestServerpanelDownload_DTOConformsToContract(t *testing.T) {
+	schema := loadSchema(t, "serverpanel.download.schema.json")
+	for _, result := range []panelDownloadResult{
+		{},
+		{Name: "payload.bin"},
+		{Name: "payload.bin", Ticket: strings.Repeat("a", 64), TransferID: strings.Repeat("b", 32)},
+	} {
+		validateJSON(t, schema, mustMarshal(result), "serverpanel.download result")
+	}
+}
+
+type contractPanelDownloadSource struct {
+	recordingPanelSource
+	download *serverpanel.Download
+}
+
+func (*contractPanelDownloadSource) ReserveDownload(_ uint64, _, _, _ string, done <-chan struct{}) (string, bool) {
+	return "payload.bin", done != nil
+}
+
+func (s *contractPanelDownloadSource) FinishDownload(_ uint64, _, _, _ string, _ <-chan struct{}, save bool) (*serverpanel.Download, bool) {
+	if !save {
+		return nil, true
+	}
+	download := s.download
+	s.download = nil
+	return download, true
+}
+
+func TestServerpanelDownload_OverTheWireConformsToContract(t *testing.T) {
+	source := &contractPanelDownloadSource{}
+	_, logger := logtest.New(t)
+	ws := NewWSServer(logger, newRegWithStub(logger), WithServerPanelSource(source))
+	if err := ws.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.Stop(context.Background()) })
+	conn := connectWS(t, ws)
+	sessionID := openPortsPane(t, conn, "0190d3a0-1c2b-7def-8abc-0123456789ab")
+	reply := snippetCall(t, conn, "serverpanel.download", map[string]any{
+		"action": "reserve", "sessionId": sessionID,
+		"url": "http://127.0.0.1:52341/frame/", "ticket": strings.Repeat("a", 64),
+	}, 2)
+	if reply.Error != nil {
+		t.Fatalf("serverpanel.download: %+v", reply.Error)
+	}
+	validateJSON(t, loadSchema(t, "serverpanel.download.schema.json"), reply.Result, "serverpanel.download result")
+	var result panelDownloadResult
+	if err := json.Unmarshal(reply.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Name != "payload.bin" || result.Ticket != "" || result.TransferID != "" {
+		t.Fatalf("unexpected reservation result: %+v", result)
+	}
+}
+
+func TestServerpanelDownload_NativeSaveWritesAndVerifiesSHA256(t *testing.T) {
+	const name = "payload.bin"
+	body := strings.Repeat("panel download fixture\x00", 72_000)
+	ws, _, result := startTestPanelDownload(t, name, body)
+	backend := downloadsave.Backend{Address: fmt.Sprintf("127.0.0.1:%d", ws.Port())}
+	target := filepath.Join(t.TempDir(), result.Name)
+	var saver downloadsave.Destinations
+	t.Cleanup(saver.Close)
+	destination, err := saver.Prepare(target, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	saved, err := saver.Save(backend, destination, result.TransferID, result.Ticket)
+	if err != nil || saved.Path != target || filepath.Base(saved.Path) != name {
+		t.Fatalf("save = %+v, %v; want %q", saved, err, target)
+	}
+	got, err := os.ReadFile(target) //nolint:gosec // fixture under t.TempDir
+	if err != nil {
+		t.Fatalf("read saved file: %v", err)
+	}
+	if len(got) != len(body) {
+		t.Errorf("saved %d bytes, want %d", len(got), len(body))
+	}
+	if got, want := sha256.Sum256(got), sha256.Sum256([]byte(body)); got != want {
+		t.Errorf("saved SHA-256 = %x, want %x", got, want)
+	}
+}
+
+func TestServerpanelDownload_CancelClosesTheUnclaimedTransfer(t *testing.T) {
+	ws, conn, result := startTestPanelDownload(t, "payload.bin", "unclaimed")
+	rt := ws.transferFor(result.TransferID)
+	if rt == nil {
+		t.Fatal("save did not register the transfer")
+	}
+	reply := snippetCall(t, conn, "files.downloadCancel", map[string]any{
+		"transferId": result.TransferID,
+	}, 4)
+	if reply.Error != nil {
+		t.Fatalf("cancel: %+v", reply.Error)
+	}
+	select {
+	case <-rt.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancel left the transfer waiting for a download")
+	}
+	if state, _, _, _ := rt.snapshot(); state != downloadStateCancelled {
+		t.Fatalf("transfer state = %q, want cancelled", state)
+	}
+	if code, _ := getDownload(t, ws, result.Ticket); code != http.StatusGone {
+		t.Fatalf("cancelled ticket returned HTTP %d, want 410", code)
+	}
+}
+
+func startTestPanelDownload(t *testing.T, name, body string) (*WSServer, *websocket.Conn, panelDownloadResult) {
+	t.Helper()
+	reader := transfer.NewSource(pinnedFS{body: body}, transfer.DefaultChunk)
+	file, err := reader.Open("/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &contractPanelDownloadSource{download: &serverpanel.Download{
+		File: file, Source: reader, Context: t.Context(),
+	}}
+	_, logger := logtest.New(t)
+	ws := NewWSServer(logger, newRegWithStub(logger), WithServerPanelSource(source))
+	if err := ws.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.Stop(context.Background()) })
+	conn := connectWS(t, ws)
+	sessionID := openPortsPane(t, conn, "0190d3a0-1c2b-7def-8abc-0123456789ab")
+	params := map[string]any{
+		"action": "reserve", "sessionId": sessionID,
+		"url": "http://127.0.0.1:52341/frame/", "ticket": strings.Repeat("a", 64),
+	}
+	if reply := snippetCall(t, conn, "serverpanel.download", params, 2); reply.Error != nil {
+		t.Fatalf("reserve: %+v", reply.Error)
+	}
+	params["action"] = "save"
+	reply := snippetCall(t, conn, "serverpanel.download", params, 3)
+	if reply.Error != nil {
+		t.Fatalf("start save: %+v", reply.Error)
+	}
+	validateJSON(t, loadSchema(t, "serverpanel.download.schema.json"), reply.Result, "serverpanel.download save result")
+	var result panelDownloadResult
+	if err := json.Unmarshal(reply.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Name != name || result.Ticket == "" || result.TransferID == "" {
+		t.Fatalf("incomplete save result: %+v", result)
+	}
+	return ws, conn, result
 }

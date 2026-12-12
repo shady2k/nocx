@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/serverpanel.download.schema.json",
+  "title": "ServerpanelDownload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "ticket", "transferId"],
+  "properties": {
+    "name": { "type": "string" },
+    "ticket": { "type": "string", "pattern": "^(?:[0-9a-f]{64})?$" },
+    "transferId": { "type": "string", "pattern": "^(?:[0-9a-f]{32})?$" }
+  }
+}

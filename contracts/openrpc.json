@@ -18678,6 +18678,106 @@
       }
     },
     {
+      "name": "serverpanel.download",
+      "params": [
+        {
+          "name": "params",
+          "required": false,
+          "schema": {
+            "$ref": "https://nocx.local/contracts/serverpanel.download.params.schema.json"
+          }
+        }
+      ],
+      "errors": [
+        {
+          "code": -32601,
+          "message": "Method not found",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32602,
+          "message": "Invalid params",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32603,
+          "message": "Internal error",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/rpc.error.schema.json"
+          }
+        },
+        {
+          "code": -32005,
+          "message": "This call did not start, or its work reached its declared deadline",
+          "x-nocx-errorSchema": {
+            "$ref": "https://nocx.local/contracts/operation.expired.schema.json"
+          }
+        }
+      ],
+      "x-nocx-agent-disposition": "operation-owned",
+      "x-nocx-operation": {
+        "id": "serverpanel.download",
+        "kind": "method",
+        "owner": "request",
+        "phases": [
+          {
+            "name": "run",
+            "resources": [],
+            "dependencies": [
+              "server"
+            ]
+          }
+        ],
+        "turn": {
+          "millis": 30000,
+          "basis": "read",
+          "note": "the owner's rule of ADR-8eej3e66 §8: a person's call waits, visibly, and is never refused for busyness — 30 s outlasts any legitimate wait for one resource (the longest declared work bound ahead of a call is five minutes) and still ends a stuck queue"
+        },
+        "max": {
+          "millis": 1000,
+          "basis": "read",
+          "note": "read: reserve or consume a prepared file on the current panel frame"
+        },
+        "silence": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "answer": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "recovery": {
+          "kind": "none",
+          "millis": 0,
+          "basis": "",
+          "note": ""
+        },
+        "merge": "none",
+        "waiting": "Preparing the panel download",
+        "row": "never",
+        "expired": "retry-read",
+        "resources": [],
+        "dependencies": [
+          "server"
+        ],
+        "preempts": []
+      },
+      "result": {
+        "name": "serverpanel.downloadResult",
+        "schema": {
+          "$ref": "https://nocx.local/contracts/serverpanel.download.schema.json"
+        }
+      }
+    },
+    {
       "name": "serverpanel.install",
       "params": [
         {
@@ -27206,6 +27306,9 @@
     },
     {
       "$ref": "https://nocx.local/contracts/serverpanel.close.schema.json"
+    },
+    {
+      "$ref": "https://nocx.local/contracts/serverpanel.download.schema.json"
     },
     {
       "$ref": "https://nocx.local/contracts/serverpanel.install.schema.json"

@@ -1,9 +1,11 @@
 package helperfs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"path"
 
@@ -66,6 +68,15 @@ func (p *Provider) ReadVersion(ctx context.Context, name string, maxBytes int64)
 // finish; and an abort of a session that had already installed its bytes does
 // not undo them, so aborting after a lost reply is safe as well as necessary.
 func (p *Provider) Commit(ctx context.Context, name string, data []byte, expect filesystem.Expect) (filesystem.Version, error) {
+	return p.commitReader(ctx, name, bytes.NewReader(data), int64(len(data)), expect)
+}
+
+// CommitReader applies the same version fence to a staged byte stream.
+func (r *BoundFiles) CommitReader(ctx context.Context, name string, reader io.Reader, size int64, expect filesystem.Expect) (filesystem.Version, error) {
+	return r.provider.commitReader(ctx, name, reader, size, expect)
+}
+
+func (p *Provider) commitReader(ctx context.Context, name string, reader io.Reader, size int64, expect filesystem.Expect) (filesystem.Version, error) {
 	if p.bound != nil && (expect.Version != nil) == expect.Absent {
 		return filesystem.Version{}, errors.New("helperfs: a bound write requires exactly one expectation")
 	}
@@ -89,8 +100,11 @@ func (p *Provider) Commit(ctx context.Context, name string, data []byte, expect 
 			return filesystem.Version{}, w.abortAfter(ctx, &filesystem.ErrPermission{Path: name, Err: fs.ErrPermission})
 		}
 	}
-	size := int64(len(data))
-	err = w.writeAll(data)
+	// Limit each write to the same chunk size the regular upload sink uses.
+	written, err := io.CopyBuffer(w, io.LimitReader(reader, size), make([]byte, transfer.DefaultChunk))
+	if err == nil && written != size {
+		err = &transfer.SizeMismatchError{Declared: size, Got: written}
+	}
 	if err != nil {
 		return filesystem.Version{}, w.abortAfter(ctx, err)
 	}
@@ -103,18 +117,6 @@ func (p *Provider) Commit(ctx context.Context, name string, data []byte, expect 
 		return filesystem.Version{}, w.abortAfter(ctx, err)
 	}
 	return version, nil
-}
-
-// writeAll streams the bytes in the same chunk size the upload sink uses. One
-// chunk size for the whole product, because the bound belongs to the wire and
-// not to which caller is sending.
-func (w *uploadWrite) writeAll(data []byte) error {
-	for offset := 0; offset < len(data); offset += transfer.DefaultChunk {
-		if _, err := w.Write(data[offset:min(offset+transfer.DefaultChunk, len(data))]); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // abortAfter discards the session's temporary and keeps the original refusal

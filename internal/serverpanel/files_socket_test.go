@@ -146,6 +146,22 @@ func TestFilesThroughTheAuthenticatedSocketAndHelper(t *testing.T) {
 	if readlink["value"] != "missing" {
 		t.Fatalf("readlink of dangling link = %v", readlink)
 	}
+	for _, tc := range []struct {
+		mode os.FileMode
+		want bool
+	}{{0o644, true}, {0o444, false}} {
+		if err := os.Chmod(target, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		got := call(20, "file.access", map[string]any{"path": target})
+		if got["value"] != tc.want {
+			t.Fatalf("file.access mode %o: %v", tc.mode, got)
+		}
+	}
+	invalidAccess := call(21, "file.access", map[string]any{"path": "relative"})
+	if invalidAccess["error"] != "unsupported_operation" {
+		t.Fatalf("invalid access: %v", invalidAccess)
+	}
 	read := call(2, "file.read", map[string]any{"path": target, "length": 1024, "offset": 0})
 	value, ok := read["value"].(map[string]any)
 	if !ok || value["data"] != "aGVsbG8=" || value["version"] == "" {

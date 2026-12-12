@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
+import { en } from './i18n/catalogues/en'
 import { isStaleOfferFailure, updateFailureMessage } from './update-failure'
+
+/** The English copy of the two remedies asserted below, read from the catalogue
+ *  rather than repeated here, so changing the wording changes one file. */
+const VERIFY = en['update.failure.verify']
+const UNPACK = en['update.failure.unpack']
 
 /**
  * A reconcile refusal caused by debris (nocx-vh2hr.1.14) used to reach the
@@ -74,11 +80,63 @@ describe('updateFailureMessage on an offer the backend no longer holds', () => {
   })
 
   it('still maps a real verification refusal to the verify remedy', () => {
-    expect(updateFailureMessage(new Error('apply: signature verification failed'))).toBe(
-      'The update could not be verified. Check for updates and download it again.',
+    expect(updateFailureMessage(new Error('apply: signature verification failed'))).toBe(VERIFY)
+    expect(updateFailureMessage(new Error('checksum mismatch: expected a1b2'))).toBe(VERIFY)
+  })
+})
+
+/**
+ * The report behind ALX-3815. The update ran `/usr/bin/lipo`, which on a Mac is
+ * an Xcode Command Line Tools shim and answered `exit status 69, You have not
+ * agreed to the Xcode license agreements`. The word "verify" is in the failing
+ * step's NAME, `verify extracted:`, so the verification row claimed the message
+ * and told the person to download the update again — which re-runs the same
+ * unlicensed tool. Nothing they can do in the product ends that loop, and what
+ * they have to do instead is one command in Terminal.
+ */
+const LIPO_LICENCE = new Error(
+  "update apply: verify extracted: lipo -archs /Applications/.nocx-update-0.10.0/stage/nocx.app/Contents/MacOS/nocx failed: exit status 69\nYou have not agreed to the Xcode license agreements. Please run 'sudo xcodebuild -license' from within a Terminal window to review and agree to the Xcode and Apple SDKs license.",
+)
+
+describe('updateFailureMessage on a tool this machine would not run', () => {
+  it('names the Xcode licence command instead of a re-download', () => {
+    const message = updateFailureMessage(LIPO_LICENCE)
+
+    expect(message).toContain('sudo xcodebuild -license accept')
+    expect(message).not.toMatch(/download it again/i)
+    expect(message).not.toMatch(/could not be verified/i)
+  })
+
+  it('recognises the Apple SDKs wording of the same refusal', () => {
+    const message = updateFailureMessage(
+      new Error('Xcode and Apple SDKs license must be accepted before building'),
     )
-    expect(updateFailureMessage(new Error('checksum mismatch: expected a1b2'))).toBe(
-      'The update could not be verified. Check for updates and download it again.',
+
+    expect(message).toContain('sudo xcodebuild -license accept')
+  })
+
+  it('leaves a real verification refusal on the verification remedy', () => {
+    expect(updateFailureMessage(new Error('apply: verification failed: sha256 mismatch'))).toBe(
+      VERIFY,
     )
+  })
+})
+
+/**
+ * A verification or unpack failure is not the person's download being wrong on
+ * the first try, so the remedy offers the way out that does not depend on the
+ * downloader at all — the releases page (owner, ALX-3815).
+ */
+describe('the exit every failure offers', () => {
+  it('offers a manual install when the package cannot be verified', () => {
+    expect(VERIFY).toContain('releases page')
+    expect(VERIFY).not.toMatch(/check for updates and download it again/i)
+  })
+
+  it('offers a manual install when the package cannot be unpacked', () => {
+    const message = updateFailureMessage(new Error('update apply: extract: ditto failed'))
+
+    expect(message).toBe(UNPACK)
+    expect(message).toContain('releases page')
   })
 })

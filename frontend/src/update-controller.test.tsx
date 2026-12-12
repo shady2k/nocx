@@ -303,12 +303,12 @@ describe('shared update offer', () => {
     [
       'announcement',
       'verify signature /tmp/nocx',
-      'The update could not be verified. Check for updates and download it again.',
+      'The update could not be verified, so it was not installed. Try the download again, and if it fails the same way, install the latest release from the releases page.',
     ],
     [
       'announcement',
       'extract /tmp/nocx Errno 28',
-      'The update could not be unpacked. Check free space and try again.',
+      'The update could not be unpacked, so it was not installed. Check that there is free space on the disk and try again, or install the latest release from the releases page.',
     ],
     [
       'announcement',
@@ -383,12 +383,12 @@ describe('shared update offer', () => {
     [
       'indicator',
       'verify signature /tmp/nocx',
-      'The update could not be verified. Check for updates and download it again.',
+      'The update could not be verified, so it was not installed. Try the download again, and if it fails the same way, install the latest release from the releases page.',
     ],
     [
       'indicator',
       'extract /tmp/nocx Errno 28',
-      'The update could not be unpacked. Check free space and try again.',
+      'The update could not be unpacked, so it was not installed. Check that there is free space on the disk and try again, or install the latest release from the releases page.',
     ],
     [
       'indicator',

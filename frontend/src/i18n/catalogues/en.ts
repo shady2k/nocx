@@ -2599,11 +2599,14 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'update.failure.download':
     'The update could not be downloaded. Check your connection and try again.',
   'update.failure.verify':
-    'The update could not be verified. Check for updates and download it again.',
+    'The update could not be verified, so it was not installed. Try the download again, and if it fails the same way, install the latest release from the releases page.',
   'update.failure.offerChanged':
     'The update you were offered is no longer available. Check for updates again to get the current one.',
   'update.checkAgain': 'Check again',
-  'update.failure.unpack': 'The update could not be unpacked. Check free space and try again.',
+  'update.failure.unpack':
+    'The update could not be unpacked, so it was not installed. Check that there is free space on the disk and try again, or install the latest release from the releases page.',
+  'update.failure.xcodeLicense':
+    'macOS would not run the Xcode tool that checks the downloaded app, because its licence has not been accepted. Run `sudo xcodebuild -license accept` in Terminal, then check for updates again.',
   'update.failure.replace':
     'The update could not replace the app. Allow writes to the app’s folder and try again.',
   'update.failure.notInstalled':

@@ -16,6 +16,27 @@ const REFUSALS = [
   'state directory is not configured',
 ] as const
 
+/**
+ * A tool the update ran on THIS machine refused, rather than the download being
+ * wrong (ALX-3815). The remedy is the tool's own step, because retrying re-runs
+ * the same tool: told to "download it again" the person loops, and nothing they
+ * do in nocx ends it.
+ *
+ * Matched BEFORE the failure patterns below, and that order is the fix.
+ * `verify extracted: lipo -archs … exit status 69 — You have not agreed to the
+ * Xcode license agreements` contains the word "verify", so the verification row
+ * claimed it and answered with a re-download that could never succeed. The word
+ * is the operation's name, not a diagnosis.
+ */
+const TOOLCHAIN_REFUSALS: readonly { pattern: RegExp; key: string; fallback: string }[] = [
+  {
+    pattern: /xcodebuild -license|xcode[^.\n]*licen[cs]e/i,
+    key: 'update.failure.xcodeLicense',
+    fallback:
+      'macOS would not run the Xcode tool that checks the downloaded app, because its licence has not been accepted. Run `sudo xcodebuild -license accept` in Terminal, then check for updates again.',
+  },
+]
+
 const FAILURES: readonly { pattern: RegExp; key: string; fallback: string }[] = [
   {
     pattern: /download|fetch/i,
@@ -25,12 +46,14 @@ const FAILURES: readonly { pattern: RegExp; key: string; fallback: string }[] = 
   {
     pattern: /verif|checksum|signature|digest/i,
     key: 'update.failure.verify',
-    fallback: 'The update could not be verified. Check for updates and download it again.',
+    fallback:
+      'The update could not be verified, so it was not installed. Try the download again, and if it fails the same way, install the latest release from the releases page.',
   },
   {
     pattern: /extract|unpack|archive/i,
     key: 'update.failure.unpack',
-    fallback: 'The update could not be unpacked. Check free space and try again.',
+    fallback:
+      'The update could not be unpacked, so it was not installed. Check that there is free space on the disk and try again, or install the latest release from the releases page.',
   },
   {
     pattern: /exchange|rename|permission|not writable|read.only/i,
@@ -130,6 +153,8 @@ export function updateFailureMessage(error: unknown): string {
   if (remedied) return t(remedied.key, remedied.fallback)
   const refusal = REFUSALS.find((message) => text.includes(message))
   if (refusal) return refusal
+  const toolchain = TOOLCHAIN_REFUSALS.find((row) => row.pattern.test(text))
+  if (toolchain) return t(toolchain.key, toolchain.fallback)
   const failure = FAILURES.find((row) => row.pattern.test(text))
   if (failure) return t(failure.key, failure.fallback)
   return t(

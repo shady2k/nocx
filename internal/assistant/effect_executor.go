@@ -21,6 +21,19 @@ var (
 	ErrEffectConflict = errors.New("effect operation id already used")
 )
 
+// EffectDenial carries the decision that prevented an operation from running.
+// Its reason is safe to show without including command arguments or stdin.
+type EffectDenial struct {
+	Effect   content.Effect
+	Decision content.Decision
+	Reason   string
+	Scope    content.OutOfScopeCause
+	Trace    []content.TraceStep
+}
+
+func (d *EffectDenial) Error() string { return d.Reason }
+func (*EffectDenial) Unwrap() error   { return ErrEffectDenied }
+
 // EffectBinding is supplied by the host that admitted the effect.
 type EffectBinding struct {
 	Owner                             uint64
@@ -116,10 +129,10 @@ func (e *EffectExecutor) Cancel(principal EffectPrincipal, binding EffectBinding
 }
 
 func (e *EffectExecutor) execute(ctx context.Context, req EffectRequest, q EffectQuestion, run func(context.Context) (json.RawMessage, error)) (out json.RawMessage, err error) {
-	effect, decision, grant := e.effectDecision(req.Policy(), q)
-	q.Effect = effect
+	decision, grant := e.effectDecision(req.Policy(), q)
+	q.Effect = decision.Effect
 	if q.Effect == "" {
-		return nil, ErrEffectDenied
+		return nil, &decision
 	}
 	kernel := effectKernel{ledger: e.ledger, grant: grant}
 	execution, err := openBoundEffect(ctx, e.ledger, kernel.grant, q)
@@ -139,68 +152,95 @@ func (e *EffectExecutor) execute(ctx context.Context, req EffectRequest, q Effec
 		err = errors.Join(err, kernel.finishAttempt(ctx, execution, reason, status, nil))
 	}()
 	approved := false
-	if decision == content.DecisionAsk && e.port != nil {
+	if decision.Decision == content.DecisionAsk && e.port != nil {
 		approved = e.port.ApproveEffect(ctx, q)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	_, current, _ := e.effectDecision(req.Policy(), q)
-	if decision == content.DecisionRefuse || current == content.DecisionRefuse ||
-		((decision == content.DecisionAsk || current == content.DecisionAsk) && !approved) {
-		return nil, ErrEffectDenied
+	if decision.Decision == content.DecisionRefuse {
+		return nil, &decision
+	}
+	current, _ := e.effectDecision(req.Policy(), q)
+	if current.Decision == content.DecisionRefuse {
+		return nil, &current
+	}
+	if !approved {
+		if decision.Decision == content.DecisionAsk {
+			return nil, &decision
+		}
+		if current.Decision == content.DecisionAsk {
+			return nil, &current
+		}
 	}
 	return run(ctx)
 }
 
-func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q EffectQuestion) (content.Effect, content.Decision, content.Grant) {
+func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q EffectQuestion) (EffectDenial, content.Grant) {
 	switch q.Tool {
 	case "files.edit":
 		var args struct{ Path string }
 		if json.Unmarshal(q.Arguments, &args) != nil || !path.IsAbs(args.Path) || path.Clean(args.Path) != args.Path {
-			return "", content.DecisionRefuse, content.Grant{}
+			return invalidEffect()
 		}
 		effect := content.EffectMutateDestructive
 		scopes := []content.GrantScope{{Kind: content.ResourcePath, ID: args.Path}}
 		grant := policy.AsGrant(scopes)
-		if _, denied := grant.Policy.FloorRefusal(content.Invocation{}, scopes); denied {
-			return effect, content.DecisionRefuse, grant
+		if reason, denied := grant.Policy.FloorRefusal(content.Invocation{}, scopes); denied {
+			return EffectDenial{Effect: effect, Decision: content.DecisionRefuse, Reason: reason}, grant
 		}
 		verdict := grant.Policy.EvaluateResources(effect, grant.Policy.DecisionFor(effect), scopes, grant.Policy.RunFence())
-		return effect, scopedEffectDecision(verdict), grant
+		return describeEffectDecision(effect, verdict), grant
 	case "session.run":
 		var args struct{ Command string }
 		if json.Unmarshal(q.Arguments, &args) != nil {
-			return "", content.DecisionRefuse, content.Grant{}
+			return invalidEffect()
 		}
 		grant := policy.AsGrant(policy.RunFence())
 		inv := CanonicalInvocation(args.Command)
 		tool, declared := e.tools.Lookup(q.Tool)
 		if !declared {
-			return "", content.DecisionRefuse, content.Grant{}
+			return invalidEffect()
 		}
-		tool.Effect = ClassifyInvocation(inv, tool.Declaration.Effect)
-		effect := tool.Effect
+		effect := ClassifyInvocation(inv, tool.Declaration.Effect)
 		if !inv.Parsed || inv.Disqualified || len(inv.Resources.Unresolved) != 0 {
-			return effect, content.DecisionRefuse, grant
+			return EffectDenial{
+				Effect: effect, Decision: content.DecisionRefuse,
+				Reason: "The panel policy could not safely determine what this command accesses or changes.",
+			}, grant
 		}
-		if _, denied := policy.FloorRawCommandRefusal(args.Command); denied {
-			return effect, content.DecisionRefuse, grant
+		if reason, denied := policy.FloorRawCommandRefusal(args.Command); denied {
+			return EffectDenial{Effect: effect, Decision: content.DecisionRefuse, Reason: reason}, grant
 		}
-		if _, denied := policy.FloorRefusal(inv, nil); denied {
-			return effect, content.DecisionRefuse, grant
+		if reason, denied := policy.FloorRefusal(inv, nil); denied {
+			return EffectDenial{Effect: effect, Decision: content.DecisionRefuse, Reason: reason}, grant
 		}
-		kernel := effectKernel{grant: grant}
-		return effect, scopedEffectDecision(kernel.verdict(tool, nil, false, inv)), grant
+		// session.run declares alternatives. The classifier selects the row
+		// and ExplainInvocation evaluates it with the grant's existing fence.
+		return describeEffectDecision(effect, grant.Policy.ExplainInvocation(effect, inv)), grant
 	}
-	return "", content.DecisionRefuse, content.Grant{}
+	return invalidEffect()
 }
 
-func scopedEffectDecision(verdict content.Verdict) content.Decision {
-	if verdict.Cause != "" {
-		return content.DecisionRefuse
+func invalidEffect() (EffectDenial, content.Grant) {
+	return EffectDenial{Decision: content.DecisionRefuse, Reason: "The panel operation could not be validated."}, content.Grant{}
+}
+
+func describeEffectDecision(effect content.Effect, verdict content.Verdict) EffectDenial {
+	result := EffectDenial{Effect: effect, Decision: verdict.Decision, Scope: verdict.Cause, Trace: verdict.Trace}
+	switch {
+	case verdict.Cause == content.OutOfScopeFence:
+		result.Decision = content.DecisionRefuse
+		result.Reason = "The operation accesses a resource outside this panel's allowed boundary."
+	case verdict.Cause != "":
+		result.Decision = content.DecisionRefuse
+		result.Reason = "The panel policy does not allow this operation to access the requested resource."
+	case verdict.Decision == content.DecisionRefuse:
+		result.Reason = "The panel policy prohibits this operation."
+	case verdict.Decision == content.DecisionAsk:
+		result.Reason = "The panel policy requires confirmation and the operation was not approved."
 	}
-	return verdict.Decision
+	return result
 }
 
 func openBoundEffect(ctx context.Context, ledger AttemptLedger, grant content.Grant, q EffectQuestion) (int64, error) {

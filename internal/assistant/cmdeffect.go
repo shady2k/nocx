@@ -341,6 +341,10 @@ func appendResourceReport(report content.ResourceReport, subcommand string, fact
 		return addResource(report, operands[0], content.ResourceNetwork)
 	case "kubectl":
 		return addResource(report, commandWordFact{value: "kubectl cluster"}, content.ResourceNetwork)
+	case "systemctl":
+		if facts[0].value == program && systemctlReads(args) {
+			return addResource(report, commandWordFact{value: "systemd unit metadata"}, content.ResourceRead)
+		}
 	}
 
 	if _, known := readPrograms[program]; !known {
@@ -353,6 +357,33 @@ func appendResourceReport(report content.ResourceReport, subcommand string, fact
 		report = addResource(report, operand, content.ResourceRead)
 	}
 	return report
+}
+
+// systemctlReads recognises queries against the selected host's systemd.
+// An unrecognised option can change the manager or the meaning of the call.
+func systemctlReads(args []commandWordFact) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0].value {
+	case "list-units", "list-unit-files", "list-timers", "show", "status",
+		"is-active", "is-enabled", "is-failed", "cat", "help":
+	default:
+		return false
+	}
+	for _, arg := range args[1:] {
+		if !strings.HasPrefix(arg.value, "-") {
+			continue
+		}
+		option, _, _ := strings.Cut(arg.value, "=")
+		switch option {
+		case "--all", "--no-pager", "--no-legend", "--full", "--quiet",
+			"--type", "--state", "--output", "--property":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func commandProgramFacts(facts []commandWordFact) []commandWordFact {

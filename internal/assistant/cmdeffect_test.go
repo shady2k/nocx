@@ -12,6 +12,41 @@ var runEffects = []content.Effect{
 	content.EffectDelegate,
 }
 
+func TestSystemctlEffects(t *testing.T) {
+	for _, command := range []string{
+		"systemctl list-units --type=service --all --no-pager --output=json",
+		"systemctl list-unit-files --no-pager",
+		"systemctl list-timers",
+		"systemctl show ssh.service",
+		"systemctl status ssh.service",
+		"systemctl is-active ssh.service",
+		"systemctl is-enabled ssh.service",
+		"systemctl is-failed ssh.service",
+		"systemctl cat ssh.service",
+		"systemctl help ssh.service",
+	} {
+		inv := CanonicalInvocation(command)
+		if got := ClassifyInvocation(inv, runEffects); got != content.EffectObserve || len(inv.Resources.Unresolved) != 0 {
+			t.Errorf("%s: effect = %s, unresolved = %+v", command, got, inv.Resources.Unresolved)
+		}
+	}
+
+	for _, command := range []string{
+		"systemctl start ssh.service",
+		"systemctl stop ssh.service",
+		"systemctl restart ssh.service",
+		"systemctl disable ssh.service",
+		"systemctl --host=another-host list-units",
+		"systemctl list-units --host=another-host",
+		"systemctl list-units > units.json",
+	} {
+		inv := CanonicalInvocation(command)
+		if got := ClassifyInvocation(inv, runEffects); got == content.EffectObserve {
+			t.Errorf("%s: classified as read-only", command)
+		}
+	}
+}
+
 func TestCommandEffect_LowersReadPipeline(t *testing.T) {
 	if got := commandEffect(parseCanonicalInvocation("du -h | sort -rh | head -20"), runEffects); got != content.EffectObserve {
 		t.Fatalf("effect = %q, want %q", got, content.EffectObserve)

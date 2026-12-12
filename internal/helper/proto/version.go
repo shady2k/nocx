@@ -555,7 +555,8 @@ import "strconv"
 // is what makes the number the whole of the compatibility story.
 // Version 52 adds the host user's read/write mode decision to fs.stat.
 // Older peers cannot answer file.access without guessing the remote identity.
-const Version = "52"
+// Version 53 carries coordinator-selected host key algorithm preferences.
+const Version = "53"
 
 // FirstLegacyUpdateVersion is v0.8.1’s protocol, the oldest supported by upgrade cleanup.
 const FirstLegacyUpdateVersion = 25

@@ -49,6 +49,11 @@ no second hand-written type to drift: both ends of this socket are the same Go p
 `internal/helper/proto`. The drift these schemas catch is the other one — the shape
 changing at all — which is what freezing means.
 
+The window/coordinator fingerprint excludes the individual helper schemas and
+includes the helper protocol version. A helper ABI bump also requires a bump
+to the coordinator's discovery `ProtocolVersion` and a regenerated surface
+fingerprint (ADR-0104).
+
 **Do not move these files up one directory.** `gen-openrpc.mjs` turns every top-level
 `*.params.schema.json` into an OpenRPC **method**, and
 `internal/transport/TestOpenRPCManifestMatchesRegisteredMethods` then demands a
@@ -71,9 +76,18 @@ match. Empty or omitted retains ordinary known_hosts verification. The
 key, not an invitation to trust it.
 
 The number moves from 28 to 29 because these frozen params reject unknown
-fields. Both peers must agree at hello before sending the new shape. This is
-the helper/coordinator protocol only; helper schemas are excluded from the
-window/coordinator surface fingerprint, whose version is unchanged.
+fields. Both peers must agree at hello before sending the new shape.
+
+## Host-key algorithm preferences and protocol 53
+
+A resolved SSH destination and each jump hop may carry `hostKeyAlgorithms`,
+ordered by the coordinator from its known_hosts entries. The helper uses the
+list for negotiation and still verifies the key through the coordinator. A
+missing list leaves the SSH library's default unchanged. Secure certificate
+algorithms retain precedence for hosts using certificate authorities. Other
+algorithms the library offers by default remain available so a changed key
+can reach verification. Both peers must agree on protocol 53 before exchanging
+this shape. The corresponding window/coordinator discovery version is 101.
 
 ## What is deliberately not here
 

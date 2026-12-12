@@ -157,15 +157,11 @@ func TestCommandSnapshotEffectFrameRoundTripsItsTypedPayload(t *testing.T) {
 	}
 }
 
-// The version is PINNED LITERALLY, and that is the whole of what this test is
-// for: the fence's job is to refuse a peer that does not agree about this
-// number. A version 49 helper does not serve panel exec and byte streams, a
-// 50 helper takes no generation hold — it cannot answer the retirement a
-// coordinator asks for before it deletes an install tree — and a 51 helper
-// answers fs.stat without the read/write decision a panel file.access needs.
+// The hello fence rejects peers that disagree about the ABI. Protocol 53
+// adds host-key algorithm preferences to resolved SSH destinations and hops.
 func TestHelperProtocolVersionBumpedForTheFrameSet(t *testing.T) {
-	if Version != "52" {
-		t.Fatalf("helper protocol version = %q, want 52", Version)
+	if Version != "53" {
+		t.Fatalf("helper protocol version = %q, want 53", Version)
 	}
 }
 

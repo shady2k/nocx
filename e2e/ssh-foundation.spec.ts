@@ -1347,6 +1347,19 @@ for (const [reason, reasonText, locale = 'en'] of [
           const hostKeyDialog = page.getByRole('dialog', {
             name: russian ? 'Ключ хоста изменился' : 'Host key changed',
           })
+          await expect(hostKeyDialog).toBeVisible()
+          await expect
+            .poll(() =>
+              readFileSync(backend.logFile, 'utf8')
+                .split('\n')
+                .some(
+                  (line) =>
+                    line.includes('msg="open failed"') &&
+                    line.includes('last_stage=helper-probe') &&
+                    line.includes('detail="the SSH host key changed"'),
+                ),
+            )
+            .toBe(true)
           await hostKeyDialog
             .getByRole('button', { name: russian ? 'Отмена' : 'Cancel', exact: true })
             .click()

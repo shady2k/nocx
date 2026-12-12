@@ -38,6 +38,7 @@ package diagnostics
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"sort"
@@ -45,7 +46,11 @@ import (
 	"sync"
 	"time"
 
+	helperclient "github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/deploy"
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/ssh"
 )
 
 // The stages an open passes through. They are the vocabulary the owner asked
@@ -583,23 +588,25 @@ func (t *Trace) Finish(err error) {
 	t.finished = true
 	t.finishedAt = t.rec.now()
 	t.stopOnce.Do(func() { close(t.stop) })
+	last := t.lastStageLocked(err != nil)
 	// A stage still open at the end is part of the record: it is the stage the
 	// open died in, and its duration is the time spent there.
 	if t.current != "" {
 		if rec := t.findOpenLocked(t.current); rec != nil {
 			rec.Took = t.finishedAt.Sub(rec.Start)
 			rec.Done = true
+			rec.Err = err != nil
 		}
 		t.current = ""
 	}
 	if err != nil {
 		t.outcome = "failed"
+		t.detail = openFailureDetail(err)
 	} else {
 		t.outcome = "opened"
 	}
 	elapsed := t.finishedAt.Sub(t.started)
 	stages := len(t.stages)
-	last := t.lastStageLocked()
 	lg := log.From(t.ctx)
 	conn, kind := t.label, t.kind
 	traceID, requestID := t.traceID, t.requestID
@@ -627,6 +634,93 @@ func (t *Trace) Finish(err error) {
 	t.rec.mu.Unlock()
 }
 
+// These errors let higher layers identify open refusals without passing their
+// display messages into the diagnostics record.
+var (
+	ErrHelperConsentRequired   = errors.New("SSH helper consent required")
+	ErrLocalNetworkUnreachable = errors.New("SSH local network unreachable")
+)
+
+// The record is copied into support reports. Use typed causes rather than
+// error text, which may include connection identifiers or credentials.
+func openFailureDetail(err error) string {
+	var rejected *ssh.ErrAuthRejected
+	var noAuth *ssh.ErrNoAuthMethod
+	var knownHosts *ssh.ErrKnownHostsParse
+	var refusal *helperclient.RefusalError
+	var code string
+	switch {
+	case errors.As(err, &rejected):
+		return "the SSH server rejected the sign-in"
+	case errors.As(err, &noAuth):
+		return "no SSH credential was available"
+	case errors.Is(err, deploy.ErrUnsupportedPlatform):
+		return "no helper artifact is available for the host platform"
+	case errors.Is(err, context.Canceled):
+		return "the open was cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "the open timed out"
+	case errors.Is(err, ErrLocalNetworkUnreachable):
+		return "the SSH host could not be reached on the local network"
+	case errors.Is(err, helperclient.ErrLost):
+		return "the connection to the helper was lost"
+	case errors.As(err, &knownHosts):
+		code = proto.ErrCodeKnownHostsInvalid
+	case errors.As(err, &refusal):
+		code = refusal.Code
+	default:
+		outcome, _, _ := ssh.ClassifyProbeError(err)
+		code = string(outcome)
+	}
+	// Helper dial refusals share the probe's outcome codes. Only known
+	// codes select text, since the wire fields themselves may be private.
+	switch code {
+	case string(proto.ProbeRejected):
+		return "SSH authentication failed"
+	case string(proto.ProbeHostKeyUnknown):
+		return "the SSH host key has not been trusted"
+	case string(proto.ProbeHostKeyChanged):
+		return "the SSH host key changed"
+	case string(proto.ProbeNeedsInteractive), proto.ErrCodeNeedsInteractive:
+		return "the SSH key needs a passphrase"
+	case string(proto.ProbeUnreachable):
+		return "the SSH host could not be reached"
+	case proto.ErrCodeHostKeyPinMismatch:
+		return "the SSH host key does not match the approved key"
+	case proto.ErrCodeKnownHostsInvalid:
+		return "the SSH known-hosts file could not be read or parsed"
+	case proto.ErrCodeVaultSealed:
+		return "the credential vault is locked"
+	case proto.ErrCodeNoAuthChannel:
+		return "no authentication prompt channel was available"
+	case proto.ErrCodePromptCancelled:
+		return "the authentication prompt was cancelled"
+	case proto.ErrCodeChannelRefused, proto.ErrCodeExecSessionRefused:
+		return "the SSH server refused to open a channel"
+	case proto.ErrCodeExecProhibited:
+		return "the SSH server refused to run the helper command"
+	case proto.ErrCodeExecLost:
+		return "the SSH connection was lost during the helper command"
+	case proto.ErrCodeDraining:
+		return "the helper is shutting down"
+	case proto.ErrCodeWindowBudget:
+		return "the helper reached its terminal memory limit"
+	case proto.ErrCodeSpawnFailed:
+		return "the helper could not start the terminal"
+	case proto.ErrCodeNoSSHClient:
+		return "the helper cannot open SSH sessions"
+	case proto.ErrCodeBadParams:
+		return "the helper rejected the request parameters"
+	case proto.ErrCodeInternal:
+		return "the helper encountered an internal error"
+	}
+	// A combined trust and consent request retains the host-key reason.
+	if errors.Is(err, ErrHelperConsentRequired) {
+		return "permission to use the SSH helper is required"
+	}
+	return "the open failed with an unclassified error"
+}
+
 func (t *Trace) finishLocked(err error) {
 	t.finished = true
 	t.outcome = "failed"
@@ -642,9 +736,18 @@ func (t *Trace) stageValuesLocked() []StageRecord {
 	return out
 }
 
-func (t *Trace) lastStageLocked() string {
-	if t.current != "" {
-		return t.current
+func (t *Trace) lastStageLocked(failed bool) string {
+	if failed {
+		if t.current != "" {
+			return t.current
+		}
+		// Records are in entry order. A failing child precedes its
+		// enclosing stage in this scan, and successful probes are skipped.
+		for i := len(t.stages) - 1; i >= 0; i-- {
+			if t.stages[i].Err {
+				return t.stages[i].Name
+			}
+		}
 	}
 	if len(t.stages) > 0 {
 		return t.stages[len(t.stages)-1].Name

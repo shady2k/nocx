@@ -202,6 +202,12 @@ func (p EffectPolicy) FloorRefusal(inv Invocation, resources []GrantScope) (stri
 	return p.floor.Refusal(inv, resources)
 }
 
+// FloorInvocationRefusal checks the parsed command and the same resolved
+// resources that the invocation policy compares with its scopes.
+func (p EffectPolicy) FloorInvocationRefusal(inv Invocation) (string, bool) {
+	return p.FloorRefusal(inv, namedScopes(inv.Resources))
+}
+
 // FloorRawCommandRefusal evaluates only the fixed floor's raw-command rule.
 func (p EffectPolicy) FloorRawCommandRefusal(command string) (string, bool) {
 	if p.floor == nil {

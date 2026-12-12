@@ -150,6 +150,14 @@
       "bead": "nocx-2dy8t"
     },
     {
+      "test": "e2e:e2e/ssh-zsh-blocks.spec.ts › zsh over SSH: a multiline loop leaves no block claiming to run",
+      "bead": "nocx-6423c"
+    },
+    {
+      "test": "e2e:e2e/ssh-legacy-integration.spec.ts › remote zsh retires an installer-era loader and completes its first command",
+      "bead": "nocx-o7knq"
+    },
+    {
       "test": "e2e:e2e/tab-open-placement.spec.ts › two tabs created in one turn are seated one after the other",
       "bead": "nocx-e6kmg.26"
     }

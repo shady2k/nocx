@@ -22,23 +22,35 @@ import (
 
 func TestServicesPolicyOverPanelSocket(t *testing.T) {
 	list := []string{"systemctl", "list-units", "--type=service", "--all", "--no-pager", "--output=json"}
+	plain := []string{"systemctl", "list-units", "--type=service", "--all", "--no-pager", "--plain", "--no-legend"}
 	for _, tc := range []struct {
-		name, connection, module string
-		argv                     []string
-		line                     string
-		stdin                    []byte
-		refuseRead, allow        bool
-		readScope                string
-		reason                   string
+		name, connection, module      string
+		argv                          []string
+		line                          string
+		stdin                         []byte
+		refuseRead, permitRead, allow bool
+		approval                      content.Effect
+		approve, refuseWrite          bool
+		readScope                     string
+		reason                        string
 	}{
 		{name: "local list", connection: discovery.LocalTargetID, argv: list, allow: true},
 		{name: "ssh list", connection: "remote", argv: list, allow: true},
-		{name: "restart", argv: []string{"systemctl", "restart", "ssh.service"}, reason: "could not safely determine"},
-		{name: "other read", argv: []string{"cat", "/etc/shadow"}, reason: "requires confirmation"},
-		{name: "other query", argv: []string{"systemctl", "list-unit-files"}, reason: "requires confirmation"},
-		{name: "other module", module: "logs", argv: list, reason: "requires confirmation"},
-		{name: "stdin", argv: list, stdin: []byte("input"), reason: "requires confirmation"},
-		{name: "shell line", line: strings.Join(list, " "), reason: "requires confirmation"},
+		{name: "plain list", argv: plain, allow: true},
+		{name: "plain list in logs", module: "logs", argv: plain, approval: content.EffectObserve, reason: "requires confirmation"},
+		{name: "plain list with stdin", argv: plain, stdin: []byte("input"), approval: content.EffectObserve, reason: "requires confirmation"},
+		{name: "plain list shell line", line: strings.Join(plain, " "), approval: content.EffectObserve, reason: "requires confirmation"},
+		{name: "plain list explicit refusal", argv: plain, refuseRead: true, reason: "policy prohibits"},
+		{name: "plain list outside project scope", argv: plain, readScope: "/srv/project", reason: "requested resource"},
+		{name: "journal", argv: []string{"journalctl", "-u", "cron.service", "-n", "200", "--no-pager", "-o", "short-iso"}, permitRead: true, allow: true},
+		{name: "restart approved", argv: []string{"systemctl", "restart", "cron.service"}, approval: content.EffectMutateReversible, approve: true, allow: true},
+		{name: "restart declined", argv: []string{"systemctl", "restart", "cron.service"}, approval: content.EffectMutateReversible, reason: "requires confirmation"},
+		{name: "restart prohibited", argv: []string{"systemctl", "restart", "cron.service"}, refuseWrite: true, reason: "policy prohibits"},
+		{name: "other read", argv: []string{"cat", "/etc/shadow"}, approval: content.EffectObserve, reason: "requires confirmation"},
+		{name: "other query", argv: []string{"systemctl", "list-unit-files"}, approval: content.EffectObserve, reason: "requires confirmation"},
+		{name: "other module", module: "logs", argv: list, approval: content.EffectObserve, reason: "requires confirmation"},
+		{name: "stdin", argv: list, stdin: []byte("input"), approval: content.EffectObserve, reason: "requires confirmation"},
+		{name: "shell line", line: strings.Join(list, " "), approval: content.EffectObserve, reason: "requires confirmation"},
 		{name: "explicit refusal", argv: list, refuseRead: true, reason: "policy prohibits"},
 		{name: "project scope excludes host units", argv: list, readScope: "/srv/project", reason: "requested resource"},
 		{name: "host-wide scope includes host units", argv: list, readScope: "/", allow: true},
@@ -75,10 +87,21 @@ func TestServicesPolicyOverPanelSocket(t *testing.T) {
 			}
 			if tc.refuseRead {
 				policy = policy.WithRule(content.InvocationRule{
-					Selector: content.InvocationSelector{Exact: [][]string{list}}, Decision: content.DecisionRefuse,
+					Selector: content.InvocationSelector{Exact: [][]string{tc.argv}}, Decision: content.DecisionRefuse,
 				})
 			}
-			effects := newPanelEffects(db.Ledger(), nil, registry, func() content.EffectPolicy { return policy }, target)
+			if tc.permitRead {
+				policy.Observe.Decision = content.DecisionPermit
+			}
+			if tc.refuseWrite {
+				policy.MutateReversible.Decision = content.DecisionRefuse
+			}
+			questions := make(chan assistant.EffectQuestion, 1)
+			port := panelApproval(func(_ context.Context, question assistant.EffectQuestion) bool {
+				questions <- question
+				return tc.approve
+			})
+			effects := newPanelEffects(db.Ledger(), port, registry, func() content.EffectPolicy { return policy }, target)
 			toasts := make(chan notify.Event, 1)
 			effects.toast = func(_ context.Context, owner uint64, event notify.Event) error {
 				if owner != target.Owner {
@@ -115,6 +138,16 @@ func TestServicesPolicyOverPanelSocket(t *testing.T) {
 			}
 			if err := replies.Decode(&result); err != nil {
 				t.Fatal(err)
+			}
+			select {
+			case question := <-questions:
+				if question.Effect != tc.approval || question.Principal != assistant.ServerPanelPrincipal {
+					t.Errorf("approval question = %+v, want %q", question, tc.approval)
+				}
+			default:
+				if tc.approval != "" {
+					t.Error("missing approval question")
+				}
 			}
 			if tc.allow {
 				if result.Error != "" || string(result.Stdout) != "ssh.service" || len(toasts) != 0 {

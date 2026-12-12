@@ -179,7 +179,7 @@ func (e *EffectExecutor) execute(ctx context.Context, req EffectRequest, q Effec
 
 func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q EffectQuestion) (EffectDenial, content.Grant) {
 	switch q.Tool {
-	case "files.edit", "file.mkdir", "file.rename":
+	case "files.edit":
 		return decideFileEffect(policy, q)
 	case "session.run":
 		var args struct {
@@ -220,7 +220,7 @@ func decideFileEffect(policy content.EffectPolicy, q EffectQuestion) (EffectDeni
 		return invalidEffect()
 	}
 	paths := []string{args.Path}
-	if q.Tool == "file.rename" {
+	if args.From != "" || args.To != "" {
 		paths = []string{args.From, args.To}
 	}
 	scopes := make([]content.GrantScope, 0, len(paths))

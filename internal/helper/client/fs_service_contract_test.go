@@ -180,6 +180,27 @@ func TestFSReadOpsOverTheWireConformToTheirContracts(t *testing.T) {
 	}
 }
 
+func TestFSMkdirOverTheWireConformsToItsContract(t *testing.T) {
+	dir := fsTempDir(t)
+	name := filepath.Join(dir, "folder")
+	params := proto.FSPathParams{Path: name}
+	if err := validateHelperJSON(loadHelperSchema(t, "fs.mkdir.params.schema.json"), mustMarshal(t, params)); err != nil {
+		t.Fatalf("mkdir params do not satisfy the contract: %v", err)
+	}
+
+	c := hostedFS(t, dir)
+	var raw json.RawMessage
+	if err := c.Call(t.Context(), proto.ServiceFS, proto.OpMkdir, params, &raw); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := validateHelperJSON(loadHelperSchema(t, "fs.mkdir.schema.json"), raw); err != nil {
+		t.Fatalf("mkdir result %s does not satisfy its contract: %v", raw, err)
+	}
+	if info, err := os.Stat(name); err != nil || !info.IsDir() {
+		t.Fatalf("created directory = %v, %v", info, err)
+	}
+}
+
 // emptyRev reads the digest out of the empty listing so the whole-payload
 // comparison above can be exact without the test re-deriving ComputeRev — the
 // digest's own test owns that computation, and a second copy here would agree

@@ -212,7 +212,7 @@ func (p panelEffects) MutateFile(ctx context.Context, id uint32, op string, para
 	if err != nil {
 		return err
 	}
-	_, err = p.executor.Execute(ctx, p.request(id, op, args), func(runCtx context.Context) (json.RawMessage, error) {
+	_, err = p.executor.Execute(ctx, p.request(id, "files.edit", args), func(runCtx context.Context) (json.RawMessage, error) {
 		return nil, apply(runCtx)
 	})
 	if errors.Is(err, assistant.ErrEffectDenied) || errors.Is(err, assistant.ErrEffectConflict) {

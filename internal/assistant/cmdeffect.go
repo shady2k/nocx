@@ -31,13 +31,6 @@ func CanonicalInvocation(command string) content.Invocation {
 // `Disqualified`. An audit that reads `Disqualified` as the guard is reading
 // the wrong field.
 func parseCanonicalInvocation(command string) content.Invocation {
-	return parseInvocation(command, nil)
-}
-
-// additionalCommandResources resolves the caller's additional command forms.
-type additionalCommandResources func(program string, args []commandWordFact) []content.Resource
-
-func parseInvocation(command string, additionalResources additionalCommandResources) content.Invocation {
 	subcommands, disqualified, ok := splitCommand(command)
 	inv := content.Invocation{Parsed: ok, Disqualified: disqualified}
 	if !ok {
@@ -60,7 +53,7 @@ func parseInvocation(command string, additionalResources additionalCommandResour
 			inv.Disqualified = true
 		}
 		inv.Resources = appendDynamicUnresolved(
-			appendResourceReport(inv.Resources, subcommand, facts, additionalResources), facts,
+			appendResourceReport(inv.Resources, subcommand, facts), facts,
 		)
 		if redirectionDisqualifies(facts) {
 			inv.Disqualified = true
@@ -208,7 +201,7 @@ type commandWordFact struct {
 	fdDupTarget bool
 }
 
-func appendResourceReport(report content.ResourceReport, subcommand string, facts []commandWordFact, additionalResources additionalCommandResources) content.ResourceReport {
+func appendResourceReport(report content.ResourceReport, subcommand string, facts []commandWordFact) content.ResourceReport {
 	programFacts := commandProgramFacts(facts)
 	if len(programFacts) == 0 {
 		withoutRedirections(facts, &report)
@@ -351,12 +344,6 @@ func appendResourceReport(report content.ResourceReport, subcommand string, fact
 	}
 
 	if _, known := readPrograms[program]; !known {
-		if additionalResources != nil {
-			if resources := additionalResources(words[0], args); len(resources) != 0 {
-				report.Resources = append(report.Resources, resources...)
-				return report
-			}
-		}
 		if isExecutablePath(facts[0].value) && !disqualified {
 			return addResource(report, facts[0], content.ResourceExecute)
 		}

@@ -201,38 +201,25 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q EffectQue
 			return invalidEffect()
 		}
 		grant := policy.AsGrant(policy.RunFence())
-		inv := parseInvocation(args.Command, panelCommandResources)
-		if len(args.Argv) != 0 && (len(inv.Commands) != 1 || !slices.Equal(args.Argv, inv.Commands[0])) {
+		inv := parseCanonicalInvocation(args.Command)
+		// For argv, the policy must see the same literal arguments as the
+		// helper. A shell line instead keeps its parsed sequence of commands.
+		if len(args.Argv) != 0 && !slices.EqualFunc(inv.Commands, [][]string{args.Argv}, slices.Equal) {
 			return invalidEffect()
 		}
 		tool, declared := e.tools.Lookup(q.Tool)
 		if !declared {
 			return invalidEffect()
 		}
-		effect := ClassifyInvocation(inv, tool.Declaration.Effect)
-		if !inv.Parsed || inv.Disqualified || len(inv.Resources.Unresolved) != 0 {
-			return EffectDenial{
-				Effect: effect, Decision: content.DecisionRefuse,
-				Reason: "The panel policy could not safely determine what this command accesses or changes.",
-			}, grant
-		}
-		if reason, denied := policy.FloorRawCommandRefusal(args.Command); denied {
+		effect := commandEffect(inv, tool.Declaration.Effect)
+		if reason, denied := grant.Policy.FloorRawCommandRefusal(args.Command); denied {
 			return EffectDenial{Effect: effect, Decision: content.DecisionRefuse, Reason: reason}, grant
 		}
-		if reason, denied := policy.FloorInvocationRefusal(inv); denied {
+		if reason, denied := grant.Policy.FloorInvocationRefusal(inv); denied {
 			return EffectDenial{Effect: effect, Decision: content.DecisionRefuse, Reason: reason}, grant
 		}
-		if effect == content.EffectObserve && args.StdinSHA256 == emptyPanelStdinSHA256 &&
-			len(args.Argv) != 0 && stockPanelRead(q.Binding.Module, inv.Commands[0]) {
-			grant.Policy = grant.Policy.WithRule(content.InvocationRule{
-				Selector:     content.InvocationSelector{Exact: inv.Commands},
-				GrantedUnder: content.EffectObserve,
-				Decision:     content.DecisionPermit,
-				Source:       content.SourceWritten,
-			})
-		}
-		// session.run declares alternatives. The classifier selects the row
-		// and ExplainInvocation evaluates it with the grant's existing fence.
+		// ADR-ag529qer: the shared policy handles classification uncertainty
+		// and evaluates the selected row with the grant's existing fence.
 		return describeEffectDecision(effect, grant.Policy.ExplainInvocation(effect, inv)), grant
 	}
 	return invalidEffect()

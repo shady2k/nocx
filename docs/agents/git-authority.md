@@ -115,26 +115,15 @@ Co-Authored-By: ...
 - **No bead for it?** Then there is no task — file one through `/shady2k-skills:to-backlog`
   before the commit, not after it. **Trivial?** It
   still had a reason, and it is the one nobody can explain in six months.
-- **A commit that only moves other tasks names the bookkeeping, not them.** Deferring,
-  relabelling, reparenting or publishing a task is not its work, so the header names the
-  charter, grooming or setup task doing it, and the moved ids go in the body. Since setup
-  0.56.0 the gate's `merged-but-open` reads any main-line commit naming a leaf as its
-  delivery. Measured 2026-10-26: `627a7dd20` named `nocx-1ebrs.35.2` while deferring it;
-  undeferred for v0-8, the task read as landed, the charter was refused, and the work had
-  to move to a fresh id (`nocx-1ebrs.66.1.3`) because a pushed commit cannot be rewritten.
+- **A commit that only moves other tasks names the bookkeeping task.** Put the ids
+  of any deferred, relabelled, reparented or published tasks in the body.
 - **Every release updates the README** (owner, 2026-10-26): its status line names the
   released version and links that version's notes in `docs/release-notes/`, and any install
   or feature text the release changed is changed with it. The README still said `v0.6.1`
   after 0.7.0, 0.7.1 and 0.7.2 had shipped. The promotion refuses a version the README's
   status line does not name (`nocx-1ebrs.35.3`).
 
-**Enforced since 2026-09-19** by `.githooks/commit-msg` and CI's `ci-backlog`, and
-also before publishing by `.githooks/pre-push`, through
-`.githooks/backlog-gate/commit-links.mjs`: every id in parentheses in the header paragraph
-must be an existing **leaf** — a stage or an epic is refused, so a commit that decomposes a
-stage names a task for that work. A merge naming nothing is linked by what it brings in. In
-the week before, 76 of 593 commits named a container; details in
-[`docs/agents/backlog.md`](backlog.md).
+Review checks that each commit names its leaf task.
 
 ### The agent platform baseline is not yours to link
 
@@ -145,9 +134,8 @@ writes before any work exists:
 chore(agent): baseline — the task worktree started here
 ```
 
-It names no task because it is not one, and it changes nothing: its tree equals its parent's.
-`pre-push` refuses a push that introduces it, and that refusal is right — the pushed branch is
-what a pull request becomes.
+This empty commit belongs to the workspace run. Keep it on the run branch and
+leave it out of the pull request history.
 
 **So the run's branch is a delivery scratch, and never the pull request.** Publish from it
 without switching branch, without `--no-verify`, and without rewriting what the platform
@@ -161,27 +149,12 @@ It replays this run's commits onto the commit the run started from, drops the pl
 baseline and nothing else (recognised by its subject **and** an empty tree, so a commit that
 carries work under that subject is never touched), refuses a merge in the work or a branch
 that did not start from `main`, proves the published tree is the tree `HEAD` holds, and
-pushes with `--force-with-lease`. `HEAD`, the index and the working tree are never read or
-written, so the platform's contract is untouched. `pre-push` names this command when a push
-carries the baseline, which is what keeps the refusal from teaching `--no-verify`.
+pushes with `--force-with-lease`. The publisher leaves the run checkout intact.
 
-Measured 2026-12-09 (ALX-3370): `ALX-3353` and `ALX-3356` reached green code half an hour
-apart and could not push at all; every finished pull request waited on a hand-carried
-cherry-pick from the coordinator, and 482 baseline commits sat on agent branches. The rule is
-the subject and the emptiness together — a commit carrying the subject that _does_ change
-files is work, and dropping or mis-linking it would be the defect this exists to prevent.
+Add tests for repository tools to the relevant test invocation in the `ci-pipeline`
+job of [`ci.yml`](../../.github/workflows/ci.yml). The `Workflow decision and refusal
+tests` step runs the workflow and repository-tool tests on pull requests.
 
-**The publisher cuts its commits in a temporary linked worktree, not with
-`git commit-tree`.** The tracker store records a revision only when a connected checkout
-watched it being cut, and `pre-push` reads the link check against that recording — a commit
-built straight into the object store has none, and every push of it is refused with
-`no recording for <sha>` (measured on this very branch, 2026-12-09). A temporary worktree
-shares the repository's hooks, so its cherry-picks are recorded like any other commit. Do not
-"simplify" that step away.
-
-**A new check reaches CI through an existing discovery point, not a new workflow step.** The
-GitHub App's token cannot update `.github/workflows/**`: a push that changes one is rejected
-by the remote with `refusing to allow a GitHub App to create or update workflow` (measured on
-this change). So a tool's test goes where a job already globs it —
-`.githooks/backlog-gate/*.test.mjs` is run on every pull request — and `ci.yml` itself is left
-to the owner, as its `CODEOWNERS` entry says.
+The GitHub App token cannot push changes under `.github/workflows/`. Publishing
+a change there needs a credential with workflow write access and the
+`.github/CODEOWNERS` review.

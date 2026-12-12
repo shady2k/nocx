@@ -1,0 +1,44 @@
+id: panel-policy-before-refusal
+language: Go
+severity: error
+message: Pass uncertain panel commands to the shared effect policy.
+note: A refused command bypasses the approval surface. Keep the hard Floor checks and return the verdict from ExplainInvocation.
+files:
+  - internal/assistant/**/*.go
+utils:
+  uncertain-invocation:
+    any:
+      - kind: unary_expression
+        regex: '^!\s*\w+\s*\.\s*Parsed$'
+      - kind: selector_expression
+        regex: '\.\s*Disqualified$'
+      - kind: call_expression
+        regex: '^len\s*\(\s*\w+\s*\.\s*Resources\s*\.\s*Unresolved\s*\)$'
+  floor:
+    kind: selector_expression
+    regex: '\.\s*Floor(RawCommandRefusal|InvocationRefusal|Refusal)$'
+rule:
+  kind: return_statement
+  has:
+    kind: selector_expression
+    regex: '^content\s*\.\s*DecisionRefuse$'
+    stopBy: end
+  inside:
+    kind: if_statement
+    stopBy: end
+    has:
+      field: condition
+      any:
+        - matches: uncertain-invocation
+        - has:
+            matches: uncertain-invocation
+            stopBy: end
+  not:
+    inside:
+      kind: if_statement
+      stopBy: end
+      has:
+        field: initializer
+        has:
+          matches: floor
+          stopBy: end

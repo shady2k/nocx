@@ -315,7 +315,7 @@ export function datedNightlyTags(releases) {
  * it (nocx-as4ky.1, superseding ADR-79b6cy61's version source).
  *
  * `milestone` is the `currentMilestone` label from
- * `.githooks/backlog-gate/config.json` and it owns MAJOR.MINOR: the milestone a
+ * `scripts/tracker/milestones.json` and it owns MAJOR.MINOR: the milestone a
  * nightly belongs to is the version it carries, so a nightly of `v0-9` reads
  * 0.9.x even before 0.9.0 exists. `tags` is every tag this revision can reach,
  * as `git tag --list --merged` prints them, and it owns PATCH: the next patch
@@ -350,7 +350,7 @@ export function datedNightlyTags(releases) {
  * lower version: the release a nightly cannot reach back past is a bug in the
  * milestone, not a version to publish under.
  *
- * `milestoneLabels` is the gate's own registry from the same config. A label
+ * `milestoneLabels` is the milestone registry from the same config. A label
  * that parses but is not in it (`v0-99`) is a typo, not a milestone, and the
  * gate already refuses such a `currentMilestone`, so this rule holds the release
  * side to the same list instead of inventing a line nobody opened.
@@ -383,7 +383,7 @@ export function nextVersion(tags, milestone, milestoneLabels) {
     label[3] === undefined ? null : exactInteger(label[3], `open milestone ${milestone}`)
   if (!Array.isArray(milestoneLabels) || !milestoneLabels.includes(milestone))
     fail(
-      `open milestone ${milestone} is not one of the milestone labels in .githooks/backlog-gate/config.json: an unregistered label cannot name a release line`,
+      `open milestone ${milestone} is not one of the milestone labels in scripts/tracker/milestones.json: an unregistered label cannot name a release line`,
     )
   const stable = []
   for (const name of tags) {

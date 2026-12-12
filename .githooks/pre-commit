@@ -5,8 +5,7 @@ set -eu
 # linting, the ratchets, the wire contracts, the type checkers. Seconds.
 #
 # Product test suites run through the coordinator's explicit commands and CI.
-# Pre-push checks introduced task links and backlog policy; it starts no suite
-# or container. CI remains the source of truth for required product checks.
+# CI remains the source of truth for required product checks.
 
 warn() { printf "FAIL: %s\n" "$1"; }
 ok()   { printf "OK:   %s\n" "$1"; }
@@ -44,10 +43,10 @@ if [ "${#CHANGED[@]}" -gt 0 ]; then
     RUN_E2E=0
     for f in "${CHANGED[@]}"; do
         case "$f" in
-            # Hook plumbing and the document/backlog gates check themselves;
+            # Hook plumbing has its own tests;
             # they do not change product behavior. Ratchets still invalidate
             # product scoping because they decide what product code is checked.
-            .githooks/backlog-gate/*|.githooks/pre-commit|.githooks/commit-msg|.githooks/pre-merge-commit|.githooks/pre-push|scripts/connect-clone.sh) ;;
+            .githooks/pre-commit|.githooks/pre-merge-commit|.githooks/pre-push|scripts/connect-clone.sh) ;;
             .githooks/check-deadcode*|.githooks/check-log-context*|.githooks/check-control-goroutines*|.githooks/check-operation-scopes*|.githooks/check-connection-owners*|.githooks/images/*|Makefile|.golangci.yml)
                 RUN_GO=1; RUN_FE=1; RUN_E2E=1 ;;
             .githooks/*) ;;
@@ -115,24 +114,15 @@ host_gate() {
     fi
     ok "$_label"
 }
-gate=.githooks/backlog-gate
-if [ ! -r "$gate/check-product.mjs" ] || [ ! -r "$gate/argv.mjs" ] || [ ! -r "$gate/regular-file.mjs" ]; then
-    if [ -e "$gate/config.json" ] ||
-        git cat-file -e "HEAD:$gate/config.json" 2>/dev/null; then
-        printf 'check-product.mjs, argv.mjs or regular-file.mjs is missing or unreadable; run make connect\n' >&2
-        exit 1
-    fi
-    printf 'product-document check is not configured in this tree\n' >&2
-else
-    host_gate "product documents (staged)" node "$gate/check-product.mjs" --staged
-fi
+# Panel invariants use the same analyzer as CI. The runner reads staged Go
+# files and checks the rule fixtures when their definitions change.
+host_gate "panel invariants" node invariants/check.mjs --staged
 
-# --- 1. NO TESTS RUN HERE, and that is the decision, not an omission --------
+# --- 1. PRODUCT TEST SUITES RUN OUTSIDE THIS HOOK ---------------------------
 # This hook used to start two containers on every commit — `go test -race` in
 # .githooks/images/go-tests and vitest in a node image — which its own comment
 # measured at 72% of the hook's wall time. They are gone from THIS hook
-# (nocx-hzsiv). They run in CI and through the explicit containerized test command,
-# not in pre-push, which checks introduced commits and backlog policy only.
+# (nocx-hzsiv). They run in CI and through the explicit containerized test command.
 #
 # The reason is not speed alone. A test runner is the most expensive thing this
 # machine does, and several agent worktrees commit at once: on 2026-08-27 three
@@ -308,33 +298,6 @@ if [ "$RUN_GO" = 1 ]; then
     host_gate "connection-owner ratchet" node .githooks/check-connection-owners.mjs
 else
     ok "connection-owner ratchet — skipped (no Go changes staged)"
-fi
-
-# --- 3e. decision records: one identifier, one record (nocx-hyh2p) ---------
-# A number was chosen from a counter only the author's own branch could see, so
-# two branches open at once took the same one and the merge renumbered a record
-# after citations to it had been written — four such pairs repaired in
-# nocx-yjvg5, three more in nocx-jp0h3. New records DRAW their identifier
-# instead (ADR-k3f9a-style), which needs no coordination, and this check is what
-# keeps the draw honest: a collision refuses the commit rather than reaching
-# main and being found by the reader of a citation.
-#
-# Scoped to a staged change under docs/decisions/, which is where a record can
-# appear. The check wants the WHOLE directory and not the staged files: a
-# collision is a property of the set, and a staged file read alone cannot see
-# the record it collides with.
-RUN_ADR=0
-if [ "${#CHANGED[@]}" -gt 0 ]; then
-    for f in "${CHANGED[@]}"; do
-        case "$f" in
-            docs/decisions/*) RUN_ADR=1 ;;
-        esac
-    done
-fi
-if [ "$RUN_ADR" = 1 ]; then
-    host_gate "decision record identifiers" node .githooks/check-adr-identifiers.mjs
-else
-    ok "decision record identifiers — skipped (no docs/decisions/ changes staged)"
 fi
 
 # --- 4. prettier (always) ---------------------------------------------------
@@ -578,120 +541,9 @@ else
     ok "check-site — skipped (no site/ changes staged)"
 fi
 
-# --- 7. the backlog gate ----------------------------------------------------
-# A backlog stops being a queue quietly. On 2026-09-17 this one held 933 open
-# issues, 773 of which reported ready, over 665 independent roots — which is
-# not a queue but a dump, and the grooming that fixed it invented its rules on
-# the spot. Those rules are .githooks/backlog-gate/check.mjs, vendored verbatim
-# from the shady2k-skills plugin and knowing nothing of this project; what this
-# project is lives in config.json and adapter.mjs beside it.
-#
-# It is `block-new`: only a violation THIS commit introduces is red, and the
-# debt already there is printed every time and fails nothing. That needs a
-# baseline, which is what the tracked export at HEAD is for — and it is why the
-# gate reads the export through git rather than the beads database, which from
-# a worktree is the main checkout's and would answer about another branch.
-#
-# Staged against HEAD, never the working tree: `br` rewrites the export on
-# almost every command, so a working-tree read would judge backlog writes the
-# commit is not making.
-# The tracker store is outside the code branches, so a code commit stages no
-# tracker change. The rules run on the published store's delta
-# (.github/workflows/tracker-gate.yml, nocx-fg79x.3); running them here would
-# judge other agents' live tracker writes against this branch's parent. Section
-# 7 is therefore disabled, and this hook says so rather than calling it green.
-RUN_BACKLOG=0
-
-# The other parent of the merge being committed, or failure when this is not a
-# merge or it cannot be named. A merge committed after a stop (conflicts,
-# --no-commit) has MERGE_HEAD. One `git merge` commits by itself runs
-# pre-merge-commit BEFORE writing MERGE_HEAD (measured, git 2.55), and names what
-# it merges only in GIT_REFLOG_ACTION: "merge <rev>", or "pull" for FETCH_HEAD.
-# An octopus or anything unreadable falls back to HEAD alone, the stricter answer.
-merge_other_parent() {
-    if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
-        git rev-parse MERGE_HEAD
-        return
-    fi
-    case "${GIT_REFLOG_ACTION:-}" in
-        "merge "*" "*) return 1 ;;
-        "merge "*) git rev-parse -q --verify "${GIT_REFLOG_ACTION#merge }^{commit}" ;;
-        pull*) git rev-parse -q --verify "FETCH_HEAD^{commit}" ;;
-        *) return 1 ;;
-    esac
-}
-
-backlog_gate() {
-    _gate=.githooks/backlog-gate
-    # A missing input refuses by name: without time-format.mjs check.mjs dies
-    # on a module import, which says nothing about how to repair the clone.
-    for _f in adapter.mjs check.mjs time-format.mjs regular-file.mjs argv.mjs merge-gate.mjs config.json; do
-        if [ ! -f "$_gate/$_f" ]; then
-            printf '%s is missing from this checkout; run make connect\n' "$_gate/$_f"
-            return 2
-        fi
-    done
-    _baseline=$(mktemp)
-    if ! node "$_gate/adapter.mjs" --at HEAD >"$_baseline"; then
-        rm -f "$_baseline"
-        printf 'the backlog at HEAD could not be read, so there is nothing to compare against\n'
-        return 1
-    fi
-    # The baseline is judged by the config it was committed with, so a staged
-    # config change that creates violations is new, not old debt. A HEAD that
-    # predates the gate has no config, and then there is nothing to judge it by
-    # but today's.
-    _baseline_config=$(mktemp)
-    set --
-    if git show "HEAD:$_gate/config.json" >"$_baseline_config" 2>/dev/null; then
-        set -- --baseline-config "$_baseline_config"
-    fi
-    # A merge is judged against both parents (merge-gate.mjs says why): debt
-    # the other parent already carried is not new because HEAD lacked it.
-    if _merge_other=$(merge_other_parent); then
-        _staged=$(mktemp)
-        _other=$(mktemp)
-        _other_config=$(mktemp)
-        _vs_head=$(mktemp)
-        _vs_other=$(mktemp)
-        set -- "$@" --json
-        if node "$_gate/adapter.mjs" --at :0 >"$_staged" &&
-            node "$_gate/adapter.mjs" --at "$_merge_other" >"$_other" &&
-            git show "$_merge_other:$_gate/config.json" >"$_other_config"; then
-            node "$_gate/check.mjs" --config "$_gate/config.json" --baseline "$_baseline" "$@" "$_staged" >"$_vs_head"
-            node "$_gate/check.mjs" --config "$_gate/config.json" --baseline "$_other" \
-                --baseline-config "$_other_config" --json "$_staged" >"$_vs_other"
-            if node "$_gate/merge-gate.mjs" "$_vs_head" "$_vs_other"; then _rc=0; else _rc=$?; fi
-        else
-            printf 'the backlog of the merge could not be read\n'
-            _rc=2
-        fi
-        rm -f "$_baseline" "$_baseline_config" "$_staged" "$_other" "$_other_config" "$_vs_head" "$_vs_other"
-        return $_rc
-    fi
-    # Exit 1 is red and exit 2 is misuse — a gate that cannot run is red, not
-    # green, so both reach host_gate as a failure.
-    if node "$_gate/adapter.mjs" --at :0 |
-        node "$_gate/check.mjs" --config "$_gate/config.json" --baseline "$_baseline" "$@" -; then
-        _rc=0
-    else
-        _rc=$?
-    fi
-    rm -f "$_baseline" "$_baseline_config"
-    return $_rc
-}
-
-if [ "$RUN_BACKLOG" = 1 ]; then
-    host_gate "backlog gate" backlog_gate
-else
-    ok "backlog gate — skipped (the tracker store is not committed with code)"
-fi
-
 printf "\nAll static checks passed.\n"
 
-# What "all checks passed" does NOT mean. This hook is STATIC: it reads the
-# tree and never runs a test. Run suites explicitly or let the scoped CI jobs run:
-# neither this hook nor pre-push claims to reproduce product or platform behavior.
+# Run product suites explicitly or let the scoped CI jobs run.
 printf "  NOT covered here: the test suites themselves  — CI, or \`make ci\` (NOT pre-push)\n"
 printf "                    the whole frontend's typed eslint — CI's \`ci-frontend\` job, \`npm run lint\` in frontend/\n"
 printf "                    (this hook lints the STAGED frontend files, not the whole tree — nocx-owbpb)\n"

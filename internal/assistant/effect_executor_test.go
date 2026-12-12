@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/shady2k/nocx/internal/agenttools"
+	"github.com/shady2k/nocx/internal/assistant/assistanttest"
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/storage"
@@ -20,20 +20,6 @@ type effectQuestionFunc func(context.Context, EffectQuestion) bool
 
 func (f effectQuestionFunc) ApproveEffect(ctx context.Context, q EffectQuestion) bool {
 	return f(ctx, q)
-}
-
-func effectLedger(t *testing.T) content.LedgerRepository {
-	t.Helper()
-	_, logger := logtest.New(t)
-	db, err := content.Open(t.Context(), content.Config{
-		Path: filepath.Join(t.TempDir(), "content.db"), Key: make([]byte, 32), Logger: logger,
-		Budget: content.Budget{RetentionBytes: 1 << 30, DiskCeilingBytes: 2 << 30, CompactionFloor: .8},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	return db.Ledger()
 }
 
 func boundEffect(id string, policy func() content.EffectPolicy) EffectRequest {
@@ -46,7 +32,7 @@ func boundEffect(id string, policy func() content.EffectPolicy) EffectRequest {
 }
 
 func TestEffectExecutorSeparatesPolicyAndDoesNotReplay(t *testing.T) {
-	ledger := effectLedger(t)
+	ledger := assistanttest.OpenLedger(t)
 	doc := storage.NewDocumentStore(t.TempDir())
 	agent := NewGlobalPolicyStore(doc, "agent-policy.json")
 	panel := NewGlobalPolicyStore(doc, "server-panel-policy.json")
@@ -96,7 +82,7 @@ func TestEffectExecutorSeparatesPolicyAndDoesNotReplay(t *testing.T) {
 }
 
 func TestEffectExecutorRevokesDuringApproval(t *testing.T) {
-	ledger := effectLedger(t)
+	ledger := assistanttest.OpenLedger(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	asked := make(chan struct{})
@@ -148,7 +134,7 @@ func TestThePanelsCommandUsesOnlyItsOwnSavedInvocationRules(t *testing.T) {
 	if _, err = agent.SetRule(exactRule("echo", "fixture")); err != nil {
 		t.Fatal(err)
 	}
-	executor := NewEffectExecutor(effectLedger(t), nil, registry)
+	executor := NewEffectExecutor(assistanttest.OpenLedger(t), nil, registry)
 	req := boundEffect("current-agent-rule", panel.Policy)
 	req.Tool = "session.run"
 	req.Arguments = json.RawMessage(fmt.Sprintf(`{"command":"echo fixture","stdinSha256":"%x"}`, sha256.Sum256(nil)))

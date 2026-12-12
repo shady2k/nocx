@@ -36,17 +36,3 @@ that publishes it** — not under the flake's bead
 ([ADR-h1n5ren6](../decisions/h1n5ren6-a-quarantine-commit-names-the-bookkeeping-task.md)).
 The flake's id lives in the entry; if the commit body mentions it, that is a reference and
 not a link.
-
-The reason is the gate, not taste. `merged-but-open`
-(`.githooks/backlog-gate/check.mjs`) reads a leaf as delivered when any main-line commit
-**header** names it. The adapter (`landed` in `.githooks/backlog-gate/adapter.mjs`) hands
-git's whole message to `linkedIds` (`.githooks/backlog-gate/commit-links.mjs`), which reads
-only the header paragraph. It never reads a diff or the contents of this file, so the id in
-an entry is invisible to it while the same id in a subject is a delivery claim. Naming the
-flake in a quarantine-only commit therefore makes the open bead look landed and makes every
-later push inherit `merged-but-open`.
-
-`commit-links.mjs` refuses that case: when the change set only adds entries to this file
-and the header names one of their beads, it reports a link problem and says to name the
-bookkeeping task. A commit that also changes the flake's test or the product may name the
-flake — it might be the fix.

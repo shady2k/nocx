@@ -52,16 +52,10 @@ how two agents ship two answers to one question.
    why the old answer stopped holding; citations elsewhere — `contracts/`, code
    comments, protocol docs — move to the new identifier in the same commit.
 
-   **A new record's identifier is drawn, never counted** — `node .githooks/adr-identifier.mjs`
-   prints one, the file becomes `docs/decisions/<identifier>-<slug>.md`, and `INDEX.md`
-   takes the row in its date slot. A number is what two branches used to take from under each other, and the
-   renumber that repaired it stranded every citation written in between
-   ([ADR-zv62fyqg](../../docs/decisions/zv62fyqg-a-new-records-identifier-is-drawn-never-counted.md)).
-   Records 0001–0105 keep the numbers and filenames they were written with: an accepted
-   record is never edited, and a citation to a number has to go on resolving. So both
-   spellings are live — a supersession written before the draw still names a number
-   (`Superseded by ADR-0049`) — and what a reader needs is the record the citation
-   points at, never the era it was written in.
+   **A new record's identifier is drawn, never counted.** Draw a unique eight-character
+   Crockford base32 identifier, name the file `docs/decisions/<identifier>-<slug>.md`,
+   and add it to `INDEX.md` in date order. Existing filenames and citations continue to
+   resolve ([ADR-zv62fyqg](../decisions/zv62fyqg-a-new-records-identifier-is-drawn-never-counted.md)).
 
    This overrules the practice visible in the tree: ADR-0024 carries two `## Amendment`
    sections written into the record itself. Do not copy them. They are what the rule

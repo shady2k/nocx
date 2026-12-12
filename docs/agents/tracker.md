@@ -12,17 +12,13 @@ The sync watcher publishes a write within seconds and syncs every 10 seconds. Wh
 running, publish by hand:
 
 ```bash
-node .githooks/backlog-gate/tracker-sync.mjs publish \
+node scripts/tracker/tracker-sync.mjs publish \
   --repo "$(git rev-parse --show-toplevel)" \
-  --recipe .githooks/backlog-gate/trackers/br.mjs
+  --recipe scripts/tracker/trackers/br.mjs
 ```
 
-`scripts/connect-tracker-store.sh` connects a clone and installs the workflow policy; `make
-connect` runs it. `.githooks/pre-push` checks the commits a push actually introduces: each
-names a tracked leaf task. The backlog's own rules do not run on a code push — a push
-carries no tracker state; they run on the published store in `tracker-gate`
-(`.github/workflows/tracker-gate.yml`). A tag or branch on commits the remote already holds
-passes without rechecking them. Pushing `refs/tracker/state` starts no code CI.
+`make connect` attaches the checkout to the tracker and installs the local hooks.
+Tracker updates travel on `refs/tracker/state`. Pushing that ref starts no code CI.
 
 `br` resolves the machine's store even when run from a linked worktree. Two branches cannot
 conflict on tracker state because neither carries it. Between machines they still can —

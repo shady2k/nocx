@@ -11,9 +11,9 @@ need.
 running, publish by hand:
 
 ```bash
-node .githooks/backlog-gate/tracker-sync.mjs publish \
+node scripts/tracker/tracker-sync.mjs publish \
   --repo "$(git rev-parse --show-toplevel)" \
-  --recipe .githooks/backlog-gate/trackers/br.mjs
+  --recipe scripts/tracker/trackers/br.mjs
 ```
 
 ## Conventions

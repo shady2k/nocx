@@ -1254,15 +1254,15 @@ test('the nightly workflow reads the open milestone, its reachable tags, and no 
   )
   assert.match(
     workflow,
-    /const backlogConfig = JSON\.parse\(readFileSync\('\.githooks\/backlog-gate\/config\.json', 'utf8'\)\)/,
+    /const milestoneConfig = JSON\.parse\(readFileSync\('scripts\/tracker\/milestones\.json', 'utf8'\)\)/,
   )
   assert.match(workflow, /git\(\['tag', '--list', '--merged', sha\]\)/)
   assert.match(workflow, /prepare\(\{[^}]*tags/s)
   assert.match(workflow, /prepare\(\{[^}]*milestone/s)
   // The plan passes the whole config: the open milestone owns MAJOR.MINOR and
   // the same config's registry says which labels are milestones at all.
-  assert.match(workflow, /prepare\(\{[^}]*milestone: backlogConfig\.currentMilestone/s)
-  assert.match(workflow, /prepare\(\{[^}]*milestoneLabels: backlogConfig\.milestoneLabels/s)
+  assert.match(workflow, /prepare\(\{[^}]*milestone: milestoneConfig\.currentMilestone/s)
+  assert.match(workflow, /prepare\(\{[^}]*milestoneLabels: milestoneConfig\.milestoneLabels/s)
   assert.match(workflow, /prepare\(\{[^}]*previousVersion/s)
   // The last published nightly's version is read from ITS signed provenance,
   // beside the sha, and is the floor this plan must not go below.

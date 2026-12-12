@@ -156,7 +156,7 @@ install-time channel preset are cancelled by [ADR-2syp2fpx](../decisions/2syp2fp
 one app, one cask, and `update.channel` decides which line an install follows.
 
 The version is **not** stored in a file on main. A nightly reads the open
-milestone label from `.githooks/backlog-gate/config.json` (`currentMilestone`,
+milestone label from `scripts/tracker/milestones.json` (`currentMilestone`,
 where `v0-9` is `0.9`) and the stable tags its commit can reach (`git tag --list
 --merged HEAD`). The milestone owns MAJOR.MINOR and the same config's
 `milestoneLabels` owns which labels are milestones at all; the tags own the

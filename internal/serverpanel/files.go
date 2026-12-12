@@ -141,6 +141,15 @@ func runFileCall(ctx context.Context, f *frame, req fileCall) (any, Failure) {
 			root, err := reader.Root(ctx)
 			return fileValue(root.Path, err)
 		}
+	case "file.access":
+		var args struct {
+			Path string `json:"path"`
+		}
+		if !decodeFrame(req.Args, &args, "path") || !validPanelPath(args.Path) {
+			break
+		}
+		info, err := reader.Metadata(ctx, args.Path)
+		return fileValue(info.ReadWrite, err)
 	case "file.list", "file.stat", "file.lstat", "file.readlink":
 		var args struct {
 			Path string `json:"path"`

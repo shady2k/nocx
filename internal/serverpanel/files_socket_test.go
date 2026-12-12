@@ -146,6 +146,51 @@ func TestFilesThroughTheAuthenticatedSocketAndHelper(t *testing.T) {
 	if readlink["value"] != "missing" {
 		t.Fatalf("readlink of dangling link = %v", readlink)
 	}
+	for _, tc := range []struct {
+		mode os.FileMode
+		want bool
+	}{{0o644, true}, {0o444, false}} {
+		if !tc.want && os.Geteuid() == 0 {
+			// The question is asked of the identity that would write, and root
+			// writes a 0444 file. Only a non-root reader gets the refusal.
+			continue
+		}
+		if err := os.Chmod(target, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		got := call(20, "file.access", map[string]any{"path": target})
+		if got["value"] != tc.want {
+			t.Fatalf("file.access mode %o: %v", tc.mode, got)
+		}
+	}
+	// The panel replaces a file with a temporary in its parent and a rename, so
+	// a writeable file in a directory without write and search permission is
+	// readable and not replaceable. Mode bits on the file alone say otherwise.
+	sealed := filepath.Join(root, "sealed")
+	if err := os.Mkdir(sealed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sealedFile := filepath.Join(sealed, "conf")
+	if err := os.WriteFile(sealedFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sealedFile, 0o644); err != nil { //nolint:gosec // the file's mode is ordinary and not the subject
+		t.Fatal(err)
+	}
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(sealed, 0o555); err != nil { //nolint:gosec // the directory's mode is the subject of this test
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(sealed, 0o700) }) //nolint:gosec // restores the directory so TempDir can be removed
+		sealedAccess := call(22, "file.access", map[string]any{"path": sealedFile})
+		if sealedAccess["value"] != false {
+			t.Fatalf("file.access of a 0644 file in a 0555 directory: %v", sealedAccess)
+		}
+	}
+	invalidAccess := call(21, "file.access", map[string]any{"path": "relative"})
+	if invalidAccess["error"] != "unsupported_operation" {
+		t.Fatalf("invalid access: %v", invalidAccess)
+	}
 	read := call(2, "file.read", map[string]any{"path": target, "length": 1024, "offset": 0})
 	value, ok := read["value"].(map[string]any)
 	if !ok || value["data"] != "aGVsbG8=" || value["version"] == "" {

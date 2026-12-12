@@ -108,27 +108,34 @@ describe('updateFailureMessage on a tool this machine would not run', () => {
     expect(message).not.toMatch(/could not be verified/i)
   })
 
-  it('recognises the Apple SDKs wording of the same refusal', () => {
-    const message = updateFailureMessage(
-      new Error('Xcode and Apple SDKs license must be accepted before building'),
-    )
-
-    expect(message).toContain('sudo xcodebuild -license accept')
-  })
-
-  // The reviewer's case (ALX-3818, round 2): a bundle unpacked beside a folder
-  // called "Xcode License" puts those two words in every path codesign prints.
-  // Matching on the words alone told that person to accept a licence for a
-  // toolchain they may not even have, and hid the seal failure they do have.
-  it('is not fooled by a path that happens to contain the words', () => {
+  // The two review cases (ALX-3818, rounds 2 and 3): the install directory is
+  // part of the path codesign prints, so any folder whose NAME contains the
+  // words lands in the message of an unrelated seal failure. Both were answered
+  // with "accept a compiler toolchain's licence" for a bundle that was simply
+  // damaged — which is the wrong person, the wrong machine and the wrong fix.
+  it.each([
+    '/Users/ana/Applications/Xcode License/nocx.app',
+    '/Users/ana/Applications/Xcode and Apple SDKs License/nocx.app',
+    '/Users/ana/Applications/License/nocx.app',
+  ])('is not fooled by a path in %s', (bundle) => {
     const message = updateFailureMessage(
       new Error(
-        "update apply: verify extracted: codesign verification of /Users/ana/Applications/Xcode License/nocx.app failed (the bundle's signature may have been damaged in transit or extraction): exit status 1",
+        `update apply: verify extracted: codesign verification of ${bundle} failed (the bundle's signature may have been damaged in transit or extraction): exit status 1`,
       ),
     )
 
     expect(message).not.toContain('xcodebuild -license accept')
     expect(message).toBe(VERIFY)
+  })
+
+  // The sentence Apple's own tool prints, in the two shapes a person meets.
+  it.each([
+    "You have not agreed to the Xcode license agreements. Please run 'sudo xcodebuild -license' from within a Terminal window.",
+    'error: sudo xcodebuild -license accept was never run on this machine',
+  ])('recognises the toolchain sentence: %s', (stderr) => {
+    const message = updateFailureMessage(new Error(`update apply: verify extracted: ${stderr}`))
+
+    expect(message).toContain('sudo xcodebuild -license accept')
   })
 
   it('leaves a real verification refusal on the verification remedy', () => {
@@ -189,6 +196,18 @@ describe('updateFailureMessage on a hash mismatch', () => {
     expect(updateFailureMessage(new Error('download /tmp/update Errno 5'))).toBe(
       'The update could not be downloaded. Check your connection and try again.',
     )
+  })
+
+  // Review round 3: matching the hash by the word "digest" also caught a path
+  // in an unrelated failure and moved its hint. The phrase is the backend's.
+  it('is not triggered by a path that happens to contain "Digest"', () => {
+    const message = updateFailureMessage(
+      new Error(
+        'update apply: create download file /Users/ana/Library/Updates/Daily Digest/nocx.zip: no space left on device',
+      ),
+    )
+
+    expect(message).not.toBe(VERIFY)
   })
 })
 

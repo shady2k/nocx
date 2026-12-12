@@ -27,10 +27,21 @@ const REFUSALS = [
  * Xcode license agreements` contains the word "verify", so the verification row
  * claimed it and answered with a re-download that could never succeed. The word
  * is the operation's name, not a diagnosis.
+ *
+ * What is matched is the TOOLCHAIN'S OWN SENTENCE, never the words that name it
+ * anywhere in the message. Both patterns are things only that diagnostic says:
+ * a sentence ("You have not agreed to the Xcode …") and a command it tells you to
+ * run (`xcodebuild -license`). Two review rounds proved why that distinction is
+ * load-bearing and not pedantry — a plain word match also fires on the install
+ * directory, and `~/Applications/Xcode and Apple SDKs License/` or
+ * `~/Applications/Xcode License/` is a folder a person can have, whose name then
+ * appears in every path codesign prints. A damaged seal would have been answered
+ * with "accept a compiler toolchain's licence" in exactly the case where the
+ * bundle is the thing at fault.
  */
 const TOOLCHAIN_REFUSALS: readonly { pattern: RegExp; key: string; fallback: string }[] = [
   {
-    pattern: /xcodebuild -license|have not agreed to the xcode|xcode and apple sdks licen[cs]e/i,
+    pattern: /have not agreed to the xcode|xcodebuild -license/i,
     key: 'update.failure.xcodeLicense',
     fallback:
       'macOS would not run the Xcode tool that checks the downloaded app, because its licence has not been accepted. Run `sudo xcodebuild -license accept` in Terminal, then check for updates again.',
@@ -43,9 +54,10 @@ const FAILURES: readonly { pattern: RegExp; key: string; fallback: string }[] = 
     // `update apply: download artefact: download sha256 mismatch` (download.go),
     // so the word "download" is in it and used to win — telling the person to
     // check their connection about bytes that arrived intact and wrong, and
-    // hiding the manual install. Matched on the hash words rather than by
-    // reordering every row, because "download" is the only word here that lies.
-    pattern: /sha-?256|checksum|digest|hash mismatch/i,
+    // hiding the manual install. The phrase is the one Go emits, not the words
+    // around it: a bare "digest" also matched a path such as `…/Daily Digest/…`
+    // in an unrelated download failure, and moved that hint for no reason.
+    pattern: /download sha256 mismatch/i,
     key: 'update.failure.verify',
     fallback:
       'The update could not be verified, so it was not installed. Try the download again, and if it fails the same way, install the latest release from the releases page.',
@@ -56,7 +68,10 @@ const FAILURES: readonly { pattern: RegExp; key: string; fallback: string }[] = 
     fallback: 'The update could not be downloaded. Check your connection and try again.',
   },
   {
-    pattern: /verif|signature/i,
+    // Everything else that names the seal or the bytes directly. It sits after
+    // the download row on purpose: a failure that says "download" is a download
+    // failure unless it is the hash sentence recognised above.
+    pattern: /verif|signature|checksum|sha-?256|digest|hash mismatch/i,
     key: 'update.failure.verify',
     fallback:
       'The update could not be verified, so it was not installed. Try the download again, and if it fails the same way, install the latest release from the releases page.',

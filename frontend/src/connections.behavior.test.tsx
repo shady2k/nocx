@@ -2546,12 +2546,16 @@ describe('group editor', () => {
     const deleteDialog = findDialogByTitleContaining(container, 'Delete Group')!
     expect(deleteDialog.textContent).toContain('Production')
 
-    // The impact should explain what happens to children
+    // The question the person answers, with the name inside it and no space
+    // before the mark — and the impact in the product's words, never in the
+    // backend's `reason` (ALX-3739).
     await vi.waitFor(() => {
       const deleteText = deleteDialog.querySelector('.cm-delete-impact')
       expect(deleteText).toBeTruthy()
-      expect(deleteText!.textContent).toContain('reparented')
-      expect(deleteText!.textContent).toContain('child profiles')
+      expect(deleteText!.textContent).toContain('Delete the group Production?')
+      expect(deleteText!.textContent).toContain('This group has no subgroups.')
+      expect(deleteText!.textContent).not.toContain('reparented')
+      expect(deleteText!.textContent).not.toContain('child profiles')
     })
 
     expect(impactSpy).toHaveBeenCalled()

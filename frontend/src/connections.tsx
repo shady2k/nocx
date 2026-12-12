@@ -33,7 +33,7 @@ import { Stack } from './ui/stack'
 import { Tabs } from './ui/tabs'
 import type { FootprintClient } from './footprint-client'
 import { FootprintSection } from './footprint-section'
-import { t } from './i18n/locale-model'
+import { t, tPlural } from './i18n/locale-model'
 import { EmptyState } from './ui/empty-state'
 import { StatusCard } from './ui/status-card'
 import { Field } from './ui/field'
@@ -444,6 +444,27 @@ function tabbySkippedReason(
     case 'unhandled-type':
       return t('connections.preview.skip.unhandledType', 'Unsupported secret type')
   }
+}
+
+/**
+ * What deleting a group does to its SUBGROUPS, in the product's words and from
+ * the typed count the backend sends.
+ *
+ * The backend's `reason` is prose about HOW it chose the action, not what the
+ * person is agreeing to, and rendering it raw put English from another
+ * vocabulary on a Russian dialog: a group holding five connections showed
+ * "group has no children" — about the wrong fact, in the wrong language
+ * (ALX-3739). `affectedGroupIds` is the count; the sentence is ours.
+ */
+function subgroupImpact(subgroupCount: number): string {
+  if (subgroupCount === 0) {
+    return t('connections.delete.noSubgroups', 'This group has no subgroups.')
+  }
+  return tPlural(
+    'connections.delete.subgroupsPromoted',
+    subgroupCount,
+    '{count} subgroups move to the top level.',
+  )
 }
 
 export function ConnectionsView(props: ConnectionsViewProps) {
@@ -4202,28 +4223,37 @@ export function ConnectionsView(props: ConnectionsViewProps) {
               <div class="cm-delete-impact">
                 <Show when={di.action === 'refuse'}>
                   <div class="cm-impact-danger-badge" role="alert">
-                    {di.reason}
+                    {t('connections.delete.cannotDelete', 'Cannot Delete')}
                   </div>
                   <p>
                     {t(
                       'connections.delete.cannotDeleteHere',
-                      'This group cannot be deleted through this dialog.',
+                      'This group cannot be deleted as it stands, and nothing has been changed. Move its connections or subgroups out of it first, then try again.',
                     )}
                   </p>
                 </Show>
                 <Show when={di.action === 'promote_to_root'}>
-                  {/* The written sentence first, the backend's rationale after
-                      it. "group has no children" is why the backend chose this
-                      action, not what the user is agreeing to. */}
+                  {/* The question, in our words and with the group's own name
+                      inside it. The `?` is drawn here rather than carried by
+                      the sentence that follows, which used to leave a space
+                      before it: "Delete the group Production ?"
+                      (ALX-3739). */}
                   <p>
                     {t('connections.delete.promoteHead', 'Delete the group')}{' '}
-                    <strong>{deleteGroupName()}</strong>{' '}
+                    <strong>{deleteGroupName()}</strong>
+                    {'? '}
                     {t(
                       'connections.delete.promoteTail',
-                      '? Its connections and subgroups move to the top level; nothing is deleted with it.',
+                      'Its connections and subgroups move to the top level; nothing is deleted with it.',
                     )}
                   </p>
-                  <p class="cm-delete-reason">{di.reason}</p>
+                  {/* The impact in the product's words, from the typed counts
+                      the backend sent. The backend's own `reason` is prose
+                      about WHY it chose this action, and it rendered raw: on
+                      a group holding five connections it read "group has no
+                      children", which is English, ungrammatical and about
+                      the wrong fact (ALX-3739). */}
+                  <p class="cm-delete-reason">{subgroupImpact(di.affectedGroupIds?.length ?? 0)}</p>
                   <Show
                     when={
                       deleteImpact()?.affectedProfiles &&

@@ -776,10 +776,16 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connections.delete.deleting': 'Deleting…',
   'connections.delete.cannotDelete': 'Cannot Delete',
   'connections.delete.deleteGroupButton': 'Delete Group',
-  'connections.delete.cannotDeleteHere': 'This group cannot be deleted through this dialog.',
+  'connections.delete.cannotDeleteHere':
+    'This group cannot be deleted as it stands, and nothing has been changed. Move its connections or subgroups out of it first, then try again.',
   'connections.delete.promoteHead': 'Delete the group',
   'connections.delete.promoteTail':
-    '? Its connections and subgroups move to the top level; nothing is deleted with it.',
+    'Its connections and subgroups move to the top level; nothing is deleted with it.',
+  'connections.delete.noSubgroups': 'This group has no subgroups.',
+  'connections.delete.subgroupsPromoted': {
+    one: '{count} subgroup moves to the top level.',
+    other: '{count} subgroups move to the top level.',
+  },
   'connections.impact.computing': 'Computing impact…',
   'connections.impact.affectedTitle': 'Affected Connections',
   'connections.impact.none': 'No connections affected',
@@ -2889,6 +2895,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'hostKey.agent.denyBody':
     "If you deny, the agent still runs — without nocx's tools, and its pane says so. The answer is remembered for this agent alone.",
   'hostKey.agent.deny': 'Deny',
+  'hostKey.agent.allow': 'Allow',
+  'hostKey.agent.saving': 'Saving…',
   'integration.copy.copied': 'Copied',
   'integration.copy.failed': 'Could not copy to the clipboard',
   'integration.notice.dontShowShell': "Don't show again for this shell",

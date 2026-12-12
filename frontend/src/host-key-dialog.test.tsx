@@ -171,6 +171,11 @@ describe('AgentApprovalDialog', () => {
     fireEvent.click(view.getByText('Deny'))
     expect(onDecide).not.toHaveBeenCalled()
   })
+
+  it('offers Allow after Deny, the kit’s footer order', () => {
+    const { view } = open()
+    expect(footerLabels(view.container)).toEqual(['Deny', 'Allow'])
+  })
 })
 
 /**
@@ -220,6 +225,16 @@ function openHostKeyDialog(props: {
   return { view, onAcceptHostKey, onChooseMethod, onTrustAndConnect, onClose }
 }
 
+/** The order a footer reads, as the person reaching for it sees it. The kit's
+ *  contract is `[Cancel] [Primary]` — `.nocx-dialog__actions` is
+ *  right-aligned, so the last button is the one furthest from the corner the
+ *  pointer arrives at (ALX-3571, ALX-3739). */
+function footerLabels(container: HTMLElement): string[] {
+  const actions = container.querySelector('.nocx-dialog__actions')
+  if (actions === null) return []
+  return Array.from(actions.querySelectorAll('button'), (b) => b.textContent?.trim() ?? '')
+}
+
 describe('HostKeyDialog — host-key-only ask (unchanged by ADR-0069)', () => {
   afterEach(cleanup)
 
@@ -257,6 +272,11 @@ describe('HostKeyDialog — host-key-only ask (unchanged by ADR-0069)', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(onAcceptHostKey).not.toHaveBeenCalled()
   })
+
+  it('offers the answer after Cancel, so the safe control comes first', () => {
+    const { view } = openHostKeyDialog({ evidence: HOST_KEY_UNKNOWN })
+    expect(footerLabels(view.container)).toEqual(['Cancel', 'Trust host key'])
+  })
 })
 
 describe('HostKeyDialog — connect-time integration-method ask (ADR-0069)', () => {
@@ -289,6 +309,11 @@ describe('HostKeyDialog — connect-time integration-method ask (ADR-0069)', () 
     fireEvent.click(view.getByText('Cancel'))
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(onChooseMethod).not.toHaveBeenCalled()
+  })
+
+  it('offers Continue after Cancel', () => {
+    const { view } = openHostKeyDialog({ helperAsk: { fingerprint: 'SHA256:trusted' } })
+    expect(footerLabels(view.container)).toEqual(['Cancel', 'Continue'])
   })
 
   // Frame 7 of the mockup: the lead says the method is saved for the MACHINE,
@@ -387,6 +412,18 @@ describe('HostKeyDialog — one gesture for an unknown key and an unanswered met
     expect(onTrustAndConnect).toHaveBeenCalledExactlyOnceWith('script')
     expect(onAcceptHostKey).not.toHaveBeenCalled()
     expect(onChooseMethod).not.toHaveBeenCalled()
+  })
+
+  it('reads [Cancel] [narrower answer] [wider answer], the kit’s footer order', () => {
+    const { view } = openHostKeyDialog({
+      evidence: HOST_KEY_UNKNOWN,
+      helperAsk: { fingerprint: HOST_KEY_UNKNOWN.fingerprint },
+    })
+    expect(footerLabels(view.container)).toEqual([
+      'Cancel',
+      'Trust host key only',
+      'Trust and connect',
+    ])
   })
 
   it('keeps Trust host key only as the answer that chooses no method', () => {

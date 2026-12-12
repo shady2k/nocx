@@ -26,11 +26,11 @@ import (
 //  1. Build tag: //go:build darwin — the file compiles only on darwin.
 //  2. Env gate: NOCX_INTEGRATION must be set to "1" — prevents accidental
 //     local runs against a developer's Wails checkout.
-//  3. Tool presence: ditto and codesign must exist on PATH. lipo is
-//     deliberately NOT required: the slice check reads the Mach-O header
-//     through debug/macho, because on an ordinary Mac /usr/bin/lipo is an
-//     Xcode Command Line Tools shim that refuses with exit status 69 until
-//     somebody accepts Apple's licence (see universal.go).
+//  3. Tool presence: ditto must exist on PATH. lipo is deliberately NOT
+//     required, and neither is codesign: the slice check reads the Mach-O
+//     header through debug/macho (see universal.go), and both system tools are
+//     stubbed at the assertion, so this test can run on a Mac where Xcode was
+//     never installed or its licence was never accepted.
 //
 // This test CANNOT run on a Linux box; it is verified here only by ensuring
 // it compiles (GOOS=darwin go vet ./internal/update/...).
@@ -42,7 +42,7 @@ func TestDarwinPayloadRoundTrip(t *testing.T) {
 		t.Skip("NOCX_INTEGRATION not set — skipping darwin payload round-trip (CI-only)")
 	}
 
-	for _, tool := range []string{"ditto", "codesign"} {
+	for _, tool := range []string{"ditto"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s not found on PATH — skipping darwin round-trip", tool)
 		}
@@ -129,6 +129,18 @@ func TestDarwinPayloadRoundTrip(t *testing.T) {
 	// own check, which parses the Mach-O header rather than shelling out to
 	// lipo. (The slices are structurally-plausible, not runnable; that their
 	// CPU types are readable is the property the test checks.)
+	//
+	// PATH is stubbed here for the two reasons this test used to fail before it
+	// could assert anything: the synthetic bundle carries no signature, so a
+	// real codesign refuses the seal, and a real lipo would answer with the
+	// licence exit status on a Mac that never accepted Xcode's (ALX-3815). The
+	// stub accepts the seal and refuses as lipo does, so the slice check is the
+	// only thing that can pass this — after a real ditto round-trip, on the real
+	// platform. platform_darwin_test.go drives the same seam without ditto.
+	stubs := t.TempDir()
+	writeStub(t, stubs, "codesign", 0, "")
+	writeStub(t, stubs, "lipo", 69, "You have not agreed to the Xcode license agreements.")
+	t.Setenv("PATH", stubs)
 	if err := p.VerifyExtracted(context.Background(), extractedApp); err != nil {
 		t.Fatalf("VerifyExtracted after round-trip failed: %v", err)
 	}

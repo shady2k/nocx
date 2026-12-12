@@ -54,7 +54,7 @@ STEPS = (
     ("update apply: journal written", "journal"),
     ("update apply: download artefact", "download"),
     ("update apply: extract", "extraction (ditto)"),
-    ("update apply: verify extracted", "bundle seal (codesign/lipo)"),
+    ("update apply: verify extracted", "bundle seal (codesign and slices)"),
     ("update apply: rename staged", "bundle swap (renameatx_np)"),
     ("update apply: exchange", "bundle swap (renameatx_np)"),
     ("report healthy: update held by a different coordinator build", "pair check (held)"),
@@ -163,10 +163,14 @@ def wait_for(description, probe, timeout=120, describe=None):
 def verify_bundle(app):
     """What the product's own VerifyExtracted proves, proved on the download.
 
-    codesign --verify --deep --strict is Platform.VerifyExtracted's first check
-    and lipo -archs is its second; the driver runs them on the installed bundle
-    so a damaged seal or a lost slice is named before the updater is asked to
-    accept the same bytes.
+    The two checks Platform.VerifyExtracted makes, made here on the download so
+    a damaged seal or a lost slice is named before the updater is asked to
+    accept the same bytes: codesign --verify --deep --strict for the seal, and
+    the universal slices. The product reads the slices with debug/macho and
+    needs no Xcode tool (ALX-3815: lipo refused with the licence exit status on
+    a real Mac); this proof reads them with lipo because it runs on a CI runner
+    where Xcode is legitimately installed, and an independent reading is worth
+    more here than the same parser twice.
     """
     sealed = command(["/usr/bin/codesign", "--verify", "--deep", "--strict", app])
     require(sealed.returncode == 0,

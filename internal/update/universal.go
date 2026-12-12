@@ -18,6 +18,7 @@ import (
 	"debug/macho"
 	"errors"
 	"fmt"
+	"io/fs"
 )
 
 // verifyUniversalBinary checks that the Mach-O executable at path is a
@@ -36,6 +37,11 @@ import (
 func verifyUniversalBinary(path string) error {
 	fat, err := macho.OpenFat(path)
 	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// A bundle extracted without its executable is a different fault from
+		// one carrying an executable that is not Mach-O, and the person fixing
+		// it needs to know which.
+		return fmt.Errorf("binary at %s is missing from the extracted bundle: %w", path, err)
 	case errors.Is(err, macho.ErrNotFat):
 		// Not a parse error but the very thing this refuses, so the message
 		// names what the binary did carry.

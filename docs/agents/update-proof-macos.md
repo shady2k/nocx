@@ -59,7 +59,7 @@ pair check run in the window process, so that is where their lines are
 
 start the updater · download the release manifest · signature verification
 (manifest) · artifact selection · preflight (Applications not writable) ·
-journal · download · extraction (ditto) · bundle seal (codesign/macho slices) · bundle
+journal · download · extraction (ditto) · bundle seal (codesign and slices) · bundle
 swap (renameatx_np) · pair check (mixed pair / probe / version) · pair check.
 
 The driver is a capability of the **installed** build, not of this checkout:

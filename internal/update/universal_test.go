@@ -29,7 +29,7 @@ import (
 // ---------------------------------------------------------------------------
 
 func TestVerifyUniversalBinary_AcceptsBothSlices(t *testing.T) {
-	path := writeBinary(t, "universal", fatBinary(t, uint32(macho.CpuArm64), uint32(macho.CpuAmd64)))
+	path := writeBinary(t, "binary", fatBinary(t, uint32(macho.CpuArm64), uint32(macho.CpuAmd64)))
 
 	if err := verifyUniversalBinary(path); err != nil {
 		t.Fatalf("a fat binary carrying arm64 and x86_64 was refused: %v", err)
@@ -40,7 +40,7 @@ func TestVerifyUniversalBinary_AcceptsBothSlices(t *testing.T) {
 // this is a set membership test, not a position test: the release pipeline
 // happens to emit x86_64 first, and the check must not depend on it.
 func TestVerifyUniversalBinary_AcceptsReversedSliceOrder(t *testing.T) {
-	path := writeBinary(t, "universal-reversed", fatBinary(t, uint32(macho.CpuAmd64), uint32(macho.CpuArm64)))
+	path := writeBinary(t, "binary", fatBinary(t, uint32(macho.CpuAmd64), uint32(macho.CpuArm64)))
 
 	if err := verifyUniversalBinary(path); err != nil {
 		t.Fatalf("a fat binary carrying x86_64 and arm64 was refused: %v", err)
@@ -53,13 +53,16 @@ func TestVerifyUniversalBinary_AcceptsReversedSliceOrder(t *testing.T) {
 // it. The message has to name the slice that is there, because "not universal"
 // alone sends the reader looking for the wrong thing.
 func TestVerifyUniversalBinary_RefusesThinBinary(t *testing.T) {
-	path := writeBinary(t, "thin-arm64", thinBinary(uint32(macho.CpuArm64)))
+	// The file name is neutral on purpose: a name like "thin-arm64" would make
+	// an assertion on the word "arm64" pass from the path alone, whatever the
+	// message said. Every literal below has to come from the message.
+	path := writeBinary(t, "binary", thinBinary(uint32(macho.CpuArm64)))
 
 	err := verifyUniversalBinary(path)
 	if err == nil {
 		t.Fatal("a thin arm64 binary passed the universal check")
 	}
-	for _, want := range []string{"not universal", "arm64", path} {
+	for _, want := range []string{"is not universal", "carries only the arm64 slice"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not mention %q", err, want)
 		}
@@ -69,13 +72,15 @@ func TestVerifyUniversalBinary_RefusesThinBinary(t *testing.T) {
 // TestVerifyUniversalBinary_RefusesFatMissingSlice covers the fat binary that
 // is fat for the wrong two architectures — universal in shape, not in content.
 func TestVerifyUniversalBinary_RefusesFatMissingSlice(t *testing.T) {
-	path := writeBinary(t, "fat-arm64-ppc", fatBinary(t, uint32(macho.CpuArm64), uint32(macho.CpuPpc)))
+	path := writeBinary(t, "binary", fatBinary(t, uint32(macho.CpuArm64), uint32(macho.CpuPpc)))
 
 	err := verifyUniversalBinary(path)
 	if err == nil {
 		t.Fatal("a fat arm64+ppc binary passed a check that wants arm64 and x86_64")
 	}
-	for _, want := range []string{"missing slices", "arm64", path} {
+	// The whole list, in order, from the message: an assertion on "arm64"
+	// alone would pass on this fixture for the wrong reason.
+	for _, want := range []string{"missing slices", "got [arm64 ppc]", "want both arm64 and x86_64"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not mention %q", err, want)
 		}
@@ -85,7 +90,7 @@ func TestVerifyUniversalBinary_RefusesFatMissingSlice(t *testing.T) {
 // TestVerifyUniversalBinary_RefusesCorruptFile covers an extraction that
 // damaged the executable: the bytes are not Mach-O at all.
 func TestVerifyUniversalBinary_RefusesCorruptFile(t *testing.T) {
-	path := writeBinary(t, "corrupt", []byte("this is not a Mach-O executable\n"))
+	path := writeBinary(t, "binary", []byte("this is not a Mach-O executable\n"))
 
 	err := verifyUniversalBinary(path)
 	if err == nil {
@@ -99,9 +104,18 @@ func TestVerifyUniversalBinary_RefusesCorruptFile(t *testing.T) {
 // TestVerifyUniversalBinary_RefusesMissingFile keeps the refusal a caller can
 // act on: a bundle extracted without its executable is an error, not a panic.
 func TestVerifyUniversalBinary_RefusesMissingFile(t *testing.T) {
-	err := verifyUniversalBinary(filepath.Join(t.TempDir(), "absent"))
+	err := verifyUniversalBinary(filepath.Join(t.TempDir(), "binary"))
 	if err == nil {
 		t.Fatal("a missing binary passed the universal check")
+	}
+	// A bundle extracted without its executable is not a bundle carrying a
+	// damaged one, and saying "not a Mach-O executable" about a file that is
+	// not there sends the reader to the wrong place.
+	if !strings.Contains(err.Error(), "is missing from the extracted bundle") {
+		t.Errorf("error %q does not say the file is missing", err)
+	}
+	if strings.Contains(err.Error(), "not a Mach-O executable") {
+		t.Errorf("error %q calls an absent file a malformed one", err)
 	}
 }
 

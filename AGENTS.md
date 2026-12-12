@@ -23,7 +23,7 @@ All retained work and commits belong to tracked tasks: file through `to-backlog`
 `take-task`, close through `close-out`; read [`backlog.md`](docs/agents/backlog.md) first.
 
 **Filing is the skill, not the tracker command** — `to-backlog` picks the lane, labels and finding budget.
-Skills are the shady2k-skills plugin, installed once from the main checkout (`plugin marketplace add
+Skills are the shady2k-skills plugin, installed from the main checkout (`plugin marketplace add
 shady2k/skills`); `setup-shady2k-skills` when one says the install is stale.
 
 ## Language
@@ -33,7 +33,7 @@ bodies. **Speak to the developer in their language.**
 
 ## Repository layout
 
-`docs/` — `vision.md`, `architecture.md`, `decisions/` (ADRs), `agents/` (detail). `contracts/` — one JSON
+`docs/` — `vision.md`, `architecture.md`, `decisions/` (ADRs), `agents/`. `contracts/` — one JSON
 Schema per JSON-RPC result shape. `CLAUDE.md` points here; code directories follow its module map. **Stack:**
 Go backend + TypeScript frontend (CodeMirror 6), Wails v3 shell, one WebSocket — binary data plane + JSON-RPC
 2.0 control plane (AD-1).
@@ -88,7 +88,7 @@ Subordinate to whatever the user asked for; `br` will not run any git step.
    `submitted` or `implemented` until acceptance, **an external wait gets a durable record**, and **unfinished
    work is released** the moment its holder stops, or `br ready` never shows it.
 4. **Publish only your tracker delta** — the store can hold another agent's work — and **write down anything
-   that was bought** in this file, under the three tests in [`engineering.md`](docs/agents/engineering.md).
+   that was bought** here, under the three tests in [`engineering.md`](docs/agents/engineering.md).
 5. **Hand off through `handoff`** — evidence, tracker status, branch and blockers.
 
 ## Testing: five rules, each bought by a green suite over a broken product
@@ -106,10 +106,10 @@ Subordinate to whatever the user asked for; `br` will not run any git step.
 4. **Do not let the author of the code be the only author of its tests** — criteria as assertions in the bead;
    where a defect is costly, someone else writes them from the spec.
 5. **The wire is a party to the contract**: each result shape is declared once in `contracts/` with
-   `additionalProperties: false` and an explicit `required`, and a changed RPC gets its schema in the same
-   commit. Renderer types are generated, committed and never hand-edited; `npm run contracts:check` proves
-   they match, `…_DTOConformsToContract` the marshalled Go struct, `…_OverTheWireConformsToContract` **the
-   real result, off the real socket**.
+   `additionalProperties: false` and an explicit `required`, and a method you add or change gets its schema in
+   the same commit. Renderer types are generated, committed and never hand-edited; `npm run contracts:check`
+   proves they match, `…_DTOConformsToContract` the marshalled Go struct, `…_OverTheWireConformsToContract`
+   **the real result, off the real socket**.
 
 **A soft degrade must be visible in the product, not only in a log.** **After an asynchronous action assert
 through a waiting matcher on what it produces**, never a single read. **A test may not depend on timing.**
@@ -117,12 +117,11 @@ through a waiting matcher on what it produces**, never a single read. **A test m
 ## There is no "not ours"
 
 **"Not mine, it was already broken" is not a finding and never an answer.** Whoever looks at the broken thing
-owns it: name the failing assertion, say where it lives (`git diff origin/main...HEAD -- <path>`), then fix
-it. "A bead already tracks it" is no licence to walk past the red, and the rule binds a coordinator as hard
-as a worker. Fix the adjacent broken thing, not the adjacent feature; **when you cannot fix it**, say what
-is left and what it takes. **A rerun is legitimate exactly once**; **a flake is a defect, not weather** —
-never a wider timeout or a retry, but a **known flake quarantined by its open bead** (`{test, bead}` in
-`docs/testing/quarantine.json`).
+owns it: name the failing assertion, say where it lives, then fix it. "A bead already tracks it" is no licence
+to walk past the red, and the rule binds a coordinator as hard as a worker. Fix the adjacent broken thing, not
+the adjacent feature; **when you cannot fix it**, say what is left and what it takes. **A rerun is legitimate
+exactly once**; **a flake is a defect, not weather** — never a wider timeout or a retry, but a **known flake
+quarantined by its open bead** (`{test, bead}` in `docs/testing/quarantine.json`).
 
 ## Before you fix anything
 
@@ -165,9 +164,9 @@ Asked to "keep going", use `take-task`; its commands and claim protocol live in
 
 ## Git authority
 
-- **Get the Development Coordinator's explicit agreement before opening a PR** that changes an invariant in
-  `docs/milestones/`, raises any gate limit (including the finding budget), or contradicts a charter without
-  editing its file; record it on the tracked work. **The owner decides architecture, goals, scope and
+- **Get the Development Coordinator's explicit agreement, recorded on the tracked work, before opening a
+  PR** that changes an invariant in `docs/milestones/`, raises any gate limit (including the finding budget),
+  or contradicts a charter without editing its file. **The owner decides architecture, goals, scope and
   priorities.**
 - Agents have **standing authority to commit and push** tracked work, `close-out`, tracker export and quality
   gates; commit only what this agent wrote, and branch first on `main`.
@@ -178,7 +177,8 @@ Asked to "keep going", use `take-task`; its commands and claim protocol live in
 - **The gate belongs to whoever integrates, and to nobody else.** A worker runs the unit tests for the files
   it changed; the coordinator runs all of it **once, on the merged tree, before `git push` to `main`** —
   unless nothing can touch product code (documents, `.beads/`, `.githooks/`, tooling), which owes review and
-  its own tests. **A red merged gate goes back to the worker**, so worktrees stay.
+  its own tests. **A red merged gate goes back to the worker** — or to whoever resolved the conflict, when
+  the defect exists only in the merge — so worktrees stay.
 - **`backend` is the one job with no container**: `internal/pty` hangs on a developer Mac while green in CI,
   so read a local red against that. CI is the source of truth.
 
@@ -220,8 +220,8 @@ with `--force-with-lease`.
   and the session runtime's emulator owns the VT stream — read AD-6 in `docs/architecture.md`, where ADR-0066
   superseded "the backend never sniffs the byte stream". An `AD` is changed there, not routed around.
 
-**Look for the existing answer before you write a second one** — does something already decide this (grep
-the concept, not your name for it)? Can it be extended? **Two surfaces may never own the same input.**
+**Look for the existing answer before you write a second one** — grep the concept, not your name for it;
+can it be extended? **Two surfaces may never own the same input.**
 
 **Before you build a UI component, read [`frontend/src/ui/README.md`](frontend/src/ui/README.md) and list
 `frontend/src/ui/`.** Import the kit if it has it, extend it there if close; a truly new one goes into `ui/`

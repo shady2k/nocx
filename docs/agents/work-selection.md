@@ -98,8 +98,9 @@ stop that loop.
    finish it? "Persistence" and "Quality gates" were areas — every new bug landed in them,
    so they could never finish.
 2. **Unless it is a chore, name what a user can do that they could not before, and the one
-   end-to-end check that watches them do it** ([rule 2 of testing](testing.md)). No such sentence means it is a
-   chore — label it — or an area of code wearing an epic's clothes.
+   end-to-end check that watches them do it**. No such sentence means it is a chore — label
+   it — or an area of code wearing an epic's clothes
+   ([rule 2 of testing](testing.md#2-every-epic-that-is-not-a-chore-proves-its-happy-path)).
 3. **A criterion that stops being false exactly once**, plus what is deliberately out.
    Enforced by review, not by the tool.
 4. **Set the status deliberately** — `open` means free to assign.

@@ -2,22 +2,25 @@
 
 The five testing rules with the failures that bought them.
 
-**1. A test asserts what a user can do, not what the code currently does.** Exercise the
-feature through the seam a person actually reaches — the button exists, it is enabled from
-the state a user starts in, activating it reaches the client method, and the result appears
-afterwards. A test written by reading the implementation cannot report a missing feature; it
-can only confirm that what was written does what it was written to do.
+## 1. A test asserts what a user can do, not what the code currently does.
+
+Exercise the feature through the seam a person actually reaches — the button exists, it is
+enabled from the state a user starts in, activating it reaches the client method, and the
+result appears afterwards. A test written by reading the implementation cannot report a
+missing feature; it can only confirm that what was written does what it was written to do.
 
 > The connection manager once shipped with no way to create a group, behind a fully green
 > frontend suite in which every test mounted the component and asserted what it rendered.
 > Every unit was correct and the user's task was impossible.
 
-**2. Every epic that is not a chore proves its happy path.** Name in one sentence what a
-user can do that they could not before, and close the epic only when one automated check
-has watched them do it end to end. Write that check when the epic is created — by the end
-you know what the code does, and that is the knowledge that makes you write the test the
-implementation passes. `cmd/nocx-server` runs the real backend headless — the shipped
-coordinator, not a harness beside it — so there is no excuse about the harness.
+## 2. Every epic that is not a chore proves its happy path.
+
+Name in one sentence what a user can do that they could not before, and close the epic
+only when one automated check has watched them do it end to end. Write that check when the
+epic is created — by the end you know what the code does, and that is the knowledge that
+makes you write the test the implementation passes. `cmd/nocx-server` runs the real
+backend headless — the shipped coordinator, not a harness beside it — so there is no
+excuse about the harness.
 
 **`deadcode` and coverage are floors, never criteria. Neither can report a feature that is
 missing — only that written code is used.**
@@ -62,14 +65,16 @@ wired.** For that, name the seam and ask `-whylive` for it, or write the test th
 user do the thing. On an interface-first codebase, rule 2 is not a supplement to the
 ratchet; it is the only check that works.
 
-**3. Test the failure paths, and state invariants as intervals.** For every external call
-your code makes, there is a test where that call fails — mechanical, cheap, and the single
-highest-yield check we have. For a procedure touching several stores, enumerate the partial
-failures: a middle step fails — what is now true on disk, in the keychain and in memory,
-and how does the next start recover? And write invariants with **both ends**: not "`Create`
-writes `PhasePrepared` before calling the provider" (a moment) but "the record exists from
-before the write until metadata references the secret" (a span). If you cannot name the
-closing event, you do not yet understand the invariant.
+## 3. Test the failure paths, and state invariants as intervals.
+
+For every external call your code makes, there is a test where that call fails —
+mechanical, cheap, and the single highest-yield check we have. For a procedure touching
+several stores, enumerate the partial failures: a middle step fails — what is now true on
+disk, in the keychain and in memory, and how does the next start recover? And write
+invariants with **both ends**: not "`Create` writes `PhasePrepared` before calling the
+provider" (a moment) but "the record exists from before the write until metadata
+references the secret" (a span). If you cannot name the closing event, you do not yet
+understand the invariant.
 
 > `internal/vault` was clean under `go vet`, `golangci-lint` and `-race`, with a full suite
 > behind it. An adversarial read then found ten defects, two release-blocking — a `Setup`
@@ -78,19 +83,23 @@ closing event, you do not yet understand the invariant.
 > every deadlocking return had zero coverage. A criterion that named only the start of the
 > interval bought a test that guarded only the start.
 
-**4. Do not let the author of the code be the only author of its tests.** A test written by
-the implementer in the same pass encodes the implementer's model, including the parts that
-are wrong — the code and the test agree, and are wrong together. Cheapest fix, almost always
-worth it: **write acceptance criteria as assertions rather than prose**, in the bead itself.
-Expensive and reserved for code where a defect is costly (the vault, the updater, the
-transport): have someone who did not write the implementation write the tests from the spec.
-That second reading found most of the vault defects above, for one round trip.
+## 4. Do not let the author of the code be the only author of its tests.
 
-**5. The wire is a party to the contract.** Every JSON-RPC result shape is declared once, as
-a JSON Schema in `contracts/`. The renderer's types are **generated** from it (committed,
-never hand-edited); the Go side is **validated** against it. `additionalProperties: false`
-plus an explicit `required` is what makes it exact — a schema without both is theatre. Three
-checks, and the third is the point:
+A test written by the implementer in the same pass encodes the implementer's model,
+including the parts that are wrong — the code and the test agree, and are wrong together.
+Cheapest fix, almost always worth it: **write acceptance criteria as assertions rather
+than prose**, in the bead itself. Expensive and reserved for code where a defect is costly
+(the vault, the updater, the transport): have someone who did not write the implementation
+write the tests from the spec. That second reading found most of the vault defects above,
+for one round trip.
+
+## 5. The wire is a party to the contract.
+
+Every JSON-RPC result shape is declared once, as a JSON Schema in `contracts/`. The
+renderer's types are **generated** from it (committed, never hand-edited); the Go side is
+**validated** against it. `additionalProperties: false` plus an explicit `required` is
+what makes it exact — a schema without both is theatre. Three checks, and the third is the
+point:
 
 - `npm run contracts:check` (pre-commit) — the committed generated file matches the schema.
 - `…_DTOConformsToContract` — the Go struct marshals to something the schema accepts.

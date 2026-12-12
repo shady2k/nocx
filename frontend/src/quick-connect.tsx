@@ -1167,6 +1167,32 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
     else if (len === 0) setSelectedIndex(0)
   })
 
+  /**
+   * Keep the row the keyboard is on INSIDE the list.
+   *
+   * The list scrolls (`.quick-connect__list` is the overflow box) and the
+   * arrows move `selectedIndex`, never the browser's focus — the row is not a
+   * focus target, by design, because the field owns input here. So nothing
+   * scrolled the list on a keypress, and with more rows than fit, `ArrowDown`
+   * walked the selection off the bottom edge: the highlighted destination
+   * vanished and reappeared only when the index wrapped back to 0
+   * (nocx-sjqca).
+   *
+   * `block: 'nearest'` is the whole of it: a row already in view stays exactly
+   * where it is (no jumping on every keystroke), an off-screen one is brought
+   * in by the minimum, and `scroll-padding-top` on the list keeps it out from
+   * under the sticky section heading. The effect reads `selectedIndex`, so it
+   * runs after a keypress has re-rendered the rows.
+   */
+  createEffect(() => {
+    const index = selectedIndex()
+    if (filteredItems().length === 0) return
+    const row = panelRef?.querySelectorAll<HTMLElement>('.quick-connect__item')[index]
+    // jsdom implements no layout and no scrollIntoView; the real geometry is
+    // e2e's (`e2e/quick-connect*.spec.ts`).
+    row?.scrollIntoView?.({ block: 'nearest' })
+  })
+
   function activate(index: number) {
     // Whatever this is — a row, a drill step, a walk-back — the person has
     // moved past the refusal that was on screen.

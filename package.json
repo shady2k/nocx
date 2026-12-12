@@ -26,6 +26,7 @@
   },
   "homepage": "https://github.com/shady2k/nocx#readme",
   "devDependencies": {
+    "@ast-grep/cli": "0.51.3",
     "@eslint/js": "9.39.5",
     "@playwright/test": "1.61.1",
     "@types/node": "26.1.2",

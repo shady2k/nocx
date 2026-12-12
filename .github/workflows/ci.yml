@@ -206,6 +206,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
@@ -218,6 +220,25 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Executable invariants
+        run: |
+          set -euo pipefail
+          base=$(git rev-parse --verify refs/remotes/origin/main^{commit})
+          guard=$(mktemp -d "$PWD/.ci-invariants.XXXXXX")
+          trap 'rm -rf "$guard"' EXIT
+          trusted=$(git ls-tree "$base" -- invariants)
+          if [ -n "$trusted" ]; then
+            git archive "$base" invariants package.json package-lock.json | tar -x -C "$guard"
+          else
+            # Bootstrap only: main has no invariant definitions before the pilot lands.
+            cp -R invariants package.json package-lock.json "$guard/"
+          fi
+          npm ci --prefix "$guard" --ignore-scripts --no-audit --no-fund
+          node --test "$guard/invariants/check.test.mjs"
+          node "$guard/invariants/check.mjs"
+          # The backend suite also discovers this package. Run the trusted copy
+          # here so a PR's edit to the Go test cannot hide a policy regression.
+          CGO_ENABLED=0 go test -p 2 "./${guard##*/}/invariants"
       # THE UPDATE PROOF'S RULES, on every pull request. They need no display,
       # no session bus and no AppImage, and this is where a reworded product
       # sentence becomes a red check: Desktop.NOTICE finds the replacement

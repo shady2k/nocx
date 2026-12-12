@@ -290,17 +290,18 @@ commands cannot replace native Fish builtins, functions or autoload names: a
 collision is reported and that agent record must be renamed.
 
 The pre-commit hook runs on every `git commit` and enforces **static** checks
-only — nothing below is executed, only read (`nocx-hzsiv`):
+and exercises the analyzer fixtures when the rules change (`nocx-hzsiv`):
 
 - `gofumpt` — format check (fails if any file needs formatting)
 - `golangci-lint` — lint
 - the control-goroutine ratchet — Go changes only
+- ast-grep panel policy invariants — staged assistant changes and rule fixtures
 - `prettier --check` and root `eslint` — the whole repository
 - `eslint` — frontend lint, plus the fixture and dead-export ratchets
 - `contracts:check` — the generated wire types match the schemas
 - `tsc --noEmit` — the frontend and the e2e suite
 
-**No test runs on commit**, and no container is started: the hook needs no
+**Product test suites run outside the hook**, which needs no
 docker daemon. Tests live at three addresses instead — `make test` on demand,
 `make ci-full` which the integrator runs once on the merged tree, and CI on
 every pull request. The trade is deliberate: a commit can be made whose tests
@@ -405,8 +406,8 @@ Every commit must pass:
 | `npm run build`    | —          | ✓         | ✓                   |
 
 The two dashes in the Pre-commit column are the whole of `nocx-hzsiv`: the
-per-commit gate is static, and a green commit says the tree is formatted,
-linted, type-checked and contract-current — nothing about whether it works.
+per-commit gate checks formatting, lint, types, wire contracts and applicable
+static invariants. CI checks product behavior.
 
 CI (`ci.yml`) runs on every pull request to `main`, on release branches
 (`release/**`) and manual dispatch. `ci-mac` runs on macos-latest; `ci-backend`,

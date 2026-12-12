@@ -114,7 +114,11 @@ host_gate() {
     fi
     ok "$_label"
 }
-# --- 1. NO TESTS RUN HERE, and that is the decision, not an omission --------
+# Panel invariants use the same analyzer as CI. The runner reads staged Go
+# files and checks the rule fixtures when their definitions change.
+host_gate "panel invariants" node invariants/check.mjs --staged
+
+# --- 1. PRODUCT TEST SUITES RUN OUTSIDE THIS HOOK ---------------------------
 # This hook used to start two containers on every commit — `go test -race` in
 # .githooks/images/go-tests and vitest in a node image — which its own comment
 # measured at 72% of the hook's wall time. They are gone from THIS hook
@@ -521,9 +525,7 @@ fi
 
 printf "\nAll static checks passed.\n"
 
-# What "all checks passed" does NOT mean. This hook is STATIC: it reads the
-# tree and never runs a test. Run suites explicitly or let the scoped CI jobs run:
-# neither this hook nor pre-push claims to reproduce product or platform behavior.
+# Run product suites explicitly or let the scoped CI jobs run.
 printf "  NOT covered here: the test suites themselves  — CI, or \`make ci\` (NOT pre-push)\n"
 printf "                    the whole frontend's typed eslint — CI's \`ci-frontend\` job, \`npm run lint\` in frontend/\n"
 printf "                    (this hook lints the STAGED frontend files, not the whole tree — nocx-owbpb)\n"

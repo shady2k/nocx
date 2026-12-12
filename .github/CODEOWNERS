@@ -1,2 +1,3 @@
 /.github/CODEOWNERS      @shady2k
 /.github/workflows/      @shady2k
+/invariants/              @shady2k

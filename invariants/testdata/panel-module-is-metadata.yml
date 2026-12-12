@@ -1,0 +1,27 @@
+id: panel-module-is-metadata
+valid:
+  - |
+    func bind(q Question) map[string]any {
+      return map[string]any{"module": q.Binding.Module}
+    }
+  - |
+    func decide(inv Invocation) Decision {
+      return policy.ExplainInvocation(effect, inv)
+    }
+invalid:
+  - |
+    func decide(q Question) bool {
+      return stockPanelRead(q.Binding.Module, q.Argv)
+    }
+  - |
+    func decide(binding Binding) bool {
+      return binding.Module == "svc"
+    }
+  - |
+    func decide(module string) bool {
+      switch module {
+      case "docker":
+        return true
+      }
+      return false
+    }

@@ -5,6 +5,21 @@ import (
 	"testing"
 )
 
+func TestRefusalHasAnErrorMessage(t *testing.T) {
+	for _, tc := range []struct {
+		refusal Refusal
+		want    string
+	}{
+		{Refusal{}, "the helper refused the request"},
+		{Refusal{Code: ErrCodeUnknownOp, Message: " "}, "the helper refused the request (unknown_op)"},
+		{Refusal{Code: ErrCodeUnknownOp, Message: "no such operation"}, "no such operation"},
+	} {
+		if got := tc.refusal.Error(); got != tc.want {
+			t.Errorf("%+v: error = %q, want %q", tc.refusal, got, tc.want)
+		}
+	}
+}
+
 // TestEnvelopeWireShapes pins the JSON wire contract: field names are exact
 // and lowerCamel (contentHash, instanceId, chunkedStreamId, totalBytes,
 // chunkCount), and the optional halves (params, result, error) are omitted

@@ -1,6 +1,6 @@
 import console from 'node:console'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import process from 'node:process'
@@ -41,6 +41,70 @@ const assistantPaths =
         .split('\0')
         .filter((file) => file.endsWith('.go'))
     : []
+// Lock files are checked before the analyzer runs, and need none of it: a
+// registry the runner cannot reach stops `npm ci` before any check starts.
+const LOCK_FILES = ['package-lock.json', 'frontend/package-lock.json']
+const PUBLIC_REGISTRY_HOST = 'registry.npmjs.org'
+
+function resolvedThroughOtherRegistry(path, fromIndex) {
+  const text = fromIndex
+    ? spawnSync('git', ['show', `:0:${path}`], { encoding: 'utf8' }).stdout
+    : existsSync(path)
+      ? readFileSync(path, 'utf8')
+      : ''
+  if (!text) return []
+  let lock
+  try {
+    lock = JSON.parse(text)
+  } catch {
+    return []
+  }
+  const found = []
+  const visit = (node) => {
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item)
+      return
+    }
+    if (!node || typeof node !== 'object') return
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'resolved' && typeof value === 'string') {
+        // `git+…`, `file:…` and friends are not registry fetches.
+        if (/^https?:\/\//.test(value) && new URL(value).host !== PUBLIC_REGISTRY_HOST) {
+          found.push(value)
+        }
+      } else if (value && typeof value === 'object') {
+        visit(value)
+      }
+    }
+  }
+  visit(lock)
+  return found
+}
+
+const lockFiles =
+  mode === '--staged' ? staged.filter((file) => LOCK_FILES.includes(file)) : mode ? [] : LOCK_FILES
+const unroutable = lockFiles.flatMap((file) =>
+  resolvedThroughOtherRegistry(file, mode === '--staged').map((url) => ({ file, url })),
+)
+if (unroutable.length !== 0) {
+  const shown = unroutable.slice(0, 5).map(({ file, url }) => `  ${file}: ${url}`)
+  if (unroutable.length > shown.length)
+    shown.push(`  … and ${unroutable.length - shown.length} more`)
+  console.error(
+    [
+      `${unroutable.length} package(s) resolve from a registry that is not public:`,
+      ...shown,
+      '',
+      'A GitHub-hosted runner has no route to an internal registry, so `npm ci` stops',
+      'with ENOTFOUND before any check runs — the whole job is red for an address.',
+      'Replace the base URL and keep the package path, for every `resolved` above:',
+      '  https://registry.npmjs.org/<path>',
+      'The `integrity` value is the content hash, not the address, so it stays as it is.',
+    ].join('\n'),
+  )
+  process.exit(1)
+}
+
 if (mode === '--staged' && !rulesChanged && assistantPaths.length === 0) process.exit(0)
 if (!existsSync(bin)) {
   console.error('The invariant checks require ast-grep. Run npm ci at the repository root.')

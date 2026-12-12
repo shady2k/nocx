@@ -370,6 +370,18 @@ else
     host_gate "prettier --check" npm run format:check
 fi
 
+# --- 4a. the lockfiles resolve where a runner can reach (always) -----------
+# A lockfile is resolved on ONE machine and installed on every other, and CI is
+# the first party that cannot reach a private host. Measured 2026-12-12
+# (ALX-3842): a pull request's package-lock.json carried the owner's Nexus in
+# every `resolved` URL, ci-pipeline said so in 1.4 minutes, and eight ci-e2e
+# legs that `needs: changes` had already started ran for 21–27 minutes each.
+# The check is milliseconds and needs nothing but node, so it belongs here — a
+# developer's own commit is the cheapest place to learn it, and the same script
+# is what ci-pipeline runs, because a second implementation of one rule is the
+# defect it is trying to catch.
+host_gate "lockfiles resolve from public sources" node scripts/check-lockfile-registry.mjs
+
 # The ROOT eslint, and always, for the same reason and with the same history as
 # the prettier line above. The frontend gate below is `cd frontend && npm run
 # lint`, so its territory is frontend/; the root config (eslint.config.mjs)

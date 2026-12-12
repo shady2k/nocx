@@ -236,12 +236,14 @@ jobs:
           check_invariants() {
             local source=$1
             node --test "$source/invariants/check.test.mjs"
+            node "$source/invariants/check.mjs" --fixtures
             node "$source/invariants/check.mjs"
             # Run the test copy against the candidate's Go code (including on drafts).
             CGO_ENABLED=0 go test -p 2 "./${source#"$PWD"/}/invariants"
           }
 
-          if [ -n "$(git ls-tree "$base" -- invariants)" ]; then
+          trusted_tree=$(git ls-tree "$base" -- invariants)
+          if [ -n "$trusted_tree" ]; then
             mkdir "$trusted"
             git archive "$base" invariants package.json package-lock.json | tar -x -C "$trusted"
             install_tools "$trusted"

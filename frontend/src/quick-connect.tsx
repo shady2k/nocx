@@ -57,6 +57,7 @@ import {
   createSignal,
   createMemo,
   createEffect,
+  on,
   type Component,
   type JSX,
   type Setter,
@@ -1181,17 +1182,25 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
    * `block: 'nearest'` is the whole of it: a row already in view stays exactly
    * where it is (no jumping on every keystroke), an off-screen one is brought
    * in by the minimum, and `scroll-padding-top` on the list keeps it out from
-   * under the sticky section heading. The effect reads `selectedIndex`, so it
-   * runs after a keypress has re-rendered the rows.
+   * under the sticky section heading.
+   *
+   * THE SELECTION IS THE ONLY TRIGGER, not the list. A plain `createEffect`
+   * also tracks `filteredItems()`, so typing a query that kept a long list —
+   * after scrolling the list by hand, with the selection still on row 0 —
+   * moved the scroll back to a row nobody had moved the keyboard to (review of
+   * ALX-3756, §1). `on(selectedIndex, …)` says the rule out loud: the list
+   * re-deriving is not a reason to scroll, and a selection that did move —
+   * arrows, or the clamp after filtering shrank it — is.
    */
-  createEffect(() => {
-    const index = selectedIndex()
-    if (filteredItems().length === 0) return
-    const row = panelRef?.querySelectorAll<HTMLElement>('.quick-connect__item')[index]
-    // jsdom implements no layout and no scrollIntoView; the real geometry is
-    // e2e's (`e2e/quick-connect*.spec.ts`).
-    row?.scrollIntoView?.({ block: 'nearest' })
-  })
+  createEffect(
+    on(selectedIndex, (index) => {
+      if (filteredItems().length === 0) return
+      const row = panelRef?.querySelectorAll<HTMLElement>('.quick-connect__item')[index]
+      // jsdom implements no layout and no scrollIntoView; the real geometry is
+      // e2e's (`e2e/quick-connect*.spec.ts`).
+      row?.scrollIntoView?.({ block: 'nearest' })
+    }),
+  )
 
   function activate(index: number) {
     // Whatever this is — a row, a drill step, a walk-back — the person has

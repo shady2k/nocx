@@ -114,10 +114,10 @@ async function openZshTab(page: Page): Promise<Opened> {
     timeout: 10_000,
   })
   await page.keyboard.press('Enter')
-  // The order's own account of the shell before the first keystroke: with the
-  // plain half on screen a typed line is held for a bind that the quiet swap
-  // deletes, and the block this spec waits for is never produced (nocx-o7knq,
-  // PR #1105's WebKit shard).
+  // The same contract at this open: the helper returns once the pane is bound
+  // to the shell the order adopted, so the first command runs rather than
+  // coming back to the composer as a draft the swap does not execute
+  // (ALX-2189; nocx-o7knq, PR #1105's WebKit shard).
   await promptReadyForOpenedShell(page)
   return { fixture, profileId: created.id }
 }

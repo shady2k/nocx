@@ -68,11 +68,10 @@ for (const shell of ['bash', 'zsh']) {
       await expect(page.locator('.quick-connect__item', { hasText: name })).toBeVisible()
       await page.keyboard.press('Enter')
       await expect(page.locator('.nocx-tab')).toHaveCount(2, { timeout: 60_000 })
-      // WHICH SHELL THE ORDER CHOSE, before the first keystroke — the pane's
-      // own `data-attempt`, not an editor that can take a keystroke, because
-      // both halves of the open order own the same composer and a line typed
-      // at the plain one is never written once its bind is replaced
-      // (terminal-content.ts, BindState; nocx-o7knq).
+      // THE HELPER'S CONTRACT, not the shell it chose: it returns only once the
+      // pane is bound to the shell the order adopted, so the command below is
+      // executed — instead of coming back to the composer as a draft that the
+      // quiet swap deliberately does not run (ALX-2189; nocx-o7knq).
       await promptReadyForOpenedShell(page)
 
       const editor = page.locator('.pane.active .nocx-editor-input')

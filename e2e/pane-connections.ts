@@ -24,8 +24,14 @@
  * observation the page received (they are few, and a test's page lives for one
  * test), which is what lets a spec-side helper ask that question without
  * inventing a second attribute or a timer.
+ *
+ * It reads no socket of its own: the one listener in `e2e/control-plane.ts`
+ * decodes each frame once and hands it here, and what is kept from it are the
+ * four narrow fields below — never the notification's raw params.
  */
 import type { Page } from '@playwright/test'
+
+import { observeControlPlane } from './control-plane'
 
 /** What this module reads out of one observation — never the whole payload. */
 export interface PaneConnectionObservation {
@@ -42,25 +48,21 @@ const observationsByPage = new WeakMap<Page, PaneConnectionObservation[]>()
 /**
  * Record every `pane.connection` this page receives, from now on.
  *
- * MUST BE CALLED BEFORE THE PAGE NAVIGATES: the listener is attached to the
- * socket's creation, and a page that already opened its control plane cannot be
- * given the observations it missed. Both harness fixtures do it in setup, which
- * is before any spec's `page.goto`.
- *
- * It works on a ROUTED socket too (`page.routeWebSocket`): the spec that holds
- * an answer to prove the adoption window reaches the same frames through
- * `page.on('websocket')`, measured on Playwright 1.61 in alx3706-nocx-linux.
+ * MUST BE CALLED BEFORE THE PAGE NAVIGATES, for the same reason every consumer
+ * of `e2e/control-plane.ts` must: the listener is attached to the socket's
+ * creation, and a page that already opened its control plane cannot be given
+ * the observations it missed. Both harness fixtures do it in setup, which is
+ * before any spec's `page.goto` — after `watchPageForTest` has installed the
+ * listener, or before it, in either order.
  */
 export function recordPaneConnections(page: Page): void {
   if (observationsByPage.has(page)) return
   const observations: PaneConnectionObservation[] = []
   observationsByPage.set(page, observations)
-  page.on('websocket', (socket) => {
-    socket.on('framereceived', ({ payload }) => {
-      if (typeof payload !== 'string') return
-      const observation = readObservation(payload)
-      if (observation !== null) observations.push(observation)
-    })
+  observeControlPlane(page, ({ direction, message }) => {
+    if (direction !== 'received') return
+    const observation = readObservation(message)
+    if (observation !== null) observations.push(observation)
   })
 }
 
@@ -86,17 +88,8 @@ export function shownIntegratedSession(page: Page): string | undefined {
   return undefined
 }
 
-/** One notification frame, or null for every frame that is not one. */
-function readObservation(payload: string): PaneConnectionObservation | null {
-  let frame: unknown
-  try {
-    frame = JSON.parse(payload)
-  } catch {
-    // The control plane is JSON-RPC text; anything that will not parse is not
-    // this module's to judge, and a diagnostic must never take a spec down.
-    return null
-  }
-  if (typeof frame !== 'object' || frame === null) return null
+/** One decoded frame, or null for every frame that is not an observation. */
+function readObservation(frame: Record<string, unknown>): PaneConnectionObservation | null {
   const message = frame as { method?: unknown; params?: unknown }
   if (message.method !== 'pane.connection') return null
   if (typeof message.params !== 'object' || message.params === null) return null

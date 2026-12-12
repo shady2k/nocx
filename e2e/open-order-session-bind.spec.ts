@@ -35,7 +35,7 @@
  * Point 3 is the one the first version of the fix failed: it waited for the
  * head alone.
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import {
@@ -122,45 +122,53 @@ test('the open order is ready only once the pane is bound to the shell it adopte
   const answerHeld = new Promise<void>((resolve) => {
     announceHeld = resolve
   })
-  await page.routeWebSocket('**/session*', (socket) => {
-    const server = socket.connectToServer()
-    socket.onMessage((message) => {
-      if (typeof message === 'string') {
-        const request = frameOf(message)
-        if (armed && request?.method === 'sessions.live' && request.id !== undefined) {
-          heldRequests.add(request.id)
-        }
-      }
-      server.send(message)
-    })
-    server.onMessage((message) => {
-      if (typeof message !== 'string') {
-        socket.send(message)
-        return
-      }
-      const frame = frameOf(message)
-      if (frame?.method === 'pane.connection') {
-        const params = frame.params as
-          { sessionId?: unknown; attempt?: { shown?: unknown } } | undefined
-        if (params?.attempt?.shown === 'integrated' && typeof params.sessionId === 'string') {
-          // The observation that announces the adopted shell: the renderer is
-          // about to ask which session holds the pane, and that is what this
-          // spec holds.
-          adopted = params.sessionId
-          armed = true
-        }
-      }
-      if (frame?.id !== undefined && heldRequests.has(frame.id)) {
-        heldRequests.delete(frame.id)
-        heldAnswers.push(() => socket.send(message))
-        announceHeld()
-        return
-      }
-      socket.send(message)
-    })
-  })
+  /** Deliver every held answer — ONCE, whichever path reaches it: the end of
+   *  the test, or the moment the barrier lets the swap finish. */
+  let released = false
+  const releaseHeldAnswers = (): void => {
+    if (released) return
+    released = true
+    for (const deliver of heldAnswers) deliver()
+  }
 
   try {
+    await page.routeWebSocket('**/session*', (socket) => {
+      const server = socket.connectToServer()
+      socket.onMessage((message) => {
+        if (typeof message === 'string') {
+          const request = frameOf(message)
+          if (armed && request?.method === 'sessions.live' && request.id !== undefined) {
+            heldRequests.add(request.id)
+          }
+        }
+        server.send(message)
+      })
+      server.onMessage((message) => {
+        if (typeof message !== 'string') {
+          socket.send(message)
+          return
+        }
+        const frame = frameOf(message)
+        if (frame?.method === 'pane.connection') {
+          const params = frame.params as
+            { sessionId?: unknown; attempt?: { shown?: unknown } } | undefined
+          if (params?.attempt?.shown === 'integrated' && typeof params.sessionId === 'string') {
+            // The observation that announces the adopted shell: the renderer is
+            // about to ask which session holds the pane, and that is what this
+            // spec holds.
+            adopted = params.sessionId
+            armed = true
+          }
+        }
+        if (frame?.id !== undefined && heldRequests.has(frame.id)) {
+          heldRequests.delete(frame.id)
+          heldAnswers.push(() => socket.send(message))
+          announceHeld()
+          return
+        }
+        socket.send(message)
+      })
+    })
     const sshDir = path.join(readStand().home, '.ssh')
     mkdirSync(sshDir, { recursive: true, mode: 0o700 })
     writeFileSync(path.join(sshDir, 'known_hosts'), `${fixture.knownHosts}\n`)
@@ -210,30 +218,38 @@ test('the open order is ready only once the pane is bound to the shell it adopte
     await expect(head).toHaveAttribute('data-attempt', 'integrated:none')
     expect(await pane.getAttribute('data-session-id')).not.toBe(adopted)
 
-    // AND THE HELPER MUST STILL BE WAITING. A helper that read only the head
-    // has finished its own round trips here — measured against this page at
-    // 275 ms after the head settled, and none of that work waits for the answer
-    // this spec is holding. The bound below is therefore a CEILING ON THAT
-    // DEFECT and not a wait for the product: nothing in it is expected to
-    // arrive, and the two facts it is read beside cannot move while the answer
-    // is held — the swap is blocked on it, so the bind stays the replaced
-    // shell's and the head keeps saying `integrated:none`.
-    let finished = false
-    const helper = promptReadyForOpenedShell(page).then(() => {
-      finished = true
-    })
-    await page.waitForTimeout(1_500)
-    expect(await pane.getAttribute('data-session-id')).not.toBe(adopted)
+    // THE BARRIER IS THE FIRST OF TWO FACTS, AND IT IS NOT A PAUSE. While the
+    // answer is held exactly two things can arrive, and whichever comes first
+    // decides this test: the helper finishing, or the window read back off the
+    // page. A helper that waits for the bind cannot finish at all — the swap is
+    // blocked on the answer this spec holds — so for it the window is the only
+    // outcome there is; a helper that read only the head has nothing to wait
+    // for and finishes, which is the defect. A duration cannot say either of
+    // those things, because on a loaded machine it decides for the helper.
+    const helper = promptReadyForOpenedShell(page)
+    const firstOutcome = await Promise.race([
+      helper.then(() => 'helper-finished' as const),
+      (async () => {
+        await expect(head).toHaveAttribute('data-attempt', 'integrated:none')
+        expect(await pane.getAttribute('data-session-id')).not.toBe(adopted)
+        return 'window-old' as const
+      })(),
+    ])
     expect(
-      finished,
+      firstOutcome,
       'the helper finished while the pane was still bound to the shell the observation replaced',
-    ).toBe(false)
+    ).toBe('window-old')
 
-    // RELEASED: the claim completes, the bind moves to the adopted session, and
-    // the helper's own condition is satisfied by that fact.
-    for (const deliver of heldAnswers) deliver()
+    // RELEASED: the claim completes and this time the bind moves.
+    releaseHeldAnswers()
     await helper
-    await expect(pane).toHaveAttribute('data-session-id', adopted!, { timeout: 30_000 })
+    // READ ONCE, AT THE MOMENT THE HELPER FINISHED. No waiting matcher above or
+    // below may fetch the bind for it: waiting is exactly what would hide a
+    // helper that returned before the pane was bound.
+    expect(
+      await pane.getAttribute('data-session-id'),
+      'the helper finished with the pane still bound to the shell it replaced',
+    ).toBe(adopted)
 
     // THE FIRST COMMAND AT THAT COMPOSER RUNS THERE, which is what the shards
     // waited thirty seconds for and never saw.
@@ -244,7 +260,7 @@ test('the open order is ready only once the pane is bound to the shell it adopte
     await expect(block.first()).toBeVisible({ timeout: 30_000 })
     await expect(block.first()).toContainText(COMMAND)
   } finally {
-    for (const deliver of heldAnswers) deliver()
+    releaseHeldAnswers()
     if (profileId !== null) {
       try {
         const endpoint = await resolveBackend(page)
@@ -257,6 +273,13 @@ test('the open order is ready only once the pane is bound to the shell it adopte
       await stopSshd(fixture)
     } catch {
       // Same rule as the profile above.
+    }
+    // THE REMOTE HOME IS THIS SPEC'S OWN (e2e/stand.ts removes only the stand's
+    // `home`), so it goes after the fixtures that were writing into it.
+    try {
+      rmSync(home, { recursive: true, force: true })
+    } catch {
+      // Same rule again.
     }
   }
 })

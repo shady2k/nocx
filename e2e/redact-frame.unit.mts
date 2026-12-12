@@ -1,24 +1,44 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { formatFrame, redactFrame, type PendingCalls } from './redact-frame.mts'
+import { decodeFrame, formatFrame, redactFrame, type PendingCalls } from './redact-frame.mts'
+
+/** A frame as the ONE listener (e2e/control-plane.ts) hands it to a consumer:
+ *  already decoded. These tests are about the reduction, so they build that
+ *  value directly — `decodeFrame` has its own tests below. */
+function message(value: unknown): Record<string, unknown> {
+  return value as Record<string, unknown>
+}
+
+test('decodeFrame accepts a JSON object and refuses everything else', () => {
+  assert.deepEqual(decodeFrame('{"jsonrpc":"2.0","id":3,"method":"layout.read"}'), {
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'layout.read',
+  })
+  // A ping/pong control frame, a bare string and an array are not JSON-RPC
+  // frames — they are not reported empty, they are not reported at all.
+  assert.equal(decodeFrame('not json'), null)
+  assert.equal(decodeFrame('"just a string"'), null)
+  assert.equal(decodeFrame('[1,2,3]'), null)
+  assert.equal(decodeFrame('null'), null)
+})
 
 test('redactFrame keeps method and id from a request', () => {
-  const f = redactFrame('sent', JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'layout.read' }))
+  const f = redactFrame('sent', message({ jsonrpc: '2.0', id: 3, method: 'layout.read' }))
   assert.deepEqual(f, { direction: 'sent', method: 'layout.read', id: 3 })
 })
 
 test('redactFrame drops params entirely, however sensitive', () => {
   const f = redactFrame(
     'sent',
-    JSON.stringify({
+    message({
       jsonrpc: '2.0',
       id: 1,
       method: 'vault.unseal',
       params: { means: 'passphrase', secret: 'super-secret-passphrase' },
     }),
   )
-  assert.ok(f)
   assert.equal(JSON.stringify(f).includes('super-secret-passphrase'), false)
   assert.equal((f as unknown as Record<string, unknown>).params, undefined)
 })
@@ -26,9 +46,8 @@ test('redactFrame drops params entirely, however sensitive', () => {
 test('redactFrame drops result entirely', () => {
   const f = redactFrame(
     'received',
-    JSON.stringify({ jsonrpc: '2.0', id: 1, result: { token: 'abc', apiKey: 'shh' } }),
+    message({ jsonrpc: '2.0', id: 1, result: { token: 'abc', apiKey: 'shh' } }),
   )
-  assert.ok(f)
   assert.equal(JSON.stringify(f).includes('shh'), false)
   assert.equal((f as unknown as Record<string, unknown>).result, undefined)
 })
@@ -36,7 +55,7 @@ test('redactFrame drops result entirely', () => {
 test('redactFrame keeps only code and message from an error, dropping data', () => {
   const f = redactFrame(
     'received',
-    JSON.stringify({
+    message({
       jsonrpc: '2.0',
       id: 2,
       error: { code: -32004, message: 'Control plane busy', data: { reason: 'control-saturated' } },
@@ -50,23 +69,12 @@ test('redactFrame keeps only code and message from an error, dropping data', () 
 })
 
 test('redactFrame keeps a null id distinct from an absent one', () => {
-  const withNull = redactFrame('received', JSON.stringify({ jsonrpc: '2.0', id: null, error: {} }))
-  assert.ok(withNull)
+  const withNull = redactFrame('received', message({ jsonrpc: '2.0', id: null, error: {} }))
   assert.equal('id' in withNull, true)
   assert.equal(withNull.id, null)
 
-  const notification = redactFrame(
-    'sent',
-    JSON.stringify({ jsonrpc: '2.0', method: 'some.notification' }),
-  )
-  assert.ok(notification)
+  const notification = redactFrame('sent', message({ jsonrpc: '2.0', method: 'some.notification' }))
   assert.equal('id' in notification, false)
-})
-
-test('redactFrame returns null for a non-JSON or non-object payload', () => {
-  assert.equal(redactFrame('sent', 'not json'), null)
-  assert.equal(redactFrame('sent', '"just a string"'), null)
-  assert.equal(redactFrame('sent', '[1,2,3]'), null)
 })
 
 test('formatFrame renders direction, method, id and error compactly', () => {
@@ -86,10 +94,10 @@ test('formatFrame renders direction, method, id and error compactly', () => {
 // questions every lost-keystroke report asks.
 test('redactFrame names a response from the request that produced it', () => {
   const calls: PendingCalls = new Map()
-  redactFrame('sent', JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'session.intent' }), calls)
+  redactFrame('sent', message({ jsonrpc: '2.0', id: 7, method: 'session.intent' }), calls)
   const f = redactFrame(
     'received',
-    JSON.stringify({ jsonrpc: '2.0', id: 7, result: { state: 'executed', bytesWritten: 6 } }),
+    message({ jsonrpc: '2.0', id: 7, result: { state: 'executed', bytesWritten: 6 } }),
     calls,
   )
   assert.deepEqual(f, {
@@ -103,10 +111,10 @@ test('redactFrame names a response from the request that produced it', () => {
 
 test('redactFrame keeps a refusal cause and never the region it quotes', () => {
   const calls: PendingCalls = new Map()
-  redactFrame('sent', JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'session.intent' }), calls)
+  redactFrame('sent', message({ jsonrpc: '2.0', id: 9, method: 'session.intent' }), calls)
   const f = redactFrame(
     'received',
-    JSON.stringify({
+    message({
       jsonrpc: '2.0',
       id: 9,
       result: {
@@ -117,20 +125,18 @@ test('redactFrame keeps a refusal cause and never the region it quotes', () => {
     }),
     calls,
   )
-  assert.ok(f)
   assert.equal(JSON.stringify(f).includes('secret-typed-into-a-prompt'), false)
   assert.deepEqual(f.intent, { state: 'refused', bytesWritten: 0, refusalCause: 'busy' })
 })
 
 test('redactFrame still drops every other result', () => {
   const calls: PendingCalls = new Map()
-  redactFrame('sent', JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'vault.unseal' }), calls)
+  redactFrame('sent', message({ jsonrpc: '2.0', id: 4, method: 'vault.unseal' }), calls)
   const f = redactFrame(
     'received',
-    JSON.stringify({ jsonrpc: '2.0', id: 4, result: { token: 'abc', apiKey: 'shh' } }),
+    message({ jsonrpc: '2.0', id: 4, result: { token: 'abc', apiKey: 'shh' } }),
     calls,
   )
-  assert.ok(f)
   assert.equal(f.intent, undefined)
   assert.equal(JSON.stringify(f).includes('shh'), false)
 })
@@ -138,9 +144,8 @@ test('redactFrame still drops every other result', () => {
 test('redactFrame leaves a response bare when its request was never seen', () => {
   const f = redactFrame(
     'received',
-    JSON.stringify({ jsonrpc: '2.0', id: 11, result: { state: 'executed', bytesWritten: 6 } }),
+    message({ jsonrpc: '2.0', id: 11, result: { state: 'executed', bytesWritten: 6 } }),
   )
-  assert.ok(f)
   assert.equal(f.method, undefined)
   assert.equal(f.intent, undefined)
 })

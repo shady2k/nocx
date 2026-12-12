@@ -38,6 +38,13 @@ func TestFileOperationAdmissionMatchesDispatch(t *testing.T) {
 			return true
 		})
 	}
+	// A renamed function would leave both sets empty and this test green while
+	// it checked nothing, so the empty set is the failure it is.
+	for _, name := range []string{"isFileOperation", "runFileCall"} {
+		if len(sets[name]) == 0 {
+			t.Fatalf("%s: no file.* operation found; did the function or its spelling change?", name)
+		}
+	}
 	for op := range sets["isFileOperation"] {
 		if !sets["runFileCall"][op] {
 			t.Errorf("admitted operation %s has no handler", op)

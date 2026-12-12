@@ -313,26 +313,12 @@ func (s *Service) stat(ctx context.Context, raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	uid, gid := local.Owner(info)
-	groups, err := os.Getgroups()
+	readWrite, err := writableNow(canonical, info.IsDir())
 	if err != nil {
 		return nil, err
 	}
-	perm := uint32(info.Mode().Perm())
-	shift := uint(0)
-	if uint32(os.Geteuid()) == uid { //nolint:gosec // Unix user IDs are nonnegative.
-		shift = 6
-	} else if uint32(os.Getegid()) == gid { //nolint:gosec // Unix group IDs are nonnegative.
-		shift = 3
-	} else {
-		for _, group := range groups {
-			if uint32(group) == gid { //nolint:gosec // Unix group IDs are nonnegative.
-				shift = 3
-				break
-			}
-		}
-	}
 	return proto.FSStatResult{
-		UID: uid, GID: gid, ReadWrite: (perm>>shift)&6 == 6,
+		UID: uid, GID: gid, ReadWrite: readWrite,
 		Kind:     filesystem.KindOf(info.Mode()),
 		Identity: fileIdentity(info),
 		Size:     info.Size(),

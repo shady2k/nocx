@@ -185,13 +185,13 @@ func New(provider *local.Provider, journal JournalConfig, opts ...Option) (*Serv
 func (s *Service) Name() string { return proto.ServiceFS }
 
 // Ops is the closed set of operations this service serves: the five read ops,
-// the four that make one write a session, the inventory of what an earlier
+// directory-entry changes, the four that make one write a session, the inventory of what an earlier
 // generation could not clean up, and the watch pair a panel follows a directory
 // with. An op this generation does not have is one a coordinator learns about
 // at hello, not one it learns about by writing.
 func (s *Service) Ops() []string {
 	return []string{
-		proto.OpRoot, proto.OpStat, proto.OpList, proto.OpCanonical, proto.OpRead, proto.OpRename,
+		proto.OpRoot, proto.OpStat, proto.OpList, proto.OpCanonical, proto.OpRead, proto.OpRename, proto.OpMkdir,
 		proto.OpWriteOpen, proto.OpWrite, proto.OpWriteCommit, proto.OpWriteAbort,
 		proto.OpInventory, proto.OpWatch, proto.OpUnwatch,
 	}
@@ -205,7 +205,7 @@ func (s *Service) ParamsSchema(op string) *host.Schema {
 	switch op {
 	case proto.OpRoot:
 		return host.SchemaFor(proto.FSRootParams{})
-	case proto.OpStat, proto.OpCanonical:
+	case proto.OpStat, proto.OpCanonical, proto.OpMkdir:
 		return host.SchemaFor(proto.FSPathParams{})
 	case proto.OpList:
 		return host.SchemaFor(proto.FSListParams{})
@@ -251,6 +251,8 @@ func (s *Service) Call(ctx context.Context, op string, params json.RawMessage) (
 		return s.read(ctx, params)
 	case proto.OpRename:
 		return s.renameEntry(ctx, params)
+	case proto.OpMkdir:
+		return s.mkdirEntry(ctx, params)
 	case proto.OpWriteOpen:
 		return s.writeOpen(ctx, params)
 	case proto.OpWrite:

@@ -157,11 +157,11 @@ func TestCommandSnapshotEffectFrameRoundTripsItsTypedPayload(t *testing.T) {
 	}
 }
 
-// The hello fence rejects peers that disagree about the ABI. Protocol 53
-// adds host-key algorithm preferences to resolved SSH destinations and hops.
+// The hello fence rejects peers that disagree about the ABI. Protocol 54 adds
+// mkdir to the filesystem service.
 func TestHelperProtocolVersionBumpedForTheFrameSet(t *testing.T) {
-	if Version != "53" {
-		t.Fatalf("helper protocol version = %q, want 53", Version)
+	if Version != "54" {
+		t.Fatalf("helper protocol version = %q, want 54", Version)
 	}
 }
 

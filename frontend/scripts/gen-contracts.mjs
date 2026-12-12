@@ -19,7 +19,7 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { compileFromFile } from 'json-schema-to-typescript'
+import { compile, compileFromFile } from 'json-schema-to-typescript'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const contractsDir = resolve(here, '../../contracts')
@@ -53,6 +53,39 @@ function outputName(schemaFile) {
   return schemaFile.replace(/\.schema\.json$/, '.ts')
 }
 
+// The Davish bridge is a frozen socket contract, outside the JSON-RPC manifest.
+async function panelFileMutationTypes(style) {
+  const schemaFile = 'serverpanel/bridge.schema.json'
+  const { $defs } = JSON.parse(await readFile(resolve(contractsDir, schemaFile), 'utf8'))
+  const { fileRequest, fileReply, filePathArgument, absolutePath, requestID } = $defs
+  const shapes = { filePathArgument, absolutePath, requestID }
+  const frames = []
+  for (const [op, name] of [
+    ['file.mkdir', 'PanelFileMkdir'],
+    ['file.rename', 'PanelFileRename'],
+  ]) {
+    for (const [frame, suffix] of [
+      [fileRequest, 'Request'],
+      [fileReply, 'Reply'],
+    ]) {
+      const rule = frame.allOf.find((item) => item.if.properties.op.enum.includes(op))
+      const title = name + suffix
+      shapes[title] = {
+        type: frame.type,
+        additionalProperties: frame.additionalProperties,
+        required: frame.required,
+        properties: { ...frame.properties, op: { const: op }, ...rule.then.properties },
+      }
+      frames.push({ $ref: `#/$defs/${title}` })
+    }
+  }
+  return compile(
+    { title: 'PanelFileMutationFrame', $defs: shapes, oneOf: frames },
+    'PanelFileMutationFrame',
+    { bannerComment: BANNER.replace('%SCHEMA%', schemaFile), additionalProperties: false, style },
+  )
+}
+
 async function main() {
   const check = process.argv.includes('--check')
   const manifest = JSON.parse(await readFile(resolve(contractsDir, 'openrpc.json'), 'utf8'))
@@ -79,26 +112,30 @@ async function main() {
   await mkdir(outDir, { recursive: true })
   let stale = false
 
+  async function emit(targetName, generated) {
+    const target = join(outDir, targetName)
+    if (check) {
+      const current = await readFile(target, 'utf8').catch(() => null)
+      if (current !== generated) {
+        console.error(`stale: ${targetName} does not match its contract`)
+        stale = true
+      }
+      return
+    }
+
+    await writeFile(target, generated)
+    console.log(`src/generated/${targetName}`)
+  }
+
   for (const schemaFile of entries) {
     const generated = await compileFromFile(join(contractsDir, schemaFile), {
       bannerComment: BANNER.replace('%SCHEMA%', schemaFile),
       additionalProperties: false,
       style,
     })
-    const target = join(outDir, outputName(schemaFile))
-
-    if (check) {
-      const current = await readFile(target, 'utf8').catch(() => null)
-      if (current !== generated) {
-        console.error(`stale: ${outputName(schemaFile)} does not match ${schemaFile}`)
-        stale = true
-      }
-      continue
-    }
-
-    await writeFile(target, generated)
-    console.log(`${schemaFile} → src/generated/${outputName(schemaFile)}`)
+    await emit(outputName(schemaFile), generated)
   }
+  await emit('serverpanel.file-mutations.ts', await panelFileMutationTypes(style))
 
   if (stale) {
     console.error('\nRun `npm run contracts` and commit the result.')

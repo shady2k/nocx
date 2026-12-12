@@ -31,6 +31,21 @@ type FileReaderSource interface {
 	Files() FileReader
 }
 
+// FileMutator routes directory-entry changes through the frame's effect owner.
+type FileMutator interface {
+	Mkdir(ctx context.Context, id uint32, name string) error
+	Rename(ctx context.Context, id uint32, from, to string) error
+}
+
+type mkdirArgs struct {
+	Path string `json:"path"`
+}
+
+type renameArgs struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
 // FileWriteRequest is a whole-file replacement authorized against the bytes
 // returned by file.read, or a creation that requires the name to be free.
 type FileWriteRequest struct {
@@ -103,7 +118,10 @@ func decodeFileRequest(raw []byte, f *frame) (string, uint32, func(context.Conte
 	}
 	return req.Op, req.ID, func(ctx context.Context) any {
 		reply := fileReply{Op: req.Op, ID: req.ID}
-		if req.Op != "file.write" {
+		// Mutations can wait for approval before the provider timeout starts.
+		switch req.Op {
+		case "file.write", "file.mkdir", "file.rename":
+		default:
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, bridgeFileTimeout)
 			defer cancel()
@@ -205,11 +223,26 @@ func runFileCall(ctx context.Context, f *frame, req fileCall) (any, Failure) {
 			Version: contentVersion(result.Version),
 			Backup:  result.Backup,
 		}, err)
-	case "file.rename", "file.mkdir":
-		if validFileMutation(req) {
-			// Mutations require the server-panel effect principal.
+	case "file.mkdir":
+		var args mkdirArgs
+		if !decodeFrame(req.Args, &args, "path") || !validPanelPath(args.Path) {
+			break
+		}
+		mutator, ok := f.bridge.(FileMutator)
+		if !ok {
 			return nil, FailureDenied
 		}
+		return fileValue(true, mutator.Mkdir(ctx, req.ID, args.Path))
+	case "file.rename":
+		var args renameArgs
+		if !decodeFrame(req.Args, &args, "from", "to") || !validPanelPath(args.From) || !validPanelPath(args.To) {
+			break
+		}
+		mutator, ok := f.bridge.(FileMutator)
+		if !ok {
+			return nil, FailureDenied
+		}
+		return fileValue(true, mutator.Rename(ctx, req.ID, args.From, args.To))
 	}
 	return nil, FailureUnsupported
 }
@@ -254,23 +287,6 @@ func writeExpectation(token string) (filesystem.Expect, bool) {
 
 func contentVersion(version filesystem.Version) string {
 	return fmt.Sprintf("%d:%d:%s", version.Size, version.MtimeNs, version.SHA256)
-}
-
-func validFileMutation(req fileCall) bool {
-	switch req.Op {
-	case "file.rename":
-		var args struct {
-			From string `json:"from"`
-			To   string `json:"to"`
-		}
-		return decodeFrame(req.Args, &args, "from", "to") && validPanelPath(args.From) && validPanelPath(args.To)
-	case "file.mkdir":
-		var args struct {
-			Path string `json:"path"`
-		}
-		return decodeFrame(req.Args, &args, "path") && validPanelPath(args.Path)
-	}
-	return false
 }
 
 // The helper's directory rows carry lstat metadata and raw link targets.

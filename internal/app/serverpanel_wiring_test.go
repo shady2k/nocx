@@ -368,6 +368,10 @@ func (testPanelEffects) Exec(_ context.Context, target serverpanel.Request, peer
 	return serverpanel.BridgeAnswer{Stdout: []byte(helper.name)}
 }
 
+func (testPanelEffects) MutateFile(context.Context, uint32, string, any, func(context.Context) error) error {
+	return serverpanel.FailureDenied
+}
+
 func (testPanelEffects) WriteFile(_ context.Context, _ serverpanel.Request, _ serverpanel.FileWriteRequest,
 	_ func(context.Context) (serverpanel.FileWriteResult, error),
 ) (serverpanel.FileWriteResult, error) {

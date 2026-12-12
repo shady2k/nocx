@@ -21,8 +21,10 @@ afterwards, its renderer reports healthy, and finalisation certifies the pair
 
 1. **Install.** The previous nightly's signed zip, extracted with `ditto -x -k
 --noqtn` (the product's own extraction), `codesign --verify --deep --strict`
-   and `lipo -archs` (both slices) — the two checks
-   `internal/update/platform_darwin.go`'s `VerifyExtracted` makes — then
+   and `lipo -archs` (both slices) — the proof-side stand-ins for the two checks
+   `internal/update/platform_darwin.go`'s `VerifyExtracted` makes, which reads
+   the integrity seal with `codesign` and the slices with `debug/macho`, never
+   with `lipo` (an Xcode shim an ordinary Mac need not have) — then
    `--version` agreeing with the signed manifest.
 2. **Verify.** The installed app's `--apply-release-update --channel nightly`
    fetches and verifies the candidate manifest with the bundle's own compiled
@@ -57,7 +59,7 @@ pair check run in the window process, so that is where their lines are
 
 start the updater · download the release manifest · signature verification
 (manifest) · artifact selection · preflight (Applications not writable) ·
-journal · download · extraction (ditto) · bundle seal (codesign/lipo) · bundle
+journal · download · extraction (ditto) · bundle seal (codesign/macho slices) · bundle
 swap (renameatx_np) · pair check (mixed pair / probe / version) · pair check.
 
 The driver is a capability of the **installed** build, not of this checkout:

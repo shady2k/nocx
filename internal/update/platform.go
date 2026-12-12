@@ -56,7 +56,8 @@ type Platform interface {
 	// after [Extract] and before the atomic exchange.
 	//
 	// On darwin this runs codesign(1) --verify --deep --strict and
-	// checks that lipo -archs reports both arm64 and x86_64 slices.
+	// checks in-process, through debug/macho, that the binary is fat
+	// and carries both arm64 and x86_64 slices.
 	VerifyExtracted(ctx context.Context, bundlePath string) error
 
 	// Exchange atomically swaps the installed bundle at installPath

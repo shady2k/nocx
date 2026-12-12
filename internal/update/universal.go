@@ -1,0 +1,63 @@
+package update
+
+import (
+	"debug/macho"
+	"errors"
+	"fmt"
+)
+
+// verifyUniversalBinary checks that the Mach-O executable at path is a
+// universal (fat) binary carrying both slices the darwin/universal release
+// builds: arm64 and x86_64.
+//
+// The header is parsed with the standard library's debug/macho rather than by
+// running /usr/bin/lipo. On macOS that path is a shim into Xcode's Command Line
+// Tools: on a machine without them it is not installed at all, and on a machine
+// that has them it refuses with "exit status 69" until somebody runs
+// `sudo xcodebuild -license`. The release pipeline may depend on Xcode; the
+// updater running on a user's Mac may not — an update that cannot be applied
+// because a person never accepted a compiler toolchain's licence is a defect,
+// and self-update is the one code path that has to work on a machine we know
+// nothing about.
+func verifyUniversalBinary(path string) error {
+	fat, err := macho.OpenFat(path)
+	switch {
+	case errors.Is(err, macho.ErrNotFat):
+		// Not a parse error but the very thing this refuses, so the message
+		// names what the binary did carry.
+		return fmt.Errorf("binary at %s is not universal: %s", path, nonUniversalReason(path))
+	case err != nil:
+		return fmt.Errorf("binary at %s is not a Mach-O executable: %w", path, err)
+	}
+	defer func() { _ = fat.Close() }()
+
+	var (
+		hasArm64 bool
+		hasAmd64 bool
+		found    []string
+	)
+	for _, arch := range fat.Arches {
+		switch arch.Cpu {
+		case macho.CpuArm64:
+			hasArm64 = true
+		case macho.CpuAmd64:
+			hasAmd64 = true
+		}
+		found = append(found, arch.Cpu.String())
+	}
+	if !hasArm64 || !hasAmd64 {
+		return fmt.Errorf("universal binary at %s is missing slices: got %v, want both arm64 and x86_64", path, found)
+	}
+	return nil
+}
+
+// nonUniversalReason says why a binary [verifyUniversalBinary] refused is not
+// universal: which single slice it carries, or that it is not Mach-O at all.
+func nonUniversalReason(path string) string {
+	thin, err := macho.Open(path)
+	if err != nil {
+		return "it is not a Mach-O executable"
+	}
+	defer func() { _ = thin.Close() }()
+	return fmt.Sprintf("it carries only the %s slice", thin.Cpu)
+}

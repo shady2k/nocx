@@ -1,6 +1,8 @@
 package assistant
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"path"
 	"regexp"
 	"slices"
@@ -9,6 +11,53 @@ import (
 
 	"github.com/shady2k/nocx/internal/content"
 )
+
+var emptyPanelStdinSHA256 = fmt.Sprintf("%x", sha256.Sum256(nil))
+
+const servicesStatusProperties = "Description,LoadState,ActiveState,SubState,UnitFileState," +
+	"ActiveEnterTimestampMonotonic,MainPID,MemoryCurrent,NRestarts,Result,FragmentPath,TriggeredBy"
+
+// The signed Services applet selects a single named service, never a glob,
+// a different unit type, or an option in place of the name.
+var panelServiceUnit = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.@\-]*\.service$`)
+
+// stockPanelRead selects defaults from the invocation already classified by
+// the server. The caller adds the exact argv as a rule in the normal policy.
+func stockPanelRead(module string, argv []string) bool {
+	switch module {
+	case "services":
+		switch argv[0] {
+		case "systemctl":
+			args := argv[1:]
+			return slices.Equal(args, []string{"list-units", "--type=service", "--all", "--no-pager", "--output=json"}) ||
+				slices.Equal(args, []string{"list-units", "--type=service", "--all", "--no-pager", "--plain", "--no-legend"}) ||
+				(len(args) == 5 && args[0] == "show" && serviceUnit(args[1]) &&
+					slices.Equal(args[2:], []string{"--no-pager", "-p", servicesStatusProperties}))
+		case "cat":
+			return slices.Equal(argv[1:], []string{"/proc/uptime"})
+		case "journalctl":
+			args := argv[1:]
+			return len(args) == 7 && args[0] == "-u" && serviceUnit(args[1]) &&
+				slices.Equal(args[2:], []string{"-n", "200", "--no-pager", "-o", "short-iso"})
+		}
+	case "docker":
+		return (argv[0] == "docker" || argv[0] == "podman") && stockContainerRead(argv[1:])
+	}
+	return false
+}
+
+func serviceUnit(unit string) bool {
+	return len(unit) <= 256 && panelServiceUnit.MatchString(unit)
+}
+
+func stockContainerRead(args []string) bool {
+	const jsonFormat = "{{json .}}"
+	const podmanStatsFormat = "{{.ID}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.PIDs}}"
+	return slices.Equal(args, []string{"--version"}) ||
+		slices.Equal(args, []string{"ps", "-a", "--no-trunc", "--format", jsonFormat}) ||
+		slices.Equal(args, []string{"stats", "--no-stream", "--no-trunc", "--format", jsonFormat}) ||
+		slices.Equal(args, []string{"stats", "--no-stream", "--no-trunc", "--format", podmanStatsFormat})
+}
 
 // panelCommandResources extends the canonical resource parser for the admitted
 // panel principal. Accept complete command forms with known operands. In
@@ -186,6 +235,9 @@ func journalQuery(args []string) bool {
 }
 
 func containerResourceVerb(args []string) content.ResourceVerb {
+	if stockContainerRead(args) {
+		return content.ResourceRead
+	}
 	switch args[0] {
 	case "ps":
 		for i := 1; i < len(args); i++ {

@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -56,10 +55,6 @@ func (p panelEffects) Exec(ctx context.Context, target serverpanel.Request, peer
 	command := request.Line
 	if len(request.Argv) != 0 {
 		command = shellintegration.QuoteAgentArgv(request.Argv)
-		parsed := assistant.CanonicalInvocation(command)
-		if !parsed.Parsed || len(parsed.Commands) != 1 || !slices.Equal(parsed.Commands[0], request.Argv) {
-			return p.deniedExec(ctx, request.RequestID, assistant.ErrEffectDenied)
-		}
 	}
 	stdin := sha256.Sum256(request.Stdin)
 	args, err := json.Marshal(struct {
@@ -71,14 +66,6 @@ func (p panelEffects) Exec(ctx context.Context, target serverpanel.Request, peer
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureFailed}
 	}
 	effectRequest := p.request(request.RequestID, "session.run", args)
-	if p.policy != nil && p.binding.Module == serverpanel.ModuleServices && len(request.Stdin) == 0 {
-		for _, rule := range servicesListRules {
-			if slices.Equal(request.Argv, rule.Selector.Exact[0]) {
-				effectRequest.Policy = func() content.EffectPolicy { return p.policy().WithRule(rule) }
-				break
-			}
-		}
-	}
 	result, err := p.executor.Execute(ctx, effectRequest,
 		func(runCtx context.Context) (json.RawMessage, error) {
 			select {
@@ -110,26 +97,6 @@ func (p panelEffects) Exec(ctx context.Context, target serverpanel.Request, peer
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureFailed}
 	}
 	return answer
-}
-
-// The signed Services applet tries JSON and falls back to a plain listing on
-// older systemd versions. Each rule applies to its exact structured call from
-// Services with empty stdin. The live policy still checks scopes and refusals.
-var servicesListRules = []content.InvocationRule{
-	{
-		ID: "server-panel-services-list-units",
-		Selector: content.InvocationSelector{Exact: [][]string{
-			{"systemctl", "list-units", "--type=service", "--all", "--no-pager", "--output=json"},
-		}},
-		Decision: content.DecisionPermit, GrantedUnder: content.EffectObserve, Source: content.SourceWritten,
-	},
-	{
-		ID: "server-panel-services-list-units-plain",
-		Selector: content.InvocationSelector{Exact: [][]string{
-			{"systemctl", "list-units", "--type=service", "--all", "--no-pager", "--plain", "--no-legend"},
-		}},
-		Decision: content.DecisionPermit, GrantedUnder: content.EffectObserve, Source: content.SourceWritten,
-	},
 }
 
 func (p panelEffects) deniedExec(ctx context.Context, id uint32, err error) serverpanel.BridgeAnswer {

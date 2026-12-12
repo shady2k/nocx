@@ -16,21 +16,71 @@ const REFUSALS = [
   'state directory is not configured',
 ] as const
 
+/**
+ * A tool the update ran on THIS machine refused, rather than the download being
+ * wrong (ALX-3815). The remedy is the tool's own step, because retrying re-runs
+ * the same tool: told to "download it again" the person loops, and nothing they
+ * do in nocx ends it.
+ *
+ * Matched BEFORE the failure patterns below, and that order is the fix.
+ * `verify extracted: lipo -archs … exit status 69 — You have not agreed to the
+ * Xcode license agreements` contains the word "verify", so the verification row
+ * claimed it and answered with a re-download that could never succeed. The word
+ * is the operation's name, not a diagnosis.
+ *
+ * What is matched is the TOOLCHAIN'S OWN SENTENCE, never the words that name it
+ * anywhere in the message. Both patterns are things only that diagnostic says:
+ * a sentence ("You have not agreed to the Xcode …") and a command it tells you to
+ * run (`xcodebuild -license`). Two review rounds proved why that distinction is
+ * load-bearing and not pedantry — a plain word match also fires on the install
+ * directory, and `~/Applications/Xcode and Apple SDKs License/` or
+ * `~/Applications/Xcode License/` is a folder a person can have, whose name then
+ * appears in every path codesign prints. A damaged seal would have been answered
+ * with "accept a compiler toolchain's licence" in exactly the case where the
+ * bundle is the thing at fault.
+ */
+const TOOLCHAIN_REFUSALS: readonly { pattern: RegExp; key: string; fallback: string }[] = [
+  {
+    pattern: /have not agreed to the xcode|xcodebuild -license/i,
+    key: 'update.failure.xcodeLicense',
+    fallback:
+      'macOS would not run the Xcode tool that checks the downloaded app, because its licence has not been accepted. Run `sudo xcodebuild -license accept` in Terminal, then check for updates again.',
+  },
+]
+
 const FAILURES: readonly { pattern: RegExp; key: string; fallback: string }[] = [
+  {
+    // The hash check's own sentence, before the download row: the backend says
+    // `update apply: download artefact: download sha256 mismatch` (download.go),
+    // so the word "download" is in it and used to win — telling the person to
+    // check their connection about bytes that arrived intact and wrong, and
+    // hiding the manual install. The phrase is the one Go emits, not the words
+    // around it: a bare "digest" also matched a path such as `…/Daily Digest/…`
+    // in an unrelated download failure, and moved that hint for no reason.
+    pattern: /download sha256 mismatch/i,
+    key: 'update.failure.verify',
+    fallback:
+      'The update could not be verified, so it was not installed. Try the download again, and if it fails the same way, install the latest release from the releases page.',
+  },
   {
     pattern: /download|fetch/i,
     key: 'update.failure.download',
     fallback: 'The update could not be downloaded. Check your connection and try again.',
   },
   {
-    pattern: /verif|checksum|signature|digest/i,
+    // Everything else that names the seal or the bytes directly. It sits after
+    // the download row on purpose: a failure that says "download" is a download
+    // failure unless it is the hash sentence recognised above.
+    pattern: /verif|signature|checksum|sha-?256|digest|hash mismatch/i,
     key: 'update.failure.verify',
-    fallback: 'The update could not be verified. Check for updates and download it again.',
+    fallback:
+      'The update could not be verified, so it was not installed. Try the download again, and if it fails the same way, install the latest release from the releases page.',
   },
   {
     pattern: /extract|unpack|archive/i,
     key: 'update.failure.unpack',
-    fallback: 'The update could not be unpacked. Check free space and try again.',
+    fallback:
+      'The update could not be unpacked, so it was not installed. Check that there is free space on the disk and try again, or install the latest release from the releases page.',
   },
   {
     pattern: /exchange|rename|permission|not writable|read.only/i,
@@ -130,6 +180,8 @@ export function updateFailureMessage(error: unknown): string {
   if (remedied) return t(remedied.key, remedied.fallback)
   const refusal = REFUSALS.find((message) => text.includes(message))
   if (refusal) return refusal
+  const toolchain = TOOLCHAIN_REFUSALS.find((row) => row.pattern.test(text))
+  if (toolchain) return t(toolchain.key, toolchain.fallback)
   const failure = FAILURES.find((row) => row.pattern.test(text))
   if (failure) return t(failure.key, failure.fallback)
   return t(

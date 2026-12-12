@@ -303,12 +303,12 @@ describe('shared update offer', () => {
     [
       'announcement',
       'verify signature /tmp/nocx',
-      'The update could not be verified. Check for updates and download it again.',
+      'The update could not be verified, so it was not installed. Try the download again, and if it fails the same way, install the latest release from the releases page.',
     ],
     [
       'announcement',
       'extract /tmp/nocx Errno 28',
-      'The update could not be unpacked. Check free space and try again.',
+      'The update could not be unpacked, so it was not installed. Check that there is free space on the disk and try again, or install the latest release from the releases page.',
     ],
     [
       'announcement',
@@ -383,12 +383,12 @@ describe('shared update offer', () => {
     [
       'indicator',
       'verify signature /tmp/nocx',
-      'The update could not be verified. Check for updates and download it again.',
+      'The update could not be verified, so it was not installed. Try the download again, and if it fails the same way, install the latest release from the releases page.',
     ],
     [
       'indicator',
       'extract /tmp/nocx Errno 28',
-      'The update could not be unpacked. Check free space and try again.',
+      'The update could not be unpacked, so it was not installed. Check that there is free space on the disk and try again, or install the latest release from the releases page.',
     ],
     [
       'indicator',
@@ -747,7 +747,11 @@ describe('the notice shows the download (nocx-vh2hr.1.15)', () => {
 
     await controller.apply()
     await vi.waitFor(() => {
-      expect(screen.getByRole('status').textContent).toContain('could not be downloaded')
+      // The refusal is the hash check's own sentence, so the toast says the
+      // package could not be verified rather than blaming the connection —
+      // review of ALX-3818 round 2 found the word "download" in this backend
+      // message was claiming it for the download remedy.
+      expect(screen.getByRole('status').textContent).toContain('could not be verified')
     })
     expect(screen.getByRole('status').textContent).not.toContain('Downloading')
   })

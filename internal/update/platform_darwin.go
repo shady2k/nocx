@@ -22,8 +22,9 @@ import (
 //
 // The implementation follows §7 of the distribution-and-updates
 // design: ditto for extraction (archive/zip cannot restore executable
-// bits or symlinks), codesign + lipo for verification, and
-// renameatx_np(RENAME_SWAP) for the atomic bundle exchange.
+// bits or symlinks), codesign plus a debug/macho slice check for
+// verification, and renameatx_np(RENAME_SWAP) for the atomic bundle
+// exchange.
 type darwinPlatform struct{}
 
 // NewPlatform returns the darwin [Platform] implementation.
@@ -66,9 +67,15 @@ func (p *darwinPlatform) Extract(ctx context.Context, archivePath, destDir strin
 // VerifyExtracted implements [Platform.VerifyExtracted].
 //
 // Two checks: codesign --verify --deep --strict confirms the bundle's
-// signature has not been damaged, and lipo -archs confirms the
-// universal binary still carries both slices. Either failure means the
-// bundle must not be swapped in.
+// signature has not been damaged, and [verifyUniversalBinary] confirms
+// the universal binary still carries both slices. Either failure means
+// the bundle must not be swapped in.
+//
+// The slice check reads the Mach-O header in-process instead of shelling
+// out to lipo: on macOS that is an Xcode Command Line Tools shim, absent
+// on an ordinary Mac and refusing with "exit status 69" until somebody
+// accepts Apple's licence — which is not something an update may require
+// of the person it is updating.
 func (p *darwinPlatform) VerifyExtracted(ctx context.Context, bundlePath string) error {
 	// codesign integrity check. The shipped bundle carries the project
 	// code-signing certificate (ADR-0052); it used to carry the ad-hoc
@@ -87,19 +94,9 @@ func (p *darwinPlatform) VerifyExtracted(ctx context.Context, bundlePath string)
 	// Universal slice check. The release pipeline builds with
 	// -platform darwin/universal; both slices must survive the
 	// pack/extract round-trip.
-	{
-		binary := filepath.Join(bundlePath, "Contents", "MacOS", "nocx")
-		cmd := exec.CommandContext(ctx, "lipo", "-archs", binary) //nolint:gosec // fixed argv; binary is the verified extracted bundle path
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("lipo -archs %s failed: %w\n%s", binary, err, string(out))
-		}
-		archs := strings.TrimSpace(string(out))
-		hasArm64 := strings.Contains(archs, "arm64")
-		hasX8664 := strings.Contains(archs, "x86_64")
-		if !hasArm64 || !hasX8664 {
-			return fmt.Errorf("universal binary at %s is missing slices: got %q, want both arm64 and x86_64", binary, archs)
-		}
+	binary := filepath.Join(bundlePath, "Contents", "MacOS", "nocx")
+	if err := verifyUniversalBinary(binary); err != nil {
+		return err
 	}
 
 	return nil

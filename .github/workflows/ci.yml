@@ -224,21 +224,46 @@ jobs:
         run: |
           set -euo pipefail
           base=$(git rev-parse --verify refs/remotes/origin/main^{commit})
-          guard=$(mktemp -d "$PWD/.ci-invariants.XXXXXX")
-          trap 'rm -rf "$guard"' EXIT
-          trusted=$(git ls-tree "$base" -- invariants)
-          if [ -n "$trusted" ]; then
-            git archive "$base" invariants package.json package-lock.json | tar -x -C "$guard"
-          else
-            # Bootstrap only: main has no invariant definitions before the pilot lands.
-            cp -R invariants package.json package-lock.json "$guard/"
+          guards=$(mktemp -d "$PWD/.ci-invariants.XXXXXX")
+          trap 'rm -rf "$guards"' EXIT
+          trusted="$guards/trusted"
+          candidate="$guards/candidate"
+
+          install_tools() {
+            npm ci --prefix "$1" --ignore-scripts --no-audit --no-fund
+          }
+
+          check_invariants() {
+            local source=$1
+            node --test "$source/invariants/check.test.mjs"
+            node "$source/invariants/check.mjs"
+            # Run the test copy against the candidate's Go code (including on drafts).
+            CGO_ENABLED=0 go test -p 2 "./${source#"$PWD"/}/invariants"
+          }
+
+          if [ -n "$(git ls-tree "$base" -- invariants)" ]; then
+            mkdir "$trusted"
+            git archive "$base" invariants package.json package-lock.json | tar -x -C "$trusted"
+            install_tools "$trusted"
+            check_invariants "$trusted"
+            changed=$(git diff --name-only "$base" HEAD -- invariants/ package.json package-lock.json)
+            if [ -z "$changed" ]; then
+              exit 0
+            fi
           fi
-          npm ci --prefix "$guard" --ignore-scripts --no-audit --no-fund
-          node --test "$guard/invariants/check.test.mjs"
-          node "$guard/invariants/check.mjs"
-          # The backend suite also discovers this package. Run the trusted copy
-          # here so a PR's edit to the Go test cannot hide a policy regression.
-          CGO_ENABLED=0 go test -p 2 "./${guard##*/}/invariants"
+
+          # Bootstrap uses the candidate when main has no invariant definitions.
+          # Once main has them, candidate changes must pass as well as the trusted copy.
+          mkdir "$candidate"
+          cp -R invariants package.json package-lock.json "$candidate/"
+          if [ -d "$trusted" ] &&
+             cmp -s "$trusted/package.json" "$candidate/package.json" &&
+             cmp -s "$trusted/package-lock.json" "$candidate/package-lock.json"; then
+            ln -s "$trusted/node_modules" "$candidate/node_modules"
+          else
+            install_tools "$candidate"
+          fi
+          check_invariants "$candidate"
       # THE UPDATE PROOF'S RULES, on every pull request. They need no display,
       # no session bus and no AppImage, and this is where a reworded product
       # sentence becomes a red check: Desktop.NOTICE finds the replacement

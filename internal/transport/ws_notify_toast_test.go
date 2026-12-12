@@ -84,6 +84,36 @@ func TestNotifyToast_ReachesEveryAttachedRenderer(t *testing.T) {
 	}
 }
 
+func TestNotifyToast_TargetsTheOwningRenderer(t *testing.T) {
+	ws, owner := newToastWS(t)
+	ws.connsMu.Lock()
+	var ownerID uint64
+	for conn := range ws.conns {
+		ownerID = conn.id
+	}
+	ws.connsMu.Unlock()
+	other := connectWS(t, ws)
+	t.Cleanup(func() { _ = other.Close() })
+	waitForConns(t, ws, 2)
+
+	if err := ws.ToastToRenderer(t.Context(), ownerID, notify.Event{Title: "panel policy refusal"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Toast(t.Context(), notify.Event{Title: "both windows"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		conn  *websocket.Conn
+		title string
+	}{{owner, "panel policy refusal"}, {other, "both windows"}} {
+		params := readNotification(t, check.conn, "notify.toast", wantWithin)
+		var got notifyToastParams
+		if err := json.Unmarshal(params, &got); err != nil || got.Title != check.title {
+			t.Fatalf("first toast = %+v, %v, want %q", got, err, check.title)
+		}
+	}
+}
+
 // With no renderer attached there is no toast surface on this host right now,
 // and the port says so with the same word the unavailable attention host uses
 // — so the composition root's one exemption recognises it and the feed is not

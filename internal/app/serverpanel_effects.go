@@ -17,6 +17,8 @@ import (
 	"github.com/shady2k/nocx/internal/filesystem"
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/notify"
 	"github.com/shady2k/nocx/internal/serverpanel"
 	"github.com/shady2k/nocx/internal/shellintegration"
 )
@@ -31,6 +33,7 @@ type panelEffects struct {
 	runExec  func(context.Context, panelHelperClient, serverpanel.ExecRequest) serverpanel.BridgeAnswer
 	executor *assistant.EffectExecutor
 	policy   func() content.EffectPolicy
+	toast    func(context.Context, uint64, notify.Event) error
 	binding  assistant.EffectBinding
 	frame    string
 }
@@ -48,14 +51,14 @@ func newPanelEffects(ledger assistant.AttemptLedger, port assistant.ApprovalPort
 
 func (p panelEffects) Exec(ctx context.Context, target serverpanel.Request, peer panelHelperClient, request serverpanel.ExecRequest) serverpanel.BridgeAnswer {
 	if p.runExec == nil {
-		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDenied}
+		return p.deniedExec(ctx, request.RequestID, assistant.ErrEffectDenied)
 	}
 	command := request.Line
 	if len(request.Argv) != 0 {
 		command = shellintegration.QuoteAgentArgv(request.Argv)
 		parsed := assistant.CanonicalInvocation(command)
 		if !parsed.Parsed || len(parsed.Commands) != 1 || !slices.Equal(parsed.Commands[0], request.Argv) {
-			return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDenied}
+			return p.deniedExec(ctx, request.RequestID, assistant.ErrEffectDenied)
 		}
 	}
 	stdin := sha256.Sum256(request.Stdin)
@@ -67,7 +70,12 @@ func (p panelEffects) Exec(ctx context.Context, target serverpanel.Request, peer
 	if err != nil {
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureFailed}
 	}
-	result, err := p.executor.Execute(ctx, p.request(request.RequestID, "session.run", args),
+	effectRequest := p.request(request.RequestID, "session.run", args)
+	if p.policy != nil && p.binding.Module == serverpanel.ModuleServices && len(request.Stdin) == 0 &&
+		slices.Equal(request.Argv, servicesListRule.Selector.Exact[0]) {
+		effectRequest.Policy = func() content.EffectPolicy { return p.policy().WithRule(servicesListRule) }
+	}
+	result, err := p.executor.Execute(ctx, effectRequest,
 		func(runCtx context.Context) (json.RawMessage, error) {
 			select {
 			case <-target.SessionDone:
@@ -87,7 +95,7 @@ func (p panelEffects) Exec(ctx context.Context, target serverpanel.Request, peer
 	case errors.As(err, &failure):
 		return serverpanel.BridgeAnswer{Failure: failure}
 	case errors.Is(err, assistant.ErrEffectDenied), errors.Is(err, assistant.ErrEffectConflict):
-		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDenied}
+		return p.deniedExec(ctx, request.RequestID, err)
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureCancelled}
 	case err != nil:
@@ -98,6 +106,45 @@ func (p panelEffects) Exec(ctx context.Context, target serverpanel.Request, peer
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureFailed}
 	}
 	return answer
+}
+
+// The signed Services applet uses this argv for its initial list. Apply its
+// rule only to the structured call from that applet, with no input stream.
+// The live policy still owns the floor, refusals, and the approval recheck.
+var servicesListRule = content.InvocationRule{
+	ID: "server-panel-services-list-units",
+	Selector: content.InvocationSelector{Exact: [][]string{
+		{"systemctl", "list-units", "--type=service", "--all", "--no-pager", "--output=json"},
+	}},
+	Decision: content.DecisionPermit, GrantedUnder: content.EffectObserve, Source: content.SourceWritten,
+}
+
+func (p panelEffects) deniedExec(ctx context.Context, id uint32, err error) serverpanel.BridgeAnswer {
+	p.reportDenial(ctx, "exec", id, err)
+	return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDenied}
+}
+
+func (p panelEffects) reportDenial(ctx context.Context, operation string, id uint32, err error) {
+	denial, ok := errors.AsType[*assistant.EffectDenial](err)
+	if !ok {
+		denial = &assistant.EffectDenial{Decision: content.DecisionRefuse, Reason: "The panel operation could not be authorized."}
+		if errors.Is(err, assistant.ErrEffectConflict) {
+			denial.Reason = "The panel already submitted this operation."
+		}
+	}
+	logger := log.From(ctx).With("operation", operation, "operation_id", p.frame+":"+strconv.FormatUint(uint64(id), 10),
+		"panel_module", p.binding.Module, "subject", assistant.ServerPanelPrincipal)
+	logger.Warn("server panel operation denied", "decision", denial.Decision, "effect", denial.Effect, "scope", denial.Scope, "reason", denial.Reason)
+	if len(denial.Trace) > 0 {
+		logger.Debug("server panel policy evaluation", "trace", denial.Trace)
+	}
+	if p.toast != nil {
+		if toastErr := p.toast(ctx, p.binding.Owner, notify.Event{
+			Title: "Server panel operation denied", Body: denial.Reason, Level: notify.LevelWarning,
+		}); toastErr != nil {
+			logger.Debug("could not present server panel refusal", "error", toastErr)
+		}
+	}
 }
 
 func runPanelExec(ctx context.Context, peer panelHelperClient, request serverpanel.ExecRequest) serverpanel.BridgeAnswer {
@@ -166,6 +213,7 @@ func (p panelEffects) WriteFile(ctx context.Context, _ serverpanel.Request, requ
 	})
 	if err != nil {
 		if errors.Is(err, assistant.ErrEffectDenied) || errors.Is(err, assistant.ErrEffectConflict) {
+			p.reportDenial(ctx, "file.write", request.RequestID, err)
 			return serverpanel.FileWriteResult{}, serverpanel.FailureDenied
 		}
 		return serverpanel.FileWriteResult{}, err

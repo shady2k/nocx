@@ -1466,10 +1466,13 @@ func New(opts ...Option) (*App, error) {
 	panelPolicy := assistant.NewGlobalPolicyStore(docStore, "server-panel-policy.json")
 	var panelApprovalPort panelApproval
 	var panelRegistry agenttools.Registry
+	var panelToast func(context.Context, uint64, notify.Event) error
 	panelSource, panelErr := serverpanel.New(panelConfig(farHelpers, localOpener, func(target serverpanel.Request) panelExecEffects {
-		return newPanelEffects(contentDB.Ledger(), panelApprovalPort, panelRegistry, func() content.EffectPolicy {
+		effects := newPanelEffects(contentDB.Ledger(), panelApprovalPort, panelRegistry, func() content.EffectPolicy {
 			return panelPolicy.Policy().WithFloor(floor)
 		}, target)
+		effects.toast = panelToast
+		return effects
 	}))
 	if panelErr != nil {
 		// No request context exists here: the source opens with the process.
@@ -2254,6 +2257,7 @@ func New(opts ...Option) (*App, error) {
 	}
 	tp := transport.NewWSServer(logger, sess, tpOpts...)
 	panelApprovalPort = tp.ApproveEffect
+	panelToast = tp.ToastToRenderer
 	tp.SetRemoteSudoHost(helperReg)
 	// A DROPPED SSH CONNECTION COMES BACK INTO THE SAME SHELL, when a far
 	// helper still holds it (design §5.4, C16). The transport asks before it

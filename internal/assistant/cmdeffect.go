@@ -31,6 +31,14 @@ func CanonicalInvocation(command string) content.Invocation {
 // `Disqualified`. An audit that reads `Disqualified` as the guard is reading
 // the wrong field.
 func parseCanonicalInvocation(command string) content.Invocation {
+	return parseInvocation(command, nil)
+}
+
+// additionalCommandRead resolves a caller-owned read for commands outside the
+// shared classifier's vocabulary. It returns the absolute scope the read needs.
+type additionalCommandRead func(program string, args []commandWordFact) string
+
+func parseInvocation(command string, additionalRead additionalCommandRead) content.Invocation {
 	subcommands, disqualified, ok := splitCommand(command)
 	inv := content.Invocation{Parsed: ok, Disqualified: disqualified}
 	if !ok {
@@ -53,7 +61,7 @@ func parseCanonicalInvocation(command string) content.Invocation {
 			inv.Disqualified = true
 		}
 		inv.Resources = appendDynamicUnresolved(
-			appendResourceReport(inv.Resources, subcommand, facts), facts,
+			appendResourceReport(inv.Resources, subcommand, facts, additionalRead), facts,
 		)
 		if redirectionDisqualifies(facts) {
 			inv.Disqualified = true
@@ -201,7 +209,7 @@ type commandWordFact struct {
 	fdDupTarget bool
 }
 
-func appendResourceReport(report content.ResourceReport, subcommand string, facts []commandWordFact) content.ResourceReport {
+func appendResourceReport(report content.ResourceReport, subcommand string, facts []commandWordFact, additionalRead additionalCommandRead) content.ResourceReport {
 	programFacts := commandProgramFacts(facts)
 	if len(programFacts) == 0 {
 		withoutRedirections(facts, &report)
@@ -344,6 +352,11 @@ func appendResourceReport(report content.ResourceReport, subcommand string, fact
 	}
 
 	if _, known := readPrograms[program]; !known {
+		if additionalRead != nil {
+			if scope := additionalRead(words[0], args); scope != "" {
+				return addResource(report, commandWordFact{value: scope}, content.ResourceRead)
+			}
+		}
 		if isExecutablePath(facts[0].value) && !disqualified {
 			return addResource(report, facts[0], content.ResourceExecute)
 		}
@@ -353,6 +366,42 @@ func appendResourceReport(report content.ResourceReport, subcommand string, fact
 		report = addResource(report, operand, content.ResourceRead)
 	}
 	return report
+}
+
+func panelCommandRead(program string, args []commandWordFact) string {
+	if program != "systemctl" || !systemctlReads(args) {
+		return ""
+	}
+	// systemd answers for the whole bound host. Use its root as the scope
+	// boundary so a grant for a directory cannot authorize reading the units.
+	return "/"
+}
+
+// systemctlReads recognises queries against the selected host's systemd.
+// An unrecognised option can change the manager or the meaning of the call.
+func systemctlReads(args []commandWordFact) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0].value {
+	case "list-units", "list-unit-files", "list-timers", "show", "status",
+		"is-active", "is-enabled", "is-failed", "cat", "help":
+	default:
+		return false
+	}
+	for _, arg := range args[1:] {
+		if !strings.HasPrefix(arg.value, "-") {
+			continue
+		}
+		option, _, _ := strings.Cut(arg.value, "=")
+		switch option {
+		case "--all", "--no-pager", "--no-legend", "--full", "--quiet",
+			"--type", "--state", "--output", "--property":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func commandProgramFacts(facts []commandWordFact) []commandWordFact {

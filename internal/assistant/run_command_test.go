@@ -233,3 +233,23 @@ func kernelForCommand(t *testing.T, policy content.EffectPolicy, ledger AttemptL
 	k.approvals = approvals
 	return k, q
 }
+
+func TestAgentSessionRunRefusesSystemctlUnderObservePermit(t *testing.T) {
+	policy := autonomousMatrix()
+	policy.Delegate.Decision = content.DecisionRefuse
+	runner := &recordingRunner{body: runResolvedBody("entry-1", new(0), "success", 1, 0, 1, "ran")}
+	kernel, questions := kernelForCommand(t, policy, &fakeLedger{}, runner)
+
+	result, err := kernel.invokeClassified(t.Context(), "session.run", "call-1",
+		`{"command":"systemctl status ssh.service"}`)
+	want := modelResult{text: refusalResult("session.run", RefusedByDecision, ""), kind: modelNocxMessage}
+	if err != nil || result != want {
+		t.Fatalf("agent session.run = %+v, %v; want %+v", result, err, want)
+	}
+	if calls := runner.runCalls(); len(calls) != 0 {
+		t.Fatalf("refused agent command reached the renderer: %+v", calls)
+	}
+	if count := len(questions.asked); count != 0 {
+		t.Errorf("refused agent command raised %d approval questions", count)
+	}
+}

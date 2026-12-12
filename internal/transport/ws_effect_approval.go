@@ -19,15 +19,7 @@ func (s *WSServer) ApproveEffect(ctx context.Context, q assistant.EffectQuestion
 	if q.Principal != assistant.ServerPanelPrincipal || ctx.Err() != nil {
 		return false
 	}
-	var renderer *wsConn
-	s.connsMu.Lock()
-	for conn := range s.conns {
-		if conn.id == q.Binding.Owner {
-			renderer = conn
-			break
-		}
-	}
-	s.connsMu.Unlock()
+	renderer := s.rendererByID(q.Binding.Owner)
 	if renderer == nil {
 		return false
 	}
@@ -49,6 +41,17 @@ func (s *WSServer) ApproveEffect(ctx context.Context, q assistant.EffectQuestion
 	}
 	_, allowed := exchangeApproval(ctx, renderer, wait, question, retired, nil).(assistant.Approved)
 	return allowed && ctx.Err() == nil
+}
+
+func (s *WSServer) rendererByID(owner uint64) *wsConn {
+	s.connsMu.Lock()
+	defer s.connsMu.Unlock()
+	for conn := range s.conns {
+		if conn.id == owner {
+			return conn
+		}
+	}
+	return nil
 }
 
 func (s *WSServer) answerBoundEffect(owner uint64, p approveParams) bool {

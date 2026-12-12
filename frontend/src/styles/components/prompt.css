@@ -1,11 +1,19 @@
 /* The modal overlay must paint above app content: the live terminal layers run
    up to z-index 10, and a top-sheet prompt floats over the terminal (the
    vault unlock and the connection-password ask both do). A modal that the
-   terminal's canvas can intercept clicks on is not a modal. */
+   terminal's canvas can intercept clicks on is not a modal.
+
+   ABOVE THE NOTIFICATION AREA AND EVERY PIECE OF SHELL CHROME (ALX-3501 round
+   4). The toast host is 300 and floats at the same top-right corner a
+   top-sheet prompt occupies, so a question and a notification competed for
+   one place and the notification won: a warning toast covered the answer
+   buttons of the question it was reporting about. A question a run is
+   suspended on is the topmost thing on the screen, so the layer is named for
+   that (400) rather than for the one neighbour it had to clear. */
 .ui-prompt-overlay {
   position: fixed;
   inset: 0;
-  z-index: 20;
+  z-index: 400;
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -29,6 +37,10 @@
 }
 
 .ui-prompt {
+  /* Its own layer inside the overlay, above the notification area that
+     re-parents into it (see the note at the end of this file). */
+  position: relative;
+  z-index: 1;
   width: 560px;
   max-width: calc(100vw - var(--space-6) * 2);
   box-sizing: border-box;
@@ -58,8 +70,13 @@
   max-height: 100%;
   overflow: hidden;
   padding: var(--space-4);
-  background: color-mix(in srgb, var(--color-canvas), black 18%);
-  border: 1px solid color-mix(in srgb, var(--color-border), black 20%);
+  /* THE PANEL IS A SURFACE, NOT A DARKENED CANVAS (ALX-3501 round 4). Mixing
+     black into the canvas gave a dirty grey in the light themes and dropped
+     the contrast of the danger button below the kit's own floor; a dialog has
+     always been `--color-surface` on `--color-border` (dialog.css), and the
+     two are the same idea of a raised card. */
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
   border-radius: var(--control-radius-lg);
   box-shadow: 0 18px 55px color-mix(in srgb, black, transparent 20%);
   color: var(--color-text);
@@ -196,13 +213,22 @@
   margin-top: var(--space-2);
 }
 
-/* The three answers in a row share the width evenly, so "Allow in this
-   session" and "Allow once" read as one set of choices rather than as
-   controls of different weight. Each button carries its own scope, which is
-   why there is no column heading to align to. */
+/* The answers in a row share the width evenly, so "Allow in this session" and
+   "Allow once" read as one set of choices rather than as controls of
+   different weight. Each button carries its own scope, which is why there is
+   no column heading to align to.
+
+   AS MANY COLUMNS AS THERE ARE ANSWERS (ALX-3501 round 4). The grid was
+   `repeat(3, …)` regardless, so a question with two answers left a third of
+   the panel empty on the right and a question with one drew a button a third
+   wide beside nothing. `grid-auto-flow: column` takes its column count from
+   the children, which is the only number that is true at every width: one
+   answer fills the row, two split it, three keep the three-way comparison the
+   rule was written for. */
 .ui-prompt[data-density='compact'] .ui-prompt__actions > .ui-action-group {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: var(--space-2);
   min-width: 0;
 }
@@ -225,4 +251,14 @@
 
 .ui-prompt-overlay[data-modal='false'] > .ui-prompt {
   pointer-events: auto;
+}
+
+/* A NOTIFICATION NEVER COVERS THE QUESTION (ALX-3501 round 4). The toast host
+   re-parents itself into the topmost overlay (`overlayHostBelow`), which is
+   this one while a question is open — so without a layer inside the overlay a
+   toast is painted above the panel it is reporting about. The notification
+   area keeps its place on the scrim and its own clicks; the question sits over
+   it. */
+.ui-prompt-overlay > .ui-toast-host {
+  z-index: 0;
 }

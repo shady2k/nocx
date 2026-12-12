@@ -303,6 +303,14 @@ type ArgumentBlock = { name: string; value: string }
  */
 const isMachineText = (value: string): boolean => value.includes('\n')
 
+/** SHA-256 of the empty string: the digest a proposal carries when its stdin
+ *  is empty. A hash of nothing is not a fact a person deciding can read, and
+ *  on the first screen it is a wall of hex that says "no input" — which the
+ *  absence of an input row already says (ALX-3501 round 4). A non-empty
+ *  stdin keeps its hash: there the digest is the only handle on bytes the
+ *  command will read. */
+const EMPTY_STDIN_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+
 export interface AgentApprovalPromptProps {
   open: boolean
   /** The question as the backend sent it — the full binding plus the ask. */
@@ -382,20 +390,37 @@ export const approvalScopeCoverage = (
   effectLabel: string,
 ) => {
   const covered = standing.rule || effectLabel
+  // EVERY BRANCH IS ONE WHOLE TRANSLATED SENTENCE (ALX-3501 round 4). The
+  // four were English literals glued to translated scope words, so a Russian
+  // prompt read `Allow один раз — this proposal only`: half a sentence in each
+  // language. The rule/effect inside a branch is DATA (a canonical
+  // invocation or the effect row's own name), which is why it travels as a
+  // placeholder rather than being concatenated here — a language that puts it
+  // in another place inside the sentence can say so in its own catalogue
+  // entry. The English wording is unchanged, character for character: this
+  // function also builds the sentence a saved answer is reported with.
   switch (scope) {
     case 'once':
-      return 'this proposal only'
+      return t('approval.coverage.once', 'this proposal only')
     case 'session':
-      return `${covered} — until this terminal session ends`
+      return t('approval.coverage.session', '{covered} — until this terminal session ends', {
+        covered,
+      })
     case 'always':
-      return `${covered} — in every session, from now on`
+      return t('approval.coverage.always', '{covered} — in every session, from now on', {
+        covered,
+      })
     case 'expand':
       // The widening does not save an invocation rule, so it does NOT read
       // `standing.rule`: what it edits is the effect ROW's scopes, and the
       // row is named by its effect. The resource it grows to cover is named
       // by the label beside this sentence, so "it" here is that resource and
       // never anything the surface derived for itself.
-      return `${effectLabel} may then reach it, in every session, from now on`
+      return t(
+        'approval.coverage.expand',
+        '{effect} may then reach it, in every session, from now on',
+        { effect: effectLabel },
+      )
   }
 }
 
@@ -405,7 +430,8 @@ export const approvalScopeCoverage = (
  * and the receipt afterwards has to say the same word or the person cannot
  * tell that it is reporting what they clicked.
  */
-const approvalAnswerVerb = (approved: boolean) => (approved ? 'Allow' : 'Deny')
+const approvalAnswerVerb = (approved: boolean) =>
+  approved ? t('approval.verb.allow', 'Allow') : t('approval.verb.deny', 'Deny')
 
 /**
  * One label builder for every answer, because two would be two spellings of
@@ -415,8 +441,14 @@ const approvalAnswerVerb = (approved: boolean) => (approved ? 'Allow' : 'Deny')
  */
 const approvalAnswerLabel = (verb: string, scope: ApprovalScope, wideningResource = '') =>
   scope === 'expand'
-    ? `${verb} and widen to ${wideningResource}`
-    : `${verb} ${scopes().find((candidate) => candidate.scope === scope)?.label ?? scope}`
+    ? t('approval.answer.expand', '{verb} and widen to {resource}', {
+        verb,
+        resource: wideningResource,
+      })
+    : // The verb and the width are each translated whole (they are catalogue
+      // entries, never English prose), and the space between them is the one
+      // thing this composes — a Russian button reads «Разрешить один раз».
+      `${verb} ${scopes().find((candidate) => candidate.scope === scope)?.label ?? scope}`
 
 /**
  * The WHOLE of one answer in one sentence: the direction and how far it
@@ -464,7 +496,11 @@ export const standingAnswerReceipt = (
 
 export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
   const ask = () => props.ask
-  const effectLabel = () => EFFECT_LABEL[ask().effect]
+  // The catalogue's own words for the effect, with `EFFECT_LABEL` as the
+  // English fallback it has always been beside the permissions page
+  // (`perms.effect.*`) — one vocabulary, translated once (ALX-3501 round 4:
+  // a Russian prompt showed `effect: read and inspect`).
+  const effectLabel = () => t(`perms.effect.${ask().effect}`, EFFECT_LABEL[ask().effect])
   const title = () =>
     ask().operationId
       ? t('approval.serverPanel.title', 'Allow Server Panel action?')
@@ -619,6 +655,28 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
    * a partition computed once is what keeps it true by construction: every
    * argument lands in exactly one half.
    */
+  /**
+   * An argument the window already states in a better form, or one whose
+   * value carries nothing on this screen (ALX-3501 round 4).
+   *
+   * `argv` beside a command block is the same command in another spelling:
+   * the array adds a second way to read one proposal, and a person comparing
+   * the two is reading our formatting instead of the command. It is dropped
+   * only when every word of it actually appears in the block — an argv that
+   * differs (a `shell -c` wrapper, a rewritten argument) is a DIFFERENT
+   * command and stays, because that difference is the thing to see.
+   *
+   * `stdinSha256` is dropped only for the digest of empty input; a hash of
+   * real bytes is the one handle a person has on what the command will read.
+   */
+  const redundantArgument = (key: string, value: unknown): boolean => {
+    if (key === 'stdinSha256') return value === EMPTY_STDIN_SHA256
+    if (key !== 'argv' || !Array.isArray(value)) return false
+    const command = proposedCommand()
+    if (command === null) return false
+    return value.every((word) => typeof word === 'string' && command.includes(word))
+  }
+
   const partitionedArguments = (): { rows: Fact[]; blocks: ArgumentBlock[] } => {
     const rows: Fact[] = []
     const blocks: ArgumentBlock[] = []
@@ -627,6 +685,7 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
     const stated = statedInTheWindow()
     for (const [key, value] of Object.entries(args)) {
       if (stated.has(key)) continue
+      if (redundantArgument(key, value)) continue
       const rendered = argumentValue(key, value)
       if (isMachineText(rendered)) blocks.push({ name: key, value: rendered })
       else rows.push({ name: key, value: rendered })
@@ -657,11 +716,14 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
         // for where the call lands (`user@host`, or the product's "this
         // machine" for a local shell), `tab` the pane's display title, and
         // `effect` the wire's own field name.
-        name: 'machine',
+        // The fixed rows are named in the person's language; an ARGUMENT row
+        // keeps the model's own key (ALX-3501 round 4: a Russian prompt read
+        // `machine`/`tab`/`cwd`/`effect` in Latin beside translated prose).
+        name: t('approval.fact.machine', 'Host'),
         value: machineWords(pane.machine),
       })
       rows.push({
-        name: 'tab',
+        name: t('approval.fact.tab', 'Source'),
         value: pane.tab,
       })
       if (pane.cwd !== '') {
@@ -674,7 +736,7 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
           // also the word nocx already uses for this fact everywhere else:
           // the block header's chip, the ledger's own column, SubmitEntry.
           // (nocx-n7xha follow-up.)
-          name: 'cwd',
+          name: t('approval.fact.cwd', 'Directory'),
           value: pane.cwd,
           // Two wordings, because nocx knows the difference and this window
           // is where pretending otherwise costs most (AD-5). Both say "as of
@@ -737,7 +799,7 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
         // The effect is a row only for a policy question: an egress ask is
         // about what a result may do, not about the call that already
         // happened. The value is EFFECT_LABEL's — the ONE owner of the words.
-        name: 'effect',
+        name: t('approval.fact.effect', 'Effect'),
         value: effectLabel(),
       })
     }
@@ -836,9 +898,17 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
       // decision 4): typing a message into the composer declines this call
       // with their text as the reason and reaches the agent as a steer. A
       // modal scrim would make that impossible — it eats the click on the
-      // composer and the focus guard takes the keyboard back — so this
-      // question owns its panel and nothing else.
-      modal={false}
+      // composer and the focus guard takes the keyboard back — so the
+      // ASSISTANT's question owns its panel and nothing else.
+      //
+      // A SERVER PANEL QUESTION OWNS THE WINDOW (ALX-3501 round 4). The one
+      // reason for the non-modal shape is the composer, and a sentence typed
+      // there goes to the assistant — it cannot answer a panel operation. Left
+      // non-modal, the panel's question let a rail click switch the tab
+      // underneath it, so the question hung over Docker and Logs while its own
+      // tab was gone. Nothing is lost by being modal here: the panel operation
+      // has two buttons, and Escape is the narrow refusal.
+      modal={Boolean(props.ask.operationId)}
       title={title()}
       density="compact"
       actionsLayout={ask().reason === 'egress' ? 'row' : 'stacked'}
@@ -1090,12 +1160,38 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
             </For>
           </Stack>
         </Show>
+        {/*
+          WHAT THE ANSWER COVERS, in the requester's own terms (ALX-3501 round
+          4). The assistant's wording — "this response", "earlier in this
+          batch" — describes a model's turn; copied onto a Server Panel
+          question it describes something that has no batches and no response,
+          and the person is left reading about a mechanism that is not asking.
+        */}
         <p>
-          {t(
-            'approval.covers.body',
-            'Approving covers this call: it has not run, and no call after it in this response will. It does not promise the terminal is untouched — a permitted call earlier in this batch may already have run.',
-          )}
+          {ask().operationId
+            ? t(
+                'approval.covers.serverPanel',
+                'Approving covers this one operation of Server Panel: it has not run yet, and nothing that follows in this tab is covered by it.',
+              )
+            : t(
+                'approval.covers.body',
+                'Approving covers this call: it has not run, and no call after it in this response will. It does not promise the terminal is untouched — a permitted call earlier in this batch may already have run.',
+              )}
         </p>
+        {/*
+          THE PRINCIPALS ARE SEPARATE, and the question says so (design
+          interface-rules, server-panel-ux §4.1): a person who has just
+          granted a panel operation must not walk away believing the
+          assistant now has the same permission — or the reverse.
+        */}
+        <Show when={ask().operationId}>
+          <p>
+            {t(
+              'approval.isolation.serverPanel',
+              'Rules saved here never give the assistant (pi) anything, and the assistant’s own rules never authorise Server Panel.',
+            )}
+          </p>
+        </Show>
         <Show when={wideningRefused() !== ''}>
           {/*
             A bound was hit and no answer here can move it. The sentence sits

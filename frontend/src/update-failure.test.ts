@@ -116,6 +116,21 @@ describe('updateFailureMessage on a tool this machine would not run', () => {
     expect(message).toContain('sudo xcodebuild -license accept')
   })
 
+  // The reviewer's case (ALX-3818, round 2): a bundle unpacked beside a folder
+  // called "Xcode License" puts those two words in every path codesign prints.
+  // Matching on the words alone told that person to accept a licence for a
+  // toolchain they may not even have, and hid the seal failure they do have.
+  it('is not fooled by a path that happens to contain the words', () => {
+    const message = updateFailureMessage(
+      new Error(
+        "update apply: verify extracted: codesign verification of /Users/ana/Applications/Xcode License/nocx.app failed (the bundle's signature may have been damaged in transit or extraction): exit status 1",
+      ),
+    )
+
+    expect(message).not.toContain('xcodebuild -license accept')
+    expect(message).toBe(VERIFY)
+  })
+
   it('leaves a real verification refusal on the verification remedy', () => {
     expect(updateFailureMessage(new Error('apply: verification failed: sha256 mismatch'))).toBe(
       VERIFY,
@@ -149,6 +164,30 @@ describe('the remedies in Russian', () => {
     )
     expect(updateFailureMessage(new Error('update apply: extract: ditto failed'))).toContain(
       'страницы релизов',
+    )
+  })
+})
+
+/**
+ * The backend's own sentence for bytes that arrived intact and wrong:
+ * `update apply: download artefact: download sha256 mismatch` (internal/update/
+ * download.go). The download row claimed it on the word "download" — advising a
+ * connection check about a hash mismatch, and hiding the manual install that is
+ * the only way out of it.
+ */
+describe('updateFailureMessage on a hash mismatch', () => {
+  it('is a verification failure, not a download one', () => {
+    const message = updateFailureMessage(
+      new Error('update apply: download artefact: download sha256 mismatch: got a1b2 want c3d4'),
+    )
+
+    expect(message).toBe(VERIFY)
+    expect(message).not.toMatch(/connection/i)
+  })
+
+  it('leaves a genuine download fault on the download remedy', () => {
+    expect(updateFailureMessage(new Error('download /tmp/update Errno 5'))).toBe(
+      'The update could not be downloaded. Check your connection and try again.',
     )
   })
 })

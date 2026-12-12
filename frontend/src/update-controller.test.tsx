@@ -747,7 +747,11 @@ describe('the notice shows the download (nocx-vh2hr.1.15)', () => {
 
     await controller.apply()
     await vi.waitFor(() => {
-      expect(screen.getByRole('status').textContent).toContain('could not be downloaded')
+      // The refusal is the hash check's own sentence, so the toast says the
+      // package could not be verified rather than blaming the connection —
+      // review of ALX-3818 round 2 found the word "download" in this backend
+      // message was claiming it for the download remedy.
+      expect(screen.getByRole('status').textContent).toContain('could not be verified')
     })
     expect(screen.getByRole('status').textContent).not.toContain('Downloading')
   })

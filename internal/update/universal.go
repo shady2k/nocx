@@ -63,7 +63,7 @@ func verifyUniversalBinary(path string) error {
 		case macho.CpuAmd64:
 			hasAmd64 = true
 		}
-		found = append(found, arch.Cpu.String())
+		found = append(found, sliceName(arch.Cpu))
 	}
 	if !hasArm64 || !hasAmd64 {
 		return fmt.Errorf("universal binary at %s is missing slices: got %v, want both arm64 and x86_64", path, found)
@@ -79,5 +79,35 @@ func nonUniversalReason(path string) string {
 		return "it is not a Mach-O executable"
 	}
 	defer func() { _ = thin.Close() }()
-	return fmt.Sprintf("it carries only the %s slice", thin.Cpu)
+	return fmt.Sprintf("it carries only the %s slice", sliceName(thin.Cpu))
+}
+
+// sliceName spells a CPU type the way hours of searching for it would: "arm64",
+// "x86_64", "ppc" — the words `lipo -archs` prints and Apple's documentation
+// uses.
+//
+// It exists because debug/macho's own Cpu.String() does NOT do that. Go 1.27.4
+// prints the constant's name: `CpuArm64`, `CpuPpc` (measured — a review round
+// caught the previous version of these messages relying on it). A message whose
+// whole job is to tell somebody which slice their bundle is missing must use the
+// word they will find in `uname -m`, not the word Go's source uses.
+//
+// ONE OWNER for the spelling: both diagnostics above read it, so they cannot
+// disagree about what to call the same architecture.
+func sliceName(cpu macho.Cpu) string {
+	switch cpu {
+	case macho.CpuArm64:
+		return "arm64"
+	case macho.CpuAmd64:
+		return "x86_64"
+	case macho.Cpu386:
+		return "i386"
+	case macho.CpuArm:
+		return "arm"
+	case macho.CpuPpc:
+		return "ppc"
+	case macho.CpuPpc64:
+		return "ppc64"
+	}
+	return fmt.Sprintf("cpu 0x%x", uint32(cpu))
 }

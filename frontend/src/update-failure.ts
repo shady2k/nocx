@@ -30,7 +30,7 @@ const REFUSALS = [
  */
 const TOOLCHAIN_REFUSALS: readonly { pattern: RegExp; key: string; fallback: string }[] = [
   {
-    pattern: /xcodebuild -license|xcode[^.\n]*licen[cs]e/i,
+    pattern: /xcodebuild -license|have not agreed to the xcode|xcode and apple sdks licen[cs]e/i,
     key: 'update.failure.xcodeLicense',
     fallback:
       'macOS would not run the Xcode tool that checks the downloaded app, because its licence has not been accepted. Run `sudo xcodebuild -license accept` in Terminal, then check for updates again.',
@@ -39,12 +39,24 @@ const TOOLCHAIN_REFUSALS: readonly { pattern: RegExp; key: string; fallback: str
 
 const FAILURES: readonly { pattern: RegExp; key: string; fallback: string }[] = [
   {
+    // The hash check's own sentence, before the download row: the backend says
+    // `update apply: download artefact: download sha256 mismatch` (download.go),
+    // so the word "download" is in it and used to win — telling the person to
+    // check their connection about bytes that arrived intact and wrong, and
+    // hiding the manual install. Matched on the hash words rather than by
+    // reordering every row, because "download" is the only word here that lies.
+    pattern: /sha-?256|checksum|digest|hash mismatch/i,
+    key: 'update.failure.verify',
+    fallback:
+      'The update could not be verified, so it was not installed. Try the download again, and if it fails the same way, install the latest release from the releases page.',
+  },
+  {
     pattern: /download|fetch/i,
     key: 'update.failure.download',
     fallback: 'The update could not be downloaded. Check your connection and try again.',
   },
   {
-    pattern: /verif|checksum|signature|digest/i,
+    pattern: /verif|signature/i,
     key: 'update.failure.verify',
     fallback:
       'The update could not be verified, so it was not installed. Try the download again, and if it fails the same way, install the latest release from the releases page.',

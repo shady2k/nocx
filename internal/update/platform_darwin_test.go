@@ -22,8 +22,9 @@ import (
 // VerifyExtracted went back to shelling out to lipo tomorrow.
 //
 // The round-trip test cannot answer that either: CI never sets
-// NOCX_INTEGRATION, and when it is set the synthetic bundle has no signature, so
-// that test stops at codesign before it reaches the slices.
+// NOCX_INTEGRATION, so a test nobody runs reports nothing. (It no longer stops
+// at the seal either — since this round it stubs the same two tools itself — but
+// that only makes it a real test once somebody runs it.)
 //
 // So this file drives the real VerifyExtracted, with PATH pointing at a
 // directory of its own: a codesign that accepts the seal, and a lipo that

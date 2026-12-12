@@ -278,6 +278,7 @@ was left alone.
 | st1sy0yd | 2026-12-10 | [The component's floor is a version, not the protocol](st1sy0yd-the-components-floor-is-a-version-not-the-protocol.md) | Accepted (2026-12-10, `ALX-3470`; extends ADR-x3ky9s8b and ADR-5pfm5ste; supersedes nothing) |
 | 9k5c1863 | 2026-12-11 | [One authorized panel exec crosses the helper](9k5c1863-one-authorized-panel-exec-crosses-the-helper.md) | Accepted (Development Coordinator decision, `ALX-3500`, `nocx-e6kmg.8`; extends ADR-95c7kv0s; supersedes the remote-helper design D3 only for the named panel operation) |
 | zb1e12cx | 2026-12-11 | [A config-named key's passphrase is asked for one attempt](zb1e12cx-a-config-named-keys-passphrase-is-asked-for-one-attempt.md) | Accepted (coordinator decision, 2026-12-11, `ALX-3590`; implementation `ALX-3591`, `nocx-9la6l`; extends ADR-0015 and ADR-0017; supersedes nothing) |
+| m9yxpbh4 | 2026-12-12 | [A stacked rail is a bounded column that scrolls its own list](m9yxpbh4-a-stacked-rail-is-bounded-and-scrolls-its-own-list.md) | Accepted (Development Coordinator decision, 2026-12-12, `ALX-3738`, `nocx-vuhkm`; refines §6.2 of the UI shell kit design spec — the narrow clause only; supersedes nothing) |
 
 ## Adding one
 

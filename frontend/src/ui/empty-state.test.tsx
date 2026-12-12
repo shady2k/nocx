@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, afterEach } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { render, screen, cleanup } from '@solidjs/testing-library'
 import { EmptyState, type EmptyStateProps } from './empty-state'
 
@@ -69,5 +70,31 @@ describe('EmptyState', () => {
     const el = document.querySelector('.ui-empty-state')
     expect(el).not.toBeNull()
     expect(el!.getAttribute('class')).toBe('ui-empty-state')
+  })
+})
+
+// ── THE DESCRIPTION HAS ONE MEASURE (ALX-3501 round 3) ───────────────────
+//
+// Read off the stylesheet SOURCE, for the reason the toast host's offset is
+// read the same way: jsdom loads no CSS, so a `getComputedStyle` assertion
+// would pass against a stylesheet that says anything at all. What a person
+// sees is the design acceptance on the live candidate; this is the ratchet
+// against somebody deleting the measure.
+describe('the empty-state description keeps to one measure', () => {
+  const CSS = readFileSync('src/styles/components/empty-state.css', 'utf8')
+  const desc = (): string => {
+    const open = CSS.indexOf('.ui-empty-state__desc')
+    return CSS.slice(CSS.indexOf('{', open) + 1, CSS.indexOf('}', open))
+  }
+
+  it('is 60ch wide at most — the same measure StatusCard’s description uses', () => {
+    expect(desc()).toMatch(/max-width:\s*60ch/)
+    // The kit must not grow a second idea of "one line of prose".
+    const STATUS_CARD = readFileSync('src/styles/components/status-card.css', 'utf8')
+    const statusDesc = STATUS_CARD.slice(
+      STATUS_CARD.indexOf('.ui-status-card__desc'),
+      STATUS_CARD.indexOf('}', STATUS_CARD.indexOf('.ui-status-card__desc')),
+    )
+    expect(statusDesc).toMatch(/max-width:\s*60ch/)
   })
 })

@@ -61,6 +61,26 @@ for (const shell of ['bash', 'zsh']) {
       await expect(page.locator('.quick-connect__item', { hasText: name })).toBeVisible()
       await page.keyboard.press('Enter')
       await expect(page.locator('.nocx-tab')).toHaveCount(2, { timeout: 60_000 })
+      // WHICH SHELL THE ORDER CHOSE, before the first keystroke. The pane says
+      // it itself: `data-attempt` is the open order's own account of the shell
+      // it shows and what became of its candidate (design §5.2), and an editor
+      // that can take a keystroke is NOT that fact — both halves of the order
+      // own the same composer. When the plain half answers first the proved
+      // integrated shell is swapped in afterwards, and a line typed into the
+      // plain one is held for the bind it was typed for and never written once
+      // that bind is replaced (terminal-content.ts, BindState). Measured on
+      // PR #1099's WebKit shard: the Enter went in during the swap, the pane
+      // rebound to a session the line was not taken for, and 60 s were spent
+      // waiting on a block for a command no shell had received (nocx-o7knq).
+      // Typing after `integrated:none` is typing at the shell the block
+      // belongs to — the same fact e2e/ssh-submit-after-prompt.spec.ts waits
+      // on before its line, and e2e/shell-startup-visibility.spec.ts after a
+      // plain half.
+      await expect(page.locator('.pane.active [data-testid="connection-head"]')).toHaveAttribute(
+        'data-attempt',
+        'integrated:none',
+        { timeout: 120_000 },
+      )
       await promptReady(page)
 
       const editor = page.locator('.pane.active .nocx-editor-input')

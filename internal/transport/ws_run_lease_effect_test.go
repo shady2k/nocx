@@ -136,7 +136,7 @@ func TestRunLease_BoundBeforeForkLeavesNoProcessOrSignal(t *testing.T) {
 	)
 	h.ws.broker = broker
 
-	res := h.askRunsTool(sid, command)
+	res := h.askRunsToolWithApproval(sid, command)
 	tap := newSocketTap(h.conn)
 	<-deliverStarted
 

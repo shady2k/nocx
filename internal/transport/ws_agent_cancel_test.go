@@ -192,7 +192,7 @@ func TestAgentRun_StopReachesTheForegroundCommand(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	pidTmp := pidFile + ".tmp"
 	cmd := "sh -c 'printf %s $$ > " + pidTmp + "; mv " + pidTmp + " " + pidFile + "; exec sleep 100'"
-	h.askRunsTool(sid, cmd)
+	h.askRunsToolWithApproval(sid, cmd)
 	tap := newSocketTap(h.conn)
 	raw := tapNotify(t, tap, "agent.runRequest", 10*time.Second)
 	requestID, requestSession, requestCommand := decodeRunRequest(t, raw)
@@ -292,7 +292,7 @@ func TestAgentCancel_ReportsUnconfirmedStopWhileCommandRemainsLive(t *testing.T)
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	pidTmp := pidFile + ".tmp"
 	cmd := "sh -c 'printf %s $$ > " + pidTmp + "; mv " + pidTmp + " " + pidFile + "; exec sleep 100'"
-	res := h.askRunsTool(sid, cmd)
+	res := h.askRunsToolWithApproval(sid, cmd)
 	tap := newSocketTap(h.conn)
 	raw := tapNotify(t, tap, "agent.runRequest", 10*time.Second)
 	_, requestSession, requestCommand := decodeRunRequest(t, raw)

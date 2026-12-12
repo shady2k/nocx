@@ -195,14 +195,35 @@ func LiteralInvocationRule(inv Invocation, decision Decision) (InvocationRule, e
 	if inv.Disqualified {
 		return InvocationRule{}, fmt.Errorf("invocation is disqualified")
 	}
-	if inv.AskEveryTime {
-		return InvocationRule{}, fmt.Errorf("the command requires confirmation each time")
+	// THE ORDER OF THE REFUSALS IS THE ANSWER A PERSON READS, most specific
+	// first. A pattern token is the most specific fact there is: it is in the
+	// command the person is looking at, in their own words, and it is the one
+	// thing they cannot see for themselves — `rm *` looks like a command, and
+	// only the answer knows the `*` is why no rule can be saved. Asked after
+	// the effect-wide refusals it never spoke for `rm *` at all (`rm` is
+	// answered every time, and that broader sentence came first), so a person
+	// was told the command needs confirming without being told the token they
+	// could fix (nocx-e6kmg.36). Unresolved input follows for the same reason:
+	// it names the variable. Then the effect-wide refusals, then syntax, which
+	// is about the command's shape rather than any word in it.
+	for _, command := range inv.Commands {
+		for _, token := range command {
+			if strings.ContainsRune(token, '*') {
+				return InvocationRule{}, fmt.Errorf(
+					"the token %q is a pattern, not a literal command word; a standing answer is saved exactly as shown, and a pattern would make it cover more than the command you were shown",
+					token,
+				)
+			}
+		}
 	}
 	if unresolved, ok := inv.unstableResource(); ok {
 		return InvocationRule{}, fmt.Errorf(
 			"the command contains unresolved input %q: %s; its meaning can change between executions",
 			unresolved.Path, unresolved.Reason,
 		)
+	}
+	if inv.AskEveryTime {
+		return InvocationRule{}, fmt.Errorf("the command requires confirmation each time")
 	}
 	if inv.DynamicSyntax {
 		return InvocationRule{}, fmt.Errorf("the command contains a pattern or shell syntax")
@@ -233,16 +254,6 @@ func LiteralInvocationRule(inv Invocation, decision Decision) (InvocationRule, e
 	}
 	if err := validateInvocationRules([]InvocationRule{rule}); err != nil {
 		return InvocationRule{}, err
-	}
-	for _, command := range inv.Commands {
-		for _, token := range command {
-			if strings.ContainsRune(token, '*') {
-				return InvocationRule{}, fmt.Errorf(
-					"the token %q is a pattern, not a literal command word; a standing answer is saved exactly as shown, and a pattern would make it cover more than the command you were shown",
-					token,
-				)
-			}
-		}
 	}
 	return rule, nil
 }

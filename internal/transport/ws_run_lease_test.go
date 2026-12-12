@@ -645,8 +645,33 @@ func (h *runLeaseHarness) openSession(t *testing.T) string {
 }
 
 // askRunsTool drives one ask whose first model response calls the run tool
-// with the given session and command, and returns the ask result.
+// with the given session and command, and returns the ask result. It is for a
+// command the policy permits outright; askRunsToolWithApproval is the same
+// exchange for one the classifier must be answered about.
 func (h *runLeaseHarness) askRunsTool(sid, command string) askWireResult {
+	h.t.Helper()
+	return h.askRunsToolAfterPolicy(sid, command, false)
+}
+
+// askRunsToolWithApproval is askRunsTool for a command line the shared
+// classifier answers EVERY time — a compound shell line, a redirection, `rm`,
+// `sudo` (AskEveryTime, the owner's rule 3 in nocx-e6kmg.36). The autonomous
+// store is all `permit`, and the classifier still asks: the permit is lowered
+// to ask rather than overridden, which is the behaviour those rules bought.
+//
+// These tests are about what happens to the RUNNING command (Stop, Cancel, a
+// lease bound), never about the policy, so the question is answered here once,
+// over the wire, exactly as a person answers it, and the run request follows.
+// Answering weakens nothing: ONE ANSWER SETTLES ONE CALL, and that is part of
+// the assertion rather than an obstacle to it — an answer that did not settle
+// the call would suspend it a second time, and the `agent.runRequest` every
+// caller waits for next would never arrive.
+func (h *runLeaseHarness) askRunsToolWithApproval(sid, command string) askWireResult {
+	h.t.Helper()
+	return h.askRunsToolAfterPolicy(sid, command, true)
+}
+
+func (h *runLeaseHarness) askRunsToolAfterPolicy(sid, command string, asks bool) askWireResult {
 	h.t.Helper()
 	steps := []protocol.Step{{Kind: protocol.StepTool, Name: "session.run", Arguments: map[string]any{"command": command}, ResultFile: h.quietQuestion, FailOnError: h.failOnToolError}}
 	if h.quietDecision != "" {
@@ -669,7 +694,41 @@ func (h *runLeaseHarness) askRunsTool(sid, command string) askWireResult {
 	if res.State != "prepared" {
 		h.t.Fatalf("ask state = %q, want prepared", res.State)
 	}
+	if asks {
+		h.answerTheQuestion(res.RunID)
+	}
 	return res
+}
+
+// answerTheQuestion answers the ONE policy question this run's `session.run`
+// call raises, once, for this call only (the renderer's `Allow once`). The id
+// is 5 because 1 is `open`'s and 7 is the ask's: a response is matched by id
+// among the frames the connection retains, so a reused one can be answered
+// with somebody else's reply.
+func (h *runLeaseHarness) answerTheQuestion(runID int64) {
+	h.t.Helper()
+	raw := readNotification(h.t, h.conn, "agent.approvalRequested", 10*time.Second)
+	var asked agentApprovalRequested
+	if err := json.Unmarshal(raw, &asked); err != nil {
+		h.t.Fatalf("decode agent.approvalRequested: %v\nraw: %s", err, raw)
+	}
+	if asked.RunID != strconv.FormatInt(runID, 10) || asked.Tool != "session.run" {
+		h.t.Fatalf("approvalRequested = runId %q tool %q, want run %d's session.run", asked.RunID, asked.Tool, runID)
+	}
+	reply := jsonrpcCallWithID(h.t, h.conn, "agent.approve", map[string]any{
+		"runId": asked.RunID, "attempt": asked.Attempt, "tool": asked.Tool,
+		"callId": asked.CallID, "argHash": asked.ArgHash, "approved": true, "scope": "once",
+	}, 5)
+	var env struct {
+		Result approvalWireResult `json:"result"`
+		Error  *jsonrpcErrorObj   `json:"error"`
+	}
+	if err := json.Unmarshal(reply, &env); err != nil {
+		h.t.Fatalf("decode agent.approve: %v\nraw: %s", err, reply)
+	}
+	if env.Error != nil {
+		h.t.Fatalf("agent.approve: %+v", env.Error)
+	}
 }
 
 // runToolActionEntry finds the run tool's action entry (the audit row the
@@ -695,14 +754,30 @@ func runToolActionEntry(t *testing.T, led content.LedgerRepository) *content.Led
 }
 
 // terminationReasonOfRun reads the ledger row for the run tool's action
-// entry and returns its execution's termination reason.
+// entry and returns the reason the execution that RAN was ended.
+//
+// The row carries TWO executions when a person was asked first: attempt 1 is
+// the escalation, ended `interrupted` the moment the question was put, and
+// attempt 2 is the authorised call — which is the one a lease bound can end
+// (ws_run_thread_test.go proves the same two rows from the person's side).
+// A lease bound is about the COMMAND, so the answer is the greatest attempt:
+// with no question there is one execution and it is the call itself.
 func terminationReasonOfRun(t *testing.T, h *runLeaseHarness) *content.TerminationReason {
 	t.Helper()
 	e := runToolActionEntry(t, h.db.Ledger())
-	if len(e.Executions) != 1 {
-		t.Fatalf("run action executions = %d, want exactly one", len(e.Executions))
+	if len(e.Executions) == 0 || len(e.Executions) > 2 {
+		t.Fatalf("run action executions = %d, want one, or two when the policy asked first", len(e.Executions))
 	}
-	return e.Executions[0].TerminationReason
+	ran := e.Executions[0]
+	for _, execution := range e.Executions[1:] {
+		if execution.Attempt > ran.Attempt {
+			ran = execution
+		}
+	}
+	if ran.TerminationReason == nil {
+		t.Fatalf("execution attempt %d was never terminalized — no bound ended the call that ran", ran.Attempt)
+	}
+	return ran.TerminationReason
 }
 
 // waitChildDead observes execution exit, not parent reaping. On Linux an
@@ -908,7 +983,7 @@ func TestRunLease_WallClockReportsUnconfirmedStopAndTheLedgerNamesTheBound(t *te
 	})
 	sid := h.openSession(t)
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
-	res := h.askRunsTool(sid, "sh -c 'echo $$ > "+pidFile+"; exec sleep 100'")
+	res := h.askRunsToolWithApproval(sid, "sh -c 'echo $$ > "+pidFile+"; exec sleep 100'")
 	tap := newSocketTap(h.conn)
 
 	// The renderer half: the run request arrives, the command is submitted
@@ -954,7 +1029,7 @@ func TestRunLease_ConnectionLossLeavesCommandAndRecordsTransportGone(t *testing.
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "child.pid")
 	cmd := "sh -c 'echo $$ > " + pidFile + "; trap \"\" INT TERM; sleep 100 & wait'"
-	res := h.askRunsTool(sid, cmd)
+	res := h.askRunsToolWithApproval(sid, cmd)
 	tap := newSocketTap(h.conn)
 
 	raw := tapNotify(t, tap, "agent.runRequest", 10*time.Second)
@@ -1024,7 +1099,7 @@ func TestRunLease_AQuietCommandIsNotKilledAndTheModelIsAsked(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	cmd := "sh -c 'echo $$ > " + pidFile + "; exec sleep 100'"
 	h.quietQuestion = filepath.Join(t.TempDir(), "quiet-question")
-	res := h.askRunsTool(sid, cmd)
+	res := h.askRunsToolWithApproval(sid, cmd)
 	tap := newSocketTap(h.conn)
 
 	raw := tapNotify(t, tap, "agent.runRequest", 10*time.Second)
@@ -1143,7 +1218,7 @@ func TestRunLease_OutputBudgetReportsUnconfirmedStopAndTheLedgerNamesTheBound(t 
 	// arrive within the next fifth of a second. 512 bytes per 100ms is also
 	// slow enough that a run which somehow is NOT bounded floods nothing.
 	cmd := "sh -c 'echo $$ > " + pidFile + "; while :; do dd if=/dev/zero bs=256 count=2 2>/dev/null; sleep 0.1; done'"
-	res := h.askRunsTool(sid, cmd)
+	res := h.askRunsToolWithApproval(sid, cmd)
 	tap := newSocketTap(h.conn)
 
 	raw := tapNotify(t, tap, "agent.runRequest", 10*time.Second)

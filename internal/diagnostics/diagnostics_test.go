@@ -159,6 +159,58 @@ func TestFailedHelperProbeRecordsTheRefusal(t *testing.T) {
 	}
 }
 
+func TestFailedOpenNamesTheFailingStage(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		probeFailed bool
+		dialDone    bool
+		wantStage   string
+	}{
+		{name: "dial fails after a successful probe", dialDone: true, wantStage: StageDial},
+		{name: "the failed probe bubbles up through dial", probeFailed: true, dialDone: true, wantStage: StageProbe},
+		{name: "open fails while dial is still running", wantStage: StageDial},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, sl := testCtx(t)
+			rec := NewRecorder()
+			ctx, open := rec.Begin(ctx, OpenInfo{Kind: "ssh", Key: "saved"})
+			Stage(ctx, StageAuth)(nil)
+			endDial := Stage(ctx, StageDial)
+			endProbe := Stage(ctx, StageProbe)
+			refusal := &ssh.ErrHostKeyMismatch{}
+			if tc.probeFailed {
+				endProbe(refusal)
+			} else {
+				endProbe(nil)
+			}
+			if tc.dialDone {
+				endDial(refusal)
+			}
+			open.Finish(refusal)
+
+			const wantDetail = "the SSH host key changed"
+			for _, entry := range logtest.RecordsSlog(sl) {
+				if entry.Message != "open failed" {
+					continue
+				}
+				stage, _ := attrOf(entry, "last_stage")
+				detail, _ := attrOf(entry, "detail")
+				t.Logf("open failed last_stage=%s detail=%q", stage, detail)
+				if stage != tc.wantStage || detail != wantDetail {
+					t.Errorf("want last_stage=%s detail=%q", tc.wantStage, wantDetail)
+				}
+				stages := rec.Snapshot().Recent[0].Stages
+				if len(stages) != 3 || stages[1].Name != StageDial || !stages[1].Done || !stages[1].Err ||
+					stages[2].Name != StageProbe || !stages[2].Done || stages[2].Err != tc.probeFailed {
+					t.Errorf("unexpected stage outcomes: %+v", stages)
+				}
+				return
+			}
+			t.Fatal("no open failed entry")
+		})
+	}
+}
+
 func TestTheTextNeverCarriesAHostUserAddressOrPath(t *testing.T) {
 	ctx, sl := testCtx(t)
 	_ = sl

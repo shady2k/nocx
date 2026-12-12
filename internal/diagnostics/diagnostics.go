@@ -586,12 +586,14 @@ func (t *Trace) Finish(err error) {
 	t.finished = true
 	t.finishedAt = t.rec.now()
 	t.stopOnce.Do(func() { close(t.stop) })
+	last := t.lastStageLocked(err != nil)
 	// A stage still open at the end is part of the record: it is the stage the
 	// open died in, and its duration is the time spent there.
 	if t.current != "" {
 		if rec := t.findOpenLocked(t.current); rec != nil {
 			rec.Took = t.finishedAt.Sub(rec.Start)
 			rec.Done = true
+			rec.Err = err != nil
 		}
 		t.current = ""
 	}
@@ -603,7 +605,6 @@ func (t *Trace) Finish(err error) {
 	}
 	elapsed := t.finishedAt.Sub(t.started)
 	stages := len(t.stages)
-	last := t.lastStageLocked()
 	lg := log.From(t.ctx)
 	conn, kind := t.label, t.kind
 	traceID, requestID := t.traceID, t.requestID
@@ -683,9 +684,18 @@ func (t *Trace) stageValuesLocked() []StageRecord {
 	return out
 }
 
-func (t *Trace) lastStageLocked() string {
-	if t.current != "" {
-		return t.current
+func (t *Trace) lastStageLocked(failed bool) string {
+	if failed {
+		if t.current != "" {
+			return t.current
+		}
+		// Records are in entry order. A failing child precedes its
+		// enclosing stage in this scan, and successful probes are skipped.
+		for i := len(t.stages) - 1; i >= 0; i-- {
+			if t.stages[i].Err {
+				return t.stages[i].Name
+			}
+		}
 	}
 	if len(t.stages) > 0 {
 		return t.stages[len(t.stages)-1].Name

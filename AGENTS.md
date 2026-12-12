@@ -28,8 +28,8 @@ shady2k/skills`); `setup-shady2k-skills` when one says the install is stale.
 
 ## Language
 
-**Every document here is English** — code, comments, `docs/`, specs, commit messages, bead
-titles and bodies. **Speak to the developer in their language.**
+**Every document here is English** — code, comments, `docs/`, specs, commit messages, bead titles and
+bodies. **Speak to the developer in their language.**
 
 ## Repository layout
 
@@ -111,7 +111,7 @@ Subordinate to whatever the user asked for; `br` will not run any git step.
    they match, `…_DTOConformsToContract` the marshalled Go struct, `…_OverTheWireConformsToContract` **the
    real result, off the real socket**.
 
-**A soft degrade must be visible in the product, not only a log.** **After an asynchronous action assert
+**A soft degrade must be visible in the product, not only in a log.** **After an asynchronous action assert
 through a waiting matcher on what it produces**, never a single read. **A test may not depend on timing.**
 
 ## There is no "not ours"

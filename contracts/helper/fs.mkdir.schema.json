@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/helper/fs.mkdir.schema.json",
+  "title": "HelperFSMkdirResult",
+  "description": "The host created one directory at the requested path.",
+  "const": true
+}

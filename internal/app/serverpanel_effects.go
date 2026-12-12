@@ -206,3 +206,18 @@ func (p panelEffects) WriteFile(ctx context.Context, _ serverpanel.Request, requ
 	err = json.Unmarshal(result, &saved)
 	return saved, err
 }
+
+func (p panelEffects) MutateFile(ctx context.Context, id uint32, op string, params any, apply func(context.Context) error) error {
+	args, err := json.Marshal(params)
+	if err != nil {
+		return err
+	}
+	_, err = p.executor.Execute(ctx, p.request(id, "files.edit", args), func(runCtx context.Context) (json.RawMessage, error) {
+		return nil, apply(runCtx)
+	})
+	if errors.Is(err, assistant.ErrEffectDenied) || errors.Is(err, assistant.ErrEffectConflict) {
+		p.reportDenial(ctx, op, id, err)
+		return serverpanel.FailureDenied
+	}
+	return err
+}

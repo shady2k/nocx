@@ -183,18 +183,12 @@ func (e *EffectExecutor) execute(ctx context.Context, req EffectRequest, q Effec
 func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q *EffectQuestion) (EffectDenial, content.Grant) {
 	switch q.Tool {
 	case "files.edit":
-		var args struct{ Path string }
-		if json.Unmarshal(q.Arguments, &args) != nil || !path.IsAbs(args.Path) || path.Clean(args.Path) != args.Path {
-			return invalidEffect()
-		}
-		effect := content.EffectMutateDestructive
-		scopes := []content.GrantScope{{Kind: content.ResourcePath, ID: args.Path}}
-		grant := policy.AsGrant(scopes)
-		if reason, denied := grant.Policy.FloorRefusal(content.Invocation{}, scopes); denied {
-			return EffectDenial{Effect: effect, Decision: content.DecisionRefuse, Reason: reason}, grant
-		}
-		verdict := grant.Policy.EvaluateResources(effect, grant.Policy.DecisionFor(effect), scopes, grant.Policy.RunFence())
-		return describeEffectDecision(effect, verdict), grant
+		// This function reads the question through a POINTER because it is the one
+		// that fills in what a standing answer is matched against; the file half
+		// of the decision only reads the arguments. So the merged seam dereferences
+		// where the two branches' signatures meet — main's decideFileEffect takes
+		// the question by value (#1122), and this one hands it that.
+		return decideFileEffect(policy, *q)
 	case "session.run":
 		var args struct {
 			Command, StdinSHA256 string
@@ -235,6 +229,31 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q *EffectQu
 		return describeEffectDecision(effect, grant.Policy.ExplainInvocation(effect, inv)), grant
 	}
 	return invalidEffect()
+}
+
+func decideFileEffect(policy content.EffectPolicy, q EffectQuestion) (EffectDenial, content.Grant) {
+	var args struct{ Path, From, To string }
+	if json.Unmarshal(q.Arguments, &args) != nil {
+		return invalidEffect()
+	}
+	paths := []string{args.Path}
+	if args.From != "" || args.To != "" {
+		paths = []string{args.From, args.To}
+	}
+	scopes := make([]content.GrantScope, 0, len(paths))
+	for _, name := range paths {
+		if !path.IsAbs(name) || path.Clean(name) != name {
+			return invalidEffect()
+		}
+		scopes = append(scopes, content.GrantScope{Kind: content.ResourcePath, ID: name})
+	}
+	effect := content.EffectMutateDestructive
+	grant := policy.AsGrant(scopes)
+	if reason, denied := grant.Policy.FloorRefusal(content.Invocation{}, scopes); denied {
+		return EffectDenial{Effect: effect, Decision: content.DecisionRefuse, Reason: reason}, grant
+	}
+	verdict := grant.Policy.EvaluateResources(effect, grant.Policy.DecisionFor(effect), scopes, grant.Policy.RunFence())
+	return describeEffectDecision(effect, verdict), grant
 }
 
 func invalidEffect() (EffectDenial, content.Grant) {

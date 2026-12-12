@@ -112,3 +112,38 @@ func BridgeSchemaForTest(t *testing.T) *jsonschema.Schema {
 	}
 	return schema
 }
+
+func TestFileMutations_DTOConformsToContract(t *testing.T) {
+	schema := BridgeSchemaForTest(t)
+	for _, tc := range []struct {
+		op   string
+		args any
+	}{
+		{"file.mkdir", mkdirArgs{Path: "/parent/folder"}},
+		{"file.rename", renameArgs{From: "/parent/source", To: "/parent/destination"}},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			args, err := json.Marshal(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, dto := range []any{
+				fileCall{Op: tc.op, ID: 1, Args: args},
+				fileReply{Op: tc.op, ID: 1, Value: true},
+				fileReply{Op: tc.op, ID: 1, Error: FailureDenied},
+			} {
+				wire, err := json.Marshal(dto)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var instance any
+				if err := json.Unmarshal(wire, &instance); err != nil {
+					t.Fatal(err)
+				}
+				if err := schema.Validate(instance); err != nil {
+					t.Fatalf("%s: %v", wire, err)
+				}
+			}
+		})
+	}
+}

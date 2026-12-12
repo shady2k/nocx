@@ -386,9 +386,17 @@ import "context"
 // over helper ABI 53 (ADR-0104).
 // Version 102 (nocx-e6kmg.29) reserves Server Panel Files downloads on the
 // authenticated window connection before native save.
-// Version 103 (nocx-e6kmg.36) accepts an exact standing answer to a bound
-// Server Panel approval.
-const ProtocolVersion = 103
+// Version 103 (nocx-e6kmg.35) fences coordinators that use helper ABI 54
+// to create directories through the filesystem service (ADR-0104).
+// Version 104 (nocx-e6kmg.36, over main's 103) carries BOTH surfaces that took
+// 103 at the same time: main's — the helper ABI 54 directory creation and
+// rename above (#1122, b424a093d) — and this branch's, an exact standing answer
+// to a bound Server Panel approval. Two branches numbering one wire is the case
+// the fingerprint cannot arbitrate by itself: both digests are real and they
+// differ, so neither is the other's successor, and the number moves once more
+// instead of either side being reverted. The golden was written over the MERGED
+// tree and covers both sets of methods (ADR-0104).
+const ProtocolVersion = 104
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

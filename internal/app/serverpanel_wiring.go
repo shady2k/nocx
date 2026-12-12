@@ -47,6 +47,7 @@ type panelExecEffects interface {
 	// WriteFile calls the install callback only after authorizing this exact request.
 	WriteFile(context.Context, serverpanel.Request, serverpanel.FileWriteRequest,
 		func(context.Context) (serverpanel.FileWriteResult, error)) (serverpanel.FileWriteResult, error)
+	MutateFile(context.Context, uint32, string, any, func(context.Context) error) error
 }
 
 func (f panelBridgeFactory) For(ctx context.Context, target serverpanel.Request) serverpanel.Bridge {
@@ -224,6 +225,39 @@ func (b panelBridge) WriteFile(ctx context.Context, request serverpanel.FileWrit
 			return serverpanel.FileWriteResult{}, serverpanel.FailureFailed
 		}
 		return serverpanel.FileWriteResult{Metadata: meta, Version: version}, nil
+	})
+}
+
+func (b panelBridge) Mkdir(ctx context.Context, id uint32, name string) error {
+	return b.mutateFile(ctx, id, "file.mkdir", proto.FSPathParams{Path: name}, func(ioCtx context.Context, files *helperfs.BoundFiles) error {
+		return files.Mkdir(ioCtx, name)
+	})
+}
+
+func (b panelBridge) Rename(ctx context.Context, id uint32, from, to string) error {
+	return b.mutateFile(ctx, id, "file.rename", proto.FSRenameParams{From: from, To: to}, func(ioCtx context.Context, files *helperfs.BoundFiles) error {
+		return files.Rename(ioCtx, from, to)
+	})
+}
+
+func (b panelBridge) mutateFile(ctx context.Context, id uint32, op string, args any,
+	apply func(context.Context, *helperfs.BoundFiles) error,
+) error {
+	if b.writeBindingEnded() {
+		return serverpanel.FailureDisconnected
+	}
+	if b.effects == nil {
+		return serverpanel.FailureDenied
+	}
+	callCtx, cancel := leaseContext(ctx, b.lifetime)
+	defer cancel()
+	return b.effects.MutateFile(callCtx, id, op, args, func(effectCtx context.Context) error {
+		if b.writeBindingEnded() {
+			return serverpanel.FailureDisconnected
+		}
+		ioCtx, endIO := context.WithTimeout(effectCtx, 10*time.Second)
+		defer endIO()
+		return apply(ioCtx, helperfs.NewBoundFiles(b.client))
 	})
 }
 

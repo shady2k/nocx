@@ -35,6 +35,7 @@ import {
   appReadyForInput,
   expect,
   promptReady,
+  promptReadyForOpenedShell,
   recordToasts,
   resolveBackend,
   test,
@@ -113,7 +114,11 @@ async function openZshTab(page: Page): Promise<Opened> {
     timeout: 10_000,
   })
   await page.keyboard.press('Enter')
-  await promptReady(page)
+  // The order's own account of the shell before the first keystroke: with the
+  // plain half on screen a typed line is held for a bind that the quiet swap
+  // deletes, and the block this spec waits for is never produced (nocx-o7knq,
+  // PR #1105's WebKit shard).
+  await promptReadyForOpenedShell(page)
   return { fixture, profileId: created.id }
 }
 

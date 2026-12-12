@@ -71,6 +71,40 @@ export async function promptReady(page: Page): Promise<void> {
 }
 
 /**
+ * Wait until an ssh open has SETTLED on a shell, and then until its prompt
+ * owns the keyboard.
+ *
+ * `promptReady` alone is not that fact at an ssh open, because both halves of
+ * the open order own the same composer: the pane's editor takes a keystroke
+ * while the plain half is on screen, and keeps taking them after the proved
+ * integrated shell has replaced it. A line typed in between belongs to the
+ * bind it was typed into — when the plain half answers first and the candidate
+ * is swapped in a moment later, the held line is released to a bind that no
+ * longer exists and is never written anywhere (terminal-content.ts,
+ * BindState). The far shell then runs nothing, no block appears, and a spec
+ * waiting for that block burns its whole timeout on a command nobody received.
+ * That is what the WebKit shards of PR #1099 and PR #1105 hit (nocx-o7knq).
+ *
+ * The pane states which shell the order chose in its own head: `data-attempt`
+ * is the order's `shown:candidate` pair (design §5.2), `plain:*` while the
+ * plain half is what the person has, `integrated:none` once the integrated
+ * shell is the one on screen with no candidate beside it. Typing after
+ * `integrated:none` is typing at the shell whose block the command will
+ * produce; in a healthy open the attribute's history is just
+ * `["integrated:none"]`, so the wait costs nothing on the path that works.
+ *
+ * Specs that are ABOUT the race must not use this. They wait for `plain:*`
+ * first and for the swap afterwards, because the plain half is what they are
+ * testing (e2e/shell-startup-visibility.spec.ts,
+ * e2e/ssh-submit-after-prompt.spec.ts).
+ */
+export async function promptReadyForOpenedShell(page: Page): Promise<void> {
+  const head = page.locator('.pane.active [data-testid="connection-head"]')
+  await baseExpect(head).toHaveAttribute('data-attempt', 'integrated:none', { timeout: 120_000 })
+  await promptReady(page)
+}
+
+/**
  * Put the sidebar on `viewId` and leave it there.
  *
  * IDEMPOTENT ON PURPOSE, because the activity-bar button is a TOGGLE and the

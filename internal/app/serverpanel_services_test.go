@@ -22,6 +22,7 @@ import (
 
 func TestServicesPolicyOverPanelSocket(t *testing.T) {
 	list := []string{"systemctl", "list-units", "--type=service", "--all", "--no-pager", "--output=json"}
+	plain := []string{"systemctl", "list-units", "--type=service", "--all", "--no-pager", "--plain", "--no-legend"}
 	for _, tc := range []struct {
 		name, connection, module      string
 		argv                          []string
@@ -35,6 +36,12 @@ func TestServicesPolicyOverPanelSocket(t *testing.T) {
 	}{
 		{name: "local list", connection: discovery.LocalTargetID, argv: list, allow: true},
 		{name: "ssh list", connection: "remote", argv: list, allow: true},
+		{name: "plain list", argv: plain, allow: true},
+		{name: "plain list in logs", module: "logs", argv: plain, approval: content.EffectObserve, reason: "requires confirmation"},
+		{name: "plain list with stdin", argv: plain, stdin: []byte("input"), approval: content.EffectObserve, reason: "requires confirmation"},
+		{name: "plain list shell line", line: strings.Join(plain, " "), approval: content.EffectObserve, reason: "requires confirmation"},
+		{name: "plain list explicit refusal", argv: plain, refuseRead: true, reason: "policy prohibits"},
+		{name: "plain list outside project scope", argv: plain, readScope: "/srv/project", reason: "requested resource"},
 		{name: "journal", argv: []string{"journalctl", "-u", "cron.service", "-n", "200", "--no-pager", "-o", "short-iso"}, permitRead: true, allow: true},
 		{name: "restart approved", argv: []string{"systemctl", "restart", "cron.service"}, approval: content.EffectMutateReversible, approve: true, allow: true},
 		{name: "restart declined", argv: []string{"systemctl", "restart", "cron.service"}, approval: content.EffectMutateReversible, reason: "requires confirmation"},
@@ -80,7 +87,7 @@ func TestServicesPolicyOverPanelSocket(t *testing.T) {
 			}
 			if tc.refuseRead {
 				policy = policy.WithRule(content.InvocationRule{
-					Selector: content.InvocationSelector{Exact: [][]string{list}}, Decision: content.DecisionRefuse,
+					Selector: content.InvocationSelector{Exact: [][]string{tc.argv}}, Decision: content.DecisionRefuse,
 				})
 			}
 			if tc.permitRead {

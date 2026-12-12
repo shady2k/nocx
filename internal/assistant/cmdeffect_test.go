@@ -23,7 +23,6 @@ func TestPanelSystemctlEffects(t *testing.T) {
 		"systemctl is-enabled ssh.service",
 		"systemctl is-failed ssh.service",
 		"systemctl cat ssh.service",
-		"systemctl help ssh.service",
 	} {
 		inv := parseInvocation(command, panelCommandResources)
 		if got := ClassifyInvocation(inv, runEffects); got != content.EffectObserve || len(inv.Resources.Unresolved) != 0 {

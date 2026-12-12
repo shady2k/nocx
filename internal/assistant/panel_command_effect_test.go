@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/content"
@@ -22,6 +23,7 @@ func TestStockPanelCommandDecisions(t *testing.T) {
 		hostResource bool
 	}{
 		{"systemctl list-units --type=service --all --no-pager --output=json", content.EffectObserve, content.DecisionPermit, true},
+		{"systemctl list-units --type=service --all --no-pager --plain --no-legend", content.EffectObserve, content.DecisionPermit, true},
 		{"systemctl status ssh", content.EffectObserve, content.DecisionPermit, true},
 		{"systemctl show cron.service --no-pager -p Id,ActiveState", content.EffectObserve, content.DecisionPermit, true},
 		{"systemctl cat cron.service", content.EffectObserve, content.DecisionPermit, true},
@@ -33,6 +35,8 @@ func TestStockPanelCommandDecisions(t *testing.T) {
 		{"journalctl -t CRON -t CROND -n 5000 --no-pager -o short-iso", content.EffectObserve, content.DecisionPermit, true},
 		{"docker ps -a --format '{{.Names}}'", content.EffectObserve, content.DecisionPermit, true},
 		{"docker ps -a --no-trunc --format '{{json .}}'", content.EffectObserve, content.DecisionPermit, true},
+		{"docker logs --tail 200 --timestamps web", content.EffectObserve, content.DecisionPermit, true},
+		{"podman logs --tail 200 --timestamps web", content.EffectObserve, content.DecisionPermit, true},
 		{"docker restart web", content.EffectMutateReversible, content.DecisionAsk, true},
 		{"docker rm web", content.EffectMutateDestructive, content.DecisionAsk, true},
 		{"crontab -l", content.EffectObserve, content.DecisionPermit, true},
@@ -57,6 +61,13 @@ func TestStockPanelCommandDecisions(t *testing.T) {
 		{"journalctl --rotate", content.EffectDelegate, content.DecisionRefuse, false},
 		{"journalctl -u cron.service -n 50 --no-pager --directory=/tmp/logs", content.EffectDelegate, content.DecisionRefuse, false},
 		{"systemctl restart cron.service --host=other", content.EffectDelegate, content.DecisionRefuse, false},
+		{"systemctl status cron.service --no-pager=unexpected", content.EffectDelegate, content.DecisionRefuse, false},
+		{"systemctl status /tmp/cron.service", content.EffectDelegate, content.DecisionRefuse, false},
+		{"systemctl list-units --type=service cron.service", content.EffectDelegate, content.DecisionRefuse, false},
+		{"systemctl show cron.service -p", content.EffectDelegate, content.DecisionRefuse, false},
+		{"systemctl help cron.service", content.EffectDelegate, content.DecisionRefuse, false},
+		{"docker logs --tail all --timestamps web", content.EffectDelegate, content.DecisionRefuse, false},
+		{"docker logs --tail 200 --timestamps web --follow", content.EffectDelegate, content.DecisionRefuse, false},
 		{"docker ps --filter name=web --unknown", content.EffectDelegate, content.DecisionRefuse, false},
 		{"git -C /work/nocx status --porcelain --unknown", content.EffectDelegate, content.DecisionRefuse, false},
 	} {
@@ -81,5 +92,23 @@ func TestStockPanelCommandDecisions(t *testing.T) {
 				t.Errorf("unrelated path fence: got %+v", scoped)
 			}
 		})
+	}
+}
+
+func TestPanelGitStatusChecksTheProtectedDirectory(t *testing.T) {
+	_, logger := logtest.New(t)
+	_, registry, err := NewClientAndRegistry(logger, content.Floor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := NewEffectExecutor(nil, nil, registry)
+	policy := content.EffectPolicy{Observe: content.EffectRow{Decision: content.DecisionPermit}}.
+		WithFloor(content.NewFloor("/var/nocx/config", "/var/nocx/data"))
+	verdict, _ := executor.effectDecision(policy, EffectQuestion{
+		Principal: ServerPanelPrincipal, Tool: "session.run",
+		Arguments: json.RawMessage(`{"command":"git -C /var/nocx/config status --porcelain"}`),
+	})
+	if verdict.Decision != content.DecisionRefuse || !strings.Contains(verdict.Reason, "protected by the floor") {
+		t.Fatalf("protected Git directory: got %+v", verdict)
 	}
 }

@@ -103,28 +103,48 @@ func systemctlResourceVerb(args []string) content.ResourceVerb {
 	return ""
 }
 
+var systemctlOptionList = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]*(,[a-zA-Z0-9][a-zA-Z0-9-]*)*$`)
+
 // systemctlReads recognises queries against the selected host's systemd.
+// Options and unit names must stay within the forms the resolver can account for.
 func systemctlReads(args []string) bool {
+	acceptsUnitNames := false
 	switch args[0] {
-	case "list-units", "list-unit-files", "list-timers", "show", "status",
-		"is-active", "is-enabled", "is-failed", "cat", "help":
+	case "list-units", "list-unit-files", "list-timers":
+	case "show", "status", "is-active", "is-enabled", "is-failed", "cat":
+		acceptsUnitNames = true
 	default:
 		return false
 	}
 	for i := 1; i < len(args); i++ {
 		arg := args[i]
 		if !strings.HasPrefix(arg, "-") {
-			continue
-		}
-		option, _, _ := strings.Cut(arg, "=")
-		switch option {
-		case "--all", "--no-pager", "--no-legend", "--full", "--quiet",
-			"--type", "--state", "--output", "--property":
-		case "-p":
-			if i+1 == len(args) || strings.HasPrefix(args[i+1], "-") {
+			if !acceptsUnitNames || !panelObjectName.MatchString(arg) {
 				return false
 			}
-			i++
+			continue
+		}
+		option, value, attached := strings.Cut(arg, "=")
+		switch option {
+		case "--all", "--no-pager", "--no-legend", "--full", "--quiet", "--plain":
+			if attached {
+				return false
+			}
+		case "--type", "--state", "--output", "--property", "-p":
+			if !attached {
+				if i+1 == len(args) {
+					return false
+				}
+				i++
+				value = args[i]
+			}
+			if option == "--output" {
+				if value != "json" {
+					return false
+				}
+			} else if !systemctlOptionList.MatchString(value) {
+				return false
+			}
 		default:
 			return false
 		}
@@ -181,6 +201,13 @@ func containerResourceVerb(args []string) content.ResourceVerb {
 			}
 		}
 		return content.ResourceRead
+	case "logs":
+		if len(args) == 5 && args[1] == "--tail" && args[3] == "--timestamps" &&
+			panelObjectName.MatchString(args[4]) {
+			if _, err := strconv.ParseUint(args[2], 10, 32); err == nil {
+				return content.ResourceRead
+			}
+		}
 	case "start", "stop", "restart", "rm":
 		if len(args) == 2 && panelObjectName.MatchString(args[1]) {
 			if args[0] == "rm" {

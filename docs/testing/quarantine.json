@@ -34,6 +34,10 @@
       "bead": "nocx-djbek"
     },
     {
+      "test": "e2e:e2e/nocxify-journey.spec.ts › a hand-typed ssh: frozen local block, remote blocks, integrated second connection, auth failure, rc files intact, one generation",
+      "bead": "nocx-oxa60"
+    },
+    {
       "test": "job:ci-mac#575",
       "bead": "nocx-1ebrs.66.1.29"
     },

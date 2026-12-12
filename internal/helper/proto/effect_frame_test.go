@@ -159,12 +159,13 @@ func TestCommandSnapshotEffectFrameRoundTripsItsTypedPayload(t *testing.T) {
 
 // The version is PINNED LITERALLY, and that is the whole of what this test is
 // for: the fence's job is to refuse a peer that does not agree about this
-// number. A version 49 helper does not serve panel exec and byte streams, and a
+// number. A version 49 helper does not serve panel exec and byte streams, a
 // 50 helper takes no generation hold — it cannot answer the retirement a
-// coordinator asks for before it deletes an install tree.
+// coordinator asks for before it deletes an install tree — and a 51 helper
+// answers fs.stat without the read/write decision a panel file.access needs.
 func TestHelperProtocolVersionBumpedForTheFrameSet(t *testing.T) {
-	if Version != "51" {
-		t.Fatalf("helper protocol version = %q, want 51", Version)
+	if Version != "52" {
+		t.Fatalf("helper protocol version = %q, want 52", Version)
 	}
 }
 

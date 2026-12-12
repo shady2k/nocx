@@ -1,6 +1,9 @@
 package proto
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // The envelope types are the JSON payloads carried inside frames. Their
 // field names are the wire contract: exact and lowerCamel, and the optional
@@ -159,8 +162,16 @@ type Refusal struct {
 	Details json.RawMessage
 }
 
-// Error makes a refusal an ordinary error. The message is the one that crosses.
-func (r *Refusal) Error() string { return r.Message }
+// Error supplies a message even when only the refusal code is available.
+func (r *Refusal) Error() string {
+	if strings.TrimSpace(r.Message) != "" {
+		return r.Message
+	}
+	if strings.TrimSpace(r.Code) != "" {
+		return "the helper refused the request (" + r.Code + ")"
+	}
+	return "the helper refused the request"
+}
 
 // Unwrap is nil: a refusal is a state, not a wrapper. It carries the code that
 // matters, and an errors.Is chain behind it would invite a caller to switch on

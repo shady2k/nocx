@@ -553,7 +553,9 @@ import "strconv"
 // code (`sessions_active`), so a caller cannot read the refusal as agreement.
 // Two peers that disagree refuse each other at hello in both directions, which
 // is what makes the number the whole of the compatibility story.
-const Version = "51"
+// Version 52 adds the host user's read/write mode decision to fs.stat.
+// Older peers cannot answer file.access without guessing the remote identity.
+const Version = "52"
 
 // FirstLegacyUpdateVersion is v0.8.1’s protocol, the oldest supported by upgrade cleanup.
 const FirstLegacyUpdateVersion = 25

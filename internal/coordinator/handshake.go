@@ -378,7 +378,11 @@ import "context"
 // the helper copies that can be retired and adds the operation that retires
 // them, so a coordinator learns the age of the helper it is talking to before
 // asking a far host to answer for it.
-const ProtocolVersion = 99
+// Version 100 (nocx-e6kmg.25) follows helper protocol 52: fs.stat now answers the
+// read/write decision the panel's file.access needs, and a coordinator still on
+// 99 would keep a 51 helper alive underneath it. ADR-0104 makes this the
+// number that replaces the coordinator when the helper ABI moves.
+const ProtocolVersion = 100
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

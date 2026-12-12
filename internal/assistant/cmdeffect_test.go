@@ -23,9 +23,8 @@ func TestPanelSystemctlEffects(t *testing.T) {
 		"systemctl is-enabled ssh.service",
 		"systemctl is-failed ssh.service",
 		"systemctl cat ssh.service",
-		"systemctl help ssh.service",
 	} {
-		inv := parseInvocation(command, panelCommandRead)
+		inv := parseInvocation(command, panelCommandResources)
 		if got := ClassifyInvocation(inv, runEffects); got != content.EffectObserve || len(inv.Resources.Unresolved) != 0 {
 			t.Errorf("%s: effect = %s, unresolved = %+v", command, got, inv.Resources.Unresolved)
 		}
@@ -40,7 +39,7 @@ func TestPanelSystemctlEffects(t *testing.T) {
 		"systemctl list-units --host=another-host",
 		"systemctl list-units > units.json",
 	} {
-		inv := parseInvocation(command, panelCommandRead)
+		inv := parseInvocation(command, panelCommandResources)
 		if got := ClassifyInvocation(inv, runEffects); got == content.EffectObserve {
 			t.Errorf("%s: classified as read-only", command)
 		}

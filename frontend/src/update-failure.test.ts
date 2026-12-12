@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
 import { en } from './i18n/catalogues/en'
+import { setActiveLocale } from './i18n/locale-model'
 import { isStaleOfferFailure, updateFailureMessage } from './update-failure'
 
 /** The English copy of the two remedies asserted below, read from the catalogue
@@ -118,6 +119,36 @@ describe('updateFailureMessage on a tool this machine would not run', () => {
   it('leaves a real verification refusal on the verification remedy', () => {
     expect(updateFailureMessage(new Error('apply: verification failed: sha256 mismatch'))).toBe(
       VERIFY,
+    )
+  })
+})
+
+/**
+ * The remedies are copy, so they are only delivered if the Russian catalogue
+ * carries them: a key absent from `ru` renders the English fallback silently,
+ * and "локали en/ru" would be a claim about a file rather than about what a
+ * Russian-speaking person reads. One case per new sentence, in the locale.
+ */
+describe('the remedies in Russian', () => {
+  afterEach(() => setActiveLocale('en'))
+
+  it('tells a Russian-speaking person the Xcode licence command', () => {
+    setActiveLocale('ru')
+    const message = updateFailureMessage(LIPO_LICENCE)
+
+    expect(message).toContain('sudo xcodebuild -license accept')
+    expect(message).not.toMatch(/Xcode tool/i)
+    expect(message).toContain('Терминал')
+  })
+
+  it('names the releases page when the package cannot be verified or unpacked', () => {
+    setActiveLocale('ru')
+
+    expect(updateFailureMessage(new Error('apply: signature verification failed'))).toContain(
+      'страницы релизов',
+    )
+    expect(updateFailureMessage(new Error('update apply: extract: ditto failed'))).toContain(
+      'страницы релизов',
     )
   })
 })

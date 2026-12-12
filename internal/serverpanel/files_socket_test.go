@@ -98,21 +98,23 @@ func TestFilesThroughTheAuthenticatedSocketAndHelper(t *testing.T) {
 	}
 	enc, dec := panelSocket(t, panelPeer(t, svc), "logs")
 	schema := serverpanel.BridgeSchemaForTest(t)
-	call := func(id int, op string, args map[string]any) map[string]any {
+	var id uint32
+	call := func(op string, args map[string]any) map[string]any {
 		t.Helper()
+		id++
 		if err := enc.Encode(map[string]any{"op": op, "id": id, "args": args}); err != nil {
 			t.Fatal(err)
 		}
 		var result map[string]any
 		if err := dec.Decode(&result); err != nil {
-			t.Fatal(err)
+			t.Fatalf("%s reply for request %d: %v", op, id, err)
 		}
 		if err := schema.Validate(result); err != nil {
 			t.Fatal(err)
 		}
 		return result
 	}
-	list := call(1, "file.list", map[string]any{"path": root})
+	list := call("file.list", map[string]any{"path": root})
 	entries, listOK := list["value"].([]any)
 	if !listOK || len(entries) != 4 {
 		t.Fatalf("file.list = %v", list)
@@ -136,13 +138,13 @@ func TestFilesThroughTheAuthenticatedSocketAndHelper(t *testing.T) {
 	if len(wantTargets) != 0 {
 		t.Fatalf("missing entries: %v", wantTargets)
 	}
-	lstat := call(10, "file.lstat", map[string]any{"path": filepath.Join(root, "dangling")})
+	lstat := call("file.lstat", map[string]any{"path": filepath.Join(root, "dangling")})
 	link, linkOK := lstat["value"].(map[string]any)
 	mode, modeOK := link["mode"].(float64)
 	if !linkOK || !modeOK || int(mode)&0o170000 != 0o120000 {
 		t.Fatalf("lstat of dangling link = %v", lstat)
 	}
-	readlink := call(11, "file.readlink", map[string]any{"path": filepath.Join(root, "dangling")})
+	readlink := call("file.readlink", map[string]any{"path": filepath.Join(root, "dangling")})
 	if readlink["value"] != "missing" {
 		t.Fatalf("readlink of dangling link = %v", readlink)
 	}
@@ -158,7 +160,7 @@ func TestFilesThroughTheAuthenticatedSocketAndHelper(t *testing.T) {
 		if err := os.Chmod(target, tc.mode); err != nil {
 			t.Fatal(err)
 		}
-		got := call(20, "file.access", map[string]any{"path": target})
+		got := call("file.access", map[string]any{"path": target})
 		if got["value"] != tc.want {
 			t.Fatalf("file.access mode %o: %v", tc.mode, got)
 		}
@@ -182,31 +184,31 @@ func TestFilesThroughTheAuthenticatedSocketAndHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(sealed, 0o700) }) //nolint:gosec // restores the directory so TempDir can be removed
-		sealedAccess := call(22, "file.access", map[string]any{"path": sealedFile})
+		sealedAccess := call("file.access", map[string]any{"path": sealedFile})
 		if sealedAccess["value"] != false {
 			t.Fatalf("file.access of a 0644 file in a 0555 directory: %v", sealedAccess)
 		}
 	}
-	invalidAccess := call(21, "file.access", map[string]any{"path": "relative"})
+	invalidAccess := call("file.access", map[string]any{"path": "relative"})
 	if invalidAccess["error"] != "unsupported_operation" {
 		t.Fatalf("invalid access: %v", invalidAccess)
 	}
-	read := call(2, "file.read", map[string]any{"path": target, "length": 1024, "offset": 0})
+	read := call("file.read", map[string]any{"path": target, "length": 1024, "offset": 0})
 	value, ok := read["value"].(map[string]any)
 	if !ok || value["data"] != "aGVsbG8=" || value["version"] == "" {
 		t.Fatalf("file.read = %v", read)
 	}
-	ranged := call(3, "file.read", map[string]any{"path": target, "length": 3, "offset": 1})
+	ranged := call("file.read", map[string]any{"path": target, "length": 3, "offset": 1})
 	rangeValue, ok := ranged["value"].(map[string]any)
 	if !ok || rangeValue["data"] != "ZWxs" || rangeValue["version"] == value["version"] {
 		t.Fatalf("file.read range = %v", ranged)
 	}
-	invalid := call(12, "file.write", map[string]any{"path": target, "data": "bmV3", "expect": rangeValue["version"], "backup": false})
+	invalid := call("file.write", map[string]any{"path": target, "data": "bmV3", "expect": rangeValue["version"], "backup": false})
 	if invalid["error"] != "unsupported_operation" {
 		t.Fatalf("a range token authorized a whole-file write: %v", invalid)
 	}
-	write := call(4, "file.write", map[string]any{"path": target, "data": "bmV3", "expect": value["version"], "backup": false})
-	rename := call(5, "file.rename", map[string]any{"from": target, "to": filepath.Join(root, "dangling")})
+	write := call("file.write", map[string]any{"path": target, "data": "bmV3", "expect": value["version"], "backup": false})
+	rename := call("file.rename", map[string]any{"from": target, "to": filepath.Join(root, "dangling")})
 	if write["error"] != "policy_denied" || rename["error"] != "policy_denied" {
 		t.Fatalf("unapproved mutation: %v, %v", write, rename)
 	}

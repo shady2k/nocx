@@ -148,6 +148,10 @@
     {
       "test": "e2e:e2e/ssh-foundation.spec.ts › six tabs on one host sign in once, and a tab on another account signs in apart (Q6, C4)",
       "bead": "nocx-2dy8t"
+    },
+    {
+      "test": "e2e:e2e/ssh-legacy-integration.spec.ts › remote zsh retires an installer-era loader and completes its first command",
+      "bead": "nocx-o7knq"
     }
   ]
 }

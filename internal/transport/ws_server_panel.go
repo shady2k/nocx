@@ -459,6 +459,9 @@ func validateServerPanelCloseParams(raw json.RawMessage) string {
 // serverPanelSpecs declares the two ends of a window's frame lifetime.
 func (s *WSServer) serverPanelSpecs() []methodSpec {
 	return []methodSpec{
+		reg(s.work, catalog.OpServerpanelDownload, params(validatePanelDownloadParams), func(w *wsConn, _ *connState, r Responder) handlerFunc {
+			return func(_ context.Context, req jsonrpcRequest) { s.handlePanelDownload(w, r, req) }
+		}),
 		// The window's connection is part of the request, like `ports.*`: the pane
 		// records that name the helper connection belong to the window that
 		// observed them.

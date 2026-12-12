@@ -384,7 +384,9 @@ import "context"
 // number that replaces the coordinator when the helper ABI moves.
 // Version 101 fences coordinators that send host-key algorithm preferences
 // over helper ABI 53 (ADR-0104).
-const ProtocolVersion = 101
+// Version 102 (nocx-e6kmg.29) reserves Server Panel Files downloads on the
+// authenticated window connection before native save.
+const ProtocolVersion = 102
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

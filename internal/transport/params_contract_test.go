@@ -153,6 +153,9 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 			[]byte(`{"sessionId":"s-1","module":"services","theme":"light"}`),
 			[]byte(`{"sessionId":"0123456789abcdef0123456789abcdef","module":"services"}`),
 		},
+		"serverpanel.download": {
+			[]byte(`{"action":"reserve","sessionId":"s-1","url":"http://127.0.0.1:52341/example","ticket":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}`),
+		},
 		"serverpanel.close": {
 			[]byte(`{"url":"http://127.0.0.1:52341/example"}`),
 		},

@@ -175,12 +175,16 @@ func (p panelEffects) request(id uint32, tool string, args json.RawMessage) assi
 func (p panelEffects) WriteFile(ctx context.Context, _ serverpanel.Request, request serverpanel.FileWriteRequest,
 	install func(context.Context) (serverpanel.FileWriteResult, error),
 ) (serverpanel.FileWriteResult, error) {
-	sum := sha256.Sum256(request.Data)
+	digest := request.ContentSHA256
+	if digest == "" {
+		sum := sha256.Sum256(request.Data)
+		digest = hex.EncodeToString(sum[:])
+	}
 	args, err := json.Marshal(struct {
 		Path   string            `json:"path"`
 		SHA256 string            `json:"sha256"`
 		Expect filesystem.Expect `json:"expect"`
-	}{request.Path, hex.EncodeToString(sum[:]), request.Expect})
+	}{request.Path, digest, request.Expect})
 	if err != nil {
 		return serverpanel.FileWriteResult{}, err
 	}

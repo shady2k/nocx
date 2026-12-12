@@ -198,6 +198,7 @@ var (
 	OpSecretsUsage                    = methodHandle("secrets.usage")
 	OpServerpanelBootstrap            = methodHandle("serverpanel.bootstrap")
 	OpServerpanelClose                = methodHandle("serverpanel.close")
+	OpServerpanelDownload             = methodHandle("serverpanel.download")
 	OpServerpanelInstall              = methodHandle("serverpanel.install")
 	OpSessionHistoryPage              = methodHandle("session.historyPage")
 	OpSessionIntent                   = methodHandle("session.intent")

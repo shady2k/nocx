@@ -24,7 +24,7 @@ import (
 const (
 	bridgeOpHello        = "hello"
 	bridgeOpExec         = "exec"
-	bridgeVersion        = "davish-panel-v4"
+	bridgeVersion        = "davish-panel-v5"
 	bridgeHandshakeBound = 10 * time.Second
 )
 
@@ -66,6 +66,8 @@ type execError struct {
 // command runs lets a departing child cancel the work immediately.
 func (l *Launcher) serveBridge(ctx context.Context, f *frame, ready chan<- error) {
 	defer close(ready)
+	defer f.uploads.stop(0)
+	defer l.dropPreparedDownload(f, 0)
 	stopAccept := context.AfterFunc(ctx, func() { _ = f.socket.Close() })
 	conn, err := f.socket.Accept()
 	stopAccept()
@@ -105,7 +107,7 @@ func (l *Launcher) serveBridge(ctx context.Context, f *frame, ready chan<- error
 		return true
 	}
 	for scan.Scan() {
-		op, id, run, ok := decodeBridgeRequest(scan.Bytes(), f, send)
+		op, id, run, ok := l.decodeBridgeRequest(scan.Bytes(), f, send)
 		if !ok || ctx.Err() != nil || bindingEnded(f.sessionDone, f.bridge.Done()) {
 			return
 		}
@@ -114,10 +116,18 @@ func (l *Launcher) serveBridge(ctx context.Context, f *frame, ready chan<- error
 			requests.cancel(id, bridgeOpExec)
 		case "stream.cancel":
 			requests.cancel(id, bridgeOpStream)
+			f.uploads.stop(id)
+			l.dropPreparedDownload(f, id)
 		default:
 			pending, requestCtx, atLimit := requests.start(ctx, id, op)
 			if atLimit {
-				if !send(refuseBridgeRequest(op, id, FailureLimitExceeded)) {
+				var request streamOpen
+				refusal := refuseBridgeRequest(op, id, FailureLimitExceeded)
+				if op == bridgeOpStream && json.Unmarshal(scan.Bytes(), &request) == nil &&
+					(request.Kind == "file.upload" || request.Kind == "file.download") {
+					refusal = fileReply{Op: op, ID: id, Error: FailureLimitExceeded}
+				}
+				if !send(refusal) {
 					return
 				}
 				continue
@@ -238,7 +248,7 @@ func authenticateBridge(conn net.Conn, scan *bufio.Scanner, writer *bufio.Writer
 	return conn.SetDeadline(time.Time{})
 }
 
-func decodeBridgeRequest(raw []byte, f *frame, send func(any) bool) (string, uint32, func(context.Context) any, bool) {
+func (l *Launcher) decodeBridgeRequest(raw []byte, f *frame, send func(any) bool) (string, uint32, func(context.Context) any, bool) {
 	var head struct {
 		Op string `json:"op"`
 		ID uint32 `json:"id"`
@@ -261,7 +271,21 @@ func decodeBridgeRequest(raw []byte, f *frame, send func(any) bool) (string, uin
 			return "", 0, nil, false
 		}
 		return head.Op, head.ID, func(ctx context.Context) any {
+			switch req.Kind {
+			case "file.upload":
+				return f.openUpload(ctx, req)
+			case "file.download":
+				return l.openDownload(ctx, f, req)
+			}
 			return runStream(ctx, f.bridge, req, send)
+		}, true
+	case "stream.write", "stream.finish":
+		var req fileCall
+		if !decodeFrame(raw, &req, "op", "id", "args") {
+			return "", 0, nil, false
+		}
+		return head.Op, head.ID, func(ctx context.Context) any {
+			return f.uploadRequest(ctx, req)
 		}, true
 	case "exec.cancel", "stream.cancel":
 		return head.Op, head.ID, nil, decodeFrame(raw, &head, "op", "id")

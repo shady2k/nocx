@@ -389,3 +389,53 @@ func TestServerpanelBootstrap_LeavesAnInfoLineForBothAnswers(t *testing.T) {
 		})
 	}
 }
+
+func TestServerpanelDownload_DTOConformsToContract(t *testing.T) {
+	schema := loadSchema(t, "serverpanel.download.schema.json")
+	for _, result := range []panelDownloadResult{
+		{},
+		{Name: "payload.bin"},
+		{Name: "payload.bin", Ticket: strings.Repeat("a", 64), TransferID: strings.Repeat("b", 32)},
+	} {
+		validateJSON(t, schema, mustMarshal(result), "serverpanel.download result")
+	}
+}
+
+type contractPanelDownloadSource struct {
+	recordingPanelSource
+}
+
+func (*contractPanelDownloadSource) ReserveDownload(_ uint64, _, _, _ string, done <-chan struct{}) (string, bool) {
+	return "payload.bin", done != nil
+}
+
+func (*contractPanelDownloadSource) FinishDownload(_ uint64, _, _, _ string, _ <-chan struct{}, _ bool) (*serverpanel.Download, bool) {
+	return nil, true
+}
+
+func TestServerpanelDownload_OverTheWireConformsToContract(t *testing.T) {
+	source := &contractPanelDownloadSource{}
+	_, logger := logtest.New(t)
+	ws := NewWSServer(logger, newRegWithStub(logger), WithServerPanelSource(source))
+	if err := ws.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.Stop(context.Background()) })
+	conn := connectWS(t, ws)
+	sessionID := openPortsPane(t, conn, "0190d3a0-1c2b-7def-8abc-0123456789ab")
+	reply := snippetCall(t, conn, "serverpanel.download", map[string]any{
+		"action": "reserve", "sessionId": sessionID,
+		"url": "http://127.0.0.1:52341/frame/", "ticket": strings.Repeat("a", 64),
+	}, 2)
+	if reply.Error != nil {
+		t.Fatalf("serverpanel.download: %+v", reply.Error)
+	}
+	validateJSON(t, loadSchema(t, "serverpanel.download.schema.json"), reply.Result, "serverpanel.download result")
+	var result panelDownloadResult
+	if err := json.Unmarshal(reply.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Name != "payload.bin" || result.Ticket != "" || result.TransferID != "" {
+		t.Fatalf("unexpected reservation result: %+v", result)
+	}
+}

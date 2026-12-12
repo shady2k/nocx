@@ -12,7 +12,7 @@ import (
 // The protocol ADR-95c7kv0s decided, spelled once here. A version bump is a
 // deliberate act: it moves bridgeVersion and this line together, and the
 // decision that authorized it.
-const decidedProtocol = "davish-panel-v4"
+const decidedProtocol = "davish-panel-v5"
 
 // ComponentProtocol is what a downloaded component must declare in its signed
 // manifest; bridgeVersion is what the bridge authenticates its child with. They

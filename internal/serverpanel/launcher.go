@@ -11,7 +11,7 @@ package serverpanel
 //
 // # The contract this file implements, and where it comes from
 //
-// The child authenticates with davish-panel-v4 on a private Unix socket, then
+// The child authenticates with davish-panel-v5 on a private Unix socket, then
 // prints its one-use bootstrap URL. The socket accepts typed operations
 // over the captured host binding (ADR-95c7kv0s).
 
@@ -259,10 +259,11 @@ type Launcher struct {
 	cfg   Config
 	spawn Spawner
 
-	mu     sync.Mutex
-	live   map[string]*frame
-	now    func() time.Time
-	closed bool
+	mu              sync.Mutex
+	live            map[string]*frame
+	downloadDialogs map[uint64]downloadReservation
+	now             func() time.Time
+	closed          bool
 }
 
 // frame is one panel: a child, its socket and the connection the child made.
@@ -280,6 +281,9 @@ type frame struct {
 	// owner is the window that asked for this frame, and session is the session
 	// it belongs to: both end it (CloseOwner, CloseSession).
 	owner       uint64
+	module      string
+	uploads     uploads
+	download    *preparedDownload
 	session     string
 	sessionDone <-chan struct{}
 }
@@ -442,7 +446,7 @@ func (l *Launcher) executable() (string, string) {
 // one line of stdout.
 //
 // THE BRIDGE IS SERVING BEFORE THE CHILD EXISTS. davish connects to
-// DAVISH_PANEL_SOCKET first, sends `hello` with davish-panel-v4 and waits for the answer before it
+// DAVISH_PANEL_SOCKET first, sends `hello` with davish-panel-v5 and waits for the answer before it
 // prints its URL, so a launcher that read stdout first would hold a child that
 // is waiting for a handshake nobody answers — it would time out, exit, and the
 // panel would say `davish not installed` on a machine that has it. The listener
@@ -500,6 +504,7 @@ func (l *Launcher) start(ctx context.Context, frameID string, req Request, execu
 		waited:      make(chan struct{}),
 		bridge:      bridge,
 		owner:       req.Owner,
+		module:      req.Module,
 		session:     req.SessionID,
 		sessionDone: req.SessionDone,
 	}

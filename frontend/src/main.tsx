@@ -165,6 +165,8 @@ import {
 } from './server/modules'
 import { subscribeInstallProgress } from './server/install-progress'
 import type { ServerpanelBootstrap } from './generated/serverpanel.bootstrap'
+import type { ServerpanelDownload } from './generated/serverpanel.download'
+import { savePreparedPanelDownload } from './server/panel-download'
 import type { ServerpanelClose } from './generated/serverpanel.close'
 import type { ServerpanelInstall } from './generated/serverpanel.install'
 import type { RailItem } from './generated/uistate'
@@ -2000,6 +2002,17 @@ function main(): void {
             .finally(unsubscribe)
         },
         closeServerPanelFrame,
+        (url, ticket, signal) =>
+          savePreparedPanelDownload(
+            (action) =>
+              dispatcher.call<ServerpanelDownload>('serverpanel.download', {
+                action,
+                url,
+                ticket,
+                sessionId: target.sessionId,
+              }),
+            signal,
+          ),
       ),
       {
         surfaceType: SURFACE_SERVER_PANEL,

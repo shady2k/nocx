@@ -1,4 +1,14 @@
-import { appReadyForInput, promptReady, test, expect, settingsReady, type Page } from './harness'
+import {
+  appReadyForInput,
+  openControlPlane,
+  promptReady,
+  test,
+  expect,
+  settingsReady,
+  switchLanguage,
+  type Page,
+} from './harness'
+import { readStand } from './stand'
 
 // nocx-82l9.2: SettingsContent.mount appended an unclassed <div> into .pane, so
 // flex:1 on .ui-page__scroll never received a bounded block size and the pane
@@ -136,14 +146,291 @@ test.describe('settings scroll — narrow', () => {
  * inclusive, so it is the narrow layout. Settings had 21 rail rows, the stacked
  * rail measured ~780px, and every section opened onto 0px of content.
  *
- * The bound is asserted from the DOM rather than from the stylesheet here: a
- * person reaches a section by clicking it in the rail, so each click has to
- * leave a content area with real height inside the window.
+ * ── Why both configurations, and why the theme goes through the product ──
+ * The acceptance names EN Dark and RU Light because the rail's labels are the
+ * one thing a language changes about this layout (Russian is the wider text),
+ * and the theme is the other half of the state the person was looking at. Both
+ * are set through Settings, not by poking `data-theme`: a spec that arranges
+ * its own attribute proves a stylesheet, not the path a person uses.
+ *
+ * ── Why the opened section is identified by its rendered text ──
+ * The review of the first version found the hole: asserting that a shared
+ * content container has *some* non-empty text passes on text left over from the
+ * previous section, and a keyboard check that focuses a row the previous click
+ * already selected passes when Enter does nothing at all. So every section's
+ * claim is the rendered text (innerText, which excludes hidden nodes) matching
+ * the row's own title, and the keyboard walk starts on a DIFFERENT section and
+ * reaches an unselected row with Tab.
  */
-test.describe('settings at the minimum window size', () => {
-  test.use({ viewport: { width: 640, height: 844 } })
+const THEME_SELECT = '.ui-settings-row[data-key="ui.theme"] select'
+const RAIL_ITEM = '.ui-grouped-nav__item'
 
-  test('the stacked rail is bounded so the content below it keeps the pane', async ({ page }) => {
+/** The rail's titles, in rail order, read from the rows themselves. */
+async function railTitles(page: Page): Promise<{ id: string; title: string }[]> {
+  return page.locator(RAIL_ITEM).evaluateAll((els) =>
+    els
+      .map((el) => {
+        const row = el as HTMLElement
+        const button = row.querySelector('button')
+        return {
+          id: row.dataset.item ?? '',
+          // The count badge is a sibling of the title inside the same button;
+          // the title is the button's first text node.
+          title: (button?.firstChild?.textContent ?? '').trim(),
+        }
+      })
+      .filter((row) => row.id !== '' && row.title !== ''),
+  )
+}
+
+/** What the open section renders, as the person's browser resolves it. */
+async function readContent(page: Page) {
+  return page.evaluate(() => {
+    const el = document.querySelector<HTMLElement>('.ui-page__contained, .ui-page__scroll')
+    if (!el) return null
+    const rect = el.getBoundingClientRect()
+    return {
+      height: el.clientHeight,
+      top: rect.top,
+      bottom: rect.bottom,
+      // innerText is the RENDERED text: a hidden section, or the rail itself,
+      // contributes nothing here.
+      text: el.innerText.replace(/\s+/g, ' ').trim(),
+    }
+  })
+}
+
+/** Set the theme through the product's own Interface row and wait for the
+ *  round trip (select → RPC → notifier → refetch → data-theme). */
+async function chooseTheme(page: Page, theme: string): Promise<void> {
+  const current = await page.evaluate(() => document.documentElement.getAttribute('data-theme'))
+  if (current === theme) return
+  await page.locator(`${RAIL_ITEM}[data-item="Interface"] button`).click()
+  await expect(page.locator(THEME_SELECT)).toBeVisible({ timeout: 10_000 })
+  await page.selectOption(THEME_SELECT, theme)
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.getAttribute('data-theme')), {
+      timeout: 5_000,
+    })
+    .toBe(theme)
+}
+
+/** The theme outlives the page, and the suite shares one stand: leave the next
+ *  spec the state it expects even when this one failed halfway.
+ *
+ *  Through the control plane, not the page: a reset has to work on a page that
+ *  is gone or wedged, and driving it through a Settings row made the reset
+ *  fail for the same reason the test did — which is how one red test becomes
+ *  two. `resetStand` resets the language and the rest of the shared state the
+ *  same way. */
+async function restoreTheme(): Promise<void> {
+  const stand = readStand()
+  const wire = await openControlPlane(stand.port, stand.token)
+  try {
+    await wire.call('settings.set', { key: 'ui.theme', value: 'tokyo-night' })
+  } finally {
+    wire.close()
+  }
+}
+
+const MATRIX = [
+  { label: 'EN Dark', locale: 'en' as const, theme: 'tokyo-night' },
+  { label: 'RU Light', locale: 'ru' as const, theme: 'light' },
+]
+
+for (const { label, locale, theme } of MATRIX) {
+  test.describe(`settings at the minimum window size — ${label}`, () => {
+    test.use({ viewport: { width: 640, height: 844 } })
+
+    test.afterEach(async () => {
+      await restoreTheme()
+    })
+
+    test('the stacked rail is bounded so the content below it keeps the pane', async ({ page }) => {
+      await page.goto('/')
+      await appReadyForInput(page)
+      await promptReady(page)
+      await page.keyboard.press('Meta+,')
+      await settingsReady(page)
+      await chooseTheme(page, theme)
+      await switchLanguage(page, locale)
+
+      const layout = await page.evaluate(() => {
+        const body = document.querySelector<HTMLElement>('.ui-page__body')!
+        const rail = document.querySelector<HTMLElement>('.ui-page__rail')!
+        const content = document.querySelector<HTMLElement>(
+          '.ui-page__contained, .ui-page__scroll',
+        )!
+        const railRect = rail.getBoundingClientRect()
+        const contentRect = content.getBoundingClientRect()
+        return {
+          railOverflowY: getComputedStyle(rail).overflowY,
+          railHeight: rail.clientHeight,
+          railList: rail.scrollHeight,
+          bodyHeight: body.clientHeight,
+          railBottom: railRect.bottom,
+          contentTop: contentRect.top,
+          contentHeight: content.clientHeight,
+          windowHeight: window.innerHeight,
+          horizontalOverflow: document.documentElement.scrollWidth - window.innerWidth,
+        }
+      })
+
+      // The rail is bounded to a share of the body and scrolls its own list...
+      expect(layout.railHeight).toBeLessThanOrEqual(layout.bodyHeight * 0.6)
+      expect(layout.railOverflowY).toBe('auto')
+      expect(layout.railList).toBeGreaterThan(layout.railHeight)
+      // ...the content begins where the rail ends...
+      expect(layout.railBottom).toBeLessThanOrEqual(layout.contentTop + 1)
+      // ...and it is a real area inside the window, not 0px pushed off the edge.
+      expect(layout.contentHeight).toBeGreaterThan(100)
+      expect(layout.contentTop + layout.contentHeight).toBeLessThanOrEqual(layout.windowHeight + 1)
+      // Nothing hangs off the side either way.
+      expect(layout.horizontalOverflow).toBeLessThanOrEqual(0)
+    })
+
+    test('every section opens with its own content, by pointer and by Tab+Enter', async ({
+      page,
+    }) => {
+      // 21 sections, each reached and read: the default 30s is the budget for a
+      // test that interacts once, and this one interacts 21 times. The number
+      // is a count of round trips, not a timing assumption — no assertion in
+      // the loop waits on a duration, they wait on what each click produced.
+      test.setTimeout(180_000)
+      await page.goto('/')
+      await appReadyForInput(page)
+      await promptReady(page)
+      await page.keyboard.press('Meta+,')
+      await settingsReady(page)
+      await chooseTheme(page, theme)
+      await switchLanguage(page, locale)
+
+      const rows = await railTitles(page)
+      // 21 is the count the defect was measured at; the assertion is about the
+      // rail having grown past what a pane can hold, not about this number.
+      expect(rows.length).toBeGreaterThanOrEqual(20)
+
+      // Every section must show its OWN body. Two sections rendering the same
+      // rendered text would mean the click changed nothing but the rail, which
+      // is exactly the 0px defect wearing a green test: `.ui-page__contained`
+      // carries the previous page's words just as well as the next one's.
+      const seen = new Map<string, string>()
+
+      for (const { id, title } of rows) {
+        const item = page.locator(`${RAIL_ITEM}[data-item="${id}"]`)
+        // Playwright scrolls the rail to reach the row, which is itself the
+        // reachability claim: a row inside a bounded, scrolling rail.
+        await item.locator('button').click()
+        await expect(item.locator('button')).toHaveAttribute('aria-selected', 'true')
+
+        // The assertion is on what the click produced, pending until it lands.
+        await expect
+          .poll(async () => (await readContent(page))?.height ?? 0, { timeout: 5_000 })
+          .toBeGreaterThan(100)
+        await expect
+          .poll(async () => (await readContent(page))?.text.length ?? 0, { timeout: 5_000 })
+          .toBeGreaterThan(0)
+
+        const content = await readContent(page)
+        expect(content, `section "${id}" opened no content area`).not.toBeNull()
+        expect(content!.top, `section "${id}" opened above the window`).toBeGreaterThanOrEqual(0)
+        expect(content!.bottom, `section "${id}" runs past the window`).toBeLessThanOrEqual(845)
+
+        // The rendered body is THIS section's: a page whose body repeats an
+        // earlier one is a click that did not change what is on screen.
+        const repeated = seen.get(content!.text)
+        expect(
+          repeated,
+          `section "${id}" shows the same body as "${repeated ?? ''}" (row "${title}")`,
+        ).toBeUndefined()
+        seen.set(content!.text, id)
+      }
+      // 21 sections, 21 different bodies on screen.
+      expect(seen.size).toBe(rows.length)
+    })
+
+    test('a section is opened from the keyboard, from another section', async ({ page }) => {
+      // Setting the theme and the language are two product round trips before
+      // the key walk starts; the default 30s covers neither on a loaded box.
+      test.setTimeout(90_000)
+      await page.goto('/')
+      await appReadyForInput(page)
+      await promptReady(page)
+      await page.keyboard.press('Meta+,')
+      await settingsReady(page)
+      await chooseTheme(page, theme)
+      await switchLanguage(page, locale)
+
+      const rows = await railTitles(page)
+      expect(rows.length).toBeGreaterThanOrEqual(20)
+      const from = rows[0]
+      const target = rows[rows.length - 1]
+
+      // Start on a DIFFERENT section: the target must be unselected, or
+      // "Enter selected it" would be satisfied by the previous click.
+      await page.locator(`${RAIL_ITEM}[data-item="${from.id}"] button`).click()
+      await expect(page.locator(`${RAIL_ITEM}[data-item="${from.id}"] button`)).toHaveAttribute(
+        'aria-selected',
+        'true',
+      )
+      await expect(
+        page.locator(`${RAIL_ITEM}[data-item="${target.id}"] button`),
+      ).not.toHaveAttribute('aria-selected', 'true')
+      const before = await readContent(page)
+      expect(before?.text.length ?? 0).toBeGreaterThan(0)
+
+      // Tab, not `.focus()`: the acceptance asks for the key a person presses.
+      // The row buttons are consecutive in the tab order, so walking forward
+      // from the first one reaches the last.
+      await page.locator(`${RAIL_ITEM}[data-item="${from.id}"] button`).focus()
+      const focusedId = async (): Promise<string | null> =>
+        page.evaluate(
+          () =>
+            (document.activeElement as HTMLElement | null)
+              ?.closest('.ui-grouped-nav__item')
+              ?.getAttribute('data-item') ?? null,
+        )
+      let reached = false
+      for (let presses = 0; presses < rows.length + 5 && !reached; presses++) {
+        await page.keyboard.press('Tab')
+        reached = (await focusedId()) === target.id
+      }
+      expect(reached, `Tab never reached the row "${target.id}"`).toBe(true)
+
+      await page.keyboard.press('Enter')
+      await expect(page.locator(`${RAIL_ITEM}[data-item="${target.id}"] button`)).toHaveAttribute(
+        'aria-selected',
+        'true',
+      )
+      // The opened section is a DIFFERENT one: its body is not the body we
+      // came from, and the rail says the target row is the selected one.
+      await expect
+        .poll(
+          async () => {
+            const content = await readContent(page)
+            return content !== null && content.text.length > 0 && content.text !== before?.text
+          },
+          { timeout: 5_000 },
+        )
+        .toBe(true)
+      const after = await readContent(page)
+      expect(after?.text, `Enter left the "${from.title}" body on screen`).not.toBe(before?.text)
+      expect(after?.height ?? 0).toBeGreaterThan(100)
+    })
+  })
+}
+
+/**
+ * THE WIDE LAYOUT IS NOT THIS FIX'S SUBJECT, and that is exactly why it is
+ * measured: the narrow rule and the surface's width now share one property,
+ * and the change that bounds the stacked rail must leave the side-by-side
+ * layout alone — rail on the left at its declared 200–260px, content to the
+ * right of it, the two the same height, one vertical scroll.
+ */
+test.describe('settings at a wide window are unchanged', () => {
+  test.use({ viewport: { width: 1320, height: 800 } })
+
+  test('rail left, content right, one row, no horizontal overflow', async ({ page }) => {
     await page.goto('/')
     await appReadyForInput(page)
     await promptReady(page)
@@ -151,94 +438,35 @@ test.describe('settings at the minimum window size', () => {
     await settingsReady(page)
 
     const layout = await page.evaluate(() => {
-      const body = document.querySelector<HTMLElement>('.ui-page__body')!
       const rail = document.querySelector<HTMLElement>('.ui-page__rail')!
       const content = document.querySelector<HTMLElement>('.ui-page__contained, .ui-page__scroll')!
       const railRect = rail.getBoundingClientRect()
       const contentRect = content.getBoundingClientRect()
       return {
-        railOverflowY: getComputedStyle(rail).overflowY,
-        railHeight: rail.clientHeight,
-        railList: rail.scrollHeight,
-        bodyHeight: body.clientHeight,
-        railBottom: railRect.bottom,
+        railWidth: railRect.width,
+        railRight: railRect.right,
+        contentLeft: contentRect.left,
+        railTop: railRect.top,
         contentTop: contentRect.top,
         contentHeight: content.clientHeight,
-        windowHeight: window.innerHeight,
+        railFlexDirection: getComputedStyle(document.querySelector('.ui-page__body')!)
+          .flexDirection,
+        pageScrollers: document.querySelectorAll('.ui-page__scroll').length,
+        horizontalOverflow: document.documentElement.scrollWidth - window.innerWidth,
       }
     })
 
-    // The rail is bounded to a share of the body and scrolls its own list...
-    expect(layout.railHeight).toBeLessThanOrEqual(layout.bodyHeight * 0.6)
-    expect(layout.railOverflowY).toBe('auto')
-    expect(layout.railList).toBeGreaterThan(layout.railHeight)
-    // ...the content begins where the rail ends...
-    expect(layout.railBottom).toBeLessThanOrEqual(layout.contentTop + 1)
-    // ...and it is a real area inside the window, not 0px pushed off the edge.
-    expect(layout.contentHeight).toBeGreaterThan(100)
-    expect(layout.contentTop + layout.contentHeight).toBeLessThanOrEqual(layout.windowHeight + 1)
-  })
-
-  test('all 21 sections open with visible content, by pointer and by keyboard', async ({
-    page,
-  }) => {
-    await page.goto('/')
-    await appReadyForInput(page)
-    await promptReady(page)
-    await page.keyboard.press('Meta+,')
-    await settingsReady(page)
-
-    const ids = await page
-      .locator('.ui-grouped-nav__item')
-      .evaluateAll((els) =>
-        els.map((el) => (el as HTMLElement).dataset.item ?? '').filter((id) => id !== ''),
-      )
-    // 21 is the count the defect was measured at; the assertion is about the
-    // rail having grown past what a pane can hold, not about this number.
-    expect(ids.length).toBeGreaterThanOrEqual(20)
-
-    /** What the open section rendered, read as the person's browser resolves
-     *  it: a content area with height, inside the window, with words in it. */
-    async function readContent() {
-      return page.evaluate(() => {
-        const el = document.querySelector<HTMLElement>('.ui-page__contained, .ui-page__scroll')
-        if (!el) return null
-        const rect = el.getBoundingClientRect()
-        return {
-          height: el.clientHeight,
-          top: rect.top,
-          bottom: rect.bottom,
-          painted: (el.textContent ?? '').trim().length,
-        }
-      })
-    }
-
-    for (const id of ids) {
-      const item = page.locator(`.ui-grouped-nav__item[data-item="${id}"]`)
-      // Playwright scrolls the rail to reach the row, which is itself the
-      // reachability claim: a row inside a bounded, scrolling rail.
-      await item.click()
-      await expect(item.locator('button')).toHaveAttribute('aria-selected', 'true')
-
-      // The assertion is on what the click produced, pending until it lands.
-      await expect
-        .poll(async () => (await readContent())?.height ?? 0, { timeout: 5_000 })
-        .toBeGreaterThan(100)
-      await expect
-        .poll(async () => (await readContent())?.painted ?? 0, { timeout: 5_000 })
-        .toBeGreaterThan(0)
-
-      const content = await readContent()
-      expect(content, `section "${id}" opened no content area`).not.toBeNull()
-      expect(content!.top, `section "${id}" opened above the window`).toBeGreaterThanOrEqual(0)
-      expect(content!.bottom, `section "${id}" runs past the window`).toBeLessThanOrEqual(845)
-    }
-
-    // The same section by keyboard: focus its row, press Enter, and it is the
-    // one that opens. Tab+Enter is how the acceptance matrix asks for it.
-    const last = page.locator(`.ui-grouped-nav__item[data-item="${ids[ids.length - 1]}"]`)
-    await last.locator('button').focus()
-    await page.keyboard.press('Enter')
-    await expect(last.locator('button')).toHaveAttribute('aria-selected', 'true')
+    expect(layout.railFlexDirection).toBe('row')
+    // Rail on the left, content to the right of it...
+    expect(layout.railRight).toBeLessThanOrEqual(layout.contentLeft + 1)
+    expect(layout.railWidth).toBeGreaterThanOrEqual(200)
+    expect(layout.railWidth).toBeLessThanOrEqual(260)
+    // ...in one row, not stacked: both start at the same y.
+    expect(Math.abs(layout.railTop - layout.contentTop)).toBeLessThanOrEqual(1)
+    expect(layout.contentHeight).toBeGreaterThan(400)
+    // One page scroller, not two: the narrow fix did not hand the wide layout
+    // a second vertical scroll owner.
+    expect(layout.pageScrollers).toBeLessThanOrEqual(1)
+    expect(layout.horizontalOverflow).toBeLessThanOrEqual(0)
   })
 })

@@ -1,4 +1,10 @@
-// @vitest-environment jsdom
+// @vitest-environment node
+// css-tree is loaded through createRequire because it has no type declarations
+// (the `font-size-scale.test.ts` pattern); every call touches an untyped value,
+// so no-unsafe-* is disabled at the file level.
+/* eslint-disable @typescript-eslint/no-unsafe-assignment,
+                      @typescript-eslint/no-unsafe-call,
+                      @typescript-eslint/no-unsafe-member-access */
 /**
  * The stacked rail's contract, guarded (ADR-m9yxpbh4, nocx-vuhkm).
  *
@@ -13,13 +19,14 @@
  *
  * ── What keeps the class from coming back ──
  * jsdom computes no layout, so no DOM assertion here can go red when the CSS
- * loses its bound. This test therefore reads the real stylesheet — the same
+ * loses its bound. This test therefore reads the real stylesheets — the same
  * reason `contained-page.scroll-chain.test.tsx` and `match-contrast.test.ts`
  * read theirs — and asserts the three things that make the stacked rail
  * bounded rather than a second pane:
  *
  *  1. THE BOUND — the narrow block gives the rail a `max-height` that is a
- *     share of the body (under 100%), so the content always keeps the rest.
+ *     share of the body (45%, the number §6.2, the ADR and README state), so
+ *     the content always keeps the rest.
  *  2. THE SCROLL — the rail scrolls its own list (`overflow-y: auto`) and its
  *     automatic minimum size is switched off (`min-height: 0`). Either one
  *     missing puts the list's height back in charge.
@@ -29,14 +36,26 @@
  *     the defect from the other side. Surface and component stylesheets are
  *     read from disk, so a new surface is covered without being remembered.
  *
+ * ── Why the AST and not a counter over the text ──
+ * The first version walked braces, which counts a `{` inside a string
+ * (`content: "{"`, which real stylesheets have) and would then read a
+ * surface's wide-layout `flex` as if it sat in the narrow block — a gate that
+ * goes green on the defect it exists for. `css-tree` is already a dependency
+ * and already used this way by three tests here; the shapes below come from
+ * it, so a rule's media conditions are the parser's answer rather than this
+ * file's guess.
+ *
  * A real browser still owns the proof that the resolved chain scrolls and that
  * the content has height below the rail — that lives in
  * `e2e/scroll-ownership.spec.ts`, `e2e/settings-scroll.spec.ts` and
  * `e2e/proof-matrix.spec.ts`.
  */
 import { readFileSync, readdirSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { describe, it, expect } from 'vitest'
+
+const css = createRequire(import.meta.url)('css-tree')
 
 const dirname =
   (import.meta as { dirname?: string }).dirname ?? resolve(new URL('.', import.meta.url).pathname)
@@ -46,68 +65,72 @@ const SRC_ROOT = resolve(dirname, '..')
 
 const src = (p: string): string => readFileSync(resolve(SRC_ROOT, p), 'utf8')
 
+/** The properties that decide how much room a flex item takes on the BLOCK
+ *  axis — the axis the rail's `flex` basis becomes in the stacked layout. */
+const BLOCK_AXIS_SIZING = ['flex', 'flex-basis', 'height', 'max-height', 'min-height']
+
+interface Declaration {
+  property: string
+  value: string
+}
+
 interface ParsedRule {
   /** The `@media` conditions this rule sits inside, outermost first, with
    *  `@media` and whitespace stripped. Empty for a top-level rule. */
   queries: string[]
   selectors: string[]
-  body: string
+  declarations: Declaration[]
 }
 
 /**
- * Rules with the media conditions they live under. Comments are dropped first,
- * so a comment that mentions a declaration (this codebase has several) cannot
- * be read as one. At-rules other than `@media` (`@supports`, `@font-face`) are
- * walked into with the conditions unchanged: a declaration under them is still
- * a declaration, and these files use none on the rail.
+ * Every style rule with the media conditions around it, from the parsed AST.
+ * `@media` is walked into with its prelude added; any other at-rule is walked
+ * into unchanged, because a declaration under it is still a declaration.
  */
-function parseRules(css: string, queries: string[] = []): ParsedRule[] {
-  const source = css.replace(/\/\*[\s\S]*?\*\//g, '')
+function rulesOf(text: string): ParsedRule[] {
+  const ast = css.parse(text)
   const rules: ParsedRule[] = []
-  let head = ''
-  let i = 0
-  while (i < source.length) {
-    const ch = source[i]
-    if (ch !== '{') {
-      if (ch === '}') head = ''
-      else head += ch
-      i++
-      continue
+
+  const walk = (node: unknown, queries: string[]): void => {
+    const n = node as { type?: string; name?: unknown; prelude?: unknown; block?: unknown }
+    if (n.type === 'Atrule') {
+      const block = n.block as { children?: { forEach: (cb: (c: unknown) => void) => void } } | null
+      if (!block?.children) return
+      const isMedia = String(n.name).toLowerCase() === 'media'
+      // Whitespace stripped, because css-tree normalises the prelude its own
+      // way (`(max-width:640px)` for `(max-width: 640px)`), and a comparison
+      // against the source spelling would silently match nothing.
+      const query: string | null = isMedia
+        ? String(css.generate(n.prelude)).replace(/\s+/g, '')
+        : null
+      block.children.forEach((child) => walk(child, query === null ? queries : [...queries, query]))
+      return
     }
-    let depth = 1
-    let j = i + 1
-    while (j < source.length && depth > 0) {
-      if (source[j] === '{') depth++
-      else if (source[j] === '}') depth--
-      j++
+    if (n.type !== 'Rule') return
+    const block = n.block as {
+      children: {
+        toArray: () => { type?: string; property?: unknown; value?: unknown }[]
+      }
     }
-    const inner = source.slice(i + 1, j - 1)
-    const selector = head.trim()
-    if (selector.startsWith('@media')) {
-      const query = selector.slice('@media'.length).replace(/\s+/g, ' ').trim()
-      rules.push(...parseRules(inner, [...queries, query]))
-    } else if (selector.startsWith('@')) {
-      rules.push(...parseRules(inner, queries))
-    } else {
-      rules.push({ queries, selectors: selector.split(',').map((s) => s.trim()), body: inner })
-    }
-    head = ''
-    i = j
+    rules.push({
+      queries,
+      selectors: (css.generate(n.prelude) as string).split(',').map((s: string) => s.trim()),
+      declarations: block.children
+        .toArray()
+        .filter((d) => d.type === 'Declaration')
+        .map((d) => ({
+          property: String(d.property).toLowerCase(),
+          value: (css.generate(d.value) as string).trim(),
+        })),
+    })
   }
+
+  const astChildren = ast.children as { forEach: (cb: (c: unknown) => void) => void }
+  astChildren.forEach((child) => walk(child, []))
   return rules
 }
 
-/** One declaration's value from a rule body, or null. */
-function declaration(body: string, property: string): string | null {
-  const m = body.match(new RegExp(`(?:^|;)\\s*${property}\\s*:\\s*([^;]+)`, 'i'))
-  return m ? m[1].trim() : null
-}
-
-const NARROW = '(max-width: 640px)'
-
-function isNarrow(rule: ParsedRule): boolean {
-  return rule.queries.some((q) => q === NARROW)
-}
+const NARROW = '(max-width:640px)'
 
 /** A rule selects the element itself when it names `.ui-page__rail` bare (a
  *  compound selector like `.ui-settings .ui-page__rail` is a rule about that
@@ -121,16 +144,13 @@ function selects(rule: ParsedRule, className: string): boolean {
 function narrowDeclarations(rules: ParsedRule[], className: string): Map<string, string> {
   const out = new Map<string, string>()
   for (const rule of rules) {
-    if (!isNarrow(rule) || !selects(rule, className)) continue
-    for (const part of rule.body.split(';')) {
-      const [property, ...rest] = part.split(':')
-      if (property && rest.length > 0) out.set(property.trim().toLowerCase(), rest.join(':').trim())
-    }
+    if (!rule.queries.includes(NARROW) || !selects(rule, className)) continue
+    for (const { property, value } of rule.declarations) out.set(property, value)
   }
   return out
 }
 
-const BASE_RULES = parseRules(src('styles/base.css'))
+const BASE_RULES = rulesOf(src('styles/base.css'))
 
 /** Every stylesheet under the surface and component directories, named so a
  *  failure says which file holds the offending rule. */
@@ -140,33 +160,26 @@ function kitConsumerStylesheets(): { file: string; rules: ParsedRule[] }[] {
     readdirSync(resolve(SRC_ROOT, dir))
       .filter((name) => name.endsWith('.css'))
       .sort()
-      .map((name) => ({ file: `${dir}/${name}`, rules: parseRules(src(`${dir}/${name}`)) })),
+      .map((name) => ({ file: `${dir}/${name}`, rules: rulesOf(src(`${dir}/${name}`)) })),
   )
 }
 
 describe('the stacked rail at the narrow breakpoint', () => {
-  it('is bounded to a share of the body, so it cannot take the page', () => {
-    const rail = narrowDeclarations(BASE_RULES, 'ui-page__rail')
-    const maxHeight = rail.get('max-height')
-
-    expect(maxHeight, 'the stacked rail declares no max-height').toBeTruthy()
-    // A share, not the whole: at 100% the rail is the pane again and the
-    // content is back to 0px. 45% is the shipped value; the assertion is the
-    // invariant behind it, not the number.
-    const percent = Number(maxHeight!.match(/^(\d+(?:\.\d+)?)%$/)?.[1] ?? NaN)
-    expect(Number.isFinite(percent), `max-height: ${maxHeight} is not a percentage`).toBe(true)
-    expect(percent).toBeGreaterThan(0)
-    expect(percent).toBeLessThanOrEqual(60)
+  it('is bounded to 45% of the body, so it cannot take the page', () => {
+    // 45% is the number §6.2, ADR-m9yxpbh4 and the kit README all state. The
+    // assertion is the number they promise, not a range with room to drift:
+    // a gate that accepted 60% would pass while the documents said otherwise.
+    expect(narrowDeclarations(BASE_RULES, 'ui-page__rail').get('max-height')).toBe('45%')
   })
 
   it('scrolls its own list instead of painting it over the content', () => {
-    const rail = narrowDeclarations(BASE_RULES, 'ui-page__rail')
-    expect(rail.get('overflow-y')).toBe('auto')
+    expect(narrowDeclarations(BASE_RULES, 'ui-page__rail').get('overflow-y')).toBe('auto')
   })
 
   it('switches off the automatic minimum size, which would make the bound advisory', () => {
-    const rail = narrowDeclarations(BASE_RULES, 'ui-page__rail')
-    expect(rail.get('min-height')).toBe('0')
+    // The automatic minimum is the list's own height; without this the rail is
+    // as tall as its content however small `max-height` says it is.
+    expect(narrowDeclarations(BASE_RULES, 'ui-page__rail').get('min-height')).toBe('0')
   })
 
   it('keeps its height the kit’s decision: it does not shrink with the content', () => {
@@ -183,12 +196,13 @@ describe('the stacked rail at the narrow breakpoint', () => {
   it('leaves the content scroller the rest of the body', () => {
     // The rail's counterpart in the column: it grows into what the rail did
     // not take, and may shrink to the bound the content itself declared.
-    const scroller = BASE_RULES.filter(
-      (rule) => rule.queries.length === 0 && selects(rule, 'ui-page__scroll'),
-    )
-    const body = scroller.map((rule) => rule.body).join(';')
-    expect(declaration(body, 'flex')).toBe('1 1 auto')
-    expect(declaration(body, 'min-height')).toBe('0')
+    const declarations = new Map<string, string>()
+    for (const rule of BASE_RULES) {
+      if (rule.queries.length > 0 || !selects(rule, 'ui-page__scroll')) continue
+      for (const { property, value } of rule.declarations) declarations.set(property, value)
+    }
+    expect(declarations.get('flex')).toBe('1 1 auto')
+    expect(declarations.get('min-height')).toBe('0')
   })
 })
 
@@ -201,15 +215,10 @@ describe('a surface that sizes the rail', () => {
     for (const { file, rules } of kitConsumerStylesheets()) {
       for (const rule of rules) {
         if (!rule.selectors.some((s) => s.includes('.ui-page__rail'))) continue
-        const sizesTheBlockAxis =
-          declaration(rule.body, 'flex') !== null ||
-          declaration(rule.body, 'flex-basis') !== null ||
-          declaration(rule.body, 'height') !== null ||
-          declaration(rule.body, 'max-height') !== null ||
-          declaration(rule.body, 'min-height') !== null
-        if (!sizesTheBlockAxis) continue
-        const wideOnly = rule.queries.some((q) => {
-          const min = q.match(/^\(min-width:\s*(\d+)px\)$/)
+        if (!rule.declarations.some(({ property }) => BLOCK_AXIS_SIZING.includes(property)))
+          continue
+        const wideOnly = rule.queries.some((query) => {
+          const min = query.match(/^\(min-width:(\d+)px\)$/)
           return min !== null && Number(min[1]) > 640
         })
         if (!wideOnly) {

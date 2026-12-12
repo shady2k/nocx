@@ -111,18 +111,29 @@ export async function promptReady(page: Page): Promise<void> {
  * first and for the swap afterwards, because the plain half is what they are
  * testing (e2e/shell-startup-visibility.spec.ts,
  * e2e/ssh-submit-after-prompt.spec.ts).
+ *
+ * AND A SPEC NAMES THE PANE IT OPENED (ALX-3882). Both facts are per pane —
+ * every pane publishes its own attempt and its own bind — so on a page with a
+ * local tab open, the pane that is `active` is not necessarily the one this
+ * helper is asked about, and the newest integrated observation may belong to
+ * the local shell. Passing `paneId` pins both to the pane whose open this spec
+ * is waiting on; omitting it keeps the older whole-page behaviour for the specs
+ * that never open a second tab.
  */
 export async function promptReadyForOpenedShell(
   page: Page,
   onBindMismatch?: (actual: string | null, expected: string) => void,
+  paneId?: string,
 ): Promise<void> {
-  const head = page.locator('.pane.active [data-testid="connection-head"]')
+  const pane = page.locator(
+    paneId === undefined ? '.pane.active' : `.pane[data-pane-id="${paneId}"]`,
+  )
+  const head = pane.locator('[data-testid="connection-head"]')
   await baseExpect(head).toHaveAttribute('data-attempt', 'integrated:none', { timeout: 120_000 })
-  const pane = page.locator('.pane.active')
   await baseExpect
     .poll(
       async () => {
-        const adopted = shownIntegratedSession(page)
+        const adopted = shownIntegratedSession(page, paneId)
         if (adopted === undefined) return false
         const bound = await pane.getAttribute('data-session-id')
         if (bound === adopted) return true

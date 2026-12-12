@@ -2266,6 +2266,11 @@ export class TerminalContent extends BasePaneContent {
   /** The promoted session an adoption is in flight for, so one swap cannot
    *  start two binds. */
   private _promotingSession: string | null = null
+  /** The shell a promotion replaces ended while that promotion was still
+   *  binding its winner (ALX-3882). The end is the swap's own bookkeeping, so
+   *  the tab is kept for the swap; this remembers that nothing else will ever
+   *  end it, and a promotion that does not land closes it instead. */
+  private _replacedBySwapEnded = false
   /** The quiet swap seen while the FIRST bind was still in flight (ALX-2174,
    *  nocx-oalo1.8.8). The transition is not consumed there: the pane has no
    *  session yet, so taking the proved shell then would be a second owner of
@@ -2454,6 +2459,13 @@ export class TerminalContent extends BasePaneContent {
     this._promotingSession = sessionId
     void this._adoptPromotedShell(sessionId).finally(() => {
       this._promotingSession = null
+      // A REPLACEMENT THAT DID NOT LAND LEAVES THE PANE ON A SHELL THAT HAS
+      // ENDED (ALX-3882). The exit above was the swap's own and was not acted
+      // on, so nothing else will ever end this tab; it ends here, which is
+      // where the person would have been if the plain shell had simply died.
+      const orphaned = this._replacedBySwapEnded && this.session?.sessionId !== sessionId
+      this._replacedBySwapEnded = false
+      if (orphaned && !this._disposed) this.host?.requestClose()
     })
   }
 
@@ -7480,6 +7492,19 @@ export class TerminalContent extends BasePaneContent {
       if (!isCurrent()) return
       if ('restored' in exit && exit.restored) {
         this._restoreParkedLocal(exit.restored)
+        return
+      }
+      // THE SHELL A SWAP REPLACES ENDS BEFORE THAT SWAP HAS BOUND ITS WINNER
+      // (ALX-3882). The open order publishes the proved shell and then closes
+      // the plain one behind it (`Order.watch`: `Show`, then `close(plain)`),
+      // while this pane is still a round trip from the new binding
+      // (`_adoptPromotedShell`: `sessions.live`, then the claim). The end is
+      // the swap's own bookkeeping, not the person's shell ending, so the tab
+      // stays and the promotion finishes on the handle it is about to replace.
+      // Whoever loses that race otherwise closes a tab the person never
+      // closed — and the line typed into the composer goes with it.
+      if (this._promotingSession !== null && this.session?.sessionId === exit.sessionId) {
+        this._replacedBySwapEnded = true
         return
       }
       // The handle delivers the backend's session end. The store keeps the

@@ -1,3 +1,5 @@
+//go:build darwin
+
 package update
 
 import (
@@ -19,9 +21,11 @@ import (
 // must be in the binary — but it reads the Mach-O header in-process now, so the
 // product needs no tool from Xcode to update itself.
 //
-// These tests have no build tag on purpose: debug/macho parses a Mach-O on any
-// host, so the whole check is asserted on the Linux CI job too, not only on the
-// macOS one.
+// These tests carry the same build tag as the check they exercise: it is reached
+// only from darwinPlatform.VerifyExtracted, and a portable function whose only
+// caller is darwin code reads as unreachable on a Linux analysis. debug/macho
+// itself is portable, so nothing here needs a Mac to parse — the tag follows the
+// caller, and the macOS CI job is where they run.
 // ---------------------------------------------------------------------------
 
 func TestVerifyUniversalBinary_AcceptsBothSlices(t *testing.T) {

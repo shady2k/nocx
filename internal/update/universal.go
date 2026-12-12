@@ -1,3 +1,17 @@
+// The universal-slice check a darwin update makes before it swaps a bundle.
+//
+// The tag is not because debug/macho is darwin-only — it parses a Mach-O on any
+// host, which is why the tests could run everywhere. It is because this check is
+// reached from [darwinPlatform.VerifyExtracted] and nothing else: on a Linux
+// analysis the dead-code ratchet reports a portable function whose only caller
+// lives behind a darwin tag as unreachable from main(), and a baseline entry for
+// it is not available (the baseline may only shrink). Moving the check onto
+// darwinPlatform as a method would hide it behind RTA's interface blind spot
+// instead — the gate would be quiet about a function that may genuinely be dead.
+// Same tag as its caller, and the macOS CI job is where these tests run.
+
+//go:build darwin
+
 package update
 
 import (

@@ -57,13 +57,14 @@ import {
   fieldSaveError,
   isSettingModified,
   monotonicRevisionPolicy,
-  numberRangeCaptionResolved,
+  numberRangeCaption,
   numberRangeError,
   textLengthCaption,
   textLengthError,
   reconnectRevisionPolicy,
   recordSaveOutcome,
   sectionBlocks,
+  unitLabel,
   type Declaration,
   type RevisionPolicy,
   type SettingsMatrix,
@@ -1718,9 +1719,9 @@ export function SettingsComponent(props: SettingsComponentProps) {
                 // setting is a `secret` control, not a text one.
                 wrap
                 value={textValue()}
-                caption={textLengthCaption(decl, textValue())}
+                caption={textLengthCaption(decl, textValue(), t)}
                 captionAlign="end"
-                error={textLengthError(decl, textValue())}
+                error={textLengthError(decl, textValue(), t)}
                 onInput={(v) => void saveSetting(decl.key, v)}
               />
             </Show>
@@ -1742,7 +1743,7 @@ export function SettingsComponent(props: SettingsComponentProps) {
                 value={dragValue() ?? numeric()}
                 min={decl.min ?? 0}
                 max={decl.max ?? 100}
-                unit={decl.unit}
+                unit={unitLabel(decl.unit, t)}
                 ariaLabel={declLabel(decl)}
                 onInput={setDragValue}
                 onCommit={(n) => {
@@ -1759,10 +1760,10 @@ export function SettingsComponent(props: SettingsComponentProps) {
                 value={displayValue(eff(), decl)}
                 min={decl.min}
                 max={decl.max}
-                unit={decl.unit}
-                caption={numberRangeCaptionResolved(decl, numeric(), t)}
+                unit={unitLabel(decl.unit, t)}
+                caption={numberRangeCaption(decl, numeric(), t)}
                 captionAlign="end"
-                error={numberRangeError(decl, numeric())}
+                error={numberRangeError(decl, numeric(), t)}
                 onInput={(v) => {
                   const n = Number(v)
                   void saveSetting(decl.key, isNaN(n) ? Number(displayValue(eff(), decl)) : n)

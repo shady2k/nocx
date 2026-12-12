@@ -364,8 +364,14 @@ export function BackupRestoreSection(props: Props) {
       <PageSection
         title={t('backup.restore.title', 'Restore backup')}
         description={
-          t('backup.restore.desc', 'Select a nocx-backup JSON file to preview and restore.') +
-          ` Maximum file size: ${MAX_BACKUP_BYTES / 1024 / 1024} MiB.`
+          // Both sentences are the catalogue's: the size bound used to be
+          // appended as a literal, so it stayed English under `ru` while the
+          // sentence above it was Russian (ALX-3739).
+          `${t('backup.restore.desc', 'Select a nocx-backup JSON file to preview and restore.')} ${t(
+            'backup.restore.maxSize',
+            'Maximum file size: {size} MiB.',
+            { size: MAX_BACKUP_BYTES / 1024 / 1024 },
+          )}`
         }
       >
         <FileInput
@@ -373,6 +379,7 @@ export function BackupRestoreSection(props: Props) {
           disabled={busy()}
           resetKey={state.fileInputResetKey}
           buttonLabel={t('backup.choose.buttonLabel', 'Choose backup file…')}
+          emptyLabel={t('backup.choose.empty', 'No file selected')}
           onChange={(f) => {
             void loadPreview(f)
           }}

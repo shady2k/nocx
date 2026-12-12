@@ -27,6 +27,45 @@ import type { Declaration } from './generated/settings.describe'
 export type { Declaration, SettingsGroup } from './generated/settings.describe'
 
 /**
+ * A catalogue lookup, handed in by the surface that renders.
+ *
+ * This module stays framework-neutral (no Solid import, no signal), so it
+ * cannot read `t()` itself; the surface passes it, and the `t` signature fits
+ * exactly. The default answers the declared English, which is what a unit or a
+ * sentence falls back to when the catalogue has no entry.
+ */
+type Resolve = (key: string, english: string, params?: Record<string, string | number>) => string
+
+const ENGLISH: Resolve = (_key, english) => english
+
+/**
+ * The unit a declaration names, in the active locale.
+ *
+ * `Declaration.unit` is TYPED DATA from the backend ("days", "minutes",
+ * "characters"), and the words a person reads are the catalogue's. The unit
+ * used to be printed verbatim, which put an English word at the end of every
+ * range on a Russian Settings page — "≥ 0 дней"'s predecessor read
+ * "≥ 0 days", "1 – 240 minutes", "0 / 2000 characters" (ALX-3739).
+ *
+ * A unit with no catalogue entry renders as declared: a unit added on the
+ * backend shows up exactly as it does today instead of vanishing, and the
+ * catalogue is where its translation is added.
+ */
+export function unitLabel(
+  unit: string | undefined,
+  resolve: Resolve = ENGLISH,
+): string | undefined {
+  if (unit === undefined) return undefined
+  return resolve(`settings.unit.${unit}`, unit)
+}
+
+/** ` 12 days`, or nothing at all when the declaration names no unit. */
+function unitSuffix(decl: Declaration, resolve: Resolve): string {
+  const label = unitLabel(decl.unit, resolve)
+  return label === undefined ? '' : ' ' + label
+}
+
+/**
  * The permanent caption under a number field, read from the declaration —
  * never a literal the screen invents.
  *
@@ -34,10 +73,23 @@ export type { Declaration, SettingsGroup } from './generated/settings.describe'
  * allowed: at a sentinel the range is the less useful of the two, and a
  * field reading "0" above "0 – 3650 days" tells a user nothing about what
  * zero does. Away from the sentinel the range comes back.
+ *
+ * `resolve` is the surface's catalogue lookup: the sentinel sentence is
+ * resolved through its own minted key and the unit through
+ * [unitLabel], so the caption is in the language the rest of the row is
+ * (ALX-3739).
  */
-export function numberRangeCaption(decl: Declaration, value?: number): string | undefined {
-  if (value === 0 && decl.zeroLabel !== undefined) return decl.zeroLabel
-  const suffix = decl.unit !== undefined ? ' ' + decl.unit : ''
+export function numberRangeCaption(
+  decl: Declaration,
+  value?: number,
+  resolve: Resolve = ENGLISH,
+): string | undefined {
+  if (value === 0 && decl.zeroLabel !== undefined) {
+    return decl.zeroLabelKey === undefined
+      ? decl.zeroLabel
+      : resolve(decl.zeroLabelKey, decl.zeroLabel)
+  }
+  const suffix = unitSuffix(decl, resolve)
   if (decl.min !== undefined && decl.max !== undefined) {
     return `${decl.min} – ${decl.max}${suffix}`
   }
@@ -46,30 +98,23 @@ export function numberRangeCaption(decl: Declaration, value?: number): string | 
   return undefined
 }
 
-/** The sentinel-0 caption resolved for the active locale. The plain caption
- * above stays framework-neutral (this domain module imports no Solid, and
- * t() reads a signal); the surface calls this one where the caption renders,
- * and the range suffixes need no translation — they are numbers and units. */
-export function numberRangeCaptionResolved(
-  decl: Declaration,
-  value?: number,
-  resolve: (key: string, english: string) => string = (_key, english) => english,
-): string | undefined {
-  if (value === 0 && decl.zeroLabel !== undefined && decl.zeroLabelKey !== undefined) {
-    return resolve(decl.zeroLabelKey, decl.zeroLabel)
-  }
-  return numberRangeCaption(decl, value)
-}
-
 /** The out-of-range error for a numeric value, derived from the declaration's
- *  Min/Max. Returns undefined when the value is inside the bounds. */
-export function numberRangeError(decl: Declaration, value: number): string | undefined {
-  const suffix = decl.unit !== undefined ? ' ' + decl.unit : ''
+ *  Min/Max. Returns undefined when the value is inside the bounds. The words
+ *  are the catalogue's, so a refusal is in the same language as the field it
+ *  sits under (ALX-3739). */
+export function numberRangeError(
+  decl: Declaration,
+  value: number,
+  resolve: Resolve = ENGLISH,
+): string | undefined {
+  const suffix = unitSuffix(decl, resolve)
   if (decl.min !== undefined && value < decl.min) {
-    return `Must be at least ${decl.min}${suffix}`
+    const bound = `${decl.min}${suffix}`
+    return resolve('settings.range.atLeast', `Must be at least ${bound}`, { value: bound })
   }
   if (decl.max !== undefined && value > decl.max) {
-    return `Must be at most ${decl.max}${suffix}`
+    const bound = `${decl.max}${suffix}`
+    return resolve('settings.range.atMost', `Must be at most ${bound}`, { value: bound })
   }
   return undefined
 }
@@ -94,9 +139,13 @@ function textLength(value: string): number {
  * Undefined for a text setting that declares no bound, which is every other
  * one today.
  */
-export function textLengthCaption(decl: Declaration, value: string): string | undefined {
+export function textLengthCaption(
+  decl: Declaration,
+  value: string,
+  resolve: Resolve = ENGLISH,
+): string | undefined {
   if (decl.max === undefined) return undefined
-  const suffix = decl.unit !== undefined ? ' ' + decl.unit : ''
+  const suffix = unitSuffix(decl, resolve)
   return `${textLength(value)} / ${decl.max}${suffix}`
 }
 
@@ -105,10 +154,14 @@ export function textLengthCaption(decl: Declaration, value: string): string | un
  * ceiling — one vocabulary for one kind of refusal. The field keeps showing
  * what the person typed: it is refused, never shortened behind them.
  */
-export function textLengthError(decl: Declaration, value: string): string | undefined {
+export function textLengthError(
+  decl: Declaration,
+  value: string,
+  resolve: Resolve = ENGLISH,
+): string | undefined {
   if (decl.max === undefined || textLength(value) <= decl.max) return undefined
-  const suffix = decl.unit !== undefined ? ' ' + decl.unit : ''
-  return `Must be at most ${decl.max}${suffix}`
+  const bound = `${decl.max}${unitSuffix(decl, resolve)}`
+  return resolve('settings.range.atMost', `Must be at most ${bound}`, { value: bound })
 }
 
 /**

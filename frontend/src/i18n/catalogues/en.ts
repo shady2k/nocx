@@ -1290,6 +1290,21 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'settings.section.updates': 'Updates',
   'settings.section.worktrees': 'Worktrees',
   'settings.section.notifications': 'Notifications',
+  // The units a declaration names (`Declaration.unit`) and the two refusal
+  // sentences built around a bound. The backend declares the unit as typed
+  // data — "days", "minutes", "characters" — and the words are the
+  // catalogue's, so a Russian Settings page does not end its ranges in an
+  // English noun (ALX-3739). An unknown unit renders as declared.
+  'settings.unit.days': 'days',
+  'settings.unit.minutes': 'minutes',
+  'settings.unit.characters': 'characters',
+  'settings.unit.lines': 'lines',
+  'settings.unit.px': 'px',
+  'settings.unit.MiB': 'MiB',
+  'settings.unit.MB': 'MB',
+  'settings.unit.KB': 'KB',
+  'settings.range.atLeast': 'Must be at least {value}',
+  'settings.range.atMost': 'Must be at most {value}',
   'settings.history.retentionDays.zeroLabel': 'Never switched off automatically',
   'settings.worktrees.idleDays.zeroLabel': 'Never removed automatically',
   'settings.sessions.idleDays.zeroLabel': 'Never end unattended sessions',
@@ -1739,6 +1754,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'agents.installed.notInstalled': 'Not installed',
   'agents.installed.installed': 'Installed',
   'agents.installed.notConfigured': 'Not configured',
+  'agents.installed.hint.notInstalled': 'Install pi to use this agent.',
   'agents.installed.models': 'Models available to this agent:',
   'agents.installed.modelsAvailable': {
     one: '{count} model available',
@@ -2004,6 +2020,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'backup.plaintextWarning': 'The backup file is plaintext',
   'backup.restore.title': 'Restore backup',
   'backup.restore.desc': 'Select a nocx-backup JSON file to preview and restore.',
+  'backup.restore.maxSize': 'Maximum file size: {size} MiB.',
+  'backup.choose.empty': 'No file selected',
   'backup.strategy': 'Restore strategy',
   'backup.strategy.merge': 'Merge — apply backup on top of current configuration (default)',
   'backup.strategy.replace':

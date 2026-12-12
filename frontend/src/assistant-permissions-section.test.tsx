@@ -314,6 +314,31 @@ describe('assistant permissions: one list, and it does not move', () => {
     expect(text).toContain('Only in /workspace.')
   })
 
+  /**
+   * The questions are `May the assistant …` around a mid-sentence phrase, and
+   * the phrase was the English effect label under `ru` — so the page asked
+   * «Может ли ассистент read and inspect?» and its answer select offered
+   * "Ask every time" (ALX-3739). Both halves are asserted as the sentence a
+   * person reads.
+   */
+  it('asks permission questions as whole Russian sentences, with Russian answers', async () => {
+    setActiveLocale('ru')
+    const { client } = fakeClient([view(matrixWith({}))])
+    const container = mount(client)
+    await loaded(container)
+
+    const text = container.textContent ?? ''
+    expect(text).toContain('Может ли ассистент читать и просматривать?')
+    expect(text).toContain('Может ли ассистент вносить необратимые изменения?')
+    expect(text).not.toContain('read and inspect')
+    expect(text).not.toContain('make changes that cannot be undone')
+    // The answer select's three states, and none of them English.
+    expect(text).toContain('Спрашивать каждый раз')
+    expect(text).not.toContain('Ask every time')
+    expect(text).not.toContain('Allowed')
+    expect(text).not.toContain('Never')
+  })
+
   it('keeps a question exactly where it was when it is answered', async () => {
     const answered = view(matrixWith({ observe: { decision: 'permit', scopes: [] } }))
     const { client } = fakeClient([view(matrixWith({})), answered])

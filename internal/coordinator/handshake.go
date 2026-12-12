@@ -382,7 +382,9 @@ import "context"
 // read/write decision the panel's file.access needs, and a coordinator still on
 // 99 would keep a 51 helper alive underneath it. ADR-0104 makes this the
 // number that replaces the coordinator when the helper ABI moves.
-const ProtocolVersion = 100
+// Version 101 fences coordinators that send host-key algorithm preferences
+// over helper ABI 53 (ADR-0104).
+const ProtocolVersion = 101
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

@@ -202,6 +202,12 @@
           "type": "string",
           "minLength": 1
         },
+        "hostKeyAlgorithms": {
+          "description": "Coordinator's ordered host key algorithm preference; absence preserves the SSH default.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
         "connectionName": {
           "description": "The saved profile's display name, both fields the COORDINATOR's own value and echoed back unchanged on `password-prompt` (nocx-y6fh7 item 4, round 3): the coordinator that resolved this destination is the same one that will answer a password ask, so it puts what it already knows on the request rather than asking the helper to look anything up. Empty for a destination with no saved profile.",
           "type": "string",
@@ -376,6 +382,12 @@
           "description": "The address this hop's host key is STORED under, when that is not its dial address. A hop that is itself reached through a later hop has a route-derived one. Empty means the dial address, which is the ordinary case.",
           "type": "string",
           "minLength": 1
+        },
+        "hostKeyAlgorithms": {
+          "description": "Coordinator's ordered host key algorithm preference; absence preserves the SSH default.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
         }
       }
     },

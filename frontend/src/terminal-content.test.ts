@@ -141,6 +141,7 @@ import type { SessionHomeSource } from './where/session-home'
 import type { BranchSource, BranchRequest } from './where/branch-source'
 import type { FilesOpenResult } from './generated/files.open'
 import { closeRunningBlock } from './test-support/block-close'
+import { LocalNetworkWaitCancelled, retryLocalNetworkOpen } from './local-network-wait'
 
 const capturedActionFacts = vi.hoisted(() => [] as ActionFacts[])
 vi.mock('./capability', async () => {
@@ -159,6 +160,17 @@ vi.mock('./capability', async () => {
 vi.mock('./ui/toast', () => ({
   showToast: vi.fn(),
 }))
+
+// The Local Network wait is a real 30-second retry loop, and a test that waits
+// it out is a test that depends on timing. The SPY still calls the real
+// function, so every other case in this file keeps the loop it had; one case
+// replaces a single attempt to watch the head's cover from inside it
+// (nocx-54a3c).
+vi.mock('./local-network-wait', async () => {
+  const actual =
+    await vi.importActual<typeof import('./local-network-wait')>('./local-network-wait')
+  return { ...actual, retryLocalNetworkOpen: vi.fn(actual.retryLocalNetworkOpen) }
+})
 
 // Selection is a document-global browser state, unlike the mounted pane.
 // Clear it before every test so an earlier selection cannot own the next pane's
@@ -334,7 +346,16 @@ interface MountOpts {
    *  profileId '' is a hand-typed connection with no saved profile
    *  (ADR-0069's own case for the connect-time ask's session-only answer) —
    *  the same convention buildSSHPane uses, never undefined. */
-  ssh?: { profileId: string; host: string; user?: string; port?: number; name?: string }
+  ssh?: {
+    profileId: string
+    host: string
+    user?: string
+    port?: number
+    name?: string
+    /** A pane a restore is reopening: the one shape whose open waits out a
+     *  macOS Local Network refusal instead of failing at once. */
+    restore?: boolean
+  }
   /** Host callbacks handed to the TerminalContent (TerminalContentHooks). */
   hooks?: Partial<TerminalContentHooks>
   /** What `content.ready` must settle to. Default true — an open that is
@@ -29621,6 +29642,156 @@ describe('a pane whose session will not start', () => {
       expect(openPlain!.disabled).toBe(false)
       openPlain!.click()
       await vi.waitFor(() => expect(client._reconnectPane).toHaveBeenCalledWith(pane.paneId))
+    } finally {
+      teardown()
+    }
+  })
+
+  it('uncovers the head and its plain action when the answer overtakes the offer (C15)', async () => {
+    // THE RESPONSE QUEUE CAN OVERTAKE pane.connection, and the transport says
+    // so in its own words (`ws_session_handlers.go`): the open's refusal can
+    // reach this pane BEFORE the observation that offers the plain way in.
+    // The card was then mounted on a snapshot — nothing had offered yet — and
+    // covered the head for the rest of the pane's life, so the head said
+    // `failed` with `Open with plain ssh` inside it and `display: none` over
+    // both: e2e/ssh-foundation.spec.ts C15 reads exactly that as
+    // `element(s) not found` on a button the product still believes it drew.
+    const client = makeClient()
+    const pane = anchoredPane()
+    const refusal =
+      'open a pane on this machine\u2019s helper: the server rejected the sign-in for e2e@127.0.0.1 \u2014 the password stored in the Vault was not accepted; check that the host agrees with it for this account, then try again, or use Open with plain ssh'
+    client.openSSHSession.mockRejectedValue(new RpcError(refusal, -32603))
+    vi.mocked(showToast).mockClear()
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        pane,
+        ssh: { profileId: 'ssh:prod', host: '127.0.0.1' },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    try {
+      // The refusal is stated once, by the card: nothing has offered a way
+      // forward yet, and a head saying the same thing under the band would be
+      // two red surfaces for one failure.
+      const card = cardOf(tab.pane)
+      expect(card).not.toBeNull()
+      const head = tab.pane.querySelector('[data-testid="connection-head"]')
+      expect(head?.hasAttribute('data-covered')).toBe(true)
+
+      // AND THEN THE BACKEND OFFERS THE ESCAPE HATCH, after the refusal.
+      client._firePaneConnection({
+        paneId: pane.paneId,
+        connectionId: 'conn-1',
+        connectionEpoch: 1,
+        generation: 1,
+        instanceId: CONNECTION_INSTANCE,
+        transport: { state: 'failed', cause: 'auth-rejected', stateMs: 0 },
+        helper: { state: 'unavailable', reason: 'connection', action: 'none' },
+        attempt: { shown: 'none', candidate: 'none', reason: '' },
+        observedAt: new Date().toISOString(),
+      })
+
+      // THE HEAD IS THE SURFACE THAT CAN CONTINUE, so the action has to be
+      // reachable: not merely present in the DOM, which is what the covered
+      // head was.
+      await vi.waitFor(() => expect(head?.hasAttribute('data-covered')).toBe(false))
+      const openPlain = [...head!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (button) => button.textContent === 'Open with plain ssh',
+      )
+      expect(openPlain).toBeDefined()
+      expect(openPlain!.disabled).toBe(false)
+      // AND THE CARD GIVES WAY TO IT (ALX-3630; the coordinator's decision on
+      // nocx-54a3c): one refusal, one surface, and the surface that stays is the
+      // one carrying the action. The sentence is not dropped with the band —
+      // it moves to the danger toast verbatim, which is exactly what the
+      // reverse order already did, so a person cannot tell the two apart.
+      await vi.waitFor(() => expect(card!.hidden).toBe(true))
+      expect(vi.mocked(showToast)).toHaveBeenLastCalledWith({ level: 'danger', message: refusal })
+      openPlain!.click()
+      await vi.waitFor(() =>
+        expect(client.dispatcher.call).toHaveBeenCalledWith(
+          'pane.reconnect',
+          expect.objectContaining({ paneId: pane.paneId, action: 'open-plain' }),
+        ),
+      )
+
+      // AND THE PANE THAT RECOVERED KEEPS NONE OF IT (review finding on the
+      // first cut of this fix): the press answers a replacement session on the
+      // same socket, the transport leaves `failed` — taking with it the plain
+      // offer the cover was derived from — and both the card and its cover have
+      // to go. Without that, a working terminal wore "this terminal did not
+      // start" for the rest of its life and the head was reconcealed behind it.
+      const recovered = cardOf(tab.pane)
+      // THE RECOVERY ITSELF IS THE PREMISE, waited for (review finding): the
+      // card and the cover are only interesting once the transport has left
+      // `failed`, which is what the assertion above them does not say.
+      await vi.waitFor(() => expect(head?.getAttribute('data-state')).toBe('connected'))
+      await vi.waitFor(() => expect(recovered?.hidden).toBe(true))
+      expect(recovered?.textContent).toBe('')
+      expect(head?.hasAttribute('data-covered')).toBe(false)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('keeps the head covered while the Local Network wait card is up (nocx-54a3c)', async () => {
+    // THE WAIT CARD OWNS THE COVER FOR AS LONG AS IT IS UP. The retry loop calls
+    // `beginOpen()` before each attempt, and that is a connection-store change —
+    // exactly the input the reconciliation runs on. A reconciliation that knew
+    // only the start-error card uncovered the head on the first repeat and left
+    // the waiting band with a second surface over the same wait.
+    const client = makeClient()
+    const pane = anchoredPane()
+    client.openSSHSession.mockRejectedValue(
+      new RpcError('the host is not on this machine\u2019s local network', -32016, {
+        reason: 'local-network-unreachable',
+      }),
+    )
+    const head = (): Element | null => document.querySelector('[data-testid="connection-head"]')
+    const coveredWhileWaiting: boolean[] = []
+    vi.mocked(retryLocalNetworkOpen).mockImplementationOnce(
+      async (_refusal, _signal, open, showWaiting) => {
+        showWaiting(() => undefined)
+        coveredWhileWaiting.push(head()?.getAttribute('data-covered') === 'true')
+        // THE LOOP'S OWN ATTEMPT, in `_openSession`'s words: a store change
+        // first, then an open that fails for the same reason.
+        await open(new AbortController().signal).catch(() => undefined)
+        coveredWhileWaiting.push(head()?.getAttribute('data-covered') === 'true')
+        throw new LocalNetworkWaitCancelled()
+      },
+    )
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      {
+        pane,
+        ssh: { profileId: 'ssh:prod', host: 'mac-mini.local', restore: true },
+        expectedReady: false,
+        attachToDocument: true,
+      },
+      client,
+    )
+    try {
+      expect(coveredWhileWaiting).toEqual([true, true])
+      // THE CARD NAMES THE PAUSE IT IS IN (review finding on a4cf3e649):
+      // `_showStartError` asked the pane's last failure instead of this error,
+      // so a cancelled wait stated an empty description under its own title.
+      const card = cardOf(tab.pane)
+      expect(card?.textContent).toContain('Retry when you are ready to reconnect.')
+
+      // AND A RETRY THAT FAILS FOR A REAL REASON STATES THAT REASON. The pause
+      // belongs to the error that carried it: a stale `_startFailure` used to
+      // overwrite `connection refused` with the pause's sentence on the card.
+      client.openSSHSession.mockRejectedValueOnce(new Error('connection refused'))
+      const retry = [...(card?.querySelectorAll<HTMLButtonElement>('button') ?? [])].find(
+        (button) => button.textContent === 'Retry',
+      )
+      expect(retry).toBeDefined()
+      retry!.click()
+      await vi.waitFor(() => expect(cardOf(tab.pane)?.textContent).toContain('connection refused'))
+      expect(cardOf(tab.pane)?.textContent).not.toContain('Retry when you are ready to reconnect.')
     } finally {
       teardown()
     }

@@ -2154,7 +2154,7 @@ export class TerminalContent extends BasePaneContent {
    *  own — cancelled, or abandoned by the bind — and the pane must come back
    *  to the refusal it had rather than to a blank pane with no way forward
    *  (nocx-61bl1). */
-  private _startFailure: { error: unknown } | null = null
+  private _startFailure: { error: unknown; shown: string } | null = null
 
   get restoredOpenCancelled(): boolean {
     return this._startFailure?.error instanceof LocalNetworkWaitCancelled
@@ -2224,6 +2224,17 @@ export class TerminalContent extends BasePaneContent {
   private readonly _connectionClient: ConnectionClient
   private _connectionMark: ConnectionMark | null = null
   private _connectionHead: ConnectionHeadHandle | null = null
+  /** Whether the START-ERROR card is up and holding the head back (nocx-54a3c).
+   *  Not the same question as "the head is covered": the cover also answers the
+   *  opening card of a slow open, and this is the one flag the reconciliation
+   *  below is about. */
+  private _startErrorCardUp = false
+  /** Whether the opening card of a macOS Local Network wait is up. It holds the
+   *  head back unconditionally — there is no action to offer while the retry
+   *  loop is still trying — and it is a flag rather than a snapshot for the same
+   *  reason the start-error card is: the loop's own `beginOpen()` is a store
+   *  change, and a store change is what the reconciliation below runs on. */
+  private _waitingCardUp = false
   private _connectionUnsub: () => void = () => undefined
   private _connectionCondition: ConnectionCondition = 'reachable'
   /** The last remote fact published to the tab (nocx-1el2h). Compared so a
@@ -2751,15 +2762,23 @@ export class TerminalContent extends BasePaneContent {
     // was really opened, which is the one case where the previous shell may
     // still be running on its host.
     if (newShell) this.scrollback?.blockManager.markReconnected()
-    void this._bindSession(new AbortController().signal, 'rebind', session, !newShell).catch(
-      (err: unknown) => {
+    void this._bindSession(new AbortController().signal, 'rebind', session, !newShell)
+      .then((outcome) => {
+        // A SESSION IS THE END OF THE START FAILURE (nocx-54a3c): the card said
+        // the terminal did not start, and it did. `Open with plain ssh` arrives
+        // HERE and nowhere else — Retry clears the card before its own bind —
+        // so a recovery this way used to leave the red band over a working
+        // terminal and, once the transport left `failed` and the offer went
+        // with it, the head reconcealed behind it.
+        if (outcome === 'bound') this._settleStartErrorOnBind()
+      })
+      .catch((err: unknown) => {
         log.warn('nocx: the replacement session could not be adopted', {
           pane: this.pane.paneId,
           session: result.sessionId,
           error: err instanceof Error ? err.message : String(err),
         })
-      },
-    )
+      })
   }
 
   /** The type-ahead rule (design §5.8): held while the connection opens, sent
@@ -3078,7 +3097,14 @@ export class TerminalContent extends BasePaneContent {
       this.client.backendInstanceId(),
     )
     this._connectionClient = new ConnectionClient(this.client)
-    this._connectionUnsub = this._connectionStore.onChange(() => this._publishConnectionState())
+    this._connectionUnsub = this._connectionStore.onChange(() => {
+      this._publishConnectionState()
+      // The offer can arrive AFTER the start-error card mounted (nocx-54a3c):
+      // the refusal and the observation race on one socket, and the surface
+      // that carries the action is the one that states the failure.
+      this._yieldRefusalToTheHead()
+      this._reconcileHeadCover()
+    })
     this._openedUnsub = this._connectionStore.onOpened(({ open, newShell, replayFrom }) =>
       this._adoptReplacement(open, newShell, replayFrom),
     )
@@ -3926,7 +3952,8 @@ export class TerminalContent extends BasePaneContent {
             return open(attemptSignal)
           },
           (onCancel) => {
-            this._setConnectionHeadCovered(true)
+            this._waitingCardUp = true
+            this._reconcileHeadCover()
             this._openingCard = mountOpeningCard(target, {
               title: t('opening.localNetwork', 'Waiting for macOS Local Network access'),
               host: this._openingDestination(),
@@ -3937,7 +3964,10 @@ export class TerminalContent extends BasePaneContent {
               onCancel,
             })
           },
-        ).finally(() => this._setConnectionHeadCovered(false))
+        ).finally(() => {
+          this._waitingCardUp = false
+          this._reconcileHeadCover()
+        })
       }
     } finally {
       this._endOpeningStatement()
@@ -6174,7 +6204,9 @@ export class TerminalContent extends BasePaneContent {
    *
    *  THE HEAD IS COVERED WHILE THE CARD IS UP. Both draw the same failure,
    *  and a pane that says it twice — once in a red band and once in a red
-   *  line under it — reads as two problems. One failure, one surface. */
+   *  line under it — reads as two problems. One failure, one surface — AS
+   *  LONG AS THE CARD IS THE SURFACE THAT CAN ANSWER IT, which is what
+   *  `_reconcileHeadCover` decides and keeps deciding (nocx-54a3c). */
   private _showStartError(err: unknown): void {
     if (this._disposed || this._paneTarget === null) return
     // THE HEAD ALREADY STATES THIS REFUSAL, and it is the surface that can
@@ -6196,16 +6228,19 @@ export class TerminalContent extends BasePaneContent {
       // sentence — the credential, the account, what to check, and the one
       // action that continues — is said once, above the pane, and the head
       // keeps the button.
-      showToast({
-        level: 'danger',
-        message: err instanceof Error ? err.message : String(err),
-      })
+      this._sayRefusalAsToast(err instanceof Error ? err.message : String(err))
       this._readyResolve(false)
       return
     }
-    this._startFailure = { error: err }
+    // THE PAUSE IS THIS ERROR'S OWN FACT, not the pane's last one (review
+    // finding on a4cf3e649). `restoredOpenCancelled` reads `_startFailure`, and
+    // this method WRITES it — so asking the getter here read the previous
+    // failure: a cancelled wait stated an empty description on its own card,
+    // and a retry that failed for a real reason was overwritten with the
+    // pause's sentence because the getter still held the cancelled wait.
+    const paused = err instanceof LocalNetworkWaitCancelled
     let message = err instanceof Error ? err.message : String(err)
-    if (this.restoredOpenCancelled) {
+    if (paused) {
       message = t('pane.localNetworkResume', 'Retry when you are ready to reconnect.')
     } else if (isLocalNetworkUnreachable(err)) {
       message = t(
@@ -6213,6 +6248,11 @@ export class TerminalContent extends BasePaneContent {
         'Check that the host is online and that nocx has access in System Settings → Privacy & Security → Local Network.',
       )
     }
+    // THE CARD IS THE ONLY SURFACE HERE, SO ITS SENTENCE IS WHAT A LATE OFFER
+    // HAS TO CARRY WITH IT (nocx-54a3c): `_yieldRefusalToTheHead` moves this
+    // exact string to the toast, not the raw error, because the two differ for
+    // a paused Local Network restore.
+    this._startFailure = { error: err, shown: message }
     if (this._paneErrorCard === null) this._paneErrorCard = mountPaneErrorCard(this._paneTarget)
     const profileId = this.sshOpts?.profileId ?? ''
     const openSettings = this.hooks.onOpenHostSettings
@@ -6227,9 +6267,10 @@ export class TerminalContent extends BasePaneContent {
           : {}),
         retry: () => void this.retryStart(),
       },
-      this.restoredOpenCancelled,
+      paused,
     )
-    this._setConnectionHeadCovered(true)
+    this._startErrorCardUp = true
+    this._reconcileHeadCover()
     this._readyResolve(false)
   }
 
@@ -6242,7 +6283,8 @@ export class TerminalContent extends BasePaneContent {
     if (this._disposed || this._retryingStart || signal === undefined || signal.aborted) return
     this._retryingStart = true
     this._paneErrorCard?.hide()
-    this._setConnectionHeadCovered(false)
+    this._startErrorCardUp = false
+    this._reconcileHeadCover()
     this._connectionStore.beginOpen()
     try {
       const outcome = await this._bindSession(signal, 'recover')
@@ -6254,7 +6296,7 @@ export class TerminalContent extends BasePaneContent {
       // recovered pane is an ordinary pane from here on: the click on its
       // grid, its chords, its block menu and its scrollback links are not a
       // privilege of having bound on the first attempt.
-      this._completeMount()
+      this._settleStartErrorOnBind()
       log.info('nocx: terminal content ready after a retry', {
         sid: this.session?.sessionId ?? '',
       })
@@ -6314,6 +6356,86 @@ export class TerminalContent extends BasePaneContent {
     if (head === undefined) return
     if (covered) head.dataset.covered = 'true'
     else delete head.dataset.covered
+  }
+
+  /** Whether the start-error card may hold the head back — asked again on
+   *  every observation, because the two arrive in either order (nocx-54a3c).
+   *
+   *  THE HEAD IS THE ONLY SURFACE THAT CAN CONTINUE (ALX-3630, C15). The card
+   *  owns the backend's sentence about the credential and the two moves it
+   *  came with — edit the saved connection, try again — and it knows nothing
+   *  about `Open with plain ssh`, which the head draws from the backend's own
+   *  offer. ONE REFUSAL, ONE SURFACE, AND IT IS THE ONE WITH THE ACTION: the
+   *  card's sentence moves to the toast and the head keeps the button, in either
+   *  order the socket delivers them (`_yieldRefusalToTheHead`).
+   *
+   *  The decision used to be taken once, at the refusal, and the transport says
+   *  why that is wrong in its own words (`ws_session_handlers.go`): the
+   *  response queue can overtake `pane.connection`. When the refusal arrived
+   *  first there was no offer to see, the card mounted and covered the head for
+   *  the rest of the pane's life, and the head went on stating `failed` with the
+   *  button inside it behind `display: none` — e2e/ssh-foundation.spec.ts C15
+   *  read that as `element(s) not found` on a button the product believed it had
+   *  drawn. So the cover is a derivation from the store, not a snapshot of it:
+   *  reconcealed only while the card is up AND the head has nothing to offer. */
+  private _reconcileHeadCover(): void {
+    this._setConnectionHeadCovered(
+      this._waitingCardUp ||
+        (this._startErrorCardUp && this._connectionStore.plainOffer() === null),
+    )
+  }
+
+  /** The backend's own sentence about a refusal, said above the pane rather
+   *  than in a card (ALX-3630). One spelling for both orders, so a person
+   *  cannot tell from the words which one the socket happened to deliver. */
+  private _sayRefusalAsToast(message: string): void {
+    showToast({ level: 'danger', message })
+  }
+
+  /** ONE REFUSAL, ONE SURFACE — whichever order the socket delivers it in
+   *  (ALX-3630; the coordinator's decision of 2026-12-12 on nocx-54a3c).
+   *
+   *  The earlier rule was applied once, at the refusal: with nothing offered yet
+   *  the card mounted, and the offer that arrived afterwards left the pane
+   *  saying one failure twice — a red band and a red head — or, before the
+   *  cover was a derivation, a covered head with the action inside it.
+   *
+   *  THE SURFACE THAT FALLS IS THE ONE WITHOUT THE ACTION. A late offer takes
+   *  the card down and the card's own sentence — credential, account, what to
+   *  check, the advice about plain ssh — moves to the danger toast verbatim,
+   *  which is exactly what the reverse order (`_showStartError`'s early return)
+   *  already does. A pane with nothing to offer keeps the card, and then it is
+   *  the only surface that states the failure: nothing is hidden to make a test
+   *  pass, only to stop two red surfaces describing one refusal. */
+  private _yieldRefusalToTheHead(): void {
+    if (!this._startErrorCardUp) return
+    // WITH NO HEAD THERE IS NO SURFACE TO SPEAK, so the card keeps its place —
+    // the same precondition `_showStartError` checks before choosing the head.
+    if (this._connectionHead === null) return
+    if (this._connectionStore.plainOffer() === null) return
+    const failure = this._startFailure
+    this._startErrorCardUp = false
+    this._startFailure = null
+    this._paneErrorCard?.hide()
+    if (failure !== null) this._sayRefusalAsToast(failure.shown)
+    this._reconcileHeadCover()
+  }
+
+  /** A bound session ends the start failure, and with it the card and its cover
+   *  (nocx-54a3c).
+   *
+   *  Retry cleared both before its own bind; `Open with plain ssh` binds through
+   *  `_adoptReplacement` and cleared neither, so a pane that recovered from a
+   *  refused Vault password kept a red "this terminal did not start" band over a
+   *  working shell — and, because the store's plain offer disappears the moment
+   *  the transport leaves `failed`, the reconciliation then re-covered the head
+   *  and hid the connection state of a live terminal for the rest of its life. */
+  private _settleStartErrorOnBind(): void {
+    this._paneErrorCard?.hide()
+    this._startErrorCardUp = false
+    this._startFailure = null
+    this._reconcileHeadCover()
+    this._completeMount()
   }
 
   /**

@@ -110,10 +110,24 @@ function connectorStatus(readiness: ConnectorAgent['readiness']): {
  *
  * Only a READY connector has a catalogue to count: a not-configured one has a
  * message instead, and its models are what the message says are missing.
+ *
+ * `not_installed` is the one state whose sentence the SURFACE owns. The
+ * backend's message for it is one fixed sentence (`Install pi to use this
+ * agent.`, internal/harness/pi), it rendered raw under `ru` beside a Russian
+ * status dot, and the state — not the prose — is the fact the wire types
+ * (ALX-3739). A `not_configured` message is a diagnosis naming what pi
+ * actually answered (no provider, a model it does not offer, a check that
+ * failed), so it stays the backend's sentence: the frontend cannot compose it
+ * without inventing a second reading of the same state.
  */
 function connectorDetail(agent: ConnectorAgent | undefined): string[] {
   if (agent === undefined) return []
-  const lines = agent.readiness.message ? [agent.readiness.message] : []
+  const lines =
+    agent.readiness.state === 'not_installed'
+      ? [t('agents.installed.hint.notInstalled', 'Install pi to use this agent.')]
+      : agent.readiness.message
+        ? [agent.readiness.message]
+        : []
   if (agent.readiness.state === 'ready' && agent.models.length > 0) {
     lines.push(
       tPlural('agents.installed.modelsAvailable', agent.models.length, '{count} models available'),

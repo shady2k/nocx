@@ -32,6 +32,7 @@ import { VaultSection, createVaultSecretSource, type VaultController } from './v
 import type { VaultClient } from './vault-client'
 import { render, cleanup, fireEvent, screen } from '@solidjs/testing-library'
 import { log } from './log'
+import { setActiveLocale } from './i18n/locale-model'
 // ── Test declarations ────────────────────────────────────────────────
 // 5 declarations spanning 3 sections and all control types.
 
@@ -1305,6 +1306,109 @@ describe('SettingsContent', () => {
       expect(slot?.textContent).toBe('Must be at most 3650 days')
     })
     expect(target.querySelectorAll('.ui-text-field__caption').length).toBe(3)
+  })
+
+  /**
+   * The unit and the refusals are the catalogue's words, not the backend's
+   * spelling of them. `Declaration.unit` is typed data ("days", "minutes",
+   * "characters"), and printing it verbatim left an English noun at the end of
+   * every range on a Russian page — "≥ 0 days", "1 – 240 minutes", "0 / 2000
+   * characters" (ALX-3739). Asserted on the row a person reads, in the same
+   * fixture the English test above uses.
+   */
+  it('writes units, ranges and refusals in Russian under ru', async () => {
+    setActiveLocale('ru')
+    try {
+      const decls: Declaration[] = [
+        {
+          key: 'history.retentionDays',
+          section: 'History',
+          label: 'Keep history for',
+          description: 'How long a completed command is kept.',
+          control: 'number',
+          dataClass: 'publicConfig',
+          default: 30,
+          min: 0,
+          max: 3650,
+          unit: 'days',
+        },
+        {
+          key: 'assistant.instructions',
+          section: 'History',
+          label: 'Instructions',
+          description: 'What the assistant is told.',
+          control: 'text',
+          dataClass: 'publicConfig',
+          default: '',
+          max: 2000,
+          unit: 'characters',
+        },
+        {
+          // A minimum of one, which is where a single form per range breaks:
+          // the field says "1 минута", not "1 минут" (review of ALX-3756 §3).
+          key: 'assistant.runWallClockMinutes',
+          section: 'History',
+          label: 'Stop waiting after',
+          description: 'How long one command may run.',
+          control: 'number',
+          dataClass: 'publicConfig',
+          default: 1,
+          min: 1,
+          max: 240,
+          unit: 'minutes',
+        },
+      ]
+      mockReady(client, {
+        declarations: decls,
+        values: {
+          'history.retentionDays': 30,
+          'assistant.instructions': '',
+          'assistant.runWallClockMinutes': 1,
+        },
+      })
+      await content.mount(target, host, signal)
+      openSection(target, 'History')
+
+      await vi.waitFor(() => {
+        expect(target.querySelector('.ui-text-field__unit')?.textContent).toBe('дней')
+      })
+      const units = Array.from(target.querySelectorAll('.ui-text-field__unit')).map(
+        (e) => e.textContent,
+      )
+      // The value beside the unit decides its form: 30 days is "дней", 1
+      // minute is "минута" — one string per declaration cannot say both.
+      expect(units).toEqual(['дней', 'минута'])
+      const captions = Array.from(target.querySelectorAll('.ui-text-field__caption')).map(
+        (e) => e.textContent,
+      )
+      // A range takes the form of the bound that ends it.
+      expect(captions).toEqual(['0 – 3650 дней', '0 / 2000 символов', '1 – 240 минут'])
+      expect(target.textContent).not.toContain('days')
+      expect(target.textContent).not.toContain('characters')
+
+      // A refusal, in the same words the field is: the bound is the same fact
+      // and it may not change language with the value it is about.
+      const [daysInput, minutesInput] = Array.from(
+        target.querySelectorAll<HTMLInputElement>('input[type="number"]'),
+      )
+      fireEvent.input(daysInput, { target: { value: '5000' } })
+      await vi.waitFor(() => {
+        const slot = target.querySelector('[data-tone="error"]')
+        expect(slot?.textContent).toBe('Максимум: 3650 дней')
+      })
+
+      // The bound of one declines with the number it is: «Не меньше 1 минут»
+      // was the defect this form exists to prevent (review of ALX-3756 §3).
+      fireEvent.input(minutesInput, { target: { value: '0' } })
+      await vi.waitFor(() => {
+        const slots = Array.from(target.querySelectorAll('[data-tone="error"]')).map(
+          (e) => e.textContent,
+        )
+        expect(slots).toContain('Минимум: 1 минута')
+      })
+    } finally {
+      setActiveLocale('en')
+    }
   })
 
   // displayValue exists to turn a value into the TEXT of a control, and it

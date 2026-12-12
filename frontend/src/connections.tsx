@@ -33,7 +33,7 @@ import { Stack } from './ui/stack'
 import { Tabs } from './ui/tabs'
 import type { FootprintClient } from './footprint-client'
 import { FootprintSection } from './footprint-section'
-import { t } from './i18n/locale-model'
+import { t, tPlural } from './i18n/locale-model'
 import { EmptyState } from './ui/empty-state'
 import { StatusCard } from './ui/status-card'
 import { Field } from './ui/field'
@@ -444,6 +444,47 @@ function tabbySkippedReason(
     case 'unhandled-type':
       return t('connections.preview.skip.unhandledType', 'Unsupported secret type')
   }
+}
+
+/**
+ * What deleting this group does to everything else, in the product's words and
+ * from the typed fields the backend sends.
+ *
+ * The backend also sends `reason`, and it is prose about HOW the evaluator
+ * chose the action — "group has no children" — not what the person is agreeing
+ * to. Rendered raw it read as an English statement about the wrong fact on a
+ * dialog whose every other word was Russian (ALX-3739).
+ *
+ * The sentences below are the real behaviour, which the earlier version of
+ * this function got wrong: a group with no subgroups is not refused, it is
+ * deleted with its children promoted (`internal/transport/ws_groups.go`,
+ * `internal/profile/store.go`). `refuse` is a different case entirely, and it
+ * has no count to speak of — see the dialog.
+ *
+ * Three states, all from the typed counts:
+ *
+ * - nothing moves and no connection's settings change. The sentence says what
+ *   CHANGES rather than calling the group empty, because a group holding
+ *   connections but no inheritable defaults lands here too;
+ * - no subgroup, but connections are affected: the group is a leaf, and they
+ *   are listed under "Affected Connections";
+ * - subgroups move to the top level, in the Russian plural form.
+ */
+function deleteImpactSentence(subgroups: number, affectedConnections: number): string {
+  if (subgroups === 0 && affectedConnections === 0) {
+    return t(
+      'connections.delete.impactNone',
+      'No subgroup moves, and no connection\u2019s settings change.',
+    )
+  }
+  if (subgroups === 0) {
+    return t('connections.delete.noSubgroups', 'This group has no subgroups.')
+  }
+  return tPlural(
+    'connections.delete.subgroupsPromoted',
+    subgroups,
+    '{count} subgroups move to the top level.',
+  )
 }
 
 export function ConnectionsView(props: ConnectionsViewProps) {
@@ -4202,28 +4243,42 @@ export function ConnectionsView(props: ConnectionsViewProps) {
               <div class="cm-delete-impact">
                 <Show when={di.action === 'refuse'}>
                   <div class="cm-impact-danger-badge" role="alert">
-                    {di.reason}
+                    {t('connections.delete.cannotDelete', 'Cannot Delete')}
                   </div>
+                  {/* A refusal is the group having gone between opening this
+                      dialog and the preview (`ws_groups.go` refuses a delete
+                      impact only for an unknown group or a tree the removal
+                      would break). Nothing the person can move is in the way,
+                      so the sentence sends them to refresh, never to shuffle
+                      connections inside a group that may not exist. */}
                   <p>
                     {t(
-                      'connections.delete.cannotDeleteHere',
-                      'This group cannot be deleted through this dialog.',
+                      'connections.delete.refused',
+                      'Could not delete this group. Refresh the list and try again.',
                     )}
                   </p>
                 </Show>
                 <Show when={di.action === 'promote_to_root'}>
-                  {/* The written sentence first, the backend's rationale after
-                      it. "group has no children" is why the backend chose this
-                      action, not what the user is agreeing to. */}
+                  {/* The question, in our words and with the group's own name
+                      inside it. The `?` is drawn here rather than carried by
+                      the sentence that follows, which used to leave a space
+                      before it: "Delete the group Production ?"
+                      (ALX-3739). */}
                   <p>
                     {t('connections.delete.promoteHead', 'Delete the group')}{' '}
-                    <strong>{deleteGroupName()}</strong>{' '}
+                    <strong>{deleteGroupName()}</strong>
+                    {'? '}
                     {t(
                       'connections.delete.promoteTail',
-                      '? Its connections and subgroups move to the top level; nothing is deleted with it.',
+                      'Its connections and subgroups move to the top level; nothing is deleted with it.',
                     )}
                   </p>
-                  <p class="cm-delete-reason">{di.reason}</p>
+                  <p class="cm-delete-reason">
+                    {deleteImpactSentence(
+                      di.affectedGroupIds?.length ?? 0,
+                      deleteImpact()?.affectedProfiles?.length ?? 0,
+                    )}
+                  </p>
                   <Show
                     when={
                       deleteImpact()?.affectedProfiles &&

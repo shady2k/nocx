@@ -15,6 +15,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@solidjs/testing-li
 import { BackupRestoreSection } from './backup-restore-section'
 import type { ProfileClient, BackupCreateResult, RestorePreview, RestoreResult } from './profiles'
 import { MAX_BACKUP_BYTES } from './backup-file'
+import { setActiveLocale } from './i18n/locale-model'
 import { RpcError } from './dispatcher'
 
 const toasts: { message: string; level?: string }[] = []
@@ -447,5 +448,33 @@ describe('restoring a backup', () => {
     expect(spies.preview).toHaveBeenCalledTimes(2)
     expect(spies.preview).toHaveBeenLastCalledWith(DOC, 'merge')
     expect(screen.queryByRole('button', { name: 'Preview again' })).toBeNull()
+  })
+})
+
+describe('the restore panel in Russian (ALX-3739)', () => {
+  afterEach(() => {
+    cleanup()
+    setActiveLocale('en')
+  })
+
+  /**
+   * The size bound and the empty file slot were the two English fragments left
+   * inside an otherwise Russian panel: the bound was appended to the
+   * catalogue's sentence as a literal, and the kit's placeholder was never
+   * passed one. Both are the words a person reads before choosing a file, so
+   * both are asserted on screen rather than in the catalogue.
+   */
+  it('states the size limit and the empty file slot in Russian, with no English left beside them', () => {
+    setActiveLocale('ru')
+    const { client } = mockClient()
+    render(() => <BackupRestoreSection profileClient={client} />)
+
+    expect(document.body.textContent).toContain(
+      'Выберите JSON-файл nocx-backup для просмотра и восстановления.',
+    )
+    expect(document.body.textContent).toContain('Максимальный размер файла: 8 МиБ.')
+    expect(document.body.textContent).toContain('Файл не выбран')
+    expect(document.body.textContent).not.toContain('Maximum file size')
+    expect(document.body.textContent).not.toContain('No file selected')
   })
 })

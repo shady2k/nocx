@@ -57,6 +57,7 @@ import {
   createSignal,
   createMemo,
   createEffect,
+  on,
   type Component,
   type JSX,
   type Setter,
@@ -1166,6 +1167,40 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
     if (cur >= len && len > 0) setSelectedIndex(len - 1)
     else if (len === 0) setSelectedIndex(0)
   })
+
+  /**
+   * Keep the row the keyboard is on INSIDE the list.
+   *
+   * The list scrolls (`.quick-connect__list` is the overflow box) and the
+   * arrows move `selectedIndex`, never the browser's focus — the row is not a
+   * focus target, by design, because the field owns input here. So nothing
+   * scrolled the list on a keypress, and with more rows than fit, `ArrowDown`
+   * walked the selection off the bottom edge: the highlighted destination
+   * vanished and reappeared only when the index wrapped back to 0
+   * (nocx-sjqca).
+   *
+   * `block: 'nearest'` is the whole of it: a row already in view stays exactly
+   * where it is (no jumping on every keystroke), an off-screen one is brought
+   * in by the minimum, and `scroll-padding-top` on the list keeps it out from
+   * under the sticky section heading.
+   *
+   * THE SELECTION IS THE ONLY TRIGGER, not the list. A plain `createEffect`
+   * also tracks `filteredItems()`, so typing a query that kept a long list —
+   * after scrolling the list by hand, with the selection still on row 0 —
+   * moved the scroll back to a row nobody had moved the keyboard to (review of
+   * ALX-3756, §1). `on(selectedIndex, …)` says the rule out loud: the list
+   * re-deriving is not a reason to scroll, and a selection that did move —
+   * arrows, or the clamp after filtering shrank it — is.
+   */
+  createEffect(
+    on(selectedIndex, (index) => {
+      if (filteredItems().length === 0) return
+      const row = panelRef?.querySelectorAll<HTMLElement>('.quick-connect__item')[index]
+      // jsdom implements no layout and no scrollIntoView; the real geometry is
+      // e2e's (`e2e/quick-connect*.spec.ts`).
+      row?.scrollIntoView?.({ block: 'nearest' })
+    }),
+  )
 
   function activate(index: number) {
     // Whatever this is — a row, a drill step, a walk-back — the person has

@@ -776,10 +776,16 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connections.delete.deleting': 'Deleting…',
   'connections.delete.cannotDelete': 'Cannot Delete',
   'connections.delete.deleteGroupButton': 'Delete Group',
-  'connections.delete.cannotDeleteHere': 'This group cannot be deleted through this dialog.',
+  'connections.delete.refused': 'Could not delete this group. Refresh the list and try again.',
   'connections.delete.promoteHead': 'Delete the group',
   'connections.delete.promoteTail':
-    '? Its connections and subgroups move to the top level; nothing is deleted with it.',
+    'Its connections and subgroups move to the top level; nothing is deleted with it.',
+  'connections.delete.impactNone': 'No subgroup moves, and no connection\u2019s settings change.',
+  'connections.delete.noSubgroups': 'This group has no subgroups.',
+  'connections.delete.subgroupsPromoted': {
+    one: '{count} subgroup moves to the top level.',
+    other: '{count} subgroups move to the top level.',
+  },
   'connections.impact.computing': 'Computing impact…',
   'connections.impact.affectedTitle': 'Affected Connections',
   'connections.impact.none': 'No connections affected',
@@ -1290,6 +1296,35 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'settings.section.updates': 'Updates',
   'settings.section.worktrees': 'Worktrees',
   'settings.section.notifications': 'Notifications',
+  // The units a declaration names (`Declaration.unit`) and the two refusal
+  // sentences built around a bound. The backend declares the unit as typed
+  // data — "days", "minutes", "characters" — and the words are the
+  // catalogue's, so a Settings page does not end its ranges in the wrong
+  // language (ALX-3739). A unit that DECLINES is a plural object, because the
+  // number beside it decides the form: `1 minute`, not `1 minutes` (review of
+  // ALX-3756 §3). An unknown unit renders as declared.
+  'settings.unit.days': {
+    one: 'day',
+    other: 'days',
+  },
+  'settings.unit.minutes': {
+    one: 'minute',
+    other: 'minutes',
+  },
+  'settings.unit.characters': {
+    one: 'character',
+    other: 'characters',
+  },
+  'settings.unit.lines': {
+    one: 'line',
+    other: 'lines',
+  },
+  'settings.unit.px': 'px',
+  'settings.unit.MiB': 'MiB',
+  'settings.unit.MB': 'MB',
+  'settings.unit.KB': 'KB',
+  'settings.range.atLeast': 'Must be at least {value}',
+  'settings.range.atMost': 'Must be at most {value}',
   'settings.history.retentionDays.zeroLabel': 'Never switched off automatically',
   'settings.worktrees.idleDays.zeroLabel': 'Never removed automatically',
   'settings.sessions.idleDays.zeroLabel': 'Never end unattended sessions',
@@ -1739,6 +1774,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'agents.installed.notInstalled': 'Not installed',
   'agents.installed.installed': 'Installed',
   'agents.installed.notConfigured': 'Not configured',
+  'agents.installed.hint.notInstalled': 'Install pi to use this agent.',
   'agents.installed.models': 'Models available to this agent:',
   'agents.installed.modelsAvailable': {
     one: '{count} model available',
@@ -2004,6 +2040,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'backup.plaintextWarning': 'The backup file is plaintext',
   'backup.restore.title': 'Restore backup',
   'backup.restore.desc': 'Select a nocx-backup JSON file to preview and restore.',
+  'backup.restore.maxSize': 'Maximum file size: {size} MiB.',
+  'backup.choose.empty': 'No file selected',
   'backup.strategy': 'Restore strategy',
   'backup.strategy.merge': 'Merge — apply backup on top of current configuration (default)',
   'backup.strategy.replace':
@@ -2871,6 +2909,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'hostKey.agent.denyBody':
     "If you deny, the agent still runs — without nocx's tools, and its pane says so. The answer is remembered for this agent alone.",
   'hostKey.agent.deny': 'Deny',
+  'hostKey.agent.allow': 'Allow',
+  'hostKey.agent.saving': 'Saving…',
   'integration.copy.copied': 'Copied',
   'integration.copy.failed': 'Could not copy to the clipboard',
   'integration.notice.dontShowShell': "Don't show again for this shell",

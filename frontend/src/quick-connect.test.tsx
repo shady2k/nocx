@@ -2047,4 +2047,68 @@ describe('sections and the row column (ALX-3577)', () => {
     expect(container.querySelector('.quick-connect__group-header--selected')).toBeNull()
     expect(container.querySelectorAll('.quick-connect__item--selected')).toHaveLength(1)
   })
+
+  // nocx-sjqca: the arrows move a SELECTION, not the browser's focus, so
+  // nothing scrolled the list — with more rows than fit, the highlighted row
+  // walked off the bottom edge and stayed there until the index wrapped.
+  // jsdom has no layout, so what is asserted here is that the row the
+  // keyboard landed on is the one the browser is asked to bring into view;
+  // the real geometry is the e2e criterion.
+  it('asks the browser to bring the row the arrows landed on into view', async () => {
+    makePicker()
+    await waitForItems()
+
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('.quick-connect__item'))
+    const scrolled = rows.map((row) => {
+      const spy = vi.fn()
+      row.scrollIntoView = spy
+      return spy
+    })
+
+    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+
+    // Row 2 (the alias) is selected, and it is the row that was scrolled —
+    // by the minimum, so a visible row does not jump under the pointer.
+    expect(rows[2].classList.contains('quick-connect__item--selected')).toBe(true)
+    expect(scrolled[2]).toHaveBeenCalledWith({ block: 'nearest' })
+    // The row it did not land on was never scrolled: one call per landing,
+    // not a sweep of the list.
+    expect(scrolled[3]).not.toHaveBeenCalled()
+  })
+
+  // Review of ALX-3756 §1: the scroll hung off the whole filtered list, so a
+  // query that kept the list long scrolled it back to the selected index even
+  // though nobody had moved the keyboard — after the person had scrolled the
+  // list by hand. The selection is the only trigger now.
+  it('does not scroll when the query changes the list under a still selection', async () => {
+    makePicker()
+    await waitForItems()
+
+    // A prototype-level spy, not one per row: filtering replaces the rows, so
+    // a spy attached to an element that is about to be detached would pass by
+    // missing the scroll rather than by preventing it.
+    const proto = Element.prototype as unknown as {
+      scrollIntoView?: (options?: ScrollIntoViewOptions) => void
+    }
+    const original = proto.scrollIntoView
+    const scrolled = vi.fn()
+    proto.scrollIntoView = scrolled
+    try {
+      const list = container.querySelector<HTMLElement>('.quick-connect__list')!
+      // The person scrolled the list with the wheel: the selection is on row
+      // 0, which is now above the visible box.
+      list.scrollTop = 96
+
+      // A query only that row still matches: the list re-derives, the
+      // selection stays on index 0, and nothing may be scrolled.
+      typeQuery(input(), 'shady')
+
+      expect(container.querySelectorAll('.quick-connect__item')).toHaveLength(1)
+      expect(scrolled).not.toHaveBeenCalled()
+      expect(list.scrollTop).toBe(96)
+    } finally {
+      proto.scrollIntoView = original
+    }
+  })
 })

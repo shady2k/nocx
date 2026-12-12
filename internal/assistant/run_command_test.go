@@ -235,35 +235,45 @@ func kernelForCommand(t *testing.T, policy content.EffectPolicy, ledger AttemptL
 	return k, q
 }
 
-func TestAgentSessionRunRefusesPanelCommandsUnderObservePermit(t *testing.T) {
-	for _, command := range []string{
-		"systemctl status ssh.service",
-		"systemctl restart ssh.service",
-		"journalctl -u ssh.service -n 50 --no-pager",
-		"docker ps -a",
-		"crontab -",
-		"nginx -t",
-		"git -C /work/nocx status --porcelain",
-		"ss -tulpn",
-		"ip addr show",
+func TestAgentSessionRunUsesTheSharedReadDefault(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		allow   bool
+	}{
+		{command: "systemctl status ssh.service", allow: true},
+		{command: "journalctl -u ssh.service -n 50 --no-pager", allow: true},
+		{command: "docker ps -a", allow: true},
+		{command: "systemctl restart ssh.service"},
+		{command: "crontab -"},
+		{command: "nginx -t"},
+		{command: "git -C /work/nocx status --porcelain"},
+		{command: "ss -tulpn"},
+		{command: "ip addr show"},
 	} {
-		t.Run(command, func(t *testing.T) {
-			policy := autonomousMatrix()
-			policy.Delegate.Decision = content.DecisionRefuse
+		t.Run(tc.command, func(t *testing.T) {
+			policy := content.EffectPolicy{Delegate: content.EffectRow{Decision: content.DecisionRefuse}}
 			runner := &recordingRunner{body: runResolvedBody("entry-1", new(0), "success", 1, 0, 1, "ran")}
 			kernel, questions := kernelForCommand(t, policy, &fakeLedger{}, runner)
 
 			result, err := kernel.invokeClassified(t.Context(), "session.run", "call-1",
-				fmt.Sprintf(`{"command":%q}`, command))
-			want := modelResult{text: refusalResult("session.run", RefusedByDecision, ""), kind: modelNocxMessage}
-			if err != nil || result != want {
-				t.Fatalf("agent session.run = %+v, %v; want %+v", result, err, want)
+				fmt.Sprintf(`{"command":%q}`, tc.command),
+			)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if calls := runner.runCalls(); len(calls) != 0 {
-				t.Fatalf("refused agent command reached the renderer: %+v", calls)
+			dispatched := len(runner.runCalls())
+			if tc.allow {
+				if dispatched != 1 || result.kind == modelNocxMessage {
+					t.Fatalf("shared read did not run: %+v, dispatched %d", result, dispatched)
+				}
+			} else {
+				want := modelResult{text: refusalResult("session.run", RefusedByDecision, ""), kind: modelNocxMessage}
+				if dispatched != 0 || result != want {
+					t.Fatalf("refused command = %+v, dispatched %d", result, dispatched)
+				}
 			}
 			if count := len(questions.asked); count != 0 {
-				t.Errorf("refused agent command raised %d approval questions", count)
+				t.Errorf("agent command raised %d approval questions", count)
 			}
 		})
 	}

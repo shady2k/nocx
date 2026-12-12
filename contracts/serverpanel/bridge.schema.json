@@ -8,8 +8,6 @@
     {"$ref": "#/$defs/streamUploadFinish"},
     {"$ref": "#/$defs/streamUploadAccepted"},
     {"$ref": "#/$defs/fileStreamError"},
-    {"$ref": "#/$defs/streamOpenDownload"},
-    {"$ref": "#/$defs/streamOpenDownloadResult"},
 
     {"$ref": "#/$defs/helloRequest"},
     {"$ref": "#/$defs/helloResponse"},
@@ -23,6 +21,8 @@
     {"$ref": "#/$defs/streamEnd"},
     {"$ref": "#/$defs/streamError"},
     {"$ref": "#/$defs/streamOpenMonitor"},
+    {"$ref": "#/$defs/streamOpenDownload"},
+    {"$ref": "#/$defs/streamOpenDownloadResult"},
     {"$ref": "#/$defs/fileError"},
     {"$ref": "#/$defs/fileRequest"},
     {"$ref": "#/$defs/fileReply"}
@@ -201,95 +201,6 @@
         }
       }
     },
-    "streamOpenDownload": {
-      "description": "Opens the file on the bound host for the launcher to save.",
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "op",
-        "id",
-        "kind",
-        "args"
-      ],
-      "properties": {
-        "op": {
-          "const": "stream.open"
-        },
-        "id": {
-          "$ref": "#/$defs/requestID"
-        },
-        "kind": {
-          "const": "file.download"
-        },
-        "args": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "path"
-          ],
-          "properties": {
-            "path": {
-              "$ref": "#/$defs/absolutePath"
-            }
-          }
-        }
-      }
-    },
-    "streamOpenDownloadResult": {
-      "description": "The launcher keeps the open file and replies with its one-use ticket or a failure code.",
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "op",
-        "id"
-      ],
-      "properties": {
-        "op": {
-          "const": "stream.open"
-        },
-        "id": {
-          "$ref": "#/$defs/requestID"
-        },
-        "value": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "ticket"
-          ],
-          "properties": {
-            "ticket": {
-              "type": "string",
-              "pattern": "^[0-9a-f]{64}$"
-            }
-          }
-        },
-        "error": {
-          "enum": [
-            "helper_unavailable",
-            "unsupported_operation",
-            "policy_denied",
-            "cancelled",
-            "disconnected",
-            "not_found",
-            "permission_denied",
-            "operation_failed",
-            "limit_exceeded"
-          ]
-        }
-      },
-      "oneOf": [
-        {
-          "required": [
-            "value"
-          ]
-        },
-        {
-          "required": [
-            "error"
-          ]
-        }
-      ]
-    },
     "requestID": {"type": "integer", "minimum": 1, "maximum": 4294967295},
     "helloRequest": {
       "type": "object",
@@ -462,6 +373,44 @@
         "kind": {"const": "monitor.sample"},
         "args": {"type": "object", "additionalProperties": false, "required": [], "properties": {}}
       }
+    },
+    "streamOpenDownload": {
+      "description": "Opens the file on the bound host for the launcher to save.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "kind", "args"],
+      "properties": {
+        "op": {"const": "stream.open"},
+        "id": {"$ref": "#/$defs/requestID"},
+        "kind": {"const": "file.download"},
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path"],
+          "properties": {"path": {"$ref": "#/$defs/absolutePath"}}
+        }
+      }
+    },
+    "streamOpenDownloadResult": {
+      "description": "The launcher keeps the open file and replies with its one-use ticket or a failure code.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id"],
+      "properties": {
+        "op": {"const": "stream.open"},
+        "id": {"$ref": "#/$defs/requestID"},
+        "value": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ticket"],
+          "properties": {"ticket": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+        },
+        "error": {"enum": [
+          "helper_unavailable", "unsupported_operation", "policy_denied", "cancelled",
+          "disconnected", "not_found", "permission_denied", "operation_failed", "limit_exceeded"
+        ]}
+      },
+      "oneOf": [{"required": ["value"]}, {"required": ["error"]}]
     },
     "fileMetadata": {
       "type": "object",

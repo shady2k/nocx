@@ -38,8 +38,8 @@ func TestComponentAtLeast(t *testing.T) {
 // user sees a panel that does not start.
 func TestTheFloorRefusesTheV3Component(t *testing.T) {
 	t.Parallel()
-	if MinimumComponent != "1.16.1-panel.3" {
-		t.Fatalf("MinimumComponent = %q, want the v4 pair version 1.16.1-panel.3", MinimumComponent)
+	if MinimumComponent != "1.16.1-panel.4" {
+		t.Fatalf("MinimumComponent = %q, want the v4 pair version 1.16.1-panel.4", MinimumComponent)
 	}
 	if componentAtLeast("1.16.0-panel.2", MinimumComponent) {
 		t.Fatalf("the v3 component 1.16.0-panel.2 passes the floor %q; it must be replaced", MinimumComponent)
@@ -49,6 +49,9 @@ func TestTheFloorRefusesTheV3Component(t *testing.T) {
 	}
 	if componentAtLeast("1.16.1-panel.2", MinimumComponent) {
 		t.Fatal("panel.2 passes the floor; it is the copy the design findings describe and must be replaced")
+	}
+	if componentAtLeast("1.16.1-panel.3", MinimumComponent) {
+		t.Fatal("panel.3 passes the floor; its macOS artifact was the desktop application and must be replaced")
 	}
 	if !componentAtLeast(MinimumComponent, MinimumComponent) {
 		t.Fatalf("the floor %q does not admit itself", MinimumComponent)

@@ -38,8 +38,8 @@ func TestComponentAtLeast(t *testing.T) {
 // user sees a panel that does not start.
 func TestTheFloorRefusesComponentsBeforeV5(t *testing.T) {
 	t.Parallel()
-	if MinimumComponent != "1.16.1-panel.5" {
-		t.Fatalf("MinimumComponent = %q, want the v5 pair version 1.16.1-panel.5", MinimumComponent)
+	if MinimumComponent != "1.16.2-panel.6" {
+		t.Fatalf("MinimumComponent = %q, want the clean-line component 1.16.2-panel.6", MinimumComponent)
 	}
 	if componentAtLeast("1.16.0-panel.2", MinimumComponent) {
 		t.Fatalf("the v3 component 1.16.0-panel.2 passes the floor %q; it must be replaced", MinimumComponent)
@@ -55,6 +55,9 @@ func TestTheFloorRefusesComponentsBeforeV5(t *testing.T) {
 	}
 	if componentAtLeast("1.16.1-panel.4", MinimumComponent) {
 		t.Fatal("panel.4 passes the floor; it cannot use the v5 file transfer bridge")
+	}
+	if componentAtLeast("1.16.1-panel.5", MinimumComponent) {
+		t.Fatal("panel.5 passes the floor; it was built from the retired fork tree and must be replaced")
 	}
 	if !componentAtLeast(MinimumComponent, MinimumComponent) {
 		t.Fatalf("the floor %q does not admit itself", MinimumComponent)

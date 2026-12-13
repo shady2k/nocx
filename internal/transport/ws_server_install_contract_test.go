@@ -108,6 +108,8 @@ func TestServerpanelInstall_RefusalsReachTheWindowAsReasons(t *testing.T) {
 		{"already running", update.ErrInstallInProgress, serverPanelInstallRunning},
 		{"refused bytes", &update.ComponentError{Check: "signature", Err: errors.New("forged")}, serverPanelInstallRefused},
 		{"network", errors.New("dial tcp: no route to host"), serverPanelInstallUnavailable},
+		{"cache conflict", fmt.Errorf("%w: %w", update.ErrLocalInstall, update.ErrCacheConflict), "cached component conflict"},
+		{"marker rename", fmt.Errorf("%w: %w", update.ErrLocalInstall, update.ErrMarkerWrite), "component marker write failed"},
 		{"local activation", update.ErrLocalInstall, "local installation failed"},
 		{"unreadable cached component", &update.ComponentError{Check: "read", Err: errors.New("permission denied")}, "local installation failed"},
 	}

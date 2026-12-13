@@ -403,7 +403,8 @@ import "context"
 // differently, so the boundary moves (ADR-0104).
 // Version 106 (nocx-dms6u) reports the classified SSH loss in the
 // reconnecting pane.connection observation (ADR-0104).
-const ProtocolVersion = 106
+// Version 107 (nocx-e6kmg.21) distinguishes local component installation refusals.
+const ProtocolVersion = 107
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

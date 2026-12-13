@@ -101,7 +101,19 @@ export function paintRow(
       appendRun(fragment, run, defaultSpacing, opts)
       const node = fragment.firstChild!
       paintedRuns.set(node, run)
-      el.insertBefore(node, before)
+      // Replace an aligned run in place. Leaving the old run at the insertion
+      // point until the end would move every unchanged sibling ahead of it.
+      if (
+        before &&
+        before === oldNodes[oldIndex] &&
+        oldColumn === column &&
+        oldRun?.cols === run.cols
+      ) {
+        el.replaceChild(node, before)
+        before = node.nextSibling
+      } else {
+        el.insertBefore(node, before)
+      }
     }
     column += run.cols
   }

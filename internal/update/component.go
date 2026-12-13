@@ -80,34 +80,40 @@ func componentFailure(check string, err error) error {
 // protocol is the identity THIS build serves. An empty protocol is a wiring
 // defect, not "accept anything": a component verified against no compatibility
 // rule is a component nobody checked.
-func VerifyComponent(body []byte, sigBase64 string, keyring []ManifestKey, protocol string, id ArtifactID, binaryPath string) error {
+//
+// It answers the manifest it verified (nocx-e6kmg.44). A caller that needs
+// something the publisher signed — the version, above all — reads it from this
+// answer rather than decoding the same bytes a second time: a second read can
+// describe a different file, and a second decode can only disagree with the one
+// the signature was checked against.
+func VerifyComponent(body []byte, sigBase64 string, keyring []ManifestKey, protocol string, id ArtifactID, binaryPath string) (*Manifest, error) {
 	if protocol == "" {
-		return componentFailure("compatibility", errors.New("this build declares no component protocol"))
+		return nil, componentFailure("compatibility", errors.New("this build declares no component protocol"))
 	}
 	manifest, err := VerifyManifest(body, sigBase64, keyring)
 	if err != nil {
-		return componentFailure("signature", err)
+		return nil, componentFailure("signature", err)
 	}
 	if manifest.ComponentProtocol != protocol {
-		return componentFailure("compatibility", fmt.Errorf("the component speaks %q, this build serves %q",
+		return nil, componentFailure("compatibility", fmt.Errorf("the component speaks %q, this build serves %q",
 			manifest.ComponentProtocol, protocol))
 	}
 	artifact, err := MatchArtifact(manifest.Artifacts, id)
 	if err != nil {
-		return componentFailure("compatibility", err)
+		return nil, componentFailure("compatibility", err)
 	}
 	want, err := normaliseSHA256(artifact.SHA256)
 	if err != nil {
-		return componentFailure("sha256", err)
+		return nil, componentFailure("sha256", err)
 	}
 	got, err := hashRegularFile(binaryPath)
 	if err != nil {
-		return componentFailure("read", err)
+		return nil, componentFailure("read", err)
 	}
 	if got != want {
-		return componentFailure("sha256", fmt.Errorf("%s does not match the signed manifest", binaryPath))
+		return nil, componentFailure("sha256", fmt.Errorf("%s does not match the signed manifest", binaryPath))
 	}
-	return nil
+	return manifest, nil
 }
 
 // normaliseSHA256 is the one reader of the manifest's hash spelling: hex, case

@@ -17,6 +17,41 @@ import { promptReady, test, expect } from './harness'
 
 const TAB_TITLE = '.nocx-tab .nocx-tab-title'
 
+test('a working title shows a full round indicator from its first layout', async ({ page }) => {
+  await page.goto('/')
+  await promptReady(page)
+  const tab = page.locator('.nocx-tab').first()
+  const mark = tab.locator('.nocx-tab-status')
+  await expect(mark).toHaveCSS('width', '0px')
+  // Observe the first layout, not the eventual size after a width transition.
+  // The rotating border used to start as a narrow ellipse and resize the tab
+  // on each frame just as the program began writing.
+  await tab.evaluate((el) => {
+    const observer = new MutationObserver(() => {
+      if (el.getAttribute('data-agent-status') !== 'working') return
+      const style = getComputedStyle(el.querySelector('.nocx-tab-status')!)
+      el.setAttribute('data-first-size', `${style.width} ${style.height}`)
+      observer.disconnect()
+    })
+    observer.observe(el, { attributeFilter: ['data-agent-status'] })
+  })
+  // Write the title once: another title would mask a stale strip refresh.
+  await page.keyboard.type(
+    `node -e 'process.stdout.write("\\x1b]0;\\u280b working\\x07");process.stdin.resume()'`,
+  )
+  await page.keyboard.press('Enter')
+  try {
+    await expect(tab).toHaveAttribute('data-agent-status', 'working')
+    const [width, height] = (await tab.getAttribute('data-first-size'))!.split(' ')
+    expect(width).toBe(height)
+    await expect(mark).toBeVisible()
+  } finally {
+    await page.keyboard.press('Control+c')
+  }
+  await promptReady(page)
+  await expect(mark).toHaveCSS('width', '0px')
+})
+
 test('a title a program sets goes back to the directory when the command ends', async ({
   page,
 }) => {

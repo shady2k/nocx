@@ -650,6 +650,9 @@ export class Pane implements PaneHost {
     if (next === this._agentStatus) return
     const prev = this._agentStatus
     this._agentStatus = next
+    // The composed title can already have refreshed the strip before this
+    // classification arrives. A program may only set its title once.
+    if (this._observation === null) this.onDisplayChange?.()
     // The EDGE, not the value. detectAgentStatus is stateless and answers
     // about one title; "work finished" is a transition held for a while,
     // and pane-work-finished.ts is the state machine over it (design §3.4).

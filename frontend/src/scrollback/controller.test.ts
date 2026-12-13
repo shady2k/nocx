@@ -372,6 +372,23 @@ describe('the live region follows the pane it fills (nocx-liveheight)', () => {
     expect(controller.terminalLiveContainer.style.height).toBe('528px')
   })
 
+  it('does not synchronously remeasure the fullscreen pane after each grid paint', () => {
+    const { controller } = makeController()
+    controller.setUnstructured()
+    controller.enterFullscreen()
+    const measure = vi.spyOn(controller.scrollbackArea, 'getBoundingClientRect')
+    controller.outputAnchorChanged()
+    controller.setLiveHeight(96, true)
+    expect(measure).not.toHaveBeenCalled()
+    expect(controller.terminalLiveContainer.style.height).toBe('352px')
+    Object.defineProperty(controller.scrollbackArea, 'clientHeight', {
+      value: 200,
+      configurable: true,
+    })
+    controller.setLiveHeight(null)
+    expect(controller.terminalLiveContainer.style.height).toBe('192px')
+  })
+
   it('re-measures an alt-screen program when the scroller shrinks', () => {
     const { controller } = makeController()
     // A markerless session: no running block, no reserved header, the terminal

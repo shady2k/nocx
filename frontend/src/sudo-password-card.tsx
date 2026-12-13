@@ -6,7 +6,7 @@ import type { SessionSudoPasswordClosed } from './generated/session.sudoPassword
 import type { SessionSudoPasswordResolved } from './generated/session.sudoPasswordResolved'
 import type { SessionSudoPasswordResolvedParams } from './generated/session.sudoPasswordResolved.params'
 import { t } from './i18n/locale-model'
-import { ActionGroup, Button, FactList, Stack, TextField } from './ui'
+import { ActionGroup, Button, FactList, Prompt, Stack, TextField } from './ui'
 
 export function isSudoPasswordControl(target: EventTarget | null): boolean {
   return (
@@ -31,7 +31,24 @@ export function mountSudoPasswordCard(
   }
 }
 
-function SudoPasswordCard(props: { prompt: SessionSudoPasswordRequested; send: SendAnswer }) {
+function mountPanelSudoPassword(
+  prompt: SessionSudoPasswordRequested,
+  send: SendAnswer,
+): () => void {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const unmount = render(() => <SudoPasswordCard prompt={prompt} send={send} windowPrompt />, host)
+  return () => {
+    unmount()
+    host.remove()
+  }
+}
+
+function SudoPasswordCard(props: {
+  prompt: SessionSudoPasswordRequested
+  send: SendAnswer
+  windowPrompt?: boolean
+}) {
   const [password, setPassword] = createSignal('')
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string>()
@@ -75,89 +92,117 @@ function SudoPasswordCard(props: { prompt: SessionSudoPasswordRequested; send: S
     void settle(pending)
   }
 
-  return (
-    <form
-      aria-label={t('assistant.sudo.prompt', 'Sudo password')}
-      onSubmit={(event) => {
-        event.preventDefault()
-        void answer(true)
-      }}
-      on:keydown={(event) => event.stopPropagation()}
-    >
-      <Stack>
-        <FactList
-          facts={[
-            ...(props.prompt.account
-              ? [
-                  {
-                    name: t('assistant.sudo.account', 'Local account'),
-                    value: `${props.prompt.account}@${props.prompt.host}`,
-                  },
-                ]
-              : [
-                  { name: t('assistant.sudo.host', 'Host'), value: props.prompt.host },
-                  {
-                    name: t('assistant.sudo.authAccount', 'Sudo authentication account'),
-                    value: t('assistant.sudo.unverifiedAccount', 'Unverified'),
-                  },
-                ]),
-            ...(saved()
-              ? [
-                  {
-                    name: t('assistant.sudo.savedFor', 'Saved password for'),
-                    value: `${saved()!.account}@${saved()!.host}:${saved()!.port}`,
-                  },
-                ]
-              : []),
-            { name: t('assistant.sudo.command', 'Command'), value: props.prompt.command },
-          ]}
+  const body = () => (
+    <>
+      <FactList
+        facts={[
+          ...(props.prompt.account
+            ? [
+                {
+                  name: t('assistant.sudo.account', 'Local account'),
+                  value: `${props.prompt.account}@${props.prompt.host}`,
+                },
+              ]
+            : [
+                { name: t('assistant.sudo.host', 'Host'), value: props.prompt.host },
+                {
+                  name: t('assistant.sudo.authAccount', 'Sudo authentication account'),
+                  value: t('assistant.sudo.unverifiedAccount', 'Unverified'),
+                },
+              ]),
+          ...(saved()
+            ? [
+                {
+                  name: t('assistant.sudo.savedFor', 'Saved password for'),
+                  value: `${saved()!.account}@${saved()!.host}:${saved()!.port}`,
+                },
+              ]
+            : []),
+          { name: t('assistant.sudo.command', 'Command'), value: props.prompt.command },
+        ]}
+      />
+      <Show when={choosingManual()}>
+        <TextField
+          label={t('assistant.sudo.prompt', 'Sudo password')}
+          type="password"
+          value={password()}
+          disabled={busy()}
+          error={error()}
+          onInput={setPassword}
         />
-        <Show when={saved() && !choosingManual()}>
-          <ActionGroup ariaLabel={t('assistant.sudo.actions', 'Password actions')}>
-            <Button type="button" variant="primary" disabled={busy()} onClick={() => useSaved()}>
-              {t('assistant.sudo.useSaved', 'Use saved password')}
-            </Button>
-            <Button
-              type="button"
-              variant="default"
-              disabled={busy()}
-              onClick={() => setChoosingManual(true)}
-            >
-              {t('assistant.sudo.enterManually', 'Enter password manually')}
-            </Button>
-            <Button type="button" variant="default" disabled={busy()} onClick={() => answer(false)}>
-              {t('assistant.sudo.cancel', 'Cancel')}
-            </Button>
-          </ActionGroup>
-        </Show>
-        <Show when={choosingManual()}>
-          <TextField
-            label={t('assistant.sudo.prompt', 'Sudo password')}
-            type="password"
-            value={password()}
+      </Show>
+    </>
+  )
+  const actions = () => (
+    <>
+      <Show when={saved() && !choosingManual()}>
+        <ActionGroup ariaLabel={t('assistant.sudo.actions', 'Password actions')}>
+          <Button type="button" variant="primary" disabled={busy()} onClick={() => useSaved()}>
+            {t('assistant.sudo.useSaved', 'Use saved password')}
+          </Button>
+          <Button
+            type="button"
+            variant="default"
             disabled={busy()}
-            error={error()}
-            onInput={setPassword}
-          />
-          <ActionGroup ariaLabel={t('assistant.sudo.actions', 'Password actions')}>
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={busy() || !password()}
-              onClick={(event: MouseEvent) => {
-                event.preventDefault()
-                answer(true)
-              }}
-            >
-              {t('assistant.sudo.submit', 'Submit')}
-            </Button>
-            <Button type="button" variant="default" disabled={busy()} onClick={() => answer(false)}>
-              {t('assistant.sudo.cancel', 'Cancel')}
-            </Button>
-          </ActionGroup>
-        </Show>
-      </Stack>
-    </form>
+            onClick={() => setChoosingManual(true)}
+          >
+            {t('assistant.sudo.enterManually', 'Enter password manually')}
+          </Button>
+          <Button type="button" variant="default" disabled={busy()} onClick={() => answer(false)}>
+            {t('assistant.sudo.cancel', 'Cancel')}
+          </Button>
+        </ActionGroup>
+      </Show>
+      <Show when={choosingManual()}>
+        <ActionGroup ariaLabel={t('assistant.sudo.actions', 'Password actions')}>
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={busy() || !password()}
+            onClick={(event: MouseEvent) => {
+              event.preventDefault()
+              answer(true)
+            }}
+          >
+            {t('assistant.sudo.submit', 'Submit')}
+          </Button>
+          <Button type="button" variant="default" disabled={busy()} onClick={() => answer(false)}>
+            {t('assistant.sudo.cancel', 'Cancel')}
+          </Button>
+        </ActionGroup>
+      </Show>
+    </>
+  )
+  return (
+    <Show
+      when={props.windowPrompt}
+      fallback={
+        <form
+          aria-label={t('assistant.sudo.prompt', 'Sudo password')}
+          onSubmit={(event) => {
+            event.preventDefault()
+            void answer(true)
+          }}
+          on:keydown={(event) => event.stopPropagation()}
+        >
+          <Stack>
+            {body()}
+            {actions()}
+          </Stack>
+        </form>
+      }
+    >
+      <Prompt
+        open
+        placement="top-sheet"
+        ariaLabel={t('assistant.sudo.prompt', 'Sudo password')}
+        onClose={() => answer(false)}
+        onSubmit={() => answer(true)}
+        actions={actions()}
+      >
+        <Stack>{body()}</Stack>
+      </Prompt>
+    </Show>
   )
 }
 
@@ -175,6 +220,10 @@ export function mountSudoPasswordRequests(
   dispatcher.subscribe('session.sudoPasswordRequested', (params) => {
     const prompt = params as SessionSudoPasswordRequested
     if (active.has(prompt.requestId)) return
+    if (prompt.attemptId.startsWith('panel-')) {
+      active.set(prompt.requestId, mountPanelSudoPassword(prompt, send))
+      return
+    }
     const target = findTarget(prompt.sessionId)
     if (!target) {
       void send({ requestId: prompt.requestId, outcome: 'cancel' }).catch(() => {})

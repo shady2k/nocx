@@ -557,7 +557,8 @@ import "strconv"
 // Older peers cannot answer file.access without guessing the remote identity.
 // Version 53 carries coordinator-selected host key algorithm preferences.
 // Version 54 adds fs.mkdir, which creates one directory entry.
-const Version = "54"
+// Version 55 binds privileged panel streams to the existing reverse sudo exchange.
+const Version = "55"
 
 // FirstLegacyUpdateVersion is v0.8.1’s protocol, the oldest supported by upgrade cleanup.
 const FirstLegacyUpdateVersion = 25

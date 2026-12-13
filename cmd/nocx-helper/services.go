@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/panel"
+	"github.com/shady2k/nocx/internal/sudoask"
 )
 
 // The services one connection answers, registered in ONE place.
@@ -30,11 +31,11 @@ import (
 // deployed artifact can answer "what listens here" for the connection it is
 // already serving. It is constructed per accepted connection beside the others,
 // because its probe selection is that connection's.
-func registerHelperServices(h *host.Host, git host.Service, sessions host.Service, fs host.Service, ports host.Service, sshCap sshSeam) {
+func registerHelperServices(h *host.Host, git host.Service, sessions host.Service, fs host.Service, ports host.Service, sshCap sshSeam, sudo *sudoask.Broker) {
 	h.Register(git)
 	h.Register(sessions)
 	h.Register(fs)
 	h.Register(ports)
-	h.Register(panel.Service{})
+	h.Register(panel.Service{Sudo: sudo})
 	sshCap.register(h)
 }

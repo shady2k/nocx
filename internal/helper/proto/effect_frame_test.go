@@ -157,11 +157,11 @@ func TestCommandSnapshotEffectFrameRoundTripsItsTypedPayload(t *testing.T) {
 	}
 }
 
-// The hello fence rejects peers that disagree about the ABI. Protocol 54 adds
-// mkdir to the filesystem service.
+// The hello fence rejects peers that disagree about the ABI. Protocol 55 binds
+// privileged panel streams to the existing reverse sudo exchange.
 func TestHelperProtocolVersionBumpedForTheFrameSet(t *testing.T) {
-	if Version != "54" {
-		t.Fatalf("helper protocol version = %q, want 54", Version)
+	if Version != "55" {
+		t.Fatalf("helper protocol version = %q, want 55", Version)
 	}
 }
 

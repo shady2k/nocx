@@ -62,7 +62,16 @@ type ReverseRegistry struct {
 	services map[string]struct{}
 }
 
-type reverseKey struct{ service, op string }
+type (
+	reverseKey       struct{ service, op string }
+	reverseClientKey struct{}
+)
+
+// ReverseClient returns the authenticated carrier delivering the request.
+func ReverseClient(ctx context.Context) *Client {
+	peer, _ := ctx.Value(reverseClientKey{}).(*Client)
+	return peer
+}
 
 // NewReverseRegistry builds an empty registry: a client without one answers
 // every reverse request with unknown_service, which is the honest answer for a
@@ -125,7 +134,7 @@ func (c *Client) serveReverse(payload []byte) {
 		c.mu.Unlock()
 		return
 	}
-	ctx, stop := context.WithCancel(c.reverseCtx)
+	ctx, stop := context.WithCancel(context.WithValue(c.reverseCtx, reverseClientKey{}, c))
 	if c.reverseStops == nil {
 		c.reverseStops = make(map[uint64]context.CancelFunc)
 	}

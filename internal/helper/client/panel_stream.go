@@ -24,11 +24,20 @@ type panelStream struct {
 func (c *Client) OpenPanelStream(ctx context.Context, params proto.PanelStreamParams, emit func([]byte) bool) (proto.PanelStreamEnd, error) {
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	params.StreamID = strings.ReplaceAll(uuid.NewString(), "-", "")
+	if params.StreamID == "" && params.Sudo == nil {
+		params.StreamID = strings.ReplaceAll(uuid.NewString(), "-", "")
+	}
+	if !proto.ValidPanelStreamID(params.StreamID) {
+		return proto.PanelStreamEnd{}, errors.New("helper: invalid panel stream ID")
+	}
 	stream := &panelStream{data: make(chan []byte, 16), cancel: cancel}
 	c.mu.Lock()
 	if c.panelStreams == nil {
 		c.panelStreams = make(map[string]*panelStream)
+	}
+	if c.panelStreams[params.StreamID] != nil {
+		c.mu.Unlock()
+		return proto.PanelStreamEnd{}, errors.New("helper: panel stream ID already in use")
 	}
 	c.panelStreams[params.StreamID] = stream
 	c.mu.Unlock()

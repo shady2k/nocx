@@ -18,6 +18,21 @@
     "target": {
       "type": "string",
       "maxLength": 4096
+    },
+    "sudo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operationId", "attempt"],
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "attempt": {
+          "type": "string",
+          "pattern": "^panel-[0-9a-f]{32}$"
+        }
+      }
     }
   },
   "oneOf": [
@@ -42,6 +57,9 @@
           },
           {
             "required": ["target"]
+          },
+          {
+            "required": ["sudo"]
           }
         ]
       }

@@ -263,8 +263,9 @@ func (i *farHelperInstall) inflate(ctx context.Context, target farhelper.Target,
 // farHelperDial opens a lane to the installed helper on the connection's own
 // destination and completes the hello.
 type farHelperDial struct {
-	over *sshOverHelper
-	log  *slog.Logger
+	reverse *helperclient.ReverseRegistry
+	over    *sshOverHelper
+	log     *slog.Logger
 }
 
 func (d *farHelperDial) Dial(ctx context.Context, target farhelper.Target, installed farhelper.Installed) (*helperclient.Client, error) {
@@ -287,7 +288,7 @@ func (d *farHelperDial) Dial(ctx context.Context, target farhelper.Target, insta
 		}
 		return nil, classifyFarHelperRefusal(err)
 	}
-	peer, err := helperclient.Dial(dialCtx, helperclient.Config{Exec: lane, ExpectHash: installed.Generation, Log: d.log})
+	peer, err := helperclient.Dial(dialCtx, helperclient.Config{Exec: lane, ExpectHash: installed.Generation, Log: d.log, Reverse: d.reverse})
 	if err != nil {
 		if closeErr := helperclient.CloseLaneConfirmed(dialCtx, lane); closeErr != nil {
 			return nil, errors.Join(farhelper.ErrUnconfirmedRemoteEffect, closeErr)

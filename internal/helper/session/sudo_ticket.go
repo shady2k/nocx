@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/host"
@@ -15,8 +14,7 @@ import (
 )
 
 const (
-	sudoClaimWindow  = 30 * time.Second
-	sudoAnswerWindow = 2 * time.Minute
+	sudoClaimWindow = 30 * time.Second
 )
 
 var errSudoTicketUnavailable = errors.New("session: protected sudo launch is unavailable")
@@ -60,13 +58,24 @@ func (s *hostSession) openSudoTicket(ctx context.Context, broker *sudoask.Broker
 		return proto.OpenSudoTicketResult{}, errSudoTicketUnavailable
 	}
 	grant := &hostSudoGrant{carrier: carrier, attachment: s.writerAtt, ref: ref}
-	presenter := &hostSudoPresenter{
-		ctx: context.WithoutCancel(ctx), pane: s, grant: grant, broker: broker,
-	}
+	authorization := hostSudoAuthorization{ctx: context.WithoutCancel(ctx), pane: s, grant: grant}
+	presenter := sudoask.NewRelayPresenter(authorization.ctx, func(ctx context.Context, prompt sudoask.Prompt) ([]byte, error) {
+		var reply proto.SudoPasswordAnswer
+		err := carrier.Ask(ctx, proto.ServiceSession, proto.OpAskSudoPassword, proto.SudoPasswordRequest{
+			SudoTicketRef: &ref, RequestID: prompt.RequestID, Number: prompt.Number,
+		}, &reply)
+		return reply.Password, err
+	}, func(prompt sudoask.Prompt, valid bool, password []byte) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.sudoGrant == grant {
+			_ = broker.Resolve(prompt.RequestID, prompt.Plan.Responder, valid, password)
+		}
+	})
 	ticket, err := broker.Open(sudoask.Plan{
 		Attempt: ref.Attempt, Session: s.id.Session, Responder: string(grant.attachment),
 		LaunchDeadline: time.Now().Add(sudoClaimWindow),
-		Presenter:      presenter, AuthorizePrompt: presenter.authorizePrompt,
+		Presenter:      presenter, AuthorizePrompt: authorization.authorizePrompt,
 	})
 	if err != nil {
 		return proto.OpenSudoTicketResult{}, err
@@ -123,18 +132,13 @@ func (s *hostSession) revokeDisplacedSudoLocked() {
 	}
 }
 
-type hostSudoPresenter struct {
-	ctx    context.Context
-	pane   *hostSession
-	grant  *hostSudoGrant
-	broker *sudoask.Broker
-
-	mu      sync.Mutex
-	request string
-	cancel  context.CancelFunc
+type hostSudoAuthorization struct {
+	ctx   context.Context
+	pane  *hostSession
+	grant *hostSudoGrant
 }
 
-func (p *hostSudoPresenter) authorizePrompt(pid int, revoked <-chan struct{}) bool {
+func (p *hostSudoAuthorization) authorizePrompt(pid int, revoked <-chan struct{}) bool {
 	if !p.ownsForeground(pid) {
 		return false
 	}
@@ -154,41 +158,8 @@ func (p *hostSudoPresenter) authorizePrompt(pid int, revoked <-chan struct{}) bo
 	return p.ownsForeground(pid)
 }
 
-func (p *hostSudoPresenter) ownsForeground(pid int) bool {
+func (p *hostSudoAuthorization) ownsForeground(pid int) bool {
 	p.pane.mu.Lock()
 	defer p.pane.mu.Unlock()
 	return p.pane.sudoGrant == p.grant && p.pane.sudoForeground(pid)
-}
-
-func (p *hostSudoPresenter) Present(prompt sudoask.Prompt) error {
-	ctx, cancel := context.WithTimeout(p.ctx, sudoAnswerWindow)
-	p.mu.Lock()
-	p.request, p.cancel = prompt.RequestID, cancel
-	p.mu.Unlock()
-	go func() {
-		defer cancel()
-		var reply proto.SudoPasswordAnswer
-		defer func() { clear(reply.Password) }()
-		request := proto.SudoPasswordRequest{
-			SudoTicketRef: p.grant.ref, RequestID: prompt.RequestID, Number: prompt.Number,
-		}
-		err := p.grant.carrier.Ask(ctx, proto.ServiceSession, proto.OpAskSudoPassword, request, &reply)
-		p.pane.mu.Lock()
-		defer p.pane.mu.Unlock()
-		if p.pane.sudoGrant != p.grant {
-			return
-		}
-		valid := err == nil && ctx.Err() == nil && sudoask.ValidateSecret(reply.Password) == nil
-		_ = p.broker.Resolve(prompt.RequestID, prompt.Plan.Responder, valid, reply.Password)
-	}()
-	return nil
-}
-
-func (p *hostSudoPresenter) Close(requestID, _ string, _ sudoask.Reason) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if requestID == p.request && p.cancel != nil {
-		p.cancel()
-		p.request, p.cancel = "", nil
-	}
 }

@@ -22,6 +22,9 @@ import (
 // no test's result, which is why it grew for weeks, and the cost it adds is
 // paid by every later test on a slower runner.
 func TestMain(m *testing.M) {
+	if code, handled := panelSudoTestProcess(); handled {
+		os.Exit(code)
+	}
 	code := m.Run()
 	if code == 0 {
 		if left := downlinkWorkersAfterTheirSessions(); left > 0 {

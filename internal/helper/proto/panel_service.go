@@ -7,8 +7,9 @@ const (
 	MaxPanelCommand = 64 << 10
 	MaxPanelStdin   = 704 << 10
 
-	ErrCodePanelOutput = "panel_output_truncated"
-	ErrCodePanelTool   = "panel_utility_unavailable"
+	ErrCodePanelOutput     = "panel_output_truncated"
+	ErrCodePanelTool       = "panel_utility_unavailable"
+	ErrCodePanelSudoDenied = "panel_sudo_denied"
 )
 
 type PanelExecParams struct {
@@ -32,10 +33,11 @@ const (
 )
 
 type PanelStreamParams struct {
-	StreamID string `json:"streamId"`
-	Kind     string `json:"kind"`
-	Source   string `json:"source,omitempty"`
-	Target   string `json:"target,omitempty"`
+	StreamID string        `json:"streamId"`
+	Kind     string        `json:"kind"`
+	Source   string        `json:"source,omitempty"`
+	Target   string        `json:"target,omitempty"`
+	Sudo     *PanelSudoRef `json:"sudo,omitempty"`
 }
 
 type PanelStreamData struct {

@@ -5727,7 +5727,7 @@ func (s *WSServer) unregisterConn(wc *wsConn) {
 	if s.sudoPasswordBroker != nil {
 		s.sudoPasswordBroker.RevokeResponder(connectionID(wc), sudoask.ReasonDisconnected)
 	}
-	s.remoteSudo.revoke(sudoask.ReasonDisconnected, func(g *remoteSudoGrant) bool { return g.owner.conn == wc })
+	s.remoteSudo.revoke(sudoask.ReasonDisconnected, func(g *remoteSudoGrant) bool { return g.responder == wc })
 	if s.captures != nil {
 		s.captures.DestroyConnection(connectionID(wc))
 	}

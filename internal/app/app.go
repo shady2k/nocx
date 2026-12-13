@@ -1060,13 +1060,14 @@ func New(opts ...Option) (*App, error) {
 	// live rows and replays them to a socket that registers, so a reconnect
 	// during an install shows the row again without waiting for progress.
 	operationRows := transport.NewOperationRows()
+	panelSudoRelay := &remoteSudoRelay{}
 	farHelpers := farhelper.New(farhelper.Config{
 		Connections: farConns,
 		Modes:       hostModes,
 		Consents:    helperConsent,
 		Probe:       &farHelperProbe{local: localOpener, source: helperartifacts.DefaultSource},
 		Install:     &farHelperInstall{local: localOpener, over: overHelper, source: helperartifacts.DefaultSource, installs: helperInstalls},
-		Dial:        &farHelperDial{over: overHelper, log: slogger},
+		Dial:        &farHelperDial{over: overHelper, log: slogger, reverse: panelSudoRelay.handlers()},
 		InstallRows: farHelperInstallRows{rows: operationRows},
 		Log:         log.NewSlogAdapter(slogger),
 	})
@@ -1160,7 +1161,9 @@ func New(opts ...Option) (*App, error) {
 	// that raises the question is built: this root builds the transport late,
 	// so the holder is what lets one registry be complete either way.
 	helperPrompts := &helperPrompt{log: slogger, attempts: sshAttempts}
-	localOpener.setReverseHandlers(helperReverseHandlers(sshClient, credResolver, helperPrompts, hostKeys, slogger))
+	localReverse := helperReverseHandlers(sshClient, credResolver, helperPrompts, hostKeys, slogger)
+	panelSudoRelay.registerHandlers(localReverse)
+	localOpener.setReverseHandlers(localReverse)
 	// The destination half of the same client (nocx-50w7p.5): an ssh pane is
 	// hosted by THIS machine's helper, so the opener must resolve the address and
 	// the credential's authorization before the daemon is asked to dial — the
@@ -1465,6 +1468,7 @@ func New(opts ...Option) (*App, error) {
 	// and closed in Shutdown — never per connection.
 	panelPolicy := assistant.NewGlobalPolicyStore(docStore, "server-panel-policy.json")
 	var panelApprovalPort panelApproval
+	var panelSudo panelSudoIssuer
 	var panelRegistry agenttools.Registry
 	var panelToast func(context.Context, uint64, notify.Event) error
 	panelSource, panelErr := serverpanel.New(panelConfig(farHelpers, localOpener, func(target serverpanel.Request) panelExecEffects {
@@ -1472,6 +1476,7 @@ func New(opts ...Option) (*App, error) {
 			return panelPolicy.Policy().WithFloor(floor)
 		}, target)
 		effects.toast = panelToast
+		effects.sudoIssuer, effects.sudoRelay = panelSudo, panelSudoRelay
 		return effects
 	}))
 	if panelErr != nil {
@@ -2260,6 +2265,7 @@ func New(opts ...Option) (*App, error) {
 	}
 	tp := transport.NewWSServer(logger, sess, tpOpts...)
 	panelApprovalPort = tp.ApproveEffect
+	panelSudo = tp.OpenPanelSudo
 	panelToast = tp.ToastToRenderer
 	tp.SetRemoteSudoHost(helperReg)
 	// A DROPPED SSH CONNECTION COMES BACK INTO THE SAME SHELL, when a far

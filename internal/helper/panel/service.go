@@ -13,11 +13,12 @@ import (
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/proc"
+	"github.com/shady2k/nocx/internal/sudoask"
 )
 
 const outputLimit = 1 << 20
 
-type Service struct{}
+type Service struct{ Sudo *sudoask.Broker }
 
 func (Service) Name() string  { return proto.ServicePanel }
 func (Service) Ops() []string { return []string{proto.OpPanelExec, proto.OpPanelStreamOpen} }
@@ -44,7 +45,7 @@ func (Service) Refusal(err error) (string, json.RawMessage) {
 	return "", nil
 }
 
-func (Service) Call(ctx context.Context, op string, raw json.RawMessage) (any, error) {
+func (s Service) Call(ctx context.Context, op string, raw json.RawMessage) (any, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if !utf8.Valid(raw) {
@@ -75,7 +76,7 @@ func (Service) Call(ctx context.Context, op string, raw json.RawMessage) (any, e
 		if decoder.Decode(&params) != nil {
 			return nil, refusal(proto.ErrCodeBadParams)
 		}
-		return runStream(ctx, params)
+		return s.runStream(ctx, params)
 	}
 	return nil, refusal(proto.ErrCodeUnknownOp)
 }

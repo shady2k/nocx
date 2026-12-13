@@ -988,3 +988,12 @@ Three decisions in this shape are worth naming:
 
 The shapes are frozen from here like every sibling's: `stopping` is `true` and
 never `false` — a refusal is an error, not an answer that can be misread.
+
+## Panel sudo and protocol 55
+
+Privileged `panel.stream.open` calls carry a coordinator-issued `sudo` reference.
+The helper sends the invocation digest with the reference to the existing
+`session.sudo-ticket-check-start` before running sudo and to
+`session.sudo-ticket-ask-password` for each challenge. The reference is scoped to
+one stream and one authenticated helper connection. Monitor streams cannot carry
+a reference. Terminal tickets retain their session and attempt binding.

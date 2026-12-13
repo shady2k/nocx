@@ -59,7 +59,7 @@ func (s *WSServer) revokeSudoAttachment(sid session.ID, conn *wsConn) {
 		s.sudoPasswordBroker.RevokeAttachment(string(sid), connectionID(conn))
 	}
 	s.remoteSudo.revoke(sudoask.ReasonDisconnected, func(g *remoteSudoGrant) bool {
-		return g.owner.conn == conn && g.session == sid
+		return g.panelCtx == nil && g.responder == conn && g.session == sid
 	})
 }
 

@@ -52,6 +52,8 @@ type remoteSudoGrants struct {
 
 type remoteSudoGrant struct {
 	owner      *unsentAttemptOwner
+	responder  *wsConn
+	panelCtx   context.Context
 	projection *attemptProjection
 	state      *connState
 	session    session.ID
@@ -103,7 +105,7 @@ func (s *WSServer) supportsRemoteSudo(sess session.Session, command string) bool
 func (s *WSServer) prepareRemoteSudo(ctx context.Context, state *connState, command string, attempt lifecycle.AttemptID, projection *attemptProjection, lease *runLease) (string, error) {
 	owner := projection.unsent
 	g := &remoteSudoGrant{
-		owner: owner, projection: projection, state: state, session: projection.session, lease: lease, done: make(chan struct{}),
+		owner: owner, responder: owner.conn, projection: projection, state: state, session: projection.session, lease: lease, done: make(chan struct{}),
 		plan: sudoask.Plan{Attempt: string(attempt), Session: string(projection.session), Responder: connectionID(owner.conn), Command: command},
 	}
 	binding := s.lockUnsentBinding(owner, state, projection.session)
@@ -111,18 +113,11 @@ func (s *WSServer) prepareRemoteSudo(ctx context.Context, state *connState, comm
 		return "", errRemoteSudoUnavailable
 	}
 	grants := &s.remoteSudo
-	grants.mu.Lock()
-	if grants.stopped || !s.clientConnected(owner.conn) {
-		grants.mu.Unlock()
-		binding()
+	registered := s.registerRemoteSudo(attempt, g)
+	binding()
+	if !registered {
 		return "", errRemoteSudoUnavailable
 	}
-	if grants.grants == nil {
-		grants.grants = make(map[lifecycle.AttemptID]*remoteSudoGrant)
-	}
-	grants.grants[attempt] = g
-	grants.mu.Unlock()
-	binding()
 
 	deadline := time.Now().Add(sudoLaunchWindow)
 	ticket, err := s.remoteSudoHost.OpenRemoteSudo(ctx, projection.session, attempt, RemoteSudoCallbacks{
@@ -211,7 +206,7 @@ func (s *WSServer) checkRemoteSudoStart(ctx context.Context, attempt lifecycle.A
 }
 
 func (s *WSServer) askRemoteSudo(ctx context.Context, attempt lifecycle.AttemptID, g *remoteSudoGrant, hostRequestID string, number int) ([]byte, error) {
-	if !sudoask.ValidRequestID(hostRequestID) || number > sudoask.MaxPromptsPerTicket || !s.checkRemoteSudoStart(ctx, attempt, g) {
+	if !sudoask.ValidRequestID(hostRequestID) || number > sudoask.MaxPromptsPerTicket || !s.remoteSudoMayPrompt(ctx, attempt, g) {
 		return nil, errRemoteSudoUnavailable
 	}
 	grants := &s.remoteSudo
@@ -239,6 +234,10 @@ func (s *WSServer) askRemoteSudo(ctx context.Context, attempt lifecycle.AttemptI
 			return nil, err
 		}
 		if answer.password != nil {
+			if !s.remoteSudoLive(ctx, g) {
+				clear(answer.password)
+				return nil, errRemoteSudoUnavailable
+			}
 			return answer.password, nil
 		}
 		if answer.saved == nil {
@@ -276,8 +275,11 @@ func (s *WSServer) remoteSudoLive(ctx context.Context, g *remoteSudoGrant) bool 
 	grants.mu.Lock()
 	live := g.reason == "" && ctx.Err() == nil
 	grants.mu.Unlock()
-	if !live || !s.clientConnected(g.owner.conn) {
+	if !live || !s.clientConnected(g.responder) {
 		return false
+	}
+	if g.panelCtx != nil {
+		return g.panelCtx.Err() == nil
 	}
 	if s.lifecyclePub == nil {
 		return false
@@ -309,7 +311,7 @@ func (s *WSServer) presentRemoteSudo(ctx context.Context, g *remoteSudoGrant, nu
 	presenter := sudoPasswordPresenter{server: s}
 	grants := &s.remoteSudo
 	grants.mu.Lock()
-	if g.reason != "" || g.pending != nil || (advance && number != g.number+1) || (!advance && number != g.number) {
+	if ctx.Err() != nil || g.reason != "" || (g.panelCtx != nil && g.panelCtx.Err() != nil) || g.pending != nil || (advance && number != g.number+1) || (!advance && number != g.number) {
 		grants.mu.Unlock()
 		return remoteSudoAnswer{}, errRemoteSudoUnavailable
 	}
@@ -379,21 +381,23 @@ func (s *WSServer) resolveRemoteSudo(conn *wsConn, answer sudoPasswordAnswer) (h
 	if g == nil {
 		return false, nil
 	}
-	if g.owner.conn != conn {
+	if g.responder != conn {
 		return true, errRemoteSudoUnavailable
 	}
-	unlock := s.lockUnsentBinding(g.owner, g.state, g.session)
-	if unlock == nil {
-		return true, errRemoteSudoUnavailable
-	}
-	defer unlock()
-	if s.attemptProjections[g.plan.Attempt] != g.projection {
-		return true, errRemoteSudoUnavailable
+	if g.panelCtx == nil {
+		unlock := s.lockUnsentBinding(g.owner, g.state, g.session)
+		if unlock == nil {
+			return true, errRemoteSudoUnavailable
+		}
+		defer unlock()
+		if s.attemptProjections[g.plan.Attempt] != g.projection {
+			return true, errRemoteSudoUnavailable
+		}
 	}
 	grants.mu.Lock()
 	defer grants.mu.Unlock()
 	prompt := g.pending
-	if g.reason != "" || prompt == nil || prompt.id != answer.requestID || prompt.reason != "" || !s.clientConnected(conn) {
+	if g.reason != "" || (g.panelCtx != nil && g.panelCtx.Err() != nil) || prompt == nil || prompt.id != answer.requestID || prompt.reason != "" || !s.clientConnected(conn) {
 		return true, errRemoteSudoUnavailable
 	}
 	if answer.saved {

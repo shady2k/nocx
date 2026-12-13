@@ -12,6 +12,8 @@ import (
 
 	"github.com/shady2k/nocx/internal/agenttools"
 	"github.com/shady2k/nocx/internal/content"
+	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/shellintegration"
 )
 
 // EffectPrincipal is the subject whose policy and approvals govern a call.
@@ -50,20 +52,25 @@ type EffectRequest struct {
 	Binding     EffectBinding
 	Tool        string
 	Arguments   json.RawMessage
+	// ProtectedSudoArgv is the host-built inner argv for an operation with a
+	// scoped sudo ticket. It lets the policy inspect the known command under
+	// sudo while matching rules against the complete privileged invocation.
+	ProtectedSudoArgv []string
 	// Policy stays live across approval. The composition root selects the
 	// principal's own store before an untrusted caller can supply arguments.
 	Policy func() content.EffectPolicy
 }
 
 type EffectQuestion struct {
-	Principal   EffectPrincipal
-	OperationID string
-	Binding     EffectBinding
-	Tool        string
-	Arguments   json.RawMessage
-	ArgHash     string
-	Effect      content.Effect
-	Invocation  content.Invocation
+	Principal         EffectPrincipal
+	OperationID       string
+	Binding           EffectBinding
+	Tool              string
+	Arguments         json.RawMessage
+	ArgHash           string
+	Effect            content.Effect
+	Invocation        content.Invocation
+	protectedSudoArgv []string
 }
 
 // ApprovalPort presents an effect question through the existing approval surface.
@@ -103,6 +110,7 @@ func (e *EffectExecutor) Execute(ctx context.Context, req EffectRequest, run fun
 	q := EffectQuestion{
 		Principal: req.Principal, OperationID: req.OperationID, Binding: req.Binding,
 		Tool: req.Tool, Arguments: req.Arguments, ArgHash: canonicalArgHash(string(req.Arguments)),
+		protectedSudoArgv: slices.Clone(req.ProtectedSudoArgv),
 	}
 	effectCtx, cancel := context.WithCancel(ctx)
 	e.mu.Lock()
@@ -208,6 +216,18 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q *EffectQu
 		if !declared {
 			return invalidEffect()
 		}
+		protectedSudo := len(q.protectedSudoArgv) != 0
+		if protectedSudo {
+			if !slices.Equal(args.Argv, proto.PanelSudoArgv(q.protectedSudoArgv)) {
+				return invalidEffect()
+			}
+			inner := parseCanonicalInvocation(shellintegration.QuoteAgentArgv(q.protectedSudoArgv))
+			if !inner.Parsed {
+				return invalidEffect()
+			}
+			inv.Resources, inv.Disqualified = inner.Resources, inner.Disqualified
+			inv.AskEveryTime, inv.DefaultRead = true, false
+		}
 		empty := sha256.Sum256(nil)
 		if args.StdinSHA256 != hex.EncodeToString(empty[:]) {
 			inv.AskEveryTime = true
@@ -218,6 +238,9 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q *EffectQu
 		}
 		q.Invocation = inv
 		effect := commandEffect(inv, tool.Declaration.Effect)
+		if protectedSudo {
+			effect = content.EffectDelegate
+		}
 		if reason, denied := grant.Policy.FloorRawCommandRefusal(args.Command); denied {
 			return EffectDenial{Effect: effect, Decision: content.DecisionRefuse, Reason: reason}, grant
 		}

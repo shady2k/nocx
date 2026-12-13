@@ -558,7 +558,8 @@ import "strconv"
 // Version 53 carries coordinator-selected host key algorithm preferences.
 // Version 54 adds fs.mkdir, which creates one directory entry.
 // Version 55 binds privileged panel streams to the existing reverse sudo exchange.
-const Version = "55"
+// Version 56 adds fs.plan-remove and fs.remove for conditional removal.
+const Version = "56"
 
 // FirstLegacyUpdateVersion is v0.8.1’s protocol, the oldest supported by upgrade cleanup.
 const FirstLegacyUpdateVersion = 25

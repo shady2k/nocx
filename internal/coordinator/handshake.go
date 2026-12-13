@@ -413,7 +413,9 @@ import "context"
 // refusal because nothing covers the operation: `unmatched` joins the closed
 // list, so a window knows whether a standing answer it gave demands the
 // question or whether it has never answered this shape at all.
-const ProtocolVersion = 110
+// Version 111 (nocx-e6kmg.43): the v6 panel bridge adds file search and conditional
+// removal, with helper protocol 56 for the removal operations.
+const ProtocolVersion = 111
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

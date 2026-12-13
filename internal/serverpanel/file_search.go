@@ -61,24 +61,36 @@ func runFileSearch(ctx context.Context, files FileReader, raw json.RawMessage) (
 		result.Hits = append(result.Hits, hit)
 		return nil
 	}
+	options := filesystem.TreeWalkOptions{
+		SkipDir: panelSearchSkipsDir,
+		SkipError: func(err error) bool {
+			if errors.Is(err, fs.ErrPermission) {
+				result.Denied++
+				return true
+			}
+			_, notRegular := errors.AsType[*filesystem.ErrNotRegular](err)
+			_, notDir := errors.AsType[*filesystem.ErrNotDir](err)
+			return errors.Is(err, fs.ErrNotExist) || notRegular || notDir
+		},
+	}
 	var err error
 	switch args.Mode {
 	case "name":
-		if !strings.ContainsAny(query, "*?[") {
-			query = "*" + query + "*"
-		}
 		if !args.MatchCase {
 			query = strings.ToLower(query)
 		}
-		if _, patternErr := path.Match(query, ""); patternErr != nil {
-			return nil, FailureUnsupported
-		}
-		_, err = filesystem.WalkTree(ctx, reader, args.Dir, func(entry filesystem.Entry) error {
+		_, patternErr := path.Match(query, "")
+		glob := patternErr == nil && strings.ContainsAny(query, "*?[")
+		_, err = filesystem.WalkTree(ctx, reader, args.Dir, options, func(entry filesystem.Entry) error {
 			name := entry.Name
 			if !args.MatchCase {
 				name = strings.ToLower(name)
 			}
-			if match, _ := path.Match(query, name); match {
+			match := strings.Contains(name, query)
+			if glob {
+				match, _ = path.Match(query, name)
+			}
+			if match {
 				return add(fileSearchHit{Path: entry.Path})
 			}
 			return nil
@@ -88,20 +100,25 @@ func runFileSearch(ctx context.Context, files FileReader, raw json.RawMessage) (
 		if !args.MatchCase {
 			query = "(?i)" + query
 		}
-		_, err = filesystem.SearchTree(ctx, reader, args.Dir, regexp.MustCompile(query), func(match filesystem.Match) error {
+		_, err = filesystem.SearchTree(ctx, reader, args.Dir, regexp.MustCompile(query), options, func(match filesystem.Match) error {
 			return add(fileSearchHit{Path: match.Path, Line: match.Line, Text: match.Text})
 		})
 	default:
 		return nil, FailureUnsupported
 	}
-	switch {
-	case errors.Is(err, context.DeadlineExceeded):
+	_, helperTimedOut := errors.AsType[*filesystem.ErrTimedOut](err)
+	if !errors.Is(ctx.Err(), context.Canceled) && (errors.Is(err, context.DeadlineExceeded) || helperTimedOut) {
 		result.TimedOut = true
-		err = nil
-	case errors.Is(err, fs.ErrPermission) && len(result.Hits) > 0:
-		result.Denied++
-		result.Truncated = true
 		err = nil
 	}
 	return fileValue(result, err)
+}
+
+func panelSearchSkipsDir(name string) bool {
+	switch strings.SplitN(strings.TrimPrefix(path.Clean(name), "/"), "/", 2)[0] {
+	case "proc", "sys", "dev", "run":
+		return true
+	default:
+		return false
+	}
 }

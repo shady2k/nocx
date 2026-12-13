@@ -3,6 +3,13 @@
  * Use 1 for a smoke run. Two real PTYs, no account or network provider.
  * The hidden TUI keeps streaming; the foreground one exits and reopens
  * between samples so the terminal accumulates completed commands too.
+ *
+ * The numbers are printed to stdout, one JSON line per window as the window
+ * closes. They cannot live only in the test's output directory: preserveOutput
+ * is 'failures-only' (playwright.config.ts), so a green run deletes that
+ * directory together with webkit-soak.jsonl — the command above would report
+ * `1 passed` and no measurements at all, and a run that dies mid-window would
+ * never reach the attachment either.
  */
 import { appendFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -28,7 +35,7 @@ stdin.on('data',chunk=>{
     clearInterval(timer)
     stdin.setRawMode(false)
     stdin.pause()
-    stdout.write('\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049lcompleted soak window\r\n')
+    stdout.write('\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049lcompleted soak window '+process.argv[2]+'\r\n')
     return
   }
   pending+=chunk
@@ -46,7 +53,15 @@ function webProcessKiB(): number | null {
   if (process.platform !== 'linux') return null
   const parents = new Map<number, number>()
   const sizes = new Map<number, number>()
-  for (const entry of readdirSync('/proc')) {
+  let entries: string[]
+  try {
+    entries = readdirSync('/proc')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'EACCES') return null
+    throw error
+  }
+  for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue
     try {
       const status = readFileSync(`/proc/${entry}/status`, 'utf8')
@@ -67,11 +82,30 @@ function webProcessKiB(): number | null {
 }
 
 test.use({ trace: 'off' })
+
+// Skipped where it is declared, not from inside the body: a body-level skip has
+// already created the `page` fixture and reset the shared stand by the time it
+// decides, so every ordinary CI shard paid a stand reset (~1.2 s, visible in
+// run 49149614129 by its timestamps) for a test that never ran — and any
+// failure of resetStand() took that shard down with a "switched off" test.
+// `--list` still collects the file, which is what e2e/check-coverage.mjs reads.
+//
+// The boolean form, not `test.skip(({ browserName }) => …)`: the fixture-taking
+// form annotates only tests declared with the root `@playwright/test` object and
+// does nothing at all for the harness's extended one (measured on 1.61.1 — the
+// test ran with no annotation and no error). `browserName` is therefore not
+// available here, so the project is gated by the documented PW_PROJECTS=webkit
+// and the body still says which browser actually ran.
+test.skip(
+  !process.env.NOCX_SOAK_MINUTES,
+  'opt-in WebKit soak: NOCX_SOAK_MINUTES=1..1440 PW_PROJECTS=webkit npx playwright test e2e/webkit-soak.spec.ts',
+)
+
 test('profile WebKit scrolling with a busy background PTY and growing history', async ({
   page,
   browserName,
 }, info) => {
-  test.skip(browserName !== 'webkit' || !process.env.NOCX_SOAK_MINUTES, 'opt-in WebKit soak')
+  test.skip(browserName !== 'webkit', `opt-in WebKit soak: this run is ${browserName}`)
   const minutes = Number(process.env.NOCX_SOAK_MINUTES)
   if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 1440)
     throw new Error('Specify 1–1440 minutes')
@@ -132,7 +166,7 @@ test('profile WebKit scrolling with a busy background PTY and growing history', 
     await page.keyboard.press('Control+c')
     await promptReady(page)
     const blocks = page.locator('.pane.active .cmd-block')
-    await expect(blocks.last()).toContainText('completed soak window')
+    await expect(blocks.last()).toContainText(`completed soak window ${label}`)
     const record = {
       windowIndex,
       elapsedMs: Date.now() - began,
@@ -146,6 +180,9 @@ test('profile WebKit scrolling with a busy background PTY and growing history', 
       webProcessKiB: webProcessKiB(),
     }
     appendFileSync(file, JSON.stringify(record) + '\n')
+    // Window by window, so a run that dies at window 4 still leaves 1–3 in the
+    // log — and a green run leaves all of them, which the attached file cannot.
+    console.log(JSON.stringify(record))
     expect(counts.moves).toBeGreaterThan(0)
   } while (Date.now() - began < duration)
   await page.locator('.nocx-tab').first().click()

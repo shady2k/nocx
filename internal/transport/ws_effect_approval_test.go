@@ -136,9 +136,9 @@ func TestPanelAlwaysApprovalSavesOnlyTheShownCommandForThePanel(t *testing.T) {
 	if got := agentPolicy.Policy().DecisionForInvocation(content.EffectDelegate, inv); got != content.DecisionAsk {
 		t.Fatalf("agent policy inherited panel authority: %s", got)
 	}
-	agentRule, why := content.StandingRule(assistant.CanonicalInvocation("agent-command status"))
-	if why != "" {
-		t.Fatal(why)
+	agentRule, refusal := content.StandingRule(assistant.CanonicalInvocation("agent-command status"))
+	if refusal.Refused() {
+		t.Fatal(refusal.Reason)
 	}
 	agentRule.GrantedUnder = content.EffectDelegate
 	if _, err := agentPolicy.SetRule(agentRule); err != nil {

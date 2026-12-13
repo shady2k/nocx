@@ -9,6 +9,8 @@ package transport
 
 import (
 	"encoding/json"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,14 +33,14 @@ func TestAgentApprovalRequested_DTOConformsToContract(t *testing.T) {
 			RunID: "7", Attempt: 1, Tool: "files.read", CallID: "call_1",
 			ArgHash: "hash-a", Arguments: `{"path":"/repo/a.txt"}`,
 			Reason: "policy", Effect: "observe",
-			Standing: agentApprovalStanding{Reason: "the call has no invocation to show"},
+			Standing: agentApprovalStanding{Code: content.StandingRefusalNoInvocation, Reason: "the call has no invocation to show"},
 			Resource: &content.GrantScope{Kind: content.ResourcePath, ID: "/repo/a.txt"},
 		},
 		"egress with findings": {
 			RunID: "7", Attempt: 1, Tool: "files.read", CallID: "call_1",
 			ArgHash: "hash-a", Arguments: `{"path":"/repo/a.txt"}`,
 			Reason: "egress", Effect: "observe", WasError: true,
-			Standing: agentApprovalStanding{Reason: "standing answers are not offered for result disclosure"},
+			Standing: agentApprovalStanding{Code: content.StandingRefusalResultDisclosure, Reason: "standing answers are not offered for result disclosure"},
 			Findings: []assistant.EgressFinding{{
 				Source: assistant.EgressFindingKnown, SecretName: "github-token", Start: 0, End: 5,
 			}},
@@ -197,5 +199,86 @@ func TestAgentApprovalRequested_EgressArmOverTheWireConformsToContract(t *testin
 	}
 	if got.Reason != "egress" || got.Effect != "observe" {
 		t.Fatalf("notification = %s, want the egress arm carrying effect observe", raw)
+	}
+}
+
+// ── the standing refusal is a code, never prose (nocx-0mvpy.10) ──────────
+
+// Every refusal the backend can produce satisfies the contract, and the
+// diagnostic prose it logs never reaches the wire. The second assertion is
+// the defect this shape exists to close: a Russian question showed an
+// English sentence because the sentence was what crossed the socket.
+func TestAgentApprovalRequested_StandingRefusalDTOConformsToContract(t *testing.T) {
+	schema := loadSchema(t, "agent.approvalRequested.schema.json")
+	base := agentApprovalRequested{
+		RunID: "7", Attempt: 1, Tool: "session.run", CallID: "call_1",
+		ArgHash: "hash-a", Arguments: `{"command":"sudo df -h"}`,
+		Reason: "policy", Effect: "privilege-change",
+	}
+	for _, code := range []string{
+		content.StandingRefusalNoEffect,
+		content.StandingRefusalNoInvocation,
+		content.StandingRefusalIndirectWrapper,
+		content.StandingRefusalResultDisclosure,
+	} {
+		dto := base
+		dto.Standing = agentApprovalStanding{Code: code, Reason: STANDING_DIAGNOSTIC}
+		raw, err := json.Marshal(dto)
+		if err != nil {
+			t.Fatalf("%s: marshal: %v", code, err)
+		}
+		validateJSON(t, schema, raw, "agent.approvalRequested standing refusal ("+code+")")
+		if strings.Contains(string(raw), STANDING_DIAGNOSTIC) {
+			t.Errorf("%s: the diagnostic prose reached the wire: %s", code, raw)
+		}
+	}
+}
+
+// STANDING_DIAGNOSTIC is prose no catalogue could translate, kept only so the
+// test can prove it stays off the socket.
+const STANDING_DIAGNOSTIC = "the command uses an indirect wrapper or shell feature"
+
+// The refusal vocabulary has two halves — this package's constants and the
+// schema's enum — and a code added to one alone is invisible until a question
+// happens to carry it. This is the same "a copy nothing checks is the trap"
+// argument TestApprovalRequestedToolEnumMatchesTheTable makes for tool names.
+func TestStandingRefusalCodesMatchTheContract(t *testing.T) {
+	raw, err := os.ReadFile("../../contracts/agent.approvalRequested.schema.json")
+	if err != nil {
+		t.Fatalf("read the approval contract: %v", err)
+	}
+	var contract struct {
+		Properties struct {
+			Standing struct {
+				Required   []string `json:"required"`
+				Properties struct {
+					Code   struct{ Enum []string } `json:"code"`
+					Reason json.RawMessage         `json:"reason"`
+				} `json:"properties"`
+			} `json:"standing"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &contract); err != nil {
+		t.Fatalf("parse the approval contract: %v", err)
+	}
+	standing := contract.Properties.Standing
+	if !slices.Contains(standing.Required, "code") {
+		t.Error("the contract does not require `standing.code`: the renderer loses the only field it can translate")
+	}
+	inSchema := slices.Clone(standing.Properties.Code.Enum)
+	want := []string{
+		"",
+		content.StandingRefusalNoEffect,
+		content.StandingRefusalNoInvocation,
+		content.StandingRefusalIndirectWrapper,
+		content.StandingRefusalResultDisclosure,
+	}
+	slices.Sort(inSchema)
+	slices.Sort(want)
+	if !slices.Equal(inSchema, want) {
+		t.Fatalf("standing.code enum = %v, want exactly %v", inSchema, want)
+	}
+	if len(standing.Properties.Reason) != 0 {
+		t.Errorf("the contract still accepts `standing.reason`: %s", standing.Properties.Reason)
 	}
 }

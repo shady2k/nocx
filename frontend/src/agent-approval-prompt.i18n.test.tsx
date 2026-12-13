@@ -24,7 +24,7 @@ const ASK: AgentApprovalRequested = {
   arguments: '{"path":"/repo/a.txt"}',
   reason: 'policy',
   effect: 'observe',
-  standing: { available: true, rule: 'df -h', reason: '' },
+  standing: { available: true, rule: 'df -h', code: '' },
   resource: { kind: 'path', id: '/repo/a.txt' },
 }
 
@@ -182,5 +182,62 @@ describe('the answers and the facts are in the question’s language', () => {
     expect(words).toContain('this proposal only')
     expect(words).toContain('until this terminal session ends')
     expect(words).not.toContain('Разрешить')
+  })
+})
+
+// ── WHY NO STANDING ANSWER CAN BE OFFERED (nocx-0mvpy.10) ────────────────
+//
+// The backend used to send the sentence itself, so this row read
+// `standing   the command uses an indirect wrapper or shell feature` inside
+// a Russian question and no catalogue could reach it. The wire now carries a
+// code and this surface owns the words, in the question's language.
+describe('the refusal of a standing answer is in the question’s language', () => {
+  const REFUSED: AgentApprovalRequested = {
+    ...ASK,
+    tool: 'session.run',
+    arguments: '{"command":"sudo df -h"}',
+    standing: { available: false, rule: '', code: 'indirect-wrapper' },
+  }
+
+  const factRows = (container: HTMLElement): Array<[string, string]> =>
+    Array.from(container.querySelectorAll('.ui-fact-list__row')).map((row) => [
+      row.querySelector('.ui-fact-list__name')?.textContent ?? '',
+      row.querySelector('.ui-fact-list__value')?.textContent ?? '',
+    ])
+
+  const renderRefused = (ask: AgentApprovalRequested) =>
+    render(() => <AgentApprovalPrompt open={true} ask={ask} busy={false} onDecide={vi.fn()} />)
+
+  it('shows the Russian sentence, and never the English the backend logs', () => {
+    setActiveLocale('ru')
+    const { container } = renderRefused(REFUSED)
+    expect(factRows(container)).toContainEqual([
+      'standing',
+      'команда использует косвенную обёртку или возможность оболочки',
+    ])
+    expect(container.textContent ?? '').not.toContain(
+      'the command uses an indirect wrapper or shell feature',
+    )
+  })
+
+  it('answers a code this build does not know with a translated generic line, never prose', () => {
+    setActiveLocale('ru')
+    const fromANewerBackend = 'from-a-newer-backend' as AgentApprovalRequested['standing']['code']
+    const { container } = renderRefused({
+      ...REFUSED,
+      standing: { available: false, rule: '', code: fromANewerBackend },
+    })
+    expect(factRows(container)).toContainEqual([
+      'standing',
+      'для этого вопроса нельзя предложить постоянный ответ',
+    ])
+  })
+
+  it('keeps the English row exactly as it was', () => {
+    const { container } = renderRefused(REFUSED)
+    expect(factRows(container)).toContainEqual([
+      'standing',
+      'the command uses an indirect wrapper or shell feature',
+    ])
   })
 })

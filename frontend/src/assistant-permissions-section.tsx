@@ -381,12 +381,12 @@ function canBeAllowed(rule: PolicyRule): boolean {
  * Built by the approval prompt's own coverage builder, deliberately: the
  * sentence a person reads here must be character for character the one they
  * agreed to there, and it changes with it when it is reworded. `available`
- * and `reason` describe an OFFER being made; an answer already given has
- * neither, so the standing shape is filled in here rather than by every
- * caller.
+ * and `code` describe an OFFER being made - a refusal's code, or empty; an
+ * answer already given has neither, so the standing shape is filled in here
+ * rather than by every caller.
  */
 function coverage(subject: string): string {
-  return approvalScopeCoverage('always', { available: true, rule: subject, reason: '' }, '')
+  return approvalScopeCoverage('always', { available: true, rule: subject, code: '' }, '')
 }
 
 /** When and how an answer came into being. The zero time means a document

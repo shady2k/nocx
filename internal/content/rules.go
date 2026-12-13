@@ -258,31 +258,72 @@ func LiteralInvocationRule(inv Invocation, decision Decision) (InvocationRule, e
 	return rule, nil
 }
 
-// StandingRule returns the only invocation rule a person may be offered from
-// this canonical parse. A standing answer must show one complete command:
-// compound, disqualified, unparsed and dynamic invocations cannot be saved.
-// An unclassified program can be covered when every token is literal.
+// StandingRefusal is why a question cannot carry a standing answer, in the
+// two spellings each reader needs: Code is the stable name that crosses the
+// wire, Reason is the English prose an operator reads in the log.
 //
-// The boundary is that a standing rule may only be saved over text whose
-// meaning cannot change between the reading and the next match.
-func StandingRule(inv Invocation) (InvocationRule, string) {
+// The wire carries the CODE and never the prose (nocx-0mvpy.10). A surface
+// renders the fact in the reader's own language, and a sentence minted here
+// could only ever be English — which is how a Russian prompt came to show
+// "the command uses an indirect wrapper or shell feature". Reason survives
+// for the log, where the shape of a refusal is a diagnostic fact and the
+// reader is us. The zero value means no refusal: a rule was built.
+type StandingRefusal struct {
+	Code   string
+	Reason string
+}
+
+// The closed vocabulary of standing refusals. It is declared on the wire in
+// contracts/agent.approvalRequested.schema.json, whose enum is checked against
+// these constants by TestStandingRefusalCodesMatchTheContract.
+const (
+	// StandingRefusalNoEffect: a non-command question that named no effect
+	// class, so there is no row for an answer to cover.
+	StandingRefusalNoEffect = "no-effect"
+	// StandingRefusalNoInvocation: the command names no single stable
+	// invocation to write a rule over — unparsed, empty, compound, or one
+	// whose input cannot be resolved without executing it.
+	StandingRefusalNoInvocation = "no-invocation"
+	// StandingRefusalIndirectWrapper: the parse disqualified the command — an
+	// indirect wrapper or a shell feature whose meaning a literal rule would
+	// not capture.
+	StandingRefusalIndirectWrapper = "indirect-wrapper"
+	// StandingRefusalResultDisclosure: an egress question. "Always send this
+	// secret to the provider" is not a standing decision anyone makes.
+	StandingRefusalResultDisclosure = "result-disclosure"
+)
+
+// Refused reports whether this value names a refusal rather than a rule.
+func (r StandingRefusal) Refused() bool { return r.Code != "" }
+
+// StandingRule is the one owner of "may this question be answered for good?".
+// It answers with the ONLY invocation rule a person may be offered from this
+// canonical parse, or with the refusal — a stable code for the wire and the
+// prose the backend logs.
+//
+// A standing answer must show one complete command: compound, disqualified,
+// unparsed and dynamic invocations cannot be saved. An unclassified program
+// can be covered when every token is literal. The boundary is that a standing
+// rule may only be saved over text whose meaning cannot change between the
+// reading and the next match.
+func StandingRule(inv Invocation) (InvocationRule, StandingRefusal) {
 	if !inv.Parsed {
-		return InvocationRule{}, "the command could not be parsed safely"
+		return InvocationRule{}, StandingRefusal{Code: StandingRefusalNoInvocation, Reason: "the command could not be parsed safely"}
 	}
 	if len(inv.Commands) == 0 {
-		return InvocationRule{}, "the command has no complete invocation to show"
+		return InvocationRule{}, StandingRefusal{Code: StandingRefusalNoInvocation, Reason: "the command has no complete invocation to show"}
 	}
 	if len(inv.Commands) != 1 {
-		return InvocationRule{}, "the command contains more than one command"
+		return InvocationRule{}, StandingRefusal{Code: StandingRefusalNoInvocation, Reason: "the command contains more than one command"}
 	}
 	if inv.Disqualified {
-		return InvocationRule{}, "the command uses an indirect wrapper or shell feature"
+		return InvocationRule{}, StandingRefusal{Code: StandingRefusalIndirectWrapper, Reason: "the command uses an indirect wrapper or shell feature"}
 	}
 	rule, err := LiteralInvocationRule(inv, DecisionPermit)
 	if err != nil {
-		return InvocationRule{}, err.Error()
+		return InvocationRule{}, StandingRefusal{Code: StandingRefusalNoInvocation, Reason: err.Error()}
 	}
-	return rule, ""
+	return rule, StandingRefusal{}
 }
 
 // Label returns the canonical, shell-safe spelling of what the rule covers.

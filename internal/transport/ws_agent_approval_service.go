@@ -35,6 +35,7 @@ import (
 	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/capability"
 	"github.com/shady2k/nocx/internal/content"
+	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/notify"
 	"github.com/shady2k/nocx/internal/operation/catalog"
 )
@@ -89,6 +90,14 @@ func (s approvalService) Ask(ctx context.Context, req *assistant.ApprovalRequest
 	question := policyQuestion(req)
 	invocation, hasInvocation, commandInvocation := s.handlers.approvals.InvocationFor(proposal)
 	question.Standing = standingOffer(invocation, hasInvocation, commandInvocation, req.Effect)
+	// The prose half of the refusal is for us, never for the person: the
+	// question carried only the code, and this is where the diagnostic detail
+	// it was paired with is kept (nocx-0mvpy.10).
+	if question.Standing.Reason != "" {
+		log.From(ctx).Info("agent.approvalRequested: no standing answer offered",
+			"run", req.RunID, "tool", req.Tool, "code", question.Standing.Code,
+			"reason", question.Standing.Reason)
+	}
 	return s.wait(ctx, req.RunID, req.Tool, "policy", proposal, question)
 }
 
@@ -206,7 +215,10 @@ func egressQuestion(req *assistant.EgressRequest) agentApprovalRequested {
 		// shapes and its schema requires it on both.
 		Effect:   string(req.Effect),
 		Resource: req.Resource,
-		Standing: agentApprovalStanding{Reason: "standing answers are not offered for result disclosure"},
+		Standing: agentApprovalStanding{
+			Code:   content.StandingRefusalResultDisclosure,
+			Reason: "standing answers are not offered for result disclosure",
+		},
 	}
 }
 

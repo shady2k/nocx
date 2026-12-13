@@ -53,7 +53,7 @@ const POLICY_ASK: AgentApprovalRequested = {
   // surface must never work it out from the tool name — that would be a rule
   // keyed by a tool name in everything but storage (ADR-0028 decision 4).
   effect: 'observe',
-  standing: { available: false, rule: '', reason: '' },
+  standing: { available: false, rule: '', code: '' },
   resource: { kind: 'path', id: '/repo/a.txt' },
 }
 
@@ -71,7 +71,7 @@ const STANDING_ASK: AgentApprovalRequested = {
   ...POLICY_ASK,
   tool: 'session.run',
   arguments: '{"command":"df -h"}',
-  standing: { available: true, rule: 'df -h', reason: '' },
+  standing: { available: true, rule: 'df -h', code: '' },
 }
 
 /** A Server Panel question: `operationId` is what makes it the panel's, and
@@ -706,7 +706,7 @@ describe('AgentApprovalPrompt — the facts, not the JSON (nocx-n7xha)', () => {
     const { container } = renderPrompt({
       ask: {
         ...POLICY_ASK,
-        standing: { available: true, rule: '', reason: '' },
+        standing: { available: true, rule: '', code: '' },
       },
     })
     expect(container.textContent ?? '').toContain(
@@ -944,7 +944,7 @@ describe('AgentApprovalPrompt — standing answers name the carried rule (nocx-t
         ...POLICY_ASK,
         tool: 'session.run',
         arguments: '{"command":"df -h"}',
-        standing: { available: true, rule, reason: '' },
+        standing: { available: true, rule, code: '' },
       },
     })
     expect(container.querySelector('.ui-button:nth-of-type(2)')?.textContent).toContain(rule)
@@ -955,17 +955,17 @@ describe('AgentApprovalPrompt — standing answers name the carried rule (nocx-t
   })
 
   it('offers only once when the backend says the rule cannot be shown', () => {
-    const reason = 'the command uses an indirect wrapper'
     const { container } = renderPrompt({
       ask: {
         ...POLICY_ASK,
         tool: 'session.run',
         arguments: '{"command":"sudo df -h"}',
-        standing: { available: false, rule: '', reason },
+        standing: { available: false, rule: '', code: 'indirect-wrapper' },
       },
     })
     expect(container.querySelectorAll('.ui-button')).toHaveLength(2)
-    expect(container.textContent).toContain(reason)
+    // The code crosses the wire; the sentence is this surface's (nocx-0mvpy.10).
+    expect(container.textContent).toContain('the command uses an indirect wrapper or shell feature')
     expect(names(container)).toContain('standing')
   })
 })
@@ -1919,7 +1919,7 @@ describe('Server Panel uses the existing approval prompt', () => {
     const view = renderPrompt({
       ask: {
         ...PANEL_ASK,
-        standing: { available: true, rule: 'unknown-command status', reason: '' },
+        standing: { available: true, rule: 'unknown-command status', code: '' },
       },
       onDecide,
     })

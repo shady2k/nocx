@@ -404,7 +404,7 @@ func TestStandingRuleRejectsDynamicTokensInAnyPosition(t *testing.T) {
 			if len(inv.Resources.Unresolved) == 0 {
 				t.Fatalf("unresolved = %+v, want the dynamic token recorded", inv.Resources)
 			}
-			if _, reason := content.StandingRule(inv); reason == "" {
+			if _, refusal := content.StandingRule(inv); !refusal.Refused() {
 				t.Fatalf("standing rule for %q was not refused", command)
 			}
 		})
@@ -927,7 +927,7 @@ func TestSharedReadDefaultsAndExactApproval(t *testing.T) {
 			if effect == content.EffectObserve || policy.DecisionForInvocation(effect, inv) != content.DecisionAsk {
 				t.Fatalf("effect = %s, invocation = %+v, want a question even with a row permit", effect, inv)
 			}
-			if _, reason := content.StandingRule(inv); reason == "" {
+			if _, refusal := content.StandingRule(inv); !refusal.Refused() {
 				t.Fatal("unsafe command offered a standing answer")
 			}
 		})

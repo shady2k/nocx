@@ -17,7 +17,7 @@ const policy: AgentApprovalRequested = {
   arguments: '{"path":"/repo/a"}',
   reason: 'policy',
   effect: 'observe',
-  standing: { available: false, rule: '', reason: '' },
+  standing: { available: false, rule: '', code: '' },
 }
 const egress: AgentApprovalRequested = {
   ...policy,

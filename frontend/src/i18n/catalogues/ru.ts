@@ -457,6 +457,14 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'approval.fact.tab': 'Источник',
   'approval.fact.cwd': 'Каталог',
   'approval.fact.effect': 'Эффект',
+  'approval.standing.no-effect': 'в вопросе не указан класс эффекта',
+  'approval.standing.no-invocation':
+    'у этой команды нет одной полной команды, которую можно показать',
+  'approval.standing.indirect-wrapper':
+    'команда использует косвенную обёртку или возможность оболочки',
+  'approval.standing.result-disclosure':
+    'постоянные ответы не предлагаются для раскрытия результата',
+  'approval.standing.unknown': 'для этого вопроса нельзя предложить постоянный ответ',
   'approval.covers.serverPanel':
     'Согласие покрывает только эту операцию панели сервера: она ещё не выполнена, и ничто из последующего в этой вкладке им не покрыто.',
   'approval.isolation.serverPanel':

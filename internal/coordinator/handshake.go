@@ -404,7 +404,8 @@ import "context"
 // Version 106 (nocx-dms6u) reports the classified SSH loss in the
 // reconnecting pane.connection observation (ADR-0104).
 // Version 107 (nocx-e6kmg.21) distinguishes local component installation refusals.
-const ProtocolVersion = 107
+// Version 108 (nocx-onzln) carries the panel sudo prompt and helper ABI 55.
+const ProtocolVersion = 108
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

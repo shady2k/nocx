@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -21,9 +22,16 @@ func TestPanelSudoStartsOnceAndRevokesAnOpenDialog(t *testing.T) {
 	panelCtx, closePanel := context.WithCancel(t.Context())
 	defer closePanel()
 	e.ws.SetRemoteSudoHost(remoteSudoTestHost{})
-	callbacks, revoke, err := e.ws.OpenPanelSudo(panelCtx, assistant.EffectBinding{
-		Owner: owner, Session: sid, Connection: "remote", Host: "remote test", Module: "logs",
-	}, "panel-attempt", "sudo -A -- journalctl -f")
+	binding := assistant.EffectBinding{Owner: owner, Session: sid, Connection: "remote", Module: "logs"}
+	_, release, err := e.ws.OpenPanelSudo(panelCtx, binding, "panel-attempt", "sudo -A -- journalctl -f")
+	if release != nil {
+		release()
+	}
+	if !errors.Is(err, errRemoteSudoUnavailable) {
+		t.Fatal("opened a panel sudo grant without a host")
+	}
+	binding.Host = "remote test"
+	callbacks, revoke, err := e.ws.OpenPanelSudo(panelCtx, binding, "panel-attempt", "sudo -A -- journalctl -f")
 	if err != nil {
 		t.Fatal(err)
 	}

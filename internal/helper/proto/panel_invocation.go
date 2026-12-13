@@ -39,7 +39,7 @@ func PanelLogsArgv(params PanelStreamParams) []string {
 		}
 	case "docker":
 		if panelContainerName.MatchString(params.Target) {
-			return []string{"docker", "logs", "-f", "--tail", "200", params.Target}
+			return []string{"docker", "logs", "--follow", "--tail", "200", params.Target}
 		}
 	}
 	return nil

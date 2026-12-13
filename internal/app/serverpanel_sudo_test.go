@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"path/filepath"
 	"testing"
@@ -33,10 +34,16 @@ func TestPanelSudoStreamUsesSharedPermissionAndCancelsOnSocketRequest(t *testing
 		name        string
 		approve     bool
 		ruleRefuses bool
+		protectFile bool
+		source      string
+		logTarget   string
 	}{
 		{name: "approval declined"},
 		{name: "approval granted", approve: true},
-		{name: "saved rule refuses", ruleRefuses: true},
+		{name: "saved rule refuses journal", ruleRefuses: true},
+		{name: "saved rule refuses docker", ruleRefuses: true, source: "docker", logTarget: "nocx"},
+		{name: "saved rule refuses file", ruleRefuses: true, source: "file", logTarget: "/var/log/nocx.log"},
+		{name: "floor refuses protected file", protectFile: true, source: "file", logTarget: "/private-nocx/nocx.log"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, logger := logtest.New(t)
@@ -54,10 +61,20 @@ func TestPanelSudoStreamUsesSharedPermissionAndCancelsOnSocketRequest(t *testing
 			t.Cleanup(func() { _ = db.Close() })
 			target := serverpanel.Request{Owner: 7, SessionID: "pane", Host: "remote host", Module: "logs", ConnectionID: "remote"}
 			questions := make(chan assistant.EffectQuestion, 1)
+			source, logTarget := tc.source, tc.logTarget
+			if source == "" {
+				source, logTarget = "journal", "nocx.service"
+			}
+			refusedByPolicy := tc.ruleRefuses || tc.protectFile
 			var policy content.EffectPolicy
+			if tc.protectFile {
+				policy = policy.WithFloor(content.NewFloor("/private-nocx", ""))
+			}
 			if tc.ruleRefuses {
 				policy.Rules = []content.InvocationRule{{
-					Selector:     content.InvocationSelector{Exact: [][]string{{"sudo", "-A", "-k", "-u", "root", "--", "journalctl", "-f", "-n", "200", "-o", "short-iso", "--no-pager", "--unit=nocx.service"}}},
+					Selector: content.InvocationSelector{Exact: [][]string{
+						proto.PanelSudoArgv(proto.PanelLogsArgv(proto.PanelStreamParams{Kind: "logs.follow", Source: source, Target: logTarget})),
+					}},
 					GrantedUnder: content.EffectDelegate, Decision: content.DecisionRefuse,
 				}}
 			}
@@ -80,7 +97,7 @@ func TestPanelSudoStreamUsesSharedPermissionAndCancelsOnSocketRequest(t *testing
 			peer.open = func(ctx context.Context, params proto.PanelStreamParams, emit func([]byte) bool) (proto.PanelStreamEnd, error) {
 				attempt := <-issued
 				if params.Sudo == nil || params.Sudo.Attempt != attempt || !proto.ValidPanelStreamID(params.Sudo.OperationID) ||
-					params.Kind != "logs.follow" || params.Source != "journal" || params.Target != "nocx.service" {
+					params.Kind != "logs.follow" || params.Source != source || params.Target != logTarget {
 					t.Errorf("wrong sudo stream params %+v", params)
 					return proto.PanelStreamEnd{}, errors.New("wrong params")
 				}
@@ -90,7 +107,7 @@ func TestPanelSudoStreamUsesSharedPermissionAndCancelsOnSocketRequest(t *testing
 			}
 			socket, replies := openPolicySocket(t, ctx, target, panelBridge{client: peer, lifetime: t.Context(), target: target, effects: effects})
 			frames := json.NewEncoder(socket)
-			if sendErr := frames.Encode(map[string]any{"op": "stream.open", "id": 41, "kind": "logs.follow", "args": map[string]any{"kind": "journal", "target": "nocx.service", "asRoot": true}}); sendErr != nil {
+			if sendErr := frames.Encode(map[string]any{"op": "stream.open", "id": 41, "kind": "logs.follow", "args": map[string]any{"kind": source, "target": logTarget, "asRoot": true}}); sendErr != nil {
 				t.Fatal(sendErr)
 			}
 			var result struct {
@@ -103,11 +120,11 @@ func TestPanelSudoStreamUsesSharedPermissionAndCancelsOnSocketRequest(t *testing
 			}
 			select {
 			case q := <-questions:
-				if tc.ruleRefuses || q.Principal != assistant.ServerPanelPrincipal || q.Tool != "session.run" || q.Binding.Module != target.Module {
+				if refusedByPolicy || q.Principal != assistant.ServerPanelPrincipal || q.Tool != "session.run" || q.Binding.Module != target.Module {
 					t.Errorf("wrong approval question %+v", q)
 				}
 			default:
-				if !tc.ruleRefuses {
+				if !refusedByPolicy {
 					t.Fatal("no shared approval")
 				}
 			}
@@ -198,9 +215,16 @@ func TestPanelSudoReverseRejectsAlteredInvocationAndCarrier(t *testing.T) {
 
 func openPanelSudoTestCarrier(t *testing.T, reverse *client.ReverseRegistry) (*client.Client, *host.Host) {
 	t.Helper()
+	return openPanelSudoCarrier(t, reverse, logtest.Slog(t))
+}
+
+func openPanelSudoCarrier(t *testing.T, reverse *client.ReverseRegistry, logger *slog.Logger, services ...host.Service) (*client.Client, *host.Host) {
+	t.Helper()
 	wire, upstream := net.Pipe()
-	logger := logtest.Slog(t)
 	engine := host.New(wire, wire, "panel-sudo", "instance", logger)
+	for _, service := range services {
+		engine.Register(service)
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

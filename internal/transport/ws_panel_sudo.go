@@ -30,7 +30,7 @@ func (s *WSServer) registerRemoteSudo(attempt lifecycle.AttemptID, g *remoteSudo
 func (s *WSServer) OpenPanelSudo(ctx context.Context, binding assistant.EffectBinding, attemptID, command string) (RemoteSudoCallbacks, func(), error) {
 	conn := s.rendererByID(binding.Owner)
 	if ctx.Err() != nil || conn == nil || binding.Session == "" || binding.Connection == "" ||
-		binding.Module == "" || attemptID == "" || command == "" {
+		binding.Module == "" || binding.Host == "" || attemptID == "" || command == "" {
 		return RemoteSudoCallbacks{}, nil, errRemoteSudoUnavailable
 	}
 	attempt := lifecycle.AttemptID(attemptID)

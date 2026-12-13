@@ -331,6 +331,7 @@ func (h serverPanelHandlers) handleInstall(ctx context.Context, w *wsConn, req j
 	_ = json.Unmarshal(req.Params, &params)
 	version, err := h.installer.Install(ctx, serverPanelProgressEmitter(params.InstallID, serverPanelSocketNotifier(w)))
 	if err != nil {
+		log.From(ctx).Warn("server panel component install refused", "error", err)
 		_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInstallInfo{Status: "refused", Reason: serverPanelInstallReason(err)}))
 		return
 	}

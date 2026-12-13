@@ -22,6 +22,24 @@ function styledRow(): Row {
 }
 
 describe('immutable row sharing', () => {
+  it('scrolls styled cells to a new index without decoding or moving the pinned row', () => {
+    const model = createCellModel()
+    const first = apply(model, screen(1, [{ text: 'old' }, styledRow()]))
+    const incoming = styledRow()
+    const moved = apply(model, screen(2, [incoming, { text: 'new' }]))
+    expect(moved.rows[0].cells).toBe(first.rows[1].cells)
+    expect(moved.rows[0].index).toBe(0)
+    expect(first.rows[1].index).toBe(1)
+    expect(Object.isFrozen(moved.rows[0])).toBe(true)
+    incoming.text = 'bad'
+    expect(apply(model, screen(3, [styledRow(), { text: 'new' }])).rows[0]).toBe(moved.rows[0])
+    const different = styledRow()
+    different.runs = [[0, 3]]
+    const next = apply(model, screen(4, [{ text: 'new' }, different]))
+    expect(next.rows[1].cells).not.toBe(moved.rows[0].cells)
+    expect(next.cellAt(1, 0)?.style.attributes).toBe(0)
+  })
+
   it.each(['marks', 'runs'] as const)('distinguishes absent %s from an empty array', (field) => {
     const model = createCellModel()
     const first = apply(model, screen(1, [{ text: 'x' }]))

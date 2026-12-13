@@ -1469,7 +1469,29 @@ jobs:
       # is removed — all eight legs still run, in two waves — and nothing new is
       # paid for. The price is wall clock when the pool is free: e2e spans about
       # twice a leg's 21 minutes instead of once.
-      max-parallel: 4
+      # FOUR IS FOR A DELIVERY HEAD ONLY; A PERF BATCH GETS ONE (ALX-4007, nocx-3ysoh).
+      # The `perf/*` pull requests are experiments and they arrive as a herd:
+      # nine were pushed inside eight minutes on 13 December (14:26-14:34Z),
+      # 144 jobs. Measured on the fifty minutes after, they held 15-18 of the
+      # account's ~20 slots at every minute, and the product pull requests
+      # created in that window waited p50 47 min / p90 67 min for a browser
+      # leg, against p50 13 / p90 57 over the day. `max-parallel: 4` bounds ONE
+      # pull request; it cannot bound nine, which ask for 36 legs.
+      #
+      # So a `perf/*` head runs its eight legs one at a time instead of four:
+      # the same 72 minutes of suite time, spread over eight waves, and at most
+      # nine fleet-wide instead of thirty-six. Nothing is skipped, no check
+      # name changes, no cap is raised, and no run is cancelled -- a slower
+      # perf leg simply queues less of the pool at once. The experiment pays
+      # for it in wall clock: its e2e spans about 3 hours instead of 50
+      # minutes, and a `perf/*` pull request cannot merge before that.
+      #
+      # THIS DOES NOT SEPARATE THE QUEUES BY ITSELF. A perf run also launches
+      # its five steady jobs, and nine of those runs at once still ask for
+      # ~54 jobs (measured: 15 of the burst's 39 slot-hours). What removes
+      # that is opening fewer `perf/*` pull requests at a time, which is the
+      # batch tool's decision and not this file's.
+      max-parallel: ${{ startsWith(github.head_ref, 'perf/') && 1 || 4 }}
       matrix:
         project: [chromium, webkit]
         shard: [1, 2, 3, 4]

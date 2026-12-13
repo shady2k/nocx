@@ -21,7 +21,7 @@
 // painter of it goes through innerHTML the way the string serializer must.
 
 import type { ModelStyle as Style, ScreenSnapshot } from '../cell-model'
-import type { FitCandidate } from '../scrollback/cell-fit'
+import { isCalibratedAscii, type FitCandidate } from '../scrollback/cell-fit'
 import { runsOf, type GeometryRun, type GridCell, type RunMetric } from '../scrollback/run-geometry'
 import type { TerminalSnapshot } from '../scrollback/serializer'
 import { isProceduralInk, proceduralSvgOf } from './cell-ink'
@@ -42,7 +42,9 @@ export function fitCandidatesOf(rows: Iterable<ScreenSnapshot['rows'][number]>):
   const out: FitCandidate[] = []
   for (const row of rows) {
     for (const cell of row.cells) {
-      if (!cell.hasText) continue
+      // Skip the fit's calibrated fast path before allocating a face and
+      // candidate per cell. A cluster starting with ASCII still needs fit.
+      if (!cell.hasText || isCalibratedAscii(cell.grapheme, cell.span)) continue
       // Box drawing and block elements are painted to cell bounds from the
       // metric itself (nocx-1ebrs.15): no font advance is consumed, so the
       // measurer is never asked — asking would only warm a cache entry that

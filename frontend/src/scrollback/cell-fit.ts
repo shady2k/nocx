@@ -90,7 +90,7 @@ const SIGNATURE_CLASS = 'cell-fit-witness'
  *  --term-cell-delta откалиброван. Держится это только потому, что
  *  .term-line глушит лигатуры и кернинг (style.css): иначе DOM мог бы сшить
  *  `->` или `ffi` не так, как xterm рисует их по ячейкам. */
-function isCalibratedAscii(chars: string, width: number): boolean {
+export function isCalibratedAscii(chars: string, width: number): boolean {
   return width === 1 && chars.length === 1 && chars.charCodeAt(0) < 0x80
 }
 

@@ -180,6 +180,27 @@ test('a run started from a dirty checkout is refused, and its baseline named by 
   assert.equal(git(origin, ['branch', '--list', 'alx-stale-pr']), '', 'nothing was pushed')
 })
 
+test('a dirty baseline further down the range is refused, not published', (t) => {
+  const { origin, work } = fixture(t)
+  // The shape the first refusal missed: a base main has never seen, then the
+  // platform's baseline written over a checkout that was not clean, then the
+  // run's own commit. Scanning only the commit that LEADS the range, and
+  // looking for a stray baseline by emptiness, published all three as the run's
+  // work — the swept-up file included.
+  git(work, ['checkout', '-q', '-b', 'somebody-elses-branch'])
+  commit(work, 'feat: a base that main has never seen (nocx-aaaaa)', { 'side.txt': 'side\n' })
+  commit(work, BASELINE, { 'swept.txt': 'nobody in this run wrote this\n' })
+  commit(work, 'fix: the one change of this run (nocx-aaaaa)', { 'fix.txt': 'fixed\n' })
+
+  const result = publish(work, 'alx-9-pr')
+
+  assert.notEqual(result.status, 0, 'a baseline carrying a file is not the platform baseline')
+  assert.match(result.stderr, /carries 1 change\(s\) that no commit of this run made/)
+  assert.match(result.stderr, /swept\.txt/, 'the refusal names the path it carries')
+  assert.match(result.stderr, /commit 2 of the 3/, 'and says where in the range it sits')
+  assert.equal(git(origin, ['branch', '--list', 'alx-9-pr']), '', 'nothing was pushed')
+})
+
 test('a merge in the work is refused rather than flattened', (t) => {
   const { origin, work } = fixture(t)
   git(work, ['checkout', '-q', '-b', 'alx-4'])

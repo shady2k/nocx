@@ -168,45 +168,65 @@ function main() {
   let dropped = 0
   while (dropped < commits.length && baselineOf(commits[dropped])) dropped++
 
-  // A leading commit with the baseline's subject that is NOT empty: the platform
-  // wrote its baseline over a checkout that was not clean, so the commit carries
-  // files nothing in this run committed. Refused here, before anything is cut or
+  // EVERY commit of the range from here down is examined for the platform's
+  // baseline, not only the one that leads it. A leading non-empty baseline used
+  // to be the only shape refused, so [side-commit, dirty-baseline, fix-commit]
+  // was published as the run's work: `dropped` stayed 0, the check read
+  // commits[0], and the search for a stray baseline compares TREES, which a
+  // commit carrying files does not match. The subject is what both shapes have
+  // in common, so the subject is the scan; the tree then decides which of the
+  // two refusals is the true one, and the dirty one comes first because it is
+  // the one that can name the paths nobody in this run changed.
+  const baselines = commits.slice(dropped).filter((sha) => BASELINE_SUBJECT.test(subjectOf(sha)))
+  const carrying = baselines.find((sha) => {
+    const parent = parentsOf(sha)[0]
+    return parent ? changedPaths(parent, sha).length > 0 : false
+  })
+  // A commit with the baseline's subject that is NOT empty: the platform wrote
+  // its baseline over a checkout that was not clean, so the commit carries files
+  // nothing in this run committed. Refused here, before anything is cut or
   // pushed, and by path — the failure this replaces was a branch that differed
   // from main by 161 files behind one commit of work (ALX-3920, nocx-84p7u).
-  if (dropped < commits.length && BASELINE_SUBJECT.test(subjectOf(commits[dropped]))) {
-    const baseline = commits[dropped]
-    const parent = parentsOf(baseline)[0]
-    const carried = parent ? changedPaths(parent, baseline) : []
-    if (carried.length) {
-      const more = carried.length - PATHS_SHOWN
-      die(
-        1,
-        `the baseline commit ${shortSubject(baseline)} carries ${carried.length} change(s) that ` +
-          'no commit of this run made. The platform writes that commit over whatever the ' +
-          'checkout had uncommitted, so publishing it would hand the pull request files nobody ' +
-          'decided to change. Nothing was pushed.\n' +
-          `${carried
-            .slice(0, PATHS_SHOWN)
-            .map((path) => `  ${path}`)
-            .join('\n')}\n` +
-          (more > 0 ? `  … and ${more} more (git diff --name-only ${parent} ${baseline})\n` : '') +
-          `A run cannot be published from a base like this: start it from a clean checkout of ` +
-          `${baseRev} (nocx-gb4ie owns the stale-base half), or, when the paths above are the ` +
-          "run's own work, put them in a commit on a branch cut from " +
-          `${baseRev} and publish that one.`,
-      )
-    }
-  }
-
-  // A baseline further down means the range begins with a base that main does
-  // not hold: the run did not start from main. Re-basing somebody else's branch
-  // is not this script's call, and pushing the branch as it stands would carry
-  // the baseline into the pull request the gate then refuses.
-  const stray = commits.slice(dropped).find(baselineOf)
-  if (stray)
+  if (carrying) {
+    const parent = parentsOf(carrying)[0]
+    const carried = changedPaths(parent, carrying)
+    const more = carried.length - PATHS_SHOWN
+    // Where it sits changes what the reader has to do about it: a baseline that
+    // is not the first commit means the range contains the base it was written
+    // over, so the run began somewhere other than baseRev altogether.
+    const position =
+      carrying === commits[dropped]
+        ? ''
+        : `\nIt is commit ${commits.indexOf(carrying) + 1} of the ${commits.length} in ` +
+          `${baseRev}..HEAD, so the base commit it was written over is inside the range too.\n`
     die(
       1,
-      `the platform baseline is not at the bottom of the branch (${shortSubject(stray)}): the run ` +
+      `the baseline commit ${shortSubject(carrying)} carries ${carried.length} change(s) that ` +
+        'no commit of this run made. The platform writes that commit over whatever the ' +
+        'checkout had uncommitted, so publishing it would hand the pull request files nobody ' +
+        'decided to change. Nothing was pushed.\n' +
+        `${carried
+          .slice(0, PATHS_SHOWN)
+          .map((path) => `  ${path}`)
+          .join('\n')}\n` +
+        (more > 0 ? `  … and ${more} more (git diff --name-only ${parent} ${carrying})\n` : '') +
+        position +
+        `A run cannot be published from a base like this: start it from a clean checkout of ` +
+        `${baseRev} (nocx-gb4ie owns the stale-base half), or, when the paths above are the ` +
+        "run's own work, put them in a commit on a branch cut from " +
+        `${baseRev} and publish that one.`,
+    )
+  }
+
+  // A baseline further down, and empty — an empty one at the bottom was dropped
+  // above — means the range begins with a base that main does not hold: the run
+  // did not start from main. Re-basing somebody else's branch is not this
+  // script's call, and pushing the branch as it stands would carry the baseline
+  // into the pull request the gate then refuses.
+  if (baselines.length)
+    die(
+      1,
+      `the platform baseline is not at the bottom of the branch (${shortSubject(baselines[0])}): the run ` +
         `did not start from ${baseRev}. Publish it through the coordinator, which decides how a ` +
         'branch built on somebody else’s base lands',
     )

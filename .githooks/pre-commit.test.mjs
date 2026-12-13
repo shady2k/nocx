@@ -124,18 +124,29 @@ function stand(t) {
   const log = join(root, 'steps.log')
   const lock = join(root, 'frontend.lock')
   mkdirSync(bin, { recursive: true })
-  for (const name of ['npx', 'npm', 'node', 'go', 'gofumpt', 'golangci-lint']) {
+  // `go` is NOT stubbed: it answers which packages ./... holds, which is the
+  // rule under test — a stub would only confirm the hook's own model of it.
+  for (const name of ['npx', 'npm', 'node', 'gofumpt', 'golangci-lint']) {
     const path = join(bin, name)
     writeFileSync(path, STUB)
     chmodSync(path, 0o755)
   }
   writeFileSync(log, '')
+  // The hook prepends `$(go env GOPATH)/bin` to PATH, because the Go tools it
+  // runs are installed there. Point GOPATH at the stand, so that prefix is an
+  // empty directory and the stubs below stay in front — and give `go` a cache of
+  // its own, since the fixtures are throwaway modules.
+  const gopath = join(root, 'gopath')
+  mkdirSync(join(gopath, 'bin'), { recursive: true })
 
   function repo(name, files) {
     const dir = join(root, name)
     mkdirSync(join(dir, 'node_modules'), { recursive: true })
     mkdirSync(join(dir, 'frontend', 'node_modules'), { recursive: true })
     git(dir, 'init', '-q')
+    // A module, because the hook asks `go list` which packages ./... holds. The
+    // real toolchain answers this; a stub would answer whatever the test said.
+    write(join(dir, 'go.mod'), GO_MOD)
     for (const [rel, text] of Object.entries(files)) write(join(dir, rel), text)
     git(dir, 'add', '.')
     git(dir, 'commit', '-q', '-m', 'the tree the hook runs against')
@@ -147,6 +158,10 @@ function stand(t) {
     git(dir, 'add', rel)
   }
 
+  function remove(dir, rel) {
+    git(dir, 'rm', '-q', rel)
+  }
+
   function start(dir, who, extra = {}) {
     const child = spawn(HOOK, [], {
       cwd: dir,
@@ -155,6 +170,7 @@ function stand(t) {
       env: {
         ...process.env,
         PATH: `${bin}:${process.env.PATH}`,
+        GOPATH: gopath,
         NOCX_HOOK_TEST_LOG: log,
         NOCX_HOOK_TEST_WHO: who,
         NOCX_GATE_LOCK_DIR: lock,
@@ -187,6 +203,7 @@ function stand(t) {
     lock,
     repo,
     stage,
+    remove,
     start,
     steps: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
   }
@@ -208,6 +225,9 @@ async function waitForLog(stand, line, timeoutMs = 60_000) {
 
 const FE_SOURCE = 'export const answer = 42\n'
 const FE_OTHER = 'export const other = 43\n'
+// Every fixture is a module, because the hook asks `go list` — not a walk of the
+// tree — which packages ./... holds.
+const GO_MOD = 'module example.test/fixture\n\ngo 1.21\n'
 
 test(
   'two hooks in two worktrees: the second waits, says whom for, and runs after the first',
@@ -463,5 +483,175 @@ test(
       /FAIL: golangci-lint could not read 1 package\(s\) \(staged Go files\): the run was killed by signal 15/,
       `a death must not be silent:\n${run.out}${run.err}`,
     )
+  },
+)
+
+// The shapes a walk of `git ls-files -- '*.go'` cannot tell from a package of
+// this module: a dot-directory, a nested module, testdata/, and the Go package
+// an npm dependency ships. golangci-lint answers each with exit code 7 — `main
+// module … does not contain package` — which is not a finding and cannot be
+// fixed, so a go.mod-only commit used to fail deterministically (nocx-84p7u).
+const TRAPS = {
+  '.internal/spikes/a/a.go': 'package a\n',
+  'third_party/libghostty-vt/linkprobe/go.mod': 'module example.test/linkprobe\n\ngo 1.21\n',
+  'third_party/libghostty-vt/linkprobe/linkprobe.go': 'package linkprobe\n',
+  'internal/app/testdata/leaseauthority/lease.go': 'package leaseauthority\n',
+  'node_modules/flatted/golang/pkg/flatted/flatted.go': 'package flatted\n',
+}
+
+test(
+  'a commit changing what applies to every package lints the module, and nothing outside it',
+  { timeout: 120_000 },
+  async (t) => {
+    const s = stand(t)
+    const a = s.repo('worktree-go', {
+      'main.go': 'package main\n',
+      'internal/one/one.go': GO_PACKAGE,
+      'internal/two/two.go': GO_OTHER,
+      ...TRAPS,
+    })
+    // go.mod and the linter's own config speak about all packages at once, and
+    // neither stages a .go file: the one case where the whole module is the
+    // scope, and the case that used to reach outside it.
+    s.stage(a, 'go.mod', `${GO_MOD}\n// changed\n`)
+    s.stage(a, '.golangci.yml', 'version: "2"\n')
+
+    const run = await s.start(a, 'go').done
+    assert.equal(run.code, 0, `the hook should pass:\n${run.out}${run.err}`)
+    const argv = s.steps().filter((line) => line.includes('ARGV golangci-lint'))
+    assert.equal(argv.length, 1, `expected one linter run, saw:\n${argv.join('\n')}`)
+    assert.match(argv[0], /internal\/one\b/, 'a package of the module is linted')
+    assert.match(argv[0], /internal\/two\b/)
+    for (const trap of ['.internal/spikes', 'testdata', 'third_party', 'node_modules'])
+      assert.ok(
+        !argv[0].includes(trap),
+        `./... does not hold ${trap}, and golangci-lint answers it with exit code 7:\n${argv[0]}`,
+      )
+    assert.doesNotMatch(argv[0], /\.\.\./, 'the module is listed package by package')
+    assert.match(run.out, /every package of the main module/)
+  },
+)
+
+test(
+  'a staged Go file outside the module is reported, not handed to the linter',
+  { timeout: 120_000 },
+  async (t) => {
+    const s = stand(t)
+    const a = s.repo('worktree-go', {
+      'main.go': 'package main\n',
+      'internal/one/one.go': GO_PACKAGE,
+      ...TRAPS,
+    })
+    s.stage(
+      a,
+      'internal/app/testdata/leaseauthority/lease.go',
+      'package leaseauthority\n\n// touched\n',
+    )
+
+    const run = await s.start(a, 'go').done
+    assert.equal(run.code, 0, `the hook should pass:\n${run.out}${run.err}`)
+    assert.equal(
+      s.steps().filter((line) => line.includes('ARGV golangci-lint')).length,
+      0,
+      'a testdata package was handed to the linter, which answers it with exit code 7',
+    )
+    assert.match(run.out, /nothing to lint \(no package left or reached by the staged Go file\)/)
+    assert.match(run.err, /outside the main module/, 'the dropped directory is named, not hidden')
+  },
+)
+
+test(
+  'a linter answering "does not contain package" is reported as unreadable, not as a finding',
+  { timeout: 120_000 },
+  async (t) => {
+    const s = stand(t)
+    const a = s.repo('worktree-go', {
+      'main.go': 'package main\n',
+      'internal/one/one.go': GO_PACKAGE,
+    })
+    s.stage(a, 'internal/one/one.go', 'package one\n\n// touched\n')
+
+    const run = await s.start(a, 'go', {
+      NOCX_HOOK_TEST_LINT_FAIL: '7',
+      NOCX_HOOK_TEST_LINT_SAID:
+        'Error: main module (example.test/fixture) does not contain package example.test/fixture/internal/one',
+    }).done
+
+    assert.notEqual(run.code, 0, 'the commit is refused')
+    assert.match(
+      run.out,
+      /FAIL: golangci-lint could not read 1 package\(s\) \(staged Go files\): Error: main module .* does not contain package/,
+      `exit code 7 is the tool being unable to read a package, not a finding:\n${run.out}`,
+    )
+  },
+)
+
+test(
+  'a commit with nothing staged still answers for the module, and says so',
+  { timeout: 120_000 },
+  async (t) => {
+    const s = stand(t)
+    // `git commit --amend` on a clean tree, and `--allow-empty`: no staged path
+    // for the classification to read, so every language gate stays on.
+    const a = s.repo('worktree-go', {
+      'main.go': 'package main\n',
+      'internal/one/one.go': GO_PACKAGE,
+      'internal/two/two.go': GO_OTHER,
+    })
+
+    const run = await s.start(a, 'go').done
+    assert.equal(run.code, 0, `the hook should pass:\n${run.out}${run.err}`)
+    const argv = s.steps().filter((line) => line.includes('ARGV golangci-lint'))
+    assert.equal(argv.length, 1, `expected one linter run, saw:\n${argv.join('\n')}`)
+    assert.match(argv[0], /internal\/one\b/)
+    assert.match(argv[0], /internal\/two\b/)
+    assert.match(run.out, /every package of the main module/)
+  },
+)
+
+test(
+  'deleting a Go file of a package that keeps its others lints that package',
+  { timeout: 120_000 },
+  async (t) => {
+    const s = stand(t)
+    const a = s.repo('worktree-go', {
+      'main.go': 'package main\n',
+      'internal/one/one.go': GO_PACKAGE,
+      'internal/one/more.go': 'package one\n',
+      'internal/two/two.go': GO_OTHER,
+    })
+    s.remove(a, 'internal/one/more.go')
+
+    const run = await s.start(a, 'go').done
+    assert.equal(run.code, 0, `the hook should pass:\n${run.out}${run.err}`)
+    const argv = s.steps().filter((line) => line.includes('ARGV golangci-lint'))
+    assert.equal(argv.length, 1, `expected one linter run, saw:\n${argv.join('\n')}`)
+    assert.match(argv[0], /internal\/one\b/, 'the package whose file went is linted')
+    assert.doesNotMatch(argv[0], /internal\/two/, 'the module is not dragged in by a deletion')
+    assert.match(run.out, /golangci-lint \(1 package\(s\), staged Go files\)/)
+  },
+)
+
+test(
+  'deleting the last Go file of a directory lints nothing, and never the module',
+  { timeout: 120_000 },
+  async (t) => {
+    const s = stand(t)
+    const a = s.repo('worktree-go', {
+      'main.go': 'package main\n',
+      'internal/one/one.go': GO_PACKAGE,
+      'internal/two/two.go': GO_OTHER,
+    })
+    s.remove(a, 'internal/one/one.go')
+
+    const run = await s.start(a, 'go').done
+    assert.equal(run.code, 0, `the hook should pass:\n${run.out}${run.err}`)
+    assert.equal(
+      s.steps().filter((line) => line.includes('ARGV golangci-lint')).length,
+      0,
+      'the commit staged a Go file, so the whole-module fallback is not its case',
+    )
+    assert.match(run.out, /nothing to lint \(no package left or reached by the staged Go file\)/)
+    assert.doesNotMatch(run.out, /internal\/two/, 'a package the commit never touched was linted')
   },
 )

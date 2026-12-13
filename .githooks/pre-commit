@@ -239,68 +239,124 @@ if [ "$RUN_GO" = 1 ]; then
         GOLANGCI_TAGS="--build-tags=gtk3"
     fi
 
-    # The packages this commit must answer for: the directories of the staged
-    # .go files. Deletions COUNT — removing a file breaks its package as readily
-    # as editing one — and a directory the commit emptied out is skipped, since
-    # there is no package left to read and the compiler reports that removal.
+    # WHICH PACKAGES THIS COMMIT ANSWERS FOR (nocx-84p7u), and the authority for
+    # that question is `go list`, never a walk of the directory tree. A walk over
+    # `git ls-files -- '*.go'` returns exactly what ./... skips by definition:
+    # directories named testdata/, ones whose name begins with '.' or '_' (19
+    # under .internal/spikes/ on this machine), and a directory carrying its own
+    # go.mod (two nested modules). golangci-lint answers each of them with exit
+    # code 7 — `main module … does not contain package` — which is not a finding
+    # and cannot be fixed, so a commit of go.mod alone and an empty --amend on a
+    # clean tree both failed deterministically.
+    #
+    # ./... also descends into node_modules, where an npm dependency ships a Go
+    # package (nocx-9o5ln); that one filter is ours.
+    #
+    # The staged set is then INTERSECTED with it. A staged .go file under
+    # testdata/ or inside a nested module is not a package of this module, and
+    # linting it is the same exit code 7 from the other direction.
+    #
+    # A commit with no staged .go file reaches this section because it changed
+    # go.mod, go.sum, .golangci.yml, the Makefile or a ratchet — what the
+    # classification above turns RUN_GO on for — and every one of those speaks
+    # about all packages at once, so the scope is every package of the module.
+    # DELETING the last .go file of a directory is NOT that case: the staged .go
+    # file exists, the package does not, and there is nothing to lint.
     lint_packages=()
     lint_scope="staged Go files"
+    lint_outside=0
+    _root=$(pwd -P)
+    _module_raw=$(mktemp) || exit 1
+    _module_err=$(mktemp) || exit 1
+    if ! go list -e -f '{{.Dir}}' ./... >"$_module_raw" 2>"$_module_err"; then
+        _said=$(sed -n '1p' "$_module_err" 2>/dev/null || true)
+        rm -f "$_module_raw" "$_module_err"
+        warn "golangci-lint could not read the main module's packages: ${_said:-go list printed nothing}"
+        printf "\nPre-commit hook FAILED. Fix the issues above and try again.\n"
+        exit 1
+    fi
+    _module_dirs=$(mktemp) || exit 1
+    while IFS= read -r _abs; do
+        case "$_abs" in
+            ''|*/node_modules/*) ;;
+            "$_root") printf '%s\n' '.' ;;
+            "$_root"/*) printf '%s\n' "${_abs#"$_root"/}" ;;
+            *) printf '%s\n' "$_abs" ;;
+        esac
+    done <"$_module_raw" | LC_ALL=C sort -u >"$_module_dirs"
+    rm -f "$_module_raw" "$_module_err"
+
     _go_staged=$(mktemp) || exit 1
     if ! git diff --cached --name-only -z -- '*.go' >"$_go_staged"; then
-        rm -f "$_go_staged"
+        rm -f "$_go_staged" "$_module_dirs"
         printf 'pre-commit: staged paths cannot be read; run make connect\n' >&2
         exit 1
     fi
-    _go_dirs=$(mktemp) || exit 1
+    staged_go=0
+    [ -s "$_go_staged" ] && staged_go=1
+
+    # Deletions COUNT — removing a file breaks its package as readily as editing
+    # one — and a directory the commit emptied out is dropped here, because there
+    # is no package left to read and the compiler reports that removal. It is
+    # dropped, never turned into the whole-module fallback below: a commit that
+    # deletes the last .go of a directory staged a .go file, and asking every
+    # package of the module to answer for it is the failure this section exists
+    # to end.
+    _staged_dirs=$(mktemp) || exit 1
     while IFS= read -r -d '' _file; do
         _dir=$(dirname -- "$_file")
         if [ -d "$_dir" ]; then
-            printf '%s\0' "$_dir"
-        fi
-    done <"$_go_staged" | sort -zu >"$_go_dirs"
-    while IFS= read -r -d '' _dir; do
-        _has=0
-        for _candidate in "$_dir"/*.go; do
-            if [ -e "$_candidate" ]; then
-                _has=1
-                break
+            _has=0
+            for _candidate in "$_dir"/*.go; do
+                if [ -e "$_candidate" ]; then
+                    _has=1
+                    break
+                fi
+            done
+            if [ "$_has" = 1 ]; then
+                printf '%s\n' "$_dir"
             fi
-        done
-        if [ "$_has" = 1 ]; then
-            lint_packages+=("$_dir")
         fi
-    done <"$_go_dirs"
-    rm -f "$_go_staged" "$_go_dirs"
+    done <"$_go_staged" | LC_ALL=C sort -u >"$_staged_dirs"
+    rm -f "$_go_staged"
 
-    # No staged Go file, but the commit still changes Go: go.mod, go.sum or
-    # .golangci.yml speaks about every package at once, and a change to a
-    # ratchet changes what gets checked. Nothing narrower is derivable then, so
-    # the scope is every directory of the module that holds a TRACKED .go file —
-    # which is ./... minus the directories git does not track, node_modules
-    # among them (nocx-9o5ln).
-    if [ "${#lint_packages[@]}" -eq 0 ]; then
-        lint_scope="every tracked package (the commit changes what applies to all of them)"
-        _module_paths=$(mktemp) || exit 1
-        git ls-files -z -- '*.go' | while IFS= read -r -d '' _file; do
-            printf '%s\0' "$(dirname -- "$_file")"
-        done | sort -zu >"$_module_paths"
-        while IFS= read -r -d '' _dir; do
-            lint_packages+=("$_dir")
-        done <"$_module_paths"
-        rm -f "$_module_paths"
+    _scope_dirs=$(mktemp) || exit 1
+    if [ "$staged_go" = 1 ]; then
+        LC_ALL=C comm -12 "$_staged_dirs" "$_module_dirs" >"$_scope_dirs"
+        lint_outside=$(LC_ALL=C comm -23 "$_staged_dirs" "$_module_dirs" | grep -c . || true)
+    else
+        cat "$_module_dirs" >"$_scope_dirs"
+        lint_scope="every package of the main module (the commit changes what applies to all of them)"
+    fi
+    while IFS= read -r _dir; do
+        [ -n "$_dir" ] && lint_packages+=("$_dir")
+    done <"$_scope_dirs"
+    rm -f "$_module_dirs" "$_staged_dirs" "$_scope_dirs"
+
+    # A staged .go file whose directory is not a package of this module —
+    # testdata/, a nested go.mod, a . or _ directory — is reported rather than
+    # silently dropped: it is a real file in the commit that no linter here can
+    # read, and the reader is the one who decides whether that is intended.
+    if [ "$lint_outside" -gt 0 ]; then
+        printf 'pre-commit: %s staged Go directory(ies) are outside the main module (testdata/, a nested go.mod, a . or _ directory) and are not linted\n' "$lint_outside" >&2
     fi
 
-    # Captured rather than streamed so that "no finding was reported" can be
-    # told apart from "the tool could not read the packages": both are red, and
-    # printing them identically is what taught workers to skip this gate.
-    #
-    # ${#lint_packages[@]} can only be 0 here for a module with no tracked Go
-    # file at all, and an array that IS empty cannot be word-expanded under
-    # `set -u` on bash 3.2 (macOS's) — so an empty scope is its own branch and
-    # never reaches the array expansion.
+    # An empty scope is its own branch rather than an empty array expansion: an
+    # empty array cannot be word-expanded under `set -u` on bash 3.2 (macOS's).
+    # It means one of two things, and they are not the same report — a commit
+    # that staged a .go file but left no package to read (the last file of a
+    # directory removed, or a file under testdata/ or in a nested module), and a
+    # module that holds no package at all.
     if [ "${#lint_packages[@]}" -eq 0 ]; then
-        ok "golangci-lint — nothing to lint (no Go package is staged or tracked)"
+        if [ "$staged_go" = 1 ]; then
+            ok "golangci-lint — nothing to lint (no package left or reached by the staged Go file)"
+        else
+            ok "golangci-lint — nothing to lint (the module holds no Go package)"
+        fi
     else
+        # Captured rather than streamed so that "no finding was reported" can be
+        # told apart from "the tool could not read the packages": both are red,
+        # and printing them identically is what taught workers to skip this gate.
         lint_log=$(mktemp) || exit 1
         lint_rc=0
         # shellcheck disable=SC2086 # GOLANGCI_TAGS must word-split away when empty.
@@ -318,7 +374,7 @@ if [ "$RUN_GO" = 1 ]; then
                 lint_reason="the run was killed by signal $((lint_rc - 128)) and reported no finding"
             else
                 lint_reason=$(printf '%s\n' "$lint_said" | grep -m1 -E \
-                    "can't load package|could not load|failed to load|context loading failed|can't load config|cannot decode .*export data|export data version .* maximum supported version|fatal error:|no required module provides" || true)
+                    "can't load package|could not load|failed to load|context loading failed|can't load config|cannot decode .*export data|export data version .* maximum supported version|fatal error:|no required module provides|does not contain package|cannot find module providing|matched no packages" || true)
             fi
             if [ -n "$lint_reason" ]; then
                 warn "golangci-lint could not read ${#lint_packages[@]} package(s) ($lint_scope): $lint_reason"

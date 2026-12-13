@@ -182,18 +182,27 @@ exec env -i HOME="$HOME" PATH="$PATH" TERM=xterm-256color LANG=C.UTF-8 omp --no-
         })
       // The split names the FRAME, not the way the handler was attached: it
       // stays right if a plane moves from one subscription form to the other.
+      //
+      // ONE FRAME, ONE COUNT. Both planes hear the same `MessageEvent` on the
+      // same socket — the frame plane through `onmessage`, the JSON-RPC plane
+      // through its 'message' listener — so counting inside each wrapper
+      // counted every frame twice, while the TIME is genuinely the sum of both
+      // handlers' work and stays added per invocation. The event object is what
+      // identifies a frame; the WeakSet holds it only while something else does.
+      const counted = new WeakSet<MessageEvent>()
       const timed = (event: MessageEvent, run: () => void) => {
         const start = performance.now()
+        const binaryFrame = event.data instanceof ArrayBuffer
         try {
           run()
         } finally {
           const elapsed = performance.now() - start
-          if (event.data instanceof ArrayBuffer) {
-            binary += elapsed
-            packets++
-          } else {
-            control += elapsed
-            messages++
+          if (binaryFrame) binary += elapsed
+          else control += elapsed
+          if (!counted.has(event)) {
+            counted.add(event)
+            if (binaryFrame) packets++
+            else messages++
           }
         }
       }

@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/content"
@@ -858,12 +859,18 @@ func TestSharedReadDefaultsAndExactApproval(t *testing.T) {
 		"systemctl show -p MainPID ssh.service",
 		"systemctl list-units -o json",
 		"systemctl list-units --output=json --all",
+		"systemctl list-units --state active --no-legend",
+		"systemctl show --property MainPID -pSubState ssh.service",
 		"docker ps -a --no-trunc --format '{{json .}}'",
 		"docker images --format '{{json .}}'",
 		"docker volume ls",
 		"podman network ls",
 		"docker stats --no-stream",
 		"journalctl --output=short-iso",
+		"journalctl -q -u ssh.service -n50 -o short-iso",
+		"journalctl --unit ssh.service --output-fields=MESSAGE --no-pager",
+		"docker ps -aq -f ancestor=nginx",
+		"podman logs --tail 10 container",
 		"sh -c 'command -v docker'",
 		"command -p -V docker",
 		"type docker",
@@ -896,6 +903,18 @@ func TestSharedReadDefaultsAndExactApproval(t *testing.T) {
 		"podman ps --url=ssh://host", "podman ps --connection remote", "podman ps -c remote",
 		"docker ps -H tcp://host", "docker ps --context remote",
 		"RM /tmp/x", "SUDO ls",
+		"systemctl show --property",
+		"systemctl show --property --",
+		"systemctl show --output -- --no-pager",
+		"journalctl --unit",
+		"journalctl -u -- --no-pager",
+		"journalctl --output-fields -- --no-pager",
+		"journalctl -D/tmp/example",
+		"journalctl -M example",
+		"podman ps --format -- --no-trunc",
+		"podman ps -r",
+		"podman ps -ar",
+		"docker ps --format",
 	} {
 		t.Run(command, func(t *testing.T) {
 			inv := parseCanonicalInvocation(command)
@@ -910,6 +929,25 @@ func TestSharedReadDefaultsAndExactApproval(t *testing.T) {
 			}
 			if _, reason := content.StandingRule(inv); reason == "" {
 				t.Fatal("unsafe command offered a standing answer")
+			}
+		})
+	}
+}
+
+func TestReadOptionsRequireConfirmationThroughSessionRun(t *testing.T) {
+	for _, line := range []string{
+		"systemctl show --property",
+		"journalctl -u -- --no-pager",
+		"podman ps --format -- --no-trunc",
+	} {
+		t.Run(line, func(t *testing.T) {
+			policy := content.EffectPolicy{Delegate: content.EffectRow{Decision: content.DecisionRefuse}}
+			runner := &recordingRunner{body: runResolvedBody("entry-1", new(0), "success", 1, 0, 1, "ran")}
+			kernel, _ := kernelForCommand(t, policy, &fakeLedger{}, runner)
+			result, err := kernel.invokeClassified(t.Context(), "session.run", "call-1", fmt.Sprintf(`{"command":%q}`, line))
+			if err != nil || result.kind != modelNocxMessage || len(runner.runCalls()) != 0 {
+				t.Fatalf("unverified invocation reached dispatch: result=%+v, error=%v, calls=%d",
+					result, err, len(runner.runCalls()))
 			}
 		})
 	}

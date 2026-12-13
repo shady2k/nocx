@@ -219,13 +219,13 @@ var readPrograms = map[string]readProgramRule{
 			"list-dependencies", "show", "status", "cat", "is-active", "is-enabled", "is-failed", "--version",
 		},
 		disqualifies: func(args []string) bool {
-			return systemctlUnverifiedOptions(args) || (args[0] == "--version" && len(args) != 1)
+			return !systemctlReadOptions.accepts(args[1:]) || (args[0] == "--version" && len(args) != 1)
 		},
 		defaultRead: true,
 	},
 	"docker":     containerReadRule,
 	"podman":     containerReadRule,
-	"journalctl": {disqualifies: journalUnverifiedOptions, defaultRead: true},
+	"journalctl": {disqualifies: func(args []string) bool { return !journalReadOptions.accepts(args) }, defaultRead: true},
 	"command":    {disqualifies: commandExecutes, defaultRead: true},
 	"type":       {defaultRead: true},
 	"which":      {defaultRead: true},
@@ -234,136 +234,128 @@ var readPrograms = map[string]readProgramRule{
 var containerReadRule = readProgramRule{
 	subcommands: []string{"ps", "images", "inspect", "logs", "version", "info", "stats", "volume", "network"},
 	disqualifies: func(args []string) bool {
-		if containerReachesAnotherDaemon(args) {
-			return true
+		options, rest := containerReadOptions, args[1:]
+		// The -f spelling has different arity across subcommands. Admit it
+		// only where it takes a filter or format value.
+		if slices.Contains([]string{"ps", "images", "inspect", "version", "info", "volume", "network"}, args[0]) {
+			options.shortValues = "f"
 		}
 		switch args[0] {
-		case "ps":
-			return slices.ContainsFunc(args[1:], func(arg string) bool {
-				return arg == "--sync" || strings.HasPrefix(arg, "--sync=")
-			})
 		case "stats":
-			return !slices.Contains(args[1:], "--no-stream") || slices.ContainsFunc(args[1:], func(arg string) bool {
-				return strings.HasPrefix(arg, "--no-stream=")
-			}) || slices.Contains(args[1:], "--")
+			if !slices.Contains(rest, "--no-stream") {
+				return true
+			}
 		case "volume", "network":
-			return len(args) < 2 || args[1] != "ls"
-		default:
-			return false
+			if len(rest) == 0 || rest[0] != "ls" {
+				return true
+			}
+			rest = rest[1:]
 		}
+		return !options.accepts(rest)
 	},
 	defaultRead: true,
 }
 
-// containerReachesAnotherDaemon refuses the daemon-selecting flags of docker and
-// podman. cobra accepts a PERSISTENT flag after the subcommand, so
-// `podman ps --url=ssh://host` talks to that host and `docker ps -H tcp://host`
-// picks its daemon the same way — neither leaves a resource for the report to
-// find, so neither may keep the read default. Denying the token costs nothing
-// where the flag is refused by the binary anyway (docker's root flags after a
-// subcommand), and over-refusing only turns a permit into a question.
-func containerReachesAnotherDaemon(args []string) bool {
-	for _, arg := range args {
-		if arg == "--" {
-			break
-		}
-		option, _, _ := strings.Cut(arg, "=")
-		switch option {
-		case "--connection", "--config", "--context", "--host", "--identity", "--remote",
-			"--root", "--runroot", "--tlscacert", "--tlscert", "--tlskey", "--tlsverify",
-			"--tls", "--url", "-H", "-c":
-			return true
-		}
-	}
-	return false
+// A read default requires a complete parse using only verified options. These
+// lists describe the accepted subset of each CLI, including each option's
+// arity. An option-shaped value or a standalone separator is outside that
+// subset: the command's own parser may still read flags after it.
+type readOptions struct {
+	switches      []string
+	values        []string
+	optional      []string
+	shortSwitches string
+	shortValues   string
 }
 
-// systemctlReadOptions is the closed list of long options the read subcommands
-// above may carry. It is spelled out in full because systemctl parses its
-// arguments with getopt_long, which accepts UNIQUE ABBREVIATIONS and accepts
-// them AFTER the subcommand: `systemctl status --ho=user@host` reaches ssh
-// exactly as `--host` does. A classifier reading operands saw no resource and
-// no unresolved part in that line, so a clean profile auto-permitted it as a
-// read default while the call left the machine (nocx-e6kmg.36).
-var systemctlReadOptions = []string{
-	"--after", "--all", "--before", "--failed", "--full", "--global",
-	"--lines", "--no-legend", "--no-pager", "--output", "--plain", "--property",
-	"--quiet", "--reverse", "--runtime", "--show-types", "--state",
-	"--system", "--type", "--user", "--value", "--with-dependencies",
-}
-
-// systemctlSafeShortOptions are the letters a short option may be built from,
-// and tpno are the ones that take a value — the rest of the word (`-ojson`) or
-// the next one (`-o json`), which must be read as that value and not as another
-// option, or `-o json` would refuse the word `json`.
-const (
-	systemctlSafeShortOptions  = "alqtpno"
-	systemctlValueShortOptions = "tpno"
-)
-
-// systemctlUnverifiedOptions refuses any option that is not on those closed
-// lists, which is what makes an abbreviation harmless: `--root=/protected` hides
-// a path inside a word the operand reader skips, so FloorInvocationRefusal never
-// saw it either.
-func systemctlUnverifiedOptions(args []string) bool {
-	rest := args
-	if len(rest) > 0 {
-		rest = rest[1:] // args[0] is the subcommand this rule already matched
-	}
-	for i := 0; i < len(rest); i++ {
-		arg := rest[i]
+func (o readOptions) accepts(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		switch {
-		case arg == "--":
-			return false // what follows names units, not options
+		case arg == "--", arg == "-":
+			return false
 		case strings.HasPrefix(arg, "--"):
-			option, _, _ := strings.Cut(arg, "=")
-			if !slices.Contains(systemctlReadOptions, option) {
-				return true
-			}
-		case len(arg) > 1 && strings.HasPrefix(arg, "-"):
-			letters := arg[1:]
-			for j := 0; j < len(letters); j++ {
-				if !strings.ContainsRune(systemctlSafeShortOptions, rune(letters[j])) {
-					// -H and -M are --host and --machine, and a cluster carries
-					// them just as well: `status -qH user@host ssh` connects.
-					return true
-				}
-				if strings.ContainsRune(systemctlValueShortOptions, rune(letters[j])) {
-					if j == len(letters)-1 {
-						i++ // the value is the word after this option
+			name, value, attached := strings.Cut(arg, "=")
+			switch {
+			case slices.Contains(o.switches, name) && !attached:
+				continue
+			case slices.Contains(o.optional, name):
+				continue
+			case slices.Contains(o.values, name):
+				if attached {
+					if value == "" {
+						return false
 					}
-					break
+				} else {
+					i++
+					if !plainOptionValue(args, i) {
+						return false
+					}
 				}
+			default:
+				return false
+			}
+		case strings.HasPrefix(arg, "-"):
+			for j := 1; j < len(arg); j++ {
+				flag := rune(arg[j])
+				if strings.ContainsRune(o.shortSwitches, flag) {
+					continue
+				}
+				if !strings.ContainsRune(o.shortValues, flag) {
+					return false
+				}
+				if j == len(arg)-1 {
+					i++
+					if !plainOptionValue(args, i) {
+						return false
+					}
+				}
+				break // a value-taking flag owns the rest of the word
 			}
 		}
 	}
-	return false
+	return true
 }
 
-func journalUnverifiedOptions(args []string) bool {
-	// journalctl accepts abbreviated long options. Accept full spellings of
-	// read options so an abbreviation of an administrative verb cannot pass.
-	for _, arg := range args {
-		if arg == "--" {
-			break
-		}
-		if !strings.HasPrefix(arg, "--") {
-			continue
-		}
-		option, _, _ := strings.Cut(arg, "=")
-		switch option {
-		case "--after-cursor", "--all", "--boot", "--case-sensitive", "--catalog", "--cursor", "--disk-usage",
-			"--dmesg", "--facility", "--field", "--fields", "--follow", "--full",
-			"--grep", "--identifier", "--invocation", "--lines", "--list-boots",
-			"--merge", "--namespace", "--no-full", "--no-hostname", "--no-pager", "--no-tail",
-			"--output", "--output-fields", "--pager-end", "--priority", "--quiet", "--reverse",
-			"--show-cursor", "--since", "--system", "--unit", "--until", "--user", "--user-unit",
-			"--utc", "--verify", "--version":
-		default:
-			return true
-		}
-	}
-	return false
+func plainOptionValue(args []string, i int) bool {
+	return i < len(args) && args[i] != "" && !strings.HasPrefix(args[i], "-")
+}
+
+var systemctlReadOptions = readOptions{
+	switches: []string{
+		"--after", "--all", "--before", "--failed", "--full", "--global", "--no-legend",
+		"--no-pager", "--plain", "--quiet", "--reverse", "--runtime", "--show-types",
+		"--system", "--user", "--value", "--with-dependencies",
+	},
+	values:        []string{"--lines", "--output", "--property", "--state", "--type"},
+	shortSwitches: "alq",
+	shortValues:   "tpno",
+}
+
+var journalReadOptions = readOptions{
+	switches: []string{
+		"--all", "--catalog", "--disk-usage", "--dmesg", "--fields", "--follow",
+		"--full", "--list-boots", "--merge", "--no-full", "--no-hostname", "--no-pager",
+		"--no-tail", "--pager-end", "--quiet", "--reverse", "--show-cursor", "--system",
+		"--user", "--utc", "--verify", "--version",
+	},
+	values: []string{
+		"--after-cursor", "--cursor", "--facility", "--field", "--grep", "--identifier",
+		"--namespace", "--output", "--output-fields", "--priority", "--since",
+		"--unit", "--until", "--user-unit",
+	},
+	optional:      []string{"--boot", "--case-sensitive", "--invocation", "--lines"},
+	shortSwitches: "aefkmqrx",
+	shortValues:   "bcFgnoptuSU",
+}
+
+var containerReadOptions = readOptions{
+	switches: []string{
+		"--all", "--digests", "--follow", "--latest", "--no-stream", "--no-trunc",
+		"--quiet", "--size", "--timestamps",
+	},
+	values:        []string{"--filter", "--format", "--since", "--tail", "--type", "--until"},
+	shortSwitches: "aq",
 }
 
 func commandExecutes(args []string) bool {

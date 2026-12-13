@@ -365,6 +365,10 @@ func serverPanelInstallReason(err error) string {
 		return serverPanelInstallNoChannel
 	case errors.Is(err, update.ErrInstallInProgress):
 		return serverPanelInstallRunning
+	case errors.Is(err, update.ErrCacheConflict):
+		return "cached component conflict"
+	case errors.Is(err, update.ErrMarkerWrite):
+		return "component marker write failed"
 	case errors.As(err, new(*update.ComponentError)):
 		var componentErr *update.ComponentError
 		if errors.As(err, &componentErr) && componentErr.Check == "read" {

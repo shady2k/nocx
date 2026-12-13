@@ -70,6 +70,12 @@ var ErrInstallInProgress = errors.New("a component install is already running")
 // ErrLocalInstall identifies an installation that failed on the local machine.
 var ErrLocalInstall = errors.New("local component installation failed")
 
+// ErrCacheConflict means the existing verified copy differs from the download.
+var ErrCacheConflict = errors.New("cached component manifest conflicts")
+
+// ErrMarkerWrite means the installed version marker could not be written.
+var ErrMarkerWrite = errors.New("component marker write failed")
+
 const (
 	// componentManifestLimit bounds the manifest body. A signed JSON document
 	// of a few kilobytes; anything larger is not this document.
@@ -123,7 +129,7 @@ func (i ComponentInstaller) Install(ctx context.Context, progress func(InstallPr
 	if err := i.Cache.ready(); err != nil {
 		return "", fmt.Errorf("%w: %w", ErrLocalInstall, err)
 	}
-	initial, err := i.Cache.Current()
+	initial, err := i.Cache.markerSnapshot()
 	if err != nil {
 		return "", fmt.Errorf("%w: read current component version: %w", ErrLocalInstall, err)
 	}

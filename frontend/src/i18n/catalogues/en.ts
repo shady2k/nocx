@@ -2243,7 +2243,13 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.install.reason.unavailable':
     'The component could not be downloaded. Check your connection and try again.',
   'serverPanel.install.reason.refused':
-    'The downloaded component did not pass its signature, compatibility or SHA-256 check, so nothing was started.',
+    'The downloaded component or its cached copy did not pass verification, so nothing was started.',
+  'serverPanel.install.reason.local':
+    'The component could not be activated on this machine. Check the local installation and try again.',
+  'serverPanel.install.reason.cacheConflict':
+    'The cached component conflicts with the download. Remove the cached component version before trying again.',
+  'serverPanel.install.reason.markerWrite':
+    'The installed version could not be saved. Check disk space and permissions, then try again.',
   'rail.server.module.services.title': 'Services',
   'rail.server.module.services.summary': 'Services running on this host',
   'rail.server.module.monitor.title': 'Monitor',

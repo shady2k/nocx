@@ -193,6 +193,72 @@ func TestInstallRefusesUnreadableCachedManifest(t *testing.T) {
 	}
 }
 
+func TestInstallRepairsMalformedCurrentMarker(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	c, pub := newChannel(t, []byte("panel binary bytes"))
+	in := c.installer(t, pub)
+	if err := os.MkdirAll(in.Cache.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(in.Cache.Dir, currentName), []byte("invalid/version\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Install(ctx, nil); err != nil {
+		t.Fatalf("repair malformed marker: %v", err)
+	}
+	if got, err := in.Cache.Current(); err != nil || got != "1.2.3" {
+		t.Fatalf("current = %q: %v", got, err)
+	}
+}
+
+func TestInstallRejectsChangedMalformedMarker(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	c, pub := newChannel(t, []byte("panel binary bytes"))
+	in := c.installer(t, pub)
+	if err := os.MkdirAll(in.Cache.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(in.Cache.Dir, currentName)
+	if err := os.WriteFile(marker, []byte("bad/version"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := in.Install(ctx, func(p InstallProgress) {
+		if p.Phase == PhaseVerifying {
+			if writeErr := os.WriteFile(marker, []byte("other/bad"), 0o600); writeErr != nil {
+				t.Fatal(writeErr)
+			}
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "superseded") {
+		t.Fatalf("changed marker: %v", err)
+	}
+	if raw, readErr := os.ReadFile(marker); readErr != nil || string(raw) != "other/bad" {
+		t.Fatalf("marker = %q: %v", raw, readErr)
+	}
+}
+
+func TestInstallRefusesUnreadableCacheRoot(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("directory permissions do not restrict root")
+	}
+	ctx, _ := logtest.New(t)
+	c, pub := newChannel(t, []byte("panel binary bytes"))
+	in := c.installer(t, pub)
+	if err := os.MkdirAll(in.Cache.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(in.Cache.Dir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	_, installErr := in.Install(ctx, nil)
+	if err := os.Chmod(in.Cache.Dir, 0o700); err != nil { //nolint:gosec // restore directory traversal
+		t.Fatal(err)
+	}
+	if !errors.Is(installErr, ErrLocalInstall) {
+		t.Fatalf("cache root: %v", installErr)
+	}
+}
+
 func TestInstallRefusesUnreadableCurrentMarker(t *testing.T) {
 	ctx, _ := logtest.New(t)
 	c, pub := newChannel(t, []byte("panel binary bytes"))

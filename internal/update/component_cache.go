@@ -115,13 +115,14 @@ func (c ComponentCache) activate(staging, version string, expected *string) erro
 		return err
 	}
 	defer unlock()
-	current, err := c.Current()
+	current, err := c.markerSnapshot()
 	if err != nil {
 		return fmt.Errorf("read current component version: %w", err)
 	}
 	if expected != nil && current != *expected {
 		return errors.New("component activation superseded by another installation")
 	}
+	current = strings.TrimSpace(current)
 	target := filepath.Join(c.Dir, version)
 	if _, statErr := os.Lstat(target); statErr == nil {
 		if current == version {
@@ -135,7 +136,7 @@ func (c ComponentCache) activate(staging, version string, expected *string) erro
 			return fmt.Errorf("existing component version %s failed verification: %w", version, verifyErr)
 		}
 		if !bytes.Equal(existing, staged) {
-			return fmt.Errorf("component version %s already exists with a different manifest", version)
+			return fmt.Errorf("%w: component version %s", ErrCacheConflict, version)
 		}
 		if err := c.DiscardStage(staging); err != nil {
 			return fmt.Errorf("discard duplicate component staging: %w", err)
@@ -156,15 +157,20 @@ func (c ComponentCache) activate(staging, version string, expected *string) erro
 // Current names the version a launch should use, or "" when nothing is
 // installed. It is the one answer to "which copy is the installed one", so a
 // caller never has to guess from a directory listing.
-func (c ComponentCache) Current() (string, error) {
+func (c ComponentCache) markerSnapshot() (string, error) {
 	raw, err := os.ReadFile(filepath.Join(c.Dir, currentName)) //nolint:gosec // a marker inside the cache root
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return string(raw), err
+}
+
+func (c ComponentCache) Current() (string, error) {
+	raw, err := c.markerSnapshot()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", nil
-		}
 		return "", err
 	}
-	version := strings.TrimSpace(string(raw))
+	version := strings.TrimSpace(raw)
 	if version == "" {
 		return "", nil
 	}
@@ -198,9 +204,12 @@ func (c ComponentCache) ResolveCurrent() (string, error) {
 func (c ComponentCache) writeCurrent(version string) error {
 	tmp := filepath.Join(c.Dir, currentName+".tmp")
 	if err := os.WriteFile(tmp, []byte(version+"\n"), 0o600); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrMarkerWrite, err)
 	}
-	return os.Rename(tmp, filepath.Join(c.Dir, currentName))
+	if err := os.Rename(tmp, filepath.Join(c.Dir, currentName)); err != nil {
+		return fmt.Errorf("%w: %w", ErrMarkerWrite, err)
+	}
+	return nil
 }
 
 // Resolve answers the path of a version's binary, verifying it first.

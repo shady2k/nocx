@@ -32,4 +32,6 @@ export type ServerpanelInstall = {
     | 'download unavailable'
     | 'component refused'
     | 'local installation failed'
+    | 'cached component conflict'
+    | 'component marker write failed'
 }

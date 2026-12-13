@@ -69,6 +69,12 @@ machine at `$XDG_STATE_HOME/nocx/tracker`, reached through `.beads` in every che
 - **Where heavy suites run is the developer's choice; the containerized runners are the default** because
   they mirror CI; run e2e there. **Its failure set is not CI's**: a failing spec prints its own context, and CI
   is truth.
+- **The team starts perf and soak profiles one at a time.** A profile holds a runner slot for tens of
+  minutes against a twenty-job account limit, so outside a release window the team runs one at a time and
+  starts the next only when the previous has finished; during a release check, none starts. The peak slot
+  count and the `changes`/`ci-pipeline` wait are written down on the first two natural consecutive runs —
+  nothing is started for the measurement's sake. The 837 slot-minutes measured in the window of 13 December
+  are the historical loss, not a confirmed saving and not a promise of zero waiting.
 
 ## How we work
 

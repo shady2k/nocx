@@ -191,7 +191,7 @@ func (s *Service) Name() string { return proto.ServiceFS }
 // at hello, not one it learns about by writing.
 func (s *Service) Ops() []string {
 	return []string{
-		proto.OpRoot, proto.OpStat, proto.OpList, proto.OpCanonical, proto.OpRead, proto.OpRename, proto.OpMkdir,
+		proto.OpRoot, proto.OpStat, proto.OpList, proto.OpCanonical, proto.OpRead, proto.OpRename, proto.OpMkdir, proto.OpPlanRemove, proto.OpRemove,
 		proto.OpWriteOpen, proto.OpWrite, proto.OpWriteCommit, proto.OpWriteAbort,
 		proto.OpInventory, proto.OpWatch, proto.OpUnwatch,
 	}
@@ -205,12 +205,14 @@ func (s *Service) ParamsSchema(op string) *host.Schema {
 	switch op {
 	case proto.OpRoot:
 		return host.SchemaFor(proto.FSRootParams{})
-	case proto.OpStat, proto.OpCanonical, proto.OpMkdir:
+	case proto.OpStat, proto.OpCanonical, proto.OpMkdir, proto.OpPlanRemove:
 		return host.SchemaFor(proto.FSPathParams{})
 	case proto.OpList:
 		return host.SchemaFor(proto.FSListParams{})
 	case proto.OpRead:
 		return host.SchemaFor(proto.FSReadParams{})
+	case proto.OpRemove:
+		return host.SchemaFor(proto.FSRemoveParams{})
 	case proto.OpRename:
 		return host.SchemaFor(proto.FSRenameParams{})
 	case proto.OpWriteOpen:
@@ -249,6 +251,8 @@ func (s *Service) Call(ctx context.Context, op string, params json.RawMessage) (
 		return s.canonical(ctx, params)
 	case proto.OpRead:
 		return s.read(ctx, params)
+	case proto.OpPlanRemove, proto.OpRemove:
+		return s.removeEntry(ctx, op, params)
 	case proto.OpRename:
 		return s.renameEntry(ctx, params)
 	case proto.OpMkdir:

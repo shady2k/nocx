@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -254,6 +255,40 @@ func (b panelBridge) Mkdir(ctx context.Context, id uint32, name string) error {
 func (b panelBridge) Rename(ctx context.Context, id uint32, from, to string) error {
 	return b.mutateFile(ctx, id, "file.rename", proto.FSRenameParams{From: from, To: to}, func(ioCtx context.Context, files *helperfs.BoundFiles) error {
 		return files.Rename(ioCtx, from, to)
+	})
+}
+
+func (b panelBridge) PlanRemove(ctx context.Context, name string) (proto.FSRemovePlan, error) {
+	if b.writeBindingEnded() {
+		return proto.FSRemovePlan{}, serverpanel.FailureDisconnected
+	}
+	callCtx, cancel := leaseContext(ctx, b.lifetime)
+	defer cancel()
+	return helperfs.NewBoundFiles(b.client).PlanRemove(callCtx, name)
+}
+
+func (b panelBridge) Remove(ctx context.Context, id uint32, params proto.FSRemoveParams) error {
+	planCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	plan, err := b.PlanRemove(planCtx, params.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return serverpanel.FailureVersionConflict
+	}
+	if err != nil {
+		return err
+	}
+	if plan.Version != params.Version || len(plan.Paths) == 0 {
+		return serverpanel.FailureVersionConflict
+	}
+	// The policy checks the displayed name and every canonical entry in the
+	// approved tree. A symlink in the path does not hide a protected target.
+	effect := struct {
+		proto.FSRemoveParams
+		Operation string   `json:"operation"`
+		Paths     []string `json:"paths"`
+	}{params, "remove", plan.Paths}
+	return b.mutateFile(ctx, id, "file.remove", effect, func(ioCtx context.Context, files *helperfs.BoundFiles) error {
+		return files.Remove(ioCtx, params)
 	})
 }
 

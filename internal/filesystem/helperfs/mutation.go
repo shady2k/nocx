@@ -25,3 +25,15 @@ func (r *BoundFiles) mutateEntry(ctx context.Context, op, name string, params an
 	}
 	return nil
 }
+
+// PlanRemove snapshots the entries named by a delete confirmation.
+func (r *BoundFiles) PlanRemove(ctx context.Context, name string) (proto.FSRemovePlan, error) {
+	var plan proto.FSRemovePlan
+	err := r.provider.call(ctx, proto.OpPlanRemove, name, proto.FSPathParams{Path: name}, &plan)
+	return plan, err
+}
+
+// Remove deletes only the entries in the expected snapshot.
+func (r *BoundFiles) Remove(ctx context.Context, params proto.FSRemoveParams) error {
+	return r.mutateEntry(ctx, proto.OpRemove, params.Path, params)
+}

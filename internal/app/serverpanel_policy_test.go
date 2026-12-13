@@ -275,7 +275,7 @@ func openPolicySocket(t *testing.T, ctx context.Context, target serverpanel.Requ
 			if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 				return nil, err
 			}
-			hello := map[string]string{"op": "hello", "version": "davish-panel-v5", "token": values["DAVISH_PANEL_TOKEN"]}
+			hello := map[string]string{"op": "hello", "version": "davish-panel-v6", "token": values["DAVISH_PANEL_TOKEN"]}
 			if err := json.NewEncoder(conn).Encode(hello); err != nil {
 				return nil, err
 			}

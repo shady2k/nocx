@@ -92,7 +92,7 @@ func (s *ScopedReader) Walk(ctx context.Context, path string, recursive bool, vi
 	if !s.allows(canonical, roots, files) {
 		return WalkStats{}, fmt.Errorf("%w: %s", ErrOutOfScope, path)
 	}
-	return s.walk(ctx, h, canonical, path, recursive, visit)
+	return walkTree(ctx, h, canonical, path, recursive, visit)
 }
 
 // walk is the traversal itself, over a handle the caller already holds and a
@@ -115,7 +115,7 @@ func (s *ScopedReader) Walk(ctx context.Context, path string, recursive bool, vi
 // asked once per call — for the path the caller named — and never again
 // (leaf .11.3's ordering: one List per directory page, one Canonical per
 // call).
-func (s *ScopedReader) walk(ctx context.Context, h Handle, start, path string, recursive bool, visit func(Entry) error) (WalkStats, error) {
+func walkTree(ctx context.Context, h TreeReader, start, path string, recursive bool, visit func(Entry) error) (WalkStats, error) {
 	var stats WalkStats
 	queue := []string{path}
 	for len(queue) > 0 {
@@ -225,8 +225,38 @@ func (s *ScopedReader) Search(ctx context.Context, path, pattern string, visit f
 		return SearchStats{}, fmt.Errorf("%w: %s", ErrOutOfScope, path)
 	}
 
+	return searchTree(ctx, h, canonical, path, re, visit)
+}
+
+// TreeReader is the read capability a bounded traversal needs.
+type TreeReader interface {
+	Canonical(context.Context, string) (string, error)
+	List(context.Context, string, Page) (Listing, error)
+	Read(context.Context, string, int64) (Content, error)
+}
+
+// WalkTree walks the directory identified by path on an already bound reader.
+func WalkTree(ctx context.Context, reader TreeReader, path string, visit func(Entry) error) (WalkStats, error) {
+	canonical, err := reader.Canonical(ctx, path)
+	if err != nil {
+		return WalkStats{}, err
+	}
+	return walkTree(ctx, reader, canonical, path, true, visit)
+}
+
+// SearchTree searches text under path on an already bound reader.
+func SearchTree(ctx context.Context, reader TreeReader, path string, pattern *regexp.Regexp, visit func(Match) error) (SearchStats, error) {
+	canonical, err := reader.Canonical(ctx, path)
+	if err != nil {
+		return SearchStats{}, err
+	}
+	return searchTree(ctx, reader, canonical, path, pattern, visit)
+}
+
+func searchTree(ctx context.Context, h TreeReader, canonical, path string, re *regexp.Regexp, visit func(Match) error) (SearchStats, error) {
+	var err error
 	var stats SearchStats
-	walkStats, err := s.walk(ctx, h, canonical, path, true, func(entry Entry) error {
+	walkStats, err := walkTree(ctx, h, canonical, path, true, func(entry Entry) error {
 		// Directories, symlinks and pipes are not lines. A FIFO in particular
 		// would block the read forever, which is why the kind decides here
 		// rather than the open's own refusal.

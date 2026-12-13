@@ -282,6 +282,7 @@ was left alone.
 | ag529qer | 2026-12-12 | [Panel commands use the shared permission policy](ag529qer-panel-commands-use-the-shared-permission-policy.md) | Accepted (owner decision, `ALX-3500`, `nocx-e6kmg.8`; supersedes the separate refusal on classification uncertainty in ADR-9k5c1863 and ADR-95c7kv0s decision 3; Superseded by ADR-a4t8x1pd for the read default) |
 | dtdpvvyb | 2026-12-12 | [The signed v5 panel pair transfers files](dtdpvvyb-the-signed-v5-panel-pair-transfers-files.md) | Accepted (Development Coordinator decision, `ALX-3802`, `nocx-e6kmg.29`; supersedes §4 of ADR-95c7kv0s) |
 | a4t8x1pd | 2026-12-12 | [Read defaults and exact approvals share the invocation policy](a4t8x1pd-read-defaults-and-exact-approvals-share-the-invocation-policy.md) | Accepted (owner decision, ALX-3863, `nocx-e6kmg.36`; supersedes the read default in ADR-ag529qer) |
+| s5hn0hj9 | 2026-12-13 | [The v6 panel pair searches and removes files through the helper](s5hn0hj9-the-v6-panel-pair-searches-and-removes-files-through-the-helper.md) | Proposed |
 
 ## Adding one
 

@@ -124,7 +124,9 @@ const (
 	// OpRename moves one directory entry only while its destination is free.
 	OpRename = "rename"
 	// OpMkdir creates one directory while its name is free.
-	OpMkdir = "mkdir"
+	OpMkdir      = "mkdir"
+	OpPlanRemove = "plan-remove"
+	OpRemove     = "remove"
 )
 
 // FSVersion identifies the bytes a whole-file read returned. It is the fence a
@@ -170,6 +172,19 @@ type FSPathParams struct {
 type FSRenameParams struct {
 	From string `json:"from"`
 	To   string `json:"to"`
+}
+
+// FSRemoveParams is the typed expectation for removal of a planned tree.
+type FSRemoveParams struct {
+	Path    string `json:"path"`
+	Version string `json:"version"`
+}
+
+// FSRemovePlan describes the exact set of directory entries inspected on the host.
+type FSRemovePlan struct {
+	Paths   []string `json:"paths"`
+	Version string   `json:"version"`
+	Mode    uint32   `json:"mode"`
 }
 
 // FSStatResult reports the opened kind and metadata without listing the parent.

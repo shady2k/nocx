@@ -165,6 +165,11 @@ func (c ComponentCache) markerSnapshot() (string, error) {
 	return string(raw), err
 }
 
+// Current names the version the installed marker points at, or "" when the
+// cache holds nothing. It is the observation an installer test reads; it is
+// NOT the launcher's question, because a copy's version asked through a second
+// read can belong to a copy other than the one that will run. The launcher asks
+// ResolveCurrent, which answers both from one resolution (nocx-e6kmg.44).
 func (c ComponentCache) Current() (string, error) {
 	raw, err := c.markerSnapshot()
 	if err != nil {
@@ -185,20 +190,40 @@ func (c ComponentCache) Current() (string, error) {
 // the download) from "the component failed its checks" (offer a retry).
 var ErrNoComponent = errors.New("no component installed")
 
-// ResolveCurrent verifies and returns the installed copy's binary, or
-// ErrNoComponent when nothing is installed.
-func (c ComponentCache) ResolveCurrent() (string, error) {
+// ResolveCurrent verifies and answers the installed copy: the executable to
+// launch AND the version of that same copy, or ErrNoComponent when nothing is
+// installed.
+//
+// ONE RESOLUTION, NOT TWO QUESTIONS (nocx-e6kmg.44). The launcher compares the
+// version with this build's floor and then starts the binary, so a version read
+// by a second call can belong to a copy other than the one that runs: while an
+// install switches `current`, the floor would be checked against the bytes that
+// will NOT be launched — and the window is exactly the update path the floor
+// exists for. Both answers therefore come from one marker read and one verified
+// directory, held under the cache lock so an activation cannot move the marker
+// between them. The version is the activated directory's own name, which
+// activation takes from the copy's signed manifest.
+func (c ComponentCache) ResolveCurrent() (string, string, error) {
 	if err := c.ready(); err != nil {
-		return "", err
+		return "", "", err
 	}
+	unlock, err := c.lock()
+	if err != nil {
+		return "", "", err
+	}
+	defer unlock()
 	version, err := c.Current()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if version == "" {
-		return "", ErrNoComponent
+		return "", "", ErrNoComponent
 	}
-	return c.Resolve(version)
+	path, err := c.resolve(version)
+	if err != nil {
+		return "", "", err
+	}
+	return path, version, nil
 }
 
 func (c ComponentCache) writeCurrent(version string) error {
@@ -220,9 +245,6 @@ func (c ComponentCache) writeCurrent(version string) error {
 // returns the reason, which the panel shows instead of a process that would
 // have run somebody else's bytes.
 func (c ComponentCache) Resolve(version string) (string, error) {
-	if !componentVersion.MatchString(version) {
-		return "", fmt.Errorf("component version %q is not a directory name", version)
-	}
 	if err := c.ready(); err != nil {
 		return "", err
 	}
@@ -231,6 +253,16 @@ func (c ComponentCache) Resolve(version string) (string, error) {
 		return "", err
 	}
 	defer unlock()
+	return c.resolve(version)
+}
+
+// resolve verifies one version directory and answers its binary. The caller
+// holds the cache lock: the directory this verified is the directory whose path
+// it answers, and a concurrent activation must not move either.
+func (c ComponentCache) resolve(version string) (string, error) {
+	if !componentVersion.MatchString(version) {
+		return "", fmt.Errorf("component version %q is not a directory name", version)
+	}
 	dir := filepath.Join(c.Dir, version)
 	if _, err := c.verifyDir(dir); err != nil {
 		if _, statErr := os.Lstat(dir); statErr != nil {

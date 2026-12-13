@@ -227,7 +227,7 @@ func TestComponentCacheCurrentNamesOnlyAnActivatedVersion(t *testing.T) {
 	if version, err := c.Current(); err != nil || version != "" {
 		t.Fatalf("an empty cache named %q (%v); want nothing", version, err)
 	}
-	if _, err := c.ResolveCurrent(); !errors.Is(err, ErrNoComponent) {
+	if _, _, err := c.ResolveCurrent(); !errors.Is(err, ErrNoComponent) {
 		t.Fatalf("an empty cache resolved a component: %v", err)
 	}
 
@@ -245,12 +245,15 @@ func TestComponentCacheCurrentNamesOnlyAnActivatedVersion(t *testing.T) {
 	if version, curErr := c.Current(); curErr != nil || version != "1.2.3" {
 		t.Fatalf("current %q (%v), want 1.2.3", version, curErr)
 	}
-	path, err := c.ResolveCurrent()
+	path, resolved, err := c.ResolveCurrent()
 	if err != nil {
 		t.Fatalf("resolve current: %v", err)
 	}
 	if path != filepath.Join(c.Dir, "1.2.3", ComponentBinary) {
 		t.Fatalf("resolved %q", path)
+	}
+	if resolved != "1.2.3" {
+		t.Fatalf("the resolution named version %q beside a path for 1.2.3", resolved)
 	}
 }
 
@@ -264,7 +267,52 @@ func TestComponentCacheResolveCurrentRefusesAMarkerWithoutItsVersion(t *testing.
 	if err := os.RemoveAll(filepath.Join(c.Dir, "1.2.3")); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
-	if _, err := c.ResolveCurrent(); err == nil {
+	if _, _, err := c.ResolveCurrent(); err == nil {
 		t.Fatal("a marker naming a missing version resolved")
+	}
+}
+
+// THE PATH AND THE VERSION NAME ONE COPY (nocx-e6kmg.44). An install can switch
+// the marker at any moment, and the launcher compares the version with its floor
+// and then starts the binary: read as two answers, those can be about two
+// different copies, and the floor then guards bytes that never run. One
+// resolution answers both, and both move together with the marker.
+func TestComponentCacheResolveCurrentNamesTheCopyItVerified(t *testing.T) {
+	f := newComponentFixture(t, []byte("panel-binary"))
+	c := newCache(t, f)
+	stageAndActivate(t, c, f, "1.2.2")
+	stageAndActivate(t, c, f, "1.2.3")
+
+	// The marker names the older copy although a newer one is installed: the
+	// answer is the older copy's path with the older copy's version, not the
+	// newer version a directory listing would offer.
+	if err := c.writeCurrent("1.2.2"); err != nil {
+		t.Fatalf("write current: %v", err)
+	}
+	path, version, err := c.ResolveCurrent()
+	if err != nil {
+		t.Fatalf("resolve current: %v", err)
+	}
+	if version != "1.2.2" {
+		t.Fatalf("resolved version %q, want 1.2.2", version)
+	}
+	if path != filepath.Join(c.Dir, version, ComponentBinary) {
+		t.Fatalf("resolved %q for version %q", path, version)
+	}
+
+	// Switching the marker moves the path and the version together, which is the
+	// property the launcher's floor rests on.
+	if writeErr := c.writeCurrent("1.2.3"); writeErr != nil {
+		t.Fatalf("write current: %v", writeErr)
+	}
+	path, version, err = c.ResolveCurrent()
+	if err != nil {
+		t.Fatalf("resolve current: %v", err)
+	}
+	if version != "1.2.3" {
+		t.Fatalf("resolved version %q, want 1.2.3", version)
+	}
+	if path != filepath.Join(c.Dir, version, ComponentBinary) {
+		t.Fatalf("resolved %q for version %q", path, version)
 	}
 }

@@ -9,33 +9,38 @@ import (
 	"github.com/shady2k/nocx/internal/update"
 )
 
-// fakeCache is the component cache as the locator sees it: one answer, or one
-// refusal. The cache's own rules live in internal/update and are tested there.
+// fakeCache is the component cache as the locator sees it: one resolution, one
+// answer — the path AND the version of that same copy, exactly as the real
+// cache does. There is deliberately no way to make it name a version that does
+// not belong to the path it answers: two answers are the defect the launcher
+// must not be able to ask for (nocx-e6kmg.44).
 type fakeCache struct {
 	path string
 	err  error
-	// version is what the cache says it would launch. The zero value is the
-	// version every test that is not about the floor means: this build's own
-	// minimum, so the cache answers "current" rather than "outdated".
+	// version is the version of the copy at path. The zero value is the version
+	// every test that is not about the floor means: this build's own minimum, so
+	// the copy is usable rather than too old.
 	version string
-	current error
+	// silent answers a resolved copy that cannot name its own version.
+	silent bool
+	// calls counts the resolutions the locator made; the launcher must make one.
+	calls *int
 }
 
-func (c fakeCache) ResolveCurrent() (string, error) {
-	if c.err != nil {
-		return "", c.err
+func (c fakeCache) ResolveCurrent() (string, string, error) {
+	if c.calls != nil {
+		*c.calls = *c.calls + 1
 	}
-	return c.path, nil
-}
-
-func (c fakeCache) Current() (string, error) {
-	if c.current != nil {
-		return "", c.current
+	if c.err != nil {
+		return "", "", c.err
+	}
+	if c.silent {
+		return c.path, "", nil
 	}
 	if c.version == "" {
-		return serverpanel.MinimumComponent, nil
+		return c.path, serverpanel.MinimumComponent, nil
 	}
-	return c.version, nil
+	return c.path, c.version, nil
 }
 
 // fakePath is PATH: exactly one name is on it, so a test can tell which step of
@@ -171,7 +176,7 @@ func TestLocatorRefusesACopyOlderThanThisBuild(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		version string
-		current error
+		silent  bool
 		want    string
 	}{
 		{name: "an older component is outdated", version: "1.16.0-panel.1", want: serverpanel.ReasonComponentOutdated},
@@ -179,13 +184,12 @@ func TestLocatorRefusesACopyOlderThanThisBuild(t *testing.T) {
 		{name: "a much newer component launches", version: "1.17.3-panel.1", want: ""},
 		{name: "the exact floor launches", version: serverpanel.MinimumComponent, want: ""},
 		{name: "a later patch of the same line launches", version: "1.16.2-panel.10", want: ""},
-		{name: "a cache that cannot name its version is replaced", current: errors.New("marker unreadable"), want: serverpanel.ReasonComponentOutdated},
-		{name: "a cache that names nothing is replaced", version: "-", want: serverpanel.ReasonComponentOutdated},
+		{name: "a resolved copy that cannot name its version is replaced", silent: true, want: serverpanel.ReasonComponentOutdated},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			locator := serverpanel.Locator{
-				Cache:    fakeCache{path: "/cache/davish", version: tc.version, current: tc.current},
+				Cache:    fakeCache{path: "/cache/davish", version: tc.version, silent: tc.silent},
 				LookPath: fakePath(t, "davish", "/usr/bin/davish"),
 			}
 			path, why := locator.Executable()
@@ -200,6 +204,66 @@ func TestLocatorRefusesACopyOlderThanThisBuild(t *testing.T) {
 			}
 			if tc.want == "" && path != "/cache/davish" {
 				t.Fatalf("a usable component answered with %q", path)
+			}
+		})
+	}
+}
+
+// ONE RESOLUTION, ONE COPY (nocx-e6kmg.44). The floor is compared with the
+// version that arrived together with the path that will run, and it is asked
+// once. The defect these cases exist for was two questions: the launcher took
+// the path from one resolution and the version from a second read, so an
+// install that switched `current` in between let the floor pass a copy it had
+// never judged — and the copy whose bytes ran was the judged one's twin only by
+// accident. A floor checked against the wrong binary proves nothing, and the
+// window is exactly the update path the floor exists for.
+func TestLocatorJudgesTheCopyItLaunches(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		cache  fakeCache
+		path   string
+		reason string
+	}{
+		{
+			// The copy it resolved is newer than the floor. A second read would
+			// have named an older copy and refused a launch this build can run.
+			name:  "a copy above the floor launches as the copy that was resolved",
+			cache: fakeCache{path: "/cache/1.17.3-panel.1/davish", version: "1.17.3-panel.1"},
+			path:  "/cache/1.17.3-panel.1/davish",
+		},
+		{
+			// The copy it resolved is older than the floor. A second read would
+			// have named a newer copy and launched a binary nobody judged.
+			name:   "a copy below the floor is refused as the copy that was resolved",
+			cache:  fakeCache{path: "/cache/1.16.0-panel.1/davish", version: "1.16.0-panel.1"},
+			reason: serverpanel.ReasonComponentOutdated,
+		},
+		{
+			// Fail-closed means the RESOLVED copy's missing version, not a
+			// substitute version from somewhere else.
+			name:   "a resolved copy with no readable version is refused",
+			cache:  fakeCache{path: "/cache/1.17.3-panel.1/davish", silent: true},
+			reason: serverpanel.ReasonComponentOutdated,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			calls := 0
+			tc.cache.calls = &calls
+			locator := serverpanel.Locator{
+				Cache:    tc.cache,
+				LookPath: fakePath(t, "davish", "/usr/bin/davish"),
+			}
+			path, reason := locator.Executable()
+			if calls != 1 {
+				t.Fatalf("%d resolutions, want exactly 1: the path and the version judged beside it must come from one answer", calls)
+			}
+			if reason != tc.reason {
+				t.Fatalf("reason %q, want %q", reason, tc.reason)
+			}
+			if path != tc.path {
+				t.Fatalf("answered with %q, want %q", path, tc.path)
 			}
 		})
 	}

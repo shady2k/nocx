@@ -7,6 +7,7 @@ package hostconn_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -240,6 +241,60 @@ func TestAHelperOwnedConnectionWithoutAnAnswerAfterAWakeReconnects(t *testing.T)
 		}
 		if !lease.Lost() {
 			t.Fatal("the transport outlived the wake's close")
+		}
+	})
+}
+
+func TestARetainedConnectionLostDuringSleepRetriesAfterWake(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clock := hostconntest.New()
+		wake := hostconntest.NewWakeSource(clock)
+		defer wake.Close()
+		first := newMemoryLink()
+		offline := errors.New("network unavailable")
+		dials := 0
+		carrier := &memoryCarrier{dial: func(sink hostconn.EventSink) (hostconn.Link, error) {
+			dials++
+			switch dials {
+			case 1:
+				return first, nil
+			case 2:
+				sink(hostconn.Event{Kind: hostconn.Lost, Cause: hostconn.CauseLostLink})
+				return nil, offline
+			default:
+				return newMemoryLink(), nil
+			}
+		}}
+		mgr, sup := managerWith(t, carrier, clock, wake)
+		release := sup.Retain("auto")
+		defer release()
+		lease := acquire(t, mgr, hostconn.HoldsNone)
+		defer lease.Release()
+
+		wake.Sleep()
+		synctest.Wait()
+		if !lease.Suspended() {
+			t.Fatal("pre-sleep edge did not suspend the connection")
+		}
+		clock.Advance(8 * time.Hour)
+		first.end(offline)
+		synctest.Wait()
+		if !lease.Lost() || carrier.dialCount() != 1 {
+			t.Fatal("the sleeping connection did not lose its transport before the next dial")
+		}
+
+		wake.Wake()
+		synctest.Wait()
+		clock.Advance(time.Second)
+		synctest.Wait()
+		if got := sup.Current(); got.Kind != hostconn.Reconnecting || got.Attempt != 2 || got.Cause != hostconn.CauseLostLink {
+			t.Fatalf("first dial after wake: got %+v, want reconnecting with the dial's loss", got)
+		}
+
+		clock.Advance(2 * time.Second)
+		synctest.Wait()
+		if got := sup.Current(); got.Kind != hostconn.Connected || got.Cause != "" || carrier.dialCount() != 3 {
+			t.Fatalf("recovery after wake: state = %+v, dials = %d", got, carrier.dialCount())
 		}
 	})
 }

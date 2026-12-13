@@ -83,7 +83,8 @@ const PLAIN_REASONS = [
   'sk-identity-file',
   'user-requested',
 ] as const
-const ENDED_CAUSES = ['released', 'silence', 'tainted', 'lost-link'] as const
+const RECONNECTING_CAUSES = ['silence', 'lost-link'] as const
+const ENDED_CAUSES = ['released', 'tainted', ...RECONNECTING_CAUSES] as const
 const SHOWN = ['none', 'integrated', 'plain'] as const
 const CANDIDATE = ['trying', 'ready', 'failed', 'none'] as const
 const HELPER_DECIDED_REASONS = [
@@ -340,7 +341,11 @@ function parseTransport(value: unknown): boolean {
             !Number.isNaN(Date.parse(value.lookAnsweredAt))))
       )
     case 'reconnecting':
-      return allowedFor(['attempt']) && isPositiveInteger(value.attempt)
+      return (
+        allowedFor(['attempt', 'cause']) &&
+        isPositiveInteger(value.attempt) &&
+        (value.cause === undefined || isEnum(value.cause, RECONNECTING_CAUSES))
+      )
     case 'failed':
       if (value.cause === 'known-hosts-invalid') {
         return allowedFor(['cause', 'knownHosts']) && parseKnownHostsFailure(value.knownHosts)

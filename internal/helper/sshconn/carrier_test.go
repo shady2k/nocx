@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
@@ -47,6 +49,16 @@ func TestDialFailureMapsTheLibrarysErrors(t *testing.T) {
 			name:  "a refused sign-in is a failure no retry may touch",
 			err:   &ssh.ErrAuthFailed{User: "dev", Host: "host", Err: errors.New("unable to authenticate")},
 			event: hostconn.Event{Kind: hostconn.Refused, Cause: hostconn.CauseAuthRejected},
+		},
+		{
+			name:  "a lost SSH banner is retryable even inside the auth wrapper",
+			err:   &ssh.ErrAuthFailed{Err: fmt.Errorf("ssh: handshake failed: %w", io.EOF)},
+			event: hostconn.Event{Kind: hostconn.Lost, Cause: hostconn.CauseLostLink},
+		},
+		{
+			name:  "a socket error during the handshake remains retryable",
+			err:   &ssh.ErrAuthFailed{Err: &net.OpError{Op: "read", Net: "tcp", Err: net.ErrClosed}},
+			event: hostconn.Event{Kind: hostconn.Lost, Cause: hostconn.CauseLostLink},
 		},
 		{
 			name: "a sealed vault still needs action when the handshake wraps the refusal",

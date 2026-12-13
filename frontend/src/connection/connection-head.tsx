@@ -205,11 +205,11 @@ function failedReason(
   return FAILED_WORDS[transport.cause]?.() ?? transport.cause
 }
 
-const ENDED_WORDS: Record<string, string> = {
-  released: 'the connection closed',
-  silence: 'the connection was closed after going silent',
-  tainted: 'the connection was closed after a stuck write',
-  'lost-link': 'the connection was lost',
+const ENDED_WORDS = {
+  released: () => t('connection.ended.closed', 'the connection closed'),
+  silence: () => t('connection.ended.silence', 'the connection was closed after going silent'),
+  tainted: () => t('connection.ended.tainted', 'the connection was closed after a stuck write'),
+  'lost-link': () => t('connection.ended.lostLink', 'the connection was lost'),
 }
 
 /** What the open order behind the shown shell means to a person (design §5.2,
@@ -411,18 +411,20 @@ function factsFor(
         offer,
       }
     }
-    case 'reconnecting':
+    case 'reconnecting': {
+      const cause = transport.cause === undefined ? '' : ` · ${ENDED_WORDS[transport.cause]()}`
       return {
         state: 'reconnecting',
         text: `${t('connection.waitingServer', 'Waiting for the server')} \u00b7 ${t(
           'connection.attempt',
           'attempt {n}',
           { n: transport.attempt },
-        )} \u00b7 ${formatClock(elapsed)}${ends}`,
+        )} \u00b7 ${formatClock(elapsed)}${cause}${ends}`,
         tone: 'busy',
         busy: true,
         offer,
       }
+    }
     case 'failed':
       return {
         state: 'failed',
@@ -437,9 +439,9 @@ function factsFor(
     case 'ended':
       return {
         state: 'ended',
-        text: `${t('connection.ended', 'Connection ended')} \u00b7 ${
-          ENDED_WORDS[transport.cause] ?? transport.cause
-        }${ends}`,
+        text: `${t('connection.ended', 'Connection ended')} \u00b7 ${ENDED_WORDS[
+          transport.cause
+        ]()}${ends}`,
         tone: 'bad',
         busy: false,
         offer,

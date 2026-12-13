@@ -59,6 +59,10 @@ func paneConnectionStates() map[string]PaneConnection {
 
 	reconnecting := base(5, "reconnecting")
 	reconnecting.Transport.Attempt = 3
+	reconnecting.Transport.Cause = "lost-link"
+
+	readopting := base(11, "reconnecting")
+	readopting.Transport.Attempt = 1
 
 	failed := base(6, "failed")
 	failed.Transport.Cause = "host-key-changed"
@@ -90,7 +94,7 @@ func paneConnectionStates() map[string]PaneConnection {
 		"opening": opening, "waiting_person": waiting, "connected": connected,
 		"stalled": stalled, "reconnecting": reconnecting, "failed": failed,
 		"ended": ended, "plain": plain, "plain-without-cause": plainNoReason,
-		"unknown": unknown,
+		"unknown": unknown, "readopting": readopting,
 	}
 }
 

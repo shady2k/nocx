@@ -285,7 +285,7 @@ func TestAgentApprovalRequested_OutOfScopeDTOConformsToContract(t *testing.T) {
 		RunID: "7", Attempt: 1, Tool: "files.read", CallID: "call_1",
 		ArgHash: "hash-a", Arguments: `{"path":"/repo/lib/b.txt"}`,
 		Reason: "policy", Effect: "observe",
-		Standing: agentApprovalStanding{Reason: "the call has no invocation to show"},
+		Standing: agentApprovalStanding{Code: content.StandingRefusalNoInvocation, Reason: "the call has no invocation to show"},
 		Resource: &theResourceOutside,
 	}
 	cases := map[string]agentApprovalRequested{}

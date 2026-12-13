@@ -301,7 +301,7 @@ func TestAgentApprove_ScopeAlways_CompoundInvocationIsNotSavedAsStandingRule(t *
 func TestAgentApprovalRequested_NonCommandOffersEffectStandingAnswer(t *testing.T) {
 	h := suspendedNonCommandRun(t, askPolicyStore(t))
 
-	if !h.asked.Standing.Available || h.asked.Standing.Rule != "" || h.asked.Standing.Reason != "" {
+	if !h.asked.Standing.Available || h.asked.Standing.Rule != "" || h.asked.Standing.Code != "" {
 		t.Fatalf("standing offer = %+v, want available effect standing with no backend vocabulary", h.asked.Standing)
 	}
 	if got := h.approve(t, "always"); got.Warning != "" {
@@ -315,7 +315,7 @@ func TestAgentApprovalRequested_NonCommandOffersEffectStandingAnswer(t *testing.
 func TestAgentApprove_RunWithUnshowableInvocationStillRejectsStandingAnswer(t *testing.T) {
 	h := suspendedUnshowableRun(t, askPolicyStore(t))
 
-	if h.asked.Standing.Available || !strings.Contains(h.asked.Standing.Reason, "could not be parsed safely") {
+	if h.asked.Standing.Available || h.asked.Standing.Code != content.StandingRefusalNoInvocation {
 		t.Fatalf("standing offer = %+v, want the canonical-invocation refusal", h.asked.Standing)
 	}
 	got := h.approve(t, "always")
@@ -329,9 +329,9 @@ func TestAgentApprove_RunWithUnshowableInvocationStillRejectsStandingAnswer(t *t
 
 func TestAgentApprovalRequested_StandingOfferOmitsUnshowableInvocations(t *testing.T) {
 	tests := []struct {
-		name   string
-		inv    content.Invocation
-		reason string
+		name string
+		inv  content.Invocation
+		code string
 	}{
 		{
 			// A wrapper that still REACHES the question, which the interactive
@@ -340,14 +340,14 @@ func TestAgentApprovalRequested_StandingOfferOmitsUnshowableInvocations(t *testi
 			// below pins that on the same socket). `timeout` is reported as an
 			// indirect wrapper by the very parse the offer reads, so the answer
 			// still has to be taken away on a call the person is looking at.
-			name:   "program wrapper",
-			inv:    content.Invocation{Commands: [][]string{{"timeout", "5", "df", "-h"}}, Parsed: true, Disqualified: true},
-			reason: "wrapper",
+			name: "program wrapper",
+			inv:  content.Invocation{Commands: [][]string{{"timeout", "5", "df", "-h"}}, Parsed: true, Disqualified: true},
+			code: content.StandingRefusalIndirectWrapper,
 		},
 		{
-			name:   "compound command",
-			inv:    content.Invocation{Commands: [][]string{{"df", "-h"}, {"rm", "-rf", "/"}}, Parsed: true, Disqualified: true},
-			reason: "more than one command",
+			name: "compound command",
+			inv:  content.Invocation{Commands: [][]string{{"df", "-h"}, {"rm", "-rf", "/"}}, Parsed: true, Disqualified: true},
+			code: content.StandingRefusalNoInvocation,
 		},
 	}
 	for _, test := range tests {
@@ -356,8 +356,10 @@ func TestAgentApprovalRequested_StandingOfferOmitsUnshowableInvocations(t *testi
 			if h.asked.Standing.Available || h.asked.Standing.Rule != "" {
 				t.Fatalf("standing offer = %+v, want no standing control", h.asked.Standing)
 			}
-			if !strings.Contains(h.asked.Standing.Reason, test.reason) {
-				t.Fatalf("standing reason = %q, want %q", h.asked.Standing.Reason, test.reason)
+			// The wire carries the code; `reason` is the backend's log line and
+			// is deliberately not sent (nocx-0mvpy.10).
+			if h.asked.Standing.Code != test.code {
+				t.Fatalf("standing code = %q, want %q", h.asked.Standing.Code, test.code)
 			}
 		})
 	}
@@ -670,7 +672,7 @@ func TestAgentApprove_ScopeAlways_RealRunClassificationWritesAnInvocationRule(t 
 	if n.Effect != string(content.EffectObserve) {
 		t.Fatalf("approval effect = %q, want observe — the call is read-only", n.Effect)
 	}
-	if !n.Standing.Available || n.Standing.Rule != "df -h" || n.Standing.Reason != "" {
+	if !n.Standing.Available || n.Standing.Rule != "df -h" || n.Standing.Code != "" {
 		t.Fatalf("standing offer = %+v, want the exact canonical invocation df -h", n.Standing)
 	}
 

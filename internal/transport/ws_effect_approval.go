@@ -30,9 +30,9 @@ func (s *WSServer) ApproveEffect(ctx context.Context, q assistant.EffectQuestion
 	var standing agentApprovalStanding
 	pending := boundEffectWait{owner: q.Binding.Owner, ctx: ctx, wait: wait}
 	if q.Tool == "session.run" && s.panelPolicy != nil {
-		rule, reason := content.StandingRule(q.Invocation)
-		standing.Reason = reason
-		if reason == "" {
+		rule, refusal := content.StandingRule(q.Invocation)
+		standing.Code, standing.Reason = refusal.Code, refusal.Reason
+		if !refusal.Refused() {
 			rule.GrantedUnder = q.Effect
 			pending.rule = rule
 			standing = agentApprovalStanding{Available: true, Rule: rule.Label()}

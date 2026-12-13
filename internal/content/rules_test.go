@@ -110,9 +110,12 @@ func TestStandingRuleRejectsUnresolvedInvocationAndNeverMatchesItLater(t *testin
 			Reason: "could not resolve $LOGFILE without executing shell expansion",
 		}}},
 	}
-	rule, reason := content.StandingRule(invocation)
-	if reason == "" || !strings.Contains(reason, "$LOGFILE") {
-		t.Fatalf("standing rule = %#v, reason = %q, want refusal naming the unresolved variable", rule, reason)
+	rule, refusal := content.StandingRule(invocation)
+	if refusal.Code != content.StandingRefusalNoInvocation {
+		t.Fatalf("standing rule = %#v, code = %q, want %q", rule, refusal.Code, content.StandingRefusalNoInvocation)
+	}
+	if !strings.Contains(refusal.Reason, "$LOGFILE") {
+		t.Fatalf("standing rule refusal reason = %q, want it naming the unresolved variable", refusal.Reason)
 	}
 	if rule.Matches(invocation) {
 		t.Fatal("an unresolved invocation matched the rule it must not mint")
@@ -128,12 +131,12 @@ func TestStandingRuleRejectsUnresolvedInvocationAndNeverMatchesItLater(t *testin
 }
 
 func TestStandingRuleUsesCanonicalSingleInvocationLabel(t *testing.T) {
-	rule, reason := content.StandingRule(content.Invocation{
+	rule, refusal := content.StandingRule(content.Invocation{
 		Commands: [][]string{{"df", "-h"}},
 		Parsed:   true,
 	})
-	if reason != "" {
-		t.Fatalf("standing rule reason = %q, want none", reason)
+	if refusal.Refused() {
+		t.Fatalf("standing rule refusal = %#v, want none", refusal)
 	}
 	if got := rule.Label(); got != "df -h" {
 		t.Fatalf("standing rule label = %q, want canonical invocation %q", got, "df -h")
@@ -148,29 +151,37 @@ func TestStandingRuleRefusesInvocationsItCannotShowCompletely(t *testing.T) {
 	tests := []struct {
 		name   string
 		inv    content.Invocation
+		code   string
 		reason string
 	}{
 		{
 			name:   "exec wrapper",
 			inv:    content.Invocation{Commands: [][]string{{"sudo", "df", "-h"}}, Parsed: true, Disqualified: true},
+			code:   content.StandingRefusalIndirectWrapper,
 			reason: "wrapper",
 		},
 		{
 			name:   "compound command",
 			inv:    content.Invocation{Commands: [][]string{{"df", "-h"}, {"rm", "-rf", "/"}}, Parsed: true, Disqualified: true},
+			code:   content.StandingRefusalNoInvocation,
 			reason: "more than one command",
 		},
 		{
 			name:   "unparsed",
 			inv:    content.Invocation{Parsed: false},
+			code:   content.StandingRefusalNoInvocation,
 			reason: "could not be parsed",
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			rule, reason := content.StandingRule(test.inv)
-			if reason == "" || !strings.Contains(reason, test.reason) {
-				t.Fatalf("standing rule = %#v, reason = %q, want reason containing %q", rule, reason, test.reason)
+			rule, refusal := content.StandingRule(test.inv)
+			if refusal.Code != test.code {
+				t.Fatalf("standing rule = %#v, code = %q, want %q", rule, refusal.Code, test.code)
+			}
+			// The prose survives for the operator's log; the wire carries the code.
+			if !strings.Contains(refusal.Reason, test.reason) {
+				t.Fatalf("standing rule refusal reason = %q, want it containing %q", refusal.Reason, test.reason)
 			}
 		})
 	}
@@ -540,12 +551,12 @@ func TestADisqualifiedInvocationBypassesEveryRuleIncludingARefusal(t *testing.T)
 func TestOnlyAnExactSelectorCanBeSavedFromAPrompt(t *testing.T) {
 	// The prompt's answer is saved over the command line a person was shown,
 	// and no widening form is reachable from it.
-	rule, reason := content.StandingRule(content.Invocation{
+	rule, refusal := content.StandingRule(content.Invocation{
 		Commands: [][]string{{"df", "-h"}},
 		Parsed:   true,
 	})
-	if reason != "" {
-		t.Fatalf("standing rule reason = %q, want none", reason)
+	if refusal.Refused() {
+		t.Fatalf("standing rule refusal = %#v, want none", refusal)
 	}
 	if rule.Selector.Program != "" || rule.Selector.HasFeature != nil {
 		t.Fatalf("standing rule selector = %#v, want an exact selector alone", rule.Selector)

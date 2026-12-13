@@ -186,6 +186,42 @@ export const TOOLS_THIS_WINDOW_NAMES = {
   network: NETWORK_TOOL,
 } as const
 
+/**
+ * The catalogue's words for why a standing answer is unavailable, keyed by
+ * the CODE the backend sends (nocx-0mvpy.10).
+ *
+ * The backend used to send the sentence itself, so a Russian question read
+ * `standing   the command uses an indirect wrapper or shell feature` — prose
+ * no catalogue could reach. The wire now carries one of these codes and the
+ * words are resolved here, exactly as `EFFECT_LABEL` does for the effect; the
+ * English fallback is the sentence the backend used to send, unchanged.
+ *
+ * A code this build does not know falls back to its own translated generic
+ * line, never to raw prose: a newer backend is a fact, and the person is owed
+ * a sentence rather than that fact.
+ */
+type StandingRefusalCode = Exclude<AgentApprovalRequested['standing']['code'], ''>
+
+/**
+ * Typed by the generated union rather than by `string`, so a code ADDED to
+ * the contract without words here is a compile error and a code removed
+ * leaves a key nothing can reach — the same chain `COMMAND_TOOL` below holds
+ * for tool names, applied to the vocabulary this row renders.
+ */
+const STANDING_REFUSAL_LABEL: Record<StandingRefusalCode, string> = {
+  'no-effect': 'the question named no effect class',
+  'no-invocation': 'the command has no complete invocation to show',
+  'indirect-wrapper': 'the command uses an indirect wrapper or shell feature',
+  'result-disclosure': 'standing answers are not offered for result disclosure',
+}
+
+const standingRefusalLabel = (code: string): string =>
+  code in STANDING_REFUSAL_LABEL
+    ? t(`approval.standing.${code}`, STANDING_REFUSAL_LABEL[code as StandingRefusalCode])
+    : // A newer backend's code, this build's generic words — a key of its
+      // own so the generic line is translated too, never the English literal.
+      t('approval.standing.unknown', 'a standing answer cannot be offered for this question')
+
 /** What the command's variables read as, as the backend derived it. */
 type ExpansionFacts = NonNullable<NonNullable<AgentApprovalRequested['expansion']>>
 type ExpansionPart = NonNullable<ExpansionFacts['parts']>[number]
@@ -505,7 +541,7 @@ export const standingAnswerReceipt = (
     // the question arrives in and the shape the buttons hold. A receipt has
     // only the two facts inside it, so it says so here rather than making
     // every caller assemble an offer for an answer already given.
-    { available: true, rule, reason: '' },
+    { available: true, rule, code: '' },
     effectLabel,
   )}`
 
@@ -817,10 +853,13 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
         value: 'reaches the network from this machine',
       })
     }
-    if (ask().reason === 'policy' && !ask().standing.available && ask().standing.reason !== '') {
+    if (ask().reason === 'policy' && !ask().standing.available && ask().standing.code !== '') {
       rows.push({
         name: 'standing',
-        value: ask().standing.reason,
+        // The code is the fact; the words are this surface's, in the
+        // question's language. `reason` is the backend's log line and is
+        // deliberately not on the wire (nocx-0mvpy.10).
+        value: standingRefusalLabel(ask().standing.code),
       })
     }
     if (ask().reason === 'policy') {

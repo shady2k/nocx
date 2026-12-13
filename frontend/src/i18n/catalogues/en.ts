@@ -2837,6 +2837,14 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'approval.fact.tab': 'Source',
   'approval.fact.cwd': 'Directory',
   'approval.fact.effect': 'Effect',
+  // Why no standing answer can be offered, keyed by the code on the wire
+  // (nocx-0mvpy.10). The sentences are the ones the backend used to send,
+  // unchanged; the backend now sends only the code.
+  'approval.standing.no-effect': 'the question named no effect class',
+  'approval.standing.no-invocation': 'the command has no complete invocation to show',
+  'approval.standing.indirect-wrapper': 'the command uses an indirect wrapper or shell feature',
+  'approval.standing.result-disclosure': 'standing answers are not offered for result disclosure',
+  'approval.standing.unknown': 'a standing answer cannot be offered for this question',
   'approval.covers.serverPanel':
     'Approving covers this one operation of Server Panel: it has not run yet, and nothing that follows in this tab is covered by it.',
   'approval.isolation.serverPanel':

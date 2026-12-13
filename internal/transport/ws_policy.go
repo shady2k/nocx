@@ -778,8 +778,8 @@ func (h policyHandlers) handlePolicyClassify(ctx context.Context, req jsonrpcReq
 	}
 	inv := assistant.CanonicalInvocation(p.Command)
 	rule, why := content.StandingRule(inv)
-	if why != "" {
-		_ = h.r.TryResult(req.ID, mustMarshal(policyClassifyResult{Reason: why}))
+	if why.Refused() {
+		_ = h.r.TryResult(req.ID, mustMarshal(policyClassifyResult{Reason: why.Reason}))
 		return
 	}
 	// This reading is used to derive wider rules. An exact answer given

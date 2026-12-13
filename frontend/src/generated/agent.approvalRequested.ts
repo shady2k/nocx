@@ -84,12 +84,15 @@ export interface AgentApprovalRequested {
     | 'cross-boundary'
     | 'delegate'
   /**
-   * Whether the prompt can offer a standing answer. For a command proposal, rule names the exact canonical invocation the answer would save; for a non-command proposal, rule is empty and the effect field names the policy row the answer covers.
+   * Whether the prompt can offer a standing answer. For a command proposal, rule names the exact canonical invocation the answer would save; for a non-command proposal, rule is empty and the effect field names the policy row the answer covers. When available is false, code names why in a closed vocabulary the renderer translates in the reader's own language (nocx-0mvpy.10) — free-form English prose never crosses this wire, because no catalogue can reach a sentence the backend minted. An available answer carries an empty code, and every refusal the backend can produce owns one of the codes below.
    */
   standing: {
     available: boolean
     rule: string
-    reason: string
+    /**
+     * The stable name of the refusal. 'no-effect': a non-command question that named no effect class, so there is no row for an answer to cover. 'no-invocation': the command names no single stable invocation to write a rule over — unparsed, empty, compound, or resolving its input would mean executing it. 'indirect-wrapper': the parse disqualified the command, an indirect wrapper or a shell feature being outside a literal rule's reach. 'result-disclosure': an egress question, where 'always send this secret to the provider' is not a standing decision. Empty on an available answer. A renderer that meets a code it does not know says so in a translated generic sentence and never falls back to prose.
+     */
+    code: '' | 'no-effect' | 'no-invocation' | 'indirect-wrapper' | 'result-disclosure'
   }
   /**
    * The resource the gate matched the call against, or null when the call named none. A fact for the person reading the question; a standing answer is over the exact invocation in standing, never over this.

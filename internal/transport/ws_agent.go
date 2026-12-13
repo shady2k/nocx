@@ -705,26 +705,40 @@ type agentStandingAnswerSaved struct {
 	RuleID string `json:"ruleId"`
 }
 
+// agentApprovalStanding is whether the prompt may offer a standing answer.
+// Available and Rule say what a standing answer would cover; Code names why
+// none can be given when it cannot, in a vocabulary the renderer translates
+// in the reader's own language.
 type agentApprovalStanding struct {
 	Available bool   `json:"available"`
 	Rule      string `json:"rule"`
-	Reason    string `json:"reason"`
+	// Code is the stable name of the refusal — one of content's
+	// StandingRefusal* constants, and empty exactly when Available. It is
+	// what crosses the wire INSTEAD of Reason: a free-form English sentence
+	// here put "the command uses an indirect wrapper or shell feature"
+	// inside a Russian question, and no catalogue could reach it
+	// (nocx-0mvpy.10).
+	Code string `json:"code"`
+	// Reason is the same refusal in the English prose the backend logs. It is
+	// deliberately NOT on the wire — the renderer owns the words, one
+	// vocabulary per reader.
+	Reason string `json:"-"`
 }
 
 func standingOffer(inv content.Invocation, hasInvocation, commandInvocation bool, effect content.Effect) agentApprovalStanding {
 	if !commandInvocation {
 		if effect == "" {
-			return agentApprovalStanding{Reason: "the question named no effect class"}
+			return agentApprovalStanding{Code: content.StandingRefusalNoEffect, Reason: "the question named no effect class"}
 		}
 		return agentApprovalStanding{Available: true}
 	}
 	if !hasInvocation {
-		_, reason := content.StandingRule(inv)
-		return agentApprovalStanding{Reason: reason}
+		_, refusal := content.StandingRule(inv)
+		return agentApprovalStanding{Code: refusal.Code, Reason: refusal.Reason}
 	}
-	rule, reason := content.StandingRule(inv)
-	if reason != "" {
-		return agentApprovalStanding{Reason: reason}
+	rule, refusal := content.StandingRule(inv)
+	if refusal.Refused() {
+		return agentApprovalStanding{Code: refusal.Code, Reason: refusal.Reason}
 	}
 	return agentApprovalStanding{Available: true, Rule: rule.Label()}
 }
@@ -2573,11 +2587,11 @@ func (h agentHandlers) applyStandingAnswer(p approveParams, ap assistant.Approva
 		}
 		return standingAnswerOutcome{saved: true}
 	}
-	rule, standingReason := content.StandingRule(invocation)
-	if standingReason != "" {
+	rule, standingRefusal := content.StandingRule(invocation)
+	if standingRefusal.Refused() {
 		h.log.Warn("agent.approve: the standing answer was not recorded",
-			"run", p.RunID, "tool", p.Tool, "scope", p.Scope, "reason", standingReason)
-		return refusedStandingAnswer(standingReason)
+			"run", p.RunID, "tool", p.Tool, "scope", p.Scope, "reason", standingRefusal.Reason)
+		return refusedStandingAnswer(standingRefusal.Reason)
 	}
 	rule.Decision = d
 	if effect, ok := h.approvals.EffectFor(ap); ok && d == content.DecisionPermit {

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/shady2k/nocx/internal/assistant"
+	"github.com/shady2k/nocx/internal/content"
 )
 
 func askedExpansionFacts() *assistant.ExpansionFacts {
@@ -68,7 +69,7 @@ func TestAgentApprovalRequested_ExpansionDTOConformsToContract(t *testing.T) {
 			RunID: "7", Attempt: 1, Tool: "session.run", CallID: "call_1",
 			ArgHash: "hash-a", Arguments: `{"command":"rm -rf $HOME/x"}`,
 			Reason: "policy", Effect: "mutate-destructive",
-			Standing:  agentApprovalStanding{Reason: "the command uses an indirect wrapper or shell feature"},
+			Standing:  agentApprovalStanding{Code: content.StandingRefusalIndirectWrapper, Reason: "the command uses an indirect wrapper or shell feature"},
 			Expansion: facts,
 		}
 		raw, err := json.Marshal(dto)

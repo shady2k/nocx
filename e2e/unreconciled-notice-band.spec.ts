@@ -199,6 +199,16 @@ test.describe('the third state sits in the pane as a band (nocx-xn63t.6.36)', ()
   let endpoint: BackendEndpoint
 
   test.beforeAll(async ({ browser }, testInfo) => {
+    // THE HOOK'S OWN CEILING, BECAUSE ITS WAITS ALREADY EXCEED THE SUITE'S. The
+    // waits below sum to 60 s (10 s for the overlay, 10 s for the prompt, 10 s
+    // for its focus, 30 s for the tab) and `backend.start()` runs before them,
+    // so a 30 s ceiling makes the last wait unreachable by construction — a
+    // slow machine fails the hook where the same machine would have passed the
+    // test. Measured in the container on 2 vCPU, where the second run closed
+    // the overlay and was cut off inside `promptReady`; CI's 4-vCPU runner
+    // reaches the end of the hook, which is why only the test body was ever
+    // seen failing there.
+    testInfo.setTimeout(120_000)
     const home: DisposableRoot = { root: mkdtempSync(join(tmpdir(), 'nocx-notice-band-')) }
     backend = new VaultBackend(serverBin(), home)
     endpoint = await backend.start()
@@ -238,6 +248,16 @@ test.describe('the third state sits in the pane as a band (nocx-xn63t.6.36)', ()
   })
 
   test('the notice spans the pane and meets what is under it with no gap', async () => {
+    // THE CEILING HAS TO BE ABOVE THE WAITS THIS TEST DECLARES (30 s for the
+    // running block, 90 s for the restored tab, 60 s for the notice, and the
+    // crash, the restart and the reload between them). The suite's 30 s ceiling
+    // exists to cut off a test that hangs; this one spends that much on its
+    // FIRST wait and then asks for 150 s more, so at 30 s Playwright cut it off
+    // while it was still legitimately waiting. Measured in CI run 49147555686,
+    // `ci-e2e (webkit, 1)`: the failure was this arithmetic, not a missing
+    // notice — the declared waits below are unchanged, so a notice that does
+    // not arrive still fails the test they are set for.
+    test.setTimeout(240_000)
     const input = page.locator(INPUT)
     await input.fill(STAYS_OPEN)
     await page.keyboard.press('Enter')

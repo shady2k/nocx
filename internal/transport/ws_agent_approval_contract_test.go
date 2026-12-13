@@ -232,7 +232,6 @@ func TestAgentApprovalRequested_StandingRefusalDTOConformsToContract(t *testing.
 			t.Errorf("%s: the diagnostic prose reached the wire: %s", code, raw)
 		}
 	}
-
 }
 
 // STANDING_DIAGNOSTIC is prose no catalogue could translate, kept only so the

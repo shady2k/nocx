@@ -396,7 +396,12 @@ import "context"
 // differ, so neither is the other's successor, and the number moves once more
 // instead of either side being reverted. The golden was written over the MERGED
 // tree and covers both sets of methods (ADR-0104).
-const ProtocolVersion = 104
+// Version 105 (nocx-0mvpy.10) replaces the standing refusal's free-form English
+// `reason` on agent.approvalRequested with a closed `code` the window translates
+// in the reader's own language. A coordinator that still sends the sentence and
+// a window that now expects a code are two programs describing the same question
+// differently, so the boundary moves (ADR-0104).
+const ProtocolVersion = 105
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

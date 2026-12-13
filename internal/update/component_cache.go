@@ -106,7 +106,7 @@ func (c ComponentCache) activate(staging, version string, expected *string) erro
 	if err := c.inRoot(staging, stagingPrefix); err != nil {
 		return err
 	}
-	staged, err := c.verifyDir(staging)
+	staged, _, err := c.verifyDir(staging)
 	if err != nil {
 		return err
 	}
@@ -131,7 +131,7 @@ func (c ComponentCache) activate(staging, version string, expected *string) erro
 		// A crash can leave the verified version in place before current was
 		// updated. Reuse it only if its signed manifest is exactly the one just
 		// downloaded and its own signature and binary still verify.
-		existing, verifyErr := c.verifyDir(target)
+		existing, _, verifyErr := c.verifyDir(target)
 		if verifyErr != nil {
 			return fmt.Errorf("existing component version %s failed verification: %w", version, verifyErr)
 		}
@@ -207,6 +207,12 @@ var ErrNoComponent = errors.New("no component installed")
 // be launched — and the window is exactly the update path the floor exists for.
 // Marker read, verified directory and manifest version are therefore one answer,
 // held under the cache lock so an activation cannot move between them.
+//
+// AN EMPTY VERSION IS AN ANSWER, NOT A REFUSAL (ADR-st1sy0yd). A copy whose
+// signed manifest names no version passed every check the cache makes; it simply
+// cannot answer the build's floor, and the floor answers it: outdated, which
+// offers the download that replaces it. Refusing it here would report a broken
+// copy and send the person to install again the copy they already have.
 func (c ComponentCache) ResolveCurrent() (string, string, error) {
 	if err := c.ready(); err != nil {
 		return "", "", err
@@ -262,15 +268,24 @@ func (c ComponentCache) Resolve(version string) (string, error) {
 // directory this verified is the directory whose path it answers, and a
 // concurrent activation must not move either.
 //
-// The manifest version is returned from the bytes verifyDir checked, never from
-// a second read of the file and never from the marker: the answer a launch rests
-// on is the one the signature covered.
+// The manifest version comes from the SAME verification that accepted the
+// copy — the bytes verifyDir checked, decoded once — never from a second read
+// of the file and never from the marker: the answer a launch rests on is the
+// one the signature covered (nocx-e6kmg.44).
+//
+// The version may be EMPTY, and that is not a refusal (ADR-st1sy0yd). A copy
+// whose publisher named no version still passed its signature, its protocol and
+// its hash; what it cannot do is answer the build's floor. That question is the
+// floor's, answered by the launcher: no version against a floor is outdated,
+// which offers the signed download that replaces the copy, while a build with no
+// floor refuses nothing. A cache that refused here instead would turn "replace
+// this copy" into "this copy is broken — install again".
 func (c ComponentCache) resolve(version string) (string, string, error) {
 	if !componentVersion.MatchString(version) {
 		return "", "", fmt.Errorf("component version %q is not a directory name", version)
 	}
 	dir := filepath.Join(c.Dir, version)
-	body, err := c.verifyDir(dir)
+	_, manifestVersion, err := c.verifyDir(dir)
 	if err != nil {
 		if _, statErr := os.Lstat(dir); statErr != nil {
 			return "", "", err
@@ -280,14 +295,7 @@ func (c ComponentCache) resolve(version string) (string, string, error) {
 		}
 		return "", "", err
 	}
-	manifest, err := parseManifest(body)
-	if err != nil {
-		return "", "", componentFailure("read", err)
-	}
-	if !componentVersion.MatchString(manifest.Version) {
-		return "", "", componentFailure("compatibility", fmt.Errorf("the signed manifest names version %q, and that is not a version", manifest.Version))
-	}
-	return filepath.Join(dir, ComponentBinary), manifest.Version, nil
+	return filepath.Join(dir, ComponentBinary), manifestVersion, nil
 }
 
 // Sweep removes what a killed process and a refused copy left behind. It runs
@@ -372,34 +380,43 @@ func (c ComponentCache) inRoot(path, prefix string) error {
 // verifyDir runs the launch-time checks over one version directory. The
 // directory itself must be a directory and not a symlink: a link here would let
 // the verified path resolve anywhere.
-func (c ComponentCache) verifyDir(dir string) ([]byte, error) {
+// verifyDir checks one version directory and answers the manifest bytes the
+// signature covered together with the version that manifest names. The two
+// answers come from ONE verification: VerifyComponent hands back the manifest it
+// proved, so nothing here decodes the bytes a second time (nocx-e6kmg.44).
+//
+// The version is whatever the publisher signed, empty included. Naming no
+// version is not a broken copy — it is a copy that cannot answer the build's
+// floor, and the floor is what decides that (ADR-st1sy0yd).
+func (c ComponentCache) verifyDir(dir string) ([]byte, string, error) {
 	fi, err := os.Lstat(dir)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		return nil, componentFailure("read", fmt.Errorf("%s is not a directory", dir))
+		return nil, "", componentFailure("read", fmt.Errorf("%s is not a directory", dir))
 	}
 	body, err := readRegularFile(filepath.Join(dir, ComponentManifest))
 	if err != nil {
-		return nil, componentFailure("read", err)
+		return nil, "", componentFailure("read", err)
 	}
 	sig, err := readRegularFile(filepath.Join(dir, ComponentSignature))
 	if err != nil {
-		return nil, componentFailure("read", err)
+		return nil, "", componentFailure("read", err)
 	}
 	binary := filepath.Join(dir, ComponentBinary)
-	if verifyErr := VerifyComponent(body, string(sig), c.Keys, c.Protocol, c.Artifact, binary); verifyErr != nil {
-		return nil, verifyErr
+	manifest, verifyErr := VerifyComponent(body, string(sig), c.Keys, c.Protocol, c.Artifact, binary)
+	if verifyErr != nil {
+		return nil, "", verifyErr
 	}
 	fi, err = os.Lstat(binary)
 	if err != nil {
-		return nil, componentFailure("read", err)
+		return nil, "", componentFailure("read", err)
 	}
 	if fi.Mode().Perm()&0o100 == 0 {
-		return nil, componentFailure("read", errors.New("component is not executable by its owner"))
+		return nil, "", componentFailure("read", errors.New("component is not executable by its owner"))
 	}
-	return body, nil
+	return body, manifest.Version, nil
 }
 
 // quarantine moves a refused copy out of the way. It returns the new path so a

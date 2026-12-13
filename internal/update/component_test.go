@@ -27,12 +27,28 @@ type componentFixture struct {
 
 func newComponentFixture(t *testing.T, binaryData []byte) componentFixture {
 	t.Helper()
+	return newComponentFixtureNamed(t, binaryData, "1.2.3")
+}
+
+// newVersionlessComponentFixture is the same signed copy with a manifest that
+// names no version. A publisher can sign such a manifest — it is not a forgery,
+// only a copy that cannot say which release it is — and what the build does with
+// it is decided by the floor, not by the cache (ADR-st1sy0yd).
+func newVersionlessComponentFixture(t *testing.T, binaryData []byte) componentFixture {
+	t.Helper()
+	return newComponentFixtureNamed(t, binaryData, "")
+}
+
+// newComponentFixtureNamed signs one component whose manifest names version,
+// which may be empty: the version spelling is the one thing a test varies here.
+func newComponentFixtureNamed(t *testing.T, binaryData []byte, version string) componentFixture {
+	t.Helper()
 	priv, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
 	id := ComponentID("linux", "amd64")
-	body := componentBody(t, id, "panel-v1", binaryData)
+	body := componentBody(t, id, "panel-v1", version, binaryData)
 	dir := t.TempDir()
 	binary := filepath.Join(dir, ComponentBinary)
 	if err := os.WriteFile(binary, binaryData, 0o600); err != nil {
@@ -47,11 +63,11 @@ func newComponentFixture(t *testing.T, binaryData []byte) componentFixture {
 
 // componentBody is the manifest a release would publish: a version, the
 // protocol the component speaks, and one artifact per platform.
-func componentBody(t *testing.T, id ArtifactID, protocol string, binaryData []byte) []byte {
+func componentBody(t *testing.T, id ArtifactID, protocol, version string, binaryData []byte) []byte {
 	t.Helper()
 	sum := sha256.Sum256(binaryData)
 	body, err := json.Marshal(Manifest{
-		Version:           "1.2.3",
+		Version:           version,
 		ComponentProtocol: protocol,
 		Artifacts: []Artifact{{
 			OS: id.OS, Arch: id.Arch, Format: id.Format,
@@ -110,8 +126,14 @@ func componentCheck(err error) string {
 
 func TestVerifyComponentAcceptsSignedCompatibleCopy(t *testing.T) {
 	f := newComponentFixture(t, []byte("panel-binary"))
-	if err := VerifyComponent(f.body, f.sig, []ManifestKey{f.pub}, f.protocol, f.id, f.binary); err != nil {
+	manifest, err := VerifyComponent(f.body, f.sig, []ManifestKey{f.pub}, f.protocol, f.id, f.binary)
+	if err != nil {
 		t.Fatalf("a correctly signed, compatible, untampered copy was refused: %v", err)
+	}
+	// The answer is the manifest the signature covered, so a caller that needs
+	// the version does not decode the same bytes again (nocx-e6kmg.44).
+	if manifest == nil || manifest.Version != "1.2.3" {
+		t.Fatalf("verified manifest = %+v, want the signed 1.2.3", manifest)
 	}
 }
 
@@ -245,7 +267,7 @@ func TestVerifyComponentRefusesEachBrokenThing(t *testing.T) {
 			if tc.name == "no artifact for this platform" {
 				id = ComponentID("darwin", "arm64")
 			}
-			err := VerifyComponent(tc.body(t, f), tc.sig(t, f), []ManifestKey{f.pub}, tc.protocol, id, tc.write(t, f))
+			_, err := VerifyComponent(tc.body(t, f), tc.sig(t, f), []ManifestKey{f.pub}, tc.protocol, id, tc.write(t, f))
 			if err == nil {
 				t.Fatalf("%s was accepted", tc.name)
 			}
@@ -260,7 +282,7 @@ func TestVerifyComponentRefusesEachBrokenThing(t *testing.T) {
 // for a platform this build can run, not only the one the test runs on.
 func TestVerifyComponentMatchesTheManifestsOwnPlatform(t *testing.T) {
 	f := newComponentFixture(t, []byte("panel-binary"))
-	if err := VerifyComponent(f.body, f.sig, []ManifestKey{f.pub}, f.protocol, f.id, f.binary); err != nil {
+	if _, err := VerifyComponent(f.body, f.sig, []ManifestKey{f.pub}, f.protocol, f.id, f.binary); err != nil {
 		t.Fatalf("darwin/arm64 artifact refused on its own identity: %v", err)
 	}
 }

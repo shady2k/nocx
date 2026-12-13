@@ -337,3 +337,40 @@ func TestComponentCacheResolveCurrentNamesTheCopyItVerified(t *testing.T) {
 		t.Fatalf("resolved %q for version %q", path, version)
 	}
 }
+
+// A COPY THAT NAMES NO VERSION IS ANSWERED, NOT REFUSED (ADR-st1sy0yd,
+// nocx-e6kmg.44). Its signature, its protocol and its hash all pass; the one
+// thing it cannot do is answer the build's floor. That question belongs to the
+// launcher, which answers "outdated" and offers the signed download that
+// replaces the copy. A cache that refused here instead would turn that into a
+// failed copy: the panel would draw "Needs reinstall" for bytes that are intact,
+// and a build with no floor at all would refuse what it has no channel to
+// replace.
+func TestComponentCacheAnswersACopyThatNamesNoVersion(t *testing.T) {
+	f := newVersionlessComponentFixture(t, []byte("panel-binary"))
+	c := newCache(t, f)
+	stageAndActivate(t, c, f, "1.2.3")
+
+	path, version, err := c.ResolveCurrent()
+	if err != nil {
+		t.Fatalf("a signed copy whose manifest names no version was refused: %v", err)
+	}
+	if path != filepath.Join(c.Dir, "1.2.3", ComponentBinary) {
+		t.Fatalf("resolved %q, want the verified 1.2.3 binary", path)
+	}
+	if version != "" {
+		t.Fatalf("resolved version %q, want the empty version its manifest carries", version)
+	}
+
+	// Resolve answers the same copy for a caller that names the version. It
+	// carries no floor, so it reports the empty version rather than inventing
+	// one — the difference between "no version" and this directory's name is
+	// exactly what a launch must not paper over.
+	named, err := c.Resolve("1.2.3")
+	if err != nil {
+		t.Fatalf("resolve a versionless copy by its directory name: %v", err)
+	}
+	if named != path {
+		t.Fatalf("resolve answered %q, ResolveCurrent %q", named, path)
+	}
+}

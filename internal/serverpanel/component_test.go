@@ -268,9 +268,12 @@ func TestLocatorJudgesTheCopyItLaunches(t *testing.T) {
 			reason: serverpanel.ReasonComponentOutdated,
 		},
 		{
-			// Fail-closed means the RESOLVED copy's missing version, not a
-			// substitute version from somewhere else.
-			name:   "a resolved copy with no readable version is refused",
+			// The copy that resolved is signed, intact and — in the cache's
+			// answer — named by nothing: its manifest carries no version. The
+			// floor has nothing to compare, so the answer is the download that
+			// replaces it (ADR-st1sy0yd), never the broken-copy reason: a copy
+			// whose only defect is an unnamed version is not one to reinstall.
+			name:   "a resolved copy with no readable version is answered outdated, not refused",
 			cache:  fakeCache{path: "/cache/1.17.3-panel.1/davish", silent: true},
 			reason: serverpanel.ReasonComponentOutdated,
 		},

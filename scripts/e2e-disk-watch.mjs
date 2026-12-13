@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Watch the disk one e2e step runs on, and say what it held (nocx-atpw5.1.40).
+ * Watch the disk an e2e job or step runs on (nocx-atpw5.1.40).
  *
  * WHY THIS EXISTS. The ci-e2e leg died of ENOSPC on a runner whose root disk
  * held 61 G of 72 G at the end, and the end-of-job guard read 12 G free and
@@ -16,17 +16,17 @@
  * a sampler that logs on every tick is a sampler that fills the log it was
  * meant to protect.
  *
- * WHAT IT MAY NOT DO. It never changes the step's exit status, it never throws
- * past its own guard, and it never outlives the step: the command is this
- * process's child, and the sampling stops when the child does. Its output is a
- * handful of lines plus, on a bad run, one breakdown.
+ * The wrapper exits with its child's status. In --watch mode the caller owns
+ * the process and can read the latest snapshot even if an earlier step fails.
  *
  *   node scripts/e2e-disk-watch.mjs [--threshold-mb N] [--interval-ms N]
  *        [--mount PATH] [--state FILE] [--no-breakdown] -- <command> [args...]
+ *   node scripts/e2e-disk-watch.mjs --watch --state FILE [--interval-ms N]
  */
 import { execFileSync, spawn } from 'node:child_process'
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { isMainThread, Worker, workerData } from 'node:worker_threads'
 
 /**
  * 6 GiB. On the 72 G runner class the leg starts with about 12 G free; the
@@ -189,16 +189,20 @@ export function reportLines(states) {
   const dipped = []
   for (const state of states) {
     if (!state) continue
+    const period =
+      state.exit === null
+        ? `started with ${state.firstFreeMiB} MiB at ${state.startedAt}, last sample at ${state.lastSampleAt}`
+        : `step exit ${state.exit}`
     lines.push(
       `disk-watch: minimum free ${state.minimumFreeMiB} MiB on ${state.mount} at ${state.minimumAt}` +
-        ` (threshold ${state.thresholdMiB} MiB, ${state.samples} samples, step exit ${state.exit})`,
+        ` (threshold ${state.thresholdMiB} MiB, ${state.samples} samples, ${period})`,
     )
     if (state.belowThreshold) dipped.push(state)
   }
   if (dipped.length > 0) {
     const worst = dipped.reduce((a, b) => (a.minimumFreeMiB <= b.minimumFreeMiB ? a : b))
     lines.push(
-      `::error::an e2e step's free space fell to ${worst.minimumFreeMiB} MiB on ${worst.mount} at ` +
+      `::error::e2e free space fell to ${worst.minimumFreeMiB} MiB on ${worst.mount} at ` +
         `${worst.minimumAt}, below the ${worst.thresholdMiB} MiB threshold — it came back, and free ` +
         'space at the end does not describe the peak (nocx-atpw5.1.40)',
     )
@@ -213,6 +217,7 @@ function parseArgs(argv) {
     mount: '/',
     state: '',
     breakdown: true,
+    watch: false,
     report: null,
     command: [],
   }
@@ -244,6 +249,9 @@ function parseArgs(argv) {
       case '--state':
         options.state = value()
         break
+      case '--watch':
+        options.watch = true
+        break
       case '--no-breakdown':
         options.breakdown = false
         break
@@ -251,7 +259,13 @@ function parseArgs(argv) {
         throw new Error(`unknown option ${arg}`)
     }
   }
-  if (!options.report && options.command.length === 0) throw new Error('no command after --')
+  if (options.watch) {
+    if (!options.state || options.command.length) {
+      throw new Error('--watch requires --state and takes no command')
+    }
+  } else if (options.command.length === 0) {
+    throw new Error('no command after --')
+  }
   return options
 }
 
@@ -285,54 +299,74 @@ function main() {
       `${options.thresholdMb} MiB threshold\n`,
   )
 
-  const [command, ...args] = options.command
-  const child = spawn(command, args, { stdio: 'inherit' })
-  let childExit = null
+  let firstFreeMiB = null
+  let lastFreeMiB = null
+  let lastSampleAt = null
+  const writeState = (status) => {
+    if (!options.state) return
+    const state = {
+      mount: watch.mount,
+      thresholdMiB: options.thresholdMb,
+      minimumFreeMiB: watch.minimumKb === null ? null : mib(watch.minimumKb),
+      minimumAt: watch.minimumAt === null ? null : new Date(watch.minimumAt).toISOString(),
+      samples: watch.samples,
+      belowThreshold: watch.belowThreshold,
+      startedAt: new Date(startedAt).toISOString(),
+      endedAt: status === null ? null : new Date().toISOString(),
+      exit: status,
+      firstFreeMiB,
+      lastFreeMiB,
+      lastSampleAt,
+    }
+    try {
+      // The report can read while a sample is being published. Keep the
+      // previous complete snapshot if a write fails on a nearly full disk.
+      const pending = `${options.state}.tmp`
+      writeFileSync(pending, `${JSON.stringify(state, null, 2)}\n`)
+      renameSync(pending, options.state)
+    } catch (err) {
+      process.stdout.write(`disk-watch: state not written (${err.message})\n`)
+    }
+  }
 
   const sample = () => {
     try {
       const at = Date.now()
-      const crossed = watch.record(parseDfFreeKb(capture('df', 'df', ['-Pk', options.mount])), at)
-      if (crossed === 'crossed' && options.breakdown) breakdown(watch)
+      const freeKb = parseDfFreeKb(capture('df', 'df', ['-Pk', options.mount]))
+      const crossed = watch.record(freeKb, at)
+      lastFreeMiB = mib(freeKb)
+      firstFreeMiB ??= lastFreeMiB
+      lastSampleAt = new Date(at).toISOString()
+      if (options.watch) writeState(null)
+      if (crossed === 'crossed' && options.breakdown) {
+        if (options.watch) {
+          // Slow Docker and du diagnostics must not interrupt job sampling.
+          const worker = new Worker(new URL(import.meta.url), { workerData: watch })
+          worker.on('error', (err) => {
+            process.stdout.write(`disk-watch: breakdown failed (${err.message})\n`)
+          })
+        } else {
+          breakdown(watch)
+        }
+      }
     } catch (err) {
       process.stdout.write(`disk-watch: sample skipped (${err.message})\n`)
     }
   }
   sample()
   const timer = setInterval(sample, options.intervalMs)
+  if (options.watch) return
   timer.unref()
 
+  const [command, ...args] = options.command
+  const child = spawn(command, args, { stdio: 'inherit' })
   const finish = (status) => {
     clearInterval(timer)
     sample()
-    const endedAt = Date.now()
     process.stdout.write(`${summaryLine(watch)}\n`)
     const annotation = annotationFor(watch)
     if (annotation) process.stdout.write(`${annotation}\n`)
-    if (options.state) {
-      try {
-        writeFileSync(
-          options.state,
-          `${JSON.stringify(
-            {
-              mount: watch.mount,
-              thresholdMiB: options.thresholdMb,
-              minimumFreeMiB: watch.minimumKb === null ? null : mib(watch.minimumKb),
-              minimumAt: watch.minimumAt === null ? null : new Date(watch.minimumAt).toISOString(),
-              samples: watch.samples,
-              belowThreshold: watch.belowThreshold,
-              startedAt: new Date(startedAt).toISOString(),
-              endedAt: new Date(endedAt).toISOString(),
-              exit: status,
-            },
-            null,
-            2,
-          )}\n`,
-        )
-      } catch (err) {
-        process.stdout.write(`disk-watch: state not written (${err.message})\n`)
-      }
-    }
+    writeState(status)
     process.exit(status)
   }
 
@@ -341,8 +375,7 @@ function main() {
     finish(127)
   })
   child.on('exit', (code, signal) => {
-    childExit = code ?? (signal ? 128 + 15 : 1)
-    finish(childExit)
+    finish(code ?? (signal ? 128 + 15 : 1))
   })
   for (const [signal, number] of [
     ['SIGINT', 2],
@@ -362,7 +395,9 @@ function main() {
 
 // Only when run as the program: the unit test imports the pure parts, and an
 // unguarded main() would parse the test runner's argv and exit 2.
-if (
+if (!isMainThread) {
+  breakdown(workerData)
+} else if (
   process.argv[1] &&
   realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
 ) {

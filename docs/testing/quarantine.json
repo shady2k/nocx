@@ -2,6 +2,10 @@
   "schema": 1,
   "tests": [
     {
+      "test": "go:TestAgentAsk_SlowConsumerBoundsTheDeltaPath",
+      "bead": "nocx-5j8z3"
+    },
+    {
       "test": "go:TestZshAgentWrapperCancelsTheLaunchOnCtrlC",
       "bead": "nocx-6o5xe"
     },

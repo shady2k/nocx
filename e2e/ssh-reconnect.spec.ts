@@ -467,6 +467,40 @@ test('a connection that is cut is offered a way back, and the reconnect keeps th
   }
 })
 
+test('a failed automatic SSH retry shows its cause until the connection recovers', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(150_000)
+  const home = testInfo.outputPath('retry-home')
+  mkdirSync(home, { recursive: true })
+
+  let w: Wired | null = null
+  try {
+    w = await wire(page, home)
+    await setReconnectPolicy(page, 'auto')
+    await openConnection(page, w.profileName)
+    const head = page.locator(HEAD)
+    await expect(head).toHaveAttribute('data-state', 'connected')
+
+    // Park the first retry's SSH exchange so the opening is observable before
+    // we cut that socket too. The next retry remains parked until pass().
+    w.proxy.holdBanner()
+    w.proxy.cut()
+    await expect.poll(() => w?.proxy.heldBytes()).toBeGreaterThan(0)
+    w.proxy.cut()
+    await expect(head).toContainText(
+      /Waiting for the server · attempt [2-9].*the connection was lost/,
+    )
+
+    w.proxy.pass()
+    await expect(head).toHaveAttribute('data-state', 'connected')
+    await expect(head).not.toContainText('the connection was lost')
+    await runCommand(page, 'echo after-the-retry', 'after-the-retry')
+  } finally {
+    await unwire(page, w)
+  }
+})
+
 test('a host that is merely answering late is marked slow and offers no transport recovery', async ({
   page,
 }, testInfo) => {

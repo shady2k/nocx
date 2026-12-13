@@ -584,6 +584,27 @@ describe('the connection head', () => {
     expect(line()).not.toContain('The connection is paused')
   })
 
+  it('shows the retry cause until the connection recovers', () => {
+    mount()
+    wire.deliver(
+      'pane.connection',
+      observation({
+        transport: { state: 'reconnecting', attempt: 4, stateMs: 0, cause: 'lost-link' },
+      }),
+    )
+    expect(line()).toContain('the connection was lost')
+
+    wire.deliver(
+      'pane.connection',
+      observation({
+        connectionEpoch: 2,
+        transport: { state: 'connected', plainShells: 0, stateMs: 0 },
+      }),
+    )
+    expect(line()).toContain('Connected')
+    expect(line()).not.toContain('the connection was lost')
+  })
+
   it('says nothing about the helper while the dial is still running', () => {
     mount()
     wire.deliver(

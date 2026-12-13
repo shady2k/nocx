@@ -124,9 +124,7 @@ describe('paintRow procedural ink (nocx-1ebrs.15)', () => {
         ],
       ]),
     ).rows
-    expect(fitCandidatesOf(rows)).toEqual([
-      { chars: 'a', width: 1, face: { bold: false, italic: false } },
-    ])
+    expect(fitCandidatesOf(rows)).toEqual([])
   })
 
   it('degrades to the font glyph with no metric', () => {

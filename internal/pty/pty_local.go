@@ -138,6 +138,9 @@ var launcherSessionVars = []string{
 	// TestScrubLauncherSession rather than by an import, so the low-level
 	// terminal package keeps depending on nothing above it.
 	"NOCX_TOOL_SOCKET=",
+	// Window-only WebKit policy must not control applications started in a pane.
+	"NOCX_DISABLE_DMABUF=",
+	"WEBKIT_DISABLE_DMABUF_RENDERER=",
 }
 
 func scrubLauncherSession(env []string) []string {

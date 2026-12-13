@@ -51,5 +51,27 @@ func TestLinuxGPUStartup(t *testing.T) {
 	if err := reg.Reset(toggle); err != nil {
 		t.Fatal(err)
 	}
-	start("1", "1")
+	start("0", "")
+}
+
+func TestRelaunchWaiterDropsWindowGPUPolicy(t *testing.T) {
+	t.Setenv("NOCX_DISABLE_DMABUF", "1")
+	t.Setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "0")
+	t.Setenv("NOCX_GPU_TEST_KEEP", "yes")
+	cmd := relaunchWaiterCommand("/app/nocx", "/app/nocx", 123)
+	if cmd.Env == nil {
+		t.Fatal("waiter inherits the window environment")
+	}
+	kept := false
+	for _, entry := range cmd.Env {
+		if entry == "NOCX_DISABLE_DMABUF=1" || entry == "WEBKIT_DISABLE_DMABUF_RENDERER=0" {
+			t.Errorf("window GPU policy leaked to waiter: %s", entry)
+		}
+		if entry == "NOCX_GPU_TEST_KEEP=yes" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatal("unrelated environment was lost")
+	}
 }

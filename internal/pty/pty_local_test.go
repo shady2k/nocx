@@ -222,6 +222,8 @@ func TestScrubLauncherSession(t *testing.T) {
 		// somebody else's shell.
 		"NOCX_SHELL_INTEGRATION=1",
 		"NOCX_PROMPT_MODE=marker-only",
+		"NOCX_DISABLE_DMABUF=1",
+		"WEBKIT_DISABLE_DMABUF_RENDERER=0",
 		"HOME=/Users/someone",
 		// Not a session marker: stripping a credential would break the very
 		// tool this fix exists for.
@@ -235,7 +237,7 @@ func TestScrubLauncherSession(t *testing.T) {
 	// tool's spelling, and this one is ours. Naming it here is what stops the
 	// two drifting — a rename in shellintegration that missed the list would
 	// leave the scrub silently matching nothing, and this test red.
-	for _, unwanted := range []string{"CLAUDECODE=", "CLAUDE_CODE_CHILD_SESSION=", "CLAUDE_CODE_SESSION_ID=", "CLAUDE_PID=", "TERM=", "NO_COLOR=", "BASHOPTS=", "NOCX_SHELL_INTEGRATION=", "NOCX_PROMPT_MODE=", shellintegration.ToolSocketEnvVar + "="} {
+	for _, unwanted := range []string{"CLAUDECODE=", "CLAUDE_CODE_CHILD_SESSION=", "CLAUDE_CODE_SESSION_ID=", "CLAUDE_PID=", "TERM=", "NO_COLOR=", "BASHOPTS=", "NOCX_SHELL_INTEGRATION=", "NOCX_PROMPT_MODE=", "NOCX_DISABLE_DMABUF=", "WEBKIT_DISABLE_DMABUF_RENDERER=", shellintegration.ToolSocketEnvVar + "="} {
 		for _, kv := range got {
 			if strings.HasPrefix(kv, unwanted) {
 				t.Errorf("launcher session marker survived: %q", kv)

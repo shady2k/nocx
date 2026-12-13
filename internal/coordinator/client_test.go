@@ -302,11 +302,13 @@ func TestTheSpawnEnvironmentDropsTheOverridesAndKeepsTheRest(t *testing.T) {
 		"PATH=/usr/bin",
 		"NOCX_WS_ADDR=0.0.0.0:1",
 		"NOCX_NO_SYSTEM_KEYSTORE=1",
+		"NOCX_DISABLE_DMABUF=1",
+		"WEBKIT_DISABLE_DMABUF_RENDERER=0",
 		"NOCX_TEST_APPDIR=/tmp/profile",
 		"NOCX_LOG_LEVEL=debug",
 	})
 	joined := strings.Join(got, "\n")
-	for _, gone := range []string{"NOCX_WS_ADDR", "NOCX_NO_SYSTEM_KEYSTORE"} {
+	for _, gone := range []string{"NOCX_WS_ADDR", "NOCX_NO_SYSTEM_KEYSTORE", "NOCX_DISABLE_DMABUF", "WEBKIT_DISABLE_DMABUF_RENDERER"} {
 		if strings.Contains(joined, gone) {
 			t.Errorf("%s survived the clean: %v", gone, got)
 		}

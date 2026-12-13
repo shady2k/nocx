@@ -904,8 +904,14 @@ func configureLinuxGPU() error {
 	}
 	reg := settings.New(storage.NewDocumentStore(paths.ConfigDir()), nil)
 	enabled, err := reg.GetBool(settings.LinuxGPU)
-	if err != nil || !enabled {
+	if err != nil {
 		return err
+	}
+	if !enabled {
+		if os.Getenv(renderer) == "0" {
+			return os.Unsetenv(renderer)
+		}
+		return nil
 	}
 	return os.Setenv(renderer, "0")
 }

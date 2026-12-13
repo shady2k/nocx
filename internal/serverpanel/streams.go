@@ -15,10 +15,11 @@ const (
 // StreamRequest selects a bounded follow or sampling operation on the frame's
 // host. AsRoot is a request for approval and carries no authority.
 type StreamRequest struct {
-	Kind   string
-	Source string
-	Target string
-	AsRoot bool
+	RequestID uint32
+	Kind      string
+	Source    string
+	Target    string
+	AsRoot    bool
 }
 
 // StreamBridge owns the work and calls emit synchronously while it is live.
@@ -47,7 +48,7 @@ type streamEnd struct {
 }
 
 func streamRequest(frame streamOpen) (StreamRequest, bool) {
-	request := StreamRequest{Kind: frame.Kind}
+	request := StreamRequest{RequestID: frame.ID, Kind: frame.Kind}
 	switch frame.Kind {
 	case "monitor.sample":
 		return request, decodeFrame(frame.Args, &struct{}{})

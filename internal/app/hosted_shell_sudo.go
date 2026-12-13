@@ -19,6 +19,7 @@ var errHostedSudoUnavailable = errors.New("the hosted sudo ticket is unavailable
 type remoteSudoRelay struct {
 	mu    sync.Mutex
 	grant *remoteSudoRelayGrant
+	panel map[proto.PanelSudoRef]*panelSudoRelayGrant
 }
 
 type remoteSudoRelayGrant struct {
@@ -26,10 +27,10 @@ type remoteSudoRelayGrant struct {
 	callbacks transport.RemoteSudoCallbacks
 }
 
-func (r *remoteSudoRelay) lookup(ref proto.SudoTicketRef) *remoteSudoRelayGrant {
+func (r *remoteSudoRelay) lookup(ref *proto.SudoTicketRef) *remoteSudoRelayGrant {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.grant == nil || r.grant.ref != ref {
+	if ref == nil || r.grant == nil || r.grant.ref != *ref {
 		return nil
 	}
 	return r.grant
@@ -37,18 +38,35 @@ func (r *remoteSudoRelay) lookup(ref proto.SudoTicketRef) *remoteSudoRelayGrant 
 
 func (r *remoteSudoRelay) handlers() *client.ReverseRegistry {
 	registry := client.NewReverseRegistry()
+	r.registerHandlers(registry)
+	return registry
+}
+
+func (r *remoteSudoRelay) registerHandlers(registry *client.ReverseRegistry) {
 	registry.Register(proto.ServiceSession, proto.OpCheckSudoStart, func(ctx context.Context, raw json.RawMessage) (any, error) {
-		var ref proto.SudoTicketRef
-		if err := decodeReverseParams(raw, &ref); err != nil {
+		var req proto.SudoCheckStartRequest
+		if err := decodeReverseParams(raw, &req); err != nil {
 			return nil, err
 		}
-		grant := r.lookup(ref)
+		if req.Panel != nil {
+			grant := r.lookupPanel(ctx, req.SudoTicketRef, *req.Panel)
+			return proto.SudoStartResult{Started: grant != nil && grant.callbacks.CheckStart(ctx)}, nil
+		}
+		grant := r.lookup(req.SudoTicketRef)
 		return proto.SudoStartResult{Started: grant != nil && grant.callbacks.CheckStart(ctx)}, nil
 	})
 	registry.Register(proto.ServiceSession, proto.OpAskSudoPassword, func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var req proto.SudoPasswordRequest
 		if err := decodeReverseParams(raw, &req); err != nil {
 			return nil, err
+		}
+		if req.Panel != nil {
+			grant := r.lookupPanel(ctx, req.SudoTicketRef, *req.Panel)
+			if grant == nil {
+				return nil, errHostedSudoUnavailable
+			}
+			password, err := grant.callbacks.Ask(ctx, req.RequestID, req.Number)
+			return &proto.SudoPasswordAnswer{Password: password}, err
 		}
 		grant := r.lookup(req.SudoTicketRef)
 		if grant == nil {
@@ -57,7 +75,6 @@ func (r *remoteSudoRelay) handlers() *client.ReverseRegistry {
 		password, err := grant.callbacks.Ask(ctx, req.RequestID, req.Number)
 		return &proto.SudoPasswordAnswer{Password: password}, err
 	})
-	return registry
 }
 
 func (r *helperRegistry) HasRemoteSudo(sid session.ID) bool {

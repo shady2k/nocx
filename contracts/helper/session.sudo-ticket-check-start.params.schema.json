@@ -4,7 +4,6 @@
   "title": "HelperSessionCheckSudoStartParams",
   "type": "object",
   "additionalProperties": false,
-  "required": ["session", "attempt"],
   "properties": {
     "session": {
       "$ref": "https://nocx.local/contracts/helper/identities.schema.json#/$defs/hostSessionId"
@@ -12,6 +11,46 @@
     "attempt": {
       "type": "string",
       "pattern": "^att-[0-9a-f]{16}$"
+    },
+    "panel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operationId", "attempt", "digest"],
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "attempt": {
+          "type": "string",
+          "pattern": "^panel-[0-9a-f]{32}$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
     }
-  }
+  },
+  "oneOf": [
+    {
+      "required": ["session", "attempt"],
+      "not": {
+        "required": ["panel"]
+      }
+    },
+    {
+      "required": ["panel"],
+      "not": {
+        "anyOf": [
+          {
+            "required": ["session"]
+          },
+          {
+            "required": ["attempt"]
+          }
+        ]
+      }
+    }
+  ]
 }

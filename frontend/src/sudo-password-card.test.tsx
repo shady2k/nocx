@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, screen } from '@solidjs/testing-library'
-import { mountSudoPasswordCard } from './sudo-password-card'
+import { cleanup, fireEvent, screen, waitFor } from '@solidjs/testing-library'
+import { mountSudoPasswordCard, mountSudoPasswordRequests } from './sudo-password-card'
+import { Dispatcher } from './dispatcher'
+import { fixedEndpoint } from './endpoint'
 import type { SessionSudoPasswordRequested } from './generated/session.sudoPasswordRequested'
 import type { SessionSudoPasswordResolvedParams } from './generated/session.sudoPasswordResolved.params'
 
@@ -112,4 +114,33 @@ describe('sudo password card offering a saved password', () => {
     expect(answers).toEqual([{ requestId: 'abcdefghijklmnopqrstuvwxyz', outcome: 'cancel' }])
     close()
   })
+})
+
+it('answers a server panel challenge in the window without a terminal block', async () => {
+  const dispatcher = new Dispatcher(fixedEndpoint(9876))
+  const subscriptions = new Map<string, (params: unknown) => void>()
+  vi.spyOn(dispatcher, 'subscribe').mockImplementation((method, handler) => {
+    subscriptions.set(method, handler)
+    return () => subscriptions.delete(method)
+  })
+  const answer = vi.spyOn(dispatcher, 'call').mockResolvedValue({})
+  const findTerminal = vi.fn(() => null)
+  mountSudoPasswordRequests(dispatcher, findTerminal)
+
+  const request = prompt({ attemptId: 'panel-0123456789abcdef0123456789abcdef' })
+  subscriptions.get('session.sudoPasswordRequested')!(request)
+  const dialog = await screen.findByRole('dialog', { name: 'Sudo password' })
+  const input = dialog.querySelector('input[type="password"]')
+  expect(input).not.toBeNull()
+  expect(findTerminal).not.toHaveBeenCalled()
+  fireEvent.input(input!, { target: { value: 'typed-secret' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+  expect(answer).toHaveBeenCalledWith('session.sudoPasswordResolved', {
+    requestId: request.requestId,
+    outcome: 'submit',
+    password: 'typed-secret',
+  })
+
+  subscriptions.get('session.sudoPasswordClosed')!({ requestId: request.requestId })
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Sudo password' })).toBeNull())
 })

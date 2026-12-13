@@ -48,6 +48,7 @@ type panelExecEffects interface {
 	WriteFile(context.Context, serverpanel.Request, serverpanel.FileWriteRequest,
 		func(context.Context) (serverpanel.FileWriteResult, error)) (serverpanel.FileWriteResult, error)
 	MutateFile(context.Context, uint32, string, any, func(context.Context) error) error
+	rootStream(context.Context, panelHelperClient, serverpanel.StreamRequest, func(context.Context, proto.PanelStreamParams) serverpanel.Failure) serverpanel.Failure
 }
 
 func (f panelBridgeFactory) For(ctx context.Context, target serverpanel.Request) serverpanel.Bridge {
@@ -152,34 +153,50 @@ func (b panelBridge) Stream(ctx context.Context, request serverpanel.StreamReque
 	if b.writeBindingEnded() {
 		return serverpanel.FailureDisconnected
 	}
-	if request.AsRoot {
-		// A request bit does not confer sudo authority.
-		return serverpanel.FailureDenied
-	}
 	if request.Kind == "monitor.sample" && b.target.ConnectionID == discovery.LocalTargetID {
 		return serverpanel.FailureUnsupported
 	}
-	client, ok := b.client.(interface {
-		OpenPanelStream(context.Context, proto.PanelStreamParams, func([]byte) bool) (proto.PanelStreamEnd, error)
-	})
-	if !ok {
-		return serverpanel.FailureHelperUnavailable
-	}
 	callCtx, cancel := leaseContext(ctx, b.lifetime)
 	defer cancel()
-	end, err := client.OpenPanelStream(callCtx, proto.PanelStreamParams{
-		Kind: request.Kind, Source: request.Source, Target: request.Target,
-	}, emit)
+	client, available := b.client.(panelStreamClient)
+	open := func(runCtx context.Context, params proto.PanelStreamParams) serverpanel.Failure {
+		if !available {
+			return serverpanel.FailureHelperUnavailable
+		}
+		return b.openStream(runCtx, client, params, emit)
+	}
+	if request.AsRoot {
+		if b.effects == nil {
+			return serverpanel.FailureDenied
+		}
+		return b.effects.rootStream(callCtx, b.client, request, open)
+	}
+	return open(callCtx, proto.PanelStreamParams{Kind: request.Kind, Source: request.Source, Target: request.Target})
+}
+
+type panelStreamClient interface {
+	OpenPanelStream(context.Context, proto.PanelStreamParams, func([]byte) bool) (proto.PanelStreamEnd, error)
+}
+
+func (b panelBridge) openStream(ctx context.Context, client panelStreamClient, params proto.PanelStreamParams, emit func([]byte) bool) serverpanel.Failure {
+	if b.writeBindingEnded() {
+		return serverpanel.FailureDisconnected
+	}
+	end, err := client.OpenPanelStream(ctx, params, emit)
 	var refusal *helperclient.RefusalError
 	switch {
 	case b.writeBindingEnded(), errors.Is(err, helperclient.ErrLost):
 		return serverpanel.FailureDisconnected
+	case errors.Is(err, helperclient.ErrCancelUnconfirmed):
+		return serverpanel.FailureCancellationUnconfirmed
 	case errors.Is(err, helperclient.ErrPanelStreamLimit):
 		return serverpanel.FailureLimitExceeded
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return serverpanel.FailureCancelled
 	case errors.As(err, &refusal):
 		switch refusal.Code {
+		case proto.ErrCodePanelSudoDenied:
+			return serverpanel.FailureDenied
 		case proto.ErrCodePanelTool:
 			return serverpanel.FailureUtilityUnavailable
 		case proto.ErrCodeBadParams, "unsupported_operation":

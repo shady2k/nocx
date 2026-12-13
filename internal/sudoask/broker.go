@@ -96,6 +96,9 @@ type Prompt struct {
 	Plan      Plan
 	// Number counts this ticket's prompts from 1.
 	Number int
+	// PeerPID is the kernel identity of a checked askpass caller. It is zero
+	// for unbound prompts and is never rendered or sent to the coordinator.
+	PeerPID int
 }
 
 // Presenter shows and closes the card. It is the transport's seam: the
@@ -418,12 +421,14 @@ func (b *Broker) serve(t *Ticket, conn *net.UnixConn) {
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
+	var pid int
 	if t.authorizePrompt != nil {
 		peer, ok := b.cfg.Peers.(launchPeer)
 		if !ok {
 			return
 		}
-		pid, peerErr := peer.PeerPID(conn)
+		var peerErr error
+		pid, peerErr = peer.PeerPID(conn)
 		if peerErr != nil || pid <= 0 || !t.authorizePrompt(pid, t.Done()) {
 			return
 		}
@@ -470,7 +475,7 @@ func (b *Broker) serve(t *Ticket, conn *net.UnixConn) {
 		t.observePrompt(true)
 		defer t.observePrompt(false)
 	}
-	if err := t.presenter.Present(Prompt{RequestID: reqID, Plan: t.plan, Number: number}); err != nil {
+	if err := t.presenter.Present(Prompt{RequestID: reqID, Plan: t.plan, Number: number, PeerPID: pid}); err != nil {
 		b.revokeTicket(t, ReasonDisconnected)
 		return
 	}

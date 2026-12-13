@@ -7,10 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path"
-	"regexp"
 	"runtime"
-	"strings"
 
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
@@ -24,50 +21,27 @@ const errStreamUnsupported = "unsupported_operation"
 //go:embed collect.sh
 var collectScript string
 
-var (
-	streamIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	journalUnit     = regexp.MustCompile(`^[A-Za-z0-9_.@:\\-]+$`)
-	containerName   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
-)
-
 func streamInvocation(params proto.PanelStreamParams) ([]string, error) {
-	if !streamIDPattern.MatchString(params.StreamID) || len(params.Target) > 4096 ||
-		strings.ContainsAny(params.Target, "\x00\r\n") {
+	if !proto.ValidPanelStreamID(params.StreamID) {
 		return nil, refusal(proto.ErrCodeBadParams)
 	}
-	switch params.Kind {
-	case "monitor.sample":
-		if params.Source != "" || params.Target != "" {
+	if params.Kind == "monitor.sample" {
+		if params.Source != "" || params.Target != "" || params.Sudo != nil {
 			return nil, refusal(proto.ErrCodeBadParams)
 		}
 		if runtime.GOOS != "linux" {
 			return nil, refusal(errStreamUnsupported)
 		}
 		return []string{"/bin/sh", "-c", collectScript}, nil
-	case "logs.follow":
-		switch params.Source {
-		case "journal":
-			args := []string{"journalctl", "-f", "-n", "200", "-o", "short-iso", "--no-pager"}
-			if params.Target == "" {
-				return args, nil
-			}
-			if journalUnit.MatchString(params.Target) {
-				return append(args, "--unit="+params.Target), nil
-			}
-		case "file":
-			if path.IsAbs(params.Target) && path.Clean(params.Target) == params.Target {
-				return []string{"tail", "-F", "-n", "200", "--", params.Target}, nil
-			}
-		case "docker":
-			if containerName.MatchString(params.Target) {
-				return []string{"docker", "logs", "-f", "--tail", "200", params.Target}, nil
-			}
-		}
 	}
-	return nil, refusal(proto.ErrCodeBadParams)
+	argv := proto.PanelLogsArgv(params)
+	if argv == nil {
+		return nil, refusal(proto.ErrCodeBadParams)
+	}
+	return argv, nil
 }
 
-func runStream(ctx context.Context, params proto.PanelStreamParams) (proto.PanelStreamEnd, error) {
+func (s Service) runStream(ctx context.Context, params proto.PanelStreamParams) (proto.PanelStreamEnd, error) {
 	argv, err := streamInvocation(params)
 	if err != nil {
 		return proto.PanelStreamEnd{}, err
@@ -80,7 +54,18 @@ func runStream(ctx context.Context, params proto.PanelStreamParams) (proto.Panel
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := command(ctx, argv)
+	var cmd *exec.Cmd
+	var sudo *sudoStream
+	if params.Sudo != nil {
+		sudo, err = s.prepareSudoStream(ctx, params, argv)
+		if err != nil {
+			return proto.PanelStreamEnd{}, err
+		}
+		cmd = sudo.cmd
+		defer sudo.close()
+	} else {
+		cmd = command(ctx, argv)
+	}
 	w := &streamWriter{ctx: ctx, peer: peer, id: params.StreamID, cancel: cancel}
 	cmd.Stdout = w
 	cmd.Stderr = io.Discard
@@ -88,7 +73,11 @@ func runStream(ctx context.Context, params proto.PanelStreamParams) (proto.Panel
 		// Docker keeps the container's stderr separate on its own output.
 		cmd.Stderr = w
 	}
-	err = cmd.Run()
+	if sudo == nil {
+		err = cmd.Run()
+	} else {
+		err = sudo.run()
+	}
 	end := proto.PanelStreamEnd{StreamID: params.StreamID}
 	switch {
 	case ctx.Err() != nil:

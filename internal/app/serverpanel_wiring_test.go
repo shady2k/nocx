@@ -34,6 +34,7 @@ import (
 	"github.com/shady2k/nocx/internal/filesystem/local"
 	"github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/host"
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/serverpanel"
 	"github.com/shady2k/nocx/internal/storage/storagetest"
@@ -366,6 +367,12 @@ func (testPanelEffects) Exec(_ context.Context, target serverpanel.Request, peer
 	}
 	helper.calls++
 	return serverpanel.BridgeAnswer{Stdout: []byte(helper.name)}
+}
+
+func (testPanelEffects) rootStream(context.Context, panelHelperClient, serverpanel.StreamRequest,
+	func(context.Context, proto.PanelStreamParams) serverpanel.Failure,
+) serverpanel.Failure {
+	return serverpanel.FailureDenied
 }
 
 func (testPanelEffects) MutateFile(context.Context, uint32, string, any, func(context.Context) error) error {

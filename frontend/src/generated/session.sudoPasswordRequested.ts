@@ -11,6 +11,9 @@
 
 export interface SessionSudoPasswordRequested {
   requestId: string
+  /**
+   * Terminal attempt IDs identify a running block. A server-issued panel- prefix routes the same password card to the window prompt.
+   */
   attemptId: string
   host: string
   account?: string

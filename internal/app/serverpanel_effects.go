@@ -29,12 +29,14 @@ func (p panelApproval) ApproveEffect(ctx context.Context, q assistant.EffectQues
 }
 
 type panelEffects struct {
-	runExec  func(context.Context, panelHelperClient, serverpanel.ExecRequest) serverpanel.BridgeAnswer
-	executor *assistant.EffectExecutor
-	policy   func() content.EffectPolicy
-	toast    func(context.Context, uint64, notify.Event) error
-	binding  assistant.EffectBinding
-	frame    string
+	runExec    func(context.Context, panelHelperClient, serverpanel.ExecRequest) serverpanel.BridgeAnswer
+	executor   *assistant.EffectExecutor
+	policy     func() content.EffectPolicy
+	toast      func(context.Context, uint64, notify.Event) error
+	binding    assistant.EffectBinding
+	frame      string
+	sudoIssuer panelSudoIssuer
+	sudoRelay  *remoteSudoRelay
 }
 
 func newPanelEffects(ledger assistant.AttemptLedger, port assistant.ApprovalPort, tools agenttools.Registry, policy func() content.EffectPolicy, target serverpanel.Request) panelEffects {
@@ -52,16 +54,7 @@ func (p panelEffects) Exec(ctx context.Context, target serverpanel.Request, peer
 	if p.runExec == nil {
 		return p.deniedExec(ctx, request.RequestID, assistant.ErrEffectDenied)
 	}
-	command := request.Line
-	if len(request.Argv) != 0 {
-		command = shellintegration.QuoteAgentArgv(request.Argv)
-	}
-	stdin := sha256.Sum256(request.Stdin)
-	args, err := json.Marshal(struct {
-		Command     string   `json:"command"`
-		StdinSHA256 string   `json:"stdinSha256"`
-		Argv        []string `json:"argv,omitempty"`
-	}{command, hex.EncodeToString(stdin[:]), request.Argv})
+	args, err := panelCommandArguments(request.Line, request.Argv, request.Stdin)
 	if err != nil {
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureFailed}
 	}
@@ -97,6 +90,19 @@ func (p panelEffects) Exec(ctx context.Context, target serverpanel.Request, peer
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureFailed}
 	}
 	return answer
+}
+
+func panelCommandArguments(line string, argv []string, input []byte) (json.RawMessage, error) {
+	command := line
+	if len(argv) != 0 {
+		command = shellintegration.QuoteAgentArgv(argv)
+	}
+	stdin := sha256.Sum256(input)
+	return json.Marshal(struct {
+		Command     string   `json:"command"`
+		StdinSHA256 string   `json:"stdinSha256"`
+		Argv        []string `json:"argv,omitempty"`
+	}{command, hex.EncodeToString(stdin[:]), argv})
 }
 
 func (p panelEffects) deniedExec(ctx context.Context, id uint32, err error) serverpanel.BridgeAnswer {

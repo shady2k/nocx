@@ -827,6 +827,10 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connection.reconnectTitle': 'Переподключить это соединение',
   'connection.reconnectEnds': 'Переподключение завершит оболочек: {n}',
   'connection.reconnectConfirm': 'Переподключить и завершить оболочек: {n}?',
+  'connection.confirmationChanged':
+    'Соединение изменилось во время подтверждения. Проверьте действие и попробуйте снова.',
+  'connection.confirmationFailed':
+    'Не удалось подтвердить действие с соединением. Проверьте состояние панели перед повторной попыткой.',
   'connection.blocksReady': 'Блоки готовы',
   'connection.blocksUnavailable': 'Блоки недоступны',
   'connection.switchToBlocks': 'Перейти к блокам',

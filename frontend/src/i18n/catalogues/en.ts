@@ -565,6 +565,10 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connection.reconnectTitle': 'Reconnect this connection',
   'connection.reconnectEnds': 'Reconnect ends {n} shell(s) on this connection',
   'connection.reconnectConfirm': 'Reconnect and end {n} shell(s) on this connection?',
+  'connection.confirmationChanged':
+    'The connection changed while you were confirming. Review the action and try again.',
+  'connection.confirmationFailed':
+    'The connection action could not be confirmed. Check the pane before trying again.',
   'connection.blocksReady': 'Blocks are ready',
   'connection.blocksUnavailable': 'Blocks unavailable',
   'connection.switchToBlocks': 'Switch to blocks',

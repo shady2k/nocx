@@ -18186,7 +18186,7 @@ describe('a Reconnect press that ends plain shells', () => {
     }
   })
 
-  it('does not press for a count the person never agreed to', async () => {
+  it('explains when the confirmed switch would end a different number of shells', async () => {
     const client = makeClient()
     const { content, tab, teardown } = await mountTerminal(
       makeClipboard(),
@@ -18204,16 +18204,23 @@ describe('a Reconnect press that ends plain shells', () => {
       // The connection moved on while the dialog was open: pressing now would
       // end three shells, and nobody agreed to three.
       publishUncounted(client, content, 3)
+      vi.mocked(showToast).mockClear()
       answer('Switch to blocks')
-      await vi.waitFor(() => expect(dialog()).toBeNull())
-      await Promise.resolve()
+      await vi.waitFor(() =>
+        expect(showToast).toHaveBeenCalledWith({
+          level: 'warning',
+          message:
+            'The connection changed while you were confirming. Review the action and try again.',
+        }),
+      )
       expect(presses()).toHaveLength(0)
+      expect(headButton(tab).disabled).toBe(false)
     } finally {
       teardown()
     }
   })
 
-  it('does not send a stale connectionEpoch when only the epoch advances while the dialog is open', async () => {
+  it('switches on the first confirmation when the same offer has a newer epoch', async () => {
     const client = makeClient()
     const { content, tab, teardown } = await mountTerminal(
       makeClipboard(),
@@ -18236,17 +18243,37 @@ describe('a Reconnect press that ends plain shells', () => {
       expect(secondEpoch).not.toBe(firstEpoch)
 
       answer('Switch to blocks')
-      await vi.waitFor(() => expect(dialog()).toBeNull())
-      await Promise.resolve()
-      expect(presses()).toHaveLength(0)
-      expect(headButton(tab).disabled).toBe(false)
-
-      // Pressing again confirms the newer offer and sends its fresh epoch.
-      headButton(tab).click()
-      await vi.waitFor(() => expect(dialog()).not.toBeNull())
-      answer('Switch to blocks')
       await vi.waitFor(() => expect(presses()).toHaveLength(1))
       expect(presses()[0]?.[1]).toEqual({ paneId: paneIdOf(content), connectionEpoch: secondEpoch })
+    } finally {
+      teardown()
+    }
+  })
+
+  it('explains a refusal after confirmation and re-enables the button', async () => {
+    const client = makeClient()
+    client._reconnectPane.mockRejectedValueOnce(new Error('Invalid params: stale connectionEpoch'))
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 1)
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+
+      vi.mocked(showToast).mockClear()
+      answer('Switch to blocks')
+      await vi.waitFor(() =>
+        expect(showToast).toHaveBeenCalledWith({
+          level: 'warning',
+          message:
+            'The connection action could not be confirmed. Check the pane before trying again.',
+        }),
+      )
+      expect(headButton(tab).disabled).toBe(false)
     } finally {
       teardown()
     }

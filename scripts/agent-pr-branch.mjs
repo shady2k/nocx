@@ -31,6 +31,14 @@
 //   * Only the platform baseline is dropped: leading commits, each matching the
 //     subject AND carrying an empty tree (scripts/agent-baseline.mjs). A commit
 //     that changes something is never dropped, whatever its subject.
+//   * A baseline that is NOT empty is refused, and the paths it carries are
+//     printed. The platform writes that commit over whatever the checkout had
+//     uncommitted, so a run started from a dirty directory begins with a commit
+//     nobody wrote — measured 2026-12-13 (ALX-3920): 161 files behind one
+//     commit of real work, and the branch was reported ready for a pull request
+//     that must never be opened (nocx-84p7u). Dropping it would drop that work
+//     into nothing; publishing it publishes what nobody decided to change. So
+//     the publisher neither drops nor publishes it: it names it and stops.
 //   * A merge in the work is refused rather than flattened: the replay writes
 //     one commit per commit, and a merge would come out as a different history
 //     with the same tree — someone who merged main into the run must decide.
@@ -57,7 +65,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { isPlatformBaseline } from './agent-baseline.mjs'
+import { isPlatformBaseline, BASELINE_SUBJECT } from './agent-baseline.mjs'
 
 const USAGE =
   'usage: node scripts/agent-pr-branch.mjs <branch> [--base origin/main] [--remote origin] [--dry-run]'
@@ -119,6 +127,15 @@ const subjectOf = (sha) => git(['log', '-1', '--format=%s', sha])
 const shortSubject = (sha) => `${sha.slice(0, 10)} ${subjectOf(sha)}`
 const said = (result) => `${result.stdout || ''}${result.stderr || ''}`.trim()
 
+/** The paths a commit changes against its parent, deletions included. */
+const changedPaths = (from, to) =>
+  git(['diff', '--name-only', '--no-renames', '-z', from, to]).split('\0').filter(Boolean)
+
+// How many carried paths a refusal prints before it says how many are left. A
+// baseline swept up 161 files once (ALX-3920); a wall of them pushes the reason
+// off the screen, and the reason is what the reader has to act on.
+const PATHS_SHOWN = 25
+
 /** Everything the group of commits below `start` looks like, for one publish. */
 function main() {
   const { branch, flags } = parse(process.argv.slice(2))
@@ -150,6 +167,36 @@ function main() {
   }
   let dropped = 0
   while (dropped < commits.length && baselineOf(commits[dropped])) dropped++
+
+  // A leading commit with the baseline's subject that is NOT empty: the platform
+  // wrote its baseline over a checkout that was not clean, so the commit carries
+  // files nothing in this run committed. Refused here, before anything is cut or
+  // pushed, and by path — the failure this replaces was a branch that differed
+  // from main by 161 files behind one commit of work (ALX-3920, nocx-84p7u).
+  if (dropped < commits.length && BASELINE_SUBJECT.test(subjectOf(commits[dropped]))) {
+    const baseline = commits[dropped]
+    const parent = parentsOf(baseline)[0]
+    const carried = parent ? changedPaths(parent, baseline) : []
+    if (carried.length) {
+      const more = carried.length - PATHS_SHOWN
+      die(
+        1,
+        `the baseline commit ${shortSubject(baseline)} carries ${carried.length} change(s) that ` +
+          'no commit of this run made. The platform writes that commit over whatever the ' +
+          'checkout had uncommitted, so publishing it would hand the pull request files nobody ' +
+          'decided to change. Nothing was pushed.\n' +
+          `${carried
+            .slice(0, PATHS_SHOWN)
+            .map((path) => `  ${path}`)
+            .join('\n')}\n` +
+          (more > 0 ? `  … and ${more} more (git diff --name-only ${parent} ${baseline})\n` : '') +
+          `A run cannot be published from a base like this: start it from a clean checkout of ` +
+          `${baseRev} (nocx-gb4ie owns the stale-base half), or, when the paths above are the ` +
+          "run's own work, put them in a commit on a branch cut from " +
+          `${baseRev} and publish that one.`,
+      )
+    }
+  }
 
   // A baseline further down means the range begins with a base that main does
   // not hold: the run did not start from main. Re-basing somebody else's branch

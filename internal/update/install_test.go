@@ -135,6 +135,51 @@ func TestInstallAcceptsAComponentSignedWithThePinnedMLDSA65Key(t *testing.T) {
 	}
 }
 
+func TestInstallRecoversAnExistingVerifiedVersion(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	c, pub := newChannel(t, []byte("panel binary bytes"))
+	in := c.installer(t, pub)
+	if _, err := in.Install(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Cache.writeCurrent("1.2.2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(in.Cache.Dir, "1.2.2"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Install(ctx, nil); err != nil {
+		t.Fatalf("recover interrupted activation: %v", err)
+	}
+	if version, err := in.Cache.Current(); err != nil || version != "1.2.3" {
+		t.Fatalf("current = %q, %v; want 1.2.3", version, err)
+	}
+	if _, err := in.Cache.ResolveCurrent(); err != nil {
+		t.Fatalf("resolve recovered component: %v", err)
+	}
+}
+
+func TestInstallDoesNotRecoverATamperedExistingVersion(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	c, pub := newChannel(t, []byte("panel binary bytes"))
+	in := c.installer(t, pub)
+	if _, err := in.Install(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Cache.writeCurrent("1.2.2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(in.Cache.Dir, "1.2.3", ComponentBinary), []byte("tampered"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Install(ctx, nil); err == nil || !strings.Contains(err.Error(), "sha256") {
+		t.Fatalf("install should report the existing binary's sha256 failure: %v", err)
+	}
+	if version, err := in.Cache.Current(); err != nil || version != "1.2.2" {
+		t.Fatalf("current = %q, %v; want unchanged 1.2.2", version, err)
+	}
+}
+
 func TestInstallActivatesTheSignedComponent(t *testing.T) {
 	ctx, _ := logtest.New(t)
 	data := []byte("panel binary bytes")

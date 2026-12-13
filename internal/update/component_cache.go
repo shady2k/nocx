@@ -1,6 +1,7 @@
 package update
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -109,13 +110,37 @@ func (c ComponentCache) Activate(staging, version string) error {
 	}
 	defer unlock()
 	target := filepath.Join(c.Dir, version)
-	if _, err := os.Lstat(target); err == nil {
-		// An activated version is immutable. A second install of the same
-		// version is the caller's stale plan, not a reason to replace bytes a
-		// running panel may already have been started from.
-		return fmt.Errorf("component version %s is already installed", version)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+	if _, statErr := os.Lstat(target); statErr == nil {
+		current, err := c.Current()
+		if err != nil {
+			return fmt.Errorf("read current component version: %w", err)
+		}
+		if current == version {
+			return fmt.Errorf("component version %s is already installed", version)
+		}
+		// A crash can leave the verified version in place before current was
+		// updated. Reuse it only if its signed manifest is exactly the one just
+		// downloaded and its own signature and binary still verify.
+		if verifyErr := c.verifyDir(target); verifyErr != nil {
+			return fmt.Errorf("existing component version %s failed verification: %w", version, verifyErr)
+		}
+		existing, err := readRegularFile(filepath.Join(target, ComponentManifest))
+		if err != nil {
+			return fmt.Errorf("read existing component manifest: %w", err)
+		}
+		staged, err := readRegularFile(filepath.Join(staging, ComponentManifest))
+		if err != nil {
+			return fmt.Errorf("read downloaded component manifest: %w", err)
+		}
+		if !bytes.Equal(existing, staged) {
+			return fmt.Errorf("component version %s already exists with a different manifest", version)
+		}
+		if err := c.DiscardStage(staging); err != nil {
+			return fmt.Errorf("discard duplicate component staging: %w", err)
+		}
+		return c.writeCurrent(version)
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
 	}
 	if err := os.Rename(staging, target); err != nil {
 		return err

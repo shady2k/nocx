@@ -35,6 +35,8 @@ package transport
 
 import (
 	"errors"
+
+	"github.com/shady2k/nocx/internal/diagnostics"
 )
 
 // ErrHelperConsentNeeded is the open path's own signal that a person must
@@ -73,6 +75,10 @@ func (e *ErrHelperConsentNeeded) Error() string {
 }
 
 func (e *ErrHelperConsentNeeded) Unwrap() error { return e.Cause }
+
+func (e *ErrHelperConsentNeeded) Is(target error) bool {
+	return target == diagnostics.ErrHelperConsentRequired
+}
 
 // NewHelperConsentNeeded builds the signal for the connect-time ask.
 // internal/app constructs it directly — every field is exported and the

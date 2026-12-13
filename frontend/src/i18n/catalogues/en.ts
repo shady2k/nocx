@@ -776,10 +776,16 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connections.delete.deleting': 'Deleting…',
   'connections.delete.cannotDelete': 'Cannot Delete',
   'connections.delete.deleteGroupButton': 'Delete Group',
-  'connections.delete.cannotDeleteHere': 'This group cannot be deleted through this dialog.',
+  'connections.delete.refused': 'Could not delete this group. Refresh the list and try again.',
   'connections.delete.promoteHead': 'Delete the group',
   'connections.delete.promoteTail':
-    '? Its connections and subgroups move to the top level; nothing is deleted with it.',
+    'Its connections and subgroups move to the top level; nothing is deleted with it.',
+  'connections.delete.impactNone': 'No subgroup moves, and no connection\u2019s settings change.',
+  'connections.delete.noSubgroups': 'This group has no subgroups.',
+  'connections.delete.subgroupsPromoted': {
+    one: '{count} subgroup moves to the top level.',
+    other: '{count} subgroups move to the top level.',
+  },
   'connections.impact.computing': 'Computing impact…',
   'connections.impact.affectedTitle': 'Affected Connections',
   'connections.impact.none': 'No connections affected',
@@ -1290,6 +1296,35 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'settings.section.updates': 'Updates',
   'settings.section.worktrees': 'Worktrees',
   'settings.section.notifications': 'Notifications',
+  // The units a declaration names (`Declaration.unit`) and the two refusal
+  // sentences built around a bound. The backend declares the unit as typed
+  // data — "days", "minutes", "characters" — and the words are the
+  // catalogue's, so a Settings page does not end its ranges in the wrong
+  // language (ALX-3739). A unit that DECLINES is a plural object, because the
+  // number beside it decides the form: `1 minute`, not `1 minutes` (review of
+  // ALX-3756 §3). An unknown unit renders as declared.
+  'settings.unit.days': {
+    one: 'day',
+    other: 'days',
+  },
+  'settings.unit.minutes': {
+    one: 'minute',
+    other: 'minutes',
+  },
+  'settings.unit.characters': {
+    one: 'character',
+    other: 'characters',
+  },
+  'settings.unit.lines': {
+    one: 'line',
+    other: 'lines',
+  },
+  'settings.unit.px': 'px',
+  'settings.unit.MiB': 'MiB',
+  'settings.unit.MB': 'MB',
+  'settings.unit.KB': 'KB',
+  'settings.range.atLeast': 'Must be at least {value}',
+  'settings.range.atMost': 'Must be at most {value}',
   'settings.history.retentionDays.zeroLabel': 'Never switched off automatically',
   'settings.worktrees.idleDays.zeroLabel': 'Never removed automatically',
   'settings.sessions.idleDays.zeroLabel': 'Never end unattended sessions',
@@ -1739,6 +1774,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'agents.installed.notInstalled': 'Not installed',
   'agents.installed.installed': 'Installed',
   'agents.installed.notConfigured': 'Not configured',
+  'agents.installed.hint.notInstalled': 'Install pi to use this agent.',
   'agents.installed.models': 'Models available to this agent:',
   'agents.installed.modelsAvailable': {
     one: '{count} model available',
@@ -2004,6 +2040,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'backup.plaintextWarning': 'The backup file is plaintext',
   'backup.restore.title': 'Restore backup',
   'backup.restore.desc': 'Select a nocx-backup JSON file to preview and restore.',
+  'backup.restore.maxSize': 'Maximum file size: {size} MiB.',
+  'backup.choose.empty': 'No file selected',
   'backup.strategy': 'Restore strategy',
   'backup.strategy.merge': 'Merge — apply backup on top of current configuration (default)',
   'backup.strategy.replace':
@@ -2599,11 +2637,14 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'update.failure.download':
     'The update could not be downloaded. Check your connection and try again.',
   'update.failure.verify':
-    'The update could not be verified. Check for updates and download it again.',
+    'The update could not be verified, so it was not installed. Try the download again, and if it fails the same way, install the latest release from the releases page.',
   'update.failure.offerChanged':
     'The update you were offered is no longer available. Check for updates again to get the current one.',
   'update.checkAgain': 'Check again',
-  'update.failure.unpack': 'The update could not be unpacked. Check free space and try again.',
+  'update.failure.unpack':
+    'The update could not be unpacked, so it was not installed. Check that there is free space on the disk and try again, or install the latest release from the releases page.',
+  'update.failure.xcodeLicense':
+    'macOS would not run the Xcode tool that checks the downloaded app, because its licence has not been accepted. Run `sudo xcodebuild -license accept` in Terminal, then check for updates again.',
   'update.failure.replace':
     'The update could not replace the app. Allow writes to the app’s folder and try again.',
   'update.failure.notInstalled':
@@ -2785,6 +2826,21 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'banner.clipboard.suppress': "Don't show again",
   'banner.clipboard.dismiss': 'Dismiss',
   'approval.allowOnce': 'Allow once',
+  'approval.verb.allow': 'Allow',
+  'approval.verb.deny': 'Deny',
+  'approval.answer.expand': '{verb} and widen to {resource}',
+  'approval.coverage.once': 'this proposal only',
+  'approval.coverage.session': '{covered} — until this terminal session ends',
+  'approval.coverage.always': '{covered} — in every session, from now on',
+  'approval.coverage.expand': '{effect} may then reach it, in every session, from now on',
+  'approval.fact.machine': 'Host',
+  'approval.fact.tab': 'Source',
+  'approval.fact.cwd': 'Directory',
+  'approval.fact.effect': 'Effect',
+  'approval.covers.serverPanel':
+    'Approving covers this one operation of Server Panel: it has not run yet, and nothing that follows in this tab is covered by it.',
+  'approval.isolation.serverPanel':
+    'Rules saved here never give the assistant (pi) anything, and the assistant’s own rules never authorise Server Panel.',
   'approval.denyOnce': 'Deny once',
   'approval.askingTool.withArgs': 'The assistant is asking to call',
   'approval.askingTool.argsTail': 'with these arguments:',
@@ -2871,6 +2927,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'hostKey.agent.denyBody':
     "If you deny, the agent still runs — without nocx's tools, and its pane says so. The answer is remembered for this agent alone.",
   'hostKey.agent.deny': 'Deny',
+  'hostKey.agent.allow': 'Allow',
+  'hostKey.agent.saving': 'Saving…',
   'integration.copy.copied': 'Copied',
   'integration.copy.failed': 'Could not copy to the clipboard',
   'integration.notice.dontShowShell': "Don't show again for this shell",

@@ -47,7 +47,7 @@ import (
 )
 
 // ComponentProtocol is the bridge identity this build serves — the same one in
-// bridge.go, `davish-panel-v4` (ADR-95c7kv0s): the shared host transport
+// bridge.go, `davish-panel-v5` (ADR-dtdpvvyb): the shared host transport
 // which the bridge authenticates its child with on
 // `hello`. A downloaded component declares the protocol it speaks in its signed
 // manifest, and a mismatch is refused before a child starts rather than
@@ -100,7 +100,7 @@ type ComponentSource interface {
 // owes when it raises it.
 //
 // RAISED FOR THE V4 PAIR: `1.16.0-panel.2` speaks `davish-panel-v3` over the one
-// operation it knew, and this build's bridge speaks `davish-panel-v4` with the
+// operation it knew, and this build's bridge speaks `davish-panel-v5` with the
 // shared transport. Leaving the floor at the v3 copy would let a cache keep
 // launching it and refuse it at the handshake instead of replacing it, so the
 // pair moves together (ADR-95c7kv0s, ALX-3502).
@@ -110,7 +110,15 @@ type ComponentSource interface {
 // a sentence (ALX-3507). The wire did not change, so the protocol cannot carry
 // this, and a floor left at panel.2 keeps launching the copy those findings are
 // about. `1.16.1-panel.3` is the release that replaces it.
-const MinimumComponent = "1.16.1-panel.3"
+//
+// RAISED ONCE MORE FOR THE HEADLESS BUILD: `1.16.1-panel.3`'s macOS artifact was
+// the desktop application, not the panel (`make panel-macos` with `-tags panel`
+// is what produces the component). `1.16.1-panel.5` is the panel build on both
+// platforms — no desktop frontend in the frame, and a static Linux executable
+// that starts without system WebKitGTK. Nothing on the wire changed, so the
+// protocol cannot say this either; the floor is what makes an installed panel.3
+// be replaced rather than kept (`nocx-e6kmg.5`).
+const MinimumComponent = "1.16.1-panel.5"
 
 // Locator is the production resolver. Its zero value is not usable: LookPath
 // and Cache may be nil, but Env "" with both nil answers "not installed".

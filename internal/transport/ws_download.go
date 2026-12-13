@@ -330,7 +330,9 @@ func (s *WSServer) startDownload(rt *runningTransfer, source transfer.Source) er
 	if err := s.registerAndMint(rt, true); err != nil {
 		return err
 	}
-	go s.emitTransferProgress(rt)
+	if !rt.panelDownload {
+		go s.emitTransferProgress(rt)
+	}
 	go s.runDownload(rt, source)
 	return nil
 }
@@ -345,6 +347,7 @@ func (s *WSServer) startDownload(rt *runningTransfer, source transfer.Source) er
 // both let go when files.download answered (D8).
 func (s *WSServer) runDownload(rt *runningTransfer, source transfer.Source) {
 	defer close(rt.done)
+	defer rt.cancel()
 	// The pinned handle is closed on EVERY path out of this goroutine,
 	// including the one where nobody ever fetched. It is the closing end
 	// of the interval that opened when files.download called Open: from
@@ -366,9 +369,18 @@ func (s *WSServer) runDownload(rt *runningTransfer, source transfer.Source) {
 
 	// The transfer itself is the operation; waiting for its destination above
 	// is the owner's wait and is not timed by the declaration.
+	stopWriter := func() bool { return false }
+	if rt.panelDownload {
+		stopWriter = context.AfterFunc(rt.ctx, func() {
+			if closer, ok := dst.(io.Closer); ok {
+				_ = closer.Close()
+			}
+		})
+	}
 	opScope := s.beginInternal(rt.ctx, catalog.OpInternalFilesDownload)
 	sent, err := source.Get(rt.ctx, rt.download, dst, rt.progress)
 	opScope.Complete()
+	stopWriter()
 	rt.finish(downloadStateOf(err, rt.ctx.Err()), transfer.Outcome{}, err, s.transfers.clock())
 	s.transfers.retireTicket(rt.ticket)
 	// Before the deferred close(rt.done), on every path: anything that
@@ -405,6 +417,9 @@ func downloadStateOf(err, ctxErr error) string {
 // a download changes nothing on the host, so no directory becomes stale
 // and nothing needs re-listing.
 func (s *WSServer) settleDownload(rt *runningTransfer) {
+	if rt.panelDownload {
+		return
+	}
 	state, _, sent, err := rt.snapshot()
 	p := filesDownloadDoneParams{
 		TransferID: rt.id,

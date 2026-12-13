@@ -441,6 +441,34 @@ describe('connector catalogue in Settings', () => {
     },
   )
 
+  /**
+   * `not_installed` is a typed state, and the row words it itself: the
+   * backend's one fixed sentence for it rendered raw beside a Russian status
+   * dot (ALX-3739). A `not_configured` message is a diagnosis and stays the
+   * backend's — that is the case just above, asserted in both locales.
+   */
+  it.each([
+    ['en', 'Install pi to use this agent.'],
+    ['ru', 'Установите pi, чтобы использовать этого агента.'],
+  ] as const)('words the not-installed connector in %s', async (locale, sentence) => {
+    setActiveLocale(locale)
+    const { api, catalogue } = client()
+    catalogue.mockResolvedValue({
+      agents: [
+        {
+          id: 'pi',
+          readiness: { state: 'not_installed', message: 'Install pi to use this agent.' },
+          models: [],
+        },
+      ],
+    })
+    const view = render(() => <AgentInstalledSection client={api} />)
+    await waitFor(() => expect(row(view.container, 'pi').textContent).toContain(sentence))
+    if (locale === 'ru') {
+      expect(row(view.container, 'pi').textContent).not.toContain('Install pi to use this agent.')
+    }
+  })
+
   it('reports a catalogue failure and retains the previous connector facts', async () => {
     const { api, catalogue } = client()
     catalogue

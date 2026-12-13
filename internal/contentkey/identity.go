@@ -59,137 +59,49 @@ func MachineIDOrMinted(dir string) (string, error) {
 	if !errors.Is(err, errNoMachineID) {
 		return "", err
 	}
-	return loadOrMintMachineID(filepath.Join(dir, "machine.id"))
+	return loadOrMintMachineID(filepath.Join(dir, "machine.id"), readMintedID)
 }
 
-// loadOrMintMachineID reads the id we minted on a previous start, or mints
-// one. Same discipline as the salt: 0600 inside a 0700 directory, and a
-// minted id that is published ONCE — an id that changed between starts would
-// strand the database exactly as a lost salt does.
-//
-// THE FILE APPEARS IN ONE STEP OR NOT AT ALL. An earlier version created it
-// with O_EXCL and then wrote into it, so between those two calls the file
-// existed with zero length and a racing start read nothing there: the second
-// reader went on to create, was refused with EEXIST, re-read the same empty
-// file, and either failed outright or took a different id than the winner.
-// Two starts that disagree about this name are two locks and two derived keys
-// (nocx-8y0f5 review), so the id is written to a temporary in the same
-// directory and installed with fsatomic.RenameNoReplace: the check and the
-// install are one system call, and a reader sees the absence or the whole id.
-//
-// A zero-length file is not an identity either. Only the O_EXCL version could
-// leave one (a start killed between create and write), it carries nothing to
-// preserve, and refusing it would be the same refusal to serve this bead is
-// about — so it is retired and the publication is tried again. Under the
-// publication rule above a zero-length file can never be a live winner, but
-// RETIRING IS NOT THE SAME AS REPLACING: the entry is removed only while it is
-// still the one that was read (openDamagedMachineID and removeUnchanged), so a
-// second start that repaired first can never have its published id deleted by
-// the one that lost (nocx-8y0f5 review).
-func loadOrMintMachineID(path string) (string, error) {
-	switch id, err := readMintedID(path); {
-	case err == nil:
-		return id, nil
-	case errors.Is(err, errMachineIDDamaged), errors.Is(err, fs.ErrNotExist):
-		// Nothing usable is published: mint below.
-	default:
-		// "I could not read it" is not "it is not there", and minting a
-		// second name over an unreadable one is how two locks appear.
-		return "", fmt.Errorf("read machine-id: %w", err)
-	}
+// loadOrMintMachineID serializes fallback reads, repairs and publications across
+// processes. The lock stays on disk so a waiter and a new caller always lock
+// the same inode. Holding it from before the read through publication prevents
+// one repair from unlinking the identity another just installed.
+func loadOrMintMachineID(path string, readID func(string) (string, error)) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", fmt.Errorf("create machine-id dir: %w", err)
 	}
+	lock, err := fsatomic.LockExclusive(path + ".lock")
+	if err != nil {
+		return "", fmt.Errorf("lock machine-id: %w", err)
+	}
+	defer func() { _ = lock.Close() }()
+
+	switch id, readErr := readID(path); {
+	case readErr == nil:
+		return id, nil
+	case errors.Is(readErr, errMachineIDDamaged):
+		// Only the old create-before-write path could leave an empty file.
+		info, statErr := os.Lstat(path)
+		if statErr != nil {
+			return "", fmt.Errorf("stat empty machine-id: %w", statErr)
+		}
+		if !info.Mode().IsRegular() || info.Size() != 0 {
+			return "", fmt.Errorf("machine-id is not an empty regular file: %w", readErr)
+		}
+		if removeErr := os.Remove(path); removeErr != nil {
+			return "", fmt.Errorf("remove empty machine-id: %w", removeErr)
+		}
+	case errors.Is(readErr, fs.ErrNotExist):
+		// No identity has been published.
+	default:
+		return "", fmt.Errorf("read machine-id: %w", readErr)
+	}
+
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", fmt.Errorf("generate machine-id: %w", err)
 	}
-	id := hex.EncodeToString(raw[:])
-	for attempt := 0; attempt < machineIDAttempts; attempt++ {
-		published, err := publishMachineID(path, id)
-		if err == nil {
-			return published, nil
-		}
-		if !errors.Is(err, errMachineIDDamaged) {
-			// A read that failed for any reason but emptiness is the answer:
-			// repairing it would be guessing that the entry holds nothing.
-			return "", err
-		}
-		removed, err := removeDamagedMachineID(path)
-		if err != nil {
-			return "", err
-		}
-		if removed {
-			continue
-		}
-		// The entry changed under us, so it is somebody else's now — theirs is
-		// the answer, and it is read rather than guessed.
-		if repaired, readErr := readMintedID(path); readErr == nil {
-			return repaired, nil
-		}
-	}
-	return "", fmt.Errorf("machine-id: %d attempts, and every publication was refused", machineIDAttempts)
-}
-
-// machineIDAttempts bounds the repair loop. Each pass removes at most one
-// empty entry this call read and then publishes; a second pass is for a
-// repair that lost the race to another start, and a third would mean the name
-// is being rewritten under us faster than it can be read.
-const machineIDAttempts = 3
-
-// removeDamagedMachineID retires a zero-length machine.id, and only while the
-// name still refers to the file this call opened. It answers whether it
-// removed anything: false means the entry changed under it — somebody else's
-// publication is there now — and the caller goes back to reading rather than
-// deleting what it did not read.
-func removeDamagedMachineID(path string) (bool, error) {
-	held, err := os.OpenFile(path, os.O_RDONLY, 0) //nolint:gosec // app-owned config path, never caller input
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
-		}
-		return false, fmt.Errorf("open the damaged machine-id: %w", err)
-	}
-	defer func() { _ = held.Close() }()
-	return removeUnchanged(path, held)
-}
-
-// removeUnchanged removes path only while it still names the open file, is a
-// regular file, and holds nothing. The comparison is the whole point: an
-// unlink is by NAME, so a repair that checked only the name would delete the
-// id another start had just published under it — two names, two locks, and a
-// second derived key (nocx-8y0f5 review). The size is read twice, before and
-// after the name is compared, because the version that could leave an empty
-// file here writes into the inode it created: a writer that got to it between
-// the two reads has made it an identity, and it is no longer ours to retire.
-func removeUnchanged(path string, held *os.File) (bool, error) {
-	info, err := held.Stat()
-	if err != nil {
-		return false, fmt.Errorf("stat the damaged machine-id: %w", err)
-	}
-	if !info.Mode().IsRegular() || info.Size() != 0 {
-		return false, nil
-	}
-	named, err := os.Lstat(path) //nolint:gosec // app-owned config path, never caller input
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
-		}
-		return false, fmt.Errorf("stat the machine-id name: %w", err)
-	}
-	if !os.SameFile(info, named) {
-		return false, nil
-	}
-	if again, err := held.Stat(); err != nil || again.Size() != 0 {
-		return false, nil
-	}
-	if err := os.Remove(path); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
-		}
-		return false, fmt.Errorf("remove the damaged machine-id: %w", err)
-	}
-	return true, nil
+	return publishMachineID(path, hex.EncodeToString(raw[:]))
 }
 
 // errMachineIDDamaged reports a machine.id that was READ and holds nothing.

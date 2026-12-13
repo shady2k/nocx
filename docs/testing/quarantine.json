@@ -30,6 +30,14 @@
       "bead": "nocx-1ebrs.73.7"
     },
     {
+      "test": "e2e:e2e/agent-ask.spec.ts › agent ask about a frozen block (nocx-x8s2.2) › a message typed while the first answer streams steers it, in the same block",
+      "bead": "nocx-djbek"
+    },
+    {
+      "test": "e2e:e2e/nocxify-journey.spec.ts › a hand-typed ssh: frozen local block, remote blocks, integrated second connection, auth failure, rc files intact, one generation",
+      "bead": "nocx-oxa60"
+    },
+    {
       "test": "job:ci-mac#575",
       "bead": "nocx-1ebrs.66.1.29"
     },
@@ -148,6 +156,22 @@
     {
       "test": "e2e:e2e/ssh-foundation.spec.ts › six tabs on one host sign in once, and a tab on another account signs in apart (Q6, C4)",
       "bead": "nocx-2dy8t"
+    },
+    {
+      "test": "e2e:e2e/ssh-zsh-blocks.spec.ts › zsh over SSH: a multiline loop leaves no block claiming to run",
+      "bead": "nocx-6423c"
+    },
+    {
+      "test": "e2e:e2e/ssh-legacy-integration.spec.ts › remote zsh retires an installer-era loader and completes its first command",
+      "bead": "nocx-o7knq"
+    },
+    {
+      "test": "e2e:e2e/tab-open-placement.spec.ts › two tabs created in one turn are seated one after the other",
+      "bead": "nocx-e6kmg.26"
+    },
+    {
+      "test": "e2e:e2e/notes.spec.ts › notes › a note written by the chord survives, and is found by a word from inside it",
+      "bead": "nocx-e6kmg.30"
     }
   ]
 }

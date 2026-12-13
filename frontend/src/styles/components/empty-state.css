@@ -39,6 +39,13 @@
   font-size: var(--font-size-sm);
   color: var(--color-text-dim);
   margin: 0;
+  /* ONE MEASURE, AND IT IS StatusCard's (ALX-3501 round 3). On a wide window
+     the sentence ran the width of the pane — ~1150px — and left a hanging
+     `in nocx.` at the end of a line nobody reads, in the one place a surface
+     explains itself. 60ch is the number `.ui-status-card__desc` already
+     uses; a second threshold here would be the kit disagreeing with itself
+     about what one line of prose is. */
+  max-width: 60ch;
 }
 
 /* Flex rather than the default inline flow: an empty state may offer more than

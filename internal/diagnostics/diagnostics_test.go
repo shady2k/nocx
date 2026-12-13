@@ -10,8 +10,11 @@ import (
 	"testing"
 	"time"
 
+	helperclient "github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/log/logtest"
+	"github.com/shady2k/nocx/internal/ssh"
 )
 
 // testCtx is one logger and one context on the same buffer: the ctx carries
@@ -125,6 +128,116 @@ func TestAClosedLifecycleChannelNamesWhoClosedIt(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("text lacks %q:\n%s", want, text)
 		}
+	}
+}
+
+func TestFailedHelperProbeRecordsTheRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"rejection without text", &ssh.ErrAuthRejected{}, "the SSH server rejected the sign-in"},
+		{"rejection with text", &ssh.ErrAuthRejected{Reason: "the server rejected the key for a private host"}, "the SSH server rejected the sign-in"},
+		{"host key mismatch", &ssh.ErrHostKeyMismatch{Addr: "private host"}, "the SSH host key changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := testCtx(t)
+			rec := NewRecorder()
+			ctx, open := rec.Begin(ctx, OpenInfo{Kind: "ssh", Key: "saved"})
+			Stage(ctx, StageProbe)(tc.err)
+			open.Finish(tc.err)
+
+			if got := rec.Snapshot().Recent[0].Detail; got != tc.want {
+				t.Fatalf("recorded detail = %q, want %q", got, tc.want)
+			}
+			if !logtest.WaitFor(ctx, time.Second, func(r logtest.Record) bool {
+				detail, _ := attrOf(r, "detail")
+				return r.Message == "open failed" && detail == tc.want
+			}) {
+				t.Fatal("the failed open did not log the refusal")
+			}
+		})
+	}
+}
+
+func TestFailedOpenNamesTheFailingStage(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		probeFailed bool
+		dialDone    bool
+		wantStage   string
+	}{
+		{name: "dial fails after a successful probe", dialDone: true, wantStage: StageDial},
+		{name: "the failed probe bubbles up through dial", probeFailed: true, dialDone: true, wantStage: StageProbe},
+		{name: "open fails while dial is still running", wantStage: StageDial},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, sl := testCtx(t)
+			rec := NewRecorder()
+			ctx, open := rec.Begin(ctx, OpenInfo{Kind: "ssh", Key: "saved"})
+			Stage(ctx, StageAuth)(nil)
+			endDial := Stage(ctx, StageDial)
+			endProbe := Stage(ctx, StageProbe)
+			refusal := &ssh.ErrHostKeyMismatch{}
+			if tc.probeFailed {
+				endProbe(refusal)
+			} else {
+				endProbe(nil)
+			}
+			if tc.dialDone {
+				endDial(refusal)
+			}
+			open.Finish(refusal)
+
+			const wantDetail = "the SSH host key changed"
+			for _, entry := range logtest.RecordsSlog(sl) {
+				if entry.Message != "open failed" {
+					continue
+				}
+				stage, _ := attrOf(entry, "last_stage")
+				detail, _ := attrOf(entry, "detail")
+				t.Logf("open failed last_stage=%s detail=%q", stage, detail)
+				if stage != tc.wantStage || detail != wantDetail {
+					t.Errorf("want last_stage=%s detail=%q", tc.wantStage, wantDetail)
+				}
+				stages := rec.Snapshot().Recent[0].Stages
+				if len(stages) != 3 || stages[1].Name != StageDial || !stages[1].Done || !stages[1].Err ||
+					stages[2].Name != StageProbe || !stages[2].Done || stages[2].Err != tc.probeFailed {
+					t.Errorf("unexpected stage outcomes: %+v", stages)
+				}
+				return
+			}
+			t.Fatal("no open failed entry")
+		})
+	}
+}
+
+func TestHelperRefusalDetailUsesOnlyKnownCodes(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		want string
+	}{
+		{string(proto.ProbeUnreachable), "the SSH host could not be reached"},
+		{string(proto.ProbeNeedsInteractive), "the SSH key needs a passphrase"},
+		{proto.ErrCodeNeedsInteractive, "the SSH key needs a passphrase"},
+		{proto.ErrCodeVaultSealed, "the credential vault is locked"},
+		{proto.ErrCodeNoAuthChannel, "no authentication prompt channel was available"},
+		{proto.ErrCodePromptCancelled, "the authentication prompt was cancelled"},
+		{proto.ErrCodeChannelRefused, "the SSH server refused to open a channel"},
+		{proto.ErrCodeDraining, "the helper is shutting down"},
+		{"private.example", "the open failed with an unclassified error"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			err := fmt.Errorf("failed to open: %w", &helperclient.RefusalError{
+				Code:    tc.code,
+				Message: "private.example /home/alice/.ssh/key",
+				Details: json.RawMessage(`{"fingerprint":"SHA256:private"}`),
+			})
+			if got := openFailureDetail(err); got != tc.want {
+				t.Errorf("detail = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

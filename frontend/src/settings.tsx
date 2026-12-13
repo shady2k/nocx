@@ -57,13 +57,15 @@ import {
   fieldSaveError,
   isSettingModified,
   monotonicRevisionPolicy,
-  numberRangeCaptionResolved,
+  numberRangeCaption,
   numberRangeError,
   textLengthCaption,
   textLengthError,
   reconnectRevisionPolicy,
   recordSaveOutcome,
   sectionBlocks,
+  unitLabel,
+  type Copy,
   type Declaration,
   type RevisionPolicy,
   type SettingsMatrix,
@@ -103,7 +105,7 @@ import { ResetIcon } from './ui/icons'
 import { Slider } from './ui/slider'
 import { PetPreview } from './pets/preview'
 import { systemPromptText } from './systemprompt'
-import { t } from './i18n/locale-model'
+import { t, tPlural } from './i18n/locale-model'
 import {
   detachedOutputSentence,
   historyUnavailableSentence,
@@ -320,6 +322,14 @@ function settingSaveErrorSentence(raw: string): string {
   return 'This setting could not be saved'
 }
 // ── Types ──────────────────────────────────────────────────────────────
+
+/**
+ * The catalogue, as the settings domain consumes it: one lookup for a finished
+ * string and one for a word that depends on the number beside it. Built once,
+ * here, because the domain stays framework-neutral and cannot read the locale
+ * signal itself (settings-domain.ts's `Copy`).
+ */
+const COPY: Copy = { text: t, count: tPlural }
 
 // The wire declaration (with its Min/Max/unit validation) lives in the
 // settings domain; the screen renders from it and never validates itself.
@@ -1718,9 +1728,9 @@ export function SettingsComponent(props: SettingsComponentProps) {
                 // setting is a `secret` control, not a text one.
                 wrap
                 value={textValue()}
-                caption={textLengthCaption(decl, textValue())}
+                caption={textLengthCaption(decl, textValue(), COPY)}
                 captionAlign="end"
-                error={textLengthError(decl, textValue())}
+                error={textLengthError(decl, textValue(), COPY)}
                 onInput={(v) => void saveSetting(decl.key, v)}
               />
             </Show>
@@ -1742,7 +1752,7 @@ export function SettingsComponent(props: SettingsComponentProps) {
                 value={dragValue() ?? numeric()}
                 min={decl.min ?? 0}
                 max={decl.max ?? 100}
-                unit={decl.unit}
+                unit={unitLabel(decl.unit, dragValue() ?? numeric(), COPY)}
                 ariaLabel={declLabel(decl)}
                 onInput={setDragValue}
                 onCommit={(n) => {
@@ -1759,10 +1769,10 @@ export function SettingsComponent(props: SettingsComponentProps) {
                 value={displayValue(eff(), decl)}
                 min={decl.min}
                 max={decl.max}
-                unit={decl.unit}
-                caption={numberRangeCaptionResolved(decl, numeric(), t)}
+                unit={unitLabel(decl.unit, numeric(), COPY)}
+                caption={numberRangeCaption(decl, numeric(), COPY)}
                 captionAlign="end"
-                error={numberRangeError(decl, numeric())}
+                error={numberRangeError(decl, numeric(), COPY)}
                 onInput={(v) => {
                   const n = Number(v)
                   void saveSetting(decl.key, isNaN(n) ? Number(displayValue(eff(), decl)) : n)

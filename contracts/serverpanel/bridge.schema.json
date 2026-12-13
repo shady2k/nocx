@@ -1,8 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "davish-panel-v4 frame",
+  "title": "davish-panel-v5 frame",
   "description": "One UTF-8 JSON object per newline. Request IDs are nonzero and unique for the connection. Replies echo the operation and request ID. Davish waits up to 30 seconds for ordinary calls and 15 minutes for an action that can require human confirmation, including time queued on its finite slot. Cancelling or timing out releases the slot. Davish sends exec.cancel for an interrupted exec and discards late finite replies by ID. Abandoning a file reply does not cancel or roll back the launcher's work. Host, module and elevation authority belong to the launcher connection. Process output uses standard padded base64. Each stream uses its opening request ID for data, cancellation and exactly one terminal reply. A chunk contains at most 32768 decoded bytes. Plain stream.end denotes EOF. Cancellation ends with stream.end, with cancelled when the operation was still running. A frame including its newline is at most 4 MiB.",
   "oneOf": [
+    {"$ref": "#/$defs/streamOpenUpload"},
+    {"$ref": "#/$defs/streamUploadWrite"},
+    {"$ref": "#/$defs/streamUploadFinish"},
+    {"$ref": "#/$defs/streamUploadAccepted"},
+    {"$ref": "#/$defs/fileStreamError"},
+
     {"$ref": "#/$defs/helloRequest"},
     {"$ref": "#/$defs/helloResponse"},
     {"$ref": "#/$defs/exec"},
@@ -15,11 +21,186 @@
     {"$ref": "#/$defs/streamEnd"},
     {"$ref": "#/$defs/streamError"},
     {"$ref": "#/$defs/streamOpenMonitor"},
+    {"$ref": "#/$defs/streamOpenDownload"},
+    {"$ref": "#/$defs/streamOpenDownloadResult"},
     {"$ref": "#/$defs/fileError"},
     {"$ref": "#/$defs/fileRequest"},
     {"$ref": "#/$defs/fileReply"}
   ],
   "$defs": {
+    "streamOpenUpload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "id",
+        "kind",
+        "args"
+      ],
+      "properties": {
+        "op": {
+          "const": "stream.open"
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
+        },
+        "kind": {
+          "const": "file.upload"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "size"
+          ],
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/absolutePath"
+            },
+            "size": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1073741824
+            }
+          }
+        }
+      }
+    },
+    "streamUploadWrite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "id",
+        "args"
+      ],
+      "properties": {
+        "op": {
+          "const": "stream.write"
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "stream",
+            "data"
+          ],
+          "properties": {
+            "stream": {
+              "$ref": "#/$defs/requestID"
+            },
+            "data": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/bytes"
+                },
+                {
+                  "minLength": 4,
+                  "maxLength": 43692
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "streamUploadFinish": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "id",
+        "args"
+      ],
+      "properties": {
+        "op": {
+          "const": "stream.finish"
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "stream"
+          ],
+          "properties": {
+            "stream": {
+              "$ref": "#/$defs/requestID"
+            }
+          }
+        }
+      }
+    },
+    "streamUploadAccepted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "id",
+        "accepted"
+      ],
+      "properties": {
+        "op": {
+          "enum": [
+            "stream.open",
+            "stream.write",
+            "stream.finish"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
+        },
+        "accepted": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1073741824
+        }
+      }
+    },
+    "fileStreamError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "id",
+        "error"
+      ],
+      "properties": {
+        "op": {
+          "enum": [
+            "stream.open",
+            "stream.write",
+            "stream.finish"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/requestID"
+        },
+        "error": {
+          "enum": [
+            "helper_unavailable",
+            "utility_unavailable",
+            "unsupported_operation",
+            "policy_denied",
+            "version_conflict",
+            "cancelled",
+            "disconnected",
+            "not_found",
+            "operation_failed",
+            "limit_exceeded",
+            "output_truncated",
+            "already_exists",
+            "permission_denied"
+          ]
+        }
+      }
+    },
     "requestID": {"type": "integer", "minimum": 1, "maximum": 4294967295},
     "helloRequest": {
       "type": "object",
@@ -27,7 +208,7 @@
       "required": ["op", "version", "token"],
       "properties": {
         "op": {"const": "hello"},
-        "version": {"const": "davish-panel-v4"},
+        "version": {"const": "davish-panel-v5"},
         "token": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}
       }
     },
@@ -37,7 +218,7 @@
       "required": ["op", "version", "hostKind"],
       "properties": {
         "op": {"const": "hello"},
-        "version": {"const": "davish-panel-v4"},
+        "version": {"const": "davish-panel-v5"},
         "hostKind": {"enum": ["local", "ssh"]}
       }
     },
@@ -192,6 +373,44 @@
         "kind": {"const": "monitor.sample"},
         "args": {"type": "object", "additionalProperties": false, "required": [], "properties": {}}
       }
+    },
+    "streamOpenDownload": {
+      "description": "Opens the file on the bound host for the launcher to save.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id", "kind", "args"],
+      "properties": {
+        "op": {"const": "stream.open"},
+        "id": {"$ref": "#/$defs/requestID"},
+        "kind": {"const": "file.download"},
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path"],
+          "properties": {"path": {"$ref": "#/$defs/absolutePath"}}
+        }
+      }
+    },
+    "streamOpenDownloadResult": {
+      "description": "The launcher keeps the open file and replies with its one-use ticket or a failure code.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id"],
+      "properties": {
+        "op": {"const": "stream.open"},
+        "id": {"$ref": "#/$defs/requestID"},
+        "value": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ticket"],
+          "properties": {"ticket": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+        },
+        "error": {"enum": [
+          "helper_unavailable", "unsupported_operation", "policy_denied", "cancelled",
+          "disconnected", "not_found", "permission_denied", "operation_failed", "limit_exceeded"
+        ]}
+      },
+      "oneOf": [{"required": ["value"]}, {"required": ["error"]}]
     },
     "fileMetadata": {
       "type": "object",

@@ -446,14 +446,14 @@ func TestMintedMachineID_IsStableAcrossStartsAndPrivate(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "machine.id")
 
-	first, err := loadOrMintMachineID(path)
+	first, err := loadOrMintMachineID(path, readMintedID)
 	if err != nil {
 		t.Fatalf("first start: %v", err)
 	}
 	if first == "" {
 		t.Fatal("minted an empty machine id")
 	}
-	second, err := loadOrMintMachineID(path)
+	second, err := loadOrMintMachineID(path, readMintedID)
 	if err != nil {
 		t.Fatalf("second start: %v", err)
 	}
@@ -500,9 +500,11 @@ func TestMachineIDOrMinted_AnswersOnWhateverHostRunsIt(t *testing.T) {
 func TestDerivedKey_IsStableOnAHostWithNoMachineID(t *testing.T) {
 	dir := t.TempDir()
 	cfg := Config{
-		SaltPath:  filepath.Join(dir, "contentkey.salt"),
-		MachineID: func() (string, error) { return loadOrMintMachineID(filepath.Join(dir, "machine.id")) },
-		UserID:    func() (string, error) { return "1000", nil },
+		SaltPath: filepath.Join(dir, "contentkey.salt"),
+		MachineID: func() (string, error) {
+			return loadOrMintMachineID(filepath.Join(dir, "machine.id"), readMintedID)
+		},
+		UserID: func() (string, error) { return "1000", nil },
 	}
 	salt := make([]byte, saltLen)
 	for i := range salt {

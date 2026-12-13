@@ -5,8 +5,12 @@
   "description": "Result of the helper fs service's stat op: the metadata a row shows, without enumerating the parent. Kind never spells `symlink` here because the path is followed — it is the kind of the object a link names.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["kind", "size", "mtimeNs", "mode", "identity", "uid", "gid"],
+  "required": ["kind", "size", "mtimeNs", "mode", "identity", "uid", "gid", "readWrite"],
   "properties": {
+    "readWrite": {
+      "type": "boolean",
+      "description": "Whether the helper's effective user has both read and write mode bits for this object."
+    },
     "uid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
     "gid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
     "kind": {

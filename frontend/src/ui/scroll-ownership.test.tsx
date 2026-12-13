@@ -19,8 +19,11 @@
  *    overflows (many sections) in a container < 400px tall.
  * 2. Query every node: getComputedStyle(n).overflowY (and X).
  * 3. Assert only .ui-page__scroll and .ui-page__rail are `auto`/`scroll`.
- * 4. Assert that .ui-page__rail's overflow is NOT `auto`/`scroll` when
- *    the viewport is ≤ 640px wide (narrow breakpoint).
+ * 4. Assert the rail is still one of the two owners at the narrow
+ *    breakpoint, where it stacks above the content: it is BOUNDED there
+ *    (a share of the body) and scrolls inside that bound, so it is a rail
+ *    and not the pane (ADR-m9yxpbh4, nocx-vuhkm). The bound itself is
+ *    asserted in `page-rail-narrow.test.ts`, which reads base.css.
  * 5. Run in a packaged WKWebView, where the flex chain actually resolves.
  *
  * WebKit is the release-relevant target (Chromium's implicit flex min-size
@@ -70,7 +73,10 @@ const SURFACE_CSS = `
     flex-direction: column;
   }
   .ui-page__rail {
-    overflow-y: visible;
+    flex: 0 0 auto;
+    max-height: 45%;
+    min-height: 0;
+    overflow-y: auto;
   }
 }
 `

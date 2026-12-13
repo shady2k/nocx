@@ -14,8 +14,10 @@
  * real browser, constrains the container to under 400px, and:
  *   1. Walks every node via getComputedStyle and asserts the only nodes
  *      with `auto`/`scroll` overflow are .ui-page__scroll and .ui-page__rail.
- *   2. Asserts the rail is NOT scrollable at ≤640px (narrow breakpoint),
- *      where it stacks above the content.
+ *   2. Asserts the rail is still a BOUNDED owner at ≤640px (narrow
+ *      breakpoint), where it stacks above the content: it takes only a share
+ *      of the page body and scrolls its own list inside that share, so it
+ *      cannot evict the content below it (ADR-m9yxpbh4, nocx-vuhkm).
  *   3. Asserts the content actually scrolls — that the last section can be
  *      brought into view — because "no stray scroll containers" and "the
  *      intended one works" are different claims and the Settings scroll bug
@@ -168,34 +170,48 @@ test.describe('scroll ownership — layout resolved', () => {
     expect(rails.length).toBeGreaterThanOrEqual(1)
   })
 
-  test('rail is NOT scrollable at narrow breakpoint (≤640px)', async ({ page }) => {
-    // The media query in surface.css targets viewport width, not container width
+  test('the stacked rail is bounded and scrolls its own list (≤640px)', async ({ page }) => {
+    // The media query in base.css targets viewport width, not container width.
     await page.setViewportSize({ width: 600, height: 720 })
     await page.setContent(pageHtml('300px', 25, 12))
 
-    const railScroll: { overflowY: string } = await page.evaluate(() => {
+    const layout = await page.evaluate(() => {
+      const body = document.querySelector('.ui-page__body') as HTMLElement
       const rail = document.querySelector('.ui-page__rail') as HTMLElement
-      const cs = getComputedStyle(rail)
-      return { overflowY: cs.overflowY }
+      const scroller = document.querySelector('.ui-page__scroll') as HTMLElement
+      const railRect = rail.getBoundingClientRect()
+      const scrollerRect = scroller.getBoundingClientRect()
+      return {
+        bodyHeight: body.clientHeight,
+        railOverflowY: getComputedStyle(rail).overflowY,
+        railHeight: rail.clientHeight,
+        railContent: rail.scrollHeight,
+        railBottom: railRect.bottom,
+        scrollerTop: scrollerRect.top,
+        scrollerOverflowY: getComputedStyle(scroller).overflowY,
+        scrollerHeight: scroller.clientHeight,
+        scrollerContent: scroller.scrollHeight,
+      }
     })
 
-    // At narrow breakpoint, rail should have overflow-y: visible (not auto/scroll)
-    expect(railScroll.overflowY).toBe('visible')
+    // The rail is one of the two owners, not a visible overflow: its list is
+    // 25 items and it scrolls them inside its own bound.
+    expect(layout.railOverflowY).toBe('auto')
+    expect(layout.railContent).toBeGreaterThan(layout.railHeight)
 
-    // The scroller should still be scrollable
-    const scrollerScroll: { overflowY: string; scrollHeight: number; clientHeight: number } =
-      await page.evaluate(() => {
-        const scroller = document.querySelector('.ui-page__scroll') as HTMLElement
-        const cs = getComputedStyle(scroller)
-        return {
-          overflowY: cs.overflowY,
-          scrollHeight: scroller.scrollHeight,
-          clientHeight: scroller.clientHeight,
-        }
-      })
+    // The bound is a share of the BODY, so the content keeps the rest — this
+    // is the assertion the old "rail does not scroll" clause lacked.
+    expect(layout.railHeight).toBeGreaterThan(0)
+    expect(layout.railHeight).toBeLessThanOrEqual(layout.bodyHeight * 0.6)
 
-    expect(scrollerScroll.overflowY).toBe('auto')
-    expect(scrollerScroll.scrollHeight).toBeGreaterThan(scrollerScroll.clientHeight)
+    // Stacked, not overlapping: the rail ends where the content starts.
+    expect(layout.railBottom).toBeLessThanOrEqual(layout.scrollerTop + 1)
+
+    // ...and the content has real height below it, not the scroller's own
+    // padding around a zero-height box.
+    expect(layout.scrollerOverflowY).toBe('auto')
+    expect(layout.scrollerHeight).toBeGreaterThan(50)
+    expect(layout.scrollerContent).toBeGreaterThan(layout.scrollerHeight)
   })
 
   test('content scrolls — last section can be scrolled into view', async ({ page }) => {

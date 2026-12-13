@@ -17,7 +17,15 @@
  * Every wait is on a UI or filesystem state, never a duration.
  */
 import { expect, type Page } from '@playwright/test'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -61,15 +69,13 @@ const VAULT_PASSPHRASE = 'api-secret-any-field-e2e-master-pass'
 /** Lazily: the stand is started by globalSetup, after this file is collected. */
 const serverBin = (): string => readStand().server
 
-/** Every file under `root`, recursively. */
-function walk(root: string): string[] {
-  const out: string[] = []
-  for (const entry of readdirSync(root)) {
-    const full = join(root, entry)
-    if (statSync(full).isDirectory()) out.push(...walk(full))
-    else out.push(full)
-  }
-  return out
+/** Select published JSON documents without opening the writer's temporary files. */
+function publishedDocuments(root: string): string[] {
+  return readdirSync(root, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(root, entry.name)
+    if (entry.isDirectory()) return publishedDocuments(path)
+    return entry.isFile() && entry.name.endsWith('.json') ? [path] : []
+  })
 }
 
 function collectionExport(baseUrl: string): string {
@@ -153,10 +159,11 @@ async function settingsWereVisible(page: Page): Promise<boolean> {
 
 function currentRequestText(collectionRoot: string): string {
   if (!existsSync(collectionRoot)) return ''
-  const file = walk(collectionRoot).find((candidate) =>
-    readFileSync(candidate, 'utf8').includes(`"name": "${REQUEST_NAME}"`),
-  )
-  return file === undefined ? '' : readFileSync(file, 'utf8')
+  for (const file of publishedDocuments(collectionRoot)) {
+    const text = readFileSync(file, 'utf8')
+    if (text.includes(`"name": "${REQUEST_NAME}"`)) return text
+  }
+  return ''
 }
 
 async function assertRequestFileContainsOnlyHandles(
@@ -180,6 +187,21 @@ async function assertRequestFileContainsOnlyHandles(
   for (const value of forbiddenValues) expect(requestText).not.toContain(value)
   return requestText
 }
+
+test('reads request text only once the document is published', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nocx-e2e-request-publication-'))
+  try {
+    const pending = join(root, '.doc-pending.tmp')
+    const text = JSON.stringify({ name: REQUEST_NAME }, null, 2)
+    writeFileSync(pending, text)
+    expect(currentRequestText(root)).toBe('')
+
+    renameSync(pending, join(root, 'request.json'))
+    expect(currentRequestText(root)).toBe(text)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 test.describe('vault secrets in Auth and header fields with no environment', () => {
   test.use({ viewport: { width: 1400, height: 900 } })

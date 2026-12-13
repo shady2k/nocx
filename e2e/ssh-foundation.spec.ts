@@ -1347,6 +1347,19 @@ for (const [reason, reasonText, locale = 'en'] of [
           const hostKeyDialog = page.getByRole('dialog', {
             name: russian ? 'Ключ хоста изменился' : 'Host key changed',
           })
+          await expect(hostKeyDialog).toBeVisible()
+          await expect
+            .poll(() =>
+              readFileSync(backend.logFile, 'utf8')
+                .split('\n')
+                .some(
+                  (line) =>
+                    line.includes('msg="open failed"') &&
+                    line.includes('last_stage=helper-probe') &&
+                    line.includes('detail="the SSH host key changed"'),
+                ),
+            )
+            .toBe(true)
           await hostKeyDialog
             .getByRole('button', { name: russian ? 'Отмена' : 'Cancel', exact: true })
             .click()
@@ -2286,6 +2299,16 @@ standalone(
         )
         .toBe(true)
       await expect(head).toHaveAttribute('data-state', 'plain', { timeout: 60_000 })
+      // AND THE RECOVERED PANE WEARS NONE OF THE FAILURE (review finding on the
+      // first cut of this fix): the card said the terminal did not start, and
+      // it did. The transport leaving `failed` also takes the plain offer with
+      // it, which is what a cover derived from the offer would read — so the
+      // card has to go and the head has to stay uncovered, or a working
+      // terminal keeps a red band over it and a hidden connection state for the
+      // rest of its life. The old assertion above could not see either: it
+      // reads an attribute `display: none` does not change.
+      await expect(page.locator(`${PANE} [data-testid="pane-start-error"]`)).toBeHidden()
+      await expect(head).not.toHaveAttribute('data-covered', 'true')
       // A WORKING SHELL, not merely a launched process: the marker is echoed by a
       // command the far shell ran.
       await page.locator(`${PANE} .terminal-live-container`).click()

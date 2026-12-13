@@ -55,6 +55,18 @@ func toastParamsFor(ev notify.Event) notifyToastParams {
 	return notifyToastParams{Title: ev.Title, Body: ev.Body, Level: level}
 }
 
+// ToastToRenderer delivers an operation's feedback only to its owning window.
+func (s *WSServer) ToastToRenderer(ctx context.Context, owner uint64, ev notify.Event) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	renderer := s.rendererByID(owner)
+	if renderer == nil {
+		return notify.ErrUnavailable
+	}
+	return renderer.TryNotify("notify.toast", mustMarshal(toastParamsFor(ev)))
+}
+
 // Toast implements notify.ToastPresenter: it presents one event as a toast in
 // every attached renderer. *WSServer satisfies the port without an adapter —
 // the same signature-identical shape NotifyRaiser and NotifyFeed use from the

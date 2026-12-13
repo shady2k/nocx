@@ -2,6 +2,7 @@ package ssh
 
 import (
 	"fmt"
+	"strings"
 )
 
 // Domain error markers for the SSH package. Each wraps a distinguishable
@@ -44,8 +45,7 @@ func (e *ErrAuthFailed) Unwrap() error { return e.Err }
 // gesture into four handshakes can get a person locked out of their own host by
 // fail2ban, MaxAuthTries or pam_faillock (nocx-1ebrs.18).
 //
-// Error() is the sentence the helper sent, verbatim, because the person reading
-// it is reading the far side's own account of what it would not accept.
+// Error preserves the helper's account of what it would not accept when supplied.
 type ErrAuthRejected struct {
 	// Host and User name the endpoint the answer is about. They are the
 	// coordinator's resolved values and not a second parse of the message.
@@ -65,7 +65,12 @@ type ErrAuthRejected struct {
 	Reason string
 }
 
-func (e *ErrAuthRejected) Error() string { return e.Reason }
+func (e *ErrAuthRejected) Error() string {
+	if strings.TrimSpace(e.Reason) == "" {
+		return "the SSH server rejected the sign-in"
+	}
+	return e.Reason
+}
 
 // ErrNoAuthMethod is returned when the connection had nothing to authenticate
 // with: the auth method it names has no material behind it. It is a

@@ -31,6 +31,11 @@ export interface FileInputProps {
   id?: string
   /** Trigger label. Defaults to "Choose file…". */
   buttonLabel?: string
+  /** What stands in for a chosen file's name before one is chosen. Defaults
+   *  to "No file selected"; the surface passes its own translated words,
+   *  because the kit holds no copy of its own (ui/README.md, "Text a person
+   *  reads goes through the catalogue"). */
+  emptyLabel?: string
   /** When this key changes, the selected file is cleared. */
   resetKey?: number
 }
@@ -82,7 +87,7 @@ export function FileInput(props: FileInputProps) {
         {props.buttonLabel ?? 'Choose file…'}
       </Button>
       <span class="ui-file-input__name" data-empty={fileName() === null ? 'true' : undefined}>
-        {fileName() ?? 'No file selected'}
+        {fileName() ?? props.emptyLabel ?? 'No file selected'}
       </span>
     </div>
   )

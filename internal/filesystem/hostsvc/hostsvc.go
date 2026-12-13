@@ -313,8 +313,12 @@ func (s *Service) stat(ctx context.Context, raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	uid, gid := local.Owner(info)
+	readWrite, err := writableNow(canonical, info.IsDir())
+	if err != nil {
+		return nil, err
+	}
 	return proto.FSStatResult{
-		UID: uid, GID: gid,
+		UID: uid, GID: gid, ReadWrite: readWrite,
 		Kind:     filesystem.KindOf(info.Mode()),
 		Identity: fileIdentity(info),
 		Size:     info.Size(),

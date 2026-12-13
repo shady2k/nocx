@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
 import { cleanup, fireEvent, render } from '@solidjs/testing-library'
 import { Show, createSignal } from 'solid-js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -235,6 +236,31 @@ describe('Prompt', () => {
       const toast = document.querySelector('.ui-toast')
       expect(toast).toBeTruthy()
       expect(toast!.closest('.ui-prompt-overlay')).not.toBeNull()
+    })
+  })
+
+  it('is matched by the descendant rule that puts it under the question', async () => {
+    render(() => (
+      <>
+        <Prompt open ariaLabel="Password" onClose={() => undefined} actions={null}>
+          Secret
+        </Prompt>
+        <ToastHost labels={toastHostLabels()} />
+      </>
+    ))
+
+    showToast({ level: 'warning', message: 'Careful.' })
+
+    await vi.waitFor(() => {
+      const overlay = document.querySelector('.ui-prompt-overlay')
+      expect(overlay).not.toBeNull()
+      // THE RULE prompt.css ACTUALLY CARRIES must reach this element. Solid's
+      // `<Portal mount>` inserts a wrapper `<div>`, so the host is a
+      // GRANDCHILD: `.ui-prompt-overlay > .ui-toast-host` matched nothing,
+      // the host kept toast.css's z-index 300, and the toast covered the
+      // answer buttons (the review's blocker).
+      expect(document.querySelector('.ui-prompt-overlay .ui-toast-host')).not.toBeNull()
+      expect(document.querySelector('.ui-prompt-overlay > .ui-toast-host')).toBeNull()
     })
   })
 
@@ -764,4 +790,55 @@ it('owns the surface under it by default', () => {
 
   expect(container.querySelector('.ui-prompt-overlay')!.hasAttribute('data-modal')).toBe(false)
   expect(container.querySelector('.ui-prompt')?.getAttribute('aria-modal')).toBe('true')
+})
+
+// ── THE LAYER, THE COLOUR AND THE ANSWER GRID (ALX-3501 round 4) ─────────
+//
+// Read off the stylesheet SOURCE, the same way the toast host's offsets are:
+// jsdom loads no CSS, so a `getComputedStyle` assertion here would pass
+// against a stylesheet that says anything. What a person sees against the
+// real window is the design acceptance's check; these lock the three rules
+// the acceptance found wrong.
+describe('the prompt’s layer, colour and answer grid', () => {
+  const CSS = readFileSync('src/styles/components/prompt.css', 'utf8')
+  /** The declaration block of exactly this selector — matched with its own
+   *  `{`, because `.ui-prompt` is also the prefix of `.ui-prompt-overlay`. */
+  const block = (selector: string): string => {
+    const open = CSS.indexOf(selector + ' {')
+    if (open < 0) throw new Error(`no rule for ${selector}`)
+    return CSS.slice(CSS.indexOf('{', open) + 1, CSS.indexOf('}', open))
+  }
+
+  it('sits above the notification area and every piece of shell chrome', () => {
+    // The toast host is 300 (toast.css); a question a run is suspended on is
+    // the topmost thing on the screen, so the layer is named for that.
+    expect(block('.ui-prompt-overlay')).toMatch(/z-index:\s*400/)
+  })
+
+  it('keeps a notification out of the question’s way', () => {
+    // The toast host portals into the topmost overlay, which is this one while
+    // a question is open — so the ordering has to be made inside it. A
+    // DESCENDANT selector, because Solid's `<Portal>` inserts a wrapper <div>
+    // between the overlay and the host; the child form matched nothing and
+    // the DOM test beside this one is the half that proves it.
+    expect(CSS).toMatch(/\.ui-prompt-overlay\s+\.ui-toast-host\s*\{[^}]*z-index:\s*0/)
+    expect(block('.ui-prompt')).toMatch(/z-index:\s*1/)
+  })
+
+  it('is a surface, not a darkened canvas — the light themes stay light', () => {
+    const panel = block('.ui-prompt')
+    expect(panel).toMatch(/background:\s*var\(--color-surface\)/)
+    expect(panel).toMatch(/border:\s*1px\s+solid\s+var\(--color-border\)/)
+    expect(panel).not.toContain('color-mix(in srgb, var(--color-canvas)')
+  })
+
+  it('gives every answer one column, whatever their number', () => {
+    const grid = CSS.slice(
+      CSS.indexOf(".ui-prompt[data-density='compact'] .ui-prompt__actions > .ui-action-group"),
+    )
+    expect(grid).toMatch(/grid-auto-flow:\s*column/)
+    expect(grid).toMatch(/grid-auto-columns:\s*minmax\(0,\s*1fr\)/)
+    // A fixed three columns left a third of the panel empty for two answers.
+    expect(grid.slice(0, grid.indexOf('}'))).not.toMatch(/grid-template-columns:\s*repeat\(3/)
+  })
 })

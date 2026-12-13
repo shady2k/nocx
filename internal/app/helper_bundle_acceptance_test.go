@@ -34,6 +34,7 @@ package app
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -74,14 +75,20 @@ type bundleStand struct {
 // handlers, and the product carrier between them.
 func startBundleStand(t *testing.T, srv *pwSSHServer, secrets *askRecorder) *bundleStand {
 	t.Helper()
-	logger := discardLogger(t)
+	stand := startBundleStandForKey(t, srv.addr, srv.hostSigner.PublicKey(), secrets, discardLogger(t))
+	stand.srv = srv
+	return stand
+}
+
+func startBundleStandForKey(t *testing.T, addr string, key gossh.PublicKey, secrets *askRecorder, logger *slog.Logger) *bundleStand {
+	t.Helper()
 	sshLog := log.NewSlogAdapter(logger)
 
 	// The coordinator's client: it RESOLVES, it answers host-key questions,
 	// and it dials nothing for this publish — the fixture's authentication
 	// count is what says so.
 	_, khPath := homeForKnownHosts(t)
-	writeKnownHostsFor(t, khPath, srv)
+	recordHostKey(t, khPath, addr, key)
 	rc, err := ssh.NewReal(sshLog)
 	if err != nil {
 		t.Fatalf("ssh.NewReal: %v", err)
@@ -135,7 +142,6 @@ func startBundleStand(t *testing.T, srv *pwSSHServer, secrets *askRecorder) *bun
 	impl := shellintegration.New(log.NewSlogAdapter(logger))
 
 	return &bundleStand{
-		srv:     srv,
 		secrets: secrets,
 		over:    over,
 		probes:  probes,
@@ -151,7 +157,7 @@ func startBundleStand(t *testing.T, srv *pwSSHServer, secrets *askRecorder) *bun
 			ssh.WithCredentials(secrets, filesFixtureSecret),
 			// The credential may only be spent on the endpoint its profile
 			// identifies; the resolver stamps this, so the test does too.
-			ssh.WithAuthorizedEndpoint(srv.addr),
+			ssh.WithAuthorizedEndpoint(addr),
 			ssh.WithConnectionName("bundle acceptance"),
 		},
 	}

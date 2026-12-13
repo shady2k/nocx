@@ -35,6 +35,7 @@ import {
   appReadyForInput,
   expect,
   promptReady,
+  promptReadyForOpenedShell,
   recordToasts,
   resolveBackend,
   test,
@@ -113,7 +114,11 @@ async function openZshTab(page: Page): Promise<Opened> {
     timeout: 10_000,
   })
   await page.keyboard.press('Enter')
-  await promptReady(page)
+  // The same contract at this open: the helper returns once the pane is bound
+  // to the shell the order adopted, so the first command runs rather than
+  // coming back to the composer as a draft the swap does not execute
+  // (ALX-2189; nocx-o7knq, PR #1105's WebKit shard).
+  await promptReadyForOpenedShell(page)
   return { fixture, profileId: created.id }
 }
 

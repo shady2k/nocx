@@ -258,11 +258,22 @@ func (rc *RealClient) KnownHostsFingerprintsFor(ctx context.Context, host string
 	return rc.knownHostsFingerprints(addr)
 }
 
-// knownHostsFingerprints answers every key known_hosts offers for addr. The
-// enumeration is the same one coveringLines uses: a public key that cannot
-// match anything makes the library report every key covering the host instead
-// of stopping at the first, and the fingerprints are what that report carries.
+// knownHostsFingerprints answers the fingerprints of every key covering addr.
 func (rc *RealClient) knownHostsFingerprints(addr string) ([]string, error) {
+	keys, err := rc.knownHostKeys(addr)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(keys))
+	for _, entry := range keys {
+		out = append(out, gossh.FingerprintSHA256(entry.Key))
+	}
+	return out, nil
+}
+
+// knownHostKeys uses a key that cannot match so knownhosts returns every entry
+// it would check for the address, including hashed names and port-specific entries.
+func (rc *RealClient) knownHostKeys(addr string) ([]knownhosts.KnownKey, error) {
 	cb, err := knownhosts.New(rc.knownHostsFile)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -272,18 +283,52 @@ func (rc *RealClient) knownHostsFingerprints(addr string) ([]string, error) {
 	}
 	checkErr := cb(addr, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 22}, knownHostsProbe{})
 	if checkErr == nil {
-		// Unreachable: the probe key cannot equal a parsed key.
 		return nil, nil
 	}
 	var keyErr *knownhosts.KeyError
 	if !errors.As(checkErr, &keyErr) {
 		return nil, fmt.Errorf("known_hosts lookup for %s: %w", addr, checkErr)
 	}
-	out := make([]string, 0, len(keyErr.Want))
-	for _, want := range keyErr.Want {
-		out = append(out, gossh.FingerprintSHA256(want.Key))
+	return keyErr.Want, nil
+}
+
+// knownHostKeyAlgorithms prefers trusted raw key formats. Certificates keep
+// their precedence because a known_hosts CA entry can authorize a certificate
+// of a different type from the CA key itself.
+func (rc *RealClient) knownHostKeyAlgorithms(addr string) []string {
+	keys, err := rc.knownHostKeys(addr)
+	if err != nil || len(keys) == 0 {
+		// The handshake's verification callback reports an unreadable trust store.
+		return nil
 	}
-	return out, nil
+	trusted := make(map[string]bool, len(keys))
+	for _, entry := range keys {
+		trusted[entry.Key.Type()] = true
+	}
+	var certificates, preferred, rest []string
+	for _, algorithm := range gossh.SupportedAlgorithms().HostKeys {
+		if strings.HasSuffix(algorithm, "-cert-v01@openssh.com") {
+			certificates = append(certificates, algorithm)
+			continue
+		}
+		keyType := algorithm
+		if algorithm == gossh.KeyAlgoRSASHA256 || algorithm == gossh.KeyAlgoRSASHA512 {
+			keyType = gossh.KeyAlgoRSA
+		}
+		if trusted[keyType] {
+			preferred = append(preferred, algorithm)
+		} else {
+			rest = append(rest, algorithm)
+		}
+	}
+	if len(preferred) == 0 {
+		return nil
+	}
+	// This library also offers its legacy algorithms by default. Keep them
+	// available at the end so the verifier can report a changed legacy key.
+	algorithms := append(certificates, preferred...)
+	algorithms = append(algorithms, rest...)
+	return append(algorithms, gossh.InsecureAlgorithms().HostKeys...)
 }
 
 // TrustHostKey records the offered public key for addr in known_hosts. It is

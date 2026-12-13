@@ -10,6 +10,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -232,4 +233,38 @@ func kernelForCommand(t *testing.T, policy content.EffectPolicy, ledger AttemptL
 	}
 	k.approvals = approvals
 	return k, q
+}
+
+func TestAgentSessionRunRefusesPanelCommandsUnderObservePermit(t *testing.T) {
+	for _, command := range []string{
+		"systemctl status ssh.service",
+		"systemctl restart ssh.service",
+		"journalctl -u ssh.service -n 50 --no-pager",
+		"docker ps -a",
+		"crontab -",
+		"nginx -t",
+		"git -C /work/nocx status --porcelain",
+		"ss -tulpn",
+		"ip addr show",
+	} {
+		t.Run(command, func(t *testing.T) {
+			policy := autonomousMatrix()
+			policy.Delegate.Decision = content.DecisionRefuse
+			runner := &recordingRunner{body: runResolvedBody("entry-1", new(0), "success", 1, 0, 1, "ran")}
+			kernel, questions := kernelForCommand(t, policy, &fakeLedger{}, runner)
+
+			result, err := kernel.invokeClassified(t.Context(), "session.run", "call-1",
+				fmt.Sprintf(`{"command":%q}`, command))
+			want := modelResult{text: refusalResult("session.run", RefusedByDecision, ""), kind: modelNocxMessage}
+			if err != nil || result != want {
+				t.Fatalf("agent session.run = %+v, %v; want %+v", result, err, want)
+			}
+			if calls := runner.runCalls(); len(calls) != 0 {
+				t.Fatalf("refused agent command reached the renderer: %+v", calls)
+			}
+			if count := len(questions.asked); count != 0 {
+				t.Errorf("refused agent command raised %d approval questions", count)
+			}
+		})
+	}
 }

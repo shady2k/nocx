@@ -152,6 +152,8 @@ type DialEndpoint struct {
 	// is this package's rule: a helper that re-derived either would be a second
 	// answer to "which machine is this".
 	KnownHostsAddr string
+	// HostKeyAlgorithms is the coordinator's trusted-key preference, or nil for defaults.
+	HostKeyAlgorithms []string
 	// ConnectionName and ProfileID name the saved connection this endpoint
 	// was resolved from — the coordinator's own values, carried through so
 	// a helper-hosted dial's interactive rung can echo them back on a
@@ -311,6 +313,7 @@ func (rc *RealClient) resolveDialEndpoint(
 	// decision (CheckHostKey) was made against.
 	endpoint.KnownHostsAddr = knownHostsTargetAddr(
 		net.JoinHostPort(resolved.hostName, strconv.Itoa(resolved.port)), cfg)
+	endpoint.HostKeyAlgorithms = rc.knownHostKeyAlgorithms(endpoint.KnownHostsAddr)
 	return endpoint, nil
 }
 
@@ -835,13 +838,14 @@ func (rc *RealClient) resolveInteractiveCredential(resolved *resolvedConfig, cfg
 // own conversion — is what the paragraph above refuses.
 func WireDestination(t DialTarget) proto.SSHDestination {
 	d := proto.SSHDestination{
-		Host:           t.Host,
-		Port:           t.Port,
-		User:           t.User,
-		Identity:       WireIdentity(t.DialEndpoint),
-		KnownHostsAddr: t.KnownHostsAddr,
-		ConnectionName: t.ConnectionName,
-		ProfileID:      t.ProfileID,
+		Host:              t.Host,
+		Port:              t.Port,
+		User:              t.User,
+		Identity:          WireIdentity(t.DialEndpoint),
+		KnownHostsAddr:    t.KnownHostsAddr,
+		HostKeyAlgorithms: t.HostKeyAlgorithms,
+		ConnectionName:    t.ConnectionName,
+		ProfileID:         t.ProfileID,
 	}
 	if len(t.Route) == 0 {
 		return d
@@ -849,11 +853,12 @@ func WireDestination(t DialTarget) proto.SSHDestination {
 	d.Jumps = make([]proto.SSHHop, 0, len(t.Route))
 	for _, hop := range t.Route {
 		d.Jumps = append(d.Jumps, proto.SSHHop{
-			Host:           hop.Host,
-			Port:           hop.Port,
-			User:           hop.User,
-			Identity:       WireIdentity(hop),
-			KnownHostsAddr: hop.KnownHostsAddr,
+			Host:              hop.Host,
+			Port:              hop.Port,
+			User:              hop.User,
+			Identity:          WireIdentity(hop),
+			KnownHostsAddr:    hop.KnownHostsAddr,
+			HostKeyAlgorithms: hop.HostKeyAlgorithms,
 		})
 	}
 	return d

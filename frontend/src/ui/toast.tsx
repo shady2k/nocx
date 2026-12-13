@@ -142,6 +142,27 @@ let nextId = 1
 const timers = new Map<number, ReturnType<typeof setTimeout>>()
 
 /**
+ * Is the standing toast the SAME SAYING as the one being raised?
+ *
+ * Level, words, link target and the labels of the buttons it offers. The
+ * buttons are part of the identity because a toast is something to ACT ON as
+ * well as to read: suppressing a live offer because a differently-buttoned
+ * sentence was already up would take away the only control the person has.
+ * Its measure is deliberately absent — an owner moves a measure with
+ * `updateToast`, and a re-raised measure is still the same saying.
+ */
+function sameSaying(standing: Toast, level: ToastLevel, options: ToastOptions): boolean {
+  if (standing.level !== level || standing.message !== options.message) return false
+  if ((standing.link?.href ?? '') !== (options.link?.href ?? '')) return false
+  const standingLabels = (standing.actions ?? []).map((action) => action.label)
+  const offeredLabels = (options.actions ?? []).map((action) => action.label)
+  return (
+    standingLabels.length === offeredLabels.length &&
+    standingLabels.every((label, index) => label === offeredLabels[index])
+  )
+}
+
+/**
  * Raise a toast. Returns its id so a caller that owns a long-running operation can
  * dismiss its own message early.
  */
@@ -158,6 +179,18 @@ export function showToast(options: ToastOptions): number {
     for (const standing of toastStore.filter((t) => t.key === key)) {
       dismissToast(standing.id)
     }
+  }
+  // ONE ELEMENT PER SAYING (ALX-3501 round 3). The same words at the same
+  // level, already on screen, are one notification said twice — the shape a
+  // refusal takes when a retry fails the same way — and a second card would
+  // stack over the work the person is trying to do. The standing toast
+  // answers for it: no new element and NO NEW TIMER, so a repeat neither
+  // grows the stack nor buys the notice another lifetime. A caller that wants
+  // a new notice says something new; a caller that reports an EVENT names it
+  // with `key`, which is the richer identity this kit already has.
+  if (key === undefined || key === '') {
+    const standing = toastStore.find((candidate) => sameSaying(candidate, level, options))
+    if (standing) return standing.id
   }
   const toast: Toast = {
     id: nextId++,

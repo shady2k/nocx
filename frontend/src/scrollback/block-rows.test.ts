@@ -536,6 +536,34 @@ describe('stored block rows', () => {
         Number(el.dataset.logicalLine),
       )
 
+    it('keeps selected text attached when an earlier page shrinks the leading spacer', () => {
+      const block = document.createElement('article')
+      document.body.appendChild(block)
+      const selection = window.getSelection()!
+      try {
+        const ranges = [{ from: 0, to: 10 }]
+        const tail = page(8, 2, ranges)
+        const opts = { ...options, reserve: true }
+        paintStoredRows(block, tail, opts)
+        const row = block.querySelector<HTMLElement>('.term-grid-row')!
+        const range = document.createRange()
+        range.selectNodeContents(row)
+        selection.removeAllRanges()
+        selection.addRange(range)
+        const text = selection.toString()
+        expect(text).toContain('row 8')
+
+        paintStoredRows(block, mergeStoredBlockRows(tail, page(6, 2, ranges)), opts)
+
+        expect(rowNumbers(block)).toEqual([6, 7, 8, 9])
+        expect(block.querySelector<HTMLElement>('.cmd-output-spacer')?.dataset.rows).toBe('6')
+        expect(selection.toString()).toBe(text)
+      } finally {
+        selection.removeAllRanges()
+        block.remove()
+      }
+    })
+
     it('removes evicted loaded rows from a running body and selection while keeping its head', () => {
       const block = document.createElement('article')
       block.dataset.entryId = 'capped-running'

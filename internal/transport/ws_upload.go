@@ -401,7 +401,8 @@ type runningTransfer struct {
 	// sends. An open handle cannot be raced at all.
 	download *transfer.Download
 	// nativeSave only affects reporting; it is false for uploads.
-	nativeSave bool
+	nativeSave    bool
+	panelDownload bool
 	// dest carries the claimed response writer from the GET handler to the
 	// goroutine running the source — the mirror of body. Buffered by one,
 	// for body's reason: the claim happens once, so nothing can queue

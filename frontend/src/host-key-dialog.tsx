@@ -127,6 +127,15 @@ export function HostKeyDialog(props: HostKeyDialogProps) {
       title={title()}
       footer={
         <>
+          {/* Cancel FIRST, and every answer after it: the kit's footer order
+              is `[Cancel] [Primary]` (ALX-3571, `.nocx-dialog__actions` is
+              right-aligned), and this dialog put the primary action on the
+              left instead — so the control a hurried person reaches for was
+              the one that trusts a key, in the one dialog where that is a
+              security decision (ALX-3739). */}
+          <Button variant="default" disabled={props.busy} onClick={props.onClose} autofocus>
+            {t('hostKey.cancel', 'Cancel')}
+          </Button>
           {/* ONE GESTURE FOR BOTH QUESTIONS (ADR-bkck70qh, `nocx-oalo1.8.1`).
               The same connect discovered an unknown key and an unanswered
               method, so the primary action answers both: it trusts the key
@@ -135,6 +144,15 @@ export function HostKeyDialog(props: HostKeyDialogProps) {
               picked, for ADR-0069's own reason — no default is chosen for the
               person. */}
           <Show when={asksBoth()}>
+            {/* ADR-0069's own action, kept beside the combined one: the key
+                alone may be trusted without answering the method, and the
+                next connect then asks the method. The narrower answer sits
+                left of the wider one, and Cancel is left of both. */}
+            <Button variant="default" disabled={props.busy} onClick={props.onAcceptHostKey}>
+              {props.busy
+                ? t('connections.hostKey.trusting', 'Trusting…')
+                : t('connections.hostKey.trustOnly', 'Trust host key only')}
+            </Button>
             <Button
               variant="primary"
               disabled={props.busy || method() === ''}
@@ -146,14 +164,6 @@ export function HostKeyDialog(props: HostKeyDialogProps) {
               {props.busy
                 ? t('connections.hostKey.connecting', 'Connecting…')
                 : t('connections.hostKey.trustAndConnect', 'Trust and connect')}
-            </Button>
-            {/* ADR-0069's own action, kept beside the combined one: the key
-                alone may be trusted without answering the method, and the
-                next connect then asks the method. */}
-            <Button variant="default" disabled={props.busy} onClick={props.onAcceptHostKey}>
-              {props.busy
-                ? t('connections.hostKey.trusting', 'Trusting…')
-                : t('connections.hostKey.trustOnly', 'Trust host key only')}
             </Button>
           </Show>
           {/* The key's own action wherever the combined gesture does not exist:
@@ -189,9 +199,6 @@ export function HostKeyDialog(props: HostKeyDialogProps) {
               {props.busy ? t('hostKey.saving', 'Saving…') : t('hostKey.continue', 'Continue')}
             </Button>
           </Show>
-          <Button variant="default" disabled={props.busy} onClick={props.onClose} autofocus>
-            {t('hostKey.cancel', 'Cancel')}
-          </Button>
         </>
       }
     >
@@ -361,9 +368,9 @@ export function AgentApprovalDialog(props: AgentApprovalDialogProps) {
       title={t('hostKey.agent.title', "Allow this agent to use nocx's tools?")}
       footer={
         <>
-          <Button variant="primary" disabled={props.busy} onClick={() => props.onDecide(true)}>
-            {props.busy ? 'Saving…' : 'Allow'}
-          </Button>
+          {/* The same `[Cancel] [Primary]` order as every other dialog
+              (ALX-3571): Deny takes the safe first slot, Allow the answer's
+              own at the far edge (ALX-3739). */}
           <Button
             variant="default"
             disabled={props.busy}
@@ -371,6 +378,9 @@ export function AgentApprovalDialog(props: AgentApprovalDialogProps) {
             autofocus
           >
             {t('hostKey.agent.deny', 'Deny')}
+          </Button>
+          <Button variant="primary" disabled={props.busy} onClick={() => props.onDecide(true)}>
+            {props.busy ? t('hostKey.agent.saving', 'Saving…') : t('hostKey.agent.allow', 'Allow')}
           </Button>
         </>
       }

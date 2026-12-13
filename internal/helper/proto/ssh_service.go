@@ -761,6 +761,9 @@ type SSHDestination struct {
 	// is this" (AD-8). Empty means the dial address is the storage identity,
 	// which is the direct route's answer and the only one a hop can have.
 	KnownHostsAddr string `json:"knownHostsAddr,omitempty"`
+	// HostKeyAlgorithms is the coordinator's ordered negotiation preference;
+	// absence preserves the SSH library default.
+	HostKeyAlgorithms []string `json:"hostKeyAlgorithms,omitempty"`
 	// ConnectionName is the saved profile's display name, and ProfileID its
 	// id — both the COORDINATOR's own values, echoed back unchanged on
 	// OpPasswordPrompt so a person-asked password correlates to the
@@ -796,6 +799,9 @@ type SSHHop struct {
 	// has a route-hashed one). Empty means the hop's dial address, which is
 	// the ordinary case.
 	KnownHostsAddr string `json:"knownHostsAddr,omitempty"`
+	// HostKeyAlgorithms is the coordinator's ordered negotiation preference;
+	// absence preserves the SSH library default.
+	HostKeyAlgorithms []string `json:"hostKeyAlgorithms,omitempty"`
 }
 
 // ChannelKind is the closed set of proxied channels this generation opens.

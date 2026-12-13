@@ -36,6 +36,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"syscall"
 
 	"github.com/shady2k/nocx/internal/capability"
@@ -190,12 +191,23 @@ type openRefusal struct {
 
 func (e *openRefusal) Error() string {
 	if e.cause != nil {
-		return e.cause.Error()
+		return openFailureMessage(e.cause.Error())
 	}
-	return e.message
+	return openFailureMessage(e.message)
+}
+
+func openFailureMessage(message string) string {
+	if strings.TrimSpace(message) == "" {
+		return "The session could not be opened. Try again."
+	}
+	return message
 }
 
 func (e *openRefusal) Unwrap() error { return e.cause }
+
+func (e *openRefusal) Is(target error) bool {
+	return target == diagnostics.ErrLocalNetworkUnreachable && e.code == localNetworkUnreachableCode
+}
 
 // refuse builds a refusal carrying a sentence.
 func refuse(code int, message string) error {

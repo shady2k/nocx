@@ -5,6 +5,7 @@ package update
 import (
 	"archive/zip"
 	"context"
+	"debug/macho"
 	"io"
 	"os"
 	"os/exec"
@@ -25,7 +26,11 @@ import (
 //  1. Build tag: //go:build darwin — the file compiles only on darwin.
 //  2. Env gate: NOCX_INTEGRATION must be set to "1" — prevents accidental
 //     local runs against a developer's Wails checkout.
-//  3. Tool presence: ditto, codesign, and lipo must all exist on PATH.
+//  3. Tool presence: ditto must exist on PATH. lipo is deliberately NOT
+//     required, and neither is codesign: the slice check reads the Mach-O
+//     header through debug/macho (see universal.go), and both system tools are
+//     stubbed at the assertion, so this test can run on a Mac where Xcode was
+//     never installed or its licence was never accepted.
 //
 // This test CANNOT run on a Linux box; it is verified here only by ensuring
 // it compiles (GOOS=darwin go vet ./internal/update/...).
@@ -37,7 +42,7 @@ func TestDarwinPayloadRoundTrip(t *testing.T) {
 		t.Skip("NOCX_INTEGRATION not set — skipping darwin payload round-trip (CI-only)")
 	}
 
-	for _, tool := range []string{"ditto", "codesign", "lipo"} {
+	for _, tool := range []string{"ditto"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s not found on PATH — skipping darwin round-trip", tool)
 		}
@@ -65,10 +70,12 @@ func TestDarwinPayloadRoundTrip(t *testing.T) {
 
 	// A fake executable. A real Wails binary is a Mach-O universal, but
 	// for the structural round-trip we care about: (a) it is executable,
-	// (b) its exec bit survives ditto, (c) lipo -archs works. Use a
-	// real Mach-O header crafted by test helper so lipo succeeds.
+	// (b) its exec bit survives ditto, (c) its two slices survive. Use a
+	// real fat Mach-O header crafted by a test helper so the slice check
+	// finds both arm64 and x86_64 after extraction.
 	fakeBinaryPath := filepath.Join(macosDir, "nocx")
-	if err := os.WriteFile(fakeBinaryPath, fatBinaryWithBothSlices(), 0o755); err != nil { //nolint:gosec // test fixture must be executable
+	fakeBinary := fatBinary(t, uint32(macho.CpuArm64), uint32(macho.CpuAmd64))
+	if err := os.WriteFile(fakeBinaryPath, fakeBinary, 0o755); err != nil { //nolint:gosec // test fixture must be executable
 		t.Fatal(err)
 	}
 
@@ -118,15 +125,27 @@ func TestDarwinPayloadRoundTrip(t *testing.T) {
 		t.Errorf("symlink target changed: got %q, want ../MacOS/nocx", linkTarget)
 	}
 
-	// Assert: lipo -archs still reports both universal slices.
-	// This relies on the fact that the fixture writes a real fat Mach-O.
-	// (The second slice has a nonsensical but structurally-plausible Mach-O;
-	//  lipo reports it, and that is the property the test checks.)
+	// Assert: both universal slices are still readable through the product's
+	// own check, which parses the Mach-O header rather than shelling out to
+	// lipo. (The slices are structurally-plausible, not runnable; that their
+	// CPU types are readable is the property the test checks.)
+	//
+	// PATH is stubbed here for the two reasons this test used to fail before it
+	// could assert anything: the synthetic bundle carries no signature, so a
+	// real codesign refuses the seal, and a real lipo would answer with the
+	// licence exit status on a Mac that never accepted Xcode's (ALX-3815). The
+	// stub accepts the seal and refuses as lipo does, so the slice check is the
+	// only thing that can pass this — after a real ditto round-trip, on the real
+	// platform. platform_darwin_test.go drives the same seam without ditto.
+	stubs := t.TempDir()
+	writeStub(t, stubs, "codesign", 0, "")
+	writeStub(t, stubs, "lipo", 69, "You have not agreed to the Xcode license agreements.")
+	t.Setenv("PATH", stubs)
 	if err := p.VerifyExtracted(context.Background(), extractedApp); err != nil {
 		t.Fatalf("VerifyExtracted after round-trip failed: %v", err)
 	}
 
-	t.Log("darwin payload round-trip: exec bit, symlink, codesign, and lipo all survived ✓")
+	t.Log("darwin payload round-trip: exec bit, symlink, codesign, and both slices survived ✓")
 }
 
 // TestDarwinRoundTrip_ArchiveZipDestroysBundle proves that Go's archive/zip —
@@ -288,88 +307,4 @@ func TestDarwinRoundTrip_ArchiveZipDestroysBundle(t *testing.T) {
 	}
 
 	t.Log("archive/zip negative test: +x bit and symlink NOT restored by a naive archive/zip extract (as designed) ✓")
-}
-
-// fatBinaryWithBothSlices builds a minimal fat Mach-O (universal) binary so
-// that lipo -archs reports both "x86_64" and "arm64". This is a structural
-// fixture, not an executable — it just needs lipo to parse it.
-//
-// The Mach-O fat binary format (big-endian):
-//
-//	uint32 magic   = 0xcafebabe
-//	uint32 nfat_arch = 2
-//	struct fat_arch { uint32 cputype; uint32 cpusubtype; uint32 offset; uint32 size; uint32 align; }[2]
-//	(padding) slice 0 data ... slice 1 data
-//
-// Each slice data is a thin Mach-O header (magic 0xfeedfacf for 64-bit).
-func fatBinaryWithBothSlices() []byte {
-	// CPU type constants.
-	const (
-		cpuTypeX8664  uint32 = 0x01000007
-		cpuTypeARM64  uint32 = 0x0100000c
-		cpuSubtypeAll uint32 = 0x00000003
-	)
-
-	const sliceDataSize = 32    // minimal thin Mach-O header
-	const fatArchOffset0 = 4096 // page-aligned offset for slice 0
-	const fatArchOffset1 = 8192 // page-aligned offset for slice 1
-
-	out := make([]byte, fatArchOffset1+sliceDataSize)
-	cursor := 0
-
-	// Fat header.
-	write32be := func(v uint32) {
-		out[cursor] = byte(v >> 24)
-		out[cursor+1] = byte(v >> 16)
-		out[cursor+2] = byte(v >> 8)
-		out[cursor+3] = byte(v)
-		cursor += 4
-	}
-	write32le := func(v uint32) {
-		out[cursor] = byte(v)
-		out[cursor+1] = byte(v >> 8)
-		out[cursor+2] = byte(v >> 16)
-		out[cursor+3] = byte(v >> 24)
-		cursor += 4
-	}
-
-	write32be(0xcafebabe) // fat magic
-	write32be(2)          // nfat_arch = 2
-
-	// fat_arch[0] — x86_64
-	write32be(cpuTypeX8664)
-	write32be(cpuSubtypeAll)
-	write32be(fatArchOffset0)
-	write32be(sliceDataSize)
-	write32be(12) // align
-
-	// fat_arch[1] — arm64
-	write32be(cpuTypeARM64)
-	write32be(cpuSubtypeAll)
-	write32be(fatArchOffset1)
-	write32be(sliceDataSize)
-	write32be(12) // align
-
-	// Slice 0: thin Mach-O header (x86_64) at fatArchOffset0.
-	cursor = fatArchOffset0
-	write32le(0xfeedfacf) // MH_MAGIC_64
-	write32le(cpuTypeX8664)
-	write32le(cpuSubtypeAll)
-	// Fill remaining 20 bytes with plausible zeros.
-	for i := 0; i < 20; i++ {
-		out[cursor] = 0
-		cursor++
-	}
-
-	// Slice 1: thin Mach-O header (arm64) at fatArchOffset1.
-	cursor = fatArchOffset1
-	write32le(0xfeedfacf) // MH_MAGIC_64
-	write32le(cpuTypeARM64)
-	write32le(cpuSubtypeAll)
-	for i := 0; i < 20; i++ {
-		out[cursor] = 0
-		cursor++
-	}
-
-	return out
 }

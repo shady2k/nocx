@@ -706,7 +706,8 @@ type dialEndpoint struct {
 	Identity proto.SSHIdentity
 	// KnownHostsAddr is the storage identity the coordinator gave for this
 	// endpoint; empty means the dial address.
-	KnownHostsAddr string
+	KnownHostsAddr    string
+	HostKeyAlgorithms []string
 	// ConnectionName and ProfileID correlate a password ask back to the
 	// connection it is for (nocx-y6fh7 item 4, round 3), echoed unchanged
 	// from proto.SSHDestination. Both empty for a hop, which carries no
@@ -734,7 +735,7 @@ func (e dialEndpoint) storageAddr() string {
 func endpointOf(d proto.SSHDestination) dialEndpoint {
 	return dialEndpoint{
 		Host: d.Host, Port: d.Port, User: d.User,
-		Identity: d.Identity, KnownHostsAddr: d.KnownHostsAddr,
+		Identity: d.Identity, KnownHostsAddr: d.KnownHostsAddr, HostKeyAlgorithms: d.HostKeyAlgorithms,
 		ConnectionName: d.ConnectionName, ProfileID: d.ProfileID, SignAttemptID: d.SignAttemptID,
 	}
 }
@@ -744,7 +745,7 @@ func endpointOf(d proto.SSHDestination) dialEndpoint {
 func hopEndpointOf(h proto.SSHHop) dialEndpoint {
 	return dialEndpoint{
 		Host: h.Host, Port: h.Port, User: h.User,
-		Identity: h.Identity, KnownHostsAddr: h.KnownHostsAddr,
+		Identity: h.Identity, KnownHostsAddr: h.KnownHostsAddr, HostKeyAlgorithms: h.HostKeyAlgorithms,
 	}
 }
 
@@ -812,9 +813,10 @@ func (s *Service) routeOf(ctx context.Context, conn *host.Host, d proto.SSHDesti
 // two relays for one.
 func (s *Service) clientConfig(ctx context.Context, conn *host.Host, ep dialEndpoint, acceptOnTrust, askPerson bool) (*gossh.ClientConfig, error) {
 	cfg := &gossh.ClientConfig{
-		User:            ep.User,
-		HostKeyCallback: s.hostKeyCallback(ctx, conn, acceptOnTrust, ep.storageAddr()),
-		Timeout:         ProbeTimeout,
+		User:              ep.User,
+		HostKeyCallback:   s.hostKeyCallback(ctx, conn, acceptOnTrust, ep.storageAddr()),
+		HostKeyAlgorithms: ep.HostKeyAlgorithms,
+		Timeout:           ProbeTimeout,
 	}
 	if err := s.configureAuth(ctx, conn, ep, cfg, askPerson); err != nil {
 		return nil, err

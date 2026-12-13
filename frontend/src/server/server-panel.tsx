@@ -40,7 +40,7 @@
  * its key names, so the DOM carries both halves.
  */
 
-import { createEffect, createResource, createSignal, onCleanup, Show } from 'solid-js'
+import { createEffect, createResource, createSignal, onCleanup, Show, untrack } from 'solid-js'
 import { render } from 'solid-js/web'
 import { SolidPaneContent } from '../solid-pane-content'
 import { ActionGroup } from '../ui/action-group'
@@ -66,6 +66,7 @@ import type { ServerpanelInstall } from '../generated/serverpanel.install'
 import type { ServerpanelInstallProgress } from '../generated/serverpanel.installProgress'
 import { serverModuleById } from './modules'
 import { newInstallId } from './install-progress'
+import { panelDownloadTicket, type PanelDownloadOutcome } from './panel-download'
 
 export const SURFACE_SERVER_PANEL = 'nocx.server-panel' as SurfaceType
 
@@ -183,6 +184,11 @@ export class ServerPanelContent extends SolidPaneContent {
       // download cannot happen (ALX-3202/ALX-3227).
       Promise.resolve({ status: 'refused', reason: 'no delivery channel' }),
     private readonly closeFrame?: (url: string) => void,
+    private readonly saveDownload?: (
+      url: string,
+      ticket: string,
+      signal: AbortSignal,
+    ) => Promise<PanelDownloadOutcome>,
   ) {
     super()
   }
@@ -276,6 +282,31 @@ export class ServerPanelContent extends SolidPaneContent {
       // is what this tab last put on the wire, so a switch between two dark
       // themes sends nothing and a re-render does not repeat itself.
       const [frameEl, setFrameEl] = createSignal<HTMLIFrameElement>()
+      let panelDownload: AbortController | undefined
+      const receiveDownload = (event: MessageEvent) => {
+        if (disposed || this.moduleId !== 'files' || !this.saveDownload || panelDownload) return
+        const { frame, url } = untrack(() => ({ frame: frameEl(), url: result()?.url }))
+        const origin = url && frameOrigin(url)
+        if (!frame || !url || !origin) return
+        const ticket = panelDownloadTicket(event, frame, origin)
+        if (!ticket) return
+
+        const controller = new AbortController()
+        panelDownload = controller
+        void this.saveDownload(url, ticket, controller.signal)
+          .then((outcome) => {
+            if (!disposed && untrack(() => frameEl() === frame && result()?.url === url)) {
+              frame.contentWindow?.postMessage(
+                { type: 'davish.panel.download-result', outcome },
+                origin,
+              )
+            }
+          })
+          .finally(() => {
+            panelDownload = undefined
+          })
+      }
+      window.addEventListener('message', receiveDownload)
       const [scheme, setScheme] = createSignal<ColorScheme>(currentColorScheme())
       const stopScheme = subscribeColorScheme(setScheme)
       let told: { url: string; scheme: ColorScheme } | undefined
@@ -378,6 +409,8 @@ export class ServerPanelContent extends SolidPaneContent {
       onCleanup(() => {
         disposed = true
         stopScheme()
+        window.removeEventListener('message', receiveDownload)
+        panelDownload?.abort()
         if (frameURL) this.closeFrame?.(frameURL)
         attempt?.abort()
         attempt = undefined

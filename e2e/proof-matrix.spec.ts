@@ -905,16 +905,43 @@ test.describe('6. Page duties', () => {
       await openSettings(page)
 
       const rail = page.locator('.ui-page__rail')
+      const content = page.locator('.ui-page__contained, .ui-page__scroll').first()
       await expect(rail).toBeAttached()
+      await expect(content).toBeVisible()
 
-      // At narrow breakpoint, the rail should be non-scrollable
-      const railScrollable = await rail.evaluate((el) => {
-        const cs = getComputedStyle(el)
-        if (!(cs.overflowY === 'auto' || cs.overflowY === 'scroll')) return 'not-scrollable'
-        return el.scrollHeight > el.clientHeight + 1 ? 'scrolls' : 'not-scrollable'
+      // Above ADR-m9yxpbh4 the rail was declared `overflow: visible` here and
+      // took whatever height its 21 sections needed: ~780px in a 768px window,
+      // and the content below opened at 0px (nocx-vuhkm). The stacked rail is
+      // now bounded and scrolls its own list, so the content keeps the rest.
+      const layout = await page.evaluate(() => {
+        const railEl = document.querySelector<HTMLElement>('.ui-page__rail')!
+        const bodyEl = document.querySelector<HTMLElement>('.ui-page__body')!
+        const contentEl = document.querySelector<HTMLElement>(
+          '.ui-page__contained, .ui-page__scroll',
+        )!
+        const railRect = railEl.getBoundingClientRect()
+        const contentRect = contentEl.getBoundingClientRect()
+        return {
+          railOverflowY: getComputedStyle(railEl).overflowY,
+          railHeight: railEl.clientHeight,
+          railList: railEl.scrollHeight,
+          bodyHeight: bodyEl.clientHeight,
+          railBottom: railRect.bottom,
+          contentTop: contentRect.top,
+          contentHeight: contentEl.clientHeight,
+        }
       })
-      // The rail should NOT be the one scrolling
-      expect(railScrollable).toBe('not-scrollable')
+
+      // The rail scrolls the list it cannot fit...
+      expect(layout.railOverflowY).toBe('auto')
+      expect(layout.railList).toBeGreaterThan(layout.railHeight)
+      // ...inside a bound that is a share of the body, not the pane...
+      expect(layout.railHeight).toBeGreaterThan(0)
+      expect(layout.railHeight).toBeLessThanOrEqual(layout.bodyHeight * 0.6)
+      // ...so the rail ends where the content begins, and the content opens
+      // with real height rather than at 0px.
+      expect(layout.railBottom).toBeLessThanOrEqual(layout.contentTop + 1)
+      expect(layout.contentHeight).toBeGreaterThan(100)
     })
 
     test('content remains scrollable at narrow breakpoint', async ({ page }) => {

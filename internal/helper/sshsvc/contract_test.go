@@ -23,11 +23,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/pkg/sftp"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/ssh"
@@ -247,6 +249,7 @@ func TestSSHSignAttemptOverTheWireConformsToContract(t *testing.T) {
 	})
 	d := keyProbeParams(t, f, key.signer).Destination
 	d.ConnectionName, d.ProfileID, d.SignAttemptID = "macmini", "profile-1", "pane-open-1"
+	d.HostKeyAlgorithms = []string{gossh.KeyAlgoED25519, gossh.KeyAlgoECDSA256}
 	lease, err := stand.client.AcquireProbeLease(t.Context(), proto.LeaseParams{Destination: d})
 	if err != nil {
 		t.Fatalf("acquire the SSH lease: %v", err)
@@ -262,6 +265,13 @@ func TestSSHSignAttemptOverTheWireConformsToContract(t *testing.T) {
 		}
 		if err := validateHelperJSON(leaseSchema, req.Params); err != nil {
 			t.Fatalf("ssh.lease: %v", err)
+		}
+		var params proto.LeaseParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			t.Fatal(err)
+		}
+		if got := params.Destination.HostKeyAlgorithms; !slices.Equal(got, d.HostKeyAlgorithms) {
+			t.Fatalf("ssh.lease algorithms = %v, want %v", got, d.HostKeyAlgorithms)
 		}
 		leases++
 	}

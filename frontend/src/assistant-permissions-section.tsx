@@ -830,9 +830,16 @@ export function AssistantPermissionsSection(props: AssistantPermissionsSectionPr
 
   /** What an answer is called, wherever it is named — the list, a button's
    *  label, a panel's title. One derivation, so a control and the thing it
-   *  acts on cannot end up with two names. */
+   *  acts on cannot end up with two names.
+   *
+   * The effect's words come through the catalogue here, at the one place they
+   * are read: `EFFECT_LABEL` is the English fallback, and using the constant
+   * directly put it inside this page's Russian question — «Может ли
+   * ассистент read and inspect?» (ALX-3739). */
   function subjectOf(answer: Answer): string {
-    return answer.kind === 'rule' ? ruleSubject(answer.rule) : EFFECT_LABEL[answer.effect]
+    return answer.kind === 'rule'
+      ? ruleSubject(answer.rule)
+      : t(`perms.effect.${answer.effect}`, EFFECT_LABEL[answer.effect])
   }
 
   function decisionOf(answer: Answer): Decision {

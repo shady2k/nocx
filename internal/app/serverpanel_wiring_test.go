@@ -10,8 +10,10 @@ package app
 // can read.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -472,5 +474,44 @@ func TestPanelExecRefusesWithoutAnEffectOwner(t *testing.T) {
 	bridge := factory.For(t.Context(), target)
 	if got := bridge.Exec(t.Context(), serverpanel.ExecRequest{Argv: []string{"uptime"}}); got.Failure != serverpanel.FailureDenied {
 		t.Fatalf("exec = %+v, want a policy refusal", got)
+	}
+}
+
+func TestPanelUploadStreamsThroughTheHelperAndKeepsTheVersionFence(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(root, "panel-upload.bin")
+	data := bytes.Repeat([]byte("ALX-3802"), 1<<18)
+	sum := sha256.Sum256(data)
+	payloadDigest := hex.EncodeToString(sum[:])
+	ctx := t.Context()
+	peer := panelWritePeer(t, root)
+	write := func(content []byte) {
+		t.Helper()
+		if writeErr := os.WriteFile(name, content, 0o600); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+	}
+	bridge := panelBridge{
+		client: peer, lifetime: ctx,
+		effects: approvingPanelEffects{approved: func() {}},
+	}
+	if uploadErr := bridge.UploadFile(ctx, 1, name, int64(len(data)), payloadDigest, bytes.NewReader(data)); uploadErr != nil {
+		t.Fatalf("upload through helper: %v", uploadErr)
+	}
+	first, err := os.ReadFile(name)
+	if err != nil || len(first) != len(data) || sha256.Sum256(first) != sum {
+		t.Fatalf("first committed upload: got %d bytes, err = %v", len(first), err)
+	}
+	external := []byte("changed while approval was open")
+	bridge.effects = approvingPanelEffects{approved: func() { write(external) }}
+	err = bridge.UploadFile(ctx, 2, name, int64(len(data)), payloadDigest, bytes.NewReader(data))
+	if _, stale := errors.AsType[*filesystem.ErrChangedSinceRead](err); !stale {
+		t.Fatalf("a concurrent host edit must refuse the replacement: %v", err)
+	}
+	if current, err := os.ReadFile(name); err != nil || !bytes.Equal(current, external) {
+		t.Fatalf("external edit was changed: %q, %v", current, err)
 	}
 }

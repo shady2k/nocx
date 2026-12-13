@@ -70,6 +70,61 @@ describe('showToast', () => {
   })
 })
 
+// ── ONE ELEMENT PER SAYING (ALX-3501 round 3) ────────────────────────────
+//
+// A refusal that repeats says the same fact again. A second identical card
+// stacks over the work the person is trying to do — the design acceptance saw
+// two and three of them on the server panel's tab — so the standing toast
+// answers for the repeat. What must not happen is the other half: a repeat
+// buying the notice another lifetime, which would keep a stale sentence up
+// for as long as something keeps failing.
+describe('the same saying is one toast', () => {
+  it('does not add a second element for the same words at the same level', () => {
+    const first = showToast({ level: 'danger', message: 'Could not open the panel' })
+    const second = showToast({ level: 'danger', message: 'Could not open the panel' })
+    expect(toasts()).toHaveLength(1)
+    // The caller gets the standing toast's id, so a later `dismissToast` or
+    // `updateToast` on the answer it was given reaches the element on screen.
+    expect(second).toBe(first)
+  })
+
+  it('neither stacks nor extends the standing toast’s life', () => {
+    // `danger` is sticky, so the level that measures a lifetime is `success`.
+    showToast({ level: 'success', message: 'Exported.' })
+    vi.advanceTimersByTime(3_000)
+    // Said again with a second left: the original timer still takes it at 4 s.
+    showToast({ level: 'success', message: 'Exported.' })
+    expect(toasts()).toHaveLength(1)
+    vi.advanceTimersByTime(999)
+    expect(toasts()).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(toasts()).toHaveLength(0)
+  })
+
+  it('keeps the same words at a different level as two notifications', () => {
+    // The level is the tone, and the tone is what the person reads it as.
+    showToast({ level: 'warning', message: 'Reconnecting' })
+    showToast({ level: 'danger', message: 'Reconnecting' })
+    expect(toasts()).toHaveLength(2)
+  })
+
+  it('keeps the same words with different buttons as two notifications', () => {
+    // A toast is something to ACT ON as well as to read: a live offer must not
+    // be suppressed because a differently-buttoned sentence is already up.
+    showToast({
+      level: 'danger',
+      message: 'Could not save',
+      actions: [{ label: 'Retry', onClick: () => {} }],
+    })
+    showToast({
+      level: 'danger',
+      message: 'Could not save',
+      actions: [{ label: 'Open folder', onClick: () => {} }],
+    })
+    expect(toasts()).toHaveLength(2)
+  })
+})
+
 describe('ToastHost', () => {
   it('renders each toast with its level on the element', () => {
     const { container } = render(() => <ToastHost labels={toastHostLabels()} />)
@@ -145,8 +200,13 @@ describe('the notification area sits under the tab strip', () => {
     return CSS.slice(CSS.indexOf('{', open) + 1, CSS.indexOf('}', open))
   }
 
-  it('anchors to the top, clear of the strip, and not to the bottom', () => {
-    expect(host()).toMatch(/top:\s*calc\(var\(--tab-height\)\s*\+\s*var\(--space-3\)\)/)
+  it('anchors to the top, clear of the strip and the pane context band, and not to the bottom', () => {
+    // The band is Band 1: the server panel's `[To terminal]` and the Monitor's
+    // range switch. A toast that stopped at the strip covered exactly those
+    // (ALX-3501 round 3).
+    expect(host()).toMatch(
+      /top:\s*calc\(var\(--tab-height\)\s*\+\s*var\(--terminal-context-height\)\s*\+\s*var\(--space-3\)\)/,
+    )
     expect(host()).toMatch(/bottom:\s*auto/)
   })
 

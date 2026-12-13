@@ -176,13 +176,14 @@ type FSRenameParams struct {
 // A symlink is followed. Identity and Size describe the same sampled object,
 // letting a streaming download reject a replacement before its first read.
 type FSStatResult struct {
-	Kind     filesystem.Kind `json:"kind"`
-	Size     int64           `json:"size"`
-	MtimeNs  int64           `json:"mtimeNs"`
-	Mode     uint32          `json:"mode"`
-	Identity string          `json:"identity"`
-	UID      uint32          `json:"uid"`
-	GID      uint32          `json:"gid"`
+	Kind      filesystem.Kind `json:"kind"`
+	Size      int64           `json:"size"`
+	MtimeNs   int64           `json:"mtimeNs"`
+	Mode      uint32          `json:"mode"`
+	Identity  string          `json:"identity"`
+	UID       uint32          `json:"uid"`
+	GID       uint32          `json:"gid"`
+	ReadWrite bool            `json:"readWrite"`
 }
 
 // FSListParams addresses one page of one directory. Offset and Limit are the

@@ -39,7 +39,7 @@ class StepTests(unittest.TestCase):
             'level=ERROR msg="update apply: verify extracted: codesign verification of /x failed"',
         ])
         self.assertEqual(proof.failing_step(output, "update apply: verify extracted: boom"),
-                         "bundle seal (codesign/lipo)")
+                         "bundle seal (codesign and slices)")
 
     def test_a_run_that_logged_nothing_falls_back_to_the_error(self):
         self.assertEqual(proof.failing_step("", "update check: manifest verification: refused"),
@@ -77,8 +77,8 @@ class StepTests(unittest.TestCase):
         self.assertLess(names.index("start the updater"), names.index("download the release manifest"))
         self.assertLess(names.index("download the release manifest"), names.index("download"))
         self.assertLess(names.index("download"), names.index("extraction (ditto)"))
-        self.assertLess(names.index("extraction (ditto)"), names.index("bundle seal (codesign/lipo)"))
-        self.assertLess(names.index("bundle seal (codesign/lipo)"),
+        self.assertLess(names.index("extraction (ditto)"), names.index("bundle seal (codesign and slices)"))
+        self.assertLess(names.index("bundle seal (codesign and slices)"),
                         names.index("bundle swap (renameatx_np)"))
         self.assertEqual(names[-1], "pair check")
 

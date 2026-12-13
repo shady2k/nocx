@@ -133,6 +133,10 @@ export type PaneConnection = {
          * How many attempts have been made since it last worked.
          */
         attempt: number
+        /**
+         * Why the link was lost, the last dial failed, or the silent link was closed. Absent when restoring a surviving shell’s connection binding without a supervisor cause.
+         */
+        cause?: 'lost-link' | 'silence'
         stateMs: number
       }
     | {

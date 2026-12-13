@@ -4255,8 +4255,12 @@ export class TerminalContent extends BasePaneContent {
         onBlocksRemoved: (elements) => {
           this.hooks.onStepSourceRemoved?.(elements)
           const gone = new Set(elements)
-          for (const [entryId, indexed] of [...this._blockIndex]) {
-            if (!gone.has(indexed.element)) continue
+          for (const [entryId, indexed] of this._blockIndex) {
+            // A restored turn owns its entire subtree, but only its root
+            // appears in the removal list. Commands inside have their own ids.
+            let owner: HTMLElement | null = indexed.element
+            while (owner && !gone.has(owner)) owner = owner.parentElement
+            if (!owner) continue
             this._blockIndex.delete(entryId)
             this._restoredRows.delete(entryId)
           }
@@ -7645,11 +7649,18 @@ export class TerminalContent extends BasePaneContent {
     // A restored full-screen pane's first frame can lack pixel metrics
     // (nocx-1ebrs.42). Retain the painter's row boxes for that fallback;
     // row width is the last resort after the shared font probe.
-    const firstRow = this._painterSurface?.querySelector<HTMLElement>('.term-grid-row')
-    const rowHeight = firstRow?.getBoundingClientRect().height
-    const rowWidth = firstRow?.getBoundingClientRect().width
     const acceptedCellWidth = geometry?.cellWidthPx ?? 0
     const acceptedCellHeight = geometry?.cellHeightPx ?? 0
+    // A fallback read immediately after a paint forces layout even when
+    // neither value is used. A partial frame needs at most one rectangle.
+    const bounds =
+      acceptedCellWidth <= 0 || acceptedCellHeight <= 0
+        ? this._painterSurface
+            ?.querySelector<HTMLElement>('.term-grid-row')
+            ?.getBoundingClientRect()
+        : undefined
+    const rowHeight = bounds?.height
+    const rowWidth = bounds?.width
     const measurementHost = this.scrollback?.scrollbackInner
     // The accepted frame remains the source metric. If the local display
     // scale changed since a matching report produced it, convert its device

@@ -24,6 +24,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -321,13 +322,19 @@ func dialFailure(err error) hostconn.Event {
 			return hostconn.Event{Kind: hostconn.NeedsPerson, Wait: hostconn.WaitPassphrase}
 		}
 	}
-	var auth *ssh.ErrAuthFailed
-	if errors.As(err, &auth) {
-		return hostconn.Event{Kind: hostconn.Refused, Cause: hostconn.CauseAuthRejected}
-	}
 	var rejected *ssh.ErrAuthRejected
 	if errors.As(err, &rejected) {
 		return hostconn.Event{Kind: hostconn.Refused, Cause: hostconn.CauseAuthRejected}
+	}
+	var auth *ssh.ErrAuthFailed
+	if errors.As(err, &auth) {
+		// The pool wraps handshake errors broadly. An interrupted exchange
+		// can end before the server has made any authentication decision.
+		var network *net.OpError
+		if !errors.Is(auth, io.EOF) && !errors.Is(auth, io.ErrUnexpectedEOF) &&
+			!errors.Is(auth, net.ErrClosed) && !errors.As(auth, &network) {
+			return hostconn.Event{Kind: hostconn.Refused, Cause: hostconn.CauseAuthRejected}
+		}
 	}
 	return hostconn.Event{Kind: hostconn.Lost, Cause: hostconn.CauseLostLink}
 }

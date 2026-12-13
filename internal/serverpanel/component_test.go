@@ -175,6 +175,7 @@ func TestLocatorRefusesACopyOlderThanThisBuild(t *testing.T) {
 		want    string
 	}{
 		{name: "an older component is outdated", version: "1.16.0-panel.1", want: serverpanel.ReasonComponentOutdated},
+		{name: "the previous clean-line component is outdated", version: "1.16.2-panel.6", want: serverpanel.ReasonComponentOutdated},
 		{name: "a much newer component launches", version: "1.17.3-panel.1", want: ""},
 		{name: "the exact floor launches", version: serverpanel.MinimumComponent, want: ""},
 		{name: "a later patch of the same line launches", version: "1.16.2-panel.10", want: ""},

@@ -537,6 +537,19 @@ describe('TerminalContent geometry follows accepted painter frames', () => {
       await vi.waitFor(() => expect(paneScreen()?.revision).toBe(4))
       vi.advanceTimersByTime(80)
 
+      await vi.waitFor(() =>
+        expect(tab.pane.querySelector('.term-grid-row')?.textContent).toContain(
+          'accepted geometry',
+        ),
+      )
+      const row = tab.pane.querySelector<HTMLElement>('.term-grid-row')!
+      const measure = vi.spyOn(row, 'getBoundingClientRect')
+      session.fireScreenFrame(
+        screenFrame(5, ['still the same grid'], { cellWidthPx: 17, cellHeightPx: 34 }),
+      )
+      await vi.waitFor(() => expect(row.textContent).toContain('still the same grid'))
+      expect(measure).not.toHaveBeenCalled()
+
       const expected = {
         cols: SCREEN_COLS,
         rows: SCREEN_ROWS,
@@ -9602,6 +9615,38 @@ describe('the projections consume the kernel through the composition root (ADR-0
       expect(orderScans.length).toBeLessThanOrEqual(4)
     } finally {
       scans.mockRestore()
+      teardown()
+    }
+  })
+
+  it('forgets nested restored commands when clearing their turn but keeps the open command', async () => {
+    const { content, teardown } = await mountTerminal(makeClipboard(), { attachToDocument: true })
+    const sb = scrollbackFor(content)
+    const terminal = content as unknown as {
+      _registerRestoredBlock(id: string, el: HTMLElement, rows: StoredBlockRows): void
+      _loadVisibleBlockRows(): void
+      _storedRowsOf(id: string): StoredBlockRows | undefined
+    }
+    try {
+      const turn = document.createElement('article')
+      const child = turn.appendChild(document.createElement('article'))
+      child.className = 'cmd-block'
+      child.dataset.entryId = 'nested'
+      const rows = parseStoredBlockRows('', {
+        truncated: null,
+        payload: { retainedRanges: [{ from: 0, to: 500 }] },
+      })
+      terminal._registerRestoredBlock('nested', child, rows)
+      sb.restorePast([turn])
+      const current = sb.blockManager.startBlock('clear', '~', 0)
+      sb.blockManager.bindAttempt('current')
+      sb.blockManager.applyStoredRows('current', rows)
+      sb.onClearBoundary('current')
+      terminal._loadVisibleBlockRows()
+      expect(current.el.isConnected).toBe(true)
+      expect(terminal._storedRowsOf('current')).toBeDefined()
+      expect(terminal._storedRowsOf('nested')).toBeUndefined()
+    } finally {
       teardown()
     }
   })

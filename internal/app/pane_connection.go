@@ -27,15 +27,10 @@ func paneConnectionWire(s panedriver.Snapshot) transport.PaneConnection {
 		SessionID:          s.SessionID,
 		Helper:             helperOnTheWire(s.Helper),
 		Transport: transport.PaneConnectionTransport{
-			State:  s.Transport.State,
-			Reason: string(s.Transport.Reason),
-			Stage:  s.Transport.Stage,
-			Person: s.Transport.Person,
-			// CAUSE IS A FACT ABOUT THE END, NOT ABOUT AN ATTEMPT (design §5.6).
-			// The coordinator keeps the retry cause internally (it decides
-			// auto-retry on it), but the renderer's exact branch admits a cause
-			// only on failed and ended — where a person is being told why the
-			// connection stopped.
+			State:   s.Transport.State,
+			Reason:  string(s.Transport.Reason),
+			Stage:   s.Transport.Stage,
+			Person:  s.Transport.Person,
 			Cause:   causeOnTheWire(s),
 			Attempt: s.Transport.Attempt,
 			StateMs: s.Transport.StateMs,
@@ -108,7 +103,7 @@ func helperOnTheWire(h panedriver.Helper) transport.PaneConnectionHelper {
 // one to, and empty otherwise.
 func causeOnTheWire(s panedriver.Snapshot) string {
 	switch s.Transport.State {
-	case "failed", "ended":
+	case "reconnecting", "failed", "ended":
 		return s.Transport.Cause
 	}
 	return ""

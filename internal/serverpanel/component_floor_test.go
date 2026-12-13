@@ -38,8 +38,8 @@ func TestComponentAtLeast(t *testing.T) {
 // user sees a panel that does not start.
 func TestTheFloorRefusesComponentsBeforeV5(t *testing.T) {
 	t.Parallel()
-	if MinimumComponent != "1.16.2-panel.6" {
-		t.Fatalf("MinimumComponent = %q, want the clean-line component 1.16.2-panel.6", MinimumComponent)
+	if MinimumComponent != "1.16.2-panel.7" {
+		t.Fatalf("MinimumComponent = %q, want the clean-line component 1.16.2-panel.7", MinimumComponent)
 	}
 	if componentAtLeast("1.16.0-panel.2", MinimumComponent) {
 		t.Fatalf("the v3 component 1.16.0-panel.2 passes the floor %q; it must be replaced", MinimumComponent)

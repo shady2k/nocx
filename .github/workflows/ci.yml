@@ -1439,6 +1439,37 @@ jobs:
     # when the product stops matching the matrix.
     strategy:
       fail-fast: false
+      # ONE PULL REQUEST MAY NOT CLAIM MORE THAN FOUR BROWSER RUNNERS AT ONCE
+      # (nocx-52x92). The bound is not this repository's to choose: a standard
+      # GitHub-hosted account limits ALL its repositories together to 20
+      # concurrent jobs and 5 on macOS (GitHub Free; the table under
+      # docs.github.com "Actions limits"), and every job here shares that pool
+      # with the other repositories under the same owner.
+      #
+      # MEASURED, 11-13 December, over the four repositories that ran anything:
+      # 5,842 jobs, a sustained ceiling of exactly 20 simultaneous jobs against
+      # a documented 20, and macOS peaking at exactly 5. nocx occupied 69% of
+      # the slot-time and madarch 29%; the pool sat at 18 or more busy for 43%
+      # of the 48 hours. A product pull request releases this matrix as eight
+      # legs at once on top of its five other ubuntu jobs, so two parallel pull
+      # requests ask for 26 runners and a third for 39.
+      #
+      # That is the queue this was filed about, and it is not this job's own
+      # slowness. PR #1128 and PR #1129 released their legs 32 seconds apart on
+      # 13 December: #1128's eight started in 2 s and held the pool, while
+      # #1129's eight waited 361-961 s. The same branch's docs-only run at 07:25
+      # waited 3 s for `changes`; at 08:15, behind those sixteen legs, the
+      # two-job run waited 520 s for `changes` and 692 s for `ci-pipeline`.
+      # Over the 48 hours, `changes` waited p50 54 s / p90 708 s, and a leg p50
+      # 165 s / p90 1,298 s / max 5,426 s.
+      #
+      # FOUR IS THE NUMBER THAT FITS: five steady ubuntu jobs plus four legs is
+      # nine per pull request, so two pull requests (18) leave two slots for the
+      # light checks of a third, which is exactly what starves today. No check
+      # is removed — all eight legs still run, in two waves — and nothing new is
+      # paid for. The price is wall clock when the pool is free: e2e spans about
+      # twice a leg's 21 minutes instead of once.
+      max-parallel: 4
       matrix:
         project: [chromium, webkit]
         shard: [1, 2, 3, 4]

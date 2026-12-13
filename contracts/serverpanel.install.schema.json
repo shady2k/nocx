@@ -26,7 +26,8 @@
         "no delivery channel",
         "install already running",
         "download unavailable",
-        "component refused"
+        "component refused",
+        "local installation failed"
       ]
     }
   },

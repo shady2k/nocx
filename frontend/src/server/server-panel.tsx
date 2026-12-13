@@ -436,6 +436,11 @@ export class ServerPanelContent extends SolidPaneContent {
               'serverPanel.install.reason.refused',
               'The downloaded component did not pass its signature, compatibility or SHA-256 check, so nothing was started.',
             )
+          case 'local installation failed':
+            return t(
+              'serverPanel.install.reason.local',
+              'The component could not be activated on this machine. Check the local installation and try again.',
+            )
           default:
             return t(
               'serverPanel.install.reason.unavailable',

@@ -67,6 +67,9 @@ var ErrNoComponentChannel = errors.New("this build has no component delivery cha
 // bytes the other already verified.
 var ErrInstallInProgress = errors.New("a component install is already running")
 
+// ErrLocalInstall identifies an installation that failed on the local machine.
+var ErrLocalInstall = errors.New("local component installation failed")
+
 const (
 	// componentManifestLimit bounds the manifest body. A signed JSON document
 	// of a few kilobytes; anything larger is not this document.
@@ -118,7 +121,11 @@ func (i ComponentInstaller) Install(ctx context.Context, progress func(InstallPr
 		return "", err
 	}
 	if err := i.Cache.ready(); err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %w", ErrLocalInstall, err)
+	}
+	initial, err := i.Cache.Current()
+	if err != nil {
+		return "", fmt.Errorf("%w: read current component version: %w", ErrLocalInstall, err)
 	}
 	body, sig, err := i.fetchManifest(ctx)
 	if err != nil {
@@ -152,7 +159,7 @@ func (i ComponentInstaller) Install(ctx context.Context, progress func(InstallPr
 
 	stage, err := i.Cache.Stage()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %w", ErrLocalInstall, err)
 	}
 	// Nothing but the successful Activate below may keep this directory: a
 	// staging directory that outlives a failed install is debris the next
@@ -165,13 +172,17 @@ func (i ComponentInstaller) Install(ctx context.Context, progress func(InstallPr
 	}()
 
 	if err := i.Cache.stageManifest(stage, body, sig); err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %w", ErrLocalInstall, err)
 	}
 	report(InstallProgress{Phase: PhaseDownloading, Total: artifact.Size})
 	if err := DownloadFile(ctx, i.client(), artifactURL, want, artifact.Size,
 		filepath.Join(stage, ComponentBinary), 0, func(done, total int64) {
 			report(InstallProgress{Phase: PhaseDownloading, Done: done, Total: total})
 		}); err != nil {
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			return "", fmt.Errorf("%w: %w", ErrLocalInstall, err)
+		}
 		return "", err
 	}
 	// THE BINARY IS LAUNCHED, so it carries the executable bit; the two
@@ -179,14 +190,14 @@ func (i ComponentInstaller) Install(ctx context.Context, progress func(InstallPr
 	// destination 0600 because it cannot know what the bytes are for, and a
 	// component without the execute bit is a panel that starts and dies.
 	if err := os.Chmod(filepath.Join(stage, ComponentBinary), 0o700); err != nil { //nolint:gosec // an executable: owner-only, nothing shared
-		return "", err
+		return "", fmt.Errorf("%w: %w", ErrLocalInstall, err)
 	}
 	// The download above already checked the hash; this is the same check the
 	// launch will perform, run over the directory as a whole, so activation
 	// cannot accept something a launch would refuse.
 	report(InstallProgress{Phase: PhaseVerifying, Done: artifact.Size, Total: artifact.Size})
-	if err := i.Cache.Activate(stage, manifest.Version); err != nil {
-		return "", err
+	if err := i.Cache.activate(stage, manifest.Version, &initial); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrLocalInstall, err)
 	}
 	keep = true
 	return manifest.Version, nil

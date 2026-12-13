@@ -92,6 +92,11 @@ func (c ComponentCache) DiscardStage(dir string) error {
 // compatibility, hash) run here on the staged bytes, so an activated directory
 // is one that would have been launched a second ago.
 func (c ComponentCache) Activate(staging, version string) error {
+	return c.activate(staging, version, nil)
+}
+
+// activate refuses an installation whose starting marker changed during download.
+func (c ComponentCache) activate(staging, version string, expected *string) error {
 	if err := c.ready(); err != nil {
 		return err
 	}
@@ -101,7 +106,8 @@ func (c ComponentCache) Activate(staging, version string) error {
 	if err := c.inRoot(staging, stagingPrefix); err != nil {
 		return err
 	}
-	if err := c.verifyDir(staging); err != nil {
+	staged, err := c.verifyDir(staging)
+	if err != nil {
 		return err
 	}
 	unlock, err := c.lock()
@@ -109,28 +115,24 @@ func (c ComponentCache) Activate(staging, version string) error {
 		return err
 	}
 	defer unlock()
+	current, err := c.Current()
+	if err != nil {
+		return fmt.Errorf("read current component version: %w", err)
+	}
+	if expected != nil && current != *expected {
+		return errors.New("component activation superseded by another installation")
+	}
 	target := filepath.Join(c.Dir, version)
 	if _, statErr := os.Lstat(target); statErr == nil {
-		current, err := c.Current()
-		if err != nil {
-			return fmt.Errorf("read current component version: %w", err)
-		}
 		if current == version {
 			return fmt.Errorf("component version %s is already installed", version)
 		}
 		// A crash can leave the verified version in place before current was
 		// updated. Reuse it only if its signed manifest is exactly the one just
 		// downloaded and its own signature and binary still verify.
-		if verifyErr := c.verifyDir(target); verifyErr != nil {
+		existing, verifyErr := c.verifyDir(target)
+		if verifyErr != nil {
 			return fmt.Errorf("existing component version %s failed verification: %w", version, verifyErr)
-		}
-		existing, err := readRegularFile(filepath.Join(target, ComponentManifest))
-		if err != nil {
-			return fmt.Errorf("read existing component manifest: %w", err)
-		}
-		staged, err := readRegularFile(filepath.Join(staging, ComponentManifest))
-		if err != nil {
-			return fmt.Errorf("read downloaded component manifest: %w", err)
 		}
 		if !bytes.Equal(existing, staged) {
 			return fmt.Errorf("component version %s already exists with a different manifest", version)
@@ -221,7 +223,7 @@ func (c ComponentCache) Resolve(version string) (string, error) {
 	}
 	defer unlock()
 	dir := filepath.Join(c.Dir, version)
-	if err := c.verifyDir(dir); err != nil {
+	if _, err := c.verifyDir(dir); err != nil {
 		if _, statErr := os.Lstat(dir); statErr != nil {
 			return "", err
 		}
@@ -315,23 +317,34 @@ func (c ComponentCache) inRoot(path, prefix string) error {
 // verifyDir runs the launch-time checks over one version directory. The
 // directory itself must be a directory and not a symlink: a link here would let
 // the verified path resolve anywhere.
-func (c ComponentCache) verifyDir(dir string) error {
+func (c ComponentCache) verifyDir(dir string) ([]byte, error) {
 	fi, err := os.Lstat(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		return componentFailure("read", fmt.Errorf("%s is not a directory", dir))
+		return nil, componentFailure("read", fmt.Errorf("%s is not a directory", dir))
 	}
 	body, err := readRegularFile(filepath.Join(dir, ComponentManifest))
 	if err != nil {
-		return componentFailure("read", err)
+		return nil, componentFailure("read", err)
 	}
 	sig, err := readRegularFile(filepath.Join(dir, ComponentSignature))
 	if err != nil {
-		return componentFailure("read", err)
+		return nil, componentFailure("read", err)
 	}
-	return VerifyComponent(body, string(sig), c.Keys, c.Protocol, c.Artifact, filepath.Join(dir, ComponentBinary))
+	binary := filepath.Join(dir, ComponentBinary)
+	if verifyErr := VerifyComponent(body, string(sig), c.Keys, c.Protocol, c.Artifact, binary); verifyErr != nil {
+		return nil, verifyErr
+	}
+	fi, err = os.Lstat(binary)
+	if err != nil {
+		return nil, componentFailure("read", err)
+	}
+	if fi.Mode().Perm()&0o100 == 0 {
+		return nil, componentFailure("read", errors.New("component is not executable by its owner"))
+	}
+	return body, nil
 }
 
 // quarantine moves a refused copy out of the way. It returns the new path so a

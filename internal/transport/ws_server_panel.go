@@ -331,11 +331,29 @@ func (h serverPanelHandlers) handleInstall(ctx context.Context, w *wsConn, req j
 	_ = json.Unmarshal(req.Params, &params)
 	version, err := h.installer.Install(ctx, serverPanelProgressEmitter(params.InstallID, serverPanelSocketNotifier(w)))
 	if err != nil {
-		log.From(ctx).Warn("server panel component install refused", "error", err)
-		_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInstallInfo{Status: "refused", Reason: serverPanelInstallReason(err)}))
+		reason := serverPanelInstallReason(err)
+		// Download errors may contain credential-bearing URLs; never log the raw error.
+		var componentErr *update.ComponentError
+		if errors.As(err, &componentErr) && safeComponentCheck(componentErr.Check) {
+			log.From(ctx).Warn("server panel component install refused", "reason", reason, "check", componentErr.Check)
+		} else {
+			log.From(ctx).Warn("server panel component install refused", "reason", reason)
+		}
+		_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInstallInfo{Status: "refused", Reason: reason}))
 		return
 	}
 	_ = h.r.TryResult(req.ID, mustMarshal(serverPanelInstallInfo{Status: "installed", Version: version}))
+}
+
+// Only known categories may reach logs: ComponentError is also an interface
+// boundary, so its check string is not necessarily trusted.
+func safeComponentCheck(check string) bool {
+	switch check {
+	case "read", "compatibility", "sha256", "signature":
+		return true
+	default:
+		return false
+	}
 }
 
 // serverPanelInstallReason maps the install's errors ONTO the contract's closed
@@ -348,7 +366,13 @@ func serverPanelInstallReason(err error) string {
 	case errors.Is(err, update.ErrInstallInProgress):
 		return serverPanelInstallRunning
 	case errors.As(err, new(*update.ComponentError)):
+		var componentErr *update.ComponentError
+		if errors.As(err, &componentErr) && componentErr.Check == "read" {
+			return "local installation failed"
+		}
 		return serverPanelInstallRefused
+	case errors.Is(err, update.ErrLocalInstall):
+		return "local installation failed"
 	default:
 		return serverPanelInstallUnavailable
 	}

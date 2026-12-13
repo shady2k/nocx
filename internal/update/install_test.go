@@ -142,6 +142,11 @@ func TestInstallRecoversAnExistingVerifiedVersion(t *testing.T) {
 	if _, err := in.Install(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
+	target := filepath.Join(in.Cache.Dir, "1.2.3")
+	before, statErr := os.Stat(target)
+	if statErr != nil {
+		t.Fatal(statErr)
+	}
 	if err := in.Cache.writeCurrent("1.2.2"); err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +161,225 @@ func TestInstallRecoversAnExistingVerifiedVersion(t *testing.T) {
 	}
 	if _, err := in.Cache.ResolveCurrent(); err != nil {
 		t.Fatalf("resolve recovered component: %v", err)
+	}
+	after, err := os.Stat(target)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("recovery replaced the cached directory: %v", err)
+	}
+}
+
+func TestInstallRefusesUnreadableCachedManifest(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	c, pub := newChannel(t, []byte("panel binary bytes"))
+	in := c.installer(t, pub)
+	if _, err := in.Install(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Cache.writeCurrent("1.2.2"); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(in.Cache.Dir, "1.2.3", ComponentManifest)
+	if err := os.Remove(manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(manifest, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Install(ctx, nil); err == nil {
+		t.Fatal("accepted unreadable cached manifest")
+	}
+	if got, err := in.Cache.Current(); err != nil || got != "1.2.2" {
+		t.Fatalf("current = %q: %v", got, err)
+	}
+}
+
+func TestInstallRefusesUnreadableCurrentMarker(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	c, pub := newChannel(t, []byte("panel binary bytes"))
+	in := c.installer(t, pub)
+	if err := os.MkdirAll(in.Cache.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(in.Cache.Dir, currentName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Install(ctx, nil); !errors.Is(err, ErrLocalInstall) {
+		t.Fatalf("unreadable marker: got %v, want local installation failure", err)
+	}
+}
+
+func TestInstallRecoversAfterMarkerWriteFailure(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	c, pub := newChannel(t, []byte("panel binary bytes"))
+	in := c.installer(t, pub)
+	if _, err := in.Install(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Cache.writeCurrent("1.2.2"); err != nil {
+		t.Fatal(err)
+	}
+	block := filepath.Join(in.Cache.Dir, "current.tmp")
+	if err := os.Mkdir(block, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Install(ctx, nil); err == nil {
+		t.Fatal("marker write succeeded")
+	}
+	if got, err := in.Cache.Current(); err != nil || got != "1.2.2" {
+		t.Fatalf("current = %q: %v", got, err)
+	}
+	if err := os.Remove(block); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Install(ctx, nil); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+}
+
+func TestInstallKeepsCachedCopyWhenStagingRemovalFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("directory permissions do not restrict root")
+	}
+	ctx, _ := logtest.New(t)
+	c, pub := newChannel(t, []byte("panel binary bytes"))
+	in := c.installer(t, pub)
+	if _, err := in.Install(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Cache.writeCurrent("1.2.2"); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(in.Cache.Dir, "1.2.3")
+	before, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, installErr := in.Install(ctx, func(p InstallProgress) {
+		if p.Phase == PhaseVerifying {
+			if e := os.Chmod(in.Cache.Dir, 0o500); e != nil { //nolint:gosec // directory traversal is required
+				t.Fatal(e)
+			}
+		}
+	})
+	if chmodErr := os.Chmod(in.Cache.Dir, 0o700); chmodErr != nil { //nolint:gosec // restore owner access to the directory
+		t.Fatal(chmodErr)
+	}
+	if installErr == nil || !strings.Contains(installErr.Error(), "discard duplicate") {
+		t.Fatalf("expected staging removal failure, got %v", installErr)
+	}
+	after, err := os.Stat(target)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("cached directory changed: %v", err)
+	}
+	if got, err := in.Cache.Current(); err != nil || got != "1.2.2" {
+		t.Fatalf("current = %q: %v", got, err)
+	}
+}
+
+func TestCurrentMarkerRenameFailureCanBeRetried(t *testing.T) {
+	c := ComponentCache{Dir: t.TempDir()}
+	marker := filepath.Join(c.Dir, currentName)
+	if err := os.Mkdir(marker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.writeCurrent("1.2.3"); err == nil {
+		t.Fatal("marker rename succeeded over a directory")
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.writeCurrent("1.2.3"); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if got, err := c.Current(); err != nil || got != "1.2.3" {
+		t.Fatalf("current = %q: %v", got, err)
+	}
+}
+
+func TestInstallRefusesCachedSignatureAndDifferentSignedManifest(t *testing.T) {
+	for _, kind := range []string{"signature", "manifest"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx, _ := logtest.New(t)
+			c, pub := newChannel(t, []byte("panel binary bytes"))
+			in := c.installer(t, pub)
+			if _, err := in.Install(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := in.Cache.writeCurrent("1.2.2"); err != nil {
+				t.Fatal(err)
+			}
+			if kind == "signature" {
+				if err := os.WriteFile(filepath.Join(in.Cache.Dir, "1.2.3", ComponentSignature), []byte("invalid"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				c.mu.Lock()
+				c.body = append(c.body, ' ')
+				signChannelBody(t, c)
+				c.mu.Unlock()
+			}
+			if _, err := in.Install(ctx, nil); err == nil {
+				t.Fatal("accepted inconsistent cached component")
+			}
+			if got, err := in.Cache.Current(); err != nil || got != "1.2.2" {
+				t.Fatalf("current = %q: %v", got, err)
+			}
+		})
+	}
+}
+
+func TestInstallRefusesNonExecutableCachedVersion(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	c, pub := newChannel(t, []byte("panel binary bytes"))
+	in := c.installer(t, pub)
+	if _, err := in.Install(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Cache.writeCurrent("1.2.2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(in.Cache.Dir, "1.2.3", ComponentBinary), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Install(ctx, nil); err == nil {
+		t.Fatal("accepted non-executable cached component")
+	}
+	if got, err := in.Cache.Current(); err != nil || got != "1.2.2" {
+		t.Fatalf("current = %q: %v", got, err)
+	}
+}
+
+func TestInstallDoesNotOverwriteAConcurrentActivation(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	c, pub := newChannel(t, []byte("panel binary bytes"))
+	in := c.installer(t, pub)
+	if _, err := in.Install(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Cache.writeCurrent("1.2.2"); err != nil {
+		t.Fatal(err)
+	}
+	newer, newerKey := newChannel(t, []byte("newer panel binary"))
+	newer.version = "1.2.4"
+	newer.body = newer.manifest(t, ComponentID("linux", "amd64"), "panel-v1", newer.binary)
+	signChannelBody(t, newer)
+	other := newer.installer(t, newerKey)
+	other.Cache.Dir = in.Cache.Dir
+	other.Cache.Keys = append(other.Cache.Keys, pub)
+	changed := false
+	_, err := in.Install(ctx, func(p InstallProgress) {
+		if p.Phase == PhaseDownloading && !changed {
+			changed = true
+			if _, e := other.Install(ctx, nil); e != nil {
+				t.Fatalf("concurrent install: %v", e)
+			}
+		}
+	})
+	if err == nil {
+		t.Fatal("accepted a stale installation")
+	}
+	if got, e := in.Cache.Current(); e != nil || got != "1.2.4" {
+		t.Fatalf("current = %q: %v", got, e)
 	}
 }
 

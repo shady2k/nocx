@@ -550,6 +550,7 @@ describe('server panel component install', () => {
     ['install already running', 'A download is already running'],
     ['download unavailable', 'Check your connection'],
     ['component refused', 'signature, compatibility or SHA-256'],
+    ['local installation failed', 'could not be activated on this machine'],
   ] as const)(
     'names the refusal when the download is refused with %s',
     async (reason, sentence) => {

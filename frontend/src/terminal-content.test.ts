@@ -52,6 +52,8 @@ import type {
   PaneScreenReading,
 } from './terminal-content'
 import { notifyAiConfigChanged } from './ai-config'
+import { ConnectionStore } from './connection/connection-store'
+import type { Exit } from './generated/exit'
 import type { SessionEffect } from './generated/session.effect'
 import type { Row, SessionFrame } from './generated/session.frame'
 import type { LedgerBlockRowsLine } from './generated/ledger.blockRows'
@@ -6084,6 +6086,205 @@ async function mountTypedSSHRegression() {
   await vi.waitFor(() => expect(open).toHaveBeenCalledOnce())
   return { ...terminal, client, local: localHandle, ref, accept, reject, open }
 }
+
+describe('the plain shell exits while its quiet swap is in flight', () => {
+  async function startSwap() {
+    const terminal = await mountTypedSSHRegression()
+    const { accept, client, content, tab } = terminal
+    const remote = Object.assign(makeSession(), { forgetEndedSession: vi.fn() })
+    const candidate = makeSession()
+    const close = vi.fn(() => tab.pane.remove())
+    tab.onCloseRequested = close
+    accept(remote)
+    await vi.waitFor(() => expect(tab.pane.dataset.sessionId).toBe(remote.sessionId))
+    const scrollback = tab.pane.querySelector('.scrollback-layout')
+    expect(scrollback).not.toBeNull()
+
+    const live = {
+      paneId: paneIdOf(content),
+      instanceId: CONNECTION_INSTANCE,
+      sessionEpoch: 1,
+      replayFrom: 0,
+      attached: false,
+    }
+    const candidateEntry = { ...live, sessionId: candidate.sessionId }
+    let answerInventory!: (entries: (typeof candidateEntry)[]) => void
+    client.listLiveSessions.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerInventory = resolve
+      }),
+    )
+    publishConnection(client, content, {
+      attempt: { shown: 'plain', candidate: 'trying', reason: '' },
+    })
+    publishConnection(client, content, {
+      sessionId: candidate.sessionId,
+      attempt: { shown: 'integrated', candidate: 'none', reason: '' },
+    })
+
+    const sessionEnded = vi.spyOn(ConnectionStore.prototype, 'sessionEnded')
+    const onExit = remote.onExit.mock.calls[0]?.[0] as (exit: Exit) => void
+    const identity = { sessionId: remote.sessionId, instanceId: live.instanceId, sessionEpoch: 1 }
+    const exited = { ...identity, cause: 'exited', status: 0 } as const
+    return {
+      ...terminal,
+      live,
+      scrollback,
+      candidate,
+      candidateEntry,
+      answerInventory,
+      close,
+      sessionEnded,
+      exited,
+      onExit,
+      identity,
+      teardown: () => {
+        sessionEnded.mockRestore()
+        terminal.teardown()
+      },
+    }
+  }
+
+  it.each(['interrupted', 'backend-restarted'] as const)(
+    'handles %s immediately and keeps the tab and its scrollback',
+    async (cause) => {
+      const swap = await startSwap()
+      const { identity, onExit, sessionEnded, answerInventory, close, scrollback, tab } = swap
+      try {
+        const exit = { ...identity, cause }
+        onExit(exit)
+        expect(sessionEnded).toHaveBeenCalledExactlyOnceWith(exit)
+        answerInventory([])
+        await vi.waitFor(() => {
+          expect(tab.pane.querySelector('.scrollback-layout')).toBe(scrollback)
+          expect(tab.pane.isConnected).toBe(true)
+          expect(close).not.toHaveBeenCalled()
+        })
+      } finally {
+        swap.teardown()
+      }
+    },
+  )
+
+  it.each([false, true])(
+    'closes the ended tab once and forgets the parked shell (claim attempted: %s)',
+    async (tryClaim) => {
+      const swap = await startSwap()
+      const {
+        client,
+        onExit,
+        exited,
+        answerInventory,
+        candidateEntry,
+        close,
+        sessionEnded,
+        local,
+      } = swap
+      try {
+        if (tryClaim) client.reclaimSession.mockRejectedValueOnce(new Error('The candidate ended'))
+        onExit(exited)
+        expect(close).not.toHaveBeenCalled()
+        expect(sessionEnded).not.toHaveBeenCalled()
+        answerInventory(tryClaim ? [candidateEntry] : [])
+
+        await vi.waitFor(() => expect(close).toHaveBeenCalledOnce())
+        if (tryClaim) expect(client.reclaimSession).toHaveBeenCalledWith(candidateEntry)
+        else expect(client.reclaimSession).not.toHaveBeenCalled()
+        expect(sessionEnded).toHaveBeenCalledExactlyOnceWith(exited)
+        expect(local.forgetParkedPane).toHaveBeenCalledOnce()
+      } finally {
+        swap.teardown()
+      }
+    },
+  )
+
+  it('keeps the pane when the inventory reveals the restored local shell', async () => {
+    const swap = await startSwap()
+    const { live, ref, local, tab, onExit, exited, answerInventory, close, sessionEnded } = swap
+    try {
+      onExit(exited)
+      answerInventory([{ ...live, ...ref }])
+      await vi.waitFor(() => expect(local.resumePane).toHaveBeenCalledOnce())
+      expect(tab.pane.dataset.sessionId).toBe(ref.sessionId)
+      expect(tab.pane.isConnected).toBe(true)
+      expect(close).not.toHaveBeenCalled()
+      expect(sessionEnded).not.toHaveBeenCalled()
+    } finally {
+      swap.teardown()
+    }
+  })
+
+  it('keeps the new shell when the pane rebinds while the claim is pending', async () => {
+    const swap = await startSwap()
+    const {
+      client,
+      live,
+      tab,
+      onExit,
+      exited,
+      answerInventory,
+      candidate,
+      candidateEntry,
+      close,
+      sessionEnded,
+    } = swap
+    try {
+      let answerClaim!: (session: SessionFake) => void
+      client.reclaimSession.mockReturnValueOnce(
+        new Promise((resolve) => {
+          answerClaim = resolve
+        }),
+      )
+      answerInventory([candidateEntry])
+      await vi.waitFor(() => expect(client.reclaimSession).toHaveBeenCalledWith(candidateEntry))
+      onExit(exited)
+      const replacement = makeSession()
+      client._fireNotification('pane.opened', {
+        paneId: live.paneId,
+        generation: 2,
+        newShell: true,
+        replayFrom: 0,
+        open: { ...replacement, instanceId: live.instanceId },
+      })
+      await vi.waitFor(() => expect(tab.pane.dataset.sessionId).toBe(replacement.sessionId))
+
+      answerClaim(candidate)
+      await vi.waitFor(() => expect(candidate.detach).toHaveBeenCalledOnce())
+      expect(tab.pane.isConnected).toBe(true)
+      expect(close).not.toHaveBeenCalled()
+      expect(sessionEnded).not.toHaveBeenCalled()
+    } finally {
+      swap.teardown()
+    }
+  })
+
+  it('keeps the pane bound to the promoted shell when the swap succeeds', async () => {
+    const swap = await startSwap()
+    const {
+      client,
+      tab,
+      candidate,
+      candidateEntry,
+      onExit,
+      exited,
+      answerInventory,
+      close,
+      sessionEnded,
+    } = swap
+    try {
+      client.reclaimSession.mockResolvedValueOnce(candidate)
+      onExit(exited)
+      expect(close).not.toHaveBeenCalled()
+      answerInventory([candidateEntry])
+      await vi.waitFor(() => expect(tab.pane.dataset.sessionId).toBe(candidate.sessionId))
+      expect(tab.pane.isConnected).toBe(true)
+      expect(close).not.toHaveBeenCalled()
+      expect(sessionEnded).not.toHaveBeenCalled()
+    } finally {
+      swap.teardown()
+    }
+  })
+})
 
 it.each(['auth-rejected', 'host-key-changed'] as const)(
   'offers explicit OpenSSH after a typed SSH %s failure',

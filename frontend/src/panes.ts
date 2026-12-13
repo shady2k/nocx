@@ -209,6 +209,14 @@ export class Pane implements PaneHost {
 
     this.pane.className = 'pane'
     this.pane.id = `pane-${id}`
+    // THE WIRE ID, ON THE ELEMENT (ALX-3882). A pane has two identities: the
+    // number this layout counts in (`id`) and the id every protocol fact names
+    // it by (`wireId` — `pane.connection`, `panes.close`, the open answer). A
+    // spec that wanted to pin a fact to a pane could only guess, and one that
+    // guessed `active` followed a tab closing onto its neighbour. This is the
+    // same class attribute family as `data-session-id` and `data-attempt`:
+    // what the pane says about itself, for whoever must read it.
+    this.pane.dataset.paneWireId = wireId
     this.pane.setAttribute('role', 'tabpanel')
 
     // ── Pre-mount target ──────────────────────────────────────────────

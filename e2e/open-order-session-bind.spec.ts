@@ -35,6 +35,17 @@
  *
  * Point 3 is the one the first version of the fix failed: it waited for the
  * head alone.
+ *
+ * EVERY FACT HERE IS PER PANE, SO THE PANE IS NAMED (ALX-3882). The page has a
+ * local tab before this spec opens one, and its observation is an integrated
+ * shell too, so "the newest integrated observation" and ".pane.active" both
+ * answer about whichever pane happens to be first or newest — not about the one
+ * this spec opened. Measured on CI (run 49034479087): the `adopted` this spec
+ * had latched was a `kind=local` session opened forty seconds earlier, the
+ * helper's `expected` was that same local session, and the assertion reported
+ * its "Received" from a pane this spec never opened. Both are pinned to the
+ * wire id of the pane under test now, so a tab that closes fails the read it
+ * invalidates instead of answering with a neighbour's session.
  */
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -57,9 +68,8 @@ import {
 } from './sshd-fixture'
 import { readStand } from './stand'
 
-const PANE = '.pane.active'
-const HEAD = `${PANE} [data-testid="connection-head"]`
-const EDITOR = `${PANE} .nocx-editor-input`
+const ACTIVE = '.pane.active'
+const HEAD_IN = (selector: string): string => `${selector} [data-testid="connection-head"]`
 const COMMAND = 'echo after-the-bind'
 
 /** A remote home of this spec's own, under the stand's disposable home. */
@@ -117,6 +127,18 @@ test('the open order is ready only once the pane is bound to the shell it adopte
   // when this spec decides, and every round trip in between is an assertion on
   // the state the product is in.
   let adopted: string | null = null
+  // WHICH PANE THIS SPEC IS ABOUT, as the protocol names it. Learned once the
+  // plain half is bound (below) and used from then on to scope both the
+  // observation the spec waits for and every locator it reads.
+  let sshPaneId: string | null = null
+  // THE OTHER EVENT OF THIS SWAP: the order closes the shell it replaced, right
+  // after it publishes the winner (`internal/panedriver/order.go`, `watch`:
+  // `Show`, then `close(plain)`), and the page is told with an ordinary `exit`
+  // notification for the session the pane still shows. Not a timer and not a
+  // guess: this is the backend's own statement that the shell is gone, and the
+  // spec waits for it before it lets the adoption finish.
+  let replacedSession: string | null = null
+  let replacedEnded = false
   const heldAnswers: Array<() => void> = []
   let announceHeld!: () => void
   const answerHeld = new Promise<void>((resolve) => {
@@ -158,14 +180,28 @@ test('the open order is ready only once the pane is bound to the shell it adopte
         const frame = frameOf(message)
         if (!released && frame?.method === 'pane.connection') {
           const params = frame.params as
-            { sessionId?: unknown; attempt?: { shown?: unknown } } | undefined
-          if (params?.attempt?.shown === 'integrated' && typeof params.sessionId === 'string') {
+            { paneId?: unknown; sessionId?: unknown; attempt?: { shown?: unknown } } | undefined
+          if (
+            sshPaneId !== null &&
+            params?.paneId === sshPaneId &&
+            params.attempt?.shown === 'integrated' &&
+            typeof params.sessionId === 'string'
+          ) {
             // The observation that announces the adopted shell: the renderer is
             // about to ask which session holds the pane, and that is what this
-            // spec holds.
+            // spec holds. IT MUST BE THIS PANE'S OWN: the local tab publishes
+            // the same shape, and its session is not the one this open adopted.
             adopted = params.sessionId
             armed = true
           }
+        }
+        if (
+          frame?.method === 'exit' &&
+          replacedSession !== null &&
+          (frame.params as { sessionId?: unknown } | undefined)?.sessionId === replacedSession
+        ) {
+          // The order ended the shell this pane is still showing.
+          replacedEnded = true
         }
         if (frame?.id !== undefined && heldRequests.delete(frame.id) && !released) {
           heldAnswers.push(() => socket.send(message))
@@ -207,11 +243,27 @@ test('the open order is ready only once the pane is bound to the shell it adopte
 
     // THE PLAIN HALF IS WHAT THE ORDER SHOWED, and it is bound: the candidate
     // is still sitting in the far shell's gated rc, so the pause expired.
-    const head = page.locator(HEAD)
-    const pane = page.locator(PANE)
-    await expect(head).toHaveAttribute('data-attempt', /^plain:/, { timeout: 90_000 })
-    await expect(pane).toHaveAttribute('data-session-id', /^[0-9a-f]{32}$/, { timeout: 60_000 })
-    const shownBefore = await pane.getAttribute('data-session-id')
+    await expect(page.locator(HEAD_IN(ACTIVE))).toHaveAttribute('data-attempt', /^plain:/, {
+      timeout: 90_000,
+    })
+    const activePane = page.locator(ACTIVE)
+    await expect(activePane).toHaveAttribute('data-session-id', /^[0-9a-f]{32}$/, {
+      timeout: 60_000,
+    })
+    const shownBefore = await activePane.getAttribute('data-session-id')
+
+    // FROM HERE THE PANE IS NAMED, NEVER `active` (ALX-3882). `.pane.active`
+    // follows the tab strip: the moment this tab closes, the class lands on its
+    // neighbour and every later read answers about a pane this spec never
+    // opened. The id is the same one the pane's observations carry, so the
+    // locator, the held observation and the helper all name one subject.
+    const paneName = await activePane.getAttribute('data-pane-wire-id')
+    expect(paneName, 'the pane under test is not named by its wire id').not.toBeNull()
+    sshPaneId = paneName as string
+    replacedSession = shownBefore
+    const pane = page.locator(`.pane[data-pane-wire-id="${sshPaneId}"]`)
+    const head = pane.locator('[data-testid="connection-head"]')
+    const editor = pane.locator('.nocx-editor-input')
 
     // ONLY NOW may the candidate prove itself.
     writeFileSync(candidateRelease, '')
@@ -231,9 +283,13 @@ test('the open order is ready only once the pane is bound to the shell it adopte
     const mismatch = new Promise<{ actual: string | null; expected: string }>((resolve) => {
       announceMismatch = resolve
     })
-    const helper = promptReadyForOpenedShell(page, (actual, expected) => {
-      announceMismatch({ actual, expected })
-    })
+    const helper = promptReadyForOpenedShell(
+      page,
+      (actual, expected) => {
+        announceMismatch({ actual, expected })
+      },
+      sshPaneId,
+    )
     const observed = await Promise.race([
       mismatch,
       helper.then(() => {
@@ -243,6 +299,33 @@ test('the open order is ready only once the pane is bound to the shell it adopte
       }),
     ])
     expect(observed).toEqual({ actual: shownBefore, expected: adopted })
+
+    // AND THE SWAP ENDS THE SHELL IT REPLACED WHILE THIS PANE STILL SHOWS IT
+    // (ALX-3882). The order publishes the winner and then closes the plain one
+    // (`Order.watch`), so the pane is told its own session ended before any
+    // client could have bound the winner — the answer above is still held.
+    // `close(plain)` on a hosted shell is a round trip to the helper, so the
+    // notification is not a moment's slip but an event with a cause: the spec
+    // waits for the backend's own `exit` frame for the session it is holding
+    // open, never for a duration.
+    expect(replacedSession, 'the spec never learned which shell it was holding').toBe(shownBefore)
+    await expect
+      .poll(() => replacedEnded, {
+        timeout: 60_000,
+        message: 'the order never ended the shell the pane was bound to',
+      })
+      .toBe(true)
+
+    // THE REPLACED SHELL'S END IS NOT THE PANE'S END. Its exit is the swap's own
+    // bookkeeping and arrives before this pane can have bound the winner, so a
+    // pane that closes here closes a tab the person never closed — with the
+    // line they typed at it. The pane is still on screen, still bound to that
+    // shell, until the adoption completes below.
+    await expect(pane, 'the swap closed the pane it was replacing').toHaveCount(1)
+    expect(
+      await pane.getAttribute('data-session-id'),
+      'the replaced shell ended and the pane stopped showing it before the adoption landed',
+    ).toBe(shownBefore)
 
     // RELEASED: the claim completes and this time the bind moves.
     releaseHeldAnswers()
@@ -257,10 +340,10 @@ test('the open order is ready only once the pane is bound to the shell it adopte
 
     // THE FIRST COMMAND AT THAT COMPOSER RUNS THERE, which is what the shards
     // waited thirty seconds for and never saw.
-    await page.locator(EDITOR).click()
+    await editor.click()
     await page.keyboard.type(COMMAND)
     await page.keyboard.press('Enter')
-    const block = page.locator(`${PANE} .cmd-block`, { hasText: COMMAND })
+    const block = pane.locator('.cmd-block', { hasText: COMMAND })
     await expect(block.first()).toBeVisible({ timeout: 30_000 })
     await expect(block.first()).toContainText(COMMAND)
   } finally {

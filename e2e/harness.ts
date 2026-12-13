@@ -111,18 +111,36 @@ export async function promptReady(page: Page): Promise<void> {
  * first and for the swap afterwards, because the plain half is what they are
  * testing (e2e/shell-startup-visibility.spec.ts,
  * e2e/ssh-submit-after-prompt.spec.ts).
+ *
+ * Both facts belong to one pane (ALX-3882). The caller can name the pane
+ * explicitly or use the active pane when its connection head settles.
  */
 export async function promptReadyForOpenedShell(
   page: Page,
   onBindMismatch?: (actual: string | null, expected: string) => void,
+  paneId?: string,
 ): Promise<void> {
-  const head = page.locator('.pane.active [data-testid="connection-head"]')
+  const openingPane = page.locator(
+    paneId === undefined ? '.pane.active' : `.pane[data-pane-wire-id="${paneId}"]`,
+  )
+  const head = openingPane.locator('[data-testid="connection-head"]')
   await baseExpect(head).toHaveAttribute('data-attempt', 'integrated:none', { timeout: 120_000 })
-  const pane = page.locator('.pane.active')
+  let resolvedPaneId = paneId ?? (await openingPane.getAttribute('data-pane-wire-id'))
+  if (!resolvedPaneId) {
+    await baseExpect
+      .poll(async () => {
+        resolvedPaneId = await openingPane.getAttribute('data-pane-wire-id')
+        return Boolean(resolvedPaneId)
+      })
+      .toBe(true)
+  }
+  const targetPaneId = resolvedPaneId
+  if (!targetPaneId) throw new Error('The opened pane has no wire id')
+  const pane = page.locator(`.pane[data-pane-wire-id="${targetPaneId}"]`)
   await baseExpect
     .poll(
       async () => {
-        const adopted = shownIntegratedSession(page)
+        const adopted = shownIntegratedSession(page, targetPaneId)
         if (adopted === undefined) return false
         const bound = await pane.getAttribute('data-session-id')
         if (bound === adopted) return true

@@ -75,12 +75,16 @@ export function recordPaneConnections(page: Page): void {
  * one this page saw is the one on screen. `shown: 'integrated'` is the order's
  * word for the integrated shell being up — an observation that says `plain`
  * names the plain half's session and no adoption is owed for it.
+ *
+ * Each pane publishes its own attempt. Scope the lookup to its wire id so a
+ * neighbouring shell's observation cannot satisfy the wait (ALX-3882).
  */
-export function shownIntegratedSession(page: Page): string | undefined {
+export function shownIntegratedSession(page: Page, paneId: string): string | undefined {
   const observations = observationsByPage.get(page)
   if (observations === undefined) return undefined
   for (let index = observations.length - 1; index >= 0; index -= 1) {
     const observation = observations[index]!
+    if (observation.paneId !== paneId) continue
     if (observation.attempt.shown === 'integrated' && observation.sessionId !== undefined) {
       return observation.sessionId
     }

@@ -2058,6 +2058,30 @@ describe('the terminal keyboard sends physical key intents', () => {
 })
 
 describe('clipboard paste into the live terminal uses session intents', () => {
+  it('prevents WebKit from pasting again on middle release over the editor or scrollback', async () => {
+    const clipboard = makeClipboard({ readText: vi.fn().mockResolvedValue('word') })
+    const { content, ed, teardown } = await mountTerminal(clipboard, { attachToDocument: true })
+    try {
+      content.setVisible(true)
+      ed.show()
+      const input = ed.root.querySelector('.nocx-editor-input')!
+      const area = document.querySelector('.scrollback-area')!
+      for (const target of [input, area]) {
+        const middle = { bubbles: true, cancelable: true, button: 1 }
+        target.dispatchEvent(new MouseEvent('mousedown', middle))
+        // WebKitGTK runs its native paste as the default action of mouseup.
+        if (target.dispatchEvent(new MouseEvent('mouseup', middle))) ed.insertText('native')
+      }
+      await vi.waitFor(() => expect(ed.getDoc()).toBe('wordword'))
+      expect(clipboard.readText).toHaveBeenCalledTimes(2)
+      expect(
+        input.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true })),
+      ).toBe(true)
+    } finally {
+      teardown()
+    }
+  })
+
   it('middle-click queues one paste intent instead of using xterm', async () => {
     const clipboard = makeClipboard({ readText: vi.fn().mockResolvedValue('clipboard text') })
     const { content, teardown } = await mountTerminal(clipboard)
@@ -2081,6 +2105,54 @@ describe('clipboard paste into the live terminal uses session intents', () => {
 // the running program — and a person right-clicking a block got their clipboard
 // in the command they were about to run.
 describe('a right-click in the terminal is not a paste', () => {
+  it('does not send a pending editor paste to a newly running program', async () => {
+    let resolve!: (text: string) => void
+    const pending = new Promise<string>((done) => {
+      resolve = done
+    })
+    const clipboard = makeClipboard({ readText: vi.fn().mockReturnValue(pending) })
+    const { content, ed, teardown } = await mountTerminal(clipboard, { attachToDocument: true })
+    try {
+      content.setVisible(true)
+      ed.show()
+      ed.root
+        .querySelector('.nocx-editor-input')!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      document.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click()
+      expect(clipboard.readText).toHaveBeenCalledOnce()
+      ed.hide()
+      resolve('private')
+      await pending
+      expect(sessionOf(content).intent).not.toHaveBeenCalledWith('paste', 'private')
+      expect(ed.getDoc()).toBe('')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('offers Paste on the command input and reads only when chosen', async () => {
+    const clipboard = makeClipboard({ readText: vi.fn().mockResolvedValue('one') })
+    const { content, ed, teardown } = await mountTerminal(clipboard, { attachToDocument: true })
+    try {
+      content.setVisible(true)
+      ed.show()
+      ed.insertText('echo ')
+      ed.root
+        .querySelector('.nocx-editor-input')!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      const item = document.querySelector<HTMLButtonElement>('[role="menuitem"]')
+      expect(item?.textContent).toContain('Paste')
+      expect(clipboard.readText).not.toHaveBeenCalled()
+      item!.click()
+      await vi.waitFor(() => expect(ed.getDoc()).toBe('echo one'))
+      expect(clipboard.readText).toHaveBeenCalledOnce()
+      expect(sessionOf(content).intent).not.toHaveBeenCalledWith('paste', 'one')
+      expect(document.querySelector('[role="menu"]')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
   it('pastes nothing at the pane, and queues no intent', async () => {
     const clipboard = makeClipboard({ readText: vi.fn().mockResolvedValue('clipboard text') })
     const { content, teardown } = await mountTerminal(clipboard)
@@ -18952,6 +19024,69 @@ describe('a pane draws its past (nocx-m3fqk)', () => {
       ).toBeTruthy()
     } finally {
       releaseHistory()
+      teardown()
+    }
+  })
+
+  it('keeps one command block when the initial ledger page includes a live command', async () => {
+    const attemptId = 'att-first-command'
+    const command = 'true #first-command'
+    const client = storeWith([entry({ id: attemptId, seq: 2, intent: command }), entry()], null)
+    let releaseQuery!: () => void
+    const queryReady = new Promise<void>((resolve) => {
+      releaseQuery = resolve
+    })
+    const readStore = client.call.getMockImplementation()!
+    client.call.mockImplementation((method, params) =>
+      method === 'ledger.query'
+        ? queryReady.then(() => readStore(method, params))
+        : readStore(method, params),
+    )
+    const { content, tab, ed, view, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      expect(client.call).toHaveBeenCalledWith(
+        'ledger.query',
+        expect.objectContaining({ paneId: content.backendPaneId }),
+      )
+      const publish = lifecycleHandler(client)
+      const domain = { lane: 'lane-1', domain: 'd1', epoch: 1 }
+      publish({ ...domain, lifecycle: 'prompt_ready' })
+      ed.insertText(command)
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      )
+      const submitId = submitToken(client)
+      expect(submitId).not.toBe('')
+      publish({
+        ...domain,
+        lifecycle: 'running',
+        attempt: { id: attemptId, state: 'open', origin: 'app', command, submitId },
+      })
+      publish({
+        ...domain,
+        lifecycle: 'running',
+        attempt: { id: attemptId, state: 'completed', exitCode: 0, fence: 'a'.repeat(64) },
+      })
+      blockClosedHandler(client)(attemptId)
+
+      const selector = `.cmd-block[data-entry-id="${attemptId}"]`
+      const liveBlock = tab.pane.querySelector<HTMLElement>(selector)
+      expect(liveBlock?.dataset.outcome).toBe('success')
+      releaseQuery()
+
+      // The older command proves the delayed restore finished mounting.
+      await vi.waitFor(() =>
+        expect(tab.pane.querySelector('.cmd-block[data-entry-id="e-1"]')).not.toBeNull(),
+      )
+      expect(tab.pane.querySelectorAll(selector)).toHaveLength(1)
+      expect(tab.pane.querySelector(selector)).toBe(liveBlock)
+    } finally {
+      releaseQuery()
       teardown()
     }
   })

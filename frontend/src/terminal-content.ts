@@ -248,13 +248,14 @@ import { type ProfileClient } from './profiles'
 import { isOutcomeUnknownAnswer, RpcError, TransportUnavailableError } from './dispatcher'
 import { NotifyClient } from './notify-client'
 import { render } from 'solid-js/web'
-import { createSignal, type Setter } from 'solid-js'
+import { createComponent, createSignal, type Setter } from 'solid-js'
+import { ContextMenu } from './ui/context-menu'
 import { ResizeHandle } from './ui/resize-handle'
 import { createIconButton } from './ui/icon-button-element'
 import { createButton } from './ui/button-element'
 import { createMeta } from './ui/meta'
 import { createSpinner } from './ui/spinner-element'
-import { AlertTriangleIcon, CloseIcon, iconElement } from './ui/icons'
+import { AlertTriangleIcon, CloseIcon, CopyIcon, iconElement } from './ui/icons'
 import { StatusDot } from './ui/status-dot'
 import { createPaneContext, updatePaneContext, type PaneContextFacts } from './ui/pane-context'
 import { cwdLabel, homeRelation } from './cwd-label'
@@ -1978,6 +1979,7 @@ export class TerminalContent extends BasePaneContent {
   private _bufferType: 'normal' | 'alternate' = 'normal'
   private nativeMode = false
   private _disposed = false
+  private _pasteMenuDispose: (() => void) | null = null
   private mountAbortController: AbortController | null = null
   private resizeTimer: number | undefined
   /** Timestamp until which incoming data is the echo of a resize we sent. */
@@ -5927,14 +5929,14 @@ export class TerminalContent extends BasePaneContent {
     // gesture above. DOM block selection uses the document selectionchange
     // listener installed during mount; the painted grid has no DOM-text owner.
 
-    // Paste on middle-click. (Right-click used to paste too; it does not
-    // any more — nocx-a9x6u — and the chord is where paste lives.)
+    // A read started for a command must never fall through to a running program.
     const doPaste = async () => {
+      const composer = editor.isVisible
       try {
         const text = await this.clipboard.readText()
-        if (!text) return
-        if (this.editor?.isVisible) {
-          this.editor.insertText(text)
+        if (!text || this._disposed || editor.isVisible !== composer) return
+        if (composer) {
+          editor.insertText(text)
           return
         }
         if (text.includes('\n') && this._bufferType === 'normal') {
@@ -5974,10 +5976,46 @@ export class TerminalContent extends BasePaneContent {
       // Reload/Inspect entries over a terminal are chrome nobody asked for.
       e.preventDefault()
       if (this.mouseReporting && insideLiveRegion(e.target)) return
+      if (
+        editor.isVisible &&
+        e.target instanceof Element &&
+        e.target.closest('.nocx-editor-input')
+      ) {
+        this._pasteMenuDispose?.()
+        this._pasteMenuDispose = render(
+          () =>
+            createComponent(ContextMenu, {
+              open: true,
+              x: e.clientX,
+              y: e.clientY,
+              items: [
+                {
+                  id: 'paste',
+                  icon: CopyIcon,
+                  label: t('ui.confirm.paste', 'Paste'),
+                  onSelect: () => {
+                    if (editor.isVisible) return doPaste()
+                  },
+                },
+              ],
+              onClose: () => {
+                this._pasteMenuDispose?.()
+                this._pasteMenuDispose = null
+              },
+            }),
+          document.createElement('div'),
+        )
+        return
+      }
       const block = e.target instanceof Element ? e.target.closest<HTMLElement>('.cmd-block') : null
       if (block !== null) openBlockMenuAt(block, e.clientX, e.clientY)
     })
 
+    // WebKitGTK pastes on release even when the press was cancelled.
+    // The press below already owns this gesture, including multiline confirmation.
+    target.addEventListener('mouseup', (e) => {
+      if (e.button === 1) e.preventDefault()
+    })
     target.addEventListener('mousedown', (e: MouseEvent) => {
       if (e.button === 1) {
         e.preventDefault()
@@ -12737,6 +12775,8 @@ export class TerminalContent extends BasePaneContent {
     this._cellFit = null
     this._liveHistory?.dispose()
     this._liveHistory = null
+    this._pasteMenuDispose?.()
+    this._pasteMenuDispose = null
     this.editor?.dispose()
     this.recall?.destroy()
     this.recall = null

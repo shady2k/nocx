@@ -2058,6 +2058,30 @@ describe('the terminal keyboard sends physical key intents', () => {
 })
 
 describe('clipboard paste into the live terminal uses session intents', () => {
+  it('prevents WebKit from pasting again on middle release over the editor or scrollback', async () => {
+    const clipboard = makeClipboard({ readText: vi.fn().mockResolvedValue('word') })
+    const { content, ed, teardown } = await mountTerminal(clipboard, { attachToDocument: true })
+    try {
+      content.setVisible(true)
+      ed.show()
+      const input = ed.root.querySelector('.nocx-editor-input')!
+      const area = document.querySelector('.scrollback-area')!
+      for (const target of [input, area]) {
+        const middle = { bubbles: true, cancelable: true, button: 1 }
+        target.dispatchEvent(new MouseEvent('mousedown', middle))
+        // WebKitGTK runs its native paste as the default action of mouseup.
+        if (target.dispatchEvent(new MouseEvent('mouseup', middle))) ed.insertText('native')
+      }
+      await vi.waitFor(() => expect(ed.getDoc()).toBe('wordword'))
+      expect(clipboard.readText).toHaveBeenCalledTimes(2)
+      expect(
+        input.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true })),
+      ).toBe(true)
+    } finally {
+      teardown()
+    }
+  })
+
   it('middle-click queues one paste intent instead of using xterm', async () => {
     const clipboard = makeClipboard({ readText: vi.fn().mockResolvedValue('clipboard text') })
     const { content, teardown } = await mountTerminal(clipboard)
@@ -2081,6 +2105,54 @@ describe('clipboard paste into the live terminal uses session intents', () => {
 // the running program — and a person right-clicking a block got their clipboard
 // in the command they were about to run.
 describe('a right-click in the terminal is not a paste', () => {
+  it('does not send a pending editor paste to a newly running program', async () => {
+    let resolve!: (text: string) => void
+    const pending = new Promise<string>((done) => {
+      resolve = done
+    })
+    const clipboard = makeClipboard({ readText: vi.fn().mockReturnValue(pending) })
+    const { content, ed, teardown } = await mountTerminal(clipboard, { attachToDocument: true })
+    try {
+      content.setVisible(true)
+      ed.show()
+      ed.root
+        .querySelector('.nocx-editor-input')!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      document.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click()
+      expect(clipboard.readText).toHaveBeenCalledOnce()
+      ed.hide()
+      resolve('private')
+      await pending
+      expect(sessionOf(content).intent).not.toHaveBeenCalledWith('paste', 'private')
+      expect(ed.getDoc()).toBe('')
+    } finally {
+      teardown()
+    }
+  })
+
+  it('offers Paste on the command input and reads only when chosen', async () => {
+    const clipboard = makeClipboard({ readText: vi.fn().mockResolvedValue('one') })
+    const { content, ed, teardown } = await mountTerminal(clipboard, { attachToDocument: true })
+    try {
+      content.setVisible(true)
+      ed.show()
+      ed.insertText('echo ')
+      ed.root
+        .querySelector('.nocx-editor-input')!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      const item = document.querySelector<HTMLButtonElement>('[role="menuitem"]')
+      expect(item?.textContent).toContain('Paste')
+      expect(clipboard.readText).not.toHaveBeenCalled()
+      item!.click()
+      await vi.waitFor(() => expect(ed.getDoc()).toBe('echo one'))
+      expect(clipboard.readText).toHaveBeenCalledOnce()
+      expect(sessionOf(content).intent).not.toHaveBeenCalledWith('paste', 'one')
+      expect(document.querySelector('[role="menu"]')).toBeNull()
+    } finally {
+      teardown()
+    }
+  })
+
   it('pastes nothing at the pane, and queues no intent', async () => {
     const clipboard = makeClipboard({ readText: vi.fn().mockResolvedValue('clipboard text') })
     const { content, teardown } = await mountTerminal(clipboard)

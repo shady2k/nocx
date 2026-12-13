@@ -104,7 +104,7 @@ func TestPaneConnectionWireCarriesTheReconnectCauseUntilRecovery(t *testing.T) {
 		t.Fatalf("a failed payload lost its cause: %+v", failed.Transport)
 	}
 	recovered := paneConnectionWire(panedriver.Snapshot{
-		Transport: panedriver.Transport{State: "connected", HasPlainShells: true},
+		Transport: panedriver.Transport{State: "connected", HasPlainShells: true, Cause: "lost-link"},
 	})
 	if recovered.Transport.Cause != "" {
 		t.Fatalf("recovered connection carried cause %q", recovered.Transport.Cause)

@@ -3835,8 +3835,9 @@ export class BlockManager {
     const resume = (): void => {
       const entry = this._tickers.get(el)
       if (!entry || entry.timer !== null) return
-      paint()
       entry.timer = setInterval(paint, 100)
+      // The first paint can stop this ticker if the block has left the pane.
+      paint()
     }
     const pause = (): void => {
       const entry = this._tickers.get(el)

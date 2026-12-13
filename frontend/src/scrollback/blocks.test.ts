@@ -1010,6 +1010,24 @@ describe('BlockManager', () => {
     }
   })
 
+  it('leaves no interval when the first duration paint finds a detached block', () => {
+    vi.useFakeTimers()
+    const inner = document.createElement('div')
+    const live = inner.appendChild(document.createElement('div'))
+    const detached = new BlockManager(inner, live, {
+      snapshotStore: freshStore(),
+      appVisibility: { visible: () => true, destroy: () => {} },
+    })
+    try {
+      const before = vi.getTimerCount()
+      detached.startBlock('find /', '~', 10)
+      expect(vi.getTimerCount()).toBe(before)
+    } finally {
+      detached.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   // `document.hidden` has one owner, app-visible.ts (grant.test.ts's "keeps
   // direct document visibility reads in the app visibility module"), so the
   // ticker's pause/resume reads it through an injected `AppVisibility`

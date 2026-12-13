@@ -122,7 +122,7 @@ import { connectionWarning, type ConnectionCondition } from './connection-condit
 import { ConnectionClient } from './connection/connection-client'
 import type { PaneConnection } from './generated/pane.connection'
 import type { LiveSession } from './generated/sessions.live'
-import { ConnectionStore, type ConnectionOffer } from './connection/connection-store'
+import { ConnectionStore } from './connection/connection-store'
 import {
   mountConnectionHead,
   plainReason,
@@ -6481,24 +6481,51 @@ export class TerminalContent extends BasePaneContent {
         return false
       }
     }
-    const offer = this._connectionStore.offer()
+    let offer = this._connectionStore.offer()
     if (offer === null) return false
-    if (!(await this._askBeforeThePressEndsShells(offer))) {
-      // THE PRESS ENDED NOTHING because the person declined the question it
-      // asked or the offer moved on while the dialog was open. No observation
-      // follows a cancelled press, so the button's own pressed state is the
-      // pane's to release — otherwise the one action a lost pane offers would
-      // stay disabled for good.
-      this._connectionHead?.releasePress()
-      return false
+    const confirmation = this._connectionStore.offerForConfirmation()
+    if (confirmation !== null) {
+      if (
+        !(await this._askBeforeThePressEndsShells(
+          confirmation.offer.endsShells,
+          confirmation.switchesToBlocks,
+        ))
+      ) {
+        this._connectionHead?.releasePress()
+        return false
+      }
+      if (this._disposed) return false
+
+      const standing = this._connectionStore.confirmedOffer(confirmation)
+      if (standing === null) {
+        this._connectionHead?.releasePress()
+        showToast({
+          level: 'warning',
+          message: t(
+            'connection.confirmationChanged',
+            'The connection changed while you were confirming. Review the action and try again.',
+          ),
+        })
+        return false
+      }
+      offer = standing
     }
     try {
       await this._connectionClient.reconnectPane(this.pane.paneId, offer.connectionEpoch)
       return true
     } catch (err) {
-      // A refusal here is news for the head, not for a toast: the backend's
-      // next observation says what the connection is doing, and the offer
-      // stands again if it still should.
+      // A confirmed press can be refused before the backend publishes another
+      // observation, for example if a newer epoch is already in flight.
+      if (confirmation !== null && !this._disposed) {
+        this._connectionHead?.releasePress()
+        showToast({
+          level: 'warning',
+          message: t(
+            'connection.confirmationFailed',
+            'The connection action could not be confirmed. Check the pane before trying again.',
+          ),
+        })
+      }
       log.warn('nocx: the reconnect was not registered', {
         pane: this.pane.paneId,
         error: err instanceof Error ? err.message : String(err),
@@ -6538,26 +6565,18 @@ export class TerminalContent extends BasePaneContent {
    * is said BEFORE the press — unless the head's own line has already named it,
    * which is what a stopped or stalled connection does (connection-store's
    * `offerAsksFirst`). `endsShells: 0` ends nothing and is never a question.
-   *
-   * The answer is to the question that was ASKED: an observation that arrives
-   * while the dialog is open can name a different number of shells, and a press
-   * for a count the person never agreed to is not the answer they gave. That is
-   * the same rule the reopen ask follows (`_maybeAskForTheReopensMethod`).
    */
-  private async _askBeforeThePressEndsShells(offer: ConnectionOffer): Promise<boolean> {
-    if (!this._connectionStore.offerAsksFirst()) return true
+  private _askBeforeThePressEndsShells(endsShells: number, switching: boolean): Promise<boolean> {
     // THE PRESS THAT TAKES A PROVED SHELL IS NOT A RECONNECT (design §5.2,
     // nocx-oalo1.8.4): the connection is working, and what ends is the plain
     // shell the person typed into. The question names what the button names.
-    const attempt = this._connectionStore.current()?.observation.attempt
-    const switching = attempt?.shown === 'plain' && attempt.candidate === 'ready'
-    const proceed = await showConfirm(
+    return showConfirm(
       switching
         ? t('connection.switchConfirm', 'Switch to blocks and end {n} shell(s)?', {
-            n: offer.endsShells,
+            n: endsShells,
           })
         : t('connection.reconnectConfirm', 'Reconnect and end {n} shell(s) on this connection?', {
-            n: offer.endsShells,
+            n: endsShells,
           }),
       confirmLabels(
         switching
@@ -6565,13 +6584,6 @@ export class TerminalContent extends BasePaneContent {
           : t('connection.reconnect', 'Reconnect'),
         t('connection.cancel', 'Cancel'),
       ),
-    )
-    if (!proceed) return false
-    const standing = this._connectionStore.offer()
-    return (
-      standing !== null &&
-      standing.connectionEpoch === offer.connectionEpoch &&
-      standing.endsShells === offer.endsShells
     )
   }
 

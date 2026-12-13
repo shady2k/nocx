@@ -537,6 +537,19 @@ describe('TerminalContent geometry follows accepted painter frames', () => {
       await vi.waitFor(() => expect(paneScreen()?.revision).toBe(4))
       vi.advanceTimersByTime(80)
 
+      await vi.waitFor(() =>
+        expect(tab.pane.querySelector('.term-grid-row')?.textContent).toContain(
+          'accepted geometry',
+        ),
+      )
+      const row = tab.pane.querySelector<HTMLElement>('.term-grid-row')!
+      const measure = vi.spyOn(row, 'getBoundingClientRect')
+      session.fireScreenFrame(
+        screenFrame(5, ['still the same grid'], { cellWidthPx: 17, cellHeightPx: 34 }),
+      )
+      await vi.waitFor(() => expect(row.textContent).toContain('still the same grid'))
+      expect(measure).not.toHaveBeenCalled()
+
       const expected = {
         cols: SCREEN_COLS,
         rows: SCREEN_ROWS,

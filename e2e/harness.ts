@@ -112,28 +112,35 @@ export async function promptReady(page: Page): Promise<void> {
  * testing (e2e/shell-startup-visibility.spec.ts,
  * e2e/ssh-submit-after-prompt.spec.ts).
  *
- * AND A SPEC NAMES THE PANE IT OPENED (ALX-3882). Both facts are per pane —
- * every pane publishes its own attempt and its own bind — so on a page with a
- * local tab open, the pane that is `active` is not necessarily the one this
- * helper is asked about, and the newest integrated observation may belong to
- * the local shell. Passing `paneId` pins both to the pane whose open this spec
- * is waiting on; omitting it keeps the older whole-page behaviour for the specs
- * that never open a second tab.
+ * Both facts belong to one pane (ALX-3882). The caller can name the pane
+ * explicitly or use the active pane when its connection head settles.
  */
 export async function promptReadyForOpenedShell(
   page: Page,
   onBindMismatch?: (actual: string | null, expected: string) => void,
   paneId?: string,
 ): Promise<void> {
-  const pane = page.locator(
-    paneId === undefined ? '.pane.active' : `.pane[data-pane-id="${paneId}"]`,
+  const openingPane = page.locator(
+    paneId === undefined ? '.pane.active' : `.pane[data-pane-wire-id="${paneId}"]`,
   )
-  const head = pane.locator('[data-testid="connection-head"]')
+  const head = openingPane.locator('[data-testid="connection-head"]')
   await baseExpect(head).toHaveAttribute('data-attempt', 'integrated:none', { timeout: 120_000 })
+  let resolvedPaneId = paneId ?? (await openingPane.getAttribute('data-pane-wire-id'))
+  if (!resolvedPaneId) {
+    await baseExpect
+      .poll(async () => {
+        resolvedPaneId = await openingPane.getAttribute('data-pane-wire-id')
+        return Boolean(resolvedPaneId)
+      })
+      .toBe(true)
+  }
+  const targetPaneId = resolvedPaneId
+  if (!targetPaneId) throw new Error('The opened pane has no wire id')
+  const pane = page.locator(`.pane[data-pane-wire-id="${targetPaneId}"]`)
   await baseExpect
     .poll(
       async () => {
-        const adopted = shownIntegratedSession(page, paneId)
+        const adopted = shownIntegratedSession(page, targetPaneId)
         if (adopted === undefined) return false
         const bound = await pane.getAttribute('data-session-id')
         if (bound === adopted) return true

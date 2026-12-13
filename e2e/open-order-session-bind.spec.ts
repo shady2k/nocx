@@ -257,11 +257,11 @@ test('the open order is ready only once the pane is bound to the shell it adopte
     // neighbour and every later read answers about a pane this spec never
     // opened. The id is the same one the pane's observations carry, so the
     // locator, the held observation and the helper all name one subject.
-    const paneName = await activePane.getAttribute('data-pane-id')
+    const paneName = await activePane.getAttribute('data-pane-wire-id')
     expect(paneName, 'the pane under test is not named by its wire id').not.toBeNull()
     sshPaneId = paneName as string
     replacedSession = shownBefore
-    const pane = page.locator(`.pane[data-pane-id="${sshPaneId}"]`)
+    const pane = page.locator(`.pane[data-pane-wire-id="${sshPaneId}"]`)
     const head = pane.locator('[data-testid="connection-head"]')
     const editor = pane.locator('.nocx-editor-input')
 

@@ -217,6 +217,7 @@ import { getCurrentTheme, subscribeThemeChanges } from './renderers/theme-adapte
 import { subscribeTerminalFontChanges } from './terminal-font'
 import { log, logDecision, isDecisionTracing } from './log'
 import type { BlockClosed } from './generated/block.closed'
+import type { Exit as SessionExit } from './generated/exit'
 import {
   SessionNotAttachedError,
   type WSClient,
@@ -2266,11 +2267,7 @@ export class TerminalContent extends BasePaneContent {
   /** The promoted session an adoption is in flight for, so one swap cannot
    *  start two binds. */
   private _promotingSession: string | null = null
-  /** The shell a promotion replaces ended while that promotion was still
-   *  binding its winner (ALX-3882). The end is the swap's own bookkeeping, so
-   *  the tab is kept for the swap; this remembers that nothing else will ever
-   *  end it, and a promotion that does not land closes it instead. */
-  private _replacedBySwapEnded = false
+  private _deferredSwapExit: { session: SessionHandle; exit: SessionExit } | null = null
   /** The quiet swap seen while the FIRST bind was still in flight (ALX-2174,
    *  nocx-oalo1.8.8). The transition is not consumed there: the pane has no
    *  session yet, so taking the proved shell then would be a second owner of
@@ -2459,13 +2456,11 @@ export class TerminalContent extends BasePaneContent {
     this._promotingSession = sessionId
     void this._adoptPromotedShell(sessionId).finally(() => {
       this._promotingSession = null
-      // A REPLACEMENT THAT DID NOT LAND LEAVES THE PANE ON A SHELL THAT HAS
-      // ENDED (ALX-3882). The exit above was the swap's own and was not acted
-      // on, so nothing else will ever end this tab; it ends here, which is
-      // where the person would have been if the plain shell had simply died.
-      const orphaned = this._replacedBySwapEnded && this.session?.sessionId !== sessionId
-      this._replacedBySwapEnded = false
-      if (orphaned && !this._disposed) this.host?.requestClose()
+      const deferred = this._deferredSwapExit
+      this._deferredSwapExit = null
+      if (deferred !== null && this.session === deferred.session && !this._disposed) {
+        this._handleSessionExit(deferred.session, deferred.exit)
+      }
     })
   }
 
@@ -7490,79 +7485,19 @@ export class TerminalContent extends BasePaneContent {
     session.onExit((exit) => {
       // The previous shell may finish tearing down after a pane swap.
       if (!isCurrent()) return
-      if ('restored' in exit && exit.restored) {
-        this._restoreParkedLocal(exit.restored)
-        return
-      }
-      // THE SHELL A SWAP REPLACES ENDS BEFORE THAT SWAP HAS BOUND ITS WINNER
-      // (ALX-3882). The open order publishes the proved shell and then closes
-      // the plain one behind it (`Order.watch`: `Show`, then `close(plain)`),
-      // while this pane is still a round trip from the new binding
-      // (`_adoptPromotedShell`: `sessions.live`, then the claim). The end is
-      // the swap's own bookkeeping, not the person's shell ending, so the tab
-      // stays and the promotion finishes on the handle it is about to replace.
-      // Whoever loses that race otherwise closes a tab the person never
-      // closed — and the line typed into the composer goes with it.
-      if (this._promotingSession !== null && this.session?.sessionId === exit.sessionId) {
-        this._replacedBySwapEnded = true
-        return
-      }
-      // The handle delivers the backend's session end. The store keeps the
-      // explicit restart verdict separate from connection observations, so
-      // the head can offer ordinary open again without inventing a binding.
-      this._connectionStore.sessionEnded(exit)
+      // The open order ends the replaced shell while this pane is still
+      // claiming its replacement (ALX-3882). Handle that exit after the
+      // claim settles if the pane still belongs to the ended shell.
       if (
-        exit.cause === 'backend-restarted' &&
-        this._connectionHead === null &&
-        this._paneTarget !== null
+        this._promotingSession !== null &&
+        this.session === session &&
+        exit.cause !== 'interrupted' &&
+        exit.cause !== 'backend-restarted'
       ) {
-        this._mountConnectionHead(this._paneTarget)
-      }
-      log.info('nocx: session exited', {
-        sid: exit.sessionId,
-        cause: exit.cause,
-        ...(exit.cause === 'exited' ? { status: exit.status } : {}),
-      })
-      // The session is gone: an origin naming it would name a machine
-      // that no longer exists (B.9). True for a clean exit AND a loss.
-      this._sessionExited = true
-      // The screen this session was painting ends with the session, whatever
-      // the cause (nocx-djx1u): the generation moves on, so no later delivery
-      // can hold its rows for a frame that will never arrive.
-      this._screenGeneration++
-      this.scrollback?.blockManager.setStepOutputFrame(null, this._screenGeneration)
-      this._submittedAwaitingStart = false
-      this._cancelDeferredShellSubmissions()
-      this.hooks.onActiveOriginChange?.()
-      this._projections?.reset()
-      this.lifecycle.reset()
-      if (exit.cause === 'exited' && exit.plainSSH === true && exit.status !== 0) {
-        this.scrollback?.blockManager.releaseHeldRows()
-        this._connectionHead?.setPlainExitStatus(exit.status)
+        this._deferredSwapExit = { session, exit }
         return
       }
-      if (exit.cause === 'interrupted' || exit.cause === 'backend-restarted') {
-        // AND THE HELD ROWS COME BACK (nocx-djx1u). The running block's body
-        // holds the rows its painted screen has not passed; the screen that
-        // was going to pass them is on a channel that just failed, so the body
-        // takes every row the record holds rather than waiting for a frame
-        // that may never come. Measured in e2e/connection-overlay.spec.ts: a
-        // cut mid-command left nine of forty-one rows out of the block for the
-        // rest of it.
-        this.scrollback?.blockManager.releaseHeldRows()
-        // A loss is not a close (nocx-ictcq): the channel is gone, the host
-        // unreachable, a handshake expired, or a reattach failed — the work
-        // in the tab and the evidence of what happened must survive. The tab
-        // stays with its scrollback readable, and WHICH state it is in is the
-        // connection owner's answer: this handler releases what belonged to
-        // the screen and lets the head say why. The renderer no longer owns a
-        // `lost` flag of its own (task 5.5, ADR-ba6xet1b).
-        return
-      }
-      // An exit without a restored binding leaves the pane empty.
-      this._parkedLocal?.handle.forgetParkedPane()
-      this._parkedLocal = null
-      host.requestClose()
+      this._handleSessionExit(session, exit)
     })
     session.onInputStalled(() => {
       if (!isCurrent()) return
@@ -7601,6 +7536,69 @@ export class TerminalContent extends BasePaneContent {
     // is a quiet swap seen before it allowed to take the pane.
     this._resumePendingOpenOrderSwap()
     return bound
+  }
+
+  private _handleSessionExit(session: SessionHandle, exit: SessionExit): void {
+    if ('restored' in exit && exit.restored) {
+      this._restoreParkedLocal(exit.restored)
+      return
+    }
+    // The handle delivers the backend's session end. The store keeps the
+    // explicit restart verdict separate from connection observations, so
+    // the head can offer ordinary open again without inventing a binding.
+    this._connectionStore.sessionEnded(exit)
+    if (
+      exit.cause === 'backend-restarted' &&
+      this._connectionHead === null &&
+      this._paneTarget !== null
+    ) {
+      this._mountConnectionHead(this._paneTarget)
+    }
+    log.info('nocx: session exited', {
+      sid: session.sessionId,
+      cause: exit.cause,
+      ...(exit.cause === 'exited' ? { status: exit.status } : {}),
+    })
+    // The session is gone: an origin naming it would name a machine
+    // that no longer exists (B.9). True for a clean exit AND a loss.
+    this._sessionExited = true
+    // The screen this session was painting ends with the session, whatever
+    // the cause (nocx-djx1u): the generation moves on, so no later delivery
+    // can hold its rows for a frame that will never arrive.
+    this._screenGeneration++
+    this.scrollback?.blockManager.setStepOutputFrame(null, this._screenGeneration)
+    this._submittedAwaitingStart = false
+    this._cancelDeferredShellSubmissions()
+    this.hooks.onActiveOriginChange?.()
+    this._projections?.reset()
+    this.lifecycle.reset()
+    if (exit.cause === 'exited' && exit.plainSSH === true && exit.status !== 0) {
+      this.scrollback?.blockManager.releaseHeldRows()
+      this._connectionHead?.setPlainExitStatus(exit.status)
+      return
+    }
+    if (exit.cause === 'interrupted' || exit.cause === 'backend-restarted') {
+      // AND THE HELD ROWS COME BACK (nocx-djx1u). The running block's body
+      // holds the rows its painted screen has not passed; the screen that
+      // was going to pass them is on a channel that just failed, so the body
+      // takes every row the record holds rather than waiting for a frame
+      // that may never come. Measured in e2e/connection-overlay.spec.ts: a
+      // cut mid-command left nine of forty-one rows out of the block for the
+      // rest of it.
+      this.scrollback?.blockManager.releaseHeldRows()
+      // A loss is not a close (nocx-ictcq): the channel is gone, the host
+      // unreachable, a handshake expired, or a reattach failed — the work
+      // in the tab and the evidence of what happened must survive. The tab
+      // stays with its scrollback readable, and WHICH state it is in is the
+      // connection owner's answer: this handler releases what belonged to
+      // the screen and lets the head say why. The renderer no longer owns a
+      // `lost` flag of its own (task 5.5, ADR-ba6xet1b).
+      return
+    }
+    // An exit without a restored binding leaves the pane empty.
+    this._parkedLocal?.handle.forgetParkedPane()
+    this._parkedLocal = null
+    this.host?.requestClose()
   }
 
   // ── Live-region sizing ────────────────────────────────────────────────

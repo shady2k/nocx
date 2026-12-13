@@ -216,7 +216,7 @@ export class Pane implements PaneHost {
     // guessed `active` followed a tab closing onto its neighbour. This is the
     // same class attribute family as `data-session-id` and `data-attempt`:
     // what the pane says about itself, for whoever must read it.
-    this.pane.dataset.paneId = wireId
+    this.pane.dataset.paneWireId = wireId
     this.pane.setAttribute('role', 'tabpanel')
 
     // ── Pre-mount target ──────────────────────────────────────────────

@@ -71,14 +71,12 @@ type Executable func() (path string, reason string)
 // answer without a signed manifest on disk, and so this package does not depend
 // on how the cache stores bytes.
 type ComponentSource interface {
-	// ResolveCurrent returns the verified binary, or update.ErrNoComponent when
-	// nothing is installed.
-	ResolveCurrent() (string, error)
-	// Current names the version the cache would launch, or "" when nothing is
-	// installed. It is asked beside ResolveCurrent because "which bytes" and
-	// "which version" are one decision, and a cache that answered only the
-	// first kept launching a copy this build had already outgrown (ALX-3470).
-	Current() (string, error)
+	// ResolveCurrent returns the verified binary AND the version of that same
+	// copy, or update.ErrNoComponent when nothing is installed. One call,
+	// because the floor is compared with the copy that will run: a version
+	// asked in a second call can belong to another copy while an install
+	// switches `current` (nocx-e6kmg.44, ALX-3470).
+	ResolveCurrent() (path, version string, err error)
 }
 
 // MinimumComponent is the OLDEST component version this build can use.
@@ -188,15 +186,17 @@ func (l Locator) cachedBinary() (path, reason string, found bool) {
 	if l.Cache == nil {
 		return "", "", false
 	}
-	path, err := l.Cache.ResolveCurrent()
+	path, version, err := l.Cache.ResolveCurrent()
 	switch {
 	case err == nil:
 		// THE COPY PASSED ITS CHECKS AND MAY STILL BE TOO OLD. It was activated
 		// by an older build, and its bytes are exactly the bytes that build
-		// wanted — a signed, verified copy of behaviour this one replaced. A
-		// version it cannot read is treated the same way: the answer is the
-		// signed download that replaces it, never a child launched on a guess.
-		if l.outdated() {
+		// wanted — a signed, verified copy of behaviour this one replaced. The
+		// version compared here is the one that arrived with this path, so the
+		// floor and the launch name one copy. A version the resolved copy cannot
+		// name is treated the same way: the answer is the signed download that
+		// replaces it, never a child launched on a guess.
+		if componentTooOld(version, MinimumComponent) {
 			return "", ReasonComponentOutdated, true
 		}
 		return path, "", true
@@ -207,20 +207,24 @@ func (l Locator) cachedBinary() (path, reason string, found bool) {
 	}
 }
 
-// outdated reports whether the cached copy is older than this build's floor.
+// componentTooOld reports whether the resolved copy is older than the build's
+// floor. version is the one carried by the same resolution as the path, so the
+// comparison can never be about another copy (nocx-e6kmg.44).
 //
-// A cache that cannot name its version is NOT evidence that the copy is fine:
-// the floor is the build's, and a build that cannot compare cannot promise the
-// behaviour it asks for. It answers outdated, and the download replaces it.
-func (l Locator) outdated() bool {
-	if MinimumComponent == "" {
+// An empty floor disables the check: a build with no delivery channel cannot
+// replace what it would refuse. A resolved copy that cannot name its version is
+// NOT evidence that the copy is fine: the floor is the build's, and a build that
+// cannot compare cannot promise the behaviour it asks for — it answers outdated,
+// and the download replaces it. What is fail-closed is the absence of a version
+// at the RESOLVED copy, never another copy's version.
+func componentTooOld(version, floor string) bool {
+	if floor == "" {
 		return false
 	}
-	version, err := l.Cache.Current()
-	if err != nil || version == "" {
+	if version == "" {
 		return true
 	}
-	return !componentAtLeast(version, MinimumComponent)
+	return !componentAtLeast(version, floor)
 }
 
 // componentAtLeast reports whether have is want or newer, comparing the version

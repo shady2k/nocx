@@ -176,6 +176,10 @@
     {
       "test": "e2e:e2e/ssh-acceptance-order.spec.ts › a shell somebody typed into keeps the plain shell and offers the blocks on request (§5.2)",
       "bead": "nocx-zw847"
+    },
+    {
+      "test": "e2e:e2e/procedural-suffix-budget.spec.ts › procedural suffix frame budget › retains unchanged ink, exact pixels and the idle display cadence",
+      "bead": "nocx-e6kmg.49"
     }
   ]
 }

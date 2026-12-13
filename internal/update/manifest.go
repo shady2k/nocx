@@ -72,6 +72,15 @@ func VerifyManifest(body []byte, sigBase64 string, keyring []ManifestKey) (*Mani
 	if err := VerifyManifestSignature(body, sigBase64, keyring); err != nil {
 		return nil, err
 	}
+	return parseManifest(body)
+}
+
+// parseManifest decodes a manifest whose detached signature has already been
+// verified. It is the one decoder: a caller that needs what the publisher signed
+// asks the function that verified the bytes (VerifyManifest, VerifyComponent)
+// rather than reading or decoding them again, because the second pass can
+// describe a different file than the one the signature covered.
+func parseManifest(body []byte) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(body, &m); err != nil {
 		return nil, fmt.Errorf("manifest parse after signature verification: %w", err)

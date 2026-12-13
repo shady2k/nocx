@@ -130,7 +130,7 @@ func TestInstallAcceptsAComponentSignedWithThePinnedMLDSA65Key(t *testing.T) {
 		t.Fatalf("install a component with a full-size ML-DSA-65 signature: %v", err)
 	}
 	c.Close()
-	if _, err := in.Cache.ResolveCurrent(); err != nil {
+	if _, _, err := in.Cache.ResolveCurrent(); err != nil {
 		t.Fatalf("resolve the verified component offline: %v", err)
 	}
 }
@@ -159,7 +159,7 @@ func TestInstallRecoversAnExistingVerifiedVersion(t *testing.T) {
 	if version, err := in.Cache.Current(); err != nil || version != "1.2.3" {
 		t.Fatalf("current = %q, %v; want 1.2.3", version, err)
 	}
-	if _, err := in.Cache.ResolveCurrent(); err != nil {
+	if _, _, err := in.Cache.ResolveCurrent(); err != nil {
 		t.Fatalf("resolve recovered component: %v", err)
 	}
 	after, err := os.Stat(target)
@@ -486,7 +486,7 @@ func TestInstallActivatesTheSignedComponent(t *testing.T) {
 
 	// The person's panel asks this exact question a moment later: which file do
 	// I launch, and are its bytes still the signed ones?
-	path, err := in.Cache.ResolveCurrent()
+	path, _, err := in.Cache.ResolveCurrent()
 	if err != nil {
 		t.Fatalf("resolve after install: %v", err)
 	}
@@ -600,7 +600,7 @@ func TestInstallRefusesAnInvalidUpdateAndKeepsTheWorkingCopy(t *testing.T) {
 				t.Fatalf("the refused replacement entered the cache: %v", statErr)
 			}
 			c.Close()
-			path, err := in.Cache.ResolveCurrent()
+			path, _, err := in.Cache.ResolveCurrent()
 			if err != nil {
 				t.Fatalf("resolve the working copy offline: %v", err)
 			}
@@ -633,7 +633,7 @@ func TestInstallRefusesAnIncompatibleComponent(t *testing.T) {
 	if !errors.As(err, &comp) || comp.Check != "compatibility" {
 		t.Fatalf("install refused with %v, want a compatibility refusal", err)
 	}
-	if _, resolveErr := in.Cache.ResolveCurrent(); !errors.Is(resolveErr, ErrNoComponent) {
+	if _, _, resolveErr := in.Cache.ResolveCurrent(); !errors.Is(resolveErr, ErrNoComponent) {
 		t.Fatalf("a refused install left something launchable: %v", resolveErr)
 	}
 }
@@ -651,7 +651,7 @@ func TestInstallRefusesBytesThatDoNotMatchTheManifest(t *testing.T) {
 	if err == nil {
 		t.Fatal("install accepted bytes the manifest does not describe")
 	}
-	if _, resolveErr := in.Cache.ResolveCurrent(); !errors.Is(resolveErr, ErrNoComponent) {
+	if _, _, resolveErr := in.Cache.ResolveCurrent(); !errors.Is(resolveErr, ErrNoComponent) {
 		t.Fatalf("a refused install left something launchable: %v", resolveErr)
 	}
 	entries, _ := os.ReadDir(in.Cache.Dir)
@@ -686,7 +686,7 @@ func TestInstallCancelledMidDownloadLeavesNoLaunchableCopy(t *testing.T) {
 	if _, err := in.Install(ctx, progress); err == nil {
 		t.Fatal("a cancelled install reported success")
 	}
-	if _, err := in.Cache.ResolveCurrent(); !errors.Is(err, ErrNoComponent) {
+	if _, _, err := in.Cache.ResolveCurrent(); !errors.Is(err, ErrNoComponent) {
 		t.Fatalf("a cancelled install left something launchable: %v", err)
 	}
 	entries, _ := os.ReadDir(in.Cache.Dir)

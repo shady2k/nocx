@@ -63,3 +63,30 @@ func TestTheFloorRefusesComponentsBeforeV5(t *testing.T) {
 		t.Fatalf("the floor %q does not admit itself", MinimumComponent)
 	}
 }
+
+// THE FLOOR MAY BE ABSENT, AND AN UNNAMED VERSION IS NOT A PASS
+// (nocx-e6kmg.44). A build with no delivery channel has no floor, so it refuses
+// nothing; a copy that cannot name its own version has no answer to compare and
+// is answered "too old", because the download is the only thing that can
+// replace it.
+func TestTheFloorRefusesAnUnnamedVersionAndOnlyWhenItExists(t *testing.T) {
+	t.Parallel()
+	if componentTooOld("1.16.0-panel.1", "") {
+		t.Fatal("a build with no floor refused an old copy")
+	}
+	if componentTooOld("", "") {
+		t.Fatal("a build with no floor refused a copy with no name")
+	}
+	if !componentTooOld("", MinimumComponent) {
+		t.Fatal("a copy that cannot name its version passed a floor it cannot be compared with")
+	}
+	if componentTooOld(MinimumComponent, MinimumComponent) {
+		t.Fatalf("the floor %q does not admit itself", MinimumComponent)
+	}
+	if !componentTooOld("1.16.2-panel.6", MinimumComponent) {
+		t.Fatal("the previous clean-line copy passed the floor")
+	}
+	if componentTooOld("1.16.2-panel.10", MinimumComponent) {
+		t.Fatal("a later copy on the same line was refused")
+	}
+}

@@ -45,6 +45,12 @@ export interface ConnectionOffer {
   readonly endsShells: number
 }
 
+interface OfferConfirmation {
+  readonly observation: PaneConnection
+  readonly offer: ConnectionOffer
+  readonly switchesToBlocks: boolean
+}
+
 const STAGES = ['resolve', 'tcp', 'ssh-version', 'key-exchange', 'sign-in', 'shell'] as const
 const PERSONS = [
   'host-key',
@@ -290,7 +296,7 @@ function shellFailureRelations(value: Record<string, unknown>): boolean {
   if (connected && value.reconnect !== undefined) {
     const offer = value.reconnect as Record<string, unknown>
     if (failure) return offer.endsShells === 0
-    return promisesTheNewShell(value, offer)
+    return promisesTheNewShell(value.attempt, offer.endsShells)
   }
   if (connected && failure && value.reconnect === undefined) return false
   return true
@@ -298,16 +304,13 @@ function shellFailureRelations(value: Record<string, unknown>): boolean {
 
 /** Whether the offer is the open order's: a proved candidate behind the shown
  *  plain shell, taken with a new shell that ends at least this pane's own. */
-function promisesTheNewShell(
-  value: Record<string, unknown>,
-  offer: Record<string, unknown>,
-): boolean {
-  const attempt = value.attempt as Record<string, unknown> | undefined
+function promisesTheNewShell(attempt: unknown, endsShells: unknown): boolean {
   return (
-    attempt?.shown === 'plain' &&
+    isRecord(attempt) &&
+    attempt.shown === 'plain' &&
     attempt.candidate === 'ready' &&
-    typeof offer.endsShells === 'number' &&
-    offer.endsShells >= 1
+    typeof endsShells === 'number' &&
+    endsShells >= 1
   )
 }
 
@@ -501,6 +504,41 @@ export class ConnectionStore {
    *  disagree about which moment they are about. */
   offerAsksFirst(): boolean {
     return reconnectAsksFirst(this.state?.observation ?? null)
+  }
+
+  /** Capture the question and the observation that authorized it. */
+  offerForConfirmation(): OfferConfirmation | null {
+    const observation = this.state?.observation
+    const offer = this.offer()
+    if (observation === undefined || offer === null || !this.offerAsksFirst()) return null
+    return {
+      observation,
+      offer,
+      switchesToBlocks:
+        observation.transport.state === 'connected' &&
+        promisesTheNewShell(observation.attempt, offer.endsShells),
+    }
+  }
+
+  /** Consent applies to the same action, shell count and binding. An
+   * updated measurement may advance the epoch without changing any of them. */
+  confirmedOffer(confirmed: OfferConfirmation): ConnectionOffer | null {
+    const current = this.offerForConfirmation()
+    if (current === null) return null
+    const before = confirmed.observation
+    const after = current.observation
+    if (
+      current.switchesToBlocks !== confirmed.switchesToBlocks ||
+      current.offer.endsShells !== confirmed.offer.endsShells ||
+      after.transport.state !== before.transport.state ||
+      after.instanceId !== before.instanceId ||
+      after.connectionId !== before.connectionId ||
+      after.generation !== before.generation ||
+      after.sessionId !== before.sessionId
+    ) {
+      return null
+    }
+    return current.offer
   }
 
   onChange(listener: () => void): () => void {

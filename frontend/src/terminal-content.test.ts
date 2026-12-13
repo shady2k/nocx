@@ -18220,6 +18220,51 @@ describe('a Reconnect press that ends plain shells', () => {
     }
   })
 
+  it.each([
+    { state: 'stalled', stateMs: 45_000, plainShells: 1 },
+    { state: 'ended', stateMs: 0, cause: 'released' },
+  ] as const)('cancels a confirmed switch when the transport becomes $state', async (transport) => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 1)
+      headButton(tab).click()
+      await vi.waitFor(() =>
+        expect(dialog()?.textContent).toContain('Switch to blocks and end 1 shell(s)?'),
+      )
+
+      publishConnection(client, content, {
+        transport,
+        attempt: { shown: 'plain', candidate: 'ready', reason: '' },
+        reconnect: { endsShells: 1 },
+      })
+      await vi.waitFor(() =>
+        expect(
+          tab.pane.querySelector('[data-testid="connection-head"]')?.getAttribute('data-state'),
+        ).toBe(transport.state),
+      )
+      vi.mocked(showToast).mockClear()
+      answer('Switch to blocks')
+      await vi.waitFor(() =>
+        expect(showToast).toHaveBeenCalledWith({
+          level: 'warning',
+          message:
+            'The connection changed while you were confirming. Review the action and try again.',
+        }),
+      )
+      expect(
+        client.dispatcher.call.mock.calls.filter(([method]) => method === 'pane.reconnect'),
+      ).toHaveLength(0)
+    } finally {
+      teardown()
+    }
+  })
+
   it('switches on the first confirmation when the same offer has a newer epoch', async () => {
     const client = makeClient()
     const { content, tab, teardown } = await mountTerminal(

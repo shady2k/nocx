@@ -6483,33 +6483,21 @@ export class TerminalContent extends BasePaneContent {
     }
     let offer = this._connectionStore.offer()
     if (offer === null) return false
-    const asksFirst = this._connectionStore.offerAsksFirst()
-    if (asksFirst) {
-      const before = this._connectionStore.current()?.observation
-      if (before === undefined) return false
-      const switchesToBlocks = ({ attempt }: PaneConnection): boolean =>
-        attempt.shown === 'plain' && attempt.candidate === 'ready'
-      const switching = switchesToBlocks(before)
-      if (!(await this._askBeforeThePressEndsShells(offer.endsShells, switching))) {
+    const confirmation = this._connectionStore.offerForConfirmation()
+    if (confirmation !== null) {
+      if (
+        !(await this._askBeforeThePressEndsShells(
+          confirmation.offer.endsShells,
+          confirmation.switchesToBlocks,
+        ))
+      ) {
         this._connectionHead?.releasePress()
         return false
       }
       if (this._disposed) return false
 
-      // Consent covers the action and its impact on this binding. Send the
-      // epoch of the latest matching offer so the backend can still fence it.
-      const standing = this._connectionStore.offer()
-      const after = this._connectionStore.current()?.observation
-      if (
-        standing === null ||
-        after === undefined ||
-        standing.endsShells !== offer.endsShells ||
-        switchesToBlocks(after) !== switching ||
-        after.instanceId !== before.instanceId ||
-        after.connectionId !== before.connectionId ||
-        after.generation !== before.generation ||
-        after.sessionId !== before.sessionId
-      ) {
+      const standing = this._connectionStore.confirmedOffer(confirmation)
+      if (standing === null) {
         this._connectionHead?.releasePress()
         showToast({
           level: 'warning',
@@ -6528,7 +6516,7 @@ export class TerminalContent extends BasePaneContent {
     } catch (err) {
       // A confirmed press can be refused before the backend publishes another
       // observation, for example if a newer epoch is already in flight.
-      if (asksFirst && !this._disposed) {
+      if (confirmation !== null && !this._disposed) {
         this._connectionHead?.releasePress()
         showToast({
           level: 'warning',

@@ -168,6 +168,10 @@
     {
       "test": "e2e:e2e/notes.spec.ts › notes › a note written by the chord survives, and is found by a word from inside it",
       "bead": "nocx-e6kmg.30"
+    },
+    {
+      "test": "e2e:e2e/ssh-foundation.spec.ts › a healthy host paints blocks without raw fallback, including a repeat open at 50 ms RTT (Q10)",
+      "bead": "nocx-e6kmg.39"
     }
   ]
 }

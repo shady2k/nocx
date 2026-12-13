@@ -23,6 +23,12 @@
   .ui-spinner {
     animation: ui-spin 0.8s linear infinite;
   }
+
+  /* The small ring can stay on screen for an entire terminal session.
+     Eight positions keep it moving without compositing every refresh. */
+  .ui-spinner[data-size='sm'] {
+    animation-timing-function: steps(8);
+  }
 }
 
 @keyframes ui-spin {

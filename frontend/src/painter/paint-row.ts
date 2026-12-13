@@ -95,6 +95,15 @@ export function paintRow(
       const node = oldNodes[oldIndex]
       if (node !== before) el.insertBefore(node, before)
       before = node.nextSibling
+    } else if (
+      before &&
+      before === oldNodes[oldIndex] &&
+      oldColumn === column &&
+      oldRun &&
+      updateText(before, oldRun, run)
+    ) {
+      paintedRuns.set(before, run)
+      before = before.nextSibling
     } else {
       // appendRun remains the only owner of markup and procedural geometry.
       const fragment = document.createElement('div')
@@ -123,6 +132,25 @@ export function paintRow(
     before = next
   }
   return el
+}
+
+// Only ordinary text has no ink geometry tied to the actual characters.
+// The painter rebuilds rows on palette and metric changes.
+function updateText(node: Node, old: GeometryRun<Style>, next: GeometryRun<Style>): boolean {
+  if (
+    old.spans ||
+    next.spans ||
+    old.box ||
+    next.box ||
+    old.cols !== next.cols ||
+    old.spacing !== next.spacing ||
+    !styleEquals(old.attrs, next.attrs)
+  )
+    return false
+  const text = node instanceof Text ? node : node.firstChild
+  if (!(text instanceof Text)) return false
+  text.data = next.chars
+  return true
 }
 
 function runEquals(a: GeometryRun<Style>, b: GeometryRun<Style>): boolean {

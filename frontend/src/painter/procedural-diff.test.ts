@@ -16,6 +16,29 @@ const screen = (suffix: string, border = '─', style = styleOf()) =>
   )
 
 describe('sparse updates beside procedural borders', () => {
+  it('updates plain and styled text in place while replacing a changed face', () => {
+    const row = (a: string, b: string, attributes = 1) =>
+      snapshotOf(
+        frameOf(1, [
+          [
+            [a, 1, true],
+            [b, 1, true, styleOf({ attributes })],
+          ],
+        ]),
+      ).rows[0]
+    const el = paintRow(row('a', 'b'), { metric, palette })
+    const plain = el.firstChild
+    const styled = el.lastChild?.firstChild
+    expect(styled?.textContent).toBe('b')
+    paintRow(row('<', '&'), { metric, palette }, el)
+    expect(el.textContent).toBe('<&')
+    expect(el.firstChild).toBe(plain)
+    expect(el.lastChild?.firstChild).toBe(styled)
+    const changed = row('x', 'y', 2)
+    paintRow(changed, { metric, palette }, el)
+    expect(el.innerHTML).toBe(paintRow(changed, { metric, palette }).innerHTML)
+  })
+
   it('rebuilds procedural ink when the palette changes without a content change', () => {
     let currentPalette = palette
     const surface = document.createElement('div')

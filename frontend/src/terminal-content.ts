@@ -8798,23 +8798,20 @@ export class TerminalContent extends BasePaneContent {
     // before anything is drawn, because the relation decides WHERE a block
     // goes and a block cannot be placed while the page is still arriving.
     const bodies = new Map<string, Awaited<ReturnType<typeof restoredBody>>>()
-    const childText = new Map<string, string | null>()
     for (const b of blocks) {
       // What the entry HAS decides what it is: a terminal body is a
       // command, a text-only body is an assistant turn (nocx-4em1z). One
       // read answers both — the fetch already had to ask for the artifact
       // list.
-      const body = await restoredBody(this.client, b.entryId)
-      bodies.set(b.entryId, body)
-      // A turn's prose lives in its text children (ADR-0040). Finish these
-      // reads too, before deciding which entries belong in the restored
-      // page: a child that is read lazily would mount after the page was
-      // selected, and the live block would already own its row.
-      if (body.kind === 'ask') {
-        for (const child of body.caused) {
-          if (child.kind === 'text') {
-            childText.set(child.entryId, await answerTextForEntry(this.client, child.entryId))
-          }
+      bodies.set(b.entryId, await restoredBody(this.client, b.entryId))
+    }
+    // The turn's prose lives in its text children (ADR-0040). Finish these
+    // reads too before deciding which entries belong in the restored page.
+    const childBody = new Map<string, string | null>()
+    for (const body of bodies.values()) {
+      for (const cause of body.caused) {
+        if (cause.kind === 'text' && !childBody.has(cause.entryId)) {
+          childBody.set(cause.entryId, await answerTextForEntry(this.client, cause.entryId))
         }
       }
     }
@@ -8863,16 +8860,10 @@ export class TerminalContent extends BasePaneContent {
       // assistant ran still says so after a restart.
       author: b.author,
     })
-    // The query and body reads can overlap a command's live projection.
-    // Preserve that element and its live state. All reads are complete here,
-    // so placement and registration cannot race a new binding between rows.
+    // A block a TURN placed is not also drawn at its own row: the turn
+    // consumed it, and drawing it twice would be the relation costing the
+    // page a duplicate instead of a placement.
     const placed = new Set<string>()
-    const inner = this.scrollback.scrollbackInner
-    for (const [entryId, { element }] of this._blockIndex) {
-      if (inner.contains(element)) placed.add(entryId)
-    }
-    // Mark children placed by a turn here too, so their own rows do not draw
-    // a second copy.
     for (const b of arranged) {
       if (placed.has(b.entryId)) continue
       placed.add(b.entryId)
@@ -8920,7 +8911,7 @@ export class TerminalContent extends BasePaneContent {
               // is the message they sent into the turn, drawn as the same kit
               // line the live block drew (nocx-a62cl.6.4).
               if (cause.source === 'user') {
-                return restoredPersonMessage(cause, childText.get(cause.entryId) ?? null).root
+                return restoredPersonMessage(cause, childBody.get(cause.entryId) ?? null).root
               }
               return restoredBlock(
                 {
@@ -8930,7 +8921,7 @@ export class TerminalContent extends BasePaneContent {
                   cwd: '',
                   location: '',
                   kind: 'text',
-                  body: childText.get(cause.entryId) ?? null,
+                  body: childBody.get(cause.entryId) ?? null,
                   entryId: cause.entryId,
                   // A run of the assistant's prose is the assistant's —
                   // the child's own source says so (nocx-dc2fr).

@@ -9606,6 +9606,38 @@ describe('the projections consume the kernel through the composition root (ADR-0
     }
   })
 
+  it('forgets nested restored commands when clearing their turn but keeps the open command', async () => {
+    const { content, teardown } = await mountTerminal(makeClipboard(), { attachToDocument: true })
+    const sb = scrollbackFor(content)
+    const terminal = content as unknown as {
+      _registerRestoredBlock(id: string, el: HTMLElement, rows: StoredBlockRows): void
+      _loadVisibleBlockRows(): void
+      _storedRowsOf(id: string): StoredBlockRows | undefined
+    }
+    try {
+      const turn = document.createElement('article')
+      const child = turn.appendChild(document.createElement('article'))
+      child.className = 'cmd-block'
+      child.dataset.entryId = 'nested'
+      const rows = parseStoredBlockRows('', {
+        truncated: null,
+        payload: { retainedRanges: [{ from: 0, to: 500 }] },
+      })
+      terminal._registerRestoredBlock('nested', child, rows)
+      sb.restorePast([turn])
+      const current = sb.blockManager.startBlock('clear', '~', 0)
+      sb.blockManager.bindAttempt('current')
+      sb.blockManager.applyStoredRows('current', rows)
+      sb.onClearBoundary('current')
+      terminal._loadVisibleBlockRows()
+      expect(current.el.isConnected).toBe(true)
+      expect(terminal._storedRowsOf('current')).toBeDefined()
+      expect(terminal._storedRowsOf('nested')).toBeUndefined()
+    } finally {
+      teardown()
+    }
+  })
+
   it('pages visible live and restored rows without searching the live transcript per block', async () => {
     const { content, teardown } = await mountTerminal(makeClipboard(), { attachToDocument: true })
     const sb = scrollbackFor(content)

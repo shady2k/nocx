@@ -66,8 +66,13 @@ func parseCanonicalInvocation(command string) content.Invocation {
 			inv.DefaultRead = rule.readByDefault(words)
 		}
 		rejectedRead := listed && rule.defaultRead && !rule.accepts(words[1:])
-		if rejectedRead || program == "rm" || program == "sudo" ||
-			shellExecution(program) || slices.ContainsFunc(facts, func(f commandWordFact) bool {
+		// These three predicates are DENY lists, so they fold case: on a
+		// case-insensitive filesystem `RM x` is the same call as `rm x`, and a
+		// classifier that read the executable's name case-sensitively would let
+		// the shouty spelling past every one of them.
+		denied := denyListProgram(words[0])
+		if rejectedRead || denied == "rm" || denied == "sudo" ||
+			shellExecution(denied) || slices.ContainsFunc(facts, func(f commandWordFact) bool {
 			return isRedirection(f.value)
 		}) {
 			inv.AskEveryTime = true
@@ -213,8 +218,10 @@ var readPrograms = map[string]readProgramRule{
 			"list-units", "list-unit-files", "list-timers", "list-sockets",
 			"list-dependencies", "show", "status", "cat", "is-active", "is-enabled", "is-failed", "--version",
 		},
-		disqualifies: func(args []string) bool { return args[0] == "--version" && len(args) != 1 },
-		defaultRead:  true,
+		disqualifies: func(args []string) bool {
+			return systemctlUnverifiedOptions(args) || (args[0] == "--version" && len(args) != 1)
+		},
+		defaultRead: true,
 	},
 	"docker":     containerReadRule,
 	"podman":     containerReadRule,
@@ -227,6 +234,9 @@ var readPrograms = map[string]readProgramRule{
 var containerReadRule = readProgramRule{
 	subcommands: []string{"ps", "images", "inspect", "logs", "version", "info", "stats", "volume", "network"},
 	disqualifies: func(args []string) bool {
+		if containerReachesAnotherDaemon(args) {
+			return true
+		}
 		switch args[0] {
 		case "ps":
 			return slices.ContainsFunc(args[1:], func(arg string) bool {
@@ -243,6 +253,91 @@ var containerReadRule = readProgramRule{
 		}
 	},
 	defaultRead: true,
+}
+
+// containerReachesAnotherDaemon refuses the daemon-selecting flags of docker and
+// podman. cobra accepts a PERSISTENT flag after the subcommand, so
+// `podman ps --url=ssh://host` talks to that host and `docker ps -H tcp://host`
+// picks its daemon the same way — neither leaves a resource for the report to
+// find, so neither may keep the read default. Denying the token costs nothing
+// where the flag is refused by the binary anyway (docker's root flags after a
+// subcommand), and over-refusing only turns a permit into a question.
+func containerReachesAnotherDaemon(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		option, _, _ := strings.Cut(arg, "=")
+		switch option {
+		case "--connection", "--config", "--context", "--host", "--identity", "--remote",
+			"--root", "--runroot", "--tlscacert", "--tlscert", "--tlskey", "--tlsverify",
+			"--tls", "--url", "-H", "-c":
+			return true
+		}
+	}
+	return false
+}
+
+// systemctlReadOptions is the closed list of long options the read subcommands
+// above may carry. It is spelled out in full because systemctl parses its
+// arguments with getopt_long, which accepts UNIQUE ABBREVIATIONS and accepts
+// them AFTER the subcommand: `systemctl status --ho=user@host` reaches ssh
+// exactly as `--host` does. A classifier reading operands saw no resource and
+// no unresolved part in that line, so a clean profile auto-permitted it as a
+// read default while the call left the machine (nocx-e6kmg.36).
+var systemctlReadOptions = []string{
+	"--after", "--all", "--before", "--failed", "--full", "--global",
+	"--lines", "--no-legend", "--no-pager", "--output", "--plain", "--property",
+	"--quiet", "--reverse", "--runtime", "--show-types", "--state",
+	"--system", "--type", "--user", "--value", "--with-dependencies",
+}
+
+// systemctlSafeShortOptions are the letters a short option may be built from,
+// and tpno are the ones that take a value — the rest of the word (`-ojson`) or
+// the next one (`-o json`), which must be read as that value and not as another
+// option, or `-o json` would refuse the word `json`.
+const (
+	systemctlSafeShortOptions  = "alqtpno"
+	systemctlValueShortOptions = "tpno"
+)
+
+// systemctlUnverifiedOptions refuses any option that is not on those closed
+// lists, which is what makes an abbreviation harmless: `--root=/protected` hides
+// a path inside a word the operand reader skips, so FloorInvocationRefusal never
+// saw it either.
+func systemctlUnverifiedOptions(args []string) bool {
+	rest := args
+	if len(rest) > 0 {
+		rest = rest[1:] // args[0] is the subcommand this rule already matched
+	}
+	for i := 0; i < len(rest); i++ {
+		arg := rest[i]
+		switch {
+		case arg == "--":
+			return false // what follows names units, not options
+		case strings.HasPrefix(arg, "--"):
+			option, _, _ := strings.Cut(arg, "=")
+			if !slices.Contains(systemctlReadOptions, option) {
+				return true
+			}
+		case len(arg) > 1 && strings.HasPrefix(arg, "-"):
+			letters := arg[1:]
+			for j := 0; j < len(letters); j++ {
+				if !strings.ContainsRune(systemctlSafeShortOptions, rune(letters[j])) {
+					// -H and -M are --host and --machine, and a cluster carries
+					// them just as well: `status -qH user@host ssh` connects.
+					return true
+				}
+				if strings.ContainsRune(systemctlValueShortOptions, rune(letters[j])) {
+					if j == len(letters)-1 {
+						i++ // the value is the word after this option
+					}
+					break
+				}
+			}
+		}
+	}
+	return false
 }
 
 func journalUnverifiedOptions(args []string) bool {

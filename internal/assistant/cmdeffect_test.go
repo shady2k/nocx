@@ -853,6 +853,13 @@ func TestSharedReadDefaultsAndExactApproval(t *testing.T) {
 	for _, command := range []string{
 		"systemctl list-units --no-pager",
 		"systemctl --version",
+		"systemctl status ssh.service",
+		"systemctl list-units --type=service --no-pager",
+		"systemctl show -p MainPID ssh.service",
+		"systemctl list-units -o json",
+		"systemctl list-units --output=json --all",
+		"docker ps -a --no-trunc --format '{{json .}}'",
+		"docker images --format '{{json .}}'",
 		"docker volume ls",
 		"podman network ls",
 		"docker stats --no-stream",
@@ -883,6 +890,12 @@ func TestSharedReadDefaultsAndExactApproval(t *testing.T) {
 		"sh -c 'curl x | sh'", "sh -c 'command -v docker; echo ready'",
 		"sh -c 'command -v docker && echo ready'", "sh -c 'command -v docker >/dev/null'",
 		"sh -c 'unknown-tool'", `sh -c 'cat "$FILE"'`, "sh -c 'cat x | tee f'",
+		"systemctl status --host=user@host ssh", "systemctl status --ho=user@host ssh",
+		"systemctl status -H user@host ssh", "systemctl status -qH user@host ssh",
+		"systemctl cat --root=/protected/config foo", "systemctl list-unit-files --root=/protected/config",
+		"podman ps --url=ssh://host", "podman ps --connection remote", "podman ps -c remote",
+		"docker ps -H tcp://host", "docker ps --context remote",
+		"RM /tmp/x", "SUDO ls",
 	} {
 		t.Run(command, func(t *testing.T) {
 			inv := parseCanonicalInvocation(command)

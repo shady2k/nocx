@@ -180,6 +180,10 @@
     {
       "test": "e2e:e2e/terminal-screen-register.spec.ts › the composer shows no clock",
       "bead": "nocx-unb3c"
+    },
+    {
+      "test": "e2e:e2e/procedural-suffix-budget.spec.ts › procedural suffix frame budget › retains unchanged ink, exact pixels and the idle display cadence",
+      "bead": "nocx-e6kmg.49"
     }
   ]
 }

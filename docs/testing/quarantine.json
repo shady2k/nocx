@@ -6,6 +6,10 @@
       "bead": "nocx-5j8z3"
     },
     {
+      "test": "e2e:e2e/ports-row-width.spec.ts › a forwarded row keeps its destination readable at the default rail width, pointer away",
+      "bead": "nocx-thia4"
+    },
+    {
       "test": "go:TestZshAgentWrapperCancelsTheLaunchOnCtrlC",
       "bead": "nocx-6o5xe"
     },

@@ -8767,14 +8767,30 @@ export class TerminalContent extends BasePaneContent {
       // list.
       bodies.set(b.entryId, await restoredBody(this.client, b.entryId))
     }
+    // The turn's prose lives in its text children (ADR-0040). Finish these
+    // reads too before deciding which entries belong in the restored page.
+    const childBody = new Map<string, string | null>()
+    for (const body of bodies.values()) {
+      for (const cause of body.caused) {
+        if (cause.kind === 'text' && !childBody.has(cause.entryId)) {
+          childBody.set(cause.entryId, await answerTextForEntry(this.client, cause.entryId))
+        }
+      }
+    }
+    // A ledger read can overlap a command that this pane has already
+    // projected from its lifecycle. Select the historical entries after
+    // the last await, so the same page feeds both top-level and turn
+    // placement and the live block keeps ownership through the mount.
+    const manager = this.scrollback.blockManager
+    const past = blocks.filter((block) => manager.blockForAttempt(block.entryId) === null)
     // The arrangement is the LEDGER's (nocx-h1l4o): a turn is followed by
     // the blocks it caused, in the causal order it assigned. A missing,
     // unreadable or dangling relation lands on plain ledger order with the
     // command drawn as an independent agent block — arrangedByCause is the
     // one place that decides it, and it never guesses a parent.
-    const arranged = arrangedByCause(blocks, (id) => bodies.get(id)?.caused ?? [])
+    const arranged = arrangedByCause(past, (id) => bodies.get(id)?.caused ?? [])
     const els: HTMLElement[] = []
-    const page = new Map(blocks.map((b) => [b.entryId, b]))
+    const page = new Map(past.map((b) => [b.entryId, b]))
     const container = (): HTMLElement =>
       this.scrollback?.scrollbackInner ?? document.createElement('div')
     const nextId = (): number => this.scrollback!.blockManager.nextRestoredId()
@@ -8834,17 +8850,6 @@ export class TerminalContent extends BasePaneContent {
       // draws exactly that: one turn block whose `.cmd-children` hold the
       // causal sequence — prose, tool calls, commands — in the seats the
       // ledger stored, through the SAME builders the live path ends at.
-      //
-      // THE PROSE IS THE CHILDREN'S. `restoredBody` returns no body for a
-      // turn — it has none since ADR-0040 — and the children ride the same
-      // `ledger.get` call as `caused`. A `text` child's body is its own
-      // artifact, read here per child exactly as a top-level block's is.
-      const childBody = new Map<string, string | null>()
-      for (const c of restored?.caused ?? []) {
-        if (c.kind !== 'text') continue
-        const art = await answerTextForEntry(this.client, c.entryId)
-        childBody.set(c.entryId, art)
-      }
       els.push(
         ...restoredTurn(
           {

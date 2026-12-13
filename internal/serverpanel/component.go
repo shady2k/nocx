@@ -124,7 +124,11 @@ type ComponentSource interface {
 // `1.16.2-panel.6` is the panel on Davish v1.16.2 with the same host transport
 // and the same wire, and the floor is what makes an installed panel.5 be
 // replaced by it (`nocx-e6kmg.10`).
-const MinimumComponent = "1.16.2-panel.6"
+//
+// `1.16.2-panel.7` includes the embedded Logs palette and Files transfer fixes.
+// The floor makes an installed panel.6 eligible for replacement through the
+// signed component channel.
+const MinimumComponent = "1.16.2-panel.7"
 
 // Locator is the production resolver. Its zero value is not usable: LookPath
 // and Cache may be nil, but Env "" with both nil answers "not installed".

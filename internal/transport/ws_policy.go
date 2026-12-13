@@ -782,6 +782,15 @@ func (h policyHandlers) handlePolicyClassify(ctx context.Context, req jsonrpcReq
 		_ = h.r.TryResult(req.ID, mustMarshal(policyClassifyResult{Reason: why}))
 		return
 	}
+	// This reading is used to derive wider rules. An exact answer given
+	// to a pending call can cover an unclassified program, but that
+	// approval cannot justify a program-wide selector.
+	if len(inv.Resources.Unresolved) != 0 {
+		_ = h.r.TryResult(req.ID, mustMarshal(policyClassifyResult{
+			Reason: "the command contains unresolved input, so its effect cannot justify a wider rule",
+		}))
+		return
+	}
 	effect := assistant.ClassifyInvocation(inv, h.live)
 	if !content.LatticeEffect(effect) {
 		// The declaration table reaches no class at all, so there is no row

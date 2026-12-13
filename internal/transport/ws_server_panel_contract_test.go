@@ -329,14 +329,14 @@ func TestServerpanelBootstrapRefusesASchemeThePanelCannotPaint(t *testing.T) {
 	}
 }
 
-func newServerPanelWSServer(t *testing.T) (*WSServer, func()) {
+func newServerPanelWSServer(t *testing.T, opts ...WSServerOption) (*WSServer, func()) {
 	t.Helper()
 	_, logger := logtest.New(t)
 	source, err := serverpanel.New(serverpanel.Config{})
 	if err != nil {
 		t.Fatalf("server panel source: %v", err)
 	}
-	ws := NewWSServer(logger, newRegWithStub(logger), WithServerPanelSource(source))
+	ws := NewWSServer(logger, newRegWithStub(logger), append(opts, WithServerPanelSource(source))...)
 	ctx := t.Context()
 	if err := ws.Start(ctx); err != nil {
 		_ = source.Close()

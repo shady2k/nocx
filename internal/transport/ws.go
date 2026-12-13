@@ -464,6 +464,7 @@ func (rx *sessionRx) queueEffect(wconn *wsConn, offset uint64, waitForBytes bool
 
 type WSServer struct {
 	boundEffectWaits     sync.Map
+	panelPolicy          assistant.GlobalPolicy
 	helperUpdateRecovery atomic.Pointer[helperUpdateRecoveryFunc]
 	lifetimeCtx          context.Context
 	log                  log.Logger
@@ -1644,6 +1645,12 @@ func WithAgentKnownMaterial(km assistant.KnownMaterial) WSServerOption {
 	return func(ws *WSServer) { ws.agentKnownMaterial = km }
 }
 
+// WithServerPanelPolicy gives panel approvals the same store the panel uses
+// for decisions, scoped to the server-panel principal.
+func WithServerPanelPolicy(p assistant.GlobalPolicy) WSServerOption {
+	return func(ws *WSServer) { ws.panelPolicy = p }
+}
+
 // WithAgentPolicy attaches the ONE global agent policy the ask run grants
 // are minted from (ADR-0020 §7 as amended — amendment proposed, awaiting
 // owner approval). The run mint resolves it through content.ResolvePolicy —
@@ -2231,7 +2238,8 @@ func (s *WSServer) buildControlPlane() {
 	// content store while a collection write was running. So: barrier first,
 	// then the FIFO, acquired as one composite.
 	contentOrder := control.NewComposite(
-		s.storeGuard.SharedBarrier(capability.StoreContent), orders.content)
+		s.storeGuard.SharedBarrier(capability.StoreContent), orders.content,
+	)
 	// THE FILESYSTEM'S FAILURE DOMAINS (stage 4): one bulkhead per mount or
 	// attested host, with part of each reserved for a person and a breaker
 	// for a domain that keeps abandoning workers. The whole-domain gate it
@@ -2278,7 +2286,8 @@ func (s *WSServer) buildControlPlane() {
 	specs = append(specs, whenAvailable(
 		s.hostSessionInventorySpecs(work)[0],
 		func() bool { return s.hostSessionInventory != nil },
-		"method not found: helper session inventory not wired"))
+		"method not found: helper session inventory not wired",
+	))
 	specs = append(specs, s.signalSpecs()...)
 	specs = append(specs, s.askResolverSpecs(immediate)...)
 	specs = append(specs, s.laneInteractivitySpec(immediate))
@@ -4196,7 +4205,8 @@ func (s *WSServer) handleControlFrame(ctx context.Context, wconn *wsConn, state 
 	if budget := paramsBudgetForMethod(budgetedMethod); len(data) > budget {
 		s.log.Warn("jsonrpc params over budget", "method", req.Method, "len", len(data))
 		resp := newJSONRPCError(req.ID, -32602, fmt.Sprintf(
-			"params exceed the size budget for method %s (%d bytes)", req.Method, budget))
+			"params exceed the size budget for method %s (%d bytes)", req.Method, budget,
+		))
 		_ = respond(wconn, resp)
 		return true
 	}

@@ -2,8 +2,10 @@ package assistant
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -135,7 +137,7 @@ func TestThePanelsCommandUsesOnlyItsOwnSavedInvocationRules(t *testing.T) {
 	executor := NewEffectExecutor(assistanttest.OpenLedger(t), nil, registry)
 	req := boundEffect("current-agent-rule", panel.Policy)
 	req.Tool = "session.run"
-	req.Arguments = json.RawMessage(`{"command":"echo fixture"}`)
+	req.Arguments = json.RawMessage(fmt.Sprintf(`{"command":"echo fixture","stdinSha256":"%x"}`, sha256.Sum256(nil)))
 	calls := 0
 	run := func(context.Context) (json.RawMessage, error) {
 		calls++

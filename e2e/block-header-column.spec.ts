@@ -343,6 +343,8 @@ test('a running ssh command’s header is on the column its output is on', async
 
 const agentTest = standalone
 const AGENT_TITLE = '.nocx-tab-title'
+/** The approval prompt's accessible name (ui/README.md, the one question). */
+const APPROVAL_TITLE = 'This action needs your approval'
 const AGENT_INPUT = '.pane.active .nocx-editor-input'
 const SETTINGS_POLICY_NAV = '.ui-grouped-nav__item[data-item="policy"]'
 
@@ -715,6 +717,23 @@ agentTest.describe('a running command nested in a turn', () => {
     })
     fake.setScript({ chunks: ['The disk reads fine.'] })
     await submitFromPrompt(page, question, 'agent')
+
+    // THE COMMAND IS COMPOUND, and the policy answers such a line EVERY time
+    // even with every row Allowed: parts joined by `;` and a `while` cannot be
+    // read statically as one simple command, and a line whose meaning changes
+    // between executions gets no standing answer (AskEveryTime,
+    // nocx-e6kmg.36 rule 3; ADR-a4t8x1pd decision 3). The question is part of
+    // the product here, not an accident of this fixture, so this spec — which
+    // is about the nested header's geometry — answers it once, the way a
+    // person does, instead of deciding the policy silently. The command itself
+    // stays as it is: it prints its first row, waits for this test's file and
+    // then its second, which is what makes the two readings of one block
+    // possible.
+    const approval = page.getByRole('dialog', { name: APPROVAL_TITLE })
+    await expect(approval).toBeVisible({ timeout: 60_000 })
+    await expect(approval).toContainText('df -h')
+    await approval.getByRole('button', { name: /^Allow once/ }).click()
+    await expect(approval).toHaveCount(0)
 
     // THE RUNNING SEAT: the run child is the running block, and its command has
     // printed the marked row into the live region.

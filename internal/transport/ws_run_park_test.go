@@ -67,7 +67,7 @@ func TestRunLease_AQuietCommandIsAskedAboutAndThenCompletes(t *testing.T) {
 	// The script is installed BEFORE the ask: the first request reaches the
 	// provider as soon as the stream starts.
 	scriptQuietAnswer(h, t, "continue")
-	res := h.askRunsTool(sid, cmd)
+	res := h.askRunsToolWithApproval(sid, cmd)
 	tap := newSocketTap(h.conn)
 
 	raw := tapNotify(t, tap, "agent.runRequest", 10*time.Second)
@@ -147,7 +147,7 @@ func TestRunLease_TheModelAnsweringStopGetsConfirmedOutcome(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	cmd := "sh -c 'echo $$ > " + pidFile + "; exec sleep 100'"
 	scriptQuietAnswer(h, t, "stop")
-	h.askRunsTool(sid, cmd)
+	h.askRunsToolWithApproval(sid, cmd)
 	tap := newSocketTap(h.conn)
 
 	raw := tapNotify(t, tap, "agent.runRequest", 10*time.Second)

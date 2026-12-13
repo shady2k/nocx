@@ -2,6 +2,8 @@ package assistant
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"path"
@@ -61,6 +63,7 @@ type EffectQuestion struct {
 	Arguments   json.RawMessage
 	ArgHash     string
 	Effect      content.Effect
+	Invocation  content.Invocation
 }
 
 // ApprovalPort presents an effect question through the existing approval surface.
@@ -130,7 +133,7 @@ func (e *EffectExecutor) Cancel(principal EffectPrincipal, binding EffectBinding
 }
 
 func (e *EffectExecutor) execute(ctx context.Context, req EffectRequest, q EffectQuestion, run func(context.Context) (json.RawMessage, error)) (out json.RawMessage, err error) {
-	decision, grant := e.effectDecision(req.Policy(), q)
+	decision, grant := e.effectDecision(req.Policy(), &q)
 	q.Effect = decision.Effect
 	if q.Effect == "" {
 		return nil, &decision
@@ -162,7 +165,7 @@ func (e *EffectExecutor) execute(ctx context.Context, req EffectRequest, q Effec
 	if decision.Decision == content.DecisionRefuse {
 		return nil, &decision
 	}
-	current, _ := e.effectDecision(req.Policy(), q)
+	current, _ := e.effectDecision(req.Policy(), &q)
 	if current.Decision == content.DecisionRefuse {
 		return nil, &current
 	}
@@ -177,10 +180,15 @@ func (e *EffectExecutor) execute(ctx context.Context, req EffectRequest, q Effec
 	return run(ctx)
 }
 
-func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q EffectQuestion) (EffectDenial, content.Grant) {
+func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q *EffectQuestion) (EffectDenial, content.Grant) {
 	switch q.Tool {
 	case "files.edit":
-		return decideFileEffect(policy, q)
+		// This function reads the question through a POINTER because it is the one
+		// that fills in what a standing answer is matched against; the file half
+		// of the decision only reads the arguments. So the merged seam dereferences
+		// where the two branches' signatures meet — main's decideFileEffect takes
+		// the question by value (#1122), and this one hands it that.
+		return decideFileEffect(policy, *q)
 	case "session.run":
 		var args struct {
 			Command, StdinSHA256 string
@@ -200,6 +208,15 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q EffectQue
 		if !declared {
 			return invalidEffect()
 		}
+		empty := sha256.Sum256(nil)
+		if args.StdinSHA256 != hex.EncodeToString(empty[:]) {
+			inv.AskEveryTime = true
+			inv.DefaultRead = false
+			inv.Resources.Unresolved = append(inv.Resources.Unresolved, content.UnresolvedResource{
+				Verb: content.ResourceUnknown, Reason: "the command receives input on stdin",
+			})
+		}
+		q.Invocation = inv
 		effect := commandEffect(inv, tool.Declaration.Effect)
 		if reason, denied := grant.Policy.FloorRawCommandRefusal(args.Command); denied {
 			return EffectDenial{Effect: effect, Decision: content.DecisionRefuse, Reason: reason}, grant

@@ -24,12 +24,13 @@ import (
 
 func TestPanelCommandPermissionsOverSocket(t *testing.T) {
 	list := []string{"systemctl", "list-units", "--type=service", "--all", "--no-pager", "--output=json"}
-	uptime := []string{"cat", "/proc/uptime"}
+	release := []string{"cat", "/etc/os-release"}
 	remove := []string{"rm", "--", "/srv/project/example"}
 	for _, tc := range []struct {
 		name, module string
 		argv         []string
 		line         string
+		stdin        []byte
 		approval     content.Effect
 		approve      bool
 		allow        bool
@@ -37,28 +38,42 @@ func TestPanelCommandPermissionsOverSocket(t *testing.T) {
 		rule         content.InvocationRule
 		reason       string
 	}{
-		{name: "stock list follows default policy", argv: list, approval: content.EffectDelegate, reason: "requires confirmation"},
-		{name: "same command from another module", module: "logs", argv: list, approval: content.EffectDelegate, approve: true, allow: true},
-		{name: "recognized read follows default policy", argv: uptime, approval: content.EffectObserve, approve: true, allow: true},
-		{name: "saved panel rule covers a recognized read", argv: uptime, allow: true, rule: content.InvocationRule{
-			Selector: content.InvocationSelector{Exact: [][]string{uptime}}, GrantedUnder: content.EffectObserve, Decision: content.DecisionPermit,
+		{name: "stock list follows default policy", argv: list, allow: true},
+		{name: "service inspector status", argv: []string{"systemctl", "show", "docker.service", "--no-pager"}, allow: true},
+		{name: "service inspector uptime", argv: []string{"cat", "/proc/uptime"}, allow: true},
+		{name: "service inspector journal", argv: []string{"journalctl", "-u", "docker.service", "-n", "200", "--no-pager", "-o", "short-iso"}, allow: true},
+		{name: "docker runtime probe", module: "docker", argv: []string{"sh", "-c", "command -v docker"}, allow: true},
+		{name: "docker container list", module: "docker", argv: []string{"docker", "ps", "-a", "--no-trunc", "--format", "{{json .}}"}, allow: true},
+		{name: "same command from another module", module: "logs", argv: list, allow: true},
+		{name: "recognized read follows default policy", argv: release, approval: content.EffectObserve, approve: true, allow: true},
+		{name: "saved panel rule covers a recognized read", argv: release, allow: true, rule: content.InvocationRule{
+			Selector: content.InvocationSelector{Exact: [][]string{release}}, GrantedUnder: content.EffectObserve, Decision: content.DecisionPermit,
 		}},
 		{
-			name: "compound read uses the observe row", line: "cat /proc/uptime; cat /proc/uptime", allow: true,
+			name: "compound read always asks", line: "cat /proc/uptime; cat /proc/uptime",
+			approval: content.EffectObserve, reason: "requires confirmation",
 			policy: content.EffectPolicy{Observe: content.EffectRow{Decision: content.DecisionPermit}},
 		},
 		{
 			name: "explicit refusal of stock read", argv: list, reason: "policy prohibits",
-			policy: content.EffectPolicy{Delegate: content.EffectRow{Decision: content.DecisionRefuse}},
+			policy: content.EffectPolicy{Observe: content.EffectRow{Decision: content.DecisionRefuse}},
 		},
 		{
-			name: "scope excludes read", argv: uptime, reason: "requested resource",
+			name: "scope excludes read", argv: release, reason: "requested resource",
 			policy: content.EffectPolicy{Observe: content.EffectRow{Decision: content.DecisionPermit, Scopes: []content.GrantScope{
 				{Kind: content.ResourcePath, ID: "/srv/project"},
 			}}},
 		},
 		{name: "mutation approved", argv: remove, approval: content.EffectMutateDestructive, approve: true, allow: true},
 		{name: "mutation declined", argv: remove, approval: content.EffectMutateDestructive, reason: "requires confirmation"},
+		{name: "restart asks", argv: []string{"systemctl", "restart", "nginx"}, approval: content.EffectDelegate, reason: "requires confirmation"},
+		{name: "docker run asks", argv: []string{"docker", "run", "image"}, approval: content.EffectDelegate, reason: "requires confirmation"},
+		{name: "journal vacuum asks", argv: []string{"journalctl", "--vacuum-time=1d"}, approval: content.EffectDelegate, reason: "requires confirmation"},
+		{name: "sudo asks", argv: []string{"sudo", "ls"}, approval: content.EffectDelegate, reason: "requires confirmation"},
+		{name: "redirect asks", line: "cat x > f", approval: content.EffectDelegate, reason: "requires confirmation"},
+		{name: "stdin script asks", argv: []string{"sh", "-s"}, stdin: []byte("echo example"), approval: content.EffectDelegate, reason: "requires confirmation"},
+		{name: "stdin prevents a read default", argv: list, stdin: []byte("example"), approval: content.EffectDelegate, reason: "requires confirmation"},
+		{name: "unknown asks", argv: []string{"unknown-command", "status"}, approval: content.EffectDelegate, reason: "requires confirmation"},
 		{name: "opaque shell declined", argv: []string{"sh", "-c", "printf hi"}, approval: content.EffectDelegate, reason: "requires confirmation"},
 		{
 			name: "raw floor takes precedence", line: ":(){ :|:& };:", reason: "protected by the floor",
@@ -91,8 +106,10 @@ func TestPanelCommandPermissionsOverSocket(t *testing.T) {
 				target.Module = tc.module
 			}
 			policyStore := assistant.NewGlobalPolicyStore(storage.NewDocumentStore(t.TempDir()), "server-panel-policy.json")
-			if err := policyStore.SetPolicy(tc.policy); err != nil {
-				t.Fatal(err)
+			if tc.policy.Observe.Decision != "" || tc.policy.Delegate.Decision != "" {
+				if err := policyStore.SetPolicy(tc.policy); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if tc.rule.Decision != "" {
 				if _, err := policyStore.SetRule(tc.rule); err != nil {
@@ -139,6 +156,9 @@ func TestPanelCommandPermissionsOverSocket(t *testing.T) {
 			} else {
 				args["argv"] = tc.argv
 			}
+			if len(tc.stdin) != 0 {
+				args["stdin"] = tc.stdin
+			}
 			if err := json.NewEncoder(socket).Encode(map[string]any{"op": "exec", "id": 1, "args": args}); err != nil {
 				t.Fatal(err)
 			}
@@ -151,7 +171,7 @@ func TestPanelCommandPermissionsOverSocket(t *testing.T) {
 			}
 			select {
 			case question := <-questions:
-				if question.Effect != tc.approval || question.Principal != assistant.ServerPanelPrincipal {
+				if tc.approval == "" || question.Effect != tc.approval || question.Principal != assistant.ServerPanelPrincipal {
 					t.Errorf("approval question = %+v, want %q", question, tc.approval)
 				}
 			default:

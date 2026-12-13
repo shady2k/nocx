@@ -183,7 +183,8 @@ const (
 func WideningCapSentence() string {
 	return fmt.Sprintf(
 		"nocx stopped asking to widen what this answer may reach: %d requests in one answer is the bound. Widen the scope yourself in Settings → Assistant permissions, or ask again.",
-		MaxWideningAsksPerRun)
+		MaxWideningAsksPerRun,
+	)
 }
 
 // ApprovalStore keeps the pending requests (what the human is being asked),
@@ -668,14 +669,11 @@ func (s *ApprovalStore) InvocationFor(ap Approval) (content.Invocation, bool, bo
 }
 
 func cloneInvocation(inv content.Invocation) content.Invocation {
-	out := content.Invocation{
-		Parsed:       inv.Parsed,
-		Disqualified: inv.Disqualified,
-		Resources: content.ResourceReport{
-			Resources:  append([]content.Resource(nil), inv.Resources.Resources...),
-			Unresolved: append([]content.UnresolvedResource(nil), inv.Resources.Unresolved...),
-			Features:   append([]string(nil), inv.Resources.Features...),
-		},
+	out := inv
+	out.Resources = content.ResourceReport{
+		Resources:  append([]content.Resource(nil), inv.Resources.Resources...),
+		Unresolved: append([]content.UnresolvedResource(nil), inv.Resources.Unresolved...),
+		Features:   append([]string(nil), inv.Resources.Features...),
 	}
 	if inv.Commands == nil {
 		return out

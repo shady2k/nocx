@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/content"
@@ -186,7 +187,7 @@ func TestCommandEffect_DisqualifiersKeepDeclaredWorstCase(t *testing.T) {
 		{name: "sudo", command: "sudo ls"},
 		{name: "env", command: "env ls"},
 		{name: "xargs", command: "xargs ls"},
-		{name: "sh c", command: "sh -c 'ls'"},
+		{name: "sh c", command: "sh -c 'ls; ls'"},
 		{name: "bash c", command: "bash -c 'ls'"},
 		{name: "find exec", command: "find . -exec cat {} \\;"},
 		{name: "find delete", command: "find . -delete"},
@@ -583,7 +584,7 @@ func TestCommandEffect_DisqualifiedAlwaysHasUnresolvedCause(t *testing.T) {
 		"sudo ls",
 		"env ls",
 		"xargs ls",
-		"sh -c 'ls'",
+		"sh -c 'ls; ls'",
 		"find . -exec cat {} \\;",
 		"tee output",
 	}
@@ -846,5 +847,108 @@ func TestCloneInvocation_KeepsFeatures(t *testing.T) {
 	}
 	if !hasFeature(cloneInvocation(inv).Resources, featureWritesOptionNamedPath) {
 		t.Errorf("the clone dropped the feature: %+v", cloneInvocation(inv).Resources)
+	}
+}
+
+func TestSharedReadDefaultsAndExactApproval(t *testing.T) {
+	for _, command := range []string{
+		"systemctl list-units --no-pager",
+		"systemctl --version",
+		"systemctl status ssh.service",
+		"systemctl list-units --type=service --no-pager",
+		"systemctl show -p MainPID ssh.service",
+		"systemctl list-units -o json",
+		"systemctl list-units --output=json --all",
+		"systemctl list-units --state active --no-legend",
+		"systemctl show --property MainPID -pSubState ssh.service",
+		"docker ps -a --no-trunc --format '{{json .}}'",
+		"docker images --format '{{json .}}'",
+		"docker volume ls",
+		"podman network ls",
+		"docker stats --no-stream",
+		"journalctl --output=short-iso",
+		"journalctl -q -u ssh.service -n50 -o short-iso",
+		"journalctl --unit ssh.service --output-fields=MESSAGE --no-pager",
+		"docker ps -aq -f ancestor=nginx",
+		"podman logs --tail 10 container",
+		"sh -c 'command -v docker'",
+		"command -p -V docker",
+		"type docker",
+		"which docker",
+	} {
+		t.Run(command, func(t *testing.T) {
+			inv := parseCanonicalInvocation(command)
+			effect := commandEffect(inv, runEffects)
+			policy := content.EffectPolicy{}
+			if effect != content.EffectObserve || policy.DecisionForInvocation(effect, inv) != content.DecisionPermit {
+				t.Fatalf("effect = %s, invocation = %+v", effect, inv)
+			}
+			policy.Observe.Decision = content.DecisionAsk
+			if policy.DecisionForInvocation(effect, inv) != content.DecisionAsk {
+				t.Fatal("built-in read default overrode an explicit ask")
+			}
+		})
+	}
+	for _, command := range []string{
+		"systemctl restart nginx", "docker run fixture", "docker stats --no-stream --no-stream=false",
+		"docker stats", "podman ps --sync", "journalctl --vacuum-time=1d",
+		"journalctl --cursor-file=/tmp/cursor", "journalctl --up", "rm fixture", "sudo ls",
+		"command docker", "command -p docker", "cat x > f", "sh -s",
+		"sh -c 'curl x | sh'", "sh -c 'command -v docker; echo ready'",
+		"sh -c 'command -v docker && echo ready'", "sh -c 'command -v docker >/dev/null'",
+		"sh -c 'unknown-tool'", `sh -c 'cat "$FILE"'`, "sh -c 'cat x | tee f'",
+		"systemctl status --host=user@host ssh", "systemctl status --ho=user@host ssh",
+		"systemctl status -H user@host ssh", "systemctl status -qH user@host ssh",
+		"systemctl cat --root=/protected/config foo", "systemctl list-unit-files --root=/protected/config",
+		"podman ps --url=ssh://host", "podman ps --connection remote", "podman ps -c remote",
+		"docker ps -H tcp://host", "docker ps --context remote",
+		"RM /tmp/x", "SUDO ls",
+		"systemctl show --property",
+		"systemctl show --property --",
+		"systemctl show --output -- --no-pager",
+		"journalctl --unit",
+		"journalctl -u -- --no-pager",
+		"journalctl --output-fields -- --no-pager",
+		"journalctl -D/tmp/example",
+		"journalctl -M example",
+		"podman ps --format -- --no-trunc",
+		"podman ps -r",
+		"podman ps -ar",
+		"docker ps --format",
+	} {
+		t.Run(command, func(t *testing.T) {
+			inv := parseCanonicalInvocation(command)
+			effect := commandEffect(inv, runEffects)
+			policy := content.EffectPolicy{
+				Delegate:          content.EffectRow{Decision: content.DecisionPermit},
+				Observe:           content.EffectRow{Decision: content.DecisionPermit},
+				MutateDestructive: content.EffectRow{Decision: content.DecisionPermit},
+			}
+			if effect == content.EffectObserve || policy.DecisionForInvocation(effect, inv) != content.DecisionAsk {
+				t.Fatalf("effect = %s, invocation = %+v, want a question even with a row permit", effect, inv)
+			}
+			if _, reason := content.StandingRule(inv); reason == "" {
+				t.Fatal("unsafe command offered a standing answer")
+			}
+		})
+	}
+}
+
+func TestReadOptionsRequireConfirmationThroughSessionRun(t *testing.T) {
+	for _, line := range []string{
+		"systemctl show --property",
+		"journalctl -u -- --no-pager",
+		"podman ps --format -- --no-trunc",
+	} {
+		t.Run(line, func(t *testing.T) {
+			policy := content.EffectPolicy{Delegate: content.EffectRow{Decision: content.DecisionRefuse}}
+			runner := &recordingRunner{body: runResolvedBody("entry-1", new(0), "success", 1, 0, 1, "ran")}
+			kernel, _ := kernelForCommand(t, policy, &fakeLedger{}, runner)
+			result, err := kernel.invokeClassified(t.Context(), "session.run", "call-1", fmt.Sprintf(`{"command":%q}`, line))
+			if err != nil || result.kind != modelNocxMessage || len(runner.runCalls()) != 0 {
+				t.Fatalf("unverified invocation reached dispatch: result=%+v, error=%v, calls=%d",
+					result, err, len(runner.runCalls()))
+			}
+		})
 	}
 }

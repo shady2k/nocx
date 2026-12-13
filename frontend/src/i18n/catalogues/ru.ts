@@ -469,6 +469,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'approval.serverPanel.host': 'Панель сервера на {host}',
   'approval.serverPanel.action': 'Панель сервера запрашивает вызов',
   'approval.serverPanel.command': 'Панель сервера запрашивает запуск команды',
+  'approval.serverPanel.allowExact': 'Разрешить всегда эту точную команду',
   'approval.arguments.aria': 'Аргументы: {tool}',
   'approval.expanded.lead':
     'С переменными, как их сейчас читает шелл. Это то, что означает команда, а не то, что отправляется: строка выше — то, что выполняется, ровно как написано:',

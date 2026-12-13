@@ -1520,6 +1520,7 @@ func New(opts ...Option) (*App, error) {
 		transport.WithAgentKnownMaterial(transport.NewVaultKnownMaterial(v, credResolver, v)),
 		transport.WithVaultReset(vaultreset.New(v, profileStore, slogger)),
 		transport.WithAgentPolicy(policyStore),
+		transport.WithServerPanelPolicy(panelPolicy),
 		// Which of that policy's seven rows govern anything at all: the
 		// effect classes at least one DECLARED tool carries. Read HERE, off
 		// the tool declaration table, for the same reason WithBuildInfo
@@ -2164,7 +2165,8 @@ func New(opts ...Option) (*App, error) {
 	if ingressErr != nil {
 		return nil, fmt.Errorf("notify ingress: %w", ingressErr)
 	}
-	tpOpts = append(tpOpts,
+	tpOpts = append(
+		tpOpts,
 		transport.WithNotifyRaiser(notifyIngress),
 		transport.WithNotifyFeed(notifyFeed),
 	)
@@ -2183,7 +2185,8 @@ func New(opts ...Option) (*App, error) {
 		return nil, err
 	}
 	panelRegistry = agentToolRegistry
-	tpOpts = append(tpOpts,
+	tpOpts = append(
+		tpOpts,
 		transport.WithAssistantClient(assistantClient),
 		transport.WithAgentToolRegistry(agentToolRegistry),
 		transport.WithAgentFetcher(apiFetcher),
@@ -2580,7 +2583,8 @@ func New(opts ...Option) (*App, error) {
 		// order, one cursor, rather than a second view of the same rows.
 		workerStore,
 		workers.WithRetryPause(workerRetryPause),
-		workers.WithAttemptLimit(workerWakeAttempts))
+		workers.WithAttemptLimit(workerWakeAttempts),
+	)
 	// WHICH TAB EACH PARTICIPANT'S PANE WAS MINTED IN (nocx-xn63t.4.6). One
 	// value, two ends: the spawner writes the pairing where both halves of it
 	// exist, and the closer reads it back when a coordinator's workers.close
@@ -4039,7 +4043,8 @@ func (p *remoteLifecycleProvider) Establish(ctx context.Context, host string, op
 	// shell may take to prove itself (the protocol constant) and how many
 	// candidate connections the adapter serves at once — the same reason
 	// the local path passes its hello timeout at the composition root.
-	adapter, cfg, err := lifecycleremote.New(p.logger, p.kernel, tc,
+	adapter, cfg, err := lifecycleremote.New(
+		p.logger, p.kernel, tc,
 		lifecycleremote.WithHelloTimeout(lifecycle.HelloTimeout),
 		lifecycleremote.WithMaxCandidates(lifecycleremote.DefaultMaxCandidates),
 		// §6.2's loss events, routed to the session integration axis. The

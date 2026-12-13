@@ -264,6 +264,43 @@ async function waitForProfiles(container: HTMLElement, count: number) {
 // ── Filter narrows the list ───────────────────────────────────────────
 
 describe('filter', () => {
+  it('updates nested groups, rows and counts as the user types and clears the filter', async () => {
+    const { container } = mount({
+      groups: [...MOCK_GROUPS, { id: 'group:db', name: 'Databases', parentGroupId: 'group:prod' }],
+      profiles: [
+        { ...MOCK_PROFILES[0], group: 'group:prod' },
+        { ...MOCK_PROFILES[1], group: 'group:db' },
+        MOCK_PROFILES[2],
+      ],
+    })
+    await waitForProfiles(container, 3)
+    const input = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Filter connections"]',
+    )!
+    const filter = (value: string) => fireEvent.input(input, { target: { value } })
+    const names = () =>
+      Array.from(container.querySelectorAll('.ui-record-row__title'), (el) => el.textContent)
+    const headings = () =>
+      Array.from(container.querySelectorAll('.cm-group-header'), groupHeadingText)
+
+    input.focus()
+    filter('WEB')
+    await vi.waitFor(() => expect(names()).toEqual(['prod-web', 'staging-web']))
+    expect(headings()).toEqual(['Production', 'Ungrouped'])
+    expect(container.querySelector('.cm-group-count')?.textContent).toBe('(1)')
+    filter(' admin ')
+    await vi.waitFor(() => expect(names()).toEqual(['prod-db']))
+    expect(headings()).toEqual(['Production', 'Databases'])
+    filter('missing')
+    await vi.waitFor(() => expect(names()).toEqual([]))
+    expect(headings()).toEqual([])
+    expect(container.textContent).toContain('Nothing matches this filter')
+    filter('')
+    await vi.waitFor(() => expect(names()).toEqual(['prod-web', 'prod-db', 'staging-web']))
+    expect(container.querySelector('.cm-group-count')?.textContent).toBe('(2)')
+    expect(document.activeElement).toBe(input)
+  })
+
   it('shows all profiles when search is empty', async () => {
     const { container } = mount({ profiles: MOCK_PROFILES })
     await waitForProfiles(container, 3)

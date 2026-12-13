@@ -2642,7 +2642,13 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.install.reason.unavailable':
     'Не удалось скачать компонент. Проверьте соединение и повторите.',
   'serverPanel.install.reason.refused':
-    'Скачанный компонент не прошёл проверку подписи, совместимости или SHA-256, поэтому ничего не запущено.',
+    'Скачанный компонент или его сохранённая копия не прошли проверку, поэтому ничего не запущено.',
+  'serverPanel.install.reason.local':
+    'Не удалось активировать компонент на этом компьютере. Проверьте локальную установку и повторите.',
+  'serverPanel.install.reason.cacheConflict':
+    'Сохранённая копия компонента отличается от загруженной. Удалите сохранённую версию компонента и повторите.',
+  'serverPanel.install.reason.markerWrite':
+    'Не удалось сохранить установленную версию. Проверьте место на диске и права доступа, затем повторите.',
   'rail.server.module.services.title': 'Службы',
   'rail.server.module.services.summary': 'Службы, запущенные на этом хосте',
   'rail.server.module.monitor.title': 'Монитор',

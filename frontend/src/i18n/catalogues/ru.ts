@@ -85,6 +85,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'settings.restore.onStartup.label': 'Восстанавливать вкладки и панели при запуске',
   'settings.restore.onStartup.description':
     'Заново открыть рабочие пространства, вкладки и панели — с их командами. Оболочки новые: панель запускает свежую оболочку в том же каталоге, выполнявшееся не возвращается. Выключено — окно пустое: прежние вкладки закрыты, но не удалены, их команды остались в истории.',
+  'settings.experimental.linuxGPU.label': 'Отрисовка на GPU (DMA-BUF)',
+  'settings.experimental.linuxGPU.description':
+    'Разрешить WebKit использовать DMA-BUF даже на NVIDIA. Перезапустите nocx, чтобы применить настройку. Если окно останется пустым, запустите nocx с NOCX_DISABLE_DMABUF=1 и выключите эту опцию.',
   'settings.terminal.wrapOutput.label': 'Переносить длинные строки вывода',
   'settings.terminal.wrapOutput.description':
     'Переносить вывод команды по ширине блока вместо горизонтальной прокрутки. Любой блок можно переключить обратно в его собственном меню ⋮; это действует, пока вы этого не сделали.',
@@ -1577,6 +1580,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   // ── Go-minted, no call site: sections, sentinel-zero sentences and the notifications routing family (internal/settings, internal/notify, internal/app) ──
   'settings.section.answers': 'Ответы',
   'settings.section.clipboard': 'Буфер обмена',
+  'settings.section.experimental': 'Экспериментальные функции',
   'settings.section.history': 'История',
   'settings.section.instructions': 'Инструкции',
   'settings.section.interface': 'Интерфейс',

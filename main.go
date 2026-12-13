@@ -25,6 +25,7 @@ import (
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/notify"
 	"github.com/shady2k/nocx/internal/notify/wailsadapter"
+	"github.com/shady2k/nocx/internal/settings"
 	"github.com/shady2k/nocx/internal/storage"
 	"github.com/shady2k/nocx/internal/uistate"
 	"github.com/shady2k/nocx/internal/update"
@@ -124,6 +125,11 @@ func main() {
 		return
 	}
 
+	if runtime.GOOS == "linux" {
+		if err := configureLinuxGPU(); err != nil {
+			log.From(context.Background()).Warn("could not configure Linux DMA-BUF rendering", "error", err)
+		}
+	}
 	wailsApp := &WailsApp{logger: logger}
 
 	// WHO DECIDES A QUIT, AND WHO OWNS THE KEYS THAT ASK FOR ONE. See
@@ -882,6 +888,26 @@ func backendResolution(hello coordinator.Hello) BackendResolution {
 		Port:  port,
 		Token: hello.WSToken,
 	}
+}
+
+// Wails sets the NVIDIA workaround in package init. Override it only for
+// opted-in windows, before application.New can initialise WebKit. A blank
+// window must be recoverable without opening Settings first.
+func configureLinuxGPU() error {
+	const renderer = "WEBKIT_DISABLE_DMABUF_RENDERER"
+	if os.Getenv("NOCX_DISABLE_DMABUF") == "1" {
+		return os.Setenv(renderer, "1")
+	}
+	paths, err := storage.NewAppPaths()
+	if err != nil {
+		return err
+	}
+	reg := settings.New(storage.NewDocumentStore(paths.ConfigDir()), nil)
+	enabled, err := reg.GetBool(settings.LinuxGPU)
+	if err != nil || !enabled {
+		return err
+	}
+	return os.Setenv(renderer, "0")
 }
 
 func profilePathHint() string {

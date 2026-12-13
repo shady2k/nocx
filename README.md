@@ -100,6 +100,13 @@ renders in your fonts rather than ours. In practice that means `fontconfig`,
 `libGLESv2`) that WebKitGTK renders through — present on every desktop install,
 absent in a bare container, where the app will not start.
 
+On Linux, **Settings → Application → Experimental features → GPU rendering
+(DMA-BUF)** lets WebKit try DMA-BUF even when Wails disables it on NVIDIA.
+It is off by default. Quit and restart nocx after changing it. Driver and
+desktop support determine whether WebKit can use the accelerated path.
+If the window stays blank, quit nocx, run `NOCX_DISABLE_DMABUF=1 nocx`
+(or substitute the AppImage path for `nocx`) and turn the option off.
+
 **This means it runs on distributions at or above that baseline**, including
 Ubuntu 22.04+, Debian 12+, Fedora 39+, RHEL 9+, and Arch (rolling). It is
 **not** "runs everywhere" — older enterprise distributions (RHEL 8, Ubuntu 20.04)

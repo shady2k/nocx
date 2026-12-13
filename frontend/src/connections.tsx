@@ -2881,8 +2881,9 @@ export function ConnectionsView(props: ConnectionsViewProps) {
 
   // ── Filtered + grouped list ──────────────────────────────────────────
 
+  const filterText = createMemo(() => searchQuery().trim())
   const filteredProfiles = createMemo(() => {
-    const q = searchQuery().toLowerCase()
+    const q = filterText().toLowerCase()
     if (!q) return profiles()
     return profiles().filter(
       (p) =>
@@ -2923,10 +2924,18 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     return new Set([...counts].filter(([, n]) => n > 1).map(([key]) => key))
   })
 
-  // Profiles in each group, filtered
-  function groupProfiles(groupId: string): SSHProfile[] {
-    return filteredProfiles().filter((p) => p.group === groupId)
-  }
+  // Index each result once, so updating the headings and rows on every
+  // keystroke doesn't scan the whole list for each group.
+  const profilesByGroup = createMemo(() => {
+    const byGroup = new Map<string, SSHProfile[]>()
+    for (const profile of filteredProfiles()) {
+      if (!profile.group) continue
+      const members = byGroup.get(profile.group)
+      if (members) members.push(profile)
+      else byGroup.set(profile.group, [profile])
+    }
+    return byGroup
+  })
 
   // ── Row render helpers ───────────────────────────────────────────────
   function renderRow(p: SSHProfile) {
@@ -3003,28 +3012,20 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     )
   }
 
-  /** Does this group, or anything under it, hold a connection the filter kept? */
-  function groupHasMatches(node: TreeNode): boolean {
-    if (groupProfiles(node.id).length > 0) return true
-    return node.children.some((c) => groupHasMatches(c))
-  }
-
   /** Every connection under this group, its subgroups included — the number
    *  the heading carries, so a collapsed group still says how much it holds. */
   function groupConnectionCount(node: TreeNode): number {
     return (
-      groupProfiles(node.id).length +
+      (profilesByGroup().get(node.id)?.length ?? 0) +
       node.children.reduce((sum, child) => sum + groupConnectionCount(child), 0)
     )
   }
 
   function renderGroupSection(node: TreeNode) {
-    // An empty group used to render nothing at all, so creating one looked
-    // like the button had failed — and with no header there was no way to
-    // reach its editor to rename or delete it either. While a filter is
-    // active it is noise, so that is the only case that still hides it.
-    if (searchQuery().trim() !== '' && !groupHasMatches(node)) return null
-    const gp = groupProfiles(node.id)
+    // Solid's For keeps a section alive for the same tree node across queries.
+    // Read both membership and visibility reactively, including for nested groups.
+    const members = () => profilesByGroup().get(node.id) ?? []
+    const count = createMemo(() => groupConnectionCount(node))
     const collapsed = () => collapsedGroups().has(node.id)
     const toggleCollapse = () => {
       setCollapsedGroups((prev) => {
@@ -3035,7 +3036,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
       })
     }
     return (
-      <>
+      <Show when={filterText() === '' || count() > 0}>
         <div
           class="cm-group-header"
           role="heading"
@@ -3056,7 +3057,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
             <ChevronDownIcon />
           </IconButton>
           <Caption>{node.name}</Caption>
-          <span class="cm-group-count">{`(${groupConnectionCount(node)})`}</span>
+          <span class="cm-group-count">{`(${count()})`}</span>
           <span class="cm-group-actions">
             <IconButton
               size="sm"
@@ -3078,7 +3079,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
           </span>
         </div>
         <Show when={!collapsed()}>
-          <Show when={gp.length === 0 && node.children.length === 0}>
+          <Show when={members().length === 0 && node.children.length === 0}>
             <p class="cm-group-empty">
               {t(
                 'connections.group.empty',
@@ -3086,10 +3087,10 @@ export function ConnectionsView(props: ConnectionsViewProps) {
               )}
             </p>
           </Show>
-          <For each={gp}>{(p) => renderRow(p)}</For>
+          <For each={members()}>{(p) => renderRow(p)}</For>
           <For each={node.children}>{(child) => renderGroupSection(child)}</For>
         </Show>
-      </>
+      </Show>
     )
   }
   // ── Dialog form (profile editor) ──────────────────────────────────────
@@ -3755,10 +3756,10 @@ export function ConnectionsView(props: ConnectionsViewProps) {
         {/* A filter that matches nothing hid every row and every group and
               said nothing, which is indistinguishable from the list failing
               to load. */}
-        <Show when={searchQuery().trim() !== '' && filteredProfiles().length === 0}>
+        <Show when={filterText() !== '' && filteredProfiles().length === 0}>
           <EmptyState
             title={t('connections.filter.emptyTitle', 'Nothing matches this filter')}
-            description={`${t('connections.filter.emptyHead', "No connection's name, host or user contains")} "${searchQuery().trim()}".`}
+            description={`${t('connections.filter.emptyHead', "No connection's name, host or user contains")} "${filterText()}".`}
           />
         </Show>
       </CollectionView>

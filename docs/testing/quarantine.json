@@ -176,10 +176,6 @@
     {
       "test": "e2e:e2e/ssh-acceptance-order.spec.ts › a shell somebody typed into keeps the plain shell and offers the blocks on request (§5.2)",
       "bead": "nocx-zw847"
-    },
-    {
-      "test": "e2e:e2e/terminal-screen-register.spec.ts › the composer shows no clock",
-      "bead": "nocx-unb3c"
     }
   ]
 }

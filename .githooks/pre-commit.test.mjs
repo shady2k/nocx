@@ -49,14 +49,27 @@ run_step() {
             exit "$_fail"
         fi
     fi
+    if [ "$_step" = golangci-lint ]; then
+        _fail=\${NOCX_HOOK_TEST_LINT_FAIL:-0}
+        if [ "$_fail" != 0 ]; then
+            [ -z "\${NOCX_HOOK_TEST_LINT_SAID:-}" ] || printf '%s\\n' "$NOCX_HOOK_TEST_LINT_SAID"
+            record END "$_step"
+            exit "$_fail"
+        fi
+    fi
     record END "$_step"
 }
 
 case "$prog" in
+    golangci-lint)
+        record ARGV "$prog $*"
+        run_step golangci-lint ;;
+    gofumpt|deadcode|govulncheck)
+        run_step "$prog" ;;
     npx)
         case "\${1:-}" in
             eslint)
-                record ARGV "$*"
+                record ARGV "$prog $*"
                 run_step frontend-eslint ;;
             prettier) run_step prettier ;;
             *) run_step "npx-\${1:-}" ;;
@@ -111,7 +124,7 @@ function stand(t) {
   const log = join(root, 'steps.log')
   const lock = join(root, 'frontend.lock')
   mkdirSync(bin, { recursive: true })
-  for (const name of ['npx', 'npm', 'node', 'go']) {
+  for (const name of ['npx', 'npm', 'node', 'go', 'gofumpt', 'golangci-lint']) {
     const path = join(bin, name)
     writeFileSync(path, STUB)
     chmodSync(path, 0o755)
@@ -362,6 +375,93 @@ test(
     assert.ok(
       at('docs END npm-lint') < at('a END frontend-eslint'),
       `the light commit finished after the heavy one, so it waited:\n${steps.join('\n')}`,
+    )
+  },
+)
+
+// --- the Go lint's scope, and what it says when it cannot lint at all -------
+// The hook used to run `golangci-lint ./...` — the whole module — on every
+// commit that touched Go, which on this machine meant minutes and gigabytes for
+// code the author never opened, a package the linter cannot read at all
+// (internal/emulator/ghostty needs `make vt-archives`), and the Go package
+// inside node_modules/flatted. A run that dies at 143 prints nothing, so the
+// author reads "the tree is bad" and commits with --no-verify (nocx-84p7u,
+// nocx-7f8zp, nocx-9o5ln). These tests read the linter's ARGUMENTS, not only
+// its exit code: "it passed" is not evidence that it checked the right thing.
+const GO_PACKAGE = 'package one\n'
+const GO_OTHER = 'package two\n'
+
+test(
+  'the Go lint runs over the staged package only, never over the module',
+  { timeout: 120_000 },
+  async (t) => {
+    const s = stand(t)
+    const a = s.repo('worktree-go', {
+      'internal/one/one.go': GO_PACKAGE,
+      'internal/two/two.go': GO_OTHER,
+      'main.go': 'package main\n',
+    })
+    s.stage(a, 'internal/one/one.go', 'package one\n\n// touched\n')
+
+    const run = await s.start(a, 'go').done
+    assert.equal(run.code, 0, `the hook should pass:\n${run.out}${run.err}`)
+    const argv = s.steps().filter((line) => line.includes('ARGV golangci-lint'))
+    assert.equal(argv.length, 1, `expected one linter run, saw:\n${argv.join('\n')}`)
+    assert.match(argv[0], /internal\/one\b/, 'the staged package must be linted')
+    assert.doesNotMatch(
+      argv[0],
+      /internal\/two/,
+      'a package the commit did not touch is not linted',
+    )
+    assert.doesNotMatch(argv[0], /\.\.\./, 'the whole module was linted, not the staged package')
+    assert.doesNotMatch(argv[0], /node_modules/, 'an npm dependency is not this repository’s code')
+    assert.match(run.out, /golangci-lint \(1 package\(s\), staged Go files\)/)
+  },
+)
+
+test(
+  'a linter that cannot read its package says why in one line, and refuses the commit',
+  { timeout: 120_000 },
+  async (t) => {
+    const s = stand(t)
+    const a = s.repo('worktree-go', { 'internal/one/one.go': GO_PACKAGE })
+    s.stage(a, 'internal/one/one.go', 'package one\n\n// touched\n')
+
+    const run = await s.start(a, 'go', {
+      NOCX_HOOK_TEST_LINT_FAIL: '3',
+      NOCX_HOOK_TEST_LINT_SAID:
+        "Error: can't load package: internal/one: /work/bridge.h:34:10: fatal error: ghostty/vt.h: No such file or directory",
+    }).done
+
+    assert.notEqual(run.code, 0, 'a linter that could not read the package must refuse the commit')
+    assert.match(
+      run.out,
+      /FAIL: golangci-lint could not read 1 package\(s\) \(staged Go files\): .*ghostty\/vt\.h/,
+      `the refusal must name the reason in one line:\n${run.out}`,
+    )
+    assert.match(run.out, /Pre-commit hook FAILED/)
+  },
+)
+
+test(
+  'a linter killed by a signal is reported as one, and the hook exits 1 rather than 143',
+  { timeout: 120_000 },
+  async (t) => {
+    const s = stand(t)
+    const a = s.repo('worktree-go', { 'internal/one/one.go': GO_PACKAGE })
+    s.stage(a, 'internal/one/one.go', 'package one\n\n// touched\n')
+
+    const run = await s.start(a, 'go', { NOCX_HOOK_TEST_LINT_FAIL: '143' }).done
+
+    assert.equal(
+      run.code,
+      1,
+      `the hook must answer for itself, not hand the signal's 143 to the committer:\n${run.out}`,
+    )
+    assert.match(
+      run.out,
+      /FAIL: golangci-lint could not read 1 package\(s\) \(staged Go files\): the run was killed by signal 15/,
+      `a death must not be silent:\n${run.out}${run.err}`,
     )
   },
 )

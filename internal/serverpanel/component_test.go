@@ -43,6 +43,34 @@ func (c fakeCache) ResolveCurrent() (string, string, error) {
 	return c.path, c.version, nil
 }
 
+// flipSource answers a DIFFERENT copy on every call. That is what an install
+// switching `current` looks like from the launcher's side: the first answer
+// names the copy installed at that moment, a second one the copy that replaced
+// it. A launcher that asks twice therefore takes one copy's path and another
+// copy's version — the defect this fix removes (nocx-e6kmg.44).
+type flipSource struct {
+	answers []copyAnswer
+	calls   int
+}
+
+// copyAnswer is one resolution's whole answer.
+type copyAnswer struct {
+	path, version string
+}
+
+func (f *flipSource) ResolveCurrent() (string, string, error) {
+	if len(f.answers) == 0 {
+		return "", "", update.ErrNoComponent
+	}
+	at := f.calls
+	if at >= len(f.answers) {
+		at = len(f.answers) - 1
+	}
+	f.calls = f.calls + 1
+	answer := f.answers[at]
+	return answer.path, answer.version, nil
+}
+
 // fakePath is PATH: exactly one name is on it, so a test can tell which step of
 // the order answered.
 func fakePath(t *testing.T, name, path string) func(string) (string, error) {
@@ -264,6 +292,63 @@ func TestLocatorJudgesTheCopyItLaunches(t *testing.T) {
 			}
 			if path != tc.path {
 				t.Fatalf("answered with %q, want %q", path, tc.path)
+			}
+		})
+	}
+}
+
+// THE FLOOR JUDGES THE ANSWER IT LAUNCHES (nocx-e6kmg.44). The source here
+// changes its answer between calls, which is the race the fix is about: an
+// install switches `current` after the launcher resolved and before a second
+// read would have run. Asked twice, the launcher takes the FIRST copy's path and
+// the SECOND copy's version, so one of these cases would launch a copy the floor
+// never judged — the older one, in the case that matters.
+func TestLocatorJudgesTheCopyItResolvedWhenTheAnswerChanges(t *testing.T) {
+	t.Parallel()
+	older := copyAnswer{path: "/cache/1.16.0-panel.1/davish", version: "1.16.0-panel.1"}
+	newer := copyAnswer{path: "/cache/1.17.3-panel.1/davish", version: "1.17.3-panel.1"}
+	for _, tc := range []struct {
+		name    string
+		answers []copyAnswer
+		path    string
+		reason  string
+	}{
+		{
+			// The copy installed now is older than the floor and an install is
+			// replacing it. The next answer would satisfy the floor, and a
+			// launcher that read the version there would run the older bytes.
+			name:    "an older copy is refused although the next answer is newer",
+			answers: []copyAnswer{older, newer},
+			reason:  serverpanel.ReasonComponentOutdated,
+		},
+		{
+			// The mirror image: the newer copy is the one installed, and the
+			// older one is what a second read would find after a rollback. The
+			// launch follows the resolution, not the stale second answer.
+			name:    "a newer copy launches although the next answer is older",
+			answers: []copyAnswer{newer, older},
+			path:    newer.path,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := &flipSource{answers: tc.answers}
+			locator := serverpanel.Locator{
+				Cache:    source,
+				LookPath: fakePath(t, "davish", "/usr/bin/davish"),
+			}
+			path, reason := locator.Executable()
+			// The outcome first: a launcher that asked twice would answer with
+			// the first copy's path and the second copy's version, and these two
+			// cases are exactly the ones where that changes the decision.
+			if reason != tc.reason {
+				t.Fatalf("reason %q, want %q", reason, tc.reason)
+			}
+			if path != tc.path {
+				t.Fatalf("answered with %q, want %q", path, tc.path)
+			}
+			if source.calls != 1 {
+				t.Fatalf("%d resolutions, want 1: a second answer can name another copy", source.calls)
 			}
 		})
 	}

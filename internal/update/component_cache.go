@@ -194,15 +194,19 @@ var ErrNoComponent = errors.New("no component installed")
 // launch AND the version of that same copy, or ErrNoComponent when nothing is
 // installed.
 //
-// ONE RESOLUTION, NOT TWO QUESTIONS (nocx-e6kmg.44). The launcher compares the
-// version with this build's floor and then starts the binary, so a version read
-// by a second call can belong to a copy other than the one that runs: while an
-// install switches `current`, the floor would be checked against the bytes that
-// will NOT be launched — and the window is exactly the update path the floor
-// exists for. Both answers therefore come from one marker read and one verified
-// directory, held under the cache lock so an activation cannot move the marker
-// between them. The version is the activated directory's own name, which
-// activation takes from the copy's signed manifest.
+// THE VERSION IS THE ONE THE SIGNED MANIFEST CARRIES (nocx-e6kmg.44). It is not
+// the marker's text and not the directory's name: those are the cache saying
+// which copy it MEANT, while the manifest is the publisher proving which copy
+// this is. The launcher compares this version with the build's floor and then
+// starts the binary, so the identity the floor is checked against has to be the
+// identity of the bytes that run.
+//
+// ONE RESOLUTION, NOT TWO QUESTIONS (nocx-e6kmg.44). A version taken by a second
+// call can belong to a copy other than the one that runs: while an install
+// switches `current`, the floor would be checked against the bytes that will NOT
+// be launched — and the window is exactly the update path the floor exists for.
+// Marker read, verified directory and manifest version are therefore one answer,
+// held under the cache lock so an activation cannot move between them.
 func (c ComponentCache) ResolveCurrent() (string, string, error) {
 	if err := c.ready(); err != nil {
 		return "", "", err
@@ -212,18 +216,14 @@ func (c ComponentCache) ResolveCurrent() (string, string, error) {
 		return "", "", err
 	}
 	defer unlock()
-	version, err := c.Current()
+	installed, err := c.Current()
 	if err != nil {
 		return "", "", err
 	}
-	if version == "" {
+	if installed == "" {
 		return "", "", ErrNoComponent
 	}
-	path, err := c.resolve(version)
-	if err != nil {
-		return "", "", err
-	}
-	return path, version, nil
+	return c.resolve(installed)
 }
 
 func (c ComponentCache) writeCurrent(version string) error {
@@ -253,27 +253,41 @@ func (c ComponentCache) Resolve(version string) (string, error) {
 		return "", err
 	}
 	defer unlock()
-	return c.resolve(version)
+	path, _, err := c.resolve(version)
+	return path, err
 }
 
-// resolve verifies one version directory and answers its binary. The caller
-// holds the cache lock: the directory this verified is the directory whose path
-// it answers, and a concurrent activation must not move either.
-func (c ComponentCache) resolve(version string) (string, error) {
+// resolve verifies one version directory and answers its binary together with
+// the version its signed manifest carries. The caller holds the cache lock: the
+// directory this verified is the directory whose path it answers, and a
+// concurrent activation must not move either.
+//
+// The manifest version is returned from the bytes verifyDir checked, never from
+// a second read of the file and never from the marker: the answer a launch rests
+// on is the one the signature covered.
+func (c ComponentCache) resolve(version string) (string, string, error) {
 	if !componentVersion.MatchString(version) {
-		return "", fmt.Errorf("component version %q is not a directory name", version)
+		return "", "", fmt.Errorf("component version %q is not a directory name", version)
 	}
 	dir := filepath.Join(c.Dir, version)
-	if _, err := c.verifyDir(dir); err != nil {
+	body, err := c.verifyDir(dir)
+	if err != nil {
 		if _, statErr := os.Lstat(dir); statErr != nil {
-			return "", err
+			return "", "", err
 		}
 		if _, qErr := c.quarantine(dir); qErr != nil {
-			return "", fmt.Errorf("%w (quarantine failed: %v)", err, qErr)
+			return "", "", fmt.Errorf("%w (quarantine failed: %v)", err, qErr)
 		}
-		return "", err
+		return "", "", err
 	}
-	return filepath.Join(dir, ComponentBinary), nil
+	manifest, err := parseManifest(body)
+	if err != nil {
+		return "", "", componentFailure("read", err)
+	}
+	if !componentVersion.MatchString(manifest.Version) {
+		return "", "", componentFailure("compatibility", fmt.Errorf("the signed manifest names version %q, and that is not a version", manifest.Version))
+	}
+	return filepath.Join(dir, ComponentBinary), manifest.Version, nil
 }
 
 // Sweep removes what a killed process and a refused copy left behind. It runs

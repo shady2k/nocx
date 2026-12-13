@@ -272,6 +272,30 @@ func TestComponentCacheResolveCurrentRefusesAMarkerWithoutItsVersion(t *testing.
 	}
 }
 
+// THE IDENTITY THE FLOOR RESTS ON IS THE SIGNED MANIFEST'S (nocx-e6kmg.44).
+// The marker and the directory name are the cache saying which copy it MEANT;
+// the manifest is the publisher proving which copy this is, and only the second
+// is evidence. A resolution that answers the directory's name would compare the
+// floor with something nobody signed, so both are made to disagree here: the
+// copy activated at `1.2.2` carries a manifest for `1.2.3`, and the answer must
+// name 1.2.3 while pointing at the 1.2.2 directory it verified.
+func TestComponentCacheResolveCurrentNamesTheSignedVersion(t *testing.T) {
+	f := newComponentFixture(t, []byte("panel-binary"))
+	c := newCache(t, f)
+	stageAndActivate(t, c, f, "1.2.2")
+
+	path, version, err := c.ResolveCurrent()
+	if err != nil {
+		t.Fatalf("resolve current: %v", err)
+	}
+	if version != "1.2.3" {
+		t.Fatalf("resolved version %q, want the signed manifest's 1.2.3", version)
+	}
+	if path != filepath.Join(c.Dir, "1.2.2", ComponentBinary) {
+		t.Fatalf("resolved %q, want the binary in the verified 1.2.2 directory", path)
+	}
+}
+
 // THE PATH AND THE VERSION NAME ONE COPY (nocx-e6kmg.44). An install can switch
 // the marker at any moment, and the launcher compares the version with its floor
 // and then starts the binary: read as two answers, those can be about two
@@ -293,11 +317,8 @@ func TestComponentCacheResolveCurrentNamesTheCopyItVerified(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve current: %v", err)
 	}
-	if version != "1.2.2" {
-		t.Fatalf("resolved version %q, want 1.2.2", version)
-	}
-	if path != filepath.Join(c.Dir, version, ComponentBinary) {
-		t.Fatalf("resolved %q for version %q", path, version)
+	if path != filepath.Join(c.Dir, "1.2.2", ComponentBinary) {
+		t.Fatalf("resolved %q for version %q, want the 1.2.2 copy", path, version)
 	}
 
 	// Switching the marker moves the path and the version together, which is the

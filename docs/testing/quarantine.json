@@ -172,6 +172,10 @@
     {
       "test": "e2e:e2e/ssh-foundation.spec.ts › a healthy host paints blocks without raw fallback, including a repeat open at 50 ms RTT (Q10)",
       "bead": "nocx-e6kmg.39"
+    },
+    {
+      "test": "e2e:e2e/ssh-acceptance-order.spec.ts › a shell somebody typed into keeps the plain shell and offers the blocks on request (§5.2)",
+      "bead": "nocx-zw847"
     }
   ]
 }

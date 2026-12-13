@@ -539,6 +539,10 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connection.knownHostsReadFailed': 'this machine\u2019s known_hosts file cannot be read ({path})',
   'connection.knownHostsInvalid': 'this machine\u2019s known_hosts file cannot be read',
   'connection.ended': 'Connection ended',
+  'connection.ended.closed': 'the connection closed',
+  'connection.ended.silence': 'the connection was closed after going silent',
+  'connection.ended.tainted': 'the connection was closed after a stuck write',
+  'connection.ended.lostLink': 'the connection was lost',
   'connection.busy': 'Connecting',
   'connection.reconnect': 'Reconnect',
   'connection.plain': 'Plain SSH',
@@ -565,6 +569,10 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connection.reconnectTitle': 'Reconnect this connection',
   'connection.reconnectEnds': 'Reconnect ends {n} shell(s) on this connection',
   'connection.reconnectConfirm': 'Reconnect and end {n} shell(s) on this connection?',
+  'connection.confirmationChanged':
+    'The connection changed while you were confirming. Review the action and try again.',
+  'connection.confirmationFailed':
+    'The connection action could not be confirmed. Check the pane before trying again.',
   'connection.blocksReady': 'Blocks are ready',
   'connection.blocksUnavailable': 'Blocks unavailable',
   'connection.switchToBlocks': 'Switch to blocks',
@@ -2243,7 +2251,13 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.install.reason.unavailable':
     'The component could not be downloaded. Check your connection and try again.',
   'serverPanel.install.reason.refused':
-    'The downloaded component did not pass its signature, compatibility or SHA-256 check, so nothing was started.',
+    'The downloaded component or its cached copy did not pass verification, so nothing was started.',
+  'serverPanel.install.reason.local':
+    'The component could not be activated on this machine. Check the local installation and try again.',
+  'serverPanel.install.reason.cacheConflict':
+    'The cached component conflicts with the download. Remove the cached component version before trying again.',
+  'serverPanel.install.reason.markerWrite':
+    'The installed version could not be saved. Check disk space and permissions, then try again.',
   'rail.server.module.services.title': 'Services',
   'rail.server.module.services.summary': 'Services running on this host',
   'rail.server.module.monitor.title': 'Monitor',

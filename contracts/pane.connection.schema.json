@@ -397,6 +397,11 @@
               "type": "integer",
               "minimum": 1
             },
+            "cause": {
+              "description": "Why the link was lost, the last dial failed, or the silent link was closed. Absent when restoring a surviving shell’s connection binding without a supervisor cause.",
+              "type": "string",
+              "enum": ["lost-link", "silence"]
+            },
             "stateMs": {
               "type": "integer",
               "minimum": 0

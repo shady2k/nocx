@@ -580,6 +580,11 @@ test('a shell somebody typed into keeps the plain shell and offers the blocks on
       .getByRole('dialog')
       .filter({ hasText: 'Switch to blocks and end 1 shell(s)?' })
     await expect(confirm).toBeVisible()
+    // The press disables the head button. A fresh connection observation
+    // (including a keepalive measurement) re-enables it while the question
+    // is still open. This exercises confirmation against the newer epoch.
+    await expect(switchToBlocks).toBeEnabled({ timeout: 45_000 })
+    await expect(switchToBlocks).toHaveText('Switch to blocks')
     await confirm.getByRole('button', { name: 'Switch to blocks', exact: true }).click()
     await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', 'integrated:none')
     const marker = `typed-then-blocks-${Date.now()}`

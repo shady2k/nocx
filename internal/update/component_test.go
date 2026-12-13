@@ -86,6 +86,9 @@ func (f componentFixture) writeVersionDir(t *testing.T, dir string) {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
+	if err := os.Chmod(filepath.Join(dir, ComponentBinary), 0o700); err != nil { //nolint:gosec // the fixture models an executable
+		t.Fatal(err)
+	}
 }
 
 func readFileForComponent(t *testing.T, path string) []byte {

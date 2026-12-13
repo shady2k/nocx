@@ -549,7 +549,10 @@ describe('server panel component install', () => {
     ['no delivery channel', 'no delivery channel for the panel component'],
     ['install already running', 'A download is already running'],
     ['download unavailable', 'Check your connection'],
-    ['component refused', 'signature, compatibility or SHA-256'],
+    ['component refused', 'downloaded component or its cached copy'],
+    ['local installation failed', 'could not be activated on this machine'],
+    ['cached component conflict', 'Remove the cached component version'],
+    ['component marker write failed', 'Check disk space and permissions'],
   ] as const)(
     'names the refusal when the download is refused with %s',
     async (reason, sentence) => {

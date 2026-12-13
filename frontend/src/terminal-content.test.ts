@@ -537,6 +537,19 @@ describe('TerminalContent geometry follows accepted painter frames', () => {
       await vi.waitFor(() => expect(paneScreen()?.revision).toBe(4))
       vi.advanceTimersByTime(80)
 
+      await vi.waitFor(() =>
+        expect(tab.pane.querySelector('.term-grid-row')?.textContent).toContain(
+          'accepted geometry',
+        ),
+      )
+      const row = tab.pane.querySelector<HTMLElement>('.term-grid-row')!
+      const measure = vi.spyOn(row, 'getBoundingClientRect')
+      session.fireScreenFrame(
+        screenFrame(5, ['still the same grid'], { cellWidthPx: 17, cellHeightPx: 34 }),
+      )
+      await vi.waitFor(() => expect(row.textContent).toContain('still the same grid'))
+      expect(measure).not.toHaveBeenCalled()
+
       const expected = {
         cols: SCREEN_COLS,
         rows: SCREEN_ROWS,
@@ -9606,6 +9619,38 @@ describe('the projections consume the kernel through the composition root (ADR-0
     }
   })
 
+  it('forgets nested restored commands when clearing their turn but keeps the open command', async () => {
+    const { content, teardown } = await mountTerminal(makeClipboard(), { attachToDocument: true })
+    const sb = scrollbackFor(content)
+    const terminal = content as unknown as {
+      _registerRestoredBlock(id: string, el: HTMLElement, rows: StoredBlockRows): void
+      _loadVisibleBlockRows(): void
+      _storedRowsOf(id: string): StoredBlockRows | undefined
+    }
+    try {
+      const turn = document.createElement('article')
+      const child = turn.appendChild(document.createElement('article'))
+      child.className = 'cmd-block'
+      child.dataset.entryId = 'nested'
+      const rows = parseStoredBlockRows('', {
+        truncated: null,
+        payload: { retainedRanges: [{ from: 0, to: 500 }] },
+      })
+      terminal._registerRestoredBlock('nested', child, rows)
+      sb.restorePast([turn])
+      const current = sb.blockManager.startBlock('clear', '~', 0)
+      sb.blockManager.bindAttempt('current')
+      sb.blockManager.applyStoredRows('current', rows)
+      sb.onClearBoundary('current')
+      terminal._loadVisibleBlockRows()
+      expect(current.el.isConnected).toBe(true)
+      expect(terminal._storedRowsOf('current')).toBeDefined()
+      expect(terminal._storedRowsOf('nested')).toBeUndefined()
+    } finally {
+      teardown()
+    }
+  })
+
   it('pages visible live and restored rows without searching the live transcript per block', async () => {
     const { content, teardown } = await mountTerminal(makeClipboard(), { attachToDocument: true })
     const sb = scrollbackFor(content)
@@ -18141,7 +18186,7 @@ describe('a Reconnect press that ends plain shells', () => {
     }
   })
 
-  it('does not press for a count the person never agreed to', async () => {
+  it('explains when the confirmed switch would end a different number of shells', async () => {
     const client = makeClient()
     const { content, tab, teardown } = await mountTerminal(
       makeClipboard(),
@@ -18159,16 +18204,68 @@ describe('a Reconnect press that ends plain shells', () => {
       // The connection moved on while the dialog was open: pressing now would
       // end three shells, and nobody agreed to three.
       publishUncounted(client, content, 3)
+      vi.mocked(showToast).mockClear()
       answer('Switch to blocks')
-      await vi.waitFor(() => expect(dialog()).toBeNull())
-      await Promise.resolve()
+      await vi.waitFor(() =>
+        expect(showToast).toHaveBeenCalledWith({
+          level: 'warning',
+          message:
+            'The connection changed while you were confirming. Review the action and try again.',
+        }),
+      )
       expect(presses()).toHaveLength(0)
+      expect(headButton(tab).disabled).toBe(false)
     } finally {
       teardown()
     }
   })
 
-  it('does not send a stale connectionEpoch when only the epoch advances while the dialog is open', async () => {
+  it.each([
+    { state: 'stalled', stateMs: 45_000, plainShells: 1 },
+    { state: 'ended', stateMs: 0, cause: 'released' },
+  ] as const)('cancels a confirmed switch when the transport becomes $state', async (transport) => {
+    const client = makeClient()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 1)
+      headButton(tab).click()
+      await vi.waitFor(() =>
+        expect(dialog()?.textContent).toContain('Switch to blocks and end 1 shell(s)?'),
+      )
+
+      publishConnection(client, content, {
+        transport,
+        attempt: { shown: 'plain', candidate: 'ready', reason: '' },
+        reconnect: { endsShells: 1 },
+      })
+      await vi.waitFor(() =>
+        expect(
+          tab.pane.querySelector('[data-testid="connection-head"]')?.getAttribute('data-state'),
+        ).toBe(transport.state),
+      )
+      vi.mocked(showToast).mockClear()
+      answer('Switch to blocks')
+      await vi.waitFor(() =>
+        expect(showToast).toHaveBeenCalledWith({
+          level: 'warning',
+          message:
+            'The connection changed while you were confirming. Review the action and try again.',
+        }),
+      )
+      expect(
+        client.dispatcher.call.mock.calls.filter(([method]) => method === 'pane.reconnect'),
+      ).toHaveLength(0)
+    } finally {
+      teardown()
+    }
+  })
+
+  it('switches on the first confirmation when the same offer has a newer epoch', async () => {
     const client = makeClient()
     const { content, tab, teardown } = await mountTerminal(
       makeClipboard(),
@@ -18191,17 +18288,37 @@ describe('a Reconnect press that ends plain shells', () => {
       expect(secondEpoch).not.toBe(firstEpoch)
 
       answer('Switch to blocks')
-      await vi.waitFor(() => expect(dialog()).toBeNull())
-      await Promise.resolve()
-      expect(presses()).toHaveLength(0)
-      expect(headButton(tab).disabled).toBe(false)
-
-      // Pressing again confirms the newer offer and sends its fresh epoch.
-      headButton(tab).click()
-      await vi.waitFor(() => expect(dialog()).not.toBeNull())
-      answer('Switch to blocks')
       await vi.waitFor(() => expect(presses()).toHaveLength(1))
       expect(presses()[0]?.[1]).toEqual({ paneId: paneIdOf(content), connectionEpoch: secondEpoch })
+    } finally {
+      teardown()
+    }
+  })
+
+  it('explains a refusal after confirmation and re-enables the button', async () => {
+    const client = makeClient()
+    client._reconnectPane.mockRejectedValueOnce(new Error('Invalid params: stale connectionEpoch'))
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { ssh: { profileId: 'p1', host: 'h' }, attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      publishUncounted(client, content, 1)
+      headButton(tab).click()
+      await vi.waitFor(() => expect(dialog()).not.toBeNull())
+
+      vi.mocked(showToast).mockClear()
+      answer('Switch to blocks')
+      await vi.waitFor(() =>
+        expect(showToast).toHaveBeenCalledWith({
+          level: 'warning',
+          message:
+            'The connection action could not be confirmed. Check the pane before trying again.',
+        }),
+      )
+      expect(headButton(tab).disabled).toBe(false)
     } finally {
       teardown()
     }

@@ -77,8 +77,16 @@ describe('sparse updates beside procedural borders', () => {
     const [firstSvg, lastSvg] = surface.querySelectorAll('svg')
     expect(firstSvg).toBeDefined()
     expect(lastSvg).toBeDefined()
+    const row = surface.querySelector('.term-grid-row')!
+    const suffix: Node[] = Array.from(row.childNodes).slice(1)
+    const changes = new MutationObserver(() => {})
+    changes.observe(row, { childList: true })
     const next = state(2, '┼')
     painter.apply(next)
+    const removed = changes.takeRecords().flatMap((change) => Array.from(change.removedNodes))
+    changes.disconnect()
+    // Identity alone misses detach/reinsert, which invalidates layout in WebKit.
+    expect(removed.filter((node) => suffix.includes(node))).toHaveLength(0)
     const svgs = surface.querySelectorAll('svg')
     expect(svgs).toHaveLength(2)
     expect(svgs[0]).not.toBe(firstSvg)

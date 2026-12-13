@@ -12,6 +12,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -106,6 +108,10 @@ func TestServerpanelInstall_RefusalsReachTheWindowAsReasons(t *testing.T) {
 		{"already running", update.ErrInstallInProgress, serverPanelInstallRunning},
 		{"refused bytes", &update.ComponentError{Check: "signature", Err: errors.New("forged")}, serverPanelInstallRefused},
 		{"network", errors.New("dial tcp: no route to host"), serverPanelInstallUnavailable},
+		{"cache conflict", fmt.Errorf("%w: %w", update.ErrLocalInstall, update.ErrCacheConflict), "cached component conflict"},
+		{"marker rename", fmt.Errorf("%w: %w", update.ErrLocalInstall, update.ErrMarkerWrite), "component marker write failed"},
+		{"local activation", update.ErrLocalInstall, "local installation failed"},
+		{"unreadable cached component", &update.ComponentError{Check: "read", Err: errors.New("permission denied")}, "local installation failed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -126,6 +132,37 @@ func TestServerpanelInstall_RefusalsReachTheWindowAsReasons(t *testing.T) {
 				t.Fatalf("answered %+v, want refused/%q and no version", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestServerpanelInstall_DoesNotLogCredentials(t *testing.T) {
+	const secret = "synthetic-credential-should-not-appear"
+	ctx, logger := logtest.New(t)
+	source, err := serverpanel.New(serverpanel.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = source.Close() }()
+	ws := NewWSServer(logger, newRegWithStub(logger), WithServerPanelSource(source),
+		WithServerPanelInstall(stubInstaller{err: &update.ComponentError{Check: "https://host/?token=" + secret, Err: errors.New("https://host/?token=" + secret)}}))
+	if err := ws.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ws.Stop(ctx) }()
+	resp := snippetCall(t, connectWS(t, ws), "serverpanel.install", installParams(testInstallID), 1)
+	if resp.Error != nil {
+		t.Fatalf("install: %+v", resp.Error)
+	}
+	if !logtest.WaitFor(ctx, time.Second, func(record logtest.Record) bool {
+		if record.Message != "server panel component install refused" {
+			return false
+		}
+		if strings.Contains(fmt.Sprint(record.Attrs), secret) {
+			t.Error("credential appeared in install log")
+		}
+		return true
+	}) {
+		t.Fatal("install refusal was not logged")
 	}
 }
 

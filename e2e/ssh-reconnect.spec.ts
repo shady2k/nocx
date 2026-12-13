@@ -467,6 +467,66 @@ test('a connection that is cut is offered a way back, and the reconnect keeps th
   }
 })
 
+test('a failed automatic SSH retry shows its cause until the connection recovers', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(150_000)
+  const home = testInfo.outputPath('retry-home')
+  mkdirSync(home, { recursive: true })
+
+  let w: Wired | null = null
+  try {
+    w = await wire(page, home)
+    await setReconnectPolicy(page, 'auto')
+    await openConnection(page, w.profileName)
+    const head = page.locator(HEAD)
+    await expect(head).toHaveAttribute('data-state', 'connected')
+
+    // Record the retry status even if the next dial replaces it before
+    // Playwright can read the head.
+    type RetryWindow = Window & { sshRetryHeadTexts?: string[] }
+    await page.evaluate((headSelector) => {
+      const history: string[] = []
+      const retryWindow: RetryWindow = window
+      retryWindow.sshRetryHeadTexts = history
+      const observer = new MutationObserver(() => {
+        const head = document.querySelector(headSelector)
+        if (head?.getAttribute('data-state') !== 'reconnecting') return
+        const text = head.querySelector('.ui-connection-head__text')?.textContent ?? ''
+        if (text !== history.at(-1)) history.push(text)
+      })
+      observer.observe(document.body, {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['data-state'],
+        characterData: true,
+        childList: true,
+      })
+    }, HEAD)
+
+    // Park the first retry's SSH exchange so the opening is observable before
+    // we cut that socket too. The next retry remains parked until pass().
+    w.proxy.holdBanner()
+    w.proxy.cut()
+    await expect.poll(() => w?.proxy.heldBytes()).toBeGreaterThan(0)
+    w.proxy.cut()
+    await expect
+      .poll(() => page.evaluate(() => (window as RetryWindow).sshRetryHeadTexts ?? []))
+      .toContainEqual(
+        expect.stringMatching(
+          /Waiting for the server · attempt (?:[2-9]|[1-9]\d+)\b.*the connection was lost/,
+        ),
+      )
+
+    w.proxy.pass()
+    await expect(head).toHaveAttribute('data-state', 'connected', { timeout: 60_000 })
+    await expect(head).not.toContainText('the connection was lost')
+    await runCommand(page, 'echo after-the-retry', 'after-the-retry')
+  } finally {
+    await unwire(page, w)
+  }
+})
+
 test('a host that is merely answering late is marked slow and offers no transport recovery', async ({
   page,
 }, testInfo) => {

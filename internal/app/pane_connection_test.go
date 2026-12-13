@@ -79,10 +79,7 @@ func TestPaneConnectionWireKeepsThePresenceRulesOfTheState(t *testing.T) {
 	}
 }
 
-// TestAReconnectingCauseStaysOffTheWire: the retry cause is the backend's
-// decision input, and the renderer's exact reconnecting branch has no room for
-// it (design §5.6 names a cause for failed and ended only).
-func TestAReconnectingCauseStaysOffTheWire(t *testing.T) {
+func TestPaneConnectionWireCarriesTheReconnectCauseUntilRecovery(t *testing.T) {
 	wire := paneConnectionWire(panedriver.Snapshot{
 		PaneID: "pane-1", ConnectionID: "conn-1", ConnectionEpoch: 3,
 		InstanceID: "instance-1",
@@ -90,8 +87,8 @@ func TestAReconnectingCauseStaysOffTheWire(t *testing.T) {
 		Attempt:    panedriver.Attempt{Shown: "none", Candidate: "none"},
 		ObservedAt: time.Now(),
 	})
-	if wire.Transport.Cause != "" {
-		t.Fatalf("a reconnecting payload carried cause %q", wire.Transport.Cause)
+	if wire.Transport.Cause != "lost-link" {
+		t.Fatalf("reconnecting cause = %q, want lost-link", wire.Transport.Cause)
 	}
 	if wire.Transport.Attempt != 2 {
 		t.Fatalf("attempt = %d, want 2", wire.Transport.Attempt)
@@ -105,6 +102,12 @@ func TestAReconnectingCauseStaysOffTheWire(t *testing.T) {
 	})
 	if failed.Transport.Cause != "host-key-changed" {
 		t.Fatalf("a failed payload lost its cause: %+v", failed.Transport)
+	}
+	recovered := paneConnectionWire(panedriver.Snapshot{
+		Transport: panedriver.Transport{State: "connected", HasPlainShells: true, Cause: "lost-link"},
+	})
+	if recovered.Transport.Cause != "" {
+		t.Fatalf("recovered connection carried cause %q", recovered.Transport.Cause)
 	}
 }
 

@@ -800,6 +800,10 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'не удаётся прочитать файл known_hosts на этой машине ({path})',
   'connection.knownHostsInvalid': 'не удаётся прочитать файл known_hosts на этой машине',
   'connection.ended': 'Соединение завершено',
+  'connection.ended.closed': 'соединение закрыто',
+  'connection.ended.silence': 'соединение закрыто, потому что сервер перестал отвечать',
+  'connection.ended.tainted': 'соединение закрыто, потому что запись зависла',
+  'connection.ended.lostLink': 'соединение потеряно',
   'connection.busy': 'Подключение',
   'connection.reconnect': 'Переподключить',
   'connection.plain': 'Системный SSH',
@@ -827,6 +831,10 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connection.reconnectTitle': 'Переподключить это соединение',
   'connection.reconnectEnds': 'Переподключение завершит оболочек: {n}',
   'connection.reconnectConfirm': 'Переподключить и завершить оболочек: {n}?',
+  'connection.confirmationChanged':
+    'Соединение изменилось во время подтверждения. Проверьте действие и попробуйте снова.',
+  'connection.confirmationFailed':
+    'Не удалось подтвердить действие с соединением. Проверьте состояние панели перед повторной попыткой.',
   'connection.blocksReady': 'Блоки готовы',
   'connection.blocksUnavailable': 'Блоки недоступны',
   'connection.switchToBlocks': 'Перейти к блокам',
@@ -2634,7 +2642,13 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.install.reason.unavailable':
     'Не удалось скачать компонент. Проверьте соединение и повторите.',
   'serverPanel.install.reason.refused':
-    'Скачанный компонент не прошёл проверку подписи, совместимости или SHA-256, поэтому ничего не запущено.',
+    'Скачанный компонент или его сохранённая копия не прошли проверку, поэтому ничего не запущено.',
+  'serverPanel.install.reason.local':
+    'Не удалось активировать компонент на этом компьютере. Проверьте локальную установку и повторите.',
+  'serverPanel.install.reason.cacheConflict':
+    'Сохранённая копия компонента отличается от загруженной. Удалите сохранённую версию компонента и повторите.',
+  'serverPanel.install.reason.markerWrite':
+    'Не удалось сохранить установленную версию. Проверьте место на диске и права доступа, затем повторите.',
   'rail.server.module.services.title': 'Службы',
   'rail.server.module.services.summary': 'Службы, запущенные на этом хосте',
   'rail.server.module.monitor.title': 'Монитор',

@@ -27,5 +27,11 @@ export type ServerpanelInstall = {
    * Why nothing was activated. `no delivery channel` is a build compiled without a component channel or keyring (ALX-3202): there is nowhere to download from. `install already running` is the idempotent answer to a second request while one install is in flight — wait for the first, do not start a second. `download unavailable` is a channel that could not be reached or did not serve what the manifest described. `component refused` is bytes that arrived and failed their checks (signature, compatibility or SHA-256): the answer is a fresh download, not a retry of the same bytes.
    */
   reason?:
-    'no delivery channel' | 'install already running' | 'download unavailable' | 'component refused'
+    | 'no delivery channel'
+    | 'install already running'
+    | 'download unavailable'
+    | 'component refused'
+    | 'local installation failed'
+    | 'cached component conflict'
+    | 'component marker write failed'
 }

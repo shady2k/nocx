@@ -26,7 +26,10 @@
         "no delivery channel",
         "install already running",
         "download unavailable",
-        "component refused"
+        "component refused",
+        "local installation failed",
+        "cached component conflict",
+        "component marker write failed"
       ]
     }
   },

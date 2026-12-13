@@ -371,12 +371,13 @@
 
 .nocx-tab-status {
   flex: none;
+  /* Give the rotating border its final square immediately. Animating its
+     width stalls WebKit frames just as an agent starts streaming. */
   width: 0;
   height: 10px;
   margin: 0;
   border-radius: 50%;
   align-self: center;
-  transition: width 0.15s;
 }
 
 .nocx-tab[data-agent-status] .nocx-tab-status {

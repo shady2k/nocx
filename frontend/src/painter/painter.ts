@@ -26,7 +26,7 @@ import type { CellFit, FitCandidate } from '../scrollback/cell-fit'
 import type { RunMetric } from '../scrollback/run-geometry'
 import type { TerminalSnapshot } from '../scrollback/serializer'
 import { createMapping, type PixelMapping } from './mapping'
-import { fitCandidatesOf, paintRow } from './paint-row'
+import { fitCandidatesOf, paintedRowText, paintRow, runsFor } from './paint-row'
 import { styleEquals } from './style'
 import { devicePxToCssPx, displayDpr } from './committed-metric'
 import { t } from '../i18n/locale-model'
@@ -86,7 +86,7 @@ export interface CellPainterOptions {
    *  to the session painted at the default spacing and moved every column
    *  after it (nocx-zg3k3.2.13). Absent, nothing is measured: the degrade
    *  of an absent metric. */
-  readonly warm?: (candidates: Iterable<FitCandidate>) => void
+  readonly warm?: (candidates: Iterable<FitCandidate>) => boolean | undefined
   /** The theme the wire's palette colours resolve against, read on every
    *  apply. Required, with no fallback: a default here is how the live grid
    *  painted Tokyo Night under every theme once (nocx-zg3k3.28). A different
@@ -308,6 +308,9 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
   }
 
   let rows: HTMLDivElement[] = []
+  // Only the installed viewport owns geometry. Moving a row reuses its
+  // immutable run descriptions, never its DOM, focus or selection.
+  let geometry: { text: string | null; runs: ReturnType<typeof runsFor> }[] = []
   let installed: ScreenSnapshot | null = null
   let lastMetric: RunMetric | null = null
   let selection: {
@@ -360,20 +363,47 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
           const prev = installed?.rows[r]
           return prev === undefined || !rowEquals(prev, row) ? [r] : []
         })
-    // All writes, then all reads: one batch for exactly the rows about to
-    // paint, before the first of them does.
-    if (metric !== null && toPaint.length > 0) {
-      opts.warm?.(fitCandidatesOf(toPaint.map((r) => snapshot.rows[r])))
-    }
-    if (repaintAll) {
-      for (const row of rows) row.remove()
-      rows = snapshot.rows.map((modelRow) => paintRow(modelRow, { metric, palette }))
-      for (const row of rows) surface.insertBefore(row, cursor)
-    } else {
+    // Take the candidates before overwriting any slot: a downward scroll
+    // consumes earlier rows. A text hit alone says nothing about style,
+    // blanks or wide-cell boundaries. Unversioned fits can change in place.
+    const candidates = new Map<string, number>()
+    const next = repaintAll ? [] : geometry.slice()
+    if (!repaintAll && metric?.signature && toPaint.length > 1) {
       for (const r of toPaint) {
-        paintRow(snapshot.rows[r], { metric, palette }, rows[r])
+        const text = geometry[r].text
+        if (text !== null) candidates.set(text, r)
       }
     }
+    const misses: number[] = []
+    for (const r of toPaint) {
+      const modelRow = snapshot.rows[r]
+      const text = paintedRowText(modelRow)
+      const from = candidates.get(text)
+      if (from !== undefined && installed && rowEquals(installed.rows[from], modelRow)) {
+        next[r] = geometry[from]
+      } else {
+        next[r] = { text, runs: [] }
+        misses.push(r)
+      }
+    }
+    // Installed runs carry their own spacing and boxes. Only misses need
+    // fresh fit verdicts, in one batch before any DOM writes.
+    if (metric !== null && misses.length > 0) {
+      const complete = opts.warm?.(fitCandidatesOf(misses.map((r) => snapshot.rows[r])))
+      // A hidden probe can give zero advance. Never carry that temporary
+      // fallback into later paints, even if the font signature is unchanged.
+      if (complete === false) for (const r of misses) next[r].text = null
+    }
+    for (const r of misses) next[r].runs = runsFor(snapshot.rows[r], metric)
+    if (repaintAll) {
+      for (const row of rows) row.remove()
+      rows = []
+    }
+    for (const r of toPaint) {
+      rows[r] = paintRow(snapshot.rows[r], { metric, palette }, rows[r], next[r].runs)
+      if (repaintAll) surface.insertBefore(rows[r], cursor)
+    }
+    geometry = next
     if (activeRow !== null && activeRow >= rows.length)
       activeRow = rows.length === 0 ? null : rows.length - 1
     updateRowAccessibility()
@@ -537,6 +567,7 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
       caretIdle = null
       for (const row of rows) row.remove()
       rows = []
+      geometry = []
       installed = null
       lastMetric = null
       selection = null
@@ -566,6 +597,7 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
  *  alignment IS the identity; a repaint decision costs one pass over the
  *  cells, which is a rounding error next to building the DOM. */
 function rowEquals(a: ScreenSnapshot['rows'][number], b: ScreenSnapshot['rows'][number]): boolean {
+  if (a === b) return true
   if (a.wrap !== b.wrap || a.continuation !== b.continuation) return false
   if (a.cells.length !== b.cells.length) return false
   for (let i = 0; i < a.cells.length; i++) {
@@ -575,7 +607,10 @@ function rowEquals(a: ScreenSnapshot['rows'][number], b: ScreenSnapshot['rows'][
       ca.grapheme !== cb.grapheme ||
       ca.width !== cb.width ||
       ca.hasText !== cb.hasText ||
-      !styleEquals(ca.style, cb.style)
+      // A decoded run shares one immutable style. Compare each pair once.
+      (ca.style !== cb.style &&
+        (i === 0 || ca.style !== a.cells[i - 1].style || cb.style !== b.cells[i - 1].style) &&
+        !styleEquals(ca.style, cb.style))
     ) {
       return false
     }

@@ -403,6 +403,7 @@ describe('metricOf — the CellFit → RunMetric seam the cutover calls', () => 
             warmed.push(`${c.chars}/${c.width}`)
             measured.add(c.chars)
           }
+          return true
         },
         advanceOf: (chars: string) => (measured.has(chars) && chars === '漢' ? 20 : null),
         boxOf: (chars: string) =>
@@ -444,6 +445,51 @@ describe('metricOf — the CellFit → RunMetric seam the cutover calls', () => 
     expect(keptAfter).toBe(keptBefore)
     expect(changedAfter).toBe(changedBefore)
     expect(changedAfter.textContent?.trimEnd()).toBe('y')
+  })
+
+  it('retries a missing glyph measurement rather than scrolling the fallback forever', () => {
+    const surface = document.createElement('div')
+    let ready = false
+    const advanceOf = (text: string) => (ready && text === '漢' ? 15 : null)
+    const painter = createCellPainter({
+      surface,
+      palette: () => DEFAULT_SNAPSHOT,
+      metric: () => ({ cellWidth: 8, defaultSpacing: 0, signature: 'same', advanceOf }),
+      warm: () => ready,
+    })
+    const other: CellSpec[] = [['z', 1, true]]
+    painter.apply(snapshotOf(frameOf(1, [other, MERGE_ROW])))
+    ready = true
+    painter.apply(snapshotOf(frameOf(2, [MERGE_ROW, other])))
+    expect(liveRow(surface).innerHTML).toContain('letter-spacing')
+    painter.dispose()
+  })
+
+  it('reuses shifted run geometry only while the complete row and fit agree', () => {
+    const surface = document.createElement('div')
+    let signature = 'first'
+    const advanceOf = vi.fn((text: string) => (text === '漢' ? 15 : null))
+    const painter = createCellPainter({
+      surface,
+      palette: () => DEFAULT_SNAPSHOT,
+      metric: () => ({ cellWidth: 8, defaultSpacing: 0, signature, advanceOf }),
+    })
+    const other: CellSpec[] = [['z', 1, true]]
+    painter.apply(snapshotOf(frameOf(1, [other, MERGE_ROW])))
+    const markup = surface.querySelectorAll('.term-grid-row')[1].innerHTML
+    advanceOf.mockClear()
+    painter.apply(snapshotOf(frameOf(2, [MERGE_ROW, other])))
+    expect(liveRow(surface).innerHTML).toBe(markup)
+    expect(advanceOf).not.toHaveBeenCalled()
+    const changed: CellSpec[] = [['a', 1, true, styleOf({ attributes: 1 })], ...MERGE_ROW.slice(1)]
+    painter.apply(snapshotOf(frameOf(3, [other, changed])))
+    expect(surface.querySelectorAll('.term-grid-row')[1].innerHTML).not.toBe(markup)
+    signature = 'new font'
+    advanceOf.mockImplementation(() => null)
+    painter.apply(snapshotOf(frameOf(4, [changed, other])))
+    expect(liveRow(surface).style.letterSpacing).toBe('')
+    expect(liveRow(surface).innerHTML).not.toContain('letter-spacing')
+    painter.dispose()
   })
 
   it('repaints every row when the fit’s signature changes and its numbers do not', () => {

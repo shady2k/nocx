@@ -75,10 +75,10 @@ export function paintRow(
   row: ScreenSnapshot['rows'][number],
   opts: PaintRowOptions,
   previous?: HTMLDivElement,
+  runs = runsFor(row, opts.metric),
 ): HTMLDivElement {
   const el = previous ?? document.createElement('div')
   el.className = 'term-grid-row'
-  const runs = runsFor(row, opts.metric)
   const oldNodes = Array.from(el.childNodes)
   const oldRuns = oldNodes.map((node) => paintedRuns.get(node)!)
   const defaultSpacing = opts.metric?.defaultSpacing ?? 0
@@ -142,7 +142,7 @@ function runEquals(a: GeometryRun<Style>, b: GeometryRun<Style>): boolean {
 }
 
 /** Only a run at the same column with the same ink and geometry can survive. */
-function runsFor(
+export function runsFor(
   row: ScreenSnapshot['rows'][number],
   metric: RunMetric | null,
 ): GeometryRun<Style>[] {

@@ -367,11 +367,14 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
     // consumes earlier rows. A text hit alone says nothing about style,
     // blanks or wide-cell boundaries. Unversioned fits can change in place.
     const candidates = new Map<string, number>()
+    const prefixes = new Map<string, number>()
     const next: RowGeometry[] = repaintAll ? [] : geometry.slice()
     if (!repaintAll && (metric === null || metric.signature) && toPaint.length > 1) {
       for (const r of toPaint) {
         const text = geometry[r].text
-        if (text !== null) candidates.set(text, r)
+        if (text === null) continue
+        candidates.set(text, r)
+        if (text.length > PREFIX_LENGTH) prefixes.set(text.slice(0, PREFIX_LENGTH), r)
       }
     }
     const misses: number[] = []
@@ -379,18 +382,31 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
     for (const r of toPaint) {
       const modelRow = snapshot.rows[r]
       const text = paintedRowText(modelRow)
-      const from = candidates.get(text)
-      if (from !== undefined && installed && rowEquals(installed.rows[from], modelRow)) {
-        next[r] = geometry[from]
-        const delta = from - r
-        const shift = shifts.get(delta) ?? { delta, lo: Math.min(r, from), hi: 0, count: 0 }
-        shift.hi = Math.max(r, from)
-        shift.count++
-        shifts.set(delta, shift)
-      } else {
+      const whole = candidates.get(text)
+      const from = whole ?? prefixes.get(text.slice(0, PREFIX_LENGTH))
+      let match: RowGeometry | null = null
+      if (installed && from !== undefined && from !== r) {
+        if (whole === undefined) match = joinRow(installed, geometry, modelRow, text, from, r)
+        else if (rowEquals(installed.rows[from], modelRow)) match = geometry[from]
+      }
+      if (!match || from === undefined) {
         next[r] = { text, runs: [] }
         misses.push(r)
+        continue
       }
+      next[r] = match
+      const delta = from - r
+      const shift = shifts.get(delta) ?? {
+        delta,
+        lo: Math.min(r, from),
+        hi: 0,
+        count: 0,
+        partial: 0,
+      }
+      shift.hi = Math.max(r, from)
+      shift.count++
+      if (match !== geometry[from]) shift.partial++
+      shifts.set(delta, shift)
     }
     // Installed runs carry their own spacing and boxes. Only misses need
     // fresh fit verdicts, in one batch before any DOM writes.
@@ -613,6 +629,45 @@ interface Shift {
   lo: number
   hi: number
   count: number
+  partial: number
+}
+
+// A short text key only nominates a source. Never use its UTF-16 length
+// as a cell offset: only the run geometry can supply a safe cut.
+const PREFIX_LENGTH = 24
+
+/** Match a scrolling left side and a stationary right side. Walk backwards
+ * over complete runs in both rows. Different styles at the join guarantee
+ * the normal merge walk would keep the two runs separate. */
+function joinRow(
+  previous: ScreenSnapshot,
+  geometry: RowGeometry[],
+  row: ScreenSnapshot['rows'][number],
+  text: string,
+  from: number,
+  to: number,
+): RowGeometry | null {
+  if (geometry[to].text === null) return null
+  const left = geometry[from].runs
+  const right = geometry[to].runs
+  const width = row.cells.length
+  let x = width
+  let y = width
+  let j = right.length
+  // Bound full cell comparisons even for a different style in every cell.
+  let attempts = 3
+  for (let i = left.length - 1; i > 0 && j > 0; i--) {
+    x -= left[i].cols
+    if (x < width / 2) break
+    while (y > x && j > 0) y -= right[--j].cols
+    if (x !== y || styleEquals(left[i - 1].attrs, right[j].attrs)) continue
+    if (!rowEquals(row, previous.rows[to], x, width)) break
+    if (rowEquals(row, previous.rows[from], 0, x)) {
+      return { text, runs: left.slice(0, i).concat(right.slice(j)) }
+    }
+    if (--attempts === 0) break
+  }
+  return null
 }
 
 /** Rotate only the displaced edge. Check every position inside the interval:
@@ -637,7 +692,9 @@ function rotateRows(
     const from = i + delta
     if (from < lo || from > hi || next[i] !== previous[from]) dirty.push(i)
   }
-  if (dirty.length + Math.abs(delta) >= changed.length) return changed
+  // A partial hit still needs paintRow to repair its label, but moving it
+  // preserves its larger prefix. Only credit hits for the chosen shift.
+  if (dirty.length - best.partial + Math.abs(delta) >= changed.length) return changed
   const before = delta > 0 ? (rows[hi + 1] ?? cursor) : rows[lo]
   const edge = rows.splice(delta > 0 ? lo : hi + 1 + delta, Math.abs(delta))
   for (const row of edge) before.before(row)
@@ -649,11 +706,16 @@ function rotateRows(
  *  positional (one entry per column, promised by the frame), so index
  *  alignment IS the identity; a repaint decision costs one pass over the
  *  cells, which is a rounding error next to building the DOM. */
-function rowEquals(a: ScreenSnapshot['rows'][number], b: ScreenSnapshot['rows'][number]): boolean {
+function rowEquals(
+  a: ScreenSnapshot['rows'][number],
+  b: ScreenSnapshot['rows'][number],
+  start = 0,
+  end = a.cells.length,
+): boolean {
   if (a === b) return true
   if (a.wrap !== b.wrap || a.continuation !== b.continuation) return false
   if (a.cells.length !== b.cells.length) return false
-  for (let i = 0; i < a.cells.length; i++) {
+  for (let i = start; i < end; i++) {
     const ca = a.cells[i]
     const cb = b.cells[i]
     if (
@@ -662,7 +724,7 @@ function rowEquals(a: ScreenSnapshot['rows'][number], b: ScreenSnapshot['rows'][
       ca.hasText !== cb.hasText ||
       // A decoded run shares one immutable style. Compare each pair once.
       (ca.style !== cb.style &&
-        (i === 0 || ca.style !== a.cells[i - 1].style || cb.style !== b.cells[i - 1].style) &&
+        (i === start || ca.style !== a.cells[i - 1].style || cb.style !== b.cells[i - 1].style) &&
         !styleEquals(ca.style, cb.style))
     ) {
       return false

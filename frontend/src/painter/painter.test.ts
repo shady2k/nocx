@@ -381,6 +381,43 @@ describe('the cursor overlay', () => {
     expect(html(surface)).toEqual(html(fresh.surface))
   })
 
+  it('scrolls wide text past fixed labels, repairing changed styles and duplicate lines', () => {
+    const metric = { ...M1, signature: 'regular' }
+    const { painter, surface } = mount(() => metric)
+    const rows = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('.term-grid-row')]
+    const frame = (letters: string, revision: number) =>
+      snapshotOf(
+        frameOf(
+          revision,
+          Array.from(letters, (letter, i): CellSpec[] => [
+            ...Array.from(`${letter} - terminal scroll example `, (c): CellSpec => [c, 1, true]),
+            ...MERGE_ROW,
+            [String(i), 1, true, styleOf({ attributes: revision === 2 && i === 4 ? 2 : 1 })],
+            [revision === 2 && i === 5 ? '!' : '.', 1, true, styleOf({ attributes: 1 })],
+          ]),
+        ),
+      )
+    painter.apply(frame('abccdefghi', 1))
+    const original = rows(surface)[1]
+    const ink = original.firstChild
+    for (const next of [frame('bccdefghij', 2), frame('abccdefghi', 3)]) {
+      painter.apply(next)
+      const target = rows(surface)[next.revision === 2 ? 0 : 1]
+      expect(target).toBe(original)
+      expect(target.firstChild).toBe(ink)
+      const fresh = mount(() => metric)
+      fresh.painter.apply(next)
+      expect(rows(surface).map((r) => r.outerHTML)).toEqual(
+        rows(fresh.surface).map((r) => r.outerHTML),
+      )
+      fresh.painter.dispose()
+    }
+    original.focus()
+    painter.apply(frame('bccdefghij', 4))
+    expect(document.activeElement).toBe(original)
+    expect(original.textContent).toMatch(/^c .*1\.$/)
+  })
+
   it('keeps focus positional while still reusing shifted measurements', () => {
     const advanceOf = vi.fn((text: string) => (text === '漢' ? 15 : null))
     const { painter, surface } = mount(() => ({ ...M1, signature: 'stable', advanceOf }))

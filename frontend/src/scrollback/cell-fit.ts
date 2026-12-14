@@ -50,8 +50,8 @@ export interface CellFit {
   /** Открыть заморозку: разрешить зонд, снять ширину ячейки и сигнатуру.
    *  false — мерить негде, вся заморозка пройдёт как сегодня. */
   begin(): boolean
-  /** Измерить неизвестных кандидатов одним пакетом. */
-  warm(candidates: Iterable<FitCandidate>): void
+  /** False when a missing measurement needs another attempt next paint. */
+  warm(candidates: Iterable<FitCandidate>): boolean
   /** Чистое чтение кэша. */
   boxOf(chars: string, width: number, face: FitFace): CellBox | null
   /** The measured advance of a cluster — the same cache entry boxOf
@@ -309,7 +309,7 @@ export function createCellFit(
     },
 
     warm(candidates) {
-      if (probe === null || signature === '') return
+      if (probe === null || signature === '') return false
       const pending: FitCandidate[] = []
       const seen = new Set<string>()
       for (const c of candidates) {
@@ -319,18 +319,23 @@ export function createCellFit(
         seen.add(key)
         pending.push(c)
       }
-      if (pending.length === 0) return
+      if (pending.length === 0) return true
       const widths = measure(probe, pending)
+      let complete = true
       for (let i = 0; i < pending.length; i++) {
         const advance = widths[i]
         // НОЛЬ — ЭТО НЕ ЗАМЕР, А ЕГО ОТСУТСТВИЕ, и разница стоит дорого:
         // ноль отстоит от любой ячейки дальше порога, поэтому наивная
         // проверка объявила бы коробку КАЖДОМУ кластеру всякий раз, когда
         // зонд не отрисовался. Не кэшируем — следующая заморозка спросит.
-        if (!(advance > 0)) continue
+        if (!(advance > 0)) {
+          complete = false
+          continue
+        }
         const c = pending[i]
         cache.set(keyOf(c.chars, c.width, c.face), advance)
       }
+      return complete
     },
 
     boxOf(chars, width, face) {

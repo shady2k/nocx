@@ -104,6 +104,8 @@ type EffectRequest struct {
 	// scoped sudo ticket. It lets the policy inspect the known command under
 	// sudo while matching rules against the complete privileged invocation.
 	ProtectedSudoArgv []string
+	// ProtectedSudoLine is the shell source before wrapping it for sudo.
+	ProtectedSudoLine string
 	// Policy stays live across approval. The composition root selects the
 	// principal's own store before an untrusted caller can supply arguments.
 	Policy func() content.EffectPolicy
@@ -119,6 +121,7 @@ type EffectQuestion struct {
 	Effect            content.Effect
 	Invocation        content.Invocation
 	protectedSudoArgv []string
+	protectedSudoLine string
 }
 
 // ApprovalPort presents an effect question through the existing approval surface.
@@ -159,6 +162,7 @@ func (e *EffectExecutor) Execute(ctx context.Context, req EffectRequest, run fun
 		Principal: req.Principal, OperationID: req.OperationID, Binding: req.Binding,
 		Tool: req.Tool, Arguments: req.Arguments, ArgHash: canonicalArgHash(string(req.Arguments)),
 		protectedSudoArgv: slices.Clone(req.ProtectedSudoArgv),
+		protectedSudoLine: req.ProtectedSudoLine,
 	}
 	effectCtx, cancel := context.WithCancel(ctx)
 	e.mu.Lock()
@@ -267,20 +271,30 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q *EffectQu
 		if !declared {
 			return invalidEffect()
 		}
-		protectedSudo := len(q.protectedSudoArgv) != 0
+		innerArgv := q.protectedSudoArgv
+		rawCommand := args.Command
+		floorInvocation := inv
+		protectedSudo := q.protectedSudoLine != "" || len(innerArgv) != 0
 		if protectedSudo {
-			if !slices.Equal(args.Argv, proto.PanelSudoArgv(q.protectedSudoArgv)) {
+			if q.protectedSudoLine != "" {
+				if len(innerArgv) != 0 {
+					return invalidEffect()
+				}
+				innerArgv = proto.PanelShellArgv(q.protectedSudoLine)
+				rawCommand = q.protectedSudoLine
+			} else {
+				rawCommand = shellintegration.QuoteAgentArgv(innerArgv)
+			}
+			if !slices.Equal(args.Argv, proto.PanelSudoArgv(innerArgv)) {
 				return invalidEffect()
 			}
-			inner := parseCanonicalInvocation(shellintegration.QuoteAgentArgv(q.protectedSudoArgv))
-			if !inner.Parsed {
-				return invalidEffect()
-			}
-			inv.Resources, inv.Disqualified = inner.Resources, inner.Disqualified
+			floorInvocation = parseCanonicalInvocation(rawCommand)
+			inv.Resources, inv.Disqualified = floorInvocation.Resources, floorInvocation.Disqualified
 			inv.AskEveryTime, inv.DefaultRead = true, false
 		}
 		empty := sha256.Sum256(nil)
-		if args.StdinSHA256 != hex.EncodeToString(empty[:]) {
+		hasStdin := args.StdinSHA256 != hex.EncodeToString(empty[:])
+		if hasStdin {
 			inv.AskEveryTime = true
 			inv.DefaultRead = false
 			inv.Resources.Unresolved = append(inv.Resources.Unresolved, content.UnresolvedResource{
@@ -292,12 +306,15 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q *EffectQu
 		if protectedSudo {
 			effect = content.EffectDelegate
 		}
-		if reason, denied := grant.Policy.FloorRawCommandRefusal(args.Command); denied {
+		if reason, denied := grant.Policy.FloorRawCommandRefusal(rawCommand); denied {
 			return EffectDenial{
 				Effect: effect, Decision: content.DecisionRefuse, Reason: reason, Code: DenialFloor,
 			}, grant
 		}
-		if reason, denied := grant.Policy.FloorInvocationRefusal(inv); denied {
+		if protectedSudo && !floorInvocation.Parsed {
+			return invalidEffect()
+		}
+		if reason, denied := grant.Policy.FloorInvocationRefusal(floorInvocation); denied {
 			return EffectDenial{
 				Effect: effect, Decision: content.DecisionRefuse, Reason: reason, Code: DenialFloor,
 			}, grant

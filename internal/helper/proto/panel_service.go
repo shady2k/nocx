@@ -23,8 +23,7 @@ type PanelExecParams struct {
 type PanelExecPrivilege string
 
 const (
-	PanelSystemdUnit PanelExecPrivilege = "systemd-unit"
-	PanelRootCrontab PanelExecPrivilege = "root-crontab"
+	PanelExecRoot PanelExecPrivilege = "root"
 )
 
 type PanelExecResult struct {

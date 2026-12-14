@@ -128,9 +128,9 @@ type ComponentSource interface {
 // The v6 pair adds Files search and versioned removal. The v5 component
 // predates the bindings and must be replaced together with the launcher.
 //
-// The v7 pair introduces privileged exec. The signed v6 component cannot
-// serve this bridge and is replaced by panel.9 (ALX-4022).
-const MinimumComponent = "1.16.2-panel.9"
+// The v8 pair supports protected shell lines. The signed v7 component cannot
+// serve this bridge and is replaced by panel.10 (ALX-4058).
+const MinimumComponent = "1.16.2-panel.10"
 
 // Locator is the production resolver. Its zero value is not usable: LookPath
 // and Cache may be nil, but Env "" with both nil answers "not installed".

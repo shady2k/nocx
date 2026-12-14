@@ -50,27 +50,24 @@ func TestExecValidatesTheExactInvocationBeforeDispatch(t *testing.T) {
 	}
 }
 
-func TestPrivilegedExecDecodesOnlyAnAllowedLiteralInvocation(t *testing.T) {
+func TestPrivilegedExecDecodesShellLineWithoutAcceptingAGrantFromTheChild(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{
-		`{"line":"systemctl restart demo.service","privilege":"systemd-unit"}`,
-		`{"argv":["systemctl","restart","demo.service"],"privilege":"unknown"}`,
-		`{"argv":["systemctl","restart","demo.service"],"privilege":""}`,
-		`{"argv":["systemctl","restart","demo.service"],"privilege":null}`,
-		`{"argv":["systemctl","restart","demo.service"],"privilege":"systemd-unit","sudo":{"operationId":"foreign","attempt":"foreign"}}`,
-		`{"argv":["systemctl","restart","demo.service"],"privilege":"systemd-unit","privilege":"systemd-unit"}`,
-		`{"argv":["systemctl","restart","--help"],"privilege":"systemd-unit"}`,
-		`{"argv":["systemctl","restart","demo.service"],"privilege":"systemd-unit","stdin":"eA=="}`,
-		`{"argv":["crontab","-u","root","-"],"privilege":"systemd-unit"}`,
-		`{"argv":["sh","-c","crontab -u root -"],"privilege":"root-crontab"}`,
+		`{"argv":["nginx","-t"],"privilege":"systemd-unit"}`,
+		`{"argv":["nginx","-t"],"privilege":""}`,
+		`{"argv":["nginx","-t"],"privilege":null}`,
+		`{"argv":["nginx","-t"],"privilege":"root","sudo":{"operationId":"foreign","attempt":"foreign"}}`,
+		`{"argv":["nginx","-t"],"privilege":"root","privilege":"root"}`,
+		`{"argv":["nginx","-t"],"line":"nginx -t","privilege":"root"}`,
 	} {
 		if _, valid := decodeExec([]byte(raw)); valid {
 			t.Errorf("accepted invalid privileged exec %s", raw)
 		}
 	}
-	raw := []byte(`{"argv":["crontab","-u","root","-"],"privilege":"root-crontab","stdin":"eA=="}`)
+	raw := []byte(`{"line":"crontab -u root -l > /root/backup && crontab -u root -","privilege":"root","stdin":"eA=="}`)
 	req, valid := decodeExec(raw)
-	if !valid || req.Privilege != proto.PanelRootCrontab || string(req.Stdin) != "x" {
+	if !valid || req.Privilege != proto.PanelExecRoot || string(req.Stdin) != "x" ||
+		req.Line != "crontab -u root -l > /root/backup && crontab -u root -" {
 		t.Fatalf("privileged exec = %+v, valid = %v", req, valid)
 	}
 	wire, err := json.Marshal(execFrame{Op: bridgeOpExec, ID: 7, Args: raw})

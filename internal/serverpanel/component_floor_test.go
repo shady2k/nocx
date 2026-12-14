@@ -30,15 +30,15 @@ func TestComponentAtLeast(t *testing.T) {
 	}
 }
 
-// The v7 bridge needs the component released with its exec contract.
-func TestTheFloorRefusesComponentsBeforeV7(t *testing.T) {
+// The v8 bridge needs the component released with its exec contract.
+func TestTheFloorRefusesComponentsBeforeV8(t *testing.T) {
 	t.Parallel()
-	if MinimumComponent != "1.16.2-panel.9" {
-		t.Fatalf("MinimumComponent = %q, want the v7 component 1.16.2-panel.9", MinimumComponent)
+	if MinimumComponent != "1.16.2-panel.10" {
+		t.Fatalf("MinimumComponent = %q, want the v8 component 1.16.2-panel.10", MinimumComponent)
 	}
-	for _, old := range []string{"1.16.2-panel.7", "1.16.2-panel.8"} {
+	for _, old := range []string{"1.16.2-panel.7", "1.16.2-panel.8", "1.16.2-panel.9"} {
 		if componentAtLeast(old, MinimumComponent) {
-			t.Errorf("component %s passes the v7 floor", old)
+			t.Errorf("component %s passes the v8 floor", old)
 		}
 	}
 	if componentAtLeast("1.16.0-panel.2", MinimumComponent) {
@@ -86,7 +86,7 @@ func TestTheFloorRefusesAnUnnamedVersionAndOnlyWhenItExists(t *testing.T) {
 	if !componentTooOld("1.16.2-panel.6", MinimumComponent) {
 		t.Fatal("the previous clean-line copy passed the floor")
 	}
-	if componentTooOld("1.16.2-panel.10", MinimumComponent) {
+	if componentTooOld("1.16.2-panel.11", MinimumComponent) {
 		t.Fatal("a later copy on the same line was refused")
 	}
 }

@@ -57,13 +57,14 @@ func (p panelEffects) Exec(ctx context.Context, target serverpanel.Request, peer
 	argv := request.Argv
 	privileged := request.Privilege != ""
 	if privileged {
-		if request.Line != "" || !proto.ValidPanelSudoExec(request.Privilege, argv, request.Stdin) ||
-			(request.Privilege == proto.PanelSystemdUnit && p.binding.Module != "services") ||
-			(request.Privilege == proto.PanelRootCrontab && p.binding.Module != "cron") {
+		if request.Privilege != proto.PanelExecRoot || (request.Line == "") == (len(argv) == 0) {
 			return p.deniedExec(ctx, request.RequestID, assistant.ErrEffectDenied)
 		}
 		if len(request.Stdin) > proto.MaxPanelStdin {
 			return serverpanel.BridgeAnswer{Failure: serverpanel.FailureLimitExceeded}
+		}
+		if request.Line != "" {
+			argv = proto.PanelShellArgv(request.Line)
 		}
 		argv = proto.PanelSudoArgv(argv)
 	}
@@ -74,6 +75,7 @@ func (p panelEffects) Exec(ctx context.Context, target serverpanel.Request, peer
 	effectRequest := p.request(request.RequestID, "session.run", args)
 	if privileged {
 		effectRequest.ProtectedSudoArgv = request.Argv
+		effectRequest.ProtectedSudoLine = request.Line
 	}
 	var sudoFailure serverpanel.BridgeAnswer
 	result, err := p.executor.Execute(ctx, effectRequest,
@@ -94,7 +96,7 @@ func (p panelEffects) Exec(ctx context.Context, target serverpanel.Request, peer
 					return nil, grantErr
 				}
 				defer closeGrant()
-				params := proto.PanelExecParams{Argv: request.Argv, Stdin: request.Stdin, Privilege: request.Privilege, Sudo: ref}
+				params := proto.PanelExecParams{Argv: request.Argv, Line: request.Line, Stdin: request.Stdin, Privilege: request.Privilege, Sudo: ref}
 				answer = callPanelExec(runCtx, peer, params)
 			} else {
 				answer = p.runExec(runCtx, peer, request)

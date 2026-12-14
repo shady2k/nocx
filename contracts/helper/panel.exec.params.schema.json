@@ -6,7 +6,7 @@
   "required": [],
   "properties": {
     "privilege": {
-      "enum": ["systemd-unit", "root-crontab"]
+      "const": "root"
     },
     "sudo": {
       "type": "object",
@@ -38,7 +38,7 @@
     }
   },
   "dependentRequired": {
-    "privilege": ["argv", "sudo"],
+    "privilege": ["sudo"],
     "sudo": ["privilege"]
   },
   "oneOf": [

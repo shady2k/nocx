@@ -1607,3 +1607,20 @@ for (const location of ['runner temp', 'sibling temp', 'caller override']) {
     if (location === 'caller override') assert.equal(evidence, env.NOCX_APPIMAGE_VERIFY_EVIDENCE)
   })
 }
+
+test('macOS DMG packaging passes an explicit -size derived from staging headroom', () => {
+  const workflow = readFileSync(
+    new URL('../.github/workflows/release-build.yml', import.meta.url),
+    'utf8',
+  )
+  assert.match(
+    workflow,
+    /staging_kb="\$\(du -sk "\$staging" \| awk '\{print \$1\}'\)"/,
+    'staging size must be measured from the assembled bundle before hdiutil create',
+  )
+  assert.match(
+    workflow,
+    /hdiutil create -volname "nocx" -srcfolder "\$staging" -size "\$\{dmg_size_mb\}m" -ov -format UDZO/,
+    'hdiutil create must receive an explicit -size with headroom so /Volumes/nocx does not hit ENOSPC',
+  )
+})

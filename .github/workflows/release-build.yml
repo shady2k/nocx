@@ -1083,6 +1083,15 @@ jobs:
           staging="$(mktemp -d)"
           cp -R "$APP" "$staging/"
           ln -s /Applications "$staging/Applications"
+          # `hdiutil create -srcfolder` without `-size` calculates the temporary
+          # image size itself and under-allocates for large universal bundles,
+          # failing mid-copy with "No space left on device" on /Volumes/nocx
+          # (run 49218229604, nocx-qnuue). Pass an explicit size with 25% +
+          # 256 MiB headroom; UDZO compresses the unused space away.
+          staging_kb="$(du -sk "$staging" | awk '{print $1}')"
+          dmg_size_mb="$(( staging_kb / 1024 + staging_kb / 4096 + 256 ))"
+          echo "DMG staging: ${staging_kb} KiB, hdiutil -size ${dmg_size_mb}m"
+          df -h . "$RUNNER_TEMP"
           # `hdiutil create` fails with "Resource busy" on GitHub's macOS
           # runners while a background indexer or XProtect briefly holds the
           # image we have just written (actions/runner-images). The fault is the
@@ -1095,7 +1104,7 @@ jobs:
           attempt=1
           max_attempts=4
           log="$RUNNER_TEMP/hdiutil.log"
-          until hdiutil create -volname "nocx" -srcfolder "$staging" -ov -format UDZO "dist/${base}.dmg" > "$log" 2>&1; do
+          until hdiutil create -volname "nocx" -srcfolder "$staging" -size "${dmg_size_mb}m" -ov -format UDZO "dist/${base}.dmg" > "$log" 2>&1; do
             rc=$?
             if [ "$rc" -eq 0 ]; then break; fi
             if ! grep -q 'Resource busy' "$log" || [ "$attempt" -ge "$max_attempts" ]; then

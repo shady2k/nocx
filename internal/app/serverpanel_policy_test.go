@@ -225,7 +225,11 @@ func TestPanelCommandPermissionsOverSocket(t *testing.T) {
 				// window without it would be English prose under a translated
 				// title.
 				wantCode := map[string]assistant.DenialCode{
-					"requires confirmation":  assistant.DenialConfirm,
+					// None of these lines is covered by a standing rule: the
+					// ask is the row's own default, which is a different
+					// sentence from a rule that requires confirmation
+					// (nocx-e6kmg.48 review).
+					"requires confirmation":  assistant.DenialUnmatched,
 					"policy prohibits":       assistant.DenialProhibited,
 					"requested resource":     assistant.DenialScope,
 					"protected by the floor": assistant.DenialFloor,

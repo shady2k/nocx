@@ -251,14 +251,15 @@ func TestAgentSessionRunUsesTheSharedReadDefault(t *testing.T) {
 		{command: "ip addr show"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
-			// Two rows, because the list below holds two kinds of call that are
-			// not reads: an unclassified program (delegate) and a MUTATION of a
-			// program whose reads are known (nocx-e6kmg.45). A policy that
-			// refuses both is the one that should refuse every line here.
-			policy := content.EffectPolicy{
-				Delegate:         content.EffectRow{Decision: content.DecisionRefuse},
-				MutateReversible: content.EffectRow{Decision: content.DecisionRefuse},
-			}
+			// ONE ROW, REFUSED: the delegate row, and nothing else. The list
+			// below holds two kinds of call that are not reads — an
+			// unclassified program and a MUTATION of a program whose reads are
+			// known (nocx-e6kmg.45) — and this policy refuses both, because
+			// naming the mutation did not move it off the row that refused it
+			// (TestANamedMutationDoesNotEscapeARefusedDelegateRow). The
+			// reversible row is exercised on its own there, so neither row can
+			// hide the other's failure.
+			policy := content.EffectPolicy{Delegate: content.EffectRow{Decision: content.DecisionRefuse}}
 			runner := &recordingRunner{body: runResolvedBody("entry-1", new(0), "success", 1, 0, 1, "ran")}
 			kernel, questions := kernelForCommand(t, policy, &fakeLedger{}, runner)
 
@@ -281,6 +282,59 @@ func TestAgentSessionRunUsesTheSharedReadDefault(t *testing.T) {
 			}
 			if count := len(questions.asked); count != 0 {
 				t.Errorf("agent command raised %d approval questions", count)
+			}
+		})
+	}
+}
+
+// TestANamedMutationDoesNotEscapeARefusedDelegateRow (nocx-e6kmg.45 review): a
+// reclassification may TIGHTEN an answer and never loosen one.
+//
+// `systemctl restart` was an unrecognized form before this work: no complete
+// report, so the call took the declaration set's worst row, and a person who
+// refused `delegate` refused the restart. Naming the form moved it to the
+// reversible row, and a reversible row left on `ask` would have turned that
+// refusal into a question they could say yes to — a widening nobody granted.
+// So the row that governed the line before keeps governing, and the mutation's
+// own row decides only when it is stricter still.
+func TestANamedMutationDoesNotEscapeARefusedDelegateRow(t *testing.T) {
+	refuse := content.EffectRow{Decision: content.DecisionRefuse}
+	ask := content.EffectRow{Decision: content.DecisionAsk}
+	permit := content.EffectRow{Decision: content.DecisionPermit}
+	for _, tc := range []struct {
+		name   string
+		policy content.EffectPolicy
+		// want is the answer the policy must give, and asked is whether that
+		// answer put a question to the person.
+		want  content.Decision
+		asked bool
+	}{
+		{name: "delegate refused, reversible unset", policy: content.EffectPolicy{Delegate: refuse}, want: content.DecisionRefuse},
+		{name: "delegate refused, reversible asks", policy: content.EffectPolicy{Delegate: refuse, MutateReversible: ask}, want: content.DecisionRefuse},
+		{name: "delegate refused, reversible permits", policy: content.EffectPolicy{Delegate: refuse, MutateReversible: permit}, want: content.DecisionRefuse},
+		{name: "delegate permits, reversible refused", policy: content.EffectPolicy{Delegate: permit, MutateReversible: refuse}, want: content.DecisionRefuse},
+		{name: "delegate permits, reversible asks", policy: content.EffectPolicy{Delegate: permit, MutateReversible: ask}, want: content.DecisionAsk, asked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &recordingRunner{body: runResolvedBody("entry-1", new(0), "success", 1, 0, 1, "ran")}
+			kernel, questions := kernelForCommand(t, tc.policy, &fakeLedger{}, runner)
+
+			result, err := kernel.invokeClassified(t.Context(), "session.run", "call-1",
+				`{"command":"systemctl restart ssh.service"}`,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == content.DecisionRefuse {
+				want := modelResult{text: refusalResult("session.run", RefusedByDecision, ""), kind: modelNocxMessage}
+				if result != want || len(runner.runCalls()) != 0 {
+					t.Fatalf("refused command = %+v, dispatched %d", result, len(runner.runCalls()))
+				}
+			} else if result.kind == modelNocxMessage || len(runner.runCalls()) != 1 {
+				t.Fatalf("permitted command = %+v, dispatched %d", result, len(runner.runCalls()))
+			}
+			if asked := len(questions.asked) != 0; asked != tc.asked {
+				t.Fatalf("asked = %v, want %v", asked, tc.asked)
 			}
 		})
 	}

@@ -9,6 +9,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -89,16 +91,59 @@ func TestNotifyToast_CarriesTheRefusalCodeOverTheWire(t *testing.T) {
 	}
 }
 
-// Every code the backend can emit has a place in the contract, and the enum is
-// the same list: a code added to the producer without a schema entry would be a
-// code no renderer could translate, and a schema entry the producer never sends
-// would be a sentence nothing says.
+// Every code the backend can emit has a place in the contract, and the two
+// lists are the SAME list: a code added to the producer without a schema entry
+// would be a code no renderer could translate, and a schema entry the producer
+// never sends would be a sentence nothing says. The producer's list is read
+// from the producer — a list re-spelled here would keep passing after a code
+// was added, which is the drift this test exists to catch.
 func TestNotifyToast_DenialReasonsMatchTheContract(t *testing.T) {
-	schema := loadSchema(t, "notify.toast.schema.json")
-	for _, code := range []assistant.DenialCode{
-		assistant.DenialConfirm, assistant.DenialProhibited, assistant.DenialScope,
-		assistant.DenialFloor, assistant.DenialDuplicate, assistant.DenialUnattributed,
-	} {
+	produced := assistant.DenialCodes()
+	// The schema's list, read from the file rather than from a compiled
+	// validator: the enum ITSELF is the claim under test.
+	raw, err := os.ReadFile(filepath.Join(contractDir, "notify.toast.schema.json"))
+	if err != nil {
+		t.Fatalf("read contract: %v", err)
+	}
+	var schema struct {
+		Properties struct {
+			Denial struct {
+				Properties struct {
+					Reason struct {
+						Enum []string `json:"enum"`
+					} `json:"reason"`
+				} `json:"properties"`
+			} `json:"denial"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatalf("unmarshal contract: %v", err)
+	}
+	declared := schema.Properties.Denial.Properties.Reason.Enum
+
+	inSchema := make(map[string]bool, len(declared))
+	for _, reason := range declared {
+		inSchema[reason] = true
+	}
+	producedSet := make(map[string]bool, len(produced))
+	for _, code := range produced {
+		producedSet[string(code)] = true
+		if !inSchema[string(code)] {
+			t.Errorf("the producer can emit %q, which the contract does not declare", code)
+		}
+	}
+	for _, reason := range declared {
+		if !producedSet[reason] {
+			t.Errorf("the contract declares %q, which the producer cannot emit", reason)
+		}
+	}
+	if len(declared) != len(produced) {
+		t.Fatalf("contract declares %d reasons, the producer has %d", len(declared), len(produced))
+	}
+
+	// And every one of them survives the wire in a payload the schema accepts.
+	compiled := loadSchema(t, "notify.toast.schema.json")
+	for _, code := range produced {
 		t.Run(string(code), func(t *testing.T) {
 			// The decision half travels as `refuse` for every policy answer; a
 			// resubmitted operation id is the contract's `conflict`.
@@ -106,14 +151,14 @@ func TestNotifyToast_DenialReasonsMatchTheContract(t *testing.T) {
 			if code == assistant.DenialDuplicate {
 				decision = "conflict"
 			}
-			raw, err := json.Marshal(toastParamsFor(notify.Event{
+			body, err := json.Marshal(toastParamsFor(notify.Event{
 				Title: "Server panel operation denied", Body: "prose", Level: notify.LevelWarning,
 				Denial: &notify.Denial{Decision: decision, Reason: string(code)},
 			}))
 			if err != nil {
 				t.Fatalf("marshal: %v", err)
 			}
-			validateJSON(t, schema, raw, "notify.toast DTO ("+string(code)+")")
+			validateJSON(t, compiled, body, "notify.toast DTO ("+string(code)+")")
 		})
 	}
 }

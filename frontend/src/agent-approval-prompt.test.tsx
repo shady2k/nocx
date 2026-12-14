@@ -683,6 +683,39 @@ describe('AgentApprovalPrompt — the facts, not the JSON (nocx-n7xha)', () => {
     )
   })
 
+  // A shape that is NEITHER fence is stated as it arrived (review of
+  // nocx-e6kmg.46). Two shapes passed as fences before: an `AuthoredVersion`
+  // that is an array — an object by `typeof` — read as "the version read a
+  // moment ago", and `Absent` alongside a `Version` read as "a file that is
+  // not there yet", hiding the version that was also named. A person deciding
+  // was told a condition the backend never set.
+  it.each([
+    ['a version that is an array', { Absent: false, Version: ['a'] }],
+    [
+      'two contrary conditions at once',
+      { Absent: true, Version: { Size: 1, MtimeNs: 2, SHA256: 'c' } },
+    ],
+    ['neither condition', { Absent: false }],
+  ])('states an expect payload the window cannot read verbatim: %s', (_name, payload) => {
+    const { container } = renderPrompt({
+      ask: {
+        ...PANEL_ASK,
+        tool: 'files.edit',
+        effect: 'mutate-reversible',
+        arguments: JSON.stringify({
+          path: '/srv/app.conf',
+          sha256: 'a'.repeat(64),
+          expect: payload,
+        }),
+        resource: { kind: 'path', id: '/srv/app.conf' },
+      },
+      sessionWhere: () => HERE,
+    })
+    // The model's own key, and the value exactly as the wire carried it.
+    expect(rows(container)).toContainEqual(['expect', JSON.stringify(payload)])
+    expect(names(container)).not.toContain('Expected version')
+  })
+
   it('keeps the verbatim blob when the arguments are not an object — that fallback stays', () => {
     const { container } = renderPrompt({
       ask: { ...SESSION_ASK, arguments: '[1,2,3]' },

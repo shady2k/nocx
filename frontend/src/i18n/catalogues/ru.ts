@@ -153,6 +153,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   // ── Notification kinds (Go: internal/notify/catalogue.go) ───────────────
   'notify.denial.title': 'Действие панели сервера отклонено',
   'notify.denial.confirm': 'Правило панели требует подтверждения, а действие не было подтверждено.',
+  'notify.denial.unmatched':
+    'Ни одно постоянное правило панели не покрывает это действие, поэтому панель требует подтверждения, а действие не было подтверждено.',
   'notify.denial.prohibited': 'Правило панели запрещает это действие.',
   'notify.denial.scope':
     'Правило панели не разрешает этому действию обращаться к запрошенному ресурсу.',

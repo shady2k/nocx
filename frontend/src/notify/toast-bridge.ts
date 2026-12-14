@@ -39,6 +39,8 @@ type DenialReason = NonNullable<NotifyToast['denial']>['reason']
  */
 const DENIAL_WORDS: Record<DenialReason, string> = {
   confirm: 'The panel policy requires confirmation and the operation was not approved.',
+  unmatched:
+    'No standing rule of the panel policy covers this operation, so the policy requires confirmation and the operation was not approved.',
   prohibited: 'The panel policy prohibits this operation.',
   scope: 'The panel policy does not allow this operation to access the requested resource.',
   floor: "The operation accesses a resource outside this panel's allowed boundary.",
@@ -49,9 +51,15 @@ const DENIAL_WORDS: Record<DenialReason, string> = {
 /** The refusal's code, translated — or this build's own generic line for a
  *  reason a newer backend knows and this build does not. A code that is not
  *  even in the enum never reached a surface with words, so it reads as the
- *  generic line too: a person is owed a sentence, not the fact. */
+ *  generic line too: a person is owed a sentence, not the fact.
+ *
+ * The key must be the object's OWN (review of nocx-e6kmg.48). `in` walks the
+ * prototype chain, so a reason spelled `constructor` or `toString` would pass
+ * the test, `DENIAL_WORDS[reason]` would hand the catalogue a function, and
+ * the toast would be dropped by the translation instead of saying the one
+ * sentence this build has for a code it does not know. */
 function denialWords(reason: string): string {
-  return reason in DENIAL_WORDS
+  return Object.prototype.hasOwnProperty.call(DENIAL_WORDS, reason)
     ? t(`notify.denial.${reason}`, DENIAL_WORDS[reason as DenialReason])
     : t(
         'notify.denial.unknown',

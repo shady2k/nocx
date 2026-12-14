@@ -34,8 +34,9 @@ export interface NotifyToast {
      */
     decision: 'refuse' | 'conflict'
     /**
-     * The stable name of the refusal's sentence, from internal/assistant's DenialCode. 'confirm': the policy asked and the operation was not approved. 'prohibited': a policy row refuses this effect. 'scope': the effect is allowed, the resource it reaches is not. 'floor': an immutable bound no permit and no standing rule widens. 'duplicate': the operation id was submitted twice. 'unattributed': no policy decision was reached at all.
+     * The stable name of the refusal's sentence, from internal/assistant's DenialCode, and the list is that package's closed set rather than a second copy of it. 'confirm': a standing rule of the policy requires confirmation and the operation was not approved. 'unmatched': no standing rule covers the operation at all, so the row's own answer asked and nobody approved it. 'prohibited': a policy row refuses this effect. 'scope': the effect is allowed, the resource it reaches is not. 'floor': an immutable bound no permit and no standing rule widens. 'duplicate': the operation id was submitted twice. 'unattributed': no policy decision was reached at all.
      */
-    reason: 'confirm' | 'prohibited' | 'scope' | 'floor' | 'duplicate' | 'unattributed'
+    reason:
+      'confirm' | 'unmatched' | 'prohibited' | 'scope' | 'floor' | 'duplicate' | 'unattributed'
   }
 }

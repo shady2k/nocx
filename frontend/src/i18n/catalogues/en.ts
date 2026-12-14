@@ -155,6 +155,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'notify.denial.title': 'Server panel operation denied',
   'notify.denial.confirm':
     'The panel policy requires confirmation and the operation was not approved.',
+  'notify.denial.unmatched':
+    'No standing rule of the panel policy covers this operation, so the policy requires confirmation and the operation was not approved.',
   'notify.denial.prohibited': 'The panel policy prohibits this operation.',
   'notify.denial.scope':
     'The panel policy does not allow this operation to access the requested resource.',

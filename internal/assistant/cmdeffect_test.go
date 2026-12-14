@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/content"
@@ -1021,5 +1022,60 @@ func TestReadOptionsRequireConfirmationThroughSessionRun(t *testing.T) {
 					result, err, len(runner.runCalls()))
 			}
 		})
+	}
+}
+
+// TestAMutationReportsEveryTargetItNames (nocx-e6kmg.45 review): the executor
+// receives the WHOLE line, so a report naming only the first of the services a
+// command restarts was not the complete account its completeness claims. The
+// others were never checked against the row's scopes, and a row that allowed
+// one unit was read as covering all of them.
+func TestAMutationReportsEveryTargetItNames(t *testing.T) {
+	inv := parseCanonicalInvocation("systemctl restart nginx sshd php-fpm")
+	if got := commandEffect(inv, runEffects); got != content.EffectMutateReversible {
+		t.Fatalf("effect = %q, want %q", got, content.EffectMutateReversible)
+	}
+	for _, name := range []string{"nginx", "sshd", "php-fpm"} {
+		if !hasResource(inv.Resources, name, content.ResourceWrite) {
+			t.Errorf("report does not name %q: %+v", name, inv.Resources.Resources)
+		}
+	}
+	if len(inv.Resources.Resources) != 3 {
+		t.Fatalf("report names %d targets, want exactly the three operands", len(inv.Resources.Resources))
+	}
+	// One dynamic operand among them still makes the report incomplete, so the
+	// class falls back to the declared worst — every target or none.
+	if got := commandEffect(parseCanonicalInvocation("systemctl restart nginx $SERVICE"), runEffects); got != content.EffectDelegate {
+		t.Fatalf("dynamic target: effect = %q, want %q", got, content.EffectDelegate)
+	}
+}
+
+// TestAMutationFormIsFoundWhateverFollowsIt (nocx-e6kmg.45 review): the form
+// scan is bounded by the longest form the table names, not by the length of
+// the line. Joining every prefix of a long operand list was quadratic work
+// spent before a dialog nobody had asked for, and the bound must not stop the
+// form being found however many targets follow it.
+func TestAMutationFormIsFoundWhateverFollowsIt(t *testing.T) {
+	units := make([]string, 0, 200)
+	for i := range 200 {
+		units = append(units, fmt.Sprintf("unit-%d", i))
+	}
+	for _, count := range []int{1, 5, len(units)} {
+		command := "systemctl stop " + strings.Join(units[:count], " ")
+		inv := parseCanonicalInvocation(command)
+		if got := commandEffect(inv, runEffects); got != content.EffectMutateReversible {
+			t.Fatalf("%d targets: effect = %q, want %q", count, got, content.EffectMutateReversible)
+		}
+		if len(inv.Resources.Resources) != count {
+			t.Fatalf("%d targets: report names %d", count, len(inv.Resources.Resources))
+		}
+	}
+	// The bound is the table's own longest form, so a scan that stopped at one
+	// word would have lost the two-word forms.
+	if got := containerMutations.longestWords(); got != 2 {
+		t.Fatalf("longest container form = %d words, want 2", got)
+	}
+	if got := commandEffect(parseCanonicalInvocation("docker volume rm data"), runEffects); got != content.EffectMutateDestructive {
+		t.Fatalf("two-word form: effect = %q, want %q", got, content.EffectMutateDestructive)
 	}
 }

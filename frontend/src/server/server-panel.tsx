@@ -625,8 +625,15 @@ export class ServerPanelContent extends SolidPaneContent {
       // `davish failed verification` is the state this fixes: its copy IS
       // installed and failed its signature or checksum, so an install card that
       // said nothing was there contradicted the header beside it.
+      //
+      // It reads `stateName()` and not `reason()` (nocx-e6kmg.47 review): the
+      // header's readout and the body's copy answer ONE question, and a second
+      // reading of the same facts — even one that agreed today — is a second
+      // owner of it. A state `stateName()` reports beyond these three
+      // (`installing`, `install failed`) has no offer to describe: the body is
+      // a progress or failure card there, never `offer()`.
       const offerState = () => {
-        switch (reason()) {
+        switch (stateName()) {
           case 'davish outdated':
             return 'outdated'
           case 'davish failed verification':

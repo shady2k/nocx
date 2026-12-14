@@ -132,6 +132,10 @@ describe('the toast sink in the renderer', () => {
 
     it.each([
       ['confirm', 'Правило панели требует подтверждения, а действие не было подтверждено.'],
+      [
+        'unmatched',
+        'Ни одно постоянное правило панели не покрывает это действие, поэтому панель требует подтверждения, а действие не было подтверждено.',
+      ],
       ['prohibited', 'Правило панели запрещает это действие.'],
       ['scope', 'Правило панели не разрешает этому действию обращаться к запрошенному ресурсу.'],
       ['floor', 'Действие обращается к ресурсу за пределами допустимой границы панели.'],
@@ -148,6 +152,29 @@ describe('the toast sink in the renderer', () => {
       expect(toasts()[0].message).toBe(`Действие панели сервера отклонено — ${expected}`)
       // The backend's prose never reaches the screen beside it.
       expect(toasts()[0].message).not.toContain('The panel policy')
+    })
+
+    // A code that happens to be a PROPERTY this object inherits is not a code
+    // this build has words for (review of nocx-e6kmg.48): `reason in
+    // DENIAL_WORDS` accepted `constructor`, handed the catalogue a function,
+    // and lost the toast instead of saying the one sentence there is for a
+    // reason nobody here knows.
+    it('answers a reason that only looks like a key with its own translated line', () => {
+      setActiveLocale('ru')
+      const d = fakeDispatcher()
+      subscribeNotifyToast(d)
+
+      d.emitRaw({
+        title: 'Server panel operation denied',
+        body: 'Something the backend said in English.',
+        level: 'warning',
+        denial: { decision: 'refuse', reason: 'constructor' },
+      })
+
+      expect(toasts()).toHaveLength(1)
+      expect(toasts()[0].message).toBe(
+        'Действие панели сервера отклонено — Действие отклонено, но в этой версии nocx нет формулировки для причины.',
+      )
     })
 
     // A newer backend is a fact, and the person is owed a translated sentence

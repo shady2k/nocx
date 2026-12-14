@@ -715,10 +715,15 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
    * unparaphrased, which is what every unknown argument gets.
    */
   const expectationFact = (value: unknown): Fact | null => {
+    // A record and nothing else: an array is an object by `typeof`, and it
+    // would have been stated as "the version read a moment ago" (review of
+    // nocx-e6kmg.46). Nor is a shape one of the two fences below a fence at
+    // all — `{"Absent":true,"Version":{…}}` names two contrary conditions, and
+    // restating it in product words would pick one of them to be true.
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
     const fence = value as { Absent?: unknown; Version?: unknown }
     const name = t('approval.fact.expect', 'Expected version')
-    if (fence.Absent === true) {
+    if (fence.Absent === true && (fence.Version === null || fence.Version === undefined)) {
       return {
         name,
         value: t('approval.expect.absent', 'a file that is not there yet'),
@@ -728,7 +733,12 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
         ),
       }
     }
-    if (fence.Absent === false && typeof fence.Version === 'object' && fence.Version !== null) {
+    if (
+      fence.Absent === false &&
+      typeof fence.Version === 'object' &&
+      fence.Version !== null &&
+      !Array.isArray(fence.Version)
+    ) {
       return {
         name,
         value: t('approval.expect.version', 'the version read a moment ago'),

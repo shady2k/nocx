@@ -1230,7 +1230,16 @@ func (m *effectKernel) verdict(t agenttools.Tool, resources []agenttools.Resourc
 // decides between "no answer can move this" and a question worth asking.
 func (m *effectKernel) invocationVerdict(t agenttools.Tool, invocation content.Invocation, fence []content.GrantScope) content.Verdict {
 	if t.EffectRelation != agenttools.EffectsConjunctive {
-		return m.grant.Policy.EvaluateInvocation(t.Effect, invocation, fence)
+		// A mutation the classifier NAMED is judged under its own row AND the
+		// row that governed the same line before the table named it, and the
+		// stricter wins: a reclassification may tighten an answer and never
+		// loosen one (mutationRows, nocx-e6kmg.45 review).
+		rows := mutationRows(invocation, t.Declaration.Effect, t.Effect)
+		strictest := m.grant.Policy.EvaluateInvocation(rows[0], invocation, fence)
+		for _, effect := range rows[1:] {
+			strictest = stricterVerdict(strictest, m.grant.Policy.EvaluateInvocation(effect, invocation, fence))
+		}
+		return strictest
 	}
 	strictest := content.Verdict{Decision: content.DecisionPermit}
 	for _, effect := range t.Declaration.Effect {

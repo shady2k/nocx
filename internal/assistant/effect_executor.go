@@ -51,8 +51,16 @@ type EffectDenial struct {
 type DenialCode string
 
 const (
-	// DenialConfirm: the policy asked, and nobody approved the operation.
+	// DenialConfirm: a standing rule of the policy requires confirmation, and
+	// nobody approved the operation.
 	DenialConfirm DenialCode = "confirm"
+	// DenialUnmatched: the policy asked because NO standing rule covered the
+	// operation — nobody has answered this shape before — and nobody approved
+	// it. It is a separate code from DenialConfirm because the two tell a
+	// person different things: one that an answer they gave demands a
+	// question, the other that they have never answered this at all
+	// (nocx-e6kmg.48 review).
+	DenialUnmatched DenialCode = "unmatched"
 	// DenialProhibited: a policy row refuses this effect.
 	DenialProhibited DenialCode = "prohibited"
 	// DenialScope: the effect is allowed, the resource it reaches is not.
@@ -64,6 +72,17 @@ const (
 	// DenialUnattributed: no policy decision was reached at all.
 	DenialUnattributed DenialCode = "unattributed"
 )
+
+// DenialCodes is the closed set above, in one place, for the two tests and the
+// contract that have to agree with it: the producer's list is a fact of this
+// package, and a test that re-spelled it would keep passing after a code was
+// added, which is the drift it exists to catch (nocx-e6kmg.48 review).
+func DenialCodes() []DenialCode {
+	return []DenialCode{
+		DenialConfirm, DenialUnmatched, DenialProhibited,
+		DenialScope, DenialFloor, DenialDuplicate, DenialUnattributed,
+	}
+}
 
 func (d *EffectDenial) Error() string { return d.Reason }
 func (*EffectDenial) Unwrap() error   { return ErrEffectDenied }
@@ -282,7 +301,15 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q *EffectQu
 		}
 		// ADR-ag529qer: the shared policy handles classification uncertainty
 		// and evaluates the selected row with the grant's existing fence.
-		return describeEffectDecision(effect, grant.Policy.ExplainInvocation(effect, inv)), grant
+		// NAMING A FORM MAY TIGHTEN AN ANSWER AND NEVER LOOSEN ONE: the rows
+		// that judged this line before the mutation table named it are asked
+		// too, and the strictest answer governs (mutationRows).
+		rows := mutationRows(inv, tool.Declaration.Effect, effect)
+		verdict := grant.Policy.ExplainInvocation(rows[0], inv)
+		for _, row := range rows[1:] {
+			verdict = stricterVerdict(verdict, grant.Policy.ExplainInvocation(row, inv))
+		}
+		return describeEffectDecision(effect, verdict), grant
 	}
 	return invalidEffect()
 }
@@ -336,6 +363,14 @@ func describeEffectDecision(effect content.Effect, verdict content.Verdict) Effe
 	case verdict.Decision == content.DecisionRefuse:
 		result.Reason = "The panel policy prohibits this operation."
 		result.Code = DenialProhibited
+	case verdict.Decision == content.DecisionAsk && !verdict.AskedByRule:
+		// NOTHING STOOD IN THE WAY AND NOTHING STOOD BEHIND IT (nocx-e6kmg.48
+		// review): no rule of the policy covered this operation, so the ask is
+		// the row's default rather than an answer the person gave. Saying
+		// "the policy requires confirmation" would hide which of the two
+		// happened, and only one of them is worth going and answering.
+		result.Reason = "No standing rule of the panel policy covers this operation, so the policy requires confirmation and the operation was not approved."
+		result.Code = DenialUnmatched
 	case verdict.Decision == content.DecisionAsk:
 		result.Reason = "The panel policy requires confirmation and the operation was not approved."
 		result.Code = DenialConfirm

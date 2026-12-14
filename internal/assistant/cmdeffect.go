@@ -80,9 +80,9 @@ func parseCanonicalInvocation(command string) content.Invocation {
 		if disqualifyingWords(words) {
 			inv.Disqualified = true
 		}
-		inv.Resources = appendDynamicUnresolved(
-			appendResourceReport(inv.Resources, subcommand, facts), facts,
-		)
+		report, mutationForm := appendSubcommandReport(inv.Resources, subcommand, facts)
+		inv.MutationForm = inv.MutationForm || mutationForm
+		inv.Resources = appendDynamicUnresolved(report, facts)
 		if redirectionDisqualifies(facts) {
 			inv.Disqualified = true
 		}
@@ -159,6 +159,31 @@ func commandEffect(inv content.Invocation, declared []content.Effect) content.Ef
 // does not exist.
 func ClassifyInvocation(inv content.Invocation, declared []content.Effect) content.Effect {
 	return commandEffect(inv, declared)
+}
+
+// mutationRows is every row a run command must be judged under (nocx-e6kmg.45
+// review): the row its report selected, and — for a form the MUTATION table
+// named where the program's read rules did not accept it — the declaration
+// set's WORST row, which is the row exactly this line took before the table
+// existed. An unrecognized form had no complete report, so it fell to that
+// row; `systemctl restart` was therefore refused wherever the person refused
+// delegate. Naming the form moves the call to its own row, and that must be
+// able to tighten the answer and never to loosen it: a caller asks BOTH and
+// keeps the stricter, which is one question with one answer and not a second
+// policy.
+//
+// A READ is untouched: it selected its own row before this table existed too,
+// so tightening reads against the declared worst would take away every
+// listing a person had allowed.
+func mutationRows(inv content.Invocation, declared []content.Effect, selected content.Effect) []content.Effect {
+	if !inv.MutationForm {
+		return []content.Effect{selected}
+	}
+	prior := content.WorstEffect(declared)
+	if prior == "" || prior == selected {
+		return []content.Effect{selected}
+	}
+	return []content.Effect{selected, prior}
 }
 
 type readProgramRule struct {
@@ -319,6 +344,19 @@ var mutationPrograms = map[string]mutationForms{
 		"--vacuum-time":  content.ResourceDelete,
 		"--vacuum-files": content.ResourceDelete,
 	}},
+}
+
+// longestWords is the number of words in the longest form this program names.
+// It bounds the form scan in mutateAct, which otherwise joined every prefix of
+// its arguments (nocx-e6kmg.45).
+func (f mutationForms) longestWords() int {
+	longest := 0
+	for key := range f.words {
+		if n := strings.Count(key, " ") + 1; n > longest {
+			longest = n
+		}
+	}
+	return longest
 }
 
 // A read default requires a complete parse using only verified options. These
@@ -512,11 +550,16 @@ type commandWordFact struct {
 	shellSyntax bool
 }
 
-func appendResourceReport(report content.ResourceReport, subcommand string, facts []commandWordFact) content.ResourceReport {
+// appendSubcommandReport adds one subcommand's resources to report and says
+// whether the class it added came from the MUTATION table rather than from a
+// complete read report (nocx-e6kmg.45): a form the program's read rules do not
+// accept, named by mutationForms. The caller carries that on the invocation so
+// the decision can keep the row such a form took before the table existed.
+func appendSubcommandReport(report content.ResourceReport, subcommand string, facts []commandWordFact) (content.ResourceReport, bool) {
 	programFacts := commandProgramFacts(facts)
 	if len(programFacts) == 0 {
 		withoutRedirections(facts, &report)
-		return unresolvedCommand(report, facts[0].value, "has no command")
+		return unresolvedCommand(report, facts[0].value, "has no command"), false
 	}
 	words := make([]string, 0, len(programFacts))
 	for _, fact := range programFacts {
@@ -545,69 +588,69 @@ func appendResourceReport(report content.ResourceReport, subcommand string, fact
 		operands, target := cpOperands(args)
 		if target != nil {
 			if len(operands) == 0 {
-				return unresolvedCommand(report, program, "has no statically named source operand")
+				return unresolvedCommand(report, program, "has no statically named source operand"), false
 			}
 			for _, operand := range operands {
 				report = addResource(report, operand, content.ResourceRead)
 			}
-			return addResource(report, *target, content.ResourceWrite)
+			return addResource(report, *target, content.ResourceWrite), false
 		}
 		if len(operands) == 0 {
-			return unresolvedCommand(report, program, "has no statically named operand")
+			return unresolvedCommand(report, program, "has no statically named operand"), false
 		}
 		for _, operand := range operands[:len(operands)-1] {
 			report = addResource(report, operand, content.ResourceRead)
 		}
-		return addResource(report, operands[len(operands)-1], content.ResourceWrite)
+		return addResource(report, operands[len(operands)-1], content.ResourceWrite), false
 	case "install":
 		operands, target := installOperands(args)
 		if target != nil {
 			if len(operands) == 0 {
-				return unresolvedCommand(report, program, "has no statically named source operand")
+				return unresolvedCommand(report, program, "has no statically named source operand"), false
 			}
 			for _, operand := range operands {
 				report = addResource(report, operand, content.ResourceRead)
 			}
-			return addResource(report, *target, content.ResourceWrite)
+			return addResource(report, *target, content.ResourceWrite), false
 		}
 		if len(operands) == 0 {
-			return unresolvedCommand(report, program, "has no statically named operand")
+			return unresolvedCommand(report, program, "has no statically named operand"), false
 		}
 		for _, operand := range operands[:len(operands)-1] {
 			report = addResource(report, operand, content.ResourceRead)
 		}
-		return addResource(report, operands[len(operands)-1], content.ResourceWrite)
+		return addResource(report, operands[len(operands)-1], content.ResourceWrite), false
 	case "mv":
 		operands := resourceOperands("mv", args, &report)
 		if len(operands) == 0 {
-			return unresolvedCommand(report, program, "has no statically named operand")
+			return unresolvedCommand(report, program, "has no statically named operand"), false
 		}
 		for _, operand := range operands[:len(operands)-1] {
 			report = addResource(report, operand, content.ResourceRead)
 			report = addResource(report, operand, content.ResourceDelete)
 		}
-		return addResource(report, operands[len(operands)-1], content.ResourceWrite)
+		return addResource(report, operands[len(operands)-1], content.ResourceWrite), false
 	case "rm":
 		operands := resourceOperands("rm", args, &report)
 		if len(operands) == 0 {
-			return unresolvedCommand(report, program, "has no statically named path")
+			return unresolvedCommand(report, program, "has no statically named path"), false
 		}
 		for _, operand := range operands {
 			report = addResource(report, operand, content.ResourceDelete)
 		}
-		return report
+		return report, false
 	case "tee":
 		for _, operand := range resourceOperands("tee", args, &report) {
 			report = addResource(report, operand, content.ResourceWrite)
 		}
-		return report
+		return report, false
 	case "sort":
 		// The output option and its three spellings are resolved by the same
 		// table curl uses, so a written option value has one owner.
 		for _, operand := range resourceOperands("sort", args, &report) {
 			report = addResource(report, operand, content.ResourceRead)
 		}
-		return report
+		return report, false
 	case "uniq":
 		operands := resourceOperands("uniq", args, &report)
 		for i, operand := range operands {
@@ -617,79 +660,87 @@ func appendResourceReport(report content.ResourceReport, subcommand string, fact
 			}
 			report = addResource(report, operand, verb)
 		}
-		return report
+		return report, false
 	case "source", ".":
 		// Sourcing runs in the current shell and can permanently change its
 		// environment; it is not subprocess execution of a file.
 		operands := resourceOperands(program, args, &report)
 		if len(operands) == 0 {
-			return unresolvedCommand(report, program, "has no statically named source file")
+			return unresolvedCommand(report, program, "has no statically named source file"), false
 		}
-		return addResource(report, operands[0], content.ResourceSource)
+		return addResource(report, operands[0], content.ResourceSource), false
 	case "bash", "sh":
 		script, ok := shellScriptOperand(program, args)
 		if !ok {
-			return unresolvedCommand(report, program, "has no statically named script file")
+			return unresolvedCommand(report, program, "has no statically named script file"), false
 		}
 		if disqualified {
-			return report
+			return report, false
 		}
-		return addResource(report, script, content.ResourceExecute)
+		return addResource(report, script, content.ResourceExecute), false
 	case "curl":
 		operands := resourceOperands("curl", args, &report)
 		if len(operands) == 0 {
-			return unresolvedCommand(report, program, "has no statically named URL")
+			return unresolvedCommand(report, program, "has no statically named URL"), false
 		}
 		for _, operand := range operands {
 			report = addResource(report, operand, content.ResourceNetwork)
 		}
-		return report
+		return report, false
 	case "ssh":
 		operands := resourceOperands("ssh", args, &report)
 		if len(operands) == 0 {
-			return unresolvedCommand(report, program, "has no statically named destination")
+			return unresolvedCommand(report, program, "has no statically named destination"), false
 		}
-		return addResource(report, operands[0], content.ResourceNetwork)
+		return addResource(report, operands[0], content.ResourceNetwork), false
 	case "kubectl":
-		return addResource(report, commandWordFact{value: "kubectl cluster"}, content.ResourceNetwork)
+		return addResource(report, commandWordFact{value: "kubectl cluster"}, content.ResourceNetwork), false
 	}
 
 	rule, known := readPrograms[program]
 	if !known {
 		if isExecutablePath(facts[0].value) && !disqualified {
-			return addResource(report, facts[0], content.ResourceExecute)
+			return addResource(report, facts[0], content.ResourceExecute), false
 		}
 		report = unresolvedCommand(report, program, "is not a recognized resource access form")
 		report.Unresolved[len(report.Unresolved)-1].UnclassifiedProgram = true
-		return report
+		return report, false
 	}
 	if !rule.accepts(words[1:]) {
 		// A program whose reads are known may still be MUTATING here. The
 		// form decides: a recognized one carries its own verb, so the report
 		// is complete and the class is the mutation's (nocx-e6kmg.45).
-		if target, verb, ok := mutateAct(program, args); ok {
-			return addResource(report, target, verb)
+		if targets, verb, ok := mutateAct(program, args); ok {
+			// EVERY target the command names, not the first: the executor is
+			// handed the whole line, so a report that named one of four
+			// services was not the complete account its completeness claims,
+			// and the other three were never checked against the row's scopes
+			// (nocx-e6kmg.45).
+			for _, target := range targets {
+				report = addResource(report, target, verb)
+			}
+			return report, true
 		}
-		return unresolvedCommand(report, program, "does not use a recognized read form")
+		return unresolvedCommand(report, program, "does not use a recognized read form"), false
 	}
 	for _, operand := range readOperands(program, args, &report) {
 		report = addResource(report, operand, content.ResourceRead)
 	}
-	return report
+	return report, false
 }
 
-// mutateAct reports the verb a recognized mutation performs and the fact that
-// names what it acts on: the first operand after the form's own words, or the
-// form itself when it takes none (`docker system prune`).
+// mutateAct reports the verb a recognized mutation performs and every fact that
+// names what it acts on: each operand after the form's own words, or the form
+// itself when it takes none (`docker system prune`).
 //
 // A dynamic operand is RETURNED rather than resolved: addResource records it as
 // unresolved, which makes the report incomplete, and an incomplete report takes
 // the declared worst — `systemctl restart $SVC` asks as `delegate` because what
 // it stops is not known without running the expansion.
-func mutateAct(program string, args []commandWordFact) (commandWordFact, content.ResourceVerb, bool) {
+func mutateAct(program string, args []commandWordFact) ([]commandWordFact, content.ResourceVerb, bool) {
 	forms, known := mutationPrograms[program]
 	if !known {
-		return commandWordFact{}, content.ResourceUnknown, false
+		return nil, content.ResourceUnknown, false
 	}
 	for _, arg := range args {
 		if arg.dynamic || arg.shellSyntax || !strings.HasPrefix(arg.value, "--") {
@@ -697,10 +748,17 @@ func mutateAct(program string, args []commandWordFact) (commandWordFact, content
 		}
 		name, _, _ := strings.Cut(arg.value, "=")
 		if verb, ok := forms.options[name]; ok {
-			return commandWordFact{value: program + " " + name}, verb, true
+			return []commandWordFact{{value: program + " " + name}}, verb, true
 		}
 	}
-	for n := len(args); n > 0; n-- {
+	// The scan is bounded by the LONGEST form the table names, not by the line
+	// (nocx-e6kmg.45): a joined prefix longer than every key cannot match, and
+	// joining every prefix of a long operand list was quadratic work spent
+	// before a dialog nobody had asked for. The dictionary is a handful of
+	// words, so counting them per call is cheaper than keeping a second field
+	// in step with it.
+	longest := forms.longestWords()
+	for n := min(len(args), longest); n > 0; n-- {
 		leading := args[:n]
 		if !staticCommandWords(leading) {
 			continue
@@ -710,15 +768,19 @@ func mutateAct(program string, args []commandWordFact) (commandWordFact, content
 		if !ok {
 			continue
 		}
+		targets := make([]commandWordFact, 0, len(args)-n)
 		for _, operand := range args[n:] {
 			if strings.HasPrefix(operand.value, "-") {
 				continue
 			}
-			return operand, verb, true
+			targets = append(targets, operand)
 		}
-		return commandWordFact{value: program + " " + joined}, verb, true
+		if len(targets) == 0 {
+			return []commandWordFact{{value: program + " " + joined}}, verb, true
+		}
+		return targets, verb, true
 	}
-	return commandWordFact{}, content.ResourceUnknown, false
+	return nil, content.ResourceUnknown, false
 }
 
 func joinWords(facts []commandWordFact) string {

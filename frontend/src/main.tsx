@@ -383,7 +383,8 @@ function main(): void {
   // and every later surface (design §6 — no change notification on the
   // wire, a writer re-reads). Constructed with the other clients because
   // the Settings tab's factory below closes over it.
-  const snippetsStore = new SnippetsStore(new SnippetsClient(dispatcher))
+  const snippetsClient = new SnippetsClient(dispatcher)
+  const snippetsStore = new SnippetsStore(snippetsClient)
   const policyClient = new PolicyClient(dispatcher)
   // What an enrolled pane is emitting, and what its rule reads on it
   // (nocx-02uci). A pull client with no state: the Settings page it feeds owns
@@ -2016,6 +2017,14 @@ function main(): void {
             signal,
             (transferId) => downloadServices.cancel(transferId),
           ),
+        {
+          list: () => snippetsClient.list(),
+          update: async (id, title, body) => {
+            const saved = await snippetsClient.update(id, title, body)
+            void snippetsStore.refresh()
+            return saved
+          },
+        },
       ),
       {
         surfaceType: SURFACE_SERVER_PANEL,

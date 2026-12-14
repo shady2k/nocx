@@ -66,7 +66,9 @@ import type { ServerpanelInstall } from '../generated/serverpanel.install'
 import type { ServerpanelInstallProgress } from '../generated/serverpanel.installProgress'
 import { serverModuleById } from './modules'
 import { newInstallId } from './install-progress'
+import type { SnippetsClient } from '../snippets/snippets-client'
 import { panelDownloadTicket, type PanelDownloadOutcome } from './panel-download'
+import { answerPanelSnippets } from './panel-snippets'
 
 export const SURFACE_SERVER_PANEL = 'nocx.server-panel' as SurfaceType
 
@@ -189,6 +191,7 @@ export class ServerPanelContent extends SolidPaneContent {
       ticket: string,
       signal: AbortSignal,
     ) => Promise<PanelDownloadOutcome>,
+    private readonly snippets?: Pick<SnippetsClient, 'list' | 'update'>,
   ) {
     super()
   }
@@ -306,6 +309,20 @@ export class ServerPanelContent extends SolidPaneContent {
             panelDownload = undefined
           })
       }
+      const receiveSnippets = (event: MessageEvent) => {
+        if (disposed || this.moduleId !== 'snippets' || !this.snippets) return
+        const { frame, url } = untrack(() => ({ frame: frameEl(), url: result()?.url }))
+        const origin = url && frameOrigin(url)
+        if (!frame || !url || !origin) return
+        void answerPanelSnippets(
+          event,
+          frame,
+          origin,
+          this.snippets,
+          () => !disposed && untrack(() => frameEl() === frame && result()?.url === url),
+        )
+      }
+      window.addEventListener('message', receiveSnippets)
       window.addEventListener('message', receiveDownload)
       const [scheme, setScheme] = createSignal<ColorScheme>(currentColorScheme())
       const stopScheme = subscribeColorScheme(setScheme)
@@ -410,6 +427,7 @@ export class ServerPanelContent extends SolidPaneContent {
         disposed = true
         stopScheme()
         window.removeEventListener('message', receiveDownload)
+        window.removeEventListener('message', receiveSnippets)
         panelDownload?.abort()
         if (frameURL) this.closeFrame?.(frameURL)
         attempt?.abort()

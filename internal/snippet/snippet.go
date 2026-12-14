@@ -3,6 +3,8 @@
 // the renderer, and is deliberately not stored here (design §5.1).
 package snippet
 
+import "encoding/json"
+
 // Snippet is one library record.
 type Snippet struct {
 	// ID is opaque and backend-minted. Create takes no id parameter, so there
@@ -10,4 +12,7 @@ type Snippet struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
 	Body  string `json:"body"`
+
+	// Additional document fields travel with the record but never enter the API.
+	extra map[string]json.RawMessage
 }

@@ -562,6 +562,35 @@ describe('live selection paint (nocx-zg3k3.4.4)', () => {
 })
 
 describe('accessible live rows (nocx-zg3k3.4.2)', () => {
+  it('leaves readable row metadata alone on output and only changes the selected row', () => {
+    const { painter, surface } = mount(() => null)
+    painter.apply(snapshotOf(frameOf(1, [[['a', 1, true]], [['b', 1, true]]])))
+    const rows = [...surface.querySelectorAll<HTMLElement>('.term-grid-row')]
+    expect(rows.map((row) => row.tabIndex)).toEqual([0, -1])
+    const observer = new MutationObserver(() => {})
+    for (const row of rows)
+      observer.observe(row, {
+        attributes: true,
+        attributeFilter: [
+          'role',
+          'aria-selected',
+          'aria-current',
+          'aria-rowindex',
+          'tabindex',
+          'data-focus-visible',
+        ],
+      })
+    painter.apply(snapshotOf(frameOf(2, [[['c', 1, true]], [['b', 1, true]]])))
+    expect(rows[0].textContent).toBe('c')
+    expect(observer.takeRecords()).toHaveLength(0)
+    painter.setSelection({ anchor: { row: 1, offset: 0 }, focus: { row: 1, offset: 1 } })
+    expect(observer.takeRecords().map((m) => [m.target, m.attributeName])).toEqual([
+      [rows[1], 'aria-selected'],
+    ])
+    expect(rows[1].getAttribute('aria-selected')).toBe('true')
+    observer.disconnect()
+  })
+
   it('moves keyboard focus through readable rows without activating them', () => {
     const { painter, surface } = mount(() => null)
     painter.apply(snapshotOf(frameOf(1, [[['a', 1, true]], [['b', 1, true]], [['c', 1, true]]])))

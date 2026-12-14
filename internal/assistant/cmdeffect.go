@@ -72,12 +72,12 @@ func parseCanonicalInvocation(command string) content.Invocation {
 		// the shouty spelling past every one of them.
 		denied := denyListProgram(words[0])
 		if rejectedRead || denied == "rm" || denied == "sudo" ||
-			shellExecution(denied) || slices.ContainsFunc(facts, func(f commandWordFact) bool {
+			(namesShellProgram(denied) || denied == ".") || slices.ContainsFunc(facts, func(f commandWordFact) bool {
 			return isRedirection(f.value)
 		}) {
 			inv.AskEveryTime = true
 		}
-		if disqualifyingWords(words) {
+		if disqualifyingWords(words, facts) {
 			inv.Disqualified = true
 		}
 		report, mutationForm := appendSubcommandReport(inv.Resources, subcommand, facts)
@@ -251,7 +251,7 @@ var readPrograms = map[string]readProgramRule{
 	"docker":     containerReadRule,
 	"podman":     containerReadRule,
 	"journalctl": {disqualifies: func(args []string) bool { return !journalReadOptions.accepts(args) }, defaultRead: true},
-	"command":    {disqualifies: commandExecutes, defaultRead: true},
+	"command":    {disqualifies: func(args []string) bool { return !isCommandLookup(args) }, defaultRead: true},
 	"type":       {defaultRead: true},
 	"which":      {defaultRead: true},
 }
@@ -461,9 +461,8 @@ var containerReadOptions = readOptions{
 	shortSwitches: "aq",
 }
 
-func commandExecutes(args []string) bool {
-	// POSIX -p by itself runs the named command with the default PATH.
-	// Only -v and -V (including with -p) turn it into a lookup.
+// isCommandLookup classifies ordinary command -v/-V queries for session.run.
+func isCommandLookup(args []string) bool {
 	lookup := false
 	for _, arg := range args {
 		switch arg {
@@ -471,119 +470,42 @@ func commandExecutes(args []string) bool {
 			lookup = true
 		case "-p":
 		default:
-			return !lookup || strings.HasPrefix(arg, "-")
+			return lookup && !strings.HasPrefix(arg, "-")
 		}
 	}
-	return true
+	return false
 }
 
-func shellExecution(program string) bool {
+func namesShellProgram(program string) bool {
 	switch program {
-	case "sh", "bash", "dash", "ash", "ksh", "zsh", "fish", "csh", "tcsh", "eval", "exec", "source", ".":
+	case "sh", "bash", "dash", "ash", "ksh", "zsh", "fish", "csh", "tcsh",
+		"eval", "exec", "source", "su", "runuser":
 		return true
 	default:
 		return false
 	}
 }
 
-// containsOpaqueShellInput checks command positions using the canonical words
-// already parsed for the floor. File names and other arguments to an ordinary
-// program do not become commands here.
-func containsOpaqueShellInput(commands [][]string, hasStdin bool) bool {
+// containsOpaqueShellInput conservatively checks every word the canonical
+// parser exposes. Interpreter names are refused even as wrapper operands.
+func containsOpaqueShellInput(commands [][]string) bool {
+	const framing = "(){};"
 	for _, words := range commands {
-		for len(words) > 0 {
-			word := words[0]
-			words = words[1:]
-			if shellCommandPrefix(word) {
-				continue
-			}
-			program := denyListProgram(word)
-			if program == "eval" || program == "source" || program == "." {
+		first := 0
+		for first < len(words) && isRedirection(words[first]) {
+			first += 2
+		}
+		if first < len(words) && strings.Trim(words[first], framing) == "." {
+			return true
+		}
+		for _, word := range words {
+			fields := strings.Fields(strings.Trim(word, framing))
+			if len(fields) > 0 && namesShellProgram(denyListProgram(strings.Trim(fields[0], framing))) {
 				return true
 			}
-			if wrapper, ok := shellCommandWrappers[program]; ok {
-				nested, ok := wrapper.command(words)
-				if !ok || (program == "flock" && len(nested) > 0 && strings.HasPrefix(nested[0], "-")) {
-					return true
-				}
-				words = nested
-				continue
-			}
-			if shellExecution(program) && (hasStdin || shellHasCommandString(words)) {
-				return true
-			}
-			break
 		}
 	}
 	return false
-}
-
-func shellCommandPrefix(word string) bool {
-	switch word {
-	case "!", "{", "if", "then", "elif", "else", "while", "until", "do":
-		return true
-	}
-	name, _, ok := strings.Cut(word, "=")
-	if !ok || name == "" {
-		return false
-	}
-	for i, c := range name {
-		if c != '_' && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (i == 0 || c < '0' || c > '9') {
-			return false
-		}
-	}
-	return true
-}
-
-type shellCommandWrapper struct {
-	flags, valueFlags string
-	operands          int
-	requiresExec      bool
-}
-
-// These prefixes forward a command. Recognize options that preserve the
-// command boundary and refuse forms whose execution cannot be established.
-var shellCommandWrappers = map[string]shellCommandWrapper{
-	"command": {flags: "-p -v -V"},
-	"env":     {flags: "- -i --ignore-environment -0 --null -v --debug", valueFlags: "-u --unset -C --chdir"},
-	"exec":    {flags: "-c -l", valueFlags: "-a"},
-	"flock":   {flags: "-s --shared -x --exclusive -u --unlock -n --nonblock -o --close -F --no-fork --verbose", valueFlags: "-w --timeout -E --conflict-exit-code", operands: 1},
-	"ionice":  {flags: "-t --ignore", valueFlags: "-c --class -n --classdata"},
-	"nohup":   {},
-	"setsid":  {flags: "-c --ctty -f --fork -w --wait"},
-	"sudo":    {flags: "-A -k -n -E -H -P", valueFlags: "-u --user -g --group -p --prompt -C --close-from -D --chdir"},
-	"timeout": {flags: "--foreground --preserve-status -v --verbose", valueFlags: "-k --kill-after -s --signal", operands: 1},
-	"watch":   {flags: "-x --exec -t --no-title -p --precise -d --differences -c --color", valueFlags: "-n --interval", requiresExec: true},
-}
-
-func (w shellCommandWrapper) command(words []string) ([]string, bool) {
-	direct := !w.requiresExec
-	for len(words) > 0 && strings.HasPrefix(words[0], "-") {
-		option, _, joined := strings.Cut(words[0], "=")
-		words = words[1:]
-		if option == "--" && !joined {
-			break
-		}
-		switch {
-		case containsWord(strings.Fields(w.flags), option) && !joined:
-			direct = direct || option == "--exec" || option == "-x"
-		case containsWord(strings.Fields(w.valueFlags), option):
-			if !joined {
-				if len(words) == 0 {
-					return nil, false
-				}
-				words = words[1:]
-			} else if !strings.HasPrefix(option, "--") {
-				return nil, false
-			}
-		default:
-			return nil, false
-		}
-	}
-	if len(words) < w.operands || !direct {
-		return nil, false
-	}
-	return words[w.operands:], true
 }
 
 func staticCommandWords(facts []commandWordFact) bool {
@@ -673,7 +595,7 @@ func appendSubcommandReport(report content.ResourceReport, subcommand string, fa
 			Path: subcommand, Verb: content.ResourceUnknown, Reason: reason,
 		})
 	}
-	disqualified := disqualifyingWords(words)
+	disqualified := disqualifyingWords(words, programFacts)
 	if disqualified {
 		report.Unresolved = append(report.Unresolved, content.UnresolvedResource{
 			Path: program, Verb: content.ResourceUnknown,
@@ -1178,7 +1100,7 @@ func shellScriptOperand(program string, args []commandWordFact) (commandWordFact
 		if !strings.HasPrefix(arg.value, "-") {
 			return arg, true
 		}
-		if arg.value == "-c" || arg.value == "--command" ||
+		if arg.value == "-c" || arg.value == "--command" || strings.HasPrefix(arg.value, "--command=") ||
 			(!strings.HasPrefix(arg.value, "--") && strings.Contains(arg.value[1:], "c")) {
 			return commandWordFact{}, false
 		}
@@ -1274,19 +1196,6 @@ func readOperands(program string, args []commandWordFact, report *content.Resour
 	return operands[1:]
 }
 
-func shellHasCommandString(words []string) bool {
-	for _, word := range words {
-		if word == "-c" || word == "--command" || strings.HasPrefix(word, "--command=") {
-			return true
-		}
-		if strings.HasPrefix(word, "-") && !strings.HasPrefix(word, "--") &&
-			strings.Contains(word[1:], "c") {
-			return true
-		}
-	}
-	return false
-}
-
 func disqualifierReason(words []string) string {
 	// This is a deny-list: over-matching only refuses more, so fold case.
 	program := denyListProgram(words[0])
@@ -1301,8 +1210,8 @@ func disqualifierReason(words []string) string {
 		return "xargs constructs further commands from input"
 	case program == "tee":
 		return "tee writes named paths"
-	case (program == "sh" || program == "bash") && shellHasCommandString(words[1:]):
-		return "the shell will interpret a nested command string"
+	case program == "sh" || program == "bash":
+		return "the shell has no statically named script"
 	case program == "find" && containsWord(words[1:], "-exec"):
 		return "find executes a command for discovered paths"
 	case program == "find" && containsWord(words[1:], "-delete"):
@@ -1600,7 +1509,7 @@ func denyListProgram(program string) string {
 	return strings.ToLower(filepath.Base(program))
 }
 
-func disqualifyingWords(words []string) bool {
+func disqualifyingWords(words []string, facts []commandWordFact) bool {
 	if len(words) == 0 {
 		return true
 	}
@@ -1615,8 +1524,9 @@ func disqualifyingWords(words []string) bool {
 		program == "tee" {
 		return true
 	}
-	if (program == "sh" || program == "bash") && shellHasCommandString(words[1:]) {
-		return true
+	if program == "sh" || program == "bash" {
+		_, named := shellScriptOperand(program, facts[1:])
+		return !named
 	}
 	if program == "find" && (containsWord(words[1:], "-exec") || containsWord(words[1:], "-delete")) {
 		return true

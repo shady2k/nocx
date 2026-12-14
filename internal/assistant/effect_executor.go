@@ -314,7 +314,7 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q *EffectQu
 		if protectedSudo && !floorInvocation.Parsed {
 			return invalidEffect()
 		}
-		if protectedSudo && containsOpaqueShellInput(floorInvocation.Commands, hasStdin) {
+		if protectedSudo && containsOpaqueShellInput(floorInvocation.Commands) {
 			return EffectDenial{
 				Effect: effect, Decision: content.DecisionRefuse, Code: DenialFloor,
 				Reason: "Nested shell code is opaque to the floor. Submit the shell body as the panel command.",

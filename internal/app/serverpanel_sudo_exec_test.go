@@ -36,6 +36,20 @@ func (s panelExecTestService) Call(ctx context.Context, op string, params json.R
 	return s.call(ctx, op, params)
 }
 
+// Davish internal/security/root.go (rootReportLine)
+const davishRootReportFixture = `echo --journal--; journalctl -u ssh -u sshd --since '-7 days' --no-pager -o short-iso 2>/dev/null | grep -E 'Accepted |Failed password|Invalid user' | tail -n 5000` +
+	`; echo --authlog--; [ -r /var/log/auth.log ] && grep -hE 'sshd.*(Accepted |Failed password|Invalid user)' /var/log/auth.log | tail -n 5000` +
+	`; echo --lastb--; lastb -n 20 -i -w 2>&1 | grep -v '^$' | grep -v '^btmp begins'` +
+	`; echo --ufw--; command -v ufw >/dev/null && { echo INSTALLED; ufw status 2>&1 | head -n 1000; }` +
+	`; echo --f2b--; command -v fail2ban-client >/dev/null && { echo INSTALLED; fail2ban-client status sshd 2>&1 | head -n 30; }` +
+	`; true`
+
+// The fragments match the backup path in Davish internal/fs/root.go (rootSaveCommand)
+const davishRootSaveFixture = `set -e; if test -e /etc/panel-fixture.conf.bak-20261214T120000Z; then exit 73; fi; ` +
+	`cp -p -- /etc/panel-fixture.conf /etc/panel-fixture.conf.bak-20261214T120000Z; ` +
+	`t=$(mktemp /etc/.panel-fixture.conf.davish-XXXXXX); trap 'rm -f -- "$t"' EXIT; ` +
+	`cat > "$t"; chown -h 0:4 -- "$t"; test -f "$t"; test ! -h "$t"; chmod 2640 -- "$t"; mv -f -- "$t" /etc/panel-fixture.conf`
+
 func TestPrivilegedPanelExec_OverTheWireConformsToContract(t *testing.T) {
 	bridgeSchema := panelExecWireSchema(t, "serverpanel", "bridge.schema.json")
 	paramsSchema := panelExecWireSchema(t, "helper", "panel.exec.params.schema.json")
@@ -71,6 +85,18 @@ func TestPrivilegedPanelExec_OverTheWireConformsToContract(t *testing.T) {
 		{name: "shell source refused", module: "cron", line: "source /tmp/panel-fixture.sh", failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "opaque to the floor"},
 		{name: "shell dot command refused", module: "cron", line: ". /tmp/panel-fixture.sh", failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "opaque to the floor"},
 		{name: "shell stdin refused", module: "cron", argv: []string{"/bin/sh"}, stdin: []byte("printf fixture\n"), failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "opaque to the floor"},
+		{name: "shell after output redirection refused", module: "cron", line: "2>/dev/null /bin/sh", stdin: []byte("printf fixture\n"), failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "opaque to the floor"},
+		{name: "shell after input redirection refused", module: "cron", line: "</dev/null sh -c 'printf fixture'", failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "opaque to the floor"},
+		{name: "shell in pipeline refused", module: "cron", line: "printf 'fixture' | /bin/sh", failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "opaque to the floor"},
+		{name: "shell with script operand refused", module: "cron", argv: []string{"/bin/sh", "/tmp/panel-fixture.sh"}, failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "opaque to the floor"},
+		{name: "grouped shell refused", module: "cron", line: "(/bin/sh)", stdin: []byte("printf fixture\n"), failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "opaque to the floor"},
+		{name: "nice shell refused", module: "cron", line: "nice /bin/sh", stdin: []byte("printf fixture\n"), failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "opaque to the floor"},
+		{name: "env embedded shell refused", module: "cron", line: "env -S 'sh -c printf'", failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "opaque to the floor"},
+		{name: "timed shell refused", module: "cron", line: "time sh -c 'printf fixture'", failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "opaque to the floor"},
+		{name: "xargs shell refused", module: "cron", line: "xargs sh -c 'printf fixture'", failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "opaque to the floor"},
+		{name: "davish privileged security report", module: "security", line: davishRootReportFixture, floor: true, confirm: true, approved: true, status: content.EntrySuccess},
+		{name: "davish disk xargs measurement", module: "disk", line: "xargs -r du -ck", floor: true, confirm: true, approved: true, status: content.EntrySuccess},
+		{name: "davish root-save with stdin and backup", module: "files", line: davishRootSaveFixture, stdin: []byte("fixture data"), floor: true, confirm: true, approved: true, status: content.EntrySuccess},
 		{name: "find with current directory and ctime", module: "disk", line: "find . -ctime +7", confirm: true, approved: true, status: content.EntrySuccess},
 		{name: "stat dot path with format", module: "cron", line: "stat /etc/cron.d/. -c '%a'", confirm: true, approved: true, status: content.EntrySuccess},
 		{name: "wrapped shell refused", module: "cron", line: "MODE=fixture env timeout 2 nohup sh -c 'printf fixture'", failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "opaque to the floor"},

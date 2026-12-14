@@ -21,6 +21,7 @@ import (
 	"github.com/shady2k/nocx/internal/notify"
 	"github.com/shady2k/nocx/internal/serverpanel"
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/shellintegration"
 	"github.com/shady2k/nocx/internal/storage"
 	"github.com/shady2k/nocx/internal/transport"
 )
@@ -41,28 +42,31 @@ func TestPrivilegedPanelExec_OverTheWireConformsToContract(t *testing.T) {
 	systemctl := []string{"systemctl", "restart", "demo.service"}
 	crontab := []string{"crontab", "-u", "root", "-"}
 	for _, tc := range []struct {
-		name, module      string
-		privilege         proto.PanelExecPrivilege
-		argv              []string
-		stdin             []byte
-		confirm, approved bool
-		saved, floor      bool
-		cancel, race      bool
-		exit              int
-		failure           serverpanel.Failure
-		status            content.EntryStatus
-		reason            string
+		name, module, line string
+		argv               []string
+		stdin              []byte
+		confirm, approved  bool
+		saved              content.Decision
+		floor              bool
+		cancel, race       bool
+		exit               int
+		failure            serverpanel.Failure
+		status             content.EntryStatus
+		reason             string
 	}{
-		{name: "race admits one start", module: "services", privilege: proto.PanelSystemdUnit, argv: systemctl, confirm: true, approved: true, race: true, status: content.EntrySuccess},
-		{name: "nonzero exit records failure", module: "cron", privilege: proto.PanelRootCrontab, argv: crontab, stdin: []byte("@daily /usr/bin/true\n"), confirm: true, approved: true, exit: 7, status: content.EntryFailure},
-		{name: "cancellation revokes unused start", module: "services", privilege: proto.PanelSystemdUnit, argv: systemctl, confirm: true, approved: true, cancel: true, failure: serverpanel.FailureCancelled, status: content.EntryInterrupted},
-		{name: "unavailable host broker", module: "cron", privilege: proto.PanelRootCrontab, argv: crontab, confirm: true, approved: true, failure: serverpanel.FailureUnsupported, status: content.EntryFailure},
-		{name: "declined confirmation", module: "services", privilege: proto.PanelSystemdUnit, argv: systemctl, confirm: true, failure: serverpanel.FailureDenied, status: content.EntryInterrupted},
-		{name: "saved rule refuses", module: "services", privilege: proto.PanelSystemdUnit, argv: systemctl, saved: true, failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "policy prohibits"},
-		{name: "floor refuses", module: "services", privilege: proto.PanelSystemdUnit, argv: []string{"systemctl", "restart", "mkfs-fixture.service"}, floor: true, failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "protected by the floor"},
-		{name: "services intent from cron", module: "cron", privilege: proto.PanelSystemdUnit, argv: systemctl, failure: serverpanel.FailureDenied},
-		{name: "services intent from logs", module: "logs", privilege: proto.PanelSystemdUnit, argv: systemctl, failure: serverpanel.FailureDenied},
-		{name: "cron intent from services", module: "services", privilege: proto.PanelRootCrontab, argv: crontab, failure: serverpanel.FailureDenied},
+		{name: "race admits one start", module: "services", argv: systemctl, confirm: true, approved: true, race: true, status: content.EntrySuccess},
+		{name: "nonzero exit records failure", module: "cron", argv: crontab, stdin: []byte("@daily /usr/bin/true\n"), confirm: true, approved: true, exit: 7, status: content.EntryFailure},
+		{name: "cancellation revokes unused start", module: "services", argv: systemctl, confirm: true, approved: true, cancel: true, failure: serverpanel.FailureCancelled, status: content.EntryInterrupted},
+		{name: "unavailable host broker", module: "cron", argv: crontab, confirm: true, approved: true, failure: serverpanel.FailureUnsupported, status: content.EntryFailure},
+		{name: "declined confirmation", module: "services", argv: systemctl, confirm: true, failure: serverpanel.FailureDenied, status: content.EntryInterrupted},
+		{name: "saved rule refuses", module: "services", argv: systemctl, saved: content.DecisionRefuse, failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "policy prohibits"},
+		{name: "floor refuses", module: "services", argv: []string{"systemctl", "restart", "mkfs-fixture.service"}, floor: true, failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "protected by the floor"},
+		{name: "command outside former allowlist", module: "nginx", argv: []string{"nginx", "-t"}, confirm: true, approved: true, status: content.EntrySuccess},
+		{name: "saved permit still asks", module: "logs", argv: []string{"cat", "/var/log/panel-fixture"}, saved: content.DecisionPermit, confirm: true, approved: true, status: content.EntrySuccess},
+		{name: "root crontab backup", module: "cron", line: "crontab -u root -l > /root/.crontab.bak-fixture && crontab -u root -", stdin: []byte("@daily /usr/bin/true\n"), floor: true, confirm: true, approved: true, race: true, status: content.EntrySuccess},
+		{name: "floor refuses pipeline command", module: "cron", line: "crontab -u root -l | mkfs-fixture", floor: true, failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "protected by the floor"},
+		{name: "floor refuses redirection into protected state", module: "cron", line: "crontab -u root -l > /tmp/nocx-fixture-config/backup && crontab -u root -", floor: true, failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "protected by the floor"},
+		{name: "invalid shell line", module: "cron", line: "crontab -u root -l && '", failure: serverpanel.FailureDenied, reason: "could not be validated"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, logger := logtest.New(t)
@@ -95,12 +99,16 @@ func TestPrivilegedPanelExec_OverTheWireConformsToContract(t *testing.T) {
 			fileApprovalRPC(t, window, 1, "settings.describe", map[string]any{})
 			readFileApprovalFrame(t, window, "", 1)
 
-			rootArgv := proto.PanelSudoArgv(tc.argv)
+			argv := tc.argv
+			if tc.line != "" {
+				argv = []string{"/bin/sh", "-c", tc.line}
+			}
+			rootArgv := proto.PanelSudoArgv(argv)
 			store := assistant.NewGlobalPolicyStore(storage.NewDocumentStore(t.TempDir()), "server-panel-policy.json")
-			if tc.saved {
+			if tc.saved != "" {
 				if _, err := store.SetRule(content.InvocationRule{
 					Selector:     content.InvocationSelector{Exact: [][]string{rootArgv}},
-					GrantedUnder: content.EffectDelegate, Decision: content.DecisionRefuse,
+					GrantedUnder: content.EffectDelegate, Decision: tc.saved,
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -113,7 +121,7 @@ func TestPrivilegedPanelExec_OverTheWireConformsToContract(t *testing.T) {
 			}), registry, func() content.EffectPolicy {
 				policy := store.Policy()
 				if tc.floor {
-					policy = policy.WithFloor(content.NewFloor("", ""))
+					policy = policy.WithFloor(content.NewFloor("/tmp/nocx-fixture-config", ""))
 				}
 				return policy
 			}, target)
@@ -144,7 +152,11 @@ func TestPrivilegedPanelExec_OverTheWireConformsToContract(t *testing.T) {
 				if !ok {
 					return nil, fmt.Errorf("missing helper carrier")
 				}
-				digest := proto.DigestPanelSudoExec(params.Privilege, proto.PanelSudoArgv(params.Argv), params.Stdin)
+				argv := params.Argv
+				if params.Line != "" {
+					argv = []string{"/bin/sh", "-c", params.Line}
+				}
+				digest := proto.DigestPanelSudoExec(params.Privilege, proto.PanelSudoArgv(argv), params.Stdin)
 				invocation := proto.PanelSudoInvocation{PanelSudoRef: *params.Sudo, Digest: digest}
 				starts := 1
 				if tc.race {
@@ -157,7 +169,12 @@ func TestPrivilegedPanelExec_OverTheWireConformsToContract(t *testing.T) {
 			}}
 			peer, engine := openPanelSudoCarrier(t, relay.handlers(), logtest.Slog(t), service)
 			socket, replies := openPolicySocket(t, ctx, target, panelBridge{client: peer, target: target, lifetime: ctx, effects: effects})
-			args := map[string]any{"argv": tc.argv, "privilege": tc.privilege}
+			args := map[string]any{"privilege": proto.PanelExecRoot}
+			if tc.line != "" {
+				args["line"] = tc.line
+			} else {
+				args["argv"] = tc.argv
+			}
 			if len(tc.stdin) > 0 {
 				args["stdin"] = tc.stdin
 			}
@@ -204,8 +221,19 @@ func TestPrivilegedPanelExec_OverTheWireConformsToContract(t *testing.T) {
 
 			select {
 			case q := <-questions:
-				if !tc.confirm || q.Principal != assistant.ServerPanelPrincipal || q.Binding.Module != tc.module || q.Effect != content.EffectDelegate {
+				if !tc.confirm || q.Principal != assistant.ServerPanelPrincipal || q.Binding.Module != tc.module || q.Effect != content.EffectDelegate || !q.Invocation.AskEveryTime ||
+					!slices.EqualFunc(q.Invocation.Commands, [][]string{rootArgv}, slices.Equal) {
 					t.Fatalf("unexpected approval: %+v", q)
+				}
+				var preview struct{ Command string }
+				if err := json.Unmarshal(q.Arguments, &preview); err != nil || preview.Command != shellintegration.QuoteAgentArgv(rootArgv) {
+					t.Fatalf("approval did not show the command being executed: %s", q.Arguments)
+				}
+				if tc.saved == content.DecisionPermit {
+					rules := store.Policy().Rules
+					if len(rules) != 1 || !rules[0].Matches(q.Invocation) {
+						t.Fatal("saved permit did not match the protected invocation")
+					}
 				}
 			default:
 				if tc.confirm {
@@ -235,10 +263,10 @@ func TestPrivilegedPanelExec_OverTheWireConformsToContract(t *testing.T) {
 				assertPanelExecSchema(t, paramsSchema, emitted)
 				var observed proto.PanelExecParams
 				if err := json.Unmarshal(emitted, &observed); err != nil || observed.Sudo == nil ||
-					observed.Privilege != tc.privilege || !slices.Equal(observed.Argv, tc.argv) || !slices.Equal(observed.Stdin, tc.stdin) {
+					observed.Privilege != proto.PanelExecRoot || observed.Line != tc.line || !slices.Equal(observed.Argv, tc.argv) || !slices.Equal(observed.Stdin, tc.stdin) {
 					t.Fatalf("helper received a different invocation: %s", emitted)
 				}
-				digest := proto.DigestPanelSudoExec(tc.privilege, rootArgv, tc.stdin)
+				digest := proto.DigestPanelSudoExec(proto.PanelExecRoot, rootArgv, tc.stdin)
 				invocation := proto.PanelSudoInvocation{PanelSudoRef: *observed.Sudo, Digest: digest}
 				assertNoPanelSudoPassword(t, ctx, engine, invocation)
 				relay.mu.Lock()
@@ -261,7 +289,7 @@ func checkPanelExecLedger(t *testing.T, ctx context.Context, db content.ContentD
 	}
 	if want == "" {
 		if len(rows) != 0 {
-			t.Fatal("cross-module request reached the effect ledger")
+			t.Fatal("unadmitted request reached the effect ledger")
 		}
 		return
 	}
@@ -343,7 +371,7 @@ func assertPanelExecSchema(t *testing.T, schema *jsonschema.Schema, wire []byte)
 func TestPrivilegedPanelExec_DTOConformsToContract(t *testing.T) {
 	params := proto.PanelExecParams{
 		Argv:  []string{"crontab", "-u", "root", "-"},
-		Stdin: []byte("@daily /usr/bin/true\n"), Privilege: proto.PanelRootCrontab,
+		Stdin: []byte("@daily /usr/bin/true\n"), Privilege: proto.PanelExecRoot,
 		Sudo: &proto.PanelSudoRef{OperationID: panelSudoID(), Attempt: proto.PanelSudoAttemptPrefix + panelSudoID()},
 	}
 	wire, err := json.Marshal(params)

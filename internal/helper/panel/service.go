@@ -73,7 +73,7 @@ func (s Service) Call(ctx context.Context, op string, raw json.RawMessage) (any,
 		_, hasPrivilege := fields["privilege"]
 		if _, hasSudo := fields["sudo"]; hasSudo != hasPrivilege ||
 			hasArgv && proto.IsPanelSudoArgv(argv) ||
-			hasSudo && (params.Sudo == nil || !hasArgv || !proto.ValidPanelSudoExec(params.Privilege, argv, params.Stdin)) {
+			hasSudo && (params.Sudo == nil || params.Privilege != proto.PanelExecRoot) {
 			return nil, refusal(proto.ErrCodePanelSudoDenied)
 		}
 		return s.run(ctx, argv, params)
@@ -105,7 +105,7 @@ func invocation(params proto.PanelExecParams) ([]string, bool) {
 		if params.Line == "" || len(params.Line) > proto.MaxPanelCommand || strings.ContainsRune(params.Line, 0) {
 			return nil, false
 		}
-		return []string{"/bin/sh", "-c", params.Line}, true
+		return proto.PanelShellArgv(params.Line), true
 	}
 	if params.Line != "" || len(params.Argv) == 0 || params.Argv[0] == "" {
 		return nil, false

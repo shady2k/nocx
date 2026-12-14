@@ -157,7 +157,7 @@ func TestPanelSudoExecRequiresGrantForExactInvocation(t *testing.T) {
 		OperationID: "93c154d42d024684b6642e3017cec8b4", Attempt: "panel-2dc66b645ab54ca19f3a7dbdf68cb2f6",
 	}
 	base := proto.PanelExecParams{
-		Privilege: proto.PanelRootCrontab, Argv: []string{"crontab", "-u", "root", "-"},
+		Privilege: proto.PanelExecRoot, Argv: []string{"crontab", "-u", "root", "-"},
 		Stdin: []byte("@daily /usr/bin/true\n"), Sudo: ref,
 	}
 	want := proto.DigestPanelSudoExec(base.Privilege, proto.PanelSudoArgv(base.Argv), base.Stdin)
@@ -175,7 +175,7 @@ func TestPanelSudoExecRequiresGrantForExactInvocation(t *testing.T) {
 		}},
 		{name: "changed input", check: true, edit: func(p *proto.PanelExecParams) { p.Stdin = []byte("@hourly /usr/bin/true\n") }},
 		{name: "changed arguments", check: true, edit: func(p *proto.PanelExecParams) { p.Argv = []string{"crontab", "-u", "root", "-l"}; p.Stdin = nil }},
-		{name: "shell line", edit: func(p *proto.PanelExecParams) { p.Argv = nil; p.Line = "crontab -u root -" }},
+		{name: "shell line mismatches argv grant", check: true, edit: func(p *proto.PanelExecParams) { p.Argv = nil; p.Line = "crontab -u root -" }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			params := base

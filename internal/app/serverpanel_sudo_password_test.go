@@ -144,14 +144,14 @@ func TestPanelSudoPasswordRoundTrip(t *testing.T) {
 			argv := proto.PanelSudoArgv(proto.PanelLogsArgv(params))
 			invocation := proto.PanelSudoInvocation{PanelSudoRef: ref, Digest: proto.DigestPanelSudo(params, argv)}
 			execParams := proto.PanelExecParams{
-				Argv: []string{"crontab", "-u", "root", "-"}, Privilege: proto.PanelRootCrontab,
+				Line: "crontab -u root -l > /root/.crontab.bak-fixture && crontab -u root -", Privilege: proto.PanelExecRoot,
 				Stdin: []byte("@daily /usr/bin/true\n"), Sudo: &ref,
 			}
 			program := "journalctl"
 			if tc.execute {
 				binding.Module = "cron"
-				program = "crontab"
-				argv = proto.PanelSudoArgv(execParams.Argv)
+				program = "/bin/sh\n-c\n" + execParams.Line
+				argv = proto.PanelSudoArgv([]string{"/bin/sh", "-c", execParams.Line})
 				invocation.Digest = proto.DigestPanelSudoExec(execParams.Privilege, argv, execParams.Stdin)
 			}
 			streamCtx, cancelStream := context.WithCancel(ctx)
@@ -181,8 +181,11 @@ func TestPanelSudoPasswordRoundTrip(t *testing.T) {
 				return result.Started
 			}
 			if tc.execute {
-				if check(proto.DigestPanelSudo(params, argv)) || check(proto.DigestPanelSudoExec(execParams.Privilege, argv, nil)) {
-					t.Fatal("an exec grant accepted a different operation or stdin")
+				otherLine := proto.PanelSudoArgv([]string{"/bin/sh", "-c", "crontab -u root -l"})
+				if check(proto.DigestPanelSudo(params, argv)) ||
+					check(proto.DigestPanelSudoExec(execParams.Privilege, argv, nil)) ||
+					check(proto.DigestPanelSudoExec(execParams.Privilege, otherLine, execParams.Stdin)) {
+					t.Fatal("an exec grant accepted a different operation, stdin or shell line")
 				}
 			} else if check(proto.DigestPanelSudoExec(execParams.Privilege, argv, nil)) {
 				t.Fatal("an active stream grant authorized an exec with the same argv")

@@ -211,7 +211,7 @@ func TestLocatorRefusesACopyOlderThanThisBuild(t *testing.T) {
 		{name: "the previous clean-line component is outdated", version: "1.16.2-panel.6", want: serverpanel.ReasonComponentOutdated},
 		{name: "a much newer component launches", version: "1.17.3-panel.1", want: ""},
 		{name: "the exact floor launches", version: serverpanel.MinimumComponent, want: ""},
-		{name: "a later patch of the same line launches", version: "1.16.2-panel.10", want: ""},
+		{name: "a later patch of the same line launches", version: "1.16.2-panel.11", want: ""},
 		{name: "a resolved copy that cannot name its version is replaced", silent: true, want: serverpanel.ReasonComponentOutdated},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

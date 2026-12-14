@@ -25,7 +25,7 @@ import (
 const (
 	bridgeOpHello        = "hello"
 	bridgeOpExec         = "exec"
-	bridgeVersion        = "davish-panel-v7"
+	bridgeVersion        = "davish-panel-v8"
 	bridgeHandshakeBound = 10 * time.Second
 )
 
@@ -323,9 +323,6 @@ func decodeExec(raw json.RawMessage) (ExecRequest, bool) {
 	}
 	_, privileged := shape["privilege"]
 	if privileged {
-		if !argv {
-			return ExecRequest{}, false
-		}
 		keys = append(keys, "privilege")
 	}
 	var args struct {
@@ -334,7 +331,8 @@ func decodeExec(raw json.RawMessage) (ExecRequest, bool) {
 		Stdin     []byte                   `json:"stdin"`
 		Privilege proto.PanelExecPrivilege `json:"privilege"`
 	}
-	if !decodeFrame(raw, &args, keys...) || len(args.Stdin) > maxExecInput {
+	if !decodeFrame(raw, &args, keys...) || len(args.Stdin) > maxExecInput ||
+		privileged && args.Privilege != proto.PanelExecRoot {
 		return ExecRequest{}, false
 	}
 	request := ExecRequest{Line: args.Line, Stdin: args.Stdin, Privilege: args.Privilege}
@@ -355,7 +353,7 @@ func decodeExec(raw json.RawMessage) (ExecRequest, bool) {
 		}
 		request.Argv = append(request.Argv, *arg)
 	}
-	return request, !privileged || proto.ValidPanelSudoExec(request.Privilege, request.Argv, request.Stdin)
+	return request, true
 }
 
 func runBridgeCommand(ctx context.Context, bridge Bridge, frame execFrame) BridgeAnswer {

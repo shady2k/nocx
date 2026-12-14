@@ -56,11 +56,18 @@ export function fitCandidatesOf(rows: Iterable<ScreenSnapshot['rows'][number]>):
   return out
 }
 
+// Frozen cells own the spelling, independent of row position, palette and fit.
+// The projection must not keep a discarded screen alive.
+const textByCells = new WeakMap<ScreenSnapshot['rows'][number]['cells'], string>()
+
 /** Exact painted text without building DOM. Unlike snapshotRowText's normalized
  * active-grid text, retained command results preserve indentation and blanks. */
 export function paintedRowText(row: ScreenSnapshot['rows'][number]): string {
+  const known = textByCells.get(row.cells)
+  if (known !== undefined) return known
   let text = ''
   for (const cell of row.cells) text += paintedCellText(cell) ?? ''
+  textByCells.set(row.cells, text)
   return text
 }
 

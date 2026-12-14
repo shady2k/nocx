@@ -572,6 +572,7 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
  *  cells, which is a rounding error next to building the DOM. */
 function rowEquals(a: ScreenSnapshot['rows'][number], b: ScreenSnapshot['rows'][number]): boolean {
   if (a.wrap !== b.wrap || a.continuation !== b.continuation) return false
+  if (a.cells === b.cells) return true
   if (a.cells.length !== b.cells.length) return false
   for (let i = 0; i < a.cells.length; i++) {
     const ca = a.cells[i]

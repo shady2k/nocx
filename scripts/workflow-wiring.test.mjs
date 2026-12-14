@@ -171,6 +171,41 @@ test('the native Fish archive is cached under the identity its installer owns', 
   )
 })
 
+// A COLD CACHE MISS IS THE ONLY NETWORK REQUEST THE INSTALLER MAKES, and it used
+// to be a single attempt: PR #913's ci-backend job failed at "Install the pinned
+// native Fish" when the release host answered 618 once. The download now retries
+// network and HTTP failures, and both halves of the rule are held here — the
+// retry flags on the download, and the pin that checks the bytes BEFORE they are
+// moved into the directory the workflow caches. A reverted flag or a moved
+// verify() fails this test without touching the network.
+test('a cold Fish download retries a failing release host and verifies before caching', () => {
+  const script = readFileSync(join(ROOT, 'scripts/install-fish-ci.sh'), 'utf8')
+
+  const download = script
+    .split('\n')
+    .find((line) => /curl\b.*releases\/download/.test(line) && !/^\s*#/.test(line))
+  assert.ok(download, 'install-fish-ci.sh no longer downloads the pinned release')
+  assert.match(download, /-fsSL\b/, 'the download lost its fail/quiet flags')
+  assert.match(download, /--retry 5\b/, 'the cold download makes a single attempt')
+  assert.match(download, /--retry-all-errors\b/, 'the retry does not cover HTTP errors')
+  assert.match(download, /--connect-timeout \d+\b/, 'a dead host is not bounded')
+  assert.match(download, /--max-time \d+\b/, 'a stalled transfer is not bounded')
+
+  // The pin is the guard on the path the retries walk: verify() must follow the
+  // download, and mv() must follow verify(), or a retried attempt could cache
+  // bytes the pin never checked.
+  const at = (pattern) => {
+    const index = script.search(pattern)
+    assert.ok(index > -1, `install-fish-ci.sh lost ${pattern}`)
+    return index
+  }
+  const fetch = at(/curl\b[^\n]*releases\/download/)
+  const verify = at(/\n\s*verify "\$TMP\/archive"/)
+  const cache = at(/\n\s*mv "\$TMP\/archive" "\$ARCHIVE"/)
+  assert.ok(fetch < verify, 'the downloaded archive is not the one the pin checks')
+  assert.ok(verify < cache, 'an unverified archive is moved into the cache')
+})
+
 // THE macOS JOB HOLDS ONLY WHAT NEEDS A MAC (nocx-ouru5.1.13). The selection is
 // derived from the build constraints by scripts/mac-only-tests.mjs and asked for
 // over `make -s`, so the workflow may not carry a second copy of it: a test name

@@ -89,7 +89,12 @@ else
     # touches the network is this download and nothing else, and the entry is
     # removed so a broken one can never be unpacked from.
     rm -f "$ARCHIVE"
-    curl -fsSL "https://github.com/fish-shell/fish-shell/releases/download/$VERSION/$ASSET" -o "$TMP/archive"
+    # A COLD MISS IS ONE REQUEST, AND THE RELEASE HOST IS ALLOWED TO BLINK. The
+    # single attempt failed PR #913's ci-backend job on a one-off CDN answer (618),
+    # so network and HTTP failures are retried here, inside curl, with both ends
+    # of the wait bounded. The pin below is what keeps a retry honest: nothing is
+    # cached before verify() has checked the bytes it downloaded.
+    curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 300 "https://github.com/fish-shell/fish-shell/releases/download/$VERSION/$ASSET" -o "$TMP/archive"
     verify "$TMP/archive"
     mkdir -p "$CACHE_DIR"
     # MOVED IN ONLY AFTER THE PIN CHECKED IT: the directory the cache step saves

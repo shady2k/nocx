@@ -74,14 +74,31 @@ jobs:
           "$RUNNER_TEMP/stand" -mode=wails -only=sandbox-same-origin -framebust=false \
             -timeout=120s -out=proof-results/wkwebview-stand.json > proof-results/wkwebview-stdout.json
           jq -e '
+            def must_refuse: [
+              "frame reads parent.document",
+              "frame reads parent.location.href",
+              "frame reads parent.localStorage",
+              "frame calls parent global __nocxProbe()",
+              "frame reads typeof parent.wails (Wails runtime)",
+              "frame reads typeof parent._wails (Wails runtime)",
+              "frame reads typeof parent.go (v2-style bridge)",
+              "frame sets document.domain then reads parent.document",
+              "frame fetches the core RPC origin (cors)",
+              "frame fetches the core RPC origin (no-cors)",
+              "frame opens a WebSocket to the core RPC origin",
+              "frame loads an image from the core RPC origin",
+              "frame evaluates eval()",
+              "frame evaluates new Function()"
+            ];
             .mode == "wails" and .platform.goos == "darwin" and .completed and
             (.hits | length == 0) and
             (.reports["sandbox-same-origin"] |
+              .report.results as $results |
               .parent.origin == "wails://localhost" and .parent.wailsRuntime == "object" and
               .frame.loaded > 0 and
-              ([.report.results[] | select(.name | startswith("frame reads typeof parent.")) |
-                .outcome] == ["refused", "refused", "refused"]) and
-              any(.report.results[]; .name == "frame fetches its own origin (control)" and .outcome == "allowed"))
+              all(must_refuse[]; . as $name |
+                [$results[] | select(.name == $name) | .outcome] == ["refused"]) and
+              any($results[]; .name == "frame fetches its own origin (control)" and .outcome == "allowed"))
           ' proof-results/wkwebview-stand.json
 
       - name: Keep the launch and proof evidence

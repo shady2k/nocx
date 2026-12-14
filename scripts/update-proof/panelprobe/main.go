@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -288,8 +289,8 @@ func panelRequest(ctx context.Context, client *http.Client, root *url.URL, metho
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		// The panel URL is a capability. Keep it out of the evidence.
-		return nil, fmt.Errorf("panel request %q failed: %v", path, ctx.Err())
+		// Client.Do wraps failures in a url.Error containing the capability URL.
+		return nil, fmt.Errorf("panel request %q failed: %w", path, errors.Unwrap(err))
 	}
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()

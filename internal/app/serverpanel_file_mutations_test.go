@@ -59,14 +59,7 @@ func TestPanelFileMutations_OverTheWireConformsToContract(t *testing.T) {
 	}
 	bridge := panelBridge{client: panelWritePeer(t, root), lifetime: ctx, target: target, effects: effects}
 	socket, replies := openPolicySocket(t, ctx, target, bridge)
-	compiler := jsonschema.NewCompiler()
-	compiler.UseRegexpEngine(func(pattern string) (jsonschema.Regexp, error) {
-		return regexp.Compile(strings.ReplaceAll(pattern, `\u0000`, `\x00`))
-	})
-	schema, err := compiler.Compile(filepath.Join("..", "..", "contracts", "serverpanel", "bridge.schema.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	schema := loadPanelFileContract(t)
 	var id uint32
 	call := func(op string, args map[string]string, wantError string) {
 		t.Helper()
@@ -130,4 +123,17 @@ func TestPanelFileMutations_OverTheWireConformsToContract(t *testing.T) {
 	if data, err := os.ReadFile(destination); err != nil || string(data) != "contents" {
 		t.Fatalf("denied rename changed the source: %q, %v", data, err)
 	}
+}
+
+func loadPanelFileContract(t *testing.T) *jsonschema.Schema {
+	t.Helper()
+	compiler := jsonschema.NewCompiler()
+	compiler.UseRegexpEngine(func(pattern string) (jsonschema.Regexp, error) {
+		return regexp.Compile(strings.ReplaceAll(pattern, `\u0000`, `\x00`))
+	})
+	schema, err := compiler.Compile(filepath.Join("..", "..", "contracts", "serverpanel", "bridge.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return schema
 }

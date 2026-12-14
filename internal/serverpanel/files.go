@@ -120,7 +120,7 @@ func decodeFileRequest(raw []byte, f *frame) (string, uint32, func(context.Conte
 		reply := fileReply{Op: req.Op, ID: req.ID}
 		// Mutations can wait for approval before the provider timeout starts.
 		switch req.Op {
-		case "file.write", "file.mkdir", "file.rename":
+		case "file.write", "file.mkdir", "file.rename", "file.remove":
 		default:
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, bridgeFileTimeout)
@@ -134,7 +134,8 @@ func decodeFileRequest(raw []byte, f *frame) (string, uint32, func(context.Conte
 func isFileOperation(op string) bool {
 	switch op {
 	case "file.home", "file.list", "file.stat", "file.lstat", "file.readlink",
-		"file.access", "file.mkdir", "file.rename", "file.read", "file.write":
+		"file.access", "file.mkdir", "file.rename", "file.read", "file.write",
+		"file.search", "file.planRemove", "file.remove":
 		return true
 	}
 	return false
@@ -154,6 +155,10 @@ func runFileCall(ctx context.Context, f *frame, req fileCall) (any, Failure) {
 		return nil, FailureHelperUnavailable
 	}
 	switch req.Op {
+	case "file.search":
+		return runFileSearch(ctx, reader, req.Args)
+	case "file.planRemove", "file.remove":
+		return runFileRemoval(ctx, f.bridge, req)
 	case "file.home":
 		var args struct{}
 		if decodeFrame(req.Args, &args) {

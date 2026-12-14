@@ -997,3 +997,11 @@ The helper sends the invocation digest with the reference to the existing
 `session.sudo-ticket-ask-password` for each challenge. The reference is scoped to
 one stream and one authenticated helper connection. Monitor streams cannot carry
 a reference. Terminal tickets retain their session and attempt binding.
+
+## Conditional removal and protocol 56
+
+`fs.plan-remove` returns the canonical entries and the host snapshot version
+used to authorize deletion. `fs.remove` checks the version again before removing
+any entry. Helper protocol 56 rejects older peers at hello so the normal helper
+update runs before the new Files actions can use the connection. Window/coordinator
+discovery protocol 111 covers the corresponding Server Panel wire changes.

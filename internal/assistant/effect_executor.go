@@ -315,11 +315,14 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q *EffectQu
 }
 
 func decideFileEffect(policy content.EffectPolicy, q EffectQuestion) (EffectDenial, content.Grant) {
-	var args struct{ Path, From, To string }
+	var args struct {
+		Path, From, To string
+		Paths          []string
+	}
 	if json.Unmarshal(q.Arguments, &args) != nil {
 		return invalidEffect()
 	}
-	paths := []string{args.Path}
+	paths := append([]string{args.Path}, args.Paths...)
 	if args.From != "" || args.To != "" {
 		paths = []string{args.From, args.To}
 	}

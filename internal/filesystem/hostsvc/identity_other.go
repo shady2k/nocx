@@ -9,3 +9,5 @@ import "os"
 // emptiness as "this host cannot tell an append from a replacement" rather
 // than as an identity two reads could share.
 func fileIdentity(info os.FileInfo) string { return "" }
+
+func entryChangeTime(os.FileInfo) int64 { return 0 }

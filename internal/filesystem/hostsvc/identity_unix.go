@@ -19,3 +19,10 @@ func fileIdentity(info os.FileInfo) string {
 	}
 	return fmt.Sprintf("%d:%d", st.Dev, st.Ino)
 }
+
+func entryChangeTime(info os.FileInfo) int64 {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return statChangeTime(st)
+	}
+	return 0
+}

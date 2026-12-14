@@ -294,3 +294,35 @@ func TestFSInventoryConformsToItsContract(t *testing.T) {
 		t.Fatalf("an empty inventory came off the socket as %s, want {\"stranded\":[]}", raw)
 	}
 }
+
+func TestFSRemoveOverTheWireConformsToItsContract(t *testing.T) {
+	dir := fsTempDir(t)
+	name := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(name, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := hostedFS(t, dir)
+	call := func(op string, params any) json.RawMessage {
+		t.Helper()
+		if err := validateHelperJSON(loadHelperSchema(t, "fs."+op+".params.schema.json"), mustMarshal(t, params)); err != nil {
+			t.Fatalf("%s params: %v", op, err)
+		}
+		var raw json.RawMessage
+		if err := c.Call(t.Context(), proto.ServiceFS, op, params, &raw); err != nil {
+			t.Fatalf("%s: %v", op, err)
+		}
+		if err := validateHelperJSON(loadHelperSchema(t, "fs."+op+".schema.json"), raw); err != nil {
+			t.Fatalf("%s result %s: %v", op, raw, err)
+		}
+		return raw
+	}
+	raw := call(proto.OpPlanRemove, proto.FSPathParams{Path: name})
+	var plan proto.FSRemovePlan
+	if err := json.Unmarshal(raw, &plan); err != nil || len(plan.Paths) != 1 || plan.Paths[0] != name {
+		t.Fatalf("remove plan = %+v, %v", plan, err)
+	}
+	call(proto.OpRemove, proto.FSRemoveParams{Path: name, Version: plan.Version})
+	if _, err := os.Lstat(name); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removed entry: %v", err)
+	}
+}

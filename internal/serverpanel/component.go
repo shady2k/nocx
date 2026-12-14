@@ -47,7 +47,7 @@ import (
 )
 
 // ComponentProtocol is the bridge identity this build serves — the same one in
-// bridge.go, `davish-panel-v5` (ADR-dtdpvvyb): the shared host transport
+// bridge.go, `davish-panel-v6` (ADR-s5hn0hj9): the shared host transport
 // which the bridge authenticates its child with on
 // `hello`. A downloaded component declares the protocol it speaks in its signed
 // manifest, and a mismatch is refused before a child starts rather than
@@ -98,7 +98,7 @@ type ComponentSource interface {
 // owes when it raises it.
 //
 // RAISED FOR THE V4 PAIR: `1.16.0-panel.2` speaks `davish-panel-v3` over the one
-// operation it knew, and this build's bridge speaks `davish-panel-v5` with the
+// operation it knew, and the signed v4 pair used the
 // shared transport. Leaving the floor at the v3 copy would let a cache keep
 // launching it and refuse it at the handshake instead of replacing it, so the
 // pair moves together (ADR-95c7kv0s, ALX-3502).
@@ -126,7 +126,10 @@ type ComponentSource interface {
 // `1.16.2-panel.7` includes the embedded Logs palette and Files transfer fixes.
 // The floor makes an installed panel.6 eligible for replacement through the
 // signed component channel.
-const MinimumComponent = "1.16.2-panel.7"
+//
+// The v6 pair adds Files search and versioned removal. The v5 component
+// predates the bindings and must be replaced together with the launcher.
+const MinimumComponent = "1.16.2-panel.8"
 
 // Locator is the production resolver. Its zero value is not usable: LookPath
 // and Cache may be nil, but Env "" with both nil answers "not installed".

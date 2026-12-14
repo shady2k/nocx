@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "davish-panel-v5 frame",
-  "description": "One UTF-8 JSON object per newline. Request IDs are nonzero and unique for the connection. Replies echo the operation and request ID. Davish waits up to 30 seconds for ordinary calls and 15 minutes for an action that can require human confirmation, including time queued on its finite slot. Cancelling or timing out releases the slot. Davish sends exec.cancel for an interrupted exec and discards late finite replies by ID. Abandoning a file reply does not cancel or roll back the launcher's work. Host, module and elevation authority belong to the launcher connection. Process output uses standard padded base64. Each stream uses its opening request ID for data, cancellation and exactly one terminal reply. A chunk contains at most 32768 decoded bytes. Plain stream.end denotes EOF. Cancellation ends with stream.end, with cancelled when the operation was still running. A frame including its newline is at most 4 MiB.",
+  "title": "davish-panel-v6 frame",
+  "description": "One UTF-8 JSON object per newline. Request IDs are nonzero and unique for the connection. Replies echo the operation and request ID. Davish waits up to 30 seconds for ordinary calls and 15 minutes for an action that can require human confirmation, including time queued on its finite slot. Cancelling or timing out releases the slot. Davish sends exec.cancel for an interrupted exec and discards late finite replies by ID. An interrupted search or delete sends its matching file cancel frame. Cancelling cannot roll back completed removals. Host, module and elevation authority belong to the launcher connection. Process output uses standard padded base64. Each stream uses its opening request ID for data, cancellation and exactly one terminal reply. A chunk contains at most 32768 decoded bytes. Plain stream.end denotes EOF. Cancellation ends with stream.end, with cancelled when the operation was still running. A frame including its newline is at most 4 MiB.",
   "oneOf": [
     {"$ref": "#/$defs/streamOpenUpload"},
     {"$ref": "#/$defs/streamUploadWrite"},
@@ -25,7 +25,8 @@
     {"$ref": "#/$defs/streamOpenDownloadResult"},
     {"$ref": "#/$defs/fileError"},
     {"$ref": "#/$defs/fileRequest"},
-    {"$ref": "#/$defs/fileReply"}
+    {"$ref": "#/$defs/fileReply"},
+    {"$ref": "#/$defs/fileCancel"}
   ],
   "$defs": {
     "streamOpenUpload": {
@@ -208,7 +209,7 @@
       "required": ["op", "version", "token"],
       "properties": {
         "op": {"const": "hello"},
-        "version": {"const": "davish-panel-v5"},
+        "version": {"const": "davish-panel-v6"},
         "token": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}
       }
     },
@@ -218,7 +219,7 @@
       "required": ["op", "version", "hostKind"],
       "properties": {
         "op": {"const": "hello"},
-        "version": {"const": "davish-panel-v5"},
+        "version": {"const": "davish-panel-v6"},
         "hostKind": {"enum": ["local", "ssh"]}
       }
     },
@@ -481,6 +482,9 @@
             "file.access",
             "file.mkdir",
             "file.rename",
+            "file.planRemove",
+            "file.remove",
+            "file.search",
             "file.read",
             "file.write"
           ]
@@ -505,6 +509,61 @@
         }
       }
     },
+    "fileCancel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "id"],
+      "properties": {
+        "op": {"enum": ["file.search.cancel", "file.remove.cancel"]},
+        "id": {"$ref": "#/$defs/requestID"}
+      }
+    },
+    "fileVersion": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "fileSearchArgs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dir", "query", "mode", "matchCase"],
+      "properties": {
+        "dir": {"$ref": "#/$defs/absolutePath"},
+        "query": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "mode": {"enum": ["name", "content"]},
+        "matchCase": {"type": "boolean"}
+      }
+    },
+    "fileSearchResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hits", "truncated", "timedOut", "denied"],
+      "properties": {
+        "hits": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path"],
+            "properties": {
+              "path": {"$ref": "#/$defs/absolutePath"},
+              "line": {"type": "integer", "minimum": 1},
+              "text": {"type": "string"}
+            }
+          }
+        },
+        "truncated": {"type": "boolean"},
+        "timedOut": {"type": "boolean"},
+        "denied": {"type": "integer", "minimum": 0}
+      }
+    },
+    "fileRemovePlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "version", "nonEmpty"],
+      "properties": {
+        "file": {"$ref": "#/$defs/fileMetadata"},
+        "version": {"$ref": "#/$defs/fileVersion"},
+        "nonEmpty": {"type": "boolean"}
+      }
+    },
     "filePathArgument": {
       "type": "object",
       "additionalProperties": false,
@@ -527,6 +586,9 @@
             "file.access",
             "file.mkdir",
             "file.rename",
+            "file.planRemove",
+            "file.remove",
+            "file.search",
             "file.read",
             "file.write"
           ]
@@ -558,12 +620,33 @@
                   "file.lstat",
                   "file.readlink",
                   "file.access",
-                  "file.mkdir"
+                  "file.mkdir",
+                  "file.planRemove"
                 ]
               }
             }
           },
           "then": {"properties": {"args": {"$ref": "#/$defs/filePathArgument"}}}
+        },
+        {
+          "if": {"properties": {"op": {"enum": ["file.search"]}}},
+          "then": {"properties": {"args": {"$ref": "#/$defs/fileSearchArgs"}}}
+        },
+        {
+          "if": {"properties": {"op": {"enum": ["file.remove"]}}},
+          "then": {
+            "properties": {
+              "args": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "version"],
+                "properties": {
+                  "path": {"$ref": "#/$defs/absolutePath"},
+                  "version": {"$ref": "#/$defs/fileVersion"}
+                }
+              }
+            }
+          }
         },
         {
           "if": {"properties": {"op": {"enum": ["file.rename"]}}},
@@ -638,6 +721,9 @@
             "file.access",
             "file.mkdir",
             "file.rename",
+            "file.planRemove",
+            "file.remove",
+            "file.search",
             "file.read",
             "file.write"
           ]
@@ -674,11 +760,19 @@
           "then": {"properties": {"value": {"type": "string"}}}
         },
         {
+          "if": {"properties": {"op": {"enum": ["file.search"]}}},
+          "then": {"properties": {"value": {"$ref": "#/$defs/fileSearchResult"}}}
+        },
+        {
+          "if": {"properties": {"op": {"enum": ["file.planRemove"]}}},
+          "then": {"properties": {"value": {"$ref": "#/$defs/fileRemovePlan"}}}
+        },
+        {
           "if": {"properties": {"op": {"enum": ["file.access"]}}},
           "then": {"properties": {"value": {"type": "boolean"}}}
         },
         {
-          "if": {"properties": {"op": {"enum": ["file.mkdir", "file.rename"]}}},
+          "if": {"properties": {"op": {"enum": ["file.mkdir", "file.rename", "file.remove"]}}},
           "then": {"properties": {"value": {"const": true}}}
         },
         {

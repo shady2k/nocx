@@ -92,11 +92,12 @@ func checkPanelDispatch(t *testing.T, set *token.FileSet, decl *ast.FuncDecl) {
 	var allowed []string
 	switch decl.Name.Name {
 	case "decodeBridgeRequest":
-		allowed = []string{"bridgeOpExec", "bridgeOpStream", "exec.cancel", "stream.cancel", "stream.write", "stream.finish", "file.upload", "file.download"}
+		allowed = []string{"bridgeOpExec", "bridgeOpStream", "exec.cancel", "stream.cancel", "file.search.cancel", "file.remove.cancel", "stream.write", "stream.finish", "file.upload", "file.download"}
 	case "isFileOperation":
 		allowed = []string{
 			"file.home", "file.list", "file.stat", "file.lstat", "file.readlink",
 			"file.access", "file.mkdir", "file.rename", "file.read", "file.write",
+			"file.search", "file.planRemove", "file.remove",
 		}
 	default:
 		return

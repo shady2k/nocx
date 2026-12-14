@@ -63,6 +63,14 @@ func (r *BoundFiles) List(ctx context.Context, name string, page filesystem.Page
 	return r.provider.List(ctx, name, page)
 }
 
+func (r *BoundFiles) Canonical(ctx context.Context, name string) (string, error) {
+	return r.provider.Canonical(ctx, name)
+}
+
+func (r *BoundFiles) Read(ctx context.Context, name string, maxBytes int64) (filesystem.Content, error) {
+	return r.provider.Read(ctx, name, maxBytes)
+}
+
 // HelperAxis reports the connection's helper axis as the registry holds it
 // now, or the axis a binding reports when the connection is no longer known to
 // it. A helper-backed binding always has an axis — that is what makes it a

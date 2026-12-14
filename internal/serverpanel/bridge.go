@@ -24,7 +24,7 @@ import (
 const (
 	bridgeOpHello        = "hello"
 	bridgeOpExec         = "exec"
-	bridgeVersion        = "davish-panel-v5"
+	bridgeVersion        = "davish-panel-v6"
 	bridgeHandshakeBound = 10 * time.Second
 )
 
@@ -114,6 +114,10 @@ func (l *Launcher) serveBridge(ctx context.Context, f *frame, ready chan<- error
 		switch op {
 		case "exec.cancel":
 			requests.cancel(id, bridgeOpExec)
+		case "file.search.cancel":
+			requests.cancel(id, "file.search")
+		case "file.remove.cancel":
+			requests.cancel(id, "file.remove")
 		case "stream.cancel":
 			requests.cancel(id, bridgeOpStream)
 			f.uploads.stop(id)
@@ -287,7 +291,7 @@ func (l *Launcher) decodeBridgeRequest(raw []byte, f *frame, send func(any) bool
 		return head.Op, head.ID, func(ctx context.Context) any {
 			return f.uploadRequest(ctx, req)
 		}, true
-	case "exec.cancel", "stream.cancel":
+	case "exec.cancel", "stream.cancel", "file.search.cancel", "file.remove.cancel":
 		return head.Op, head.ID, nil, decodeFrame(raw, &head, "op", "id")
 	default:
 		return decodeFileRequest(raw, f)

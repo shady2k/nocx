@@ -32,7 +32,7 @@ import { test, expect, promptReady } from './harness'
  */
 
 const INPUT = '.pane.active .nocx-editor-input'
-const BLOCK = '.pane.active .cmd-block'
+const FROZEN_BLOCK = '.pane.active .cmd-block:not(.cmd-block-running)'
 
 const activeTag = (page: import('@playwright/test').Page) =>
   page.evaluate(() => document.activeElement?.tagName ?? '')
@@ -64,11 +64,11 @@ test.describe('the rescued keystroke lands exactly once (nocx-2gf.1)', () => {
     await promptReady(page)
 
     // A frozen block to select. The marker is assembled by the shell so the
-    // command text itself never contains it, and the block is therefore
-    // evidence of output rather than of the echo.
+    // command text itself never contains it. Match the frozen block because
+    // the live terminal can paint the marker before the block owns the click.
     await page.keyboard.type("printf 'NOCX-ONCE-%s\\n' BLOCK")
     await page.keyboard.press('Enter')
-    const block = page.locator(BLOCK, { hasText: 'NOCX-ONCE-BLOCK' }).first()
+    const block = page.locator(FROZEN_BLOCK, { hasText: 'NOCX-ONCE-BLOCK' }).first()
     await expect(block).toBeVisible({ timeout: 5000 })
     await expect(page.locator(INPUT)).toHaveText('')
 

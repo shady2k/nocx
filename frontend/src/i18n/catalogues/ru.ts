@@ -457,6 +457,15 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'approval.fact.tab': 'Источник',
   'approval.fact.cwd': 'Каталог',
   'approval.fact.effect': 'Эффект',
+  'approval.fact.expect': 'Ожидаемая версия',
+  'approval.fact.network': 'Сеть',
+  'approval.fact.standing': 'Постоянный ответ',
+  'approval.network.reaches': 'обращается к сети с этой машины',
+  'approval.expect.absent': 'файла там ещё нет',
+  'approval.expect.absentNote':
+    'если к моменту записи по этому пути что-то появится, ничего не сохранится',
+  'approval.expect.version': 'версия, прочитанная мгновение назад',
+  'approval.expect.versionNote': 'если файл изменился после чтения, ничего не сохранится',
   'approval.standing.no-effect': 'в вопросе не указан класс эффекта',
   'approval.standing.no-invocation':
     'у этой команды нет одной полной команды, которую можно показать',

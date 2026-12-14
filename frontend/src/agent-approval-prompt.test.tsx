@@ -521,7 +521,7 @@ describe('AgentApprovalPrompt — what the call does, where (nocx-njn8s, nocx-0m
     })
     expect(rows(container)).toEqual([
       ['url', 'https://example.test/page'],
-      ['network', 'reaches the network from this machine'],
+      ['Network', 'reaches the network from this machine'],
       ['Effect', EFFECT_LABEL['cross-boundary']],
     ])
   })
@@ -614,6 +614,73 @@ describe('AgentApprovalPrompt — the facts, not the JSON (nocx-n7xha)', () => {
       ['Effect', 'read and inspect'],
     ])
     expect(container.textContent ?? '').toContain('git.status')
+  })
+
+  it('states what a conditional write is fenced to, never the struct it arrived as (nocx-e6kmg.46)', () => {
+    // The panel's own pre-read, exactly as internal/filesystem.Expect marshals:
+    // a nanosecond stamp and two hashes a person cannot check by eye.
+    const version = {
+      Size: 60000000,
+      MtimeNs: 1797184308424458000,
+      SHA256: 'b'.repeat(64),
+    }
+    const { container } = renderPrompt({
+      ask: {
+        ...PANEL_ASK,
+        tool: 'files.edit',
+        effect: 'mutate-reversible',
+        arguments: JSON.stringify({
+          path: '/srv/app.conf',
+          sha256: 'a'.repeat(64),
+          expect: { Version: version, Absent: false },
+        }),
+        resource: { kind: 'path', id: '/srv/app.conf' },
+      },
+      sessionWhere: () => HERE,
+    })
+    const text = container.textContent ?? ''
+    // No part of the struct reaches a screen a person decides on ...
+    for (const spelling of [
+      'MtimeNs',
+      'Absent',
+      'Version',
+      '1797184308424458000',
+      'b'.repeat(64),
+    ]) {
+      expect(text).not.toContain(spelling)
+    }
+    // ... and the fact it states has a name from the catalogue, like every
+    // other fact nocx mints itself. The model's own argument keys stay.
+    expect(names(container)).toEqual(['path', 'sha256', 'Expected version', 'Effect'])
+    expect(rows(container).find(([name]) => name === 'Expected version')?.[1]).toBe(
+      'the version read a moment ago',
+    )
+    // The condition is still there, on the row it qualifies: the write can be
+    // refused, which is the whole reason the fence exists.
+    expect(container.querySelector('.ui-fact-list__note')?.textContent).toContain(
+      'nothing is saved',
+    )
+  })
+
+  it('says a write fenced to a file that is not there yet is a new file (nocx-e6kmg.46)', () => {
+    const { container } = renderPrompt({
+      ask: {
+        ...PANEL_ASK,
+        tool: 'files.edit',
+        effect: 'mutate-reversible',
+        arguments: JSON.stringify({
+          path: '/srv/app.conf',
+          sha256: 'a'.repeat(64),
+          expect: { Version: null, Absent: true },
+        }),
+        resource: { kind: 'path', id: '/srv/app.conf' },
+      },
+      sessionWhere: () => HERE,
+    })
+    expect(container.textContent ?? '').not.toContain('Absent')
+    expect(rows(container).find(([name]) => name === 'Expected version')?.[1]).toBe(
+      'a file that is not there yet',
+    )
   })
 
   it('keeps the verbatim blob when the arguments are not an object — that fallback stays', () => {
@@ -966,7 +1033,7 @@ describe('AgentApprovalPrompt — standing answers name the carried rule (nocx-t
     expect(container.querySelectorAll('.ui-button')).toHaveLength(2)
     // The code crosses the wire; the sentence is this surface's (nocx-0mvpy.10).
     expect(container.textContent).toContain('the command uses an indirect wrapper or shell feature')
-    expect(names(container)).toContain('standing')
+    expect(names(container)).toContain('Standing answer')
   })
 })
 

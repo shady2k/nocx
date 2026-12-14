@@ -2851,6 +2851,18 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'approval.fact.tab': 'Source',
   'approval.fact.cwd': 'Directory',
   'approval.fact.effect': 'Effect',
+  // The state a conditional write is fenced to (nocx-e6kmg.46). Its technical
+  // spelling — size, nanosecond stamp, digest — is left out of the fact list:
+  // none of it is a fact a person deciding can act on.
+  'approval.fact.expect': 'Expected version',
+  'approval.fact.network': 'Network',
+  'approval.fact.standing': 'Standing answer',
+  'approval.network.reaches': 'reaches the network from this machine',
+  'approval.expect.absent': 'a file that is not there yet',
+  'approval.expect.absentNote':
+    'if something is at that path when the write lands, nothing is saved',
+  'approval.expect.version': 'the version read a moment ago',
+  'approval.expect.versionNote': 'if the file has changed since it was read, nothing is saved',
   // Why no standing answer can be offered, keyed by the code on the wire
   // (nocx-0mvpy.10). The sentences are the ones the backend used to send,
   // unchanged; the backend now sends only the code.

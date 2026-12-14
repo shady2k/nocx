@@ -212,7 +212,7 @@ describe('the refusal of a standing answer is in the question’s language', () 
     setActiveLocale('ru')
     const { container } = renderRefused(REFUSED)
     expect(factRows(container)).toContainEqual([
-      'standing',
+      'Постоянный ответ',
       'команда использует косвенную обёртку или возможность оболочки',
     ])
     expect(container.textContent ?? '').not.toContain(
@@ -228,7 +228,7 @@ describe('the refusal of a standing answer is in the question’s language', () 
       standing: { available: false, rule: '', code: fromANewerBackend },
     })
     expect(factRows(container)).toContainEqual([
-      'standing',
+      'Постоянный ответ',
       'для этого вопроса нельзя предложить постоянный ответ',
     ])
   })
@@ -236,7 +236,7 @@ describe('the refusal of a standing answer is in the question’s language', () 
   it('keeps the English row exactly as it was', () => {
     const { container } = renderRefused(REFUSED)
     expect(factRows(container)).toContainEqual([
-      'standing',
+      'Standing answer',
       'the command uses an indirect wrapper or shell feature',
     ])
   })

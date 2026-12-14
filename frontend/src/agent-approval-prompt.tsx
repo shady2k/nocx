@@ -693,6 +693,55 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
   }
 
   /**
+   * The state a conditional write is fenced to, in a person's words
+   * (nocx-e6kmg.46).
+   *
+   * `expect` is NOT an argument the model supplied: it is nocx's own pre-read
+   * of the file — the evidence that the write will not land on top of a change
+   * nobody saw. It arrives as the Go struct the host compares against,
+   * `{"Version":{"Size":…,"MtimeNs":…,"SHA256":"…"},"Absent":false}`, and
+   * the fact list drew it verbatim: the first screen a person accepts a write
+   * on read as a debug dump — a nanosecond stamp, a hash nobody can check by
+   * eye — beside the word `Effect`.
+   *
+   * What a person deciding can act on is WHICH state the write is fenced to, so
+   * that is the fact; the size, the stamp and the digest are the machine's
+   * spelling of it and are left out. The note carries the condition — the write
+   * can be refused — on the row it qualifies, where it cannot drift away from
+   * the value it qualifies.
+   *
+   * A shape this window does not know (an older or newer backend) returns null
+   * and is stated as it arrived, under the model's own key: exact and
+   * unparaphrased, which is what every unknown argument gets.
+   */
+  const expectationFact = (value: unknown): Fact | null => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+    const fence = value as { Absent?: unknown; Version?: unknown }
+    const name = t('approval.fact.expect', 'Expected version')
+    if (fence.Absent === true) {
+      return {
+        name,
+        value: t('approval.expect.absent', 'a file that is not there yet'),
+        note: t(
+          'approval.expect.absentNote',
+          'if something is at that path when the write lands, nothing is saved',
+        ),
+      }
+    }
+    if (fence.Absent === false && typeof fence.Version === 'object' && fence.Version !== null) {
+      return {
+        name,
+        value: t('approval.expect.version', 'the version read a moment ago'),
+        note: t(
+          'approval.expect.versionNote',
+          'if the file has changed since it was read, nothing is saved',
+        ),
+      }
+    }
+    return null
+  }
+
+  /**
    * The parsed arguments the window does not already state, split into the
    * two ways it can state one: a row of the fact list, or a block beside it
    * (nocx-m40iw). Both halves keep the model's own order and the model's own
@@ -751,6 +800,17 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
     for (const [key, value] of Object.entries(args)) {
       if (stated.has(key)) continue
       if (redundantArgument(key, value)) continue
+      // A fact nocx minted itself is stated in the product's words under the
+      // product's name, before the model's own arguments are considered
+      // (nocx-e6kmg.46): `expect` is the backend's pre-read, not a word the
+      // model used, so it neither keeps the model's key nor arrives as JSON.
+      if (key === 'expect') {
+        const fence = expectationFact(value)
+        if (fence !== null) {
+          rows.push(fence)
+          continue
+        }
+      }
       const rendered = argumentValue(key, value)
       if (isMachineText(rendered)) blocks.push({ name: key, value: rendered })
       else rows.push({ name: key, value: rendered })
@@ -849,13 +909,17 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
     }
     if (ask().reason === 'policy' && ask().tool === NETWORK_TOOL) {
       rows.push({
-        name: 'network',
-        value: 'reaches the network from this machine',
+        name: t('approval.fact.network', 'Network'),
+        value: t('approval.network.reaches', 'reaches the network from this machine'),
       })
     }
     if (ask().reason === 'policy' && !ask().standing.available && ask().standing.code !== '') {
       rows.push({
-        name: 'standing',
+        // Named by the catalogue, like every fact nocx mints itself: the
+        // model's own argument keys stay the model's, and a product row
+        // written in Latin beside them read as a different kind of thing
+        // (nocx-e6kmg.46).
+        name: t('approval.fact.standing', 'Standing answer'),
         // The code is the fact; the words are this surface's, in the
         // question's language. `reason` is the backend's log line and is
         // deliberately not on the wire (nocx-0mvpy.10).

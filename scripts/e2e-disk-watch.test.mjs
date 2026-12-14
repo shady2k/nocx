@@ -1,9 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 
 import {
   annotationFor,
@@ -92,6 +94,56 @@ test('the wrapper runs the command, exits with its status, and records the minim
     assert.ok(recorded.samples >= 2, `expected repeated samples, got ${recorded.samples}`)
     assert.ok(recorded.minimumFreeMiB > 0)
   } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a job watch records a build-time dip after free space has recovered', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'nocx-disk-watch-job-'))
+  const state = path.join(dir, 'state.json')
+  const free = path.join(dir, 'free')
+  writeFileSync(
+    path.join(dir, 'df'),
+    '#!/bin/sh\nprintf "/dev/test 100000000 0 %s 0%% /\\n" "$(cat "$FAKE_DF_FREE")"\n',
+    { mode: 0o755 },
+  )
+  writeFileSync(free, '90000000')
+  const child = spawn(
+    process.execPath,
+    [SCRIPT, '--watch', '--state', state, '--interval-ms', '20', '--no-breakdown'],
+    {
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, FAKE_DF_FREE: free },
+      stdio: 'ignore',
+    },
+  )
+  const stopped = once(child, 'exit')
+  const waitForSample = async (matches) => {
+    const deadline = Date.now() + 3000
+    while (Date.now() < deadline && child.exitCode === null) {
+      try {
+        const snapshot = JSON.parse(readFileSync(state, 'utf8'))
+        if (matches(snapshot)) return snapshot
+      } catch (err) {
+        if (err.code !== 'ENOENT') throw err
+      }
+      await delay(10)
+    }
+    assert.fail('job sampler did not publish the expected snapshot')
+  }
+  try {
+    await waitForSample((snapshot) => snapshot.minimumFreeMiB === 87891)
+    writeFileSync(free, '5000000')
+    const duringBuild = await waitForSample((snapshot) => snapshot.minimumFreeMiB === 4883)
+    writeFileSync(free, '80000000')
+    await waitForSample((snapshot) => snapshot.lastFreeMiB === 78125)
+    const report = run(['--report', state])
+    assert.equal(report.status, 0)
+    assert.match(report.stdout, /minimum free 4883 MiB/)
+    assert.match(report.stdout, new RegExp(duringBuild.minimumAt.replace('.', '\\.')))
+    assert.match(report.stdout, /::error::/)
+  } finally {
+    child.kill()
+    await stopped
     rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -1498,6 +1498,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The runner cleans up this process if the job is cancelled before the
+      # final report. Keep it alive across the separate build and test steps.
+      - name: Start e2e disk sampling
+        run: |
+          base="$RUNNER_TEMP/nocx-disk-watch-e2e"
+          node scripts/e2e-disk-watch.mjs --watch --interval-ms 1000 --state "$base.json" \
+            </dev/null >"$base.log" 2>&1 &
+          echo "$!" >"$base.pid"
+
       # The pinned archives come as one cache entry rather than thirteen fetches:
       # the stand's `make helpers-this-machine` writes them into this checkout
       # (build/libghostty-vt), which the container reads through the bind mount,
@@ -1537,8 +1546,19 @@ jobs:
       # buy room, not to gate.
       - name: Reclaim the runner's unused toolchains
         run: |
+          set -o pipefail
           echo "disk before:"
-          df -h /
+          df -h / || true
+          # Measurements to date cover the minimum observed during the browser
+          # step. The job-wide sampler also sees the build, export and load.
+          threshold=$((60 * 1024 * 1024 * 1024))
+          if available=$(df --output=avail -B1 / | tail -n 1) &&
+             [[ $available =~ ^[[:blank:]]*([0-9]+)[[:blank:]]*$ ]] &&
+             [ "${BASH_REMATCH[1]}" -ge "$threshold" ] 2>/dev/null; then
+            echo "${BASH_REMATCH[1]} bytes free; skipping toolchain cleanup."
+            exit 0
+          fi
+          echo "Free disk is below the threshold or could not be measured; running toolchain cleanup."
           for dir in \
             "${ANDROID_HOME:-/usr/local/lib/android}" \
             /usr/share/dotnet \
@@ -1553,7 +1573,7 @@ jobs:
             sudo rm -rf "$dir" || true
           done
           echo "disk after:"
-          df -h /
+          df -h / || true
 
       # THE IMAGE IS REBUILT IN EVERY JOB, and "cached after the first run" was
       # only ever true on a developer's machine. Measured, run 35205572891 on
@@ -1659,16 +1679,8 @@ jobs:
           fi
           # The container's own output is the job's, so the gate reads it the
           # same way it reads a Go step's: the Playwright failure list is in it.
-          #
-          # AND IT IS WRAPPED, so the step records the disk's PEAK and not only
-          # its end (nocx-atpw5.1.40): scripts/e2e-disk-watch.mjs samples free
-          # space for as long as this command runs, takes one breakdown when it
-          # falls below 6 GiB, and writes the minimum to the state file the
-          # job's last step reads. It returns this command's status unchanged,
-          # and its own failures are lines in the log, never a red step.
           NOCX_QUARANTINE_REPORT="test-results/playwright-${{ matrix.project }}-${{ matrix.shard }}.json" NOCX_E2E_SHARD_FILES=1 NOCX_E2E_SHARD="${{ matrix.shard }}" NOCX_E2E_SHARD_TOTAL="$SHARD_TOTAL" \
-            node scripts/e2e-disk-watch.mjs --state "$RUNNER_TEMP/nocx-disk-watch-e2e.json" -- \
-              scripts/ci-run-logged.sh "e2e-${{ matrix.project }}-${{ matrix.shard }}" e2e/run-in-container.sh
+            scripts/ci-run-logged.sh "e2e-${{ matrix.project }}-${{ matrix.shard }}" e2e/run-in-container.sh
         env:
           # The two totals are the matrix lists' lengths, written again because
           # GitHub has no expression for a matrix leg's own length. Keeping them
@@ -1758,13 +1770,12 @@ jobs:
       - name: Disk at the end of the run
         if: always()
         run: |
-          df -h /
+          df -h / || true
           du -sh test-results .e2e "$RUNNER_TEMP/nocx-e2e-cache" 2>/dev/null || true
-          # THE PEAK, not the end (nocx-atpw5.1.40). The guard that read free
-          # space here reported 12 G and said nothing on a run that had died of
-          # ENOSPC at test 213: the space came back when the container that held
-          # it exited. The steps above record their own minimum, and this reads
-          # them, so a leg whose free space ever fell below the threshold says so
-          # — as an annotation, which is the line a reader sees without a log —
-          # whether or not the disk recovered.
-          node scripts/e2e-disk-watch.mjs --report "$RUNNER_TEMP"/nocx-disk-watch-*.json || true
+          base="$RUNNER_TEMP/nocx-disk-watch-e2e"
+          if [[ -r "$base.pid" ]] && read -r pid <"$base.pid"; then
+            kill "$pid" 2>/dev/null || true
+          fi
+          cat "$base.log" || true
+          # The sampler publishes a complete snapshot after every sample.
+          node scripts/e2e-disk-watch.mjs --report "$base.json" || true

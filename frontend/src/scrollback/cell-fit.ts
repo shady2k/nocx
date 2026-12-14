@@ -147,11 +147,9 @@ function signatureWitness(host: HTMLElement): HTMLElement {
  *  content box, the old degrade. The pitch itself rides out beside the
  *  padding (nocx-1ebrs.15): it is the vertical half of the cell metric, and
  *  the procedural box/block ink fills the cell top to bottom with it. */
-function verticalMetricsOf(host: HTMLElement): { padY?: number; pitch?: number } {
-  const witness = signatureWitness(host)
-  const pitch = Number.parseFloat(getComputedStyle(witness).getPropertyValue('--term-cell-height'))
+function verticalMetricsOf(witness: HTMLElement, pitch: number): { padY?: number; pitch?: number } {
   if (!Number.isFinite(pitch) || pitch <= 0) return {}
-  const run = host.ownerDocument.createElement('span')
+  const run = witness.ownerDocument.createElement('span')
   run.textContent = 'M'
   witness.appendChild(run)
   const content = run.getBoundingClientRect().height
@@ -204,14 +202,16 @@ const domBatchMeasure: BatchMeasure = (host, candidates) => {
  *  отдельном invalidate(): устаревшая запись тогда просто не находится, и
  *  «метрику не опубликовали, а кэш уже сбросили» не может случиться.
  *  Снимается С ЗОНДА — см. шапку. */
-function signatureOf(witness: HTMLElement, cellWidth: number, fontEpoch: number): string {
-  const cs = getComputedStyle(witness)
+function signatureOf(cs: CSSStyleDeclaration, cellWidth: number, fontEpoch: number): string {
   return [
     cellWidth,
     fontEpoch,
     cs.getPropertyValue('--term-cell-delta').trim(),
     cs.fontFamily,
     cs.fontSize,
+    cs.fontWeight,
+    cs.fontStyle,
+    cs.fontVariationSettings,
     cs.fontStretch,
     cs.letterSpacing,
     cs.fontVariantLigatures,
@@ -252,6 +252,8 @@ export function createCellFit(
   let cellWidth = 0
   let rowDelta = 0
   let vertical: { padY?: number; pitch?: number } = {}
+  let verticalWitness: HTMLElement | null = null
+  let verticalScale = 0
 
   // A loaded font face can change glyph advances without changing the CSS
   // signature. Record the font-loading epoch and invalidate measurements when
@@ -288,12 +290,27 @@ export function createCellFit(
         return false
       }
       probe = makeProbe(element)
-      signature = signatureOf(signatureWitness(probe), cellWidth, fontEpoch)
-      const published = Number.parseFloat(
-        getComputedStyle(signatureWitness(probe)).getPropertyValue('--term-cell-delta'),
-      )
+      const witness = signatureWitness(probe)
+      const css = getComputedStyle(witness)
+      const previous = signature
+      signature = signatureOf(css, cellWidth, fontEpoch)
+      const published = Number.parseFloat(css.getPropertyValue('--term-cell-delta'))
       rowDelta = Number.isFinite(published) ? published : 0
-      vertical = verticalMetricsOf(probe)
+      // An inline height read forces layout. A hidden probe supplies no padY:
+      // retry it even if the font and pitch are unchanged when it becomes visible.
+      const pitch = Number.parseFloat(css.getPropertyValue('--term-cell-height'))
+      const scale = witness.ownerDocument.defaultView?.devicePixelRatio ?? 1
+      if (
+        previous !== signature ||
+        verticalWitness !== witness ||
+        verticalScale !== scale ||
+        vertical.pitch !== pitch ||
+        vertical.padY === undefined
+      ) {
+        vertical = verticalMetricsOf(witness, pitch)
+        verticalWitness = witness
+        verticalScale = scale
+      }
       // ВЫТЕСНЕНИЕ ЗДЕСЬ, А НЕ В warm(). Иначе очень пёстрый блок способен
       // вытеснить то, что warm() положил для него же несколькими строками
       // выше, и коробка не появится молча. Между заморозками кэш может
@@ -375,6 +392,7 @@ export function createCellFit(
       signature = ''
       rowDelta = 0
       vertical = {}
+      verticalWitness = null
       cache.clear()
     },
 

@@ -934,6 +934,77 @@ func TestSharedReadDefaultsAndExactApproval(t *testing.T) {
 	}
 }
 
+// TestMutationProgramsNameTheirOwnClass (nocx-e6kmg.45): a program the
+// classifier can NAME carries the class of what it does on the host, not the
+// set's worst member. A person allowing `systemctl stop` is allowing a
+// mutation of this machine; `delegate` told them another principal would do the
+// work, which is false for a unit that stops right there.
+//
+// The decision is the other half of the assertion: every line here still asks.
+// Naming the class was the defect, and a fix that also stopped asking would be
+// a permission nobody granted.
+func TestMutationProgramsNameTheirOwnClass(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		effect  content.Effect
+		verb    content.ResourceVerb
+		path    string
+	}{
+		{"systemctl start nginx", content.EffectMutateReversible, content.ResourceWrite, "nginx"},
+		{"systemctl stop nginx", content.EffectMutateReversible, content.ResourceWrite, "nginx"},
+		{"systemctl restart nginx", content.EffectMutateReversible, content.ResourceWrite, "nginx"},
+		{"systemctl reload nginx", content.EffectMutateReversible, content.ResourceWrite, "nginx"},
+		{"systemctl mask nginx", content.EffectMutateDestructive, content.ResourceDelete, "nginx"},
+		{"systemctl unmask nginx", content.EffectMutateDestructive, content.ResourceDelete, "nginx"},
+		{"docker stop web", content.EffectMutateReversible, content.ResourceWrite, "web"},
+		{"docker restart web", content.EffectMutateReversible, content.ResourceWrite, "web"},
+		{"podman start web", content.EffectMutateReversible, content.ResourceWrite, "web"},
+		{"docker rm -f web", content.EffectMutateDestructive, content.ResourceDelete, "web"},
+		{"podman rmi web", content.EffectMutateDestructive, content.ResourceDelete, "web"},
+		{"docker volume rm data", content.EffectMutateDestructive, content.ResourceDelete, "data"},
+		// A form that takes no operand names itself, like `kubectl cluster`.
+		{"docker system prune -af", content.EffectMutateDestructive, content.ResourceDelete, "docker system prune"},
+		// `--vacuum` is the mutation itself, with its value attached.
+		{"journalctl --vacuum-time=1d", content.EffectMutateDestructive, content.ResourceDelete, "journalctl --vacuum-time"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			inv := parseCanonicalInvocation(tc.command)
+			if got := commandEffect(inv, runEffects); got != tc.effect {
+				t.Fatalf("effect = %q, want %q", got, tc.effect)
+			}
+			if !hasResource(inv.Resources, tc.path, tc.verb) {
+				t.Errorf("report does not name %q as %q: %+v", tc.path, tc.verb, inv.Resources)
+			}
+			// Every row permits, and the answer is still a question: what the
+			// command does to this host is not a thing a stored row decides.
+			permit := content.EffectRow{Decision: content.DecisionPermit}
+			policy := content.EffectPolicy{
+				Observe: permit, MutateReversible: permit, MutateDestructive: permit, Delegate: permit,
+			}
+			if d := policy.DecisionForInvocation(tc.effect, inv); d != content.DecisionAsk {
+				t.Fatalf("decision = %q under four permits, want %q", d, content.DecisionAsk)
+			}
+		})
+	}
+
+	// What is NOT named keeps the worst member: nothing is known about it, and
+	// `delegate` is then the honest answer rather than a guess at a mutation.
+	for _, command := range []string{
+		"unknown-command stop",
+		"systemctl freeze nginx",
+		"docker run fixture",
+		// A dynamic operand cannot be resolved without running the expansion.
+		"systemctl restart $SERVICE",
+	} {
+		t.Run("unclassified/"+command, func(t *testing.T) {
+			inv := parseCanonicalInvocation(command)
+			if got := commandEffect(inv, runEffects); got != content.EffectDelegate {
+				t.Fatalf("effect = %q, want %q", got, content.EffectDelegate)
+			}
+		})
+	}
+}
+
 func TestReadOptionsRequireConfirmationThroughSessionRun(t *testing.T) {
 	for _, line := range []string{
 		"systemctl show --property",

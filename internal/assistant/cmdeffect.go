@@ -256,6 +256,71 @@ var containerReadRule = readProgramRule{
 	defaultRead: true,
 }
 
+// mutationForms names the MUTATING forms of the programs whose reads this file
+// already knows, and the verb each form performs on the host (nocx-e6kmg.45).
+//
+// Without this table a mutation fell past `readPrograms` into the unclassified
+// branch, which takes the declared worst member — `EffectDelegate`, "hand work
+// to another agent" — for a command that stops a unit on THIS host. Whether to
+// ask did not change with the class and does not change here: every form below
+// still asks, because a mutation a person did not ask for is a question and not
+// a permission. What changed is the name of what they are asked to allow.
+//
+// The set is closed. A program this table does not name keeps `EffectDelegate`,
+// because nothing is known about what it does, and a form it does not name
+// keeps it for the same reason.
+type mutationForms struct {
+	// words maps the leading words that select a form, joined with a space,
+	// to the verb that form performs. The longest match wins, so
+	// `docker volume rm` is a removal while `docker volume` alone is no form.
+	words map[string]content.ResourceVerb
+	// options maps an option that is ITSELF the mutation, compared without
+	// its value: `journalctl --vacuum-time=1d` deletes the journal.
+	options map[string]content.ResourceVerb
+}
+
+// containerMutations is shared by docker and podman, which expose the same
+// verbs for the same objects.
+var containerMutations = mutationForms{words: map[string]content.ResourceVerb{
+	"start":   content.ResourceWrite,
+	"stop":    content.ResourceWrite,
+	"restart": content.ResourceWrite,
+	"reload":  content.ResourceWrite,
+	"rm":      content.ResourceDelete,
+	"rmi":     content.ResourceDelete,
+
+	"container rm":    content.ResourceDelete,
+	"container prune": content.ResourceDelete,
+	"image rm":        content.ResourceDelete,
+	"image prune":     content.ResourceDelete,
+	"volume rm":       content.ResourceDelete,
+	"volume prune":    content.ResourceDelete,
+	"network rm":      content.ResourceDelete,
+	"network prune":   content.ResourceDelete,
+	"system prune":    content.ResourceDelete,
+	"builder prune":   content.ResourceDelete,
+}}
+
+var mutationPrograms = map[string]mutationForms{
+	"systemctl": {words: map[string]content.ResourceVerb{
+		"start":   content.ResourceWrite,
+		"stop":    content.ResourceWrite,
+		"restart": content.ResourceWrite,
+		"reload":  content.ResourceWrite,
+		// Masking does not stop a unit, it makes it unstartable and survives
+		// a reboot; the destructive row is `rm`'s for the same reason.
+		"mask":   content.ResourceDelete,
+		"unmask": content.ResourceDelete,
+	}},
+	"docker": containerMutations,
+	"podman": containerMutations,
+	"journalctl": {options: map[string]content.ResourceVerb{
+		"--vacuum-size":  content.ResourceDelete,
+		"--vacuum-time":  content.ResourceDelete,
+		"--vacuum-files": content.ResourceDelete,
+	}},
+}
+
 // A read default requires a complete parse using only verified options. These
 // lists describe the accepted subset of each CLI, including each option's
 // arity. An option-shaped value or a standalone separator is outside that
@@ -599,12 +664,69 @@ func appendResourceReport(report content.ResourceReport, subcommand string, fact
 		return report
 	}
 	if !rule.accepts(words[1:]) {
+		// A program whose reads are known may still be MUTATING here. The
+		// form decides: a recognized one carries its own verb, so the report
+		// is complete and the class is the mutation's (nocx-e6kmg.45).
+		if target, verb, ok := mutateAct(program, args); ok {
+			return addResource(report, target, verb)
+		}
 		return unresolvedCommand(report, program, "does not use a recognized read form")
 	}
 	for _, operand := range readOperands(program, args, &report) {
 		report = addResource(report, operand, content.ResourceRead)
 	}
 	return report
+}
+
+// mutateAct reports the verb a recognized mutation performs and the fact that
+// names what it acts on: the first operand after the form's own words, or the
+// form itself when it takes none (`docker system prune`).
+//
+// A dynamic operand is RETURNED rather than resolved: addResource records it as
+// unresolved, which makes the report incomplete, and an incomplete report takes
+// the declared worst — `systemctl restart $SVC` asks as `delegate` because what
+// it stops is not known without running the expansion.
+func mutateAct(program string, args []commandWordFact) (commandWordFact, content.ResourceVerb, bool) {
+	forms, known := mutationPrograms[program]
+	if !known {
+		return commandWordFact{}, content.ResourceUnknown, false
+	}
+	for _, arg := range args {
+		if arg.dynamic || arg.shellSyntax || !strings.HasPrefix(arg.value, "--") {
+			continue
+		}
+		name, _, _ := strings.Cut(arg.value, "=")
+		if verb, ok := forms.options[name]; ok {
+			return commandWordFact{value: program + " " + name}, verb, true
+		}
+	}
+	for n := len(args); n > 0; n-- {
+		leading := args[:n]
+		if !staticCommandWords(leading) {
+			continue
+		}
+		joined := joinWords(leading)
+		verb, ok := forms.words[joined]
+		if !ok {
+			continue
+		}
+		for _, operand := range args[n:] {
+			if strings.HasPrefix(operand.value, "-") {
+				continue
+			}
+			return operand, verb, true
+		}
+		return commandWordFact{value: program + " " + joined}, verb, true
+	}
+	return commandWordFact{}, content.ResourceUnknown, false
+}
+
+func joinWords(facts []commandWordFact) string {
+	values := make([]string, 0, len(facts))
+	for _, fact := range facts {
+		values = append(values, fact.value)
+	}
+	return strings.Join(values, " ")
 }
 
 func commandProgramFacts(facts []commandWordFact) []commandWordFact {

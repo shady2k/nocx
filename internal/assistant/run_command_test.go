@@ -251,7 +251,14 @@ func TestAgentSessionRunUsesTheSharedReadDefault(t *testing.T) {
 		{command: "ip addr show"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
-			policy := content.EffectPolicy{Delegate: content.EffectRow{Decision: content.DecisionRefuse}}
+			// Two rows, because the list below holds two kinds of call that are
+			// not reads: an unclassified program (delegate) and a MUTATION of a
+			// program whose reads are known (nocx-e6kmg.45). A policy that
+			// refuses both is the one that should refuse every line here.
+			policy := content.EffectPolicy{
+				Delegate:         content.EffectRow{Decision: content.DecisionRefuse},
+				MutateReversible: content.EffectRow{Decision: content.DecisionRefuse},
+			}
 			runner := &recordingRunner{body: runResolvedBody("entry-1", new(0), "success", 1, 0, 1, "ran")}
 			kernel, questions := kernelForCommand(t, policy, &fakeLedger{}, runner)
 

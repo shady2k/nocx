@@ -188,6 +188,10 @@
     {
       "test": "e2e:e2e/procedural-suffix-budget.spec.ts › procedural suffix frame budget › retains unchanged ink, exact pixels and the idle display cadence",
       "bead": "nocx-e6kmg.49"
+    },
+    {
+      "test": "go:TestStartupFidelity_ZshRunsEveryUserLoginPhase",
+      "bead": "nocx-rbuer"
     }
   ]
 }

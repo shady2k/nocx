@@ -993,6 +993,17 @@ var UpdateChannel = MustRegisterSelect(SelectSpec{
 	},
 })
 
+// LinuxGPU remains a known key on every OS so a Linux backup can be restored
+// elsewhere. Only a Linux desktop window offers and applies the experiment.
+var LinuxGPU = MustRegisterBool(BoolSpec{
+	Key:         "experimental.linuxGPU",
+	Section:     "Experimental",
+	Label:       "GPU rendering (DMA-BUF)",
+	Description: "Let WebKit use DMA-BUF even on NVIDIA. Restart nocx to apply. If the window stays blank, launch with NOCX_DISABLE_DMABUF=1 and turn this off.",
+	DataClass:   PublicConfig,
+	Default:     false,
+})
+
 // TabPlacement controls whether tabs render as a horizontal bar at the top
 // of the window or as a vertical list on the side. Horizontal is the default;
 // vertical matches the layout of the nocx-d3q epic.
@@ -1390,6 +1401,7 @@ func init() {
 	RegisterSectionGroup("Instructions", "assistant")
 	RegisterSectionGroup("Answers", "assistant")
 	RegisterSectionGroup("Interface", "application")
+	RegisterSectionGroup("Experimental", "application")
 	RegisterSectionGroup("Clipboard", "application")
 	RegisterSectionGroup("History", "application")
 	RegisterSectionGroup("Pets", "application")

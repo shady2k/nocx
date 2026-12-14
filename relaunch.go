@@ -46,6 +46,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/shady2k/nocx/internal/procwatch"
@@ -91,6 +92,14 @@ func relaunchRequest(argv []string) (pid int, installPath string, ok bool) {
 // account of what happens next, and the proof reads that stream.
 func relaunchWaiterCommand(self, installPath string, pid int) *exec.Cmd {
 	cmd := exec.Command(self, relaunchWaiterArgs(installPath, pid)...) //nolint:gosec // self is os.Executable, installPath came from the updater
+	// The next window must determine its own GPU policy, not inherit this one's.
+	cmd.Env = make([]string, 0, len(os.Environ()))
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if name != "NOCX_DISABLE_DMABUF" && name != "WEBKIT_DISABLE_DMABUF_RENDERER" {
+			cmd.Env = append(cmd.Env, entry)
+		}
+	}
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

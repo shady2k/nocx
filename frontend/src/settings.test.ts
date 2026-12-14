@@ -33,6 +33,7 @@ import type { VaultClient } from './vault-client'
 import { render, cleanup, fireEvent, screen } from '@solidjs/testing-library'
 import { log } from './log'
 import { setActiveLocale } from './i18n/locale-model'
+import * as platform from './platform'
 // ── Test declarations ────────────────────────────────────────────────
 // 5 declarations spanning 3 sections and all control types.
 
@@ -218,6 +219,54 @@ describe('SettingsContent', () => {
   })
 
   // ── Mount ──────────────────────────────────────────────────────────
+
+  it.each(['linux', 'darwin', 'windows', 'web'] as const)(
+    'offers GPU rendering only on Linux desktop: %s',
+    async (os) => {
+      const current = vi.spyOn(platform, 'currentPlatform').mockReturnValue(os)
+      const key = 'experimental.linuxGPU'
+      const save = vi.spyOn(client, 'setSetting').mockResolvedValue({ ok: true })
+      mockReady(client, {
+        declarations: [
+          ...TEST_DECLARATIONS,
+          {
+            key,
+            section: 'Experimental',
+            sectionKey: 'settings.section.experimental',
+            label: 'GPU rendering (DMA-BUF)',
+            labelKey: 'settings.experimental.linuxGPU.label',
+            description: 'Restart nocx to apply.',
+            descriptionKey: 'settings.experimental.linuxGPU.description',
+            control: 'toggle',
+            dataClass: 'publicConfig',
+            default: false,
+          },
+        ],
+        sectionGroups: { ...TEST_SECTION_GROUPS, Experimental: 'application' },
+        values: { [key]: false },
+      })
+      try {
+        setActiveLocale('ru')
+        await content.mount(target, host, signal)
+        if (os !== 'linux') {
+          expect(target.textContent).toContain('Terminal')
+          expect(target.textContent).not.toMatch(/Experimental|Экспериментальные функции|DMA-BUF/)
+          return
+        }
+        openSection(target, 'Экспериментальные функции')
+        await vi.waitFor(() => expect(target.textContent).toContain('Перезапустите nocx'))
+        const input = document
+          .getElementById('st-setting-' + key)!
+          .querySelector<HTMLInputElement>('input[type="checkbox"]')!
+        expect(input.checked).toBe(false)
+        input.click()
+        await vi.waitFor(() => expect(save).toHaveBeenCalledWith(key, true))
+      } finally {
+        current.mockRestore()
+        setActiveLocale('en')
+      }
+    },
+  )
 
   it('mounts the Page layout with rail and content', async () => {
     mockReady(client)

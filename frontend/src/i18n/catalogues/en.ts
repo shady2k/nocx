@@ -86,6 +86,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'settings.restore.onStartup.label': 'Reopen tabs and panes on startup',
   'settings.restore.onStartup.description':
     'Reopen the workspaces, tabs and panes you left, each with the commands it ran. The shells themselves are new: a local pane starts a fresh shell in the same directory, and nothing that was running comes back. Off opens on an empty window: the tabs you had are closed, not deleted, and the commands they ran stay in your history — but they are not waiting for you if you turn this back on.',
+  'settings.experimental.linuxGPU.label': 'GPU rendering (DMA-BUF)',
+  'settings.experimental.linuxGPU.description':
+    'Let WebKit use DMA-BUF even on NVIDIA. Restart nocx to apply. If the window stays blank, launch with NOCX_DISABLE_DMABUF=1 and turn this off.',
   'settings.terminal.wrapOutput.label': 'Wrap long output lines',
   'settings.terminal.wrapOutput.description':
     "Wrap a command's output at the width of the block instead of scrolling it sideways. Any block can be switched the other way from its own ⋮ menu; this is what a block does until you do.",
@@ -1308,6 +1311,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   // ── Go-minted, no call site: sections, sentinel-zero sentences and the notifications routing family (internal/settings, internal/notify, internal/app) ──
   'settings.section.answers': 'Answers',
   'settings.section.clipboard': 'Clipboard',
+  'settings.section.experimental': 'Experimental features',
   'settings.section.history': 'History',
   'settings.section.instructions': 'Instructions',
   'settings.section.interface': 'Interface',

@@ -238,6 +238,8 @@ func SpawnDirectory(environ []string) string {
 var inheritedOverrides = []string{
 	"NOCX_WS_ADDR",
 	"NOCX_NO_SYSTEM_KEYSTORE",
+	"NOCX_DISABLE_DMABUF",
+	"WEBKIT_DISABLE_DMABUF_RENDERER",
 }
 
 // SpawnEnvironment returns environ with the overrides above removed.

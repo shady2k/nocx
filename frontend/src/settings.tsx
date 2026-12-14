@@ -23,6 +23,7 @@ import {
   onCleanup,
 } from 'solid-js'
 import { createStore } from 'solid-js/store'
+import { currentPlatform } from './platform'
 import { ConnectionsView } from './connections'
 import { SecretsSection } from './secrets'
 import { SnippetsSection } from './snippets/snippets-settings'
@@ -565,7 +566,9 @@ export function SettingsComponent(props: SettingsComponentProps) {
         props.profileClient.describeSettings(),
         props.profileClient.getSnapshot(),
       ])
-      const decls = desc.declarations ?? []
+      const decls = (desc.declarations ?? []).filter(
+        (d) => d.key !== 'experimental.linuxGPU' || currentPlatform() === 'linux',
+      )
       setDeclarations(decls)
       setGroups(desc.groups ?? [])
       setSectionGroups(desc.sectionGroups ?? {})

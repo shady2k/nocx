@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { openControlPlane, promptReady, test, expect, type Page } from './harness'
+import { decodeFrame } from './redact-frame.mts'
 import { readStand } from './stand'
 
 const REPO = path.resolve(__dirname, '..')
@@ -281,6 +282,51 @@ test('the composer shows no clock', async ({ page }) => {
   await twoBlocks(page)
   await expect(page.locator(`${COMPOSER} .nocx-editor-time`)).toHaveCount(0)
   await expect(page.locator(COMPOSER_CHROME)).not.toHaveText(/\d{1,2}:\d{2}/)
+})
+
+test('a late history restore keeps one block for the first live command', async ({ page }) => {
+  const past = 'true #before-restore'
+  await page.goto('/')
+  await promptReady(page)
+  await page.locator(INPUT).fill(past)
+  await page.keyboard.press('Enter')
+  await expect(page.locator(SETTLED, { hasText: past })).toHaveCount(1)
+  await promptReady(page)
+
+  // Hold the real restore request on reload until the first command is live
+  // in the pane and durable in the ledger. The reply comes from the backend.
+  let releaseRestore: (() => void) | undefined
+  await page.routeWebSocket('**/session*', (socket) => {
+    const server = socket.connectToServer()
+    socket.onMessage((message) => {
+      if (typeof message === 'string' && releaseRestore === undefined) {
+        const request = decodeFrame(message)
+        const params = request?.params as { paneId?: string } | undefined
+        if (request?.method === 'ledger.query' && params?.paneId) {
+          releaseRestore = () => server.send(message)
+          return
+        }
+      }
+      server.send(message)
+    })
+  })
+
+  await page.reload()
+  await promptReady(page)
+  await expect.poll(() => releaseRestore !== undefined).toBe(true)
+  await expect(page.locator(SETTLED, { hasText: past })).toHaveCount(0)
+  await page.locator(INPUT).fill(OK)
+  await page.keyboard.press('Enter')
+  const live = page.locator(SETTLED, { hasText: OK })
+  await expect(live).toHaveCount(1)
+  const entryId = await live.getAttribute('data-entry-id')
+  expect(entryId).toMatch(/^att-/)
+
+  releaseRestore!()
+  await expect(page.locator(`${SETTLED}[data-restored="true"]`, { hasText: past })).toHaveCount(1)
+  const copies = page.locator(`.pane.active .cmd-block[data-entry-id="${entryId}"]`)
+  await expect(copies).toHaveCount(1)
+  await expect(copies).not.toHaveAttribute('data-restored', 'true')
 })
 
 test('every control in a block header and the composer is a kit component', async ({ page }) => {

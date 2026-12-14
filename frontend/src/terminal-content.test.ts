@@ -18977,6 +18977,57 @@ describe('a pane draws its past (nocx-m3fqk)', () => {
     }
   })
 
+  it('keeps the running command when the history page also contains its attempt', async () => {
+    const attemptId = 'att-first-command'
+    const command = 'read reply'
+    const client = storeWith([entry({ id: attemptId, seq: 2, intent: command }), entry()], null)
+    const answer = client.call.getMockImplementation()!
+    let releaseHistory!: () => void
+    const historyReady = new Promise<void>((resolve) => {
+      releaseHistory = resolve
+    })
+    client.call.mockImplementation(async (method, params) => {
+      if (method === 'ledger.get') await historyReady
+      return answer(method, params)
+    })
+
+    const { content, tab, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    try {
+      content.setVisible(true)
+      await vi.waitFor(() => expect(client.call).toHaveBeenCalledWith('ledger.get', { id: 'e-1' }))
+      const publish = lifecycleHandler(client)
+      publish({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+      publish({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: { id: attemptId, state: 'open', origin: 'shell', command },
+      })
+      const copies = () => [
+        ...tab.pane.querySelectorAll(`.cmd-block[data-entry-id="${attemptId}"]`),
+      ]
+      const running = tab.pane.querySelector('.cmd-block-running')
+      expect(running).not.toBeNull()
+      expect(copies()).toEqual([running])
+
+      releaseHistory()
+      await vi.waitFor(() =>
+        expect(
+          tab.pane.querySelector('[data-entry-id="e-1"][data-restored="true"]'),
+        ).not.toBeNull(),
+      )
+      expect(copies()).toEqual([running])
+      const boundary = tab.pane.querySelector('[data-restore-boundary="true"]')
+      expect(
+        boundary!.compareDocumentPosition(running!) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+    } finally {
+      releaseHistory()
+      teardown()
+    }
+  })
+
   it('keeps one command block when the initial ledger page includes a live command', async () => {
     const attemptId = 'att-first-command'
     const command = 'true #first-command'

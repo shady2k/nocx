@@ -2,6 +2,14 @@
   "schema": 1,
   "tests": [
     {
+      "test": "go:TestAgentAsk_SlowConsumerBoundsTheDeltaPath",
+      "bead": "nocx-5j8z3"
+    },
+    {
+      "test": "e2e:e2e/ports-row-width.spec.ts › a forwarded row keeps its destination readable at the default rail width, pointer away",
+      "bead": "nocx-thia4"
+    },
+    {
       "test": "go:TestZshAgentWrapperCancelsTheLaunchOnCtrlC",
       "bead": "nocx-6o5xe"
     },
@@ -176,10 +184,6 @@
     {
       "test": "e2e:e2e/ssh-acceptance-order.spec.ts › a shell somebody typed into keeps the plain shell and offers the blocks on request (§5.2)",
       "bead": "nocx-zw847"
-    },
-    {
-      "test": "e2e:e2e/terminal-screen-register.spec.ts › the composer shows no clock",
-      "bead": "nocx-unb3c"
     },
     {
       "test": "e2e:e2e/procedural-suffix-budget.spec.ts › procedural suffix frame budget › retains unchanged ink, exact pixels and the idle display cadence",

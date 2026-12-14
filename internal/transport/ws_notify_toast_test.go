@@ -9,9 +9,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/gorilla/websocket"
+	"github.com/shady2k/nocx/internal/assistant"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/notify"
 )
@@ -56,6 +58,77 @@ func TestNotifyToast_OverTheWireConformsToContract(t *testing.T) {
 	}
 	if got.Title != "deploy failed" || got.Body != "exit status 1" || got.Level != "warning" {
 		t.Errorf("notify.toast params = %+v, want the event's title, body and level", got)
+	}
+}
+
+// A REFUSAL CARRIES ITS CODE, NOT ONLY ITS PROSE (nocx-e6kmg.48). The sentence
+// in body is English this process minted and no catalogue can reach it, so the
+// refusal travels as the two halves of one code and the renderer writes the
+// words in the reader's language. This drives the real socket because that is
+// the only place the pair is proven to survive the encoding.
+func TestNotifyToast_CarriesTheRefusalCodeOverTheWire(t *testing.T) {
+	schema := loadSchema(t, "notify.toast.schema.json")
+	ws, conn := newToastWS(t)
+
+	denial := &notify.Denial{Decision: "refuse", Reason: string(assistant.DenialFloor)}
+	if err := ws.Toast(context.Background(), notify.Event{
+		Title: "Server panel operation denied", Body: "The operation accesses a resource outside this panel's allowed boundary.",
+		Level: notify.LevelWarning, Denial: denial,
+	}); err != nil {
+		t.Fatalf("Toast: %v", err)
+	}
+
+	params := readNotification(t, conn, "notify.toast", wantWithin)
+	validateJSON(t, schema, params, "notify.toast params")
+	var got notifyToastParams
+	if err := json.Unmarshal(params, &got); err != nil {
+		t.Fatalf("unmarshal params: %v", err)
+	}
+	if got.Denial == nil || got.Denial.Decision != "refuse" || got.Denial.Reason != "floor" {
+		t.Errorf("denial = %+v, want refuse/floor", got.Denial)
+	}
+}
+
+// Every code the backend can emit has a place in the contract, and the enum is
+// the same list: a code added to the producer without a schema entry would be a
+// code no renderer could translate, and a schema entry the producer never sends
+// would be a sentence nothing says.
+func TestNotifyToast_DenialReasonsMatchTheContract(t *testing.T) {
+	schema := loadSchema(t, "notify.toast.schema.json")
+	for _, code := range []assistant.DenialCode{
+		assistant.DenialConfirm, assistant.DenialProhibited, assistant.DenialScope,
+		assistant.DenialFloor, assistant.DenialDuplicate, assistant.DenialUnattributed,
+	} {
+		t.Run(string(code), func(t *testing.T) {
+			// The decision half travels as `refuse` for every policy answer; a
+			// resubmitted operation id is the contract's `conflict`.
+			decision := "refuse"
+			if code == assistant.DenialDuplicate {
+				decision = "conflict"
+			}
+			raw, err := json.Marshal(toastParamsFor(notify.Event{
+				Title: "Server panel operation denied", Body: "prose", Level: notify.LevelWarning,
+				Denial: &notify.Denial{Decision: decision, Reason: string(code)},
+			}))
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			validateJSON(t, schema, raw, "notify.toast DTO ("+string(code)+")")
+		})
+	}
+}
+
+// A toast a program asked for carries no code at all: an OSC 9 sequence is the
+// program's own text, and nocx inventing a reason for it would be a second
+// vocabulary for something nocx did not decide.
+func TestNotifyToast_ProgramToastCarriesNoDenial(t *testing.T) {
+	raw, err := json.Marshal(toastParamsFor(notify.Event{Title: "build finished", Body: "", Level: notify.LevelInfo}))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	validateJSON(t, loadSchema(t, "notify.toast.schema.json"), raw, "notify.toast DTO (program toast)")
+	if strings.Contains(string(raw), "denial") {
+		t.Errorf("program toast = %s, want no denial", raw)
 	}
 }
 

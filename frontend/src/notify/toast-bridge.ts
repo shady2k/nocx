@@ -17,7 +17,47 @@
 
 import type { Dispatcher } from '../dispatcher'
 import type { NotifyToast } from '../generated/notify.toast'
+import { t } from '../i18n/locale-model'
 import { showToast } from '../ui/toast'
+
+/** One reason a refusal can carry, as the contract's closed enum names it. */
+type DenialReason = NonNullable<NotifyToast['denial']>['reason']
+
+/**
+ * WHAT A REFUSAL MEANS, in the reader's words (nocx-e6kmg.48).
+ *
+ * The refusal used to arrive as the backend's English sentence in `body`, so a
+ * Russian window showed a Russian title over an English explanation — no
+ * catalogue can reach a sentence another process minted. The wire now carries
+ * the code and the words are resolved here, exactly as `STANDING_REFUSAL_LABEL`
+ * does for the approval prompt's standing row (nocx-0mvpy.10); the English
+ * fallback below is the sentence the backend used to send, unchanged.
+ *
+ * Typed by the generated union rather than by `string`, so a reason ADDED to
+ * the contract without words here is a compile error and a reason removed
+ * leaves a key nothing can reach.
+ */
+const DENIAL_WORDS: Record<DenialReason, string> = {
+  confirm: 'The panel policy requires confirmation and the operation was not approved.',
+  prohibited: 'The panel policy prohibits this operation.',
+  scope: 'The panel policy does not allow this operation to access the requested resource.',
+  floor: "The operation accesses a resource outside this panel's allowed boundary.",
+  duplicate: 'The panel already submitted this operation.',
+  unattributed: 'The panel operation could not be authorized.',
+}
+
+/** The refusal's code, translated — or this build's own generic line for a
+ *  reason a newer backend knows and this build does not. A code that is not
+ *  even in the enum never reached a surface with words, so it reads as the
+ *  generic line too: a person is owed a sentence, not the fact. */
+function denialWords(reason: string): string {
+  return reason in DENIAL_WORDS
+    ? t(`notify.denial.${reason}`, DENIAL_WORDS[reason as DenialReason])
+    : t(
+        'notify.denial.unknown',
+        'The operation was refused and this version of nocx has no words for the reason.',
+      )
+}
 
 /** The subset of Dispatcher this needs. Narrowed rather than re-declared. */
 export type ToastDispatcherLike = Pick<Dispatcher, 'subscribe'>
@@ -44,7 +84,18 @@ export function subscribeNotifyToast(dispatcher: ToastDispatcherLike): () => voi
   return dispatcher.subscribe('notify.toast', (params: unknown) => {
     const push = params as NotifyToast | null
     if (typeof push?.title !== 'string' || typeof push.body !== 'string') return
-    const message = toastMessage(push.title, push.body)
+    // A REFUSAL IS STATED IN THIS WINDOW'S LANGUAGE (nocx-e6kmg.48): the title
+    // and body the backend sent are its English prose, and `denial` is the code
+    // this renderer owns the words for. A toast a program asked for carries no
+    // denial and is presented exactly as the program wrote it — that text is
+    // the program's, and translating it is not this window's business.
+    const message =
+      push.denial === undefined
+        ? toastMessage(push.title, push.body)
+        : toastMessage(
+            t('notify.denial.title', 'Server panel operation denied'),
+            denialWords(push.denial.reason),
+          )
     // Nothing to present is not a toast. A blank one would occupy the
     // overlay saying nothing, which is worse than the drop.
     if (message === '') return

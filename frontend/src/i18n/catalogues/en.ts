@@ -152,6 +152,17 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'settings.group.developer': 'Developer',
 
   // ── Notification kinds (Go: internal/notify/catalogue.go) ───────────────
+  'notify.denial.title': 'Server panel operation denied',
+  'notify.denial.confirm':
+    'The panel policy requires confirmation and the operation was not approved.',
+  'notify.denial.prohibited': 'The panel policy prohibits this operation.',
+  'notify.denial.scope':
+    'The panel policy does not allow this operation to access the requested resource.',
+  'notify.denial.floor': "The operation accesses a resource outside this panel's allowed boundary.",
+  'notify.denial.duplicate': 'The panel already submitted this operation.',
+  'notify.denial.unattributed': 'The panel operation could not be authorized.',
+  'notify.denial.unknown':
+    'The operation was refused and this version of nocx has no words for the reason.',
   'notify.kind.blockFinished.label': 'Command finished',
   'notify.kind.blockFinished.description':
     "nocx's own block ledger recorded that a command finished.",

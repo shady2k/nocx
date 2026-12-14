@@ -27,14 +27,43 @@ var (
 )
 
 // EffectDenial carries the decision that prevented an operation from running.
-// Its reason is safe to show without including command arguments or stdin.
+// Its reason is safe to show without including command arguments or stdin, and
+// its Code is the same refusal in machine words.
 type EffectDenial struct {
 	Effect   content.Effect
 	Decision content.Decision
 	Reason   string
 	Scope    content.OutOfScopeCause
 	Trace    []content.TraceStep
+	// Code names WHY this was refused, stably (nocx-e6kmg.48). Reason is the
+	// sentence the log carries; a surface shown to a person draws its own
+	// words from the code, in their language, because no catalogue can reach a
+	// sentence this process minted. The mechanism is the one nocx-0mvpy.10
+	// established for the approval prompt's standing row.
+	Code DenialCode
 }
+
+// DenialCode is the stable name of one refusal's sentence. The values are a
+// CLOSED set: every refusal this package and the panel can produce owns one of
+// them, and the wire contract enumerates the same words. A renderer that meets
+// a code it does not know says so in its own language rather than falling back
+// to prose — a newer backend is a fact, and the person is owed a sentence.
+type DenialCode string
+
+const (
+	// DenialConfirm: the policy asked, and nobody approved the operation.
+	DenialConfirm DenialCode = "confirm"
+	// DenialProhibited: a policy row refuses this effect.
+	DenialProhibited DenialCode = "prohibited"
+	// DenialScope: the effect is allowed, the resource it reaches is not.
+	DenialScope DenialCode = "scope"
+	// DenialFloor: an immutable bound no permit and no standing rule widens.
+	DenialFloor DenialCode = "floor"
+	// DenialDuplicate: the operation id was submitted twice.
+	DenialDuplicate DenialCode = "duplicate"
+	// DenialUnattributed: no policy decision was reached at all.
+	DenialUnattributed DenialCode = "unattributed"
+)
 
 func (d *EffectDenial) Error() string { return d.Reason }
 func (*EffectDenial) Unwrap() error   { return ErrEffectDenied }
@@ -242,10 +271,14 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q *EffectQu
 			effect = content.EffectDelegate
 		}
 		if reason, denied := grant.Policy.FloorRawCommandRefusal(args.Command); denied {
-			return EffectDenial{Effect: effect, Decision: content.DecisionRefuse, Reason: reason}, grant
+			return EffectDenial{
+				Effect: effect, Decision: content.DecisionRefuse, Reason: reason, Code: DenialFloor,
+			}, grant
 		}
 		if reason, denied := grant.Policy.FloorInvocationRefusal(inv); denied {
-			return EffectDenial{Effect: effect, Decision: content.DecisionRefuse, Reason: reason}, grant
+			return EffectDenial{
+				Effect: effect, Decision: content.DecisionRefuse, Reason: reason, Code: DenialFloor,
+			}, grant
 		}
 		// ADR-ag529qer: the shared policy handles classification uncertainty
 		// and evaluates the selected row with the grant's existing fence.
@@ -273,14 +306,20 @@ func decideFileEffect(policy content.EffectPolicy, q EffectQuestion) (EffectDeni
 	effect := content.EffectMutateDestructive
 	grant := policy.AsGrant(scopes)
 	if reason, denied := grant.Policy.FloorRefusal(content.Invocation{}, scopes); denied {
-		return EffectDenial{Effect: effect, Decision: content.DecisionRefuse, Reason: reason}, grant
+		return EffectDenial{
+			Effect: effect, Decision: content.DecisionRefuse, Reason: reason, Code: DenialFloor,
+		}, grant
 	}
 	verdict := grant.Policy.EvaluateResources(effect, grant.Policy.DecisionFor(effect), scopes, grant.Policy.RunFence())
 	return describeEffectDecision(effect, verdict), grant
 }
 
 func invalidEffect() (EffectDenial, content.Grant) {
-	return EffectDenial{Decision: content.DecisionRefuse, Reason: "The panel operation could not be validated."}, content.Grant{}
+	return EffectDenial{
+		Decision: content.DecisionRefuse,
+		Reason:   "The panel operation could not be validated.",
+		Code:     DenialUnattributed,
+	}, content.Grant{}
 }
 
 func describeEffectDecision(effect content.Effect, verdict content.Verdict) EffectDenial {
@@ -289,13 +328,19 @@ func describeEffectDecision(effect content.Effect, verdict content.Verdict) Effe
 	case verdict.Cause == content.OutOfScopeFence:
 		result.Decision = content.DecisionRefuse
 		result.Reason = "The operation accesses a resource outside this panel's allowed boundary."
+		result.Code = DenialFloor
 	case verdict.Cause != "":
 		result.Decision = content.DecisionRefuse
 		result.Reason = "The panel policy does not allow this operation to access the requested resource."
+		result.Code = DenialScope
 	case verdict.Decision == content.DecisionRefuse:
 		result.Reason = "The panel policy prohibits this operation."
+		result.Code = DenialProhibited
 	case verdict.Decision == content.DecisionAsk:
 		result.Reason = "The panel policy requires confirmation and the operation was not approved."
+		result.Code = DenialConfirm
+	default:
+		result.Code = DenialUnattributed
 	}
 	return result
 }

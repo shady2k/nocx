@@ -151,6 +151,16 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'settings.group.developer': 'Разработчик',
 
   // ── Notification kinds (Go: internal/notify/catalogue.go) ───────────────
+  'notify.denial.title': 'Действие панели сервера отклонено',
+  'notify.denial.confirm': 'Правило панели требует подтверждения, а действие не было подтверждено.',
+  'notify.denial.prohibited': 'Правило панели запрещает это действие.',
+  'notify.denial.scope':
+    'Правило панели не разрешает этому действию обращаться к запрошенному ресурсу.',
+  'notify.denial.floor': 'Действие обращается к ресурсу за пределами допустимой границы панели.',
+  'notify.denial.duplicate': 'Панель уже отправляла это действие.',
+  'notify.denial.unattributed': 'Не удалось подтвердить право на это действие панели.',
+  'notify.denial.unknown':
+    'Действие отклонено, но в этой версии nocx нет формулировки для причины.',
   'notify.kind.blockFinished.label': 'Команда завершена',
   'notify.kind.blockFinished.description':
     'Собственный журнал блоков nocx записал, что команда завершилась.',

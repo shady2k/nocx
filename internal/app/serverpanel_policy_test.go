@@ -218,6 +218,22 @@ func TestPanelCommandPermissionsOverSocket(t *testing.T) {
 				if !strings.Contains(toast.Body, tc.reason) || toast.Level != notify.LevelWarning {
 					t.Errorf("refusal toast = %+v, want %q", toast, tc.reason)
 				}
+				// THE PROSE IS NOT THE WHOLE MESSAGE (nocx-e6kmg.48). `body` is
+				// English this process minted, which no catalogue reaches, so
+				// the same refusal travels as a code the renderer translates.
+				// Every refusal in this table has one — a row that reached the
+				// window without it would be English prose under a translated
+				// title.
+				wantCode := map[string]assistant.DenialCode{
+					"requires confirmation":  assistant.DenialConfirm,
+					"policy prohibits":       assistant.DenialProhibited,
+					"requested resource":     assistant.DenialScope,
+					"protected by the floor": assistant.DenialFloor,
+				}[tc.reason]
+				if toast.Denial == nil || toast.Denial.Reason != string(wantCode) ||
+					toast.Denial.Decision != string(content.DecisionRefuse) {
+					t.Errorf("refusal toast code = %+v, want %q as refuse", toast.Denial, wantCode)
+				}
 			default:
 				t.Error("refusal returned without a toast")
 			}

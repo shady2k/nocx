@@ -157,3 +157,34 @@ func TestThePanelsCommandUsesOnlyItsOwnSavedInvocationRules(t *testing.T) {
 		t.Fatalf("calls = %d, agent rules = %d, panel rules = %d", calls, len(agent.Policy().Rules), len(panel.Policy().Rules))
 	}
 }
+
+// TestARefusalForLackOfApprovalSaysWhichAskItWas (nocx-e6kmg.48 review): "the
+// policy requires confirmation" covered two different facts. A standing rule
+// the person answered requires the question, or NOTHING covers the operation
+// at all and the row's own default is what asked. The second is the common one
+// and the one worth answering, and a notification that could not tell them
+// apart told a person nothing about whether their own answers had been read.
+func TestARefusalForLackOfApprovalSaysWhichAskItWas(t *testing.T) {
+	command := "systemctl restart ssh.service"
+	inv := parseCanonicalInvocation(command)
+	ask := content.EffectRow{Decision: content.DecisionAsk}
+
+	uncovered := content.EffectPolicy{MutateReversible: ask}
+	if got := describeEffectDecision(content.EffectMutateReversible, uncovered.ExplainInvocation(content.EffectMutateReversible, inv)); got.Code != DenialUnmatched {
+		t.Fatalf("no matching rule: code = %q, want %q", got.Code, DenialUnmatched)
+	}
+
+	covered := content.EffectPolicy{
+		MutateReversible: ask,
+		Rules: []content.InvocationRule{{
+			ID: "rule-1", Selector: content.InvocationSelector{Exact: inv.Commands},
+			Decision: content.DecisionAsk, Source: content.SourceAnswered,
+		}},
+	}
+	if got := describeEffectDecision(content.EffectMutateReversible, covered.ExplainInvocation(content.EffectMutateReversible, inv)); got.Code != DenialConfirm {
+		t.Fatalf("matching rule: code = %q, want %q", got.Code, DenialConfirm)
+	}
+	if verdict := covered.ExplainInvocation(content.EffectMutateReversible, inv); !verdict.AskedByRule {
+		t.Fatalf("the matched rule did not record that it asked: %+v", verdict)
+	}
+}

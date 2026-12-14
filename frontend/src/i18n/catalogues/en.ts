@@ -152,6 +152,19 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'settings.group.developer': 'Developer',
 
   // ── Notification kinds (Go: internal/notify/catalogue.go) ───────────────
+  'notify.denial.title': 'Server panel operation denied',
+  'notify.denial.confirm':
+    'The panel policy requires confirmation and the operation was not approved.',
+  'notify.denial.unmatched':
+    'No standing rule of the panel policy covers this operation, so the policy requires confirmation and the operation was not approved.',
+  'notify.denial.prohibited': 'The panel policy prohibits this operation.',
+  'notify.denial.scope':
+    'The panel policy does not allow this operation to access the requested resource.',
+  'notify.denial.floor': "The operation accesses a resource outside this panel's allowed boundary.",
+  'notify.denial.duplicate': 'The panel already submitted this operation.',
+  'notify.denial.unattributed': 'The panel operation could not be authorized.',
+  'notify.denial.unknown':
+    'The operation was refused and this version of nocx has no words for the reason.',
   'notify.kind.blockFinished.label': 'Command finished',
   'notify.kind.blockFinished.description':
     "nocx's own block ledger recorded that a command finished.",
@@ -2217,6 +2230,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.incompatible': 'Incompatible davish version',
   'serverPanel.incompatibleHint':
     '{module} needs a davish build compatible with this version of nocx.',
+  'serverPanel.reinstall.title': 'Server Panel component needs reinstalling',
+  'serverPanel.reinstall.desc':
+    'The copy installed on this machine did not pass its signature and checksum check, so nocx will not run it. Downloading it again replaces that copy in place; your terminal and your sessions are untouched.',
   'serverPanel.outdated': 'Server Panel component needs an update',
   'serverPanel.outdatedHint':
     'The installed copy is older than this version of nocx needs. Downloading it again replaces the copy in place; your terminal and your sessions are untouched.',
@@ -2851,6 +2867,18 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'approval.fact.tab': 'Source',
   'approval.fact.cwd': 'Directory',
   'approval.fact.effect': 'Effect',
+  // The state a conditional write is fenced to (nocx-e6kmg.46). Its technical
+  // spelling — size, nanosecond stamp, digest — is left out of the fact list:
+  // none of it is a fact a person deciding can act on.
+  'approval.fact.expect': 'Expected version',
+  'approval.fact.network': 'Network',
+  'approval.fact.standing': 'Standing answer',
+  'approval.network.reaches': 'reaches the network from this machine',
+  'approval.expect.absent': 'a file that is not there yet',
+  'approval.expect.absentNote':
+    'if something is at that path when the write lands, nothing is saved',
+  'approval.expect.version': 'the version read a moment ago',
+  'approval.expect.versionNote': 'if the file has changed since it was read, nothing is saved',
   // Why no standing answer can be offered, keyed by the code on the wire
   // (nocx-0mvpy.10). The sentences are the ones the backend used to send,
   // unchanged; the backend now sends only the code.

@@ -405,7 +405,15 @@ import "context"
 // reconnecting pane.connection observation (ADR-0104).
 // Version 107 (nocx-e6kmg.21) distinguishes local component installation refusals.
 // Version 108 (nocx-onzln) carries the panel sudo prompt and helper ABI 55.
-const ProtocolVersion = 108
+// Version 109 (nocx-e6kmg.48) carries a refusal's code on notify.toast: the
+// decision that refused a panel operation and the reason it did, so the window
+// states the refusal in the reader's language instead of showing the English
+// sentence this process minted.
+// Version 110 (nocx-e6kmg.48) tells a refusal for want of approval apart from a
+// refusal because nothing covers the operation: `unmatched` joins the closed
+// list, so a window knows whether a standing answer it gave demands the
+// question or whether it has never answered this shape at all.
+const ProtocolVersion = 110
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

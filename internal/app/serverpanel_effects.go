@@ -113,24 +113,70 @@ func (p panelEffects) deniedExec(ctx context.Context, id uint32, err error) serv
 func (p panelEffects) reportDenial(ctx context.Context, operation string, id uint32, err error) {
 	denial, ok := errors.AsType[*assistant.EffectDenial](err)
 	if !ok {
-		denial = &assistant.EffectDenial{Decision: content.DecisionRefuse, Reason: "The panel operation could not be authorized."}
+		denial = &assistant.EffectDenial{
+			Decision: content.DecisionRefuse,
+			Reason:   "The panel operation could not be authorized.",
+			Code:     assistant.DenialUnattributed,
+		}
 		if errors.Is(err, assistant.ErrEffectConflict) {
 			denial.Reason = "The panel already submitted this operation."
+			denial.Code = assistant.DenialDuplicate
 		}
 	}
 	logger := log.From(ctx).With("operation", operation, "operation_id", p.frame+":"+strconv.FormatUint(uint64(id), 10),
 		"panel_module", p.binding.Module, "subject", assistant.ServerPanelPrincipal)
+	denial.Code = denialCodeFor(denial.Code, logger)
 	logger.Warn("server panel operation denied", "decision", denial.Decision, "effect", denial.Effect, "scope", denial.Scope, "reason", denial.Reason)
 	if len(denial.Trace) > 0 {
 		logger.Debug("server panel policy evaluation", "trace", denial.Trace)
 	}
 	if p.toast != nil {
+		// THE SENTENCE IS THE RENDERER'S (nocx-e6kmg.48). Title and Body stay
+		// the English prose for the log and for a surface that runs no
+		// catalogue, and Denial carries the code a surface that HAS one draws
+		// its own words from — a Russian reader was handed this prose while
+		// the rest of the window was Russian, which is the defect.
 		if toastErr := p.toast(ctx, p.binding.Owner, notify.Event{
 			Title: "Server panel operation denied", Body: denial.Reason, Level: notify.LevelWarning,
+			Denial: &notify.Denial{Decision: denialWireDecision(denial.Code), Reason: string(denial.Code)},
 		}); toastErr != nil {
 			logger.Debug("could not present server panel refusal", "error", toastErr)
 		}
 	}
+}
+
+// denialCodeFor is the code this refusal leaves the process with, and it is
+// checked HERE because this is the last place a panel refusal can still be
+// corrected (nocx-e6kmg.48).
+//
+// The code is what a renderer translates instead of the English prose beside
+// it, so a code outside assistant's closed set is not a smaller refusal: the
+// window has no sentence for it, falls back to its generic line, and the reader
+// loses the one fact the code carried. A producer that grew a name without the
+// set growing with it is the defect this whole bead closes, so an unknown code
+// is sent as `unattributed` — the code that says no refusal was decided — and
+// the fact is logged where the operator can see which name went astray.
+func denialCodeFor(code assistant.DenialCode, logger log.Logger) assistant.DenialCode {
+	for _, known := range assistant.DenialCodes() {
+		if code == known {
+			return code
+		}
+	}
+	logger.Warn("server panel refusal carried a code outside the closed set",
+		"unknown_code", string(code), "sent_as", string(assistant.DenialUnattributed))
+	return assistant.DenialUnattributed
+}
+
+// denialWireDecision is the DECISION half of one refusal's code.
+//
+// A conflict is not a policy answer — the same operation id was submitted twice
+// — and the contract names it as its own decision rather than as a reason a
+// policy gave, so it is the one code that does not travel as `refuse`.
+func denialWireDecision(code assistant.DenialCode) string {
+	if code == assistant.DenialDuplicate {
+		return "conflict"
+	}
+	return string(content.DecisionRefuse)
 }
 
 func runPanelExec(ctx context.Context, peer panelHelperClient, request serverpanel.ExecRequest) serverpanel.BridgeAnswer {

@@ -140,6 +140,18 @@ type Event struct {
 	TitleSegments []Segment
 	BodySegments  []Segment
 
+	// Denial is set when this event reports a REFUSAL nocx itself decided: the
+	// decision that refused the operation and the reason it did, as codes
+	// rather than as the sentence in Body (nocx-e6kmg.48). A surface with a
+	// catalogue draws its own words from them — Title and Body are the English
+	// prose, which no catalogue can reach and which a reader of another
+	// language must never be handed.
+	//
+	// The values are a closed set owned by the refusal's producer
+	// (internal/assistant's DenialCode); notify carries them and defines
+	// none of them, so there is one vocabulary for one refusal.
+	Denial *Denial
+
 	// Kind and Trust are stamped by the source adapter.
 	Kind  Kind
 	Trust Trust
@@ -155,6 +167,18 @@ type Event struct {
 	// moved so that a helper replaying a buffered batch keeps its own instants
 	// instead of having them rewritten to the moment it reconnected.
 	At time.Time
+}
+
+// Denial is a refusal stated in MACHINE words: the two halves of one code.
+//
+// Decision says which decision refused — a policy answer, or the same operation
+// id submitted twice — and Reason says why. Both are wire values with a closed
+// set (contracts/notify.toast.schema.json enumerates them), so a renderer can
+// translate every one of them and say so, in its own language, when it meets
+// one it has never heard of.
+type Denial struct {
+	Decision string
+	Reason   string
 }
 
 // Destination is the immutable, fully-resolved "where" of one delivery. The

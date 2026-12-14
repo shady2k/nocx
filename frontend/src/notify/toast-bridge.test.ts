@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { subscribeNotifyToast, toastMessage } from './toast-bridge'
 import { clearToasts, toasts } from '../ui/toast'
+import { setActiveLocale } from '../i18n/locale-model'
 import type { NotifyToast } from '../generated/notify.toast'
 
 /** A dispatcher that only records subscriptions and replays into them — the
@@ -109,6 +110,104 @@ describe('the toast sink in the renderer', () => {
     d.emitRaw(params)
 
     expect(toasts()).toHaveLength(0)
+  })
+
+  // A REFUSAL IS STATED IN THIS WINDOW'S LANGUAGE (nocx-e6kmg.48). The backend
+  // mints its refusal as an English sentence, which no catalogue can reach: a
+  // Russian window showed a Russian frame's worth of English explanation under
+  // a translated title. The code travels instead, and the words are resolved
+  // here — the same mechanism the approval prompt's standing row uses.
+  describe('a refusal', () => {
+    afterEach(() => setActiveLocale('en'))
+
+    /** A refusal as the backend sends it: its English prose in `body`, and the
+     *  code that prose cannot be reached by. Typed with the generated
+     *  declaration, so a field the wire does not carry cannot creep in. */
+    const refusal = (reason: NonNullable<NotifyToast['denial']>['reason']): NotifyToast => ({
+      title: 'Server panel operation denied',
+      body: 'The panel policy prohibits this operation.',
+      level: 'warning',
+      denial: { decision: 'refuse', reason },
+    })
+
+    it.each([
+      ['confirm', 'Правило панели требует подтверждения, а действие не было подтверждено.'],
+      [
+        'unmatched',
+        'Ни одно постоянное правило панели не покрывает это действие, поэтому панель требует подтверждения, а действие не было подтверждено.',
+      ],
+      ['prohibited', 'Правило панели запрещает это действие.'],
+      ['scope', 'Правило панели не разрешает этому действию обращаться к запрошенному ресурсу.'],
+      ['floor', 'Действие обращается к ресурсу за пределами допустимой границы панели.'],
+      ['duplicate', 'Панель уже отправляла это действие.'],
+      ['unattributed', 'Не удалось подтвердить право на это действие панели.'],
+    ] as const)("says why in the reader's language: %s", (reason, expected) => {
+      setActiveLocale('ru')
+      const d = fakeDispatcher()
+      subscribeNotifyToast(d)
+
+      d.emit(refusal(reason))
+
+      expect(toasts()).toHaveLength(1)
+      expect(toasts()[0].message).toBe(`Действие панели сервера отклонено — ${expected}`)
+      // The backend's prose never reaches the screen beside it.
+      expect(toasts()[0].message).not.toContain('The panel policy')
+    })
+
+    // A code that happens to be a PROPERTY this object inherits is not a code
+    // this build has words for (review of nocx-e6kmg.48): `reason in
+    // DENIAL_WORDS` accepted `constructor`, handed the catalogue a function,
+    // and lost the toast instead of saying the one sentence there is for a
+    // reason nobody here knows.
+    it('answers a reason that only looks like a key with its own translated line', () => {
+      setActiveLocale('ru')
+      const d = fakeDispatcher()
+      subscribeNotifyToast(d)
+
+      d.emitRaw({
+        title: 'Server panel operation denied',
+        body: 'Something the backend said in English.',
+        level: 'warning',
+        denial: { decision: 'refuse', reason: 'constructor' },
+      })
+
+      expect(toasts()).toHaveLength(1)
+      expect(toasts()[0].message).toBe(
+        'Действие панели сервера отклонено — Действие отклонено, но в этой версии nocx нет формулировки для причины.',
+      )
+    })
+
+    // A newer backend is a fact, and the person is owed a translated sentence
+    // rather than that fact — never the prose.
+    it('answers a reason this build does not know with its own translated line', () => {
+      setActiveLocale('ru')
+      const d = fakeDispatcher()
+      subscribeNotifyToast(d)
+
+      d.emitRaw({
+        title: 'Server panel operation denied',
+        body: 'Something the backend said in English.',
+        level: 'warning',
+        denial: { decision: 'refuse', reason: 'quarantined-by-a-newer-build' },
+      })
+
+      expect(toasts()[0].message).toBe(
+        'Действие панели сервера отклонено — Действие отклонено, но в этой версии nocx нет формулировки для причины.',
+      )
+      expect(toasts()[0].message).not.toContain('Something the backend said')
+    })
+
+    // The program's text is the program's: nocx translates what nocx decided,
+    // and a toast a program asked for is presented exactly as written.
+    it("leaves a program's own toast exactly as the program wrote it", () => {
+      setActiveLocale('ru')
+      const d = fakeDispatcher()
+      subscribeNotifyToast(d)
+
+      d.emit({ title: 'deploy failed', body: 'exit status 1', level: 'warning' })
+
+      expect(toasts()[0].message).toBe('deploy failed — exit status 1')
+    })
   })
 
   it('stops presenting once unsubscribed', () => {

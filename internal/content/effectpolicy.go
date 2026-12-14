@@ -251,6 +251,15 @@ type Verdict struct {
 	Cause    OutOfScopeCause
 	Resource GrantScope
 	Trace    []TraceStep
+	// AskedByRule records that the ASK this verdict carries came from a
+	// matching invocation rule that requires confirmation, rather than from
+	// the effect row's own default. A refusal a policy made for lack of
+	// approval needs the difference: one is a question the person's own
+	// answer demands, the other a shape they have never answered at all
+	// (nocx-e6kmg.48 review). It is set where the ask is decided, because
+	// recovering it from Trace afterwards would be a second reading of this
+	// evaluation.
+	AskedByRule bool
 }
 
 // EvaluateInvocation resolves one validated command, and this comment is
@@ -379,6 +388,7 @@ func (p EffectPolicy) evaluateInvocation(e Effect, inv Invocation, fence []Grant
 			ruleDecision = rule.Decision
 		}
 	}
+	askedByRule := matched && ruleDecision == DecisionAsk
 	if matched {
 		switch {
 		case base == DecisionAsk && ruleDecision == DecisionPermit && !inv.AskEveryTime:
@@ -387,7 +397,9 @@ func (p EffectPolicy) evaluateInvocation(e Effect, inv Invocation, fence []Grant
 			decision = ruleDecision
 		}
 	}
-	return p.resourceVerdict(e, p.rowFor(e).Scopes, decision, namedScopes(inv.Resources), fence, boundKindWise, tr)
+	verdict := p.resourceVerdict(e, p.rowFor(e).Scopes, decision, namedScopes(inv.Resources), fence, boundKindWise, tr)
+	verdict.AskedByRule = askedByRule
+	return verdict
 }
 
 // DecisionForInvocation is EvaluateInvocation's decision alone, over the

@@ -151,6 +151,18 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'settings.group.developer': 'Разработчик',
 
   // ── Notification kinds (Go: internal/notify/catalogue.go) ───────────────
+  'notify.denial.title': 'Действие панели сервера отклонено',
+  'notify.denial.confirm': 'Правило панели требует подтверждения, а действие не было подтверждено.',
+  'notify.denial.unmatched':
+    'Ни одно постоянное правило панели не покрывает это действие, поэтому панель требует подтверждения, а действие не было подтверждено.',
+  'notify.denial.prohibited': 'Правило панели запрещает это действие.',
+  'notify.denial.scope':
+    'Правило панели не разрешает этому действию обращаться к запрошенному ресурсу.',
+  'notify.denial.floor': 'Действие обращается к ресурсу за пределами допустимой границы панели.',
+  'notify.denial.duplicate': 'Панель уже отправляла это действие.',
+  'notify.denial.unattributed': 'Не удалось подтвердить право на это действие панели.',
+  'notify.denial.unknown':
+    'Действие отклонено, но в этой версии nocx нет формулировки для причины.',
   'notify.kind.blockFinished.label': 'Команда завершена',
   'notify.kind.blockFinished.description':
     'Собственный журнал блоков nocx записал, что команда завершилась.',
@@ -457,6 +469,15 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'approval.fact.tab': 'Источник',
   'approval.fact.cwd': 'Каталог',
   'approval.fact.effect': 'Эффект',
+  'approval.fact.expect': 'Ожидаемая версия',
+  'approval.fact.network': 'Сеть',
+  'approval.fact.standing': 'Постоянный ответ',
+  'approval.network.reaches': 'обращается к сети с этой машины',
+  'approval.expect.absent': 'файла там ещё нет',
+  'approval.expect.absentNote':
+    'если к моменту записи по этому пути что-то появится, ничего не сохранится',
+  'approval.expect.version': 'версия, прочитанная мгновение назад',
+  'approval.expect.versionNote': 'если файл изменился после чтения, ничего не сохранится',
   'approval.standing.no-effect': 'в вопросе не указан класс эффекта',
   'approval.standing.no-invocation':
     'у этой команды нет одной полной команды, которую можно показать',
@@ -2610,6 +2631,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.incompatible': 'Несовместимая версия компонента «Панель сервера»',
   'serverPanel.incompatibleHint':
     '{module}: требуется компонент «Панель сервера», совместимый с этой версией nocx.',
+  'serverPanel.reinstall.title': 'Компоненту панели сервера нужна переустановка',
+  'serverPanel.reinstall.desc':
+    'Установленная на этой машине копия не прошла проверку подписи и контрольной суммы, поэтому nocx её не запускает. Повторная загрузка заменит эту копию на месте; терминал и сеансы не затронуты.',
   'serverPanel.outdated': 'Компонент «Панель сервера» нужно обновить',
   'serverPanel.outdatedHint':
     'Установленная копия старше, чем нужно этой версии nocx. Повторная загрузка заменит копию на месте; терминал и сессии не затрагиваются.',

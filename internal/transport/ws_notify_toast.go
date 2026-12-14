@@ -36,6 +36,20 @@ type notifyToastParams struct {
 	Title string `json:"title"`
 	Body  string `json:"body"`
 	Level string `json:"level"`
+	// Denial is present only on a refusal nocx decided (nocx-e6kmg.48): the
+	// code a renderer draws its own title and body from, in the reader's
+	// language. Absent on every toast a program asked for — an OSC 9 sequence
+	// has no code, and inventing one would be a second vocabulary for what the
+	// program said.
+	Denial *notifyToastDenial `json:"denial,omitempty"`
+}
+
+// notifyToastDenial is the code half of a refusal toast. Both values are CLOSED
+// enums in the contract; the renderer translates every reason it knows and
+// answers an unknown one with a sentence of its own.
+type notifyToastDenial struct {
+	Decision string `json:"decision"`
+	Reason   string `json:"reason"`
 }
 
 // toastParamsFor projects one event onto the wire shape. The level is a
@@ -52,7 +66,11 @@ func toastParamsFor(ev notify.Event) notifyToastParams {
 	default:
 		level = string(notify.LevelInfo)
 	}
-	return notifyToastParams{Title: ev.Title, Body: ev.Body, Level: level}
+	params := notifyToastParams{Title: ev.Title, Body: ev.Body, Level: level}
+	if ev.Denial != nil {
+		params.Denial = &notifyToastDenial{Decision: ev.Denial.Decision, Reason: ev.Denial.Reason}
+	}
+	return params
 }
 
 // ToastToRenderer delivers an operation's feedback only to its owning window.

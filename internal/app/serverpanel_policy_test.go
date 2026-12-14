@@ -66,9 +66,34 @@ func TestPanelCommandPermissionsOverSocket(t *testing.T) {
 		},
 		{name: "mutation approved", argv: remove, approval: content.EffectMutateDestructive, approve: true, allow: true},
 		{name: "mutation declined", argv: remove, approval: content.EffectMutateDestructive, reason: "requires confirmation"},
-		{name: "restart asks", argv: []string{"systemctl", "restart", "nginx"}, approval: content.EffectDelegate, reason: "requires confirmation"},
+		// A named mutation carries the class of what it does to this host and
+		// still asks (nocx-e6kmg.45): `restart asks` was the line that pinned
+		// `delegate` for a unit stopped right here.
+		{
+			name: "restart asks as a reversible mutation", argv: []string{"systemctl", "restart", "nginx"},
+			approval: content.EffectMutateReversible, reason: "requires confirmation",
+		},
+		{
+			name: "stop asks as a reversible mutation", argv: []string{"systemctl", "stop", "nginx"},
+			approval: content.EffectMutateReversible, reason: "requires confirmation",
+		},
+		{
+			name: "container stop asks as a reversible mutation", module: "docker", argv: []string{"docker", "stop", "web"},
+			approval: content.EffectMutateReversible, reason: "requires confirmation",
+		},
+		{
+			name: "container removal asks as destructive", module: "docker", argv: []string{"docker", "rm", "web"},
+			approval: content.EffectMutateDestructive, reason: "requires confirmation",
+		},
+		{
+			name: "masking a unit asks as destructive", argv: []string{"systemctl", "mask", "nginx"},
+			approval: content.EffectMutateDestructive, reason: "requires confirmation",
+		},
 		{name: "docker run asks", argv: []string{"docker", "run", "image"}, approval: content.EffectDelegate, reason: "requires confirmation"},
-		{name: "journal vacuum asks", argv: []string{"journalctl", "--vacuum-time=1d"}, approval: content.EffectDelegate, reason: "requires confirmation"},
+		{
+			name: "journal vacuum asks as destructive", argv: []string{"journalctl", "--vacuum-time=1d"},
+			approval: content.EffectMutateDestructive, reason: "requires confirmation",
+		},
 		{name: "sudo asks", argv: []string{"sudo", "ls"}, approval: content.EffectDelegate, reason: "requires confirmation"},
 		{name: "redirect asks", line: "cat x > f", approval: content.EffectDelegate, reason: "requires confirmation"},
 		{name: "stdin script asks", argv: []string{"sh", "-s"}, stdin: []byte("echo example"), approval: content.EffectDelegate, reason: "requires confirmation"},
@@ -192,6 +217,26 @@ func TestPanelCommandPermissionsOverSocket(t *testing.T) {
 			case toast := <-toasts:
 				if !strings.Contains(toast.Body, tc.reason) || toast.Level != notify.LevelWarning {
 					t.Errorf("refusal toast = %+v, want %q", toast, tc.reason)
+				}
+				// THE PROSE IS NOT THE WHOLE MESSAGE (nocx-e6kmg.48). `body` is
+				// English this process minted, which no catalogue reaches, so
+				// the same refusal travels as a code the renderer translates.
+				// Every refusal in this table has one — a row that reached the
+				// window without it would be English prose under a translated
+				// title.
+				wantCode := map[string]assistant.DenialCode{
+					// None of these lines is covered by a standing rule: the
+					// ask is the row's own default, which is a different
+					// sentence from a rule that requires confirmation
+					// (nocx-e6kmg.48 review).
+					"requires confirmation":  assistant.DenialUnmatched,
+					"policy prohibits":       assistant.DenialProhibited,
+					"requested resource":     assistant.DenialScope,
+					"protected by the floor": assistant.DenialFloor,
+				}[tc.reason]
+				if toast.Denial == nil || toast.Denial.Reason != string(wantCode) ||
+					toast.Denial.Decision != string(content.DecisionRefuse) {
+					t.Errorf("refusal toast code = %+v, want %q as refuse", toast.Denial, wantCode)
 				}
 			default:
 				t.Error("refusal returned without a toast")

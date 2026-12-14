@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/content"
@@ -934,6 +935,77 @@ func TestSharedReadDefaultsAndExactApproval(t *testing.T) {
 	}
 }
 
+// TestMutationProgramsNameTheirOwnClass (nocx-e6kmg.45): a program the
+// classifier can NAME carries the class of what it does on the host, not the
+// set's worst member. A person allowing `systemctl stop` is allowing a
+// mutation of this machine; `delegate` told them another principal would do the
+// work, which is false for a unit that stops right there.
+//
+// The decision is the other half of the assertion: every line here still asks.
+// Naming the class was the defect, and a fix that also stopped asking would be
+// a permission nobody granted.
+func TestMutationProgramsNameTheirOwnClass(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		effect  content.Effect
+		verb    content.ResourceVerb
+		path    string
+	}{
+		{"systemctl start nginx", content.EffectMutateReversible, content.ResourceWrite, "nginx"},
+		{"systemctl stop nginx", content.EffectMutateReversible, content.ResourceWrite, "nginx"},
+		{"systemctl restart nginx", content.EffectMutateReversible, content.ResourceWrite, "nginx"},
+		{"systemctl reload nginx", content.EffectMutateReversible, content.ResourceWrite, "nginx"},
+		{"systemctl mask nginx", content.EffectMutateDestructive, content.ResourceDelete, "nginx"},
+		{"systemctl unmask nginx", content.EffectMutateDestructive, content.ResourceDelete, "nginx"},
+		{"docker stop web", content.EffectMutateReversible, content.ResourceWrite, "web"},
+		{"docker restart web", content.EffectMutateReversible, content.ResourceWrite, "web"},
+		{"podman start web", content.EffectMutateReversible, content.ResourceWrite, "web"},
+		{"docker rm -f web", content.EffectMutateDestructive, content.ResourceDelete, "web"},
+		{"podman rmi web", content.EffectMutateDestructive, content.ResourceDelete, "web"},
+		{"docker volume rm data", content.EffectMutateDestructive, content.ResourceDelete, "data"},
+		// A form that takes no operand names itself, like `kubectl cluster`.
+		{"docker system prune -af", content.EffectMutateDestructive, content.ResourceDelete, "docker system prune"},
+		// `--vacuum` is the mutation itself, with its value attached.
+		{"journalctl --vacuum-time=1d", content.EffectMutateDestructive, content.ResourceDelete, "journalctl --vacuum-time"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			inv := parseCanonicalInvocation(tc.command)
+			if got := commandEffect(inv, runEffects); got != tc.effect {
+				t.Fatalf("effect = %q, want %q", got, tc.effect)
+			}
+			if !hasResource(inv.Resources, tc.path, tc.verb) {
+				t.Errorf("report does not name %q as %q: %+v", tc.path, tc.verb, inv.Resources)
+			}
+			// Every row permits, and the answer is still a question: what the
+			// command does to this host is not a thing a stored row decides.
+			permit := content.EffectRow{Decision: content.DecisionPermit}
+			policy := content.EffectPolicy{
+				Observe: permit, MutateReversible: permit, MutateDestructive: permit, Delegate: permit,
+			}
+			if d := policy.DecisionForInvocation(tc.effect, inv); d != content.DecisionAsk {
+				t.Fatalf("decision = %q under four permits, want %q", d, content.DecisionAsk)
+			}
+		})
+	}
+
+	// What is NOT named keeps the worst member: nothing is known about it, and
+	// `delegate` is then the honest answer rather than a guess at a mutation.
+	for _, command := range []string{
+		"unknown-command stop",
+		"systemctl freeze nginx",
+		"docker run fixture",
+		// A dynamic operand cannot be resolved without running the expansion.
+		"systemctl restart $SERVICE",
+	} {
+		t.Run("unclassified/"+command, func(t *testing.T) {
+			inv := parseCanonicalInvocation(command)
+			if got := commandEffect(inv, runEffects); got != content.EffectDelegate {
+				t.Fatalf("effect = %q, want %q", got, content.EffectDelegate)
+			}
+		})
+	}
+}
+
 func TestReadOptionsRequireConfirmationThroughSessionRun(t *testing.T) {
 	for _, line := range []string{
 		"systemctl show --property",
@@ -950,5 +1022,60 @@ func TestReadOptionsRequireConfirmationThroughSessionRun(t *testing.T) {
 					result, err, len(runner.runCalls()))
 			}
 		})
+	}
+}
+
+// TestAMutationReportsEveryTargetItNames (nocx-e6kmg.45 review): the executor
+// receives the WHOLE line, so a report naming only the first of the services a
+// command restarts was not the complete account its completeness claims. The
+// others were never checked against the row's scopes, and a row that allowed
+// one unit was read as covering all of them.
+func TestAMutationReportsEveryTargetItNames(t *testing.T) {
+	inv := parseCanonicalInvocation("systemctl restart nginx sshd php-fpm")
+	if got := commandEffect(inv, runEffects); got != content.EffectMutateReversible {
+		t.Fatalf("effect = %q, want %q", got, content.EffectMutateReversible)
+	}
+	for _, name := range []string{"nginx", "sshd", "php-fpm"} {
+		if !hasResource(inv.Resources, name, content.ResourceWrite) {
+			t.Errorf("report does not name %q: %+v", name, inv.Resources.Resources)
+		}
+	}
+	if len(inv.Resources.Resources) != 3 {
+		t.Fatalf("report names %d targets, want exactly the three operands", len(inv.Resources.Resources))
+	}
+	// One dynamic operand among them still makes the report incomplete, so the
+	// class falls back to the declared worst — every target or none.
+	if got := commandEffect(parseCanonicalInvocation("systemctl restart nginx $SERVICE"), runEffects); got != content.EffectDelegate {
+		t.Fatalf("dynamic target: effect = %q, want %q", got, content.EffectDelegate)
+	}
+}
+
+// TestAMutationFormIsFoundWhateverFollowsIt (nocx-e6kmg.45 review): the form
+// scan is bounded by the longest form the table names, not by the length of
+// the line. Joining every prefix of a long operand list was quadratic work
+// spent before a dialog nobody had asked for, and the bound must not stop the
+// form being found however many targets follow it.
+func TestAMutationFormIsFoundWhateverFollowsIt(t *testing.T) {
+	units := make([]string, 0, 200)
+	for i := range 200 {
+		units = append(units, fmt.Sprintf("unit-%d", i))
+	}
+	for _, count := range []int{1, 5, len(units)} {
+		command := "systemctl stop " + strings.Join(units[:count], " ")
+		inv := parseCanonicalInvocation(command)
+		if got := commandEffect(inv, runEffects); got != content.EffectMutateReversible {
+			t.Fatalf("%d targets: effect = %q, want %q", count, got, content.EffectMutateReversible)
+		}
+		if len(inv.Resources.Resources) != count {
+			t.Fatalf("%d targets: report names %d", count, len(inv.Resources.Resources))
+		}
+	}
+	// The bound is the table's own longest form, so a scan that stopped at one
+	// word would have lost the two-word forms.
+	if got := containerMutations.longestWords(); got != 2 {
+		t.Fatalf("longest container form = %d words, want 2", got)
+	}
+	if got := commandEffect(parseCanonicalInvocation("docker volume rm data"), runEffects); got != content.EffectMutateDestructive {
+		t.Fatalf("two-word form: effect = %q, want %q", got, content.EffectMutateDestructive)
 	}
 }

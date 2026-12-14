@@ -616,30 +616,65 @@ export class ServerPanelContent extends SolidPaneContent {
 
       /** The first-run offer: what the component is, what it costs, and the two
        *  things a person can do about it. */
-      // THE OFFER IS AN INSTALL FOR A MACHINE WITHOUT THE COMPONENT AND AN
-      // UPDATE FOR ONE WHOSE COPY IS TOO OLD (ALX-3470). Same button, same
-      // signed download — but a person who already has the component is not
-      // told to install it, and the sentence says the copy is replaced.
-      const offerOutdated = () => reason() === 'davish outdated'
+      // THREE STATES, THREE SENTENCES (nocx-e6kmg.47). Which state the page is
+      // in is the boot answer's own word, from the closed list
+      // INSTALL_OFFERED_FOR names; the body is derived from that word here and
+      // from nowhere else, so the header (`Needs reinstall`) and the body can
+      // no longer describe two different things about one copy on one machine.
+      //
+      // `davish failed verification` is the state this fixes: its copy IS
+      // installed and failed its signature or checksum, so an install card that
+      // said nothing was there contradicted the header beside it.
+      //
+      // It reads `stateName()` and not `reason()` (nocx-e6kmg.47 review): the
+      // header's readout and the body's copy answer ONE question, and a second
+      // reading of the same facts — even one that agreed today — is a second
+      // owner of it. A state `stateName()` reports beyond these three
+      // (`installing`, `install failed`) has no offer to describe: the body is
+      // a progress or failure card there, never `offer()`.
+      const offerState = () => {
+        switch (stateName()) {
+          case 'davish outdated':
+            return 'outdated'
+          case 'davish failed verification':
+            return 'failed'
+          default:
+            return 'first'
+        }
+      }
+      const offerCopy = () => {
+        switch (offerState()) {
+          case 'outdated':
+            return {
+              title: t('serverPanel.outdated', 'Server Panel component needs an update'),
+              description: t(
+                'serverPanel.outdatedHint',
+                'The installed copy is older than this version of nocx needs. Downloading it again replaces the copy in place; your terminal and your sessions are untouched.',
+              ),
+            }
+          case 'failed':
+            return {
+              title: t('serverPanel.reinstall.title', 'Server Panel component needs reinstalling'),
+              description: t(
+                'serverPanel.reinstall.desc',
+                'The copy installed on this machine did not pass its signature and checksum check, so nocx will not run it. Downloading it again replaces that copy in place; your terminal and your sessions are untouched.',
+              ),
+            }
+          default:
+            return {
+              title: t('serverPanel.install.title', 'Install Server Panel component'),
+              description: t(
+                'serverPanel.install.desc',
+                'Server Panel is distributed as a separate signed GPL-3.0 component. It downloads once, verifies its signature and SHA-256, and then works offline from the cache. Your SSH secrets stay in nocx.',
+              ),
+            }
+        }
+      }
       const offer = () => (
         <EmptyState
           icon={<ServerIcon />}
-          title={
-            offerOutdated()
-              ? t('serverPanel.outdated', 'Server Panel component needs an update')
-              : t('serverPanel.install.title', 'Install Server Panel component')
-          }
-          description={
-            offerOutdated()
-              ? t(
-                  'serverPanel.outdatedHint',
-                  'The installed copy is older than this version of nocx needs. Downloading it again replaces the copy in place; your terminal and your sessions are untouched.',
-                )
-              : t(
-                  'serverPanel.install.desc',
-                  'Server Panel is distributed as a separate signed GPL-3.0 component. It downloads once, verifies its signature and SHA-256, and then works offline from the cache. Your SSH secrets stay in nocx.',
-                )
-          }
+          title={offerCopy().title}
+          description={offerCopy().description}
           action={
             <ActionGroup ariaLabel={t('serverPanel.install.actions', 'Install actions')}>
               <Button variant="default" size="sm" onClick={this.returnToTerminal}>

@@ -211,11 +211,13 @@ describe('server panel frame', () => {
   })
 
   it.each([
-    // The two answers whose reply is a download: nothing installed, and an
-    // installed copy that no longer matches its signature. Both open the same
-    // offer — an install is the fresh download either one asks for.
+    // The three answers whose reply is a download — nothing installed, a copy
+    // whose bytes no longer match the signed manifest, and a verified copy that
+    // is too old — each name their own state (nocx-e6kmg.47). They share the
+    // button and the signed download; they do not share the sentence, because a
+    // person whose copy failed verification is not missing a component.
     ['davish not installed', 'Install Server Panel component'],
-    ['davish failed verification', 'Install Server Panel component'],
+    ['davish failed verification', 'Server Panel component needs reinstalling'],
     // A verified copy that is too old (ALX-3470): the same download, but the
     // words say update — the component IS installed, and a person reading
     // "install" over their own copy would look for the wrong thing.
@@ -231,6 +233,26 @@ describe('server panel frame', () => {
 
     await vi.waitFor(() => expect(root.textContent).toContain(sentence))
 
+    expect(frameOf(root)).toBeNull()
+  })
+
+  it('agrees with its own header about a copy that failed verification', async () => {
+    const root = showPanel(() =>
+      Promise.resolve({ sandbox: SANDBOX, reason: 'davish failed verification' }),
+    )
+
+    await vi.waitFor(() =>
+      expect(root.textContent).toContain('Server Panel component needs reinstalling'),
+    )
+    // The HEADER and the BODY are one answer: band 1 already said the copy
+    // needs reinstalling, and the body no longer offers a first install over
+    // it (nocx-e6kmg.47).
+    expect(root.textContent).toContain('Needs reinstall')
+    expect(root.textContent).toContain('did not pass its signature and checksum check')
+    expect(root.textContent).toContain('replaces that copy in place')
+    // ... and it never describes the component as absent.
+    expect(root.textContent).not.toContain('Install Server Panel component')
+    expect(root.textContent).not.toContain('distributed as a separate signed')
     expect(frameOf(root)).toBeNull()
   })
 

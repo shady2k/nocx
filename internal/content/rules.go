@@ -13,13 +13,22 @@ import (
 // Disqualified are parser facts, not operator input and are omitted from the
 // persisted rule form.
 type Invocation struct {
-	Commands      [][]string     `json:"commands,omitempty"`
-	Parsed        bool           `json:"-"`
-	Disqualified  bool           `json:"-"`
-	Resources     ResourceReport `json:"-"`
-	DefaultRead   bool           `json:"-"`
-	AskEveryTime  bool           `json:"-"`
-	DynamicSyntax bool           `json:"-"`
+	Commands     [][]string     `json:"commands,omitempty"`
+	Parsed       bool           `json:"-"`
+	Disqualified bool           `json:"-"`
+	Resources    ResourceReport `json:"-"`
+	DefaultRead  bool           `json:"-"`
+	AskEveryTime bool           `json:"-"`
+	// MutationForm reports that the report's class came from the classifier's
+	// MUTATION table: a form of a program whose reads it knows, which that
+	// program's read rules do not accept (nocx-e6kmg.45). It is a fact about
+	// the reading and not about the command, and it exists so the decision can
+	// keep the row that governed the line before the table named the form: an
+	// unrecognized form produced no complete report and took the declaration
+	// set's worst row, so NAMING a form may tighten that answer and may never
+	// loosen it (nocx-e6kmg.45 review).
+	MutationForm  bool `json:"-"`
+	DynamicSyntax bool `json:"-"`
 }
 
 // FeatureWritesOptionNamedPath names the one semantic feature a rule may

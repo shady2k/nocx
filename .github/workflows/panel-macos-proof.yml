@@ -1,0 +1,104 @@
+name: Server Panel macOS proof
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prove-panel-macos:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      NIGHTLY: v0.10.0-nightly.202612140942
+      NIGHTLY_COMMIT: f601425eb301bdf91c9ed75064a9021c99c61099
+      PANEL_VERSION: 1.16.2-panel.9
+      PANEL_SHA256: eddbfffb4c82e8df9ed22a7de0cd7130c2807d9ee0a8170cd9159e34601a897c
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Record the native environment
+        run: |
+          mkdir -p proof-results
+          {
+            sw_vers
+            uname -m
+            plist=/System/Library/Frameworks/WebKit.framework/Versions/A/Resources/Info.plist
+            for key in CFBundleShortVersionString CFBundleVersion; do
+              printf 'WebKit %s: ' "$key"
+              /usr/libexec/PlistBuddy -c "Print :$key" "$plist"
+            done
+          } | tee proof-results/environment.txt
+        shell: bash
+
+      - name: Stage the pinned nightly and check the signed panel channel
+        run: |
+          mkdir -p proof-inputs/nightly proof-inputs/panel
+          go build -o "$RUNNER_TEMP/manifest-sign" ./cmd/manifest-sign
+          gh release download "$NIGHTLY" --pattern manifest.json --pattern manifest.json.sig --dir proof-inputs/nightly
+          gh release download panel-latest --repo shady2k/davish \
+            --pattern manifest.json --pattern manifest.json.sig --dir proof-inputs/panel
+          "$RUNNER_TEMP/manifest-sign" -verify -alg mldsa65 \
+            -in proof-inputs/panel/manifest.json -sig proof-inputs/panel/manifest.json.sig
+          jq -e --arg version "$PANEL_VERSION" --arg sha "$PANEL_SHA256" '
+            .version == $version and
+            ([.artifacts[] | select(.os == "darwin" and .arch == "universal" and .format == "binary") |
+              .sha256] == [$sha])
+          ' proof-inputs/panel/manifest.json
+          cp proof-inputs/panel/manifest.json proof-inputs/panel/manifest.json.sig proof-results/
+
+      - name: Launch the signed app, install the panel and read local Monitor
+        run: |
+          go build -tags release -o "$RUNNER_TEMP/panelprobe" ./scripts/update-proof/panelprobe
+          /usr/bin/python3 scripts/update-proof/prove-macos.py \
+            --candidate-manifest proof-inputs/nightly/manifest.json \
+            --candidate-signature proof-inputs/nightly/manifest.json.sig \
+            --verifier "$RUNNER_TEMP/manifest-sign" \
+            --work "$RUNNER_TEMP/nocx-panel" \
+            --evidence proof-results/installed-pair.json \
+            --panel-probe "$RUNNER_TEMP/panelprobe" \
+            --panel-pair "$NIGHTLY" "$NIGHTLY_COMMIT" "$PANEL_VERSION" "$PANEL_SHA256"
+
+      - name: Observe iframe isolation on the existing WKWebView stand
+        if: ${{ !cancelled() }}
+        run: |
+          go build -o "$RUNNER_TEMP/stand" ./spike/iframe-isolation/stand
+          "$RUNNER_TEMP/stand" -mode=wails -only=sandbox-same-origin -framebust=false \
+            -timeout=120s -out=proof-results/wkwebview-stand.json > proof-results/wkwebview-stdout.json
+          jq -e '
+            .mode == "wails" and .platform.goos == "darwin" and .completed and
+            (.hits | length == 0) and
+            (.reports["sandbox-same-origin"] |
+              .parent.origin == "wails://localhost" and .parent.wailsRuntime == "object" and
+              .frame.loaded > 0 and
+              ([.report.results[] | select(.name | startswith("frame reads typeof parent.")) |
+                .outcome] == ["refused", "refused", "refused"]) and
+              any(.report.results[]; .name == "frame fetches its own origin (control)" and .outcome == "allowed"))
+          ' proof-results/wkwebview-stand.json
+
+      - name: Keep the launch and proof evidence
+        if: always()
+        run: |
+          mkdir -p proof-results
+          root="$RUNNER_TEMP/nocx-panel"
+          for file in "$root/app.log" "$root/home/Library/Application Support/nocx/"nocx{,-window}.log; do
+            if [ -f "$file" ]; then
+              cp "$file" proof-results/
+            fi
+          done
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: server-panel-macos-proof
+          path: proof-results/
+          if-no-files-found: error
+          retention-days: 30

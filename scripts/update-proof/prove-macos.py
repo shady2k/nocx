@@ -38,7 +38,7 @@ import sys
 import threading
 import time
 
-from common import (ProofError, artifact, command, download_artifact, nightly_pair,
+from common import (ProofError, artifact, command, download_artifact, nightly_pair, nightly_tag,
                     read_pending, require, sha256, verify_manifest)
 
 # The updater's own vocabulary, in the order the transaction reaches it. Each
@@ -180,6 +180,14 @@ def verify_bundle(app):
     slices = archs.stdout.split()
     require("arm64" in slices and "x86_64" in slices,
             "bundle seal: not a universal binary, got " + archs.stdout.strip())
+
+
+def extract_verified_bundle(archive, directory):
+    extracted = command(["/usr/bin/ditto", "-x", "-k", "--noqtn", archive, directory])
+    require(extracted.returncode == 0, "extraction (ditto): " + extracted.stderr.strip())
+    app = directory / "nocx.app"
+    verify_bundle(app)
+    return app
 
 
 def app_info(app):
@@ -439,11 +447,8 @@ def run(args, evidence):
     download_artifact(after, candidate_zip)
     staging = root / "staging"
     staging.mkdir()
-    extracted = command(["/usr/bin/ditto", "-x", "-k", "--noqtn", previous_zip, staging])
-    require(extracted.returncode == 0, "extraction (ditto): " + extracted.stderr.strip())
-    verify_bundle(staging / "nocx.app")
     installed_from = root / "previous.app"
-    shutil.move(str(staging / "nocx.app"), installed_from)
+    shutil.move(str(extract_verified_bundle(previous_zip, staging)), installed_from)
     previous_build = parse_version(command([bundle_binary(installed_from), "--version"]).stdout)
     require(previous_build["version"] == previous["version"],
             "the previous nightly reports " + previous_build["version"]
@@ -455,17 +460,15 @@ def run(args, evidence):
     # The candidate's own bytes are what the swap must leave behind.
     candidate_dir = root / "candidate"
     candidate_dir.mkdir()
-    extracted = command(["/usr/bin/ditto", "-x", "-k", "--noqtn", candidate_zip, candidate_dir])
-    require(extracted.returncode == 0, "extraction (ditto): " + extracted.stderr.strip())
-    verify_bundle(candidate_dir / "nocx.app")
-    candidate_build = parse_version(command([bundle_binary(candidate_dir / "nocx.app"), "--version"]).stdout)
+    candidate_app = extract_verified_bundle(candidate_zip, candidate_dir)
+    candidate_build = parse_version(command([bundle_binary(candidate_app), "--version"]).stdout)
     require(candidate_build["version"] == candidate["version"],
             "the candidate nightly reports " + candidate_build["version"]
             + " but its signed manifest says " + candidate["version"])
     require(previous_build["commit"] != candidate_build["commit"],
             "two nightlies at one commit prove nothing about an update")
     evidence["candidateBuild"] = candidate_build
-    candidate_sha = sha256(bundle_binary(candidate_dir / "nocx.app"))
+    candidate_sha = sha256(bundle_binary(candidate_app))
     previous_sha = sha256(bundle_binary(installed_from))
 
     # THE UPDATE, from inside the installed bundle. The driver is a capability
@@ -543,6 +546,69 @@ def run(args, evidence):
     evidence["result"] = "passed"
 
 
+def run_panel_proof(args, evidence):
+    """Start the pinned published bundle before probing its local panel."""
+    require(sys.platform == "darwin" and os.getuid() != 0, "run the panel proof as a macOS user")
+    tag, expected_commit, panel_version, panel_sha = args.panel_pair
+    manifest = verify_manifest(args.candidate_manifest, args.candidate_signature, args.verifier)
+    item = artifact(manifest, "darwin", "universal")
+    require(nightly_tag(manifest, item) == tag and manifest["build"]["commit"] == expected_commit,
+            "signed release is not the pinned nightly")
+
+    root = args.work
+    root.mkdir()
+    home = root / "home"
+    layout = install_layout(home)
+    layout["applications"].mkdir(parents=True)
+    layout["profile"].mkdir(parents=True)
+    archive = root / "nightly.zip"
+    download_artifact(item, archive)
+    app = extract_verified_bundle(archive, layout["applications"])
+    app_info(app)
+    build = command([bundle_binary(app), "--build-info"])
+    require(build.returncode == 0, "could not read the bundle build identity")
+    info = json.loads(build.stdout)
+    require((info["Version"], info["Commit"], info["Date"]) ==
+            (manifest["version"], expected_commit, manifest["build"]["builtAt"]),
+            "bundle build identity differs from the signed nightly")
+    evidence.update(nightly=tag, artifact=item, bundleBuild=info, installedApp=str(layout["install"]),
+                    profile=str(layout["profile"]), bundleSeal="codesign --verify --deep --strict",
+                    universalSlices=["arm64", "x86_64"])
+
+    def opened_session():
+        if process.poll() is not None:
+            raise ProofError(f"the installed bundle exited before its terminal was ready ({process.returncode})")
+        if layout["windowLog"].exists():
+            log = layout["windowLog"].read_text(errors="replace")
+            return "nocx: terminal content ready" in log
+        return False
+
+    with (root / "app.log").open("w") as log:
+        process = launch(layout["install"], home, log)
+        evidence["launchedPID"] = process.pid
+        try:
+            wait_for("the published window's local terminal", opened_session, args.ui_timeout)
+            evidence["rendererReady"] = True
+            probed = subprocess.run(
+                [str(args.panel_probe), "--version", info["Version"], "--commit", info["Commit"],
+                 "--built-at", info["Date"], "--panel-version", panel_version,
+                 "--panel-sha256", panel_sha],
+                env=environment(home), capture_output=True, text=True, timeout=200, check=False,
+            )
+            evidence["panelProbe"] = probed.stdout
+            require(probed.returncode == 0, probed.stderr.strip() or "panel probe failed")
+            evidence["result"] = "passed"
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            stop(named_pids(home))
+
+
 def parse_arguments(argv=None):
     """The driver's own command line, with every PATH resolved.
 
@@ -557,11 +623,21 @@ def parse_arguments(argv=None):
     workflow never had to mention it to trigger this.
     """
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ["previous-manifest", "previous-signature", "candidate-manifest",
-                 "candidate-signature", "verifier", "work", "evidence"]:
+    for name in ["candidate-manifest", "candidate-signature", "verifier", "work", "evidence"]:
         parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--previous-manifest", type=Path)
+    parser.add_argument("--previous-signature", type=Path)
+    parser.add_argument("--panel-probe", type=Path)
+    parser.add_argument("--panel-pair", nargs=4, metavar=("NIGHTLY_TAG", "COMMIT", "PANEL_VERSION", "PANEL_SHA256"),
+                        help="prove the published bundle and panel without applying an app update")
     parser.add_argument("--ui-timeout", type=int, default=300)
     args = parser.parse_args(argv)
+    if bool(args.panel_probe) != bool(args.panel_pair):
+        parser.error("--panel-probe and --panel-pair must be supplied together")
+    if not args.panel_probe and not (args.previous_manifest and args.previous_signature):
+        parser.error("the update proof requires --previous-manifest and --previous-signature")
+    if args.panel_probe and (args.previous_manifest or args.previous_signature):
+        parser.error("the panel proof takes only the pinned candidate manifest and signature")
     for key, value in vars(args).items():
         if isinstance(value, Path):
             setattr(args, key, value.resolve())
@@ -570,14 +646,18 @@ def parse_arguments(argv=None):
 
 def main():
     args = parse_arguments()
-    evidence = {"result": "failed", "proof": "nocx-1ebrs.35.5"}
+    evidence = {"result": "failed", "proof": "ALX-4083" if args.panel_probe else "nocx-1ebrs.35.5"}
     try:
-        run(args, evidence)
+        if args.panel_probe:
+            run_panel_proof(args, evidence)
+        else:
+            run(args, evidence)
     except Exception as error:
         evidence["error"] = str(error)
-        evidence["failedStep"] = failing_step(evidence.get("applicator", {}).get("stdout", ""),
-                                              str(error))
-        print("FAILED STEP: " + evidence["failedStep"], file=sys.stderr)
+        if not args.panel_probe:
+            evidence["failedStep"] = failing_step(evidence.get("applicator", {}).get("stdout", ""),
+                                                  str(error))
+            print("FAILED STEP: " + evidence["failedStep"], file=sys.stderr)
         print(str(error), file=sys.stderr)
         if evidence.get("applicator", {}).get("stdout"):
             print("--- the updater's own lines ---", file=sys.stderr)

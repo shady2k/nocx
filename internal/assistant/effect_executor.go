@@ -293,7 +293,8 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q *EffectQu
 			inv.AskEveryTime, inv.DefaultRead = true, false
 		}
 		empty := sha256.Sum256(nil)
-		if args.StdinSHA256 != hex.EncodeToString(empty[:]) {
+		hasStdin := args.StdinSHA256 != hex.EncodeToString(empty[:])
+		if hasStdin {
 			inv.AskEveryTime = true
 			inv.DefaultRead = false
 			inv.Resources.Unresolved = append(inv.Resources.Unresolved, content.UnresolvedResource{
@@ -313,10 +314,10 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q *EffectQu
 		if protectedSudo && !floorInvocation.Parsed {
 			return invalidEffect()
 		}
-		if protectedSudo && containsShellCommandString(floorInvocation.Commands) {
+		if protectedSudo && containsOpaqueShellInput(floorInvocation.Commands, hasStdin) {
 			return EffectDenial{
 				Effect: effect, Decision: content.DecisionRefuse, Code: DenialFloor,
-				Reason: "A nested shell command string is opaque to the floor. Submit the shell body as the panel command.",
+				Reason: "Nested shell code is opaque to the floor. Submit the shell body as the panel command.",
 			}, grant
 		}
 		if reason, denied := grant.Policy.FloorInvocationRefusal(floorInvocation); denied {
@@ -337,18 +338,6 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q *EffectQu
 		return describeEffectDecision(effect, verdict), grant
 	}
 	return invalidEffect()
-}
-
-func containsShellCommandString(commands [][]string) bool {
-	for _, words := range commands {
-		// A shell can appear after a wrapper or an environment assignment.
-		for i, word := range words {
-			if shellExecution(denyListProgram(word)) && shellHasCommandString(words[i+1:]) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func decideFileEffect(policy content.EffectPolicy, q EffectQuestion) (EffectDenial, content.Grant) {

@@ -486,6 +486,106 @@ func shellExecution(program string) bool {
 	}
 }
 
+// containsOpaqueShellInput checks command positions using the canonical words
+// already parsed for the floor. File names and other arguments to an ordinary
+// program do not become commands here.
+func containsOpaqueShellInput(commands [][]string, hasStdin bool) bool {
+	for _, words := range commands {
+		for len(words) > 0 {
+			word := words[0]
+			words = words[1:]
+			if shellCommandPrefix(word) {
+				continue
+			}
+			program := denyListProgram(word)
+			if program == "eval" || program == "source" || program == "." {
+				return true
+			}
+			if wrapper, ok := shellCommandWrappers[program]; ok {
+				nested, ok := wrapper.command(words)
+				if !ok || (program == "flock" && len(nested) > 0 && strings.HasPrefix(nested[0], "-")) {
+					return true
+				}
+				words = nested
+				continue
+			}
+			if shellExecution(program) && (hasStdin || shellHasCommandString(words)) {
+				return true
+			}
+			break
+		}
+	}
+	return false
+}
+
+func shellCommandPrefix(word string) bool {
+	switch word {
+	case "!", "{", "if", "then", "elif", "else", "while", "until", "do":
+		return true
+	}
+	name, _, ok := strings.Cut(word, "=")
+	if !ok || name == "" {
+		return false
+	}
+	for i, c := range name {
+		if c != '_' && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (i == 0 || c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+type shellCommandWrapper struct {
+	flags, valueFlags string
+	operands          int
+	requiresExec      bool
+}
+
+// These prefixes forward a command. Recognize options that preserve the
+// command boundary and refuse forms whose execution cannot be established.
+var shellCommandWrappers = map[string]shellCommandWrapper{
+	"command": {flags: "-p -v -V"},
+	"env":     {flags: "- -i --ignore-environment -0 --null -v --debug", valueFlags: "-u --unset -C --chdir"},
+	"exec":    {flags: "-c -l", valueFlags: "-a"},
+	"flock":   {flags: "-s --shared -x --exclusive -u --unlock -n --nonblock -o --close -F --no-fork --verbose", valueFlags: "-w --timeout -E --conflict-exit-code", operands: 1},
+	"ionice":  {flags: "-t --ignore", valueFlags: "-c --class -n --classdata"},
+	"nohup":   {},
+	"setsid":  {flags: "-c --ctty -f --fork -w --wait"},
+	"sudo":    {flags: "-A -k -n -E -H -P", valueFlags: "-u --user -g --group -p --prompt -C --close-from -D --chdir"},
+	"timeout": {flags: "--foreground --preserve-status -v --verbose", valueFlags: "-k --kill-after -s --signal", operands: 1},
+	"watch":   {flags: "-x --exec -t --no-title -p --precise -d --differences -c --color", valueFlags: "-n --interval", requiresExec: true},
+}
+
+func (w shellCommandWrapper) command(words []string) ([]string, bool) {
+	direct := !w.requiresExec
+	for len(words) > 0 && strings.HasPrefix(words[0], "-") {
+		option, _, joined := strings.Cut(words[0], "=")
+		words = words[1:]
+		if option == "--" && !joined {
+			break
+		}
+		switch {
+		case containsWord(strings.Fields(w.flags), option) && !joined:
+			direct = direct || option == "--exec" || option == "-x"
+		case containsWord(strings.Fields(w.valueFlags), option):
+			if !joined {
+				if len(words) == 0 {
+					return nil, false
+				}
+				words = words[1:]
+			} else if !strings.HasPrefix(option, "--") {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+	}
+	if len(words) < w.operands || !direct {
+		return nil, false
+	}
+	return words[w.operands:], true
+}
+
 func staticCommandWords(facts []commandWordFact) bool {
 	return !slices.ContainsFunc(facts, func(fact commandWordFact) bool {
 		return fact.dynamic || fact.shellSyntax || isRedirection(fact.value)

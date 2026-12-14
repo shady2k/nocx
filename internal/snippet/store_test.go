@@ -123,3 +123,29 @@ func TestSaveAllIsSafeUnderConcurrentCallers(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestEditingSnippetPreservesHostMetadata(t *testing.T) {
+	doc := &fakeDocStore{found: true, doc: []byte(`{"schemaVersion":1,"snippets":[{"id":"a","title":"old","body":"old body","serverID":"prod","tags":["ops"],"alias":"restart"}]}`)}
+	service := snippet.NewService(snippet.NewJSONStore(doc, snippet.DocumentName), func() string { return "unused" })
+	if _, err := service.Update("a", "new title", "new body"); err != nil {
+		t.Fatal(err)
+	}
+
+	var saved struct {
+		Snippets []map[string]json.RawMessage `json:"snippets"`
+	}
+	if err := json.Unmarshal(doc.doc, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Snippets) != 1 {
+		t.Fatalf("want one edited snippet, got %d", len(saved.Snippets))
+	}
+	for key, want := range map[string]string{
+		"title": `"new title"`, "body": `"new body"`, "serverID": `"prod"`,
+		"tags": `["ops"]`, "alias": `"restart"`,
+	} {
+		if got := string(saved.Snippets[0][key]); got != want {
+			t.Errorf("%s: got %s, want %s", key, got, want)
+		}
+	}
+}

@@ -2217,6 +2217,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'serverPanel.incompatible': 'Incompatible davish version',
   'serverPanel.incompatibleHint':
     '{module} needs a davish build compatible with this version of nocx.',
+  'serverPanel.reinstall.title': 'Server Panel component needs reinstalling',
+  'serverPanel.reinstall.desc':
+    'The copy installed on this machine did not pass its signature and checksum check, so nocx will not run it. Downloading it again replaces that copy in place; your terminal and your sessions are untouched.',
   'serverPanel.outdated': 'Server Panel component needs an update',
   'serverPanel.outdatedHint':
     'The installed copy is older than this version of nocx needs. Downloading it again replaces the copy in place; your terminal and your sessions are untouched.',

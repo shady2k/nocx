@@ -157,3 +157,12 @@ func TestACommandLineRoundTripsThroughSplitExpandAndQuote(t *testing.T) {
 		t.Fatalf("the quoted line %q does not keep the spaced value one argument", line)
 	}
 }
+
+func TestQuoteAgentArgvKeepsLineBreaksInOneArgument(t *testing.T) {
+	want := []string{"printf", "first\nsecond", "first\rsecond"}
+	line := QuoteAgentArgv(want)
+	got, err := SplitAgentCommand(line)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("split %q = %q, %v; want %q", line, got, err, want)
+	}
+}

@@ -313,6 +313,12 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q *EffectQu
 		if protectedSudo && !floorInvocation.Parsed {
 			return invalidEffect()
 		}
+		if protectedSudo && containsShellCommandString(floorInvocation.Commands) {
+			return EffectDenial{
+				Effect: effect, Decision: content.DecisionRefuse, Code: DenialFloor,
+				Reason: "A nested shell command string is opaque to the floor. Submit the shell body as the panel command.",
+			}, grant
+		}
 		if reason, denied := grant.Policy.FloorInvocationRefusal(floorInvocation); denied {
 			return EffectDenial{
 				Effect: effect, Decision: content.DecisionRefuse, Reason: reason, Code: DenialFloor,
@@ -331,6 +337,18 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q *EffectQu
 		return describeEffectDecision(effect, verdict), grant
 	}
 	return invalidEffect()
+}
+
+func containsShellCommandString(commands [][]string) bool {
+	for _, words := range commands {
+		// A shell can appear after a wrapper or an environment assignment.
+		for i, word := range words {
+			if shellExecution(denyListProgram(word)) && shellHasCommandString(words[i+1:]) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func decideFileEffect(policy content.EffectPolicy, q EffectQuestion) (EffectDenial, content.Grant) {

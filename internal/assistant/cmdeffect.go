@@ -1176,7 +1176,7 @@ func readOperands(program string, args []commandWordFact, report *content.Resour
 
 func shellHasCommandString(words []string) bool {
 	for _, word := range words {
-		if word == "-c" || word == "--command" {
+		if word == "-c" || word == "--command" || strings.HasPrefix(word, "--command=") {
 			return true
 		}
 		if strings.HasPrefix(word, "-") && !strings.HasPrefix(word, "--") &&

@@ -49,6 +49,7 @@ func TestPrivilegedPanelExec_OverTheWireConformsToContract(t *testing.T) {
 		saved              content.Decision
 		floor              bool
 		cancel, race       bool
+		repeat             bool
 		exit               int
 		failure            serverpanel.Failure
 		status             content.EntryStatus
@@ -62,7 +63,11 @@ func TestPrivilegedPanelExec_OverTheWireConformsToContract(t *testing.T) {
 		{name: "saved rule refuses", module: "services", argv: systemctl, saved: content.DecisionRefuse, failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "policy prohibits"},
 		{name: "floor refuses", module: "services", argv: []string{"systemctl", "restart", "mkfs-fixture.service"}, floor: true, failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "protected by the floor"},
 		{name: "command outside former allowlist", module: "nginx", argv: []string{"nginx", "-t"}, confirm: true, approved: true, status: content.EntrySuccess},
-		{name: "saved permit still asks", module: "logs", argv: []string{"cat", "/var/log/panel-fixture"}, saved: content.DecisionPermit, confirm: true, approved: true, status: content.EntrySuccess},
+		{name: "saved permit still asks on consecutive requests", module: "logs", argv: []string{"cat", "/var/log/panel-fixture"}, saved: content.DecisionPermit, confirm: true, approved: true, repeat: true, status: content.EntrySuccess},
+		{name: "opaque shell argv refused", module: "cron", argv: []string{"/bin/sh", "-c", "printf fixture"}, failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "opaque to the floor"},
+		{name: "clustered shell option refused", module: "cron", argv: []string{"/bin/bash", "-ec", "printf fixture"}, failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "opaque to the floor"},
+		{name: "nested shell in line refused", module: "cron", line: "id && sh -c 'printf fixture'", failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "opaque to the floor"},
+		{name: "multiline command asks", module: "cron", line: "id\nwhoami", confirm: true, approved: true, status: content.EntrySuccess},
 		{name: "root crontab backup", module: "cron", line: "crontab -u root -l > /root/.crontab.bak-fixture && crontab -u root -", stdin: []byte("@daily /usr/bin/true\n"), floor: true, confirm: true, approved: true, race: true, status: content.EntrySuccess},
 		{name: "floor refuses pipeline command", module: "cron", line: "crontab -u root -l | mkfs-fixture", floor: true, failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "protected by the floor"},
 		{name: "floor refuses redirection into protected state", module: "cron", line: "crontab -u root -l > /tmp/nocx-fixture-config/backup && crontab -u root -", floor: true, failure: serverpanel.FailureDenied, status: content.EntryInterrupted, reason: "protected by the floor"},
@@ -276,14 +281,48 @@ func TestPrivilegedPanelExec_OverTheWireConformsToContract(t *testing.T) {
 					t.Fatal("helper grant remained registered after exec settled")
 				}
 			}
-			checkPanelExecLedger(t, ctx, db, tc.status, target)
+			count := 1
+			if tc.repeat {
+				count++
+				if err := encoder.Encode(map[string]any{"op": "exec", "id": 2, "args": args}); err != nil {
+					t.Fatal(err)
+				}
+				if err := replies.Decode(&wire); err != nil {
+					t.Fatal(err)
+				}
+				assertPanelExecSchema(t, bridgeSchema, wire)
+				if err := json.Unmarshal(wire, &reply); err != nil || reply.ID != 2 || reply.Error != "" || string(reply.Stdout) != "fixture" {
+					t.Fatalf("unexpected second reply: %s", wire)
+				}
+				select {
+				case q := <-questions:
+					if !q.Invocation.AskEveryTime || !slices.EqualFunc(q.Invocation.Commands, [][]string{rootArgv}, slices.Equal) {
+						t.Fatalf("unexpected second approval: %+v", q)
+					}
+				default:
+					t.Fatal("second request skipped approval")
+				}
+				first, second := proto.PanelExecParams{}, proto.PanelExecParams{}
+				if err := json.Unmarshal(emitted, &first); err != nil || first.Sudo == nil {
+					t.Fatalf("invalid first grant: %v", err)
+				}
+				select {
+				case wire := <-dispatched:
+					if err := json.Unmarshal(wire, &second); err != nil || second.Sudo == nil || *first.Sudo == *second.Sudo {
+						t.Fatalf("second dispatch did not have a fresh grant: %v", err)
+					}
+				default:
+					t.Fatal("second request did not dispatch")
+				}
+			}
+			checkPanelExecLedger(t, ctx, db, tc.status, target, count)
 		})
 	}
 }
 
-func checkPanelExecLedger(t *testing.T, ctx context.Context, db content.ContentDB, want content.EntryStatus, target serverpanel.Request) {
+func checkPanelExecLedger(t *testing.T, ctx context.Context, db content.ContentDB, want content.EntryStatus, target serverpanel.Request, count int) {
 	t.Helper()
-	rows, err := db.Ledger().ListEntries(ctx, 2)
+	rows, err := db.Ledger().ListEntries(ctx, count+1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,13 +332,15 @@ func checkPanelExecLedger(t *testing.T, ctx context.Context, db content.ContentD
 		}
 		return
 	}
-	if len(rows) != 1 || rows[0].Status != want {
-		t.Fatalf("want one %s ledger entry, got %+v", want, rows)
+	if len(rows) != count {
+		t.Fatalf("want %d ledger entries, got %+v", count, rows)
 	}
-	var attribution struct{ Principal, Module, SessionID string }
-	if err := json.Unmarshal([]byte(rows[0].Payload), &attribution); err != nil ||
-		attribution.Principal != string(assistant.ServerPanelPrincipal) || attribution.Module != target.Module || attribution.SessionID != target.SessionID {
-		t.Fatalf("incorrect ledger attribution: %+v (%v)", attribution, err)
+	for _, row := range rows {
+		var attribution struct{ Principal, Module, SessionID string }
+		if err := json.Unmarshal([]byte(row.Payload), &attribution); err != nil || row.Status != want ||
+			attribution.Principal != string(assistant.ServerPanelPrincipal) || attribution.Module != target.Module || attribution.SessionID != target.SessionID {
+			t.Fatalf("incorrect ledger entry: %s %+v (%v)", row.Status, attribution, err)
+		}
 	}
 }
 

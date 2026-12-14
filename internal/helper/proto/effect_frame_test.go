@@ -157,11 +157,11 @@ func TestCommandSnapshotEffectFrameRoundTripsItsTypedPayload(t *testing.T) {
 	}
 }
 
-// The hello fence rejects peers that disagree about the ABI. Protocol 57 binds
+// The hello fence rejects peers that disagree about the ABI. Protocol 58 binds
 // privileged panel exec to the existing reverse sudo exchange.
 func TestHelperProtocolVersionBumpedForTheFrameSet(t *testing.T) {
-	if Version != "57" {
-		t.Fatalf("helper protocol version = %q, want 57", Version)
+	if Version != "58" {
+		t.Fatalf("helper protocol version = %q, want 58", Version)
 	}
 }
 

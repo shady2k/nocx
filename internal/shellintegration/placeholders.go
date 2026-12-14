@@ -239,7 +239,7 @@ func needsQuoting(token string) bool {
 	for i := 0; i < len(token); i++ {
 		c := token[i]
 		switch {
-		case c == ' ' || c == '\t':
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
 			return true
 		case c == '\'' || c == '"' || c == '\\' || c == '$' || c == '`':
 			return true

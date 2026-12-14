@@ -326,6 +326,76 @@ describe('the cursor overlay', () => {
     }
   })
 
+  it('scrolls both ways without rebuilding shifted ink or moving keyboard focus', () => {
+    const { painter, surface } = mount(() => null)
+    const view = (text: string, revision: number) =>
+      snapshotOf(
+        frameOf(
+          revision,
+          Array.from(text, (c) => [[c, 1, true]]),
+        ),
+      )
+    const rows = () => [...surface.querySelectorAll<HTMLElement>('.term-grid-row')]
+    painter.apply(view('HabcdefghF', 1))
+    const before = rows()
+    painter.setSelection({ anchor: { row: 2, offset: 0 }, focus: { row: 2, offset: 1 } })
+    painter.setLinkHighlight({ row: 3, from: 0, to: 1 })
+    painter.apply(view('HcdefghijF', 2))
+    expect(
+      rows()
+        .map((r) => r.textContent)
+        .join(''),
+    ).toBe('HcdefghijF')
+    expect(rows()[1]).toBe(before[3])
+    expect(rows()[2].getAttribute('aria-selected')).toBe('true')
+    expect(rows()[1].getAttribute('aria-rowindex')).toBe('2')
+    expect(rows()[0]).toBe(before[0])
+    expect(rows()[9]).toBe(before[9])
+    painter.apply(view('HabcdefghF', 3))
+    expect(rows()[3]).toBe(before[3])
+    rows()[1].focus()
+    painter.apply(view('HcdefghijF', 4))
+    expect(document.activeElement).toBe(rows()[1])
+    expect(rows()[1].textContent).toBe('c')
+  })
+
+  it('matches a fresh paint across repeated lines, a stationary sidebar and changed ink', () => {
+    const { painter, surface } = mount(() => null)
+    const fresh = mount(() => null)
+    const grid = (text: string, revision: number) =>
+      snapshotOf(
+        frameOf(
+          revision,
+          Array.from(text, (c, i) => [
+            [c, 1, true, styleOf({ attributes: revision === 2 && i === 3 ? 1 : 0 })],
+            [i === 5 ? '!' : ' ', 1, true],
+          ]),
+        ),
+      )
+    painter.apply(grid('abccdefghijk', 1))
+    const next = grid('bccdefghijkl', 2)
+    painter.apply(next)
+    fresh.painter.apply(next)
+    const html = (el: HTMLElement) =>
+      [...el.querySelectorAll('.term-grid-row')].map((row) => row.outerHTML)
+    expect(html(surface)).toEqual(html(fresh.surface))
+  })
+
+  it('retries a hidden fit before moving its fallback ink', () => {
+    const surface = document.createElement('div')
+    const warm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true)
+    const painter = createCellPainter({
+      surface,
+      metric: () => ({ ...M1, signature: 'stable' }),
+      palette: () => DEFAULT_SNAPSHOT,
+      warm,
+    })
+    const snapshot = snapshotOf(frameOf(1, [MERGE_ROW]))
+    painter.apply(snapshot)
+    painter.apply({ ...snapshot, revision: 2 })
+    expect(warm).toHaveBeenCalledTimes(2)
+  })
+
   it('moves without moving any text: unchanged rows keep their DOM', () => {
     const { painter, surface } = mount(() => null)
     painter.apply(snapshotOf(frameOf(1, cols(4), { x: 1, y: 2, visible: true }, GEOMETRY)))

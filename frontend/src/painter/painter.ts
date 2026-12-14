@@ -26,7 +26,7 @@ import type { CellFit, FitCandidate } from '../scrollback/cell-fit'
 import type { RunMetric } from '../scrollback/run-geometry'
 import type { TerminalSnapshot } from '../scrollback/serializer'
 import { createMapping, type PixelMapping } from './mapping'
-import { fitCandidatesOf, paintRow } from './paint-row'
+import { fitCandidatesOf, paintedRowText, paintRow } from './paint-row'
 import { styleEquals } from './style'
 import { devicePxToCssPx, displayDpr } from './committed-metric'
 import { t } from '../i18n/locale-model'
@@ -86,7 +86,7 @@ export interface CellPainterOptions {
    *  to the session painted at the default spacing and moved every column
    *  after it (nocx-zg3k3.2.13). Absent, nothing is measured: the degrade
    *  of an absent metric. */
-  readonly warm?: (candidates: Iterable<FitCandidate>) => void
+  readonly warm?: (candidates: Iterable<FitCandidate>) => boolean | void
   /** The theme the wire's palette colours resolve against, read on every
    *  apply. Required, with no fallback: a default here is how the live grid
    *  painted Tokyo Night under every theme once (nocx-zg3k3.28). A different
@@ -309,6 +309,7 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
 
   let rows: HTMLDivElement[] = []
   let installed: ScreenSnapshot | null = null
+  let incompleteFit = false
   let lastMetric: RunMetric | null = null
   let selection: {
     anchor: { row: number; offset: number }
@@ -354,22 +355,43 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
     const palette = opts.palette()
     const repaintAll =
       rows.length !== snapshot.rows.length || metricChanged(metric) || palette !== lastPalette
-    const toPaint = repaintAll
-      ? snapshot.rows.map((_, r) => r)
-      : snapshot.rows.flatMap((row, r) => {
-          const prev = installed?.rows[r]
-          return prev === undefined || !rowEquals(prev, row) ? [r] : []
-        })
+    const changed =
+      repaintAll || incompleteFit
+        ? snapshot.rows.map((_, r) => r)
+        : snapshot.rows.flatMap((row, r) => {
+            const prev = installed?.rows[r]
+            return prev === undefined || !rowEquals(prev, row) ? [r] : []
+          })
+    // Keyboard focus belongs to a position, not to the text scrolling past it.
+    // A fit without a signature can change its verdict in place.
+    const shift =
+      !repaintAll &&
+      !incompleteFit &&
+      installed &&
+      changed.length >= 3 &&
+      (metric === null || metric.signature) &&
+      !surface.contains(surface.ownerDocument.activeElement)
+        ? screenShift(installed, snapshot, changed)
+        : null
+    const toPaint = shift?.dirty ?? changed
     // All writes, then all reads: one batch for exactly the rows about to
     // paint, before the first of them does.
-    if (metric !== null && toPaint.length > 0) {
-      opts.warm?.(fitCandidatesOf(toPaint.map((r) => snapshot.rows[r])))
-    }
+    incompleteFit =
+      metric !== null &&
+      toPaint.length > 0 &&
+      opts.warm?.(fitCandidatesOf(toPaint.map((r) => snapshot.rows[r]))) === false
     if (repaintAll) {
       for (const row of rows) row.remove()
       rows = snapshot.rows.map((modelRow) => paintRow(modelRow, { metric, palette }))
       for (const row of rows) surface.insertBefore(row, cursor)
     } else {
+      if (shift) {
+        const { lo, hi, delta } = shift
+        const before = delta > 0 ? (rows[hi + 1] ?? cursor) : rows[lo]
+        const edge = rows.splice(delta > 0 ? lo : hi + 1 + delta, Math.abs(delta))
+        for (const row of edge) surface.insertBefore(row, before)
+        rows.splice(delta > 0 ? hi + 1 - delta : lo, 0, ...edge)
+      }
       for (const r of toPaint) {
         paintRow(snapshot.rows[r], { metric, palette }, rows[r])
       }
@@ -559,6 +581,34 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
       return surface
     },
   }
+}
+
+/** Text votes for a displacement; it never certifies ink. One candidate per
+ * spelling keeps repeated lines linear. Recheck the entire affected interval,
+ * including stationary rows inside it and rows with changing side columns. */
+function screenShift(previous: ScreenSnapshot, next: ScreenSnapshot, changed: number[]) {
+  const source = new Map<string, number>()
+  for (const i of changed) source.set(paintedRowText(previous.rows[i]), i)
+  const votes = new Map<number, { delta: number; lo: number; hi: number; count: number }>()
+  let best: { delta: number; lo: number; hi: number; count: number } | undefined
+  for (const i of changed) {
+    const from = source.get(paintedRowText(next.rows[i]))
+    if (from === undefined || from === i) continue
+    const delta = from - i
+    const span = votes.get(delta) ?? { delta, lo: Math.min(i, from), hi: 0, count: 0 }
+    span.hi = Math.max(i, from)
+    span.count++
+    votes.set(delta, span)
+    if (!best || span.count > best.count) best = span
+  }
+  if (!best || best.count < 3 || best.count <= Math.abs(best.delta)) return null
+  const { lo, hi, delta } = best
+  const dirty = changed.filter((i) => i < lo || i > hi)
+  for (let i = lo; i <= hi; i++) {
+    const from = i + delta
+    if (from < lo || from > hi || !rowEquals(previous.rows[from], next.rows[i])) dirty.push(i)
+  }
+  return dirty.length + Math.abs(delta) < changed.length ? { lo, hi, delta, dirty } : null
 }
 
 /** Rule 2's row comparison, over the wire's own vocabulary. Rows are

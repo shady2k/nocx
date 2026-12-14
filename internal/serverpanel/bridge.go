@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/log"
 )
 
@@ -24,7 +25,7 @@ import (
 const (
 	bridgeOpHello        = "hello"
 	bridgeOpExec         = "exec"
-	bridgeVersion        = "davish-panel-v6"
+	bridgeVersion        = "davish-panel-v7"
 	bridgeHandshakeBound = 10 * time.Second
 )
 
@@ -320,15 +321,23 @@ func decodeExec(raw json.RawMessage) (ExecRequest, bool) {
 	if _, stdin := shape["stdin"]; stdin {
 		keys = append(keys, "stdin")
 	}
+	_, privileged := shape["privilege"]
+	if privileged {
+		if !argv {
+			return ExecRequest{}, false
+		}
+		keys = append(keys, "privilege")
+	}
 	var args struct {
-		Argv  []*string `json:"argv"`
-		Line  string    `json:"line"`
-		Stdin []byte    `json:"stdin"`
+		Argv      []*string                `json:"argv"`
+		Line      string                   `json:"line"`
+		Stdin     []byte                   `json:"stdin"`
+		Privilege proto.PanelExecPrivilege `json:"privilege"`
 	}
 	if !decodeFrame(raw, &args, keys...) || len(args.Stdin) > maxExecInput {
 		return ExecRequest{}, false
 	}
-	request := ExecRequest{Line: args.Line, Stdin: args.Stdin}
+	request := ExecRequest{Line: args.Line, Stdin: args.Stdin, Privilege: args.Privilege}
 	if line {
 		return request, len(args.Line) > 0 && len(args.Line) <= maxExecCommand && !strings.ContainsRune(args.Line, 0)
 	}
@@ -346,7 +355,7 @@ func decodeExec(raw json.RawMessage) (ExecRequest, bool) {
 		}
 		request.Argv = append(request.Argv, *arg)
 	}
-	return request, true
+	return request, !privileged || proto.ValidPanelSudoExec(request.Privilege, request.Argv, request.Stdin)
 }
 
 func runBridgeCommand(ctx context.Context, bridge Bridge, frame execFrame) BridgeAnswer {

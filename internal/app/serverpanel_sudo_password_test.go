@@ -76,9 +76,19 @@ func TestPanelSudoPasswordRoundTrip(t *testing.T) {
 		t.Skip("the hosted sudo broker runs on Linux")
 	}
 	for _, tc := range []struct {
-		name   string
-		cancel bool
-	}{{"deliver to sudo", false}, {"cancel with askpass pending", true}} {
+		name    string
+		cancel  bool
+		execute bool
+		outcome string
+		answer  string
+	}{
+		{name: "deliver to sudo", answer: panelSudoFixtureAnswer},
+		{name: "cancel with askpass pending", cancel: true, answer: panelSudoFixtureAnswer},
+		{name: "exec correct password", execute: true, answer: panelSudoFixtureAnswer},
+		{name: "exec incorrect password", execute: true, answer: "bad"},
+		{name: "exec empty password", execute: true},
+		{name: "exec decline", execute: true, outcome: "cancel"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
@@ -133,6 +143,17 @@ func TestPanelSudoPasswordRoundTrip(t *testing.T) {
 			params := proto.PanelStreamParams{StreamID: panelSudoID(), Kind: "logs.follow", Source: "journal", Sudo: &ref}
 			argv := proto.PanelSudoArgv(proto.PanelLogsArgv(params))
 			invocation := proto.PanelSudoInvocation{PanelSudoRef: ref, Digest: proto.DigestPanelSudo(params, argv)}
+			execParams := proto.PanelExecParams{
+				Argv: []string{"crontab", "-u", "root", "-"}, Privilege: proto.PanelRootCrontab,
+				Stdin: []byte("@daily /usr/bin/true\n"), Sudo: &ref,
+			}
+			program := "journalctl"
+			if tc.execute {
+				binding.Module = "cron"
+				program = "crontab"
+				argv = proto.PanelSudoArgv(execParams.Argv)
+				invocation.Digest = proto.DigestPanelSudoExec(execParams.Privilege, argv, execParams.Stdin)
+			}
 			streamCtx, cancelStream := context.WithCancel(ctx)
 			defer cancelStream()
 			callbacks, revoke, err := ws.OpenPanelSudo(streamCtx, binding, ref.Attempt, strings.Join(argv, " "))
@@ -150,9 +171,39 @@ func TestPanelSudoPasswordRoundTrip(t *testing.T) {
 				peer: carrier, ctx: streamCtx, digest: invocation.Digest, callbacks: callbacks,
 			})()
 
+			check := func(digest string) bool {
+				t.Helper()
+				var result proto.SudoStartResult
+				parameters := proto.SudoCheckStartRequest{Panel: &proto.PanelSudoInvocation{PanelSudoRef: ref, Digest: digest}}
+				if checkErr := engine.Ask(ctx, proto.ServiceSession, proto.OpCheckSudoStart, parameters, &result); checkErr != nil {
+					t.Fatal(checkErr)
+				}
+				return result.Started
+			}
+			if tc.execute {
+				if check(proto.DigestPanelSudo(params, argv)) || check(proto.DigestPanelSudoExec(execParams.Privilege, argv, nil)) {
+					t.Fatal("an exec grant accepted a different operation or stdin")
+				}
+			} else if check(proto.DigestPanelSudoExec(execParams.Privilege, argv, nil)) {
+				t.Fatal("an active stream grant authorized an exec with the same argv")
+			}
 			done := make(chan error, 1)
 			var output bytes.Buffer
+			var helperResult json.RawMessage
 			go func() {
+				if tc.execute {
+					var result proto.PanelExecResult
+					execErr := carrier.CallCancellableRead(streamCtx, proto.ServicePanel, proto.OpPanelExec, execParams, &helperResult)
+					if execErr == nil {
+						execErr = json.Unmarshal(helperResult, &result)
+						_, _ = output.Write(result.Stdout)
+					}
+					if execErr == nil && result.Exit != 0 {
+						execErr = errors.New("the sudo test process refused execution")
+					}
+					done <- execErr
+					return
+				}
 				end, streamErr := carrier.OpenPanelStream(streamCtx, params, func(data []byte) bool {
 					_, _ = output.Write(data)
 					return true
@@ -182,11 +233,29 @@ func TestPanelSudoPasswordRoundTrip(t *testing.T) {
 				}
 				assertNoPanelSudoPassword(t, ctx, engine, invocation)
 			}
-			fileApprovalRPC(t, window, 2, "session.sudoPasswordResolved", map[string]string{
-				"requestId": prompt.RequestID, "outcome": "submit", "password": panelSudoFixtureAnswer,
-			})
-			if refusal := panelSudoAnswerError(t, window); (refusal == nil) == tc.cancel {
+			outcome := tc.outcome
+			if outcome == "" {
+				outcome = "submit"
+			}
+			answer := map[string]string{"requestId": prompt.RequestID, "outcome": outcome}
+			if outcome == "submit" {
+				answer["password"] = tc.answer
+			}
+			fileApprovalRPC(t, window, 2, "session.sudoPasswordResolved", answer)
+			refusal := panelSudoAnswerError(t, window)
+			expectRefusal := tc.cancel || outcome == "submit" && tc.answer == ""
+			if (refusal != nil) != expectRefusal {
 				t.Fatalf("unexpected renderer response with cancel=%v: %s", tc.cancel, refusal)
+			}
+			if tc.execute && tc.answer == "" && outcome == "submit" {
+				// An invalid answer leaves the prompt open. Decline to settle
+				// the original invocation without delivering a credential.
+				fileApprovalRPC(t, window, 2, "session.sudoPasswordResolved", map[string]string{
+					"requestId": prompt.RequestID, "outcome": "cancel",
+				})
+				if refusal := panelSudoAnswerError(t, window); refusal != nil {
+					t.Fatalf("declining an open prompt: %s", refusal)
+				}
 			}
 			select {
 			case streamErr := <-done:
@@ -194,17 +263,31 @@ func TestPanelSudoPasswordRoundTrip(t *testing.T) {
 					if !errors.Is(streamErr, context.Canceled) || output.Len() != 0 {
 						t.Fatalf("cancelled stream emitted %d bytes, error %v", output.Len(), streamErr)
 					}
+				} else if tc.answer != panelSudoFixtureAnswer {
+					if streamErr == nil || output.Len() != 0 {
+						t.Fatalf("password rejection emitted %d bytes, error %v", output.Len(), streamErr)
+					}
 				} else if streamErr != nil || output.String() != panelSudoFixtureLog {
 					t.Fatalf("approved stream emitted %d bytes, error %v", output.Len(), streamErr)
 				}
 			case <-ctx.Done():
 				t.Fatal("stream did not end")
 			}
+			if tc.execute {
+				assertPanelExecSchema(t, panelExecWireSchema(t, "helper", "panel.exec.schema.json"), helperResult)
+			}
 			if asks.Load() != 1 {
 				t.Fatal("a rejected reverse request reached the password callback")
 			}
+			if check(invocation.Digest) {
+				t.Fatal("a spent grant started another command")
+			}
+			revoke()
+			if check(invocation.Digest) {
+				t.Fatal("a revoked grant started another command")
+			}
 			process, err := os.ReadFile(record)
-			if err != nil || !bytes.Contains(process, []byte("\n-A\n-k\n-u\nroot\n--\njournalctl\n")) ||
+			if err != nil || !bytes.Contains(process, []byte("\n-A\n-k\n-u\nroot\n--\n"+program+"\n")) ||
 				!bytes.Contains(process, []byte("\nSUDO_ASKPASS=")) {
 				t.Fatal("the subprocess did not receive the expected sudo invocation and ticket")
 			}

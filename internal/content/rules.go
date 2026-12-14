@@ -29,6 +29,9 @@ type Invocation struct {
 	// loosen it (nocx-e6kmg.45 review).
 	MutationForm  bool `json:"-"`
 	DynamicSyntax bool `json:"-"`
+	// LiteralArgv is set by the host after it has verified the exact argv
+	// that will reach the executor.
+	LiteralArgv bool `json:"-"`
 }
 
 // FeatureWritesOptionNamedPath names the one semantic feature a rule may
@@ -393,12 +396,19 @@ func (inv Invocation) unstableResource() (UnresolvedResource, bool) {
 //
 // Unparsed and disqualified invocations match no rule. When the only
 // unresolved fact is a program's effect, an answered rule can match its
-// complete literal invocation. Wider selectors require a resolved report.
+// complete literal invocation. A host-verified argv can also match an exact
+// refusal. Wider selectors require a resolved report.
 func (r InvocationRule) Matches(inv Invocation) bool {
 	if !inv.Parsed || inv.Disqualified || len(inv.Commands) == 0 {
 		return false
 	}
 	if len(inv.Resources.Unresolved) != 0 {
+		// A literal refusal remains enforceable even when the effects of
+		// those arguments are unknown. Uncertainty cannot turn it into a permit.
+		if inv.LiteralArgv && r.Decision == DecisionRefuse &&
+			len(r.Selector.Exact) == 1 && len(inv.Commands) == 1 {
+			return slices.Equal(r.Selector.Exact[0], inv.Commands[0])
+		}
 		if _, unstable := inv.unstableResource(); unstable || inv.DynamicSyntax || inv.AskEveryTime ||
 			r.Source != SourceAnswered || len(r.Selector.Exact) != 1 || len(inv.Commands) != 1 ||
 			(r.Decision == DecisionPermit && r.GrantedUnder == "") {

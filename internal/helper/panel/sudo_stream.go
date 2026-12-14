@@ -13,28 +13,31 @@ import (
 	"github.com/shady2k/nocx/internal/sudoask"
 )
 
-type sudoStream struct {
+type sudoCommand struct {
 	cmd    *exec.Cmd
 	ticket *sudoask.Ticket
 	group  atomic.Int64
 	ready  chan struct{}
 }
 
-type sudoStreamPeer interface {
+type sudoCommandPeer interface {
 	Ask(context.Context, string, string, any, any) error
 }
 
-func (s Service) prepareSudoStream(ctx context.Context, params proto.PanelStreamParams, argv []string) (*sudoStream, error) {
-	peer, ok := host.ConnectionFrom(ctx).(sudoStreamPeer)
-	ref := *params.Sudo
+func (s Service) prepareSudoStream(ctx context.Context, params proto.PanelStreamParams, argv []string) (*sudoCommand, error) {
+	rootArgv := proto.PanelSudoArgv(argv)
+	return s.prepareSudoCommand(ctx, *params.Sudo, params.StreamID, proto.DigestPanelSudo(params, rootArgv), rootArgv)
+}
+
+func (s Service) prepareSudoCommand(ctx context.Context, ref proto.PanelSudoRef, session, digest string, rootArgv []string) (*sudoCommand, error) {
+	peer, ok := host.ConnectionFrom(ctx).(sudoCommandPeer)
 	if s.Sudo == nil {
 		return nil, refusal(errStreamUnsupported)
 	}
 	if !ok || !proto.ValidPanelStreamID(ref.OperationID) || !proto.ValidPanelSudoAttempt(ref.Attempt) {
 		return nil, refusal(proto.ErrCodePanelSudoDenied)
 	}
-	rootArgv := proto.PanelSudoArgv(argv)
-	invocation := proto.PanelSudoInvocation{PanelSudoRef: ref, Digest: proto.DigestPanelSudo(params, rootArgv)}
+	invocation := proto.PanelSudoInvocation{PanelSudoRef: ref, Digest: digest}
 	startCtx, stop := context.WithTimeout(ctx, 2*time.Second)
 	defer stop()
 	var start proto.SudoStartResult
@@ -42,7 +45,7 @@ func (s Service) prepareSudoStream(ctx context.Context, params proto.PanelStream
 		proto.SudoCheckStartRequest{Panel: &invocation}, &start); err != nil || !start.Started || startCtx.Err() != nil {
 		return nil, refusal(proto.ErrCodePanelSudoDenied)
 	}
-	launch := &sudoStream{cmd: command(ctx, rootArgv), ready: make(chan struct{})}
+	launch := &sudoCommand{cmd: command(ctx, rootArgv), ready: make(chan struct{})}
 	presenter := sudoask.NewRelayPresenter(ctx, func(promptCtx context.Context, prompt sudoask.Prompt) ([]byte, error) {
 		var answer proto.SudoPasswordAnswer
 		err := peer.Ask(promptCtx, proto.ServiceSession, proto.OpAskSudoPassword,
@@ -53,7 +56,7 @@ func (s Service) prepareSudoStream(ctx context.Context, params proto.PanelStream
 		_ = s.Sudo.Resolve(prompt.RequestID, prompt.Plan.Responder, valid, password)
 	})
 	ticket, err := s.Sudo.Open(sudoask.Plan{
-		Attempt: ref.Attempt, Session: params.StreamID, Responder: ref.OperationID,
+		Attempt: ref.Attempt, Session: session, Responder: ref.OperationID,
 		LaunchDeadline: time.Now().Add(30 * time.Second), Presenter: presenter,
 		AuthorizePrompt: func(pid int, revoked <-chan struct{}) bool {
 			return launch.authorizePrompt(ctx, pid, revoked)
@@ -75,7 +78,7 @@ func (s Service) prepareSudoStream(ctx context.Context, params proto.PanelStream
 
 // An askpass child can connect as soon as sudo starts, before Start returns
 // the process group to this goroutine. A failed Start publishes group zero.
-func (s *sudoStream) authorizePrompt(ctx context.Context, pid int, revoked <-chan struct{}) bool {
+func (s *sudoCommand) authorizePrompt(ctx context.Context, pid int, revoked <-chan struct{}) bool {
 	startup, stop := context.WithTimeout(ctx, 2*time.Second)
 	defer stop()
 	select {
@@ -93,11 +96,11 @@ func (s *sudoStream) authorizePrompt(ctx context.Context, pid int, revoked <-cha
 	}
 }
 
-func (s *sudoStream) ownsPrompt(ctx context.Context, pid int) bool {
+func (s *sudoCommand) ownsPrompt(ctx context.Context, pid int) bool {
 	return ctx.Err() == nil && proc.InGroup(pid, int(s.group.Load()))
 }
 
-func (s *sudoStream) run() error {
+func (s *sudoCommand) run() error {
 	err := s.cmd.Start()
 	if err == nil {
 		s.group.Store(int64(s.cmd.Process.Pid))
@@ -109,7 +112,7 @@ func (s *sudoStream) run() error {
 	return s.cmd.Wait()
 }
 
-func (s *sudoStream) close() {
+func (s *sudoCommand) close() {
 	s.group.Store(0)
 	s.ticket.Close()
 }

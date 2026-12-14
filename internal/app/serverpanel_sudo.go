@@ -50,6 +50,22 @@ func (r *remoteSudoRelay) lookupPanel(ctx context.Context, terminal *proto.SudoT
 	return grant
 }
 
+func (p panelEffects) openPanelSudoGrant(ctx context.Context, peer panelHelperClient, command, digest string) (*proto.PanelSudoRef, func(), error) {
+	if p.sudoIssuer == nil || p.sudoRelay == nil {
+		return nil, nil, serverpanel.FailureDenied
+	}
+	ref := proto.PanelSudoRef{OperationID: panelSudoID(), Attempt: proto.PanelSudoAttemptPrefix + panelSudoID()}
+	callbacks, revoke, err := p.sudoIssuer(ctx, p.binding, ref.Attempt, command)
+	if err != nil {
+		return nil, nil, serverpanel.FailureDenied
+	}
+	remove := p.sudoRelay.addPanel(ref, &panelSudoRelayGrant{peer: peer, ctx: ctx, digest: digest, callbacks: callbacks})
+	return &ref, func() {
+		remove()
+		revoke()
+	}, nil
+}
+
 func (p panelEffects) rootStream(ctx context.Context, peer panelHelperClient, request serverpanel.StreamRequest,
 	run func(context.Context, proto.PanelStreamParams) serverpanel.Failure,
 ) serverpanel.Failure {
@@ -70,17 +86,12 @@ func (p panelEffects) rootStream(ctx context.Context, peer panelHelperClient, re
 	operation := p.request(request.RequestID, "session.run", args)
 	operation.ProtectedSudoArgv = argv
 	_, err = p.executor.Execute(ctx, operation, func(runCtx context.Context) (json.RawMessage, error) {
-		ref := proto.PanelSudoRef{OperationID: panelSudoID(), Attempt: proto.PanelSudoAttemptPrefix + panelSudoID()}
-		callbacks, revoke, issueErr := p.sudoIssuer(runCtx, p.binding, ref.Attempt, command)
-		if issueErr != nil {
-			return nil, serverpanel.FailureDenied
+		ref, closeGrant, grantErr := p.openPanelSudoGrant(runCtx, peer, command, proto.DigestPanelSudo(params, rootArgv))
+		if grantErr != nil {
+			return nil, grantErr
 		}
-		defer revoke()
-		remove := p.sudoRelay.addPanel(ref, &panelSudoRelayGrant{
-			peer: peer, ctx: runCtx, digest: proto.DigestPanelSudo(params, rootArgv), callbacks: callbacks,
-		})
-		defer remove()
-		params.Sudo = &ref
+		defer closeGrant()
+		params.Sudo = ref
 		switch failure := run(runCtx, params); failure {
 		case "":
 			return nil, nil

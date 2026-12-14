@@ -54,11 +54,28 @@ func (p panelEffects) Exec(ctx context.Context, target serverpanel.Request, peer
 	if p.runExec == nil {
 		return p.deniedExec(ctx, request.RequestID, assistant.ErrEffectDenied)
 	}
-	args, err := panelCommandArguments(request.Line, request.Argv, request.Stdin)
+	argv := request.Argv
+	privileged := request.Privilege != ""
+	if privileged {
+		if request.Line != "" || !proto.ValidPanelSudoExec(request.Privilege, argv, request.Stdin) ||
+			(request.Privilege == proto.PanelSystemdUnit && p.binding.Module != "services") ||
+			(request.Privilege == proto.PanelRootCrontab && p.binding.Module != "cron") {
+			return p.deniedExec(ctx, request.RequestID, assistant.ErrEffectDenied)
+		}
+		if len(request.Stdin) > proto.MaxPanelStdin {
+			return serverpanel.BridgeAnswer{Failure: serverpanel.FailureLimitExceeded}
+		}
+		argv = proto.PanelSudoArgv(argv)
+	}
+	args, err := panelCommandArguments(request.Line, argv, request.Stdin)
 	if err != nil {
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureFailed}
 	}
 	effectRequest := p.request(request.RequestID, "session.run", args)
+	if privileged {
+		effectRequest.ProtectedSudoArgv = request.Argv
+	}
+	var sudoFailure serverpanel.BridgeAnswer
 	result, err := p.executor.Execute(ctx, effectRequest,
 		func(runCtx context.Context) (json.RawMessage, error) {
 			select {
@@ -68,14 +85,36 @@ func (p panelEffects) Exec(ctx context.Context, target serverpanel.Request, peer
 				return nil, serverpanel.FailureDisconnected
 			default:
 			}
-			answer := p.runExec(runCtx, peer, request)
+			var answer serverpanel.BridgeAnswer
+			if privileged {
+				command := shellintegration.QuoteAgentArgv(argv)
+				digest := proto.DigestPanelSudoExec(request.Privilege, argv, request.Stdin)
+				ref, closeGrant, grantErr := p.openPanelSudoGrant(runCtx, peer, command, digest)
+				if grantErr != nil {
+					return nil, grantErr
+				}
+				defer closeGrant()
+				params := proto.PanelExecParams{Argv: request.Argv, Stdin: request.Stdin, Privilege: request.Privilege, Sudo: ref}
+				answer = callPanelExec(runCtx, peer, params)
+			} else {
+				answer = p.runExec(runCtx, peer, request)
+			}
+			if privileged && answer.Failure == serverpanel.FailureCancelled {
+				return nil, errors.Join(answer.Failure, context.Canceled)
+			}
 			if answer.Failure != "" {
 				return nil, answer.Failure
+			}
+			if privileged && answer.Exit != 0 {
+				sudoFailure = answer
+				return nil, serverpanel.FailureFailed
 			}
 			return json.Marshal(answer)
 		})
 	var failure serverpanel.Failure
 	switch {
+	case sudoFailure.Exit != 0:
+		return sudoFailure
 	case errors.As(err, &failure):
 		return serverpanel.BridgeAnswer{Failure: failure}
 	case errors.Is(err, assistant.ErrEffectDenied), errors.Is(err, assistant.ErrEffectConflict):
@@ -180,16 +219,19 @@ func denialWireDecision(code assistant.DenialCode) string {
 }
 
 func runPanelExec(ctx context.Context, peer panelHelperClient, request serverpanel.ExecRequest) serverpanel.BridgeAnswer {
+	return callPanelExec(ctx, peer, proto.PanelExecParams{Argv: request.Argv, Line: request.Line, Stdin: request.Stdin})
+}
+
+func callPanelExec(ctx context.Context, peer panelHelperClient, params proto.PanelExecParams) serverpanel.BridgeAnswer {
 	caller, ok := peer.(interface {
 		CallCancellableRead(context.Context, string, string, any, any) error
 	})
 	if !ok {
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureHelperUnavailable}
 	}
-	if len(request.Stdin) > proto.MaxPanelStdin {
+	if len(params.Stdin) > proto.MaxPanelStdin {
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureLimitExceeded}
 	}
-	params := proto.PanelExecParams{Argv: request.Argv, Line: request.Line, Stdin: request.Stdin}
 	var result proto.PanelExecResult
 	err := caller.CallCancellableRead(ctx, proto.ServicePanel, proto.OpPanelExec, params, &result)
 	var refusal *helperclient.RefusalError
@@ -206,6 +248,10 @@ func runPanelExec(ctx context.Context, peer panelHelperClient, request serverpan
 		return serverpanel.BridgeAnswer{Failure: serverpanel.FailureCancellationUnconfirmed}
 	case errors.As(err, &refusal):
 		switch refusal.Code {
+		case proto.ErrCodePanelSudoDenied:
+			return serverpanel.BridgeAnswer{Failure: serverpanel.FailureDenied}
+		case "unsupported_operation":
+			return serverpanel.BridgeAnswer{Failure: serverpanel.FailureUnsupported}
 		case proto.ErrCodeUnknownService, proto.ErrCodeUnknownOp:
 			return serverpanel.BridgeAnswer{Failure: serverpanel.FailureHelperUnavailable}
 		case proto.ErrCodePanelTool:

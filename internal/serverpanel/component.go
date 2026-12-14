@@ -46,12 +46,10 @@ import (
 	"github.com/shady2k/nocx/internal/update"
 )
 
-// ComponentProtocol is the bridge identity this build serves — the same one in
-// bridge.go, `davish-panel-v6` (ADR-s5hn0hj9): the shared host transport
-// which the bridge authenticates its child with on
-// `hello`. A downloaded component declares the protocol it speaks in its signed
-// manifest, and a mismatch is refused before a child starts rather than
-// discovered as a timeout in the panel.
+// ComponentProtocol is the bridge identity this build authenticates on
+// `hello`. The shared host transport adds privileged exec in v7. A downloaded
+// component declares the protocol it speaks in its signed manifest, so a
+// mismatch is refused before a child starts.
 //
 // It is DERIVED from bridgeVersion rather than repeated, because the two
 // spellings are one protocol: they disagreed silently once (the bridge spoke v3
@@ -129,7 +127,10 @@ type ComponentSource interface {
 //
 // The v6 pair adds Files search and versioned removal. The v5 component
 // predates the bindings and must be replaced together with the launcher.
-const MinimumComponent = "1.16.2-panel.8"
+//
+// The v7 pair introduces privileged exec. The signed v6 component cannot
+// serve this bridge and is replaced by panel.9 (ALX-4022).
+const MinimumComponent = "1.16.2-panel.9"
 
 // Locator is the production resolver. Its zero value is not usable: LookPath
 // and Cache may be nil, but Env "" with both nil answers "not installed".

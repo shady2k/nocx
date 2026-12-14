@@ -9,10 +9,10 @@ import (
 	"testing"
 )
 
-// The protocol ADR-s5hn0hj9 specifies, spelled once here. A version bump is a
+// The protocol selected for ALX-4022, spelled once here. A version bump is a
 // deliberate act: it moves bridgeVersion and this line together, and the
 // decision that authorized it.
-const decidedProtocol = "davish-panel-v6"
+const decidedProtocol = "davish-panel-v7"
 
 // ComponentProtocol is what a downloaded component must declare in its signed
 // manifest; bridgeVersion is what the bridge authenticates its child with. They
@@ -46,9 +46,9 @@ func TestBridgeContractDeclaresTheBridgeProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The v6 contract reviewed with the matching Davish panel (ADR-s5hn0hj9).
+	// The v7 contract includes the existing Files frames and privileged exec.
 	sum := sha256.Sum256(raw)
-	if got := hex.EncodeToString(sum[:]); got != "000439d57416fe1babab5a95d43874d87d5d1fc176236214f5cd9238832ac311" {
+	if got := hex.EncodeToString(sum[:]); got != "382ed42a78607706cb9f1c64f0b14d4c691594645dbe9b66433b6294382d04d7" {
 		t.Fatalf("vendored Davish bridge schema digest = %s", got)
 	}
 	var schema struct {

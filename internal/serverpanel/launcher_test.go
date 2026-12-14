@@ -109,7 +109,7 @@ func (s *spawner) spawn(_ context.Context, argv []string, env []string) (serverp
 	}
 	dec := json.NewDecoder(conn)
 	var reply map[string]any
-	err = json.NewEncoder(conn).Encode(map[string]any{"op": "hello", "version": "davish-panel-v6", "token": token})
+	err = json.NewEncoder(conn).Encode(map[string]any{"op": "hello", "version": "davish-panel-v7", "token": token})
 	if err == nil {
 		err = dec.Decode(&reply)
 	}
@@ -117,7 +117,7 @@ func (s *spawner) spawn(_ context.Context, argv []string, env []string) (serverp
 		_ = conn.Close()
 		return nil, err
 	}
-	if reply["op"] != "hello" || reply["version"] != "davish-panel-v6" || reply["hostKind"] != "ssh" || len(reply) != 3 {
+	if reply["op"] != "hello" || reply["version"] != "davish-panel-v7" || reply["hostKind"] != "ssh" || len(reply) != 3 {
 		_ = conn.Close()
 		return nil, fmt.Errorf("unexpected bridge handshake %v", reply)
 	}
@@ -490,21 +490,21 @@ func (s *handshakeSpawner) spawn(_ context.Context, _ []string, env []string) (s
 			return
 		}
 		defer func() { _ = conn.Close() }()
-		hello := `{"op":"hello","version":"davish-panel-v6","token":"` + token + `"}` + "\n"
+		hello := `{"op":"hello","version":"davish-panel-v7","token":"` + token + `"}` + "\n"
 		switch s.mode {
 		case "v2":
 			hello = `{"op":"hello","version":2,"token":"` + token + `"}` + "\n"
 		case "early-foreign-url":
-			hello = strings.Replace(hello, "davish-panel-v6", "davish-panel-v5", 1)
+			hello = strings.Replace(hello, "davish-panel-v7", "davish-panel-v6", 1)
 			_, _ = pw.Write([]byte("http://127.0.0.1:45678/boot\n"))
 		case "foreign-version":
-			hello = strings.Replace(hello, "davish-panel-v6", "davish-panel-v5", 1)
+			hello = strings.Replace(hello, "davish-panel-v7", "davish-panel-v6", 1)
 		case "wrong-token":
 			hello = strings.Replace(hello, token, strings.Repeat("0", 64), 1)
 		case "unknown-member":
-			hello = `{"op":"hello","version":"davish-panel-v6","token":"` + token + `","extra":1}` + "\n"
+			hello = `{"op":"hello","version":"davish-panel-v7","token":"` + token + `","extra":1}` + "\n"
 		case "huge-frame":
-			hello = `{"op":"hello","version":"davish-panel-v6","token":"` + token + `","pad":"` +
+			hello = `{"op":"hello","version":"davish-panel-v7","token":"` + token + `","pad":"` +
 				strings.Repeat("x", 3<<20) + `"}` + "\n"
 		}
 		if _, writeErr := conn.Write([]byte(hello)); writeErr != nil {
@@ -849,6 +849,47 @@ func TestAPanelOpensWithAComponentInstalledAfterTheWindowOpened(t *testing.T) {
 	}
 	if argv := sp.lastArgv(); len(argv) == 0 || argv[0] != "/cache/1.0.0/davish" {
 		t.Fatalf("the child was started as %v, not from the verified copy", argv)
+	}
+}
+
+func TestThePanelReplacesOlderComponentsBeforeLaunching(t *testing.T) {
+	t.Parallel()
+
+	for _, version := range []string{"1.16.2-panel.7", "1.16.2-panel.8"} {
+		t.Run(version, func(t *testing.T) {
+			sp := &spawner{}
+			cache := &flipSource{answers: []copyAnswer{
+				{path: "/cache/" + version + "/davish", version: version},
+			}}
+			replacement := "/cache/1.16.2-panel.9/davish"
+			src, err := serverpanel.New(serverpanel.Config{
+				Executable: (serverpanel.Locator{Cache: cache}).Executable,
+				Origin:     "wails://localhost",
+				BridgeFor:  func(context.Context, serverpanel.Request) serverpanel.Bridge { return &fakeBridge{} },
+				Spawn:      sp.spawn,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = src.Close() })
+
+			url, reason, err := bootstrap(t, src, "session-1", "services", "conn-1")
+			if err != nil || url != "" || reason != serverpanel.ReasonComponentOutdated {
+				t.Fatalf("installed %s answered (%q, %q, %v); want update required", version, url, reason, err)
+			}
+			if argv := sp.lastArgv(); len(argv) != 0 {
+				t.Fatalf("started outdated component: %v", argv)
+			}
+
+			cache.answers = append(cache.answers, copyAnswer{path: replacement, version: "1.16.2-panel.9"})
+			url, reason, err = bootstrap(t, src, "session-1", "services", "conn-1")
+			if err != nil || url == "" || reason != "" {
+				t.Fatalf("after replacement answered (%q, %q, %v); want a panel URL", url, reason, err)
+			}
+			if argv := sp.lastArgv(); len(argv) == 0 || argv[0] != replacement {
+				t.Fatalf("started %v, want %q", argv, replacement)
+			}
+		})
 	}
 }
 

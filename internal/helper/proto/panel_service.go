@@ -13,10 +13,19 @@ const (
 )
 
 type PanelExecParams struct {
-	Argv  []string `json:"argv,omitempty"`
-	Line  string   `json:"line,omitempty"`
-	Stdin []byte   `json:"stdin,omitempty"`
+	Argv      []string           `json:"argv,omitempty"`
+	Line      string             `json:"line,omitempty"`
+	Stdin     []byte             `json:"stdin,omitempty"`
+	Privilege PanelExecPrivilege `json:"privilege,omitempty"`
+	Sudo      *PanelSudoRef      `json:"sudo,omitempty"`
 }
+
+type PanelExecPrivilege string
+
+const (
+	PanelSystemdUnit PanelExecPrivilege = "systemd-unit"
+	PanelRootCrontab PanelExecPrivilege = "root-crontab"
+)
 
 type PanelExecResult struct {
 	Stdout []byte `json:"stdout"`

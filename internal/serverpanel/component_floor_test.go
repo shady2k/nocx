@@ -30,19 +30,16 @@ func TestComponentAtLeast(t *testing.T) {
 	}
 }
 
-// THE FLOOR IS THE V5 PAIR'S (ADR-dtdpvvyb, ALX-3802). This build's bridge
-// speaks `davish-panel-v6` with the shared transport; the component that speaks
-// `davish-panel-v3` over its one operation must be REPLACED by the cache, not
-// launched and refused at the handshake. A build that never opens a panel on a
-// machine with the old copy has a floor that lets that copy through, and the
-// user sees a panel that does not start.
-func TestTheFloorRefusesComponentsBeforeV5(t *testing.T) {
+// The v7 bridge needs the component released with its exec contract.
+func TestTheFloorRefusesComponentsBeforeV7(t *testing.T) {
 	t.Parallel()
-	if MinimumComponent != "1.16.2-panel.8" {
-		t.Fatalf("MinimumComponent = %q, want the clean-line component 1.16.2-panel.8", MinimumComponent)
+	if MinimumComponent != "1.16.2-panel.9" {
+		t.Fatalf("MinimumComponent = %q, want the v7 component 1.16.2-panel.9", MinimumComponent)
 	}
-	if componentAtLeast("1.16.2-panel.7", MinimumComponent) {
-		t.Fatal("the v5 component passes the v6 floor")
+	for _, old := range []string{"1.16.2-panel.7", "1.16.2-panel.8"} {
+		if componentAtLeast(old, MinimumComponent) {
+			t.Errorf("component %s passes the v7 floor", old)
+		}
 	}
 	if componentAtLeast("1.16.0-panel.2", MinimumComponent) {
 		t.Fatalf("the v3 component 1.16.0-panel.2 passes the floor %q; it must be replaced", MinimumComponent)

@@ -55,7 +55,7 @@ func (s Service) runStream(ctx context.Context, params proto.PanelStreamParams) 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var cmd *exec.Cmd
-	var sudo *sudoStream
+	var sudo *sudoCommand
 	if params.Sudo != nil {
 		sudo, err = s.prepareSudoStream(ctx, params, argv)
 		if err != nil {

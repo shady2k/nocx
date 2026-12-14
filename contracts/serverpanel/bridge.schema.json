@@ -1,43 +1,38 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "davish-panel-v6 frame",
+  "title": "davish-panel-v7 frame",
   "description": "One UTF-8 JSON object per newline. Request IDs are nonzero and unique for the connection. Replies echo the operation and request ID. Davish waits up to 30 seconds for ordinary calls and 15 minutes for an action that can require human confirmation, including time queued on its finite slot. Cancelling or timing out releases the slot. Davish sends exec.cancel for an interrupted exec and discards late finite replies by ID. An interrupted search or delete sends its matching file cancel frame. Cancelling cannot roll back completed removals. Host, module and elevation authority belong to the launcher connection. Process output uses standard padded base64. Each stream uses its opening request ID for data, cancellation and exactly one terminal reply. A chunk contains at most 32768 decoded bytes. Plain stream.end denotes EOF. Cancellation ends with stream.end, with cancelled when the operation was still running. A frame including its newline is at most 4 MiB.",
   "oneOf": [
-    {"$ref": "#/$defs/streamOpenUpload"},
-    {"$ref": "#/$defs/streamUploadWrite"},
-    {"$ref": "#/$defs/streamUploadFinish"},
-    {"$ref": "#/$defs/streamUploadAccepted"},
-    {"$ref": "#/$defs/fileStreamError"},
+    { "$ref": "#/$defs/streamOpenUpload" },
+    { "$ref": "#/$defs/streamUploadWrite" },
+    { "$ref": "#/$defs/streamUploadFinish" },
+    { "$ref": "#/$defs/streamUploadAccepted" },
+    { "$ref": "#/$defs/fileStreamError" },
 
-    {"$ref": "#/$defs/helloRequest"},
-    {"$ref": "#/$defs/helloResponse"},
-    {"$ref": "#/$defs/exec"},
-    {"$ref": "#/$defs/execResult"},
-    {"$ref": "#/$defs/execCancel"},
-    {"$ref": "#/$defs/operationError"},
-    {"$ref": "#/$defs/streamOpenLogs"},
-    {"$ref": "#/$defs/streamCancel"},
-    {"$ref": "#/$defs/streamData"},
-    {"$ref": "#/$defs/streamEnd"},
-    {"$ref": "#/$defs/streamError"},
-    {"$ref": "#/$defs/streamOpenMonitor"},
-    {"$ref": "#/$defs/streamOpenDownload"},
-    {"$ref": "#/$defs/streamOpenDownloadResult"},
-    {"$ref": "#/$defs/fileError"},
-    {"$ref": "#/$defs/fileRequest"},
-    {"$ref": "#/$defs/fileReply"},
-    {"$ref": "#/$defs/fileCancel"}
+    { "$ref": "#/$defs/helloRequest" },
+    { "$ref": "#/$defs/helloResponse" },
+    { "$ref": "#/$defs/exec" },
+    { "$ref": "#/$defs/execResult" },
+    { "$ref": "#/$defs/execCancel" },
+    { "$ref": "#/$defs/operationError" },
+    { "$ref": "#/$defs/streamOpenLogs" },
+    { "$ref": "#/$defs/streamCancel" },
+    { "$ref": "#/$defs/streamData" },
+    { "$ref": "#/$defs/streamEnd" },
+    { "$ref": "#/$defs/streamError" },
+    { "$ref": "#/$defs/streamOpenMonitor" },
+    { "$ref": "#/$defs/streamOpenDownload" },
+    { "$ref": "#/$defs/streamOpenDownloadResult" },
+    { "$ref": "#/$defs/fileError" },
+    { "$ref": "#/$defs/fileRequest" },
+    { "$ref": "#/$defs/fileReply" },
+    { "$ref": "#/$defs/fileCancel" }
   ],
   "$defs": {
     "streamOpenUpload": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "op",
-        "id",
-        "kind",
-        "args"
-      ],
+      "required": ["op", "id", "kind", "args"],
       "properties": {
         "op": {
           "const": "stream.open"
@@ -51,10 +46,7 @@
         "args": {
           "type": "object",
           "additionalProperties": false,
-          "required": [
-            "path",
-            "size"
-          ],
+          "required": ["path", "size"],
           "properties": {
             "path": {
               "$ref": "#/$defs/absolutePath"
@@ -71,11 +63,7 @@
     "streamUploadWrite": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "op",
-        "id",
-        "args"
-      ],
+      "required": ["op", "id", "args"],
       "properties": {
         "op": {
           "const": "stream.write"
@@ -86,10 +74,7 @@
         "args": {
           "type": "object",
           "additionalProperties": false,
-          "required": [
-            "stream",
-            "data"
-          ],
+          "required": ["stream", "data"],
           "properties": {
             "stream": {
               "$ref": "#/$defs/requestID"
@@ -112,11 +97,7 @@
     "streamUploadFinish": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "op",
-        "id",
-        "args"
-      ],
+      "required": ["op", "id", "args"],
       "properties": {
         "op": {
           "const": "stream.finish"
@@ -127,9 +108,7 @@
         "args": {
           "type": "object",
           "additionalProperties": false,
-          "required": [
-            "stream"
-          ],
+          "required": ["stream"],
           "properties": {
             "stream": {
               "$ref": "#/$defs/requestID"
@@ -141,18 +120,10 @@
     "streamUploadAccepted": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "op",
-        "id",
-        "accepted"
-      ],
+      "required": ["op", "id", "accepted"],
       "properties": {
         "op": {
-          "enum": [
-            "stream.open",
-            "stream.write",
-            "stream.finish"
-          ]
+          "enum": ["stream.open", "stream.write", "stream.finish"]
         },
         "id": {
           "$ref": "#/$defs/requestID"
@@ -167,18 +138,10 @@
     "fileStreamError": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "op",
-        "id",
-        "error"
-      ],
+      "required": ["op", "id", "error"],
       "properties": {
         "op": {
-          "enum": [
-            "stream.open",
-            "stream.write",
-            "stream.finish"
-          ]
+          "enum": ["stream.open", "stream.write", "stream.finish"]
         },
         "id": {
           "$ref": "#/$defs/requestID"
@@ -202,15 +165,15 @@
         }
       }
     },
-    "requestID": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+    "requestID": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
     "helloRequest": {
       "type": "object",
       "additionalProperties": false,
       "required": ["op", "version", "token"],
       "properties": {
-        "op": {"const": "hello"},
-        "version": {"const": "davish-panel-v6"},
-        "token": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}
+        "op": { "const": "hello" },
+        "version": { "const": "davish-panel-v7" },
+        "token": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
       }
     },
     "helloResponse": {
@@ -218,9 +181,9 @@
       "additionalProperties": false,
       "required": ["op", "version", "hostKind"],
       "properties": {
-        "op": {"const": "hello"},
-        "version": {"const": "davish-panel-v6"},
-        "hostKind": {"enum": ["local", "ssh"]}
+        "op": { "const": "hello" },
+        "version": { "const": "davish-panel-v7" },
+        "hostKind": { "enum": ["local", "ssh"] }
       }
     },
     "exec": {
@@ -228,8 +191,8 @@
       "additionalProperties": false,
       "required": ["op", "id", "args"],
       "properties": {
-        "op": {"const": "exec"},
-        "id": {"$ref": "#/$defs/requestID"},
+        "op": { "const": "exec" },
+        "id": { "$ref": "#/$defs/requestID" },
         "args": {
           "type": "object",
           "additionalProperties": false,
@@ -238,12 +201,14 @@
               "type": "array",
               "minItems": 1,
               "maxItems": 65536,
-              "items": {"type": "string", "maxLength": 65536}
+              "items": { "type": "string", "maxLength": 65536 }
             },
-            "line": {"type": "string", "minLength": 1, "maxLength": 65536},
-            "stdin": {"type": "string", "contentEncoding": "base64", "maxLength": 1398104}
+            "line": { "type": "string", "minLength": 1, "maxLength": 65536 },
+            "stdin": { "type": "string", "contentEncoding": "base64", "maxLength": 1398104 },
+            "privilege": { "enum": ["systemd-unit", "root-crontab"] }
           },
-          "oneOf": [{"required": ["argv"]}, {"required": ["line"]}]
+          "dependentRequired": { "privilege": ["argv"] },
+          "oneOf": [{ "required": ["argv"] }, { "required": ["line"] }]
         }
       }
     },
@@ -253,8 +218,8 @@
       "additionalProperties": false,
       "required": ["op", "id"],
       "properties": {
-        "op": {"const": "exec.cancel"},
-        "id": {"$ref": "#/$defs/requestID"}
+        "op": { "const": "exec.cancel" },
+        "id": { "$ref": "#/$defs/requestID" }
       }
     },
     "execResult": {
@@ -262,11 +227,11 @@
       "additionalProperties": false,
       "required": ["op", "id", "exit", "stdout", "stderr"],
       "properties": {
-        "op": {"const": "exec"},
-        "id": {"$ref": "#/$defs/requestID"},
-        "exit": {"type": "integer", "minimum": 0, "maximum": 255},
-        "stdout": {"$ref": "#/$defs/bytes"},
-        "stderr": {"$ref": "#/$defs/bytes"}
+        "op": { "const": "exec" },
+        "id": { "$ref": "#/$defs/requestID" },
+        "exit": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "stdout": { "$ref": "#/$defs/bytes" },
+        "stderr": { "$ref": "#/$defs/bytes" }
       }
     },
     "bytes": {
@@ -279,8 +244,8 @@
       "additionalProperties": false,
       "required": ["op", "id", "error"],
       "properties": {
-        "op": {"const": "exec"},
-        "id": {"$ref": "#/$defs/requestID"},
+        "op": { "const": "exec" },
+        "id": { "$ref": "#/$defs/requestID" },
         "error": {
           "enum": [
             "helper_unavailable",
@@ -303,17 +268,17 @@
       "additionalProperties": false,
       "required": ["op", "id", "kind", "args"],
       "properties": {
-        "op": {"const": "stream.open"},
-        "id": {"$ref": "#/$defs/requestID"},
-        "kind": {"const": "logs.follow"},
+        "op": { "const": "stream.open" },
+        "id": { "$ref": "#/$defs/requestID" },
+        "kind": { "const": "logs.follow" },
         "args": {
           "type": "object",
           "additionalProperties": false,
           "required": ["kind", "target", "asRoot"],
           "properties": {
-            "kind": {"enum": ["journal", "file", "docker"]},
-            "target": {"type": "string", "maxLength": 4096, "pattern": "^[^\\u0000\\r\\n]*$"},
-            "asRoot": {"type": "boolean"}
+            "kind": { "enum": ["journal", "file", "docker"] },
+            "target": { "type": "string", "maxLength": 4096, "pattern": "^[^\\u0000\\r\\n]*$" },
+            "asRoot": { "type": "boolean" }
           }
         }
       }
@@ -322,31 +287,31 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["op", "id"],
-      "properties": {"op": {"const": "stream.cancel"}, "id": {"$ref": "#/$defs/requestID"}}
+      "properties": { "op": { "const": "stream.cancel" }, "id": { "$ref": "#/$defs/requestID" } }
     },
     "streamData": {
       "type": "object",
       "additionalProperties": false,
       "required": ["op", "id", "data"],
       "properties": {
-        "op": {"const": "stream.data"},
-        "id": {"$ref": "#/$defs/requestID"},
-        "data": {"allOf": [{"$ref": "#/$defs/bytes"}, {"minLength": 4, "maxLength": 43692}]}
+        "op": { "const": "stream.data" },
+        "id": { "$ref": "#/$defs/requestID" },
+        "data": { "allOf": [{ "$ref": "#/$defs/bytes" }, { "minLength": 4, "maxLength": 43692 }] }
       }
     },
     "streamEnd": {
       "type": "object",
       "additionalProperties": false,
       "required": ["op", "id"],
-      "properties": {"op": {"const": "stream.end"}, "id": {"$ref": "#/$defs/requestID"}}
+      "properties": { "op": { "const": "stream.end" }, "id": { "$ref": "#/$defs/requestID" } }
     },
     "streamError": {
       "type": "object",
       "additionalProperties": false,
       "required": ["op", "id", "error"],
       "properties": {
-        "op": {"const": "stream.end"},
-        "id": {"$ref": "#/$defs/requestID"},
+        "op": { "const": "stream.end" },
+        "id": { "$ref": "#/$defs/requestID" },
         "error": {
           "enum": [
             "helper_unavailable",
@@ -369,10 +334,15 @@
       "additionalProperties": false,
       "required": ["op", "id", "kind", "args"],
       "properties": {
-        "op": {"const": "stream.open"},
-        "id": {"$ref": "#/$defs/requestID"},
-        "kind": {"const": "monitor.sample"},
-        "args": {"type": "object", "additionalProperties": false, "required": [], "properties": {}}
+        "op": { "const": "stream.open" },
+        "id": { "$ref": "#/$defs/requestID" },
+        "kind": { "const": "monitor.sample" },
+        "args": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {}
+        }
       }
     },
     "streamOpenDownload": {
@@ -381,14 +351,14 @@
       "additionalProperties": false,
       "required": ["op", "id", "kind", "args"],
       "properties": {
-        "op": {"const": "stream.open"},
-        "id": {"$ref": "#/$defs/requestID"},
-        "kind": {"const": "file.download"},
+        "op": { "const": "stream.open" },
+        "id": { "$ref": "#/$defs/requestID" },
+        "kind": { "const": "file.download" },
         "args": {
           "type": "object",
           "additionalProperties": false,
           "required": ["path"],
-          "properties": {"path": {"$ref": "#/$defs/absolutePath"}}
+          "properties": { "path": { "$ref": "#/$defs/absolutePath" } }
         }
       }
     },
@@ -398,32 +368,41 @@
       "additionalProperties": false,
       "required": ["op", "id"],
       "properties": {
-        "op": {"const": "stream.open"},
-        "id": {"$ref": "#/$defs/requestID"},
+        "op": { "const": "stream.open" },
+        "id": { "$ref": "#/$defs/requestID" },
         "value": {
           "type": "object",
           "additionalProperties": false,
           "required": ["ticket"],
-          "properties": {"ticket": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+          "properties": { "ticket": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
         },
-        "error": {"enum": [
-          "helper_unavailable", "unsupported_operation", "policy_denied", "cancelled",
-          "disconnected", "not_found", "permission_denied", "operation_failed", "limit_exceeded"
-        ]}
+        "error": {
+          "enum": [
+            "helper_unavailable",
+            "unsupported_operation",
+            "policy_denied",
+            "cancelled",
+            "disconnected",
+            "not_found",
+            "permission_denied",
+            "operation_failed",
+            "limit_exceeded"
+          ]
+        }
       },
-      "oneOf": [{"required": ["value"]}, {"required": ["error"]}]
+      "oneOf": [{ "required": ["value"] }, { "required": ["error"] }]
     },
     "fileMetadata": {
       "type": "object",
       "additionalProperties": false,
       "required": ["path", "mode", "uid", "gid", "size", "modTime"],
       "properties": {
-        "path": {"$ref": "#/$defs/absolutePath"},
-        "mode": {"type": "integer", "minimum": 0, "maximum": 4294967295},
-        "uid": {"type": "integer", "minimum": 0, "maximum": 4294967295},
-        "gid": {"type": "integer", "minimum": 0, "maximum": 4294967295},
-        "size": {"type": "integer", "minimum": 0},
-        "modTime": {"type": "integer"}
+        "path": { "$ref": "#/$defs/absolutePath" },
+        "mode": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "uid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "gid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "size": { "type": "integer", "minimum": 0 },
+        "modTime": { "type": "integer" }
       }
     },
     "fileListEntry": {
@@ -432,14 +411,14 @@
       "additionalProperties": false,
       "required": ["path", "mode", "uid", "gid", "size", "modTime", "linkTarget", "targetIsDir"],
       "properties": {
-        "path": {"$ref": "#/$defs/absolutePath"},
-        "mode": {"type": "integer", "minimum": 0, "maximum": 4294967295},
-        "uid": {"type": "integer", "minimum": 0, "maximum": 4294967295},
-        "gid": {"type": "integer", "minimum": 0, "maximum": 4294967295},
-        "size": {"type": "integer", "minimum": 0},
-        "modTime": {"type": "integer"},
-        "linkTarget": {"type": "string", "maxLength": 4096},
-        "targetIsDir": {"type": "boolean"}
+        "path": { "$ref": "#/$defs/absolutePath" },
+        "mode": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "uid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "gid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "size": { "type": "integer", "minimum": 0 },
+        "modTime": { "type": "integer" },
+        "linkTarget": { "type": "string", "maxLength": 4096 },
+        "targetIsDir": { "type": "boolean" }
       }
     },
     "fileContents": {
@@ -447,9 +426,9 @@
       "additionalProperties": false,
       "required": ["file", "version", "data"],
       "properties": {
-        "file": {"$ref": "#/$defs/fileMetadata"},
-        "version": {"type": "string", "minLength": 1, "maxLength": 256},
-        "data": {"type": "string", "contentEncoding": "base64", "maxLength": 1398104}
+        "file": { "$ref": "#/$defs/fileMetadata" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "data": { "type": "string", "contentEncoding": "base64", "maxLength": 1398104 }
       }
     },
     "fileSaved": {
@@ -457,12 +436,12 @@
       "additionalProperties": false,
       "required": ["file", "version", "backup"],
       "properties": {
-        "file": {"$ref": "#/$defs/fileMetadata"},
-        "version": {"type": "string", "minLength": 1, "maxLength": 256},
+        "file": { "$ref": "#/$defs/fileMetadata" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 256 },
         "backup": {
           "anyOf": [
-            {"type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^/[^\\u0000]*$"},
-            {"const": ""}
+            { "type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^/[^\\u0000]*$" },
+            { "const": "" }
           ]
         }
       }
@@ -489,7 +468,7 @@
             "file.write"
           ]
         },
-        "id": {"$ref": "#/$defs/requestID"},
+        "id": { "$ref": "#/$defs/requestID" },
         "error": {
           "enum": [
             "helper_unavailable",
@@ -514,20 +493,20 @@
       "additionalProperties": false,
       "required": ["op", "id"],
       "properties": {
-        "op": {"enum": ["file.search.cancel", "file.remove.cancel"]},
-        "id": {"$ref": "#/$defs/requestID"}
+        "op": { "enum": ["file.search.cancel", "file.remove.cancel"] },
+        "id": { "$ref": "#/$defs/requestID" }
       }
     },
-    "fileVersion": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "fileVersion": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "fileSearchArgs": {
       "type": "object",
       "additionalProperties": false,
       "required": ["dir", "query", "mode", "matchCase"],
       "properties": {
-        "dir": {"$ref": "#/$defs/absolutePath"},
-        "query": {"type": "string", "minLength": 1, "maxLength": 4096},
-        "mode": {"enum": ["name", "content"]},
-        "matchCase": {"type": "boolean"}
+        "dir": { "$ref": "#/$defs/absolutePath" },
+        "query": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "mode": { "enum": ["name", "content"] },
+        "matchCase": { "type": "boolean" }
       }
     },
     "fileSearchResult": {
@@ -543,15 +522,15 @@
             "additionalProperties": false,
             "required": ["path"],
             "properties": {
-              "path": {"$ref": "#/$defs/absolutePath"},
-              "line": {"type": "integer", "minimum": 1},
-              "text": {"type": "string"}
+              "path": { "$ref": "#/$defs/absolutePath" },
+              "line": { "type": "integer", "minimum": 1 },
+              "text": { "type": "string" }
             }
           }
         },
-        "truncated": {"type": "boolean"},
-        "timedOut": {"type": "boolean"},
-        "denied": {"type": "integer", "minimum": 0}
+        "truncated": { "type": "boolean" },
+        "timedOut": { "type": "boolean" },
+        "denied": { "type": "integer", "minimum": 0 }
       }
     },
     "fileRemovePlan": {
@@ -559,18 +538,23 @@
       "additionalProperties": false,
       "required": ["file", "version", "nonEmpty"],
       "properties": {
-        "file": {"$ref": "#/$defs/fileMetadata"},
-        "version": {"$ref": "#/$defs/fileVersion"},
-        "nonEmpty": {"type": "boolean"}
+        "file": { "$ref": "#/$defs/fileMetadata" },
+        "version": { "$ref": "#/$defs/fileVersion" },
+        "nonEmpty": { "type": "boolean" }
       }
     },
     "filePathArgument": {
       "type": "object",
       "additionalProperties": false,
       "required": ["path"],
-      "properties": {"path": {"$ref": "#/$defs/absolutePath"}}
+      "properties": { "path": { "$ref": "#/$defs/absolutePath" } }
     },
-    "absolutePath": {"type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^/[^\\u0000]*$"},
+    "absolutePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^/[^\\u0000]*$"
+    },
     "fileRequest": {
       "type": "object",
       "additionalProperties": false,
@@ -593,12 +577,12 @@
             "file.write"
           ]
         },
-        "id": {"$ref": "#/$defs/requestID"},
+        "id": { "$ref": "#/$defs/requestID" },
         "args": {}
       },
       "allOf": [
         {
-          "if": {"properties": {"op": {"enum": ["file.home"]}}},
+          "if": { "properties": { "op": { "enum": ["file.home"] } } },
           "then": {
             "properties": {
               "args": {
@@ -626,14 +610,14 @@
               }
             }
           },
-          "then": {"properties": {"args": {"$ref": "#/$defs/filePathArgument"}}}
+          "then": { "properties": { "args": { "$ref": "#/$defs/filePathArgument" } } }
         },
         {
-          "if": {"properties": {"op": {"enum": ["file.search"]}}},
-          "then": {"properties": {"args": {"$ref": "#/$defs/fileSearchArgs"}}}
+          "if": { "properties": { "op": { "enum": ["file.search"] } } },
+          "then": { "properties": { "args": { "$ref": "#/$defs/fileSearchArgs" } } }
         },
         {
-          "if": {"properties": {"op": {"enum": ["file.remove"]}}},
+          "if": { "properties": { "op": { "enum": ["file.remove"] } } },
           "then": {
             "properties": {
               "args": {
@@ -641,22 +625,22 @@
                 "additionalProperties": false,
                 "required": ["path", "version"],
                 "properties": {
-                  "path": {"$ref": "#/$defs/absolutePath"},
-                  "version": {"$ref": "#/$defs/fileVersion"}
+                  "path": { "$ref": "#/$defs/absolutePath" },
+                  "version": { "$ref": "#/$defs/fileVersion" }
                 }
               }
             }
           }
         },
         {
-          "if": {"properties": {"op": {"enum": ["file.rename"]}}},
+          "if": { "properties": { "op": { "enum": ["file.rename"] } } },
           "then": {
             "properties": {
               "args": {
                 "additionalProperties": false,
                 "properties": {
-                  "from": {"$ref": "#/$defs/absolutePath"},
-                  "to": {"$ref": "#/$defs/absolutePath"}
+                  "from": { "$ref": "#/$defs/absolutePath" },
+                  "to": { "$ref": "#/$defs/absolutePath" }
                 },
                 "required": ["from", "to"],
                 "type": "object"
@@ -665,15 +649,15 @@
           }
         },
         {
-          "if": {"properties": {"op": {"enum": ["file.read"]}}},
+          "if": { "properties": { "op": { "enum": ["file.read"] } } },
           "then": {
             "properties": {
               "args": {
                 "additionalProperties": false,
                 "properties": {
-                  "length": {"maximum": 1048576, "minimum": 0, "type": "integer"},
-                  "offset": {"minimum": 0, "type": "integer"},
-                  "path": {"$ref": "#/$defs/absolutePath"}
+                  "length": { "maximum": 1048576, "minimum": 0, "type": "integer" },
+                  "offset": { "minimum": 0, "type": "integer" },
+                  "path": { "$ref": "#/$defs/absolutePath" }
                 },
                 "required": ["path", "offset", "length"],
                 "type": "object"
@@ -682,21 +666,21 @@
           }
         },
         {
-          "if": {"properties": {"op": {"enum": ["file.write"]}}},
+          "if": { "properties": { "op": { "enum": ["file.write"] } } },
           "then": {
             "properties": {
               "args": {
                 "additionalProperties": false,
                 "properties": {
-                  "backup": {"type": "boolean"},
-                  "data": {"contentEncoding": "base64", "maxLength": 1398104, "type": "string"},
+                  "backup": { "type": "boolean" },
+                  "data": { "contentEncoding": "base64", "maxLength": 1398104, "type": "string" },
                   "expect": {
                     "description": "Empty requires that the path does not exist. Otherwise this is the opaque content version from file.read/file.write.",
                     "maxLength": 256,
                     "minLength": 0,
                     "type": "string"
                   },
-                  "path": {"$ref": "#/$defs/absolutePath"}
+                  "path": { "$ref": "#/$defs/absolutePath" }
                 },
                 "required": ["path", "data", "expect", "backup"],
                 "type": "object"
@@ -728,12 +712,12 @@
             "file.write"
           ]
         },
-        "id": {"$ref": "#/$defs/requestID"},
+        "id": { "$ref": "#/$defs/requestID" },
         "value": {}
       },
       "allOf": [
         {
-          "if": {"properties": {"op": {"enum": ["file.home"]}}},
+          "if": { "properties": { "op": { "enum": ["file.home"] } } },
           "then": {
             "properties": {
               "value": {
@@ -746,42 +730,46 @@
           }
         },
         {
-          "if": {"properties": {"op": {"enum": ["file.list"]}}},
+          "if": { "properties": { "op": { "enum": ["file.list"] } } },
           "then": {
-            "properties": {"value": {"items": {"$ref": "#/$defs/fileListEntry"}, "type": "array"}}
+            "properties": {
+              "value": { "items": { "$ref": "#/$defs/fileListEntry" }, "type": "array" }
+            }
           }
         },
         {
-          "if": {"properties": {"op": {"enum": ["file.stat", "file.lstat"]}}},
-          "then": {"properties": {"value": {"$ref": "#/$defs/fileMetadata"}}}
+          "if": { "properties": { "op": { "enum": ["file.stat", "file.lstat"] } } },
+          "then": { "properties": { "value": { "$ref": "#/$defs/fileMetadata" } } }
         },
         {
-          "if": {"properties": {"op": {"enum": ["file.readlink"]}}},
-          "then": {"properties": {"value": {"type": "string"}}}
+          "if": { "properties": { "op": { "enum": ["file.readlink"] } } },
+          "then": { "properties": { "value": { "type": "string" } } }
         },
         {
-          "if": {"properties": {"op": {"enum": ["file.search"]}}},
-          "then": {"properties": {"value": {"$ref": "#/$defs/fileSearchResult"}}}
+          "if": { "properties": { "op": { "enum": ["file.search"] } } },
+          "then": { "properties": { "value": { "$ref": "#/$defs/fileSearchResult" } } }
         },
         {
-          "if": {"properties": {"op": {"enum": ["file.planRemove"]}}},
-          "then": {"properties": {"value": {"$ref": "#/$defs/fileRemovePlan"}}}
+          "if": { "properties": { "op": { "enum": ["file.planRemove"] } } },
+          "then": { "properties": { "value": { "$ref": "#/$defs/fileRemovePlan" } } }
         },
         {
-          "if": {"properties": {"op": {"enum": ["file.access"]}}},
-          "then": {"properties": {"value": {"type": "boolean"}}}
+          "if": { "properties": { "op": { "enum": ["file.access"] } } },
+          "then": { "properties": { "value": { "type": "boolean" } } }
         },
         {
-          "if": {"properties": {"op": {"enum": ["file.mkdir", "file.rename", "file.remove"]}}},
-          "then": {"properties": {"value": {"const": true}}}
+          "if": {
+            "properties": { "op": { "enum": ["file.mkdir", "file.rename", "file.remove"] } }
+          },
+          "then": { "properties": { "value": { "const": true } } }
         },
         {
-          "if": {"properties": {"op": {"enum": ["file.read"]}}},
-          "then": {"properties": {"value": {"$ref": "#/$defs/fileContents"}}}
+          "if": { "properties": { "op": { "enum": ["file.read"] } } },
+          "then": { "properties": { "value": { "$ref": "#/$defs/fileContents" } } }
         },
         {
-          "if": {"properties": {"op": {"enum": ["file.write"]}}},
-          "then": {"properties": {"value": {"$ref": "#/$defs/fileSaved"}}}
+          "if": { "properties": { "op": { "enum": ["file.write"] } } },
+          "then": { "properties": { "value": { "$ref": "#/$defs/fileSaved" } } }
         }
       ]
     }

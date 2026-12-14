@@ -16,7 +16,10 @@ import (
 	"github.com/shady2k/nocx/internal/sudoask"
 )
 
-type decliningPanelPeer struct{ checked bool }
+type decliningPanelPeer struct {
+	checked    bool
+	invocation proto.PanelSudoInvocation
+}
 
 func (*decliningPanelPeer) SendNotification(proto.Notification) error {
 	return errors.New("a declined stream produced output")
@@ -25,6 +28,9 @@ func (*decliningPanelPeer) SendNotification(proto.Notification) error {
 func (p *decliningPanelPeer) Ask(_ context.Context, service, op string, params, _ any) error {
 	req, ok := params.(proto.SudoCheckStartRequest)
 	p.checked = service == proto.ServiceSession && op == proto.OpCheckSudoStart && ok && req.Panel != nil
+	if p.checked {
+		p.invocation = *req.Panel
+	}
 	return nil
 }
 
@@ -86,7 +92,7 @@ func TestPanelSudoBrokerWaitsForThePublishedProcessGroup(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer broker.Close()
-			launch := &sudoStream{ready: make(chan struct{})}
+			launch := &sudoCommand{ready: make(chan struct{})}
 			entered := make(chan struct{})
 			presenter := sudoask.NewRelayPresenter(ctx, func(context.Context, sudoask.Prompt) ([]byte, error) {
 				return []byte("group-fixture"), nil
@@ -141,6 +147,50 @@ func TestPanelSudoBrokerWaitsForThePublishedProcessGroup(t *testing.T) {
 				}
 			case <-ctx.Done():
 				t.Fatal("askpass did not settle")
+			}
+		})
+	}
+}
+
+func TestPanelSudoExecRequiresGrantForExactInvocation(t *testing.T) {
+	ref := &proto.PanelSudoRef{
+		OperationID: "93c154d42d024684b6642e3017cec8b4", Attempt: "panel-2dc66b645ab54ca19f3a7dbdf68cb2f6",
+	}
+	base := proto.PanelExecParams{
+		Privilege: proto.PanelRootCrontab, Argv: []string{"crontab", "-u", "root", "-"},
+		Stdin: []byte("@daily /usr/bin/true\n"), Sudo: ref,
+	}
+	want := proto.DigestPanelSudoExec(base.Privilege, proto.PanelSudoArgv(base.Argv), base.Stdin)
+	for _, tt := range []struct {
+		name           string
+		edit           func(*proto.PanelExecParams)
+		check, matches bool
+	}{
+		{name: "valid", check: true, matches: true},
+		{name: "without grant", edit: func(p *proto.PanelExecParams) { p.Sudo = nil }},
+		{name: "already wrapped argv without privilege", edit: func(p *proto.PanelExecParams) {
+			p.Argv = proto.PanelSudoArgv(p.Argv)
+			p.Sudo = nil
+			p.Privilege = ""
+		}},
+		{name: "changed input", check: true, edit: func(p *proto.PanelExecParams) { p.Stdin = []byte("@hourly /usr/bin/true\n") }},
+		{name: "changed arguments", check: true, edit: func(p *proto.PanelExecParams) { p.Argv = []string{"crontab", "-u", "root", "-l"}; p.Stdin = nil }},
+		{name: "shell line", edit: func(p *proto.PanelExecParams) { p.Argv = nil; p.Line = "crontab -u root -" }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			params := base
+			if tt.edit != nil {
+				tt.edit(&params)
+			}
+			peer := &decliningPanelPeer{}
+			raw, err := json.Marshal(params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := host.WithConnection(t.Context(), peer)
+			_, err = (Service{Sudo: &sudoask.Broker{}}).Call(ctx, proto.OpPanelExec, raw)
+			if err == nil || peer.checked != tt.check || (peer.invocation.Digest == want) != tt.matches {
+				t.Fatalf("start checked=%v digest=%q err=%v", peer.checked, peer.invocation.Digest, err)
 			}
 		})
 	}

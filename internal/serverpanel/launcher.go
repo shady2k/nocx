@@ -11,7 +11,7 @@ package serverpanel
 //
 // # The contract this file implements, and where it comes from
 //
-// The child authenticates with davish-panel-v6 on a private Unix socket, then
+// The child authenticates with davish-panel-v7 on a private Unix socket, then
 // prints its one-use bootstrap URL. The socket accepts typed operations
 // over the captured host binding (ADR-95c7kv0s).
 
@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/log"
 )
 
@@ -60,6 +61,7 @@ type ExecRequest struct {
 	Argv      []string
 	Line      string
 	Stdin     []byte
+	Privilege proto.PanelExecPrivilege
 }
 
 // Failure is the closed set of errors the davish bridge understands.
@@ -446,7 +448,7 @@ func (l *Launcher) executable() (string, string) {
 // one line of stdout.
 //
 // THE BRIDGE IS SERVING BEFORE THE CHILD EXISTS. davish connects to
-// DAVISH_PANEL_SOCKET first, sends `hello` with davish-panel-v6 and waits for the answer before it
+// DAVISH_PANEL_SOCKET first, sends `hello` with davish-panel-v7 and waits for the answer before it
 // prints its URL, so a launcher that read stdout first would hold a child that
 // is waiting for a handshake nobody answers — it would time out, exit, and the
 // panel would say `davish not installed` on a machine that has it. The listener

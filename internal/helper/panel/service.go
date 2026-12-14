@@ -70,7 +70,13 @@ func (s Service) Call(ctx context.Context, op string, raw json.RawMessage) (any,
 		if !valid {
 			return nil, refusal(proto.ErrCodeBadParams)
 		}
-		return run(ctx, argv, params.Stdin)
+		_, hasPrivilege := fields["privilege"]
+		if _, hasSudo := fields["sudo"]; hasSudo != hasPrivilege ||
+			hasArgv && proto.IsPanelSudoArgv(argv) ||
+			hasSudo && (params.Sudo == nil || !hasArgv || !proto.ValidPanelSudoExec(params.Privilege, argv, params.Stdin)) {
+			return nil, refusal(proto.ErrCodePanelSudoDenied)
+		}
+		return s.run(ctx, argv, params)
 	case proto.OpPanelStreamOpen:
 		var params proto.PanelStreamParams
 		if decoder.Decode(&params) != nil {
@@ -114,17 +120,31 @@ func invocation(params proto.PanelExecParams) ([]string, bool) {
 	return params.Argv, true
 }
 
-func run(ctx context.Context, argv []string, input []byte) (proto.PanelExecResult, error) {
+func (s Service) run(ctx context.Context, argv []string, params proto.PanelExecParams) (proto.PanelExecResult, error) {
 	// The request owns the command lifetime. The helper can also stop it
 	// when either output exceeds its bound.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := command(ctx, argv)
-	cmd.Stdin = bytes.NewReader(input)
+	var cmd *exec.Cmd
+	var run func() error
+	if params.Sudo != nil {
+		rootArgv := proto.PanelSudoArgv(argv)
+		digest := proto.DigestPanelSudoExec(params.Privilege, rootArgv, params.Stdin)
+		sudo, err := s.prepareSudoCommand(ctx, *params.Sudo, params.Sudo.OperationID, digest, rootArgv)
+		if err != nil {
+			return proto.PanelExecResult{}, err
+		}
+		defer sudo.close()
+		cmd, run = sudo.cmd, sudo.run
+	} else {
+		cmd = command(ctx, argv)
+		run = cmd.Run
+	}
+	cmd.Stdin = bytes.NewReader(params.Stdin)
 	stdout, stderr := boundedOutput{stop: cancel}, boundedOutput{stop: cancel}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 
-	err := cmd.Run()
+	err := run()
 	if stdout.overflow || stderr.overflow {
 		return proto.PanelExecResult{}, refusal(proto.ErrCodePanelOutput)
 	}

@@ -257,8 +257,11 @@ func (e *EffectExecutor) effectDecision(policy content.EffectPolicy, q *EffectQu
 		inv := parseCanonicalInvocation(args.Command)
 		// For argv, the policy must see the same literal arguments as the
 		// helper. A shell line instead keeps its parsed sequence of commands.
-		if len(args.Argv) != 0 && !slices.EqualFunc(inv.Commands, [][]string{args.Argv}, slices.Equal) {
-			return invalidEffect()
+		if len(args.Argv) != 0 {
+			if !slices.EqualFunc(inv.Commands, [][]string{args.Argv}, slices.Equal) {
+				return invalidEffect()
+			}
+			inv.LiteralArgv = true
 		}
 		tool, declared := e.tools.Lookup(q.Tool)
 		if !declared {

@@ -1005,3 +1005,11 @@ used to authorize deletion. `fs.remove` checks the version again before removing
 any entry. Helper protocol 56 rejects older peers at hello so the normal helper
 update runs before the new Files actions can use the connection. Window/coordinator
 discovery protocol 111 covers the corresponding Server Panel wire changes.
+
+## Privileged panel execution and protocol 57
+
+`panel.exec` accepts the privilege intent only with literal argv and a
+coordinator-issued reference. The helper checks the digest of the exec
+operation, intent, exact sudo argv and SHA-256 of stdin against the active
+grant before spawn. The same reverse operations serve exec and root-follow;
+their digests cannot be exchanged. A password is requested only by host sudo.

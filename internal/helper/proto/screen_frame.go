@@ -184,13 +184,25 @@ func DecodeScreenDataFrame(payload []byte) (ScreenDataFrame, error) {
 // wire's own EncodeFrame panics on what would otherwise be a silent oversize.
 func EncodeScreenDataFrame(f ScreenDataFrame) []byte {
 	out := make([]byte, ScreenDataFrameHeaderLen+len(f.Payload))
+	putScreenData(out, f)
+	return out
+}
+
+// EncodeScreenWireFrame builds the complete wire frame in dst, growing it
+// when necessary. The result may be reused once the writer has returned.
+func EncodeScreenWireFrame(dst []byte, f ScreenDataFrame) []byte {
+	buf := frameBuffer(dst, TypeScreenFrame, 0, 0, ScreenDataFrameHeaderLen+len(f.Payload))
+	putScreenData(buf[HeaderLen:], f)
+	return buf
+}
+
+func putScreenData(out []byte, f ScreenDataFrame) {
 	copy(out[0:16], f.Session[:])
 	copy(out[16:32], f.Subscriber[:])
 	binary.BigEndian.PutUint64(out[32:40], f.Revision)
 	binary.BigEndian.PutUint32(out[40:44], f.PartIndex)
 	binary.BigEndian.PutUint32(out[44:48], f.PartCount)
 	copy(out[ScreenDataFrameHeaderLen:], f.Payload)
-	return out
 }
 
 // SplitScreenDataFrame splits one session.frame document into parts, each

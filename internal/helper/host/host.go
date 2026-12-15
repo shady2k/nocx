@@ -54,9 +54,10 @@ type Host struct {
 	// table below. One mutex is enough: the critical sections are tiny, and
 	// the writer mutex is what keeps concurrent responses from interleaving
 	// mid-frame.
-	mu       sync.Mutex
-	services []Service
-	requests map[uint64]*pendingRequest
+	mu            sync.Mutex
+	screenScratch []byte // exclusive to the writer under mu
+	services      []Service
+	requests      map[uint64]*pendingRequest
 
 	// reverse holds the answers this host is waiting for: the requests IT sent
 	// to the coordinator (Ask, reverse.go), keyed by the ids it minted. It is
@@ -473,7 +474,20 @@ func (h *Host) screenData(ctx context.Context, payload []byte) {
 // and its writer mutex are the host's, and a second writer would interleave
 // mid-frame.
 func (h *Host) SendScreenFrame(f proto.ScreenDataFrame) error {
-	return h.write(proto.TypeScreenFrame, proto.EncodeScreenDataFrame(f))
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	// A writer may not retain its input past Write. Keep one ordinary
+	// screen per connection, never a megabyte-sized multipart outlier.
+	const maxScratch = 64 << 10
+	frame := proto.EncodeScreenWireFrame(h.screenScratch, f)
+	if cap(frame) <= maxScratch {
+		h.screenScratch = frame[:0]
+	}
+	n, err := h.out.Write(frame)
+	if err == nil && n != len(frame) {
+		return io.ErrShortWrite
+	}
+	return err
 }
 
 // SendEffectFrame writes one runtime effect to the coordinator on its own

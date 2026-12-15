@@ -20,6 +20,7 @@ import {
 import { lineWith } from '../scrollback/test-helpers'
 import type { RunMetric } from '../scrollback/run-geometry'
 import { createCellPainter, metricOf } from './painter'
+import { paintedRowText } from './paint-row'
 import { CARET_IDLE_MS, CARET_PHASE_ATTR } from '../caret-phase'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -341,6 +342,32 @@ describe('the cursor overlay', () => {
     expect(after.map((r) => r.textContent)).toEqual(textBefore)
   })
 
+  it('does not reread immutable cells for a cursor move and repeated text projection', () => {
+    const { painter, surface } = mount(() => null)
+    const snapshot = snapshotOf(frameOf(1, [MERGE_ROW]))
+    const reads = vi.fn()
+    const row = snapshot.rows[0]
+    const cells = new Proxy(row.cells, {
+      get(target, key, receiver): unknown {
+        if (key === '2') reads()
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    const shared = { ...row, cells }
+    painter.apply({ ...snapshot, rows: [shared] })
+    expect(paintedRowText(shared)).toBe('a漢b')
+    reads.mockClear()
+    painter.apply({
+      ...snapshot,
+      revision: 2,
+      rows: [{ ...shared }],
+      cursor: { ...snapshot.cursor, x: 3, visible: true },
+    })
+    expect(paintedRowText({ ...shared })).toBe('a漢b')
+    expect(surface.querySelector('.term-grid-cursor')?.getAttribute('hidden')).toBeNull()
+    expect(reads).not.toHaveBeenCalled()
+  })
+
   it('hides when the program withdrew the caret (DECTCEM)', () => {
     const { painter, surface } = mount(() => null)
     painter.apply(snapshotOf(frameOf(1, cols(4), { x: 1, y: 2, visible: true }, GEOMETRY)))
@@ -562,6 +589,35 @@ describe('live selection paint (nocx-zg3k3.4.4)', () => {
 })
 
 describe('accessible live rows (nocx-zg3k3.4.2)', () => {
+  it('leaves readable row metadata alone on output and only changes the selected row', () => {
+    const { painter, surface } = mount(() => null)
+    painter.apply(snapshotOf(frameOf(1, [[['a', 1, true]], [['b', 1, true]]])))
+    const rows = [...surface.querySelectorAll<HTMLElement>('.term-grid-row')]
+    expect(rows.map((row) => row.tabIndex)).toEqual([0, -1])
+    const observer = new MutationObserver(() => {})
+    for (const row of rows)
+      observer.observe(row, {
+        attributes: true,
+        attributeFilter: [
+          'role',
+          'aria-selected',
+          'aria-current',
+          'aria-rowindex',
+          'tabindex',
+          'data-focus-visible',
+        ],
+      })
+    painter.apply(snapshotOf(frameOf(2, [[['c', 1, true]], [['b', 1, true]]])))
+    expect(rows[0].textContent).toBe('c')
+    expect(observer.takeRecords()).toHaveLength(0)
+    painter.setSelection({ anchor: { row: 1, offset: 0 }, focus: { row: 1, offset: 1 } })
+    expect(observer.takeRecords().map((m) => [m.target, m.attributeName])).toEqual([
+      [rows[1], 'aria-selected'],
+    ])
+    expect(rows[1].getAttribute('aria-selected')).toBe('true')
+    observer.disconnect()
+  })
+
   it('moves keyboard focus through readable rows without activating them', () => {
     const { painter, surface } = mount(() => null)
     painter.apply(snapshotOf(frameOf(1, [[['a', 1, true]], [['b', 1, true]], [['c', 1, true]]])))

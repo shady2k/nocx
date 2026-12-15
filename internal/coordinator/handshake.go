@@ -417,7 +417,8 @@ import "context"
 // removal, with helper protocol 56 for the removal operations.
 // Version 112 (nocx-panel-exec-sudo-t3ohm) adds the v7 panel bridge and
 // helper ABI 57 for one-command sudo grants.
-const ProtocolVersion = 112
+// Version 113 adds the v8 panel bridge and helper ABI 58 for protected shell lines.
+const ProtocolVersion = 113
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

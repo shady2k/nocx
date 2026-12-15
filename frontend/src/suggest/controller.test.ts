@@ -603,14 +603,86 @@ describe('streaming and selection', () => {
       latencyBudgetMs: 50,
     })
     // A typing query (not Tab): nothing arrived within the budget, so the
-    // dropdown stays closed and the late answer is discarded — a dropdown
-    // must not flash open under the fingers.
+    // dropdown stays closed — a dropdown must not flash open under the
+    // fingers. The answer itself is not discarded; the test below is what
+    // a late one still reaches.
     editor.type('t')
     controller.onDocChanged()
     await new Promise((r) => setTimeout(r, 80))
     slow.next().resolve([cand({ id: 'late' })])
     await flush()
     expect(dropdown.isOpen).toBe(false)
+  })
+
+  // The shard's own order (nocx-ey7td): `cd ` typed on a loaded WebKit
+  // worker, the directory listing still on its way when the 250 ms budget
+  // expires. The budget owns the OPEN DECISION of a typing query — the panel
+  // must not flash open under the fingers — and nothing else. The ghost is
+  // not a panel: it is the quiet inline tail nobody presses a key for, and
+  // the document it was asked about has not moved (any new query clears
+  // gaveUp), so discarding the late answer took the suggestion with it and
+  // nothing ever asked again. The spec then spent its whole 5 s waiting for
+  // an element the product had already thrown away.
+  it('a typing answer that lands after the budget still draws the ghost — and never opens the panel', async () => {
+    vi.useRealTimers()
+    // The draw path needs a real CM6 view (the ghost ViewPlugin), the same
+    // shape the ghost describe below uses: the editor seam and the view are
+    // the SAME document here, which is what makes the drawn tail the
+    // observable rather than a claim.
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const dropdown = new CompletionDropdown({
+      onHover: () => {},
+      onPick: () => {},
+      labels: completionDropdownLabels(),
+    })
+    const slow = manualProvider('fs', true)
+    const controller = new CompletionController({
+      providers: [slow.provider],
+      queryDebounceMs: 0,
+      latencyBudgetMs: 50,
+      dropdown,
+      env: () => ({ isLocal: true, cwd: '/tmp/nocx-e2e-cmp', host: '' }),
+      now: () => 1_750_000_000_000,
+    })
+    const ed = new CommandEditor(
+      { submit: vi.fn(), cancel: vi.fn(), onTab: () => controller.open() },
+      controller.extensions(),
+    )
+    ed.mount(container)
+    controller.attach(ed, container)
+    ed.setKeyArbiter((e) => controller.handleKey(e))
+    ed.show()
+    const view = viewOf(ed)
+
+    ed.insertText('cd ')
+    controller.onDocChanged()
+    // The budget expires with the answer still in flight: the PANEL is
+    // settled closed, which is the whole of the budget's job.
+    await new Promise((r) => setTimeout(r, 80))
+    expect(dropdown.isOpen).toBe(false)
+
+    slow.next().resolve([
+      cand({
+        id: 'fs:/tmp/nocx-e2e-cmp/alpha',
+        providerId: 'fs',
+        source: 'path',
+        displayText: 'alpha/',
+        insertText: 'alpha/',
+        kind: 'directory',
+        replacement: { from: 3, to: 3 },
+      }),
+    ])
+    await flush()
+
+    // The observable the spec waits on: the tail at the caret.
+    expect(view.contentDOM.querySelector('.nocx-editor-ghost')?.textContent).toBe('alpha/')
+    // And the budget's own rule still holds — a late answer never opens the
+    // panel under the fingers.
+    expect(dropdown.isOpen).toBe(false)
+    // The ghost is a promise, not decoration: the walking key takes it.
+    keyOn(view, { key: 'ArrowRight' })
+    expect(ed.getDoc()).toBe('cd alpha/')
   })
 
   it('a late batch for an explicit Tab opens the dropdown after the budget — the open intent survives', async () => {

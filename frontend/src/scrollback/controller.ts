@@ -660,6 +660,8 @@ export class ScrollbackController {
    */
   /** Recompute the live clip after an accepted backend output anchor/frame update. */
   outputAnchorChanged(): void {
+    // An output anchor positions the running transcript, never the alternate grid.
+    if (this._mode === 'fullscreen') return
     this.setLiveHeight(this._lastLiveHeightPx ?? this._liveContentHeight())
   }
 
@@ -758,6 +760,10 @@ export class ScrollbackController {
     // remembered was called exactly twice, at the two mode entries).
     if (this._mode === 'unstructured' || this._mode === 'fullscreen') {
       this._hiddenScreenRows = 0
+      // Fullscreen fills on entry and in the structural resize pass. Its
+      // height is independent of output. Reading the scroller directly
+      // after writing grid rows would synchronously lay out the whole grid.
+      if (painted && this._mode === 'fullscreen') return
       this._fillPane()
       return
     }

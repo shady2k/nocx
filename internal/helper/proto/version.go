@@ -560,7 +560,8 @@ import "strconv"
 // Version 55 binds privileged panel streams to the existing reverse sudo exchange.
 // Version 56 adds fs.plan-remove and fs.remove for conditional removal.
 // Version 57 carries a one-command sudo grant for panel.exec.
-const Version = "57"
+// Version 58 carries protected shell lines and a single root marker for panel.exec.
+const Version = "58"
 
 // FirstLegacyUpdateVersion is v0.8.1’s protocol, the oldest supported by upgrade cleanup.
 const FirstLegacyUpdateVersion = 25

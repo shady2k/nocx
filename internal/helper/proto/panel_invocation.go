@@ -14,7 +14,6 @@ var (
 	panelStreamID      = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	panelJournalUnit   = regexp.MustCompile(`^[A-Za-z0-9_.@:\\-]+$`)
 	panelContainerName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
-	panelServiceUnit   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.@\\-]*\.service$`)
 )
 
 func ValidPanelStreamID(id string) bool { return panelStreamID.MatchString(id) }
@@ -59,20 +58,9 @@ func IsPanelSudoArgv(argv []string) bool {
 	return len(argv) >= len(panelSudoPrefix) && slices.Equal(argv[:len(panelSudoPrefix)], panelSudoPrefix[:])
 }
 
-// ValidPanelSudoExec limits a privileged exec to the literal commands used by
-// the two panel modules. Shell commands are never accepted as sudo targets.
-func ValidPanelSudoExec(privilege PanelExecPrivilege, argv []string, stdin []byte) bool {
-	switch privilege {
-	case PanelSystemdUnit:
-		return len(argv) == 3 && len(stdin) == 0 && argv[0] == "systemctl" &&
-			slices.Contains([]string{"start", "stop", "restart", "enable", "disable"}, argv[1]) &&
-			len(argv[2]) <= 256 && panelServiceUnit.MatchString(argv[2])
-	case PanelRootCrontab:
-		return slices.Equal(argv, []string{"crontab", "-u", "root", "-"}) ||
-			len(stdin) == 0 && slices.Equal(argv, []string{"crontab", "-u", "root", "-l"})
-	default:
-		return false
-	}
+// PanelShellArgv is the shell invocation used to execute a panel line.
+func PanelShellArgv(line string) []string {
+	return []string{"/bin/sh", "-c", line}
 }
 
 // DigestPanelSudoExec binds the operation and its actual sudo argv and stdin.

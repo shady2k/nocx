@@ -35,7 +35,45 @@ func NewJSONStore(docStore storage.DocumentStore, fileName string) *JSONStore {
 
 type storeData struct {
 	SchemaVersion storage.SchemaVersion `json:"schemaVersion"`
-	Snippets      []Snippet             `json:"snippets"`
+	Snippets      []storedSnippet       `json:"snippets"`
+}
+
+// The disk format can carry fields from a host integration that are opaque to
+// the library. Only the document codec sees them.
+type storedSnippet Snippet
+
+func (s *storedSnippet) UnmarshalJSON(data []byte) error {
+	var known Snippet
+	if err := json.Unmarshal(data, &known); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	delete(fields, "id")
+	delete(fields, "title")
+	delete(fields, "body")
+	if len(fields) > 0 {
+		known.extra = fields
+	}
+	*s = storedSnippet(known)
+	return nil
+}
+
+func (s storedSnippet) MarshalJSON() ([]byte, error) {
+	known, err := json.Marshal(Snippet(s))
+	if err != nil || len(s.extra) == 0 {
+		return known, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(known, &fields); err != nil {
+		return nil, err
+	}
+	for key, value := range s.extra {
+		fields[key] = value
+	}
+	return json.Marshal(fields)
 }
 
 // readLocked reads the raw document, runs it through the module's version
@@ -76,18 +114,23 @@ func (s *JSONStore) LoadAll() ([]Snippet, error) {
 	if !found || d.Snippets == nil {
 		return []Snippet{}, nil
 	}
-	return d.Snippets, nil
+	out := make([]Snippet, len(d.Snippets))
+	for i, record := range d.Snippets {
+		out[i] = Snippet(record)
+	}
+	return out, nil
 }
 
 func (s *JSONStore) SaveAll(snippets []Snippet) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if snippets == nil {
-		snippets = []Snippet{}
+	records := make([]storedSnippet, len(snippets))
+	for i, value := range snippets {
+		records[i] = storedSnippet(value)
 	}
 	if err := s.docStore.Write(s.fileName, storeData{
 		SchemaVersion: Module.Current,
-		Snippets:      snippets,
+		Snippets:      records,
 	}); err != nil {
 		return fmt.Errorf("write snippet store: %w", err)
 	}

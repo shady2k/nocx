@@ -417,10 +417,12 @@ describe('stored block rows', () => {
     // This is the wiring that keeps that from regressing silently: warm
     // must fire, with the candidates the rows actually carry, and it must
     // fire BEFORE any row paints so the read that follows hits a warm cache.
+    // Calibrated ASCII is not one of those candidates (nocx-ypnwz): the fit
+    // skips it, so a combining cluster and a wide glyph witness the warm.
     const block = document.createElement('article')
     const glyphRow: CellSpec[] = [
-      ['⬢', 1, true],
-      ['x', 1, true],
+      ['e\u0301', 1, true],
+      ['漢', 2, true],
     ]
     const seen: Array<{ chars: string; width: number }> = []
     let warmedBeforePaint = false
@@ -437,8 +439,8 @@ describe('stored block rows', () => {
       },
     )
     expect(seen).toEqual([
-      { chars: '⬢', width: 1 },
-      { chars: 'x', width: 1 },
+      { chars: 'e\u0301', width: 1 },
+      { chars: '漢', width: 2 },
     ])
     expect(warmedBeforePaint).toBe(true)
   })
@@ -732,7 +734,7 @@ describe('stored block rows', () => {
       output.scrollLeft = 19
       const warmed: string[] = []
       try {
-        paintStoredRows(block, artifact([line(40, text), line(41, 'new')], 'v2'), {
+        paintStoredRows(block, artifact([line(40, text), line(41, 'ñéü')], 'v2'), {
           ...options,
           palette: { ...DEFAULT_SNAPSHOT, palette: [...DEFAULT_SNAPSHOT.palette] },
           warm: (candidates) => {
@@ -745,8 +747,8 @@ describe('stored block rows', () => {
         expect(selection.anchorNode).toBe(selectedText)
         expect(selection.toString()).toBe('docs')
         expect(output.scrollLeft).toBe(19)
-        expect(rowsOf(block)[1].textContent?.trimEnd()).toBe('new')
-        expect(warmed).toEqual(['n', 'e', 'w'])
+        expect(rowsOf(block)[1].textContent?.trimEnd()).toBe('ñéü')
+        expect(warmed).toEqual(['ñ', 'é', 'ü'])
         expect(first.dataset.artifactVersion).toBe('v2')
         expect(storedBlockRowsForSelection(block, 'v1')).toBeNull()
         expect(storedBlockRowsForSelection(block, 'v2')?.lines).toHaveLength(2)

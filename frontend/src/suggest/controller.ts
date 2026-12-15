@@ -729,7 +729,8 @@ export class CompletionController {
           // The budget bounds a TYPING query's open decision: a dropdown
           // must not flash open under the fingers, so a typing query that
           // nothing answered within the budget gives up — its late batches
-          // never open a closed panel. An explicit Tab is the user asking
+          // never open a closed panel. They still reach the ghost, which is
+          // no panel at all (onBatch, nocx-ey7td). An explicit Tab is the user asking
           // for the list and willing to wait: the open intent survives the
           // budget, so a late batch for a Tab query still opens the
           // dropdown, and the empty row waits for the providers rather
@@ -764,7 +765,17 @@ export class CompletionController {
 
   private onBatch(gen: number, batch: SuggestBatch, position: 'command' | 'argument'): void {
     if (gen !== this.generation) return // a provider may not deliver after abort
-    if (this.gaveUp && this.state.name === 'closed') return // a typing query gave up
+    // A typing query that outran its budget has already settled as "no panel",
+    // and nothing here may reopen one under the fingers. That is the whole of
+    // what the budget decides: the GHOST is not a panel. It is the quiet
+    // inline tail nobody presses a key for, and the document it was asked
+    // about has not moved (a new query clears gaveUp). Dropping the answer
+    // instead is what left `cd ` with no ghost at all when the fs.complete
+    // round trip outlasted the 250 ms budget — the person types a prefix, the
+    // answer lands late, and the line shows nothing (nocx-ey7td:
+    // e2e/completion.spec.ts:500 on a loaded WebKit shard, where the
+    // transport alone held the answer 700 ms).
+    const late = this.gaveUp && this.state.name === 'closed'
     this.delivered++
     const ranked = rankCandidates(batch.candidates, {
       query: this.queryDoc,
@@ -789,6 +800,14 @@ export class CompletionController {
       position,
     })
     this.queryCandidates = ordered
+    if (late) {
+      // The panel stays exactly as the budget left it — closed, with no honest
+      // empty row to resurrect — and the ghost re-anchors on the answer that
+      // did arrive. render() is the whole of it: the dropdown is already
+      // hidden, and syncGhost takes queryCandidates[0].
+      this.render()
+      return
+    }
     if (ordered.length > 0) {
       // Candidates always win: an earlier empty reason is moot.
       this.bestReason = null

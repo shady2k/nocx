@@ -155,6 +155,25 @@ describe('updateMeta — the same element, restated', () => {
     expect(el.childNodes).toHaveLength(0)
   })
 
+  it('grows and shrinks part counts and separators cleanly while clearing obsolete size', () => {
+    const el = createMeta(['one'], { size: 'terminal' })
+    expect(el.dataset.size).toBe('terminal')
+    expect(el.querySelectorAll('.ui-meta__part')).toHaveLength(1)
+    expect(el.querySelectorAll('.ui-meta__sep')).toHaveLength(0)
+
+    updateMeta(el, ['one', { text: 'two', emphasis: 'strong' }, 'three'])
+    expect(el.hasAttribute('data-size')).toBe(false)
+    expect(el.querySelectorAll('.ui-meta__part')).toHaveLength(3)
+    expect(el.querySelectorAll('.ui-meta__sep')).toHaveLength(2)
+    expect(el.textContent).toBe('one · two · three')
+    expect(el.querySelectorAll('.ui-meta__part')[1]?.getAttribute('data-emphasis')).toBe('strong')
+
+    updateMeta(el, ['only'])
+    expect(el.querySelectorAll('.ui-meta__part')).toHaveLength(1)
+    expect(el.querySelectorAll('.ui-meta__sep')).toHaveLength(0)
+    expect(el.textContent).toBe('only')
+  })
+
   it('replaces the parts and every option, removing ones no longer asked for', () => {
     const el = createMeta(['3s'], { tone: 'accent', column: 'duration', title: 'running' })
     updateMeta(el, ['exit 1'], { tone: 'danger' })

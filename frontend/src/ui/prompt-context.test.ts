@@ -207,6 +207,31 @@ describe('updatePromptContext — the same element, restated in place', () => {
     expect(el.querySelector('[data-part="branch"]')?.textContent).toBe('other')
   })
 
+  it('keeps remote semantics on tone changes and rebuilds when presentation or remaining facts change', () => {
+    const facts = { name: 'prod', host: 'dev', hostStrong: true, path: '~', branch: 'main' }
+    const el = createPromptContext(facts, { presentation: 'composer' })
+    const host = el.querySelector('[data-part="host"]')
+    expect(el.dataset.remote).toBe('true')
+
+    updatePromptContext(el, { ...facts }, { presentation: 'composer', tone: 'dim' })
+    expect(el.dataset.tone).toBe('dim')
+    expect(el.dataset.remote).toBe('true')
+    expect(el.querySelector('[data-part="host"]')).toBe(host)
+
+    updatePromptContext(el, { ...facts }, { presentation: 'prompt', tone: 'dim' })
+    expect(el.dataset.presentation).toBe('prompt')
+    expect(el.dataset.remote).toBeUndefined()
+    expect(el.querySelector('[data-part="host"]')).not.toBe(host)
+
+    updatePromptContext(el, { ...facts }, { presentation: 'composer' })
+    expect(el.dataset.remote).toBe('true')
+    const rebuiltHost = el.querySelector('[data-part="host"]')
+
+    updatePromptContext(el, { ...facts, hostStrong: false }, { presentation: 'composer' })
+    expect(el.querySelector('[data-part="host"]')).not.toBe(rebuiltHost)
+    expect(el.querySelector('[data-part="host"]')?.getAttribute('data-emphasis')).toBeNull()
+  })
+
   it('replaces every fact and every option, dropping ones no longer given', () => {
     const el = createPromptContext(
       { host: 'dev@staging', hostStrong: true, path: '~/a', branch: 'main' },

@@ -233,6 +233,61 @@ describe('a pet over a pane', () => {
     expect(measure).toHaveBeenCalled()
   })
 
+  it('still measures mutations in shared chrome outside any pane and when custom ledges are configured', async () => {
+    const s = stand([200])
+    const chrome = document.createElement('div')
+    chrome.className = 'chrome-bar'
+    s.host.append(chrome)
+    const measure = vi.spyOn(s.host, 'getBoundingClientRect')
+    const overlay = overlayOn({ ...s, blocks: s.host })
+    try {
+      await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+      s.pump(1)
+      measure.mockClear()
+      chrome.textContent = 'updated'
+      await Promise.resolve()
+      s.pump(0.3)
+      expect(measure).toHaveBeenCalled()
+    } finally {
+      overlay.dispose()
+    }
+
+    const s2 = stand([200])
+    const hidden = document.createElement('div')
+    hidden.className = 'pane'
+    const inner = document.createElement('div')
+    inner.className = 'cmd-block'
+    inner.getBoundingClientRect = () => rect(50, 150, 550, 190)
+    hidden.append(inner)
+    s2.host.append(hidden)
+    const measureCustom = vi.spyOn(s2.host, 'getBoundingClientRect')
+    const overlayCustom = new PetOverlay({
+      settings: settingsStub(),
+      host: s2.host,
+      blocks: s2.host,
+      ledges: [{ selector: '.pane .cmd-block', edge: 'top' }],
+      pack: PACK,
+      imageSource: IMAGES,
+      rng: () => 0.99,
+      raf: (cb) => {
+        s2.frames.push(cb)
+        return s2.frames.length
+      },
+      caf: () => {},
+    })
+    try {
+      await vi.waitFor(() => expect(s2.frames.length).toBeGreaterThan(0))
+      s2.pump(1)
+      measureCustom.mockClear()
+      inner.textContent = 'changed'
+      await Promise.resolve()
+      s2.pump(0.3)
+      expect(measureCustom).toHaveBeenCalled()
+    } finally {
+      overlayCustom.dispose()
+    }
+  })
+
   beforeEach(() => {
     document.body.innerHTML = ''
   })

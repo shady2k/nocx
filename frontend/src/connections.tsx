@@ -50,7 +50,14 @@ import {
 } from './key-material-input'
 import type { KeyInputMode } from './key-material-input'
 import type { DialogClient } from './dialog-client'
-import { CheckCircleIcon, ChevronDownIcon, PencilIcon, PlugIcon, TrashIcon } from './ui/icons'
+import {
+  CheckCircleIcon,
+  ChevronDownIcon,
+  CopyIcon,
+  PencilIcon,
+  PlugIcon,
+  TrashIcon,
+} from './ui/icons'
 import { createFormValidation, hostname, port as portRule, combine } from './ui/validation'
 import { createSubmitGate } from './ui/submit-gate'
 import type {
@@ -506,6 +513,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
 
   // ── Selection / dialog state ─────────────────────────────────────────────
   const [editing, setEditing] = createSignal<SSHProfile | null>(null)
+  const [addMore, setAddMore] = createSignal(false)
   const [dialogOpen, setDialogOpen] = createSignal(false)
   /** The HOST method field's state, the value a person has chosen, and the
    *  reason a Save could not write it. None is a profile field: the record is
@@ -2068,24 +2076,23 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     }
 
     closeQuickConnect()
-    beginOpening()
-    ensureSshAliases()
-    setProfileSection('general')
-    setHostModeState({ kind: 'draft' })
-    setHostModeChoice('auto')
-    setHostModeWriteError(undefined)
-    setEditing(profile)
-    setDirtyFields(new Set<string>())
-    profileValidation.reset()
-    setProfileKeyMode(DEFAULT_KEY_MODE)
-    setProfileKeyText('')
-    setProfileKeyFingerprint(undefined)
-    setProfileKeyTextError(undefined)
-    setDialogOpen(true)
-    void loadSecretRows()
+    openEditDialog(profile)
     // The name is where the reason to rename lives, so the form opens on it
     // when the host already occupied the one that was typed.
     if (renamed) queueMicrotask(() => document.getElementById('profile-name')?.focus())
+  }
+
+  function duplicateProfile(source: SSHProfile) {
+    // The create reply can precede the list refresh. Count it too, so a
+    // sequence of copies reads "web (2)", "web (3)" rather than "web (2) (2)".
+    const taken = [...untrack(profiles), source]
+    const base = source.name.replace(/ \(\d+\)$/, '')
+    const name = uniqueProfileName(taken.some((p) => p.name === base) ? base : source.name, taken)
+    const options = { ...source.options }
+    delete options.helperConsent
+    delete options.jumpPassword
+    openEditDialog({ ...source, id: '', name, options })
+    queueMicrotask(() => document.querySelector<HTMLInputElement>('#profile-name')?.select())
   }
 
   function openEditDialog(profile: SSHProfile) {
@@ -2093,7 +2100,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     ensureSshAliases()
     setProfileSection('general')
     setEditing(profile)
-    void loadHostMode(owner, profile)
+    if (profile.id) void loadHostMode(owner, profile)
     setDirtyFields(new Set<string>())
     profileValidation.reset()
     // Open on the key source the connection actually uses: the bound secret,
@@ -2335,6 +2342,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     owner.settlePasswordAsk?.(undefined)
     owner.settlePasswordAsk = undefined
     setDialogOpen(false)
+    setAddMore(false)
     setEditing(null)
     setHostModeState({ kind: 'draft' })
     setHostModeChoice('auto')
@@ -2571,6 +2579,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     const keyMode = profileKeyMode()
     const dirty = new Set(dirtyFields())
     const hostMethod = pendingHostMode(profile.id)
+    const repeat = isNew && addMore()
     const origProfile = profiles().find((p) => p.id === profile.id)
     if (origProfile && origProfile.group !== profile.group) dirty.add('group')
     const gate = profileGate(owner)
@@ -2712,7 +2721,15 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     if (isNew) {
       try {
         const saved = await persistGuarded()
-        whileOpen(owner, () => closeEditor(owner))
+        whileOpen(owner, () => {
+          closeEditor(owner)
+          if (repeat) {
+            // Carry forward the submitted options, including any vault rows
+            // minted during this save. Only the new identity belongs to saved.
+            duplicateProfile(profile)
+            setAddMore(true)
+          }
+        })
         await loadAll()
         void loadSessionStatuses()
         await loadEffective([saved.id])
@@ -2983,6 +3000,14 @@ export function ConnectionsView(props: ConnectionsViewProps) {
               onClick={() => openEditDialog(p)}
             >
               <PencilIcon />
+            </IconButton>
+            <IconButton
+              size="sm"
+              title={t('connections.actions.duplicate', 'Duplicate')}
+              ariaLabel={`${t('connections.actions.duplicate', 'Duplicate')} ${p.name}`}
+              onClick={() => duplicateProfile(p)}
+            >
+              <CopyIcon />
             </IconButton>
             <Button
               variant="ghost"
@@ -3785,9 +3810,6 @@ export function ConnectionsView(props: ConnectionsViewProps) {
               const owner = opening
               if (owner) void saveProfile(owner, profile())
             }}
-            // A conditional ELEMENT rather than a <Show>: a Show element is
-            // truthy whether or not its condition holds, so the leading slot
-            // would be an empty strip on the new-connection dialog as well.
             footerStart={
               profile().id ? (
                 <Button
@@ -3799,7 +3821,15 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                 >
                   {t('connections.editor.delete', 'Delete Connection')}
                 </Button>
-              ) : undefined
+              ) : (
+                <Checkbox
+                  checked={addMore()}
+                  label={t('connections.editor.addMore', 'Add more')}
+                  onChange={(checked) => {
+                    setAddMore(checked)
+                  }}
+                />
+              )
             }
             footer={
               <>

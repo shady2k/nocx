@@ -748,6 +748,66 @@ describe('inline password minting', () => {
     }
   })
 
+  it('duplicates a grouped connection and offers another copy of the last successful create', async () => {
+    const source = MOCK_PROFILES[1]
+    const { container, client, hostMode } = mount({ profiles: [source], groups: MOCK_GROUPS })
+    const create = vi.spyOn(client, 'createProfile').mockImplementation((draft) =>
+      Promise.resolve({
+        ...draft,
+        id: 'ssh:new',
+      }),
+    )
+    await waitForProfiles(container, 1)
+    const view = within(container)
+    fireEvent.click(view.getByRole('button', { name: 'Duplicate prod-db' }))
+    const name = () => container.querySelector<HTMLInputElement>('#profile-name')?.value
+    await vi.waitFor(() => expect(name()).toBe('prod-db (2)'))
+    expect(create).not.toHaveBeenCalled()
+    fireEvent.input(container.querySelector('#profile-host')!, {
+      target: { value: 'db2.example.com' },
+    })
+    fireEvent.click(view.getByRole('checkbox', { name: 'Add more' }))
+    clickButtonByText(container, 'Create Connection')
+    await vi.waitFor(() => expect(name()).toBe('prod-db (3)'))
+    expect(create.mock.calls[0][0]).toMatchObject({
+      id: '',
+      name: 'prod-db (2)',
+      group: source.group,
+      options: { host: 'db2.example.com', port: 5432, user: 'admin' },
+    })
+    expect(container.querySelector<HTMLInputElement>('#profile-host')?.value).toBe(
+      'db2.example.com',
+    )
+    expect(view.getByRole<HTMLInputElement>('checkbox', { name: 'Add more' }).checked).toBe(true)
+    fireEvent.click(view.getByRole('checkbox', { name: 'Add more' }))
+    clickButtonByText(container, 'Create Connection')
+    await vi.waitFor(() => expect(name()).toBeUndefined())
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(create.mock.calls[1][0]).toMatchObject({ id: '', name: 'prod-db (3)' })
+    expect(hostMode).not.toHaveBeenCalled()
+    expect(source.options.host).toBe('db.example.com')
+  })
+
+  it('keeps a failed duplicate editable and forgets Add more on cancel', async () => {
+    const { container, client } = mount({ profiles: MOCK_PROFILES.slice(0, 1) })
+    const create = vi.spyOn(client, 'createProfile').mockRejectedValue(new Error('disk full'))
+    await waitForProfiles(container, 1)
+    const view = within(container)
+    const duplicate = () =>
+      fireEvent.click(view.getByRole('button', { name: 'Duplicate prod-web' }))
+    const more = () => view.getByRole<HTMLInputElement>('checkbox', { name: 'Add more' })
+    duplicate()
+    fireEvent.input(container.querySelector('#profile-name')!, { target: { value: 'another' } })
+    fireEvent.click(more())
+    clickButtonByText(container, 'Create Connection')
+    await vi.waitFor(() => expect(toasts().some((t) => t.message.includes('disk full'))).toBe(true))
+    expect(container.querySelector<HTMLInputElement>('#profile-name')?.value).toBe('another')
+    clickButtonByText(container, 'Cancel')
+    duplicate()
+    expect(more().checked).toBe(false)
+    expect(create).toHaveBeenCalledTimes(1)
+  })
+
   it('a second Create pressed while the first is saving creates one connection', async () => {
     const { container, client } = mount({ profiles: MOCK_PROFILES.slice(0, 1) })
     let releaseCreate!: () => void
@@ -2540,9 +2600,9 @@ describe('group editor', () => {
     await vi.waitFor(() => expect(container.querySelector('#profile-name')).toBeTruthy())
     const fresh = findDialogByTitleContaining(container, 'New Connection')!
     const freshFooter = fresh.querySelector<HTMLElement>('.nocx-dialog__actions')!
-    // No Delete on a connection that does not exist yet — and no empty strip
-    // reserved for one either.
+    // Only a new connection offers another draft instead of Delete.
     expect([...freshFooter.children].map((element) => element.textContent?.trim())).toEqual([
+      'Add more',
       'Cancel',
       'Create Connection',
     ])

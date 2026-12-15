@@ -29,6 +29,7 @@ import {
   type DisposableRoot,
 } from './harness'
 import { readStand } from './stand'
+import { observeControlPlane } from './control-plane'
 import { addSecretFromLock, pressLock } from './secret-field'
 import type { SSHProfile } from '../frontend/src/profiles'
 
@@ -323,9 +324,13 @@ test('duplicates Vault-bound SSH profiles after unlock and keeps the original bi
       keySecret: key.row,
       keyPassphraseSecret: passphrase.row,
     }
+    const sourceName = '🧪'.repeat(200)
+    const firstCopyName = `${'🧪'.repeat(196)} (2)`
+    const renamedCopy = 'x'.repeat(200)
+    const renamedStem = 'x'.repeat(196)
     const source = (await wire.call('profiles.create', {
       type: 'ssh',
-      name: 'Vault source (2)',
+      name: sourceName,
       options: {
         host: 'clone.example',
         user: 'tester',
@@ -336,31 +341,42 @@ test('duplicates Vault-bound SSH profiles after unlock and keeps the original bi
     })) as SSHProfile
     await wire.call('vault.seal', {})
 
+    let inventoryRequests = 0
+    observeControlPlane(page, ({ direction, message }) => {
+      if (direction === 'sent' && message.method === 'vault.inventory') inventoryRequests++
+    })
     await bindEndpoint(page, endpoint)
     await page.goto('/')
     await appReadyForInput(page)
     await page.keyboard.press('Meta+,')
     await settingsReady(page)
     await page.locator('.ui-grouped-nav__item[data-item="connections"]').click()
-    await page.getByRole('button', { name: 'Duplicate Vault source (2)', exact: true }).click()
+    await page.getByRole('button', { name: `Duplicate ${sourceName}`, exact: true }).click()
 
     const unlock = page.getByRole('dialog', { name: /^Unlock the vault/ })
     const name = page.locator('#profile-name')
     const create = page.getByRole('button', { name: 'Create Connection', exact: true })
     await expect(unlock).toBeVisible()
     await unlock.getByRole('button', { name: 'Cancel', exact: true }).click()
-    await expect(name).toHaveValue('Vault source (3)')
+    await expect(name).toHaveValue(firstCopyName)
     await page.getByRole('checkbox', { name: 'Add more' }).check()
 
     await create.click()
     await expect(unlock).toBeVisible()
     const listProfiles = async () => (await wire.call('profiles.list', {})) as SSHProfile[]
     expect((await listProfiles()).map((profile) => profile.id)).toEqual([source.id])
+    await unlock.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(unlock).not.toBeVisible()
+    await expect(name).toHaveValue(firstCopyName)
+    expect((await listProfiles()).map((profile) => profile.id)).toEqual([source.id])
+
+    await create.click()
+    await expect(unlock).toBeVisible()
     await unlock.getByRole('button', { name: 'Passphrase', exact: true }).click()
     await page.locator('#vault-unlock-passphrase').fill(vaultPassphrase)
     await unlock.getByRole('button', { name: 'Unlock', exact: true }).click()
 
-    await expect(name).toHaveValue('Vault source (4)')
+    await expect(name).toHaveValue(`${'🧪'.repeat(196)} (3)`)
     const tooLong = 'x'.repeat(201)
     await name.fill(tooLong)
     await create.click()
@@ -368,11 +384,11 @@ test('duplicates Vault-bound SSH profiles after unlock and keeps the original bi
     await expect(name).toHaveValue(tooLong)
     expect(await listProfiles()).toHaveLength(2)
 
-    await name.fill('Vault source (4)')
+    await name.fill(renamedCopy)
     await create.click()
-    await expect(name).toHaveValue('Vault source (5)')
+    await expect(name).toHaveValue(`${renamedStem} (2)`)
     await create.click()
-    await expect(name).toHaveValue('Vault source (6)')
+    await expect(name).toHaveValue(`${renamedStem} (3)`)
     await page.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(name).toHaveCount(0)
 
@@ -381,11 +397,11 @@ test('duplicates Vault-bound SSH profiles after unlock and keeps the original bi
     expect(new Set(profiles.map((profile) => profile.id)).size).toBe(4)
     expect(profiles.find((profile) => profile.id === source.id)).toEqual(source)
     const copies = profiles.filter((profile) => profile.id !== source.id)
-    expect(copies.map((copy) => copy.name).sort()).toEqual([
-      'Vault source (3)',
-      'Vault source (4)',
-      'Vault source (5)',
-    ])
+    expect(new Set(copies.map((copy) => copy.name))).toEqual(
+      new Set([firstCopyName, renamedCopy, `${renamedStem} (2)`]),
+    )
+    // The only inventory calls are for the pickers in the four open editors.
+    await expect.poll(() => inventoryRequests).toBe(4)
     for (const copy of copies) {
       expect(copy.options).toMatchObject(bindings)
       expect(copy.options).not.toHaveProperty('port')

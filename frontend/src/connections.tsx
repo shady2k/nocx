@@ -2735,11 +2735,9 @@ export function ConnectionsView(props: ConnectionsViewProps) {
 
     if (isNew) {
       try {
-        if (hasBindings && owner.confirmedCopies && props.vaultClient) {
-          // Profile writes can resolve saved row handles from metadata while
-          // the vault is locked. Use the vault's normal access prompt before
-          // reusing those bindings in a copy.
-          await props.vaultClient.inventory()
+        if (hasBindings && owner.confirmedCopies && props.vaultController) {
+          // Profile writes can resolve row handles while the vault is locked.
+          await props.vaultController.requireUnsealed('use a saved secret')
           if (owner.signal.aborted) return
         }
         const saved = await persistGuarded()

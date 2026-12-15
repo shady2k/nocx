@@ -144,6 +144,16 @@ describe('uniqueProfileName', () => {
     expect(uniqueProfileName('macmini', profiles)).toBe('macmini (3)')
   })
 
+  it('makes room for a free numbered suffix without splitting Unicode characters', () => {
+    const name = '🧪'.repeat(200)
+    const profiles = Array.from({ length: 8 }, (_, index) =>
+      saved(`ssh:${index}`, `${'🧪'.repeat(196)} (${index + 2})`),
+    )
+    expect(uniqueProfileName(name, profiles, { alwaysSuffix: true })).toBe(
+      `${'🧪'.repeat(195)} (10)`,
+    )
+  })
+
   it('keeps a free name as it is', () => {
     expect(uniqueProfileName('macmini', [saved('ssh:1', 'other')])).toBe('macmini')
   })

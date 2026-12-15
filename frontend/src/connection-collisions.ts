@@ -18,6 +18,9 @@ import type { SSHAliasEntry, SSHProfile } from './profiles'
  *  default, so `22` and "unset" are the same destination rather than two. */
 const DEFAULT_PORT = 22
 
+// profiles.create.params.schema.json bounds the name in Unicode code points.
+const MAX_PROFILE_NAME_RUNES = 200
+
 /**
  * The identity two saved connections share when they dial the same place —
  * `user@host:port`, normalized, or `''` when the draft has no host yet.
@@ -134,9 +137,17 @@ export function uniqueProfileName(
   { alwaysSuffix = false } = {},
 ): string {
   const taken = new Set(profiles.map(nameKey))
-  const name = base.trim()
+  const stem = [...base.trim()]
+  const name = stem.slice(0, MAX_PROFILE_NAME_RUNES).join('').trimEnd()
   if (!alwaysSuffix && !taken.has(name.toLowerCase())) return name
-  let n = 2
-  while (taken.has(`${name} (${n})`.toLowerCase())) n++
-  return `${name} (${n})`
+
+  for (let n = 2; ; n++) {
+    const suffix = ` (${n})`
+    const prefix = stem
+      .slice(0, MAX_PROFILE_NAME_RUNES - suffix.length)
+      .join('')
+      .trimEnd()
+    const candidate = prefix + suffix
+    if (!taken.has(candidate.toLowerCase())) return candidate
+  }
 }

@@ -210,6 +210,8 @@ export interface VaultController {
   refresh(): Promise<boolean>
   /** Preflight-based vault check — see saveSecretWithVault for the operation-first replacement. */
   ensureBeforeSave(doSave: () => Promise<void>, reason?: string): void
+  /** Admit writes that reuse saved row handles without reading secret metadata. */
+  requireUnsealed(reason: string): Promise<void>
   /** Call when the setup dialog completes so the deferred save can run. */
   onSetupDone(): void
   /** Call when the unlock dialog completes so the deferred save can run. */
@@ -353,35 +355,35 @@ export function createVaultState(vaultClient: VaultClient): VaultController {
   let sealedAccessReject: ((e: unknown) => void) | null = null
   let sealedUnlock: Promise<void> | null = null
 
-  // Test doubles may lack the real dispatcher; the seam is the real wiring's
-  // job, and a double without it simply keeps the caller-side behavior.
-  if (vaultClient.dispatcher) {
-    vaultClient.dispatcher.onVaultSealed = () => {
-      if (!sealedUnlock) {
-        sealedUnlock = new Promise<void>((resolve, reject) => {
-          sealedAccessResolve = resolve
-          sealedAccessReject = reject
-          // NO REASON, and that is the honest answer rather than a missing
-          // one. The slot completes "Unlock the vault to …", so it wants the
-          // OPERATION that made the app ask; this seam knows only the METHOD
-          // whose reply came back sealed, and a method name is not that. The
-          // path where the operation IS known is the backend's own unlock
-          // request, which carries the reason the vault was told
-          // (credential.Operation) — one owner for that vocabulary, and it is
-          // not a table in here that a new method would silently miss.
-          //
-          // It used to pass 'The vault is locked. Unlock it to continue.',
-          // which rendered as "Unlock the vault to The vault is locked. Unlock
-          // it to continue." on the commonest path there is, and said nothing
-          // the person was not already looking at (nocx-0nhec).
-          setUnlockReason(null)
-          setShowUnlock(true)
-        }).finally(() => {
-          sealedUnlock = null
-        })
-      }
-      return sealedUnlock
+  function waitForUnlock(reason: string | null): Promise<void> {
+    if (!sealedUnlock) {
+      sealedUnlock = new Promise<void>((resolve, reject) => {
+        sealedAccessResolve = resolve
+        sealedAccessReject = reject
+        setUnlockReason(reason)
+        setShowUnlock(true)
+      }).finally(() => {
+        sealedUnlock = null
+      })
     }
+    return sealedUnlock
+  }
+
+  // The dispatcher only knows the failed method, so it cannot name the
+  // person's operation. Both callers share the same unlock and cancellation.
+  if (vaultClient.dispatcher) {
+    vaultClient.dispatcher.onVaultSealed = () => waitForUnlock(null)
+  }
+
+  async function requireUnsealed(reason: string): Promise<void> {
+    const snapshot = await vaultClient.status()
+    setStatus(snapshot)
+    if (snapshot.state === 'unsealed') return
+    if (snapshot.state === 'sealed') {
+      await waitForUnlock(reason)
+      return
+    }
+    throw new Error(REASON_MESSAGES['vault-uninitialized']())
   }
 
   async function refresh(): Promise<boolean> {
@@ -688,6 +690,7 @@ export function createVaultState(vaultClient: VaultClient): VaultController {
     unlockReason,
     refresh,
     ensureBeforeSave,
+    requireUnsealed,
     onSetupDone,
     onUnsealDone,
     openUnlock,

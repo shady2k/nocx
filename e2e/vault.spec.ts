@@ -344,7 +344,7 @@ test('duplicates Vault-bound SSH profiles after unlock and keeps the original bi
     await page.locator('.ui-grouped-nav__item[data-item="connections"]').click()
     await page.getByRole('button', { name: 'Duplicate Vault source (2)', exact: true }).click()
 
-    const unlock = unlockSheet(page)
+    const unlock = page.getByRole('dialog', { name: /^Unlock the vault/ })
     const name = page.locator('#profile-name')
     const create = page.getByRole('button', { name: 'Create Connection', exact: true })
     await expect(unlock).toBeVisible()

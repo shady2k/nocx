@@ -1079,17 +1079,22 @@ export class PetOverlay {
     // app already offers a suite — `data-activity` on a tab, `data-view` on
     // the activity bar — and it is the only window onto a module that
     // deliberately takes no clicks and holds no text.
-    this._layer.dataset.doing = doing
+    // WebKit publishes an attribute mutation even for the same string.
+    // Keep the animation clock independent of these much rarer state edges.
+    const data = this._layer.dataset
+    if (data.doing !== doing) data.doing = doing
     // `doing` is the blink and `answer` is what it said. A reaction is a once
     // drawing about a second long, and one owed from mid-air is not given
     // until the animal lands, so sampling `doing` for it catches the answer
     // only if the sample falls inside the blink. This keeps the last answer
     // the pet actually gave, which is what the feature owes a person: you ran
     // something, and the cat answered.
-    this._layer.dataset.answer = this._pet.answered ?? 'none'
-    this._layer.dataset.mood = this._pet.mood
-    this._layer.dataset.watching = this._pet.attending ?? 'nothing'
-    this._layer.dataset.phase = this._pet.phase
+    const answer = this._pet.answered ?? 'none'
+    const watching = this._pet.attending ?? 'nothing'
+    if (data.answer !== answer) data.answer = answer
+    if (data.mood !== this._pet.mood) data.mood = this._pet.mood
+    if (data.watching !== watching) data.watching = watching
+    if (data.phase !== this._pet.phase) data.phase = this._pet.phase
     let expressionScaleX = 1
     let expressionScaleY = 1
     const progress =

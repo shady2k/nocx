@@ -207,6 +207,28 @@ describe('a pet over a pane', () => {
     document.body.innerHTML = ''
   })
 
+  it('does not publish the same pet state again on the next animation frame', async () => {
+    const s = stand([200])
+    const overlay = overlayOn(s)
+    try {
+      await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+      s.pump(1)
+      const layer = s.host.querySelector('.pet-layer')!
+      expect(layer.getAttribute('data-doing')).toBeTruthy()
+      const observer = new MutationObserver(() => {})
+      observer.observe(layer, { attributes: true, attributeOldValue: true })
+      s.pump(1 / 60)
+      const records = observer.takeRecords()
+      observer.disconnect()
+      for (const change of records) {
+        if (change.attributeName?.startsWith('data-'))
+          expect(layer.getAttribute(change.attributeName)).not.toBe(change.oldValue)
+      }
+    } finally {
+      overlay.dispose()
+    }
+  })
+
   it('runs clear of a focused terminal insertion but not a navigation key', async () => {
     const s = stand([200])
     const overlay = overlayOn(s)

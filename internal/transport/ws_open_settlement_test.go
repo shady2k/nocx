@@ -306,7 +306,7 @@ func TestWithdrawnBeforeTheAnswerLeavesNothing(t *testing.T) {
 }
 
 // ‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾
-// 2. A departed socket is never the subscriber, and its geometry never wins
+// 2. A departed socket is never installed as a subscriber
 // ‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾
 
 // TestDepartedSocketNeverBecomesTheSubscriber: the answer is already on the
@@ -357,22 +357,11 @@ func TestDepartedSocketNeverBecomesTheSubscriber(t *testing.T) {
 	if sub, _ := rx.getSubscriber(); sub != nil {
 		t.Fatal("the departed socket is still the session's subscriber")
 	}
-	waittest.WaitFor(t, "the departed client's geometry to stop governing the session", func() bool {
-		return sessions[0].EffectiveSize() == session.DefaultSize()
-	})
 }
 
-// TestANewerAttachKeepsItsGeometryAcrossADepartedSocket: the departed client's
-// measurement is handed back only while the slot is still empty. A window that
-// attached in the meantime owns the geometry, and a late NoClient must not
-// overwrite it with the default.
-//
-// It is red on 1e3289f28: the open reports NoClient unconditionally once it has
-// decided its socket is gone, so the report lands after the new attach's own
-// size and replaces a 120x40 terminal with the default. The record of the
-// report itself is the test's standing assertion — the geometry the lane ends
-// on is the same 120x40 either way, because a later report coalesces the
-// earlier one; what must never happen is the report being made at all.
+// TestANewerAttachKeepsItsGeometryAcrossADepartedSocket checks that completing
+// an answered open after its window withdrew preserves the newer subscriber
+// and the geometry it measured.
 func TestANewerAttachKeepsItsGeometryAcrossADepartedSocket(t *testing.T) {
 	ctx, logger := logtest.New(t)
 	reg := session.New(logger, nil)
@@ -401,7 +390,7 @@ func TestANewerAttachKeepsItsGeometryAcrossADepartedSocket(t *testing.T) {
 	}
 
 	// A new window takes the session and measures itself while the open is
-	// still holding the departed client's report.
+	// still finishing the departed client's open.
 	conn2 := connectWS(t, ws)
 	defer func() { _ = conn2.Close() }()
 	attach := jsonrpcCallWithID(t, conn2, "attach", map[string]any{
@@ -426,9 +415,6 @@ func TestANewerAttachKeepsItsGeometryAcrossADepartedSocket(t *testing.T) {
 	sessions := reg.List()
 	if len(sessions) != 1 {
 		t.Fatalf("the session did not survive: %d sessions", len(sessions))
-	}
-	if steps.has("no-client-reported") {
-		t.Fatal("the departed client's measurement was handed back over a newer attach's")
 	}
 	if sub, _ := ws.getRx(sid).getSubscriber(); sub == nil {
 		t.Fatal("the newer attach was not left holding the session")

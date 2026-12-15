@@ -2218,10 +2218,7 @@ func TestOpen_DTOConformsToContract(t *testing.T) {
 		validateJSON(t, schema, raw, "open DTO ("+name+" mode)")
 	}
 
-	// The shape the ownership move exists for (nocx-eidfb.1): a session with
-	// no client attached still has a size to marshal — the named default —
-	// and the schema's minimum:1 is what makes "never zero" a check rather
-	// than a sentence in a description.
+	// An open without a usable measurement still reports a positive grid.
 	noClient, err := json.Marshal(openResult{
 		SessionID:       "0123456789abcdef0123456789abcdef",
 		InstanceID:      "fedcba9876543210fedcba9876543210",

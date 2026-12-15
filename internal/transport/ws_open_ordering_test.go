@@ -8,7 +8,6 @@ import (
 
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/session"
-	"github.com/shady2k/nocx/internal/waittest"
 )
 
 const orderingSession = session.ID("0123456789abcdef0123456789abcdef")
@@ -93,8 +92,8 @@ func TestWithdrawalAtSubscriberInstallKeepsOnlySession(t *testing.T) {
 			if sub, _ := rx.getSubscriber(); sub != nil {
 				t.Error("the request installed a subscriber after withdrawal")
 			}
-			if !t.Failed() {
-				waittest.WaitFor(t, "NoClient geometry after withdrawal", func() bool { return sess.EffectiveSize() == session.DefaultSize() })
+			if got, want := sess.EffectiveSize(), (session.Size{Cols: params.Cols, Rows: params.Rows}); got != want {
+				t.Errorf("effective size after withdrawal = %+v, want %+v", got, want)
 			}
 		})
 	}

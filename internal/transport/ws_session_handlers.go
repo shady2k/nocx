@@ -52,7 +52,7 @@ type sessionMachine interface {
 	// detachSession drops only this connection's subscriber. It never closes
 	// the helper-owned session or its ring, and it must preserve a newer
 	// subscriber that displaced this connection.
-	detachSession(sid session.ID, sess session.Session, wconn *wsConn, state *connState)
+	detachSession(sid session.ID, wconn *wsConn, state *connState)
 	// markCloseRequested records that this session's end was asked for, so
 	// the exit it produces is not filed as news the user has to read.
 	markCloseRequested(sid session.ID)
@@ -138,10 +138,6 @@ type openMachine interface {
 	recordPublishFailure(sid session.ID, reason shellintegration.PublishFailureReason)
 	// resendScreen is sessionMachine's, for the same install on this path.
 	resendScreen(ctx context.Context, sid session.ID)
-	// takeSize is sessionMachine's too: the open reports NoClient through it
-	// when the socket that measured the session went after the answer but
-	// before the subscriber slot ever took it (nocx-oalo1.6.16).
-	takeSize(rx *sessionRx, sess session.Session, reported session.Size)
 	// unregisterLifecycleLanes drops the lane the opener binds at Open. An
 	// open refused before its ring exists never reaches closeSession, and the
 	// lane it already bound would outlive the session it names.
@@ -1002,19 +998,6 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 	if hosted != nil && hosted.StartLifecycle != nil {
 		hosted.StartLifecycle()
 	}
-	if socketGone {
-		// THE DEPARTED CLIENT'S MEASUREMENT GOES WITH IT — while nobody else
-		// holds the session. This is the report a session takes when its
-		// subscriber slot empties (nocx-eidfb.2), reached here because the slot
-		// never filled: the answer was accepted and then the socket went, so
-		// nothing ever took this client's geometry and nothing may go on
-		// running at it. A window that attached meanwhile owns the geometry,
-		// and the guard is the slot's, not a second sample of it.
-		rx.ifNoSubscriber(func() {
-			step("no-client-reported")
-			h.sess.takeSize(rx, sess, session.NoClient())
-		})
-	}
 	// The publish's own outcome, from the opener that attempted it
 	// (nocx-1kejz.4). After the ack and after the subscriber above, like every
 	// other session-scoped fact (AD-7); retained, so a renderer that attaches
@@ -1333,13 +1316,13 @@ func (h sessionOpsHandlers) handleDetach(ctx context.Context, state *connState, 
 		return
 	}
 	err = op.Run(ctx, func(ctx context.Context, svc capability.SessionService) error {
-		sess, gerr := svc.Get(sid)
+		_, gerr := svc.Get(sid)
 		if gerr != nil {
 			resp := newJSONRPCError(req.ID, -32602, "Invalid params: unknown sessionId")
 			_ = respond(h.r, resp)
 			return nil
 		}
-		h.machine.detachSession(sid, sess, h.conn, state)
+		h.machine.detachSession(sid, h.conn, state)
 		result, _ := json.Marshal(map[string]any{})
 		resp := newJSONRPCResult(req.ID, result)
 		_ = respond(h.r, resp)
@@ -1531,23 +1514,9 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 			rx.ring.wake()
 		}
 
-		// THE OTHER HALF OF THE TAKE (nocx-eidfb.2): the client that attached
-		// last is the active one, and the shared channel resizes to ITS
-		// geometry. Beside the displacement rather than anywhere else,
-		// because they are one event — the session changed hands, so both the
-		// old owner's claim and the old owner's geometry stop being true at
-		// the same instant.
-		//
-		// A claim carrying no measurement is passed over rather than answered
-		// with the default: a fresh window reclaiming a pane it has never
-		// rendered has not measured itself yet, and that is not the no-client
-		// state (session.NoClient). The size then stands until somebody
-		// reports one.
-		//
-		// AD-1 is untouched by this. The channel is created at its final size
-		// and this session's was created long before the claim arrived; a
-		// resize applied to a live channel by a window-change is what AD-1
-		// describes, not what it forbids.
+		// The last client to attach owns the next resize (nocx-eidfb.2).
+		// If its pane has yet to be measured, the session can continue at
+		// its committed size until that window supplies a measurement.
 		if reported := params.reportedSize(); reported.Valid() {
 			h.machine.takeSize(rx, sess, reported)
 		}

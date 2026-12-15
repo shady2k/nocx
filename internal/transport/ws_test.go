@@ -599,9 +599,8 @@ func TestWSServer_DetachSessionLeavesInventoryAndProcessAlive(t *testing.T) {
 	if got, _ := rx.getSubscriber(); got != nil {
 		t.Fatal("detach left the connection subscribed")
 	}
-	awaitEffectiveSize(t, ws, sid, session.DefaultSize())
-	if got := live.EffectiveSize(); got != session.DefaultSize() {
-		t.Fatalf("detach left effective size %+v, want default %+v", got, session.DefaultSize())
+	if got, want := live.EffectiveSize(), (session.Size{Cols: 132, Rows: 43}); got != want {
+		t.Fatalf("detach left effective size %+v, want the last measured size %+v", got, want)
 	}
 	select {
 	case <-live.Done():

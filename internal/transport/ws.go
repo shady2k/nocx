@@ -260,25 +260,6 @@ func (rx *sessionRx) clearSubscriber(wconn *wsConn) bool {
 	return false
 }
 
-// ifNoSubscriber runs report while the subscriber slot is still empty, and
-// reports whether it ran.
-//
-// THE SLOT AND THE REPORT ARE ONE STEP (nocx-oalo1.6.16). "Nobody holds this
-// session any more" stops being true the moment an attach takes it, and a
-// report sent afterwards would overwrite the geometry the new client owns with
-// the default. Holding the slot's lock across the report is what makes the
-// departed client's measurement either first (and superseded by the attach's
-// own) or not made at all — never last.
-func (rx *sessionRx) ifNoSubscriber(report func()) bool {
-	rx.mu.Lock()
-	defer rx.mu.Unlock()
-	if rx.subscriber != nil {
-		return false
-	}
-	report()
-	return true
-}
-
 func (rx *sessionRx) beginDelivery(ctx context.Context, wconn *wsConn, offset uint64) {
 	rx.deliveryMu.Lock()
 	if ctx.Err() == nil && rx.deliveryConn == wconn {
@@ -3682,10 +3663,8 @@ type attachParams struct {
 	// client that attached last, which is the one the shared channel follows
 	// (nocx-eidfb.2).
 	//
-	// Absent is a client that has not measured itself yet, which is NOT the
-	// no-client state: the session keeps the size it is running at rather
-	// than dropping to the default. See session.NoClient for the two facts
-	// spelled apart.
+	// A client that has yet to lay out its pane can attach without a
+	// measurement. The session then keeps its committed size.
 	Cols   uint16 `json:"cols"`
 	Rows   uint16 `json:"rows"`
 	XPixel uint16 `json:"xpixel"`
@@ -4033,47 +4012,19 @@ func (s *WSServer) handleSession(w http.ResponseWriter, r *http.Request) {
 	// cancellable read before the connection's handler state is discarded.
 	wconn.requestCancels.cancelAll()
 
-	// Connection dropped. Clear this connection from every subscriber slot
-	// it still holds (a newer subscriber is preserved), then wake any ring
-	// waiters blocked on this connection's sessions. The cancel above also
-	// fires (via defer) which is the primary exit signal for ringToConn.
-	//
-	// A slot that EMPTIED closes the foreground interval (nocx-eidfb.2): that
-	// session has no client left, so it must not go on running at a departed
-	// window's geometry. Which of these sessions those are is collected here
-	// and acted on below, outside the lock: admitting a resize can complete a
-	// superseded one, whose completion writes a JSON-RPC response to a socket,
-	// and that must never happen while this connection's state is held.
-	var orphaned []session.Session
+	// Clear this connection's subscriptions, preserving newer subscribers.
+	// The running session keeps its last committed geometry so output produced
+	// with no window attached wraps at the same width (nocx-9a1l5).
 	state.mu.Lock()
-	for sid, sess := range state.sessions {
+	for sid := range state.sessions {
 		if rx := s.getRx(sid); rx != nil {
-			if rx.clearSubscriber(wconn) {
-				orphaned = append(orphaned, sess)
-			}
+			rx.clearSubscriber(wconn)
 			rx.ring.wake()
 		}
 	}
 	state.mu.Unlock()
-	// A pane's state notification has no reader once its window is gone; the
-	// binding would otherwise keep a dead connection alive for the life of
-	// the process (ws_pane_connection.go).
+	// A pane's state notification has no reader once its window is gone.
 	s.unbindPanesFor(wconn)
-
-	// Back to the named default, one session at a time. NoClient is the report
-	// rather than a size, because that is what is true: nobody is measuring
-	// this session any more (session.NoClient). The session stays alive and
-	// keeps producing into its ring — this is AD-9, not a close.
-	for _, sess := range orphaned {
-		// Only while the slot is still empty: a newer attach that took the
-		// session between the scan above and this report owns the geometry
-		// (nocx-eidfb.2, nocx-oalo1.6.16).
-		rx := s.getRx(sess.ID())
-		if rx == nil {
-			continue
-		}
-		rx.ifNoSubscriber(func() { s.takeSize(rx, sess, session.NoClient()) })
-	}
 }
 
 func (s *WSServer) closeAgentConversations(parent context.Context, state *connState) {
@@ -4109,7 +4060,7 @@ func (s *WSServer) closeAgentConversation(ctx context.Context, closer interface 
 
 // detachSession drops only the named connection's attachment. It does not
 // close the registry session, ring, resize lane, or durable bindings.
-func (s *WSServer) detachSession(sid session.ID, sess session.Session, wconn *wsConn, state *connState) {
+func (s *WSServer) detachSession(sid session.ID, wconn *wsConn, state *connState) {
 	rx := s.getRx(sid)
 	if rx == nil {
 		state.remove(sid)
@@ -4117,7 +4068,6 @@ func (s *WSServer) detachSession(sid session.ID, sess session.Session, wconn *ws
 	}
 	if rx.clearSubscriber(wconn) {
 		s.revokeSudoAttachment(sid, wconn)
-		s.takeSize(rx, sess, session.NoClient())
 	}
 	rx.ring.wake()
 	state.remove(sid)

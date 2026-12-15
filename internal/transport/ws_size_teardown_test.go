@@ -1,27 +1,7 @@
 package transport
 
-// TWO BEHAVIOURS THAT WERE TRUE BY READING AND BY NOTHING ELSE.
-//
-// nocx-eidfb.2 shipped the foreground rule — the client that attached last
-// owns the channel's size, and the size returns to the named default when the
-// last client detaches — and it recorded, honestly, that two of the paths
-// holding that rule up had no test naming them. Both are teardown paths, and
-// both are invisible from the outside except as an absence: a terminal that
-// did NOT jump back to 80x24, and a person who was NOT shown a failure.
-//
-//   1. announceDisplacement removes the session from the LOSER's connection
-//      state. Without it the loser's own teardown would walk that state, find
-//      a session it no longer holds, and return it to the default — so
-//      closing the window that lost a pane would resize the terminal the
-//      other window is looking at.
-//
-//   2. monitorExit empties the subscriber's state and tombstones the lane
-//      before the connection can tear down. Without it, the ordinary way a
-//      session ends — the shell exits, then the window closes — would ask a
-//      dead channel to resize and report the failure at the person.
-//
-// Both are asserted here against the same seam a person reaches: two windows
-// and one pane, and a shell that exits under a window that is still open.
+// Closing a window releases its subscription. Other windows and the shells
+// they own may continue running independently.
 
 import (
 	"encoding/json"
@@ -41,10 +21,7 @@ import (
 // presenceCounter is the observable end of a connection's teardown.
 //
 // The count is published from unregisterConn, a DEFERRED call in
-// handleSession, so it is reported after the body has finished deciding what
-// to do with every session the connection held — including admitting any
-// return-to-default. Waiting on it is waiting on a state change, which is why
-// this is here rather than a sleep.
+// handleSession, after the handler has cleared its remaining subscriptions.
 type presenceCounter struct {
 	mu sync.Mutex
 	n  int
@@ -140,17 +117,8 @@ func logRecords(t *testing.T, buf *syncBuffer) []map[string]any {
 // longer holds it — and then the person closes the first window, which is the
 // ordinary thing to do with a window whose pane has moved.
 //
-// What must NOT happen is the departing window's teardown treating that
-// session as one of its own and handing it back to the named default: the
-// other window is looking at it, and its terminal would jump to 80x24 for
-// something that happened in a window nobody was using. The only thing
-// standing between the two is announceDisplacement dropping the session from
-// the loser's connection state before the teardown ever walks it.
-//
-// Asserted on the PTY's own resize log rather than on the size afterwards: a
-// spurious return-to-default followed by anything else would be invisible in
-// the final value, and it is the resize itself — a real ioctl on the channel
-// the other window is using — that must never happen.
+// Check the PTY's resize history as well as the final size so a temporary
+// resize during the first window's teardown would be visible.
 func TestActiveClient_TheLoserLeaving_DoesNotResizeThePaneTheWinnerHolds(t *testing.T) {
 	ws, f, seen, _ := newTeardownWS(t)
 
@@ -189,29 +157,8 @@ func TestActiveClient_TheLoserLeaving_DoesNotResizeThePaneTheWinnerHolds(t *test
 
 // ── 2. a shell that exits, and then its window closes ─────────────────────
 
-// The ordinary way a session ends: the shell exits on its own, and some time
-// later the person closes the window it was in. The window's teardown walks
-// the sessions the connection held and hands each one back to the named
-// default — and this one has no channel left to hand anything to.
-//
-// monitorExit is what makes that a non-event, and MEASURED WHILE WRITING
-// THIS, by three things rather than the one nocx-eidfb.2 recorded: it drops
-// the session's rx binding (removeRx), empties the subscriber's state
-// (state.remove) and tombstones the lane (closeLane), all before the teardown
-// can reach any of them. Disabling any one of them leaves the other two
-// holding; only with all three gone does the warning appear. Worth knowing
-// before anyone "simplifies" one of them on the grounds that the others cover
-// it — that is true of each of them separately and of none of them together.
-//
-// What must not appear is the failure takeSize reports when a resize does not
-// land — "the terminal is running at a different grid than the window" —
-// because there is no terminal, no window, and nothing for a person to do
-// about it.
-//
-// The control for the absence is its sibling
-// TestActiveClient_TheForegroundSizeHoldsUntilTheLastClientDetaches: the same
-// teardown, on a session that is still alive, DOES return it to the default.
-// So this asserts that one path is quiet, not that the path does nothing.
+// Closing a window after its shell has exited should complete without a
+// resize failure. Wait for the session and the window to leave independently.
 func TestActiveClient_AnExitedSessionsWindowClosingReportsNoFailure(t *testing.T) {
 	ws, f, seen, buf := newTeardownWS(t)
 

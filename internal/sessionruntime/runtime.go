@@ -241,7 +241,8 @@ type Session struct {
 	// that moves no cell (a rendezvous expiring, a control epoch turning
 	// over) leaves it exact, and one that draws or reflows publishes a new
 	// one. Guarded by mu, like everything else here.
-	latest *publishedFrame
+	latest    *publishedFrame
+	frameRows frameCache
 	// syncHold, syncHoldGen and syncHoldTimer are the synchronized-output hold
 	// being honoured (nocx-1ebrs.33): the program opened DEC mode 2026 and is
 	// composing a frame, so the newest screen is withheld rather than published
@@ -2088,6 +2089,7 @@ func (s *Session) Fail(cause string) error {
 		return ErrUnavailable
 	}
 	s.avail = AvailabilityUnavailable
+	s.frameRows = frameCache{}
 	s.cause = cause
 	for _, id := range s.queue {
 		if rec := s.intents[id]; rec != nil && rec.state == IntentStateAdmitted {
@@ -2496,7 +2498,7 @@ func (s *Session) publishFrameLocked() error {
 // program never released.
 func (s *Session) publishNowLocked() error {
 	snap := s.frameSnapshotLocked()
-	encoded, err := EncodeFrame(snap)
+	encoded, err := s.frameRows.encode(snap)
 	if errors.Is(err, ErrNoScreen) {
 		return nil
 	}

@@ -112,7 +112,9 @@ const inlineMarkupBaseline = loadInlineMarkupBaseline()
 const KIT_AND_TEST_PATTERNS = [
   (rel) => rel.includes('/src/ui/'),
   (rel) => /\.(test|spec)\.(ts|tsx)$/.test(rel),
+  (rel) => /\/src\/.*\.stories\.(ts|tsx)$/.test(rel),
   (rel) => rel.includes('/test-support/'),
+  (rel) => rel.includes('/.storybook/'),
 ]
 
 const FRAMEWORK_NEUTRAL_PATTERNS = [
@@ -1191,6 +1193,7 @@ export default tseslint.config(
   {
     ignores: [
       'dist/**',
+      'storybook-static/**',
       'bindings/**',
       'lint-fixtures/**',
       'eslint-fixtures/**',

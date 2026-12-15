@@ -9,6 +9,7 @@ export default [
     ignores: [
       '**/*.test.{ts,tsx}',
       '**/*.spec.{ts,tsx}',
+      '**/*.stories.{ts,tsx}',
       'src/test-support/**',
       'src/generated/**',
     ],

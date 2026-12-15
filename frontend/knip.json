@@ -8,6 +8,9 @@
     "vitest.config.ts",
     "vitest.setup.ts",
     "eslint.config.js",
+    ".storybook/main.ts",
+    ".storybook/preview.ts",
+    "src/**/*.stories.tsx",
     "scripts/*.mjs",
     "lint-fixtures/*.mjs"
   ],
@@ -19,6 +22,9 @@
     "vitest.config.ts",
     "vitest.setup.ts",
     "eslint.config.js",
+    ".storybook/main.ts",
+    ".storybook/preview.ts",
+    "src/**/*.stories.tsx",
     "scripts/*.mjs",
     "lint-fixtures/*.mjs"
   ]

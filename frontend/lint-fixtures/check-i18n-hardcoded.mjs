@@ -469,6 +469,8 @@ export function scanTree(dir, base) {
         resolve(full) !== API_TEST_FIXTURE &&
         !entry.name.endsWith('.test.ts') &&
         !entry.name.endsWith('.test.tsx') &&
+        !entry.name.endsWith('.stories.ts') &&
+        !entry.name.endsWith('.stories.tsx') &&
         !entry.name.endsWith('.d.ts')
       ) {
         hits.push(...scanSource(relative(base, full), readFileSync(full, 'utf8')))

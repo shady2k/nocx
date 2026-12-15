@@ -1,0 +1,52 @@
+html,
+body {
+  height: auto !important;
+  min-height: 100%;
+  overflow: auto !important;
+}
+
+body {
+  padding: 24px;
+}
+
+#storybook-root {
+  min-height: calc(100vh - 48px);
+}
+
+.nocx-story-canvas {
+  min-height: calc(100vh - 48px);
+}
+
+.nocx-story-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.nocx-story-column {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  max-width: 480px;
+}
+
+.nocx-story-terminal {
+  min-height: 220px;
+  padding: var(--space-4);
+  border-radius: var(--control-radius-md);
+  background: var(--terminal-background);
+  color: var(--color-text);
+  font-family: var(--font-family-mono);
+}
+
+.nocx-story-rail {
+  width: 48px;
+  height: 420px;
+}
+
+.nocx-story-fill {
+  width: 100%;
+  min-height: 240px;
+}

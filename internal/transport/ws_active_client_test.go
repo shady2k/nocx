@@ -296,31 +296,39 @@ func TestActiveClient_TheDisplacedClientIsStillToldItLostTheSession(t *testing.T
 func TestActiveClient_TheSizeHoldsUntilTheNextClientMeasurement(t *testing.T) {
 	ws, f, seen, _ := newTeardownWS(t)
 
-	connA := connectWS(t, ws)
-	tapA := newSocketTap(connA)
-	first := session.Size{Cols: 100, Rows: 30}
-	opened := openAtSize(t, ws, connA, tapA, 1, first)
-	sid := opened.SessionID
-
-	connB := connectWS(t, ws)
-	tapB := newSocketTap(connB)
-	second := session.Size{Cols: 132, Rows: 43}
-	attachAt(t, connB, tapB, 2, opened, 0, second)
-
-	awaitEffectiveSize(t, ws, sid, second)
-	_ = connB.Close()
+	conn := connectWS(t, ws)
+	wide := session.Size{Cols: 184, Rows: 43}
+	opened := openAtSize(t, ws, conn, newSocketTap(conn), 1, wide)
+	sid := session.ID(opened.SessionID)
+	awaitSubscriber(t, ws, sid)
 	awaitClients(t, seen, 1)
 
-	attachAt(t, connA, tapA, 3, opened, 0, session.Size{})
-	third := session.Size{Cols: 155, Rows: 45}
-	resizeThroughTheLane(t, connA, tapA, 4, sid, third)
-	if got := effectiveSizeOf(t, ws, sid); got != third {
-		t.Fatalf("EffectiveSize = %+v after a new measurement, want %+v", got, third)
+	_ = conn.Close()
+	awaitClients(t, seen, 0)
+
+	// Opening at a measured size does not enqueue a resize. A reset on
+	// disconnect would allocate the session's lane, which outlives the socket
+	// and remains observable even if its worker has already applied the reset.
+	ws.lanesMu.Lock()
+	_, admitted := ws.lanes[sid]
+	ws.lanesMu.Unlock()
+	if admitted {
+		t.Fatal("disconnect admitted a resize for the detached session")
 	}
-	for _, got := range f.pty().appliedResizes() {
-		if got != second && got != third {
-			t.Fatalf("unexpected resize %+v between the last measured size and the next one", got)
-		}
+	if got := effectiveSizeOf(t, ws, opened.SessionID); got != wide {
+		t.Fatalf("EffectiveSize = %+v after disconnect, want %+v", got, wide)
+	}
+
+	reopened := connectWS(t, ws)
+	tap := newSocketTap(reopened)
+	attachAt(t, reopened, tap, 2, opened, 0, session.Size{})
+	measured := session.Size{Cols: 155, Rows: 45}
+	resizeThroughTheLane(t, reopened, tap, 3, opened.SessionID, measured)
+	if got := effectiveSizeOf(t, ws, opened.SessionID); got != measured {
+		t.Fatalf("EffectiveSize = %+v after a new measurement, want %+v", got, measured)
+	}
+	if got := f.pty().appliedResizes(); len(got) != 1 || got[0] != measured {
+		t.Fatalf("resizes = %+v, want only the returning window's %+v", got, measured)
 	}
 }
 

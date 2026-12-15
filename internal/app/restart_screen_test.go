@@ -45,6 +45,7 @@ import (
 	"github.com/shady2k/nocx/internal/paneview"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/sessionruntime"
+	"github.com/shady2k/nocx/internal/shellintegration"
 	"github.com/shady2k/nocx/internal/storage/storagetest"
 	"github.com/shady2k/nocx/internal/transport"
 	"golang.org/x/sys/unix"
@@ -76,7 +77,18 @@ func TestASessionsScreenOutlivesTheCoordinatorThatOpenedIt(t *testing.T) {
 	// gate all read — so what is asserted afterwards is a screen the product
 	// really produced and not a byte string the test wrote.
 	const marker = "SCREEN-SURVIVES"
-	if _, err := opened.Session.Write([]byte("printf '\\033[2J\\033[3;5H" + marker + "\\n'\n")); err != nil {
+	// Source the probe in the native shell: an interactive editor can
+	// auto-pair the escape sequence's brackets and quotes, and an echoed
+	// command must not satisfy either marker wait.
+	trap := "trap 'WINCH_SEEN=1' WINCH"
+	if shellintegration.LocalShellKind(loginShellPath()) == shellintegration.ShellFish {
+		trap = "trap 'set -g WINCH_SEEN 1' WINCH"
+	}
+	probe := "printf '\\033[2J\\033[3;5H" + marker + "\\n'\n" + trap + "\necho WINCH-TRAP-READY\n"
+	if err := os.WriteFile(filepath.Join(home, "screen-probe"), []byte(probe), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := opened.Session.Write([]byte(". ~/screen-probe\r")); err != nil {
 		t.Fatalf("running a marker-drawing program: %v", err)
 	}
 	if err := first.paneViews.Enrol(string(sid)); err != nil {
@@ -86,9 +98,6 @@ func TestASessionsScreenOutlivesTheCoordinatorThatOpenedIt(t *testing.T) {
 	// Keep a shell trap running across the coordinator restart. Its trap reads
 	// the live PTY winsize when SIGWINCH arrives from the post-restart resize.
 	const winchMarker = "RESTART-RESIZE-WINCH"
-	if _, err := opened.Session.Write([]byte("trap 'WINCH_SEEN=1' WINCH; echo WINCH-TRAP-READY\n")); err != nil {
-		t.Fatalf("starting the SIGWINCH probe in the helper PTY: %v", err)
-	}
 	waitForMarkerAnywhere(t, first, sid, "WINCH-TRAP-READY")
 	// The FIRST coordinator's read is a frame of the session's own size, and it
 	// is asserted here rather than beside the resolution below: everything
@@ -221,7 +230,7 @@ func TestASessionsScreenOutlivesTheCoordinatorThatOpenedIt(t *testing.T) {
 	// The PTY ioctl also raises SIGWINCH to the foreground process group. The
 	// shell remains in its normal prompt loop; ask it to report the trap state
 	// and the winsize directly from its tty after the ioctl.
-	if _, err := restored.Write([]byte("echo " + winchMarker + "-$WINCH_SEEN; stty size\n")); err != nil {
+	if _, err := restored.Write([]byte("echo " + winchMarker + "-$WINCH_SEEN; stty size\r")); err != nil {
 		t.Fatalf("asking the re-adopted shell to report SIGWINCH: %v", err)
 	}
 	// THE SIZE IS WAITED FOR, NOT THE MARKER (nocx-xn63t.6.49). The line just

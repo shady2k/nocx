@@ -187,20 +187,25 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
   let activeRow: number | null = null
   let keyboardFocus = false
 
+  // Setting an identical value still produces an attribute mutation in WebKit.
+  function syncAttribute(row: HTMLElement, name: string, value: string | null): void {
+    if (row.getAttribute(name) === value) return
+    if (value === null) row.removeAttribute(name)
+    else row.setAttribute(name, value)
+  }
+
   function updateRowAccessibility(): void {
     rows.forEach((row, index) => {
-      row.setAttribute('role', 'row')
-      row.setAttribute('aria-rowindex', String(index + 1))
+      syncAttribute(row, 'role', 'row')
+      syncAttribute(row, 'aria-rowindex', String(index + 1))
       const selected =
         selection !== null &&
         index >= Math.min(selection.anchor.row, selection.focus.row) &&
         index <= Math.max(selection.anchor.row, selection.focus.row)
-      row.setAttribute('aria-selected', String(selected))
-      if (activeRow === index) row.setAttribute('aria-current', 'true')
-      else row.removeAttribute('aria-current')
-      row.tabIndex = activeRow === null ? (index === 0 ? 0 : -1) : activeRow === index ? 0 : -1
-      if (activeRow === index && keyboardFocus) row.dataset.focusVisible = 'true'
-      else delete row.dataset.focusVisible
+      syncAttribute(row, 'aria-selected', String(selected))
+      syncAttribute(row, 'aria-current', activeRow === index ? 'true' : null)
+      syncAttribute(row, 'tabindex', (activeRow ?? 0) === index ? '0' : '-1')
+      syncAttribute(row, 'data-focus-visible', activeRow === index && keyboardFocus ? 'true' : null)
     })
   }
 

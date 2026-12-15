@@ -188,6 +188,25 @@ describe('createPromptContext — the DOM contract', () => {
 })
 
 describe('updatePromptContext — the same element, restated in place', () => {
+  it('preserves the path and host pill on focus changes and refreshes changed facts', () => {
+    const facts = { host: 'dev', path: '~', branch: 'main' }
+    const el = createPromptContext(facts, { presentation: 'composer' })
+    const path = el.querySelector('[data-part="path"]')
+    const icon = el.querySelector('svg')
+    const watcher = new MutationObserver(() => {})
+    watcher.observe(el, { childList: true, subtree: true, attributes: true })
+    updatePromptContext(el, { ...facts }, { presentation: 'composer' })
+    expect(watcher.takeRecords()).toHaveLength(0)
+    watcher.disconnect()
+    updatePromptContext(el, facts, { presentation: 'composer', tone: 'dim' })
+    expect(el.dataset.tone).toBe('dim')
+    expect(el.querySelector('[data-part="path"]')).toBe(path)
+    expect(el.querySelector('svg')).toBe(icon)
+    facts.branch = 'other'
+    updatePromptContext(el, facts, { presentation: 'composer' })
+    expect(el.querySelector('[data-part="branch"]')?.textContent).toBe('other')
+  })
+
   it('replaces every fact and every option, dropping ones no longer given', () => {
     const el = createPromptContext(
       { host: 'dev@staging', hostStrong: true, path: '~/a', branch: 'main' },

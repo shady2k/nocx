@@ -1408,15 +1408,17 @@ export class TerminalContent extends BasePaneContent {
    *  accepted-frame handler rather than discarded (nocx-atpw5.1.28). */
   private _deferredPromptBoundary: number | null = null
   /** The newest frame a hidden pane was sent and has not applied yet, and the
-   *  animation frame that will apply it (nocx-07ymy). One slot, because a
+   *  callback that will apply it (nocx-07ymy). One slot, because a
    *  frame is a whole snapshot: a later one supersedes the one it replaces. */
   private _heldHiddenFrame: SessionFrame | null = null
   private _heldHiddenHandle = 0
   /** Whether the next frame a hidden pane is sent applies at once. Open at
    *  rest — a lone frame, which is what most output produces, is applied
-   *  synchronously exactly as before — and closed by every apply until the
-   *  animation frame after it, so a burst spends one apply per display frame. */
+   *  synchronously — and closed until the next scheduled drain. */
   private _hiddenGateOpen = true
+  private _hiddenApplies = 0
+  private _lastHiddenApply = -Infinity
+  private _hiddenTimer: ReturnType<typeof setTimeout> | null = null
   /** Applies one frame through the mount's own handler. Set by mount, so the
    *  coalescing above and the flush below reach the same code a visible pane
    *  runs. */
@@ -7308,6 +7310,12 @@ export class TerminalContent extends BasePaneContent {
           })
           return
         }
+        if (
+          this._hiddenTimer !== null &&
+          (this._heldHiddenFrame?.revision ?? 0) >= requiredScreenRevision
+        ) {
+          this._applyHeldHiddenFrame()
+        }
         const acceptedScreenRevision = cellModel.current()?.revision ?? 0
         if (acceptedScreenRevision < requiredScreenRevision) {
           // HELD, NOT DROPPED (nocx-atpw5.1.28). This boundary is the one that
@@ -7467,9 +7475,8 @@ export class TerminalContent extends BasePaneContent {
       // it saw its keystroke-to-task delay rise from 20 ms to 35 ms and a
       // command's output arrive 2.2× later. Frames are explicitly coalescable
       // (ADR-0066) and every one of them is a whole snapshot, so keeping only
-      // the newest and applying it once per animation frame is lossless for
-      // what a pane shows — the same cadence the visible pane's paint already
-      // runs at.
+      // the newest is lossless for what a pane shows. Short bursts follow
+      // the display; sustained background redraws use a slower cadence.
       if (!this._active) {
         this._holdHiddenFrame(frame)
         return
@@ -10491,34 +10498,64 @@ export class TerminalContent extends BasePaneContent {
     this._offerPendingAutomaticAttachment()
   }
 
-  /** Take one frame for a hidden pane: the first of a burst now, the rest at
-   *  the display's own cadence (nocx-07ymy). */
+  /** Do not extend the wait for a correlated effect, tab metadata or a
+   *  change of screen identity when pacing a long-running producer. */
+  private _needsHiddenFrame(frame: SessionFrame): boolean {
+    const current = this._cellModel?.current()
+    return (
+      !current ||
+      (this._deferredPromptBoundary !== null && frame.revision >= this._deferredPromptBoundary) ||
+      frame.geometry.revision !== current.geometry.revision ||
+      frame.state.bufferKind !== current.state.bufferKind ||
+      frame.state.bufferInstance !== current.state.bufferInstance ||
+      frame.state.title !== current.state.title ||
+      frame.state.cwd?.path !== current.state.cwd?.path ||
+      frame.state.cwd?.host !== current.state.cwd?.host
+    )
+  }
+
   private _holdHiddenFrame(frame: SessionFrame): void {
+    if (this._hiddenTimer !== null && this._needsHiddenFrame(frame)) {
+      this._heldHiddenFrame = frame
+      this._applyHeldHiddenFrame()
+      return
+    }
     if (this._hiddenGateOpen) {
       this._hiddenGateOpen = false
       this._acceptFrame?.(frame)
-      this._closeHiddenGateAfterAFrame()
+      this._scheduleHiddenFrame()
       return
     }
     this._heldHiddenFrame = frame
   }
 
-  /** Apply what the hidden pane holds, then keep the gate shut for one more
-   *  animation frame or open it again when nothing is waiting. */
-  private _closeHiddenGateAfterAFrame(): void {
-    if (this._heldHiddenHandle !== 0) return
-    this._heldHiddenHandle = requestAnimationFrame(() => {
+  /** Count expensive model applications, not socket events. After six
+   *  consecutive redraws with no 200 ms quiet gap, spend at most five
+   *  applies a second until idle. A one-shot timer also drains the last
+   *  snapshot if the producer stops. Showing the pane flushes immediately. */
+  private _scheduleHiddenFrame(): void {
+    if (this._active || this._disposed) return
+    const interval = 200
+    const now = performance.now()
+    const sustained = 6
+    if (this._hiddenApplies < sustained) {
+      this._hiddenApplies = now - this._lastHiddenApply > interval ? 1 : this._hiddenApplies + 1
+    }
+    this._lastHiddenApply = now
+    const drain = (): void => {
       this._heldHiddenHandle = 0
-      // Becoming visible flushes the held frame from setVisible, before the
-      // pane paints.
-      if (this._active) return
+      this._hiddenTimer = null
+      if (this._active || this._disposed) return
       if (this._heldHiddenFrame === null) {
+        if (this._hiddenApplies >= sustained) this._hiddenApplies = 0
         this._hiddenGateOpen = true
         return
       }
       this._applyHeldHiddenFrame()
-      this._closeHiddenGateAfterAFrame()
-    })
+      this._scheduleHiddenFrame()
+    }
+    if (this._hiddenApplies >= sustained) this._hiddenTimer = setTimeout(drain, interval)
+    else this._heldHiddenHandle = requestAnimationFrame(drain)
   }
 
   /** Apply the frame a hidden pane was holding, or nothing if it holds none. */
@@ -10531,6 +10568,11 @@ export class TerminalContent extends BasePaneContent {
 
   /** Drop whatever a hidden pane was holding, and let the next frame in. */
   private _releaseHiddenFrames(): void {
+    if (this._hiddenTimer !== null) {
+      clearTimeout(this._hiddenTimer)
+      this._hiddenTimer = null
+    }
+    this._hiddenApplies = 0
     if (this._heldHiddenHandle !== 0) {
       cancelAnimationFrame(this._heldHiddenHandle)
       this._heldHiddenHandle = 0

@@ -17435,6 +17435,79 @@ describe('TerminalContent visibility preserves the accepted painter frame', () =
     }
   })
 
+  it('paces sustained hidden redraws and flushes the final snapshot on reveal', async () => {
+    const p = await controlledPaintPane()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      for (let revision = 1; revision <= 12; revision++) {
+        p.session.fireScreenFrame(screenFrame(revision, [`redraw ${revision}`], { revision: 1 }))
+        p.frame()
+        vi.advanceTimersByTime(20)
+      }
+      expect(p.selection.mock.calls.length).toBeLessThan(10)
+      expect(p.paint).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(200)
+      expect(p.model.current()?.revision).toBe(12)
+      p.session.fireScreenFrame(screenFrame(13, ['held until reveal'], { revision: 1 }))
+      expect(p.model.current()?.revision).toBe(12)
+      p.content.setVisible(true)
+      expect(p.model.current()?.revision).toBe(13)
+      p.session.fireScreenFrame(screenFrame(14, ['visible']))
+      vi.advanceTimersByTime(500)
+      p.flush()
+      expect(p.model.current()?.revision).toBe(14)
+      expect(p.tab.pane.querySelector('.term-grid')?.textContent).toContain('visible')
+    } finally {
+      vi.useRealTimers()
+      p.teardown()
+    }
+  })
+
+  it.each(['frame', 'boundary'])(
+    'settles paced hidden output when %s arrives first',
+    async (first) => {
+      const p = await controlledPaintPane()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+      try {
+        for (let revision = 1; revision <= 6; revision++) {
+          p.session.fireScreenFrame(screenFrame(revision, [`line ${revision}`], { revision: 1 }))
+          p.frame()
+        }
+        expect(p.model.current()?.revision).toBe(6)
+        const boundary = (revision: number): void =>
+          p.session.fireEffect({
+            sessionId: p.session.sessionId,
+            generation: '1',
+            effectId: String(revision),
+            kind: 'promptBoundary',
+            title: '',
+            body: '',
+            screenRevision: revision,
+          })
+        const prompt = screenFrame(7, ['new prompt'], { revision: 1 })
+        if (first === 'frame') {
+          p.session.fireScreenFrame(prompt)
+          expect(p.model.current()?.revision).toBe(6)
+          boundary(7)
+        } else {
+          boundary(7)
+          expect(p.settled).not.toHaveBeenCalled()
+          p.session.fireScreenFrame(prompt)
+        }
+        expect(p.model.current()?.revision).toBe(7)
+        expect(p.settled).toHaveBeenCalledOnce()
+        const named = screenFrame(9, ['named'], { revision: 1 })
+        named.state.title = 'latest title'
+        p.session.fireScreenFrame(named)
+        expect(p.tab.title).toBe('latest title')
+        expect(p.paint).not.toHaveBeenCalled()
+      } finally {
+        p.teardown()
+        vi.useRealTimers()
+      }
+    },
+  )
+
   it('cancels a pending paint on hide and paints only the latest hidden state on show', async () => {
     const p = await controlledPaintPane()
     try {

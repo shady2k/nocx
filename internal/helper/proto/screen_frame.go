@@ -177,17 +177,6 @@ func DecodeScreenDataFrame(payload []byte) (ScreenDataFrame, error) {
 	return f, nil
 }
 
-// EncodeScreenDataFrame builds one TypeScreenFrame payload from the header
-// fields and this part's bytes, never base64 and never wrapped in an
-// envelope. A payload above MaxScreenDataPayloadBytes is a caller bug: the
-// parts come from [SplitScreenDataFrame], which cannot produce one, and the
-// wire's own EncodeFrame panics on what would otherwise be a silent oversize.
-func EncodeScreenDataFrame(f ScreenDataFrame) []byte {
-	out := make([]byte, ScreenDataFrameHeaderLen+len(f.Payload))
-	putScreenData(out, f)
-	return out
-}
-
 // EncodeScreenWireFrame builds the complete wire frame in dst, growing it
 // when necessary. The result may be reused once the writer has returned.
 func EncodeScreenWireFrame(dst []byte, f ScreenDataFrame) []byte {

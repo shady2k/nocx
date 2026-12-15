@@ -32,7 +32,8 @@ func TestScreenWriteAlternatingParts(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, part := range parts {
-			want.Write(proto.EncodeFrame(proto.TypeScreenFrame, 0, 0, proto.EncodeScreenDataFrame(part)))
+			// Compare reused storage with a fresh frame for each part.
+			want.Write(proto.EncodeScreenWireFrame(nil, part))
 			if err := h.SendScreenFrame(part); err != nil {
 				t.Fatal(err)
 			}

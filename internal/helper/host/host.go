@@ -54,9 +54,10 @@ type Host struct {
 	// table below. One mutex is enough: the critical sections are tiny, and
 	// the writer mutex is what keeps concurrent responses from interleaving
 	// mid-frame.
-	mu       sync.Mutex
-	services []Service
-	requests map[uint64]*pendingRequest
+	mu            sync.Mutex
+	screenScratch []byte // exclusive to the writer under mu
+	services      []Service
+	requests      map[uint64]*pendingRequest
 
 	// reverse holds the answers this host is waiting for: the requests IT sent
 	// to the coordinator (Ask, reverse.go), keyed by the ids it minted. It is
@@ -467,13 +468,23 @@ func (h *Host) screenData(ctx context.Context, payload []byte) {
 		"revision", f.Revision, "bytes", len(f.Payload))
 }
 
+const maxScreenWriteScratch = 64 << 10
+
 // SendScreenFrame writes one screen-plane frame to the wire: one part of one
 // full snapshot the session's runtime published, for the subscriber the frame
 // names. It lives on the host for the reason SendSessionData does — the wire
 // and its writer mutex are the host's, and a second writer would interleave
 // mid-frame.
 func (h *Host) SendScreenFrame(f proto.ScreenDataFrame) error {
-	return h.write(proto.TypeScreenFrame, proto.EncodeScreenDataFrame(f))
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	// A writer may not retain its input past Write. Keep one ordinary
+	// screen per connection, never a megabyte-sized multipart outlier.
+	frame := proto.EncodeScreenWireFrame(h.screenScratch, f)
+	if cap(frame) <= maxScreenWriteScratch {
+		h.screenScratch = frame[:0]
+	}
+	return h.writeLocked(frame)
 }
 
 // SendEffectFrame writes one runtime effect to the coordinator on its own
@@ -994,6 +1005,15 @@ func (h *Host) write(ty proto.FrameType, raw []byte) error {
 	frame := proto.EncodeFrame(ty, 0, 0, raw)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	_, err := h.out.Write(frame)
+	return h.writeLocked(frame)
+}
+
+// writeLocked sends an already encoded frame. The caller holds h.mu until
+// the writer returns, including when frame aliases screenScratch.
+func (h *Host) writeLocked(frame []byte) error {
+	n, err := h.out.Write(frame)
+	if err == nil && n != len(frame) {
+		return io.ErrShortWrite
+	}
 	return err
 }

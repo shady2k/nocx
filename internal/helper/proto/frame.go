@@ -120,15 +120,25 @@ var ErrFrameTooLarge = errors.New("proto: frame exceeds MaxFrameBytes")
 // caller bug, and the plan's chunking path exists precisely so it never
 // happens.
 func EncodeFrame(t FrameType, seq, ack uint32, payload []byte) []byte {
-	if len(payload) > MaxFrameBytes {
+	buf := frameBuffer(nil, t, seq, ack, len(payload))
+	copy(buf[HeaderLen:], payload)
+	return buf
+}
+
+// frameBuffer leaves the payload to the caller, so a structured payload
+// can be written straight into the final wire frame.
+func frameBuffer(dst []byte, t FrameType, seq, ack uint32, size int) []byte {
+	if size > MaxFrameBytes {
 		panic(ErrFrameTooLarge)
 	}
-	buf := make([]byte, HeaderLen+len(payload))
+	if cap(dst) < HeaderLen+size {
+		dst = make([]byte, HeaderLen+size)
+	}
+	buf := dst[:HeaderLen+size]
 	buf[0] = byte(t)
 	binary.BigEndian.PutUint32(buf[1:5], seq)
 	binary.BigEndian.PutUint32(buf[5:9], ack)
-	binary.BigEndian.PutUint32(buf[9:13], uint32(len(payload))) // #nosec G115 — bounded by the MaxFrameBytes check above
-	copy(buf[HeaderLen:], payload)
+	binary.BigEndian.PutUint32(buf[9:13], uint32(size)) // #nosec G115 — bounded by the MaxFrameBytes check above
 	return buf
 }
 

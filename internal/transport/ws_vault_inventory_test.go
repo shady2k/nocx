@@ -156,6 +156,51 @@ func (h *inventoryHarness) createProfile(p profile.SSHProfile) {
 	}
 }
 
+func TestProfileSaveRepliesKeepReusableVaultRows(t *testing.T) {
+	h := newInventoryHarness(t)
+	h.setupAndUnseal()
+	password := h.mintPassword("test-password", "deploy")
+	pem, _ := testEncryptedKeyPEM(t, "test-key-passphrase")
+	key, _, _ := h.mintKeyMaterial(pem, "deploy key")
+	passphrase := h.mintKeyPassphrase(key, "test-key-passphrase", "deploy key passphrase")
+	draft := profile.SSHProfile{
+		Base: profile.Base{Type: "ssh", Name: "deploy"},
+		Options: profile.StoredSSHProfileOptions{
+			Host: "one.example", PasswordSecret: password, KeySecret: key, KeyPassphraseSecret: passphrase,
+		},
+	}
+
+	assertBindings := func(method string, got profile.SSHProfile) {
+		t.Helper()
+		if got.Options.PasswordSecret != password || got.Options.KeySecret != key ||
+			got.Options.KeyPassphraseSecret != passphrase {
+			t.Fatalf("%s did not return the three original renderer-addressable bindings", method)
+		}
+	}
+
+	var id string
+	for _, method := range []string{"profiles.create", "profiles.update", "profiles.update"} {
+		var saved profile.SSHProfile
+		decodeJSONRPCResult(t, jsonrpcCall(t, h.conn, method, draft), &saved)
+		if id == "" {
+			id = saved.ID
+		}
+		if saved.ID == "" || saved.ID != id || saved.Options.Host != draft.Options.Host {
+			t.Fatalf("%s did not return the saved connection and host", method)
+		}
+		assertBindings(method, saved)
+		draft = saved
+		draft.Options.Host = "next." + draft.Options.Host
+	}
+
+	var listed []profile.SSHProfile
+	decodeJSONRPCResult(t, jsonrpcCall(t, h.conn, "profiles.list", map[string]any{}), &listed)
+	if len(listed) != 1 || listed[0].ID != id || listed[0].Options.Host != "next.next.one.example" {
+		t.Fatal("reusing the save reply must update the same connection")
+	}
+	assertBindings("profiles.list", listed[0])
+}
+
 func TestVaultInventory_MixedBindings(t *testing.T) {
 	h := newInventoryHarness(t)
 	h.setupAndUnseal()

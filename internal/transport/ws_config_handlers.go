@@ -844,7 +844,9 @@ func (h profileHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 				_ = h.r.TryError(req.ID, RPCError{Code: profileMethodErrorCode(err), Message: err.Error()})
 				return nil
 			}
-			_ = h.r.TryResult(req.ID, mustMarshal(wireProfile(p)))
+			// The service resolves a copy. This request still carries wire
+			// rows; wireProfile would hash those handles a second time.
+			_ = h.r.TryResult(req.ID, mustMarshal(p))
 		case "profiles.update":
 			var p profile.SSHProfile
 			if err := json.Unmarshal(req.Params, &p); err != nil {
@@ -859,7 +861,7 @@ func (h profileHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 				_ = h.r.TryError(req.ID, RPCError{Code: profileMethodErrorCode(err), Message: err.Error()})
 				return nil
 			}
-			_ = h.r.TryResult(req.ID, mustMarshal(wireProfile(p)))
+			_ = h.r.TryResult(req.ID, mustMarshal(p))
 		case "profiles.delete":
 			var params struct {
 				ID string `json:"id"`

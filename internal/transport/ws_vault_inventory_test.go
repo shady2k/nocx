@@ -156,6 +156,30 @@ func (h *inventoryHarness) createProfile(p profile.SSHProfile) {
 	}
 }
 
+func TestProfileSaveRepliesKeepTheBoundPasswordRow(t *testing.T) {
+	h := newInventoryHarness(t)
+	h.setupAndUnseal()
+	row := h.mintPassword("test-password", "deploy")
+	draft := profile.SSHProfile{
+		Base:    profile.Base{Type: "ssh", Name: "deploy"},
+		Options: profile.StoredSSHProfileOptions{Host: "one.example", PasswordSecret: row},
+	}
+	for _, method := range []string{"profiles.create", "profiles.update"} {
+		var saved profile.SSHProfile
+		decodeJSONRPCResult(t, jsonrpcCall(t, h.conn, method, draft), &saved)
+		if saved.ID == "" || saved.Options.PasswordSecret != row {
+			t.Fatalf("%s did not return the saved profile with its original password row", method)
+		}
+		draft = saved
+		draft.Options.Host = "two.example"
+	}
+	var listed []profile.SSHProfile
+	decodeJSONRPCResult(t, jsonrpcCall(t, h.conn, "profiles.list", map[string]any{}), &listed)
+	if len(listed) != 1 || listed[0].ID != draft.ID || listed[0].Options.Host != "two.example" || listed[0].Options.PasswordSecret != row {
+		t.Fatal("reusing the create reply must update the same connection without losing its binding")
+	}
+}
+
 func TestVaultInventory_MixedBindings(t *testing.T) {
 	h := newInventoryHarness(t)
 	h.setupAndUnseal()

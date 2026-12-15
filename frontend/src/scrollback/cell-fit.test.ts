@@ -29,6 +29,37 @@ function batch(rule: (c: FitCandidate) => number) {
 }
 
 describe('createCellFit', () => {
+  it('retries invisible ink, then reuses its height until pitch or font changes', () => {
+    const host = containerWith(8)
+    const fit = createCellFit(() => host)
+    fit.begin()
+    const witness = host.querySelector<HTMLElement>('.term-line')!
+    witness.style.setProperty('--term-cell-height', '20px')
+    const rect = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValueOnce(new DOMRect())
+      .mockReturnValue(new DOMRect(0, 0, 8, 16))
+    try {
+      fit.begin()
+      expect(fit.geometry()?.padY).toBeUndefined()
+      fit.begin()
+      fit.begin()
+      expect(fit.geometry()?.padY).toBe(2)
+      expect(rect).toHaveBeenCalledTimes(2)
+      witness.style.setProperty('--term-cell-height', '22px')
+      fit.begin()
+      expect(fit.geometry()?.padY).toBe(3)
+      witness.style.fontSize = '18px'
+      rect.mockReturnValue(new DOMRect(0, 0, 8, 20))
+      fit.begin()
+      expect(fit.geometry()?.padY).toBe(1)
+    } finally {
+      rect.mockRestore()
+      fit.dispose()
+      host.remove()
+    }
+  })
+
   it('меряет весь пакет одним вызовом и только неизвестных', () => {
     // Каждый замер — это запись в DOM и чтение ректа. Пакет делает все
     // записи, потом все чтения — одна принудительная раскладка вместо N на

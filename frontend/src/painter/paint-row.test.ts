@@ -13,10 +13,11 @@ import { fitCandidatesOf } from './paint-row'
 const BOLD = 1
 
 describe('fitCandidatesOf', () => {
-  it('names every cell that carries ink, in row-then-column order', () => {
+  it('skips calibrated ASCII but keeps clusters and wide ink in row order', () => {
     const rows: CellSpec[][] = [
       [
         ['a', 1, true],
+        ['é', 1, true],
         ['⬢', 1, true],
       ],
       [
@@ -27,7 +28,7 @@ describe('fitCandidatesOf', () => {
     const snapshot = snapshotOf(frameOf(1, rows))
 
     expect(fitCandidatesOf(snapshot.rows)).toEqual([
-      { chars: 'a', width: 1, face: { bold: false, italic: false } },
+      { chars: 'é', width: 1, face: { bold: false, italic: false } },
       { chars: '⬢', width: 1, face: { bold: false, italic: false } },
       { chars: '漢', width: 2, face: { bold: false, italic: false } },
     ])
@@ -36,14 +37,14 @@ describe('fitCandidatesOf', () => {
   it('never candidates a blank cell — there is no ink to measure', () => {
     const rows: CellSpec[][] = [
       [
-        ['x', 1, true],
+        ['é', 1, true],
         ['', 1, false],
       ],
     ]
     const snapshot = snapshotOf(frameOf(1, rows))
 
     expect(fitCandidatesOf(snapshot.rows)).toEqual([
-      { chars: 'x', width: 1, face: { bold: false, italic: false } },
+      { chars: 'é', width: 1, face: { bold: false, italic: false } },
     ])
   })
 

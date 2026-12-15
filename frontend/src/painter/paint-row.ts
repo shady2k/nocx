@@ -21,7 +21,7 @@
 // painter of it goes through innerHTML the way the string serializer must.
 
 import type { ModelStyle as Style, ScreenSnapshot } from '../cell-model'
-import type { FitCandidate } from '../scrollback/cell-fit'
+import { isCalibratedAscii, type FitCandidate } from '../scrollback/cell-fit'
 import { runsOf, type GeometryRun, type GridCell, type RunMetric } from '../scrollback/run-geometry'
 import type { TerminalSnapshot } from '../scrollback/serializer'
 import { isProceduralInk, proceduralSvgOf } from './cell-ink'
@@ -42,7 +42,9 @@ export function fitCandidatesOf(rows: Iterable<ScreenSnapshot['rows'][number]>):
   const out: FitCandidate[] = []
   for (const row of rows) {
     for (const cell of row.cells) {
-      if (!cell.hasText) continue
+      // Skip the fit's calibrated fast path before allocating a face and
+      // candidate per cell. A cluster starting with ASCII still needs fit.
+      if (!cell.hasText || isCalibratedAscii(cell.grapheme, cell.span)) continue
       // Box drawing and block elements are painted to cell bounds from the
       // metric itself (nocx-1ebrs.15): no font advance is consumed, so the
       // measurer is never asked — asking would only warm a cache entry that
@@ -54,11 +56,18 @@ export function fitCandidatesOf(rows: Iterable<ScreenSnapshot['rows'][number]>):
   return out
 }
 
+// Frozen cells own the spelling, independent of row position, palette and fit.
+// The projection must not keep a discarded screen alive.
+const textByCells = new WeakMap<ScreenSnapshot['rows'][number]['cells'], string>()
+
 /** Exact painted text without building DOM. Unlike snapshotRowText's normalized
  * active-grid text, retained command results preserve indentation and blanks. */
 export function paintedRowText(row: ScreenSnapshot['rows'][number]): string {
+  const known = textByCells.get(row.cells)
+  if (known !== undefined) return known
   let text = ''
   for (const cell of row.cells) text += paintedCellText(cell) ?? ''
+  textByCells.set(row.cells, text)
   return text
 }
 
@@ -95,6 +104,15 @@ export function paintRow(
       const node = oldNodes[oldIndex]
       if (node !== before) el.insertBefore(node, before)
       before = node.nextSibling
+    } else if (
+      before &&
+      before === oldNodes[oldIndex] &&
+      oldColumn === column &&
+      oldRun &&
+      updateText(before, oldRun, run)
+    ) {
+      paintedRuns.set(before, run)
+      before = before.nextSibling
     } else {
       // appendRun remains the only owner of markup and procedural geometry.
       const fragment = document.createElement('div')
@@ -123,6 +141,25 @@ export function paintRow(
     before = next
   }
   return el
+}
+
+// Only ordinary text has no ink geometry tied to the actual characters.
+// The painter rebuilds rows on palette and metric changes.
+function updateText(node: Node, old: GeometryRun<Style>, next: GeometryRun<Style>): boolean {
+  if (
+    old.spans ||
+    next.spans ||
+    old.box ||
+    next.box ||
+    old.cols !== next.cols ||
+    old.spacing !== next.spacing ||
+    !styleEquals(old.attrs, next.attrs)
+  )
+    return false
+  const text = node instanceof Text ? node : node.firstChild
+  if (!(text instanceof Text)) return false
+  text.data = next.chars
+  return true
 }
 
 function runEquals(a: GeometryRun<Style>, b: GeometryRun<Style>): boolean {

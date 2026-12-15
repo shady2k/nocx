@@ -20,6 +20,7 @@ import {
 import { lineWith } from '../scrollback/test-helpers'
 import type { RunMetric } from '../scrollback/run-geometry'
 import { createCellPainter, metricOf } from './painter'
+import { paintedRowText } from './paint-row'
 import { CARET_IDLE_MS, CARET_PHASE_ATTR } from '../caret-phase'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -339,6 +340,32 @@ describe('the cursor overlay', () => {
     expect(cursor.style.left).toBe('16px')
     expect(after.map((r, i) => r === before[i])).toEqual([true, true, true])
     expect(after.map((r) => r.textContent)).toEqual(textBefore)
+  })
+
+  it('does not reread immutable cells for a cursor move and repeated text projection', () => {
+    const { painter, surface } = mount(() => null)
+    const snapshot = snapshotOf(frameOf(1, [MERGE_ROW]))
+    const reads = vi.fn()
+    const row = snapshot.rows[0]
+    const cells = new Proxy(row.cells, {
+      get(target, key, receiver): unknown {
+        if (key === '2') reads()
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    const shared = { ...row, cells }
+    painter.apply({ ...snapshot, rows: [shared] })
+    expect(paintedRowText(shared)).toBe('a漢b')
+    reads.mockClear()
+    painter.apply({
+      ...snapshot,
+      revision: 2,
+      rows: [{ ...shared }],
+      cursor: { ...snapshot.cursor, x: 3, visible: true },
+    })
+    expect(paintedRowText({ ...shared })).toBe('a漢b')
+    expect(surface.querySelector('.term-grid-cursor')?.getAttribute('hidden')).toBeNull()
+    expect(reads).not.toHaveBeenCalled()
   })
 
   it('hides when the program withdrew the caret (DECTCEM)', () => {

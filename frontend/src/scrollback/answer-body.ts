@@ -278,18 +278,20 @@ export function createAnswerBody(outputEl: HTMLElement, opts: AnswerBodyOpts): A
       const parts = text.split('\n')
       for (let i = 0; i < parts.length; i++) {
         const part = parts[i]
+        if (!partial) partial = makeRow()
+        // Keep ranges anchored to the unfinished line. Only completion
+        // interprets Markdown; incoming chunks are always literal text.
+        if (part !== '') {
+          const text = partial.firstChild
+          if (text instanceof Text) text.appendData(part)
+          else partial.append(part)
+        }
         if (i < parts.length - 1) {
-          // A complete line: finish the current partial (or open one) and
-          // close the row.
-          if (!partial) partial = makeRow()
-          partial.textContent += part
           const row = partial
           partial = null
           completeRow(row, row.textContent ?? '')
         } else {
           // The final segment stays partial — the next chunk continues it.
-          if (!partial) partial = makeRow()
-          partial.textContent += part
           if (!started && part.trim() !== '') started = true
         }
       }

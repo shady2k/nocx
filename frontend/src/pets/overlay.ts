@@ -409,6 +409,8 @@ export class PetOverlay {
     source: LedgeSource
     /** What is drawn in the body space above this edge, from the last sweep. */
     covered: readonly Span[]
+    /** Whether the underfoot ink must be re-read on the next `_follow()` frame. */
+    coveredStale: boolean
   } | null = null
   private _stale = true
   private _viewport = { width: 0, height: 0 }
@@ -579,6 +581,7 @@ export class PetOverlay {
   /** The layout moved; re-read it before the next frame. */
   invalidate(): void {
     this._stale = true
+    if (this._standingOn !== null) this._standingOn.coveredStale = true
   }
 
   dispose(): void {
@@ -814,7 +817,13 @@ export class PetOverlay {
         }
         if (source.edge === 'bottom') stripId = id
         if (id === this._pet.ledgeId) {
-          this._standingOn = { id, el, source, covered: candidate.covered ?? [] }
+          this._standingOn = {
+            id,
+            el,
+            source,
+            covered: candidate.covered ?? [],
+            coveredStale: false,
+          }
         }
         candidates.push(candidate)
       }
@@ -910,7 +919,10 @@ export class PetOverlay {
       this._width,
       this._viewport.width,
     )
-    if (this._stale) held.covered = this._coveredFor(held.el, held.source, y)
+    if (held.coveredStale) {
+      held.covered = this._coveredFor(held.el, held.source, y)
+      held.coveredStale = false
+    }
     const clear = clearSpan(visible, held.covered, this._width / 2 + DEFAULT_TERRAIN.inset)
     if (
       clear === null ||

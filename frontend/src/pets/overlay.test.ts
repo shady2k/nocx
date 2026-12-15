@@ -1343,4 +1343,67 @@ describe('the ground keeps clear of what is drawn above it (nocx-2aa9o)', () => 
       overlay.dispose()
     }
   })
+
+  it('measures underfoot ink once per invalidation across follow frames', async () => {
+    const s = stand([200])
+    const answer = document.createElement('div')
+    answer.getBoundingClientRect = () => rect(0, 0, 600, 195)
+    let rowReads = 0
+    const rowBounds = [rect(0, 0, 600, 80), rect(0, 80, 600, 160), rect(0, 170, 100, 195)]
+    let textRight = 100
+    const text = document.createTextNode('hi')
+    const rows = rowBounds.map((bounds, index) => {
+      const row = document.createElement('div')
+      row.getBoundingClientRect = () => {
+        rowReads++
+        return index === 2 ? rect(0, 170, textRight, 195) : bounds
+      }
+      if (index === 2) row.append(text)
+      answer.append(row)
+      return row
+    })
+    s.blocks.prepend(answer)
+    let rangeReads = 0
+    vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(() => {
+      rangeReads++
+      return [rect(0, 170, textRight, 195)] as unknown as DOMRectList
+    })
+
+    const overlay = overlayOn(s)
+    try {
+      await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+      s.pump(3)
+      // Anchor `_lastSweep` right now while the pet is standing on the block.
+      overlay.invalidate()
+      s.pump(1 / 60)
+      const world = s.host.querySelector<HTMLElement>('.pet-world')!
+      const yOf = () =>
+        Number(/translate\([-\d.]+px, ([-\d.]+)px\)/.exec(world.style.transform)![1]) + 34
+      expect(yOf()).toBeCloseTo(200, 0)
+
+      rowReads = 0
+      rangeReads = 0
+      // One scroll right after a full sweep leaves `_stale` true until the next
+      // 100ms sweep. Across four follow frames (~67ms), underfoot ink must be
+      // measured only once rather than re-scanning every answer row each frame.
+      s.blocks.dispatchEvent(new Event('scroll'))
+      s.pump(4 / 60)
+      expect(rowReads).toBe(rows.length)
+      expect(rangeReads).toBe(1)
+      expect(yOf()).toBeCloseTo(200, 0)
+
+      // A subsequent in-place text edit before the 100ms sweep still refreshes
+      // underfoot ink once and drops the pet when the ledge becomes covered.
+      textRight = 600
+      text.appendData(' — more words covering the entire ledge')
+      await Promise.resolve()
+      s.pump(1 / 60)
+      expect(rowReads).toBe(rows.length * 2)
+      expect(rangeReads).toBe(2)
+      s.pump(2 / 60)
+      expect(yOf()).toBeGreaterThan(200)
+    } finally {
+      overlay.dispose()
+    }
+  })
 })

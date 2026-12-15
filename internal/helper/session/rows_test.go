@@ -144,10 +144,14 @@ func (s *rowsSink) endFrames() []proto.IntervalEndFrame {
 // rowsBridgeSession wires a hostSession the way finishSpawn does, minus the
 // wire: a real runtime, the bridge bound to it, the pump running, and one
 // bound subscriber whose sink is the recording double.
-func rowsBridgeSession(t *testing.T, cols, rows int) (*hostSession, *sessionruntime.Session, *rowsSink) {
+func rowsBridgeSession(t *testing.T, cols, rows uint16) (*hostSession, *sessionruntime.Session, *rowsSink) {
 	t.Helper()
 	proc := newRawReaderFakeProcess()
-	rt := pumpRuntime(t, proc)
+	rt, screen, err := newSessionRuntime(defaultScreen, proc, "00000000000000000000000000000000", cols, rows, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(screen.Close)
 	hs := &hostSession{
 		id:       proto.HostSessionID{Generation: "testhash", Session: "0123456789abcdef0123456789abcdef"},
 		raw:      mintRaw(t),

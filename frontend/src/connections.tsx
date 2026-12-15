@@ -50,7 +50,14 @@ import {
 } from './key-material-input'
 import type { KeyInputMode } from './key-material-input'
 import type { DialogClient } from './dialog-client'
-import { CheckCircleIcon, ChevronDownIcon, PencilIcon, PlugIcon, TrashIcon } from './ui/icons'
+import {
+  CheckCircleIcon,
+  ChevronDownIcon,
+  CopyIcon,
+  PencilIcon,
+  PlugIcon,
+  TrashIcon,
+} from './ui/icons'
 import { createFormValidation, hostname, port as portRule, combine } from './ui/validation'
 import { createSubmitGate } from './ui/submit-gate'
 import type {
@@ -506,6 +513,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
 
   // ── Selection / dialog state ─────────────────────────────────────────────
   const [editing, setEditing] = createSignal<SSHProfile | null>(null)
+  const [addMore, setAddMore] = createSignal(false)
   const [dialogOpen, setDialogOpen] = createSignal(false)
   /** The HOST method field's state, the value a person has chosen, and the
    *  reason a Save could not write it. None is a profile field: the record is
@@ -523,6 +531,8 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     pendingMints: Set<Promise<SecretEntry | undefined>>
     settlePasswordAsk?: (entry: SecretEntry | undefined) => void
     hostModeRequest: number
+    /** Successful creates in this Add more series, including replies newer than the list. */
+    confirmedCopies?: readonly SSHProfile[]
     /** The CREATE this opening is running, or undefined when none is. A second
      *  press joins it rather than starting a second one: the whole operation
      *  belongs to the press that started it, and a new connection exists once.
@@ -532,12 +542,18 @@ export function ConnectionsView(props: ConnectionsViewProps) {
   }
   let opening: EditorOpening | null = null
   let abortOpening: (() => void) | undefined
-  const beginOpening = (): EditorOpening => {
+  const beginOpening = (confirmedCopies?: readonly SSHProfile[]): EditorOpening => {
     abortOpening?.()
     opening?.settlePasswordAsk?.(undefined)
     const controller = new AbortController()
     abortOpening = () => controller.abort()
-    opening = { signal: controller.signal, pendingMints: new Set(), hostModeRequest: 0 }
+    setAddMore(false)
+    opening = {
+      signal: controller.signal,
+      pendingMints: new Set(),
+      hostModeRequest: 0,
+      confirmedCopies,
+    }
     return opening
   }
   function whileOpen(owner: EditorOpening, effect: () => void): void {
@@ -2068,28 +2084,28 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     }
 
     closeQuickConnect()
-    beginOpening()
-    ensureSshAliases()
-    setProfileSection('general')
-    setHostModeState({ kind: 'draft' })
-    setHostModeChoice('auto')
-    setHostModeWriteError(undefined)
-    setEditing(profile)
-    setDirtyFields(new Set<string>())
-    profileValidation.reset()
-    setProfileKeyMode(DEFAULT_KEY_MODE)
-    setProfileKeyText('')
-    setProfileKeyFingerprint(undefined)
-    setProfileKeyTextError(undefined)
-    setDialogOpen(true)
-    void loadSecretRows()
+    openEditDialog(profile)
     // The name is where the reason to rename lives, so the form opens on it
     // when the host already occupied the one that was typed.
     if (renamed) queueMicrotask(() => document.getElementById('profile-name')?.focus())
   }
 
-  function openEditDialog(profile: SSHProfile) {
-    const owner = beginOpening()
+  function duplicateProfile(source: SSHProfile, confirmedCopies: readonly SSHProfile[] = []) {
+    const base = source.name.replace(/ \(\d+\)$/, '') || source.name
+    const name = uniqueProfileName(base, [...untrack(profiles), ...confirmedCopies, source], {
+      alwaysSuffix: true,
+    })
+    const options = { ...source.options }
+    delete options.helperConsent
+    delete options.jumpPassword
+    const owner = openEditDialog({ ...source, id: '', name, options }, confirmedCopies)
+    queueMicrotask(() =>
+      whileOpen(owner, () => document.querySelector<HTMLInputElement>('#profile-name')?.select()),
+    )
+  }
+
+  function openEditDialog(profile: SSHProfile, confirmedCopies?: readonly SSHProfile[]) {
+    const owner = beginOpening(confirmedCopies)
     ensureSshAliases()
     setProfileSection('general')
     setEditing(profile)
@@ -2107,6 +2123,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     setProfileKeyTextError(undefined)
     setDialogOpen(true)
     void loadSecretRows()
+    return owner
   }
 
   /** The saved connection whose host record the field edits, when the draft
@@ -2335,6 +2352,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     owner.settlePasswordAsk?.(undefined)
     owner.settlePasswordAsk = undefined
     setDialogOpen(false)
+    setAddMore(false)
     setEditing(null)
     setHostModeState({ kind: 'draft' })
     setHostModeChoice('auto')
@@ -2364,7 +2382,11 @@ export function ConnectionsView(props: ConnectionsViewProps) {
   const collisions = createMemo(() => {
     const draft = formProfile()
     if (!draft) return {}
-    return findConnectionCollisions(draft, profiles(), sshAliases())
+    const listed = profiles()
+    const confirmed = opening?.confirmedCopies?.filter(
+      (copy) => !listed.some((p) => p.id === copy.id),
+    )
+    return findConnectionCollisions(draft, [...listed, ...(confirmed ?? [])], sshAliases())
   })
 
   /**
@@ -2571,6 +2593,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     const keyMode = profileKeyMode()
     const dirty = new Set(dirtyFields())
     const hostMethod = pendingHostMode(profile.id)
+    const repeat = isNew && addMore()
     const origProfile = profiles().find((p) => p.id === profile.id)
     if (origProfile && origProfile.group !== profile.group) dirty.add('group')
     const gate = profileGate(owner)
@@ -2711,8 +2734,21 @@ export function ConnectionsView(props: ConnectionsViewProps) {
 
     if (isNew) {
       try {
+        if (hasBindings && owner.confirmedCopies && props.vaultClient) {
+          // Profile writes can resolve saved row handles from metadata while
+          // the vault is locked. Use the vault's normal access prompt before
+          // reusing those bindings in a copy.
+          await props.vaultClient.inventory()
+          if (owner.signal.aborted) return
+        }
         const saved = await persistGuarded()
-        whileOpen(owner, () => closeEditor(owner))
+        whileOpen(owner, () => {
+          closeEditor(owner)
+          if (repeat) {
+            duplicateProfile(saved, [...(owner.confirmedCopies ?? []), saved])
+            setAddMore(true)
+          }
+        })
         await loadAll()
         void loadSessionStatuses()
         await loadEffective([saved.id])
@@ -2721,6 +2757,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
           message: `${t('connections.toasts.saved', 'Saved')} "${saved.name}"`,
         })
       } catch (err) {
+        if (err instanceof VaultOperationCancelledError) return
         const message = (err as Error).message
         log.error('Failed to save', { message })
         showToast({
@@ -2983,6 +3020,14 @@ export function ConnectionsView(props: ConnectionsViewProps) {
               onClick={() => openEditDialog(p)}
             >
               <PencilIcon />
+            </IconButton>
+            <IconButton
+              size="sm"
+              title={t('connections.actions.duplicate', 'Duplicate')}
+              ariaLabel={`${t('connections.actions.duplicate', 'Duplicate')} ${p.name}`}
+              onClick={() => duplicateProfile(p)}
+            >
+              <CopyIcon />
             </IconButton>
             <Button
               variant="ghost"
@@ -3785,9 +3830,6 @@ export function ConnectionsView(props: ConnectionsViewProps) {
               const owner = opening
               if (owner) void saveProfile(owner, profile())
             }}
-            // A conditional ELEMENT rather than a <Show>: a Show element is
-            // truthy whether or not its condition holds, so the leading slot
-            // would be an empty strip on the new-connection dialog as well.
             footerStart={
               profile().id ? (
                 <Button
@@ -3799,7 +3841,15 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                 >
                   {t('connections.editor.delete', 'Delete Connection')}
                 </Button>
-              ) : undefined
+              ) : (
+                <Checkbox
+                  checked={addMore()}
+                  label={t('connections.editor.addMore', 'Add more')}
+                  onChange={(checked) => {
+                    setAddMore(checked)
+                  }}
+                />
+              )
             }
             footer={
               <>

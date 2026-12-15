@@ -128,10 +128,14 @@ function aliasShadowedBy(
  * second `macmini` arrives as `macmini (2)` instead of as a clone nobody can
  * tell apart in the list.
  */
-export function uniqueProfileName(base: string, profiles: readonly SSHProfile[]): string {
+export function uniqueProfileName(
+  base: string,
+  profiles: readonly SSHProfile[],
+  { alwaysSuffix = false } = {},
+): string {
   const taken = new Set(profiles.map(nameKey))
   const name = base.trim()
-  if (!taken.has(name.toLowerCase())) return name
+  if (!alwaysSuffix && !taken.has(name.toLowerCase())) return name
   let n = 2
   while (taken.has(`${name} (${n})`.toLowerCase())) n++
   return `${name} (${n})`

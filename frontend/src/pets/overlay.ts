@@ -639,6 +639,19 @@ export class PetOverlay {
     if (typeof MutationObserver !== 'undefined') {
       const mo = new MutationObserver((records) => {
         this._rediscover(records)
+        // Keep tracking removals even in a background pane. Its descendants
+        // cannot change the default terrain until the pane itself is shown.
+        // Pane transitions, shared chrome and custom ledges still invalidate.
+        if (
+          !this._opts.ledges &&
+          records.every(({ target, type }) => {
+            if (!(target instanceof Element)) return false
+            const pane = target.closest('.pane')
+            if (!pane || (type === 'attributes' && target === pane)) return false
+            return !pane.matches(ACTIVE_PANE_SELECTOR)
+          })
+        )
+          return
         mark()
       })
       // `class` as well as childList: which pane is active is a CLASS, so

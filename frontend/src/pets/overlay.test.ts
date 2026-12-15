@@ -203,6 +203,36 @@ function overlayOn(
 }
 
 describe('a pet over a pane', () => {
+  it('ignores churn inside a hidden pane but measures it when shown', async () => {
+    const s = stand([200])
+    const other = document.createElement('div')
+    other.className = 'pane'
+    const block = document.createElement('div')
+    block.className = 'cmd-block'
+    block.getBoundingClientRect = () => rect(50, 150, 550, 190)
+    other.append(block)
+    s.host.append(other)
+    const measure = vi.spyOn(s.host, 'getBoundingClientRect')
+    overlayOn({ ...s, blocks: s.host })
+    await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+    s.pump(1)
+    measure.mockClear()
+    block.textContent = '2.1s'
+    await Promise.resolve()
+    s.pump(0.3)
+    expect(measure).not.toHaveBeenCalled()
+    s.blocks.classList.remove('active')
+    other.classList.add('active')
+    await Promise.resolve()
+    s.pump(0.3)
+    expect(block.dataset.petLedge).toBeDefined()
+    measure.mockClear()
+    block.textContent = '3.0s'
+    await Promise.resolve()
+    s.pump(0.3)
+    expect(measure).toHaveBeenCalled()
+  })
+
   beforeEach(() => {
     document.body.innerHTML = ''
   })

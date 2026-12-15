@@ -129,6 +129,12 @@ type retainedRowSpan struct {
 type rowBridge struct{ hs *hostSession }
 
 func (b *rowBridge) OutputRows(from uint64, rows []emulator.Row, lost uint64) {
+	// A single read of short lines can exceed even an empty pool before
+	// preparation can run. Trim multi-frame bursts outside rowMu, leaving
+	// ordinary small writes to the asynchronous packer.
+	if len(rows) > rowsPerFrame {
+		rows = sessionruntime.TrimSparseRows(rows)
+	}
 	b.hs.enqueueRowEmission(rowEmission{from: from, lost: lost}, rows)
 }
 

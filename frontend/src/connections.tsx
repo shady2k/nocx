@@ -2446,6 +2446,9 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     forwards: 'forwards',
   }
 
+  // Copies keep an unset port inherited from their group or the application default.
+  const copyDraft = () => editing()?.id === '' && opening?.confirmedCopies !== undefined
+
   const profileValidation = createFormValidation(
     {
       // Not kit `required`/`nonNegativeInteger`: those hardcode the English
@@ -2475,14 +2478,12 @@ export function ConnectionsView(props: ConnectionsViewProps) {
               : undefined,
           hostname(),
         )(formProfile()?.options.host ?? ''),
-      port: () =>
-        combine(
-          (value) =>
-            value.trim() === ''
-              ? t('connections.editor.portRequired', 'Port is required')
-              : undefined,
-          portRule(),
-        )(fieldText('port')),
+      port: () => {
+        const value = fieldText('port')
+        if (value.trim() === '' && !copyDraft())
+          return t('connections.editor.portRequired', 'Port is required')
+        return portRule()(value)
+      },
       // A Public Key connection with no key is a dead end: nothing to offer
       // at connect time. The key may come from a stored secret, a path, or
       // pasted material — whichever it is, a missing key blocks save.
@@ -3332,13 +3333,16 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                     <TextField
                       id="profile-port"
                       label={t('connections.editor.fieldPort', 'Port')}
-                      required
-                      value={fvNum('port')}
+                      required={!copyDraft()}
+                      placeholder={
+                        copyDraft() ? t('connections.editor.inherited', '— Inherited —') : undefined
+                      }
+                      value={copyDraft() ? fvStr('port') : fvNum('port')}
                       type="number"
                       error={profileValidation.error('port')}
                       onInput={(v) => {
                         const n = parseInt(v, 10)
-                        setOption('port', isNaN(n) ? 0 : n)
+                        setOption('port', copyDraft() && v === '' ? undefined : isNaN(n) ? 0 : n)
                         profileValidation.answer('port', v)
                       }}
                       onBlur={() => profileValidation.touch('port')}

@@ -388,6 +388,7 @@ test('duplicates Vault-bound SSH profiles after unlock and keeps the original bi
     ])
     for (const copy of copies) {
       expect(copy.options).toMatchObject(bindings)
+      expect(copy.options).not.toHaveProperty('port')
       expect(copy.options).not.toHaveProperty('helperConsent')
     }
   } finally {

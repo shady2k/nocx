@@ -88,6 +88,7 @@ const burstRows = 1500
 // REAL helper host and the REAL session service — real local spawner, real
 // shell, real PTY — serving it on the other end of the pipes.
 type boundsHelperConn struct {
+	svc    *helpersession.Service
 	stdin  io.WriteCloser
 	stdout io.Reader
 
@@ -98,17 +99,9 @@ type boundsHelperConn struct {
 }
 
 // serveBoundsHelper runs the shipped helper stack over one lane.
-func serveBoundsHelper(t *testing.T, in io.Reader, out io.Writer) {
+func serveBoundsHelper(t *testing.T, svc *helpersession.Service, in io.Reader, out io.Writer) {
 	t.Helper()
 	logger := logtest.Slog(t)
-	svc := helpersession.New(helpersession.Options{
-		Generation: proto.GenerationID("testhash"),
-		Spawner:    helpersession.NewLocalSpawner(logger, helpersession.Shell{Path: "/bin/sh"}, ""),
-		Inspector:  helpersession.NewInspector(),
-		Log:        logger,
-		Limits:     helpersession.DefaultLimits(),
-	})
-	t.Cleanup(svc.Close)
 	h := host.New(in, out, "testhash", "instance-1", logger)
 	h.Register(svc)
 	release := svc.Bind(h)
@@ -120,16 +113,26 @@ func serveBoundsHelper(t *testing.T, in io.Reader, out io.Writer) {
 
 func newBoundsHelperConn(t *testing.T) *boundsHelperConn {
 	t.Helper()
+	logger := logtest.Slog(t)
+	svc := helpersession.New(helpersession.Options{
+		Generation: proto.GenerationID("testhash"),
+		Spawner:    helpersession.NewLocalSpawner(logger, helpersession.Shell{Path: "/bin/sh"}, ""),
+		Inspector:  helpersession.NewInspector(),
+		Log:        logger,
+		Limits:     helpersession.DefaultLimits(),
+	})
+	t.Cleanup(svc.Close)
 	toPeerR, toPeerW := io.Pipe()
 	fromPeerR, fromPeerW := io.Pipe()
 	c := &boundsHelperConn{
+		svc:    svc,
 		stdin:  toPeerW,
 		stdout: fromPeerR,
 		exited: make(chan struct{}),
 		done:   make(chan struct{}),
 	}
 	go func() {
-		serveBoundsHelper(t, toPeerR, fromPeerW)
+		serveBoundsHelper(t, svc, toPeerR, fromPeerW)
 		_ = fromPeerW.Close()
 		c.code = 0
 		close(c.exited)
@@ -637,7 +640,24 @@ func TestTheThreeOutputBoundsHoldTogetherAtRealGeometry(t *testing.T) {
 			if err != nil {
 				t.Fatalf("attach: %v", err)
 			}
-			rec.startConfirmations(attached.ConfirmWritten)
+			// Sample on the confirmer, never the producer. The test reads
+			// the samples only after stopConfirmations joins that goroutine.
+			var samples []helpersession.RowPoolUsage
+			rec.startConfirmations(func(ctx context.Context, mark uint64) error {
+				if err := attached.ConfirmWritten(ctx, mark); err != nil {
+					return err
+				}
+				usage, err := conn.svc.RowPoolUsage(spawned.Entry.Session)
+				if err != nil {
+					return err
+				}
+				if usage.Reclaimed != mark || usage.Limit != 20<<20 || usage.Total > usage.Limit ||
+					usage.Total != usage.FIFO+usage.Resend+usage.DroppedEnds+usage.Marker {
+					return fmt.Errorf("durable mark %d: inconsistent pool %+v", mark, usage)
+				}
+				samples = append(samples, usage)
+				return nil
+			})
 			attached.OnOutputRows(rec.onRows)
 			attached.OnIntervalEnd(rec.onEnd)
 			// The block stream is attached for the session, exactly as the
@@ -801,6 +821,19 @@ func TestTheThreeOutputBoundsHoldTogetherAtRealGeometry(t *testing.T) {
 			}
 
 			// THE MEASUREMENTS THE BEAD ASKS THE REPORT TO CARRY.
+			var peak helpersession.RowPoolUsage
+			for _, sample := range samples {
+				if sample.Reclaimed > flooded {
+					break
+				}
+				if sample.Total > peak.Total {
+					peak = sample
+				}
+			}
+			if len(samples) == 0 || samples[len(samples)-1].Reclaimed < flooded {
+				t.Fatalf("durable confirmations did not cover %d flood rows: %+v", flooded, samples)
+			}
+			t.Logf("durable ACKs=%d final=%d flood peak sampled at ACK=%+v", len(samples), samples[len(samples)-1].Reclaimed, peak)
 			wirePerRow := float64(rec.totalPayloadBts) / float64(rec.totalRows)
 			t.Logf("%dx%d: frames=%d maxRowsPerFrame=%d wireBytesPerRow=%.1f storedBytes=%d storedRows=%d dropped=%d storedBytesPerRow=%.1f",
 				g.cols, g.rows, rec.frames, rec.maxRowsInFrame, wirePerRow,

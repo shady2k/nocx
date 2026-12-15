@@ -1,6 +1,34 @@
 package session
 
-import "unsafe"
+import (
+	"unsafe"
+
+	"github.com/shady2k/nocx/internal/helper/proto"
+)
+
+// RowPoolUsage is one consistent sample of the helper's retained output.
+// Reclaimed is the proven contiguous prefix, not the last requested ACK.
+type RowPoolUsage struct {
+	Reclaimed                                       uint64
+	FIFO, Resend, DroppedEnds, Marker, Total, Limit int64
+}
+
+// RowPoolUsage reads accounting locally without touching the delivery lane.
+func (s *Service) RowPoolUsage(id proto.HostSessionID) (RowPoolUsage, error) {
+	hs, err := s.find(id)
+	if err != nil {
+		return RowPoolUsage{}, err
+	}
+	hs.rowMu.Lock()
+	defer hs.rowMu.Unlock()
+	p := &hs.rowPool
+	return RowPoolUsage{
+		Reclaimed: hs.resendReclaimed,
+		FIFO:      p.owners[rowOwnerFIFO], Resend: p.owners[rowOwnerResend],
+		DroppedEnds: p.owners[rowOwnerDroppedEnds], Marker: p.owners[rowOwnerOverflowMarker],
+		Total: p.total, Limit: p.limit,
+	}, nil
+}
 
 // rowBytePool is the single per-session history.helperBufferMB budget. It
 // charges unique retained row data once; the FIFO and resend window can refer

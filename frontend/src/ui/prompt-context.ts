@@ -55,9 +55,26 @@ function part(name: string, text: string, strong: boolean): HTMLSpanElement {
   return span
 }
 
+// Focus changes only the tone. Snapshot the remaining inputs by value:
+// callers can reuse and mutate the facts object between updates.
+const rendered = new WeakMap<HTMLSpanElement, PromptContextFacts>()
+
 function fill(el: HTMLSpanElement, facts: PromptContextFacts, opts: PromptContextOptions): void {
-  el.dataset.tone = opts.tone ?? 'normal'
-  el.dataset.presentation = opts.presentation ?? 'prompt'
+  const tone = opts.tone ?? 'normal'
+  if (el.dataset.tone !== tone) el.dataset.tone = tone
+  const presentation = opts.presentation ?? 'prompt'
+  const previous = rendered.get(el)
+  if (
+    previous &&
+    el.dataset.presentation === presentation &&
+    previous.name === facts.name &&
+    previous.host === facts.host &&
+    previous.hostStrong === facts.hostStrong &&
+    previous.path === facts.path &&
+    previous.branch === facts.branch
+  )
+    return
+  el.dataset.presentation = presentation
   // THE COMPOSER SAYS IT IS REMOTE, on the line itself (nocx-1el2h). The
   // editor's frame reads this attribute to tint its border, and the frame may
   // not derive it a second time: the line is the surface that knows where the
@@ -118,6 +135,7 @@ function fill(el: HTMLSpanElement, facts: PromptContextFacts, opts: PromptContex
     children.push(part('branch', facts.branch, false))
   }
   el.replaceChildren(...children)
+  rendered.set(el, { ...facts })
 }
 
 export function createPromptContext(

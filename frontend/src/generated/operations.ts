@@ -1685,6 +1685,16 @@ const CALL_OPERATIONS: Readonly<Record<string, CallOperationDeclaration>> = {
     maxMs: 10000,
     answerMs: null,
   },
+  'session.visibility': {
+    waiting: 'Updating terminal visibility',
+    row: 'never',
+    expired: 'not-started',
+    merge: 'none',
+    domain: 'session',
+    turnMs: 30000,
+    maxMs: 5000,
+    answerMs: null,
+  },
   'sessions.inventory': {
     waiting: 'Reading the helper sessions',
     row: 'past-wait',

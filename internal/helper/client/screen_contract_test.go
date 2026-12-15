@@ -23,6 +23,31 @@ import (
 	"github.com/shady2k/nocx/internal/sessionruntime"
 )
 
+func TestScreenVisibility_OverTheWireConformsToContract(t *testing.T) {
+	c := hostedSessions(t)
+	id := spawnOverTheWire(t, c).HostSessionID
+	params := proto.ScreenVisibilityParams{Session: proto.HostSessionID{
+		Generation: proto.GenerationID(id.Generation), Session: id.Session,
+	}, Visible: false}
+	if err := validateHelperJSON(loadHelperSchema(t, "session.screen-visibility.params.schema.json"), mustMarshal(t, params)); err != nil {
+		t.Fatal(err)
+	}
+	var raw json.RawMessage
+	if err := c.Call(t.Context(), proto.ServiceSession, proto.OpScreenVisibility, params, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateHelperJSON(loadHelperSchema(t, "session.screen-visibility.schema.json"), raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetScreenVisible(t.Context(), id, true); err != nil {
+		t.Fatal(err)
+	}
+	id.Session = "missing"
+	if err := c.SetScreenVisible(t.Context(), id, false); err == nil {
+		t.Fatal("accepted visibility for a missing session")
+	}
+}
+
 // TestTheScreenResultConformsToItsContractOverTheWire reads a real session's
 // screen through the real service and validates what crossed.
 func TestTheScreenResultConformsToItsContractOverTheWire(t *testing.T) {

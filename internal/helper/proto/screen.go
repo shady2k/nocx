@@ -44,6 +44,16 @@ const OpScreenCapture = "screen-capture"
 // second ordering to reconcile.
 const OpScreenResend = "screen-resend"
 
+// OpScreenVisibility changes only ordinary snapshot publication.
+const OpScreenVisibility = "screen-visibility"
+
+type ScreenVisibilityParams struct {
+	Session HostSessionID `json:"session"`
+	Visible bool          `json:"visible"`
+}
+
+type ScreenVisibilityResult struct{}
+
 // OpReplay feeds a capture's bytes to a PTY-less emulator and answers the
 // screen after each mark.
 //

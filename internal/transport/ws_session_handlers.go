@@ -1816,6 +1816,13 @@ func (s *WSServer) sessionSpecs(sessionGate, configGate control.Admission) []met
 			h := sessionOpsHandlers{ops: sessionOps, r: r, instance: instance, conn: w, machine: s}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleDetach(ctx, state, req) }
 		})),
+		keyedBySession(reg(ordered, catalog.OpSessionVisibility, params(validateVisibilityRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
+			return func(ctx context.Context, req jsonrpcRequest) {
+				var p visibilityParams
+				_ = json.Unmarshal(req.Params, &p)
+				_ = r.TryResult(req.ID, mustMarshal(visibilityResult{Applied: s.reportVisibility(ctx, w, p)}))
+			}
+		})),
 		keyedBySession(reg(ordered, catalog.OpSessionIntent, params(validateSessionIntentRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
 			h := sessionIntentHandler{source: s.paneIntentSource, r: r, state: state, server: s}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handle(ctx, req) }

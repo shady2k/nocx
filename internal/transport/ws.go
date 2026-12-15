@@ -673,7 +673,8 @@ type WSServer struct {
 	paneIntentSource paneIntentSource
 	// screenResender asks for the frame a subscriber is owed the moment it is
 	// installed (screen.go). Nil sends nothing until the next revision.
-	screenResender ScreenResender
+	screenResender   ScreenResender
+	screenVisibility ScreenVisibility
 	// serverPanelSource mints the URL the server panel is framed from. Nil in
 	// a composition root that serves no panel: the method then answers a
 	// wiring error rather than an empty page.

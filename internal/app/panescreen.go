@@ -228,6 +228,16 @@ func (p *paneScreen) ResendScreen(ctx context.Context, sessionID string) error {
 	return c.ResendScreen(ctx, id)
 }
 
+func (p *paneScreen) SetScreenVisible(ctx context.Context, sessionID string, visible bool) error {
+	ctx, cancel := context.WithTimeout(ctx, paneScreenTimeout)
+	defer cancel()
+	c, id, err := p.owner(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	return c.SetScreenVisible(ctx, id, visible)
+}
+
 // owner finds the helper that holds a pane's terminal, and the handle that
 // helper knows it by.
 //

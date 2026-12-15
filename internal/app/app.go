@@ -2220,6 +2220,7 @@ func New(opts ...Option) (*App, error) {
 		// asked of the helper that holds the pane through the same lookup
 		// every screen read takes, and delivered by that pane's own drain.
 		transport.WithScreenResender(screenSource),
+		transport.WithScreenVisibility(screenSource),
 		transport.WithScreenCaptureSource(screenSource),
 		// The live history a scroll-up reads (nocx-zg3k3.10.3): asked of the
 		// helper that holds the pane through the same owner lookup every

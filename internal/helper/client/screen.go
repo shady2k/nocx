@@ -95,6 +95,14 @@ func (c *Client) ScreenCapture(ctx context.Context, id HostSessionID, region *pr
 	}, nil
 }
 
+// SetScreenVisible addresses the same generation and session as ResendScreen.
+func (c *Client) SetScreenVisible(ctx context.Context, id HostSessionID, visible bool) error {
+	return c.Call(ctx, proto.ServiceSession, proto.OpScreenVisibility, proto.ScreenVisibilityParams{
+		Session: proto.HostSessionID{Generation: proto.GenerationID(id.Generation), Session: id.Session},
+		Visible: visible,
+	}, nil)
+}
+
 // ResendScreen asks a session's runtime to re-offer its latest frame. The
 // frame is not this call's answer: it arrives on the screen carrier, at the
 // observer OnScreenFrame registered, in order with every other frame

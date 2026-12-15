@@ -1,5 +1,5 @@
 {
-  "currentMilestone": "v0-10",
+  "currentMilestone": "v0-10-1",
   "milestoneLabels": [
     "v0-5",
     "v0-6",
@@ -15,6 +15,7 @@
     "v0-9-3",
     "v0-9-4",
     "v0-9-5",
-    "v0-9-6"
+    "v0-9-6",
+    "v0-10-1"
   ]
 }

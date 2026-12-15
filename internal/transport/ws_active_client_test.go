@@ -4,7 +4,7 @@ package transport
 // (nocx-eidfb.2).
 //
 // nocx-eidfb.1 moved the size DECISION to the backend: the client measures,
-// the backend decides, and a session with no client holds a named default.
+// the backend decides, and a session starts at the default when it has no opening measurement.
 // What it left undecided is whose measurement the shared channel takes when
 // more than one client has held the session. This file is that answer, at the
 // seam a person reaches: two windows, one pane, and the terminal ending up the
@@ -291,16 +291,10 @@ func TestActiveClient_TheDisplacedClientIsStillToldItLostTheSession(t *testing.T
 
 // ── acceptance 3: the interval, both ends named ────────────────────────────
 
-// A session runs at the foreground client's geometry FROM the moment that
-// client's attach is admitted and its report reaches the channel, UNTIL either
-// another client's attach replaces it or the last client detaches. From that
-// detach until the next client reports, it runs at the named default.
-//
-// The opening size is deliberately not 80x24: with the default as the opening
-// size, "returned to the default" and "kept the first client's size" would be
-// the same observation, and the test could not tell them apart.
-func TestActiveClient_TheForegroundSizeHoldsUntilTheLastClientDetaches(t *testing.T) {
-	ws, _ := newActiveWS(t, nil)
+// A running session keeps its last committed geometry across the window's
+// departure and an unmeasured reclaim. A subsequent measurement can resize it.
+func TestActiveClient_TheSizeHoldsUntilTheNextClientMeasurement(t *testing.T) {
+	ws, f, seen, _ := newTeardownWS(t)
 
 	connA := connectWS(t, ws)
 	tapA := newSocketTap(connA)
@@ -313,28 +307,25 @@ func TestActiveClient_TheForegroundSizeHoldsUntilTheLastClientDetaches(t *testin
 	second := session.Size{Cols: 132, Rows: 43}
 	attachAt(t, connB, tapB, 2, opened, 0, second)
 
-	// THE INTERVAL IS OPEN: the newcomer's geometry, and it stays that way
-	// while the newcomer holds the session.
 	awaitEffectiveSize(t, ws, sid, second)
-
-	// THE CLOSING EVENT: the last client goes away. connA already lost the
-	// session at the displacement, so connB's departure empties the slot.
 	_ = connB.Close()
-	awaitDetached(t, ws, session.ID(sid))
+	awaitClients(t, seen, 1)
 
-	// The session does not keep a departed client's size — it returns to the
-	// named default, which is the size a session with nobody looking at it
-	// runs at.
-	awaitEffectiveSize(t, ws, sid, session.DefaultSize())
+	attachAt(t, connA, tapA, 3, opened, 0, session.Size{})
+	third := session.Size{Cols: 155, Rows: 45}
+	resizeThroughTheLane(t, connA, tapA, 4, sid, third)
+	if got := effectiveSizeOf(t, ws, sid); got != third {
+		t.Fatalf("EffectiveSize = %+v after a new measurement, want %+v", got, third)
+	}
+	for _, got := range f.pty().appliedResizes() {
+		if got != second && got != third {
+			t.Fatalf("unexpected resize %+v between the last measured size and the next one", got)
+		}
+	}
 }
 
-// ── a client that has not measured itself is not the absence of a client ───
-
-// An attach carrying no geometry is a client that has not measured itself
-// yet — a fresh window reclaiming a pane it has never rendered. It is NOT the
-// no-client state, and answering both with the default would put a live
-// window's terminal on 80x24 for no reason. The size stands until somebody
-// reports one.
+// An unmeasured attach can be a fresh window reclaiming a pane it has never
+// rendered. The session keeps its geometry until the window reports a size.
 func TestActiveClient_AnAttachThatMeasuredNothingLeavesTheSizeAlone(t *testing.T) {
 	ws, _ := newActiveWS(t, nil)
 
@@ -345,7 +336,7 @@ func TestActiveClient_AnAttachThatMeasuredNothingLeavesTheSizeAlone(t *testing.T
 
 	connB := connectWS(t, ws)
 	tapB := newSocketTap(connB)
-	attachAt(t, connB, tapB, 2, opened, 0, session.NoClient())
+	attachAt(t, connB, tapB, 2, opened, 0, session.Size{})
 
 	// The take happened — the loser is told — and the size did not move.
 	tapNotify(t, tapA, "session.displaced", wantWithin)

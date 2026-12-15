@@ -126,14 +126,14 @@ func TestOpenAnsweredThenSocketGoneKeepsTheSession(t *testing.T) {
 			if rx == nil {
 				t.Fatal("the answered open's ring was torn down with its socket")
 			}
-			// A departed socket is never left as the subscriber, and its
-			// measurement stops governing a session it no longer holds.
+			// A departed socket relinquishes the subscription while the
+			// channel keeps the size it was created at.
 			if sub, _ := rx.getSubscriber(); sub != nil {
 				t.Fatal("the departed socket is still the session's subscriber")
 			}
-			waittest.WaitFor(t, "the departed client's geometry to stop governing the session", func() bool {
-				return sess.EffectiveSize() == session.DefaultSize()
-			})
+			if got, want := sess.EffectiveSize(), (session.Size{Cols: params.Cols, Rows: params.Rows}); got != want {
+				t.Errorf("effective size after disconnect = %+v, want %+v", got, want)
+			}
 
 			// Output produced while no client held the session stays in the
 			// ring for the next attach.

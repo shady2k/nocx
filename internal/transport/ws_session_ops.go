@@ -409,24 +409,10 @@ func (s *WSServer) laneFor(sid session.ID, sess session.Session) *sessionLane {
 	return l
 }
 
-// takeSize hands a session the geometry of the client that now owns it — the
-// one that attached last, which is the client the shared channel follows
-// (nocx-eidfb.2) — and the report NoClient when the last client has gone.
-//
-// One owner of that hand-off, because it has two callers whose facts must not
-// drift: the attach that takes a session, and the connection teardown that
-// empties its subscriber slot. It goes through the session's resize lane
-// rather than calling sess.Resize, for the reason the lane exists: a
-// window-change on a dead SSH channel blocks, and neither an attach on the
-// read loop nor a teardown that other sessions are queued behind may wait on
-// one. So this ADMITS a resize and returns; the lane applies it, and
-// EffectiveSize reports the new grid only once the channel has taken it.
-//
-// The failure is said out loud rather than swallowed. Nothing on the wire
-// answers it — no JSON-RPC request is waiting, and in the teardown case there
-// is by definition no client left to tell — so the log is the only audience
-// there is, and "the terminal is at a different grid than the window" is
-// exactly the state a silent degrade would hide.
+// takeSize admits the attaching client's measurement on the session's resize
+// lane so a slow SSH window change cannot block the read loop. EffectiveSize
+// reports the new grid once the channel has accepted it. The attach has already
+// been answered, so an asynchronous resize failure is recorded in the log.
 //
 // Coalescing is not that failure. A superseded hand-off means a newer resize —
 // the client's own, or a later attach — already took the grid, and a cancelled

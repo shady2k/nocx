@@ -361,6 +361,14 @@ test('duplicates Vault-bound SSH profiles after unlock and keeps the original bi
     await unlock.getByRole('button', { name: 'Unlock', exact: true }).click()
 
     await expect(name).toHaveValue('Vault source (4)')
+    const tooLong = 'x'.repeat(201)
+    await name.fill(tooLong)
+    await create.click()
+    await expect(page.getByText(/Could not save the connection:/)).toBeVisible()
+    await expect(name).toHaveValue(tooLong)
+    expect(await listProfiles()).toHaveLength(2)
+
+    await name.fill('Vault source (4)')
     await create.click()
     await expect(name).toHaveValue('Vault source (5)')
     await create.click()

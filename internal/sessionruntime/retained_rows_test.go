@@ -40,7 +40,9 @@ func TestRetainedRowsReplayMixedForms(t *testing.T) {
 	for i := range last.Cells {
 		last.Cells[i] = cell("z", emulator.WidthNarrow, style)
 	}
-	raw := []emulator.Row{first, middle, last}
+	// An exact-fit, single-cell grid is cheaper than a packed header.
+	tiny := emulator.Row{Cells: []emulator.Cell{cell("!", emulator.WidthNarrow, style)}}
+	raw := []emulator.Row{first, middle, tiny, last}
 	want, err := EncodeRows(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -48,8 +50,8 @@ func TestRetainedRowsReplayMixedForms(t *testing.T) {
 	rows := RawRows(raw)
 	next := make([]CompactRow, len(rows))
 	saved := SelectForRetention(rows, next)
-	if next[0].IsGrid() || !next[1].IsGrid() || next[2].IsGrid() {
-		t.Fatal("expected to compact the two compressible rows but retain the per-cell truecolor grid")
+	if next[0].IsGrid() || next[1].IsGrid() || !next[2].IsGrid() || next[3].IsGrid() {
+		t.Fatal("only the tiny row should need its original grid")
 	}
 	for i, r := range next {
 		if !r.IsGrid() {
@@ -67,6 +69,69 @@ func TestRetainedRowsReplayMixedForms(t *testing.T) {
 		if err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("%s: %v\ngot %s\nwant %s", use, err, got, want)
 		}
+	}
+}
+
+func TestDenseRowsFitUnconfirmedAndReplayExactly(t *testing.T) {
+	for _, text := range []string{"x", "e\u0301\u0300"} {
+		t.Run(text, func(t *testing.T) {
+			const cols = 278
+			row := emulator.Row{Cells: make([]emulator.Cell, cols)}
+			for x := range row.Cells {
+				channel := byte(x % 256)
+				fg := emulator.Color{Kind: emulator.ColorRGB, RGB: emulator.RGB{R: channel, G: 255, B: 200}}
+				bg := emulator.Color{Kind: emulator.ColorRGB, RGB: emulator.RGB{R: 255, G: 255 - channel, B: 255}}
+				row.Cells[x] = emulator.Cell{
+					Width: emulator.WidthNarrow, HasText: true, Grapheme: text,
+					Style: emulator.Style{Foreground: fg, Background: bg},
+				}
+			}
+			want, err := EncodeRows([]emulator.Row{row})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := RawRows([]emulator.Row{row})
+			out := make([]CompactRow, 1)
+			saved := SelectForRetention(raw, out)
+			if out[0].IsGrid() || saved != raw[0].ExtraBytes()-out[0].ExtraBytes() {
+				t.Fatal("dense row not packed or charged incorrectly")
+			}
+			held := int64(unsafe.Sizeof(CompactRow{})) + out[0].ExtraBytes()
+			if held*4000 >= 20<<20 {
+				t.Fatalf("4000 unconfirmed rows alone need %d bytes", held*4000)
+			}
+			clear(row.Cells)
+			got, err := EncodeStoredRows(out)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("dense row changed on replay: %v", err)
+			}
+		})
+	}
+}
+
+func TestRetainedLongRunsAndMarksMatchWire(t *testing.T) {
+	// Cross the single-byte boundary for run length, mark position and
+	// cluster length. A marks-only row must still omit implicit runs.
+	plain := emulator.Row{Cells: make([]emulator.Cell, 240)}
+	for i := range plain.Cells {
+		plain.Cells[i] = emulator.Cell{Width: emulator.WidthNarrow, HasText: true, Grapheme: "x"}
+	}
+	plain.Cells[150].Grapheme = "a" + strings.Repeat("\u0301", 140)
+	plain.Cells[151].Grapheme = "\u2028"
+	styled := emulator.Row{Cells: append([]emulator.Cell(nil), plain.Cells...)}
+	for i := range styled.Cells[:200] {
+		styled.Cells[i].Style.Background = emulator.Color{Kind: emulator.ColorPalette, Palette: 255}
+	}
+	rows := []emulator.Row{plain, styled}
+	want, err := EncodeRows(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]CompactRow, len(rows))
+	SelectForRetention(RawRows(rows), out)
+	got, err := EncodeStoredRows(out)
+	if err != nil || !bytes.Equal(want, got) {
+		t.Fatalf("long marks or runs changed on replay: %v", err)
 	}
 }
 

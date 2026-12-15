@@ -232,18 +232,25 @@ func frameBufferKind(alternate bool) string {
 // returned grown; a slice handed to an earlier row stays valid when the
 // buffer is reallocated, because append copies and the old array lives on.
 func encodeRow(row emulator.Row, scratch []byte) (frameRow, []byte) {
-	out, runs, _ := projectRow(row, scratch, 0)
+	out, runs, _ := projectRow(row, scratch, nil)
 	return out, runs
 }
 
+// A non-nil retention target requests compact runs in scratch instead of
+// wire JSON for complex rows. The cell walk and text/mark semantics are shared.
 // The capacity, rather than just len(Text), is what a retained string pins.
-func projectRow(row emulator.Row, scratch []byte, textHint int) (frameRow, []byte, int) {
+func projectRow(row emulator.Row, scratch []byte, retain *packedRow) (frameRow, []byte, int) {
 	cells := trimTrailingDefaultBlanks(row.Cells)
 	var text strings.Builder
-	text.Grow(min(textHint, len(cells)))
+	if retain != nil {
+		text.Grow(len(cells))
+	}
 	var marks [][3]int
 	start := len(scratch)
-	scratch = append(scratch, '[')
+	compact := retain != nil
+	if !compact {
+		scratch = append(scratch, '[')
+	}
 	runs := 0
 	firstRunIsDefault := false
 	var runStyle emulator.Style
@@ -252,12 +259,17 @@ func projectRow(row emulator.Row, scratch []byte, textHint int) (frameRow, []byt
 		if runLength == 0 {
 			return
 		}
-		if runs > 0 {
-			scratch = append(scratch, ',')
-		} else {
+		if runs == 0 {
 			firstRunIsDefault = runStyle == (emulator.Style{})
 		}
-		scratch = appendStyleRun(scratch, runStyle, runLength)
+		if compact {
+			scratch = appendRetainedRun(scratch, runStyle, runLength)
+		} else {
+			if runs > 0 {
+				scratch = append(scratch, ',')
+			}
+			scratch = appendStyleRun(scratch, runStyle, runLength)
+		}
 		runs++
 		runLength = 0
 	}
@@ -286,6 +298,12 @@ func projectRow(row emulator.Row, scratch []byte, textHint int) (frameRow, []byt
 		}
 		pos++
 	}
+	// No earlier flush means a single style. Keep its ready-to-send
+	// representation when there are no marks, without rescanning the grid.
+	if compact && runs == 0 && len(marks) == 0 {
+		compact = false
+		scratch = append(scratch, '[')
+	}
 	flush()
 	out := frameRow{
 		Text:         text.String(),
@@ -298,6 +316,10 @@ func projectRow(row emulator.Row, scratch []byte, textHint int) (frameRow, []byt
 	// (the shortcut isImplicitDefaultRuns used to take), or no cells at all.
 	if runs == 0 || (runs == 1 && firstRunIsDefault) {
 		return out, scratch[:start], text.Cap()
+	}
+	if compact {
+		retain.runCount = runs
+		return out, scratch, text.Cap()
 	}
 	scratch = append(scratch, ']')
 	out.Runs = json.RawMessage(scratch[start:])

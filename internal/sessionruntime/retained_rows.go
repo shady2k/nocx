@@ -1,6 +1,7 @@
 package sessionruntime
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"unsafe"
 
@@ -16,8 +17,14 @@ type CompactRow struct {
 }
 
 type packedRow struct {
-	value frameRow
-	bytes int64
+	text string
+	// One owned allocation: style runs followed by delta-coded marks.
+	// Simple rows have no marks and keep their single run in wire form.
+	data               []byte
+	runBytes, runCount int
+	markCount          int
+	bytes              int64
+	wrap, continuation bool
 }
 
 // RawRows takes ownership of the grids without copying or encoding cells.
@@ -58,7 +65,6 @@ func (r CompactRow) IsGrid() bool { return r.packed == nil }
 func SelectForRetention(rows, replacements []CompactRow) int64 {
 	const slot = int64(unsafe.Sizeof(CompactRow{}))
 	const packedHeader = int64(unsafe.Sizeof(packedRow{}))
-	const markSize = int64(unsafe.Sizeof([3]int{}))
 	var scratch []byte
 	var saved int64
 	for i, r := range rows {
@@ -73,21 +79,30 @@ func SelectForRetention(rows, replacements []CompactRow) int64 {
 		if packedHeader >= ceiling {
 			continue
 		}
-		var v frameRow
-		var textCap int
-		v, scratch, textCap = projectRow(r.raw, scratch[:0], len(r.raw.Cells))
-		cost := packedHeader + int64(textCap) + int64(cap(v.Marks))*markSize + int64(len(v.Runs))
+		var p packedRow
+		v, runs, textCap := projectRow(r.raw, scratch[:0], &p)
+		p.runBytes = len(runs)
+		p.markCount = len(v.Marks)
+		scratch = runs
+		// Positions count graphemes, not columns. Adjacent marks usually
+		// take three bytes rather than three machine words.
+		previous := 0
+		for _, m := range v.Marks {
+			scratch = binary.AppendUvarint(scratch, uint64(m[0]-previous)) //nolint:gosec // positions increase
+			previous = m[0]
+			scratch = binary.AppendUvarint(scratch, uint64(m[1])) //nolint:gosec // rune count
+			scratch = append(scratch, byte(m[2]))                 //nolint:gosec // emulator.Width is uint8
+		}
+		cost := packedHeader + int64(textCap) + int64(len(scratch))
 		if cost >= ceiling {
 			continue
 		}
-		// Only the runs alias reusable scratch. Copy precisely their length
-		// so the published backing array has exactly the capacity charged.
-		if len(v.Runs) != 0 {
-			runs := make(json.RawMessage, len(v.Runs))
-			copy(runs, v.Runs)
-			v.Runs = runs
+		if len(scratch) != 0 {
+			p.data = make([]byte, len(scratch))
+			copy(p.data, scratch)
 		}
-		replacements[i].packed = &packedRow{value: v, bytes: cost}
+		p.text, p.wrap, p.continuation, p.bytes = v.Text, v.Wrap, v.Continuation, cost
+		replacements[i].packed = &p
 		saved += raw - cost
 	}
 	return saved
@@ -100,7 +115,7 @@ func EncodeStoredRows(rows []CompactRow) ([]byte, error) {
 	var scratch []byte
 	for i, r := range rows {
 		if r.packed != nil {
-			out[i] = r.packed.value
+			out[i], scratch = r.packed.frameRow(scratch)
 		} else {
 			out[i], scratch = encodeRow(r.raw, scratch)
 		}

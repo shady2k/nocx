@@ -2126,6 +2126,18 @@ describe('PaneManager', () => {
     expect(content.mountCount).toBe(1)
   })
 
+  it('setVisible cancels kit spinner animations in the hidden pane subtree through the inherited property', () => {
+    const content = new CountingTestContent()
+    const target = document.createElement('div')
+    content.setTarget(target)
+
+    content.setVisible(false)
+    expect(target.style.getPropertyValue('--ui-spinner-animation-name')).toBe('none')
+
+    content.setVisible(true)
+    expect(target.style.getPropertyValue('--ui-spinner-animation-name')).toBe('')
+  })
+
   it('ordering: setVisible(true) fires before mount, and first viewport gets non-zero rectangle when pane is visible', async () => {
     // Construct a Tab directly (not through PaneManager) so we control
     // the activation order and can inspect the call log precisely.

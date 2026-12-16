@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it, afterEach } from 'vitest'
 import { render, screen, cleanup } from '@solidjs/testing-library'
 import { Spinner, type SpinnerProps } from './spinner'
+
+const SPINNER_CSS = readFileSync(
+  resolve(import.meta.dirname ?? '.', '..', 'styles/components/spinner.css'),
+  'utf8',
+)
 
 afterEach(() => cleanup())
 
@@ -38,5 +45,10 @@ describe('Spinner', () => {
     const el = screen.getByRole('status')
     expect(el.tagName).toBe('SPAN')
     expect(el.hasAttribute('tabindex')).toBe(false)
+  })
+
+  it('names no surface and exposes an inherited switch to cancel the animation', () => {
+    expect(SPINNER_CSS).not.toMatch(/\.pane\b|\.cmd-header\b/)
+    expect(SPINNER_CSS).toContain('animation-name: var(--ui-spinner-animation-name, ui-spin)')
   })
 })

@@ -7309,6 +7309,12 @@ export class TerminalContent extends BasePaneContent {
           })
           return
         }
+        if (
+          (this._heldHiddenFrame?.revision ?? 0) >= requiredScreenRevision &&
+          this._heldHiddenFrame !== null
+        ) {
+          this._applyHeldHiddenFrame()
+        }
         const acceptedScreenRevision = cellModel.current()?.revision ?? 0
         if (acceptedScreenRevision < requiredScreenRevision) {
           // HELD, NOT DROPPED (nocx-atpw5.1.28). This boundary is the one that
@@ -10496,6 +10502,18 @@ export class TerminalContent extends BasePaneContent {
   /** Take one frame for a hidden pane: the first of a burst now, the rest at
    *  the display's own cadence (nocx-07ymy). */
   private _holdHiddenFrame(frame: SessionFrame): void {
+    const current = this._cellModel?.current()
+    if (
+      (this._deferredPromptBoundary !== null && frame.revision >= this._deferredPromptBoundary) ||
+      (current &&
+        (frame.state.title !== current.state.title ||
+          frame.state.cwd?.path !== current.state.cwd?.path ||
+          frame.state.cwd?.host !== current.state.cwd?.host))
+    ) {
+      this._heldHiddenFrame = frame
+      this._applyHeldHiddenFrame()
+      return
+    }
     if (this._hiddenGateOpen) {
       this._hiddenGateOpen = false
       this._acceptFrame?.(frame)

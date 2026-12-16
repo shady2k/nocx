@@ -432,13 +432,12 @@ func (s *hostSession) abandonRowsDrain() {
 // give-up latch is set, and the pump attempts nothing after it.
 //
 // Every emission is already registered in flight by whoever took it off the
-// queue (nextRowWork) or before an owed marker's attempt (serveRows), so the
-// sweep that ends an overdue drain by fiat can name and count it even before
-// the send itself begins; the caller ends that registration when this
-// attempt finishes. A drain that was abandoned before the attempt started
-// delivers nothing at all.
+// queue (nextRowWork) or before an owed marker's attempt (serveRows), and
+// keeps that registration until serveRows settles the attempt: the sweep that
+// ends an overdue drain by fiat can name and count it even when the send has
+// just returned but its loss is not yet stated. A drain that was abandoned
+// before the attempt started delivers nothing at all.
 func (s *hostSession) deliverForPump(em rowEmission, subs []*subscriber) (delivered, gaveUp bool) {
-	defer s.endRowSend()
 	if s.drainAbandoned() {
 		return false, false
 	}
@@ -488,15 +487,22 @@ func (s *hostSession) beginRowSendLocked(em rowEmission) {
 	s.rowSendSeq++
 	s.rowSending = true
 	s.rowInFlight = em
+	s.rowLossCountedSeq = 0
 }
 
-// endRowSend clears the in-flight registration; the seq stays, which is
-// what lets a sweep that ran DURING the send be attributed to it.
-func (s *hostSession) endRowSend() {
-	s.rowMu.Lock()
+// endRowSendLocked clears the in-flight registration once serveRows has
+// resolved the attempt; the seq stays, which is what lets a sweep that ran
+// DURING the attempt be attributed to it. Caller holds rowMu.
+func (s *hostSession) endRowSendLocked() {
 	s.rowSending = false
 	s.rowInFlight = rowEmission{}
-	s.rowMu.Unlock()
+	s.rowLossCountedSeq = 0
+}
+
+func (s *hostSession) endRowSend() {
+	s.rowMu.Lock()
+	defer s.rowMu.Unlock()
+	s.endRowSendLocked()
 }
 
 // stateRowLoss states one emission the drain gave up on, through the same
@@ -517,18 +523,16 @@ func (s *hostSession) stateRowLoss(em rowEmission) {
 		"lossesTotal", s.rowsIncomplete.Load())
 }
 
-// countRowLossOnce states em's loss unless it was already stated for this
-// very send by abandonRowsDrain: the sweep names the in-flight send by
-// seq, and whichever side reaches the loss first, it is stated exactly
-// once.
-func (s *hostSession) countRowLossOnce(em rowEmission) {
-	s.rowMu.Lock()
-	mine := s.rowLossCountedSeq == s.rowSendSeq
-	s.rowLossCountedSeq = 0
-	s.rowMu.Unlock()
-	if !mine {
+// settleRowAsLostLocked states em's loss unless abandonRowsDrain already
+// stated it for this very attempt, then ends the in-flight registration.
+// Both the check and the statement happen under rowMu, so stop()'s sweep
+// cannot observe a resolved send whose loss is not yet counted, nor count
+// the same send twice. Caller holds rowMu.
+func (s *hostSession) settleRowAsLostLocked(em rowEmission) {
+	if s.rowLossCountedSeq != s.rowSendSeq {
 		s.stateRowLoss(em)
 	}
+	s.endRowSendLocked()
 }
 
 // releaseRowEmission ends the FIFO/in-flight owner's charge after delivery.
@@ -678,6 +682,7 @@ func (s *hostSession) serveRows() {
 				s.mu.Unlock()
 				s.beginRowSend(*s.owedMarker)
 				delivered, gaveUp = s.deliverForPump(*s.owedMarker, subs)
+				s.endRowSend()
 			}
 			switch {
 			case delivered:
@@ -733,73 +738,85 @@ func (s *hostSession) serveRows() {
 		delivered, gaveUp := false, false
 		if !s.drainAbandoned() {
 			delivered, gaveUp = s.deliverForPump(em, work.subs)
-		} else {
-			s.endRowSend()
 		}
-		// A reader that bound after this attempt began is the one reason a
-		// boundary is worth a second attempt: the pump popped it, so the
-		// closing screen lives nowhere else. Pointer identity, never slice
-		// order — subscribersLocked walks a Go map whose traversal order is
-		// randomized on every call, so an unchanged set would read as changed
-		// and every reader would receive the boundary again, up to the whole
-		// grace. A reader that merely left or moved position is not owed it.
-		//
-		// Not gated on the drain either: a reader attached while the write was
-		// in flight is owed the boundary in ordinary work too. The shutdown
-		// grace bounds how long the drain waits, never whose snapshot survives.
-		if !delivered && !gaveUp && em.end {
-			s.mu.Lock()
-			current := s.subscribersLocked()
-			replaced := slices.ContainsFunc(current, func(sub *subscriber) bool {
-				return !slices.Contains(work.subs, sub)
-			})
-			s.rowMu.Lock()
-			requeued := replaced && !s.rowDrainAbandoned
-			if requeued {
-				s.rowQueue = append([]rowEmission{em}, s.rowQueue...)
-				s.rowQueuedBytes += em.bytes
-				s.resendDue = true
-			}
-			s.rowMu.Unlock()
-			s.mu.Unlock()
-			if requeued {
-				continue
-			}
-		}
-		if !delivered && em.incomplete {
-			if !gaveUp {
-				owed := em
-				s.owedMarker = &owed
-			}
-		} else if !delivered && (gaveUp || s.drainRequested()) {
-			// Not delivered at shutdown: stated as a loss, exactly once —
-			// unless the sweep already stated this very send's loss by
-			// name. A send that fails promptly outside a drain stays
-			// unstated, as before: the pump keeps retrying it the
-			// ordinary way, on the next wake. An end is kept by name
-			// either way: the boundary is the boundary, and the
-			// coordinator's return owes its marker however the drop
-			// happened.
-			s.countRowLossOnce(em)
-			s.rowMu.Lock()
+		s.settleRowEmission(em, work.subs, delivered, gaveUp)
+	}
+}
+
+// settleRowEmission resolves one popped emission after its delivery attempt,
+// keeping it registered in flight until its loss — if any — is stated under
+// rowMu. These are the accounting branches serveRows runs; they live together
+// so the sweep that ends an overdue drain and the pump settling the same
+// attempt can never observe a gap where the emission belongs to neither the
+// queue nor the in-flight send.
+func (s *hostSession) settleRowEmission(em rowEmission, subs []*subscriber, delivered, gaveUp bool) {
+	// A reader that bound after this attempt began is the one reason a
+	// boundary is worth a second attempt: the pump popped it, so the
+	// closing screen lives nowhere else. Pointer identity, never slice
+	// order — subscribersLocked walks a Go map whose traversal order is
+	// randomized on every call, so an unchanged set would read as changed
+	// and every reader would receive the boundary again, up to the whole
+	// grace. A reader that merely left or moved position is not owed it.
+	//
+	// Not gated on the drain either: a reader attached while the write was
+	// in flight is owed the boundary in ordinary work too. The shutdown
+	// grace bounds how long the drain waits, never whose snapshot survives.
+	if !delivered && !gaveUp && em.end {
+		s.mu.Lock()
+		current := s.subscribersLocked()
+		replaced := slices.ContainsFunc(current, func(sub *subscriber) bool {
+			return !slices.Contains(subs, sub)
+		})
+		s.rowMu.Lock()
+		requeued := replaced && !s.rowDrainAbandoned
+		if requeued {
+			s.rowQueue = append([]rowEmission{em}, s.rowQueue...)
+			s.rowQueuedBytes += em.bytes
 			s.resendDue = true
-			s.rowMu.Unlock()
-			s.keepDroppedEnd(em)
-		} else if !delivered {
-			// Nobody took it: the scrollback is the buffer, and the
-			// coordinator's return owes a read-back (nocx-zg3k3.5.3). An
-			// end is kept by name — the boundary's own identity — so the
-			// return can be handed the marker again.
-			s.rowMu.Lock()
-			s.resendDue = true
-			s.rowMu.Unlock()
-			s.keepDroppedEnd(em)
+			s.endRowSendLocked()
 		}
+		s.rowMu.Unlock()
+		s.mu.Unlock()
+		if requeued {
+			return
+		}
+	}
+	switch {
+	case delivered:
+		s.endRowSend()
+	case em.incomplete:
 		// An undelivered incomplete marker remains charged while owedMarker
-		// owns it; other emissions release only after their send resolves.
-		if !gaveUp && (delivered || !em.incomplete) {
-			s.releaseRowEmission(em)
+		// owns it; its loss was already stated at the overflow.
+		if !gaveUp {
+			owed := em
+			s.owedMarker = &owed
 		}
+		s.endRowSend()
+	default:
+		s.rowMu.Lock()
+		// Decide and settle under one lock: if the drain became waitable
+		// or was already abandoned after deliverForPump returned, this
+		// attempt is still a shutdown loss and must be stated before the
+		// registration comes off. A send that fails promptly outside a
+		// drain stays unstated, as before: the pump keeps retrying it the
+		// ordinary way, on the next wake.
+		drainWaiting := gaveUp || s.rowsDrainDone != nil || s.rowDrainAbandoned
+		if drainWaiting {
+			s.settleRowAsLostLocked(em)
+		} else {
+			s.endRowSendLocked()
+		}
+		s.resendDue = true
+		s.rowMu.Unlock()
+		// An end is kept by name either way: the boundary is the
+		// boundary, and the coordinator's return owes its marker however
+		// the drop happened.
+		s.keepDroppedEnd(em)
+	}
+	// An undelivered incomplete marker remains charged while owedMarker
+	// owns it; other emissions release only after their send resolves.
+	if !gaveUp && (delivered || !em.incomplete) {
+		s.releaseRowEmission(em)
 	}
 }
 

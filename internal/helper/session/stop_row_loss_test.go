@@ -12,12 +12,14 @@ package session
 // duration.
 
 import (
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/shady2k/nocx/internal/emulator"
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/waittest"
 )
 
 // wedgeFirstSink is a Sink whose first SendOutputRows parks until firstGate
@@ -152,33 +154,224 @@ func TestStopAttemptsNothingAfterTheFirstAbandonedDrainSend(t *testing.T) {
 	}
 }
 
-// The pump has popped an emission from the FIFO but has not yet entered its
-// send when stop()'s bound expires and ends the drain by fiat. The sweep
-// must still see that emission as in flight and count it, or stop() returns
-// with a row it could not deliver missing from the loss count. The pump's
-// own later resolution of the same emission must not state the loss twice.
-func TestAbandonRowsDrainCountsTheEmissionThePumpHasPopped(t *testing.T) {
-	hs := newBridgeOnlySession(t, newRowsSink())
-	bridge := &rowBridge{hs: hs}
+// refusingRowsSink refuses every rows send synchronously, the way a dead
+// reader answers, and counts the attempts that reached it.
+type refusingRowsSink struct {
+	*rowsSink
+	mu       sync.Mutex
+	attempts int
+}
+
+func (s *refusingRowsSink) SendOutputRows(proto.OutputRowsFrame) error {
+	s.mu.Lock()
+	s.attempts++
+	s.mu.Unlock()
+	return errors.New("injected: the row send failed")
+}
+
+func (s *refusingRowsSink) attemptCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.attempts
+}
+
+// The pump pops an emission in nextRowWork and keeps it registered in flight
+// through deliverForPump and through serveRows's accounting. The sweep that
+// ends an overdue drain and the pump settling the same attempt may run in
+// either order; whatever the send outcome, each lost emission is counted
+// exactly once and nothing is sent after the give-up latch.
+//
+// These drive the real boundary nextRowWork -> deliverForPump ->
+// settleRowEmission (the accounting path serveRows runs) with deterministic
+// events only: a synchronous refusal, the bounded send's own stopGrace
+// timeout, and the give-up latch already set before the send or the arrival
+// of the sweep.
+func TestRowDrainAccountingHoldsRegistrationThroughSettlement(t *testing.T) {
 	row := []emulator.Row{textRow("x")}
-	bridge.OutputRows(1, row, 0)
-	bridge.OutputRows(2, row, 0)
-
-	work, ok := hs.nextRowWork()
-	if !ok || work.replay || work.emission.from != 1 {
-		t.Fatalf("nextRowWork() = (%+v, %v), want the first queued row", work, ok)
+	queueTwoRows := func(t *testing.T, hs *hostSession) {
+		t.Helper()
+		bridge := &rowBridge{hs: hs}
+		bridge.OutputRows(1, row, 0)
+		bridge.OutputRows(2, row, 0)
+	}
+	popFirst := func(t *testing.T, hs *hostSession) rowPumpWork {
+		t.Helper()
+		work, ok := hs.nextRowWork()
+		if !ok || work.replay || work.emission.from != 1 {
+			t.Fatalf("nextRowWork() = (%+v, %v), want the first queued row", work, ok)
+		}
+		return work
+	}
+	expectTwo := func(t *testing.T, hs *hostSession) {
+		t.Helper()
+		if got := hs.rowsIncomplete.Load(); got != 2 {
+			t.Fatalf("rowsIncomplete = %d, want 2 — the popped row and the row behind it, each counted once", got)
+		}
 	}
 
-	hs.abandonRowsDrain()
-	if got := hs.rowsIncomplete.Load(); got != 2 {
-		t.Fatalf("rowsIncomplete = %d, want 2 — the emission the pump had already popped and the row still queued are both counted losses", got)
-	}
+	t.Run("refused send, sweep before settlement", func(t *testing.T) {
+		sink := &refusingRowsSink{rowsSink: newRowsSink()}
+		hs := newBridgeOnlySession(t, sink)
+		hs.requestRowsDrain()
+		queueTwoRows(t, hs)
+		work := popFirst(t, hs)
+		delivered, gaveUp := hs.deliverForPump(work.emission, work.subs)
+		if delivered || gaveUp {
+			t.Fatalf("deliverForPump() = (%v, %v), want (false, false) for a refused drain-time send", delivered, gaveUp)
+		}
+		if got := sink.attemptCount(); got != 1 {
+			t.Fatalf("refusing sink saw %d attempt(s), want 1", got)
+		}
+		hs.abandonRowsDrain()
+		expectTwo(t, hs)
+		hs.settleRowEmission(work.emission, work.subs, delivered, gaveUp)
+		expectTwo(t, hs)
+		if got := sink.attemptCount(); got != 1 {
+			t.Fatalf("refusing sink saw %d attempt(s) after settlement, want 1 — nothing is retried after the sweep", got)
+		}
+	})
 
-	hs.endRowSend()
-	hs.countRowLossOnce(work.emission)
-	hs.releaseRowEmission(work.emission)
+	t.Run("refused send, settlement before sweep", func(t *testing.T) {
+		sink := &refusingRowsSink{rowsSink: newRowsSink()}
+		hs := newBridgeOnlySession(t, sink)
+		hs.requestRowsDrain()
+		queueTwoRows(t, hs)
+		work := popFirst(t, hs)
+		delivered, gaveUp := hs.deliverForPump(work.emission, work.subs)
+		if delivered || gaveUp {
+			t.Fatalf("deliverForPump() = (%v, %v), want (false, false) for a refused drain-time send", delivered, gaveUp)
+		}
+		hs.settleRowEmission(work.emission, work.subs, delivered, gaveUp)
+		if got := hs.rowsIncomplete.Load(); got != 1 {
+			t.Fatalf("rowsIncomplete = %d after settlement, want 1 — the popped row only", got)
+		}
+		hs.abandonRowsDrain()
+		expectTwo(t, hs)
+	})
+
+	t.Run("timed out send, sweep before settlement", func(t *testing.T) {
+		sink := newWedgeFirstSink()
+		t.Cleanup(func() { close(sink.firstGate) })
+		hs := newBridgeOnlySession(t, sink)
+		hs.requestRowsDrain()
+		queueTwoRows(t, hs)
+		work := popFirst(t, hs)
+		delivered, gaveUp := hs.deliverForPump(work.emission, work.subs)
+		if delivered || !gaveUp {
+			t.Fatalf("deliverForPump() = (%v, %v), want (false, true) for a wedged drain-time send", delivered, gaveUp)
+		}
+		if got := sink.attemptCount(); got != 1 {
+			t.Fatalf("wedged sink saw %d attempt(s), want 1", got)
+		}
+		hs.abandonRowsDrain()
+		expectTwo(t, hs)
+		hs.settleRowEmission(work.emission, work.subs, delivered, gaveUp)
+		expectTwo(t, hs)
+		if got := sink.attemptCount(); got != 1 {
+			t.Fatalf("wedged sink saw %d attempt(s) after settlement, want 1 — nothing is retried after the latch", got)
+		}
+	})
+
+	t.Run("timed out send, settlement before sweep", func(t *testing.T) {
+		sink := newWedgeFirstSink()
+		t.Cleanup(func() { close(sink.firstGate) })
+		hs := newBridgeOnlySession(t, sink)
+		hs.requestRowsDrain()
+		queueTwoRows(t, hs)
+		work := popFirst(t, hs)
+		delivered, gaveUp := hs.deliverForPump(work.emission, work.subs)
+		if delivered || !gaveUp {
+			t.Fatalf("deliverForPump() = (%v, %v), want (false, true) for a wedged drain-time send", delivered, gaveUp)
+		}
+		hs.settleRowEmission(work.emission, work.subs, delivered, gaveUp)
+		if got := hs.rowsIncomplete.Load(); got != 1 {
+			t.Fatalf("rowsIncomplete = %d after settlement, want 1 — the popped row only", got)
+		}
+		hs.abandonRowsDrain()
+		expectTwo(t, hs)
+	})
+
+	t.Run("sweep already counted the popped row before delivery", func(t *testing.T) {
+		sink := newWedgeFirstSink()
+		hs := newBridgeOnlySession(t, sink)
+		queueTwoRows(t, hs)
+		work := popFirst(t, hs)
+		hs.abandonRowsDrain()
+		expectTwo(t, hs)
+		delivered, gaveUp := hs.deliverForPump(work.emission, work.subs)
+		if delivered || gaveUp {
+			t.Fatalf("deliverForPump() = (%v, %v), want (false, false) after the sweep", delivered, gaveUp)
+		}
+		if got := sink.attemptCount(); got != 0 {
+			t.Fatalf("sink saw %d attempt(s) after the sweep, want 0", got)
+		}
+		hs.settleRowEmission(work.emission, work.subs, delivered, gaveUp)
+		expectTwo(t, hs)
+	})
+
+	t.Run("give-up latch already set before delivery", func(t *testing.T) {
+		sink := newWedgeFirstSink()
+		hs := newBridgeOnlySession(t, sink)
+		queueTwoRows(t, hs)
+		work := popFirst(t, hs)
+		hs.latchDrainAbandoned()
+		delivered, gaveUp := hs.deliverForPump(work.emission, work.subs)
+		if delivered || gaveUp {
+			t.Fatalf("deliverForPump() = (%v, %v), want (false, false) with the give-up latch set", delivered, gaveUp)
+		}
+		if got := sink.attemptCount(); got != 0 {
+			t.Fatalf("sink saw %d attempt(s) with the give-up latch set, want 0", got)
+		}
+		hs.settleRowEmission(work.emission, work.subs, delivered, gaveUp)
+		if got := hs.rowsIncomplete.Load(); got != 1 {
+			t.Fatalf("rowsIncomplete = %d after settlement, want 1 — the popped row only", got)
+		}
+		hs.abandonRowsDrain()
+		expectTwo(t, hs)
+	})
+}
+
+// A real pump and stop(): the pump has popped and failed its end-marker send
+// while stop's drain is armed, and is held at the s.mu gate before it settles
+// that failure. stop()'s grace then expires and the sweep runs FIRST, while
+// the popped emission is still registered in flight with the pump unable to
+// account it. The sweep must count it together with the row behind it; when
+// the pump resumes it must not state the same end twice.
+func TestStopSweepCountsPoppedEndBeforePumpSettles(t *testing.T) {
+	sink := &failingEndSink{rowsSink: newRowsSink(), entered: make(chan struct{}), release: make(chan struct{})}
+	hs, rt := stopTestSession(t, sink)
+	end := rt.DepartedRowCount()
+	(&rowBridge{hs}).IntervalEnd(endNonce(0xab), end, nil, false)
+	select {
+	case <-sink.entered:
+	case <-time.After(hangLimit):
+		t.Fatal("the pump never entered the end marker's send")
+	}
+	row := []emulator.Row{textRow("behind")}
+	(&rowBridge{hs}).OutputRows(end+1, row, 0)
+
+	stopped := make(chan struct{})
+	go func() {
+		hs.stop()
+		close(stopped)
+	}()
+	waittest.WaitForTimeout(t, "stop to request the row drain", hangLimit, hs.drainRequested)
+	// Hold s.mu so the pump cannot pass the end-requeue gate into its
+	// settlement after the send returns its error.
+	hs.mu.Lock()
+	close(sink.release)
+	waittest.WaitForTimeout(t, "the shutdown sweep to count the popped end and the row behind it", hangLimit, func() bool {
+		return hs.rowsIncomplete.Load() == 2
+	})
+	hs.mu.Unlock()
+
+	select {
+	case <-stopped:
+	case <-time.After(hangLimit):
+		t.Fatal("hostSession.stop never returned")
+	}
 	if got := hs.rowsIncomplete.Load(); got != 2 {
-		t.Fatalf("rowsIncomplete = %d after the pump resolved its popped emission, want 2 — the sweep's statement must not be counted twice", got)
+		t.Fatalf("rowsIncomplete = %d after the pump settled, want 2 — the sweep's statement must not be counted twice", got)
 	}
 }
 

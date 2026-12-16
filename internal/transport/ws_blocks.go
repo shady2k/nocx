@@ -72,8 +72,8 @@ func (s *WSServer) blockScopeFor(sessionID string) (blockScope, error) {
 	return blockScope{paneID: pane, since: sess.OpenedAt().UnixMilli()}, nil
 }
 
-// ledgerForBlocks is the repository the two reads run against, or nil when
-// the content store is not wired in this build.
+// ledgerForBlocks returns the repository for command-block reads, or nil
+// when the content store is not wired in this build.
 func (s *WSServer) ledgerForBlocks() content.LedgerRepository {
 	if s.contentDB == nil {
 		return nil

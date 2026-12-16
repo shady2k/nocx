@@ -42,7 +42,7 @@ import { tmpdir } from 'node:os'
 import {
   standalone as base,
   VaultBackend,
-  bindEndpoint,
+  bindResolvableEndpoint,
   endDaemonsUnder,
   openControlPlane,
   promptReady,
@@ -131,8 +131,17 @@ test.describe('a local pane survives the coordinator being replaced (nocx-ie23r.
     page,
   }) => {
     const ep1 = await backend.start()
-    await bindEndpoint(page, ep1)
-    await page.goto('/')
+    let endpoint = ep1
+    await bindResolvableEndpoint(page, async () => ({
+      ok: true,
+      host: '127.0.0.1',
+      port: endpoint.port,
+      token: endpoint.token,
+      kind: '',
+      message: '',
+      remedy: '',
+    }))
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
     await promptReady(page)
     await expect(page.locator(TABS)).toHaveCount(1, { timeout: 30_000 })
 
@@ -146,7 +155,7 @@ test.describe('a local pane survives the coordinator being replaced (nocx-ie23r.
     const { sessionId, paneId } = live1.sessions[0]
 
     // START THE LONG-RUNNING PROGRAM IN THE LOCAL PANE, the way a person does.
-    await page.keyboard.type(TICKER)
+    await page.keyboard.insertText(TICKER)
     await page.keyboard.press('Enter')
 
     // WAIT ON THE OBSERVABLE, never on a duration: the pid the program printed
@@ -173,9 +182,16 @@ test.describe('a local pane survives the coordinator being replaced (nocx-ie23r.
     // would be a reader of a process that is gone.
     wire1.close()
     const ep2 = await backend.restart()
-    await bindEndpoint(page, ep2)
-    await page.reload()
-    await promptReady(page)
+    endpoint = ep2
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    // The original command still owns the terminal input after reattachment.
+    const pane = page.locator('.pane.active')
+    await expect(pane.locator('.cmd-block-running')).toBeVisible({ timeout: 30_000 })
+    await expect(
+      pane
+        .locator('.cmd-header[data-variant="running"]')
+        .getByRole('button', { name: 'Stop', exact: true }),
+    ).toBeVisible()
 
     // THE PANE CAME BACK ON THE SAME SESSION, listed by the NEW coordinator and
     // still keyed to the pane it was the pipe of. A replacement that opened a

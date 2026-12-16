@@ -2,6 +2,16 @@ package lifecycle
 
 import "time"
 
+// RunningAttempt is the authenticated start retained at a reattached shell's
+// lifecycle cursor. ShellID identifies the start on the shell's own channel.
+type RunningAttempt struct {
+	ID        AttemptID
+	ShellID   AttemptID
+	Command   string
+	Cwd       string
+	StartedAt time.Time
+}
+
 // AttemptState is the terminal-or-not status of one execution attempt.
 type AttemptState uint8
 

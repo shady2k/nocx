@@ -33,7 +33,12 @@ package transport
 import (
 	"context"
 	"fmt"
+	"slices"
+	"time"
 
+	"github.com/shady2k/nocx/internal/content"
+	"github.com/shady2k/nocx/internal/lifecycle"
+	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/session"
 )
 
@@ -149,6 +154,9 @@ func (s *WSServer) ReadoptHostedSession(ctx context.Context, sid session.ID, rea
 	}
 	if hosted.LifecycleLane != "" {
 		s.RegisterLifecycleLane(hosted.LifecycleLane, sid)
+		if hosted.LifecycleResumeIntact {
+			s.restoreRunningCommand(ctx, sid, hosted.LifecycleLane)
+		}
 	}
 	if hosted.StartLifecycle != nil {
 		hosted.StartLifecycle()
@@ -165,6 +173,52 @@ func (s *WSServer) ReadoptHostedSession(ctx context.Context, sid session.ID, rea
 		s.settleAdoptedTerminalDomains(sid)
 	}
 	return nil
+}
+
+// restoreRunningCommand restores the authenticated start already committed at
+// the replay cursor. It must run before the bridge, so a completion retained
+// by the helper can settle the same attempt even if it arrived during restart.
+func (s *WSServer) restoreRunningCommand(ctx context.Context, sid session.ID, lane lifecycle.LaneID) {
+	if s.lifecyclePub == nil {
+		return
+	}
+	ledger := s.ledgerForBlocks()
+	if ledger == nil {
+		return
+	}
+	open := s.adoptableOpenBlock(sid)
+	if open.EntryID == "" || open.Fence != "" {
+		return
+	}
+	entry, err := ledger.Entry(ctx, open.EntryID)
+	if err != nil {
+		log.From(ctx).Warn("cannot read the reattached command", "session", sid, "error", err)
+		return
+	}
+	if entry == nil || entry.Kind != content.EntryShell || entry.Phase != content.PhaseBound || entry.StartedAt == nil {
+		return
+	}
+	for _, execution := range entry.Executions {
+		if execution.EndedAt != nil || !slices.ContainsFunc(execution.Artifacts, func(a content.Artifact) bool {
+			return a.ID == open.ArtifactID
+		}) {
+			continue
+		}
+		shellID := execution.ShellAttempt()
+		if entry.Client == lifecycleShellLedgerClient {
+			shellID = entry.ID
+		}
+		if shellID == "" {
+			return
+		}
+		if err := s.lifecyclePub.RestoreRunningAttempt(lane, lifecycle.RunningAttempt{
+			ID: lifecycle.AttemptID(entry.ID), ShellID: lifecycle.AttemptID(shellID),
+			Command: entry.Intent, Cwd: entry.Cwd, StartedAt: time.UnixMilli(*entry.StartedAt),
+		}); err != nil {
+			log.From(ctx).Debug("reattached lifecycle did not take the retained command", "session", sid, "error", err)
+		}
+		return
+	}
 }
 
 // reserveReadoptRx reserves admission before waiting for old bindings and

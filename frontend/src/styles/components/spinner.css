@@ -29,6 +29,12 @@
   .ui-spinner[data-size='sm'] {
     animation-timing-function: steps(8);
   }
+
+  /* Hidden panes stay mounted. Remove the animation rather than pausing
+     it so WebKit can release its layer until the command is visible. */
+  .pane:not(.active) .cmd-header-right .ui-spinner {
+    animation: none;
+  }
 }
 
 @keyframes ui-spin {

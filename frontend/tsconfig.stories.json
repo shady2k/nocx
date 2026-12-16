@@ -1,0 +1,8 @@
+{
+  // Storybook's own program: stories and the preview config, kept out of the
+  // production tsconfig.json so a story cannot drag Storybook types into the
+  // app, and checked explicitly by `npm run typecheck`.
+  "extends": "./tsconfig.json",
+  "include": ["src/**/*.stories.ts", "src/**/*.stories.tsx", ".storybook/**/*.ts"],
+  "exclude": ["node_modules"]
+}

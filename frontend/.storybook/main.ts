@@ -8,9 +8,6 @@ const config: StorybookConfig = {
     name: 'storybook-solidjs-vite',
     options: {},
   },
-  docs: {
-    autodocs: false,
-  },
   core: {
     disableTelemetry: true,
   },

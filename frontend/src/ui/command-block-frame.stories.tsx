@@ -3,10 +3,10 @@ import type { Meta, StoryObj } from 'storybook-solidjs-vite'
 import {
   createCommandBlockFrame,
   createCommandSuccess,
-  setCommandBlockFrameVariant,
   setHeaderInProgress,
 } from './command-block-frame'
 import { createButton } from './button-element'
+import { createMeta } from './meta'
 import { createSpinner } from './spinner-element'
 import { createPromptContext } from './prompt-context'
 import { AlertCircleIcon, iconElement } from './icons'
@@ -25,31 +25,38 @@ function CommandBlockFramePreview(props: {
     if (!host) return
     const running = props.state === 'running'
     const frame = createCommandBlockFrame({ variant: running ? 'running' : undefined })
-    setCommandBlockFrameVariant(frame.header, running ? 'running' : undefined)
     setHeaderInProgress(frame.header, running)
     frame.metaRow.append(
-      createPromptContext({
-        path: props.path,
-        branch: props.branch.length > 0 ? props.branch : undefined,
-      }),
+      createPromptContext(
+        {
+          path: props.path,
+          branch: props.branch.length > 0 ? props.branch : undefined,
+        },
+        { presentation: 'history' },
+      ),
     )
-    const command = document.createElement('div')
+    const commandRow = document.createElement('div')
+    commandRow.className = 'cmd-header-command'
+    const command = document.createElement('span')
     command.className = 'cmd-header-text'
     command.textContent = props.command
-    frame.header.append(command)
+    commandRow.append(command)
+    frame.header.append(frame.metaRow, commandRow, frame.status)
 
     if (props.state === 'success') {
-      const elapsed = document.createElement('span')
-      elapsed.className = 'cmd-duration'
-      elapsed.textContent = props.elapsed
-      frame.status.append(createCommandSuccess(), elapsed)
+      const mark = createCommandSuccess()
+      mark.setAttribute('aria-label', 'Succeeded')
+      frame.status.append(
+        mark,
+        createMeta([props.elapsed], { size: 'terminal', column: 'duration' }),
+      )
     } else if (props.state === 'error') {
       const mark = iconElement(AlertCircleIcon)
       mark.style.color = 'var(--color-danger)'
-      const elapsed = document.createElement('span')
-      elapsed.className = 'cmd-duration'
-      elapsed.textContent = props.elapsed
-      frame.status.append(mark, elapsed)
+      frame.status.append(
+        mark,
+        createMeta([props.elapsed], { size: 'terminal', column: 'duration' }),
+      )
     } else if (props.state === 'running') {
       frame.status.append(createSpinner({ label: 'Running', size: 'sm' }))
     } else {

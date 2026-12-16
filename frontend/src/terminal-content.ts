@@ -5290,9 +5290,6 @@ export class TerminalContent extends BasePaneContent {
         ) {
           this._submittedAwaitingStart = false
         }
-        if (this.lifecycle.state.kind === 'running') {
-          this._screenHandbackAwaitingBoundary = true
-        }
         this._syncPaneWaiting()
         this._syncLifecycleOwnership()
         // A START MUST NOT LEAVE THE KEYBOARD UNCLAIMED. The commit focuses
@@ -13710,6 +13707,10 @@ export class TerminalContent extends BasePaneContent {
 
   private _openAuthenticatedBlock(attempt: ExecutionAttempt): void {
     if (!this.scrollback) return
+    // Arm once when the command's block opens. The prompt boundary and its
+    // screen can arrive before completion and block.closed, so neither
+    // receipt can start another wait for the same boundary.
+    this._screenHandbackAwaitingBoundary = true
     const author =
       (attempt.submitId ? this.ledger?.recordForAttempt(attempt.id)?.author : undefined) ?? 'shell'
     const startAnchor = this.currentScreenAnchor()
@@ -14604,7 +14605,8 @@ export class TerminalContent extends BasePaneContent {
     // person made over the previous one.
     this._pendingAutomaticAttachment = null
     this._lastFrozenBlock = rec
-    if (this.lifecycle.state.kind !== 'prompt_ready') {
+    const attempt = rec.attemptId === undefined ? undefined : this.lifecycle.attempt(rec.attemptId)
+    if (attempt === undefined && this.lifecycle.state.kind !== 'prompt_ready') {
       this._screenHandbackAwaitingBoundary = true
     }
     // The freeze REPLACED rec.el with a freshly built element that knows
@@ -14615,7 +14617,7 @@ export class TerminalContent extends BasePaneContent {
     setBlockWhere(rec.el, { home: this.currentHome(), branch: this._blockBranch.get(rec.id) })
     this._requestBranchAfterSettle()
     // A completed command's prompt bytes are not live screen output. The
-    // running lifecycle (or this fallback for an unintegrated pane) holds the
+    // authenticated command start (or the fallback above) holds the
     // attachment closed until promptBoundary's ordered write barrier lands.
     this.refreshGrant(rec.el)
 

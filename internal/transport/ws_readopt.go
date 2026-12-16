@@ -179,14 +179,18 @@ func (s *WSServer) ReadoptHostedSession(ctx context.Context, sid session.ID, rea
 // the replay cursor. It must run before the bridge, so a completion retained
 // by the helper can settle the same attempt even if it arrived during restart.
 func (s *WSServer) restoreRunningCommand(ctx context.Context, sid session.ID, lane lifecycle.LaneID) {
-	if s.lifecyclePub == nil || s.contentDB == nil {
+	if s.lifecyclePub == nil {
+		return
+	}
+	ledger := s.ledgerForBlocks()
+	if ledger == nil {
 		return
 	}
 	open := s.adoptableOpenBlock(sid)
 	if open.EntryID == "" || open.Fence != "" {
 		return
 	}
-	entry, err := s.contentDB.Ledger().Entry(ctx, open.EntryID)
+	entry, err := ledger.Entry(ctx, open.EntryID)
 	if err != nil {
 		log.From(ctx).Warn("cannot read the reattached command", "session", sid, "error", err)
 		return

@@ -81,20 +81,21 @@ test.describe('a running block', () => {
   test('reveals the inline TUI prompt when its anchor arrives after the redraw was painted', async ({
     page,
   }, info) => {
-    let entryToHold: string | null = null
+    let anchorToHold: { entryId: string; afterRevision: number } | undefined
     let held: { revision: number; deliver: () => void } | undefined
     await page.routeWebSocket('**/session*', (socket) => {
       const server = socket.connectToServer()
       server.onMessage((message) => {
-        if (typeof message === 'string' && entryToHold !== null) {
+        if (typeof message === 'string' && anchorToHold !== undefined) {
           const { method, params } = JSON.parse(message)
           if (
             method === 'block.outputStart' &&
-            params.entryId === entryToHold &&
-            params.bufferKind === 'normal'
+            params.entryId === anchorToHold.entryId &&
+            params.bufferKind === 'normal' &&
+            params.screenRevision > anchorToHold.afterRevision
           ) {
             held = { revision: params.screenRevision, deliver: () => socket.send(message) }
-            entryToHold = null
+            anchorToHold = undefined
             return
           }
         }
@@ -126,10 +127,14 @@ test.describe('a running block', () => {
       expect.poll(() => visibleLiveRows(page), { timeout: 15_000 }).toContain(row)
     await expectRow('startup-ready')
     const startupRevision = await page.evaluate(() => window.__nocxPaneScreen?.()?.revision ?? -1)
-    entryToHold = await page
+    expect(startupRevision).toBeGreaterThanOrEqual(0)
+    const entryId = await page
       .locator('.pane.active .cmd-block-running')
       .getAttribute('data-entry-id')
-    expect(entryToHold).toBeTruthy()
+    if (!entryId) throw new Error('the running command has no ledger entry')
+    // A startup anchor may still be in transit after its rows have painted.
+    // Forward it and hold only the newer anchor for the redraw.
+    anchorToHold = { entryId, afterRevision: startupRevision }
     await page.keyboard.press('Space')
     await expect.poll(() => held?.revision).toBeGreaterThan(startupRevision)
     await page.keyboard.press('Space')

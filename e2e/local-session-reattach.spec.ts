@@ -175,7 +175,14 @@ test.describe('a local pane survives the coordinator being replaced (nocx-ie23r.
     const ep2 = await backend.restart()
     await bindEndpoint(page, ep2)
     await page.reload()
-    await promptReady(page)
+    // The original command still owns the terminal input after reattachment.
+    const pane = page.locator('.pane.active')
+    await expect(pane.locator('.cmd-block-running')).toBeVisible({ timeout: 30_000 })
+    await expect(
+      pane
+        .locator('.cmd-header[data-variant="running"]')
+        .getByRole('button', { name: 'Stop', exact: true }),
+    ).toBeVisible()
 
     // THE PANE CAME BACK ON THE SAME SESSION, listed by the NEW coordinator and
     // still keyed to the pane it was the pipe of. A replacement that opened a

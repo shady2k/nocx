@@ -12,11 +12,12 @@ import (
 // rectangle, under Session.mu. Serialized rows never point into a published
 // frame: a single unmoving status bar must not pin an old full document.
 type frameCache struct {
-	rows      []cachedFrameRow
-	geometry  GeometryCommit
-	buffer    uint64
-	alternate bool
-	partial   bool
+	rows           []cachedFrameRow
+	geometry       GeometryCommit
+	buffer         uint64
+	alternate      bool
+	partial        bool
+	damageSequence uint64 // Ghostty sample paired with these rows
 }
 
 type cachedFrameRow struct {
@@ -27,6 +28,12 @@ type cachedFrameRow struct {
 // Bound extra retained storage per session, including cells, graphemes and
 // the encoded rows. Cache only the rows that fit on larger screens.
 const maxFrameCacheBytes = 1 << 20
+
+func (c *frameCache) supportsDamage(geometry GeometryCommit) bool {
+	// Native tracking holds an entire render state. With a partial cache we
+	// still need to read the uncached rows, so leave reuse to the Go cache.
+	return len(c.rows) != 0 && !c.partial && c.geometry == geometry
+}
 
 func (c *frameCache) encode(s Snapshot) ([]byte, error) {
 	rows := s.Rows

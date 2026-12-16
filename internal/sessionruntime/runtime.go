@@ -655,7 +655,7 @@ func (s *Session) Snapshot() Snapshot {
 // holds s.mu when it runs the caller's check, and Snapshot would deadlock
 // taken from inside it.
 func (s *Session) snapshotLocked() Snapshot {
-	snap := s.frameSnapshotLocked()
+	snap := s.frameSnapshotLocked(nil)
 	snap.Screen = s.screenTextLocked()
 	return snap
 }
@@ -663,8 +663,8 @@ func (s *Session) snapshotLocked() Snapshot {
 // frameSnapshotLocked constructs the revision's facts under s.mu. Publication
 // needs styled rows, not the text projection; snapshotLocked adds that projection
 // only for full snapshot readers, including Commit's check.
-func (s *Session) frameSnapshotLocked() Snapshot {
-	rows, cur, identity, modes := s.screenStateLocked()
+func (s *Session) frameSnapshotLocked(clean []bool) Snapshot {
+	rows, cur, identity, modes := s.readScreenStateLocked(clean)
 	baseRow, err := s.activeBaseRowLocked(identity.AltScreen)
 	if err != nil {
 		// A failed boundary read cannot establish a truthful absolute row.
@@ -712,12 +712,20 @@ func (s *Session) frameSnapshotLocked() Snapshot {
 // 0x0 and refuse `incomparable` rather than being handed a screen nobody
 // read.
 func (s *Session) screenStateLocked() ([]emulator.Row, emulator.Cursor, ScreenIdentity, emulator.Modes) {
+	return s.readScreenStateLocked(nil)
+}
+
+func (s *Session) readScreenStateLocked(clean []bool) ([]emulator.Row, emulator.Cursor, ScreenIdentity, emulator.Modes) {
 	geom, err := s.emulator.Geometry()
 	if err != nil {
 		return nil, emulator.Cursor{}, ScreenIdentity{At: s.inc}, emulator.Modes{}
 	}
 	rows := make([]emulator.Row, 0, geom.Rows)
 	for y := range geom.Rows {
+		if len(clean) == geom.Rows && clean[y] && len(s.frameRows.rows) == geom.Rows && s.frameRows.rows[y].wire != nil {
+			rows = append(rows, s.frameRows.rows[y].row)
+			continue
+		}
 		row, rowErr := s.emulator.Row(y)
 		if rowErr != nil {
 			return nil, emulator.Cursor{}, ScreenIdentity{At: s.inc}, emulator.Modes{}
@@ -2506,6 +2514,13 @@ func (s *Session) publishFrameLocked(urgent bool) error {
 	return nil
 }
 
+// Only publication may share immutable rows from the previous frame.
+// Readers of Snapshot and history must still receive their own copies.
+type frameChangeTracker interface {
+	UnchangedFrameRows(previous uint64) (sequence uint64, unchanged []bool)
+	DiscardFrameDamage()
+}
+
 // publishNowLocked encodes the active screen at the current revision, hands it
 // to every attached consumer, and remembers it as the frame an attacher or a
 // resync is owed. The snapshot is taken HERE, at publication, under the lock the
@@ -2517,8 +2532,25 @@ func (s *Session) publishFrameLocked(urgent bool) error {
 // that asked for state, and the bound's own fail-open owes a person whose
 // program never released.
 func (s *Session) publishNowLocked() error {
-	snap := s.frameSnapshotLocked()
+	tracker, tracksDamage := s.emulator.(frameChangeTracker)
+	previous := s.frameRows.damageSequence
+	var sequence uint64
+	var clean []bool
+	if tracksDamage && s.frameRows.supportsDamage(s.geom) {
+		sequence, clean = tracker.UnchangedFrameRows(previous)
+	}
+
+	snap := s.frameSnapshotLocked(clean)
 	encoded, err := s.frameRows.encode(snap)
+	// Taking a sample consumes native damage. Only a successful update of
+	// the complete Go cache may serve as the baseline for the next sample.
+	if err != nil || !s.frameRows.supportsDamage(s.geom) {
+		if tracksDamage && (sequence != 0 || previous != 0) {
+			tracker.DiscardFrameDamage()
+		}
+		sequence = 0
+	}
+	s.frameRows.damageSequence = sequence
 	if errors.Is(err, ErrNoScreen) {
 		return nil
 	}

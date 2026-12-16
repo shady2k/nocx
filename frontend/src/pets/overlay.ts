@@ -409,6 +409,8 @@ export class PetOverlay {
     source: LedgeSource
     /** What is drawn in the body space above this edge, from the last sweep. */
     covered: readonly Span[]
+    /** Whether the underfoot ink must be re-read on the next `_follow()` frame. */
+    coveredStale: boolean
   } | null = null
   private _stale = true
   private _viewport = { width: 0, height: 0 }
@@ -579,6 +581,7 @@ export class PetOverlay {
   /** The layout moved; re-read it before the next frame. */
   invalidate(): void {
     this._stale = true
+    if (this._standingOn !== null) this._standingOn.coveredStale = true
   }
 
   dispose(): void {
@@ -639,15 +642,33 @@ export class PetOverlay {
     if (typeof MutationObserver !== 'undefined') {
       const mo = new MutationObserver((records) => {
         this._rediscover(records)
+        // Keep tracking removals even in a background pane. Its descendants
+        // cannot change the default terrain until the pane itself is shown.
+        // Pane transitions, shared chrome and custom ledges still invalidate.
+        if (
+          !this._opts.ledges &&
+          records.every(({ target, type }) => {
+            const el = target instanceof Element ? target : target.parentElement
+            if (!el) return false
+            const pane = el.closest('.pane')
+            if (!pane || (type === 'attributes' && target === pane)) return false
+            return !pane.matches(ACTIVE_PANE_SELECTOR)
+          })
+        )
+          return
         mark()
       })
-      // `class` as well as childList: which pane is active is a CLASS, so
-      // without it switching tabs left the animal walking on the geometry of
-      // a pane nobody can see. The filter is what keeps this affordable —
-      // the editor rewrites other attributes on every keystroke.
+      // `class` as well as childList and characterData: which pane is active is
+      // a CLASS, so without it switching tabs left the animal walking on the
+      // geometry of a pane nobody can see; streaming answer lines and live
+      // Meta updates mutate existing Text nodes in place, whose ink narrows
+      // usable ground even while the scroll position stands still. The
+      // attribute filter is what keeps this affordable — the editor rewrites
+      // other attributes on every keystroke.
       mo.observe(this._blocks, {
         childList: true,
         subtree: true,
+        characterData: true,
         attributes: true,
         attributeFilter: ['class'],
       })
@@ -730,6 +751,7 @@ export class PetOverlay {
     if (!io) return
     let removed = false
     for (const record of records) {
+      if (record.type === 'characterData') continue
       if (record.type === 'attributes') {
         if (record.target instanceof Element) this._discover(record.target)
         continue
@@ -784,8 +806,6 @@ export class PetOverlay {
         // is worse than no identity at all.
         const id = `l:${(el.dataset.petLedge ??= String(++this._nextLedgeId))}`
         const edge = (source.edge === 'top' ? r.top : r.bottom) - host.top
-        const band = { top: edge - this._height, bottom: edge }
-        const origin = { x: host.left, y: host.top }
         const candidate: LedgeCandidate = {
           id,
           left: r.left - host.left,
@@ -793,12 +813,17 @@ export class PetOverlay {
           top: edge,
           // The body occupies the space ABOVE the edge; a ledge is stood
           // UNDER by the tab strip, whose own rows are then what is above.
-          covered:
-            source.edge === 'bottom' ? inkInside(el, band, origin) : inkAbove(el, band, origin),
+          covered: this._coveredFor(el, source, edge),
         }
         if (source.edge === 'bottom') stripId = id
         if (id === this._pet.ledgeId) {
-          this._standingOn = { id, el, source, covered: candidate.covered ?? [] }
+          this._standingOn = {
+            id,
+            el,
+            source,
+            covered: candidate.covered ?? [],
+            coveredStale: false,
+          }
         }
         candidates.push(candidate)
       }
@@ -868,6 +893,12 @@ export class PetOverlay {
     this._stale = false
   }
 
+  private _coveredFor(el: Element, source: LedgeSource, edge: number): Span[] {
+    const band = { top: edge - this._height, bottom: edge }
+    const origin = { x: this._hostLeft, y: this._hostTop }
+    return source.edge === 'bottom' ? inkInside(el, band, origin) : inkAbove(el, band, origin)
+  }
+
   /** Keep the ledge underfoot current without re-deriving the world. */
   private _follow(): void {
     const held = this._standingOn
@@ -888,6 +919,10 @@ export class PetOverlay {
       this._width,
       this._viewport.width,
     )
+    if (held.coveredStale) {
+      held.covered = this._coveredFor(held.el, held.source, y)
+      held.coveredStale = false
+    }
     const clear = clearSpan(visible, held.covered, this._width / 2 + DEFAULT_TERRAIN.inset)
     if (
       clear === null ||
@@ -941,10 +976,11 @@ export class PetOverlay {
       // the animal rides a scroll smoothly. The full sweep is what costs — it
       // reads every block and chip of the pane — so it runs only when
       // something said the layout moved, and at most this often.
-      this._follow()
       if (this._stale && t - this._lastSweep >= SWEEP_INTERVAL_MS) {
         this._lastSweep = t
         this._measure()
+      } else {
+        this._follow()
       }
       const floor = this._floor
       if (floor === null) {

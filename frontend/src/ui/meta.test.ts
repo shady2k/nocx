@@ -129,6 +129,51 @@ describe('createMetaSeparator — the standalone dot between two Metas (spec 202
 })
 
 describe('updateMeta — the same element, restated', () => {
+  it('keeps the parts and separator while a running duration advances', () => {
+    const el = createMeta(['running', '1.0s'], { size: 'terminal' })
+    const duration = el.lastElementChild!.firstChild
+    const watcher = new MutationObserver(() => {})
+    watcher.observe(el, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+    })
+    updateMeta(el, ['running', '1.1s'], { size: 'terminal' })
+    expect(el.textContent).toBe('running · 1.1s')
+    expect(el.lastElementChild!.firstChild).toBe(duration)
+    expect(watcher.takeRecords().map((r) => r.type)).toEqual(['characterData'])
+    updateMeta(el, ['running', '1.1s'], { size: 'terminal' })
+    expect(watcher.takeRecords()).toHaveLength(0)
+    watcher.disconnect()
+    updateMeta(el, [{ text: 'failed', emphasis: 'strong' }, ''])
+    expect(el.firstElementChild?.getAttribute('data-emphasis')).toBe('strong')
+    updateMeta(el, ['ready', '2s'])
+    expect(el.firstElementChild?.hasAttribute('data-emphasis')).toBe(false)
+    expect(el.textContent).toBe('ready · 2s')
+    updateMeta(el, [])
+    expect(el.childNodes).toHaveLength(0)
+  })
+
+  it('grows and shrinks part counts and separators cleanly while clearing obsolete size', () => {
+    const el = createMeta(['one'], { size: 'terminal' })
+    expect(el.dataset.size).toBe('terminal')
+    expect(el.querySelectorAll('.ui-meta__part')).toHaveLength(1)
+    expect(el.querySelectorAll('.ui-meta__sep')).toHaveLength(0)
+
+    updateMeta(el, ['one', { text: 'two', emphasis: 'strong' }, 'three'])
+    expect(el.hasAttribute('data-size')).toBe(false)
+    expect(el.querySelectorAll('.ui-meta__part')).toHaveLength(3)
+    expect(el.querySelectorAll('.ui-meta__sep')).toHaveLength(2)
+    expect(el.textContent).toBe('one · two · three')
+    expect(el.querySelectorAll('.ui-meta__part')[1]?.getAttribute('data-emphasis')).toBe('strong')
+
+    updateMeta(el, ['only'])
+    expect(el.querySelectorAll('.ui-meta__part')).toHaveLength(1)
+    expect(el.querySelectorAll('.ui-meta__sep')).toHaveLength(0)
+    expect(el.textContent).toBe('only')
+  })
+
   it('replaces the parts and every option, removing ones no longer asked for', () => {
     const el = createMeta(['3s'], { tone: 'accent', column: 'duration', title: 'running' })
     updateMeta(el, ['exit 1'], { tone: 'danger' })

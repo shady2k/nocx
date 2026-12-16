@@ -7,6 +7,28 @@ import { CommandSnapshotStore } from '../command-snapshot'
 import { createAnswerBody } from './answer-body'
 import { blockOutputText } from './blocks'
 
+it('keeps a selection on a partial answer as more chunks arrive', () => {
+  const output = document.createElement('div')
+  const body = createAnswerBody(output, { store: new CommandSnapshotStore() })
+  body.append('read **this')
+  const text = output.querySelector('.term-line')!.firstChild!
+  const range = document.createRange()
+  range.setStart(text, 0)
+  range.setEnd(text, 4)
+  body.append('** 👋')
+  expect(range.toString()).toBe('read')
+  expect(output.textContent).toBe('read **this** 👋')
+  body.append('\nnext')
+  body.finish()
+  const restored = document.createElement('div')
+  const whole = createAnswerBody(restored, {
+    store: new CommandSnapshotStore(),
+  })
+  whole.append('read **this** 👋\nnext')
+  whole.finish()
+  expect(output.innerHTML).toBe(restored.innerHTML)
+})
+
 /** Top-level rules of the shipped stylesheet, comments stripped — the shape
  *  live-clip.test.ts and cmd-output-wrap.test.ts pin CSS with. The row rule
  *  is shared with the painter's grid rows (`.term-line, .term-grid-row`), so

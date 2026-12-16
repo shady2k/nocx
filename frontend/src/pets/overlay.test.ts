@@ -203,6 +203,103 @@ function overlayOn(
 }
 
 describe('a pet over a pane', () => {
+  it('ignores churn inside a hidden pane but measures it when shown', async () => {
+    const s = stand([200])
+    const other = document.createElement('div')
+    other.className = 'pane'
+    const block = document.createElement('div')
+    block.className = 'cmd-block'
+    block.getBoundingClientRect = () => rect(50, 150, 550, 190)
+    const text = document.createTextNode('2.0s')
+    block.append(text)
+    other.append(block)
+    s.host.append(other)
+    const measure = vi.spyOn(s.host, 'getBoundingClientRect')
+    const overlay = overlayOn({ ...s, blocks: s.host })
+    try {
+      await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+      s.pump(1)
+      measure.mockClear()
+      // Both in-place Text edits (characterData, as in streaming answer lines
+      // and Meta duration ticks) and childList churn in a background pane must
+      // not trigger a terrain sweep.
+      text.appendData(' -> 2.1s')
+      block.append(document.createElement('span'))
+      await Promise.resolve()
+      s.pump(0.3)
+      expect(measure).not.toHaveBeenCalled()
+      s.blocks.classList.remove('active')
+      other.classList.add('active')
+      await Promise.resolve()
+      s.pump(0.3)
+      expect(block.dataset.petLedge).toBeDefined()
+      measure.mockClear()
+      // Once the pane is visible, editing the same Text node in place must
+      // invalidate terrain without any scroll or childList change.
+      text.appendData(' -> 3.0s')
+      await Promise.resolve()
+      s.pump(0.3)
+      expect(measure).toHaveBeenCalled()
+    } finally {
+      overlay.dispose()
+    }
+  })
+
+  it('still measures mutations in shared chrome outside any pane and when custom ledges are configured', async () => {
+    const s = stand([200])
+    const chrome = document.createElement('div')
+    chrome.className = 'chrome-bar'
+    s.host.append(chrome)
+    const measure = vi.spyOn(s.host, 'getBoundingClientRect')
+    const overlay = overlayOn({ ...s, blocks: s.host })
+    try {
+      await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+      s.pump(1)
+      measure.mockClear()
+      chrome.textContent = 'updated'
+      await Promise.resolve()
+      s.pump(0.3)
+      expect(measure).toHaveBeenCalled()
+    } finally {
+      overlay.dispose()
+    }
+
+    const s2 = stand([200])
+    const hidden = document.createElement('div')
+    hidden.className = 'pane'
+    const inner = document.createElement('div')
+    inner.className = 'cmd-block'
+    inner.getBoundingClientRect = () => rect(50, 150, 550, 190)
+    hidden.append(inner)
+    s2.host.append(hidden)
+    const measureCustom = vi.spyOn(s2.host, 'getBoundingClientRect')
+    const overlayCustom = new PetOverlay({
+      settings: settingsStub(),
+      host: s2.host,
+      blocks: s2.host,
+      ledges: [{ selector: '.pane .cmd-block', edge: 'top' }],
+      pack: PACK,
+      imageSource: IMAGES,
+      rng: () => 0.99,
+      raf: (cb) => {
+        s2.frames.push(cb)
+        return s2.frames.length
+      },
+      caf: () => {},
+    })
+    try {
+      await vi.waitFor(() => expect(s2.frames.length).toBeGreaterThan(0))
+      s2.pump(1)
+      measureCustom.mockClear()
+      inner.textContent = 'changed'
+      await Promise.resolve()
+      s2.pump(0.3)
+      expect(measureCustom).toHaveBeenCalled()
+    } finally {
+      overlayCustom.dispose()
+    }
+  })
+
   beforeEach(() => {
     document.body.innerHTML = ''
   })
@@ -1205,5 +1302,108 @@ describe('the ground keeps clear of what is drawn above it (nocx-2aa9o)', () => 
     const clipped = await paneWithRow({ right: 120, clip: true })
     expect(clipped.bodyLeft()).toBeGreaterThan(120)
     clipped.s.host.remove()
+  })
+
+  it('clears the ledge underfoot when in-place Text growth covers its band', async () => {
+    const s = stand([200])
+    const line = document.createElement('span')
+    const text = document.createTextNode('hi')
+    line.append(text)
+    let textRight = 100
+    line.getBoundingClientRect = () => rect(0, 170, textRight, 195)
+    s.blocks.prepend(line)
+    vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(
+      () => [rect(0, 170, textRight, 195)] as unknown as DOMRectList,
+    )
+
+    const overlay = overlayOn(s)
+    try {
+      await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+      // Let the pet land on the block at y = 200 and establish `_standingOn`.
+      s.pump(3)
+      // Trigger a sweep so `_lastSweep` is right now (next full sweep gated by
+      // SWEEP_INTERVAL_MS = 100ms), while the pet is already standing on the ledge.
+      overlay.invalidate()
+      s.pump(1 / 60)
+      const world = s.host.querySelector<HTMLElement>('.pet-world')!
+      const yOf = () =>
+        Number(/translate\([-\d.]+px, ([-\d.]+)px\)/.exec(world.style.transform)![1]) + 34
+      expect(yOf()).toBeCloseTo(200, 0)
+
+      // Append to the same Text node (characterData, no scroll, no childList)
+      // so the text now spans the whole ledge width. Even before the 100ms
+      // full-sweep interval elapses, `_follow()` refreshes the covered bounds
+      // and drops the pet off the newly covered ledge.
+      textRight = 600
+      text.appendData(' — more words covering the entire ledge')
+      await Promise.resolve()
+      s.pump(0.05)
+      expect(yOf()).toBeGreaterThan(200)
+    } finally {
+      overlay.dispose()
+    }
+  })
+
+  it('measures underfoot ink once per invalidation across follow frames', async () => {
+    const s = stand([200])
+    const answer = document.createElement('div')
+    answer.getBoundingClientRect = () => rect(0, 0, 600, 195)
+    let rowReads = 0
+    const rowBounds = [rect(0, 0, 600, 80), rect(0, 80, 600, 160), rect(0, 170, 100, 195)]
+    let textRight = 100
+    const text = document.createTextNode('hi')
+    const rows = rowBounds.map((bounds, index) => {
+      const row = document.createElement('div')
+      row.getBoundingClientRect = () => {
+        rowReads++
+        return index === 2 ? rect(0, 170, textRight, 195) : bounds
+      }
+      if (index === 2) row.append(text)
+      answer.append(row)
+      return row
+    })
+    s.blocks.prepend(answer)
+    let rangeReads = 0
+    vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(() => {
+      rangeReads++
+      return [rect(0, 170, textRight, 195)] as unknown as DOMRectList
+    })
+
+    const overlay = overlayOn(s)
+    try {
+      await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+      s.pump(3)
+      // Anchor `_lastSweep` right now while the pet is standing on the block.
+      overlay.invalidate()
+      s.pump(1 / 60)
+      const world = s.host.querySelector<HTMLElement>('.pet-world')!
+      const yOf = () =>
+        Number(/translate\([-\d.]+px, ([-\d.]+)px\)/.exec(world.style.transform)![1]) + 34
+      expect(yOf()).toBeCloseTo(200, 0)
+
+      rowReads = 0
+      rangeReads = 0
+      // One scroll right after a full sweep leaves `_stale` true until the next
+      // 100ms sweep. Across four follow frames (~67ms), underfoot ink must be
+      // measured only once rather than re-scanning every answer row each frame.
+      s.blocks.dispatchEvent(new Event('scroll'))
+      s.pump(4 / 60)
+      expect(rowReads).toBe(rows.length)
+      expect(rangeReads).toBe(1)
+      expect(yOf()).toBeCloseTo(200, 0)
+
+      // A subsequent in-place text edit before the 100ms sweep still refreshes
+      // underfoot ink once and drops the pet when the ledge becomes covered.
+      textRight = 600
+      text.appendData(' — more words covering the entire ledge')
+      await Promise.resolve()
+      s.pump(1 / 60)
+      expect(rowReads).toBe(rows.length * 2)
+      expect(rangeReads).toBe(2)
+      s.pump(2 / 60)
+      expect(yOf()).toBeGreaterThan(200)
+    } finally {
+      overlay.dispose()
+    }
   })
 })

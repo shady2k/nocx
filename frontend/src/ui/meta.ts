@@ -56,29 +56,37 @@ export function createMetaSeparator(opts: { size?: 'sm' | 'terminal' } = {}): HT
   return sep
 }
 
-function fill(el: HTMLSpanElement, parts: readonly MetaPart[], opts: MetaOptions): void {
-  el.dataset.tone = opts.tone ?? 'muted'
-  if (opts.column === undefined) el.removeAttribute('data-column')
-  else el.dataset.column = opts.column
-  if (opts.title === undefined) el.removeAttribute('title')
-  else el.title = opts.title
-  if (opts.size === undefined) el.removeAttribute('data-size')
-  else el.dataset.size = opts.size
+function syncAttribute(el: Element, name: string, value: string | undefined): void {
+  if (el.getAttribute(name) === (value ?? null)) return
+  if (value === undefined) el.removeAttribute(name)
+  else el.setAttribute(name, value)
+}
 
-  const children: HTMLSpanElement[] = []
+function fill(el: HTMLSpanElement, parts: readonly MetaPart[], opts: MetaOptions): void {
+  syncAttribute(el, 'data-tone', opts.tone ?? 'muted')
+  syncAttribute(el, 'data-column', opts.column)
+  syncAttribute(el, 'title', opts.title)
+  syncAttribute(el, 'data-size', opts.size)
+
+  // Keep the alternating part/separator structure. A clock tick should edit
+  // one text node, not announce a new subtree to every layout observer.
   parts.forEach((part, i) => {
-    if (i > 0) children.push(createMetaSeparator())
-    const span = document.createElement('span')
-    span.className = 'ui-meta__part'
-    if (typeof part === 'string') {
-      span.textContent = part
-    } else {
-      span.textContent = part.text
-      if (part.emphasis === 'strong') span.dataset.emphasis = 'strong'
+    let span = el.children.item(2 * i)
+    if (!span) {
+      if (i > 0) el.append(createMetaSeparator())
+      span = document.createElement('span')
+      span.className = 'ui-meta__part'
+      el.append(span)
     }
-    children.push(span)
+    const text = typeof part === 'string' ? part : part.text
+    syncAttribute(span, 'data-emphasis', typeof part === 'string' ? undefined : part.emphasis)
+    const node = span.firstChild
+    if (node instanceof Text) {
+      if (node.data !== text) node.data = text
+    } else if (text) span.textContent = text
   })
-  el.replaceChildren(...children)
+  const count = Math.max(0, 2 * parts.length - 1)
+  while (el.childElementCount > count) el.lastElementChild!.remove()
 }
 
 export function createMeta(parts: readonly MetaPart[], opts: MetaOptions = {}): HTMLSpanElement {

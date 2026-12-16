@@ -513,6 +513,23 @@ function publishConnected(client: ClientFake, content: TerminalContent): void {
 // ═══════════════════════════════════════════════════════════════════════════
 // Geometry handoff and PTY resize policy (nocx-cwnz0)
 // ═══════════════════════════════════════════════════════════════════════════
+it('reports the tab visibility again when a hidden session reattaches', async () => {
+  const { content, tab, teardown } = await mountTerminal()
+  try {
+    tab.setActive(true)
+    await vi.waitFor(() => expect(sessionOf(content).setVisible).toHaveBeenCalledWith(true))
+    const session = sessionOf(content)
+    session.setVisible.mockClear()
+    tab.setActive(false)
+    session.fireAttachment({ kind: 'attaching' })
+    session.fireAttachment({ kind: 'attached' })
+    tab.setActive(true)
+    expect(session.setVisible.mock.calls).toEqual([[false], [false], [true]])
+  } finally {
+    teardown()
+  }
+})
+
 // Two fit drivers share one geometry decision: the presentation delivery
 // (viewportChanged) and the live-region output path (refitIfResized). A pane
 // fit followed by identical parsed-output frames must not fit the same usable
@@ -17434,6 +17451,47 @@ describe('TerminalContent visibility preserves the accepted painter frame', () =
       p.teardown()
     }
   })
+
+  it.each([false, true])(
+    'accepts the correlated prompt screen immediately when the effect arrives first: %s',
+    async (effectFirst) => {
+      const p = await controlledPaintPane()
+      try {
+        const prompt = () =>
+          p.session.fireEffect({
+            sessionId: p.session.sessionId,
+            generation: '1',
+            effectId: '1',
+            kind: 'promptBoundary',
+            title: '',
+            body: '',
+            screenRevision: 2,
+          })
+        p.session.fireScreenFrame(screenFrame(1, ['first frame']))
+        if (effectFirst) prompt()
+        p.session.fireScreenFrame(screenFrame(2, ['prompt screen']))
+        if (!effectFirst) {
+          expect(p.model.current()?.revision).toBe(1)
+          prompt()
+        }
+        expect(p.model.current()?.revision).toBe(2)
+        expect(p.settled).toHaveBeenCalledOnce()
+        expect(p.paint).not.toHaveBeenCalled()
+
+        const titled = screenFrame(3, ['metadata screen'])
+        titled.state.title = 'hidden title'
+        titled.state.cwd = { host: '', path: '/hidden/project' }
+        p.session.fireScreenFrame(titled)
+        expect(p.tab.title).toBe('hidden title')
+        expect(p.cwd).toHaveBeenCalledWith('/hidden/project')
+        expect(p.model.current()?.revision).toBe(3)
+        p.flush()
+        expect(p.settled).toHaveBeenCalledOnce()
+      } finally {
+        p.teardown()
+      }
+    },
+  )
 
   it('cancels a pending paint on hide and paints only the latest hidden state on show', async () => {
     const p = await controlledPaintPane()

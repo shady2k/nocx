@@ -7101,6 +7101,7 @@ export class TerminalContent extends BasePaneContent {
       sessionBind.attachmentRevision++
       if (attachment.kind === 'unavailable') void this._restoreIfLocalIsActive(session)
       if (attachment.kind !== 'attached') return
+      session.setVisible(this._active)
       sessionBind.callHeld = false
       this._releaseDeferredShellSubmissions()
       void this.drainSessionCallQueue()
@@ -7307,6 +7308,12 @@ export class TerminalContent extends BasePaneContent {
             pane: this.pane.paneId,
           })
           return
+        }
+        if (
+          (this._heldHiddenFrame?.revision ?? 0) >= requiredScreenRevision &&
+          this._heldHiddenFrame !== null
+        ) {
+          this._applyHeldHiddenFrame()
         }
         const acceptedScreenRevision = cellModel.current()?.revision ?? 0
         if (acceptedScreenRevision < requiredScreenRevision) {
@@ -8518,6 +8525,7 @@ export class TerminalContent extends BasePaneContent {
   setVisible(visible: boolean): void {
     const wasVisible = this._active
     super.setVisible(visible)
+    if (visible !== wasVisible && !this._disposed) this.session?.setVisible(visible)
     const sb = this.scrollback
     if (visible && !wasVisible && sb && !this._disposed) {
       sb.settleAround(() => {
@@ -10494,6 +10502,18 @@ export class TerminalContent extends BasePaneContent {
   /** Take one frame for a hidden pane: the first of a burst now, the rest at
    *  the display's own cadence (nocx-07ymy). */
   private _holdHiddenFrame(frame: SessionFrame): void {
+    const current = this._cellModel?.current()
+    if (
+      (this._deferredPromptBoundary !== null && frame.revision >= this._deferredPromptBoundary) ||
+      (current &&
+        (frame.state.title !== current.state.title ||
+          frame.state.cwd?.path !== current.state.cwd?.path ||
+          frame.state.cwd?.host !== current.state.cwd?.host))
+    ) {
+      this._heldHiddenFrame = frame
+      this._applyHeldHiddenFrame()
+      return
+    }
     if (this._hiddenGateOpen) {
       this._hiddenGateOpen = false
       this._acceptFrame?.(frame)

@@ -57,7 +57,8 @@ const paneScreenTimeout = 5 * time.Second
 // what is left here is the honest case, and this error is genuinely "no helper
 // holds it" and nothing else.
 var errNoPaneRuntime = errors.New(
-	"nocx cannot watch this pane: no helper is holding its terminal, so there is no screen to read")
+	"nocx cannot watch this pane: no helper is holding its terminal, so there is no screen to read",
+)
 
 // paneScreen is the ONE implementation of paneview.Source.
 //
@@ -226,6 +227,16 @@ func (p *paneScreen) ResendScreen(ctx context.Context, sessionID string) error {
 		return err
 	}
 	return c.ResendScreen(ctx, id)
+}
+
+func (p *paneScreen) SetScreenVisible(ctx context.Context, sessionID string, visible bool, revision uint64) error {
+	ctx, cancel := context.WithTimeout(ctx, paneScreenTimeout)
+	defer cancel()
+	c, id, err := p.owner(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	return c.SetScreenVisible(ctx, id, visible, revision)
 }
 
 // owner finds the helper that holds a pane's terminal, and the handle that

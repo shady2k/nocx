@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/helper/session.screen-visibility.params.schema.json",
+  "title": "HelperSessionScreenVisibilityParams",
+  "description": "The current subscriber's screen demand for one helper-owned session.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["session", "attachment", "revision", "visible"],
+  "properties": {
+    "session": {
+      "$ref": "https://nocx.local/contracts/helper/identities.schema.json#/$defs/hostSessionId"
+    },
+    "attachment": {
+      "$ref": "https://nocx.local/contracts/helper/identities.schema.json#/$defs/attachmentId"
+    },
+    "revision": { "type": "integer", "minimum": 1 },
+    "visible": { "type": "boolean" }
+  }
+}

@@ -36,11 +36,12 @@ import (
 
 type parkingHelper struct {
 	*helperclient.Client
-	reg       *session.Reg
-	publish   func(session.ID, uint64, []byte) bool
-	endMu     sync.Mutex
-	ends      []session.ID
-	beforeEnd func(session.ID)
+	reg              *session.Reg
+	publish          func(session.ID, uint64, []byte) bool
+	endMu            sync.Mutex
+	ends             []session.ID
+	beforeEnd        func(session.ID)
+	visibilityEvents chan visibilityEvent
 }
 
 type parkingAttachment struct {
@@ -113,6 +114,22 @@ func (h *parkingHelper) ResendScreen(ctx context.Context, id string) error {
 	return h.Client.ResendScreen(ctx, parkingHostID(id))
 }
 
+type visibilityEvent struct {
+	sid      string
+	visible  bool
+	revision uint64
+	err      error
+}
+
+func (h *parkingHelper) SetScreenVisible(ctx context.Context, sid string, visible bool, revision uint64) error {
+	err := h.Client.SetScreenVisible(ctx, parkingHostID(sid), visible, revision)
+	select {
+	case h.visibilityEvents <- visibilityEvent{sid: sid, visible: visible, revision: revision, err: err}:
+	default:
+	}
+	return err
+}
+
 const parkingOutputMarker = "PARKED_OUTPUT"
 
 type parkingStand struct {
@@ -132,7 +149,7 @@ func newParkingStand(t *testing.T, beforeEnd ...func(session.ID)) *parkingStand 
 func newParkingStandWithSSHPlan(t *testing.T, prepare func(context.Context, OpenSpec) (SSHOpenPlan, error), beforeEnd ...func(session.ID)) *parkingStand {
 	t.Helper()
 	ctx, logger := logtest.New(t)
-	h := &parkingHelper{Client: inProcessOutputHelper(t), reg: session.New(logger, nil)}
+	h := &parkingHelper{Client: inProcessOutputHelper(t), reg: session.New(logger, nil), visibilityEvents: make(chan visibilityEvent, 16)}
 	if len(beforeEnd) > 0 {
 		h.beforeEnd = beforeEnd[0]
 	}

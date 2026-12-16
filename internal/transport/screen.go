@@ -79,6 +79,7 @@ func (s *WSServer) resendScreen(ctx context.Context, sid session.ID) {
 	if s.screenResender == nil {
 		return
 	}
+	s.resetScreenVisibility(ctx, sid)
 	if err := s.screenResender.ResendScreen(ctx, string(sid)); err != nil {
 		log.From(ctx).Warn("the screen a new subscriber is owed could not be asked for; it stays blank until the next revision",
 			"session_id", string(sid), "error", err)

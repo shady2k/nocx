@@ -328,6 +328,7 @@ export const REFUSAL_SURFACES: readonly RefusalSurface[] = [
     methods: [
       'session.intent',
       'session.signal',
+      'session.visibility',
       'session.historyPage',
       'session.recoveryStatus',
       'open',

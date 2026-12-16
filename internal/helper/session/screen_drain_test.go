@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/host"
@@ -311,6 +312,69 @@ func (s *delayedScreenSink) SendScreenFrame(frame proto.ScreenDataFrame) error {
 }
 
 func (s *delayedScreenSink) release() { s.releaseOnce.Do(func() { close(s.releaseScreen) }) }
+
+func TestSessionStopDeliversTheFinalPacedScreenBeforeDetaching(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sink := newDelayedScreenSink()
+		hs, rt := stopTestSession(t, sink)
+		sub := hs.subs[stopTestReader]
+		cancelled := make(chan struct{})
+		cancel := sub.stop
+		sub.stop = func() {
+			close(cancelled)
+			cancel()
+		}
+
+		if err := rt.SetScreenVisible(false); err != nil {
+			t.Fatal(err)
+		}
+		base := uint64(rt.Revision())
+		ingestScreenRevision(t, hs, base+1)
+		<-sink.screenEntered
+		ingestScreenRevision(t, hs, base+2)
+
+		stopped := make(chan struct{})
+		go func() {
+			hs.stop()
+			close(stopped)
+		}()
+		synctest.Wait()
+		select {
+		case <-cancelled:
+			t.Error("shutdown detached the subscriber before the screen carrier took the final frame")
+		default:
+		}
+		sink.release()
+		<-stopped
+
+		assertScreenRevisions(t, sink.wholeScreenFrames(hs.raw), stopTestReader, []uint64{base + 1, base + 2})
+	})
+}
+
+func TestSessionStopIsBoundedWhenTheScreenCarrierStalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sink := newDelayedScreenSink()
+		hs, rt := stopTestSession(t, sink)
+		sub := hs.subs[stopTestReader]
+		if err := rt.SetScreenVisible(false); err != nil {
+			t.Fatal(err)
+		}
+		base := uint64(rt.Revision())
+		ingestScreenRevision(t, hs, base+1)
+		<-sink.screenEntered
+		ingestScreenRevision(t, hs, base+2)
+
+		start := time.Now()
+		hs.stop()
+		if elapsed := time.Since(start); elapsed != stopGrace {
+			t.Errorf("shutdown waited %s for the stalled carrier, want %s", elapsed, stopGrace)
+		}
+
+		sink.release()
+		<-sub.screenDone
+		assertScreenRevisions(t, sink.wholeScreenFrames(hs.raw), stopTestReader, []uint64{base + 1})
+	})
+}
 
 func TestPromptBoundaryOrdersOutputWhileScreenEffectConsumerIsDelayed(t *testing.T) {
 	proc := newScriptedProcess("")

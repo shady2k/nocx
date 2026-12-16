@@ -79,6 +79,7 @@ const RETRY_BACKPRESSURE_FIRST_MS = 8
 const RETRY_BACKPRESSURE_MAX_MS = 250
 import { isDriverState, isPaneProgress, readPaneChildren } from './pane-observation'
 import type { SessionSignal } from './generated/session.signal'
+import type { SessionVisibility } from './generated/session.visibility'
 import type { SecretsPaneClosed } from './generated/secrets.paneClosed'
 import type { WorkersTabCreated } from './generated/workers.tabCreated'
 import type { WorkersTabClosed } from './generated/workers.tabClosed'
@@ -513,6 +514,10 @@ export class SessionHandle {
    */
   sendResize(size: SessionSize): boolean {
     return this.client.sendResize(this.sessionId, size)
+  }
+
+  setVisible(visible: boolean): void {
+    this.client.setSessionVisible(this.sessionId, visible)
   }
 
   /** Wait for application, not admission or a locally deduped report. The
@@ -1716,6 +1721,17 @@ export class WSClient {
   private _setAttachment(state: SessionState, attachment: SessionAttachment): void {
     state.attachment = attachment
     state.attachmentCallback?.(attachment)
+  }
+
+  setSessionVisible(sessionId: string, visible: boolean): void {
+    const state = this.sessions.get(sessionId)
+    if (state?.attachment.kind !== 'attached') return
+    void this.dispatcher
+      .call<SessionVisibility>('session.visibility', { sessionId, visible })
+      .catch(() => {
+        // The next attachment reports its own visibility. Never replay an
+        // old window's hint across a handoff.
+      })
   }
 
   paneSessionRef(sessionId: string): NonNullable<OpenAnchor['park']> | null {

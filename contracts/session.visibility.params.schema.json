@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/session.visibility.params.schema.json",
+  "title": "SessionVisibilityParams",
+  "description": "The attached pane's visibility, independent of keyboard focus.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["sessionId", "visible"],
+  "properties": {
+    "sessionId": { "type": "string", "pattern": "^[0-9a-fA-F]{32}$" },
+    "visible": { "type": "boolean" }
+  }
+}

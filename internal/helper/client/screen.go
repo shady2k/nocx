@@ -95,6 +95,31 @@ func (c *Client) ScreenCapture(ctx context.Context, id HostSessionID, region *pr
 	}, nil
 }
 
+// SetScreenVisible addresses the same generation and session as ResendScreen.
+func (c *Client) SetScreenVisible(ctx context.Context, id HostSessionID, visible bool, revision uint64) error {
+	var attachment proto.AttachmentID
+	var epoch proto.LeaseEpoch
+	for _, candidate := range c.attachedTo(id.Session, "") {
+		candidate.mu.Lock()
+		if candidate.generation == proto.GenerationID(id.Generation) && candidate.epoch > epoch {
+			epoch, attachment = candidate.epoch, candidate.attachment
+		}
+		candidate.mu.Unlock()
+	}
+	if attachment == "" {
+		return errors.New("helper: no writable attachment for screen visibility")
+	}
+	var result proto.ScreenVisibilityResult
+	err := c.Call(ctx, proto.ServiceSession, proto.OpScreenVisibility, proto.ScreenVisibilityParams{
+		Session:    proto.HostSessionID{Generation: proto.GenerationID(id.Generation), Session: id.Session},
+		Attachment: attachment, Revision: revision, Visible: visible,
+	}, &result)
+	if err == nil && !result.Applied {
+		return errors.New("helper: screen visibility report is stale")
+	}
+	return err
+}
+
 // ResendScreen asks a session's runtime to re-offer its latest frame. The
 // frame is not this call's answer: it arrives on the screen carrier, at the
 // observer OnScreenFrame registered, in order with every other frame

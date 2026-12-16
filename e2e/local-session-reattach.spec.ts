@@ -42,7 +42,7 @@ import { tmpdir } from 'node:os'
 import {
   standalone as base,
   VaultBackend,
-  bindEndpoint,
+  bindResolvableEndpoint,
   endDaemonsUnder,
   openControlPlane,
   promptReady,
@@ -131,7 +131,16 @@ test.describe('a local pane survives the coordinator being replaced (nocx-ie23r.
     page,
   }) => {
     const ep1 = await backend.start()
-    await bindEndpoint(page, ep1)
+    let endpoint = ep1
+    await bindResolvableEndpoint(page, async () => ({
+      ok: true,
+      host: '127.0.0.1',
+      port: endpoint.port,
+      token: endpoint.token,
+      kind: '',
+      message: '',
+      remedy: '',
+    }))
     await page.goto('/')
     await promptReady(page)
     await expect(page.locator(TABS)).toHaveCount(1, { timeout: 30_000 })
@@ -173,7 +182,7 @@ test.describe('a local pane survives the coordinator being replaced (nocx-ie23r.
     // would be a reader of a process that is gone.
     wire1.close()
     const ep2 = await backend.restart()
-    await bindEndpoint(page, ep2)
+    endpoint = ep2
     await page.reload()
     // The original command still owns the terminal input after reattachment.
     const pane = page.locator('.pane.active')

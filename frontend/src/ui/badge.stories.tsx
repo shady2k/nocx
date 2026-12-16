@@ -1,5 +1,7 @@
+import { createEffect, onCleanup } from 'solid-js'
 import type { Meta, StoryObj } from 'storybook-solidjs-vite'
-import { Badge } from './badge'
+import { Badge, type BadgeProps } from './badge'
+import { createBadge } from './badge-element'
 
 const meta = {
   title: 'UI/Badge',
@@ -14,6 +16,7 @@ const meta = {
   argTypes: {
     children: { control: 'text' },
     tone: { control: 'select', options: ['neutral', 'info', 'success', 'warning', 'danger'] },
+    variant: { control: 'select', options: [undefined, 'solid'] },
     truncate: { control: 'boolean' },
     title: { control: 'text' },
   },
@@ -36,4 +39,25 @@ export const Success: Story = {
 
 export const SolidDanger: Story = {
   args: { children: '3', tone: 'danger', variant: 'solid', title: 'Three errors' },
+}
+
+function ImperativeBadge(props: BadgeProps) {
+  let host!: HTMLSpanElement
+  createEffect(() => {
+    const badge = createBadge({
+      text: String(props.children ?? ''),
+      tone: props.tone,
+      variant: props.variant,
+      truncate: props.truncate,
+      title: props.title,
+    })
+    host.replaceChildren(badge)
+    onCleanup(() => badge.remove())
+  })
+  return <span ref={host} />
+}
+
+export const Imperative: Story = {
+  args: { children: 'Connected', tone: 'success' },
+  render: (args) => <ImperativeBadge {...args} />,
 }

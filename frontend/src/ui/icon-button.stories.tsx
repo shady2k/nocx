@@ -1,6 +1,8 @@
+import { createEffect, createSignal, onCleanup } from 'solid-js'
 import type { Meta, StoryObj } from 'storybook-solidjs-vite'
-import { IconButton } from './icon-button'
-import { PlusIcon } from './icons'
+import { IconButton, type IconButtonProps } from './icon-button'
+import { createIconButton } from './icon-button-element'
+import { iconElement, PlusIcon } from './icons'
 
 const meta = {
   title: 'UI/IconButton',
@@ -15,6 +17,7 @@ const meta = {
   argTypes: {
     size: { control: 'select', options: ['xs', 'sm', 'md', 'lg'] },
     appearance: { control: 'select', options: ['default', 'primary', 'submit'] },
+    tone: { control: 'select', options: [undefined, 'danger'] },
     disabled: { control: 'boolean' },
     selected: { control: 'boolean' },
     square: { control: 'boolean' },
@@ -51,4 +54,36 @@ export const Primary: Story = {
 
 export const RailSelected: Story = {
   args: { size: 'lg', selected: true, railIndicator: true, ariaLabel: 'Terminal view' },
+}
+
+function ImperativeIconButton(props: IconButtonProps) {
+  let host!: HTMLSpanElement
+  const [count, setCount] = createSignal(0)
+  createEffect(() => {
+    const button = createIconButton({
+      ariaLabel: props.ariaLabel,
+      title: props.title,
+      icon: () => iconElement(PlusIcon),
+      size: props.size,
+      appearance: props.appearance,
+      tone: props.tone,
+      disabled: props.disabled,
+      selected: props.selected,
+      square: props.square,
+      railIndicator: props.railIndicator,
+      onClick: () => setCount((previous) => previous + 1),
+    })
+    host.replaceChildren(button)
+    onCleanup(() => button.remove())
+  })
+  return (
+    <div class="nocx-story-row">
+      <span ref={host} />
+      <output>Activations: {count()}</output>
+    </div>
+  )
+}
+
+export const Imperative: Story = {
+  render: (args) => <ImperativeIconButton {...args} />,
 }

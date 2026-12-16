@@ -26,7 +26,7 @@ import type { CellFit, FitCandidate } from '../scrollback/cell-fit'
 import type { RunMetric } from '../scrollback/run-geometry'
 import type { TerminalSnapshot } from '../scrollback/serializer'
 import { createMapping, type PixelMapping } from './mapping'
-import { fitCandidatesOf, paintRow } from './paint-row'
+import { fitCandidatesOf, paintedRowText, paintRow, runsFor } from './paint-row'
 import { styleEquals } from './style'
 import { devicePxToCssPx, displayDpr } from './committed-metric'
 import { t } from '../i18n/locale-model'
@@ -86,7 +86,7 @@ export interface CellPainterOptions {
    *  to the session painted at the default spacing and moved every column
    *  after it (nocx-zg3k3.2.13). Absent, nothing is measured: the degrade
    *  of an absent metric. */
-  readonly warm?: (candidates: Iterable<FitCandidate>) => void
+  readonly warm?: (candidates: Iterable<FitCandidate>) => boolean | undefined
   /** The theme the wire's palette colours resolve against, read on every
    *  apply. Required, with no fallback: a default here is how the live grid
    *  painted Tokyo Night under every theme once (nocx-zg3k3.28). A different
@@ -313,6 +313,9 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
   }
 
   let rows: HTMLDivElement[] = []
+  // Only the installed viewport owns geometry. A shared entry certifies
+  // identical painted runs even when focus must keep the DOM in place.
+  let geometry: RowGeometry[] = []
   let installed: ScreenSnapshot | null = null
   let lastMetric: RunMetric | null = null
   let selection: {
@@ -363,22 +366,77 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
       ? snapshot.rows.map((_, r) => r)
       : snapshot.rows.flatMap((row, r) => {
           const prev = installed?.rows[r]
-          return prev === undefined || !rowEquals(prev, row) ? [r] : []
+          return prev === undefined || !geometry[r].complete || !rowEquals(prev, row) ? [r] : []
         })
-    // All writes, then all reads: one batch for exactly the rows about to
-    // paint, before the first of them does.
-    if (metric !== null && toPaint.length > 0) {
-      opts.warm?.(fitCandidatesOf(toPaint.map((r) => snapshot.rows[r])))
+    // Take the candidates before overwriting any slot: a downward scroll
+    // consumes earlier rows. A text hit alone says nothing about style,
+    // blanks or wide-cell boundaries. Unversioned fits can change in place.
+    const candidates = new Map<string, number>()
+    const prefixes = new Map<string, number>()
+    const next: RowGeometry[] = repaintAll ? [] : geometry.slice()
+    if (!repaintAll && (metric === null || metric.signature) && toPaint.length > 1) {
+      for (const r of toPaint) {
+        const text = geometry[r].text
+        candidates.set(text, r)
+        if (text.length > PREFIX_LENGTH) prefixes.set(text.slice(0, PREFIX_LENGTH), r)
+      }
+    }
+    const misses: { index: number; text: string }[] = []
+    const shifts = new Map<number, Shift>()
+    for (const r of toPaint) {
+      const modelRow = snapshot.rows[r]
+      const text = paintedRowText(modelRow)
+      const whole = candidates.get(text)
+      const from = whole ?? prefixes.get(text.slice(0, PREFIX_LENGTH))
+      let match: RowGeometry | null = null
+      if (installed && from !== undefined && from !== r) {
+        if (whole === undefined) match = joinRow(installed, geometry, modelRow, text, from, r)
+        else if (geometry[from].complete && rowEquals(installed.rows[from], modelRow))
+          match = geometry[from]
+      }
+      if (!match || from === undefined) {
+        misses.push({ index: r, text })
+        continue
+      }
+      next[r] = match
+      const delta = from - r
+      const shift = shifts.get(delta) ?? {
+        delta,
+        lo: Math.min(r, from),
+        hi: 0,
+        count: 0,
+        partial: 0,
+      }
+      shift.hi = Math.max(r, from)
+      shift.count++
+      if (match !== geometry[from]) shift.partial++
+      shifts.set(delta, shift)
+    }
+    // Installed runs carry their own spacing and boxes. Only misses need
+    // fresh fit verdicts, in one batch before any DOM writes.
+    const complete =
+      metric === null ||
+      misses.length === 0 ||
+      opts.warm?.(fitCandidatesOf(misses.map(({ index }) => snapshot.rows[index]))) !== false
+    for (const { index, text } of misses) {
+      // A hidden probe can give zero advance. Its temporary fallback can be
+      // painted, but it cannot certify run geometry even at the same metric.
+      next[index] = { text, complete, runs: runsFor(snapshot.rows[index], metric) }
     }
     if (repaintAll) {
       for (const row of rows) row.remove()
-      rows = snapshot.rows.map((modelRow) => paintRow(modelRow, { metric, palette }))
-      for (const row of rows) surface.insertBefore(row, cursor)
-    } else {
-      for (const r of toPaint) {
-        paintRow(snapshot.rows[r], { metric, palette }, rows[r])
-      }
+      rows = []
     }
+    // Do not move keyboard focus along with a line of terminal output.
+    const dirty =
+      shifts.size && !surface.contains(surface.ownerDocument.activeElement)
+        ? rotateRows(rows, cursor, geometry, next, shifts, toPaint)
+        : toPaint
+    for (const r of dirty) {
+      rows[r] = paintRow(snapshot.rows[r], { metric, palette }, rows[r], next[r].runs)
+      if (repaintAll) surface.insertBefore(rows[r], cursor)
+    }
+    geometry = next
     if (activeRow !== null && activeRow >= rows.length)
       activeRow = rows.length === 0 ? null : rows.length - 1
     updateRowAccessibility()
@@ -542,6 +600,7 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
       caretIdle = null
       for (const row of rows) row.remove()
       rows = []
+      geometry = []
       installed = null
       lastMetric = null
       selection = null
@@ -566,22 +625,113 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
   }
 }
 
-/** Rule 2's row comparison, over the wire's own vocabulary. Rows are
- *  positional (one entry per column, promised by the frame), so index
- *  alignment IS the identity; a repaint decision costs one pass over the
- *  cells, which is a rounding error next to building the DOM. */
-function rowEquals(a: ScreenSnapshot['rows'][number], b: ScreenSnapshot['rows'][number]): boolean {
+interface RowGeometry {
+  readonly text: string
+  readonly complete: boolean
+  readonly runs: ReturnType<typeof runsFor>
+}
+
+interface Shift {
+  delta: number
+  lo: number
+  hi: number
+  count: number
+  partial: number
+}
+
+// A short text key only nominates a source. Never use its UTF-16 length
+// as a cell offset: only the run geometry can supply a safe cut.
+const PREFIX_LENGTH = 24
+
+/** Match a scrolling left side and a stationary right side. Walk backwards
+ * over complete runs in both rows. Different styles at the join guarantee
+ * the normal merge walk would keep the two runs separate. */
+function joinRow(
+  previous: ScreenSnapshot,
+  geometry: RowGeometry[],
+  row: ScreenSnapshot['rows'][number],
+  text: string,
+  from: number,
+  to: number,
+): RowGeometry | null {
+  const source = geometry[from]
+  const destination = geometry[to]
+  if (!source.complete || !destination.complete) return null
+  const left = source.runs
+  const right = destination.runs
+  const width = row.cells.length
+  let x = width
+  let y = width
+  let j = right.length
+  // Bound full cell comparisons even for a different style in every cell.
+  let attempts = 3
+  for (let i = left.length - 1; i > 0 && j > 0; i--) {
+    x -= left[i].cols
+    if (x < width / 2) break
+    while (y > x && j > 0) y -= right[--j].cols
+    if (x !== y || styleEquals(left[i - 1].attrs, right[j].attrs)) continue
+    if (!rowEquals(row, previous.rows[to], x, width)) break
+    if (rowEquals(row, previous.rows[from], 0, x)) {
+      return { text, complete: true, runs: left.slice(0, i).concat(right.slice(j)) }
+    }
+    if (--attempts === 0) break
+  }
+  return null
+}
+
+/** Rotate only the displaced edge. Check every position inside the interval:
+ * a stationary row between moving neighbours must be painted back in place.
+ * Duplicate lines can cost a missed match, never an incorrect reuse. */
+function rotateRows(
+  rows: HTMLDivElement[],
+  cursor: HTMLElement,
+  previous: RowGeometry[],
+  next: RowGeometry[],
+  shifts: Map<number, Shift>,
+  changed: number[],
+): number[] {
+  let best: Shift | undefined
+  for (const shift of shifts.values()) {
+    if (!best || shift.count > best.count) best = shift
+  }
+  if (!best || best.count < 3 || best.count <= Math.abs(best.delta)) return changed
+  const { lo, hi, delta } = best
+  const dirty = changed.filter((i) => i < lo || i > hi)
+  for (let i = lo; i <= hi; i++) {
+    const from = i + delta
+    if (from < lo || from > hi || next[i] !== previous[from]) dirty.push(i)
+  }
+  // A partial hit still needs paintRow to repair its label, but moving it
+  // preserves its larger prefix. Only credit hits for the chosen shift.
+  if (dirty.length - best.partial + Math.abs(delta) >= changed.length) return changed
+  const before = delta > 0 ? (rows[hi + 1] ?? cursor) : rows[lo]
+  const edge = rows.splice(delta > 0 ? lo : hi + 1 + delta, Math.abs(delta))
+  for (const row of edge) before.before(row)
+  rows.splice(delta > 0 ? hi + 1 - delta : lo, 0, ...edge)
+  return dirty
+}
+
+/** Compare the same range of columns in two model rows. */
+function rowEquals(
+  a: ScreenSnapshot['rows'][number],
+  b: ScreenSnapshot['rows'][number],
+  start = 0,
+  end = a.cells.length,
+): boolean {
   if (a.wrap !== b.wrap || a.continuation !== b.continuation) return false
   if (a.cells === b.cells) return true
   if (a.cells.length !== b.cells.length) return false
-  for (let i = 0; i < a.cells.length; i++) {
+  for (let i = start; i < end; i++) {
     const ca = a.cells[i]
     const cb = b.cells[i]
     if (
       ca.grapheme !== cb.grapheme ||
       ca.width !== cb.width ||
       ca.hasText !== cb.hasText ||
-      !styleEquals(ca.style, cb.style)
+      // A decoded run shares one immutable style. Compare each pair once.
+      (ca.style !== cb.style &&
+        (i === start || ca.style !== a.cells[i - 1].style || cb.style !== b.cells[i - 1].style) &&
+        !styleEquals(ca.style, cb.style))
     ) {
       return false
     }

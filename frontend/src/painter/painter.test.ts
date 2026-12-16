@@ -327,6 +327,180 @@ describe('the cursor overlay', () => {
     }
   })
 
+  it('scrolls both ways without rebuilding shifted ink or moving keyboard focus', () => {
+    const { painter, surface } = mount(() => null)
+    const view = (text: string, revision: number) =>
+      snapshotOf(
+        frameOf(
+          revision,
+          Array.from(text, (c) => [[c, 1, true]]),
+        ),
+      )
+    const rows = () => [...surface.querySelectorAll<HTMLElement>('.term-grid-row')]
+    painter.apply(view('HabcdefghF', 1))
+    const before = rows()
+    painter.setSelection({ anchor: { row: 2, offset: 0 }, focus: { row: 2, offset: 1 } })
+    painter.setLinkHighlight({ row: 3, from: 0, to: 1 })
+    painter.apply(view('HcdefghijF', 2))
+    expect(
+      rows()
+        .map((r) => r.textContent)
+        .join(''),
+    ).toBe('HcdefghijF')
+    expect(rows()[1]).toBe(before[3])
+    expect(rows()[2].getAttribute('aria-selected')).toBe('true')
+    expect(rows()[1].getAttribute('aria-rowindex')).toBe('2')
+    expect(rows()[0]).toBe(before[0])
+    expect(rows()[9]).toBe(before[9])
+    painter.apply(view('HabcdefghF', 3))
+    expect(rows()[3]).toBe(before[3])
+    rows()[1].focus()
+    painter.apply(view('HcdefghijF', 4))
+    expect(document.activeElement).toBe(rows()[1])
+    expect(rows()[1].textContent).toBe('c')
+  })
+
+  it('matches a fresh paint across repeated lines, a stationary sidebar and changed ink', () => {
+    const { painter, surface } = mount(() => null)
+    const fresh = mount(() => null)
+    const grid = (text: string, revision: number) =>
+      snapshotOf(
+        frameOf(
+          revision,
+          Array.from(text, (c, i) => [
+            [c, 1, true, styleOf({ attributes: revision === 2 && i === 3 ? 1 : 0 })],
+            [i === 5 ? '!' : ' ', 1, true],
+          ]),
+        ),
+      )
+    painter.apply(grid('abccdefghijk', 1))
+    const next = grid('bccdefghijkl', 2)
+    painter.apply(next)
+    fresh.painter.apply(next)
+    const html = (el: HTMLElement) =>
+      [...el.querySelectorAll('.term-grid-row')].map((row) => row.outerHTML)
+    expect(html(surface)).toEqual(html(fresh.surface))
+  })
+
+  it('scrolls wide text past fixed labels, repairing changed styles and duplicate lines', () => {
+    const metric = { ...M1, signature: 'regular' }
+    const { painter, surface } = mount(() => metric)
+    const rows = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('.term-grid-row')]
+    const frame = (letters: string, revision: number) =>
+      snapshotOf(
+        frameOf(
+          revision,
+          Array.from(letters, (letter, i): CellSpec[] => [
+            ...Array.from(`${letter} - terminal scroll example `, (c): CellSpec => [c, 1, true]),
+            ...MERGE_ROW,
+            [String(i), 1, true, styleOf({ attributes: revision === 2 && i === 4 ? 2 : 1 })],
+            [revision === 2 && i === 5 ? '!' : '.', 1, true, styleOf({ attributes: 1 })],
+          ]),
+        ),
+      )
+    painter.apply(frame('abccdefghi', 1))
+    const original = rows(surface)[1]
+    const ink = original.firstChild
+    for (const next of [frame('bccdefghij', 2), frame('abccdefghi', 3)]) {
+      painter.apply(next)
+      const target = rows(surface)[next.revision === 2 ? 0 : 1]
+      expect(target).toBe(original)
+      expect(target.firstChild).toBe(ink)
+      const fresh = mount(() => metric)
+      fresh.painter.apply(next)
+      expect(rows(surface).map((r) => r.outerHTML)).toEqual(
+        rows(fresh.surface).map((r) => r.outerHTML),
+      )
+      fresh.painter.dispose()
+    }
+    original.focus()
+    painter.apply(frame('bccdefghij', 4))
+    expect(document.activeElement).toBe(original)
+    expect(original.textContent).toMatch(/^c .*1\.$/)
+  })
+
+  it('keeps focus positional while still reusing shifted measurements', () => {
+    const advanceOf = vi.fn((text: string) => (text === '漢' ? 15 : null))
+    const { painter, surface } = mount(() => ({ ...M1, signature: 'stable', advanceOf }))
+    const lines: CellSpec[][] = ['a', 'b', 'c', 'd'].map((c) => [[c, 1, true]])
+    painter.apply(snapshotOf(frameOf(1, [MERGE_ROW, ...lines])))
+    const first = surface.querySelector<HTMLElement>('.term-grid-row')!
+    first.focus()
+    advanceOf.mockClear()
+    painter.apply(snapshotOf(frameOf(2, [...lines, MERGE_ROW])))
+    expect(document.activeElement).toBe(first)
+    expect(first.textContent?.trim()).toBe('a')
+    expect(surface.querySelectorAll('.term-grid-row')[4].textContent).toBe('a漢b')
+    expect(advanceOf).not.toHaveBeenCalled()
+  })
+
+  it('retries a hidden fit before moving its fallback ink', () => {
+    const surface = document.createElement('div')
+    const warm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true)
+    const painter = createCellPainter({
+      surface,
+      metric: () => ({ ...M1, signature: 'stable' }),
+      palette: () => DEFAULT_SNAPSHOT,
+      warm,
+    })
+    const snapshot = snapshotOf(frameOf(1, [MERGE_ROW]))
+    painter.apply(snapshot)
+    painter.apply({ ...snapshot, revision: 2 })
+    expect(warm).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['moving text', 'fixed label'])(
+    'rebuilds a partial scroll match when its %s has an unfinished font fit',
+    (unfinished) => {
+      const surface = document.createElement('div')
+      let ready = true
+      const metric = {
+        ...M1,
+        signature: 'stable',
+        advanceOf: (text: string) => (ready && (text === '漢' || text === '界') ? 15 : null),
+      }
+      const painter = createCellPainter({
+        surface,
+        metric: () => metric,
+        palette: () => DEFAULT_SNAPSHOT,
+        warm: () => ready,
+      })
+      const label = styleOf({ attributes: 1 })
+      const row = (prefix: string, glyph: string): CellSpec[] => [
+        ...Array.from(prefix.padEnd(28), (char): CellSpec => [char, 1, true]),
+        ...MERGE_ROW,
+        ['e\u0301', 1, true],
+        [glyph, 2, true, label],
+        ['', 3, false, label],
+      ]
+      const moving = row('moving terminal text', '語')
+      const fixed = row('other terminal text', '界')
+      const previous = [
+        unfinished === 'fixed label' ? row('older terminal text', '語') : fixed,
+        unfinished === 'moving text' ? row('older terminal text', '語') : moving,
+      ]
+      painter.apply(snapshotOf(frameOf(1, previous)))
+      ready = false
+      painter.apply(snapshotOf(frameOf(2, [fixed, moving])))
+      const source =
+        surface.querySelectorAll('.term-grid-row')[unfinished === 'moving text' ? 1 : 0]
+      expect(source.textContent).toContain(unfinished === 'moving text' ? '漢' : '界')
+      expect(source.innerHTML).not.toContain('letter-spacing')
+
+      ready = true
+      const next = snapshotOf(
+        frameOf(3, [row('moving terminal text', '界'), row('new terminal text', '語')]),
+      )
+      painter.apply(next)
+      const fresh = mount(() => metric)
+      fresh.painter.apply(next)
+      expect(liveRow(surface).innerHTML).toBe(liveRow(fresh.surface).innerHTML)
+      expect(liveRow(surface).querySelectorAll('[style*="letter-spacing"]')).toHaveLength(2)
+      painter.dispose()
+      fresh.painter.dispose()
+    },
+  )
+
   it('moves without moving any text: unchanged rows keep their DOM', () => {
     const { painter, surface } = mount(() => null)
     painter.apply(snapshotOf(frameOf(1, cols(4), { x: 1, y: 2, visible: true }, GEOMETRY)))
@@ -430,6 +604,7 @@ describe('metricOf — the CellFit → RunMetric seam the cutover calls', () => 
             warmed.push(`${c.chars}/${c.width}`)
             measured.add(c.chars)
           }
+          return true
         },
         advanceOf: (chars: string) => (measured.has(chars) && chars === '漢' ? 20 : null),
         boxOf: (chars: string) =>
@@ -471,6 +646,51 @@ describe('metricOf — the CellFit → RunMetric seam the cutover calls', () => 
     expect(keptAfter).toBe(keptBefore)
     expect(changedAfter).toBe(changedBefore)
     expect(changedAfter.textContent?.trimEnd()).toBe('y')
+  })
+
+  it('retries a missing glyph measurement rather than scrolling the fallback forever', () => {
+    const surface = document.createElement('div')
+    let ready = false
+    const advanceOf = (text: string) => (ready && text === '漢' ? 15 : null)
+    const painter = createCellPainter({
+      surface,
+      palette: () => DEFAULT_SNAPSHOT,
+      metric: () => ({ cellWidth: 8, defaultSpacing: 0, signature: 'same', advanceOf }),
+      warm: () => ready,
+    })
+    const other: CellSpec[] = [['z', 1, true]]
+    painter.apply(snapshotOf(frameOf(1, [other, MERGE_ROW])))
+    ready = true
+    painter.apply(snapshotOf(frameOf(2, [MERGE_ROW, other])))
+    expect(liveRow(surface).innerHTML).toContain('letter-spacing')
+    painter.dispose()
+  })
+
+  it('reuses shifted run geometry only while the complete row and fit agree', () => {
+    const surface = document.createElement('div')
+    let signature = 'first'
+    const advanceOf = vi.fn((text: string) => (text === '漢' ? 15 : null))
+    const painter = createCellPainter({
+      surface,
+      palette: () => DEFAULT_SNAPSHOT,
+      metric: () => ({ cellWidth: 8, defaultSpacing: 0, signature, advanceOf }),
+    })
+    const other: CellSpec[] = [['z', 1, true]]
+    painter.apply(snapshotOf(frameOf(1, [other, MERGE_ROW])))
+    const markup = surface.querySelectorAll('.term-grid-row')[1].innerHTML
+    advanceOf.mockClear()
+    painter.apply(snapshotOf(frameOf(2, [MERGE_ROW, other])))
+    expect(liveRow(surface).innerHTML).toBe(markup)
+    expect(advanceOf).not.toHaveBeenCalled()
+    const changed: CellSpec[] = [['a', 1, true, styleOf({ attributes: 1 })], ...MERGE_ROW.slice(1)]
+    painter.apply(snapshotOf(frameOf(3, [other, changed])))
+    expect(surface.querySelectorAll('.term-grid-row')[1].innerHTML).not.toBe(markup)
+    signature = 'new font'
+    advanceOf.mockImplementation(() => null)
+    painter.apply(snapshotOf(frameOf(4, [changed, other])))
+    expect(liveRow(surface).style.letterSpacing).toBe('')
+    expect(liveRow(surface).innerHTML).not.toContain('letter-spacing')
+    painter.dispose()
   })
 
   it('repaints every row when the fit’s signature changes and its numbers do not', () => {

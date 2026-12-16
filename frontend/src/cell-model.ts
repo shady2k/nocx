@@ -312,12 +312,24 @@ function validateFrame(
     return { reason: 'malformed-geometry', detail: 'row-count' }
   }
   const reusable = previous !== null && sameRowSpace(frame, previous)
+  let byText: Map<string, number> | undefined
   const rows: (RowPositions | ModelRow)[] = []
   for (let r = 0; r < frame.rows.length; r++) {
     const wireRow = frame.rows[r]
     if (previous !== null && reusable && sameRow(wireRow, previousRows[r])) {
       rows.push(previous.rows[r])
       continue
+    }
+    if (previous !== null && reusable) {
+      // Scrolling changes the index, not the frozen cells. Text only finds
+      // a candidate: different marks, wrapping or ink still need validation.
+      // Keep one candidate per text to bound work even on repeated lines.
+      byText ??= new Map(previousRows.map((row, index) => [row.text, index]))
+      const from = byText.get(wireRow.text)
+      if (from !== undefined && sameRow(wireRow, previousRows[from])) {
+        rows.push(Object.freeze({ ...previous.rows[from], index: r }))
+        continue
+      }
     }
     const positions = positionsOf(wireRow)
     if ('malformed' in positions) {
@@ -455,7 +467,9 @@ export function createCellModel(): CellModel {
         const rowPositions = positions[r]
         if ('cells' in rowPositions) {
           rows.push(rowPositions)
-          nextComparisonRows.push(comparisonRows[r])
+          nextComparisonRows.push(
+            rowPositions === installed?.rows[r] ? comparisonRows[r] : ownRow(frame.rows[r]),
+          )
         } else {
           rows.push(buildRow(r, frame.rows[r], geometry.cols, rowPositions))
           nextComparisonRows.push(ownRow(frame.rows[r]))

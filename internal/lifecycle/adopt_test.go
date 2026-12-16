@@ -244,6 +244,40 @@ func TestAnAdoptedDomainDiesWithItsTransport(t *testing.T) {
 	}
 }
 
+func TestResumedRunningAttemptKeepsItsIdentityThroughCompletion(t *testing.T) {
+	k, _, _ := newTestKernel()
+	transport := TransportID("tpt-adopt")
+	if err := k.BindTransport(transport, &fakePort{}); err != nil {
+		t.Fatal(err)
+	}
+	lane, domain, epoch, capability, recovery := adoptedHandle()
+	h, err := k.AdoptDomain(lane, domain, epoch, capability, recovery, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := RunningAttempt{ID: "app-attempt", ShellID: "s-another-domain-1", Command: "sleep 300"}
+	if restoreErr := k.RestoreRunningAttempt(lane, saved); !errors.Is(restoreErr, ErrAttemptDomainMismatch) {
+		t.Fatalf("restoring another domain's start: %v, want domain mismatch", restoreErr)
+	}
+	saved.ShellID = AttemptID("s-" + string(domain) + "-1")
+	if restoreErr := k.RestoreRunningAttempt(lane, saved); restoreErr != nil {
+		t.Fatal(restoreErr)
+	}
+	state, err := k.State(lane)
+	if err != nil || state.Lifecycle != LifecycleRunning || state.Attempt != saved.ID {
+		t.Fatalf("resumed lane = %+v, %v, want Running for %q", state, err, saved.ID)
+	}
+	if _, ingestErr := k.Ingest(transport, env(lane, h, 41, Event{
+		Kind: KindComplete, Complete: &Complete{AttemptID: &saved.ShellID, ExitCode: intPtr(0), Fence: fence(0x71)},
+	})); ingestErr != nil {
+		t.Fatalf("replaying the shell's completion: %v", ingestErr)
+	}
+	got, ok := k.Attempt(saved.ID)
+	if !ok || got.State != AttemptCompleted || got.ExitCode == nil || *got.ExitCode != 0 {
+		t.Fatalf("original attempt = %+v, want exit 0", got)
+	}
+}
+
 // The retained window's completion-only replay (ADR-0076): a command that
 // ran for the coordinator BEFORE this one completes over the adopted
 // domain, naming the shell's own attempt id this kernel never saw. The

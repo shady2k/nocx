@@ -1948,6 +1948,9 @@ type HostedSessionOpen struct {
 	LifecycleLane  lifecycle.LaneID
 	StartLifecycle func()
 	AbortLifecycle func()
+	// LifecycleResumeIntact means the helper resumed at the coordinator's
+	// durable lifecycle cursor, with no missing frames before the replay.
+	LifecycleResumeIntact bool
 	// DetachLifecycle ends the pane's lifecycle leg as an ORDERLY HANDOVER —
 	// the coordinator giving the session back to its helper (process
 	// shutdown, a re-adopt that lost the write-lease) — with no loss anywhere

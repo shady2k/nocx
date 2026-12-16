@@ -43,6 +43,7 @@ import { BASE_URL } from './base-url'
 import {
   standalone as base,
   VaultBackend,
+  appReadyForInput,
   bindEndpoint,
   clickIntoEditor,
   endUnattachedSession,
@@ -130,6 +131,48 @@ test.describe('a command nobody watched still has its output after a restart', (
 
   test.afterEach(() => {
     backend?.stop()
+  })
+
+  test('a command still running when nocx restarts keeps its output and Stop control', async ({
+    browser,
+  }) => {
+    test.setTimeout(180_000)
+    const flag = join(root.root, 'continue-command')
+    const command =
+      `printf 'ACTIVE-%s\\n' before; while [ ! -e '${flag}' ]; do sleep 0.1; done; ` +
+      "printf 'ACTIVE-%s\\n' after; sleep 300"
+    const first = await freshClient(browser, await backend.start())
+    try {
+      await promptReady(first)
+      await clickIntoEditor(first)
+      await first.keyboard.type(command)
+      await first.keyboard.press('Enter')
+      await expect(first.locator('.pane.active .cmd-block-running')).toBeVisible()
+      await expect(first.locator('.pane.active .terminal-live-grid')).toContainText('ACTIVE-before')
+    } finally {
+      await first.context().close()
+    }
+
+    const second = await freshClient(browser, await backend.restart())
+    try {
+      await appReadyForInput(second)
+      const pane = second.locator('.pane.active')
+      const running = pane.locator('.cmd-block-running')
+      await expect(running).toBeVisible()
+      const stop = pane.locator('.cmd-header[data-variant="running"]').getByRole('button', {
+        name: 'Stop',
+        exact: true,
+      })
+      await expect(stop).toBeVisible()
+      const output = pane.locator('.terminal-live-grid')
+      await expect(output).toContainText('ACTIVE-before')
+      writeFileSync(flag, '')
+      await expect(output).toContainText('ACTIVE-after')
+      await stop.click()
+      await expect(running).toHaveCount(0)
+    } finally {
+      await second.context().close()
+    }
   })
 
   /**

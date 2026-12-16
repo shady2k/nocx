@@ -1928,6 +1928,15 @@ type Execution struct {
 	Artifacts []Artifact
 }
 
+// ShellAttempt returns the shell's name for an app-submitted execution.
+func (e Execution) ShellAttempt() string {
+	var payload executionPayload
+	if json.Unmarshal([]byte(e.Payload), &payload) != nil {
+		return ""
+	}
+	return payload.ShellAttempt
+}
+
 // Artifact is one capture of an execution, with provenance. Chunks carries
 // the bodies in seq order; it is nil on artifacts embedded in LedgerEntry
 // (the recall read must not haul bytes — Artifact fetches them).

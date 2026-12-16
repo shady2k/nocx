@@ -246,6 +246,7 @@ type Kernel interface {
 	BindTransport(t lifecycle.TransportID, port lifecycle.Port) error
 	RequestDomain(lane lifecycle.LaneID, parent *lifecycle.DomainID, t lifecycle.TransportID) (lifecycle.DomainHandle, error)
 	AdoptDomain(lane lifecycle.LaneID, domain lifecycle.DomainID, epoch uint64, capability lifecycle.Capability, recovery lifecycle.FenceNonce, t lifecycle.TransportID) (lifecycle.DomainHandle, error)
+	RestoreRunningAttempt(lane lifecycle.LaneID, attempt lifecycle.RunningAttempt) error
 	Ingest(t lifecycle.TransportID, env lifecycle.Envelope) ([]lifecycle.Outbound, error)
 	NotifyGap(t lifecycle.TransportID, d lifecycle.DomainID, garbageBytes, garbageFrames int) ([]lifecycle.Outbound, error)
 	Deliver(out lifecycle.Outbound) error
@@ -623,6 +624,12 @@ func (p *Publisher) adoptDomain(lane lifecycle.LaneID, adopt func() (lifecycle.D
 		return err
 	})
 	return h, err
+}
+
+// RestoreRunningAttempt publishes the restored command through the same lane
+// as subsequent authenticated lifecycle frames.
+func (p *Publisher) RestoreRunningAttempt(lane lifecycle.LaneID, attempt lifecycle.RunningAttempt) error {
+	return p.mutateLane(lane, func() error { return p.kernel.RestoreRunningAttempt(lane, attempt) })
 }
 
 // buildAndDeliverGrant answers one validated domain_request: the builder

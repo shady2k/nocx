@@ -1210,8 +1210,9 @@ func (rp *readoptPass) readopt(
 		open := transport.HostedSessionOpen{
 			Session: sess, Host: p.Host, Account: p.Account,
 			Generation: p.Generation, HelperCommand: p.HelperCommand,
-			Fingerprint:        p.Fingerprint,
-			ObserveOutputHoles: attached.OnOutputHole,
+			Fingerprint:           p.Fingerprint,
+			ObserveOutputHoles:    attached.OnOutputHole,
+			LifecycleResumeIntact: !lifecycleFresh && attached.LifecycleIngested() == lifecycleFrom,
 			// The integration axis is the product's own sentence about this
 			// pane, and it is filled in on BOTH arms: a lifecycle channel
 			// that was re-established says starting (the kernel's published

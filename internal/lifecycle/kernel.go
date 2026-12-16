@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -1697,11 +1698,8 @@ func (k *Kernel) newAttemptID() (AttemptID, error) {
 // superseding ADR-0024's resume at the head), so no frame it already
 // applied is ever re-delivered.
 //
-// The domain is installed Established and the lane PromptReady — the state
-// the shell is actually in, since it has its accept and speaks only from a
-// prompt. An attempt that was open when the coordinator was replaced is not
-// adopted with it: it belonged to the dead kernel, and its outcome comes back
-// from the bytes (nocx-k6p18.6), which is the existing answer to that half.
+// The domain is installed Established. Before the stream resumes, the
+// caller can restore a running attempt proven at the durable replay cursor.
 func (k *Kernel) AdoptDomain(lane LaneID, id DomainID, epoch uint64, capability Capability, recovery FenceNonce, t TransportID) (DomainHandle, error) {
 	return k.AdoptDomainWithEpisode(lane, id, epoch, capability, recovery, "", t)
 }
@@ -1778,6 +1776,39 @@ func (k *Kernel) AdoptDomainWithEpisode(lane LaneID, id DomainID, epoch uint64, 
 	ls.stack = append(ls.stack, d.ID)
 	k.setLifecycle(ls, LifecyclePromptReady, d.ID, "")
 	return DomainHandle{Domain: d.ID, Epoch: d.Epoch, Capability: d.capability, Recovery: d.recovery, RecoveryEpisodeID: d.recoveryEpisodeID}, nil
+}
+
+// RestoreRunningAttempt restores the open attempt of an adopted domain before
+// retained lifecycle frames are applied. The original start remains behind
+// the cursor. Only the shell's own events can settle the attempt.
+func (k *Kernel) RestoreRunningAttempt(lane LaneID, saved RunningAttempt) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	ls := k.lanes[lane]
+	if ls == nil || ls.lifecycle != LifecyclePromptReady {
+		return ErrNotPromptReady
+	}
+	d, ok := k.registry.Lookup(ls.top())
+	if !ok || !d.adopted || k.requireActive(d, ls) != nil {
+		return ErrDomainNotLive
+	}
+	// Shipped shell hooks mint s-<domain>-<counter>. A retained start from
+	// a nested domain in the same session cannot open an attempt on this one.
+	if saved.ID == "" || !strings.HasPrefix(string(saved.ShellID), "s-"+string(d.ID)+"-") {
+		return ErrAttemptDomainMismatch
+	}
+	if _, exists := k.attempts[saved.ID]; exists {
+		return ErrAttemptIDExists
+	}
+	origin := OriginShell
+	if saved.ID != saved.ShellID {
+		origin = OriginApp
+	}
+	att := k.createAttempt(d, saved.ID, origin, true, saved.Command, saved.Cwd, "", saved.StartedAt)
+	att.shellID = saved.ShellID
+	att.domainEpoch = d.Epoch
+	k.setLifecycle(ls, LifecycleRunning, d.ID, att.ID)
+	return nil
 }
 
 func recoveryEpisodeIDValid(id string) bool {

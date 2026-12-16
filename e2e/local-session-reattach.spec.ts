@@ -141,7 +141,7 @@ test.describe('a local pane survives the coordinator being replaced (nocx-ie23r.
       message: '',
       remedy: '',
     }))
-    await page.goto('/')
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
     await promptReady(page)
     await expect(page.locator(TABS)).toHaveCount(1, { timeout: 30_000 })
 
@@ -155,7 +155,7 @@ test.describe('a local pane survives the coordinator being replaced (nocx-ie23r.
     const { sessionId, paneId } = live1.sessions[0]
 
     // START THE LONG-RUNNING PROGRAM IN THE LOCAL PANE, the way a person does.
-    await page.keyboard.type(TICKER)
+    await page.keyboard.insertText(TICKER)
     await page.keyboard.press('Enter')
 
     // WAIT ON THE OBSERVABLE, never on a duration: the pid the program printed
@@ -183,7 +183,7 @@ test.describe('a local pane survives the coordinator being replaced (nocx-ie23r.
     wire1.close()
     const ep2 = await backend.restart()
     endpoint = ep2
-    await page.reload()
+    await page.reload({ waitUntil: 'domcontentloaded' })
     // The original command still owns the terminal input after reattachment.
     const pane = page.locator('.pane.active')
     await expect(pane.locator('.cmd-block-running')).toBeVisible({ timeout: 30_000 })

@@ -44,7 +44,7 @@ async function visibleLiveRows(page: Page): Promise<string[]> {
 
 async function run(page: Page, command: string): Promise<void> {
   await clickIntoEditor(page)
-  await page.keyboard.type(command)
+  await page.keyboard.insertText(command)
   await page.keyboard.press('Enter')
 }
 

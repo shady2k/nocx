@@ -422,14 +422,28 @@
 }
 
 .nocx-tab[data-agent-status='working'] .nocx-tab-status {
-  border: 2px solid color-mix(in srgb, var(--color-accent), transparent 75%);
-  border-top-color: var(--color-accent);
-  animation: tab-spin 0.7s linear infinite;
+  --tab-ring-track: color-mix(in srgb, var(--color-accent), transparent 75%);
+  border: 2px solid var(--tab-ring-track);
+  animation: tab-spin 0.7s step-end infinite;
 }
 
+/* Advance the bright arc one side at a time. Rotating the whole mark
+   keeps WebKit compositing even when the terminal has nothing to paint. */
 @keyframes tab-spin {
-  to {
-    transform: rotate(360deg);
+  0%,
+  100% {
+    border-color: var(--color-accent) var(--tab-ring-track) var(--tab-ring-track);
+  }
+  25% {
+    border-color: var(--tab-ring-track) var(--color-accent) var(--tab-ring-track)
+      var(--tab-ring-track);
+  }
+  50% {
+    border-color: var(--tab-ring-track) var(--tab-ring-track) var(--color-accent);
+  }
+  75% {
+    border-color: var(--tab-ring-track) var(--tab-ring-track) var(--tab-ring-track)
+      var(--color-accent);
   }
 }
 

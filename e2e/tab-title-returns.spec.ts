@@ -18,6 +18,7 @@ import { promptReady, test, expect } from './harness'
 const TAB_TITLE = '.nocx-tab .nocx-tab-title'
 
 test('a working title shows a full round indicator from its first layout', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto('/')
   await promptReady(page)
   const tab = page.locator('.nocx-tab').first()
@@ -44,6 +45,30 @@ test('a working title shows a full round indicator from its first layout', async
     await expect(tab).toHaveAttribute('data-agent-status', 'working')
     const [width, height] = (await tab.getAttribute('data-first-size'))!.split(' ')
     expect(width).toBe(height)
+    await expect(mark).toBeVisible()
+    // Sample the ring on its own timeline, independent of browser frame rate.
+    const segments = await mark.evaluate((el) => {
+      const animation = el.getAnimations().find((a) => a instanceof CSSAnimation)!
+      animation.pause()
+      const duration = Number(animation.effect!.getComputedTiming().duration)
+      return [0, 1, 2, 3].map((quarter) => {
+        animation.currentTime = ((quarter + 0.5) * duration) / 4
+        const style = getComputedStyle(el)
+        return [
+          style.borderTopColor,
+          style.borderRightColor,
+          style.borderBottomColor,
+          style.borderLeftColor,
+        ]
+      })
+    })
+    const [accent, track] = segments[0]
+    expect(accent).not.toBe(track)
+    for (const [quarter, colors] of segments.entries()) {
+      expect(colors).toEqual([0, 1, 2, 3].map((side) => (side === quarter ? accent : track)))
+    }
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await expect(mark).toHaveCSS('animation-name', 'none')
     await expect(mark).toBeVisible()
   } finally {
     await page.keyboard.press('Control+c')

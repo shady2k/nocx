@@ -53,8 +53,9 @@ func (k *Kernel) BeginInput(lane LaneID, kind InputKind) func(InputOutcome) Atte
 	if ls != nil {
 		input = ls.commandInput
 		switch {
-		case input == nil:
 		case kind == FocusInput:
+			ls.focusPending++
+		case input == nil:
 		case ls.inputPending == 0 && (kind == PasteInput || kind == PasteMayStartInput) && input.phase == awaitPaste:
 		case ls.inputPending == 0 && kind == EnterInput && input.phase == awaitEnter:
 			input.phase = awaitStart
@@ -75,10 +76,16 @@ func (k *Kernel) BeginInput(lane LaneID, kind InputKind) func(InputOutcome) Atte
 		if outcome == InputWritten || outcome == InputUncertain {
 			ls.promptConfirmed = false
 		}
-		if input == nil || ls.commandInput != input {
+		if kind == FocusInput {
+			ls.focusPending--
+			if outcome == InputWritten || outcome == InputUncertain {
+				// The focus may have written even if it was admitted
+				// before the composer reserved the command.
+				ls.commandInput = nil
+			}
 			return ""
 		}
-		if kind == FocusInput && (outcome == InputNotWritten || outcome == InputExpired) {
+		if input == nil || ls.commandInput != input {
 			return ""
 		}
 		ls.commandInput = nil
@@ -105,11 +112,14 @@ func (k *Kernel) observeCommandInput(ls *laneState, d *Domain, input *commandInp
 	if input == nil {
 		return
 	}
-	if d.ID == input.domain && d.Epoch == input.epoch && previous == input.attempt && ls.inputPending == 1 {
+	matches := d.ID == input.domain && d.Epoch == input.epoch && previous == input.attempt
+	if matches && event == KindPromptReady && ls.lifecycle == LifecycleRunning && ls.lifecycleAttempt == input.attempt {
+		// The first prompt can race either side of the Paste/Enter pair.
+		// It primes this attempt but neither starts it nor proves readiness.
+		return
+	}
+	if matches && ls.inputPending == 1 {
 		switch {
-		case event == KindPromptReady && input.phase == awaitStart && ls.lifecycle == LifecycleRunning:
-			// A priming prompt cannot confirm readiness. An authenticated
-			// start of this attempt can still follow it.
 		case event == KindStart && input.phase == awaitStart && ls.lifecycleAttempt == input.attempt:
 			input.phase = awaitComplete
 		case event == KindComplete && input.phase == awaitComplete && k.attempts[input.attempt].State == AttemptCompleted:

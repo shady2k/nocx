@@ -14,54 +14,194 @@ import (
 )
 
 func TestExpiredCommandInputSettlesOnlyItsUnstartedAttempt(t *testing.T) {
-	for _, kind := range []string{"paste", "key"} {
-		t.Run(kind, func(t *testing.T) {
-			source := &fakePaneIntentSource{}
-			e, pub, lane, domain, sid, _ := newLifecycleLedgerEnvWithStore(t, nil, WithPaneIntentSource(source))
+	for _, tc := range []struct {
+		name         string
+		setup        string
+		command      string
+		pasteWritten bool
+		started      bool
+		keepsRunning bool
+		wantPrompt   bool
+	}{
+		{name: "confirmed prompt and zero-byte paste", command: "cd /tmp", wantPrompt: true},
+		{name: "focus in flight before submit", setup: "focus", command: "cd /tmp", wantPrompt: true},
+		{name: "prompt arrives during focus", setup: "focus-before-prompt", command: "cd /tmp", wantPrompt: true},
+		{name: "re-adopted after restart without a fresh prompt", setup: "adopted", command: "cd /tmp"},
+		{name: "established before first prompt", setup: "hello", command: "cd /tmp"},
+		{name: "first prompt arrives after submit", setup: "late-prompt", command: "cd /tmp"},
+		{name: "submit replaces primed attempt", setup: "primed", command: "cd /tmp"},
+		{name: "zero-byte multiline paste", command: "cd /tmp\npwd", wantPrompt: true},
+		{name: "plain paste written before Enter expires", command: "cd /tmp", pasteWritten: true},
+		{name: "multiline paste written before Enter expires", command: "cd /tmp\npwd", pasteWritten: true, keepsRunning: true},
+		{name: "started command and expired paste", command: "sleep 600", started: true, keepsRunning: true},
+		{name: "started command and expired Enter", command: "sleep 600", started: true, pasteWritten: true, keepsRunning: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := &heldFocusExpirySource{
+				entered: make(chan struct{}),
+				release: make(chan struct{}),
+			}
+			e, pub, lane, sid := newLifecycleLedgerLane(t, nil, nil, WithPaneIntentSource(source))
 			e.ws.AttachBlockRows(session.ID(sid))
-			mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, domain, 2, lifecyclePromptEvt()))
-			a := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt",
-				lifecycleSubmitParams(string(domain.Domain), "cd /tmp"), 81))
-			intent := func(kind, payload string, id int) {
+			var domain lifecycle.DomainHandle
+			var domainErr error
+			if tc.setup == "adopted" {
+				// A fresh coordinator adopts the helper's surviving identity
+				// and resumes at the stored cursor, with no new prompt event.
+				domain, domainErr = pub.AdoptDomainWithEpisode(lane, "persisted-domain", 7,
+					lifecycle.Capability{1}, lifecycleFence(1), "rec-00000000000000000000000000000001", "T")
+			} else {
+				domain, domainErr = pub.RequestDomain(lane, nil, "T")
+			}
+			if domainErr != nil {
+				t.Fatal(domainErr)
+			}
+			seq := uint64(0)
+			ingest := func(event lifecycle.Event) {
 				t.Helper()
-				jsonrpcCallWithID(t, e.conn, "session.intent", map[string]any{
-					"sessionId": sid, "accessEpoch": 1, "kind": kind, "payload": []byte(payload),
-				}, id)
+				seq++
+				mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, domain, seq, event))
 			}
-			setResult := func(result proto.IntentResult) {
-				source.mu.Lock()
-				defer source.mu.Unlock()
-				source.result = result
+			if tc.setup != "adopted" {
+				ingest(lifecycleHelloEvt())
+				ackEstablishmentFrom(t, pub, lane, domain, e.conn)
 			}
-			refusal := proto.IntentResult{State: "refused", Refusal: &proto.IntentRefusal{Cause: "commit_deadline"}}
-			setResult(refusal)
-			intent("focus", "in", 82)
-			if att, _ := pub.Attempt(lifecycle.AttemptID(a.ID)); att.State != lifecycle.AttemptOpen {
-				t.Fatalf("focus refusal settled command %+v", att)
+			intentParams := func(kind, payload string) map[string]any {
+				return map[string]any{"sessionId": sid, "accessEpoch": 1, "kind": kind, "payload": []byte(payload)}
 			}
-			payload := "cd /tmp"
-			if kind == "key" {
-				setResult(proto.IntentResult{State: "executed", BytesWritten: 7})
-				intent("paste", "cd /tmp", 83)
-				setResult(refusal)
-				payload = "enter"
+			submit := func(id int) lifecycle.AttemptID {
+				t.Helper()
+				result := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt",
+					lifecycleSubmitParams(string(domain.Domain), tc.command), id))
+				return lifecycle.AttemptID(result.ID)
 			}
-			if err := e.conn.WriteJSON(map[string]any{
-				"jsonrpc": "2.0", "id": 84, "method": "session.intent",
-				"params": map[string]any{"sessionId": sid, "accessEpoch": 1, "kind": kind, "payload": []byte(payload)},
+			switch tc.setup {
+			case "adopted", "hello", "late-prompt", "focus-before-prompt":
+			default:
+				ingest(lifecyclePromptEvt())
+			}
+			heldFocus := tc.setup == "focus" || tc.setup == "focus-before-prompt"
+			if heldFocus {
+				if err := e.conn.WriteJSON(map[string]any{
+					"jsonrpc": "2.0", "id": 81, "method": "session.intent", "params": intentParams("focus", "in"),
+				}); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-source.entered:
+				case <-time.After(wantWithin):
+					t.Fatal("focus did not reach helper")
+				}
+				if tc.setup == "focus-before-prompt" {
+					ingest(lifecyclePromptEvt())
+				}
+			}
+			if tc.setup == "primed" {
+				submit(80)
+				ingest(lifecyclePromptEvt())
+			}
+			id := submit(82)
+			if tc.setup == "late-prompt" {
+				ingest(lifecyclePromptEvt())
+			}
+			source.setResult(deadlineRefusal())
+			if heldFocus {
+				close(source.release)
+				raw, err := awaitFrame(e.conn, time.Now().Add(wantWithin), isResponseTo(81))
+				if err != nil {
+					t.Fatalf("waiting for the focus receipt: %v", err)
+				}
+				assertIntentExpiry(t, raw)
+				if att, _ := pub.Attempt(id); att.State != lifecycle.AttemptOpen {
+					t.Fatalf("focus refusal settled command %+v", att)
+				}
+			}
+			kind, payload := "paste", tc.command
+			if tc.pasteWritten {
+				source.setResult(proto.IntentResult{State: "executed", BytesWritten: len(payload)})
+				jsonrpcCallWithID(t, e.conn, "session.intent", intentParams(kind, payload), 83)
+				source.setResult(deadlineRefusal())
+				kind, payload = "key", "enter"
+			}
+			if tc.started {
+				ingest(lifecycleStartEvt(&id, tc.command))
+			}
+			assertIntentExpiry(t, jsonrpcCallWithID(t, e.conn, "session.intent", intentParams(kind, payload), 84))
+			if tc.keepsRunning {
+				// Drain the previous intent's deferred settlement on the
+				// per-session queue before allowing the shell to complete.
+				assertIntentExpiry(t, jsonrpcCallWithID(t, e.conn, "session.intent", intentParams("key", "x"), 85))
+				if att, _ := pub.Attempt(id); att.State != lifecycle.AttemptOpen || att.Started != tc.started {
+					t.Fatalf("expired input settled a command that could have run: %+v", att)
+				}
+				if n := closedCount(t, e, session.ID(sid), string(id)); n != 0 {
+					t.Fatalf("expired input closed the live block %d times", n)
+				}
+				if !tc.started {
+					ingest(lifecycleStartEvt(&id, tc.command))
+				}
+				ingest(lifecycleCompleteEvt(id, 0, lifecycleFence(2)))
+				readLifecycleWhere(t, e.conn, "the shell completes the original attempt", func(f lifecyclepub.Fact) bool {
+					return f.Attempt != nil && f.Attempt.ID == string(id) && f.Attempt.State == lifecyclepub.AttemptCompleted
+				})
+				return
+			}
+			if _, err := awaitFrame(e.conn, time.Now().Add(wantWithin), func(msg []byte) bool {
+				frame, ok := decodeFrame(msg)
+				var closed blockClosedParams
+				return ok && frame.ID == nil && frame.Method == "block.closed" &&
+					json.Unmarshal(frame.Params, &closed) == nil && closed.EntryID == string(id)
 			}); err != nil {
-				t.Fatal(err)
-			}
-			var closed blockClosedParams
-			raw := readNotification(t, e.conn, "block.closed", wantWithin)
-			if err := json.Unmarshal(raw, &closed); err != nil || closed.EntryID != a.ID {
-				t.Fatalf("expired input closed the wrong block: %s (%v)", raw, err)
+				t.Fatalf("waiting for expired input to close block %s: %v", id, err)
 			}
 			readLifecycleWhere(t, e.conn, "expired input settles the running command", func(f lifecyclepub.Fact) bool {
-				return f.Attempt != nil && f.Attempt.ID == a.ID && f.Attempt.State == lifecyclepub.AttemptUnknown
+				return f.Attempt != nil && f.Attempt.ID == string(id) && f.Attempt.State == lifecyclepub.AttemptUnknown
 			})
+			snapshot, err := pub.State(lane)
+			if err != nil || (snapshot.Lifecycle == lifecycle.LifecyclePromptReady) != tc.wantPrompt {
+				t.Fatalf("want restored prompt=%v, got %+v (%v)", tc.wantPrompt, snapshot, err)
+			}
 		})
 	}
+}
+
+func deadlineRefusal() proto.IntentResult {
+	return proto.IntentResult{State: "refused", Refusal: &proto.IntentRefusal{Cause: "commit_deadline"}}
+}
+
+func assertIntentExpiry(t *testing.T, raw json.RawMessage) {
+	t.Helper()
+	var response struct {
+		Result sessionIntentResult `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &response); err != nil || response.Result.State != "refused" ||
+		response.Result.BytesWritten != 0 || response.Result.Refusal == nil || response.Result.Refusal.Cause != "commit_deadline" {
+		t.Fatalf("want zero-byte commit deadline refusal: %s (%v)", raw, err)
+	}
+}
+
+type heldFocusExpirySource struct {
+	fakePaneIntentSource
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *heldFocusExpirySource) setResult(result proto.IntentResult) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.result = result
+}
+
+func (s *heldFocusExpirySource) Intent(ctx context.Context, sid string, p proto.IntentParams) (proto.IntentResult, error) {
+	if p.Kind == "focus" {
+		close(s.entered)
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return proto.IntentResult{}, ctx.Err()
+		}
+	}
+	return s.fakePaneIntentSource.Intent(ctx, sid, p)
 }
 
 // TestIntentReceiptsReleaseTheInputFence checks the verdict on every route.

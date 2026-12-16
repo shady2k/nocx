@@ -28,6 +28,7 @@ type laneState struct {
 	// or a lifecycle transition makes its readiness uncertain.
 	promptConfirmed bool
 	inputPending    int
+	focusPending    int // subset of inputPending, until the helper settles focus
 	commandInput    *commandInput
 	helloFailures   []time.Time // failed-handshake timestamps (rate limit)
 	// recoveryNonce is the recovery fence of the lane's most recent domain:

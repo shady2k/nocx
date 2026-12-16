@@ -304,7 +304,9 @@ func (k *Kernel) ingestLocked(t TransportID, env Envelope) ([]Outbound, error) {
 		k.observeCommandInput(ls, d, input, previousAttempt, env.Event.Kind)
 		if ls.lifecycle == LifecyclePromptReady && ls.lifecycleDomain == d.ID &&
 			(env.Event.Kind == KindPromptReady || env.Event.Kind == KindSnapshot) {
-			ls.promptConfirmed = ls.inputPending == 0
+			// A focus report may still write. Its receipt can invalidate
+			// this proof, and while it is in flight no withdrawal can use it.
+			ls.promptConfirmed = ls.inputPending == ls.focusPending
 		}
 	}
 	return out, err
@@ -580,7 +582,9 @@ func (k *Kernel) submitAttempt(domain DomainID, command, cwd, host, submitID str
 	confirmed := ls.lifecycle == LifecyclePromptReady && !primed && ls.promptConfirmed
 	k.setLifecycle(ls, LifecycleRunning, d.ID, att.ID)
 	ls.promptConfirmed = confirmed
-	if confirmed && ls.inputPending == 0 {
+	// A zero-byte expiry can settle the exact submission even if we
+	// have no authenticated prompt to restore, as after adoption.
+	if ls.inputPending == ls.focusPending {
 		ls.commandInput = &commandInput{attempt: att.ID, domain: d.ID, epoch: d.Epoch}
 	}
 	return *att, nil

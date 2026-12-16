@@ -37,6 +37,18 @@ func newLifecycleLedgerEnvWithStore(t *testing.T, db content.ContentDB, extra ..
 
 func newLifecycleLedgerEnvWithSetup(t *testing.T, db content.ContentDB, setup func(*WSServer), extra ...WSServerOption) (*lifecycleTestEnv, *lifecyclepub.Publisher, lifecycle.LaneID, lifecycle.DomainHandle, string, content.ContentDB) {
 	t.Helper()
+	e, pub, lane, sid := newLifecycleLedgerLane(t, db, setup, extra...)
+	h, err := pub.RequestDomain(lane, nil, "T")
+	if err != nil {
+		t.Fatalf("RequestDomain: %v", err)
+	}
+	mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, h, 1, lifecycleHelloEvt()))
+	ackEstablishmentFrom(t, pub, lane, h, e.conn)
+	return e, pub, lane, h, sid, db
+}
+
+func newLifecycleLedgerLane(t *testing.T, db content.ContentDB, setup func(*WSServer), extra ...WSServerOption) (*lifecycleTestEnv, *lifecyclepub.Publisher, lifecycle.LaneID, string) {
+	t.Helper()
 	if db != nil {
 		if _, err := db.Layout().CreateWorkspace(context.Background(),
 			content.Workspace{ID: "ws-lifecycle", Name: "lifecycle"},
@@ -56,13 +68,7 @@ func newLifecycleLedgerEnvWithSetup(t *testing.T, db content.ContentDB, setup fu
 	if err := pub.BindTransport("T", noopPort{}); err != nil {
 		t.Fatalf("BindTransport: %v", err)
 	}
-	h, err := pub.RequestDomain(lane, nil, "T")
-	if err != nil {
-		t.Fatalf("RequestDomain: %v", err)
-	}
-	mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, h, 1, lifecycleHelloEvt()))
-	ackEstablishmentFrom(t, pub, lane, h, e.conn)
-	return e, pub, lane, h, sid, db
+	return e, pub, lane, sid
 }
 
 func openLifecycleLedgerSession(t *testing.T, e *lifecycleTestEnv, paneID string) string {

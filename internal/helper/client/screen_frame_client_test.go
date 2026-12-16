@@ -59,7 +59,7 @@ func screenPeer(parts []proto.ScreenDataFrame) func(io.Reader, io.Writer) int {
 				if !burst {
 					burst = true
 					for _, p := range parts {
-						_, _ = out.Write(proto.EncodeFrame(proto.TypeScreenFrame, 0, 0, proto.EncodeScreenDataFrame(p)))
+						_, _ = out.Write(proto.EncodeScreenWireFrame(nil, p))
 					}
 				}
 				resp, _ := json.Marshal(proto.Response{ID: req.ID})

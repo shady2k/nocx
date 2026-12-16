@@ -158,6 +158,10 @@ type terminal struct {
 	// C callback cannot carry a Go pointer, so it carries a number instead.
 	id   uintptr
 	geom emulator.Geometry
+	// Row extraction reuses only its geometry-sized starting buffers under mu.
+	// Retry buffers stay local, so an exceptional cluster cannot enlarge retained
+	// scratch. No returned cell or string aliases either buffer.
+	activeScratch rowScratch
 	// replies holds what the program asked to be written back to the PTY. See
 	// the struct doc: only the goroutine holding mu writes it, and the bytes in
 	// it are already copied out of the library's borrowed memory.
@@ -499,6 +503,11 @@ func (t *terminal) Resize(g emulator.Geometry) ([]byte, error) {
 		return nil, fmt.Errorf("ghostty: %w: %dx%d cells, %dx%d px", emulator.ErrOutOfRange,
 			g.Cols, g.Rows, g.CellWidthPx, g.CellHeightPx)
 	}
+	// Resize callbacks may extract rows at either geometry. Drop their scratch
+	// on every exit so a wide former screen is not retained by a narrow one.
+	defer func() {
+		t.activeScratch = rowScratch{}
+	}()
 	// The depth either side of the resize is the debt: a taller screen fills
 	// itself out of history — the depth shrinks by the rows it took — and
 	// those rows must not be reported as departures when they leave the
@@ -987,7 +996,7 @@ func (t *terminal) noteDepartedLocked() {
 // rows after it are ordered after it, and reading past a hole would report
 // the rest as though the hole were not there.
 func (t *terminal) captureDepartedLocked(from, to int) {
-	var scratch historyRowScratch
+	var scratch rowScratch
 	for y := from; y < to; y++ {
 		row, err := t.historyRow(y, &scratch)
 		if err != nil {
@@ -1057,7 +1066,7 @@ func (t *terminal) captureHistoryErasedLocked(firstRow, count int) {
 	from := startOriginal - prunedBefore
 	to := endOriginal - prunedBefore
 	if t.departedErr == nil {
-		var scratch historyRowScratch
+		var scratch rowScratch
 		for y := from; y < to; y++ {
 			row, err := t.historyRow(y, &scratch)
 			if err != nil {
@@ -1077,25 +1086,6 @@ func (t *terminal) failDeparted(err error) {
 	if t.departedErr == nil {
 		t.departedErr = err
 	}
-}
-
-// rowAt reads a line's soft-wrap flags and cells from the coordinate space tag
-// names. Bounds belong to the caller. Departed capture uses historyRow instead,
-// sharing one resolved reference across all columns of each history row.
-func (t *terminal) rowAt(tag C.GhosttyPointTag, y int) (emulator.Row, error) {
-	wrapped, continuation, err := t.rowFlags(tag, y)
-	if err != nil {
-		return emulator.Row{}, err
-	}
-	cells := make([]emulator.Cell, 0, t.geom.Cols)
-	for x := range t.geom.Cols {
-		cell, err := t.readCell(tag, x, y)
-		if err != nil {
-			return emulator.Row{}, err
-		}
-		cells = append(cells, cell)
-	}
-	return emulator.Row{Cells: cells, Wrap: wrapped, Continuation: continuation}, nil
 }
 
 // rebaselineLocked takes fresh baselines after a mutation that reflows
@@ -1228,7 +1218,7 @@ func (t *terminal) HistoryRows(start, count int) (emulator.HistoryPage, error) {
 		end = start + count
 	}
 	rows := make([]emulator.Row, 0, max(end-start, 0))
-	var scratch historyRowScratch
+	var scratch rowScratch
 	for y := start; y < end; y++ {
 		row, err := t.historyRow(y, &scratch)
 		if err != nil {
@@ -1426,7 +1416,7 @@ func (rt *rowTrack) Row() (emulator.Row, error) {
 	default:
 		return emulator.Row{}, resultError("tracked_grid_ref_point", r)
 	}
-	return t.rowAt(pointScreen, int(pt.y))
+	return t.rowAt(pointScreen, int(pt.y), rowReadPolicy{op: "row"})
 }
 
 // ActiveRow resolves the reference in the ACTIVE area, where the library
@@ -1485,7 +1475,7 @@ func (t *terminal) Row(y int) (emulator.Row, error) {
 	if y < 0 || y >= t.geom.Rows {
 		return emulator.Row{}, fmt.Errorf("ghostty: row %d of %d: %w", y, t.geom.Rows, emulator.ErrOutOfRange)
 	}
-	return t.rowAt(pointActive, y)
+	return t.rowAt(pointActive, y, rowReadPolicy{op: "row"})
 }
 
 func (t *terminal) Cell(x, y int) (emulator.Cell, error) {
@@ -1532,8 +1522,8 @@ func (t *terminal) rowFlags(tag C.GhosttyPointTag, y int) (wrapped, continuation
 // never returned.
 //
 // Each position costs its own grid reference, cell fields, style and (for text)
-// grapheme read. Active and tracked-row reads use this path; departed capture
-// uses historyRow's bulk traversal instead. Tag names the coordinate space.
+// grapheme read. Keep this scalar path independent of bulk row extraction.
+// Tag names the coordinate space.
 func (t *terminal) readCell(tag C.GhosttyPointTag, x, y int) (emulator.Cell, error) {
 	var ref C.GhosttyGridRef
 	if r := C.nocxGridRefAt(t.t, tag, C.uint32_t(x), C.uint32_t(y), &ref); r != C.GHOSTTY_SUCCESS {
@@ -1607,54 +1597,93 @@ func (t *terminal) readGrapheme(ref *C.GhosttyGridRef) (string, error) {
 	return sb.String(), nil
 }
 
-// historyRowScratch belongs to one locked history-read batch, not the terminal.
-// The bridge rewrites every facts record; returned cells and strings own their
-// storage and never retain either temporary buffer.
-type historyRowScratch struct {
+// A history batch owns its scratch, including any growth for long clusters.
+// Active and tracked reads share only the terminal's initial allocation.
+type rowScratch struct {
 	cells     []C.nocxRowCellFacts
 	graphemes []byte
 }
 
-// historyRow reads one row of the active buffer's scrollback through the
-// bridge's row traversal. The bridge resolves the row ONCE — the page-list
-// walk a history lookup pays — and reads every cell of the row off the
-// resolved reference, so a row of N columns costs one grid-reference
-// resolution and not N. Bounds belong to the caller, as rowAt's do: history
-// is bounded by what has not been evicted, and only the caller knows the
-// range it asked for.
-func (t *terminal) historyRow(y int, scratch *historyRowScratch) (emulator.Row, error) {
+func (t *terminal) historyRow(y int, scratch *rowScratch) (emulator.Row, error) {
+	return t.rowAt(pointHistory, y, rowReadPolicy{
+		op:              "history_row",
+		batch:           scratch,
+		maxClusterBytes: 1<<16 - 1,
+		maxRowBytes:     t.geom.Cols * maxGraphemeCodepoints * 64,
+	})
+}
+
+// rowReadPolicy belongs to the consumer, independently of coordinate space.
+// Zero limits request complete clusters and rows. A bounded consumer retries
+// only when the required size fits its row budget.
+type rowReadPolicy struct {
+	batch           *rowScratch
+	op              string
+	maxClusterBytes int
+	maxRowBytes     int
+}
+
+// rowAt reads a complete owned row from ACTIVE, SCREEN, or HISTORY while the
+// caller holds mu. Bounds belong to the caller. The bridge resolves column
+// zero once per attempt, then traverses that same row for cells and wrap flags.
+// The caller supplies extraction limits independently of the coordinate tag.
+func (t *terminal) rowAt(tag C.GhosttyPointTag, y int, policy rowReadPolicy) (emulator.Row, error) {
 	cols := t.geom.Cols
+	var wrap, cont, clusterLimited C.bool
+	var used C.size_t
+	initialBytes := cols * maxGraphemeCodepoints * 4
+	if policy.maxRowBytes > 0 {
+		initialBytes = min(initialBytes, policy.maxRowBytes)
+	}
+	scratch := policy.batch
+	if scratch == nil {
+		scratch = &t.activeScratch
+	}
 	if len(scratch.cells) != cols {
 		scratch.cells = make([]C.nocxRowCellFacts, cols)
 	}
-	cells := scratch.cells
-	var wrap, cont C.bool
-	// Clusters ride one row-wide UTF-8 buffer. The first budget is what a
-	// full row of the port's largest clusters costs; a row of clusters past
-	// even that re-runs the whole traversal on a fourfold budget rather than
-	// truncating — the bridge holds no state between attempts, and each
-	// attempt pays its own one resolution.
-	if len(scratch.graphemes) < cols*maxGraphemeCodepoints*4 {
-		scratch.graphemes = make([]byte, cols*maxGraphemeCodepoints*4)
+	if len(scratch.graphemes) < initialBytes {
+		scratch.graphemes = make([]byte, initialBytes)
 	}
-	graphemes := scratch.graphemes
+	cells, graphemes := scratch.cells, scratch.graphemes
+	if policy.maxRowBytes > 0 {
+		graphemes = graphemes[:min(len(graphemes), policy.maxRowBytes)]
+	}
 	for {
-		r := C.nocxHistoryRow(t.t, C.uint32_t(y), C.uint16_t(cols), &cells[0],
-			(*C.uint8_t)(unsafe.Pointer(&graphemes[0])), C.size_t(len(graphemes)), &wrap, &cont)
+		r := C.nocxReadRow(t.t, tag, C.uint32_t(y), C.uint16_t(cols), &cells[0],
+			(*C.uint8_t)(unsafe.Pointer(&graphemes[0])), C.size_t(len(graphemes)), C.size_t(policy.maxClusterBytes),
+			&used, &clusterLimited, &wrap, &cont)
 		if r == C.GHOSTTY_OUT_OF_SPACE {
-			if len(graphemes) >= cols*maxGraphemeCodepoints*64 {
-				return emulator.Row{}, fmt.Errorf("ghostty: history row %d utf8 budget %d: %w",
-					y, len(graphemes), emulator.ErrExhausted)
+			if clusterLimited {
+				return emulator.Row{}, fmt.Errorf("ghostty: %s row %d cluster budget %d: %w",
+					policy.op, y, policy.maxClusterBytes, emulator.ErrExhausted)
 			}
-			graphemes = make([]byte, len(graphemes)*4)
-			scratch.graphemes = graphemes
+			if used <= C.size_t(len(graphemes)) {
+				return emulator.Row{}, fmt.Errorf("ghostty: %s row %d utf8 required %d: %w",
+					policy.op, y, used, emulator.ErrFailure)
+			}
+			if policy.maxRowBytes > 0 && used > C.size_t(policy.maxRowBytes) {
+				return emulator.Row{}, fmt.Errorf("ghostty: %s row %d utf8 budget %d: %w",
+					policy.op, y, policy.maxRowBytes, emulator.ErrExhausted)
+			}
+			if used > C.size_t(int(^uint(0)>>1)) {
+				return emulator.Row{}, fmt.Errorf("ghostty: %s row %d utf8 required %d: %w",
+					policy.op, y, used, emulator.ErrExhausted)
+			}
+			graphemes = make([]byte, int(used))
+			if policy.batch != nil {
+				scratch.graphemes = graphemes
+			}
 			continue
 		}
 		if r != C.GHOSTTY_SUCCESS {
-			return emulator.Row{}, resultError("history_row", r)
+			return emulator.Row{}, resultError(policy.op, r)
 		}
 		break
 	}
+	// One Go-owned immutable string backs every cluster in this result. It
+	// cannot alias the scratch bytes or any storage a later terminal call edits.
+	text := string(graphemes[:int(used)])
 	out := make([]emulator.Cell, cols)
 	for x := range cols {
 		f := &cells[x]
@@ -1674,7 +1703,7 @@ func (t *terminal) historyRow(y int, scratch *historyRowScratch) (emulator.Row, 
 		}
 		if cell.HasText {
 			off, n := int(f.grapheme_off), int(f.grapheme_len)
-			cell.Grapheme = string(graphemes[off : off+n])
+			cell.Grapheme = text[off : off+n]
 		}
 		out[x] = cell
 	}
@@ -2110,4 +2139,5 @@ func (t *terminal) release() {
 	t.t = nil
 	t.replies = nil
 	t.effects = nil
+	t.activeScratch = rowScratch{}
 }

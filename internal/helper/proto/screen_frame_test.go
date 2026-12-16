@@ -33,8 +33,9 @@ func TestScreenFrameGoldenVectors(t *testing.T) {
 		0x00, 0x00, 0x00, 0x00,
 		0x00, 0x00, 0x00, 0x01,
 	}, 'h', 'i')
-	if got := EncodeScreenDataFrame(f); !bytes.Equal(got, want) {
-		t.Fatalf("EncodeScreenDataFrame wrote % x, want the literal vector % x", got, want)
+	wantWire := EncodeFrame(TypeScreenFrame, 0, 0, want)
+	if got := EncodeScreenWireFrame(nil, f); !bytes.Equal(got, wantWire) {
+		t.Fatalf("EncodeScreenWireFrame wrote % x, want % x", got, wantWire)
 	}
 	dec, err := DecodeScreenDataFrame(want)
 	if err != nil {
@@ -136,10 +137,11 @@ func TestSplitScreenFrameReassemblesToTheOriginalBytes(t *testing.T) {
 		if int(p.PartIndex) != i || int(p.PartCount) != len(parts) {
 			t.Fatalf("part %d carries index %d of %d", i, p.PartIndex, p.PartCount)
 		}
-		if got := EncodeScreenDataFrame(p); len(got) > MaxFrameBytes {
-			t.Fatalf("part %d encodes to %d bytes, above the wire's own bound", i, len(got))
+		partPayload := EncodeScreenWireFrame(nil, p)[HeaderLen:]
+		if len(partPayload) > MaxFrameBytes {
+			t.Fatalf("part %d encodes to %d bytes, above the wire's own bound", i, len(partPayload))
 		}
-		dec, err := DecodeScreenDataFrame(EncodeScreenDataFrame(p))
+		dec, err := DecodeScreenDataFrame(partPayload)
 		if err != nil {
 			t.Fatalf("decode part %d: %v", i, err)
 		}

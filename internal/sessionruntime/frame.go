@@ -83,12 +83,15 @@ import (
 var ErrNoScreen = errors.New("sessionruntime: the screen could not be read, no frame to encode")
 
 // Frame is one full screen at one revision, as the wire declares it.
-type Frame struct {
+type Frame = frameDocument[frameRow]
+
+// Both freshly projected and cached rows share the same document fields.
+type frameDocument[Row frameRow | json.RawMessage] struct {
 	Revision uint64        `json:"revision"`
 	Geometry frameGeometry `json:"geometry"`
 	Cursor   frameCursor   `json:"cursor"`
 	State    frameState    `json:"state"`
-	Rows     []frameRow    `json:"rows"`
+	Rows     []Row         `json:"rows"`
 }
 
 type frameState struct {
@@ -159,6 +162,12 @@ type frameRow struct {
 // session lock the caller holds — so the bytes describe exactly the revision
 // they carry, never a later read of a mutable screen.
 func EncodeFrame(snap Snapshot) ([]byte, error) {
+	return encodeFrame(snap, func() ([]frameRow, error) {
+		return projectRows(snap.Rows), nil
+	})
+}
+
+func encodeFrame[Row frameRow | json.RawMessage](snap Snapshot, rows func() ([]Row, error)) ([]byte, error) {
 	if snap.Rows == nil {
 		return nil, ErrNoScreen
 	}
@@ -170,7 +179,11 @@ func EncodeFrame(snap Snapshot) ([]byte, error) {
 	if snap.BaseRow > MaxScreenRowOffset || geometryRows > MaxScreenRowOffset-snap.BaseRow {
 		return nil, fmt.Errorf("sessionruntime: absolute screen rows exceed JSON safe-integer ceiling %d", MaxScreenRowOffset)
 	}
-	f := Frame{
+	projected, err := rows()
+	if err != nil {
+		return nil, fmt.Errorf("sessionruntime: marshal frame row: %w", err)
+	}
+	f := frameDocument[Row]{
 		Revision: uint64(snap.Revision),
 		Geometry: frameGeometry{
 			Cols:         geom.Cols,
@@ -190,16 +203,7 @@ func EncodeFrame(snap Snapshot) ([]byte, error) {
 			Title:          snap.Title,
 			Cwd:            snap.Cwd,
 		},
-		Rows: make([]frameRow, 0, len(snap.Rows)),
-	}
-	// ONE runs buffer for the whole batch: every row's `runs` is a sub-slice of
-	// it, so a snapshot costs one growable allocation rather than one per row
-	// (nocx-4y82c.1.5, and the note on frameRow).
-	var runsScratch []byte
-	for _, row := range snap.Rows {
-		var encoded frameRow
-		encoded, runsScratch = encodeRow(row, runsScratch)
-		f.Rows = append(f.Rows, encoded)
+		Rows: projected,
 	}
 	raw, err := json.Marshal(f)
 	if err != nil {
@@ -232,18 +236,25 @@ func frameBufferKind(alternate bool) string {
 // returned grown; a slice handed to an earlier row stays valid when the
 // buffer is reallocated, because append copies and the old array lives on.
 func encodeRow(row emulator.Row, scratch []byte) (frameRow, []byte) {
-	out, runs, _ := projectRow(row, scratch, 0)
+	out, runs, _ := projectRow(row, scratch, nil)
 	return out, runs
 }
 
+// A non-nil retention target requests compact runs in scratch instead of
+// wire JSON for complex rows. The cell walk and text/mark semantics are shared.
 // The capacity, rather than just len(Text), is what a retained string pins.
-func projectRow(row emulator.Row, scratch []byte, textHint int) (frameRow, []byte, int) {
+func projectRow(row emulator.Row, scratch []byte, retain *packedRow) (frameRow, []byte, int) {
 	cells := trimTrailingDefaultBlanks(row.Cells)
 	var text strings.Builder
-	text.Grow(min(textHint, len(cells)))
+	if retain != nil {
+		text.Grow(len(cells))
+	}
 	var marks [][3]int
 	start := len(scratch)
-	scratch = append(scratch, '[')
+	compact := retain != nil
+	if !compact {
+		scratch = append(scratch, '[')
+	}
 	runs := 0
 	firstRunIsDefault := false
 	var runStyle emulator.Style
@@ -252,12 +263,17 @@ func projectRow(row emulator.Row, scratch []byte, textHint int) (frameRow, []byt
 		if runLength == 0 {
 			return
 		}
-		if runs > 0 {
-			scratch = append(scratch, ',')
-		} else {
+		if runs == 0 {
 			firstRunIsDefault = runStyle == (emulator.Style{})
 		}
-		scratch = appendStyleRun(scratch, runStyle, runLength)
+		if compact {
+			scratch = appendRetainedRun(scratch, runStyle, runLength)
+		} else {
+			if runs > 0 {
+				scratch = append(scratch, ',')
+			}
+			scratch = appendStyleRun(scratch, runStyle, runLength)
+		}
 		runs++
 		runLength = 0
 	}
@@ -286,6 +302,12 @@ func projectRow(row emulator.Row, scratch []byte, textHint int) (frameRow, []byt
 		}
 		pos++
 	}
+	// No earlier flush means a single style. Keep its ready-to-send
+	// representation when there are no marks, without rescanning the grid.
+	if compact && runs == 0 && len(marks) == 0 {
+		compact = false
+		scratch = append(scratch, '[')
+	}
 	flush()
 	out := frameRow{
 		Text:         text.String(),
@@ -298,6 +320,10 @@ func projectRow(row emulator.Row, scratch []byte, textHint int) (frameRow, []byt
 	// (the shortcut isImplicitDefaultRuns used to take), or no cells at all.
 	if runs == 0 || (runs == 1 && firstRunIsDefault) {
 		return out, scratch[:start], text.Cap()
+	}
+	if compact {
+		retain.runCount = runs
+		return out, scratch, text.Cap()
 	}
 	scratch = append(scratch, ']')
 	out.Runs = json.RawMessage(scratch[start:])
@@ -337,20 +363,23 @@ func appendStyleRun(scratch []byte, style emulator.Style, length int) []byte {
 // stores from the stream and the live frame it paints from are ONE
 // vocabulary, encoded by ONE encoder.
 func EncodeRows(rows []emulator.Row) ([]byte, error) {
+	raw, err := json.Marshal(projectRows(rows))
+	if err != nil {
+		return nil, fmt.Errorf("sessionruntime: marshal rows: %w", err)
+	}
+	return raw, nil
+}
+
+func projectRows(rows []emulator.Row) []frameRow {
 	out := make([]frameRow, 0, len(rows))
-	// The same one-buffer rule EncodeFrame follows, and it matters more here:
-	// this is the pump's own window.
+	// All projected runs use one growable buffer for the batch.
 	var runsScratch []byte
 	for _, row := range rows {
 		var encoded frameRow
 		encoded, runsScratch = encodeRow(row, runsScratch)
 		out = append(out, encoded)
 	}
-	raw, err := json.Marshal(out)
-	if err != nil {
-		return nil, fmt.Errorf("sessionruntime: marshal rows: %w", err)
-	}
-	return raw, nil
+	return out
 }
 
 // trimTrailingDefaultBlanks drops a trailing run of cells that are entirely

@@ -421,6 +421,14 @@ GhosttyResult nocxReadRow(GhosttyTerminal terminal, GhosttyPointTag tag,
                       out_continuation);
   if (r != GHOSTTY_SUCCESS) return r;
 
+  /* A plain row needs neither style resolution nor a cluster lookup.
+     Still inspect the content tag: erased backgrounds live in the cell
+     itself, and a wide spacer has a width even without text. */
+  bool styled, clusters;
+  r = ghostty_row_get(row, GHOSTTY_ROW_DATA_STYLED, &styled);
+  if (r != GHOSTTY_SUCCESS) return r;
+  r = ghostty_row_get(row, GHOSTTY_ROW_DATA_GRAPHEME, &clusters);
+  if (r != GHOSTTY_SUCCESS) return r;
   size_t used = 0;
   for (uint16_t x = 0; x < cols; x++) {
     /* The traversal: the same page node, the same row, the next column. The
@@ -433,9 +441,28 @@ GhosttyResult nocxReadRow(GhosttyTerminal terminal, GhosttyPointTag tag,
     GhosttyCell cell;
     r = ghostty_grid_ref_cell(&ref, &cell);
     if (r != GHOSTTY_SUCCESS) return r;
-    r = ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_TEXT, &out->has_text);
-    if (r != GHOSTTY_SUCCESS) return r;
     r = ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &out->wide);
+    if (r != GHOSTTY_SUCCESS) return r;
+    if (!styled && !clusters && out->wide == GHOSTTY_CELL_WIDE_NARROW) {
+      GhosttyCellContentTag content;
+      r = ghostty_cell_get(cell, GHOSTTY_CELL_DATA_CONTENT_TAG, &content);
+      if (r != GHOSTTY_SUCCESS) return r;
+      if (content == GHOSTTY_CELL_CONTENT_CODEPOINT) {
+        uint32_t cp;
+        r = ghostty_cell_get(cell, GHOSTTY_CELL_DATA_CODEPOINT, &cp);
+        if (r != GHOSTTY_SUCCESS) return r;
+        if (cp == 0) continue;
+        if (cp < 0x80) {
+          out->has_text = true;
+          out->grapheme_off = used;
+          out->grapheme_len = 1;
+          if (used < graphemes_cap) graphemes[used] = (uint8_t)cp;
+          used++;
+          continue;
+        }
+      }
+    }
+    r = ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_TEXT, &out->has_text);
     if (r != GHOSTTY_SUCCESS) return r;
     r = ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_STYLING, &out->styled);
     if (r != GHOSTTY_SUCCESS) return r;

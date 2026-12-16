@@ -66,6 +66,7 @@ package sessionruntime
 // the same three integers.
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -205,11 +206,45 @@ func encodeFrame[Row frameRow | json.RawMessage](snap Snapshot, rows func() ([]R
 		},
 		Rows: projected,
 	}
-	raw, err := json.Marshal(f)
+	raw, err := marshalFrame(f)
 	if err != nil {
 		return nil, fmt.Errorf("sessionruntime: marshal frame: %w", err)
 	}
 	return raw, nil
+}
+
+// Only the frame cache supplies RawMessages, each produced by json.Marshal
+// on a frameRow. Copy those complete values once instead of making the JSON
+// encoder parse and reformat every style run again on every cache hit.
+func marshalFrame[Row frameRow | json.RawMessage](f frameDocument[Row]) ([]byte, error) {
+	rows, ok := any(f.Rows).([]json.RawMessage)
+	if !ok || len(rows) == 0 {
+		return json.Marshal(f)
+	}
+	header := f
+	header.Rows = f.Rows[:0]
+	raw, err := json.Marshal(header)
+	if err != nil {
+		return nil, err
+	}
+	// Let the DTO own field order, escaping and metadata. If rows ever
+	// stops being the last field, use the ordinary encoder instead.
+	if !bytes.HasSuffix(raw, []byte(`"rows":[]}`)) {
+		return json.Marshal(f)
+	}
+	size := len(raw) + len(rows) - 1
+	for _, row := range rows {
+		size += len(row)
+	}
+	out := make([]byte, 0, size)
+	out = append(out, raw[:len(raw)-len("]}")]...)
+	for i, row := range rows {
+		if i != 0 {
+			out = append(out, ',')
+		}
+		out = append(out, row...)
+	}
+	return append(out, ']', '}'), nil
 }
 
 func frameBufferKind(alternate bool) string {

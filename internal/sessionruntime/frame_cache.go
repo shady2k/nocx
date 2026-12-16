@@ -12,10 +12,12 @@ import (
 // rectangle, under Session.mu. Serialized rows never point into a published
 // frame: a single unmoving status bar must not pin an old full document.
 type frameCache struct {
-	rows      []cachedFrameRow
-	geometry  GeometryCommit
-	buffer    uint64
-	alternate bool
+	rows           []cachedFrameRow
+	geometry       GeometryCommit
+	buffer         uint64
+	alternate      bool
+	partial        bool
+	damageSequence uint64 // Ghostty sample paired with these rows
 }
 
 type cachedFrameRow struct {
@@ -24,28 +26,47 @@ type cachedFrameRow struct {
 }
 
 // Bound extra retained storage per session, including cells, graphemes and
-// the encoded rows. Larger screens still use the ordinary full encoder.
+// the encoded rows. Cache only the rows that fit on larger screens.
 const maxFrameCacheBytes = 1 << 20
+
+func (c *frameCache) supportsDamage(geometry GeometryCommit) bool {
+	// Native tracking holds an entire render state. With a partial cache we
+	// still need to read the uncached rows, so leave reuse to the Go cache.
+	return len(c.rows) != 0 && !c.partial && c.geometry == geometry
+}
 
 func (c *frameCache) encode(s Snapshot) ([]byte, error) {
 	rows := s.Rows
 	cost := int64(len(rows)) * int64(unsafe.Sizeof(cachedFrameRow{}))
-	for _, row := range rows {
-		cost += RawRowBytes(row)
-		if cost > maxFrameCacheBytes {
-			*c = frameCache{}
-			return EncodeFrame(s)
-		}
-	}
-	if len(rows) == 0 {
+	if len(rows) == 0 || cost >= maxFrameCacheBytes {
 		*c = frameCache{}
 		return EncodeFrame(s)
 	}
 
-	if c.geometry != s.Geometry || c.buffer != s.Identity.BufferInstance || c.alternate != s.Identity.AltScreen {
+	if len(c.rows) != len(rows) || c.geometry != s.Geometry || c.buffer != s.Identity.BufferInstance || c.alternate != s.Identity.AltScreen {
 		*c = frameCache{}
 	}
+	if c.partial && !c.hasOverlap(rows) {
+		// On full redraws a batch marshal costs less than many individual
+		// misses. Keep only a bounded sample of this revision so a stable
+		// screen can start caching again on the very next publication.
+		out, err := EncodeFrame(s)
+		if err != nil {
+			*c = frameCache{}
+			return nil, err
+		}
+		clear(c.rows)
+		for i, row := range rows[:min(len(rows), sampleRows)] {
+			cost += RawRowBytes(row)
+			if cost > maxFrameCacheBytes {
+				break
+			}
+			c.rows[i].row = row
+		}
+		return out, nil
+	}
 	var next []cachedFrameRow
+	var partial, oversized bool
 	out, err := encodeFrame(s, func() ([]json.RawMessage, error) {
 		next = make([]cachedFrameRow, len(rows))
 		serialized := make([]json.RawMessage, len(rows))
@@ -64,18 +85,45 @@ func (c *frameCache) encode(s Snapshot) ([]byte, error) {
 			} else if offset != 0 {
 				shift = offset
 			}
-			next[i] = cachedFrameRow{row: row, wire: wire}
 			serialized[i] = wire
-			cost += int64(cap(wire))
+			// Keep screen indices stable across holes. An uncached row
+			// still goes into this frame, never into the next lookup.
+			charge := RawRowBytes(row) + int64(cap(wire))
+			if cost+charge <= maxFrameCacheBytes {
+				next[i] = cachedFrameRow{row: row, wire: wire}
+				cost += charge
+			} else {
+				partial = true
+				oversized = oversized || charge >= maxFrameCacheBytes
+			}
 		}
 		return serialized, nil
 	})
-	if err != nil || cost > maxFrameCacheBytes {
+	if err != nil || oversized {
 		*c = frameCache{}
 	} else {
-		*c = frameCache{rows: next, geometry: s.Geometry, buffer: s.Identity.BufferInstance, alternate: s.Identity.AltScreen}
+		*c = frameCache{rows: next, geometry: s.Geometry, buffer: s.Identity.BufferInstance, alternate: s.Identity.AltScreen, partial: partial}
 	}
 	return out, err
+}
+
+// Sample twice the four-row search radius. A missed overlap only costs
+// reuse, never correctness: lookup still verifies every serialized row.
+const sampleRows = 8
+
+func (c *frameCache) hasOverlap(rows []emulator.Row) bool {
+	for i, row := range rows[:min(len(rows), sampleRows)] {
+		for _, prev := range c.rows[max(0, i-4):min(len(c.rows), i+5)] {
+			if prev.row.Cells != nil && sameFrameRow(prev.row, row) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sameFrameRow(a, b emulator.Row) bool {
+	return a.Wrap == b.Wrap && a.Continuation == b.Continuation && slices.Equal(a.Cells, b.Cells)
 }
 
 // Try the stationary row and the last successful scroll displacement first.
@@ -88,7 +136,7 @@ func (c *frameCache) lookup(i int, row emulator.Row, shift int) (json.RawMessage
 			continue
 		}
 		prev := c.rows[j]
-		if prev.row.Wrap == row.Wrap && prev.row.Continuation == row.Continuation && slices.Equal(prev.row.Cells, row.Cells) {
+		if prev.wire != nil && sameFrameRow(prev.row, row) {
 			return prev.wire, offset
 		}
 	}

@@ -162,6 +162,7 @@ type terminal struct {
 	// Retry buffers stay local, so an exceptional cluster cannot enlarge retained
 	// scratch. No returned cell or string aliases either buffer.
 	activeScratch rowScratch
+	damage        frameDamage
 	// replies holds what the program asked to be written back to the PTY. See
 	// the struct doc: only the goroutine holding mu writes it, and the bytes in
 	// it are already copied out of the library's borrowed memory.
@@ -507,6 +508,7 @@ func (t *terminal) Resize(g emulator.Geometry) ([]byte, error) {
 	// on every exit so a wide former screen is not retained by a narrow one.
 	defer func() {
 		t.activeScratch = rowScratch{}
+		t.damage.release()
 	}()
 	// The depth either side of the resize is the debt: a taller screen fills
 	// itself out of history — the depth shrinks by the rows it took — and
@@ -2135,6 +2137,7 @@ func (t *terminal) release() {
 		C.ghostty_tracked_grid_ref_free(ref)
 	}
 	t.tracked = nil
+	t.damage.release()
 	C.ghostty_terminal_free(t.t)
 	t.t = nil
 	t.replies = nil

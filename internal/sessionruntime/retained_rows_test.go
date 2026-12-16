@@ -113,6 +113,22 @@ func TestDenseRowsFitUnconfirmedAndReplayExactly(t *testing.T) {
 			if err != nil || !bytes.Equal(got, want) {
 				t.Fatalf("dense row changed on replay: %v", err)
 			}
+			if text == "x" {
+				// A batch of dense RGB rows without marks needs no per-row
+				// allocations. Include the returned document in the budget.
+				batch := make([]CompactRow, 32)
+				for i := range batch {
+					batch[i] = out[0]
+				}
+				allocs := testing.AllocsPerRun(5, func() {
+					if _, err := EncodeStoredRows(batch); err != nil {
+						t.Fatal(err)
+					}
+				})
+				if allocs > 24 {
+					t.Fatalf("dense RGB replay: %.0f allocations, want at most 24", allocs)
+				}
+			}
 		})
 	}
 }
@@ -206,4 +222,44 @@ func benchmarkRowReplay(b *testing.B, rows []CompactRow) {
 		}
 	}
 	b.ReportMetric(float64(held), "retained-B")
+}
+
+func TestDenseRGBAndCombiningReplayAboveScratchCap(t *testing.T) {
+	// Each dense row has 278 different RGB runs. Repeating 128 of them
+	// crosses the initial scratch hint's 32768-run cap.
+	const denseRows, cols = 128, 278
+	dense := emulator.Row{Cells: make([]emulator.Cell, cols)}
+	for i := range dense.Cells {
+		dense.Cells[i] = emulator.Cell{
+			Grapheme: "e\u0301", HasText: true, Width: emulator.WidthNarrow,
+			Style: emulator.Style{Foreground: emulator.Color{
+				Kind: emulator.ColorRGB,
+				RGB:  emulator.RGB{R: byte(i % 256), G: 80, B: 255},
+			}},
+		}
+	}
+	raw := make([]emulator.Row, 0, denseRows+2)
+	raw = append(raw, emulator.Row{Cells: []emulator.Cell{{Grapheme: "<", HasText: true}}})
+	for range denseRows {
+		raw = append(raw, dense)
+	}
+	raw = append(raw, emulator.Row{Cells: []emulator.Cell{{Grapheme: "界", HasText: true, Width: emulator.WidthWide}, {Width: emulator.WidthSpacerTail}}})
+
+	want, err := EncodeRows(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := RawRows(raw)
+	packed := make([]CompactRow, len(batch))
+	SelectForRetention(batch, packed)
+	for i := 1; i <= denseRows; i++ {
+		if packed[i].IsGrid() || packed[i].packed.runCount != cols {
+			t.Fatalf("row %d did not pack every RGB style run", i)
+		}
+		batch[i] = packed[i]
+	}
+	got, err := EncodeStoredRows(batch)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("mixed replay above the scratch cap changed the encoded rows: %v", err)
+	}
 }

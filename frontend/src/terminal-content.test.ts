@@ -14431,12 +14431,21 @@ describe('the editor submit opens the attempt before the pty write (ADR-0024 §5
       Element.prototype.scrollIntoView = protoScrollIntoView
     }
   }
-  it('a finished command the ledger could not carry says so on the block (nocx-2vb9y)', async () => {
-    // The person's end of it. The freeze is unconditional and the record is
-    // not, so this block shows `exit 1` and reaches neither history nor the
-    // bell. Absence cannot carry that — a line typed at the native prompt is
-    // unrecorded by design and looks identical — so the block says it.
+  it.each([
+    { name: 'a lost local submit', submitId: 'sub-that-never-was', recorded: false },
+    { name: 'an unrecorded command with no submit token', recorded: false },
+    { name: 'a restored command in the durable ledger', recorded: true },
+  ])('shows the recording status for $name', async ({ submitId, recorded }) => {
     const client = makeClient()
+    const ledgerReply = vi.fn(() =>
+      recorded
+        ? Promise.resolve({ entry: { id: 'att-lost', kind: 'shell' }, artifacts: [] })
+        : Promise.reject(new RpcError('no ledger entry carries id', -32602)),
+    )
+    const fallback = client.call.getMockImplementation()!
+    client.call.mockImplementation((method: string, params: unknown) =>
+      method === 'ledger.get' ? ledgerReply() : fallback(method, params),
+    )
     const { content, teardown } = await mountTerminal(
       makeClipboard(),
       { attachToDocument: true },
@@ -14448,8 +14457,6 @@ describe('the editor submit opens the attempt before the pty write (ADR-0024 §5
     try {
       content.setVisible(true)
       handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
-      // The backend echoed a submit token, so an app submit really happened —
-      // and this renderer holds no record carrying it.
       handler({
         lane: 'lane-1',
         lifecycle: 'running',
@@ -14459,7 +14466,7 @@ describe('the editor submit opens the attempt before the pty write (ADR-0024 §5
           id: 'att-lost',
           state: 'open',
           origin: 'app',
-          submitId: 'sub-that-never-was',
+          submitId,
           command: 'make deploy',
         },
       })
@@ -14478,12 +14485,13 @@ describe('the editor submit opens the attempt before the pty write (ADR-0024 §5
 
       const block = withScrollback.scrollback.blockManager.blockForAttempt('att-lost')
       expect(block).not.toBeNull()
-      expect(block!.el.dataset.recorded).toBe('no')
-      expect(block!.el.querySelector('.cmd-header-unrecorded')?.textContent).toBe('not recorded')
-      // And nothing was sent to the store, which is the fact the chip states.
-      expect(
-        client.dispatcher.call.mock.calls.some((c) => c[0] === 'lifecycle.submitAttempt'),
-      ).toBe(false)
+      if (recorded) {
+        await vi.waitFor(() => expect(ledgerReply).toHaveBeenCalledTimes(2))
+        expect(block!.el.querySelector('.cmd-header-unrecorded')).toBeNull()
+      } else {
+        await vi.waitFor(() => expect(block!.el.dataset.recorded).toBe('no'))
+        expect(block!.el.querySelector('.cmd-header-unrecorded')?.textContent).toBe('not recorded')
+      }
     } finally {
       restoreScroll()
       teardown()

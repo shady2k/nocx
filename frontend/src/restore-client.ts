@@ -343,6 +343,17 @@ function storeKeepsNothing(err: unknown): boolean {
   return err instanceof RpcError && (err.code === -32602 || err.code === -32601)
 }
 
+/** Verify a durable entry by the backend's attempt ID. */
+export async function ledgerEntryExists(client: WSClient, entryId: string): Promise<boolean> {
+  try {
+    await client.call<LedgerGet>('ledger.get', { id: entryId })
+    return true
+  } catch (err) {
+    if (storeKeepsNothing(err)) return false
+    throw err
+  }
+}
+
 // A block's rows can be requested by several simultaneous restoration and
 // notification paths, and a reconnect asks every mounted block at once. They
 // are the same read of the same stored artifact, so one priority queue per

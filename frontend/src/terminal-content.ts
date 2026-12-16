@@ -189,6 +189,7 @@ import {
   blocksForPane,
   BLOCK_ROWS_PAGE,
   LAZY_BLOCK_ROWS,
+  ledgerEntryExists,
   restoredBody,
   toolResultForEntry,
   type BlockRowsMetadata,
@@ -5486,15 +5487,7 @@ export class TerminalContent extends BasePaneContent {
         // way, and a log the user never reads is exactly the soft degrade
         // AGENTS.md refuses. The other two are diagnosis — they say how far
         // the command got — and belong in the log alone.
-        (report: UnattributedCommand) => {
-          log.warn('nocx: a command the ledger could not carry', {
-            pane: this.pane.paneId,
-            ...report,
-          })
-          if (report.at === 'complete') {
-            this.scrollback?.blockManager.markUnrecorded(report.attemptId)
-          }
-        },
+        (report) => void this._reportUnattributedCommand(report),
       )
       this._projections.attach()
 
@@ -8766,6 +8759,9 @@ export class TerminalContent extends BasePaneContent {
     // issued (nocx-8won8).
     if (!this.scrollback) return
     this._pastRestoring = true
+    const manager = this.scrollback.blockManager
+    const running = manager.runningBlock
+    if (running?.attemptId) void this._ensureBlockRows(running.attemptId, running)
     const noticeRevision = this._noticeRevision
     let blocks
     try {
@@ -8807,6 +8803,7 @@ export class TerminalContent extends BasePaneContent {
     // goes and a block cannot be placed while the page is still arriving.
     const bodies = new Map<string, Awaited<ReturnType<typeof restoredBody>>>()
     for (const b of blocks) {
+      if (manager.blockForAttempt(b.entryId) !== null) continue
       // What the entry HAS decides what it is: a terminal body is a
       // command, a text-only body is an assistant turn (nocx-4em1z). One
       // read answers both — the fetch already had to ask for the artifact
@@ -8827,8 +8824,12 @@ export class TerminalContent extends BasePaneContent {
     // projected from its lifecycle. Select the historical entries after
     // the last await, so the same page feeds both top-level and turn
     // placement and the live block keeps ownership through the mount.
-    const manager = this.scrollback.blockManager
-    const past = blocks.filter((block) => manager.blockForAttempt(block.entryId) === null)
+    const past = blocks.filter((block) => {
+      const live = manager.blockForAttempt(block.entryId)
+      if (live === null) return bodies.has(block.entryId)
+      void this._ensureBlockRows(block.entryId, live)
+      return false
+    })
     // The arrangement is the LEDGER's (nocx-h1l4o): a turn is followed by
     // the blocks it caused, in the causal order it assigned. A missing,
     // unreadable or dangling relation lands on plain ledger order with the
@@ -13681,6 +13682,25 @@ export class TerminalContent extends BasePaneContent {
     const block = this.scrollback?.blockManager.blockForAttempt(prompt.attemptId)
     if (block?.status === 'running') card.mount(block.el)
     return close
+  }
+
+  private async _reportUnattributedCommand(report: UnattributedCommand): Promise<void> {
+    if (report.at !== 'abandon' && report.origin === 'app' && !report.hadSubmitId) {
+      // A fresh window did not submit this attempt. The durable ledger can
+      // already hold it under the attempt ID even when there is no local token.
+      try {
+        if (await ledgerEntryExists(this.client, report.attemptId)) return
+      } catch (error) {
+        log.warn('nocx: could not verify the command in the ledger', {
+          attempt: report.attemptId,
+          error: String(error),
+        })
+        return
+      }
+    }
+    if (this._disposed) return
+    log.warn('nocx: a command the ledger could not carry', { pane: this.pane.paneId, ...report })
+    if (report.at === 'complete') this.scrollback?.blockManager.markUnrecorded(report.attemptId)
   }
 
   private _openAuthenticatedBlock(attempt: ExecutionAttempt): void {

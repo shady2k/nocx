@@ -31,6 +31,7 @@ import (
 	"github.com/shady2k/nocx/internal/filesystem"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/lifecycle"
+	"github.com/shady2k/nocx/internal/lifecyclepub"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/session"
 )
@@ -100,6 +101,103 @@ func readoptServer(t *testing.T, rec SessionOutputRecorder) (*WSServer, *session
 	ws := NewWSServer(log.NewSlogAdapter(slog.New(slog.NewTextHandler(io.Discard, nil))), reg,
 		WithSessionOutputRecorder(rec))
 	return ws, reg
+}
+
+type readoptCommandStore struct {
+	content.ContentDB
+	ledger content.LedgerRepository
+}
+
+func (s readoptCommandStore) Ledger() content.LedgerRepository { return s.ledger }
+
+type readoptCommandLedger struct {
+	content.LedgerRepository
+	entry content.LedgerEntry
+	open  content.OpenBlockRowsEntry
+}
+
+func (l readoptCommandLedger) OpenBlockRowsForSession(context.Context, string) (content.OpenBlockRowsEntry, error) {
+	return l.open, nil
+}
+
+func (l readoptCommandLedger) Entry(context.Context, string) (*content.LedgerEntry, error) {
+	return &l.entry, nil
+}
+
+func TestReadoptRestoresOnlyTheShellCommandOpenAtAnIntactCursor(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		intact    bool
+		fence     string
+		phase     content.Phase
+		wantState lifecycle.LifecycleState
+	}{
+		{"running", true, "", content.PhaseBound, lifecycle.LifecycleRunning},
+		{"gap", false, "", content.PhaseBound, lifecycle.LifecyclePromptReady},
+		{"completion already recorded", true, "stored-fence", content.PhaseBound, lifecycle.LifecyclePromptReady},
+		{"no authenticated execution", true, "", content.PhaseOpen, lifecycle.LifecyclePromptReady},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const (
+				sid       = session.ID("shell")
+				lane      = lifecycle.LaneID("lane")
+				domain    = lifecycle.DomainID("domain")
+				attemptID = "s-domain-1"
+				bodyID    = "retained-rows"
+			)
+			ctx := t.Context()
+			ws, reg := readoptServer(t, newFakeRecorder())
+			kernel := lifecycle.New(lifecycle.Options{})
+			ws.lifecyclePub = lifecyclepub.New(kernel)
+			if err := ws.lifecyclePub.BindTransport("replacement", noopPort{}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ws.lifecyclePub.AdoptDomain(lane, domain, 1, lifecycle.Capability{1}, lifecycle.FenceNonce{2}, "replacement"); err != nil {
+				t.Fatal(err)
+			}
+			stub := content.NewStub(ws.log)
+			started := int64(1000)
+			ws.contentDB = readoptCommandStore{ContentDB: stub, ledger: readoptCommandLedger{
+				LedgerRepository: stub.Ledger(),
+				entry: content.LedgerEntry{
+					ID: attemptID, Client: lifecycleShellLedgerClient, Kind: content.EntryShell,
+					Intent: "make build", Phase: tc.phase, StartedAt: &started,
+					Executions: []content.Execution{{Artifacts: []content.Artifact{{ID: bodyID}}}},
+				},
+				open: content.OpenBlockRowsEntry{EntryID: attemptID, ArtifactID: bodyID, Fence: tc.fence},
+			}}
+			ch := newReadoptChannel(nil)
+			t.Cleanup(func() { _ = ch.Close() })
+			var atReplay lifecycle.LaneSnapshot
+			err := ws.ReadoptHostedSession(ctx, sid, func(ctx context.Context, _ uint64) (HostedSessionOpen, error) {
+				sess, adoptErr := reg.Adopt(ctx, session.Config{Kind: session.KindRemote, Host: "h"}, sid, ch)
+				return HostedSessionOpen{
+					Session: sess, LifecycleLane: lane, LifecycleResumeIntact: tc.intact,
+					StartLifecycle: func() {
+						var stateErr error
+						atReplay, stateErr = kernel.State(lane)
+						if stateErr != nil {
+							t.Error(stateErr)
+						}
+					},
+				}, adoptErr
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if atReplay.Lifecycle != tc.wantState {
+				t.Fatalf("at replay, lifecycle = %v, want %v", atReplay.Lifecycle, tc.wantState)
+			}
+			if tc.wantState == lifecycle.LifecycleRunning {
+				attempt, ok := kernel.Attempt(atReplay.Attempt)
+				if !ok || attempt.ID != attemptID || attempt.Origin != lifecycle.OriginShell || attempt.Command != "make build" {
+					t.Fatalf("at replay, attempt = %+v, want the original shell command", attempt)
+				}
+			} else if atReplay.Attempt != "" {
+				t.Fatalf("at replay, unexpectedly restored %q", atReplay.Attempt)
+			}
+		})
+	}
 }
 
 // getOrCreateRxAt installs a receiver for fixtures that have no session.

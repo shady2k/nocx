@@ -1204,7 +1204,8 @@ func TestTheServiceIsNamedAfterTheReservedNameAndTakesNoArgv(t *testing.T) {
 		proto.OpScreen: true, proto.OpScreenCapture: true, proto.OpReplay: true,
 		// The screen's re-offer (nocx-zg3k3.2.15): a session handle and
 		// nothing else, so it carries no free-form []string either.
-		proto.OpScreenResend: true,
+		proto.OpScreenResend:     true,
+		proto.OpScreenVisibility: true,
 		// The session surface's one-shot write path (nocx-6q1uh.6, spec §6):
 		// a consistent read, a signed target minted from it, the write
 		// itself, a non-mutating status poll for the same token, and the

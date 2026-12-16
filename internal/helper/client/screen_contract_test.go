@@ -23,6 +23,49 @@ import (
 	"github.com/shady2k/nocx/internal/sessionruntime"
 )
 
+func TestScreenVisibility_OverTheWireConformsToContract(t *testing.T) {
+	c := hostedSessions(t)
+	id := spawnOverTheWire(t, c).HostSessionID
+	hostID := proto.HostSessionID{Generation: proto.GenerationID(id.Generation), Session: id.Session}
+	attach := proto.AttachParams{
+		Session: hostID, Subscriber: "0123456789abcdef0123456789abcdef",
+		Fresh: true, RequestWrite: true,
+	}
+	var writer proto.AttachResult
+	if err := c.Call(t.Context(), proto.ServiceSession, proto.OpAttach, attach, &writer); err != nil {
+		t.Fatal(err)
+	}
+	call := func(params proto.ScreenVisibilityParams, applied bool) {
+		t.Helper()
+		if err := validateHelperJSON(loadHelperSchema(t, "session.screen-visibility.params.schema.json"), mustMarshal(t, params)); err != nil {
+			t.Fatal(err)
+		}
+		var raw json.RawMessage
+		if err := c.Call(t.Context(), proto.ServiceSession, proto.OpScreenVisibility, params, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := validateHelperJSON(loadHelperSchema(t, "session.screen-visibility.schema.json"), raw); err != nil {
+			t.Fatal(err)
+		}
+		var result proto.ScreenVisibilityResult
+		if err := json.Unmarshal(raw, &result); err != nil || result.Applied != applied {
+			t.Fatalf("visibility = %s, want applied=%v: %v", raw, applied, err)
+		}
+	}
+	hide := proto.ScreenVisibilityParams{Session: hostID, Attachment: writer.Attachment, Revision: 1, Visible: false}
+	call(hide, true)
+	call(hide, false)
+
+	var replacement proto.AttachResult
+	if err := c.Call(t.Context(), proto.ServiceSession, proto.OpAttach, attach, &replacement); err != nil {
+		t.Fatal(err)
+	}
+	hide.Revision++
+	call(hide, false)
+	hide.Attachment = replacement.Attachment
+	call(hide, true)
+}
+
 // TestTheScreenResultConformsToItsContractOverTheWire reads a real session's
 // screen through the real service and validates what crossed.
 func TestTheScreenResultConformsToItsContractOverTheWire(t *testing.T) {

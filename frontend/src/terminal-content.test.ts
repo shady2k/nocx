@@ -513,6 +513,23 @@ function publishConnected(client: ClientFake, content: TerminalContent): void {
 // ═══════════════════════════════════════════════════════════════════════════
 // Geometry handoff and PTY resize policy (nocx-cwnz0)
 // ═══════════════════════════════════════════════════════════════════════════
+it('reports the tab visibility again when a hidden session reattaches', async () => {
+  const { content, tab, teardown } = await mountTerminal()
+  try {
+    tab.setActive(true)
+    await vi.waitFor(() => expect(sessionOf(content).setVisible).toHaveBeenCalledWith(true))
+    const session = sessionOf(content)
+    session.setVisible.mockClear()
+    tab.setActive(false)
+    session.fireAttachment({ kind: 'attaching' })
+    session.fireAttachment({ kind: 'attached' })
+    tab.setActive(true)
+    expect(session.setVisible.mock.calls).toEqual([[false], [false], [true]])
+  } finally {
+    teardown()
+  }
+})
+
 // Two fit drivers share one geometry decision: the presentation delivery
 // (viewportChanged) and the live-region output path (refitIfResized). A pane
 // fit followed by identical parsed-output frames must not fit the same usable

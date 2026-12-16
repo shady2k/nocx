@@ -253,6 +253,7 @@ type Session struct {
 	syncHold      bool
 	syncHoldGen   uint64
 	syncHoldTimer *time.Timer
+	pacing        screenPacing
 	// holdBound is how long a hold may withhold a frame on this runtime
 	// ([Config.SynchronizedOutputHoldBound]). Never zero: New resolves it.
 	holdBound time.Duration
@@ -1234,7 +1235,7 @@ func (s *Session) CommitGeometry(g Geometry) (GeometryCommit, error) {
 	// hold does not defer this either — the emulator ends a hold when the
 	// terminal is resized, and the pane's new shape is not something a program
 	// is still composing.
-	if err := s.publishFrameLocked(); err != nil {
+	if err := s.publishFrameLocked(true); err != nil {
 		return s.geom, err
 	}
 	return s.geom, nil
@@ -1366,6 +1367,7 @@ func (s *Session) Ingest(b []byte) error {
 	s.openObservationLocked()
 
 	var replyErr error
+	var urgentScreen bool
 	// The tail of the feed before, if it could still begin a marker, is
 	// searched in front of this one, so a marker split across two reads is
 	// located where it ends (nocx-2v80t.8). It is only a search prefix: its
@@ -1479,8 +1481,10 @@ func (s *Session) Ingest(b []byte) error {
 			// restore title and cwd without replaying session.effect.
 			switch e.Kind {
 			case emulator.EffectTitle:
+				urgentScreen = true
 				s.sightTitleLocked(e.Body)
 			case emulator.EffectCwdReport:
+				urgentScreen = true
 				if cwd, ok := decodeCwdReport(e.Body); ok {
 					s.cwd = &cwd
 				}
@@ -1498,6 +1502,7 @@ func (s *Session) Ingest(b []byte) error {
 				StreamOffset: e.StreamOffset,
 			}
 			if effect.Kind == EffectPromptBoundary {
+				urgentScreen = true
 				// The full frame published by this ingest follows exactly one revision tick.
 				// Carry that lower bound; it does not authorize lifecycle state.
 				effect.ScreenRevision = uint64(s.rev + 1)
@@ -1516,7 +1521,7 @@ func (s *Session) Ingest(b []byte) error {
 		s.refreshOutputPrefixesLocked()
 	}
 	s.tick()
-	if err := s.publishFrameLocked(); err != nil {
+	if err := s.publishFrameLocked(urgentScreen); err != nil {
 		return err
 	}
 	return replyErr
@@ -2066,6 +2071,13 @@ func (s *Session) returnUnauthenticatedCapturesLocked() {
 func (s *Session) Fail(cause string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// The emulator is still readable here. A short-lived program's final
+	// ordinary write may have no later ingest to carry its last screen.
+	if s.pacing.pending != nil {
+		s.pacing.cancel()
+		_ = s.publishNowLocked()
+	}
+	s.releaseHoldLocked()
 	// The session's end is one of the events that settles a parked interval
 	// (observation.go): a completion whose fence never arrived leaves an
 	// interval nothing else could seal, and this is the last event there is.
@@ -2380,6 +2392,9 @@ func (s *Session) Offer(e Effect) error {
 func (s *Session) Resend() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.pacing.pending != nil {
+		return s.publishNowLocked()
+	}
 	if s.latest != nil {
 		return s.deliverLocked(queued{class: DeliveryCoalescable, rev: s.latest.rev, bytes: s.latest.bytes})
 	}
@@ -2476,12 +2491,17 @@ const DefaultSynchronizedOutputHoldBound = 150 * time.Millisecond
 // is the same rule as [DefaultSynchronizedOutputHoldBound], and the alternative
 // — freezing a pane on a failed emulator read — is worse than a frame drawn
 // half way.
-func (s *Session) publishFrameLocked() error {
+func (s *Session) publishFrameLocked(urgent bool) error {
 	held, err := s.screenHeldLocked()
 	if err != nil || !held {
+		released := s.syncHold
 		s.releaseHoldLocked()
+		if err == nil && !urgent && !released && s.deferHiddenLocked() {
+			return nil
+		}
 		return s.publishNowLocked()
 	}
+	s.pacing.cancel()
 	s.holdScreenLocked()
 	return nil
 }
@@ -2505,6 +2525,7 @@ func (s *Session) publishNowLocked() error {
 	if err != nil {
 		return err
 	}
+	s.pacing.published()
 	s.refreshLiveOutputAnchorLocked(snap)
 	s.latest = &publishedFrame{rev: snap.Revision, bytes: encoded}
 	return s.deliverLocked(queued{class: DeliveryCoalescable, rev: snap.Revision, bytes: encoded})

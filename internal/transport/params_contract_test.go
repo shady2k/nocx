@@ -68,6 +68,10 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 	}
 	invalid = append(invalid, idsProbe)
 	valid := map[string][][]byte{
+		"session.visibility": {
+			[]byte(`{"sessionId":"0123456789abcdef0123456789abcdef","visible":false}`),
+			[]byte(`{"sessionId":"0123456789abcdef0123456789abcdef","visible":true}`),
+		},
 		"session.recoveryStatus": {
 			[]byte(`{"sessionId":"0123456789abcdef0123456789abcdef","instanceId":"0123456789abcdef0123456789abcdef","sessionEpoch":1}`),
 		},

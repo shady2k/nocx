@@ -410,7 +410,8 @@ type hostSession struct {
 	// session does — an enrolment, an attachment and a coordinator coming and
 	// going are all inside that interval and none of them creates it or ends
 	// it (requirement 5 of nocx-ygxjv.12).
-	runtime *sessionruntime.Session
+	runtime                  *sessionruntime.Session
+	screenVisibilityRevision uint64 // scoped to the current helper writer, under mu
 	// scrollback is the live-history setting this helper session was given.
 	// It is separate from the emulator's bounded capture floor: at zero the
 	// runtime still captures departures, while historyPage serves no rows.
@@ -764,6 +765,7 @@ func (s *hostSession) attach(p proto.AttachParams, sink Sink, mintAttachment fun
 	// Remove the old attachment record while holding the same mutex as the
 	// replacement, so a stale detach can never find the new subscriber.
 	var old *subscriber
+	previousWriter := s.writerAtt
 	oldWriter := false
 	if previous, ok := s.subs[p.Subscriber]; ok {
 		old = previous
@@ -813,6 +815,9 @@ func (s *hostSession) attach(p proto.AttachParams, sink Sink, mintAttachment fun
 			grant.Granted = true
 			grant.Epoch = s.epoch
 		}
+	}
+	if previousWriter != s.writerAtt {
+		s.resetScreenVisibilityLocked()
 	}
 	s.revokeDisplacedSudoLocked()
 	s.mu.Unlock()
@@ -1215,6 +1220,7 @@ func (s *hostSession) detach(sink Sink, att proto.AttachmentID) (bool, bool) {
 	if s.writerAtt == att && s.writer != nil {
 		s.writer = nil
 		s.writerAtt = ""
+		s.resetScreenVisibilityLocked()
 		released = true
 	}
 	sub := s.subs[entry.subscriber]
@@ -1296,6 +1302,7 @@ func (s *hostSession) releaseConnection(sink Sink) {
 	if s.writer != nil && gone[*s.writer] {
 		s.writer = nil
 		s.writerAtt = ""
+		s.resetScreenVisibilityLocked()
 	}
 	s.revokeDisplacedSudoLocked()
 	s.mu.Unlock()

@@ -561,7 +561,8 @@ import "strconv"
 // Version 56 adds fs.plan-remove and fs.remove for conditional removal.
 // Version 57 carries a one-command sudo grant for panel.exec.
 // Version 58 carries protected shell lines and a single root marker for panel.exec.
-const Version = "58"
+// Version 59 adds session.screen-visibility for background frame scheduling.
+const Version = "59"
 
 // FirstLegacyUpdateVersion is v0.8.1’s protocol, the oldest supported by upgrade cleanup.
 const FirstLegacyUpdateVersion = 25

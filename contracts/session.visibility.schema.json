@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nocx.local/contracts/session.visibility.schema.json",
+  "title": "SessionVisibility",
+  "description": "Whether the owning helper accepted the current subscriber's scheduling hint.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["applied"],
+  "properties": {
+    "applied": { "type": "boolean" }
+  }
+}

@@ -205,6 +205,7 @@ var (
 	OpSessionRecoveryStatus           = methodHandle("session.recoveryStatus")
 	OpSessionSignal                   = methodHandle("session.signal")
 	OpSessionSudoPasswordResolved     = methodHandle("session.sudoPasswordResolved")
+	OpSessionVisibility               = methodHandle("session.visibility")
 	OpSessionsInventory               = methodHandle("sessions.inventory")
 	OpSessionsLive                    = methodHandle("sessions.live")
 	OpSessionsStatus                  = methodHandle("sessions.status")

@@ -568,7 +568,7 @@ func (s *Service) Ops() []string {
 		proto.OpSpawn, proto.OpSpawnSSH, proto.OpSessions, proto.OpAttach, proto.OpAck,
 		proto.OpConfirmRows,
 		proto.OpDetach, proto.OpResize, proto.OpCloseSession, proto.OpCloseClaimedSession, proto.OpSignal,
-		proto.OpAdoptLifecycle, proto.OpLifecycleComplete, proto.OpLifecycleEntered, proto.OpScreen, proto.OpScreenCapture, proto.OpScreenResend, proto.OpReplay,
+		proto.OpAdoptLifecycle, proto.OpLifecycleComplete, proto.OpLifecycleEntered, proto.OpScreen, proto.OpScreenCapture, proto.OpScreenResend, proto.OpScreenVisibility, proto.OpReplay,
 		proto.OpSnapshot, proto.OpTarget, proto.OpIntent, proto.OpIntentStatus, proto.OpAccessBump,
 		proto.OpSetScrollback,
 		proto.OpHistoryPage, proto.OpOpenSudoTicket, proto.OpRevokeSudoTicket,
@@ -612,6 +612,8 @@ func (s *Service) ParamsSchema(op string) *host.Schema {
 		return host.SchemaFor(proto.ScreenCaptureParams{})
 	case proto.OpScreenResend:
 		return host.SchemaFor(proto.ScreenResendParams{})
+	case proto.OpScreenVisibility:
+		return host.SchemaFor(proto.ScreenVisibilityParams{})
 	case proto.OpReplay:
 		return host.SchemaFor(proto.ReplayParams{})
 	case proto.OpHistoryPage:
@@ -818,6 +820,17 @@ func (s *Service) Call(ctx context.Context, op string, params json.RawMessage) (
 			return nil, err
 		}
 		return s.resendScreen(p)
+	case proto.OpScreenVisibility:
+		var p proto.ScreenVisibilityParams
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		hs, err := s.find(p.Session)
+		if err != nil {
+			return nil, err
+		}
+		sink, _ := host.ConnectionFrom(ctx).(Sink)
+		return hs.setScreenVisibility(sink, p)
 	case proto.OpReplay:
 		var p proto.ReplayParams
 		if err := decode(params, &p); err != nil {

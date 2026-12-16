@@ -80,6 +80,7 @@ type sessionRx struct {
 	subscriber           *wsConn    // current attached connection (nil if none)
 	subState             *connState // subscriber's connection-scoped state
 	subscriberGeneration uint64     // each attachment has a distinct input binding
+	screenResetRevision  uint64     // visibility fence allocated with the current subscriber slot
 	monitorOnce          sync.Once
 	closeRequested       atomic.Bool // expected exit intent, retained even after rx removal
 	// deliveryMu linearizes binary PTY frames and effects before they enter
@@ -174,6 +175,7 @@ func (rx *sessionRx) setSubscriber(wconn *wsConn, state *connState) (*wsConn, *c
 	rx.subscriber = wconn
 	rx.subState = state
 	rx.subscriberGeneration++
+	rx.screenResetRevision = nextScreenVisibilityRevision.Add(1)
 	rx.deliveryMu.Lock()
 	rx.deliveryConn = wconn
 	rx.deliveryOffset = 0
@@ -206,6 +208,7 @@ func (rx *sessionRx) setSubscriberIfGapHistoryAvailable(wconn *wsConn, state *co
 	rx.subscriber = wconn
 	rx.subState = state
 	rx.subscriberGeneration++
+	rx.screenResetRevision = nextScreenVisibilityRevision.Add(1)
 	rx.deliveryConn = wconn
 	rx.deliveryOffset = 0
 	rx.pendingEffects = nil
@@ -242,6 +245,7 @@ func (rx *sessionRx) clearSubscriber(wconn *wsConn) bool {
 	if rx.subscriber == wconn {
 		rx.subscriber = nil
 		rx.subState = nil
+		rx.screenResetRevision = nextScreenVisibilityRevision.Add(1)
 		rx.resetScreenOffer(nil)
 		rx.deliveryMu.Lock()
 		rx.deliveryConn = nil
@@ -4016,13 +4020,19 @@ func (s *WSServer) handleSession(w http.ResponseWriter, r *http.Request) {
 	// The running session keeps its last committed geometry so output produced
 	// with no window attached wraps at the same width (nocx-9a1l5).
 	state.mu.Lock()
+	var detached []session.ID
 	for sid := range state.sessions {
 		if rx := s.getRx(sid); rx != nil {
-			rx.clearSubscriber(wconn)
+			if rx.clearSubscriber(wconn) {
+				detached = append(detached, sid)
+			}
 			rx.ring.wake()
 		}
 	}
 	state.mu.Unlock()
+	for _, sid := range detached {
+		s.resetScreenVisibility(ctx, sid)
+	}
 	// A pane's state notification has no reader once its window is gone.
 	s.unbindPanesFor(wconn)
 }
@@ -4068,6 +4078,7 @@ func (s *WSServer) detachSession(sid session.ID, wconn *wsConn, state *connState
 	}
 	if rx.clearSubscriber(wconn) {
 		s.revokeSudoAttachment(sid, wconn)
+		s.resetScreenVisibility(s.lifetimeCtx, sid)
 	}
 	rx.ring.wake()
 	state.remove(sid)

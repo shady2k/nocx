@@ -160,7 +160,8 @@ func (s *Service) replay(p proto.ReplayParams) (proto.ReplayResult, error) {
 	if p.Cols <= 0 || p.Rows <= 0 || p.Cols*p.Rows > proto.MaxReplayCells {
 		return proto.ReplayResult{}, fmt.Errorf(
 			"%w: geometry %dx%d is not a terminal this helper will allocate (%d cells at most)",
-			ErrReplay, p.Cols, p.Rows, proto.MaxReplayCells)
+			ErrReplay, p.Cols, p.Rows, proto.MaxReplayCells,
+		)
 	}
 	frames, err := paneview.Replay(s.screen, emulator.Geometry{Cols: p.Cols, Rows: p.Rows}, p.Chunks, p.Through)
 	if err != nil {
@@ -220,5 +221,28 @@ func completenessName(c sessionruntime.Completeness) proto.Completeness {
 		return proto.CompletenessUnknown
 	default:
 		return proto.CompletenessUnknown
+	}
+}
+
+// Scope demand to the existing writable attachment. A read-only or retired
+// helper subscriber cannot change the cadence of the live writer's screen.
+func (hs *hostSession) setScreenVisibility(sink Sink, p proto.ScreenVisibilityParams) (proto.ScreenVisibilityResult, error) {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	att := hs.attachments[p.Attachment]
+	if hs.stopped || sink == nil || att == nil || att.sink != sink || hs.writerAtt != p.Attachment ||
+		hs.runtime == nil || p.Revision <= hs.screenVisibilityRevision {
+		return proto.ScreenVisibilityResult{}, nil
+	}
+	hs.screenVisibilityRevision = p.Revision
+	err := hs.runtime.SetScreenVisible(p.Visible)
+	return proto.ScreenVisibilityResult{Applied: err == nil}, err
+}
+
+func (hs *hostSession) resetScreenVisibilityLocked() {
+	hs.screenVisibilityRevision = 0
+	if hs.runtime != nil {
+		// A writer change cannot stop a program that is still drawing.
+		_ = hs.runtime.SetScreenVisible(true)
 	}
 }

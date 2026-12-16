@@ -7101,6 +7101,7 @@ export class TerminalContent extends BasePaneContent {
       sessionBind.attachmentRevision++
       if (attachment.kind === 'unavailable') void this._restoreIfLocalIsActive(session)
       if (attachment.kind !== 'attached') return
+      session.setVisible(this._active)
       sessionBind.callHeld = false
       this._releaseDeferredShellSubmissions()
       void this.drainSessionCallQueue()
@@ -8518,6 +8519,7 @@ export class TerminalContent extends BasePaneContent {
   setVisible(visible: boolean): void {
     const wasVisible = this._active
     super.setVisible(visible)
+    if (visible !== wasVisible && !this._disposed) this.session?.setVisible(visible)
     const sb = this.scrollback
     if (visible && !wasVisible && sb && !this._disposed) {
       sb.settleAround(() => {

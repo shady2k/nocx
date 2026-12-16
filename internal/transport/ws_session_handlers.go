@@ -892,13 +892,15 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 	// refuses the answer, the deferred cleanup above tears the open down
 	// entire.
 	enqueue := func() error { return ack(result) }
+	var parkingMachine *WSServer
 	if parking != nil {
-		machine, ok := h.sess.(*WSServer)
+		var ok bool
+		parkingMachine, ok = h.sess.(*WSServer)
 		if !ok {
 			return openResult{}, &openRefusal{code: -32602, message: "Parking requires an attached pane"}
 		}
 		enqueue = func() error {
-			err := machine.commitParking(parking, rx, sess, hosted, params, func() error { return ack(result) })
+			err := parkingMachine.commitParking(parking, rx, sess, hosted, params, func() error { return ack(result) })
 			parked = err == nil
 			return err
 		}
@@ -913,6 +915,9 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 	ackErr := h.commitAnswer(ctx, paneRecord, params.PaneID, bindingGeneration, sess, enqueue)
 	if parking != nil {
 		parking.rx.activityMu.Unlock()
+		if parked {
+			parkingMachine.resetScreenVisibility(ctx, parking.local.ID())
+		}
 	}
 	if ackErr != nil {
 		return openResult{}, ackErr
@@ -1815,6 +1820,13 @@ func (s *WSServer) sessionSpecs(sessionGate, configGate control.Admission) []met
 		keyedBySession(reg(ordered, catalog.OpDetach, params(validateDetachRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
 			h := sessionOpsHandlers{ops: sessionOps, r: r, instance: instance, conn: w, machine: s}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleDetach(ctx, state, req) }
+		})),
+		keyedBySession(reg(ordered, catalog.OpSessionVisibility, params(validateVisibilityRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
+			return func(ctx context.Context, req jsonrpcRequest) {
+				var p visibilityParams
+				_ = json.Unmarshal(req.Params, &p)
+				_ = r.TryResult(req.ID, mustMarshal(visibilityResult{Applied: s.reportVisibility(ctx, w, p)}))
+			}
 		})),
 		keyedBySession(reg(ordered, catalog.OpSessionIntent, params(validateSessionIntentRaw), func(w *wsConn, state *connState, r Responder) handlerFunc {
 			h := sessionIntentHandler{source: s.paneIntentSource, r: r, state: state, server: s}

@@ -485,8 +485,10 @@ func (s *Service) Bind(sink Sink) (release func()) {
 			delete(s.sinks, sink)
 			live := s.live()
 			s.mu.Unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), stopGrace)
+			defer cancel()
 			for _, hs := range live {
-				hs.releaseConnection(sink)
+				hs.releaseConnection(ctx, sink)
 			}
 			// The connection's own errand decides what happens to the bound: a
 			// panel client that asked git or fs is armed again only now, and a

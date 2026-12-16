@@ -4031,7 +4031,7 @@ func (s *WSServer) handleSession(w http.ResponseWriter, r *http.Request) {
 	}
 	state.mu.Unlock()
 	for _, sid := range detached {
-		s.resetScreenVisibility(ctx, sid)
+		s.resetScreenVisibility(s.lifetimeCtx, sid)
 	}
 	// A pane's state notification has no reader once its window is gone.
 	s.unbindPanesFor(wconn)

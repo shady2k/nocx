@@ -300,8 +300,9 @@ type subscriber struct {
 	// subscriber, because what each reader of the screen is owed differs:
 	// a mid-session attacher is owed one snapshot at the current revision
 	// while an established reader is owed the stream.
-	screenCons sessionruntime.Consumer
-	screenDone chan struct{}
+	screenCons  sessionruntime.Consumer
+	screenDone  chan struct{}
+	screenDrain chan struct{} // session shutdown requests a final pass
 
 	// sent is where this reader's pump has pushed to; acked is what the
 	// reader confirmed receiving. sent − max(acked, base) is what is in
@@ -793,8 +794,9 @@ func (s *hostSession) attach(p proto.AttachParams, sink Sink, mintAttachment fun
 		lifecycleSent: lifecycleResume.From, lifecycleAcked: lifecycleResume.From,
 		wake: newGate(), lifecycleWake: newGate(),
 		stop: stop, done: make(chan struct{}), lifecycleDone: make(chan struct{}),
-		screenDone: make(chan struct{}),
-		sink:       sink, attachment: att,
+		screenDone:  make(chan struct{}),
+		screenDrain: make(chan struct{}),
+		sink:        sink, attachment: att,
 	}
 	s.subs[p.Subscriber] = sub
 	s.attachments[att] = &attachment{id: att, subscriber: p.Subscriber, sink: sink}
@@ -828,14 +830,13 @@ func (s *hostSession) attach(p proto.AttachParams, sink Sink, mintAttachment fun
 	// overtake it (nocx-2v80t.3.49). Waking here costs nothing when nothing
 	// is owed: the pump dequeues, finds the queue empty, and parks again.
 	s.wakeRows()
-	s.stopSubscriber(old)
+	s.stopSubscriber(context.Background(), old)
 	go s.serve(ctx, sub, log)
 	if s.runtime != nil {
 		// The screen drain: one consumer per subscriber, because the
 		// runtime owes each reader its own stream. It ends with the
-		// attachment, and stopSubscriber releases the consumer — its held
-		// payloads refunded — so a departed reader never spends the
-		// session's allowance.
+		// attachment. The screen pump releases its consumer and refunds any
+		// held payloads when it exits.
 		sub.screenCons = s.runtime.Consumers().Attach()
 		go s.serveScreen(ctx, sub, sub.screenCons)
 	} else {
@@ -959,17 +960,20 @@ func (s *hostSession) serve(ctx context.Context, sub *subscriber, log *slog.Logg
 // carrier and sends the parts. Take refunds the allowance, so a reader that
 // keeps up is never capped by what it has already taken away; a reader that
 // stops reading is capped, coalesced and told — the runtime's own bound, not
-// this pump's. The pump ends with its attachment; stopSubscriber then
-// detaches the consumer, which releases whatever was still held.
+// this pump's. The pump releases its consumer when it ends.
 func (s *hostSession) serveScreen(ctx context.Context, sub *subscriber, cons sessionruntime.Consumer) {
 	// The attachment context is the drain's: the logger it carries is the
 	// one the connection bound, with module and trace already on it.
 	log := nocxlog.From(ctx)
 	defer close(sub.screenDone)
+	defer s.runtime.Consumers().Detach(cons)
 	seenEffects := make(map[[2]uint64]struct{})
-	for {
+	draining := false
+	for !draining && ctx.Err() == nil {
 		select {
 		case <-cons.Ready():
+		case <-sub.screenDrain:
+			draining = true
 		case <-ctx.Done():
 			return
 		}
@@ -984,6 +988,9 @@ func (s *hostSession) serveScreen(ctx context.Context, sub *subscriber, cons ses
 				continue
 			}
 			for _, p := range parts {
+				if ctx.Err() != nil {
+					return
+				}
 				if err := sub.sink.SendScreenFrame(p); err != nil {
 					// The wire died. The attachment goes; the session, the
 					// window, the process and the runtime do not (D2).
@@ -1028,6 +1035,9 @@ func (s *hostSession) serveScreen(ctx context.Context, sub *subscriber, cons ses
 				Title:          effect.Title,
 				Body:           body,
 				EpisodeID:      effect.EpisodeID,
+			}
+			if ctx.Err() != nil {
+				return
 			}
 			if err := sub.sink.SendEffectFrame(frame); err != nil {
 				log.Warn("session effect not delivered", "session", s.id.Session, "subscriber", sub.id, "effect_id", uint64(effect.ID), "err", err)
@@ -1239,32 +1249,54 @@ func (s *hostSession) detach(sink Sink, att proto.AttachmentID) (bool, bool) {
 	s.revokeDisplacedSudoLocked()
 	s.mu.Unlock()
 
-	s.stopSubscriber(sub)
+	s.stopSubscriber(context.Background(), sub)
 	return released, true
 }
 
-// stopSubscriber ends one pump and waits for it, so a replaced pump can never
-// write a frame after its replacement has written one.
-func (s *hostSession) stopSubscriber(sub *subscriber) {
+// stopSubscriber cancels the attachment pumps and joins them while ctx
+// allows. Replacing an attachment waits for the old pumps before starting
+// the new ones. Shutdown can leave an in-flight send to its closing carrier.
+func (s *hostSession) stopSubscriber(ctx context.Context, sub *subscriber) {
 	if sub == nil {
 		return
 	}
 	sub.stop()
 	sub.wake.signal()
 	sub.lifecycleWake.signal()
-	<-sub.done
-	<-sub.lifecycleDone
-	if sub.screenDone != nil {
-		<-sub.screenDone
+	for _, done := range []<-chan struct{}{sub.done, sub.lifecycleDone, sub.screenDone} {
+		if done == nil {
+			continue
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return
+		}
 	}
-	// The drain has ended, so nothing holds the consumer but the session:
-	// detaching releases whatever it still held, refunded to the session's
-	// account. A departed reader never keeps spending a live one's
-	// allowance.
-	if sub.screenCons != nil && s.runtime != nil {
-		s.runtime.Consumers().Detach(sub.screenCons)
-		sub.screenCons = nil
+}
+
+// drainScreens asks each current screen pump for one last pass after Fail
+// published any deferred snapshot. Completion includes writes already taken
+// off the runtime queue, because the pump closes screenDone on return.
+func (s *hostSession) drainScreens(ctx context.Context) bool {
+	s.mu.Lock()
+	pumps := make([]<-chan struct{}, 0, len(s.subs))
+	for _, sub := range s.subs {
+		if sub.screenDrain != nil {
+			close(sub.screenDrain)
+			pumps = append(pumps, sub.screenDone)
+		}
 	}
+	s.mu.Unlock()
+
+	for _, done := range pumps {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return true
 }
 
 // So do the attachments of every other connection, which is what makes this
@@ -1276,7 +1308,7 @@ func (s *hostSession) stopSubscriber(sub *subscriber) {
 // arbitration" means — and stays put when the holder attached on another.
 //
 // A nil sink releases everything, which is only shutdown (stop).
-func (s *hostSession) releaseConnection(sink Sink) {
+func (s *hostSession) releaseConnection(ctx context.Context, sink Sink) {
 	s.mu.Lock()
 	hadAttachments := len(s.attachments) > 0
 	subs := make([]*subscriber, 0, len(s.subs))
@@ -1308,7 +1340,7 @@ func (s *hostSession) releaseConnection(sink Sink) {
 	s.mu.Unlock()
 
 	for _, sub := range subs {
-		s.stopSubscriber(sub)
+		s.stopSubscriber(ctx, sub)
 	}
 }
 
@@ -1433,8 +1465,7 @@ func (s *hostSession) resize(cols, rows, xpixel, ypixel uint16) error {
 // hostSession's own remaining job is exactly what it was: fail the runtime
 // and close the screen, in that order, once the owner has confirmed there is
 // nothing left for either of them to race.
-// stopGrace is how long a stopping session whose program was asked to end
-// waits for that program's tail before its PTY is closed under it.
+// stopGrace bounds the final delivery drains after the PTY has stopped.
 const stopGrace = 2 * time.Second
 
 func (s *hostSession) stop() {
@@ -1490,10 +1521,8 @@ func (s *hostSession) stop() {
 	// unconditionally) is what already refuses a write or resize reaching the
 	// PTY once shutdown has begun, not this call's position; owner.stop's
 	// read loop writes the session's output window and calls runtime.Ingest
-	// directly, with no dependency on any subscriber pump being alive; and
-	// sessionruntime.Session.Detach (stopSubscriber's screen-consumer
-	// cleanup) does not check availability, so it is unaffected by running
-	// after Fail.
+	// directly, with no dependency on any subscriber pump being alive. The
+	// screen pump can also detach its consumer after runtime.Fail.
 	// The wait itself is bounded by the same grace the process's own tail
 	// gets (stopGrace), not by the pump's good behaviour alone (finding 4):
 	// a send already in flight when the drain was armed took
@@ -1504,13 +1533,20 @@ func (s *hostSession) stop() {
 	// emission's beside it, and empties the queue, so a pump that much
 	// later unblocks attempts nothing more and this call returns within
 	// one bound whatever the sink does.
-	done := s.requestRowsDrain()
+	ctx, cancel := context.WithTimeout(nocxlog.WithLogger(context.Background(), nocxlog.NewSlogAdapter(s.log)), stopGrace)
+	defer cancel()
+	rowsDrained := s.requestRowsDrain()
+	if !s.drainScreens(ctx) {
+		nocxlog.From(ctx).Warn("screen drain did not finish before session shutdown", "session", s.id.Session)
+	}
 	select {
-	case <-done:
-	case <-time.After(stopGrace):
+	case <-rowsDrained:
+	case <-ctx.Done():
 		s.abandonRowsDrain()
 	}
-	s.releaseConnection(nil)
+	// An in-flight write on a stalled carrier may outlast the drain bound.
+	// Cancel its pump without extending the deadline by joining the write.
+	s.releaseConnection(ctx, nil)
 	// The row pump LAST: the drain above delivered or resolved everything
 	// Fail could still produce — or, having run out of grace, ended by fiat
 	// with every undelivered emission counted — so nothing is lost by

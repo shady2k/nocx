@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -17,9 +20,14 @@ import (
 
 type visibilitySink chan bool
 
-func (sink visibilitySink) SetScreenVisible(_ context.Context, _ string, visible bool, _ uint64) error {
-	sink <- visible
-	return nil
+func (sink visibilitySink) SetScreenVisible(ctx context.Context, _ string, visible bool, _ uint64) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		sink <- visible
+		return nil
+	}
 }
 
 func (visibilitySink) ResendScreen(context.Context, string) error { return nil }
@@ -67,6 +75,47 @@ func waitVisibility(t *testing.T, sink visibilitySink) bool {
 	case <-time.After(wantWithin):
 		t.Fatal("no screen demand reached the screen source")
 		return false
+	}
+}
+
+func TestSocketLossResetsScreenVisibilityAfterRequestCancellation(t *testing.T) {
+	ctx, logger := logtest.New(t)
+	sink := make(visibilitySink, 4)
+	ws := NewWSServer(logger, newRegWithStub(logger), WithScreenResender(sink))
+	if err := ws.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.Stop(context.Background()) })
+
+	requestCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws.handleSession(w, r.WithContext(requestCtx))
+	}))
+	defer server.Close()
+	dialer := websocket.Dialer{Subprotocols: []string{tokenProtocol(ws.Token())}}
+	conn, _, err := dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/session", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	t.Cleanup(func() { forgetInbox(conn) })
+
+	sid := openSessionOnConn(t, ws, conn, 1)
+	if !waitVisibility(t, sink) {
+		t.Fatal("an attached window must start at full cadence")
+	}
+	sendControl(t, conn, "session.visibility", map[string]any{"sessionId": sid, "visible": false}, 2)
+	result := resultOf(t, readResponseFor(t, conn, 2, wantWithin))
+	if string(result) != string(mustMarshal(visibilityResult{Applied: true})) || waitVisibility(t, sink) {
+		t.Fatal("the live window did not put the helper in hidden mode")
+	}
+	cancel()
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !waitVisibility(t, sink) {
+		t.Fatal("losing the window must restore full cadence")
 	}
 }
 

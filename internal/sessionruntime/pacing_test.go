@@ -134,3 +134,49 @@ func TestHiddenDeadlineCannotExposeAHalfDrawnScreen(t *testing.T) {
 		}
 	})
 }
+
+func TestRevealCancelsPacingWhenTheScreenCannotBeRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var screen *unreadableLastRow
+		s, _, _ := realRuntime(t, func(cfg *Config) {
+			screen = &unreadableLastRow{Terminal: cfg.Emulator}
+			cfg.Emulator = screen
+		})
+		c := s.Consumers().Attach()
+		if err := s.SetScreenVisible(false); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Ingest([]byte("first")); err != nil {
+			t.Fatal(err)
+		}
+		if len(c.Take()) != 1 {
+			t.Fatal("first hidden frame was not published")
+		}
+		if err := s.Ingest([]byte(" update")); err != nil {
+			t.Fatal(err)
+		}
+		if len(c.Take()) != 0 {
+			t.Fatal("the second hidden frame was not deferred")
+		}
+
+		screen.fail = true
+		if err := s.SetScreenVisible(true); err != nil {
+			t.Fatal(err)
+		}
+		if len(c.Take()) != 0 {
+			t.Fatal("reveal published an unreadable screen")
+		}
+		screen.fail = false
+		time.Sleep(200 * time.Millisecond)
+		synctest.Wait()
+		if len(c.Take()) != 0 {
+			t.Fatal("the old hidden deadline published a frame after reveal")
+		}
+		if err := s.Ingest([]byte(" visible")); err != nil {
+			t.Fatal(err)
+		}
+		if frames := c.Take(); len(frames) != 1 || frames[0].Revision != s.Revision() {
+			t.Fatal("visible output did not publish the current frame immediately")
+		}
+	})
+}

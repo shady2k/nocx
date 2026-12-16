@@ -35,7 +35,9 @@ func (s *Session) SetScreenVisible(visible bool) error {
 	s.pacing.hidden = !visible
 	if visible {
 		s.pacing.last = time.Time{}
-		if s.pacing.pending != nil {
+		hadPending := s.pacing.pending != nil
+		s.pacing.cancel()
+		if hadPending {
 			return s.publishNowLocked()
 		}
 	}

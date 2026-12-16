@@ -305,7 +305,9 @@ func (k *Kernel) ingestLocked(t TransportID, env Envelope) ([]Outbound, error) {
 		k.observeCommandInput(ls, d, input, previousAttempt, env.Event.Kind)
 		if ls.lifecycle == LifecyclePromptReady && ls.lifecycleDomain == d.ID &&
 			(env.Event.Kind == KindPromptReady || env.Event.Kind == KindSnapshot) {
-			ls.promptConfirmed = ls.inputPending == 0
+			// A focus report may still write. Its receipt can invalidate
+			// this proof, and while it is in flight no withdrawal can use it.
+			ls.promptConfirmed = ls.inputPending == ls.focusPending
 		}
 	}
 	return out, err
@@ -581,7 +583,9 @@ func (k *Kernel) submitAttempt(domain DomainID, command, cwd, host, submitID str
 	confirmed := ls.lifecycle == LifecyclePromptReady && !primed && ls.promptConfirmed
 	k.setLifecycle(ls, LifecycleRunning, d.ID, att.ID)
 	ls.promptConfirmed = confirmed
-	if assistant && confirmed && ls.inputPending == 0 {
+	// A zero-byte expiry can settle the exact submission even if we
+	// have no authenticated prompt to restore, as after adoption.
+	if ls.inputPending == ls.focusPending {
 		ls.commandInput = &commandInput{attempt: att.ID, domain: d.ID, epoch: d.Epoch}
 	}
 	return *att, nil
@@ -602,8 +606,8 @@ func (k *Kernel) AbandonAttempt(id AttemptID) error {
 }
 
 // AbandonUnsentAttempt withdraws the exact live reservation. The caller owns
-// the guarantee that its submission never entered the input queue. Started
-// only rejects a contradictory lifecycle fact.
+// the guarantee that execution was never sent. Started also rejects a
+// contradictory lifecycle fact.
 func (k *Kernel) AbandonUnsentAttempt(id AttemptID, allowRestore bool) bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()

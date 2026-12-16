@@ -2660,6 +2660,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'tabs.duplicate': 'Duplicate',
   'tabs.pin': 'Pin',
   'tabs.unpin': 'Unpin',
+  'terminal.input.expired':
+    'Terminal input expired before it could be sent. Remaining queued input was discarded.',
   'terminal.input.refused': 'Input was refused ({error}). Remaining queued input was discarded.',
   'terminal.submit.unconfirmed': 'Command submission could not be confirmed.',
   'terminal.input.uncertain':

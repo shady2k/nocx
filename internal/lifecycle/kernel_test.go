@@ -146,6 +146,45 @@ func TestAbandonAttempt(t *testing.T) {
 	}
 }
 
+func TestPromptAfterSnapshotWhileFocusIsPending(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		outcome InputOutcome
+		restore bool
+	}{
+		{name: "refused", outcome: InputExpired, restore: true},
+		{name: "wrote bytes", outcome: InputWritten},
+		{name: "delivery unknown", outcome: InputUncertain},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k, _, _ := newTestKernel()
+			p := &fakePort{}
+			if err := k.BindTransport("T", p); err != nil {
+				t.Fatal(err)
+			}
+			h := establish(t, k, "T", p, "L", nil)
+			settleFocus := k.BeginInput("L", FocusInput)
+			out, err := k.NotifyGap("T", h.Domain, 64, 1)
+			if err != nil || len(out) != 1 || out[0].Envelope.Event.RefreshRequest == nil {
+				t.Fatalf("request snapshot: %+v, %v", out, err)
+			}
+			request := out[0].Envelope.Event.RefreshRequest.RequestID
+			mustIngest(t, k, "T", env("L", h, 2, snapshotEvt(request, ShellAtPrompt, nil, nil, 3)))
+			att, err := k.SubmitAttempt(h.Domain, "pwd", "/", "local", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			settleFocus(tc.outcome)
+			if !k.AbandonUnsentAttempt(att.ID, true) {
+				t.Fatal("could not settle the unsent reservation")
+			}
+			if got := mustState(t, k, "L").Lifecycle == LifecyclePromptReady; got != tc.restore {
+				t.Fatalf("prompt restored = %v, want %v", got, tc.restore)
+			}
+		})
+	}
+}
+
 func TestAbandonUnsentAttemptRestoresReservedPrompt(t *testing.T) {
 	for _, scenario := range []string{"confirmed", "withdrawn", "partial input", "uncertain input", "raced prompt", "primed submit", "already started"} {
 		t.Run(scenario, func(t *testing.T) {

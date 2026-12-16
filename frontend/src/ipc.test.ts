@@ -77,7 +77,7 @@ async function connectedSession(): Promise<{
   return { client, session, ws: socket() }
 }
 
-async function twoSessions(): Promise<{
+async function twoSessions(profileId?: string): Promise<{
   client: WSClient
   sessionA: SessionHandle
   sessionB: SessionHandle
@@ -88,13 +88,18 @@ async function twoSessions(): Promise<{
   await Promise.resolve()
   socket().serverAccepts()
 
-  const openingA = client.openSession({ cols: 80, rows: 24, xpixel: 0, ypixel: 0 })
+  const size = { cols: 80, rows: 24, xpixel: 0, ypixel: 0 }
+  const open = () =>
+    profileId === undefined
+      ? client.openSession(size)
+      : new ConnectionClient(client).openProfile(size, profileId)
+  const openingA = open()
   const reqsAfterA = socket().requests()
   const idA = reqsAfterA[reqsAfterA.length - 1].id
   socket().deliverText({ jsonrpc: '2.0', id: idA, result: { sessionId: SID, ...OPEN_IDENTITY } })
   const sessionA = await openingA
 
-  const openingB = client.openSession({ cols: 80, rows: 24, xpixel: 0, ypixel: 0 })
+  const openingB = open()
   const reqsAfterB = socket().requests()
   const idB = reqsAfterB.find((r) => r.method === 'open' && r.id !== idA)!.id
   socket().deliverText({
@@ -307,6 +312,81 @@ describe('session.intent', () => {
       result: { state: 'executed', bytesWritten: 1, fenceAfter: 5, accessEpoch: 3 },
     })
     await expect(pending).resolves.toMatchObject({ state: 'executed', bytesWritten: 1 })
+  })
+
+  it.each([
+    ['focus', 'in', 'busy'],
+    ['focus', 'in', 'commit_deadline'],
+    ['key', 'enter', 'commit_deadline'],
+  ] as const)(
+    'settles a refused %s (%s, %s) before presenting the next input',
+    async (kind, payload, cause) => {
+      const { session, ws } = await connectedSession()
+      const attempts = () =>
+        ws.requests().filter((candidate) => candidate.method === 'session.intent')
+      vi.useFakeTimers()
+      try {
+        const pending = session.intent(kind, payload)
+        ws.deliverText({
+          jsonrpc: '2.0',
+          id: attempts()[0].id,
+          result: { state: 'refused', bytesWritten: 0, fenceAfter: 4, refusal: { cause } },
+        })
+        await vi.advanceTimersByTimeAsync(250)
+        expect(attempts()).toHaveLength(1)
+        await expect(pending).resolves.toMatchObject({ state: 'refused', refusal: { cause } })
+
+        const next = session.intent('text', 'x')
+        expect(attempts()[1].params).toMatchObject({ kind: 'text', payload: btoa('x') })
+        ws.deliverText({
+          jsonrpc: '2.0',
+          id: attempts()[1].id,
+          result: { state: 'executed', bytesWritten: 1, fenceAfter: 5, accessEpoch: 3 },
+        })
+        await expect(next).resolves.toMatchObject({ state: 'executed', bytesWritten: 1 })
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it('an expired focus report releases the first key without touching the other SSH session', async () => {
+    const { sessionA, sessionB, ws } = await twoSessions('ssh:test:1')
+    const requests = () => ws.requests().filter((request) => request.method === 'session.intent')
+    vi.useFakeTimers()
+    try {
+      const first = sessionA.intent('focus', 'in').then(() => sessionA.intent('key', 'enter'))
+      const other = sessionB.intent('text', 'b')
+      ws.deliverText({
+        jsonrpc: '2.0',
+        id: requests()[0].id,
+        result: {
+          state: 'refused',
+          bytesWritten: 0,
+          fenceAfter: 0,
+          refusal: { cause: 'commit_deadline' },
+        },
+      })
+      await vi.advanceTimersByTimeAsync(250)
+      expect(requests().map((request) => request.params)).toEqual([
+        expect.objectContaining({ sessionId: SID, kind: 'focus' }),
+        expect.objectContaining({ sessionId: OTHER_SID, kind: 'text' }),
+        expect.objectContaining({ sessionId: SID, kind: 'key' }),
+      ])
+      for (const request of requests().slice(1)) {
+        ws.deliverText({
+          jsonrpc: '2.0',
+          id: request.id,
+          result: { state: 'executed', bytesWritten: 1, fenceAfter: 1 },
+        })
+      }
+      await expect(Promise.all([first, other])).resolves.toEqual([
+        expect.objectContaining({ state: 'executed' }),
+        expect.objectContaining({ state: 'executed' }),
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   // A RE-PRESENTATION KEEPS THE FRAMING (nocx-evj4b.1.2). A composer submit

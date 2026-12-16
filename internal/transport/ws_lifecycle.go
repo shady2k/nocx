@@ -269,13 +269,13 @@ func (s *WSServer) beginSessionInput(sid session.ID) func(bool) {
 	}
 }
 
-func (s *WSServer) beginSessionIntent(sid session.ID, kind lifecycle.InputKind) func(lifecycle.InputOutcome) {
+func (s *WSServer) beginSessionIntent(sid session.ID, kind lifecycle.InputKind) func(lifecycle.InputOutcome) []lifecycle.AttemptID {
 	if s.lifecyclePub == nil {
 		return nil
 	}
 	s.lifecycleMu.Lock()
 	lanes := s.inputLanes[sid]
-	settlements := make([]func(lifecycle.InputOutcome), 0, len(lanes))
+	settlements := make([]func(lifecycle.InputOutcome) lifecycle.AttemptID, 0, len(lanes))
 	for lane := range lanes {
 		settlements = append(settlements, s.lifecyclePub.BeginInput(lane, kind))
 	}
@@ -283,10 +283,14 @@ func (s *WSServer) beginSessionIntent(sid session.ID, kind lifecycle.InputKind) 
 	if len(settlements) == 0 {
 		return nil
 	}
-	return func(outcome lifecycle.InputOutcome) {
+	return func(outcome lifecycle.InputOutcome) []lifecycle.AttemptID {
+		var expired []lifecycle.AttemptID
 		for _, settle := range settlements {
-			settle(outcome)
+			if id := settle(outcome); id != "" {
+				expired = append(expired, id)
+			}
 		}
+		return expired
 	}
 }
 

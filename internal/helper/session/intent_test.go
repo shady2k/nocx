@@ -601,9 +601,21 @@ func TestASessionIntentRefusalShowsTheRegionOnceThenOmitsIt(t *testing.T) {
 func TestInteractiveIntentEncodesThroughRuntime(t *testing.T) {
 	proc := newRawReaderFakeProcess()
 	hs, _ := newIntentTestSession(t, proc)
+	hs.owner.nowMono = func() int64 { return 1000 }
+
+	expired, err := hs.intent(context.Background(), proto.IntentParams{
+		Interactive: true, AccessEpoch: 1, CommitBy: 999, Kind: "key", Payload: []byte("Enter"),
+	})
+	if err != nil {
+		t.Fatalf("expired intent: %v", err)
+	}
+	if expired.State != "refused" || expired.Refusal == nil || expired.Refusal.Cause != "commit_deadline" ||
+		expired.BytesWritten != 0 || len(proc.writtenPayloads()) != 0 {
+		t.Fatalf("expired interactive input = %+v, writes %q; want a zero-byte deadline refusal", expired, proc.writtenPayloads())
+	}
 
 	got, err := hs.intent(context.Background(), proto.IntentParams{
-		Interactive: true, AccessEpoch: 1, CommitBy: math.MaxInt64, Kind: "key", Payload: []byte("Enter"),
+		Interactive: true, AccessEpoch: 1, CommitBy: 1001, Kind: "key", Payload: []byte("Enter"),
 	})
 	if err != nil {
 		t.Fatalf("intent: %v", err)

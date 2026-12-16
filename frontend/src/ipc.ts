@@ -54,27 +54,9 @@ const RETRY_HOPELESS_REFUSALS = new Set([
   'token_spent',
 ])
 
-/** ONLY BACKPRESSURE IS WORTH WAITING FOR, AND ONLY BACKPRESSURE MAY WAIT
- *  WITHOUT A BOUND (nocx-evj4b.1.12). The two causes here are the helper
- *  saying "not now" about its own capacity: `busy` is a full intent queue, and
- *  `commit_deadline` is one presentation whose transport budget ran out while
- *  it waited. Both change their answer on their own, no byte was written, and
- *  the person's keystroke is still theirs to make — presenting it again is the
- *  first write, not a second one. There is no attempt bound: the wait doubles
- *  from 8 ms to 250 ms, so a backpressured session costs a handful of round
- *  trips a second, and what ends it is the session's own life (a closed socket
- *  rejects the next presentation) or the person's interrupt (cancelPendingIntents).
- *
- *  EVERY OTHER CAUSE ENDS THE WAIT AT ONCE, and says so in the log. The
- *  generic `refused` — the closed set's catch-all for an error the helper has
- *  no sentinel for — and any cause this layer does not know are not evidence
- *  that the cause will change; retrying them is what turned one undeliverable
- *  event (a mouse motion the program's modes do not report, answered
- *  ErrUnsupported and mapped to `refused`) into a queue that never moved again,
- *  with every later key and the person's Ctrl-C behind it. The fix for that
- *  class is upstream (the helper reports such an event as executed with no
- *  bytes), but the renderer must not be able to livelock on the next one. */
-const RETRY_BACKPRESSURE_CAUSES = new Set(['busy', 'commit_deadline'])
+/** A full helper queue (`busy`) can make progress while the session lives
+ *  (nocx-evj4b.1.12). An expired input has already used its commit budget.
+ *  Focus reports are disposable, so a refusal releases the next keystroke. */
 const RETRY_BACKPRESSURE_FIRST_MS = 8
 const RETRY_BACKPRESSURE_MAX_MS = 250
 import { isDriverState, isPaneProgress, readPaneChildren } from './pane-observation'
@@ -766,21 +748,11 @@ export class SessionHandle {
     ) {
       return this._intent(kind, payload, false, framing)
     }
-    // A REFUSAL THAT WROTE NOTHING, AND THE CAUSE IT NAMED (nocx-atpw5.1.38,
-    // nocx-evj4b.1.12). The wire's contract is that `refused` wrote nothing
-    // (design §6.5), so a refusal is the intent still being the person's to
-    // make — for the causes that will change their answer on their own. Those
-    // are backpressure and nothing else (`busy`, `commit_deadline`): they are
-    // waited out with no attempt bound. Everything else — the helper's
-    // catch-all `refused`, a cause this layer does not know, a cause that
-    // cannot change for this incarnation — ends the wait at once and is logged
-    // with the cause, so the next failure block says which event reached a
-    // person's key rather than showing a queue that never moved.
-    // access_revoked keeps its own rule above, which is about re-seating the
-    // epoch rather than retrying.
+    // Retry only a zero-byte refusal for queue capacity. The caller settles
+    // expired commands and can release the input queue after a refused focus.
     if (result.state === 'refused' && result.bytesWritten === 0) {
       const cause = result.refusal?.cause ?? 'unknown'
-      if (RETRY_BACKPRESSURE_CAUSES.has(cause)) {
+      if (cause === 'busy' && kind !== 'focus') {
         if (attempt === 1) {
           log.warn('nocx: a keystroke was refused while the session is backpressured; waiting', {
             sid: this.sessionId,

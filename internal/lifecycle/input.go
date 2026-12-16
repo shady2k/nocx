@@ -6,7 +6,9 @@ type InputKind uint8
 const (
 	OtherInput InputKind = iota
 	PasteInput
+	PasteMayStartInput
 	EnterInput
+	FocusInput
 )
 
 // InputOutcome is the writer's verdict about delivery.
@@ -16,6 +18,8 @@ const (
 	InputNotWritten InputOutcome = iota
 	InputWritten
 	InputUncertain
+	// InputExpired is a commit-deadline refusal with a receipt proving zero bytes.
+	InputExpired
 )
 
 type commandInputPhase uint8
@@ -29,27 +33,30 @@ const (
 	enterPromptReady
 )
 
-// commandInput exists from assistant admission until the sequential Paste
+// commandInput exists from command admission until the sequential Paste
 // and Enter settle, or until another input or lifecycle transition breaks
 // the chain. Its pointer also identifies the exact input generation.
 type commandInput struct {
-	attempt AttemptID
-	domain  DomainID
-	epoch   uint64
-	phase   commandInputPhase
+	attempt       AttemptID
+	domain        DomainID
+	epoch         uint64
+	phase         commandInputPhase
+	pasteMayStart bool
 }
 
 // BeginInput fences reuse until the admitted write settles. The caller
 // settles once even when the writer cannot establish a delivery outcome.
-func (k *Kernel) BeginInput(lane LaneID, kind InputKind) func(InputOutcome) {
+func (k *Kernel) BeginInput(lane LaneID, kind InputKind) func(InputOutcome) AttemptID {
 	k.mu.Lock()
 	ls := k.lanes[lane]
 	var input *commandInput
 	if ls != nil {
 		input = ls.commandInput
 		switch {
+		case kind == FocusInput:
+			ls.focusPending++
 		case input == nil:
-		case ls.inputPending == 0 && kind == PasteInput && input.phase == awaitPaste:
+		case ls.inputPending == 0 && (kind == PasteInput || kind == PasteMayStartInput) && input.phase == awaitPaste:
 		case ls.inputPending == 0 && kind == EnterInput && input.phase == awaitEnter:
 			input.phase = awaitStart
 		default:
@@ -59,29 +66,43 @@ func (k *Kernel) BeginInput(lane LaneID, kind InputKind) func(InputOutcome) {
 		ls.inputPending++
 	}
 	k.mu.Unlock()
-	return func(outcome InputOutcome) {
+	return func(outcome InputOutcome) AttemptID {
 		if ls == nil {
-			return
+			return ""
 		}
 		k.mu.Lock()
 		defer k.mu.Unlock()
 		ls.inputPending--
-		if outcome != InputNotWritten {
+		if outcome == InputWritten || outcome == InputUncertain {
 			ls.promptConfirmed = false
 		}
+		if kind == FocusInput {
+			ls.focusPending--
+			if outcome == InputWritten || outcome == InputUncertain {
+				// The focus may have written even if it was admitted
+				// before the composer reserved the command.
+				ls.commandInput = nil
+			}
+			return ""
+		}
 		if input == nil || ls.commandInput != input {
-			return
+			return ""
 		}
 		ls.commandInput = nil
-		if outcome != InputWritten || ls.inputPending != 0 {
-			return
+		if outcome == InputExpired && ls.inputPending == 0 && !input.pasteMayStart {
+			return input.attempt
 		}
-		if kind == PasteInput && input.phase == awaitPaste {
+		if outcome != InputWritten || ls.inputPending != 0 {
+			return ""
+		}
+		if (kind == PasteInput || kind == PasteMayStartInput) && input.phase == awaitPaste {
 			input.phase = awaitEnter
+			input.pasteMayStart = kind == PasteMayStartInput
 			ls.commandInput = input
 		} else if kind == EnterInput && input.phase == enterPromptReady {
 			ls.promptConfirmed = true
 		}
+		return ""
 	}
 }
 
@@ -91,11 +112,14 @@ func (k *Kernel) observeCommandInput(ls *laneState, d *Domain, input *commandInp
 	if input == nil {
 		return
 	}
-	if d.ID == input.domain && d.Epoch == input.epoch && previous == input.attempt && ls.inputPending == 1 {
+	matches := d.ID == input.domain && d.Epoch == input.epoch && previous == input.attempt
+	if matches && event == KindPromptReady && ls.lifecycle == LifecycleRunning && ls.lifecycleAttempt == input.attempt {
+		// The first prompt can race either side of the Paste/Enter pair.
+		// It primes this attempt but neither starts it nor proves readiness.
+		return
+	}
+	if matches && ls.inputPending == 1 {
 		switch {
-		case event == KindPromptReady && input.phase == awaitStart && ls.lifecycle == LifecycleRunning:
-			// A priming prompt cannot confirm readiness. An authenticated
-			// start of this attempt can still follow it.
 		case event == KindStart && input.phase == awaitStart && ls.lifecycleAttempt == input.attempt:
 			input.phase = awaitComplete
 		case event == KindComplete && input.phase == awaitComplete && k.attempts[input.attempt].State == AttemptCompleted:

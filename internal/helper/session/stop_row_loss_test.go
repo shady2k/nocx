@@ -152,6 +152,36 @@ func TestStopAttemptsNothingAfterTheFirstAbandonedDrainSend(t *testing.T) {
 	}
 }
 
+// The pump has popped an emission from the FIFO but has not yet entered its
+// send when stop()'s bound expires and ends the drain by fiat. The sweep
+// must still see that emission as in flight and count it, or stop() returns
+// with a row it could not deliver missing from the loss count. The pump's
+// own later resolution of the same emission must not state the loss twice.
+func TestAbandonRowsDrainCountsTheEmissionThePumpHasPopped(t *testing.T) {
+	hs := newBridgeOnlySession(t, newRowsSink())
+	bridge := &rowBridge{hs: hs}
+	row := []emulator.Row{textRow("x")}
+	bridge.OutputRows(1, row, 0)
+	bridge.OutputRows(2, row, 0)
+
+	work, ok := hs.nextRowWork()
+	if !ok || work.replay || work.emission.from != 1 {
+		t.Fatalf("nextRowWork() = (%+v, %v), want the first queued row", work, ok)
+	}
+
+	hs.abandonRowsDrain()
+	if got := hs.rowsIncomplete.Load(); got != 2 {
+		t.Fatalf("rowsIncomplete = %d, want 2 — the emission the pump had already popped and the row still queued are both counted losses", got)
+	}
+
+	hs.endRowSend()
+	hs.countRowLossOnce(work.emission)
+	hs.releaseRowEmission(work.emission)
+	if got := hs.rowsIncomplete.Load(); got != 2 {
+		t.Fatalf("rowsIncomplete = %d after the pump resolved its popped emission, want 2 — the sweep's statement must not be counted twice", got)
+	}
+}
+
 // Paired ordinary path: the same shape with a sink that answers — rows
 // queued before stop() are delivered whole, nothing is abandoned, and the
 // loss count stays at zero.

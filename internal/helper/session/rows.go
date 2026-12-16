@@ -431,18 +431,20 @@ func (s *hostSession) abandonRowsDrain() {
 // delivery is abandoned rather than waited on further, the drain's
 // give-up latch is set, and the pump attempts nothing after it.
 //
-// Every send is registered for its duration (beginRowSend/endRowSend),
-// whichever branch runs it: the sweep that ends an overdue drain by fiat
-// must be able to name and count the one send it can no longer wait for.
+// Every emission is already registered in flight by whoever took it off the
+// queue (nextRowWork) or before an owed marker's attempt (serveRows), so the
+// sweep that ends an overdue drain by fiat can name and count it even before
+// the send itself begins; the caller ends that registration when this
+// attempt finishes. A drain that was abandoned before the attempt started
+// delivers nothing at all.
 func (s *hostSession) deliverForPump(em rowEmission, subs []*subscriber) (delivered, gaveUp bool) {
-	if !s.drainRequested() {
-		s.beginRowSend(em)
-		ok := s.deliverRowEmission(em, subs)
-		s.endRowSend()
-		return ok, false
-	}
-	s.beginRowSend(em)
 	defer s.endRowSend()
+	if s.drainAbandoned() {
+		return false, false
+	}
+	if !s.drainRequested() {
+		return s.deliverRowEmission(em, subs), false
+	}
 	// If the deadline wins, the sender still owns the FIFO record (which
 	// may itself hold a closing screen) and the shared batch until the
 	// sink actually returns. An ACK cannot release either one early.
@@ -475,6 +477,14 @@ func (s *hostSession) deliverForPump(em rowEmission, subs []*subscriber) (delive
 func (s *hostSession) beginRowSend(em rowEmission) {
 	s.rowMu.Lock()
 	defer s.rowMu.Unlock()
+	s.beginRowSendLocked(em)
+}
+
+// beginRowSendLocked is beginRowSend for a caller already holding rowMu:
+// nextRowWork registers a dequeued emission in the same critical section as
+// the pop, so there is no instant where it belongs to neither the queue nor
+// the in-flight send and abandonRowsDrain could miss it.
+func (s *hostSession) beginRowSendLocked(em rowEmission) {
 	s.rowSendSeq++
 	s.rowSending = true
 	s.rowInFlight = em
@@ -589,15 +599,16 @@ func (s *hostSession) nextRowWork() (rowPumpWork, bool) {
 	replay := s.rowReplayDueLocked()
 	if replay {
 		s.resendDue = false
-	}
-	s.rowMu.Unlock()
-	if replay {
+		s.rowMu.Unlock()
 		return rowPumpWork{subs: s.subscribersLocked(), replay: true}, true
 	}
-	em, ok := s.dequeueRowEmission()
+	em, ok := s.dequeueRowEmissionLocked()
 	if !ok {
+		s.rowMu.Unlock()
 		return rowPumpWork{}, false
 	}
+	s.beginRowSendLocked(em)
+	s.rowMu.Unlock()
 	return rowPumpWork{emission: em, subs: s.subscribersLocked()}, true
 }
 
@@ -665,6 +676,7 @@ func (s *hostSession) serveRows() {
 				s.mu.Lock()
 				subs := s.subscribersLocked()
 				s.mu.Unlock()
+				s.beginRowSend(*s.owedMarker)
 				delivered, gaveUp = s.deliverForPump(*s.owedMarker, subs)
 			}
 			switch {
@@ -721,6 +733,8 @@ func (s *hostSession) serveRows() {
 		delivered, gaveUp := false, false
 		if !s.drainAbandoned() {
 			delivered, gaveUp = s.deliverForPump(em, work.subs)
+		} else {
+			s.endRowSend()
 		}
 		// A reader that bound after this attempt began is the one reason a
 		// boundary is worth a second attempt: the pump popped it, so the

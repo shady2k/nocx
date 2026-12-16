@@ -1,8 +1,9 @@
-import { createEffect, onCleanup } from 'solid-js'
+import { createEffect, createSignal, onCleanup } from 'solid-js'
 import type { Meta, StoryObj } from 'storybook-solidjs-vite'
 // eslint-disable-next-line no-restricted-imports -- Storybook mounts Recall at its consumer seam.
 import { RecallOverlay, type RecallQuery, type RecallScope } from '../recall'
 import { Button } from './button'
+import { TextField } from './text-field'
 
 type HistoryQuery = Awaited<ReturnType<RecallQuery>>
 type HistoryEntry = HistoryQuery['entries'][number]
@@ -14,14 +15,16 @@ function RecallPreview(props: {
   coverage: boolean
 }) {
   let host!: HTMLDivElement
-  let editor!: HTMLTextAreaElement
+  const [draft, setDraft] = createSignal('')
   let recall: RecallOverlay | undefined
   const open = () => {
-    editor.focus()
+    host.querySelector('textarea')?.focus()
     void recall?.open(props.scope)
   }
 
   createEffect(() => {
+    const editor = host.querySelector('textarea')
+    if (!editor) return
     const now = Date.now()
     const entries: HistoryEntry[] = props.empty
       ? []
@@ -60,6 +63,7 @@ function RecallPreview(props: {
         },
         replaceDoc: (text, from = text.length, to = from) => {
           editor.value = text
+          setDraft(text)
           editor.setSelectionRange(from, to)
         },
         focus: () => editor.focus(),
@@ -77,10 +81,13 @@ function RecallPreview(props: {
       style={{ 'min-height': '360px', display: 'grid', 'align-content': 'end' }}
     >
       <div ref={host} style={{ position: 'relative' }}>
-        <textarea
-          ref={editor}
+        <TextField
+          id="story-recall-command"
+          multiline
           rows={1}
-          aria-label="Demo command editor"
+          ariaLabel="Demo command editor"
+          value={draft()}
+          onInput={setDraft}
           onKeyDown={(event) => {
             recall?.handleKey(event)
           }}

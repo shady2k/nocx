@@ -9,6 +9,7 @@ function PromptPreview(props: {
   title: string
   placement: 'floating' | 'top-sheet'
   actionsLayout: 'row' | 'stacked'
+  density: 'default' | 'compact'
   modal: boolean
   overflow: boolean
 }) {
@@ -22,6 +23,7 @@ function PromptPreview(props: {
         open={open()}
         placement={props.placement}
         actionsLayout={props.actionsLayout}
+        density={props.density}
         modal={props.modal}
         title={props.title}
         ariaLabel={props.title}
@@ -55,6 +57,7 @@ const meta = {
     title: { control: 'text' },
     placement: { control: 'select', options: ['floating', 'top-sheet'] },
     actionsLayout: { control: 'select', options: ['row', 'stacked'] },
+    density: { control: 'select', options: ['default', 'compact'] },
     modal: { control: 'boolean' },
     overflow: { control: 'boolean' },
   },
@@ -62,6 +65,7 @@ const meta = {
     title: 'Archive files',
     placement: 'floating',
     actionsLayout: 'row',
+    density: 'default',
     modal: true,
     overflow: false,
   },
@@ -72,6 +76,6 @@ type Story = StoryObj<typeof meta>
 
 export const Floating: Story = {}
 export const NonModalTopSheet: Story = {
-  args: { placement: 'top-sheet', actionsLayout: 'stacked', modal: false },
+  args: { placement: 'top-sheet', actionsLayout: 'stacked', density: 'compact', modal: false },
 }
 export const Overflow: Story = { args: { overflow: true } }

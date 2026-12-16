@@ -27,16 +27,18 @@ function CollectionPreview(props: {
       empty={<EmptyState title="No matching credentials" />}
       after={props.showAfter ? <p>Credentials are stored in the local vault.</p> : undefined}
     >
-      <For each={visible()}>
-        {(name) => (
-          <CollectionRow
-            selected={selected() === name}
-            onActivate={() => setSelected(name)}
-            info={<span>{name}</span>}
-            actions={null}
-          />
-        )}
-      </For>
+      <div role="list" aria-label="Credentials">
+        <For each={visible()}>
+          {(name) => (
+            <CollectionRow
+              selected={selected() === name}
+              onActivate={() => setSelected(name)}
+              info={<span>{name}</span>}
+              actions={null}
+            />
+          )}
+        </For>
+      </div>
     </CollectionView>
   )
 }

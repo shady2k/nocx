@@ -17,6 +17,7 @@ const meta = {
   argTypes: {
     size: { control: 'select', options: ['xs', 'sm', 'md', 'lg'] },
     appearance: { control: 'select', options: ['default', 'primary', 'submit'] },
+    tone: { control: 'select', options: [undefined, 'danger'] },
     disabled: { control: 'boolean' },
     selected: { control: 'boolean' },
     square: { control: 'boolean' },
@@ -65,6 +66,7 @@ function ImperativeIconButton(props: IconButtonProps) {
       icon: () => iconElement(PlusIcon),
       size: props.size,
       appearance: props.appearance,
+      tone: props.tone,
       disabled: props.disabled,
       selected: props.selected,
       square: props.square,

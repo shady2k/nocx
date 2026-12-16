@@ -5,6 +5,7 @@ import { SecretValueField, type SecretValueFieldAction } from './secret-value-fi
 
 function SecretValuePreview(props: {
   placeholder: string
+  initialValue: string
   disabled: boolean
   fail: boolean
   external: boolean
@@ -17,6 +18,7 @@ function SecretValuePreview(props: {
         id="story-secret-value"
         ariaLabel="Demo token"
         placeholder={props.placeholder}
+        initialValue={props.initialValue}
         title="Store demo token"
         disabled={props.disabled}
         actionPlacement={props.external ? 'external' : 'inline'}
@@ -43,11 +45,23 @@ const meta = {
   component: SecretValuePreview,
   argTypes: {
     placeholder: { control: 'text' },
+    initialValue: { control: 'text' },
     disabled: { control: 'boolean' },
     fail: { control: 'boolean' },
     external: { control: 'boolean' },
   },
-  args: { placeholder: 'Enter demo token', disabled: false, fail: false, external: false },
+  args: {
+    placeholder: 'Enter demo token',
+    initialValue: 'demo-token',
+    disabled: false,
+    fail: false,
+    external: false,
+  },
+  render: (args) => (
+    <Show when={{ value: args.initialValue }} keyed>
+      {(seed) => <SecretValuePreview {...args} initialValue={seed.value} />}
+    </Show>
+  ),
 } satisfies Meta<typeof SecretValuePreview>
 
 export default meta
@@ -56,4 +70,9 @@ type Story = StoryObj<typeof meta>
 export const InlineAction: Story = {}
 export const ExternalAction: Story = { args: { external: true } }
 export const Disabled: Story = { args: { disabled: true } }
-export const RejectedSubmission: Story = { args: { fail: true } }
+export const RejectedSubmission: Story = {
+  args: { fail: true },
+  play: ({ canvasElement }) => {
+    canvasElement.querySelector<HTMLButtonElement>('.ui-secret-value-field button')?.click()
+  },
+}

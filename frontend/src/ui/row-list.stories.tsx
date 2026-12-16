@@ -1,4 +1,4 @@
-import { createEffect, createSignal } from 'solid-js'
+import { createEffect, createSignal, Show } from 'solid-js'
 import type { Meta, StoryObj } from 'storybook-solidjs-vite'
 import { EditableRowList } from './row-list'
 import { TextField } from './text-field'
@@ -25,26 +25,31 @@ function RowListPreview(props: {
       variant={props.variant}
       columns={[{ label: 'Local port' }, { label: 'Destination' }]}
       rows={rows()}
-      renderRow={(row, index) => (
-        <>
-          <TextField
-            id={`port-${index}`}
-            ariaLabel={`Local port ${index + 1}`}
-            label={props.variant === 'cards' ? 'Local port' : undefined}
-            value={row().from}
-            onInput={(value) => edit(index, 'from', value)}
-            disabled={props.readOnly || props.disabled}
-          />
-          <TextField
-            id={`destination-${index}`}
-            ariaLabel={`Destination ${index + 1}`}
-            label={props.variant === 'cards' ? 'Destination' : undefined}
-            value={row().to}
-            onInput={(value) => edit(index, 'to', value)}
-            disabled={props.readOnly || props.disabled}
-          />
-        </>
-      )}
+      renderRow={(row, index) => {
+        const cell = (key: keyof Forward, label: string) => {
+          const field = () => (
+            <TextField
+              id={`forward-${key}-${index}`}
+              ariaLabel={`${label} ${index + 1}`}
+              label={props.variant === 'cards' ? label : undefined}
+              value={row()[key]}
+              onInput={(value) => edit(index, key, value)}
+              disabled={props.readOnly || props.disabled}
+            />
+          )
+          return (
+            <Show when={props.variant === 'table'} fallback={field()}>
+              <td>{field()}</td>
+            </Show>
+          )
+        }
+        return (
+          <>
+            {cell('from', 'Local port')}
+            {cell('to', 'Destination')}
+          </>
+        )
+      }}
       onAdd={() => setRows((current) => [...current, { from: '', to: '' }])}
       onRemove={(index) => setRows((current) => current.filter((_, i) => i !== index))}
       addLabel="Add forward"

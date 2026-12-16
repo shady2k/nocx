@@ -11,6 +11,12 @@ import (
 	"github.com/shady2k/nocx/internal/sessionruntime"
 )
 
+func (s *hostSession) dequeueRowEmission() (rowEmission, bool) {
+	s.rowMu.Lock()
+	defer s.rowMu.Unlock()
+	return s.dequeueRowEmissionLocked()
+}
+
 func TestSharedRowPoolProductionEnqueueAndPrefixReclaim(t *testing.T) {
 	markerBytes := emissionBytes(rowEmission{incomplete: true})
 	row := []emulator.Row{textRow("compressible retained row"), textRow("x")}

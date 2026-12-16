@@ -339,6 +339,8 @@ func TestRowDrainAccountingHoldsRegistrationThroughSettlement(t *testing.T) {
 // the pump resumes it must not state the same end twice.
 func TestStopSweepCountsPoppedEndBeforePumpSettles(t *testing.T) {
 	sink := &failingEndSink{rowsSink: newRowsSink(), entered: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(sink.release) })
+	t.Cleanup(release)
 	hs, rt := stopTestSession(t, sink)
 	end := rt.DepartedRowCount()
 	(&rowBridge{hs}).IntervalEnd(endNonce(0xab), end, nil, false)
@@ -350,26 +352,42 @@ func TestStopSweepCountsPoppedEndBeforePumpSettles(t *testing.T) {
 	row := []emulator.Row{textRow("behind")}
 	(&rowBridge{hs}).OutputRows(end+1, row, 0)
 
+	hs.mu.Lock()
+	screenDone := hs.subs[stopTestReader].screenDone
+	hs.mu.Unlock()
+
 	stopped := make(chan struct{})
 	go func() {
 		hs.stop()
 		close(stopped)
 	}()
 	waittest.WaitForTimeout(t, "stop to request the row drain", hangLimit, hs.drainRequested)
-	// Hold s.mu so the pump cannot pass the end-requeue gate into its
-	// settlement after the send returns its error.
-	hs.mu.Lock()
-	close(sink.release)
-	waittest.WaitForTimeout(t, "the shutdown sweep to count the popped end and the row behind it", hangLimit, func() bool {
-		return hs.rowsIncomplete.Load() == 2
-	})
-	hs.mu.Unlock()
+	// The screen drain acquires hs.mu before asking its pump to exit.
+	select {
+	case <-screenDone:
+	case <-time.After(hangLimit):
+		t.Fatal("screen drain never finished")
+	}
+	func() {
+		// Hold hs.mu so the failed end send cannot settle before the sweep.
+		hs.mu.Lock()
+		defer hs.mu.Unlock()
+		release()
+		waittest.WaitForTimeout(t, "the shutdown sweep to count the popped end and the row behind it", hangLimit, func() bool {
+			return hs.rowsIncomplete.Load() == 2
+		})
+	}()
 
 	select {
 	case <-stopped:
 	case <-time.After(hangLimit):
 		t.Fatal("hostSession.stop never returned")
 	}
+	waittest.WaitForTimeout(t, "the pump to settle the popped end", hangLimit, func() bool {
+		hs.rowMu.Lock()
+		defer hs.rowMu.Unlock()
+		return !hs.rowSending
+	})
 	if got := hs.rowsIncomplete.Load(); got != 2 {
 		t.Fatalf("rowsIncomplete = %d after the pump settled, want 2 — the sweep's statement must not be counted twice", got)
 	}

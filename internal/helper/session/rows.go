@@ -472,7 +472,7 @@ func (s *hostSession) deliverForPump(em rowEmission, subs []*subscriber) (delive
 // beginRowSend names the emission the pump is about to put on the wire, so
 // abandonRowsDrain can count a send it can no longer wait for; rowSendSeq
 // numbers the send, which is how the pump returning from the very send the
-// sweep stated recognises its loss as already stated (countRowLossOnce).
+// sweep stated recognises its loss as already stated (settleRowAsLostLocked).
 func (s *hostSession) beginRowSend(em rowEmission) {
 	s.rowMu.Lock()
 	defer s.rowMu.Unlock()
@@ -551,19 +551,9 @@ func (s *hostSession) releaseRowEmissionLocked(em rowEmission) {
 	s.dropBatchLocked(em.hold)
 }
 
-// dequeueRowEmission pops the FIFO's head, or answers false with nothing
-// queued. Popping the incomplete marker is where the stream is healthy
-// again: everything queued before it has gone, so from here the bridge waits
-// only for the next command to start.
-func (s *hostSession) dequeueRowEmission() (rowEmission, bool) {
-	s.rowMu.Lock()
-	defer s.rowMu.Unlock()
-	return s.dequeueRowEmissionLocked()
-}
-
-// dequeueRowEmissionLocked is dequeueRowEmission for a caller already
-// holding rowMu — abandonRowsDrain's sweep drains the queue under the lock
-// it holds rather than re-taking it per emission.
+// dequeueRowEmissionLocked pops the FIFO's head, or returns false if the
+// queue is empty. Popping the incomplete marker makes the stream healthy
+// again, so the bridge waits only for the next command. Caller holds rowMu.
 func (s *hostSession) dequeueRowEmissionLocked() (rowEmission, bool) {
 	if len(s.rowQueue) == 0 {
 		return rowEmission{}, false

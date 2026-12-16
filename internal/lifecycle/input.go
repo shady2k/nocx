@@ -6,7 +6,9 @@ type InputKind uint8
 const (
 	OtherInput InputKind = iota
 	PasteInput
+	PasteMayStartInput
 	EnterInput
+	FocusInput
 )
 
 // InputOutcome is the writer's verdict about delivery.
@@ -16,6 +18,8 @@ const (
 	InputNotWritten InputOutcome = iota
 	InputWritten
 	InputUncertain
+	// InputExpired is a commit-deadline refusal with a receipt proving zero bytes.
+	InputExpired
 )
 
 type commandInputPhase uint8
@@ -29,19 +33,20 @@ const (
 	enterPromptReady
 )
 
-// commandInput exists from assistant admission until the sequential Paste
+// commandInput exists from command admission until the sequential Paste
 // and Enter settle, or until another input or lifecycle transition breaks
 // the chain. Its pointer also identifies the exact input generation.
 type commandInput struct {
-	attempt AttemptID
-	domain  DomainID
-	epoch   uint64
-	phase   commandInputPhase
+	attempt       AttemptID
+	domain        DomainID
+	epoch         uint64
+	phase         commandInputPhase
+	pasteMayStart bool
 }
 
 // BeginInput fences reuse until the admitted write settles. The caller
 // settles once even when the writer cannot establish a delivery outcome.
-func (k *Kernel) BeginInput(lane LaneID, kind InputKind) func(InputOutcome) {
+func (k *Kernel) BeginInput(lane LaneID, kind InputKind) func(InputOutcome) AttemptID {
 	k.mu.Lock()
 	ls := k.lanes[lane]
 	var input *commandInput
@@ -49,7 +54,8 @@ func (k *Kernel) BeginInput(lane LaneID, kind InputKind) func(InputOutcome) {
 		input = ls.commandInput
 		switch {
 		case input == nil:
-		case ls.inputPending == 0 && kind == PasteInput && input.phase == awaitPaste:
+		case kind == FocusInput:
+		case ls.inputPending == 0 && (kind == PasteInput || kind == PasteMayStartInput) && input.phase == awaitPaste:
 		case ls.inputPending == 0 && kind == EnterInput && input.phase == awaitEnter:
 			input.phase = awaitStart
 		default:
@@ -59,29 +65,37 @@ func (k *Kernel) BeginInput(lane LaneID, kind InputKind) func(InputOutcome) {
 		ls.inputPending++
 	}
 	k.mu.Unlock()
-	return func(outcome InputOutcome) {
+	return func(outcome InputOutcome) AttemptID {
 		if ls == nil {
-			return
+			return ""
 		}
 		k.mu.Lock()
 		defer k.mu.Unlock()
 		ls.inputPending--
-		if outcome != InputNotWritten {
+		if outcome == InputWritten || outcome == InputUncertain {
 			ls.promptConfirmed = false
 		}
 		if input == nil || ls.commandInput != input {
-			return
+			return ""
+		}
+		if kind == FocusInput && (outcome == InputNotWritten || outcome == InputExpired) {
+			return ""
 		}
 		ls.commandInput = nil
-		if outcome != InputWritten || ls.inputPending != 0 {
-			return
+		if outcome == InputExpired && ls.inputPending == 0 && !input.pasteMayStart {
+			return input.attempt
 		}
-		if kind == PasteInput && input.phase == awaitPaste {
+		if outcome != InputWritten || ls.inputPending != 0 {
+			return ""
+		}
+		if (kind == PasteInput || kind == PasteMayStartInput) && input.phase == awaitPaste {
 			input.phase = awaitEnter
+			input.pasteMayStart = kind == PasteMayStartInput
 			ls.commandInput = input
 		} else if kind == EnterInput && input.phase == enterPromptReady {
 			ls.promptConfirmed = true
 		}
+		return ""
 	}
 }
 

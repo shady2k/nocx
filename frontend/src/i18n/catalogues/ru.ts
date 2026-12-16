@@ -301,6 +301,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'tabs.duplicate': 'Дублировать',
   'tabs.pin': 'Закрепить',
   'tabs.unpin': 'Открепить',
+  'terminal.input.expired': 'Срок отправки ввода истёк. Оставшийся ввод в очереди отброшен.',
   'terminal.input.refused': 'Ввод отклонён ({error}). Оставшийся ввод в очереди отброшен.',
   'terminal.submit.unconfirmed': 'Не удалось подтвердить отправку команды.',
   'terminal.input.uncertain':

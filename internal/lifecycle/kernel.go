@@ -580,7 +580,7 @@ func (k *Kernel) submitAttempt(domain DomainID, command, cwd, host, submitID str
 	confirmed := ls.lifecycle == LifecyclePromptReady && !primed && ls.promptConfirmed
 	k.setLifecycle(ls, LifecycleRunning, d.ID, att.ID)
 	ls.promptConfirmed = confirmed
-	if assistant && confirmed && ls.inputPending == 0 {
+	if confirmed && ls.inputPending == 0 {
 		ls.commandInput = &commandInput{attempt: att.ID, domain: d.ID, epoch: d.Epoch}
 	}
 	return *att, nil
@@ -601,8 +601,8 @@ func (k *Kernel) AbandonAttempt(id AttemptID) error {
 }
 
 // AbandonUnsentAttempt withdraws the exact live reservation. The caller owns
-// the guarantee that its submission never entered the input queue. Started
-// only rejects a contradictory lifecycle fact.
+// the guarantee that execution was never sent. Started also rejects a
+// contradictory lifecycle fact.
 func (k *Kernel) AbandonUnsentAttempt(id AttemptID, allowRestore bool) bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()

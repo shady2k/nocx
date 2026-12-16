@@ -8,6 +8,7 @@ import (
 
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/lifecycle"
+	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/monoclock"
 	"github.com/shady2k/nocx/internal/session"
 )
@@ -120,6 +121,27 @@ func (h sessionIntentHandler) handle(ctx context.Context, req jsonrpcRequest) {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32601, Message: "method not found: session intent not wired"})
 		return
 	}
+	var expired []lifecycle.AttemptID
+	var binding unsentAttemptOwner
+	// The lifecycle publisher takes the lane order before the binding locks.
+	// Settle after releasing the input and activity gates below.
+	defer func() {
+		for _, id := range expired {
+			attempt, ok := h.server.lifecyclePub.Attempt(id)
+			if !ok {
+				continue
+			}
+			binding.lane = attempt.Lane
+			abandoned, err := h.server.lifecyclePub.AbandonUnsentAttempt(ctx, id, func() func() {
+				return h.server.lockUnsentBinding(&binding, h.state, sid)
+			})
+			if err != nil {
+				log.From(ctx).Warn("failed to settle expired command input", "attempt", id, "err", err)
+			} else if abandoned {
+				h.server.forgetUnsentAttempt(string(id), sid)
+			}
+		}
+	}()
 	// INPUT ADMISSION AND THE SWAP DECISION ARE ONE CRITICAL SECTION (design
 	// §5.2, nocx-oalo1.8.8). The helper writes the byte before this reply
 	// lands, so the open order's input tap is still quiet while the byte is in
@@ -155,16 +177,26 @@ func (h sessionIntentHandler) handle(ctx context.Context, req jsonrpcRequest) {
 	// This is structured intent on the control plane, not PTY bytes. The
 	// helper's runtime encodes it against the program's current modes.
 	kind := lifecycle.OtherInput
-	var subscriberGeneration uint64
 	if rx != nil {
 		rx.mu.Lock()
-		subscriberGeneration = rx.subscriberGeneration
+		binding = unsentAttemptOwner{
+			conn: rx.subscriber, rx: rx, generation: generation, subscriberGeneration: rx.subscriberGeneration,
+			session: refOf(owned),
+		}
 		if rx.subState == h.state {
 			switch {
 			case p.Kind == "paste":
 				kind = lifecycle.PasteInput
+				for _, b := range p.Payload {
+					if b < ' ' || b == 0x7f {
+						kind = lifecycle.PasteMayStartInput
+						break
+					}
+				}
 			case p.Kind == "key" && string(p.Payload) == "enter":
 				kind = lifecycle.EnterInput
+			case p.Kind == "focus":
+				kind = lifecycle.FocusInput
 			}
 		}
 	}
@@ -191,16 +223,20 @@ func (h sessionIntentHandler) handle(ctx context.Context, req jsonrpcRequest) {
 		outcome := lifecycle.InputUncertain
 		if !intentMayHaveWritten(result, err) {
 			outcome = lifecycle.InputNotWritten
+			if result.State == "refused" && result.BytesWritten == 0 &&
+				result.Refusal != nil && result.Refusal.Cause == "commit_deadline" {
+				outcome = lifecycle.InputExpired
+			}
 		} else if err == nil && result.State == "executed" && result.BytesWritten > 0 {
 			outcome = lifecycle.InputWritten
 		}
 		if rx != nil {
 			rx.mu.Lock()
-			if rx.subscriberGeneration != subscriberGeneration {
+			if rx.subscriberGeneration != binding.subscriberGeneration {
 				outcome = lifecycle.InputUncertain
 			}
 		}
-		settle(outcome)
+		expired = settle(outcome)
 		if rx != nil {
 			rx.mu.Unlock()
 		}

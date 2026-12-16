@@ -9,8 +9,60 @@ import (
 
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/lifecycle"
+	"github.com/shady2k/nocx/internal/lifecyclepub"
 	"github.com/shady2k/nocx/internal/session"
 )
+
+func TestExpiredCommandInputSettlesOnlyItsUnstartedAttempt(t *testing.T) {
+	for _, kind := range []string{"paste", "key"} {
+		t.Run(kind, func(t *testing.T) {
+			source := &fakePaneIntentSource{}
+			e, pub, lane, domain, sid, _ := newLifecycleLedgerEnvWithStore(t, nil, WithPaneIntentSource(source))
+			e.ws.AttachBlockRows(session.ID(sid))
+			mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, domain, 2, lifecyclePromptEvt()))
+			a := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt",
+				lifecycleSubmitParams(string(domain.Domain), "cd /tmp"), 81))
+			intent := func(kind, payload string, id int) {
+				t.Helper()
+				jsonrpcCallWithID(t, e.conn, "session.intent", map[string]any{
+					"sessionId": sid, "accessEpoch": 1, "kind": kind, "payload": []byte(payload),
+				}, id)
+			}
+			setResult := func(result proto.IntentResult) {
+				source.mu.Lock()
+				defer source.mu.Unlock()
+				source.result = result
+			}
+			refusal := proto.IntentResult{State: "refused", Refusal: &proto.IntentRefusal{Cause: "commit_deadline"}}
+			setResult(refusal)
+			intent("focus", "in", 82)
+			if att, _ := pub.Attempt(lifecycle.AttemptID(a.ID)); att.State != lifecycle.AttemptOpen {
+				t.Fatalf("focus refusal settled command %+v", att)
+			}
+			payload := "cd /tmp"
+			if kind == "key" {
+				setResult(proto.IntentResult{State: "executed", BytesWritten: 7})
+				intent("paste", "cd /tmp", 83)
+				setResult(refusal)
+				payload = "enter"
+			}
+			if err := e.conn.WriteJSON(map[string]any{
+				"jsonrpc": "2.0", "id": 84, "method": "session.intent",
+				"params": map[string]any{"sessionId": sid, "accessEpoch": 1, "kind": kind, "payload": []byte(payload)},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var closed blockClosedParams
+			raw := readNotification(t, e.conn, "block.closed", wantWithin)
+			if err := json.Unmarshal(raw, &closed); err != nil || closed.EntryID != a.ID {
+				t.Fatalf("expired input closed the wrong block: %s (%v)", raw, err)
+			}
+			readLifecycleWhere(t, e.conn, "expired input settles the running command", func(f lifecyclepub.Fact) bool {
+				return f.Attempt != nil && f.Attempt.ID == a.ID && f.Attempt.State == lifecyclepub.AttemptUnknown
+			})
+		})
+	}
+}
 
 // TestIntentReceiptsReleaseTheInputFence checks the verdict on every route.
 //

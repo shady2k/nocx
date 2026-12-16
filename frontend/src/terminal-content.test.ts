@@ -20875,6 +20875,55 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
     })
   }
 
+  it('explains expired command input and closes the block when the backend settles it', async () => {
+    const client = makeClient()
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const restoreScroll = stubScrolling()
+    try {
+      content.setVisible(true)
+      const handler = startCommand(client, 'cd /tmp')
+      const pane = paneOf(content)
+      expect(pane.querySelector('.cmd-block-running')).not.toBeNull()
+      vi.mocked(showToast).mockClear()
+      sessionOf(content).intent.mockImplementation((kind, payload) =>
+        Promise.resolve<SessionIntentResult>(
+          kind === 'key' && payload === 'enter'
+            ? {
+                state: 'refused',
+                bytesWritten: 0,
+                fenceAfter: 0,
+                refusal: { cause: 'commit_deadline' },
+              }
+            : { state: 'executed', bytesWritten: 0, fenceAfter: 0 },
+        ),
+      )
+      typeIntoPane(content, '\r')
+      await vi.waitFor(() =>
+        expect(showToast).toHaveBeenCalledWith({
+          level: 'danger',
+          message:
+            'Terminal input expired before it could be sent. Remaining queued input was discarded.',
+        }),
+      )
+      blockClosedHandler(client)('att-run')
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        attempt: { id: 'att-run', state: 'unknown' },
+      })
+      await vi.waitFor(() => expect(pane.querySelector('.cmd-block-running')).toBeNull())
+    } finally {
+      restoreScroll()
+      teardown()
+    }
+  })
+
   it('uses the accepted backend cursor row for command block coordinates', async () => {
     const client = makeClient()
     const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)

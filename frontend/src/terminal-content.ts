@@ -12179,16 +12179,21 @@ export class TerminalContent extends BasePaneContent {
     if (this._inputRefusalAnnounced) return
     this._inputRefusalAnnounced = true
     const message =
-      refusal !== undefined
+      refusal === 'commit_deadline'
         ? t(
-            'terminal.input.refused',
-            'Input was refused ({error}). Remaining queued input was discarded.',
-            { error: refusal },
+            'terminal.input.expired',
+            'Terminal input expired before it could be sent. Remaining queued input was discarded.',
           )
-        : t(
-            'terminal.input.uncertain',
-            'Input may not have reached the shell. It will not be sent again. Remaining queued input was discarded; check the shell before submitting another command.',
-          )
+        : refusal !== undefined
+          ? t(
+              'terminal.input.refused',
+              'Input was refused ({error}). Remaining queued input was discarded.',
+              { error: refusal },
+            )
+          : t(
+              'terminal.input.uncertain',
+              'Input may not have reached the shell. It will not be sent again. Remaining queued input was discarded; check the shell before submitting another command.',
+            )
     showToast({ message, level: 'danger' })
   }
 

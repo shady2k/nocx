@@ -256,7 +256,7 @@ type Kernel interface {
 	SubmitAssistantAttempt(domain lifecycle.DomainID, command, cwd, host, submitID string) (lifecycle.ExecutionAttempt, error)
 	AbandonAttempt(id lifecycle.AttemptID) error
 	AbandonUnsentAttempt(id lifecycle.AttemptID, allowRestore bool) bool
-	BeginInput(lane lifecycle.LaneID, kind lifecycle.InputKind) func(lifecycle.InputOutcome)
+	BeginInput(lane lifecycle.LaneID, kind lifecycle.InputKind) func(lifecycle.InputOutcome) lifecycle.AttemptID
 	State(lane lifecycle.LaneID) (lifecycle.LaneSnapshot, error)
 	Domain(id lifecycle.DomainID) (lifecycle.Domain, bool)
 	TerminalDomainOfLane(lane lifecycle.LaneID) (lifecycle.Domain, bool)
@@ -1314,7 +1314,7 @@ func (p *Publisher) AbandonAttempt(id lifecycle.AttemptID) error {
 
 // BeginInput fences prompt reuse at input admission, before the writer can
 // consume the prompt. Its returned callback settles the admitted input.
-func (p *Publisher) BeginInput(lane lifecycle.LaneID, kind lifecycle.InputKind) func(lifecycle.InputOutcome) {
+func (p *Publisher) BeginInput(lane lifecycle.LaneID, kind lifecycle.InputKind) func(lifecycle.InputOutcome) lifecycle.AttemptID {
 	return p.kernel.BeginInput(lane, kind)
 }
 

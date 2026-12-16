@@ -955,6 +955,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connections.toasts.deleted': 'Удалено:',
   'connections.toasts.deleteFailedHead': 'Не удалось удалить',
   'connections.actions.edit': 'Изменить',
+  'connections.actions.duplicate': 'Дублировать',
+  'connections.editor.addMore': 'Добавить ещё',
   'connections.actions.test': 'Проверить',
   'connections.actions.testing': 'Проверяю…',
   'connections.actions.testConnectionTo': 'Проверить подключение к',

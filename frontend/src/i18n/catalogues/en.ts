@@ -652,6 +652,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connections.toasts.deleted': 'Deleted',
   'connections.toasts.deleteFailedHead': 'Could not delete',
   'connections.actions.edit': 'Edit',
+  'connections.actions.duplicate': 'Duplicate',
+  'connections.editor.addMore': 'Add more',
   'connections.actions.test': 'Test',
   'connections.actions.testing': 'Testing…',
   'connections.actions.testConnectionTo': 'Test connection to',

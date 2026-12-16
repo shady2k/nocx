@@ -14,6 +14,7 @@
  */
 import { expect, type Page } from '@playwright/test'
 import { execSync } from 'node:child_process'
+import { generateKeyPairSync } from 'node:crypto'
 import { mkdtempSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -22,12 +23,15 @@ import {
   VaultBackend,
   appReadyForInput,
   bindEndpoint,
+  openControlPlane,
   settingsReady,
   setUpVaultThroughTheSheet,
   type DisposableRoot,
 } from './harness'
 import { readStand } from './stand'
+import { observeControlPlane } from './control-plane'
 import { addSecretFromLock, pressLock } from './secret-field'
+import type { SSHProfile } from '../frontend/src/profiles'
 
 /** Lazily, not at module scope: the stand is started by globalSetup, which
  *  runs after Playwright has collected this file. */
@@ -280,6 +284,133 @@ test.describe('Vault — no keyring, full round trip', () => {
     // Verify the new tab is not Settings.
     await expect(page.locator('.nocx-tab-title').last()).not.toHaveText('Settings')
   })
+})
+
+test('duplicates Vault-bound SSH profiles after unlock and keeps the original bindings', async ({
+  page,
+}) => {
+  const backend = new VaultBackend(serverBin(), asDisposableRoot(createXdgDirs()))
+  const endpoint = await backend.start()
+  const wire = await openControlPlane(endpoint.port, endpoint.token)
+  try {
+    const vaultPassphrase = 'vault-for-duplicate-test'
+    const keyPassphrase = 'test-key-passphrase'
+    const { privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      privateKeyEncoding: {
+        type: 'pkcs1',
+        format: 'pem',
+        cipher: 'aes-256-cbc',
+        passphrase: keyPassphrase,
+      },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    })
+    await wire.call('vault.setup', { passphrase: vaultPassphrase })
+    const password = (await wire.call('secrets.savePassword', {
+      name: 'Duplicate fixture password',
+      password: 'fixture-login-password',
+    })) as { row: string }
+    const key = (await wire.call('secrets.saveKeyMaterial', {
+      name: 'Duplicate fixture key',
+      keyText: privateKey,
+    })) as { row: string }
+    const passphrase = (await wire.call('secrets.saveKeyPassphrase', {
+      name: 'Duplicate fixture key passphrase',
+      keyRow: key.row,
+      passphrase: keyPassphrase,
+    })) as { row: string }
+    const bindings = {
+      passwordSecret: password.row,
+      keySecret: key.row,
+      keyPassphraseSecret: passphrase.row,
+    }
+    const sourceName = '🧪'.repeat(200)
+    const firstCopyName = `${'🧪'.repeat(196)} (2)`
+    const renamedCopy = 'x'.repeat(200)
+    const renamedStem = 'x'.repeat(196)
+    const source = (await wire.call('profiles.create', {
+      type: 'ssh',
+      name: sourceName,
+      options: {
+        host: 'clone.example',
+        user: 'tester',
+        auth: 'publicKey',
+        helperConsent: 'granted',
+        ...bindings,
+      },
+    })) as SSHProfile
+    await wire.call('vault.seal', {})
+
+    let inventoryRequests = 0
+    observeControlPlane(page, ({ direction, message }) => {
+      if (direction === 'sent' && message.method === 'vault.inventory') inventoryRequests++
+    })
+    await bindEndpoint(page, endpoint)
+    await page.goto('/')
+    await appReadyForInput(page)
+    await page.keyboard.press('Meta+,')
+    await settingsReady(page)
+    await page.locator('.ui-grouped-nav__item[data-item="connections"]').click()
+    await page.getByRole('button', { name: `Duplicate ${sourceName}`, exact: true }).click()
+
+    const unlock = page.getByRole('dialog', { name: /^Unlock the vault/ })
+    const name = page.locator('#profile-name')
+    const create = page.getByRole('button', { name: 'Create Connection', exact: true })
+    await expect(unlock).toBeVisible()
+    await unlock.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(name).toHaveValue(firstCopyName)
+    await page.getByRole('checkbox', { name: 'Add more' }).check()
+
+    await create.click()
+    await expect(unlock).toBeVisible()
+    const listProfiles = async () => (await wire.call('profiles.list', {})) as SSHProfile[]
+    expect((await listProfiles()).map((profile) => profile.id)).toEqual([source.id])
+    await unlock.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(unlock).not.toBeVisible()
+    await expect(name).toHaveValue(firstCopyName)
+    expect((await listProfiles()).map((profile) => profile.id)).toEqual([source.id])
+
+    await create.click()
+    await expect(unlock).toBeVisible()
+    await unlock.getByRole('button', { name: 'Passphrase', exact: true }).click()
+    await page.locator('#vault-unlock-passphrase').fill(vaultPassphrase)
+    await unlock.getByRole('button', { name: 'Unlock', exact: true }).click()
+
+    await expect(name).toHaveValue(`${'🧪'.repeat(196)} (3)`)
+    const tooLong = 'x'.repeat(201)
+    await name.fill(tooLong)
+    await create.click()
+    await expect(page.getByText(/Could not save the connection:/)).toBeVisible()
+    await expect(name).toHaveValue(tooLong)
+    expect(await listProfiles()).toHaveLength(2)
+
+    await name.fill(renamedCopy)
+    await create.click()
+    await expect(name).toHaveValue(`${renamedStem} (2)`)
+    await create.click()
+    await expect(name).toHaveValue(`${renamedStem} (3)`)
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(name).toHaveCount(0)
+
+    const profiles = await listProfiles()
+    expect(profiles).toHaveLength(4)
+    expect(new Set(profiles.map((profile) => profile.id)).size).toBe(4)
+    expect(profiles.find((profile) => profile.id === source.id)).toEqual(source)
+    const copies = profiles.filter((profile) => profile.id !== source.id)
+    expect(new Set(copies.map((copy) => copy.name))).toEqual(
+      new Set([firstCopyName, renamedCopy, `${renamedStem} (2)`]),
+    )
+    // The only inventory calls are for the pickers in the four open editors.
+    await expect.poll(() => inventoryRequests).toBe(4)
+    for (const copy of copies) {
+      expect(copy.options).toMatchObject(bindings)
+      expect(copy.options).not.toHaveProperty('port')
+      expect(copy.options).not.toHaveProperty('helperConsent')
+    }
+  } finally {
+    wire.close()
+    backend.stop()
+  }
 })
 
 // ── Case 2: recovery code unseal ──────────────────────────────────────────

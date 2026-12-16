@@ -112,7 +112,7 @@ func SelectForRetention(rows, replacements []CompactRow) int64 {
 // forms. Live delivery and every replay reuse the packed projection.
 func EncodeStoredRows(rows []CompactRow) ([]byte, error) {
 	out := make([]frameRow, len(rows))
-	var scratch []byte
+	scratch := replayScratch(rows)
 	for i, r := range rows {
 		if r.packed != nil {
 			out[i], scratch = r.packed.frameRow(scratch)
@@ -121,4 +121,26 @@ func EncodeStoredRows(rows []CompactRow) ([]byte, error) {
 		}
 	}
 	return json.Marshal(out)
+}
+
+// Expanding a packed run with two RGB colours takes about 32 JSON bytes.
+// Earlier rows retain slices of the backing array, so each growth otherwise
+// keeps another allocation alive until the whole batch has been marshalled.
+// Plain rows and ready-to-send runs need no scratch. Cap the initial hint,
+// not the output: longer batches still grow normally.
+func replayScratch(rows []CompactRow) []byte {
+	const (
+		bytesPerRun = 32
+		maxHint     = 1 << 20
+	)
+	runs := 0
+	for _, row := range rows {
+		if row.packed != nil {
+			runs += row.packed.runCount
+			if runs >= maxHint/bytesPerRun {
+				return make([]byte, 0, maxHint)
+			}
+		}
+	}
+	return make([]byte, 0, runs*bytesPerRun)
 }

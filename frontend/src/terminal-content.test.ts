@@ -21162,6 +21162,52 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
     }
   })
 
+  it('attaches the repaint when the shell prompt arrives before the command closes (nocx-atpw5.1.28)', async () => {
+    const client = makeClient()
+    const { ed, content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    const restore = stubScrolling()
+    try {
+      content.setVisible(true)
+      const handler = startCommand(client, 'sh repaint.sh &')
+      const scrollback = (content as unknown as { scrollback: ScrollbackController }).scrollback
+      scrollback.beginBlock('sh repaint.sh &', '~', 0)
+      scrollback.blockManager.bindAttempt('att-run')
+      const session = sessionOf(content)
+      session.fireScreenFrame(screenFrame(1, ['$ ']))
+      session.fireEffect({
+        sessionId: session.sessionId,
+        generation: '1',
+        effectId: '1',
+        kind: 'promptBoundary',
+        screenRevision: 1,
+        title: '',
+        body: '',
+      })
+
+      // The prompt's screen can arrive before the separate lifecycle and
+      // block-close notifications for the same command.
+      closeRunningBlock(scrollback.blockManager)
+      finishCommand(handler)
+      session.fireScreenFrame(screenFrame(2, ['background repaint']))
+
+      viewOf(ed).contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }),
+      )
+      await vi.waitFor(() =>
+        expect(
+          ed.root.querySelector('[data-control="grant"]')?.getAttribute('aria-label'),
+        ).toContain('frozen screen attached automatically'),
+      )
+    } finally {
+      restore()
+      teardown()
+    }
+  })
+
   it('gives the person the seam between the frozen screen and the assistant (nocx-hp8p2.6)', async () => {
     const client = makeClient()
     const { ed, content, teardown } = await mountTerminal(

@@ -241,8 +241,9 @@ type Session struct {
 	// that moves no cell (a rendezvous expiring, a control epoch turning
 	// over) leaves it exact, and one that draws or reflows publishes a new
 	// one. Guarded by mu, like everything else here.
-	latest    *publishedFrame
-	frameRows frameCache
+	latest         *publishedFrame
+	frameRows      frameCache
+	damageSequence uint64 // sample paired with frameRows, never a public Snapshot
 	// syncHold, syncHoldGen and syncHoldTimer are the synchronized-output hold
 	// being honoured (nocx-1ebrs.33): the program opened DEC mode 2026 and is
 	// composing a frame, so the newest screen is withheld rather than published
@@ -655,7 +656,7 @@ func (s *Session) Snapshot() Snapshot {
 // holds s.mu when it runs the caller's check, and Snapshot would deadlock
 // taken from inside it.
 func (s *Session) snapshotLocked() Snapshot {
-	snap := s.frameSnapshotLocked()
+	snap := s.frameSnapshotLocked(nil)
 	snap.Screen = s.screenTextLocked()
 	return snap
 }
@@ -663,8 +664,8 @@ func (s *Session) snapshotLocked() Snapshot {
 // frameSnapshotLocked constructs the revision's facts under s.mu. Publication
 // needs styled rows, not the text projection; snapshotLocked adds that projection
 // only for full snapshot readers, including Commit's check.
-func (s *Session) frameSnapshotLocked() Snapshot {
-	rows, cur, identity, modes := s.screenStateLocked()
+func (s *Session) frameSnapshotLocked(clean []bool) Snapshot {
+	rows, cur, identity, modes := s.readScreenStateLocked(clean)
 	baseRow, err := s.activeBaseRowLocked(identity.AltScreen)
 	if err != nil {
 		// A failed boundary read cannot establish a truthful absolute row.
@@ -712,12 +713,20 @@ func (s *Session) frameSnapshotLocked() Snapshot {
 // 0x0 and refuse `incomparable` rather than being handed a screen nobody
 // read.
 func (s *Session) screenStateLocked() ([]emulator.Row, emulator.Cursor, ScreenIdentity, emulator.Modes) {
+	return s.readScreenStateLocked(nil)
+}
+
+func (s *Session) readScreenStateLocked(clean []bool) ([]emulator.Row, emulator.Cursor, ScreenIdentity, emulator.Modes) {
 	geom, err := s.emulator.Geometry()
 	if err != nil {
 		return nil, emulator.Cursor{}, ScreenIdentity{At: s.inc}, emulator.Modes{}
 	}
 	rows := make([]emulator.Row, 0, geom.Rows)
 	for y := range geom.Rows {
+		if len(clean) == geom.Rows && clean[y] && len(s.frameRows.rows) == geom.Rows && s.frameRows.rows[y].wire != nil {
+			rows = append(rows, s.frameRows.rows[y].row)
+			continue
+		}
 		row, rowErr := s.emulator.Row(y)
 		if rowErr != nil {
 			return nil, emulator.Cursor{}, ScreenIdentity{At: s.inc}, emulator.Modes{}
@@ -2506,6 +2515,28 @@ func (s *Session) publishFrameLocked(urgent bool) error {
 	return nil
 }
 
+// Only publication may share immutable rows from the previous frame.
+// Readers of Snapshot and history must still receive their own copies.
+type frameChangeTracker interface {
+	UnchangedFrameRows(previous uint64) (sequence uint64, unchanged []bool)
+}
+
+func (s *Session) unchangedRowsLocked() []bool {
+	// Do not build a second native screen for a rectangle that cannot
+	// populate the bounded frame cache. The first sample warms the tracker.
+	if len(s.frameRows.rows) == 0 || s.frameRows.geometry != s.geom {
+		s.damageSequence = 0
+		return nil
+	}
+	tracker, ok := s.emulator.(frameChangeTracker)
+	if !ok {
+		return nil
+	}
+	sequence, clean := tracker.UnchangedFrameRows(s.damageSequence)
+	s.damageSequence = sequence
+	return clean
+}
+
 // publishNowLocked encodes the active screen at the current revision, hands it
 // to every attached consumer, and remembers it as the frame an attacher or a
 // resync is owed. The snapshot is taken HERE, at publication, under the lock the
@@ -2517,7 +2548,7 @@ func (s *Session) publishFrameLocked(urgent bool) error {
 // that asked for state, and the bound's own fail-open owes a person whose
 // program never released.
 func (s *Session) publishNowLocked() error {
-	snap := s.frameSnapshotLocked()
+	snap := s.frameSnapshotLocked(s.unchangedRowsLocked())
 	encoded, err := s.frameRows.encode(snap)
 	if errors.Is(err, ErrNoScreen) {
 		return nil

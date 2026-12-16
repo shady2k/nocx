@@ -358,7 +358,20 @@ index f71f6fe..8d4555f 100644
          return FALSE;  // Let WebKit handle internal HTML5 drags
      }
      // Show "no drop" cursor for external file drags
-@@ -1164,7 +1167,7 @@ func (w *linuxWebviewWindow) close() {
+@@ -760,11 +763,9 @@ func clipboardGet() string {
+ 
+ func clipboardSet(text string) {
++	// WebKit owns PRIMARY while text is selected. Taking ownership clears its highlight.
+ 	cText := C.CString(text)
+ 	clip := C.gtk_clipboard_get(C.GDK_SELECTION_CLIPBOARD)
+ 	C.gtk_clipboard_set_text(clip, cText, -1)
+-
+-	clip = C.gtk_clipboard_get(C.GDK_SELECTION_PRIMARY)
+-	C.gtk_clipboard_set_text(clip, cText, -1)
+ 	C.free(unsafe.Pointer(cText))
+ }
+ 
+@@ -1164,7 +1165,7 @@ func (w *linuxWebviewWindow) close() {
  func (w *linuxWebviewWindow) enableDND() {
  	// Pass the window ID as the gpointer user_data value itself (not a pointer
  	// to it) using an integer type, so the Go GC never scans it. See #5631.
@@ -367,7 +380,7 @@ index f71f6fe..8d4555f 100644
  }
  
  func (w *linuxWebviewWindow) disableDND() {
-@@ -1803,6 +1806,7 @@ func handleConfigureEvent(widget *C.GtkWidget, event *C.GdkEventConfigure, data
+@@ -1803,6 +1804,7 @@ func handleConfigureEvent(widget *C.GtkWidget, event *C.GdkEventConfigure, data
  
  //export handleDeleteEvent
  func handleDeleteEvent(widget *C.GtkWidget, event *C.GdkEvent, data C.uintptr_t) C.gboolean {
@@ -375,7 +388,7 @@ index f71f6fe..8d4555f 100644
  	processWindowEvent(C.uint(data), C.uint(events.Linux.WindowDeleteEvent))
  	return C.gboolean(1)
  }
-@@ -1843,12 +1847,15 @@ func handlePermissionRequest(webview *C.WebKitWebView, request *C.WebKitPermissi
+@@ -1843,12 +1845,15 @@ func handlePermissionRequest(webview *C.WebKitWebView, request *C.WebKitPermissi
  func handleLoadChanged(webview *C.WebKitWebView, event C.WebKitLoadEvent, data C.uintptr_t) {
  	switch event {
  	case C.WEBKIT_LOAD_STARTED:
@@ -391,7 +404,7 @@ index f71f6fe..8d4555f 100644
  		// JSC is guaranteed to have initialised by page-load completion, so
  		// re-apply SA_ONSTACK now to cover any handlers it installed during load.
  		C.install_signal_handlers()
-@@ -2110,13 +2117,18 @@ func onDragOver(x C.gint, y C.gint, data unsafe.Pointer) {
+@@ -2110,13 +2115,18 @@ func onDragOver(x C.gint, y C.gint, data unsafe.Pointer) {
  	}
  }
  
@@ -411,7 +424,7 @@ index f71f6fe..8d4555f 100644
  		extracted = (**C.char)(unsafe.Pointer(uintptr(unsafe.Pointer(extracted)) + offset))
  	}
  
-@@ -2130,7 +2142,9 @@ func onUriList(extracted **C.char, x C.gint, y C.gint, data unsafe.Pointer) {
+@@ -2130,7 +2140,9 @@ func onUriList(extracted **C.char, x C.gint, y C.gint, data unsafe.Pointer) {
  	}
  
  	// Send to frontend for drop target detection and filtering
@@ -422,7 +435,7 @@ index f71f6fe..8d4555f 100644
  }
  
  var debounceTimer *time.Timer
-@@ -2238,6 +2252,9 @@ func sendMessageToBackend(contentManager *C.WebKitUserContentManager, result *C.
+@@ -2238,6 +2250,9 @@ func sendMessageToBackend(contentManager *C.WebKitUserContentManager, result *C.
  	message := C.jsc_value_to_string(value)
  	msg = C.GoString(message)
  	defer C.g_free(C.gpointer(message))

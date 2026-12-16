@@ -15,11 +15,17 @@ import (
 
 // RowResolver is the narrow vault surface the config write path needs:
 // resolving a renderer row handle (secrow:...) to the stored reference
-// (sec:v1:...) behind it (ADR-0017). *vault.Vault satisfies it. It is a
-// seam, not a store handle: the only thing a config handler can reach
-// through it is the answer to "which reference does this row name".
+// (sec:v1:...) behind it (ADR-0017), and the capability's state, so a write
+// that binds a row refuses while the vault is sealed instead of storing a
+// binding it cannot serve. *vault.Vault satisfies it. It is a seam, not a
+// store handle: the only things a config handler can reach through it are
+// the reference this row names and whether the vault can serve rows now.
 type RowResolver interface {
 	ResolveCredentialRow(row string, inputs []vault.CredentialInventory) (credential.SecretID, bool)
+	// State reports the vault lifecycle state. A sealed or uninitialized
+	// vault still names its rows in the stored document, so the write path
+	// asks this before binding one.
+	State() vault.State
 }
 
 // ConfigService is the config domain surface: profiles, groups, settings
@@ -416,6 +422,18 @@ func (s *configService) rowToRef(row string) (string, error) {
 	}
 	if s.rows == nil {
 		return "", errors.New("no vault: cannot resolve a secret row")
+	}
+	// The document still names its rows while the vault is sealed, so
+	// ResolveCredentialRow alone would answer with a reference the vault
+	// cannot serve. Refuse the write before it touches the store; the
+	// transport's sealed normalizer answers ErrVaultSealed with the unlock
+	// seam and the request is replayed once the vault is open.
+	switch s.rows.State() {
+	case vault.StateUnsealed:
+	case vault.StateUninitialized:
+		return "", fmt.Errorf("cannot resolve secret row %q: %w", row, vault.ErrVaultUninitialized)
+	default:
+		return "", fmt.Errorf("cannot resolve secret row %q: %w", row, vault.ErrVaultSealed)
 	}
 	inputs, err := s.secretRowInputs()
 	if err != nil {

@@ -1,0 +1,39 @@
+import type { Meta, StoryObj } from 'storybook-solidjs-vite'
+import { Badge } from './badge'
+
+const meta = {
+  title: 'UI/Badge',
+  component: Badge,
+  parameters: {
+    docs: {
+      description: {
+        component: 'Compact status or category chip with tones and an opaque solid variant.',
+      },
+    },
+  },
+  argTypes: {
+    children: { control: 'text' },
+    tone: { control: 'select', options: ['neutral', 'info', 'success', 'warning', 'danger'] },
+    truncate: { control: 'boolean' },
+    title: { control: 'text' },
+  },
+  args: {
+    children: 'Beta',
+    tone: 'neutral',
+    truncate: false,
+    title: 'Feature state',
+  },
+} satisfies Meta<typeof Badge>
+
+export default meta
+type Story = StoryObj<typeof meta>
+
+export const Default: Story = {}
+
+export const Success: Story = {
+  args: { children: 'Connected', tone: 'success', title: 'Connection state' },
+}
+
+export const SolidDanger: Story = {
+  args: { children: '3', tone: 'danger', variant: 'solid', title: 'Three errors' },
+}

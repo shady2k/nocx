@@ -112,7 +112,9 @@ const inlineMarkupBaseline = loadInlineMarkupBaseline()
 const KIT_AND_TEST_PATTERNS = [
   (rel) => rel.includes('/src/ui/'),
   (rel) => /\.(test|spec)\.(ts|tsx)$/.test(rel),
+  (rel) => /\/src\/.*\.stories\.(ts|tsx)$/.test(rel),
   (rel) => rel.includes('/test-support/'),
+  (rel) => rel.includes('/.storybook/'),
 ]
 
 const FRAMEWORK_NEUTRAL_PATTERNS = [
@@ -1140,12 +1142,17 @@ export const connectionOwnerBlocks = [
       parser: tseslint.parser,
       // The identity rules ask the checker (ADR-ba6xet1b): the client's member
       // is a symbol, and the subscription's argument is a literal type, which
-      // no name can answer. The same three projects the type-checked config
-      // above names; the fixture gate replaces this with the program it builds
+      // no name can answer. The same projects the type-checked config above
+      // names; the fixture gate replaces this with the program it builds
       // from the fixture text, which is the only way a file that exists
       // nowhere can be type-checked.
       parserOptions: {
-        project: ['./tsconfig.json', './tsconfig.test.json', './tsconfig.node.json'],
+        project: [
+          './tsconfig.json',
+          './tsconfig.test.json',
+          './tsconfig.node.json',
+          './tsconfig.stories.json',
+        ],
         tsconfigRootDir: import.meta.dirname,
       },
     },
@@ -1191,6 +1198,7 @@ export default tseslint.config(
   {
     ignores: [
       'dist/**',
+      'storybook-static/**',
       'bindings/**',
       'lint-fixtures/**',
       'eslint-fixtures/**',
@@ -1205,9 +1213,15 @@ export default tseslint.config(
         // Every project, because a file in none of them is a file nobody
         // type-checks — and eslint says so, loudly, rather than skipping it.
         // tsconfig.json owns the browser sources, tsconfig.test.json the
-        // vitest files (they are the ones allowed Node's typings), and
-        // tsconfig.node.json the Vite config.
-        project: ['./tsconfig.json', './tsconfig.test.json', './tsconfig.node.json'],
+        // vitest files (they are the ones allowed Node's typings),
+        // tsconfig.node.json the Vite config, and tsconfig.stories.json the
+        // Storybook stories and preview.
+        project: [
+          './tsconfig.json',
+          './tsconfig.test.json',
+          './tsconfig.node.json',
+          './tsconfig.stories.json',
+        ],
         tsconfigRootDir: import.meta.dirname,
       },
     },

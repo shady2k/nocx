@@ -10,6 +10,7 @@ dist/
 build/
 frontend/dist/
 frontend/bindings/
+frontend/storybook-static/
 
 # Generated wire manifests. Their format is the generator's, and
 # `npm run contracts:check` is their gate: reformatting them by hand makes that

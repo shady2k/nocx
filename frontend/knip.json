@@ -21,5 +21,7 @@
     "eslint.config.js",
     "scripts/*.mjs",
     "lint-fixtures/*.mjs"
-  ]
+  ],
+  "ignore": ["src/**/*.stories.{ts,tsx}", ".storybook/**"],
+  "storybook": false
 }

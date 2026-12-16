@@ -1352,7 +1352,7 @@ export function compareToBaseline(current, baseline = loadBaseline()) {
 
 // ─── Collection (shared by the CLI, the updater and the fixture gate) ────────
 const COLLECTOR_PARSER_OPTIONS = {
-  project: ['./tsconfig.json'],
+  project: ['./tsconfig.json', './tsconfig.stories.json'],
   tsconfigRootDir: FRONTEND_DIR,
 }
 

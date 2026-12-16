@@ -85,17 +85,19 @@ export const KNOWN_THEME_IDS: ReadonlySet<string> = new Set(Object.keys(THEME_SC
 // ── Bootstrap ───────────────────────────────────────────────────────────
 
 /**
- * Read the bootstrap cache, apply `data-theme`, validate terminal tokens,
- * and set the module-level current theme. Runs synchronously — call before
- * `render(() => <App />, ...)`.
+ * Apply a theme id to the document: normalise it against the catalogue,
+ * write `data-theme`, resolve the terminal tokens and notify scheme
+ * subscribers. Never touches the bootstrap cache.
  *
- * Returns the applied theme id (for reconciliation with Go later).
+ * Returns the applied (normalised) theme id.
  */
-export function bootstrapTheme(): string {
-  const saved = readCachedThemeId()
-  const themeId = saved !== null && KNOWN_THEME_IDS.has(saved) ? saved : DEFAULT_THEME_ID
+function applyTheme(themeId: string | null | undefined): string {
+  const normalizedId =
+    themeId !== null && themeId !== undefined && KNOWN_THEME_IDS.has(themeId)
+      ? themeId
+      : DEFAULT_THEME_ID
 
-  document.documentElement.setAttribute('data-theme', themeId)
+  document.documentElement.setAttribute('data-theme', normalizedId)
 
   // Resolve terminal tokens from CSS. If the --terminal-* declarations are
   // not yet in the stylesheet (current state), every token resolves to empty
@@ -103,9 +105,23 @@ export function bootstrapTheme(): string {
   const resolved = resolveValidatedITheme()
   setCurrentTheme(resolved ?? DEFAULT_TERMINAL_THEME)
 
-  applyColorScheme(themeId)
+  applyColorScheme(normalizedId)
 
-  return themeId
+  return normalizedId
+}
+
+/**
+ * Read the bootstrap cache, apply `data-theme`, validate terminal tokens,
+ * and set the module-level current theme. Runs synchronously — call before
+ * `render(() => <App />, ...)`.
+ *
+ * An explicit `themeId` skips the cache (for previews such as Storybook) and
+ * is never written back; calling without one reads the cache as before.
+ *
+ * Returns the applied theme id (for reconciliation with Go later).
+ */
+export function bootstrapTheme(themeId?: string): string {
+  return applyTheme(themeId ?? readCachedThemeId())
 }
 
 // ── Cache read/write ────────────────────────────────────────────────────
@@ -161,15 +177,9 @@ export function reconcileThemeFromGo(
   const applied = currentAppliedId ?? readCachedThemeId() ?? DEFAULT_THEME_ID
   if (goThemeId === applied) return
 
-  // Apply the new id, resolve, notify.
-  const normalizedId = KNOWN_THEME_IDS.has(goThemeId) ? goThemeId : DEFAULT_THEME_ID
-  document.documentElement.setAttribute('data-theme', normalizedId)
-
-  const resolved = resolveValidatedITheme()
-  setCurrentTheme(resolved ?? DEFAULT_TERMINAL_THEME)
-
+  // Apply the new id, resolve, notify, then persist it for the next launch.
+  const normalizedId = applyTheme(goThemeId)
   cacheThemeId(normalizedId)
-  applyColorScheme(normalizedId)
 }
 
 // ── The colour scheme, and who is told about it ──────────────────────────

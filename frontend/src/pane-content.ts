@@ -269,7 +269,8 @@ export interface PaneContent {
 
 /**
  * Common base for DOM-based PaneContent implementations. Stores the mount
- * target and implements setVisible by toggling the 'active' class on it.
+ * target and implements setVisible by toggling the 'active' class on it and
+ * cancelling the UI kit's loading-ring animation in the subtree while hidden.
  * Override setVisible only when the implementation genuinely needs
  * different visibility semantics (e.g. a future Solid surface that manages
  * visibility through signals). Every new PaneContent must extend this or
@@ -313,6 +314,12 @@ export abstract class BasePaneContent implements PaneContent {
     this._active = visible
     if (this._target) {
       this._target.classList.toggle('active', visible)
+      // Visibility is decided here, not by a terminal DOM selector inside the
+      // UI kit. A hidden pane stays mounted, and an animated Spinner in it
+      // would keep WebKit compositing an invisible layer; the inherited kit
+      // property cancels the animation for every ring below until reveal.
+      if (visible) this._target.style.removeProperty('--ui-spinner-animation-name')
+      else this._target.style.setProperty('--ui-spinner-animation-name', 'none')
     }
   }
 }

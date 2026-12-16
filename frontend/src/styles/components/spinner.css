@@ -22,6 +22,12 @@
 @media (prefers-reduced-motion: no-preference) {
   .ui-spinner {
     animation: ui-spin 0.8s linear infinite;
+    /* An ancestor that owns visibility cancels the rotation for its whole
+       subtree through this inherited property. Hidden panes stay mounted, so
+       leaving the ring animating keeps engines like WebKit compositing a
+       layer nobody can see; cancelling the animation rather than pausing it
+       lets the layer go, while the ring keeps its box and footprint. */
+    animation-name: var(--ui-spinner-animation-name, ui-spin);
   }
 
   /* The small ring can stay on screen for an entire terminal session.

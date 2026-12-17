@@ -31,7 +31,7 @@ type paneShellPolicy interface {
 	// §5.4, C16): nobody could be asked whether the shell is still there, so
 	// the automatic attempt loop keeps trying instead of leaving the pane to a
 	// person's press.
-	ShellFailed(ctx context.Context, paneID string, generation uint64, code int, message string, data any, retryable bool)
+	ShellFailed(ctx context.Context, paneID string, generation uint64, code int, message string, data any, retryable bool, retainedSessionID string)
 	RequestReopen(context.Context, string, uint64) error
 }
 
@@ -45,6 +45,10 @@ type PaneShellWait struct {
 }
 
 func (w *PaneShellWait) Error() string { return w.Reason }
+
+func remoteBridgeLostBeforeAnswer() *PaneShellWait {
+	return &PaneShellWait{Reason: "the remote bridge disconnected before reconnect finished"}
+}
 
 // WithPaneConnectionPolicy wires the connection policy's notices.
 func WithPaneConnectionPolicy(p PaneConnectionPolicy) WSServerOption {
@@ -129,9 +133,29 @@ var (
 
 type panePlainOpenKey struct{}
 
-type plainPress struct {
+type reconnectPress struct {
 	w     *wsConn
 	epoch uint64
+	soft  bool
+}
+
+type (
+	softReconnectKey struct{}
+	attachBridgeKey  struct{}
+	softReconnect    struct {
+		recovery       *plannedBridgeRecovery
+		awaitingAttach bool
+		reset          func(context.Context, func()) error
+	}
+)
+
+// plannedBridgeRecovery belongs to the pane binding and names the exact
+// session that lost its local bridge. All fields are guarded by paneMu.
+type plannedBridgeRecovery struct {
+	shell    *PaneShellRef
+	identity session.Identity
+	cleaned  <-chan struct{}
+	attempt  chan struct{}
 }
 
 type plainOpen struct {
@@ -216,7 +240,7 @@ func (s *WSServer) ReconnectPane(ctx context.Context, paneID string, expectedBin
 	return s.reconnectPane(ctx, paneID, expectedBinding, nil)
 }
 
-func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBinding uint64, plain *plainPress) (resultErr error) {
+func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBinding uint64, press *reconnectPress) (resultErr error) {
 	// THE RECONNECT IS AN OPEN, and the transport entry a supervisor calls
 	// reaches the opener directly rather than through a method submission.
 	// Without this registration Stop could return while a reconnect was still
@@ -231,15 +255,27 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	s.paneMu.Lock()
 	rec := s.paneRecords[paneID]
 	var systemSSH *plainOpen
-	if plain != nil {
+	var softShell *PaneShellRef
+	attachRecovery, _ := ctx.Value(attachBridgeKey{}).(*paneRecord)
+	if attachRecovery != nil && (rec != attachRecovery || rec.softRecovery == nil) {
+		s.paneMu.Unlock()
+		return errPaneNotBound
+	}
+	if press != nil {
 		var refusal string
 		switch {
-		case rec == nil || rec.wconn != plain.w:
+		case rec == nil || rec.wconn != press.w:
 			refusal = "unknown paneId"
-		case s.paneEpochs[paneID] != plain.epoch:
+		case s.paneEpochs[paneID] != press.epoch:
 			refusal = "stale connectionEpoch"
 		case rec.busy:
 			refusal = "a reconnect is already running for this pane"
+		case press.soft:
+			softShell = rec.reconnectShell()
+			if softShell == nil || softShell.HelperCommand == "" {
+				refusal = "the pane has no remote helper session to reconnect"
+			}
+			expectedBinding = rec.bindingGeneration
 		case rec.failedGeneration == 0 || rec.failedGeneration != rec.bindingGeneration || rec.params.Kind != "ssh":
 			refusal = "system SSH can only replace the current failed SSH connection"
 		default:
@@ -260,7 +296,7 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		s.paneMu.Unlock()
 		select {
 		case <-registered:
-			return s.reconnectPane(ctx, paneID, expectedBinding, plain)
+			return s.reconnectPane(ctx, paneID, expectedBinding, press)
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -269,7 +305,29 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		s.paneMu.Unlock()
 		return errPaneReconnectBusy
 	}
+	recovery := rec.softRecovery
+	if systemSSH != nil {
+		recovery = nil
+	}
+	resetBridge := softShell != nil && recovery == nil
+	if resetBridge {
+		sess, err := s.registry.Get(softShell.Session)
+		if err != nil || sess.PaneID() != paneID || !sessionPublished(sess) {
+			s.paneMu.Unlock()
+			return refuse(-32602, "The remote session is no longer attached to this pane")
+		}
+		recovery = &plannedBridgeRecovery{shell: softShell, identity: sess.Identity()}
+	}
+	if recovery != nil {
+		softShell = recovery.shell
+		recovery.attempt = make(chan struct{})
+	}
 	rec.busy = true
+	awaitingAttach := attachRecovery != nil
+	previousAwaitingAttach := rec.awaitingAttach
+	if awaitingAttach {
+		rec.awaitingAttach = true
+	}
 	attemptGeneration := expectedBinding
 	s.paneMu.Unlock()
 	notifyFailure := false
@@ -278,10 +336,32 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	// true, racing an immediate retry into errPaneReconnectBusy).
 	defer func() {
 		s.paneMu.Lock()
+		// A refused attach has no reply that can install a subscriber.
+		// Release its publication guard before another attempt can start.
+		if awaitingAttach && resultErr != nil {
+			rec.awaitingAttach = previousAwaitingAttach
+		}
 		rec.busy = false
-		live := notifyFailure && s.paneRecords[paneID] == rec
+		if recovery != nil {
+			close(recovery.attempt)
+			recovery.attempt = nil
+		}
+		current := s.paneRecords[paneID] == rec && rec.bindingGeneration == attemptGeneration
+		live := notifyFailure && current && (recovery == nil || rec.softRecovery == recovery)
+		if current && recovery != nil && rec.softRecovery == recovery {
+			if errors.Is(resultErr, errRequiredShellAbsent) {
+				rec.hostedShell = nil
+			}
+			if resultErr == nil || errors.Is(resultErr, errRequiredShellAbsent) {
+				rec.softRecovery = nil
+			}
+		}
+		if current && systemSSH != nil && resultErr == nil {
+			rec.softRecovery = nil
+		}
+		heldShell := rec.reconnectShell()
 		s.paneMu.Unlock()
-		if !live || resultErr == nil || ctx.Err() != nil || rec.ctx.Err() != nil {
+		if !live || resultErr == nil || rec.ctx.Err() != nil || s.stopping() || (ctx.Err() != nil && softShell == nil) {
 			return
 		}
 		// A REFUSAL OF EVERY SESSION CHANNEL IS A VERDICT, NOT A WAIT
@@ -309,8 +389,13 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 			// that no longer leads there, or a helper that answered and would
 			// not give the shell back, needs a person and stops.
 			var waiting *PaneShellWait
-			retryable := errors.As(resultErr, &waiting)
-			policy.ShellFailed(rec.ctx, paneID, attemptGeneration, capture.failure.Code, capture.failure.Message, capture.failure.Data, retryable)
+			retryable := errors.As(resultErr, &waiting) ||
+				(softShell != nil && (ctx.Err() != nil || errors.Is(resultErr, context.Canceled)))
+			var retainedSessionID string
+			if heldShell != nil && (recovery != nil || retryable) {
+				retainedSessionID = string(heldShell.Session)
+			}
+			policy.ShellFailed(rec.ctx, paneID, attemptGeneration, capture.failure.Code, capture.failure.Message, capture.failure.Data, retryable, retainedSessionID)
 		}
 	}()
 	if s.opener == nil {
@@ -321,7 +406,7 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		s.paneMu.Unlock()
 		return context.Canceled
 	}
-	notifyFailure = true
+	notifyFailure = softShell == nil || rec.softRecovery != nil
 	var replaced []session.Session
 	parking := s.parkedPanes[paneID]
 	for _, sess := range s.registry.List() {
@@ -341,7 +426,7 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	// open. The two orders are one question and it is asked once, here.
 	// An explicit system SSH replacement also keeps the existing sessions
 	// until its open is accepted.
-	askFirst := systemSSH != nil || rec.reconnectShell() != nil
+	askFirst := softShell != nil || systemSSH != nil || rec.reconnectShell() != nil
 	params := rec.params
 	if !askFirst {
 		rec.state.mu.Lock()
@@ -369,6 +454,42 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	})
 	answered := openResult{}
 	openMode := context.WithValue(bindCtx, paneReconnectOpenKey{}, rec)
+	if softShell != nil {
+		soft := softReconnect{recovery: recovery, awaitingAttach: awaitingAttach}
+		if !resetBridge {
+			if err := waitReadopt(openCtx, recovery.cleaned); err != nil {
+				return &PaneShellWait{Reason: "waiting for the old remote bridge to detach: " + err.Error()}
+			}
+		} else {
+			soft.reset = func(ctx context.Context, drop func()) error {
+				s.paneMu.Lock()
+				if s.paneRecords[paneID] != rec || rec.bindingGeneration != expectedBinding ||
+					rec.ctx.Err() != nil || ctx.Err() != nil {
+					s.paneMu.Unlock()
+					return context.Canceled
+				}
+				// Mark the old receiver before closing the bridge. Its monitor
+				// must detach the lane and finish recording before Attach.
+				s.ringsMu.Lock()
+				cleaned := s.exitCleanup[softShell.Session]
+				if rx := s.rx[softShell.Session]; rx != nil {
+					rx.bridgeReset.Store(true)
+					cleaned = rx.exitCleaned
+				}
+				s.ringsMu.Unlock()
+				recovery.cleaned = cleaned
+				rec.softRecovery = recovery
+				notifyFailure = true
+				s.paneMu.Unlock()
+				drop()
+				if err := waitReadopt(ctx, cleaned); err != nil {
+					return &PaneShellWait{Reason: "waiting for the old remote bridge to detach: " + err.Error()}
+				}
+				return nil
+			}
+		}
+		openMode = context.WithValue(openMode, softReconnectKey{}, soft)
+	}
 	if systemSSH != nil {
 		openMode = context.WithValue(openMode, panePlainOpenKey{}, *systemSSH)
 		openMode = context.WithValue(openMode, paneOpeningGenerationKey{}, expectedBinding)
@@ -377,6 +498,11 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		// openInto holds the pane binding and shutdown fences across this
 		// enqueue, just as it does for an RPC result.
 		answered = result
+		if awaitingAttach {
+			// The ordinary attach will claim the restored receiver and choose
+			// its cursor. This open only restores the existing bridge.
+			return nil
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -391,6 +517,9 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		// as it was: waiting, with the reason, and one shell.
 		return err
 	}
+	if softShell != nil {
+		return nil
+	}
 	// WHAT THE PANE HELD AND DID NOT GET BACK. A closed pane's session can
 	// outlive the attempt that replaced it, so this runs on the captured
 	// lifetime's sessions and skips the one the open answered with.
@@ -404,6 +533,95 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		_ = s.endPaneSession(sess) // The closer logs failures after the replacement is committed.
 	}
 	return nil
+}
+
+// recoverSoftAttach lets the next socket finish returning the exact shell
+// whose bridge was intentionally dropped. The ordinary attach still owns
+// claim checks, replay and subscription after the receiver has been restored.
+func (s *WSServer) recoverSoftAttach(ctx context.Context, wconn *wsConn, state *connState, params attachParams) *RPCError {
+	for {
+		s.paneMu.Lock()
+		paneID, recovery := s.findBridgeRecoveryLocked(session.ID(params.SessionID))
+		if recovery == nil {
+			s.paneMu.Unlock()
+			return nil
+		}
+		if params.claimedEpoch() != recovery.identity.Epoch || params.InstanceID != string(recovery.identity.InstanceID) {
+			s.paneMu.Unlock()
+			refusal := refuseClaim(reasonForeignIncarnation, "Invalid params: the claim names a different incarnation of this session")
+			return &refusal
+		}
+		if done := recovery.attempt; done != nil {
+			s.paneMu.Unlock()
+			if err := waitReadopt(ctx, done); err != nil {
+				return &RPCError{Code: -32000, Message: err.Error()}
+			}
+			continue
+		}
+		if ctx.Err() != nil || s.stopping() {
+			s.paneMu.Unlock()
+			return &RPCError{Code: -32000, Message: context.Canceled.Error()}
+		}
+		rec := s.takeRemotePaneLocked(paneID, wconn, state)
+		generation := rec.bindingGeneration
+		s.paneMu.Unlock()
+		err := s.reconnectPane(context.WithValue(ctx, attachBridgeKey{}, rec), paneID, generation, nil)
+		if errors.Is(err, errPaneReconnectBusy) {
+			continue
+		}
+		if err == nil || errors.Is(err, errRequiredShellAbsent) {
+			return nil // the ordinary claim can now report confirmed absence
+		}
+		return &RPCError{Code: -32000, Message: err.Error()}
+	}
+}
+
+// bridgeRecoveryPending covers an attach that raced the initial reset
+// after its preflight had already found the original receiver.
+func (s *WSServer) bridgeRecoveryPending(sid session.ID) bool {
+	s.paneMu.Lock()
+	defer s.paneMu.Unlock()
+	_, recovery := s.findBridgeRecoveryLocked(sid)
+	return recovery != nil
+}
+
+func (s *WSServer) findBridgeRecoveryLocked(sid session.ID) (string, *plannedBridgeRecovery) {
+	for paneID, rec := range s.paneRecords {
+		if recovery := rec.softRecovery; recovery != nil && recovery.shell.Session == sid {
+			return paneID, recovery
+		}
+	}
+	for paneID, detached := range s.detachedPanes {
+		if recovery := detached.softRecovery; recovery != nil && recovery.shell.Session == sid {
+			return paneID, recovery
+		}
+	}
+	return "", nil
+}
+
+// recoveringSessionBindingsLocked projects the existing pane records for
+// sessions.live while no committed receiver can answer for them. paneMu is held.
+func (s *WSServer) recoveringSessionBindingsLocked() map[session.ID]liveSessionResult {
+	bindings := make(map[session.ID]liveSessionResult)
+	add := func(paneID string, recovery *plannedBridgeRecovery) {
+		if recovery == nil {
+			return
+		}
+		sid := recovery.shell.Session
+		bindings[sid] = liveSessionResult{
+			SessionID:    string(sid),
+			InstanceID:   string(recovery.identity.InstanceID),
+			SessionEpoch: recovery.identity.Epoch,
+			PaneID:       &paneID,
+		}
+	}
+	for paneID, rec := range s.detachedPanes {
+		add(paneID, rec.softRecovery)
+	}
+	for paneID, rec := range s.paneRecords {
+		add(paneID, rec.softRecovery)
+	}
+	return bindings
 }
 
 // helperReconnectRegistrar registers the supervisor operation, not a shell.
@@ -467,11 +685,12 @@ func (h paneReconnectHandlers) handle(ctx context.Context, req jsonrpcRequest) {
 	}
 
 	if params.Action != nil {
-		if *params.Action != "open-plain" {
+		if *params.Action != "open-plain" && *params.Action != "soft" {
 			_ = respond(h.r, newJSONRPCError(req.ID, -32602, "Invalid params: unknown reconnect action"))
 			return
 		}
-		if err := h.machine.reconnectPane(ctx, params.PaneID, 0, &plainPress{w: h.w, epoch: params.ConnectionEpoch}); err != nil {
+		press := &reconnectPress{w: h.w, epoch: params.ConnectionEpoch, soft: *params.Action == "soft"}
+		if err := h.machine.reconnectPane(ctx, params.PaneID, 0, press); err != nil {
 			(openHandlers{}).answerOpenFailure(ctx, h.r, req, err)
 			return
 		}

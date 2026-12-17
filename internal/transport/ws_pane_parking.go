@@ -126,6 +126,7 @@ func (s *WSServer) commitParking(open *parkingOpen, remoteRx *sessionRx, remote 
 	params.Park = nil
 	record.params = params
 	record.hostedShell = hostedShellOf(remote.ID(), hosted)
+	record.softRecovery = nil
 	return nil
 }
 
@@ -174,6 +175,7 @@ func (s *WSServer) settleParkedExitLocked(parked *parkedPane, sess session.Sessi
 	if record := s.paneRecords[paneID]; record != nil {
 		record.params = parked.localParams
 		record.hostedShell = nil
+		record.softRecovery = nil
 		record.offer = false
 	}
 	parked.localRx.parkingGeneration.Add(1)
@@ -242,6 +244,9 @@ func (s *WSServer) attachPaneSession(rx *sessionRx, sess session.Session, wconn 
 	paneID := sess.PaneID()
 	s.paneMu.Lock()
 	defer s.paneMu.Unlock()
+	if rx.bridgeReset.Load() {
+		return nil, nil, false, false
+	}
 	parked := rx.parking.Load()
 	if parked != nil {
 		ref, _ := parked.stack.Active()

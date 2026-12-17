@@ -1926,6 +1926,8 @@ export class TerminalContent extends BasePaneContent {
   /** True once the session's exit was observed — the tab is closing, and an
    *  origin that names this session would name a machine that is gone. */
   private _sessionExited = false
+  readonly remoteBridgeSessionId: () => string | null
+  private readonly _setRemoteBridgeSessionId: Setter<string | null>
   private _host = ''
   /** The ssh user of `_host` ('' for local shells) — the location line's
    *  `user@host`, from the same projection view. */
@@ -2559,6 +2561,7 @@ export class TerminalContent extends BasePaneContent {
     this.hooks.onConnectionConditionChange?.(this._connectionCondition)
     this._publishTabMark()
     this._publishAxisChange(observation)
+    this._syncRemoteBridgeSession()
     // INPUT QUEUED FOR THE OLD ANSWER MUST NOT OUTLIVE THE CONNECTION'S
     // (task 5.1's ordering defect): an outstanding intent can resolve after
     // the gate has closed, and the loop would present what still sits behind
@@ -2719,6 +2722,7 @@ export class TerminalContent extends BasePaneContent {
     const bind = this._bind
     const signal = new AbortController().signal
     this._sessionExited = true
+    this._syncRemoteBridgeSession()
     this.session?.cancelPendingIntents()
     this._connectionStore.beginOpen()
     const restore = async (): Promise<void> => {
@@ -3090,6 +3094,9 @@ export class TerminalContent extends BasePaneContent {
     private readonly hooks: TerminalContentHooks = {},
   ) {
     super()
+    const [remoteBridgeSessionId, setRemoteBridgeSessionId] = createSignal<string | null>(null)
+    this.remoteBridgeSessionId = remoteBridgeSessionId
+    this._setRemoteBridgeSessionId = setRemoteBridgeSessionId
     this._readyPromise = new Promise<boolean>((resolve) => {
       this._readyResolve = resolve
     })
@@ -3219,6 +3226,29 @@ export class TerminalContent extends BasePaneContent {
    *  surface's press to this pane's connection (ALX-1019). */
   get backendPaneId(): string {
     return this.pane.paneId
+  }
+
+  private _syncRemoteBridgeSession(): void {
+    this._setRemoteBridgeSessionId(this.remoteBridgeTarget()?.sessionId ?? null)
+  }
+
+  private remoteBridgeTarget(): { sessionId: string; epoch: number } | null {
+    const observation = this._connectionStore.current()?.observation
+    const sessionId = this.session?.sessionId
+    if (
+      this._sessionExited ||
+      sessionId === undefined ||
+      observation?.remoteBridge !== true ||
+      observation.sessionId !== sessionId
+    )
+      return null
+    return { sessionId, epoch: observation.connectionEpoch }
+  }
+
+  async reconnectRemoteBridge(sessionId: string): Promise<void> {
+    const target = this.remoteBridgeTarget()
+    if (target?.sessionId !== sessionId) throw new Error('The remote helper session has changed')
+    await this._connectionClient.reconnectPane(this.pane.paneId, target.epoch, 'soft')
   }
 
   /** The local directory sent for persistence, available before its write settles. */
@@ -7079,6 +7109,7 @@ export class TerminalContent extends BasePaneContent {
     this._publishNoticeDismissed = false
     this.snapshotStore.reset()
     this.session = session
+    this._syncRemoteBridgeSession()
     this._pendingAdoption = false
     this._inventoryOffer?.dispose()
     this._inventoryOffer = null
@@ -7613,6 +7644,7 @@ export class TerminalContent extends BasePaneContent {
     // The session is gone: an origin naming it would name a machine
     // that no longer exists (B.9). True for a clean exit AND a loss.
     this._sessionExited = true
+    this._syncRemoteBridgeSession()
     // The screen this session was painting ends with the session, whatever
     // the cause (nocx-djx1u): the generation moves on, so no later delivery
     // can hold its rows for a frame that will never arrive.

@@ -472,6 +472,10 @@ func (f *fakeSessionRegistry) EndSession(id session.ID) error {
 }
 
 func (f *fakeSessionRegistry) PrepareEndSession(id session.ID) (session.Session, func() error, error) {
+	return f.PrepareDetachSession(id)
+}
+
+func (f *fakeSessionRegistry) PrepareDetachSession(id session.ID) (session.Session, func() error, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s, ok := f.sessions[id]

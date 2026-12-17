@@ -154,7 +154,7 @@ export class ConnectionClient {
   async reconnectPane(
     paneId: string,
     connectionEpoch: number,
-    action?: 'open-plain',
+    action?: 'open-plain' | 'soft',
   ): Promise<void> {
     const result = await this.client.dispatcher.call<PaneReconnect>('pane.reconnect', {
       paneId,

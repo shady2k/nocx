@@ -185,6 +185,40 @@ func TestPaneReconnectActionShape(t *testing.T) {
 	}
 }
 
+func TestSoftReconnectRefusesPanesWithoutARemoteHelperOverTheWire(t *testing.T) {
+	ws, stop := newPaneConnectionServer(t)
+	defer stop()
+	conn := connectWS(t, ws)
+	wc := soleWSConn(t, ws)
+	for _, pane := range []string{"local", "plain"} {
+		bindTestPane(t, ws, wc, pane)
+		publishTestConnection(ws, pane, 1, "connected", nil)
+		ws.paneMu.Lock()
+		record := ws.paneRecords[pane]
+		record.bindingGeneration = 1
+		record.params.Kind = "local"
+		if pane == "plain" {
+			record.params.Kind = "ssh"
+			record.hostedShell = &hostedPaneShell{Session: "local-helper-session", Generation: "local-helper"}
+		}
+		ws.paneMu.Unlock()
+	}
+	for _, pane := range []string{"local", "plain", "unknown"} {
+		t.Run(pane, func(t *testing.T) {
+			resp := vaultCall(t, conn, "pane.reconnect", map[string]any{
+				"paneId": pane, "connectionEpoch": 1, "action": "soft",
+			}, 7)
+			want := "Invalid params: the pane has no remote helper session to reconnect"
+			if pane == "unknown" {
+				want = "Invalid params: unknown paneId"
+			}
+			if resp.Error == nil || resp.Error.Code != -32602 || resp.Error.Message != want {
+				t.Fatalf("reply = %+v, want %q", resp.Error, want)
+			}
+		})
+	}
+}
+
 type plainPressOpener struct {
 	helperOpenTestOpener
 	call chan session.Config

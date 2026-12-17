@@ -102,6 +102,7 @@ import {
   SSHQuickConnectProvider,
   SSHAliasQuickConnectProvider,
   SecretsQuickConnectProvider,
+  createRemoteReconnectCommand,
   type DrillCommand,
   type QuickConnectProvider,
 } from './quick-connect'
@@ -242,6 +243,12 @@ function main(): void {
       void Events.Emit('nocx:restart-server-label', t('processes.restart', 'Restart server')).catch(
         (err: unknown) =>
           log.warn('nocx: could not update the server restart menu label', { error: err }),
+      )
+      void Events.Emit(
+        'nocx:processes-label',
+        t('settings.page.processes.title', 'Processes'),
+      ).catch((err: unknown) =>
+        log.warn('nocx: could not update the Processes menu label', { error: err }),
       )
     })
     return (
@@ -850,6 +857,37 @@ function main(): void {
   tm.onOpenOverview = () => overview.open()
 
   const observer = new SettingsObserver(dispatcher)
+  const [remoteTargetsRevision, setRemoteTargetsRevision] = createSignal(0)
+  const [remoteReconnectPending, setRemoteReconnectPending] = createSignal(false)
+  const updateRemoteTargets = () => setRemoteTargetsRevision((revision) => revision + 1)
+  tm.onPanesChanged(updateRemoteTargets)
+  const remoteReconnectTargets = () => {
+    remoteTargetsRevision()
+    if (connectionState().kind !== 'online') return []
+    return tm.remoteReconnectTargets().map(({ title, terminal, sessionId }) => ({
+      id: terminal.backendPaneId,
+      sessionId,
+      title,
+      pending: remoteReconnectPending,
+      run: () => {
+        if (remoteReconnectPending()) return
+        setRemoteReconnectPending(true)
+        void terminal
+          .reconnectRemoteBridge(sessionId)
+          .catch((error: unknown) => {
+            log.warn('nocx: remote helper reconnect failed', { error })
+            showToast({
+              message: t(
+                'processes.remoteFailed',
+                'Could not reconnect to the existing remote session.',
+              ),
+              level: 'danger',
+            })
+          })
+          .finally(() => setRemoteReconnectPending(false))
+      },
+    }))
+  }
 
   // Surface registry — surfaces declared once, every entry point resolves
   // through the registry rather than rebuilding the descriptor. (AD-8)
@@ -895,6 +933,7 @@ function main(): void {
         // than they do (nocx-1ebrs.55).
         () => updateCheck.run(),
         restartServer,
+        remoteReconnectTargets,
       )
       content.onConnect = (profile) => {
         log.info('nocx: connect from Settings', { profileId: profile.id })
@@ -968,6 +1007,7 @@ function main(): void {
   }
   let inspectionPane = tm.activeTerminalContent()
   tm.onActivePaneChange = () => {
+    updateRemoteTargets()
     const activePane = tm.activeTerminalContent()
     if (activePane !== inspectionPane) sidebar?.clearInspection()
     inspectionPane = activePane
@@ -1475,6 +1515,9 @@ function main(): void {
       throw new Error('nocx: the Settings singleton is not a SettingsContent')
     }
     return live
+  }
+  if (hasWailsWebview()) {
+    Events.On('nocx:open-processes', () => openSettingsPane().openPage('processes'))
   }
 
   // The sidebar width controller (nocx-qmcu): the single owner of the
@@ -2263,6 +2306,8 @@ function main(): void {
     },
   }
 
+  const remoteReconnectCommand = createRemoteReconnectCommand(remoteReconnectTargets)
+
   const qcProviders: QuickConnectProvider[] = [
     new ActionsQuickConnectProvider(
       () => tm.newPane(),
@@ -2278,6 +2323,19 @@ function main(): void {
             run: () => void restartServer.run(),
           }
         : undefined,
+      () =>
+        remoteReconnectTargets().length > 0
+          ? [
+              {
+                id: remoteReconnectCommand.id,
+                kind: 'command',
+                label: remoteReconnectCommand.label,
+                detail: remoteReconnectCommand.detail,
+                drill: remoteReconnectCommand,
+                run: () => {},
+              },
+            ]
+          : [],
     ),
     sshProvider,
     // Snippets: one kind set of its own (the 'snippets' variant), so its

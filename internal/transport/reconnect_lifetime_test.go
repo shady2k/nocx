@@ -120,3 +120,34 @@ func TestCanceledReconnectCannotReplaceNewPaneBinding(t *testing.T) {
 		t.Fatal("canceled admission replaced or canceled new lifetime")
 	}
 }
+
+func TestPlannedBridgeRecoveryEndsWithThePaneBinding(t *testing.T) {
+	for _, leave := range []string{"close", "replace"} {
+		t.Run(leave, func(t *testing.T) {
+			ctx, logger := logtest.New(t)
+			ws := NewWSServer(logger, session.New(logger, nil))
+			ws.lifetimeCtx = ctx
+			params := openParams{PaneID: "remote-pane", Kind: "ssh"}
+			oldSocket := &wsConn{}
+			rec, err := ws.bindPaneForOpen(ctx, params.PaneID, oldSocket, newConnState(), params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const sid = session.ID("11111111111111111111111111111111")
+			recovery := &plannedBridgeRecovery{shell: &PaneShellRef{Session: sid}}
+			rec.softRecovery = recovery
+			ws.unbindPanesFor(oldSocket)
+			if _, retained := ws.findBridgeRecoveryLocked(sid); retained != recovery {
+				t.Fatal("socket loss discarded the original shell's recovery")
+			}
+			if leave == "close" {
+				ws.unbindPane(params.PaneID)
+			} else if _, err := ws.bindPaneForOpen(ctx, params.PaneID, &wsConn{}, newConnState(), params); err != nil {
+				t.Fatal(err)
+			}
+			if _, retained := ws.findBridgeRecoveryLocked(sid); retained != nil {
+				t.Fatal("a pane that left or was replaced still offers the old shell's recovery")
+			}
+		})
+	}
+}

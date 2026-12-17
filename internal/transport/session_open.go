@@ -116,6 +116,11 @@ type OpenSpec struct {
 	// each of those is answered by the reattacher, and a nil here means
 	// "nothing to take back" rather than "the same shell".
 	Reattach *PaneShellRef
+	// RequireReattach prohibits falling through to a new shell after a soft reconnect.
+	RequireReattach bool
+	// ResetRemoteBridge commits the planned detach after the reattacher has
+	// verified the route and admits the new Attach after the old receiver drains.
+	ResetRemoteBridge func(context.Context, func()) error
 	// OpenPlain is set only by a press on the current failed observation.
 	OpenPlain      bool
 	FailedCause    string
@@ -447,6 +452,12 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 				sess, hosted, reattached = taken.Session, &taken.Hosted, true
 				return nil
 			}
+			if spec.RequireReattach {
+				return errRequiredShellAbsent
+			}
+		}
+		if spec.RequireReattach {
+			return refuse(-32603, "The existing remote session cannot be reattached on this route")
 		}
 		// THE HELPER IS ASKED FIRST, for both kinds of destination.
 		if o.helper != nil {
@@ -588,6 +599,8 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 
 // resolveRemote fills cfg's remote half. It is phase one's whole ssh body and
 // it writes nothing outside cfg, so a refusal here has dialed nothing.
+var errRequiredShellAbsent = refuse(-32603, "Could not reattach to the existing remote session")
+
 func (o *sessionOpener) prepareSSH(ctx context.Context, spec OpenSpec, cfg *session.Config) error {
 	if o.prepareSSHOpen == nil {
 		return refuse(-32603, "SSH sessions not available (no connection resolver wired)")

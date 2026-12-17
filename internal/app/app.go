@@ -2306,7 +2306,9 @@ func New(opts ...Option) (*App, error) {
 	// pane is told, and the transport addresses that pane's own renderer and
 	// refuses an epoch it has already moved past.
 	paneConns.SetPublisher(func(snapshot panedriver.Snapshot) {
-		tp.PublishPaneConnection(paneConnectionWire(snapshot))
+		observation := paneConnectionWire(snapshot)
+		observation.RemoteBridge = paneReattach.carrierFor(session.ID(observation.SessionID)) != nil
+		tp.PublishPaneConnection(observation)
 	})
 	// THE OTHER DIRECTION, and the reason the policy has one owner: under
 	// `auto` the driver decides a pane should come back and asks the transport

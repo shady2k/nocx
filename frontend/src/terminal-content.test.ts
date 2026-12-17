@@ -22,7 +22,7 @@ import {
   trustAndDecideIntegrationMethod,
 } from './integration-method-decision'
 import { HostKeyDialog } from './host-key-dialog'
-import { createComponent, createSignal } from 'solid-js'
+import { createComponent, createComputed, createRoot, createSignal } from 'solid-js'
 import { render } from 'solid-js/web'
 import { fireEvent, waitFor } from '@solidjs/testing-library'
 import { HelperConsentAskQueue } from './host-key-controller'
@@ -487,6 +487,31 @@ function publishConnection(
     ...over,
   })
 }
+
+it('updates the Processes target when only the remote bridge changes', async () => {
+  const client = makeClient()
+  const { content, teardown } = await mountTerminal(
+    makeClipboard(),
+    { ssh: { profileId: 'ssh:prod', host: 'example.test' } },
+    client,
+  )
+  const observed: (string | null)[] = []
+  const dispose = createRoot((dispose) => {
+    createComputed(() => {
+      observed.push(content.remoteBridgeSessionId())
+    })
+    return dispose
+  })
+  try {
+    publishConnection(client, content, { remoteBridge: true })
+    await vi.waitFor(() => expect(observed).toEqual([null, sessionOf(content).sessionId]))
+    publishConnection(client, content)
+    await vi.waitFor(() => expect(observed).toEqual([null, sessionOf(content).sessionId, null]))
+  } finally {
+    dispose()
+    teardown()
+  }
+})
 
 /** The backend's answer that this connection is not usable, with the one
  *  action it offers. */

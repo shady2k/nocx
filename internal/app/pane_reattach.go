@@ -107,7 +107,12 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 	// asynchronous and a new open may take the pane while it runs.
 	restoredFrom := r.paneGeneration(spec.PaneID)
 	carrier := r.carrierFor(sid)
-	if carrier == nil {
+	if spec.RequireReattach && (carrier == nil || carrier.f == nil ||
+		carrier.f.install.generation != ref.Generation || carrier.f.install.command != ref.HelperCommand ||
+		carrier.f.host != ref.Host || carrier.f.account != ref.Account) {
+		return transport.PaneShellReattach{}, false, errors.New("could not identify the bridge for the existing remote session")
+	}
+	if carrier == nil || carrier.f == nil {
 		// THE SHELL MAY BE THIS MACHINE'S HELPER'S, and then there is no far
 		// carrier to find: a pane from a typed host whose far helper declined
 		// is a shell channel the daemon on THIS machine holds (nocx-50w7p.5),
@@ -159,7 +164,12 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 	}
 	defer release()
 
-	c, entries, err := r.inventory(ctx, carrier)
+	if spec.ResetRemoteBridge != nil {
+		if resetErr := spec.ResetRemoteBridge(ctx, carrier.transportLost); resetErr != nil {
+			return transport.PaneShellReattach{}, false, resetErr
+		}
+	}
+	c, entries, err := r.inventory(ctx, carrier, spec.RequireReattach)
 	if err != nil {
 		// A WAIT, NEVER A VERDICT (design §5.4, C16): an inventory that timed
 		// out or would not answer says nothing about the shell, so the pane
@@ -257,15 +267,23 @@ func (r *paneShellReattacher) carrierFor(sid session.ID) *hostedShellCarrier {
 // inventory asks the helper once what it holds. A failure is an ERROR and never
 // an empty answer: "the host did not answer" and "the host holds nothing" are
 // the two facts C16 exists to separate.
-func (r *paneShellReattacher) inventory(ctx context.Context, carrier *hostedShellCarrier) (*client.Client, []client.SessionEntry, error) {
+func (r *paneShellReattacher) inventory(ctx context.Context, carrier *hostedShellCarrier, requireSameInstance bool) (*client.Client, []client.SessionEntry, error) {
 	carrier.mu.Lock()
 	c, outcome, err := carrier.connectLocked(ctx)
+	shellInstance := carrier.shellInstance
 	carrier.mu.Unlock()
 	if err != nil {
 		return nil, nil, err
 	}
 	if outcome.State != "" {
 		return nil, nil, errors.New(outcome.Message)
+	}
+	// The SSH bridge can reach a freshly started daemon of the same build
+	// when the old socket disappeared. Its inventory cannot speak for the
+	// original PTY. Release this lane so the next attempt can reach its owner.
+	if requireSameInstance && (shellInstance == "" || c.InstanceID() != shellInstance) {
+		carrier.invalidate(c)
+		return nil, nil, errors.New("the bridge reached a different helper instance; the shell's state is unknown")
 	}
 	entries, err := c.Sessions(ctx)
 	return c, entries, err

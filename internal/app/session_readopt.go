@@ -1198,6 +1198,9 @@ func (rp *readoptPass) readopt(
 		if h != nil {
 			h.mu.Lock()
 			h.attachedClient, _ = carrier.(*client.Client)
+			if h.attachedClient != nil {
+				h.shellInstance = h.attachedClient.InstanceID()
+			}
 			h.mu.Unlock()
 			rp.registry.mu.Lock()
 			rp.registry.hosts[sid] = h

@@ -234,6 +234,7 @@ type sessionsLiveHandlers struct {
 	op                   capability.SessionOperation
 	rings                ringOwner
 	panes                *sync.Mutex
+	recoveringBindings   func() map[session.ID]liveSessionResult
 	r                    Responder
 	log                  log.Logger
 }
@@ -271,8 +272,15 @@ func (h sessionsLiveHandlers) handleSessionsLive(ctx context.Context, req jsonrp
 		h.panes.Lock()
 		defer h.panes.Unlock()
 		live := svc.List()
-		result := sessionsLiveResult{Sessions: make([]liveSessionResult, 0, len(live)), HelperUpdateRecovery: recovery}
+		pending := h.recoveringBindings()
+		result := sessionsLiveResult{Sessions: make([]liveSessionResult, 0, len(live)+len(pending)), HelperUpdateRecovery: recovery}
+		for _, binding := range pending {
+			result.Sessions = append(result.Sessions, binding)
+		}
 		for _, sess := range live {
+			if _, recovering := pending[sess.ID()]; recovering {
+				continue
+			}
 			if !sessionPublished(sess) {
 				// A hidden open-order candidate is the order's to show, never a
 				// list's to reveal: it has no pane until Show, and a client that

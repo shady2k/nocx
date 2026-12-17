@@ -174,8 +174,15 @@ func main() {
 	// it once the application is running (macosApp.setApplicationMenu), which
 	// is also the only moment AppKit accepts a main menu.
 	if runtime.GOOS == "darwin" {
-		menu, _, restartItem := quit.menu(appName, shell.Browser.OpenURL, func(*application.Context) {
+		menu, _, restartItem, processesItem := quit.menu(appName, shell.Browser.OpenURL, func(*application.Context) {
 			shell.Event.Emit("nocx:restart-server")
+		}, func(*application.Context) {
+			shell.Event.Emit("nocx:open-processes")
+		})
+		shell.Event.On("nocx:processes-label", func(event *application.CustomEvent) {
+			if label, ok := event.Data.(string); ok && label != "" {
+				application.InvokeSync(func() { processesItem.SetLabel(label) })
+			}
 		})
 		shell.Event.On("nocx:restart-server-label", func(event *application.CustomEvent) {
 			if label, ok := event.Data.(string); ok && label != "" {
@@ -1237,7 +1244,7 @@ func (q *quitSeam) keyBindings(goos string) map[string]func(application.Window) 
 // during this defect, and the one an application cannot log, test or label for
 // itself. File, Edit, View and Window remain Wails' menus; Help is written
 // here because Wails' default Learn More points to its framework homepage.
-func (q *quitSeam) menu(name string, openURL func(string) error, restartServer func(*application.Context)) (*application.Menu, func(*application.Context), *application.MenuItem) {
+func (q *quitSeam) menu(name string, openURL func(string) error, restartServer, openProcesses func(*application.Context)) (*application.Menu, func(*application.Context), *application.MenuItem, *application.MenuItem) {
 	menu := application.NewMenu()
 
 	appMenu := menu.AddSubmenu(name)
@@ -1263,7 +1270,8 @@ func (q *quitSeam) menu(name string, openURL func(string) error, restartServer f
 	}
 	helpMenu.Add("Learn More").OnClick(openDocumentation)
 	restartItem := helpMenu.Add("Restart server").OnClick(restartServer)
-	return menu, openDocumentation, restartItem
+	processesItem := helpMenu.Add("Processes").OnClick(openProcesses)
+	return menu, openDocumentation, restartItem, processesItem
 }
 
 // addQuitItem writes the item a person reads as "Quit nocx" and adds it to m.

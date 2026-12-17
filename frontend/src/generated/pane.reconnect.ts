@@ -10,7 +10,7 @@
  */
 
 /**
- * Acknowledges that the supervisor accepted reconnect. Dial and shell adoption continue on pane.connection; this RPC does not wait for them.
+ * Acknowledges ordinary reconnect registration, or completion of a soft reattach or an explicit system SSH open. The new pane binding is delivered by pane.opened.
  */
 export interface PaneReconnect {
   paneId: string

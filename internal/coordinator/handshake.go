@@ -420,7 +420,8 @@ import "context"
 // Version 113 adds the v8 panel bridge and helper ABI 58 for protected shell lines.
 // Version 114 updates the open contract for a detached session retaining its size.
 // Version 115 carries the subscriber's session.visibility report.
-const ProtocolVersion = 115
+// Version 116 offers soft reconnection of a pane's existing remote helper bridge.
+const ProtocolVersion = 116
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

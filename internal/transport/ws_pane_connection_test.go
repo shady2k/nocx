@@ -163,6 +163,27 @@ func TestPaneConnectionDTOConformsToContract(t *testing.T) {
 	})
 }
 
+func TestPaneConnectionRemoteBridgeRequiresAnIdentifiedSession(t *testing.T) {
+	schema := loadSchema(t, "pane.connection.schema.json")
+	observation := paneConnectionStates()["connected"]
+	observation.RemoteBridge = true
+	observation.SessionID = "held-remote-session"
+	raw, err := json.Marshal(observation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validateJSON(t, schema, raw, "remote bridge on the identified pane session")
+
+	observation.SessionID = ""
+	raw, err = json.Marshal(observation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if validateJSONErr(schema, raw) == nil {
+		t.Fatal("the schema accepted a remote bridge without a session ID")
+	}
+}
+
 // TestPaneConnectionHelperConformsToContract pins the axis this stage adds to
 // every pane (ADR-727g63tr decision 2): the four states, the closed reason set
 // and the one action each admits. The helper object is REQUIRED on every

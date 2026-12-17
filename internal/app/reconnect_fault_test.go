@@ -411,9 +411,9 @@ read -r finish
 	}
 	waitForCommandStage("started")
 	sid := session.ID(stand.binding)
-	original, err := stand.coord.sess.Get(sid)
-	if err != nil {
-		t.Fatal(err)
+	original, lookupErr := stand.coord.sess.Get(sid)
+	if lookupErr != nil {
+		t.Fatal(lookupErr)
 	}
 	before, ok := shellOnHost(t, stand.svc, stand.binding)
 	if !ok || before.pid <= 0 {
@@ -472,9 +472,9 @@ read -r finish
 	if reply := callAppWS(t, next, "attach", claim, 5); reply.Error != nil {
 		t.Fatalf("the new socket could not attach to the recovered shell: %+v", reply.Error)
 	}
-	recovered, err := stand.coord.sess.Get(sid)
-	if err != nil {
-		t.Fatal(err)
+	recovered, lookupErr := stand.coord.sess.Get(sid)
+	if lookupErr != nil {
+		t.Fatal(lookupErr)
 	}
 	if _, err := recovered.Write([]byte("confirmed\n")); err != nil {
 		t.Fatal(err)

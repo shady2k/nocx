@@ -372,7 +372,7 @@ func (s *WSServer) recordSessionOutput(ctx context.Context, sid session.ID, ring
 				// nobody was waiting for. The last one still goes out, below.
 				s.publishRecoveryRevision(ctx, sid)
 			}
-		} else if since, total, reported := capDrops.stopped(); reported {
+		} else if since, total, reported := capDrops.retained(); reported {
 			log.From(ctx).Info("session recording stopped dropping its oldest bytes; the output cap episode is over",
 				"session_id", string(sid), "bytes", since, "total", total)
 			s.publishRecoveryRevision(ctx, sid)

@@ -30,7 +30,7 @@ func TestSupersededHelpersRefuseSpawnsOnOpenConnections(t *testing.T) {
 		binary := filepath.Join(t.TempDir(), "nocx-helper")
 		flags := []string{"-ldflags=-buildid=" + name}
 		if name == "A" {
-			flags = append(flags, "-tags=nocx_local_ssh", "-overlay", absenceClockOverlay(t))
+			flags = append(flags, "-overlay", absenceClockOverlay(t))
 		}
 		generation, err := buildHelperBinary(t, binary, flags...)
 		if err != nil {
@@ -261,10 +261,10 @@ type generationProcess struct {
 	err  error
 }
 
-func startGenerationProcess(t *testing.T, ctx context.Context, home string, installed local.Installed) *generationProcess {
+func startGenerationProcess(t *testing.T, ctx context.Context, home string, installed local.Installed, serveArgs ...string) *generationProcess {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
-	cmd := exec.CommandContext(ctx, installed.Binary, endpoint.ServeCommand) //nolint:gosec // test-built helper
+	cmd := exec.CommandContext(ctx, installed.Binary, append([]string{endpoint.ServeCommand}, serveArgs...)...) //nolint:gosec // test-built helper
 	cmd.Env = append(os.Environ(), "HOME="+home, "SHELL=/bin/sh")
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 2 * time.Second

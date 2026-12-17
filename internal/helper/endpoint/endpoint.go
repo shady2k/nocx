@@ -68,6 +68,8 @@ const (
 	// leave a caller spelling it the old way.
 	ServeCommand  = "serve"
 	BridgeCommand = "bridge"
+	// CurrentGenerationCommand reads the account's selected spawn endpoint.
+	CurrentGenerationCommand = "current-generation"
 	// genPrefix is how much of the generation names the socket. The whole
 	// content hash plus a directory does not fit in sun_path, and 64 bits of
 	// it distinguishes every generation an account will ever hold at once.

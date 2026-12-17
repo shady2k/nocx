@@ -13,42 +13,58 @@ which correctly protected the old shells but left new-session admission open.
 
 ## Decision
 
-The helper account's existing machine-specific lock directory holds an ordered
-record of activated generations. After startup initialization, the candidate
-binds its endpoint and publishes its generation while holding the exclusive
-lock. Binding or writing before publication can fail without advancing the
-record. A second process that loses the endpoint keeps the existing selection.
-The current generation can restart. The record also prevents a previously
-superseded executable from making itself current by starting again.
+The existing machine-specific `GenerationLockDir` scopes new-session admission
+to the target host and OS account. Local and SSH entry points both consult the
+selection on that host. It names one endpoint identified by the content hash of
+its executable. An exact release build identity associates that release's local
+and deployable artifacts even when their content hashes differ. The identity
+comes from the release supplying the artifact because signed helper bytes can
+be reused across releases.
 
-Both spawn handlers hold a shared lock from the current-generation check until
-the existing spawn operation finishes. Publication therefore waits for an
-already admitted spawn to register its session or fail. Once publication
-commits, an older generation answers new spawn requests with the existing
-`draining` refusal even over an open channel. This applies to a Unix socket
-and to the same socket reached over a bridge. Ending an attachment, a session,
-or a filesystem write continues to use its existing owner and lifecycle.
+The SSH-capable local helper serves both `Spawn` and `SpawnSSH`. Within a
+release, a ready local helper can take over from a deployable helper. On an
+SSH-only host the deployable helper remains the owner. Where an SSH-capable
+helper is selected, a deployable candidate leaves it selected even when the
+candidate is from a newer release. The caller can report that a suitable
+artifact is needed before switching generations.
 
-A failure before publication leaves the previous generation current. After
-publication the new generation remains selected if its daemon exits, so a
-restart of that generation can serve new sessions again. Previous generations
-continue to serve their existing sessions until their final close or expiry.
-A binary that was shipped before this change applies its original admission
-behavior until its process exits. The check adds no protocol operation or
-version and keeps session inventory in its existing owner.
+A candidate initializes, binds its endpoint, and publishes while holding the
+exclusive generation lock. A failed bind or a write that fails before
+publication leaves the previous selection intact. The selection survives daemon
+exit and ordinary startup may restart the selected artifact. A superseded
+artifact cannot use ordinary startup to reclaim admission.
 
-## Open constraints
+Both spawn handlers hold a shared lock from checking admission until the spawn
+registers its session or fails. After publication an older helper answers new
+spawn requests with the existing `draining` refusal, including over already
+open connections. The caller can resolve again after an explicit refusal
+before creation. A timeout leaves the creation outcome unknown. Local open,
+SSH open, and Duplicate resolve the selected endpoint for each new session.
+Attach recovers through the original session owner, including after a
+connection is lost. Previous helpers retain their shells until close or expiry.
 
-The local and deployable artifacts of a single release have different content
-hashes and both can be used on the same host and account. The Linux probe showed
-that the deployable artifact can take admission from the local artifact while
-the local coordinator still routes its new panes to the local executable. A
-raw hash is insufficient to settle that routing decision.
+A verified updater rollback can request a compare-and-swap from the exact
+expected selection to the restored artifact. The candidate must be ready
+before publication. The updater completes admission before clearing its
+exchange journal or opening the first tab. Repeating the same confirmed
+transaction is idempotent. A transaction that observes another selection
+leaves it in place. Failed verification or publication preserves the journal
+for recovery. Starting an old executable or reaching its socket by itself
+cannot authorize a rollback.
 
-The window opens its initial pane before it certifies an update. A restart with
-the previous coordinator and artifact can therefore follow a helper activation.
-The Linux rollback probe found that a fresh coordinator using the previous
-artifact could no longer open a pane. Restoring a coordinator needs a supported
-way to select the current helper again, with a transition distinct from a stale
-client opening another connection. Both constraints are pending review before
-this decision can be accepted.
+Already running helpers shipped without admission checks keep their original
+behavior until they exit. During that first transition a legacy client with an
+open connection can still create shells on such a helper. Existing sessions
+continue normally. The protocol stays at 59 and session inventory stays with
+each daemon.
+
+## Integration pending
+
+ALX-4521 supplies selection, publication, and server admission on the target
+host. ALX-4512 owns connecting the local and SSH coordinators and Duplicate to
+that selection, preserving the session owner for Attach, and carrying the
+verified updater decision into startup. The durable record format and journal
+handoff remain proposed pending coordinator agreement. The server and bridge
+tests exercise both artifact start orders and explicit rollback admission.
+The integrated tests need to exercise the normal client entry points and the
+verified bundle exchange before the first tab.

@@ -86,12 +86,12 @@ func retireStale(ctx context.Context, dir string, current proto.GenerationID, ca
 		return
 	}
 	defer func() { _ = c.Close() }()
-	admission, err := endpoint.OpenGenerationAdmission(dir, current)
+	admission, err := endpoint.OpenGenerationAdmission(dir)
 	if err != nil {
 		log.From(ctx).Debug("could not open local helper generation admission", "error", err)
 		return
 	}
-	release, err := admission.Reserve(ctx)
+	release, err := admission.Reserve(ctx, current)
 	if err != nil {
 		log.From(ctx).Debug("could not verify current local helper generation", "error", err)
 		return

@@ -30,6 +30,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net"
@@ -59,6 +60,7 @@ import (
 	"github.com/shady2k/nocx/internal/portsprobe"
 	portshostsvc "github.com/shady2k/nocx/internal/portsprobe/hostsvc"
 	"github.com/shady2k/nocx/internal/sudoask"
+	"github.com/shady2k/nocx/internal/version"
 )
 
 func main() {
@@ -190,7 +192,15 @@ func main() {
 	generation := proto.GenerationID(contentHash)
 
 	switch {
-	case len(args) == 1 && args[0] == endpoint.ServeCommand:
+	case len(args) > 0 && args[0] == endpoint.ServeCommand:
+		release, err := serveRelease(args[1:])
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		if err != nil {
+			nocxlog.From(startupCtx).Error("serve helper arguments", "err", err)
+			os.Exit(2)
+		}
 		// THE FILE OPENS BEFORE THE FIRST THING THAT CAN REFUSE. The daemon
 		// is started with no inherited streams (endpoint.startHelper), so a
 		// refusal logged to stderr reaches /dev/null and the app has nothing
@@ -223,7 +233,7 @@ func main() {
 			os.Exit(1)
 		}
 		crash := startCrashReceiver(ctx, exe, home, string(generation))
-		code := serve(ctx, serveLog, dir, home, generation, contentHash, exe)
+		code := serve(ctx, serveLog, dir, home, generation, contentHash, exe, release)
 		crash.stop(ctx)
 		if logFile != nil {
 			_ = logFile.Close()
@@ -236,9 +246,14 @@ func main() {
 		ctx = nocxlog.WithLogger(ctx, nocxlog.NewSlogAdapter(log))
 		nocxlog.SetRoot(nocxlog.NewSlogAdapter(log))
 		os.Exit(bridge(ctx, log, dir, proto.GenerationID(args[1]), generation, exe))
+	case len(args) == 1 && args[0] == endpoint.CurrentGenerationCommand:
+		if err := printCurrentGeneration(startupCtx, dir, os.Stdout); err != nil {
+			nocxlog.From(startupCtx).Error("resolve current helper generation", "err", err)
+			os.Exit(1)
+		}
 	default:
-		fmt.Fprintf(os.Stderr, "usage: nocx-helper %s | nocx-helper %s <generation> | nocx-helper mcp --socket <path> | nocx-helper --licenses\n",
-			endpoint.ServeCommand, endpoint.BridgeCommand)
+		fmt.Fprintf(os.Stderr, "usage: nocx-helper %s [-release-commit <commit> -release-built-at <UTC time>] | nocx-helper %s <generation> | nocx-helper %s | nocx-helper mcp --socket <path> | nocx-helper --licenses\n",
+			endpoint.ServeCommand, endpoint.BridgeCommand, endpoint.CurrentGenerationCommand)
 		os.Exit(2)
 	}
 }
@@ -251,7 +266,7 @@ func main() {
 // changed nothing. That is the race two coordinators reaching for the same
 // generation at the same time produce, and the socket is the only authority
 // present on both sides of it.
-func serve(ctx context.Context, log *slog.Logger, dir, home string, generation proto.GenerationID, contentHash, exe string) int {
+func serve(ctx context.Context, log *slog.Logger, dir, home string, generation proto.GenerationID, contentHash, exe string, release version.BuildIdentity) int {
 	// Everything that can fail and is not the endpoint happens BEFORE the
 	// bind. The instance id used to be minted after it, which left one window
 	// in which the socket existed and this process was about to exit without
@@ -399,13 +414,14 @@ func serve(ctx context.Context, log *slog.Logger, dir, home string, generation p
 	defer stopDaemon()
 	sudoBroker, closeSudoBroker := openSudoBroker(daemonCtx, agentHelperPath)
 	defer closeSudoBroker()
-	generationAdmission, err := endpoint.OpenGenerationAdmission(dir, generation)
+	generationAdmission, err := endpoint.OpenGenerationAdmission(dir)
 	if err != nil {
 		nocxlog.From(ctx).Error("open helper generation admission", "err", err)
 		return 1
 	}
 	var ln net.Listener
-	err = generationAdmission.Activate(daemonCtx, func() error {
+	selection := endpoint.GenerationSelection{Generation: generation, Release: release, SSH: sshCap.sessionSpawner != nil}
+	err = generationAdmission.Activate(daemonCtx, selection, func() error {
 		var listenErr error
 		ln, listenErr = endpoint.Listen(dir, generation)
 		return listenErr
@@ -423,17 +439,19 @@ func serve(ctx context.Context, log *slog.Logger, dir, home string, generation p
 	}
 	log.Info("serving", "endpoint", ln.Addr(), "generation", generation, "binary", exe)
 	sessions := session.New(session.Options{
-		ReserveGeneration: generationAdmission.Reserve,
-		Generation:        generation,
-		StartupGrace:      session.MeasuredStartupGrace,
-		ConnectedGrace:    session.ConnectedIdleGrace,
-		OnDrained:         stopDaemon,
-		Spawner:           session.NewLocalSpawner(log, session.Shell{}, agentHelperPath),
-		SudoBroker:        sudoBroker,
-		SSHSpawner:        sshCap.sessionSpawner,
-		Inspector:         session.NewInspector(),
-		Log:               log,
-		Limits:            session.DefaultLimits(),
+		ReserveGeneration: func(ctx context.Context) (func(), error) {
+			return generationAdmission.Reserve(ctx, generation)
+		},
+		Generation:     generation,
+		StartupGrace:   session.MeasuredStartupGrace,
+		ConnectedGrace: session.ConnectedIdleGrace,
+		OnDrained:      stopDaemon,
+		Spawner:        session.NewLocalSpawner(log, session.Shell{}, agentHelperPath),
+		SudoBroker:     sudoBroker,
+		SSHSpawner:     sshCap.sessionSpawner,
+		Inspector:      session.NewInspector(),
+		Log:            log,
+		Limits:         session.DefaultLimits(),
 	})
 	defer sessions.Close()
 	// The daemon's admission is the session service's lifecycle; the fs service

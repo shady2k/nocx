@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,45 +81,6 @@ func TestContinuousReadableOutputAllowsInteractiveInputAndAccessBump(t *testing.
 	}
 }
 
-func TestContinuousReadableOutputExpiresCheckedIntentWithoutCheckingOrWriting(t *testing.T) {
-	proc := newContinuousRawProcess()
-	hs, ctrl := newIntentTestSession(t, proc)
-	var clock atomic.Int64
-	clock.Store(100)
-	hs.owner.nowMono = clock.Load
-	tok := mintRegionToken(t, hs)
-	// The first quantum crosses the deadline after token admission, not at
-	// receipt. A second owner turn must resolve it without producer exit.
-	proc.onRead = func() { clock.Store(300) }
-	checked := make(chan struct{}, 1)
-	canon := canonicalIntent{Kind: sessionruntime.IntentKindText, Payload: []byte("v"), AccessEpoch: tok.AccessEpoch}
-	done, err := hs.owner.submit(ownerItem{kind: itemIntent, intent: &pendingIntent{
-		Intent: sessionruntime.Intent{
-			At: hs.runtime.Incarnation(), Under: ctrl.Epoch, By: ctrl.Holder,
-			Kind: sessionruntime.IntentKindText, Payload: []byte("v"),
-		},
-		Token: tok, Canonical: canon, CommitBy: 200,
-		Check: func(sessionruntime.Snapshot) error { checked <- struct{}{}; return nil },
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res := awaitResult(t, done); !errors.Is(res.Err, errCommitDeadline) || res.BytesWritten != 0 {
-		t.Fatalf("checked intent under continuous output = %+v", res)
-	}
-	select {
-	case <-checked:
-		t.Fatal("a screen check ran without a read barrier")
-	default:
-	}
-	if got := proc.writtenPayloads(); len(got) != 0 {
-		t.Fatalf("expired intent wrote %q", got)
-	}
-	if state, _ := hs.tokens.Status(tok.ID); state != "recorded" {
-		t.Fatalf("expired token state = %q, want recorded", state)
-	}
-}
-
 func TestCheckedHeadWaitsForEveryReadableChunkAndEAGAIN(t *testing.T) {
 	proc := newRawReaderFakeProcess()
 	owner, rt := newTestOwner(t, proc)
@@ -179,7 +139,7 @@ func TestContinuousReadableOutputRevokesQueuedCheckedIntent(t *testing.T) {
 	proc.wake()
 	proc.awaitQuantum(t)
 	tok := mintRegionToken(t, hs)
-	done := submitIntent(t, hs, ctrl, tok, "must-not-write", 1<<62)
+	done := submitIntent(t, hs, ctrl, tok, "must-not-write")
 	bump, err := hs.owner.submit(ownerItem{kind: itemAccessBump, above: tok.AccessEpoch})
 	if err != nil {
 		t.Fatal(err)
@@ -249,60 +209,6 @@ func TestOwnerAdmissionRemainsBoundedAfterIncomingMovesToPending(t *testing.T) {
 	}
 }
 
-func TestContinuousReadableOutputExpiresCheckedIntentBehindHeldWriter(t *testing.T) {
-	proc := newContinuousRawProcess()
-	hs, ctrl := newIntentTestSession(t, proc)
-	var clock atomic.Int64
-	clock.Store(100)
-	hs.owner.nowMono = clock.Load
-	entered, release := proc.blockNextWrite()
-	defer release()
-	blocked, err := hs.owner.submit(ownerItem{kind: itemClientFrame, payload: []byte("held")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-entered:
-	case <-time.After(hangLimit):
-		t.Fatal("the writer never entered the held write")
-	}
-	tok := mintRegionToken(t, hs)
-	done := submitIntent(t, hs, ctrl, tok, "expired", 200)
-	// This no-op bump is an ordered receipt witness, not a revocation:
-	// the token was admitted while clock was still within commitBy.
-	witness, err := hs.owner.submit(ownerItem{kind: itemAccessBump, above: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	awaitResult(t, witness)
-	clock.Store(300)
-	if res := awaitResult(t, done); !errors.Is(res.Err, errCommitDeadline) {
-		t.Fatalf("intent behind a held writer = %+v", res)
-	}
-	release()
-	awaitResult(t, blocked)
-}
-
-func TestContinuousReadableOutputExpiresTokenWithoutReadBarrier(t *testing.T) {
-	proc := newContinuousRawProcess()
-	hs, ctrl := newIntentTestSession(t, proc)
-	tok := mintRegionToken(t, hs)
-	var wall atomic.Int64
-	wall.Store(tok.MintedAt.UnixNano())
-	hs.tokens.now = func() time.Time { return time.Unix(0, wall.Load()) }
-	proc.onRead = func() { wall.Store(tok.ExpiresAt.Add(time.Second).UnixNano()) }
-	done := submitIntent(t, hs, ctrl, tok, "expired", 1<<62)
-	if res := awaitResult(t, done); !errors.Is(res.Err, ErrExpired) {
-		t.Fatalf("token awaiting read barrier = %+v, want expired", res)
-	}
-	if got := proc.writtenPayloads(); len(got) != 0 {
-		t.Fatalf("expired token wrote %q", got)
-	}
-	if state, _ := hs.tokens.Status(tok.ID); state != "recorded" {
-		t.Fatalf("expired token state = %q", state)
-	}
-}
-
 func TestSaturatedOwnerStillAdmitsRevocationAndRefusesQueuedTokens(t *testing.T) {
 	proc := newRawReaderFakeProcess()
 	owner, rt := newTestOwner(t, proc)
@@ -315,7 +221,7 @@ func TestSaturatedOwnerStillAdmitsRevocationAndRefusesQueuedTokens(t *testing.T)
 	var tokens []Token
 	for range intentQueueMax {
 		tok := mintRegionToken(t, hs)
-		results = append(results, submitIntent(t, hs, ctrl, tok, "must-not-write", 1<<62))
+		results = append(results, submitIntent(t, hs, ctrl, tok, "must-not-write"))
 		tokens = append(tokens, tok)
 		owner.dispatchIncoming(<-owner.incoming)
 	}
@@ -347,13 +253,22 @@ func TestRefilledIncomingRevocationPrecedesPendingTokenCommit(t *testing.T) {
 	hs := &hostSession{owner: owner, runtime: rt, now: time.Now}
 	hs.tokens = newTokenBook(rt.Incarnation(), time.Now)
 	owner.SetTokens(hs.tokens)
+
+	deniedTok := mintRegionToken(t, hs)
+	denied := ownerItem{kind: itemIntent, intent: &pendingIntent{
+		Intent: sessionruntime.Intent{
+			At: deniedTok.At, Under: ctrl.Epoch, By: ctrl.Holder,
+			Kind: sessionruntime.IntentKindKey, Payload: []byte("Enter"),
+		},
+		Check:     checkToken(deniedTok),
+		Token:     deniedTok,
+		Canonical: canonicalIntent{Kind: sessionruntime.IntentKindKey, Payload: []byte("Enter"), AccessEpoch: deniedTok.AccessEpoch},
+	}}
+
 	tok := mintRegionToken(t, hs)
-	victim := submitIntent(t, hs, ctrl, tok, "must-not-write", 1<<62)
+	victim := submitIntent(t, hs, ctrl, tok, "must-not-write")
 	owner.dispatchIncoming(<-owner.incoming)
 
-	denied := ownerItem{kind: itemIntent, intent: &pendingIntent{
-		Interactive: true, Canonical: canonicalIntent{AccessEpoch: 1}, CommitBy: 1,
-	}}
 	for range intentQueueMax - 1 {
 		if _, err := owner.submit(denied); err != nil {
 			t.Fatal(err)
@@ -361,7 +276,7 @@ func TestRefilledIncomingRevocationPrecedesPendingTokenCommit(t *testing.T) {
 	}
 	var bump <-chan ownerResult
 	receipts := 0
-	owner.nowMono = func() int64 {
+	hs.tokens.now = func() time.Time {
 		receipts++
 		if receipts == 2 {
 			// Receipt one refunded a slot; refill without exceeding the
@@ -377,7 +292,7 @@ func TestRefilledIncomingRevocationPrecedesPendingTokenCommit(t *testing.T) {
 				t.Errorf("queueing revocation at the dispatch boundary: %v", err)
 			}
 		}
-		return 100
+		return deniedTok.ExpiresAt.Add(time.Second)
 	}
 	go owner.run()
 	t.Cleanup(func() { owner.stop(false, time.Time{}) })
@@ -398,16 +313,29 @@ func TestRefilledIncomingRevocationPrecedesPendingTokenCommit(t *testing.T) {
 func TestRefillingReceiptRefusalsStillIngestsLocalOutput(t *testing.T) {
 	proc := newContinuousRawProcess()
 	owner, rt := newTestOwner(t, proc)
+	ctrl := grantAgent(t, rt)
+	hs := &hostSession{owner: owner, runtime: rt, now: time.Now}
+	hs.tokens = newTokenBook(rt.Incarnation(), time.Now)
+	owner.SetTokens(hs.tokens)
+
+	deniedTok := mintRegionToken(t, hs)
 	denied := ownerItem{kind: itemIntent, intent: &pendingIntent{
-		Interactive: true, Canonical: canonicalIntent{AccessEpoch: 1}, CommitBy: 1,
+		Intent: sessionruntime.Intent{
+			At: deniedTok.At, Under: ctrl.Epoch, By: ctrl.Holder,
+			Kind: sessionruntime.IntentKindKey, Payload: []byte("Enter"),
+		},
+		Check:     checkToken(deniedTok),
+		Token:     deniedTok,
+		Canonical: canonicalIntent{Kind: sessionruntime.IntentKindKey, Payload: []byte("Enter"), AccessEpoch: deniedTok.AccessEpoch},
 	}}
+
 	for range intentQueueMax {
 		if _, err := owner.submit(denied); err != nil {
 			t.Fatal(err)
 		}
 	}
 	receipts := 0
-	owner.nowMono = func() int64 {
+	hs.tokens.now = func() time.Time {
 		receipts++
 		if receipts > 1 {
 			// Refill from the previous receipt's refunded slot. Incoming
@@ -416,7 +344,7 @@ func TestRefillingReceiptRefusalsStillIngestsLocalOutput(t *testing.T) {
 				t.Errorf("refilling denied input: %v", err)
 			}
 		}
-		return 100
+		return deniedTok.ExpiresAt.Add(time.Second)
 	}
 	changed := owner.win.changed()
 	proc.wake()

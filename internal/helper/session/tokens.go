@@ -70,8 +70,9 @@ const (
 	// maxLiveTokens bounds how many slots one session's book holds at once
 	// (spec §6.2).
 	maxLiveTokens = 256
-	// tokenLifetime is how long a minted token verifies before [ErrExpired]
-	// (spec §6.2).
+	// tokenLifetime is the validity horizon written into ExpiresAt when minting
+	// a token; releasable capacity reclamation still waits resultRetention after
+	// terminal completion or ExpiresAt.
 	tokenLifetime = 60 * time.Second
 	// resultRetention is how long a slot's result is kept, from the moment it
 	// became terminal, before the slot is eligible for release (spec §6.2).
@@ -85,7 +86,8 @@ var (
 	// ErrForged names a token whose signature does not match this book's
 	// key, or whose incarnation is not this book's own.
 	ErrForged = errors.New("session: forged")
-	// ErrExpired names a token whose lifetime has passed.
+	// ErrExpired names an unused or released token whose helper-local lifetime
+	// (60s from Mint) has passed before it was ever bound.
 	ErrExpired = errors.New("session: expired")
 	// ErrTokenSpent names a token already consumed under a DIFFERENT
 	// canonical intent, or one whose slot no longer exists at all — the two
@@ -233,10 +235,12 @@ func (b *tokenBook) Mint(s retainedSnapshot, kind sessionruntime.TargetKind, row
 	return t, nil
 }
 
-// Verify checks a token's signature, its incarnation and its lifetime. It
-// never touches a slot: a verified token whose slot has since been released
-// is [Consume]'s to answer, not this method's — Verify answers a question
-// about the TOKEN, Consume about the BOOK's record of it.
+// Verify checks a token's signature, incarnation, and unused lifetime on this
+// helper's own clock. Once a slot was bound before expiry and has not yet been
+// released, delayed in-flight execution, replays, and conflicts fall through to
+// [Consume] instead of failing on wall-clock age; an unused or released token
+// past ExpiresAt is still refused with [ErrExpired] so first-time send lifetime
+// is never widened.
 func (b *tokenBook) Verify(t Token) error {
 	mac := b.mac(t)
 	if !hmac.Equal(mac[:], t.MAC[:]) {
@@ -249,7 +253,12 @@ func (b *tokenBook) Verify(t Token) error {
 		// accident of how the key happens to be drawn.
 		return ErrForged
 	}
-	if b.now().After(t.ExpiresAt) {
+	b.mu.Lock()
+	now := b.now()
+	slot, ok := b.slots[t.ID]
+	boundAndRetained := ok && slot.canonical != nil && !releasable(slot, now)
+	b.mu.Unlock()
+	if !boundAndRetained && now.After(t.ExpiresAt) {
 		return ErrExpired
 	}
 	return nil
@@ -329,6 +338,9 @@ func (b *tokenBook) Consume(t TokenID, in canonicalIntent) (recorded *storedResu
 		return nil, false, ErrTokenSpent
 	}
 	if slot.canonical == nil {
+		if b.now().After(slot.token.ExpiresAt) {
+			return nil, false, ErrExpired
+		}
 		bound := in
 		slot.canonical = &bound
 		return nil, false, nil
@@ -570,12 +582,6 @@ func (o *sessionOwner) tokenGate(it ownerItem, pi *pendingIntent) (handled bool)
 	// that only ever looks at what is already queued.
 	if pi.Canonical.AccessEpoch < o.accessEpoch.Load() {
 		res := storedResult{State: "refused", Cause: "access_revoked"}
-		tb.Record(pi.Token.ID, res)
-		o.resolve(it, resultFromStored(res))
-		return true
-	}
-	if o.nowMono() > pi.CommitBy {
-		res := storedResult{State: "refused", Cause: "commit_deadline"}
 		tb.Record(pi.Token.ID, res)
 		o.resolve(it, resultFromStored(res))
 		return true

@@ -545,7 +545,7 @@ func TestKeysDifferingOnlyInControllerIdentityOrAdmissionEpochOrParticipantIncar
 	ctx := context.Background()
 	reader := newFakeMsgReader("")
 	keys := happyKeys(reader, "hi")
-	hub := newPaneAccessHub(registrar, nil, nil)
+	hub := newPaneAccessHub(registrar, nil)
 	pm := newTestPaneMessages(t, hub, reader, keys)
 
 	register := func(controller string) string {
@@ -1695,7 +1695,7 @@ func TestRevocationAfterPasteLeavesPartialAndTakesNoFurtherStep(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	sessionID := string(w.Participant.ID)
-	hub := newPaneAccessHub(registrar, nil, nil)
+	hub := newPaneAccessHub(registrar, nil)
 	access := hub.Bind(controller, session.Identity{InstanceID: "backend-A", Epoch: 1}, EndpointAuthority{AdmissionEpoch: 1})
 
 	reader := newFakeMsgReader("")
@@ -1809,7 +1809,7 @@ func TestNoDeadlockUnderConcurrentRevocation(t *testing.T) {
 	ctx := context.Background()
 	const controller = "sess-concurrent-revoke"
 
-	hub := newPaneAccessHub(registrar, nil, nil)
+	hub := newPaneAccessHub(registrar, nil)
 	reader := newFakeMsgReader("")
 	keys := happyKeys(reader, "hi")
 	pm := newTestPaneMessages(t, hub, reader, keys)

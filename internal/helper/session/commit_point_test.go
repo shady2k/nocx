@@ -11,7 +11,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"math"
 	"testing"
 	"time"
 
@@ -37,7 +36,6 @@ func submitTokenIntent(t *testing.T, hs *hostSession, control sessionruntime.Con
 			Check:     checkToken(tok),
 			Token:     tok,
 			Canonical: canon,
-			CommitBy:  math.MaxInt64,
 		},
 	})
 	if err != nil {

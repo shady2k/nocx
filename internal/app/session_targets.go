@@ -158,6 +158,7 @@ func (p *paneReader) Read(ctx context.Context, access any, sessionID string, wan
 		if snapErr != nil {
 			return assistant.PaneRead{}, fmt.Errorf("session.read: %w", snapErr)
 		}
+		p.hub.noteEpoch(realSessionID, snap.AccessEpoch)
 		frame := helperclient.FrameFromSnapshot(snap)
 		classification := agentdriver.State("none")
 		var observation agentdriver.Observation

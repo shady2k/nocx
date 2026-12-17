@@ -20,31 +20,12 @@ package app
 import (
 	"context"
 	"sync"
-	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
-	"github.com/shady2k/nocx/internal/monoclock"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/toolendpoint"
 	"github.com/shady2k/nocx/internal/workers"
 )
-
-// Nanos is a monotonic-clock reading in nanoseconds — CLOCK_MONOTONIC on
-// Linux, a mach_continuous_time-based clock on Darwin (design §7.2). It is
-// its own type, not time.Duration or time.Time, because a commitBy deadline
-// is compared only against readings of the SAME clock the coordinator and a
-// local helper share; a wall-clock time.Time would invite comparing it
-// against the wrong clock the moment either side's wall clock stepped.
-type Nanos int64
-
-// systemMonoClock is the production monotonicClock: internal/monoclock's
-// real CLOCK_MONOTONIC (or Darwin's mach_continuous_time-based equivalent)
-// reading, narrowed to the Nanos type this package compares commitBy
-// deadlines against. It is the Task 5 implementation pane_access_test.go's
-// fakePaneClock stands in for.
-type systemMonoClock struct{}
-
-func (systemMonoClock) Now() Nanos { return Nanos(monoclock.Now()) }
 
 // paneHelpers is the per-session helper wire operations revocation and
 // session.read both need. AccessBump is revocation's own (§7.2); Snapshot
@@ -114,15 +95,6 @@ type paneHelperLookup interface {
 type paneAccessParticipants interface {
 	livenessOf(p workers.ParticipantID) (workers.Liveness, bool)
 }
-
-// monotonicClock is Now() on CLOCK_MONOTONIC (or the Darwin equivalent),
-// narrowed to what revoke needs: a reading to compare a recorded commitBy
-// against. Task 5 supplies the real clock; a fake lets a test drive "the
-// deadline has passed" as an explicit, controlled fact rather than an
-// elapsed wall-clock interval — the "wait on an observable state change,
-// never on a duration" rule (AGENTS.md) applied to the one place this
-// design genuinely has to wait something out.
-type monotonicClock interface{ Now() Nanos }
 
 // Authority names which of the two adapters bound a DescendantPaneAccess
 // (spec §7.1: the tool endpoint's admission, or the kernel's own run) and
@@ -258,37 +230,30 @@ func (a *DescendantPaneAccess) AsKernel() (KernelAuthority, bool) {
 // delegations end and which pane sessions that affects, purely at the
 // record level; this hub turns that session list into
 // session.access.bump calls and tracks, per session, whether a bump is
-// outstanding (admitting) and the latest commitBy this coordinator has
-// promised an intent under (noteCommitBy) — the deadline a bump that never
-// acknowledges is waited out against.
+// outstanding (admitting).
 //
 // No coordinator lock is ever held across a call into paneHelpers: mu
-// guards only this hub's own bookkeeping (pending, epochs, commitBy), and
-// every helper call happens with mu released.
+// guards only this hub's own bookkeeping (pending, epochs), and every helper
+// call happens with mu released.
 type paneAccessHub struct {
 	registrar    *workers.Registrar
 	lookup       paneHelperLookup
-	clock        monotonicClock
 	participants paneAccessParticipants
 
-	mu       sync.Mutex
-	pending  map[string]bool
-	epochs   map[string]uint64
-	commitBy map[string]Nanos
+	mu      sync.Mutex
+	pending map[string]bool
+	epochs  map[string]uint64
 }
 
 // newPaneAccessHub builds a hub over registrar, using lookup to find each
-// session's helper and clock to bound how long an unacknowledged bump is
-// waited out. lookup or clock may be nil in a test that never exercises
-// revoke; Bind and Resolve need neither.
-func newPaneAccessHub(registrar *workers.Registrar, lookup paneHelperLookup, clock monotonicClock) *paneAccessHub {
+// session's helper. lookup may be nil in a test that never exercises revoke;
+// Bind and Resolve need neither.
+func newPaneAccessHub(registrar *workers.Registrar, lookup paneHelperLookup) *paneAccessHub {
 	return &paneAccessHub{
 		registrar: registrar,
 		lookup:    lookup,
-		clock:     clock,
 		pending:   make(map[string]bool),
 		epochs:    make(map[string]uint64),
-		commitBy:  make(map[string]Nanos),
 	}
 }
 
@@ -323,23 +288,9 @@ func (h *paneAccessHub) resolveRealSessionID(sessionID string) string {
 	return sessionID
 }
 
-// noteCommitBy records the latest commitBy this coordinator has sent an
-// intent to sessionID under. A later revoke's wait for that session, if its
-// bump never acknowledges, is bounded by the LATEST commitBy recorded here:
-// once the injected clock reports a reading past it, no intent this
-// coordinator sent to that session can still commit (design §7.2), whatever
-// the helper's state or the connection's.
-func (h *paneAccessHub) noteCommitBy(sessionID string, commitBy Nanos) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if cur, ok := h.commitBy[sessionID]; !ok || commitBy > cur {
-		h.commitBy[sessionID] = commitBy
-	}
-}
-
 // admitting reports whether sessionID currently accepts a new intent: false
 // exactly while a bump revoke sent for it is outstanding, from the moment
-// revoke starts it until it resolves — by ack or by its commitBy deadline.
+// revoke starts it until it resolves via AccessBump or error/cancellation.
 func (h *paneAccessHub) admitting(sessionID string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -359,7 +310,23 @@ func (h *paneAccessHub) markPending(sessionID string, pending bool) {
 func (h *paneAccessHub) aboveFor(sessionID string) uint64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.epochs[sessionID]
+	if ep := h.epochs[sessionID]; ep != 0 {
+		return ep
+	}
+	// Fresh helper sessions begin at accessEpoch 1; passing above=0 would be a
+	// no-op on first revocation.
+	return 1
+}
+
+func (h *paneAccessHub) noteEpoch(sessionID string, epoch uint64) {
+	if epoch == 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if epoch > h.epochs[sessionID] {
+		h.epochs[sessionID] = epoch
+	}
 }
 
 func (h *paneAccessHub) setEpoch(sessionID string, epoch uint64) {
@@ -368,29 +335,12 @@ func (h *paneAccessHub) setEpoch(sessionID string, epoch uint64) {
 	h.epochs[sessionID] = epoch
 }
 
-func (h *paneAccessHub) commitByFor(sessionID string) (Nanos, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	d, ok := h.commitBy[sessionID]
-	return d, ok
-}
-
-// pollInterval is how often revokeOne re-checks the injected clock against
-// a session's commitBy while a helper's AccessBump has not yet answered. It
-// is a scheduling yield, not a timeout: the loop's exit condition is always
-// h.clock.Now() crossing the recorded deadline — an explicit, test-driven
-// fact — never elapsed wall-clock time. Sub-millisecond would busy-spin for
-// no benefit; a full second would make a test that advances the clock and
-// expects a prompt "deadline" outcome wait a second for no reason.
-const pollInterval = time.Millisecond
-
 // revoke sends session.access.bump to every session in sessions and waits
-// each out independently: an ack once the helper's AccessBump returns
-// successfully, or — for a helper that never answers — the latest commitBy
-// noteCommitBy recorded for that session having passed on the injected
-// clock. It never holds mu, or any other coordinator lock, while calling
-// into a helper: the call happens on its own goroutine, and only the result
-// is read back under mu.
+// each out independently: "ack" once the helper's AccessBump returns
+// successfully, or "error" if AccessBump fails or ctx is cancelled. It never
+// holds mu, or any other coordinator lock, while calling into a helper: the
+// call happens on its own goroutine, and only the result is read back under
+// mu.
 func (h *paneAccessHub) revoke(ctx context.Context, sessions []string) map[string]string {
 	result := make(map[string]string, len(sessions))
 	if len(sessions) == 0 {
@@ -435,7 +385,6 @@ func (h *paneAccessHub) revokeOne(ctx context.Context, sessionID string) string 
 		return "ack"
 	}
 	above := h.aboveFor(sessionID)
-	deadline, hasDeadline := h.commitByFor(sessionID)
 
 	resultCh := make(chan bumpOutcome, 1)
 	go func() {
@@ -443,32 +392,15 @@ func (h *paneAccessHub) revokeOne(ctx context.Context, sessionID string) string 
 		resultCh <- bumpOutcome{epoch, err}
 	}()
 
-	if !hasDeadline || h.clock == nil {
-		res := <-resultCh
+	select {
+	case res := <-resultCh:
 		if res.err != nil {
-			return "deadline"
+			return "error"
 		}
 		h.setEpoch(sessionID, res.epoch)
 		return "ack"
-	}
-
-	ticker := time.NewTicker(pollInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case res := <-resultCh:
-			if res.err != nil {
-				return "deadline"
-			}
-			h.setEpoch(sessionID, res.epoch)
-			return "ack"
-		case <-ctx.Done():
-			return "deadline"
-		case <-ticker.C:
-			if h.clock.Now() >= deadline {
-				return "deadline"
-			}
-		}
+	case <-ctx.Done():
+		return "error"
 	}
 }
 

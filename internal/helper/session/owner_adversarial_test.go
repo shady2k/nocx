@@ -38,7 +38,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"strings"
 	"sync"
 	"syscall"
@@ -395,7 +394,7 @@ func TestResizeRacingARealTokenCommitIsIncomparable(t *testing.T) {
 
 	entered, release := proc.blockNextWrite()
 	blockerTok := mintRegionToken(t, hs)
-	blockerDone := submitIntent(t, hs, control, blockerTok, "q", math.MaxInt64)
+	blockerDone := submitIntent(t, hs, control, blockerTok, "q")
 	<-entered
 
 	// Minted against the geometry in force before the resize below commits.
@@ -406,7 +405,7 @@ func TestResizeRacingARealTokenCommitIsIncomparable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("submit resize: %v", err)
 	}
-	victimDone := submitIntent(t, hs, control, victimTok, "v", math.MaxInt64)
+	victimDone := submitIntent(t, hs, control, victimTok, "v")
 
 	release()
 	blocker := awaitResult(t, blockerDone)
@@ -577,7 +576,6 @@ func TestNoReadBarrierRefusesATokenAtReceiptButNeverRecordsItsOutcome(t *testing
 			Check:     checkToken(tok),
 			Token:     tok,
 			Canonical: canon,
-			CommitBy:  math.MaxInt64,
 		},
 	})
 	if err != nil {
@@ -604,7 +602,7 @@ func TestNoReadBarrierRefusesATokenAtReceiptButNeverRecordsItsOutcome(t *testing
 	// stuck behind a bound-but-unrecorded slot and never admitted into a
 	// queue nothing will ever service: the read-barrier check runs first
 	// every time, and this session's lack of one never changes.
-	retry := awaitResult(t, submitIntent(t, hs, control, tok, "hi", math.MaxInt64))
+	retry := awaitResult(t, submitIntent(t, hs, control, tok, "hi"))
 	if retry.State != sessionruntime.IntentStateRefused || !errors.Is(retry.Err, ErrNoReadBarrier) {
 		t.Fatalf("retry of the same token+intent: got state=%v err=%v, want refused/ErrNoReadBarrier again",
 			retry.State, retry.Err)
@@ -639,7 +637,6 @@ func TestALostResponseIsStillAnsweredThroughStatus(t *testing.T) {
 			Check:     checkToken(tok),
 			Token:     tok,
 			Canonical: canon,
-			CommitBy:  math.MaxInt64,
 		},
 	}); err != nil {
 		t.Fatalf("submit: %v", err)
@@ -691,27 +688,6 @@ func TestAccessBumpIsIdempotentOnAnAlreadySupersededEpochToo(t *testing.T) {
 	}
 	if got := hs.owner.currentAccessEpoch(); got != 4 {
 		t.Fatalf("session access epoch = %d after a stale bump, want unchanged at 4", got)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// TestCommitByExactlyAtTheDeadlineIsNotRefused (spec §7.2, boundary)
-// ---------------------------------------------------------------------------
-
-// TestCommitByExactlyAtTheDeadlineIsNotRefused is the boundary
-// intent_test.go's TestAnIntentPastCommitByIsRefused does not check: both
-// tokenGate (tokens.go) and commitIntent (owner.go) refuse only when
-// "now > commitBy" — strictly greater — so a commitBy exactly equal to now
-// must still be admitted, not refused as though it had already passed.
-func TestCommitByExactlyAtTheDeadlineIsNotRefused(t *testing.T) {
-	proc := newRawReaderFakeProcess()
-	hs, control := newIntentTestSession(t, proc)
-	hs.owner.nowMono = func() int64 { return 1000 }
-	tok := mintRegionToken(t, hs)
-
-	res := awaitResult(t, submitIntent(t, hs, control, tok, "x", 1000))
-	if res.State != sessionruntime.IntentStateExecuted {
-		t.Fatalf("commitBy exactly at the deadline: state=%v err=%v, want executed", res.State, res.Err)
 	}
 }
 

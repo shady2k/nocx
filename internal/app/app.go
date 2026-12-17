@@ -2817,7 +2817,7 @@ func New(opts ...Option) (*App, error) {
 	// and classifies with paneDrivers, the SAME agent rule registry the
 	// watcher and the calibration already share (paneWatch is also this
 	// reader's answer for "what agent does this pane run").
-	accessHub := newPaneAccessHub(workerRecord, screenSource, systemMonoClock{})
+	accessHub := newPaneAccessHub(workerRecord, screenSource)
 	// A caller of session.read/keys/message names a descendant by
 	// workers.spawn's own "id" (workers.ParticipantID,
 	// contracts/tools/workers.spawn.schema.json's result) — the only id it

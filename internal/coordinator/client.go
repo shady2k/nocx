@@ -9,10 +9,12 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/shady2k/nocx/internal/filedrop"
+	"github.com/shady2k/nocx/internal/peerpin"
 )
 
 // The client half of the discovery socket: what a launcher uses to learn
@@ -93,8 +95,9 @@ func isAbsence(err error) bool {
 // cannot answer, and a stopper that is handed a 0 refuses rather than
 // signalling something arbitrary.
 type Sighting struct {
-	Hello Hello
-	PID   int
+	Hello   Hello
+	PID     int
+	process peerpin.Root
 }
 
 // Discoverer asks the discovery socket who is serving it. [Client] is the
@@ -178,6 +181,62 @@ func (c *Client) Hello(ctx context.Context) (Sighting, error) {
 		"wsAddress", resp.Hello.WSAddress,
 	)
 	return Sighting{Hello: *resp.Hello, PID: pid}, nil
+}
+
+// StopTarget identifies the peer of the private discovery socket without
+// relying on the server's request loop. A hung server cannot answer Hello.
+func (c *Client) StopTarget(ctx context.Context) (Sighting, error) {
+	s := c.cfg.Socket
+	socket, err := os.Lstat(s)
+	if os.IsNotExist(err) {
+		return Sighting{}, ErrNoCoordinator
+	}
+	if err != nil {
+		return Sighting{}, err
+	}
+	if socket.Mode()&os.ModeSocket == 0 {
+		return Sighting{}, fmt.Errorf("coordinator: %s is not a discovery socket", s)
+	}
+	dir := filepath.Dir(s)
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return Sighting{}, err
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return Sighting{}, fmt.Errorf("coordinator: %s is not a private runtime directory", dir)
+	}
+	owner, err := (SystemPathOwner{}).OwnerUID(dir)
+	if err != nil || owner != SelfUID() {
+		return Sighting{}, ErrForeignOwner
+	}
+	conn, err := c.cfg.Dialer.Dial(ctx, s)
+	if err != nil {
+		return Sighting{}, err
+	}
+	defer c.close(conn)
+
+	unixConn, ok := conn.(*net.UnixConn)
+	if !ok {
+		return Sighting{}, errors.New("coordinator: no Unix socket peer")
+	}
+	creds := SystemPeerCredentials{}
+	uid, err := creds.PeerUID(unixConn)
+	if err != nil || uid != SelfUID() {
+		return Sighting{}, ErrForeignOwner
+	}
+	pid, err := creds.PeerPID(unixConn)
+	if err != nil || pid <= 0 {
+		return Sighting{}, errors.New("coordinator: cannot identify the discovery socket peer")
+	}
+	process, err := (peerpin.SystemPinner{}).Pin(pid)
+	if err != nil {
+		return Sighting{}, err
+	}
+	current, err := os.Lstat(s)
+	if err != nil || !os.SameFile(socket, current) {
+		return Sighting{}, errors.New("coordinator: the discovery socket changed while identifying its peer")
+	}
+	return Sighting{PID: pid, process: process}, nil
 }
 
 // Drop hands one native window drop to the daemon: the absolute paths the

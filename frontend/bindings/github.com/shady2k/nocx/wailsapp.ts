@@ -273,6 +273,14 @@ export function SetUpdateChannel(channel: string): $CancellablePromise<void> {
     return $Call.ByName("main.WailsApp.SetUpdateChannel", channel);
 }
 
+/**
+ * StopBackendForRestart stops only the peer of the profile's server socket.
+ * The renderer's usual connection loop then reaches ResolveBackend.
+ */
+export function StopBackendForRestart(): $CancellablePromise<void> {
+    return $Call.ByName("main.WailsApp.StopBackendForRestart");
+}
+
 // Private type creation functions
 const $$createType0 = update$0.UpdateInfo.createFrom;
 const $$createType1 = $Create.Nullable($$createType0);

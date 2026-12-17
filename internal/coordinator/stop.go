@@ -8,6 +8,8 @@ import (
 	"os"
 	"syscall"
 	"time"
+
+	"github.com/shady2k/nocx/internal/peerpin"
 )
 
 // Stopping an incompatible coordinator: the sharp end of D4.
@@ -94,17 +96,24 @@ func (s *SignalStopper) Stop(ctx context.Context, sighting Sighting) error {
 		return errors.New("coordinator: cannot identify the running coordinator to stop it " +
 			"(the discovery socket reported no process id)")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	proc, err := os.FindProcess(sighting.PID)
 	if err != nil {
 		return fmt.Errorf("coordinator: finding coordinator process %d: %w", sighting.PID, err)
 	}
 
-	s.cfg.Logger.Warn("coordinator: stopping an incompatible coordinator",
+	defer func() { _ = proc.Release() }()
+	s.cfg.Logger.Info("coordinator: stopping the coordinator",
 		"pid", sighting.PID,
 		"version", sighting.Hello.Build.Version,
 		"commit", sighting.Hello.Build.Commit,
 		"protocol", sighting.Hello.Protocol,
 	)
+	if verifyErr := verifyStopTarget(sighting); verifyErr != nil {
+		return verifyErr
+	}
 	if termErr := proc.Signal(syscall.SIGTERM); termErr != nil {
 		if isGone(termErr) {
 			return nil
@@ -117,8 +126,11 @@ func (s *SignalStopper) Stop(ctx context.Context, sighting Sighting) error {
 		return nil
 	}
 
-	s.cfg.Logger.Warn("coordinator: the incompatible coordinator did not stop; killing it",
+	s.cfg.Logger.Warn("coordinator: the coordinator did not stop; killing it",
 		"pid", sighting.PID, "grace", s.cfg.Grace)
+	if verifyErr := verifyStopTarget(sighting); verifyErr != nil {
+		return verifyErr
+	}
 	if killErr := proc.Signal(syscall.SIGKILL); killErr != nil {
 		if isGone(killErr) {
 			return nil
@@ -131,6 +143,17 @@ func (s *SignalStopper) Stop(ctx context.Context, sighting Sighting) error {
 	}
 	if !gone {
 		return fmt.Errorf("coordinator: coordinator %d is still running after SIGKILL", sighting.PID)
+	}
+	return nil
+}
+
+func verifyStopTarget(sighting Sighting) error {
+	if sighting.process.PID == 0 {
+		return nil
+	}
+	current, err := (peerpin.SystemPinner{}).Pin(sighting.PID)
+	if err != nil || current != sighting.process {
+		return errors.New("coordinator: the identified process is no longer the same peer")
 	}
 	return nil
 }

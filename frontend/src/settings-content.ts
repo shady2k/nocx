@@ -95,6 +95,7 @@ export class SettingsContent extends SolidPaneContent {
     private readonly checkForUpdates?: () => Promise<
       import('./update-check').UpdateCheckOutcome | null
     >,
+    private readonly restartServer?: import('./ui/connection-overlay').ConnectionRestartAction,
   ) {
     super()
   }
@@ -126,6 +127,7 @@ export class SettingsContent extends SolidPaneContent {
           clipboard: this.clipboard,
           updateCheckError: this.updateCheckError,
           checkForUpdates: this.checkForUpdates,
+          restartServer: this.restartServer,
           observer: this.observer,
           onConnect: (profile: SSHProfile) => {
             this.onConnect?.(profile)

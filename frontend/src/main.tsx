@@ -1,16 +1,21 @@
 import './style.css'
-import { ReportHealthy, SetUpdateChannel } from '../bindings/github.com/shady2k/nocx/wailsapp'
+import {
+  ReportHealthy,
+  SetUpdateChannel,
+  StopBackendForRestart,
+} from '../bindings/github.com/shady2k/nocx/wailsapp'
+import { Events } from '@wailsio/runtime'
 import {
   decideIntegrationMethod,
   trustAndDecideIntegrationMethod,
 } from './integration-method-decision'
 import { render } from 'solid-js/web'
-import { batch, Show, createSignal, untrack } from 'solid-js'
+import { batch, Show, createEffect, createSignal, untrack } from 'solid-js'
 import App from './App'
 import { log } from './log'
 import { mountSettingsShortcut } from './settings-shortcut'
 import { t } from './i18n/locale-model'
-import { hasWailsWebview, installBrowserTransport } from './wails-runtime'
+import { bindingReachable, hasWailsWebview, installBrowserTransport } from './wails-runtime'
 import { createDownloadServices } from './files/download-client'
 import { installNativeFileDrop } from './files/native-drop'
 import { WSClient } from './ipc'
@@ -68,8 +73,13 @@ import { createUpdateChannelBridge } from './update-channel'
 import { connectedOnce, startUpdateSchedule } from './update-schedule'
 import { createUpdateController } from './update-controller'
 import { shouldAnnounceUpdateStateFailure } from './update-degrade'
-import { mountConnectionOverlay, type ConnectionOverlayState } from './ui/connection-overlay'
-import { connectionOverlayLabels } from './i18n/kit-labels'
+import {
+  mountConnectionOverlay,
+  type ConnectionOverlayState,
+  type ConnectionRestartAction,
+} from './ui/connection-overlay'
+import { confirmLabels, connectionOverlayLabels } from './i18n/kit-labels'
+import { showConfirm } from './ui/dialog'
 import { IconButton } from './ui/icon-button'
 import { CheckCircleIcon, RefreshIcon } from './ui/icons'
 import { SettingsObserver } from './settings-observer'
@@ -222,9 +232,19 @@ function main(): void {
   // macOS traffic-light reservation in the tab bar. Not awaited: the attribute
   // only adds a notch, so a frame without it is correct on every platform that
   // does not need one, and blocking first paint on an IPC round trip is not.
-  void bootstrapPlatform()
-  render(
-    () => (
+  const [hasNativeMenu, setHasNativeMenu] = createSignal(false)
+  void bootstrapPlatform().then((platform) =>
+    setHasNativeMenu(platform === 'darwin' && hasWailsWebview()),
+  )
+  render(() => {
+    createEffect(() => {
+      if (!hasNativeMenu()) return
+      void Events.Emit('nocx:restart-server-label', t('processes.restart', 'Restart server')).catch(
+        (err: unknown) =>
+          log.warn('nocx: could not update the server restart menu label', { error: err }),
+      )
+    })
+    return (
       <App
         openUrl={(url) => terminalLinkUrlOpener.open(url)}
         onOpenUrlError={(error) =>
@@ -233,9 +253,8 @@ function main(): void {
           })
         }
       />
-    ),
-    document.getElementById('app')!,
-  )
+    )
+  }, document.getElementById('app')!)
   // The window's pet, over the whole shell so the tab strip's underside is
   // terrain like any block edge. One animal per window: it is an ornament of
   // the window, not of whichever pane happens to be in front.
@@ -316,11 +335,62 @@ function main(): void {
   const [connectionState, setConnectionState] = createSignal<ConnectionOverlayState>({
     kind: 'connecting',
   })
+  const [restartPending, setRestartPending] = createSignal(false)
+  const [restartFailure, setRestartFailure] = createSignal<string>()
+  const restartServer: ConnectionRestartAction | undefined = bindingReachable(
+    'main.WailsApp.StopBackendForRestart',
+  )
+    ? {
+        get label() {
+          return t('processes.restart', 'Restart server')
+        },
+        get disabled() {
+          return restartPending()
+        },
+        get feedback() {
+          return restartFailure()
+        },
+        async run() {
+          if (restartPending()) return
+          setRestartPending(true)
+          setRestartFailure(undefined)
+          try {
+            const confirmed = await showConfirm(
+              t(
+                'processes.restartDetail',
+                'The window will reconnect automatically. Live terminal and SSH sessions will continue.',
+              ),
+              confirmLabels(
+                t('processes.restart', 'Restart server'),
+                t('ui.confirm.cancel', 'Cancel'),
+              ),
+            )
+            if (!confirmed) return
+            await StopBackendForRestart()
+            dispatcher.retryNow()
+          } catch (err) {
+            log.warn('nocx: server restart failed', { error: err })
+            const message = t(
+              'processes.restartFailed',
+              'Could not restart the server safely. Try reconnecting.',
+            )
+            setRestartFailure(message)
+            showToast({ message, level: 'danger' })
+          } finally {
+            setRestartPending(false)
+          }
+        },
+      }
+    : undefined
+  if (restartServer && hasWailsWebview()) {
+    Events.On('nocx:restart-server', () => void restartServer.run())
+  }
   const connectionOverlayRoot = document.createElement('div')
   document.body.append(connectionOverlayRoot)
   mountConnectionOverlay(connectionOverlayRoot, {
     state: () => connectionState(),
     onRetry: () => dispatcher.retryNow(),
+    restart: restartServer,
     onHidden: () => focusActive(),
     get labels() {
       return connectionOverlayLabels()
@@ -367,6 +437,7 @@ function main(): void {
         })
       }
     } else {
+      if (state.kind === 'online') setRestartFailure(undefined)
       setConnectionState({ kind: state.kind })
     }
   })
@@ -823,6 +894,7 @@ function main(): void {
         // the interval run, so the button cannot check a different channel
         // than they do (nocx-1ebrs.55).
         () => updateCheck.run(),
+        restartServer,
       )
       content.onConnect = (profile) => {
         log.info('nocx: connect from Settings', { profileId: profile.id })
@@ -2196,6 +2268,16 @@ function main(): void {
       () => tm.newPane(),
       () => openSettingsPane().startNewConnection(),
       forwardPortCommand,
+      restartServer
+        ? {
+            id: '__restart_server__',
+            kind: 'command',
+            get label() {
+              return restartServer.label
+            },
+            run: () => void restartServer.run(),
+          }
+        : undefined,
     ),
     sshProvider,
     // Snippets: one kind set of its own (the 'snippets' variant), so its

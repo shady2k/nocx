@@ -559,6 +559,23 @@ func (s *channelShell) output() string {
 	return string(s.out)
 }
 
+// shellTimeoutEvidence keeps the PTY and channel stages visible without
+// writing terminal text or event bodies (including capabilities) to CI logs.
+func shellTimeoutEvidence(output, command, sentinel string, events []kernelEvent) string {
+	var accepted []string
+	for _, event := range events {
+		switch event.Evt {
+		case "hello", "prompt_ready", "start", "complete", "snapshot",
+			"agent_launch_resolve", "agent_enrol", "agent_withdraw", "agent_launch_cancel":
+			accepted = append(accepted, fmt.Sprintf("%s#%d", event.Evt, event.Seq))
+		}
+	}
+	return fmt.Sprintf("pty_bytes=%d command_seen=%t sentinel_seen=%t command_not_found=%t osc133_A=%d osc133_B=%d osc133_C=%d accepted=%v",
+		len(output), strings.Contains(output, command), sentinel != "" && strings.Contains(output, sentinel),
+		strings.Contains(output, "command not found"), strings.Count(output, "\x1b]133;A"),
+		strings.Count(output, "\x1b]133;B"), strings.Count(output, "\x1b]133;C"), accepted)
+}
+
 func (s *channelShell) hasSessionCommand(name string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -700,10 +717,12 @@ func (s *channelShell) waitForPromptAfterComplete() {
 		})
 }
 
-func (s *channelShell) waitForAccepted(evt string) {
+func (s *channelShell) waitForAccepted(evt string, detail func() string) {
 	s.t.Helper()
-	waittest.WaitForTimeoutDetail(s.t, fmt.Sprintf("accepted %q event", evt), 10*time.Second,
-		func() string { return fmt.Sprintf("accepted=%v output=%q", s.kernel.events(), s.output()) },
+	if detail == nil {
+		detail = func() string { return fmt.Sprintf("accepted=%v output=%q", s.kernel.events(), s.output()) }
+	}
+	waittest.WaitForTimeoutDetail(s.t, fmt.Sprintf("accepted %q event", evt), 10*time.Second, detail,
 		func() bool {
 			for _, e := range s.kernel.events() {
 				if e.Evt == evt {
@@ -873,7 +892,7 @@ func testBashChannel_AnswersRefreshWithSnapshot(t *testing.T, shell string) {
 	if _, err := s.ptmx.Write([]byte("false\n")); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	s.waitForAccepted("snapshot")
+	s.waitForAccepted("snapshot", nil)
 
 	events := s.kernel.events()
 	var snap *kernelEvent
@@ -922,7 +941,7 @@ func testBashChannel_AnswersRefreshWithSnapshot(t *testing.T, shell string) {
 	// The probe's answer is written to the PTY; the complete is accepted on
 	// the CHANNEL. Waiting for the second says nothing about the first, so
 	// wait for the answer itself (see run's note on the two transports).
-	s.waitForAccepted("complete")
+	s.waitForAccepted("complete", nil)
 	waittest.WaitForTimeoutDetail(t, "pty output PS1=[\\w", 15*time.Second,
 		func() string { return fmt.Sprintf("output=%q", s.output()) },
 		func() bool {
@@ -1446,7 +1465,9 @@ func TestZshChannel_AnswersRefreshWithSnapshot(t *testing.T) {
 	if _, err := s.ptmx.Write([]byte("false\n")); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	s.waitForAccepted("snapshot")
+	s.waitForAccepted("snapshot", func() string {
+		return shellTimeoutEvidence(s.output(), "false", "", s.kernel.events())
+	})
 
 	events := s.kernel.events()
 	var snap *kernelEvent

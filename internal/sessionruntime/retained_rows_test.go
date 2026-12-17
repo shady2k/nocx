@@ -80,20 +80,25 @@ func TestRetainedRowsReplayMixedForms(t *testing.T) {
 	}
 }
 
+func denseRGBRow(text string) emulator.Row {
+	const cols = 278
+	row := emulator.Row{Cells: make([]emulator.Cell, cols)}
+	for x := range row.Cells {
+		channel := byte(x % 256)
+		fg := emulator.Color{Kind: emulator.ColorRGB, RGB: emulator.RGB{R: channel, G: 255, B: 200}}
+		bg := emulator.Color{Kind: emulator.ColorRGB, RGB: emulator.RGB{R: 255, G: 255 - channel, B: 255}}
+		row.Cells[x] = emulator.Cell{
+			Width: emulator.WidthNarrow, HasText: true, Grapheme: text,
+			Style: emulator.Style{Foreground: fg, Background: bg},
+		}
+	}
+	return row
+}
+
 func TestDenseRowsFitUnconfirmedAndReplayExactly(t *testing.T) {
 	for _, text := range []string{"x", "e\u0301\u0300"} {
 		t.Run(text, func(t *testing.T) {
-			const cols = 278
-			row := emulator.Row{Cells: make([]emulator.Cell, cols)}
-			for x := range row.Cells {
-				channel := byte(x % 256)
-				fg := emulator.Color{Kind: emulator.ColorRGB, RGB: emulator.RGB{R: channel, G: 255, B: 200}}
-				bg := emulator.Color{Kind: emulator.ColorRGB, RGB: emulator.RGB{R: 255, G: 255 - channel, B: 255}}
-				row.Cells[x] = emulator.Cell{
-					Width: emulator.WidthNarrow, HasText: true, Grapheme: text,
-					Style: emulator.Style{Foreground: fg, Background: bg},
-				}
-			}
+			row := denseRGBRow(text)
 			want, err := EncodeRows([]emulator.Row{row})
 			if err != nil {
 				t.Fatal(err)
@@ -113,23 +118,33 @@ func TestDenseRowsFitUnconfirmedAndReplayExactly(t *testing.T) {
 			if err != nil || !bytes.Equal(got, want) {
 				t.Fatalf("dense row changed on replay: %v", err)
 			}
-			if text == "x" {
-				// A batch of dense RGB rows without marks needs no per-row
-				// allocations. Include the returned document in the budget.
-				batch := make([]CompactRow, 32)
-				for i := range batch {
-					batch[i] = out[0]
-				}
-				allocs := testing.AllocsPerRun(5, func() {
-					if _, err := EncodeStoredRows(batch); err != nil {
-						t.Fatal(err)
-					}
-				})
-				if allocs > 24 {
-					t.Fatalf("dense RGB replay: %.0f allocations, want at most 24", allocs)
-				}
-			}
 		})
+	}
+}
+
+func TestDenseRGBReplayStaysWithinItsBudget(t *testing.T) {
+	if raceDetector {
+		t.Skip("the race build randomly drops pooled JSON buffers; make test-alloc-budgets measures the shipped path")
+	}
+	packed := make([]CompactRow, 1)
+	row := denseRGBRow("x")
+	SelectForRetention(RawRows([]emulator.Row{row}), packed)
+	if packed[0].IsGrid() || packed[0].packed.runCount != len(row.Cells) {
+		t.Fatal("dense RGB replay must exercise packed style runs")
+	}
+	// A batch of dense RGB rows without marks needs no per-row
+	// allocations. Include the returned document in the budget.
+	batch := make([]CompactRow, 32)
+	for i := range batch {
+		batch[i] = packed[0]
+	}
+	allocs := testing.AllocsPerRun(5, func() {
+		if _, err := EncodeStoredRows(batch); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs > 24 {
+		t.Fatalf("dense RGB replay: %.0f allocations, want at most 24", allocs)
 	}
 }
 

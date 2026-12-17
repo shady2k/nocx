@@ -320,11 +320,7 @@ func (s *WSServer) registerOpenedIntegration(sess session.Session, cfg session.C
 		return
 	}
 	reason := sess.ShellIntegrationReason()
-	// A hosted shell with no lifecycle lane or refusal is already
-	// conventional. This applies both at launch and when the helper takes
-	// back the same shell. The SSH host's delivery preference says nothing
-	// about this process.
-	if hosted != nil && hosted.LifecycleLane == "" && reason == ssh.ReasonNone {
+	if hosted != nil && hosted.ConventionalInput && reason == ssh.ReasonNone {
 		return
 	}
 	// Whether this mode attempts integration is the axis's own question,

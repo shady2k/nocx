@@ -1170,6 +1170,7 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 		IntegrationShellVersion: shellVersion,
 		IntegrationStatus:       status,
 		IntegrationReason:       reason,
+		ConventionalInput:       cfg.ShellInput,
 		// The bundle's own outcome, and it is NOT part of the integration axis
 		// above (nocx-1kejz.4): a session whose copy did not land may still
 		// integrate from a generation already on the far side, so what the

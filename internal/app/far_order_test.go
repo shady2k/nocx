@@ -164,7 +164,7 @@ type farOrderStand struct {
 	localGeneration string
 }
 
-func startFarOrderStand(t *testing.T, spawner *blockingFarSpawner) *farOrderStand {
+func startFarOrderStand(t *testing.T, spawner helpersession.Spawner) *farOrderStand {
 	t.Helper()
 	home := storagetest.IsolateWithHome(t)
 	localGen := fakeArtifacts{payload: syntheticPayload}.hash()
@@ -221,6 +221,19 @@ func startFarOrderStand(t *testing.T, spawner *blockingFarSpawner) *farOrderStan
 	}
 }
 
+func farOrderConfig(pane string) session.Config {
+	return session.Config{
+		Kind: session.KindRemote, Host: "host.example", PaneID: pane, Cols: 80, Rows: 24,
+		Remote: &ssh.ConnectConfig{
+			User: "test", Port: 22, AuthMode: "password",
+			Secrets:            rememberedPassword{value: openPasswordFixturePassword},
+			SecretID:           "sec:far-order:1",
+			AuthorizedEndpoint: "host.example:22",
+			IntegrationMode:    "helper",
+		},
+	}
+}
+
 // openServingFar opens the pane through the shipped dispatcher, on a serving
 // far helper, and answers the plain winner plus the far shell's own id.
 func (s *farOrderStand) openServingFar(t *testing.T, spawner *blockingFarSpawner, pane string) (transport.HostedSessionOpen, sshPaneBinding) {
@@ -234,16 +247,7 @@ func (s *farOrderStand) openServingFar(t *testing.T, spawner *blockingFarSpawner
 	binding := sshPaneBinding{client: client, connectionID: "conn", generation: generation, helperGeneration: helperGeneration}
 	ctx = context.WithValue(ctx, sshPaneBindingKey{}, binding)
 	ops := &hostedOpeners{local: s.local, remote: s.remote}
-	cfg := session.Config{
-		Kind: session.KindRemote, Host: "host.example", PaneID: pane, Cols: 80, Rows: 24,
-		Remote: &ssh.ConnectConfig{
-			User: "test", Port: 22, AuthMode: "password",
-			Secrets:            rememberedPassword{value: openPasswordFixturePassword},
-			SecretID:           "sec:far-order:1",
-			AuthorizedEndpoint: "host.example:22",
-			IntegrationMode:    "helper",
-		},
-	}
+	cfg := farOrderConfig(pane)
 	type answer struct {
 		opened transport.HostedSessionOpen
 		err    error
@@ -274,6 +278,42 @@ func (s *farOrderStand) openServingFar(t *testing.T, spawner *blockingFarSpawner
 		t.Fatalf("opening the pane: %v", got.err)
 	}
 	return got.opened, binding
+}
+
+type farShellInputSpawner struct {
+	scriptedSpawner
+	requests chan helpersession.SpawnRequest
+}
+
+func (s *farShellInputSpawner) Spawn(req helpersession.SpawnRequest) (helpersession.Process, error) {
+	s.requests <- req
+	return s.scriptedSpawner.Spawn(req)
+}
+
+func TestFarHelperShellCompletionOpensOneConventionalShell(t *testing.T) {
+	far := &farShellInputSpawner{requests: make(chan helpersession.SpawnRequest, 1)}
+	stand := startFarOrderStand(t, far)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cfg := farOrderConfig("pane-far-shell-completion")
+	cfg.ShellInput = true
+	opener := &hostedOpeners{local: stand.local, remote: stand.remote}
+	opened, selected, err := opener.OpenHosted(ctx, cfg, "claim-far-shell-completion")
+	if err != nil || !selected || opened.Session == nil {
+		t.Fatalf("opening a shell on the far helper: selected=%v, err=%v", selected, err)
+	}
+	t.Cleanup(func() { _ = opened.Session.Close() })
+	select {
+	case req := <-far.requests:
+		if req.Lifecycle != nil || req.SessionID != string(opened.Session.ID()) {
+			t.Fatal("the open must return the far helper's own shell, launched without lifecycle")
+		}
+	default:
+		t.Fatal("no shell was spawned on the serving far helper")
+	}
+	if len(stand.spawner.sshSpawns()) != 0 || !opened.ConventionalInput {
+		t.Fatal("the far shell should open as conventional input without racing a local SSH channel")
+	}
 }
 
 func TestServingFarSpawnTimeoutShowsLocalPlain(t *testing.T) {

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
@@ -23,6 +23,7 @@ const completion = (page: Page) =>
   page.locator('.ui-floating-panel[data-variant="completion"]').filter({ visible: true })
 const draft = 'cat ~/nocx-completion-'
 const shellPrefix = 'cat ~/nocx-completion-fi'
+const nativePrompt = 'nocx-fixture-prompt>'
 
 async function terminalSettings(page: Page) {
   await page.keyboard.press('Meta+,')
@@ -60,6 +61,14 @@ test('the completion choice applies to new shells and survives a restart', async
   try {
     let endpoint = await backend.start()
     const home = backend.isolatedHome
+    appendFileSync(join(home, '.bashrc'), `\nPS1='${nativePrompt} '\n`)
+    appendFileSync(join(home, '.zshrc'), `\nPROMPT='${nativePrompt} '\n`)
+    const fishConfig = join(home, '.config', 'fish')
+    mkdirSync(fishConfig, { recursive: true })
+    appendFileSync(
+      join(fishConfig, 'config.fish'),
+      `\nfunction fish_prompt\n  printf '%s ' '${nativePrompt}'\nend\n`,
+    )
     writeFileSync(join(home, 'nocx-completion-fixture.txt'), 'SHELL_COMPLETION_REACHED_THE_FILE\n')
     writeFileSync(join(home, 'nocx-completion-other.txt'), '')
     await bindResolvableEndpoint(page, async () => ({
@@ -146,11 +155,12 @@ test('the completion choice applies to new shells and survives a restart', async
 
     await openLocalTab(page)
     await expect(page.locator('.nocx-tab')).toHaveCount(2)
+    await expect(pane(page)).not.toHaveAttribute('data-session-id', firstSession)
     await expect(pane(page)).toHaveAttribute('data-session-id', /\S+/)
     const shellSession = (await pane(page).getAttribute('data-session-id'))!
-    expect(shellSession).not.toBe(firstSession)
     await expect(pane(page).locator('.ui-terminal-input')).toBeFocused()
     await expect(editor(page)).toBeHidden()
+    await expect(grid(page)).toContainText(nativePrompt)
     await page.keyboard.type(shellPrefix)
     await expect(grid(page)).toContainText(shellPrefix)
     await page.keyboard.press('Tab')
@@ -184,8 +194,16 @@ test('the completion choice applies to new shells and survives a restart', async
     await closeSettings(page)
     await openLocalTab(page)
     await expect(page.locator('.nocx-tab')).toHaveCount(3)
+    await expect(pane(page)).not.toHaveAttribute('data-session-id', firstSession)
+    await expect(pane(page)).not.toHaveAttribute('data-session-id', shellSession)
     await promptReady(page)
+    await expect(pane(page)).toHaveAttribute('data-session-id', /\S+/)
     await expect(editor(page)).toBeEmpty()
+    await page.keyboard.type(draft)
+    await expect(editor(page)).toContainText(draft)
+    await page.keyboard.press('Tab')
+    await expect(completion(page)).toContainText('nocx-completion-fixture.txt')
+    await page.keyboard.press('Escape')
     await focusSession(page, shellSession)
     await expect(pane(page)).toHaveAttribute('data-session-id', shellSession)
     await expect(pane(page).locator('.ui-terminal-input')).toBeFocused()

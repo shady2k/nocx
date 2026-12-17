@@ -1367,7 +1367,8 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	}
 	opened := transport.HostedSessionOpen{
 		Session: sess, Host: cfg.Host, Account: f.account, Generation: installed.generation,
-		HelperCommand: installed.command, Fingerprint: fingerprint,
+		ConventionalInput: cfg.ShellInput,
+		HelperCommand:     installed.command, Fingerprint: fingerprint,
 		LifecycleLane: lifecycleLane, StartLifecycle: startLifecycle,
 		AbortLifecycle: abortLifecycle, DetachLifecycle: detachLifecycle,
 		// The two ends of one fact meet here and nowhere else: the

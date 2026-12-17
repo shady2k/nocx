@@ -1977,6 +1977,9 @@ type HostedSessionOpen struct {
 	IntegrationShellVersion string
 	IntegrationStatus       string
 	IntegrationReason       ssh.RefusalReason
+	// ConventionalInput reports that the opener or helper inventory knows
+	// this shell was started without a lifecycle channel by design.
+	ConventionalInput bool
 	// PublishFailure is why this session's integration bundle did not reach
 	// the host, when the opener attempted the copy and it did not land
 	// (nocx-1kejz.4). Empty for a route that publishes nothing and for one

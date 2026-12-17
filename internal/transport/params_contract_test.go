@@ -2,6 +2,7 @@ package transport
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,25 @@ import (
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/profile"
 )
+
+// paramsProbe is one invalid or valid payload with a short label safe for
+// test names and failure messages. The payload itself can be hundreds of
+// kilobytes, and printing it buried the failing test and its verdict under
+// a wall of filler (nocx-xu9qn).
+type paramsProbe struct {
+	raw   []byte
+	label string
+}
+
+const maxParamsProbeLabelBytes = 80
+
+func newParamsProbe(raw []byte) paramsProbe {
+	label := string(raw)
+	if len(raw) > maxParamsProbeLabelBytes {
+		label = fmt.Sprintf("%s…(len=%d)", raw[:maxParamsProbeLabelBytes], len(raw))
+	}
+	return paramsProbe{raw: raw, label: label}
+}
 
 func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 	server := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)))
@@ -35,17 +55,17 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		}
 	}
 
-	invalid := [][]byte{
-		[]byte(`[]`),
-		[]byte(`"scalar"`),
-		[]byte(`true`),
-		[]byte(`{"unknown":true}`),
-		[]byte(`{"id":null,"body":null,"title":null,"query":null,"ids":null}`),
-		[]byte(`{"id":123}`),
-		[]byte(`{"body":123}`),
-		[]byte(`{"title":123}`),
-		[]byte(`{"query":123}`),
-		[]byte(`{"ids":"not-an-array"}`),
+	invalid := []paramsProbe{
+		newParamsProbe([]byte(`[]`)),
+		newParamsProbe([]byte(`"scalar"`)),
+		newParamsProbe([]byte(`true`)),
+		newParamsProbe([]byte(`{"unknown":true}`)),
+		newParamsProbe([]byte(`{"id":null,"body":null,"title":null,"query":null,"ids":null}`)),
+		newParamsProbe([]byte(`{"id":123}`)),
+		newParamsProbe([]byte(`{"body":123}`)),
+		newParamsProbe([]byte(`{"title":123}`)),
+		newParamsProbe([]byte(`{"query":123}`)),
+		newParamsProbe([]byte(`{"ids":"not-an-array"}`)),
 	}
 	for _, probe := range []struct {
 		field string
@@ -60,13 +80,19 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		if marshalErr != nil {
 			t.Fatalf("marshal %s probe: %v", probe.field, marshalErr)
 		}
-		invalid = append(invalid, raw)
+		invalid = append(invalid, paramsProbe{
+			raw:   raw,
+			label: fmt.Sprintf("field %s size %d", probe.field, probe.size),
+		})
 	}
 	idsProbe, idsErr := json.Marshal(map[string][]string{"ids": {strings.Repeat("x", 129)}})
 	if idsErr != nil {
 		t.Fatalf("marshal ids probe: %v", idsErr)
 	}
-	invalid = append(invalid, idsProbe)
+	invalid = append(invalid, paramsProbe{
+		raw:   idsProbe,
+		label: "field ids element size 129",
+	})
 	valid := map[string][][]byte{
 		"session.visibility": {
 			[]byte(`{"sessionId":"0123456789abcdef0123456789abcdef","visible":false}`),
@@ -952,12 +978,12 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 			continue
 		}
 		schema := loadSchema(t, name)
-		probes := append([][]byte{}, invalid...)
+		probes := append([]paramsProbe{}, invalid...)
 		// A field the contract REFUSES, or one it REQUIRES, must be judged the
 		// same way by the decoder: a schema that promised a shape no build
 		// accepts (or one that accepted a shape the schema forbids) is the
 		// defect these probes exist to catch (codex P2 rounds 2 and 3).
-		probes = append(probes, map[string][][]byte{
+		for _, raw := range map[string][][]byte{
 			"files.download": {
 				[]byte(`{"bindingId":"0123456789abcdef0123456789abcdef","path":"/tmp/file.txt","save":"other"}`),
 				[]byte(`{"bindingId":"0123456789abcdef0123456789abcdef","path":"/tmp/file.txt","save":null}`),
@@ -1033,46 +1059,55 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 				[]byte(`{"cols":80,"rows":24,"kind":"ssh","profileId":"srv-01","port":22}`),
 				[]byte(`{"cols":80,"rows":24,"kind":"ssh","profileId":"","host":"srv-01","port":22}`),
 			},
-		}[method]...)
+		}[method] {
+			probes = append(probes, newParamsProbe(raw))
+		}
 		switch method {
 		case "ports.status", "ports.sample", "ports.pause", "ports.visible":
-			probes = append(probes, []byte(`{"profileId":"profile-1"}`))
+			probes = append(probes, newParamsProbe([]byte(`{"profileId":"profile-1"}`)))
 		case "secrets.detect", "vault.resolveLine":
 			// These methods intentionally accept an empty object and use a
 			// tolerant decoder for optional input; malformed JSON values
 			// remain the shared shape rejection for them.
-			probes = [][]byte{[]byte(`[]`), []byte(`"scalar"`), []byte(`true`)}
+			probes = []paramsProbe{
+				newParamsProbe([]byte(`[]`)),
+				newParamsProbe([]byte(`"scalar"`)),
+				newParamsProbe([]byte(`true`)),
+			}
 		case "rpc.cancel":
 			// JSON-RPC permits string and number ids, so the shared id-length
 			// and numeric probes are valid for this method.
-			probes = [][]byte{
-				[]byte(`[]`),
-				[]byte(`"scalar"`),
-				[]byte(`true`),
-				[]byte(`{"unknown":true}`),
-				[]byte(`{"id":null}`),
-				[]byte(`{"id":{}}`),
+			probes = []paramsProbe{
+				newParamsProbe([]byte(`[]`)),
+				newParamsProbe([]byte(`"scalar"`)),
+				newParamsProbe([]byte(`true`)),
+				newParamsProbe([]byte(`{"unknown":true}`)),
+				newParamsProbe([]byte(`{"id":null}`)),
+				newParamsProbe([]byte(`{"id":{}}`)),
 			}
 		}
-		for _, raw := range probes {
-			raw := raw
-			t.Run(method+"/"+string(raw), func(t *testing.T) {
-				if err := validateJSONErr(schema, raw); err == nil {
-					t.Fatalf("schema accepted invalid probe %s", raw)
+		for _, probe := range probes {
+			probe := probe
+			t.Run(method+"/"+probe.label, func(t *testing.T) {
+				schemaErr := validateJSONErr(schema, probe.raw)
+				validatorMsg := spec.validate(probe.raw)
+				if schemaErr == nil {
+					t.Fatalf("method %s: schema accepted invalid probe %s; validator says %q", method, probe.label, validatorMsg)
 				}
-				if msg := spec.validate(raw); msg == "" {
-					t.Fatalf("registered validator accepted schema-rejected probe %s", raw)
+				if validatorMsg == "" {
+					t.Fatalf("method %s: registered validator accepted invalid probe %s rejected by schema: %v", method, probe.label, schemaErr)
 				}
 			})
 		}
 		for _, raw := range valid[method] {
 			raw := raw
-			t.Run(method+"/accept/"+string(raw), func(t *testing.T) {
+			label := newParamsProbe(raw).label
+			t.Run(method+"/accept/"+label, func(t *testing.T) {
 				if err := validateJSONErr(schema, raw); err != nil {
-					t.Fatalf("schema rejected valid probe %s: %v", raw, err)
+					t.Fatalf("method %s: schema rejected valid probe %s: %v", method, label, err)
 				}
 				if msg := spec.validate(raw); msg != "" {
-					t.Fatalf("registered validator rejected schema-accepted probe %s: %s", raw, msg)
+					t.Fatalf("method %s: registered validator rejected schema-accepted valid probe %s: %s", method, label, msg)
 				}
 			})
 		}

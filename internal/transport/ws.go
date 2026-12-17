@@ -4876,7 +4876,7 @@ func (s *WSServer) ringToConn(ctx context.Context, wconn *wsConn, sidBytes [16]b
 		if !rx.enqueueDueEffects(wconn, pos) {
 			if screenRevision, need := rx.dueEffectWait(wconn, pos); screenRevision > 0 {
 				s.ensureScreenOffer(session.IDFromBytes(sidBytes), rx, wconn, screenRevision)
-				if err := rx.waitScreenOffer(ctx, wconn, screenRevision); err != nil {
+				if err := rx.waitScreenOffer(ctx, wconn, screenRevision, wake); err != nil {
 					return
 				}
 			} else if need > 0 {
@@ -4968,7 +4968,7 @@ func (s *WSServer) ringToConn(ctx context.Context, wconn *wsConn, sidBytes [16]b
 			rx.deliveryMu.Unlock()
 			if screenRevision, need := rx.dueEffectWait(wconn, pos); screenRevision > 0 {
 				s.ensureScreenOffer(session.IDFromBytes(sidBytes), rx, wconn, screenRevision)
-				if err := rx.waitScreenOffer(ctx, wconn, screenRevision); err != nil {
+				if err := rx.waitScreenOffer(ctx, wconn, screenRevision, wake); err != nil {
 					return
 				}
 			} else if need > 0 {
@@ -5002,7 +5002,7 @@ func (s *WSServer) ringToConn(ctx context.Context, wconn *wsConn, sidBytes [16]b
 		if err != nil || !dueOK {
 			if screenRevision, need := rx.dueEffectWait(wconn, pos); screenRevision > 0 {
 				s.ensureScreenOffer(session.IDFromBytes(sidBytes), rx, wconn, screenRevision)
-				if waitErr := rx.waitScreenOffer(ctx, wconn, screenRevision); waitErr != nil {
+				if waitErr := rx.waitScreenOffer(ctx, wconn, screenRevision, wake); waitErr != nil {
 					return
 				}
 			} else if need > 0 {

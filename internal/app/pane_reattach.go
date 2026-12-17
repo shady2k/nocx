@@ -95,22 +95,6 @@ type sessionBindingReader interface {
 
 var _ transport.PaneShellReattacher = (*paneShellReattacher)(nil)
 
-// ResetRemoteBridge drops only the carrier for the recorded far shell. The
-// helper daemon keeps its PTY and the next inventory and Attach use a new lane.
-func (r *paneShellReattacher) ResetRemoteBridge(ctx context.Context, ref transport.PaneShellRef) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	carrier := r.carrierFor(ref.Session)
-	if carrier == nil || carrier.f.install.generation != ref.Generation ||
-		carrier.f.install.command != ref.HelperCommand || carrier.f.host != ref.Host ||
-		carrier.f.account != ref.Account {
-		return &transport.PaneShellWait{Reason: "Could not identify the bridge for the existing remote session"}
-	}
-	carrier.transportLost()
-	return nil
-}
-
 // ReattachPaneShell takes the shell named by spec.Reattach back for this open.
 func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transport.OpenSpec, cfg session.Config) (transport.PaneShellReattach, bool, error) {
 	ref := spec.Reattach
@@ -123,7 +107,12 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 	// asynchronous and a new open may take the pane while it runs.
 	restoredFrom := r.paneGeneration(spec.PaneID)
 	carrier := r.carrierFor(sid)
-	if carrier == nil {
+	if spec.RequireReattach && (carrier == nil || carrier.f == nil ||
+		carrier.f.install.generation != ref.Generation || carrier.f.install.command != ref.HelperCommand ||
+		carrier.f.host != ref.Host || carrier.f.account != ref.Account) {
+		return transport.PaneShellReattach{}, false, errors.New("could not identify the bridge for the existing remote session")
+	}
+	if carrier == nil || carrier.f == nil {
 		// THE SHELL MAY BE THIS MACHINE'S HELPER'S, and then there is no far
 		// carrier to find: a pane from a typed host whose far helper declined
 		// is a shell channel the daemon on THIS machine holds (nocx-50w7p.5),
@@ -175,6 +164,11 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 	}
 	defer release()
 
+	if spec.ResetRemoteBridge != nil {
+		if resetErr := spec.ResetRemoteBridge(ctx, carrier.transportLost); resetErr != nil {
+			return transport.PaneShellReattach{}, false, resetErr
+		}
+	}
 	c, entries, err := r.inventory(ctx, carrier)
 	if err != nil {
 		// A WAIT, NEVER A VERDICT (design §5.4, C16): an inventory that timed

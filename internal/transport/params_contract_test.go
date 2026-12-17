@@ -788,6 +788,7 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		// (nocx-oalo1.5.4). Both are required: a press with no epoch is about
 		// a state nobody named, and the epoch is minted from 1.
 		"pane.reconnect": {
+			[]byte(`{"paneId":"pane-1","connectionEpoch":1,"action":"soft"}`),
 			[]byte(`{"paneId":"pane-1","connectionEpoch":1}`),
 			[]byte(`{"paneId":"pane-1","connectionEpoch":9007199254740993}`),
 		},

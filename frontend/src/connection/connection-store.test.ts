@@ -113,6 +113,13 @@ describe('replacement open notifications', () => {
 })
 
 describe('parsePaneConnection', () => {
+  it('accepts a remote bridge only for an identified session', () => {
+    const current = observation({ sessionId: 'remote-session', remoteBridge: true })
+    expect(parsePaneConnection(current)?.remoteBridge).toBe(true)
+    expect(parsePaneConnection({ ...current, sessionId: undefined })).toBeNull()
+    expect(parsePaneConnection({ ...current, remoteBridge: false })).toBeNull()
+  })
+
   it('accepts every state branch the contract declares', () => {
     const branches: PaneConnection['transport'][] = [
       { state: 'opening', stage: 'shell', stateMs: 1 },

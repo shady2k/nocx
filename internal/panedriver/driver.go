@@ -1306,6 +1306,8 @@ func (d *Driver) ShellFailed(ctx context.Context, paneID string, generation uint
 	b.failures++
 	b.shellFailure = &ShellFailure{Code: code, Message: message, Data: data, Sequence: b.failures, Retryable: retryable}
 	if retryable {
+		// A remote bridge can fail while its shared SSH connection stays up.
+		b.lost = true
 		// KEEP THE ATTEMPT COUNT across consecutive waits so the backoff
 		// actually escalates (1 s, 2 s, 4 s, 8 s, 15 s); only stopping the
 		// loop resets it.
@@ -1397,6 +1399,10 @@ func (d *Driver) ApplyFrom(source string, ev proto.ConnectionStateEvent) {
 				b.lost = false
 			} else if ev.State == proto.ConnectionReconnecting || ev.State == proto.ConnectionEnded || ev.State == proto.ConnectionFailed {
 				b.lost = true
+			}
+			if ev.State == proto.ConnectionConnected && b.shellFailure != nil && b.shellFailure.Retryable &&
+				b.retryDone == nil && !b.replacing {
+				d.armRetryLocked(b, c)
 			}
 			if ev.State == proto.ConnectionConnected && b.lost && !b.replacing && b.shellFailure == nil {
 				b.replacing = true
@@ -1558,7 +1564,12 @@ func (d *Driver) retryShell(ctx context.Context, paneID string, generation uint6
 	}
 	d.mu.Lock()
 	b := d.panes[paneID]
-	if b == nil || b.generation != generation || b.replacing || b.shellFailure == nil || !b.shellFailure.Retryable || ctx.Err() != nil {
+	if b == nil || b.generation != generation || b.retryDone != done {
+		d.mu.Unlock()
+		return
+	}
+	b.retryDone = nil
+	if b.replacing || b.shellFailure == nil || !b.shellFailure.Retryable || ctx.Err() != nil {
 		d.mu.Unlock()
 		return
 	}
@@ -1567,8 +1578,7 @@ func (d *Driver) retryShell(ctx context.Context, paneID string, generation uint6
 		d.mu.Unlock()
 		return
 	}
-	// The loop keeps its channel: a successful adoption clears the failure and
-	// stops it, and a further retryable refusal stops and re-arms it.
+	// A further retryable refusal will arm the next timer.
 	b.replacing = true
 	action := d.action
 	paneCtx := b.ctx

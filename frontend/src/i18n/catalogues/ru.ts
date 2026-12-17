@@ -2237,6 +2237,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'settings.page.processes.title': 'Процессы',
   'processes.server': 'Сервер (nocx-server)',
   'processes.restart': 'Перезапустить сервер',
+  'processes.noRemoteSessions': 'Нет сессий удалённого хелпера для переподключения.',
   'processes.remoteReconnect': 'Переподключить удалённый хелпер',
   'processes.remoteDetail': 'Текущая сессия терминала и её команда продолжат работу.',
   'processes.remoteFailed': 'Не удалось переподключиться к действующей удалённой сессии.',

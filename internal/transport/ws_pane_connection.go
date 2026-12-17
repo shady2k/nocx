@@ -189,6 +189,7 @@ type paneRecord struct {
 	// on another request and would otherwise open a second shell while the
 	// first is still dialing.
 	busy               bool
+	softRecovery       *PaneShellRef // exact shell to reattach after a planned bridge reset
 	registering        chan struct{}
 	connectionSequence uint64
 	failedGeneration   uint64

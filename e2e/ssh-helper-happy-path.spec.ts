@@ -672,11 +672,13 @@ test.describe('one ssh connection per host, answered unwatched, surviving the co
       const beforeReconnect = (await liveSessions(endpoint)).find(
         (s) => s.sessionId === paneSessionId,
       )
-      expect(beforeReconnect).toBeDefined()
+      expect(beforeReconnect?.paneId).toBeTruthy()
       await first.keyboard.press('ControlOrMeta+,')
       await settingsReady(first)
       await first.locator('.ui-grouped-nav__item[data-item="processes"]').click()
-      const reconnect = first.getByRole('button', { name: 'Reconnect remote helper', exact: true })
+      const reconnect = first
+        .getByRole('button', { name: 'Reconnect remote helper', exact: true })
+        .and(first.locator(`[data-reconnect-pane-id="${beforeReconnect!.paneId}"]`))
       await expect(reconnect).toBeVisible()
       await reconnect.click()
       await expect

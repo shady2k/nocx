@@ -2405,6 +2405,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'processes.restartDetail':
     'The window will reconnect automatically. Live terminal and SSH sessions will continue.',
   'processes.restartFailed': 'Could not restart the server safely. Try reconnecting.',
+  'processes.noRemoteSessions': 'No remote helper sessions to reconnect.',
   'processes.remoteReconnect': 'Reconnect remote helper',
   'processes.remoteDetail': 'The current terminal session and command keep running.',
   'processes.remoteFailed': 'Could not reconnect to the existing remote session.',

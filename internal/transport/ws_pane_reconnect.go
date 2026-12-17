@@ -135,11 +135,13 @@ type reconnectPress struct {
 	soft  bool
 }
 
-type remoteBridgeResetter interface {
-	ResetRemoteBridge(context.Context, PaneShellRef) error
-}
-
-type softReconnectKey struct{}
+type (
+	softReconnectKey struct{}
+	softReconnect    struct {
+		shell *PaneShellRef
+		reset func(context.Context, func()) error
+	}
+)
 
 type plainOpen struct {
 	cause  string
@@ -283,6 +285,10 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		s.paneMu.Unlock()
 		return errPaneReconnectBusy
 	}
+	resetBridge := softShell != nil
+	if press == nil {
+		softShell = rec.softRecovery
+	}
 	rec.busy = true
 	attemptGeneration := expectedBinding
 	s.paneMu.Unlock()
@@ -293,9 +299,18 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	defer func() {
 		s.paneMu.Lock()
 		rec.busy = false
-		live := notifyFailure && s.paneRecords[paneID] == rec
+		current := s.paneRecords[paneID] == rec && rec.bindingGeneration == attemptGeneration
+		if current && softShell != nil {
+			if errors.Is(resultErr, errRequiredShellAbsent) {
+				rec.hostedShell = nil
+			}
+			if resultErr == nil || errors.Is(resultErr, errRequiredShellAbsent) {
+				rec.softRecovery = nil
+			}
+		}
+		live := notifyFailure && current
 		s.paneMu.Unlock()
-		if !live || resultErr == nil || ctx.Err() != nil || rec.ctx.Err() != nil {
+		if !live || resultErr == nil || rec.ctx.Err() != nil || s.stopping() || (ctx.Err() != nil && softShell == nil) {
 			return
 		}
 		// A REFUSAL OF EVERY SESSION CHANNEL IS A VERDICT, NOT A WAIT
@@ -323,7 +338,7 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 			// that no longer leads there, or a helper that answered and would
 			// not give the shell back, needs a person and stops.
 			var waiting *PaneShellWait
-			retryable := errors.As(resultErr, &waiting)
+			retryable := errors.As(resultErr, &waiting) || (softShell != nil && ctx.Err() != nil)
 			policy.ShellFailed(rec.ctx, paneID, attemptGeneration, capture.failure.Code, capture.failure.Message, capture.failure.Data, retryable)
 		}
 	}()
@@ -335,7 +350,7 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		s.paneMu.Unlock()
 		return context.Canceled
 	}
-	notifyFailure = softShell == nil
+	notifyFailure = softShell == nil || rec.softRecovery != nil
 	var replaced []session.Session
 	parking := s.parkedPanes[paneID]
 	for _, sess := range s.registry.List() {
@@ -384,25 +399,35 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	answered := openResult{}
 	openMode := context.WithValue(bindCtx, paneReconnectOpenKey{}, rec)
 	if softShell != nil {
-		resetter, ok := s.paneShellReattacher.(remoteBridgeResetter)
-		if !ok {
-			return refuse(-32603, "Remote helper reconnect is unavailable")
+		soft := softReconnect{shell: softShell}
+		if resetBridge {
+			soft.reset = func(ctx context.Context, drop func()) error {
+				s.paneMu.Lock()
+				if s.paneRecords[paneID] != rec || rec.bindingGeneration != expectedBinding ||
+					rec.ctx.Err() != nil || ctx.Err() != nil {
+					s.paneMu.Unlock()
+					return context.Canceled
+				}
+				// Mark the old receiver before closing the bridge. Its monitor
+				// must detach the lane and finish recording before Attach.
+				s.ringsMu.Lock()
+				cleaned := s.exitCleanup[softShell.Session]
+				if rx := s.rx[softShell.Session]; rx != nil {
+					rx.bridgeReset.Store(true)
+					cleaned = rx.exitCleaned
+				}
+				s.ringsMu.Unlock()
+				rec.softRecovery = softShell
+				notifyFailure = true
+				s.paneMu.Unlock()
+				drop()
+				if err := waitReadopt(ctx, cleaned); err != nil {
+					return &PaneShellWait{Reason: "waiting for the old remote bridge to detach: " + err.Error()}
+				}
+				return nil
+			}
 		}
-		// Capture the old receiver before dropping its bridge. Attach must wait
-		// for that receiver to release the ID and finish its recording.
-		s.ringsMu.Lock()
-		cleaned := s.exitCleanup[softShell.Session]
-		if rx := s.rx[softShell.Session]; rx != nil {
-			cleaned = rx.exitCleaned
-		}
-		s.ringsMu.Unlock()
-		if err := resetter.ResetRemoteBridge(openCtx, *softShell); err != nil {
-			return err
-		}
-		if err := waitReadopt(openCtx, cleaned); err != nil {
-			return err
-		}
-		openMode = context.WithValue(openMode, softReconnectKey{}, softShell)
+		openMode = context.WithValue(openMode, softReconnectKey{}, soft)
 	}
 	if systemSSH != nil {
 		openMode = context.WithValue(openMode, panePlainOpenKey{}, *systemSSH)

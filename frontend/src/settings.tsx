@@ -32,6 +32,7 @@ import { reconcileRailPages, type SettingsPage } from './settings-rail-pages'
 import type { SnippetsStore } from './snippets/snippets-store'
 import { AssistantPermissionsSection } from './assistant-permissions-section'
 import { Tabs } from './ui/tabs'
+import { EmptyState } from './ui/empty-state'
 import type { RemoteReconnectTarget } from './settings-content'
 import type { PolicyClient } from './policy-client'
 import { AgentAccessSection } from './agent-access-section'
@@ -1005,6 +1006,11 @@ export function SettingsComponent(props: SettingsComponentProps) {
               />
             )}
           </Show>
+          <Show when={!props.restartServer && props.remoteReconnectTargets?.().length === 0}>
+            <EmptyState
+              title={t('processes.noRemoteSessions', 'No remote helper sessions to reconnect.')}
+            />
+          </Show>
           <For each={props.remoteReconnectTargets?.()}>
             {(target) => (
               <RecordRow
@@ -1015,7 +1021,11 @@ export function SettingsComponent(props: SettingsComponentProps) {
                 )}
                 metaLayout="wrap"
                 actions={
-                  <Button onClick={target.run} disabled={target.pending()}>
+                  <Button
+                    onClick={target.run}
+                    disabled={target.pending()}
+                    data-reconnect-pane-id={target.id}
+                  >
                     {t('processes.remoteReconnect', 'Reconnect remote helper')}
                   </Button>
                 }

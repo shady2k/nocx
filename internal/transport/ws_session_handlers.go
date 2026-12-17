@@ -607,9 +607,10 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 			spec.Reattach = rec.reconnectShell()
 		}
 	}
-	if shell, ok := ctx.Value(softReconnectKey{}).(*PaneShellRef); ok {
-		spec.Reattach = shell
+	if soft, ok := ctx.Value(softReconnectKey{}).(softReconnect); ok {
+		spec.Reattach = soft.shell
 		spec.RequireReattach = true
+		spec.ResetRemoteBridge = soft.reset
 	}
 
 	// THE PANE'S ROUTE IS BOUND BEFORE ANYTHING DIALS (design §5.5, §5.6).

@@ -3363,10 +3363,8 @@ export class PaneManager {
   remoteReconnectTargets(): { title: string; terminal: TerminalContent; sessionId: string }[] {
     return this.panes.flatMap(({ content, displayTitle }) => {
       if (!(content instanceof TerminalContent)) return []
-      const target = content.remoteBridgeTarget()
-      return target === null
-        ? []
-        : [{ title: displayTitle, terminal: content, sessionId: target.sessionId }]
+      const sessionId = content.remoteBridgeSessionId()
+      return sessionId === null ? [] : [{ title: displayTitle, terminal: content, sessionId }]
     })
   }
 

@@ -123,6 +123,11 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'settings.terminal.scrollbackLines.label': 'Scroll back, at most',
   'settings.terminal.scrollbackLines.description':
     "How many lines of output the live terminal keeps above the current screen. Pruning happens in whole pages (about 400 KB each), so the terminal usually keeps somewhat more than this — by dozens of lines, sometimes a hundred. Heavily styled output keeps fewer, because the emulator's internal memory ceiling is reached first. Lowering the value prunes live scrollback immediately. Set to 0 for no live scrollback; output remains available to durable capture.",
+  'settings.terminal.completionMode.label': 'Command completion',
+  'settings.terminal.completionMode.description':
+    'Applies to new sessions. In Shell mode, your shell edits the command line and handles Tab.',
+  'settings.terminal.completionMode.option.nocx': 'nocx',
+  'settings.terminal.completionMode.option.shell': 'Shell',
   'settings.terminal.fontFamily.label': 'Font family',
   'settings.terminal.fontFamily.description':
     "The monospace font for terminal output and the command editor. Nordwand Mono and OpenMono are bundled and work offline. System default uses the theme's original font stack.",

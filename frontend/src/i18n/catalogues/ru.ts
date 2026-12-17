@@ -122,6 +122,11 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'settings.terminal.scrollbackLines.label': 'Прокручивать назад, не более',
   'settings.terminal.scrollbackLines.description':
     'Сколько строк вывода терминал хранит над текущим экраном. Чистка идёт страницами (~400 КБ), поэтому хранится чуть больше — на десятки строк. Богато размеченный вывод хранится хуже: раньше срабатывает потолок памяти эмулятора. Уменьшение чистит прокрутку сразу. 0 — прокрутки нет, вывод доступен постоянному захвату.',
+  'settings.terminal.completionMode.label': 'Автодополнение команд',
+  'settings.terminal.completionMode.description':
+    'Действует в новых сессиях. В режиме „Оболочка“ строку редактирует и Tab обрабатывает сама оболочка.',
+  'settings.terminal.completionMode.option.nocx': 'nocx',
+  'settings.terminal.completionMode.option.shell': 'Оболочка',
   'settings.terminal.fontFamily.label': 'Гарнитура шрифта',
   'settings.terminal.fontFamily.description':
     'Моноширинный шрифт для вывода терминала и редактора команд. Nordwand Mono и OpenMono поставляются вместе с nocx и работают без сети. Вариант «Системный» использует шрифты темы.',

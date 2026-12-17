@@ -700,8 +700,13 @@ func agentWrapperSaysSoWhenLifecycleChannelIsAbsent(t *testing.T, shell, scriptN
 	// which supplies a kernel that records protocol frames.
 }
 
-// waitUntil waits on an observable condition, never on a duration.
 func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	waitUntilWithDetail(t, what, nil, cond)
+}
+
+// waitUntilWithDetail waits on an observable condition and gathers detail on timeout.
+func waitUntilWithDetail(t *testing.T, what string, detail func() string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -709,6 +714,9 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 			return
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+	if detail != nil {
+		t.Fatalf("timed out waiting for %s; %s", what, detail())
 	}
 	t.Fatalf("timed out waiting for %s", what)
 }
@@ -935,7 +943,9 @@ func agentWrapperWithdrawsAfterAgentFailure(t *testing.T, start nestedParentStar
 		t.Fatalf("type configured agent: %v", err)
 	}
 	enrol := waitForEvent(t, k, "agent_enrol")
-	waitUntil(t, "failed agent output", func() bool { return strings.Contains(s.output(), "AGENT-FAILED") })
+	waitUntilWithDetail(t, "failed agent output", func() string {
+		return shellTimeoutEvidence(s.output(), "claude", "AGENT-FAILED", k.events())
+	}, func() bool { return strings.Contains(s.output(), "AGENT-FAILED") })
 	withdraw := waitForEvent(t, k, "agent_withdraw")
 	if withdraw.Seq <= enrol.Seq {
 		t.Fatalf("failed agent's interval closed out of order: enrol=%d withdraw=%d", enrol.Seq, withdraw.Seq)

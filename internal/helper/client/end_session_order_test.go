@@ -27,6 +27,7 @@ package client_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"sync"
@@ -53,8 +54,10 @@ type delayedCloseSession struct {
 
 func (d *delayedCloseSession) Call(ctx context.Context, op string, params json.RawMessage) (any, error) {
 	if op == proto.OpCloseSession {
+		result, err := d.Service.Call(ctx, op, params)
 		d.once.Do(func() { close(d.reached) })
 		<-d.release
+		return result, err
 	}
 	return d.Service.Call(ctx, op, params)
 }
@@ -92,6 +95,53 @@ func dialFreshInventoryClient(t *testing.T, peer func(in io.Reader, out io.Write
 	}
 	t.Cleanup(func() { _ = c.Close() })
 	return c
+}
+
+func TestEndSessionReportsLostConnectionBeforeResponse(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	svc := session.New(session.Options{
+		Generation: "testhash", Spawner: session.NewLocalSpawner(log, session.Shell{Path: "/bin/sh"}, ""),
+		Inspector: session.NewInspector(), Log: log, Limits: session.DefaultLimits(),
+	})
+	t.Cleanup(svc.Close)
+	wrap := &delayedCloseSession{Service: svc, reached: make(chan struct{}), release: make(chan struct{})}
+	conn := newFakeConn(hostedSessionDelayingClose(t, wrap))
+	c, err := client.Dial(context.Background(), client.Config{
+		Exec: conn, Command: "/opt/nocx-helper", ExpectHash: "testhash", SentinelTTL: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spawned proto.SpawnResult
+	if spawnErr := c.Call(context.Background(), proto.ServiceSession, proto.OpSpawn, proto.SpawnParams{Cols: 80, Rows: 24}, &spawned); spawnErr != nil {
+		t.Fatal(spawnErr)
+	}
+	a, err := c.Attach(context.Background(), proto.AttachParams{Subscriber: proto.SubscriberID("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), Session: spawned.Entry.Session, Fresh: true, RequestWrite: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- a.EndSession(context.Background()) }()
+	select {
+	case <-wrap.reached:
+	case <-time.After(5 * time.Second):
+		t.Fatal("close not received")
+	}
+	conn.lose(errors.New("connection lost"))
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("lost response reported success")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("close did not return")
+	}
+	close(wrap.release)
+	select {
+	case <-a.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("attachment did not finish")
+	}
 }
 
 func TestEndSessionTellsTheFarHelperBeforeTheAttachmentReportsDone(t *testing.T) {

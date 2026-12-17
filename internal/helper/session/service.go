@@ -2638,8 +2638,10 @@ type closedClaimedSession struct {
 	drains bool
 }
 
-// ResponseWritten drains the daemon once the answer to the close that ended
-// its last session is on the wire (host.ResponseObserver).
+// ResponseWritten drains the daemon once writing the answer to the close that
+// ended its last session has been attempted (host.ResponseObserver). A failed
+// write still must drain: admission is already closed, and keeping this daemon
+// alive cannot deliver the lost answer.
 //
 // The drain stops the daemon, and stopping it closes every connection — the
 // one carrying that answer included. Fired inside the handler, as it once

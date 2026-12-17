@@ -104,10 +104,10 @@ type AnswerDelivery struct {
 // unaffected, which is what keeps this an optional capability rather than a
 // new obligation on every handler.
 type ResponseObserver interface {
-	// ResponseWritten is called once per SUCCESSFUL call, after its response
-	// frame has been written. result is what Call returned, so a service
-	// holding several deferred starts can tell which one this was, and
-	// delivery is whether anybody was still waiting for it.
+	// ResponseWritten is called once per successful call after attempting to
+	// write its response. A failed write is reported as Withdrawn, just like a
+	// caller that withdrew; neither means the response is on the wire. result
+	// identifies the operation's deferred work.
 	ResponseWritten(ctx context.Context, op string, result any, delivery AnswerDelivery)
 }
 

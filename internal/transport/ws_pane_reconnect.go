@@ -323,7 +323,11 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		recovery.attempt = make(chan struct{})
 	}
 	rec.busy = true
-	awaitingAttach := recovery != nil && rec.awaitingAttach
+	awaitingAttach := attachRecovery != nil
+	previousAwaitingAttach := rec.awaitingAttach
+	if awaitingAttach {
+		rec.awaitingAttach = true
+	}
 	attemptGeneration := expectedBinding
 	s.paneMu.Unlock()
 	notifyFailure := false
@@ -332,6 +336,11 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	// true, racing an immediate retry into errPaneReconnectBusy).
 	defer func() {
 		s.paneMu.Lock()
+		// A refused attach has no reply that can install a subscriber.
+		// Release its publication guard before another attempt can start.
+		if awaitingAttach && resultErr != nil {
+			rec.awaitingAttach = previousAwaitingAttach
+		}
 		rec.busy = false
 		if recovery != nil {
 			close(recovery.attempt)
@@ -554,7 +563,6 @@ func (s *WSServer) recoverSoftAttach(ctx context.Context, wconn *wsConn, state *
 			return &RPCError{Code: -32000, Message: context.Canceled.Error()}
 		}
 		rec := s.takeRemotePaneLocked(paneID, wconn, state)
-		rec.awaitingAttach = true
 		generation := rec.bindingGeneration
 		s.paneMu.Unlock()
 		err := s.reconnectPane(context.WithValue(ctx, attachBridgeKey{}, rec), paneID, generation, nil)

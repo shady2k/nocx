@@ -445,6 +445,106 @@ func TestProcessesSoftReconnectKeepsTheRemoteShell(t *testing.T) {
 	}
 }
 
+func TestProcessesSoftReconnectRetriesAfterAnAttachRefusal(t *testing.T) {
+	stand := newFaultWSStand(t, "conn-refused-attach", time.Second)
+	original, err := stand.coord.sess.Get(session.ID(stand.binding))
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry := make(chan struct{})
+	stand.driver.SetRetryBackoff(func(int) time.Duration { return 0 })
+	stand.driver.SetAction(func(ctx context.Context, paneID string, generation uint64) error {
+		select {
+		case <-retry:
+			return stand.ws.ReconnectPane(ctx, paneID, generation)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	stand.proxy.Refuse()
+	defer stand.proxy.Pass()
+	if reply := stand.softReconnect(t); reply.Error == nil {
+		t.Fatal("soft reconnect succeeded while the helper socket was unavailable")
+	}
+
+	next := dialTraceWSServer(t, stand.ws)
+	if err := next.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	claim := map[string]any{
+		"sessionId": stand.binding, "instanceId": original.Identity().InstanceID,
+		"sessionEpoch": original.Identity().Epoch, "offset": 0,
+	}
+	if reply := callAppWS(t, next, "attach", claim, 3); reply.Error == nil || reply.Error.Code != -32000 {
+		t.Fatalf("attach refused without the retryable bridge error: %+v", reply.Error)
+	}
+
+	stand.proxy.Pass()
+	close(retry)
+	for {
+		kind, raw, err := next.ReadMessage()
+		if err != nil {
+			t.Fatalf("the automatic retry did not restore the pane on its new socket: %v", err)
+		}
+		if kind != websocket.TextMessage {
+			continue
+		}
+		var notice struct {
+			Method string         `json:"method"`
+			Params paneOpenedWire `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &notice); err != nil || notice.Method != "pane.opened" {
+			continue
+		}
+		if notice.Params.PaneID != stand.paneID || notice.Params.Open.SessionID != stand.binding || notice.Params.NewShell {
+			t.Fatalf("the retry did not restore the original shell: %+v", notice.Params)
+		}
+		break
+	}
+
+	reader := dialTraceWSServer(t, stand.ws)
+	waittest.WaitFor(t, "the restored shell subscribes the renderer", func() bool {
+		reply := callAppWS(t, reader, "sessions.live", map[string]any{}, 4)
+		var inventory struct {
+			Sessions []struct {
+				SessionID string `json:"sessionId"`
+				Attached  bool   `json:"attached"`
+			} `json:"sessions"`
+		}
+		return json.Unmarshal(reply.Result, &inventory) == nil && len(inventory.Sessions) == 1 &&
+			inventory.Sessions[0].SessionID == stand.binding && inventory.Sessions[0].Attached
+	})
+}
+
+func TestProcessesSoftReconnectRefusesWhenTheOriginalHelperConfirmsAbsence(t *testing.T) {
+	stand := newFaultWSStand(t, "conn-soft-absent", time.Second)
+	stand.driver.SetAction(nil)
+	spawned := stand.spawned()
+	stand.proxy.Refuse()
+	defer stand.proxy.Pass()
+	if reply := stand.softReconnect(t); reply.Error == nil {
+		t.Fatal("soft reconnect succeeded while the helper socket was unavailable")
+	}
+	closeHelperSession(t, stand.svc, stand.pending)
+
+	stand.proxy.Pass()
+	reply := stand.softReconnect(t)
+	if reply.Error == nil || reply.Error.Message != "Could not reattach to the existing remote session" {
+		t.Fatalf("soft reconnect did not report confirmed absence: %+v", reply.Error)
+	}
+	reader := dialTraceWSServer(t, stand.ws)
+	live := callAppWS(t, reader, "sessions.live", map[string]any{}, 3)
+	var inventory struct {
+		Sessions []json.RawMessage `json:"sessions"`
+	}
+	if err := json.Unmarshal(live.Result, &inventory); err != nil || len(inventory.Sessions) != 0 {
+		t.Fatalf("live inventory retained the ended shell or its replacement: %s", live.Result)
+	}
+	if got := stand.spawned(); got != spawned {
+		t.Fatalf("soft reconnect spawned another shell: %d -> %d", spawned, got)
+	}
+}
+
 type countingFaultSpawner struct {
 	helpersession.Spawner
 	count atomic.Int32

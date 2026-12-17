@@ -6569,6 +6569,10 @@ export class TerminalContent extends BasePaneContent {
       offer = standing
     }
     try {
+      const transport = this._connectionStore.current()?.observation.transport
+      if (transport?.state === 'failed' && transport.cause === 'no-channel') {
+        this._connectionHead?.note(null)
+      }
       await this._connectionClient.reconnectPane(this.pane.paneId, offer.connectionEpoch)
       return true
     } catch (err) {
@@ -7062,6 +7066,7 @@ export class TerminalContent extends BasePaneContent {
               this._readyResolve(false)
               return this._finishBind('aborted')
             }
+            this._connectionHead?.note(err.message)
             return this._finishBind('no-channel')
           }
         }

@@ -1370,3 +1370,88 @@ func TestReviewFailedHelloAfterServingRedials(t *testing.T) {
 	}
 	h.want("failed-hello", farhelper.StateUnavailable, farhelper.ReasonHelperLost, farhelper.ActionRefresh)
 }
+
+func TestTheFirstShellCanInstallAfterConsentWithoutAReadyShell(t *testing.T) {
+	h := newHarness(t)
+	h.modes.Set(machine, hostmode.Helper)
+	c := connected("c1", 1)
+	c.ShellReady = false
+	h.conns.Put(c)
+	_, err := h.reg.AcquireShell(t.Context(), c.ID, machine)
+	var unavailable *farhelper.Unavailable
+	if !errors.As(err, &unavailable) || unavailable.Reason != farhelper.ReasonConsentPending {
+		t.Fatalf("opening before consent: %v", err)
+	}
+
+	h.consents.Set(machine, consent.Granted)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	lease, err := h.reg.AcquireShell(ctx, c.ID, machine)
+	if err != nil || lease.HostKeyFingerprint != machine || h.install.count() != 1 {
+		t.Fatalf("opening after consent: lease=%v, err=%v, installs=%d", lease, err, h.install.count())
+	}
+}
+
+func TestCancelledShellWaitDoesNotStartASecondInstall(t *testing.T) {
+	h := newHarness(t)
+	h.granted(machine)
+	h.install.gate = newGate()
+	t.Cleanup(h.install.gate.release)
+	c := connected("c1", 1)
+	c.ShellReady = false
+	h.conns.Put(c)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first := make(chan error, 1)
+	go func() {
+		_, err := h.reg.AcquireShell(ctx, c.ID, machine)
+		first <- err
+	}()
+	select {
+	case <-h.install.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first open did not start installation")
+	}
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled open: %v", err)
+	}
+
+	h.install.gate.release()
+	retry, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	if _, err := h.reg.AcquireShell(retry, c.ID, machine); err != nil {
+		t.Fatalf("opening again after cancellation: %v", err)
+	}
+	if installs, dials := h.install.count(), h.dial.count(); installs != 1 || dials != 1 {
+		t.Fatalf("installs=%d, dials=%d, want one each", installs, dials)
+	}
+}
+
+func TestANewShellOpenRetriesAFailedInstall(t *testing.T) {
+	h := newHarness(t)
+	h.granted(machine)
+	h.install.err = errors.New("installation failed")
+	c := connected("c1", 1)
+	c.ShellReady = false
+	h.conns.Put(c)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := h.reg.AcquireShell(ctx, c.ID, machine)
+	var unavailable *farhelper.Unavailable
+	if !errors.As(err, &unavailable) || unavailable.Reason != farhelper.ReasonInstallFailed {
+		t.Fatalf("first open: %v", err)
+	}
+	h.install.mu.Lock()
+	h.install.err = nil
+	h.install.mu.Unlock()
+
+	if _, err := h.reg.AcquireShell(ctx, c.ID, machine); err != nil {
+		t.Fatalf("second open: %v", err)
+	}
+	if got := h.install.count(); got != 2 {
+		t.Fatalf("install calls = %d, want one attempt per open", got)
+	}
+}

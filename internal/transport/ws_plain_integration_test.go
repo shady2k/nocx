@@ -8,8 +8,19 @@ import (
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/settings"
 	"github.com/shady2k/nocx/internal/ssh"
+	"github.com/shady2k/nocx/internal/storage"
 )
+
+func completionSettings(t *testing.T, mode string) *settings.Registry {
+	t.Helper()
+	reg := settings.New(storage.NewDocumentStore(t.TempDir()), &fakeSecretStore{})
+	if err := reg.SetSelect(settings.TerminalCompletionMode, mode); err != nil {
+		t.Fatal(err)
+	}
+	return reg
+}
 
 // A Plain SSH session is a system `ssh` process nocx did not author, so no
 // transport will ever prove its shell: there is no hello, no lifecycle lane and
@@ -29,7 +40,11 @@ func TestOpenPlainSSHNeverEntersTheIntegrationAxis(t *testing.T) {
 	ctx, logger := logtest.New(t)
 	reg := newRegWithStub(logger)
 	helperID := session.ID("0123456789abcdef0123456789abcf0")
-	opener := &helperOpenTestOpener{reg: reg, id: helperID}
+	opener := &helperOpenTestOpener{reg: reg, id: helperID, onOpen: func(cfg session.Config) {
+		if cfg.ShellInput {
+			t.Error("Plain SSH was routed through the completion preference")
+		}
+	}}
 	ws := newSSHTestServer(logger, reg,
 		WithProfileResolver(&fakeResolver{
 			resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
@@ -38,6 +53,7 @@ func TestOpenPlainSSHNeverEntersTheIntegrationAxis(t *testing.T) {
 			},
 		}),
 		WithHelperSessionOpener(opener),
+		WithSettingsRegistry(completionSettings(t, "shell")),
 	)
 	// The shape internal/connection/resolve.go hands the open for a destination
 	// that needs system ssh: no enhanced route at all, a system-ssh launch and
@@ -90,6 +106,52 @@ func TestOpenPlainSSHNeverEntersTheIntegrationAxis(t *testing.T) {
 	deadline := time.Now().Add(200 * time.Millisecond)
 	if msg, err := awaitFrame(conn, deadline, isNotification("session.integrationChanged")); err == nil {
 		t.Errorf("received session.integrationChanged for a Plain SSH session that never entered the axis: %s", msg)
+	}
+}
+
+func TestShellCompletionAppliesOnlyToInteractiveSSHOpen(t *testing.T) {
+	for _, interactive := range []bool{true, false} {
+		name := "worker"
+		if interactive {
+			name = "interactive"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, logger := logtest.New(t)
+			sessions := newRegWithStub(logger)
+			id := session.ID("0123456789abcdef0123456789abcfee")
+			ws := newSSHTestServer(logger, sessions,
+				WithSettingsRegistry(completionSettings(t, "shell")),
+				WithHelperSessionOpener(&helperOpenTestOpener{reg: sessions, id: id}),
+				WithProfileResolver(&fakeResolver{
+					resolveFn: func(string) (string, *ssh.ConnectConfig, error) {
+						return "remote.example", &ssh.ConnectConfig{User: "alice", IntegrationMode: "script"}, nil
+					},
+				}),
+			)
+			if err := ws.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = ws.Stop(ctx) }()
+			if interactive {
+				conn := connectWS(t, ws)
+				defer func() { _ = conn.Close() }()
+				var opened openResult
+				decodeJSONRPCResult(t, jsonrpcCall(t, conn, "open", map[string]any{
+					"kind": "ssh", "profileId": "p", "cols": 80, "rows": 24, "paneId": helperOpenPane,
+				}), &opened)
+				if opened.SessionID != string(id) || opened.AwaitsIntegration || opened.IntegrationMode != "script" {
+					t.Fatalf("Shell mode must open the helper's terminal with its SSH policy intact: %+v", opened)
+				}
+				return
+			}
+			opened, err := ws.OpenSession(ctx, OpenSpec{Kind: "ssh", ProfileID: "p", Cols: 80, Rows: 24})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opened.Session.ID() != id || !ws.sessionAwaitsIntegration(id) {
+				t.Fatal("the worker's SSH shell must still wait for integration")
+			}
+		})
 	}
 }
 

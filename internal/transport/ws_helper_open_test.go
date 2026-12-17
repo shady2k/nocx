@@ -39,10 +39,14 @@ type helperOpenTestOpener struct {
 	reg    *session.Reg
 	id     session.ID
 	called bool
+	onOpen func(session.Config)
 }
 
 func (o *helperOpenTestOpener) OpenHosted(_ context.Context, cfg session.Config, _ string) (HostedSessionOpen, bool, error) {
 	o.called = true
+	if o.onOpen != nil {
+		o.onOpen(cfg)
+	}
 	sess, err := o.reg.Adopt(context.Background(), cfg, o.id, &helperOpenTestChannel{done: make(chan struct{})})
 	if err != nil {
 		return HostedSessionOpen{}, false, err
@@ -50,6 +54,7 @@ func (o *helperOpenTestOpener) OpenHosted(_ context.Context, cfg session.Config,
 
 	return HostedSessionOpen{
 		Session: sess, Host: cfg.Host, Account: "alice", Generation: "gen-test",
+		ConventionalInput: cfg.ShellInput,
 		// The rest of the route back, as the install learned it
 		// (nocx-k6p18.30).
 		HelperCommand: "/home/alice/.nocx/helper/gen-test/nocx-helper",

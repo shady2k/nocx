@@ -46,6 +46,7 @@ import (
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/settings"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/workspace"
 )
@@ -127,6 +128,10 @@ type OpenSpec struct {
 	StoredRoute    *content.SessionRoute
 	Restore        bool
 	TypedOptions   []string
+	// Interactive pane opens follow the profile's completion choice. Backend
+	// opens for workers use the lifecycle channel to submit commands and track
+	// their execution.
+	interactive bool
 }
 
 // SSHOpenPlan is the composition root's prepared answer for one SSH open.
@@ -245,8 +250,9 @@ type sessionOpener struct {
 	panes paneWorkspaces
 	// ledger is the durable writer for the helper binding — the existing
 	// content ledger seam, never a second session store.
-	ledger content.LedgerRepository
-	helper HelperSessionOpener
+	ledger   content.LedgerRepository
+	helper   HelperSessionOpener
+	settings *settings.Registry
 	// laneRegistrar records the lifecycle lane a helper-hosted open returned.
 	// It is a seam and not the whole machine because what this needs is one
 	// statement: this lane belongs to this session.
@@ -455,6 +461,10 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 		}
 		// THE HELPER IS ASKED FIRST, for both kinds of destination.
 		if o.helper != nil {
+			if spec.interactive && cfg.PlainSSH == nil && o.settings != nil {
+				mode, err := o.settings.GetSelect(settings.TerminalCompletionMode)
+				cfg.ShellInput = err == nil && mode == settings.CompletionModeShell
+			}
 			openedHosted, selected, oerr := o.helper.OpenHosted(ctx, cfg, claim)
 			if selected {
 				if oerr != nil {

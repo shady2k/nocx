@@ -4,6 +4,7 @@ import { cleanup } from '@solidjs/testing-library'
 import { createSignal } from 'solid-js'
 import {
   ActionsQuickConnectProvider,
+  createRemoteReconnectCommand,
   SSHQuickConnectProvider,
   SSHAliasQuickConnectProvider,
   AdHocQuickConnectProvider,
@@ -2112,6 +2113,52 @@ describe('sections and the row column (ALX-3577)', () => {
       proto.scrollIntoView = original
     }
   })
+
+  it.each(['replaced', 'removed', 'unchanged'])(
+    'checks the selected remote session when the target is %s',
+    async (change) => {
+      const first = vi.fn()
+      const replacement = vi.fn()
+      const target = { id: 'pane-1', sessionId: 'session-a', title: 'Remote Host', run: first }
+      let targets = [target]
+      const ctrl = new QuickConnectController()
+      const command = createRemoteReconnectCommand(() => targets)
+      try {
+        ctrl.mount(container, [
+          new ActionsQuickConnectProvider(vi.fn(), vi.fn(), undefined, undefined, () => [
+            { id: command.id, label: command.label, kind: 'command', drill: command, run: vi.fn() },
+          ]),
+        ])
+        ctrl.showPalette()
+        await vi.waitFor(() => expect(rowTexts().join(' ')).toContain('Reconnect remote helper'))
+        typeQuery(input(), 'Reconnect remote helper')
+        const enter = () =>
+          input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        enter()
+        await vi.waitFor(() => expect(rowTexts().join(' ')).toContain('Remote Host'))
+        typeQuery(input(), 'Remote')
+        if (change === 'replaced') {
+          targets = [{ ...target, sessionId: 'session-b', run: replacement }]
+        } else if (change === 'removed') {
+          targets = []
+        }
+        enter()
+        expect(replacement).not.toHaveBeenCalled()
+        if (change === 'unchanged') {
+          expect(first).toHaveBeenCalledOnce()
+          await vi.waitFor(() => expect(container.querySelector('dialog')?.open).toBe(false))
+        } else {
+          expect(first).not.toHaveBeenCalled()
+          expect(input().value).toBe('Remote')
+          expect(container.querySelector('[role="alert"]')?.textContent ?? '').toContain(
+            'Could not reconnect to the existing remote session.',
+          )
+        }
+      } finally {
+        ctrl.destroy()
+      }
+    },
+  )
 
   it('does not wipe the typed filter or reload when a provider signal changes while open', async () => {
     const [remoteTargetsRevision, setRemoteTargetsRevision] = createSignal(0)

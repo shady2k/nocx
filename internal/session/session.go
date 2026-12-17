@@ -170,6 +170,9 @@ type Config struct {
 	YPixel uint16
 	// Enhanced requests the marker-only prompt env (ADR-0006) for this session.
 	Enhanced bool
+	// ShellInput gives the shell the command line from its first prompt.
+	// It is resolved for a fresh interactive launch by the coordinator.
+	ShellInput bool
 	// ProfileID records the profile this session was opened from, enabling
 	// the connection list to report which rows are live and when they were
 	// last used (nocx-uxs5.4). Empty for ad-hoc/local sessions.

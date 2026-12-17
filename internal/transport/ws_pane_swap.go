@@ -164,6 +164,7 @@ func (s *WSServer) AdoptSwappedShell(swap PaneShellSwap) error {
 	// THE PANE REMEMBERS THE SHELL IT NOW HAS, under the same fence that moved
 	// the driver: a later transport loss asks the helper about THIS session.
 	rec.hostedShell = hostedShellOf(sid, &hosted)
+	rec.softRecovery = nil
 	// A winner can already have exited. Arm its monitor only after the
 	// stack owns it and there will be no more registrations for it.
 	defer func() {

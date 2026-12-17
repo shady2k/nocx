@@ -137,11 +137,22 @@ type reconnectPress struct {
 
 type (
 	softReconnectKey struct{}
+	attachBridgeKey  struct{}
 	softReconnect    struct {
-		shell *PaneShellRef
-		reset func(context.Context, func()) error
+		recovery       *plannedBridgeRecovery
+		awaitingAttach bool
+		reset          func(context.Context, func()) error
 	}
 )
+
+// plannedBridgeRecovery belongs to the pane binding and names the exact
+// session that lost its local bridge. All fields are guarded by paneMu.
+type plannedBridgeRecovery struct {
+	shell    *PaneShellRef
+	identity session.Identity
+	cleaned  <-chan struct{}
+	attempt  chan struct{}
+}
 
 type plainOpen struct {
 	cause  string
@@ -241,6 +252,11 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	rec := s.paneRecords[paneID]
 	var systemSSH *plainOpen
 	var softShell *PaneShellRef
+	attachRecovery, _ := ctx.Value(attachBridgeKey{}).(*paneRecord)
+	if attachRecovery != nil && (rec != attachRecovery || rec.softRecovery == nil) {
+		s.paneMu.Unlock()
+		return errPaneNotBound
+	}
 	if press != nil {
 		var refusal string
 		switch {
@@ -285,11 +301,25 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		s.paneMu.Unlock()
 		return errPaneReconnectBusy
 	}
-	resetBridge := softShell != nil
-	if press == nil {
-		softShell = rec.softRecovery
+	recovery := rec.softRecovery
+	if systemSSH != nil {
+		recovery = nil
+	}
+	resetBridge := softShell != nil && recovery == nil
+	if resetBridge {
+		sess, err := s.registry.Get(softShell.Session)
+		if err != nil || sess.PaneID() != paneID || !sessionPublished(sess) {
+			s.paneMu.Unlock()
+			return refuse(-32602, "The remote session is no longer attached to this pane")
+		}
+		recovery = &plannedBridgeRecovery{shell: softShell, identity: sess.Identity()}
+	}
+	if recovery != nil {
+		softShell = recovery.shell
+		recovery.attempt = make(chan struct{})
 	}
 	rec.busy = true
+	awaitingAttach := recovery != nil && rec.awaitingAttach
 	attemptGeneration := expectedBinding
 	s.paneMu.Unlock()
 	notifyFailure := false
@@ -299,8 +329,13 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	defer func() {
 		s.paneMu.Lock()
 		rec.busy = false
+		if recovery != nil {
+			close(recovery.attempt)
+			recovery.attempt = nil
+		}
 		current := s.paneRecords[paneID] == rec && rec.bindingGeneration == attemptGeneration
-		if current && softShell != nil {
+		live := notifyFailure && current && (recovery == nil || rec.softRecovery == recovery)
+		if current && recovery != nil && rec.softRecovery == recovery {
 			if errors.Is(resultErr, errRequiredShellAbsent) {
 				rec.hostedShell = nil
 			}
@@ -308,7 +343,9 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 				rec.softRecovery = nil
 			}
 		}
-		live := notifyFailure && current
+		if current && systemSSH != nil && resultErr == nil {
+			rec.softRecovery = nil
+		}
 		s.paneMu.Unlock()
 		if !live || resultErr == nil || rec.ctx.Err() != nil || s.stopping() || (ctx.Err() != nil && softShell == nil) {
 			return
@@ -399,8 +436,12 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	answered := openResult{}
 	openMode := context.WithValue(bindCtx, paneReconnectOpenKey{}, rec)
 	if softShell != nil {
-		soft := softReconnect{shell: softShell}
-		if resetBridge {
+		soft := softReconnect{recovery: recovery, awaitingAttach: awaitingAttach}
+		if !resetBridge {
+			if err := waitReadopt(openCtx, recovery.cleaned); err != nil {
+				return &PaneShellWait{Reason: "waiting for the old remote bridge to detach: " + err.Error()}
+			}
+		} else {
 			soft.reset = func(ctx context.Context, drop func()) error {
 				s.paneMu.Lock()
 				if s.paneRecords[paneID] != rec || rec.bindingGeneration != expectedBinding ||
@@ -417,7 +458,8 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 					cleaned = rx.exitCleaned
 				}
 				s.ringsMu.Unlock()
-				rec.softRecovery = softShell
+				recovery.cleaned = cleaned
+				rec.softRecovery = recovery
 				notifyFailure = true
 				s.paneMu.Unlock()
 				drop()
@@ -437,6 +479,11 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		// openInto holds the pane binding and shutdown fences across this
 		// enqueue, just as it does for an RPC result.
 		answered = result
+		if awaitingAttach {
+			// The ordinary attach will claim the restored receiver and choose
+			// its cursor. This open only restores the existing bridge.
+			return nil
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -467,6 +514,71 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		_ = s.endPaneSession(sess) // The closer logs failures after the replacement is committed.
 	}
 	return nil
+}
+
+// recoverSoftAttach lets the next socket finish returning the exact shell
+// whose bridge was intentionally dropped. The ordinary attach still owns
+// claim checks, replay and subscription after the receiver has been restored.
+func (s *WSServer) recoverSoftAttach(ctx context.Context, wconn *wsConn, state *connState, params attachParams) *RPCError {
+	for {
+		s.paneMu.Lock()
+		paneID, recovery := s.findBridgeRecoveryLocked(session.ID(params.SessionID))
+		if recovery == nil {
+			s.paneMu.Unlock()
+			return nil
+		}
+		if params.claimedEpoch() != recovery.identity.Epoch || params.InstanceID != string(recovery.identity.InstanceID) {
+			s.paneMu.Unlock()
+			refusal := refuseClaim(reasonForeignIncarnation, "Invalid params: the claim names a different incarnation of this session")
+			return &refusal
+		}
+		if done := recovery.attempt; done != nil {
+			s.paneMu.Unlock()
+			if err := waitReadopt(ctx, done); err != nil {
+				return &RPCError{Code: -32000, Message: err.Error()}
+			}
+			continue
+		}
+		if ctx.Err() != nil || s.stopping() {
+			s.paneMu.Unlock()
+			return &RPCError{Code: -32000, Message: context.Canceled.Error()}
+		}
+		rec := s.takeRemotePaneLocked(paneID, wconn, state)
+		rec.awaitingAttach = true
+		generation := rec.bindingGeneration
+		s.paneMu.Unlock()
+		err := s.reconnectPane(context.WithValue(ctx, attachBridgeKey{}, rec), paneID, generation, nil)
+		if errors.Is(err, errPaneReconnectBusy) {
+			continue
+		}
+		if err == nil || errors.Is(err, errRequiredShellAbsent) {
+			return nil // the ordinary claim can now report confirmed absence
+		}
+		return &RPCError{Code: -32000, Message: err.Error()}
+	}
+}
+
+// bridgeRecoveryPending covers an attach that raced the initial reset
+// after its preflight had already found the original receiver.
+func (s *WSServer) bridgeRecoveryPending(sid session.ID) bool {
+	s.paneMu.Lock()
+	defer s.paneMu.Unlock()
+	_, recovery := s.findBridgeRecoveryLocked(sid)
+	return recovery != nil
+}
+
+func (s *WSServer) findBridgeRecoveryLocked(sid session.ID) (string, *plannedBridgeRecovery) {
+	for paneID, rec := range s.paneRecords {
+		if recovery := rec.softRecovery; recovery != nil && recovery.shell.Session == sid {
+			return paneID, recovery
+		}
+	}
+	for paneID, detached := range s.detachedPanes {
+		if recovery := detached.softRecovery; recovery != nil && recovery.shell.Session == sid {
+			return paneID, recovery
+		}
+	}
+	return "", nil
 }
 
 // helperReconnectRegistrar registers the supervisor operation, not a shell.

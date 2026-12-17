@@ -102,6 +102,7 @@ import {
   SSHQuickConnectProvider,
   SSHAliasQuickConnectProvider,
   SecretsQuickConnectProvider,
+  createRemoteReconnectCommand,
   type DrillCommand,
   type QuickConnectProvider,
 } from './quick-connect'
@@ -865,6 +866,7 @@ function main(): void {
     if (connectionState().kind !== 'online') return []
     return tm.remoteReconnectTargets().map(({ title, terminal, sessionId }) => ({
       id: terminal.backendPaneId,
+      sessionId,
       title,
       pending: remoteReconnectPending,
       run: () => {
@@ -2304,45 +2306,7 @@ function main(): void {
     },
   }
 
-  const remoteReconnectCommand: DrillCommand = {
-    id: '__remote_reconnect__',
-    get label() {
-      return t('processes.remoteReconnect', 'Reconnect remote helper')
-    },
-    get detail() {
-      return t('processes.remoteDetail', 'The current terminal session and command keep running.')
-    },
-    steps: [
-      {
-        name: 'session',
-        fetch: () => {
-          const targets = remoteReconnectTargets()
-          if (targets.length === 0) {
-            return Promise.resolve([
-              {
-                id: '__no_remote_sessions__',
-                label: t('processes.noRemoteSessions', 'No remote helper sessions to reconnect.'),
-                system: true,
-              },
-            ])
-          }
-          return Promise.resolve(
-            targets.map((target) => ({
-              id: target.id,
-              label: target.title,
-            })),
-          )
-        },
-      },
-    ],
-    run: (selections) => {
-      const chosenId = selections[0]?.item.id
-      if (!chosenId) return
-      remoteReconnectTargets()
-        .find((target) => target.id === chosenId)
-        ?.run()
-    },
-  }
+  const remoteReconnectCommand = createRemoteReconnectCommand(remoteReconnectTargets)
 
   const qcProviders: QuickConnectProvider[] = [
     new ActionsQuickConnectProvider(

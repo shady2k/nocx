@@ -1022,6 +1022,11 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 	} else if cfg.Kind == session.KindRemote {
 		res, err = o.openSSH(ctx, spawn, cfg, claim, generation)
 	} else {
+		if cfg.ShellInput {
+			// Without a lifecycle lane the existing shell startup keeps its
+			// visible prompt, and the grid owns all input from the first key.
+			spawn.lifecycle = nil
+		}
 		// The shell, the argv and the environment are all the daemon's: D3
 		// refuses any op whose params carry a free-form []string, and the helper
 		// resolves the login shell through the same internal/loginshell this
@@ -1130,7 +1135,7 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 			rollback()
 			return transport.HostedSessionOpen{}, true, c, fmt.Errorf("recording local helper launch pid: %w", err)
 		}
-		if cfg.PlainSSH == nil {
+		if cfg.PlainSSH == nil && !cfg.ShellInput {
 			status, reason = localIntegrationStatus(launch, res.LifecycleLane)
 			o.watchForReplacement(res.Session, launch.Pid, shell)
 		}
@@ -1165,6 +1170,7 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 		IntegrationShellVersion: shellVersion,
 		IntegrationStatus:       status,
 		IntegrationReason:       reason,
+		ConventionalInput:       cfg.ShellInput,
 		// The bundle's own outcome, and it is NOT part of the integration axis
 		// above (nocx-1kejz.4): a session whose copy did not land may still
 		// integrate from a generation already on the far side, so what the
@@ -1643,8 +1649,13 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 			defer func() { _ = hold.Close() }()
 		}
 	}
-	// A raw shell cannot authenticate the integration lifecycle channel.
-	if !hostmode.Mode(cfg.Remote.IntegrationMode).DeliversScripts() {
+	// The launch preference is per shell. Keep the host's delivery policy
+	// for consent and future opens, even when this shell uses native input.
+	launchMode := hostmode.Mode(cfg.Remote.IntegrationMode)
+	if cfg.ShellInput {
+		launchMode = hostmode.Raw
+	}
+	if !launchMode.DeliversScripts() {
 		spawn.lifecycle = nil
 	}
 	// WHAT THE PERSON IS TOLD WHEN THE COPY DID NOT LAND (nocx-1kejz.4).
@@ -1664,7 +1675,10 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 	endPublish := diagnostics.Stage(ctx, diagnostics.StagePublish)
 	cfg.Remote.HostKeyFingerprint = authenticatedFingerprint
 	o.recordConfirmedConnection(connectionID, target, authenticatedFingerprint)
-	perr := o.publishForPane(ctx, cfg)
+	var perr error
+	if !cfg.ShellInput {
+		perr = o.publishForPane(ctx, cfg)
+	}
 	endPublish(perr)
 	if perr != nil {
 		var khErr *ssh.ErrKnownHostsParse
@@ -1675,6 +1689,7 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 			authenticatedFingerprint = ""
 			cfg.Remote.HostKeyFingerprint = ""
 			cfg.Remote.IntegrationMode = string(hostmode.Raw)
+			launchMode = hostmode.Raw
 			integrationReason = ssh.ReasonHostKeyUnconfirmed
 			spawn.lifecycle = nil
 		}
@@ -1711,7 +1726,7 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 	} else {
 		diagnostics.NotePublish(ctx, "failed:"+string(publishFailure))
 	}
-	params := o.sshSpawnParams(cfg, target, claim, hostmode.Mode(cfg.Remote.IntegrationMode), authenticatedFingerprint)
+	params := o.sshSpawnParams(cfg, target, claim, launchMode, authenticatedFingerprint)
 	params.Destination.SignAttemptID = attemptID
 	// THE SHELL IS OPENED THROUGH THE OPEN ORDER WHEN THERE IS ONE TO RACE
 	// (design §5.2, nocx-oalo1.8.3). A destination this build can integrate

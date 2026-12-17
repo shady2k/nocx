@@ -189,7 +189,8 @@ type paneRecord struct {
 	// on another request and would otherwise open a second shell while the
 	// first is still dialing.
 	busy               bool
-	softRecovery       *PaneShellRef // exact shell to reattach after a planned bridge reset
+	softRecovery       *plannedBridgeRecovery
+	awaitingAttach     bool // a recovery reader is not subscribed until attach answers
 	registering        chan struct{}
 	connectionSequence uint64
 	failedGeneration   uint64
@@ -228,6 +229,7 @@ type paneRecord struct {
 // open, and adopted back into paneRecord when a renderer attaches to the
 // pane's live session.
 type detachedPaneRecord struct {
+	softRecovery      *plannedBridgeRecovery
 	params            openParams
 	hostedShell       *hostedPaneShell
 	sshTarget         *ssh.DialTarget
@@ -302,9 +304,11 @@ func (s *WSServer) forgetHostedShell(sess session.Session) {
 	defer s.paneMu.Unlock()
 	if rec := s.paneRecords[paneID]; rec != nil && rec.hostedShell != nil && rec.hostedShell.Session == sess.ID() {
 		rec.hostedShell = nil
+		rec.softRecovery = nil
 	}
 	if detached := s.detachedPanes[paneID]; detached != nil && detached.hostedShell != nil && detached.hostedShell.Session == sess.ID() {
 		detached.hostedShell = nil
+		detached.softRecovery = nil
 	}
 }
 
@@ -454,6 +458,7 @@ func (s *WSServer) unbindPanesFor(wconn *wsConn) {
 			}
 			s.detachedPanes[paneID] = &detachedPaneRecord{
 				params:            rec.params,
+				softRecovery:      rec.softRecovery,
 				hostedShell:       rec.hostedShell,
 				sshTarget:         rec.sshTarget,
 				bindingGeneration: rec.bindingGeneration,
@@ -627,31 +632,18 @@ func (s *WSServer) attachRemotePaneLocked(paneID string, sess session.Session, w
 	if rec := s.paneRecords[paneID]; rec != nil && rec.wconn == wconn {
 		return rec
 	}
-	var params openParams
-	var hostedShell *hostedPaneShell
-	var sshTarget *ssh.DialTarget
-	var bindingGeneration uint64
 	if rec := s.paneRecords[paneID]; rec != nil {
 		if !matchesSession && (rec.hostedShell == nil || rec.hostedShell.Session != sess.ID()) {
 			return nil
 		}
-		params = rec.params
-		hostedShell = rec.hostedShell
-		sshTarget = rec.sshTarget
-		bindingGeneration = rec.bindingGeneration
-		rec.socketGone = true
-		rec.cancel()
 	} else if detached := s.detachedPanes[paneID]; detached != nil {
 		if !matchesSession && detached.hostedShell != nil && detached.hostedShell.Session != sess.ID() {
 			return nil
 		}
-		params = detached.params
-		hostedShell = detached.hostedShell
-		sshTarget = detached.sshTarget
-		bindingGeneration = detached.bindingGeneration
 	}
-	if params.Kind == "" {
-		params = openParams{
+	rec := s.takeRemotePaneLocked(paneID, wconn, owner)
+	if rec.params.Kind == "" {
+		rec.params = openParams{
 			Kind:      "ssh",
 			PaneID:    paneID,
 			ProfileID: sess.ProfileID(),
@@ -660,22 +652,36 @@ func (s *WSServer) attachRemotePaneLocked(paneID string, sess session.Session, w
 			Rows:      24,
 		}
 	}
-	if s.paneRecords == nil {
-		s.paneRecords = make(map[string]*paneRecord)
-	}
-	ctx, cancel := context.WithCancel(s.lifetimeCtx)
-	rec := &paneRecord{
-		wconn:             wconn,
-		state:             owner,
-		params:            params,
-		ctx:               ctx,
-		cancel:            cancel,
-		hostedShell:       hostedShell,
-		sshTarget:         sshTarget,
-		bindingGeneration: bindingGeneration,
-	}
 	if matchesSession {
 		applyPaneConnectionLocked(rec, p)
+	}
+	return rec
+}
+
+// takeRemotePaneLocked transfers the existing binding to the new socket.
+func (s *WSServer) takeRemotePaneLocked(paneID string, wconn *wsConn, owner *connState) *paneRecord {
+	if current := s.paneRecords[paneID]; current != nil && current.wconn == wconn {
+		return current
+	}
+	ctx, cancel := context.WithCancel(s.lifetimeCtx)
+	rec := &paneRecord{wconn: wconn, state: owner, ctx: ctx, cancel: cancel}
+	if current := s.paneRecords[paneID]; current != nil {
+		rec.params = current.params
+		rec.hostedShell = current.hostedShell
+		rec.sshTarget = current.sshTarget
+		rec.bindingGeneration = current.bindingGeneration
+		rec.softRecovery = current.softRecovery
+		current.socketGone = true
+		current.cancel()
+	} else if detached := s.detachedPanes[paneID]; detached != nil {
+		rec.params = detached.params
+		rec.hostedShell = detached.hostedShell
+		rec.sshTarget = detached.sshTarget
+		rec.bindingGeneration = detached.bindingGeneration
+		rec.softRecovery = detached.softRecovery
+	}
+	if s.paneRecords == nil {
+		s.paneRecords = make(map[string]*paneRecord)
 	}
 	s.paneRecords[paneID] = rec
 	delete(s.detachedPanes, paneID)
@@ -699,6 +705,7 @@ func (s *WSServer) answerRemoteAttach(rx *sessionRx, sess session.Session, wconn
 	if rec == nil {
 		return
 	}
+	rec.awaitingAttach = false
 	if parked := s.parkedPanes[paneID]; parked != nil {
 		active, _ := parked.stack.Active()
 		if active == parked.local && !rec.busy {
@@ -758,7 +765,7 @@ func (s *WSServer) PublishPaneConnection(p PaneConnection) {
 	s.paneEpochs[p.PaneID] = p.ConnectionEpoch
 	if rec != nil {
 		applyPaneConnectionLocked(rec, p)
-		if rec.wconn != nil {
+		if rec.wconn != nil && !rec.awaitingAttach {
 			if err := rec.wconn.TryNotify("pane.connection", mustMarshal(p)); err != nil {
 				s.log.Debug("write pane.connection notification", "pane", p.PaneID, "error", err)
 			} else {
@@ -779,7 +786,7 @@ type ledgerReconciledParams struct {
 func (s *WSServer) PublishLedgerReconciled(ctx context.Context, paneID string) {
 	s.paneMu.Lock()
 	defer s.paneMu.Unlock()
-	if rec := s.paneRecords[paneID]; rec != nil && rec.wconn != nil {
+	if rec := s.paneRecords[paneID]; rec != nil && rec.wconn != nil && !rec.awaitingAttach {
 		if err := rec.wconn.TryNotify("ledger.reconciled", mustMarshal(ledgerReconciledParams{PaneID: paneID})); err != nil {
 			log.From(ctx).Debug("write ledger.reconciled notification", "pane", paneID, "error", err)
 		}

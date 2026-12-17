@@ -31,6 +31,7 @@ import (
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/panedriver"
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/settings"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/waittest"
 )
@@ -74,6 +75,7 @@ func (o *reattachHostedOpener) OpenHosted(ctx context.Context, cfg session.Confi
 	}
 	return HostedSessionOpen{
 		Session: s, Host: cfg.Host, Account: "alice",
+		ConventionalInput: cfg.ShellInput,
 		// Both are what makes this a FAR helper's shell rather than this
 		// machine's: the generation names the id space and the command is the
 		// binary on that host.
@@ -123,9 +125,10 @@ type reattachDouble struct {
 	chanels map[session.ID]*readoptChannel
 	// replayed is what the far end still has to print when the recorded
 	// answer takes the shell back.
-	replayed []byte
-	mu       sync.Mutex
-	mode     reattachAnswer
+	replayed          []byte
+	mu                sync.Mutex
+	mode              reattachAnswer
+	conventionalInput bool
 
 	asked atomic.Int32
 	specs []OpenSpec
@@ -164,6 +167,7 @@ func (d *reattachDouble) ReattachPaneShell(ctx context.Context, spec OpenSpec, c
 		Hosted: HostedSessionOpen{
 			Session: s, Host: cfg.Host, Account: "alice",
 			Generation: "gen-far", HelperCommand: "/home/alice/.nocx/helper",
+			ConventionalInput: d.conventionalInput,
 		},
 	}, true, nil
 }
@@ -316,9 +320,13 @@ func assertPaneOpenedContract(t *testing.T, raw json.RawMessage) {
 }
 
 func TestReconnectPaneTakesTheSameShellBackWithoutASecondOne(t *testing.T) {
-	env := newReattachEnv(t)
+	config := completionSettings(t, "nocx")
+	env := newReattachEnv(t, WithSettingsRegistry(config))
 	sess := env.openPane(t)
 	before := sess.ID()
+	if err := config.SetSelect(settings.TerminalCompletionMode, "shell"); err != nil {
+		t.Fatal(err)
+	}
 	env.drop(t, before)
 	env.double.set(answerTaken)
 
@@ -361,6 +369,34 @@ func TestReconnectPaneTakesTheSameShellBackWithoutASecondOne(t *testing.T) {
 	}
 	if fact.Open.SessionID != string(before) {
 		t.Fatalf("pane.opened names %q, want the same shell %q", fact.Open.SessionID, before)
+	}
+	if !fact.Open.AwaitsIntegration {
+		t.Fatal("a reattached integrated SSH shell was treated as conventional after the setting changed")
+	}
+}
+
+func TestReconnectShellModeKeepsConventionalInputAfterPreferenceChanges(t *testing.T) {
+	config := completionSettings(t, "shell")
+	env := newReattachEnv(t, WithSettingsRegistry(config))
+	env.double.conventionalInput = true
+	before := env.openPane(t).ID()
+	if env.ws.sessionAwaitsIntegration(before) {
+		t.Fatal("Shell mode is waiting for integration on the first open")
+	}
+	if err := config.SetSelect(settings.TerminalCompletionMode, "nocx"); err != nil {
+		t.Fatal(err)
+	}
+	env.drop(t, before)
+	env.double.set(answerTaken)
+	if err := env.ws.ReconnectPane(t.Context(), reattachPane, env.binding); err != nil {
+		t.Fatal(err)
+	}
+	var fact paneOpened
+	if err := json.Unmarshal(readNotification(t, env.socket, "pane.opened", wantWithin), &fact); err != nil {
+		t.Fatal(err)
+	}
+	if fact.NewShell || fact.Open.SessionID != string(before) || fact.Open.AwaitsIntegration || env.opener.count() != 1 {
+		t.Fatalf("the original conventional shell did not survive: %+v", fact)
 	}
 }
 

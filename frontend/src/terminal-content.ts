@@ -6608,6 +6608,7 @@ export class TerminalContent extends BasePaneContent {
       return
     }
     try {
+      this._connectionHead?.note(null)
       await this._connectionClient.reconnectPane(paneId, epoch, 'open-plain')
     } catch (err) {
       const offer = this._connectionStore.plainOffer()

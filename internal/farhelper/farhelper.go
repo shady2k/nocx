@@ -547,6 +547,7 @@ func (r *Registry) acquire(ctx context.Context, connectionID, shellFingerprint s
 		return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
 	}
 	var retryID uint64
+	canRequestRetry := shellFingerprint != ""
 	var inputsChecked <-chan struct{}
 	if shellFingerprint != "" {
 		e.mu.Lock()
@@ -561,10 +562,6 @@ func (r *Registry) acquire(ctx context.Context, connectionID, shellFingerprint s
 				e.shellInputs = make(chan struct{})
 			}
 			inputsChecked = e.shellInputs
-		}
-		if e.conn.HostKeyFingerprint == shellFingerprint && e.shellCanRetryLocked() {
-			retryID = e.workID
-			e.shellRetry = retryID
 		}
 		e.mu.Unlock()
 		e.notify()
@@ -595,12 +592,27 @@ func (r *Registry) acquire(ctx context.Context, connectionID, shellFingerprint s
 			e.mu.Unlock()
 			return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
 		}
-		if e.frozen && e.phase != phaseAbsent {
+		if e.frozen && (shellFingerprint != "" || e.phase != phaseAbsent) {
 			e.mu.Unlock()
 			return nil, &Unavailable{Reason: ReasonHelperLost, Action: ActionNone}
 		}
 		openingShell := shellFingerprint != "" && e.conn.State == hostconn.Opening
 		awaitingFingerprint := shellFingerprint != "" && e.conn.HostKeyFingerprint == ""
+		if shellFingerprint != "" && !openingShell &&
+			(!e.connectedLocked() || (!awaitingFingerprint && e.conn.HostKeyFingerprint != shellFingerprint)) {
+			e.mu.Unlock()
+			return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
+		}
+		if canRequestRetry && !openingShell && !awaitingFingerprint {
+			// An open that arrived during authentication gets its one retry
+			// once the authenticated connection is ready.
+			canRequestRetry = false
+			if e.shellCanRetryLocked() {
+				retryID = e.workID
+				e.shellRetry = retryID
+				e.notify()
+			}
+		}
 		awaitingRetry := retryID != 0 && retryID == e.workID && e.shellCanRetryLocked()
 		if !openingShell && !awaitingFingerprint && !awaitingRetry {
 			switch e.phase {

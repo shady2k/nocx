@@ -47,7 +47,6 @@ import (
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/shellintegration"
 	"github.com/shady2k/nocx/internal/ssh"
-	"github.com/shady2k/nocx/internal/transport"
 )
 
 // remoteShellSetupTimeout is a deliberate spawn-to-first-PTY-output budget,
@@ -160,11 +159,6 @@ type hostedSpawnResult struct {
 	// Claim is the key this shell's spawn carried. The binding completes THIS
 	// key's row and leaves the sibling attempt's claim to its own helper.
 	Claim string
-	// Hosted is the ready open answer for a candidate the far helper opened.
-	// The far route builds the whole shape itself (helper command, generation,
-	// address, lifecycle), and rebuilding it from local metadata would name a
-	// machine that is not there.
-	Hosted *transport.HostedSessionOpen
 	// LifecycleTransport names the transport the lane rides, which is what a
 	// nested sudo/su's grant is composed against (nocx-u7uh.11). Carried
 	// beside the lane rather than derived from it because only the adapter

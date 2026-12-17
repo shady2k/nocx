@@ -193,7 +193,7 @@ func transition(s decisionState, ev event) (decisionState, effects) {
 			// of the prior host's build or terminal outcome.
 			s.installed = nil
 			s.everServed = false
-			if s.phase == phaseAbsent && outcomeAbsent(s.reason) {
+			if s.phase == phaseAbsent {
 				s.phase = phaseDeciding
 				s.reason = ""
 				s.action = ActionNone
@@ -378,7 +378,7 @@ func transition(s decisionState, ev event) (decisionState, effects) {
 				fx.step = stepProbe
 			case !s.found:
 				fx.step = stepFind
-			case !s.conn.Slow && (s.conn.ShellReady || ev.shellRequested):
+			case ev.shellRequested || (!s.conn.Slow && s.conn.ShellReady):
 				fx.step = stepInstall
 			default:
 				return s, fx
@@ -645,9 +645,10 @@ func (e *entry) accept(ev event) {
 	}
 	previous := e.client
 	previousFingerprint := e.conn.HostKeyFingerprint
+	previousState := e.conn.State
 	next, fx := transition(e.decisionState, ev)
 	e.decisionState = next
-	if ev.kind == eventInputs && e.shellInputs != nil {
+	if (ev.kind == eventInputs || ev.kind == eventFreeze) && e.shellInputs != nil {
 		close(e.shellInputs)
 		e.shellInputs = nil
 	}
@@ -664,7 +665,7 @@ func (e *entry) accept(ev event) {
 	}
 	status := e.statusLocked()
 	changed := status != e.lastStatus || ev.kind == eventClose
-	if changed || previousFingerprint != e.conn.HostKeyFingerprint {
+	if changed || ev.kind == eventFreeze || previousFingerprint != e.conn.HostKeyFingerprint || previousState != e.conn.State {
 		e.lastStatus = status
 		close(e.ready)
 		e.ready = make(chan struct{})

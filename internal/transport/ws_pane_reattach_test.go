@@ -140,6 +140,8 @@ func (d *reattachDouble) set(mode reattachAnswer) {
 	d.mu.Unlock()
 }
 
+func (*reattachDouble) CapturePaneShellEnd(PaneShellRef) PaneShellEnd { return PaneShellEnd{} }
+
 func (d *reattachDouble) ReattachPaneShell(ctx context.Context, spec OpenSpec, cfg session.Config) (PaneShellReattach, bool, error) {
 	d.asked.Add(1)
 	d.mu.Lock()

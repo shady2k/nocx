@@ -471,7 +471,7 @@ func (f *fakeSessionRegistry) EndSession(id session.ID) error {
 	return complete()
 }
 
-func (f *fakeSessionRegistry) PrepareEndSession(id session.ID) (session.Session, func() error, error) {
+func (f *fakeSessionRegistry) PrepareEndSession(id session.ID, expected ...session.Identity) (session.Session, func() error, error) {
 	return f.PrepareDetachSession(id)
 }
 

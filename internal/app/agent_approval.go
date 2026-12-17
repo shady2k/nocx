@@ -313,22 +313,21 @@ func (s *agentApprovalService) Forget(sid session.ID) {
 // kept its admitted caller, and the grant inside it stayed usable until the
 // socket happened to end.
 func (s *agentApprovalService) SessionEnded(sessionID string) {
+	s.EndSessionAdmission(sessionID)
+	if s != nil && s.farToolSockets != nil && sessionID != "" {
+		s.farToolSockets.SessionEnded(session.ID(sessionID))
+	}
+}
+
+// EndSessionAdmission releases the grant and bearer when the closer has
+// separately captured the far helper and its tool socket.
+func (s *agentApprovalService) EndSessionAdmission(sessionID string) {
 	if s == nil || sessionID == "" {
 		return
 	}
 	s.Forget(session.ID(sessionID))
-	// AND WHAT THE LAUNCH LEFT GOES WITH IT: the pane is gone, so no interval
-	// will bind that bearer again and nothing else would ever drop it.
 	if s.spawnTokens != nil {
 		s.spawnTokens.Forget(session.ID(sessionID))
-	}
-	// AND THE TOOL SURFACE THAT LAUNCH WAS GIVEN, when it had one (nocx-e2bws):
-	// the far pane's socket is ended here, on the same event, because "the pane
-	// can produce no another call" is exactly what makes a listener on somebody
-	// else's host wrong to keep — and because one event with two orders of
-	// arrival would let the socket outlive the credential it carried.
-	if s.farToolSockets != nil {
-		s.farToolSockets.SessionEnded(session.ID(sessionID))
 	}
 }
 

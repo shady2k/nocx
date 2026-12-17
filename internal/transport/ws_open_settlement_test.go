@@ -155,7 +155,23 @@ type gatedEndRegistry struct {
 	once    sync.Once
 }
 
+func (r *gatedEndRegistry) PrepareEndSession(id session.ID, expected ...session.Identity) (session.Session, func() error, error) {
+	sess, finish, err := r.Registry.PrepareEndSession(id, expected...)
+	if err != nil {
+		return nil, nil, err
+	}
+	return sess, func() error {
+		r.beforeEnd(id)
+		return finish()
+	}, nil
+}
+
 func (r *gatedEndRegistry) EndSession(id session.ID) error {
+	r.beforeEnd(id)
+	return r.Registry.EndSession(id)
+}
+
+func (r *gatedEndRegistry) beforeEnd(id session.ID) {
 	r.mu.Lock()
 	r.ends[id]++
 	r.mu.Unlock()
@@ -168,7 +184,6 @@ func (r *gatedEndRegistry) EndSession(id session.ID) error {
 		close(r.entered)
 		<-r.release
 	}
-	return r.Registry.EndSession(id)
 }
 
 func (r *gatedEndRegistry) endsFor(id session.ID) int {

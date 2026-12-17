@@ -163,7 +163,7 @@ func (dispositionRegistry) Close(session.ID) error { return nil }
 
 func (dispositionRegistry) EndSession(session.ID) error { return nil }
 
-func (dispositionRegistry) PrepareEndSession(session.ID) (session.Session, func() error, error) {
+func (dispositionRegistry) PrepareEndSession(session.ID, ...session.Identity) (session.Session, func() error, error) {
 	return nil, func() error { return nil }, nil
 }
 

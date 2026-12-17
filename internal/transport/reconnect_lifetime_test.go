@@ -63,7 +63,7 @@ func TestOldReconnectTeardownCannotEraseReopenedPaneLifetime(t *testing.T) {
 
 	// Reuse both the renderer id and its connection state, as a layout close and
 	// reopen on the same WebSocket does, while the old external close is parked.
-	ws.unbindPane(params.PaneID)
+	ws.closeLayoutPane(params.PaneID)
 	ws.bindPane(params.PaneID, wc, oldState, params)
 	current := ws.paneRecordOf(params.PaneID)
 	newChannel := newExitEndableChannel()
@@ -104,7 +104,7 @@ func TestCanceledReconnectCannotReplaceNewPaneBinding(t *testing.T) {
 	if _, err := ws.bindPaneForOpen(oldCtx, params.PaneID, wc, state, params); err != nil {
 		t.Fatal(err)
 	}
-	ws.unbindPane(params.PaneID)
+	ws.closeLayoutPane(params.PaneID)
 	cancel()
 	current, err := ws.bindPaneForOpen(context.Background(), params.PaneID, wc, state, params)
 	if err != nil {
@@ -141,7 +141,7 @@ func TestPlannedBridgeRecoveryEndsWithThePaneBinding(t *testing.T) {
 				t.Fatal("socket loss discarded the original shell's recovery")
 			}
 			if leave == "close" {
-				ws.unbindPane(params.PaneID)
+				ws.closeLayoutPane(params.PaneID)
 			} else if _, err := ws.bindPaneForOpen(ctx, params.PaneID, &wsConn{}, newConnState(), params); err != nil {
 				t.Fatal(err)
 			}

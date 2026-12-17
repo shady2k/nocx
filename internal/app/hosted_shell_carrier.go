@@ -556,6 +556,24 @@ func (r *helperRegistry) SessionEnded(sid session.ID) {
 	r.tearDownFarToolSocket(sid)
 }
 
+// endHostedCarrier releases the captured carrier and takes its socket only
+// while the carrier still owns the registry slot. A replacement is untouched.
+func (r *helperRegistry) endHostedCarrier(h *hostedShellCarrier) {
+	sid := h.f.sid
+	r.mu.Lock()
+	var held farToolSocket
+	var ok bool
+	if r.hosts[sid] == h {
+		held, ok = r.farTools[sid]
+		delete(r.farTools, sid)
+	}
+	r.mu.Unlock()
+	h.sessionEnded()
+	if ok {
+		r.closeFarToolSocket(sid, held)
+	}
+}
+
 // SessionTransportLost closes the dead helper client and tears down the far
 // tool socket after a transport drop, while keeping the hostedShellCarrier
 // registered so a reconnect can dial a fresh lane and ask the far helper
@@ -592,6 +610,10 @@ func (r *helperRegistry) tearDownFarToolSocket(sid session.ID) {
 	if !ok {
 		return
 	}
+	r.closeFarToolSocket(sid, held)
+}
+
+func (r *helperRegistry) closeFarToolSocket(sid session.ID, held farToolSocket) {
 	ctx, cancel := context.WithTimeout(context.Background(), farToolTeardownTimeout)
 	defer cancel()
 	// A ZERO ID IS A LISTENER STILL BEING OPENED: the session ended inside that
@@ -1257,6 +1279,12 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	// The registry holds this carrier until the hosted session ends.
 	h.attachedClient = c
 	h.shellInstance = c.InstanceID()
+	if binding, ok := ctx.Value(sshPaneBindingKey{}).(sshPaneBinding); ok && r.far != nil {
+		if lease, serving := r.far.Serving(binding.connectionID); serving && lease.HostKeyFingerprint == fingerprint &&
+			lease.Installed.Generation == installed.generation && lease.Client().InstanceID() == h.shellInstance {
+			h.closeControl = lease.Client()
+		}
+	}
 	r.mu.Lock()
 	r.hosts[sid] = h
 	r.mu.Unlock()
@@ -1996,9 +2024,12 @@ type hostedShellCarrier struct {
 	attachedClient *client.Client
 	// The helper process that admitted this shell, retained across bridge loss.
 	shellInstance string
-	sudoRelay     *remoteSudoRelay
-	dead          bool
-	closing       bool
+	// The already-open serving lane can carry an explicit close after this
+	// pane's own bridge is dropped. The far registry still owns the lane.
+	closeControl *client.Client
+	sudoRelay    *remoteSudoRelay
+	dead         bool
+	closing      bool
 }
 
 // screenClient is the route a remote pane's screen is read through: this

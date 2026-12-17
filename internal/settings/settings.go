@@ -1321,6 +1321,23 @@ var TerminalFontFamily = MustRegisterSelect(SelectSpec{
 	},
 })
 
+// CompletionModeShell gives the shell ownership of the command line.
+const CompletionModeShell = "shell"
+
+// TerminalCompletionMode is read when a new interactive shell is launched.
+var TerminalCompletionMode = MustRegisterSelect(SelectSpec{
+	Key:         "terminal.completionMode",
+	Section:     "Terminal",
+	Label:       "Command completion",
+	Description: "Applies to new sessions. In Shell mode, your shell edits the command line and handles Tab.",
+	DataClass:   PublicConfig,
+	Default:     "nocx",
+	Options: []SelectOption{
+		{Value: "nocx", Label: "nocx"},
+		{Value: CompletionModeShell, Label: "Shell"},
+	},
+})
+
 // ── Declared groups ────────────────────────────────────────────────────
 // The settings rail's group catalogue (nocx-dgsp): declared here, shipped
 // beside the declarations in settings.describe, rendered by the frontend

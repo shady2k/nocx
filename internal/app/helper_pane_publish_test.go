@@ -240,6 +240,28 @@ func TestARawPanePublishesNothing(t *testing.T) {
 	t.Logf("MEASURED a raw pane: no publish, and the spawn still happened (%d)", 1)
 }
 
+func TestSSHShellCompletionUsesRawSpawnWithScriptHostPolicy(t *testing.T) {
+	stand := startPaneStand(t)
+	installer := &paneInstaller{daemon: stand.daemon}
+	cfg := stand.sshConfig("script", installer)
+	cfg.ShellInput = true
+	opened, err := stand.openSSHOnce(t, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = opened.Session.Close() })
+	spawns := stand.daemon.spawner.sshSpawns()
+	if len(spawns) != 1 || string(spawns[0].Mode) != "raw" || spawns[0].Lifecycle != nil {
+		t.Fatal("Shell completion should request exactly one raw SSH spawn with no lifecycle launch")
+	}
+	if hosts, _ := installer.calls(); len(hosts) != 0 {
+		t.Fatalf("Shell completion published for %v", hosts)
+	}
+	if cfg.Remote.IntegrationMode != "script" || !opened.ConventionalInput {
+		t.Fatal("Shell completion should retain the script delivery preference and open a conventional terminal")
+	}
+}
+
 // TestAPaneWithNoInstallerOpensWithoutAPublish is the second pair: a build or a
 // wiring that stamps no installer publishes nothing and PANICS nowhere. It is
 // the same shape internal/ssh's startPublish had for a nil installer — a

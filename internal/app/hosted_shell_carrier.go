@@ -818,7 +818,7 @@ func (r *helperRegistry) openHoldingLeaseWith(ctx context.Context, cfg session.C
 		// ordinary single-shell path stays exactly as it was for that wiring —
 		// and it is where the far lane, the authenticated fingerprint and the
 		// installed command are recorded before the open answers (ALX-2176).
-		if order != nil && order.local != nil && cfg.PaneID != "" && order.binding.generation != 0 && r.lifecycle != nil {
+		if !cfg.ShellInput && order != nil && order.local != nil && cfg.PaneID != "" && order.binding.generation != 0 && r.lifecycle != nil {
 			opened, selected, oerr := r.openFarOrder(ctx, cfg, claim, opts, lease.Installed, fingerprint, order.local, order.binding)
 			return opened, hold, selected, oerr
 		}
@@ -985,7 +985,7 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	var stopDownlink context.CancelFunc
 	// cursor is the leg's applied cursor (lifecycle_cursor.go, ADR-0077).
 	var cursor *lifecycleCursor
-	if r.lifecycle != nil {
+	if r.lifecycle != nil && !cfg.ShellInput {
 		// THE DELIVERY CONTEXT IS THE PANE'S LIFETIME, not this request's:
 		// the request context dies with the renderer's socket while the PTY
 		// deliberately lives on (AD-9). WithoutCancel keeps its values and
@@ -1367,7 +1367,8 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	}
 	opened := transport.HostedSessionOpen{
 		Session: sess, Host: cfg.Host, Account: f.account, Generation: installed.generation,
-		HelperCommand: installed.command, Fingerprint: fingerprint,
+		ConventionalInput: cfg.ShellInput,
+		HelperCommand:     installed.command, Fingerprint: fingerprint,
 		LifecycleLane: lifecycleLane, StartLifecycle: startLifecycle,
 		AbortLifecycle: abortLifecycle, DetachLifecycle: detachLifecycle,
 		// The two ends of one fact meet here and nowhere else: the

@@ -353,6 +353,38 @@ builtin printf 'PROMPT=[%s]' "$PROMPT"
 	}
 }
 
+func TestVisiblePromptStaysStableWithoutLifecycleChannel(t *testing.T) {
+	for _, tc := range []struct {
+		shell, script, prompt, hook string
+	}{
+		{"bash", bashScript, "PS1", "__nocx_prompt_command"},
+		{"zsh", zshScript, "PROMPT", "for f in $precmd_functions; do $f; done"},
+	} {
+		t.Run(tc.shell, func(t *testing.T) {
+			shell := requireShell(t, tc.shell)
+			script := writeScriptFile(t, "nocx."+tc.shell, tc.script)
+			prog := `
+export NOCX_PROMPT_MODE=marker-only
+unset NOCX_LIFECYCLE_FD NOCX_LIFECYCLE_PORT
+` + launcherEnvBlock(LaunchOptions{Enhanced: true, NativePrompt: true, SessionID: "completion-test"}) + tc.prompt + `='visible> '
+source "$1"
+` + tc.hook + `
+first="$` + tc.prompt + `"
+` + tc.hook + `
+` + tc.hook + `
+if [ "$first" = "$` + tc.prompt + `" ] && [ "$first" != 'visible> ' ]; then
+    printf 'STABLE=[%s]\n' "$first"
+else
+    printf 'PROMPT_LENGTHS=[%s,%s]\n' "${#first}" "${#` + tc.prompt + `}"
+fi
+`
+			if out := runShellProg(t, shell, prog, script); !strings.Contains(out, "STABLE=[visible> ") {
+				t.Fatalf("the visible prompt did not keep a stable marker: %q", tail(out, 240))
+			}
+		})
+	}
+}
+
 // TestZshNativeModeRestoresVisiblePrompt spawns a marker-only zsh, invokes
 // __nocx_native_mode, then runs precmd hooks and asserts the prompt is
 // visible (contains % or #, not merely a B marker) — nocx-4ff.9.

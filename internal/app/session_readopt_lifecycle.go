@@ -78,10 +78,11 @@ import (
 // the integration axis, while the adapter and its carrier are wired into the
 // same StartLifecycle/AbortLifecycle pair the ordinary open already uses.
 type lifecycleAdoption struct {
-	// status and reason are the integration axis's own vocabulary. status is
-	// never empty: a session that was asked about has an answer.
-	status string
-	reason ssh.RefusalReason
+	// status and reason are the integration axis's vocabulary. An answered
+	// inventory with no lifecycle launch reports conventional input.
+	status            string
+	reason            ssh.RefusalReason
+	conventionalInput bool
 
 	adapter *lifecyclechannel.Adapter
 	peer    net.Conn
@@ -133,7 +134,7 @@ func (rp *readoptPass) adoptLifecycle(ctx context.Context, carrier hostedCarrier
 		// a lifecycle channel. A conventional pane that is correct exactly as
 		// it stands: the axis says nothing, because absence on it means
 		// "conventional by design" and this session genuinely is.
-		return lifecycleAdoption{}
+		return lifecycleAdoption{conventionalInput: true}
 	}
 	// THE COMPLETION DOWNLINK RIDES THE ADOPTION TOO. The replacement kernel
 	// authenticates the shell's completions exactly as the coordinator that
@@ -222,6 +223,7 @@ func (rp *readoptPass) adoptLifecycle(ctx context.Context, carrier hostedCarrier
 // the lane to register, the bridge to start once the session is installed, and
 // the undo for a transport that refuses afterwards.
 func (a lifecycleAdoption) attachTo(open *transport.HostedSessionOpen, attached lifecycleCarrierSource) {
+	open.ConventionalInput = a.conventionalInput
 	if a.adapter == nil {
 		return
 	}

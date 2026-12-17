@@ -225,8 +225,9 @@ func (s *LocalSpawner) Spawn(req SpawnRequest) (Process, error) {
 			}
 		}
 		opts := shellintegration.LaunchOptions{
-			SessionID: req.SessionID,
-			Enhanced:  true,
+			SessionID:    req.SessionID,
+			Enhanced:     true,
+			NativePrompt: req.Lifecycle == nil,
 			// The enabled agents this pane's shell offers wrappers for
 			// (nocx-t5e7d), from the request: the daemon has no profile to
 			// read, and a list is the fact it needs.

@@ -32,6 +32,7 @@ import { reconcileRailPages, type SettingsPage } from './settings-rail-pages'
 import type { SnippetsStore } from './snippets/snippets-store'
 import { AssistantPermissionsSection } from './assistant-permissions-section'
 import { Tabs } from './ui/tabs'
+import type { RemoteReconnectTarget } from './settings-content'
 import type { PolicyClient } from './policy-client'
 import { AgentAccessSection } from './agent-access-section'
 import type { AgentAccessClient } from './agent-access-client'
@@ -412,6 +413,7 @@ export interface SettingsComponentProps {
    *  build rather than drawing rows of nothing. */
   aboutClient?: AboutClient
   restartServer?: ConnectionRestartAction
+  remoteReconnectTargets?: () => readonly RemoteReconnectTarget[]
   /** The clipboard the About page's Copy diagnostics writes through. Injected
    *  rather than reached for, because the platform seam is what a test
    *  substitutes and what refuses in a non-secure context. */
@@ -984,9 +986,9 @@ export function SettingsComponent(props: SettingsComponentProps) {
       groupId: 'application',
       scrollMode: 'page',
       renderContent: () => (
-        <Show when={props.restartServer}>
-          {(restart) => (
-            <PageSection title={t('settings.page.processes.title', 'Processes')}>
+        <PageSection title={t('settings.page.processes.title', 'Processes')}>
+          <Show when={props.restartServer}>
+            {(restart) => (
               <RecordRow
                 title={t('processes.server', 'Server (nocx-server)')}
                 meta={t(
@@ -1001,9 +1003,26 @@ export function SettingsComponent(props: SettingsComponentProps) {
                   </Button>
                 }
               />
-            </PageSection>
-          )}
-        </Show>
+            )}
+          </Show>
+          <For each={props.remoteReconnectTargets?.()}>
+            {(target) => (
+              <RecordRow
+                title={target.title}
+                meta={t(
+                  'processes.remoteDetail',
+                  'The current terminal session and command keep running.',
+                )}
+                metaLayout="wrap"
+                actions={
+                  <Button onClick={target.run} disabled={target.pending()}>
+                    {t('processes.remoteReconnect', 'Reconnect remote helper')}
+                  </Button>
+                }
+              />
+            )}
+          </For>
+        </PageSection>
       ),
     }
 
@@ -1054,7 +1073,7 @@ export function SettingsComponent(props: SettingsComponentProps) {
       agentRecordsPage,
       agentAccessPage,
       screenDetectionPage,
-      ...(props.restartServer ? [processesPage] : []),
+      ...(props.restartServer || props.remoteReconnectTargets ? [processesPage] : []),
       aboutPage,
     ])
   })

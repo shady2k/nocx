@@ -3221,6 +3221,24 @@ export class TerminalContent extends BasePaneContent {
     return this.pane.paneId
   }
 
+  remoteBridgeTarget(): { sessionId: string; epoch: number } | null {
+    const observation = this._connectionStore.current()?.observation
+    const sessionId = this.session?.sessionId
+    if (
+      sessionId === undefined ||
+      observation?.remoteBridge !== true ||
+      observation.sessionId !== sessionId
+    )
+      return null
+    return { sessionId, epoch: observation.connectionEpoch }
+  }
+
+  async reconnectRemoteBridge(sessionId: string): Promise<void> {
+    const target = this.remoteBridgeTarget()
+    if (target?.sessionId !== sessionId) throw new Error('The remote helper session has changed')
+    await this._connectionClient.reconnectPane(this.pane.paneId, target.epoch, 'soft')
+  }
+
   /** The local directory sent for persistence, available before its write settles. */
   get lastVerifiedLocalCwd(): string | null {
     return this._reportedCwd || null

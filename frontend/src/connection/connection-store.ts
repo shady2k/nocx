@@ -152,6 +152,7 @@ export function parsePaneConnection(value: unknown): PaneConnection | null {
       'generation',
       'instanceId',
       'sessionId',
+      'remoteBridge',
       'transport',
       'quality',
       'attempt',
@@ -168,6 +169,11 @@ export function parsePaneConnection(value: unknown): PaneConnection | null {
   if (!isPositiveInteger(value.generation)) return null
   if (!isString(value.instanceId)) return null
   if (value.sessionId !== undefined && !isString(value.sessionId)) return null
+  if (
+    value.remoteBridge !== undefined &&
+    (value.remoteBridge !== true || !isString(value.sessionId))
+  )
+    return null
   if (!isString(value.observedAt) || Number.isNaN(Date.parse(value.observedAt))) return null
   if (!parseAttempt(value.attempt)) return null
   if (!parseQuality(value.quality)) return null

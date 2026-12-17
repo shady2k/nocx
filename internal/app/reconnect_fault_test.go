@@ -87,6 +87,10 @@ type bindingReattacher struct {
 	binding sshPaneBinding
 }
 
+func (b *bindingReattacher) ResetRemoteBridge(ctx context.Context, ref transport.PaneShellRef) error {
+	return b.inner.ResetRemoteBridge(ctx, ref)
+}
+
 func (b *bindingReattacher) ReattachPaneShell(ctx context.Context, spec transport.OpenSpec, cfg session.Config) (transport.PaneShellReattach, bool, error) {
 	ctx = context.WithValue(ctx, sshPaneBindingKey{}, b.binding)
 	taken, took, err := b.inner.ReattachPaneShell(ctx, spec, cfg)
@@ -139,6 +143,7 @@ type faultWSStand struct {
 	snapshots []panedriver.Snapshot
 
 	openedCh chan paneOpenedWire
+	replies  chan wsRPCResult
 }
 
 func newFaultWSStand(t *testing.T, connID string, reattachTimeout time.Duration) *faultWSStand {
@@ -195,6 +200,7 @@ func newFaultWSStand(t *testing.T, connID string, reattachTimeout time.Duration)
 		paneID:     "0190d3a0-1c2b-7def-8abc-012345678902",
 		connID:     connID,
 		openedCh:   make(chan paneOpenedWire, 16),
+		replies:    make(chan wsRPCResult, 4),
 	}
 
 	driver.SetPublisher(func(s panedriver.Snapshot) {
@@ -269,10 +275,63 @@ func newFaultWSStand(t *testing.T, connID string, reattachTimeout time.Duration)
 			if json.Unmarshal(raw, &env) == nil && env.Method == "pane.opened" && env.Params.PaneID == stand.paneID {
 				stand.openedCh <- env.Params
 			}
+			var reply wsRPCResult
+			if json.Unmarshal(raw, &reply) == nil && reply.ID == 2 {
+				stand.replies <- reply
+			}
 		}
 	}()
 
 	return stand
+}
+
+func TestProcessesSoftReconnectKeepsTheRemoteShell(t *testing.T) {
+	for _, reachable := range []bool{true, false} {
+		t.Run(strconv.FormatBool(reachable), func(t *testing.T) {
+			stand := newFaultWSStand(t, "conn-soft", time.Second)
+			before, ok := shellOnHost(t, stand.svc, stand.binding)
+			if !ok {
+				t.Fatal("remote shell missing before reconnect")
+			}
+			spawned := stand.spawned()
+			if !reachable {
+				stand.proxy.Blackhole()
+				defer stand.proxy.Pass()
+			}
+			snapshot, ok := stand.lastSnapshot()
+			if !ok {
+				t.Fatal("pane has no connection observation")
+			}
+			if err := stand.conn.WriteJSON(map[string]any{
+				"jsonrpc": "2.0", "id": 2, "method": "pane.reconnect",
+				"params": map[string]any{"paneId": stand.paneID, "connectionEpoch": snapshot.ConnectionEpoch, "action": "soft"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case reply := <-stand.replies:
+				if (reply.Error == nil) != reachable {
+					t.Fatalf("reconnect reply = %+v, reachable = %v", reply.Error, reachable)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("no result for soft reconnect")
+			}
+			if reachable {
+				select {
+				case opened := <-stand.openedCh:
+					if opened.NewShell || opened.Open.SessionID != stand.binding {
+						t.Fatalf("soft reconnect replaced the shell: %+v", opened)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("soft reconnect did not restore the pane")
+				}
+			}
+			after, ok := shellOnHost(t, stand.svc, stand.binding)
+			if !ok || before != after || stand.spawned() != spawned {
+				t.Fatalf("remote process changed: before %+v, after %+v, spawns %d -> %d", before, after, spawned, stand.spawned())
+			}
+		})
+	}
 }
 
 func (s *faultWSStand) lose(t *testing.T) {

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/pane.reconnect.schema.json",
   "title": "PaneReconnect",
-  "description": "Acknowledges that the supervisor accepted reconnect. Dial and shell adoption continue on pane.connection; this RPC does not wait for them.",
+  "description": "Acknowledges ordinary reconnect registration, or completion of a soft reattach or an explicit system SSH open. The new pane binding is delivered by pane.opened.",
   "type": "object",
   "additionalProperties": false,
   "required": ["paneId", "registered"],

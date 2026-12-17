@@ -79,6 +79,7 @@ type PaneConnection struct {
 	ConnectionEpoch    uint64                   `json:"connectionEpoch"`
 	InstanceID         string                   `json:"instanceId"`
 	SessionID          string                   `json:"sessionId,omitempty"`
+	RemoteBridge       bool                     `json:"remoteBridge,omitempty"`
 	Helper             PaneConnectionHelper     `json:"helper"`
 	Transport          PaneConnectionTransport  `json:"transport"`
 	Quality            *PaneConnectionQuality   `json:"quality,omitempty"`

@@ -55,7 +55,7 @@ type connectionHelperRefreshResult struct {
 // offered the action — so the check is that one, not a second copy that could
 // drift from it.
 func validateConnectionHelperRefreshRaw(raw json.RawMessage) string {
-	return validatePaneReconnectRaw(raw)
+	return validateReconnectPressRaw(raw, false)
 }
 
 // connectionHelperRefreshHandlers answers `connection.helperRefresh`.

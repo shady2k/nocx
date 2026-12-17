@@ -87,6 +87,7 @@ import {
   clickIntoEditor,
   openControlPlane,
   promptReady,
+  settingsReady,
   showSidebarView,
   watchClient,
   type BackendEndpoint,
@@ -545,9 +546,6 @@ test.describe('one ssh connection per host, answered unwatched, surviving the co
         .toBe(true)
       const paneSessionId = await activePane.getAttribute('data-session-id')
       expect(paneSessionId).not.toBeNull()
-      const liveBeforeRestart = (await liveSessions(endpoint)).find(
-        (session) => session.sessionId === paneSessionId,
-      )!
 
       // WHAT OPENED THIS PANE is structural rather than a second RPC: an ssh
       // pane exists ONLY because a helper claimed the destination
@@ -650,6 +648,29 @@ test.describe('one ssh connection per host, answered unwatched, surviving the co
           timeout: 120_000,
         })
         .toBe('parked')
+
+      const beforeReconnect = (await liveSessions(endpoint)).find(
+        (s) => s.sessionId === paneSessionId,
+      )
+      expect(beforeReconnect).toBeDefined()
+      await first.keyboard.press('ControlOrMeta+,')
+      await settingsReady(first)
+      await first.locator('.ui-grouped-nav__item[data-item="processes"]').click()
+      await first.getByRole('button', { name: 'Reconnect remote helper', exact: true }).click()
+      await expect
+        .poll(async () => {
+          const same = (await liveSessions(endpoint)).find((s) => s.sessionId === paneSessionId)
+          return (
+            same !== undefined && same.attached && same.sessionEpoch > beforeReconnect!.sessionEpoch
+          )
+        })
+        .toBe(true)
+      expect(existsSync(answerPath)).toBe(false)
+      await first.getByRole('tab', { name: new RegExp(PROFILE_NAME) }).click()
+      await expect(activePane).toHaveAttribute('data-session-id', paneSessionId!)
+      const liveBeforeRestart = (await liveSessions(endpoint)).find(
+        (session) => session.sessionId === paneSessionId,
+      )!
 
       // ── the window closes, and the coordinator says so ──────────────────
       const sessionSize = (await screenReading(first)).reported

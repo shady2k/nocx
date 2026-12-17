@@ -607,6 +607,10 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 			spec.Reattach = rec.reconnectShell()
 		}
 	}
+	if shell, ok := ctx.Value(softReconnectKey{}).(*PaneShellRef); ok {
+		spec.Reattach = shell
+		spec.RequireReattach = true
+	}
 
 	// THE PANE'S ROUTE IS BOUND BEFORE ANYTHING DIALS (design §5.5, §5.6).
 	// The connection's first observation is opening, and it is the pane's
@@ -1895,6 +1899,10 @@ const maxShellPinRunes = 32
 // the offer carried, and nothing else. Both are required — a press with no
 // epoch is a press about a state nobody named — and neither may be null.
 func validatePaneReconnectRaw(raw json.RawMessage) string {
+	return validateReconnectPressRaw(raw, true)
+}
+
+func validateReconnectPressRaw(raw json.RawMessage, allowsAction bool) string {
 	var p paneReconnectParams
 	if msg := decodeObject(raw, &p, "paneId", "connectionEpoch", "action"); msg != "" {
 		return msg
@@ -1911,8 +1919,11 @@ func validatePaneReconnectRaw(raw json.RawMessage) string {
 	if p.ConnectionEpoch < 1 {
 		return "connectionEpoch must be at least 1"
 	}
-	if p.Action != nil && *p.Action != "open-plain" {
-		return "action must be open-plain"
+	if p.Action != nil && !allowsAction {
+		return "action is not accepted"
+	}
+	if p.Action != nil && *p.Action != "open-plain" && *p.Action != "soft" {
+		return "action must be open-plain or soft"
 	}
 	return ""
 }

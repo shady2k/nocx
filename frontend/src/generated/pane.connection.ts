@@ -81,6 +81,10 @@ export type PaneConnection = {
    */
   sessionId?: string
   /**
+   * The recorded session is hosted by a remote helper and can be reattached over a fresh bridge.
+   */
+  remoteBridge?: true
+  /**
    * The connection's state, in the state machine's own vocabulary (design §5.3). Each branch names exactly the fields its state makes true, so an impossible combination cannot be sent. stateMs is time in this state at observation and the renderer ticks it locally.
    */
   transport:

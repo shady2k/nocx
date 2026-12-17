@@ -2405,6 +2405,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'processes.restartDetail':
     'The window will reconnect automatically. Live terminal and SSH sessions will continue.',
   'processes.restartFailed': 'Could not restart the server safely. Try reconnecting.',
+  'processes.remoteReconnect': 'Reconnect remote helper',
+  'processes.remoteDetail': 'The current terminal session and command keep running.',
+  'processes.remoteFailed': 'Could not reconnect to the existing remote session.',
   'vault.diag.state.uninitialized': 'uninitialized — protection is not set up',
   'vault.diag.state.sealed': 'sealed — locked',
   'vault.diag.state.unsealed': 'unsealed — unlocked',

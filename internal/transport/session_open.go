@@ -115,6 +115,8 @@ type OpenSpec struct {
 	// each of those is answered by the reattacher, and a nil here means
 	// "nothing to take back" rather than "the same shell".
 	Reattach *PaneShellRef
+	// RequireReattach prohibits falling through to a new shell after a soft reconnect.
+	RequireReattach bool
 	// OpenPlain is set only by a press on the current failed observation.
 	OpenPlain      bool
 	FailedCause    string
@@ -441,6 +443,9 @@ func (o *sessionOpener) Open(ctx context.Context, spec OpenSpec, onDial func(ses
 				sess, hosted, reattached = taken.Session, &taken.Hosted, true
 				return nil
 			}
+		}
+		if spec.RequireReattach {
+			return refuse(-32603, "Could not reattach to the existing remote session")
 		}
 		// THE HELPER IS ASKED FIRST, for both kinds of destination.
 		if o.helper != nil {

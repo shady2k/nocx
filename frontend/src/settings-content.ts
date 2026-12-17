@@ -26,6 +26,13 @@ import type { CheckoutsStatusStore } from './checkouts-status'
 export const SURFACE_SETTINGS: SurfaceType = 'nocx.settings' as SurfaceType
 export const SINGLETON_SETTINGS: SingletonKey = 'nocx.settings' as SingletonKey
 
+export interface RemoteReconnectTarget {
+  id: string
+  title: string
+  pending: () => boolean
+  run: () => void
+}
+
 // ── SettingsContent ─────────────────────────────────────────────────────
 
 export class SettingsContent extends SolidPaneContent {
@@ -96,6 +103,7 @@ export class SettingsContent extends SolidPaneContent {
       import('./update-check').UpdateCheckOutcome | null
     >,
     private readonly restartServer?: import('./ui/connection-overlay').ConnectionRestartAction,
+    private readonly remoteReconnectTargets?: () => readonly RemoteReconnectTarget[],
   ) {
     super()
   }
@@ -128,6 +136,7 @@ export class SettingsContent extends SolidPaneContent {
           updateCheckError: this.updateCheckError,
           checkForUpdates: this.checkForUpdates,
           restartServer: this.restartServer,
+          remoteReconnectTargets: this.remoteReconnectTargets,
           observer: this.observer,
           onConnect: (profile: SSHProfile) => {
             this.onConnect?.(profile)

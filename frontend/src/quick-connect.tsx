@@ -293,6 +293,7 @@ export class ActionsQuickConnectProvider implements QuickConnectProvider {
      *  drills into its steps inside the palette. */
     private drillCommand?: DrillCommand,
     private restartServer?: QuickConnectItem,
+    private remoteReconnect?: () => QuickConnectItem[],
   ) {}
 
   getItems(): QuickConnectItem[] {
@@ -328,6 +329,7 @@ export class ActionsQuickConnectProvider implements QuickConnectProvider {
       items.push(drillItem(this.drillCommand))
     }
     if (this.restartServer) items.push(this.restartServer)
+    if (this.remoteReconnect) items.push(...this.remoteReconnect())
     return items
   }
 }

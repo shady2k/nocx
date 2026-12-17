@@ -95,6 +95,22 @@ type sessionBindingReader interface {
 
 var _ transport.PaneShellReattacher = (*paneShellReattacher)(nil)
 
+// ResetRemoteBridge drops only the carrier for the recorded far shell. The
+// helper daemon keeps its PTY and the next inventory and Attach use a new lane.
+func (r *paneShellReattacher) ResetRemoteBridge(ctx context.Context, ref transport.PaneShellRef) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	carrier := r.carrierFor(ref.Session)
+	if carrier == nil || carrier.f.install.generation != ref.Generation ||
+		carrier.f.install.command != ref.HelperCommand || carrier.f.host != ref.Host ||
+		carrier.f.account != ref.Account {
+		return &transport.PaneShellWait{Reason: "Could not identify the bridge for the existing remote session"}
+	}
+	carrier.transportLost()
+	return nil
+}
+
 // ReattachPaneShell takes the shell named by spec.Reattach back for this open.
 func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transport.OpenSpec, cfg session.Config) (transport.PaneShellReattach, bool, error) {
 	ref := spec.Reattach

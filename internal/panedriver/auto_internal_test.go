@@ -109,12 +109,12 @@ func TestShellFailurePreservesConnectionAndOffersShellRetryUntilAdopted(t *testi
 	apply(d, connected(1, 0))
 	generation := d.Bind("pane", "conn-a")
 	reporter, ok := any(d).(interface {
-		ShellFailed(context.Context, string, uint64, int, string, any, bool)
+		ShellFailed(context.Context, string, uint64, int, string, any, bool, string)
 	})
 	if !ok {
 		t.Fatal("driver cannot publish shell failures")
 	}
-	reporter.ShellFailed(context.Background(), "pane", generation, -32001, "Unlock the vault", map[string]any{"reason": "vault-sealed"}, false)
+	reporter.ShellFailed(context.Background(), "pane", generation, -32001, "Unlock the vault", map[string]any{"reason": "vault-sealed"}, false, "")
 	snap := out.last()
 	if snap.Transport.State != proto.ConnectionConnected || snap.Reconnect == nil || snap.Reconnect.EndsShells != 0 {
 		t.Fatalf("failure did not offer shell-only retry: %+v", snap)
@@ -137,7 +137,7 @@ func TestOlderShellFailureCannotSettleNewerBinding(t *testing.T) {
 	newer := d.Bind("pane", "conn-a")
 	d.AdoptSession("pane", "conn-a", "new-shell", "instance", newer)
 	before := len(out.all())
-	d.ShellFailed(context.Background(), "pane", older, -32001, "old failure", nil, false)
+	d.ShellFailed(context.Background(), "pane", older, -32001, "old failure", nil, false, "")
 	if len(out.all()) != before || out.last().SessionID != "new-shell" {
 		t.Fatal("stale shell failure replaced newer shell")
 	}
@@ -184,7 +184,7 @@ func TestARefusalThatCouldNotAskKeepsTryingByItself(t *testing.T) {
 	<-attempts
 
 	// The attempt answered "nobody could be asked" — a WAIT.
-	d.ShellFailed(context.Background(), "pane", generation, -32000, "the helper's inventory did not answer", nil, true)
+	d.ShellFailed(context.Background(), "pane", generation, -32000, "the helper's inventory did not answer", nil, true, "")
 	if failure := out.last().ShellFailure; failure == nil || !failure.Retryable {
 		t.Fatalf("a wait was not published as retryable: %+v", failure)
 	}
@@ -196,7 +196,7 @@ func TestARefusalThatCouldNotAskKeepsTryingByItself(t *testing.T) {
 
 	// A second consecutive wait must advance the backoff attempt count rather
 	// than resetting to 0 forever.
-	d.ShellFailed(context.Background(), "pane", generation, -32000, "the helper's inventory still did not answer", nil, true)
+	d.ShellFailed(context.Background(), "pane", generation, -32000, "the helper's inventory still did not answer", nil, true, "")
 	if second := waitForRetryStart("after second wait"); second != 1 {
 		t.Fatalf("second retry attempt = %d, want 1", second)
 	}
@@ -205,7 +205,7 @@ func TestARefusalThatCouldNotAskKeepsTryingByItself(t *testing.T) {
 
 	// AN ANSWER ENDS THE LOOP: a refusal a retry cannot change schedules no
 	// further attempt at all.
-	d.ShellFailed(context.Background(), "pane", generation, -32602, "the shell is not on this host", nil, false)
+	d.ShellFailed(context.Background(), "pane", generation, -32602, "the shell is not on this host", nil, false, "")
 	if failure := out.last().ShellFailure; failure == nil || failure.Retryable {
 		t.Fatalf("an answer was published as a wait: %+v", failure)
 	}

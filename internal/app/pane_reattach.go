@@ -169,7 +169,7 @@ func (r *paneShellReattacher) ReattachPaneShell(ctx context.Context, spec transp
 			return transport.PaneShellReattach{}, false, resetErr
 		}
 	}
-	c, entries, err := r.inventory(ctx, carrier)
+	c, entries, err := r.inventory(ctx, carrier, spec.RequireReattach)
 	if err != nil {
 		// A WAIT, NEVER A VERDICT (design §5.4, C16): an inventory that timed
 		// out or would not answer says nothing about the shell, so the pane
@@ -267,15 +267,23 @@ func (r *paneShellReattacher) carrierFor(sid session.ID) *hostedShellCarrier {
 // inventory asks the helper once what it holds. A failure is an ERROR and never
 // an empty answer: "the host did not answer" and "the host holds nothing" are
 // the two facts C16 exists to separate.
-func (r *paneShellReattacher) inventory(ctx context.Context, carrier *hostedShellCarrier) (*client.Client, []client.SessionEntry, error) {
+func (r *paneShellReattacher) inventory(ctx context.Context, carrier *hostedShellCarrier, requireSameInstance bool) (*client.Client, []client.SessionEntry, error) {
 	carrier.mu.Lock()
 	c, outcome, err := carrier.connectLocked(ctx)
+	shellInstance := carrier.shellInstance
 	carrier.mu.Unlock()
 	if err != nil {
 		return nil, nil, err
 	}
 	if outcome.State != "" {
 		return nil, nil, errors.New(outcome.Message)
+	}
+	// The SSH bridge can reach a freshly started daemon of the same build
+	// when the old socket disappeared. Its inventory cannot speak for the
+	// original PTY. Release this lane so the next attempt can reach its owner.
+	if requireSameInstance && (shellInstance == "" || c.InstanceID() != shellInstance) {
+		carrier.invalidate(c)
+		return nil, nil, errors.New("the bridge reached a different helper instance; the shell's state is unknown")
 	}
 	entries, err := c.Sessions(ctx)
 	return c, entries, err

@@ -47,6 +47,9 @@ func paneConnectionWire(s panedriver.Snapshot) transport.PaneConnection {
 		ObservedAt: s.ObservedAt.UTC().Format(time.RFC3339),
 	}
 	if s.ShellFailure != nil {
+		// The connection observation describes a refused attachment. The
+		// driver keeps the shell ID so a subsequent rebind can check it.
+		p.SessionID = ""
 		p.ShellFailure = &transport.PaneShellFailure{
 			Code:      s.ShellFailure.Code,
 			Message:   s.ShellFailure.Message,

@@ -54,7 +54,8 @@ type reconnectProbePolicy struct{ retryErr error }
 
 func (*reconnectProbePolicy) PaneClosed(string) {}
 
-func (*reconnectProbePolicy) ShellFailed(context.Context, string, uint64, int, string, any) {}
+func (*reconnectProbePolicy) ShellFailed(context.Context, string, uint64, int, string, any, bool, string) {
+}
 
 func (p *reconnectProbePolicy) RequestReopen(context.Context, string, uint64) error {
 	return p.retryErr

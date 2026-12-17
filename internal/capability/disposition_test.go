@@ -167,6 +167,10 @@ func (dispositionRegistry) PrepareEndSession(session.ID) (session.Session, func(
 	return nil, func() error { return nil }, nil
 }
 
+func (dispositionRegistry) PrepareDetachSession(session.ID) (session.Session, func() error, error) {
+	return nil, func() error { return nil }, nil
+}
+
 func (dispositionRegistry) List() []session.Session { return nil }
 
 // A registry stamps every session it opens with the instance it belongs to

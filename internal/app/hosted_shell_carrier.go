@@ -1256,6 +1256,7 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	}
 	// The registry holds this carrier until the hosted session ends.
 	h.attachedClient = c
+	h.shellInstance = c.InstanceID()
 	r.mu.Lock()
 	r.hosts[sid] = h
 	r.mu.Unlock()
@@ -1993,9 +1994,11 @@ type hostedShellCarrier struct {
 	client   *client.Client
 	// Inventory can replace client before the old attachment's teardown.
 	attachedClient *client.Client
-	sudoRelay      *remoteSudoRelay
-	dead           bool
-	closing        bool
+	// The helper process that admitted this shell, retained across bridge loss.
+	shellInstance string
+	sudoRelay     *remoteSudoRelay
+	dead          bool
+	closing       bool
 }
 
 // screenClient is the route a remote pane's screen is read through: this

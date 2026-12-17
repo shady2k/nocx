@@ -2307,7 +2307,7 @@ func New(opts ...Option) (*App, error) {
 	// refuses an epoch it has already moved past.
 	paneConns.SetPublisher(func(snapshot panedriver.Snapshot) {
 		observation := paneConnectionWire(snapshot)
-		observation.RemoteBridge = paneReattach.carrierFor(session.ID(snapshot.SessionID)) != nil
+		observation.RemoteBridge = paneReattach.carrierFor(session.ID(observation.SessionID)) != nil
 		tp.PublishPaneConnection(observation)
 	})
 	// THE OTHER DIRECTION, and the reason the policy has one owner: under

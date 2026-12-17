@@ -103,7 +103,9 @@ func (s *WSServer) ReadoptHostedSession(ctx context.Context, sid session.ID, rea
 	armLifecycleDetach(&hosted)
 	// A soft reconnect is still provisional here. openInto publishes its
 	// pane metadata under the captured binding after the helper returns.
-	if _, soft := ctx.Value(softReconnectKey{}).(softReconnect); !soft {
+	if _, soft := ctx.Value(softReconnectKey{}).(softReconnect); soft {
+		rx.softReadoptPending.Store(true)
+	} else {
 		s.recordReadoptedPane(hosted)
 	}
 

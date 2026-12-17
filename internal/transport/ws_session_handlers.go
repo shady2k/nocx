@@ -777,6 +777,13 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 	if err := ctx.Err(); err != nil {
 		return openResult{}, err
 	}
+	if softReconnectRequested {
+		select {
+		case <-sess.Done():
+			return openResult{}, remoteBridgeLostBeforeAnswer()
+		default:
+		}
+	}
 
 	if parking != nil && (hosted == nil || cfg.Kind != session.KindRemote) {
 		return openResult{}, &openRefusal{code: -32602, message: "Parking requires a hosted SSH session"}
@@ -805,6 +812,9 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 	step("before-receiver")
 	rx = h.sess.getOrCreateRx(sess)
 	if rx == nil {
+		if softReconnectRequested {
+			return openResult{}, remoteBridgeLostBeforeAnswer()
+		}
 		return openResult{}, errOpenShuttingDown
 	}
 	// WHERE THIS PUSHED STREAM BEGINS (nocx-oalo1.7.2, AD-9). A fresh session
@@ -1387,6 +1397,7 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 	}
 
 	sid := session.ID(params.SessionID)
+	machine, _ := h.machine.(*WSServer)
 
 	// A foreign claim first asks the authoritative inventory whether its
 	// shell survived. A live shell needs re-adoption; only confirmed absence
@@ -1395,6 +1406,14 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 		// Inventory is read under the same gate as sessions.live. A stale
 		// identity alone says nothing about whether its helper shell survived.
 		err := h.live.Run(ctx, func(_ context.Context, svc capability.SessionService) error {
+			if machine != nil {
+				machine.paneMu.Lock()
+				defer machine.paneMu.Unlock()
+				if _, recovery := machine.findBridgeRecoveryLocked(sid); recovery != nil {
+					_ = r.TryError(req.ID, foreignInstanceRefusal())
+					return nil
+				}
+			}
 			for _, sess := range svc.List() {
 				if sess.ID() == sid && sessionPublished(sess) {
 					_ = r.TryError(req.ID, foreignInstanceRefusal())
@@ -1410,7 +1429,6 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 		return
 	}
 
-	machine, _ := h.machine.(*WSServer)
 	if machine != nil {
 		if refusal := machine.recoverSoftAttach(ctx, wconn, state, params); refusal != nil {
 			_ = r.TryError(req.ID, *refusal)
@@ -1894,7 +1912,10 @@ func (s *WSServer) sessionSpecs(sessionGate, configGate control.Admission) []met
 		// different admission than the claim it feeds would be a list that can
 		// be admitted while every claim it names is refused.
 		regResponder(sessionSub, catalog.OpSessionsLive, params(validateSessionsLiveRaw), func(r Responder) handlerFunc {
-			h := sessionsLiveHandlers{op: liveOp, rings: s, panes: &s.paneMu, r: r, log: s.log, helperUpdateRecovery: s.getHelperUpdateRecovery}
+			h := sessionsLiveHandlers{
+				op: liveOp, rings: s, panes: &s.paneMu, r: r, log: s.log,
+				helperUpdateRecovery: s.getHelperUpdateRecovery, recoveringBindings: s.recoveringSessionBindingsLocked,
+			}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleSessionsLive(ctx, req) }
 		}),
 

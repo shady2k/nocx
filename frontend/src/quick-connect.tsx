@@ -74,6 +74,7 @@ import { SearchField } from './ui/search-field'
 import { VAULT_OFFER_SETUP, VAULT_OFFER_UNSEAL, addSecretLabel } from './ui/secret-picker'
 import { aliasRows, profileRows, type AliasSnapshot } from './quick-connect-assembly'
 import { t } from './i18n/locale-model'
+import { remoteReconnectBusyMessage } from './remote-reconnect'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Public interfaces
@@ -264,7 +265,13 @@ export interface DrillCommand {
 // ═══════════════════════════════════════════════════════════════════════════
 
 export function createRemoteReconnectCommand(
-  targets: () => readonly { id: string; sessionId: string; title: string; run(): void }[],
+  targets: () => readonly {
+    id: string
+    sessionId: string
+    title: string
+    pending?: () => boolean
+    run(): string | void
+  }[],
 ): DrillCommand {
   return {
     id: '__remote_reconnect__',
@@ -306,7 +313,10 @@ export function createRemoteReconnectCommand(
       if (!target) {
         return t('processes.remoteFailed', 'Could not reconnect to the existing remote session.')
       }
-      target.run()
+      if (target.pending?.()) {
+        return remoteReconnectBusyMessage()
+      }
+      return target.run()
     },
   }
 }

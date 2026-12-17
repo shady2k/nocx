@@ -116,6 +116,7 @@ import {
 } from './ports'
 import { profileRows } from './quick-connect-assembly'
 import { showToast } from './ui/toast'
+import { createRemoteReconnectTargets } from './remote-reconnect'
 import { registerFileViewerSurface, openFileViewer } from './file-viewer'
 import { registerTerminalLinks } from './terminal-links'
 import type { LinkPathProbe } from './terminal-links/open'
@@ -858,36 +859,13 @@ function main(): void {
 
   const observer = new SettingsObserver(dispatcher)
   const [remoteTargetsRevision, setRemoteTargetsRevision] = createSignal(0)
-  const [remoteReconnectPending, setRemoteReconnectPending] = createSignal(false)
   const updateRemoteTargets = () => setRemoteTargetsRevision((revision) => revision + 1)
   tm.onPanesChanged(updateRemoteTargets)
-  const remoteReconnectTargets = () => {
-    remoteTargetsRevision()
-    if (connectionState().kind !== 'online') return []
-    return tm.remoteReconnectTargets().map(({ title, terminal, sessionId }) => ({
-      id: terminal.backendPaneId,
-      sessionId,
-      title,
-      pending: remoteReconnectPending,
-      run: () => {
-        if (remoteReconnectPending()) return
-        setRemoteReconnectPending(true)
-        void terminal
-          .reconnectRemoteBridge(sessionId)
-          .catch((error: unknown) => {
-            log.warn('nocx: remote helper reconnect failed', { error })
-            showToast({
-              message: t(
-                'processes.remoteFailed',
-                'Could not reconnect to the existing remote session.',
-              ),
-              level: 'danger',
-            })
-          })
-          .finally(() => setRemoteReconnectPending(false))
-      },
-    }))
-  }
+  const remoteReconnectTargets = createRemoteReconnectTargets({
+    isOnline: () => connectionState().kind === 'online',
+    targets: () => tm.remoteReconnectTargets(),
+    revision: remoteTargetsRevision,
+  })
 
   // Surface registry — surfaces declared once, every entry point resolves
   // through the registry rather than rebuilding the descriptor. (AD-8)

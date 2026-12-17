@@ -386,6 +386,17 @@ function factsFor(
           offer,
         }
       }
+      // SSH can be authenticated while the selected helper is still preparing
+      // this pane. Only the pane's adopted session makes its shell available.
+      if (observation.sessionId === undefined) {
+        return {
+          state: 'starting',
+          text: `${t('connection.connecting', 'Connecting')} · ${formatClock(Math.max(0, now - startedAt))}`,
+          tone: 'busy',
+          busy: true,
+          offer,
+        }
+      }
       const duration = formatElapsed(elapsed, elapsedLabels())
       return {
         state: 'connected',

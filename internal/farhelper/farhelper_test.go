@@ -136,6 +136,7 @@ func (m *fakeModes) Set(fingerprint string, mode hostmode.Mode) {
 }
 
 type fakeConsents struct {
+	lookup   func(string)
 	mu       sync.Mutex
 	values   map[string]consent.Answer
 	watchers map[uint64]func()
@@ -147,6 +148,9 @@ func newFakeConsents() *fakeConsents {
 }
 
 func (c *fakeConsents) Lookup(fingerprint string) (consent.Answer, bool) {
+	if c.lookup != nil {
+		c.lookup(fingerprint)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	answer, ok := c.values[fingerprint]
@@ -1369,4 +1373,318 @@ func TestReviewFailedHelloAfterServingRedials(t *testing.T) {
 		t.Fatal("failed hello did not return")
 	}
 	h.want("failed-hello", farhelper.StateUnavailable, farhelper.ReasonHelperLost, farhelper.ActionRefresh)
+}
+
+func TestTheFirstShellCanInstallAfterConsentWithoutAReadyShell(t *testing.T) {
+	h := newHarness(t)
+	h.modes.Set(machine, hostmode.Helper)
+	c := connected("c1", 1)
+	c.ShellReady = false
+	h.conns.Put(c)
+	_, err := h.reg.AcquireShell(t.Context(), c.ID, machine)
+	var unavailable *farhelper.Unavailable
+	if !errors.As(err, &unavailable) || unavailable.Reason != farhelper.ReasonConsentPending {
+		t.Fatalf("opening before consent: %v", err)
+	}
+
+	h.consents.Set(machine, consent.Granted)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	lease, err := h.reg.AcquireShell(ctx, c.ID, machine)
+	if err != nil || lease.HostKeyFingerprint != machine || h.install.count() != 1 {
+		t.Fatalf("opening after consent: lease=%v, err=%v, installs=%d", lease, err, h.install.count())
+	}
+}
+
+func TestCancelledShellWaitDoesNotStartASecondInstall(t *testing.T) {
+	h := newHarness(t)
+	h.granted(machine)
+	h.install.gate = newGate()
+	t.Cleanup(h.install.gate.release)
+	c := connected("c1", 1)
+	c.ShellReady = false
+	h.conns.Put(c)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first := make(chan error, 1)
+	go func() {
+		_, err := h.reg.AcquireShell(ctx, c.ID, machine)
+		first <- err
+	}()
+	select {
+	case <-h.install.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first open did not start installation")
+	}
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled open: %v", err)
+	}
+
+	h.install.gate.release()
+	retry, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	if _, err := h.reg.AcquireShell(retry, c.ID, machine); err != nil {
+		t.Fatalf("opening again after cancellation: %v", err)
+	}
+	if installs, dials := h.install.count(), h.dial.count(); installs != 1 || dials != 1 {
+		t.Fatalf("installs=%d, dials=%d, want one each", installs, dials)
+	}
+}
+
+func TestANewShellOpenRetriesAFailedInstall(t *testing.T) {
+	h := newHarness(t)
+	h.granted(machine)
+	h.install.err = errors.New("installation failed")
+	c := connected("c1", 1)
+	c.ShellReady = false
+	h.conns.Put(c)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := h.reg.AcquireShell(ctx, c.ID, machine)
+	var unavailable *farhelper.Unavailable
+	if !errors.As(err, &unavailable) || unavailable.Reason != farhelper.ReasonInstallFailed {
+		t.Fatalf("first open: %v", err)
+	}
+	h.install.mu.Lock()
+	h.install.err = nil
+	h.install.mu.Unlock()
+
+	if _, err := h.reg.AcquireShell(ctx, c.ID, machine); err != nil {
+		t.Fatalf("second open: %v", err)
+	}
+	if got := h.install.count(); got != 2 {
+		t.Fatalf("install calls = %d, want one attempt per open", got)
+	}
+}
+
+// waitContext lets a test synchronize with the operation entering a select.
+type waitContext struct {
+	context.Context
+	waiting chan struct{}
+}
+
+func (c *waitContext) Done() <-chan struct{} {
+	select {
+	case c.waiting <- struct{}{}:
+	default:
+	}
+	return c.Context.Done()
+}
+
+func waitingShell(h *harness, id string) (*waitContext, <-chan error) {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(h.t.Context(), 2*time.Second)
+	h.t.Cleanup(cancel)
+	wait := &waitContext{Context: ctx, waiting: make(chan struct{}, 2)}
+	result := make(chan error, 1)
+	go func() {
+		_, err := h.reg.AcquireShell(wait, id, machine)
+		result <- err
+	}()
+	select {
+	case <-wait.waiting:
+	case err := <-result:
+		h.t.Fatalf("open returned before waiting: %v", err)
+	case <-ctx.Done():
+		h.t.Fatal("open did not reach the wait")
+	}
+	return wait, result
+}
+
+func TestShellOpenWaitsForInputsOfTheAuthenticatedHost(t *testing.T) {
+	h := newHarness(t)
+	h.granted(machine)
+	lookedUp := make(chan struct{})
+	release := newGate()
+	t.Cleanup(release.release)
+	var once sync.Once
+	h.consents.lookup = func(fp string) {
+		if fp == machine {
+			once.Do(func() {
+				close(lookedUp)
+				<-release.open
+			})
+		}
+	}
+	c := connected("c1", 1)
+	c.State = hostconn.Opening
+	c.HostKeyFingerprint = ""
+	c.ShellReady = false
+	h.conns.Put(c)
+	h.want(c.ID, farhelper.StateUnavailable, farhelper.ReasonConsentPending, farhelper.ActionNone)
+	wait, result := waitingShell(h, c.ID)
+	c.State = hostconn.Connected
+	c.HostKeyFingerprint = machine
+	h.conns.Put(c)
+	select {
+	case <-lookedUp:
+	case <-wait.Context.Done():
+		t.Fatal("actor did not check the authenticated host")
+	}
+	// While the store lookup is blocked, the old refusal must already be
+	// gone. This assertion is independent of which goroutine woke first.
+	if status, _ := h.reg.Axis(c.ID); status.State != farhelper.StateStarting {
+		t.Errorf("axis before authenticated lookup completed: %+v", status)
+	}
+	release.release()
+	if err := <-result; err != nil {
+		t.Fatalf("opening on the granted host: %v", err)
+	}
+}
+
+func TestShellOpenWakesWhenConnectionLeavesOpening(t *testing.T) {
+	for _, state := range []hostconn.Kind{hostconn.Reconnecting, hostconn.Stalled, hostconn.WaitingPerson, hostconn.Connected} {
+		t.Run(fmt.Sprint(state), func(t *testing.T) {
+			h := newHarness(t)
+			c := connected("c1", 1)
+			c.State = hostconn.Opening
+			h.conns.Put(c)
+			h.want(c.ID, farhelper.StateUnavailable, farhelper.ReasonConsentPending, farhelper.ActionNone)
+			_, result := waitingShell(h, c.ID)
+			c.State = state
+			h.conns.Put(c)
+			want := farhelper.ReasonConnection
+			if state == hostconn.Connected {
+				want = farhelper.ReasonConsentPending
+			}
+			var unavailable *farhelper.Unavailable
+			if err := <-result; !errors.As(err, &unavailable) || unavailable.Reason != want {
+				t.Fatalf("open after %v: %v, want %v", state, err, want)
+			}
+		})
+	}
+}
+
+func TestShellOpenRetriesFailedInstallWhenConnectionBecomesReady(t *testing.T) {
+	h := newHarness(t)
+	h.granted(machine)
+	checked := make(chan struct{})
+	failed := make(chan struct{})
+	release := newGate()
+	t.Cleanup(release.release)
+	var afterFailure sync.Once
+	h.consents.lookup = func(string) {
+		select {
+		case <-failed:
+			afterFailure.Do(func() { close(checked) })
+		default:
+		}
+	}
+	stop := h.reg.Watch(func(_ string, status farhelper.Status) {
+		if status.Reason == farhelper.ReasonInstallFailed {
+			close(failed)
+			<-release.open
+		}
+	})
+	defer stop()
+	defer release.release()
+	h.install.err = errors.New("installation failed")
+	c := connected("c1", 1)
+	h.conns.Put(c)
+	select {
+	case <-failed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial installation did not fail")
+	}
+	h.install.mu.Lock()
+	h.install.err = nil
+	h.install.mu.Unlock()
+
+	// Queue Opening before the actor returns from publishing InstallFailed.
+	// Its next lookup then proves that it has accepted the observation.
+	c.State = hostconn.Opening
+	c.ShellReady = false
+	h.conns.Put(c)
+	release.release()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	select {
+	case <-checked:
+	case <-ctx.Done():
+		t.Fatal("actor did not observe Opening")
+	}
+	_, result := waitingShell(h, c.ID)
+	c.State = hostconn.Connected
+	h.conns.Put(c)
+	if err := <-result; err != nil {
+		t.Fatalf("open after becoming connected: %v", err)
+	}
+	if got := h.install.count(); got != 2 {
+		t.Fatalf("install calls = %d, want one initial attempt and one retry", got)
+	}
+}
+
+func TestTheFirstShellInstallsOnASlowConnection(t *testing.T) {
+	h := newHarness(t)
+	h.granted(machine)
+	c := connected("c1", 1)
+	c.Slow = true
+	c.ShellReady = false
+	h.conns.Put(c)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := h.reg.AcquireShell(ctx, c.ID, machine); err != nil {
+		t.Fatalf("open over slow SSH: %v", err)
+	}
+	if got := h.install.count(); got != 1 {
+		t.Fatalf("install calls = %d, want one", got)
+	}
+}
+
+func TestOpeningShellIsReleasedByFreeze(t *testing.T) {
+	for _, waitingForInputs := range []bool{true, false} {
+		t.Run(fmt.Sprintf("inputs pending=%v", waitingForInputs), func(t *testing.T) {
+			h := newHarness(t)
+			refused := make(chan struct{})
+			release := newGate()
+			stop := h.reg.Watch(func(_ string, status farhelper.Status) {
+				if status.Reason == farhelper.ReasonConsentPending {
+					close(refused)
+					<-release.open
+				}
+			})
+			defer stop()
+			defer release.release()
+			c := connected("c1", 1)
+			c.State = hostconn.Opening
+			h.conns.Put(c)
+			select {
+			case <-refused:
+			case <-time.After(2 * time.Second):
+				t.Fatal("the first input decision did not complete")
+			}
+			wait, result := waitingShell(h, c.ID)
+			if !waitingForInputs {
+				release.release()
+				select {
+				case <-wait.waiting:
+				case <-wait.Context.Done():
+					t.Fatal("the shell did not proceed from the input check to the connection wait")
+				}
+			}
+			freeze := &waitContext{Context: wait.Context, waiting: make(chan struct{}, 1)}
+			frozen := make(chan error, 1)
+			go func() {
+				_, err := h.reg.FreezeFor(freeze, machine)
+				frozen <- err
+			}()
+			select {
+			case <-freeze.waiting:
+			case <-wait.Context.Done():
+				t.Fatal("freeze did not reach the actor")
+			}
+			release.release()
+			if err := <-frozen; err != nil {
+				t.Fatalf("freeze: %v", err)
+			}
+			defer h.reg.FinishFor(machine, false)
+			var unavailable *farhelper.Unavailable
+			if err := <-result; !errors.As(err, &unavailable) || unavailable.Reason != farhelper.ReasonHelperLost {
+				t.Fatalf("open while frozen: %v", err)
+			}
+		})
+	}
 }

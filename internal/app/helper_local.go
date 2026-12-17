@@ -1587,13 +1587,6 @@ func (o *localHelperOpener) openSSH(ctx context.Context, spawn hostedSpawn, cfg 
 	// machine") and what the shared pool key (AD-4) exists for.
 	var authenticatedFingerprint string
 	var integrationReason ssh.RefusalReason
-	if refusal, _ := ctx.Value(sshIntegrationRefusalKey{}).(error); hostKeyPinMismatch(refusal) {
-		// The approved install met a different host. Do not re-read that host's
-		// method and turn this same open back into an integration attempt.
-		cfg.Remote.IntegrationMode = string(hostmode.Raw)
-		cfg.Remote.HostKeyFingerprint = ""
-		integrationReason = ssh.ReasonHostKeyUnconfirmed
-	}
 	if remote := cfg.Remote; integrationReason == ssh.ReasonNone && remote != nil && (o.modes != nil ||
 		(remote.RemoteInstaller != nil && hostmode.Mode(remote.IntegrationMode).DeliversScripts())) {
 		endHold := diagnostics.Stage(ctx, diagnostics.StageHold)
@@ -1965,58 +1958,6 @@ func (o *localHelperOpener) sshSpawnParams(cfg session.Config, target ssh.DialTa
 	}
 }
 
-// farOrderPlainCandidate opens the far order's channel 2: ONE raw shell on
-// THIS machine's helper, over the SAME resolved destination and the same pooled
-// connection the open already holds (ALX-2174, design §5.2).
-//
-// IT IS NOT A SECOND OPEN. session.spawn-ssh is the helper's own raw arm: no
-// integration mode is chosen again, no order is started, no second connection
-// is dialled for a healthy host. The shell is hidden until the order shows it,
-// it carries its own "-plain" claim, and its use of the pool takes the same
-// existing reference the serving far helper's lane already holds.
-func (o *localHelperOpener) farOrderPlainCandidate(ctx context.Context, cfg session.Config, client *helperclient.Client, target ssh.DialTarget, helperGeneration, claim string) (transport.HostedSessionOpen, error) {
-	if client == nil {
-		return transport.HostedSessionOpen{}, errors.New("the far order's plain shell has no helper client")
-	}
-	if cfg.Remote == nil {
-		return transport.HostedSessionOpen{}, errors.New("the far order's plain shell has no destination")
-	}
-	key := claimPlainKey(claim)
-	hiddenCfg := cfg
-	hiddenCfg.Hidden = true
-	spawn := hostedSpawn{client: client, registry: o.registry, log: o.log}
-	spawn.claimKey = key
-	spawn.writeClaim = func(ctx context.Context) error {
-		return o.writeSpawnClaim(ctx, cfg, helperGeneration, key)
-	}
-	spawn.bindSpawned = o.bindSpawnedSession(hiddenCfg, key)
-	spawn.unbindSpawned = o.unbindSpawnedSession()
-	res, err := spawn.run(ctx, hiddenCfg, func(ctx context.Context, life *proto.LifecycleLaunch) (helperclient.SessionEntry, error) {
-		params := o.sshSpawnParams(cfg, target, key, hostmode.Raw, cfg.Remote.HostKeyFingerprint)
-		params.Lifecycle = life
-		return client.SpawnSSH(ctx, params)
-	})
-	if err != nil {
-		return transport.HostedSessionOpen{}, err
-	}
-	o.noteHeld(res.Session.ID())
-	if res.LifecycleLane != "" && o.noteChildDomainParent != nil {
-		o.noteChildDomainParent(res.LifecycleTransport, res.LifecycleLane, string(res.Session.ID()), false)
-	}
-	return transport.HostedSessionOpen{
-		Session: res.Session, Generation: helperGeneration,
-		Host: cfg.Host, Account: cfg.Remote.User, Fingerprint: cfg.Remote.HostKeyFingerprint,
-		LifecycleLane:      res.LifecycleLane,
-		StartLifecycle:     res.StartLifecycle,
-		AbortLifecycle:     res.AbortLifecycle,
-		ObserveOutputHoles: res.ObserveOutputHoles,
-		Claim:              key,
-	}, nil
-}
-
-// writeSpawnClaim records the durable claim row for one spawn immediately
-// before its RPC. A context with no claim (a test, a caller that minted none)
-// makes it a no-op, which is the same answer the helper gives for an empty key.
 func (o *localHelperOpener) writeSpawnClaim(ctx context.Context, cfg session.Config, generation, id string) error {
 	if id == "" {
 		return nil
@@ -2947,15 +2888,11 @@ func (o *localHelperOpener) close() {
 }
 
 type sshPaneBinding struct {
-	client       *helperclient.Client
-	connectionID string
-	generation   uint64
-	// helperGeneration is the install generation this client speaks for. It is
-	// the generation a CLAIM row written by this machine's helper records, and
-	// it is NOT the driver's binding generation above: one names a helper's id
-	// space, the other names one open (ALX-2174).
-	helperGeneration string
-	confirmHostKey   func(string)
+	client         *helperclient.Client
+	connectionID   string
+	generation     uint64
+	confirmHostKey func(string)
+	authenticate   func(context.Context) (*platformLease, error)
 }
 
 type sshPaneBindingKey struct{}
@@ -3102,12 +3039,8 @@ func (o *localHelperOpener) recordConfirmedConnection(connectionID string, targe
 	})
 }
 
-// sshIntegrationRefusalKey carries only this open's refused fingerprint decision.
-// It must not persist: a new Connect action may authenticate and decide anew.
-type (
-	sshIntegrationRefusalKey         struct{}
-	sshIntegrationModeFingerprintKey struct{}
-)
+// sshIntegrationModeFingerprintKey carries the authenticated selection into the local spawn.
+type sshIntegrationModeFingerprintKey struct{}
 
 // hostedOpeners is the one seam the transport asks, and the only thing in the
 // composition root that knows a destination has two possible helpers.
@@ -3133,42 +3066,9 @@ func (h *hostedOpeners) EndOpenOrder(paneID string, generation uint64) {
 	h.local.endOpenOrder(paneID, generation)
 }
 
-// OpenHosted asks the far host's own helper first when the destination is
-// remote, and THIS machine's helper when it is not — or when the far host's
-// helper declined.
-//
-// The order is the epic's shape rather than a preference. A destination whose
-// own machine runs a helper needs no channel from here at all: that pane is the
-// far host's local shell, and the install that made it so already rides this
-// machine's helper rather than a dial of the coordinator's. Everything else —
-// no helper there, or none the consent decision allows — is a pane THIS
-// machine's helper dials and hosts, which is what replaced the coordinator's own
-// fallback dial (nocx-50w7p.5).
-//
-// The claim travels BOTH ways, because both spawns are irreversible: a repeat
-// that reaches either helper must answer with the session the first attempt made
-// rather than fork a second shell.
-//
-// # THE INTERVAL, BOTH ENDS NAMED (nocx-k6p18.35)
-//
-// Asking the far host's own helper begins with a platform PROBE, and a probe is
-// a dial: it authenticates to ask one question. It OPENS the interval by taking
-// a pooled reference on the destination (probeHelperPlatformHeld) and it CLOSES
-// at the deferred release below, which runs only after the arm that actually
-// opened the pane has taken a reference of its own — `spawn-ssh` on this
-// machine's helper for a destination the far host's helper declined, which is
-// the ordinary password host, and the far helper's lane for one it serves.
-//
-// Releasing it at either helper's own edge instead — which is what the decline
-// used to do, one `unlease` before this function's second arm ran — makes that
-// second arm's acquisition a fresh dial, because the unlease was the pool's last
-// reference and the connection closed with it: two authentications on somebody
-// else's host for one pane. Holding it makes the acquisition a cache hit on the
-// same ref-counted entry, and the host authenticates once.
-//
-// hold is nil whenever no lease was taken (a local destination never reaches
-// here, and a refusal to hand one out returns no hold), and release is safe on
-// nil and idempotent — so no arm below tests for either.
+// OpenHosted binds the SSH transport, selects the shell owner from the
+// authenticated host record, and keeps the connection leased until that
+// owner has acquired its own reference.
 func (h *hostedOpeners) OpenHosted(ctx context.Context, cfg session.Config, claim string) (transport.HostedSessionOpen, bool, error) {
 	if cfg.Kind == session.KindLocal || cfg.PlainSSH != nil {
 		return h.local.OpenHosted(ctx, cfg, claim)
@@ -3193,7 +3093,7 @@ func (h *hostedOpeners) OpenHosted(ctx context.Context, cfg session.Config, clai
 	}
 	var binding sshPaneBinding
 	if cfg.PaneID != "" && cfg.Remote != nil && h.local.paneConnections() != nil {
-		client, helperGeneration, err := h.local.connect(ctx)
+		client, _, err := h.local.connect(ctx)
 		if err != nil {
 			return transport.HostedSessionOpen{}, true, err
 		}
@@ -3201,25 +3101,19 @@ func (h *hostedOpeners) OpenHosted(ctx context.Context, cfg session.Config, clai
 		if err != nil {
 			return transport.HostedSessionOpen{}, true, err
 		}
-		// THE GENERATION THIS MACHINE'S HELPER SPEAKS FOR, carried beside the
-		// binding so a claim row written by the plain arm records the helper
-		// that can settle it and not this open's driver generation.
-		binding.helperGeneration = helperGeneration
+		binding.authenticate = func(ctx context.Context) (*platformLease, error) {
+			attemptID, endAttempt := h.local.attempts.begin(ctx, target)
+			defer endAttempt()
+			lease, err := h.local.holdConnection(ctx, target, attemptID)
+			if err != nil {
+				return nil, markJumpHostKeyError(target, err)
+			}
+			return &platformLease{helperProbeLease: &helperProbeLease{lease: lease}, host: target.Host}, nil
+		}
 		ctx = context.WithValue(ctx, sshPaneBindingKey{}, binding)
 	}
-	// THE FAR ROUTE'S ORDER NEEDS BOTH MACHINES (ALX-2174): this machine's
-	// helper is the plain channel, and the binding is the one connection the
-	// open rides. A binding with no pane driver is no order, and the far
-	// helper answers one shell exactly as it always did.
-	var order *farOrderContext
-	if binding.generation != 0 && binding.client != nil {
-		order = &farOrderContext{local: h.local, binding: binding}
-	}
-	opened, hold, selected, err := h.remote.openHoldingLeaseWith(ctx, cfg, claim, order)
+	opened, hold, selected, err := h.remote.openHoldingLease(ctx, cfg, claim)
 	defer hold.release()
-	if hostKeyPinMismatch(err) {
-		return h.local.OpenHosted(context.WithValue(ctx, sshIntegrationRefusalKey{}, err), cfg, claim)
-	}
 	if selected {
 		// Consent and Local Network waits own their next open. Release this
 		// attempt's provisional hold so the helper does not dial in parallel.

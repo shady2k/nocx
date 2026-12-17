@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/shady2k/nocx/internal/farhelper"
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/panedriver"
+	"github.com/shady2k/nocx/internal/transport"
+	"github.com/shady2k/nocx/internal/waittest"
 )
 
 // alx895SSHService is this machine's helper's ssh service for the connection
@@ -86,9 +89,8 @@ func alx895ConnectionAt(t *testing.T, source *farHelperConnections, id string) f
 	return farhelper.Connection{}
 }
 
-// An unpinned profile's first open authenticates through the fallback. That
-// key unlocks the connection's background helper decision; a later open on
-// the same connection can then use the far helper without replacing the first.
+// An unpinned profile's first open supplies the authenticated key to the
+// connection decision and waits for the remote helper to own its first shell.
 func TestRemoteHelperOpenRecordsTheAuthenticatedFingerprint(t *testing.T) {
 	stand, service := alx895PaneStand(t)
 	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeerWithSpawner(t), fingerprint: service.fingerprint}
@@ -107,27 +109,45 @@ func TestRemoteHelperOpenRecordsTheAuthenticatedFingerprint(t *testing.T) {
 	cfg.PaneID = "alx895-pane"
 	cfg.ProfileID = "ssh:alx895"
 	cfg.Cols, cfg.Rows = 80, 24
-	first, selected, err := hosted.OpenHosted(t.Context(), cfg, "alx895-first")
-	if err != nil || !selected || first.Session == nil {
-		t.Fatalf("first open: selected=%v, session=%v, err=%v", selected, first.Session, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	type result struct {
+		opened   transport.HostedSessionOpen
+		selected bool
+		err      error
 	}
-	defer func() { _ = first.Session.Close() }()
-	if n := provider.laneCount(); n != 0 || first.HelperCommand != "" {
-		t.Fatalf("first open used a far helper: %d shell lanes, command %q", n, first.HelperCommand)
-	}
-
-	connection := alx895ConnectionAt(t, farConns, service.connectionID)
-	if connection.HostKeyFingerprint != service.fingerprint {
-		t.Fatalf("farConnections entry %q has fingerprint %q, want the fallback's authenticated %q",
-			service.connectionID, connection.HostKeyFingerprint, service.fingerprint)
-	}
-	// Deliver the local helper's link-state observation. It does not carry a
-	// fingerprint, so the background decision relies on the open's record.
+	answer := make(chan result, 1)
+	go func() {
+		opened, selected, err := hosted.OpenHosted(ctx, cfg, "alx895-first")
+		answer <- result{opened, selected, err}
+	}()
+	waittest.WaitFor(t, "the first open to record its authenticated key", func() bool {
+		for _, connection := range farConns.List() {
+			if connection.ID == service.connectionID && connection.HostKeyFingerprint == service.fingerprint {
+				return true
+			}
+		}
+		return false
+	})
 	farConns.Apply("", proto.ConnectionStateEvent{
 		ConnectionID: service.connectionID, Seq: 1, Generation: 1,
-		State: proto.ConnectionConnected, PlainShells: 1, ShellReady: true,
+		State: proto.ConnectionConnected,
 	})
-	waitForServingFarShellFixture(t, remote.far, service.connectionID)
+	var first transport.HostedSessionOpen
+	select {
+	case got := <-answer:
+		first = got.opened
+		if got.err != nil || !got.selected || first.Session == nil {
+			t.Fatalf("first open: selected=%v, session=%v, err=%v", got.selected, first.Session, got.err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the first open did not receive a far shell")
+	}
+	defer func() { _ = first.Session.Close() }()
+	if n := provider.laneCount(); n != 1 || first.HelperCommand == "" || first.Fingerprint != service.fingerprint {
+		t.Fatalf("first open did not use the authenticated far helper: %d shell lanes, command %q, key %q",
+			n, first.HelperCommand, first.Fingerprint)
+	}
 
 	cfg = stand.sshConfig("helper", nil)
 	cfg.PaneID = "alx895-next-pane"
@@ -138,12 +158,17 @@ func TestRemoteHelperOpenRecordsTheAuthenticatedFingerprint(t *testing.T) {
 		t.Fatalf("second open: selected=%v, session=%v, err=%v", selected, second.Session, err)
 	}
 	defer func() { _ = second.Session.Close() }()
-	if n := provider.laneCount(); n != 1 || second.HelperCommand == "" || second.Fingerprint != service.fingerprint {
+	if n := provider.laneCount(); n != 2 || second.HelperCommand == "" || second.Fingerprint != service.fingerprint {
 		t.Fatalf("second open did not use the authenticated far helper: %d shell lanes, command %q, key %q",
 			n, second.HelperCommand, second.Fingerprint)
 	}
-	if pin := provider.asked(0).pin; pin != service.fingerprint {
-		t.Fatalf("far shell lane pin = %q, want %q", pin, service.fingerprint)
+	for i := range 2 {
+		if pin := provider.asked(i).pin; pin != service.fingerprint {
+			t.Fatalf("far shell lane %d pin = %q, want %q", i, pin, service.fingerprint)
+		}
+	}
+	if len(stand.daemon.spawner.sshSpawns()) != 0 {
+		t.Fatal("a helper-mode open asked the local helper to spawn")
 	}
 	if seams.installs.Load() != 0 {
 		t.Fatal("the fixture's installed helper was installed again")

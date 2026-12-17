@@ -596,22 +596,13 @@ test.describe('one ssh connection per host, answered unwatched, surviving the co
         'the far host did not serve the pane and its Files panel on ONE connection beyond the probe that asked about this machine (two is the ask; three or more means the consumers did not share the helper pool)',
       ).toBe(2)
 
-      // The first login can open a channel on the local helper while the far
-      // helper warms up. Open a fresh tab once the far helper is serving so
-      // the reconnect below exercises a PTY owned by that helper.
+      // Helper mode assigns the first SSH pane to the serving remote helper.
+      // Reclaim that very pane after replacing the coordinator.
       await expect(activePane.getByTestId('connection-head')).toHaveAttribute(
         'data-helper',
         'serving',
       )
-      await openSavedProfile(first, PROFILE_NAME)
-      await expect
-        .poll(async () => {
-          const sid = await activePane.getAttribute('data-session-id')
-          return sid !== null && sid !== firstSSHSessionId && !starterSessions.includes(sid)
-        })
-        .toBe(true)
-      const paneSessionId = await activePane.getAttribute('data-session-id')
-      expect(paneSessionId).not.toBeNull()
+      const paneSessionId = firstSSHSessionId
       const remoteTabId = await first
         .locator('[role="tab"][aria-selected="true"][data-pane-id]')
         .getAttribute('data-pane-id')

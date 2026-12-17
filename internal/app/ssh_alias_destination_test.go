@@ -442,6 +442,11 @@ func TestOneOpenResolvesTheAliasOnceAndEveryLegDialsIt(t *testing.T) {
 	// A NEW OPEN IS A NEW QUESTION, and after the switch it lands on B: the
 	// snapshot covers this attempt and this attempt only.
 	second := cfg
+	// The transport builds a fresh config for each open, with no pin from
+	// the SSH connection a previous open authenticated.
+	secondRemote := *cfg.Remote
+	secondRemote.HostKeyFingerprint = ""
+	second.Remote = &secondRemote
 	second.PaneID = "0198f2b0-0000-7000-8000-0000000000ca"
 	openPanes(t, ctx, seam, second, "claim-second-alias-open")
 	if got := srvB.connCount(); got != 1 {

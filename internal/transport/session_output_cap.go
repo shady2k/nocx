@@ -17,8 +17,8 @@ package transport
 // The ends, stated as an interval: an episode opens with its first evicted
 // byte and writes a line at once; while it lasts it writes at most one line
 // per interval, each naming the bytes dropped since the previous line and the
-// episode's total; when it stops — the store stops evicting, or the session
-// ends — the closing line names whatever had no line of its own. No pass is
+// episode's total; when it stops — a full interval passes without an eviction, or
+// the session ends — the closing line names whatever had no line of its own. No pass is
 // forgotten and no byte is counted twice, which is what makes the lines a
 // substitute for the flood and not a sample of it.
 
@@ -76,7 +76,7 @@ func (e *capEpisode) evicted(n uint64) (since, total uint64, reported bool) {
 	return e.report()
 }
 
-// retained records a pass that evicted nothing while the session stays active.
+// retained closes a quiet episode, even when the PTY sends no more output.
 // Alternating evicting/non-evicting passes (for example small writes at cap
 // that drop one chunk every few passes) keep the current episode open; only a
 // full interval without evictions ends the episode.
@@ -85,6 +85,14 @@ func (e *capEpisode) retained() (since, total uint64, reported bool) {
 		return 0, 0, false
 	}
 	return e.stopped()
+}
+
+// pendingDeadline wakes an idle recorder only when a closing report is owed.
+func (e *capEpisode) pendingDeadline() time.Time {
+	if e.sinceLast == 0 {
+		return time.Time{}
+	}
+	return e.lastDrop.Add(e.interval)
 }
 
 // stopped ends the episode and reports the closing line, if anything is left

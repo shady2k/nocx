@@ -214,12 +214,16 @@ func (s *WSServer) recordSessionOutput(ctx context.Context, sid session.ID, ring
 	// reads the one this server was built with (log.From).
 	ctx = log.WithLogger(ctx, s.log)
 	capDrops := newCapEpisode(capReportInterval, time.Now)
-	defer func() {
-		if since, total, reported := capDrops.stopped(); reported {
+	reportCapEnd := func(since, total uint64, reported bool) {
+		if reported {
 			log.From(ctx).Info("session recording stopped dropping its oldest bytes; the output cap episode is over",
 				"session_id", string(sid), "bytes", since, "total", total)
+			if ctx.Err() == nil {
+				s.publishRecoveryRevision(ctx, sid)
+			}
 		}
-	}()
+	}
+	defer func() { reportCapEnd(capDrops.stopped()) }()
 
 	// THE RECORDER RESUMES AT THE RING'S PERSISTENCE CURSOR, which is the one
 	// place that already holds "how far this session has been written down".
@@ -237,6 +241,7 @@ func (s *WSServer) recordSessionOutput(ctx context.Context, sid session.ID, ring
 	// and this loop needs the second one.
 	pos := ring.recordedLocked()
 	for {
+		reportCapEnd(capDrops.retained())
 		data, _, needsReset, hole := ring.snapshot(pos)
 		if hole != nil {
 			// A stretch of this session's output never reached this machine
@@ -307,10 +312,13 @@ func (s *WSServer) recordSessionOutput(ctx context.Context, sid session.ID, ring
 			continue
 		}
 		if len(data) == 0 {
-			if ring.waitForData(ctx, pos) {
-				return
+			waitCtx, cancel := ctx, func() {}
+			if deadline := capDrops.pendingDeadline(); !deadline.IsZero() {
+				waitCtx, cancel = context.WithDeadline(ctx, deadline)
 			}
-			if ctx.Err() != nil {
+			closed := ring.waitForData(waitCtx, pos)
+			cancel()
+			if closed || ctx.Err() != nil {
 				return
 			}
 			continue
@@ -372,10 +380,6 @@ func (s *WSServer) recordSessionOutput(ctx context.Context, sid session.ID, ring
 				// nobody was waiting for. The last one still goes out, below.
 				s.publishRecoveryRevision(ctx, sid)
 			}
-		} else if since, total, reported := capDrops.retained(); reported {
-			log.From(ctx).Info("session recording stopped dropping its oldest bytes; the output cap episode is over",
-				"session_id", string(sid), "bytes", since, "total", total)
-			s.publishRecoveryRevision(ctx, sid)
 		}
 		pos += uint64(len(data))
 		if err := ring.recordTo(pos); err != nil {

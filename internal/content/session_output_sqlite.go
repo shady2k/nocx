@@ -52,18 +52,13 @@ import (
 	"time"
 )
 
-// sessionOutputChunkBytes bounds one inserted chunk row. It is the eviction
-// granularity as well as the row size for large writes: the cap is enforced by
-// dropping whole chunks, so a recording can sit up to one chunk under its cap.
-//
-// sessionOutputInlineChunkBytes bounds tail-chunk coalescing to a single 4 KiB
-// SQLite table leaf page (~4061 B maxLocal minus row overhead). Extending a row
-// past that threshold spills into overflow pages, which SQLite rewrites on every
-// subsequent UPDATE and increases WAL writes instead of reducing them.
-const (
-	sessionOutputChunkBytes       = 16 << 10
-	sessionOutputInlineChunkBytes = 3968
-)
+// sessionOutputChunkBytes bounds one chunk row. It is the eviction
+// granularity as well as the row size: the cap is enforced by dropping whole
+// chunks, so a recording can sit up to one chunk under its cap. 16 KiB puts
+// the default 256 KiB cap at sixteen rows and the error under 7%, which is a
+// better trade than either a row per PTY read (an eviction step of 32 KiB) or
+// a row per kilobyte (256 rows and 256 inserts per session).
+const sessionOutputChunkBytes = 16 << 10
 
 var _ SessionOutputRepository = (*sqliteContent)(nil)
 
@@ -269,8 +264,7 @@ func (s *sqliteContent) appendSessionOutput(ctx context.Context, in SessionOutpu
 			ErrSessionOutputDiscontinuous, in.SessionID, row.next, offset)
 	}
 
-	inlineLimit, insertLimit := sessionOutputChunkLimits(capBytes)
-	if insertErr := appendSessionOutputChunks(ctx, tx, in.SessionID, offset, end, row.headEnd, inlineLimit, insertLimit, in.Body); insertErr != nil {
+	if insertErr := insertSessionOutputChunks(ctx, tx, in.SessionID, offset, end, row.headEnd, in.Body); insertErr != nil {
 		return SessionOutputResult{}, insertErr
 	}
 	row.byteLen += int64(len(in.Body))
@@ -337,40 +331,14 @@ func loadOrCreateSessionOutput(ctx context.Context, tx *sql.Tx, sessionID string
 	return row, nil
 }
 
-// sessionOutputChunkLimits bounds both in-place tail coalescing and new chunk
-// inserts. Small caps scale chunks proportionally so eviction leaves room for
-// recent tail bytes instead of dropping the whole droppable half at once.
-func sessionOutputChunkLimits(capBytes int64) (inlineLimit, insertLimit int64) {
-	insertLimit = int64(sessionOutputChunkBytes)
-	if quarter := capBytes / 4; quarter > 0 && quarter < insertLimit {
-		insertLimit = quarter
-	}
-	if capBytes > 0 && capBytes < insertLimit {
-		insertLimit = capBytes
-	}
-	inlineLimit = int64(sessionOutputInlineChunkBytes)
-	if insertLimit < inlineLimit {
-		inlineLimit = insertLimit
-	}
-	return inlineLimit, insertLimit
-}
-
-// appendSessionOutputChunks extends a contiguous tail chunk within one leaf
-// page before inserting new rows, cutting at head_end so every chunk remains
-// wholly inside the protected head or wholly droppable.
-func appendSessionOutputChunks(
-	ctx context.Context, tx *sql.Tx, sessionID string,
-	offset, end, headEnd, inlineLimit, insertLimit int64, body []byte,
-) error {
+// insertSessionOutputChunks splits the body into rows, cutting at the head
+// boundary so a chunk is wholly inside the head or wholly outside it —
+// eviction takes whole chunks, and a chunk that straddled the boundary would
+// have to be half-taken or wholly exempt, both of which are wrong.
+func insertSessionOutputChunks(ctx context.Context, tx *sql.Tx, sessionID string, offset, end, headEnd int64, body []byte) error {
 	base := offset
-	extended, err := extendTailSessionOutputChunk(ctx, tx, sessionID, offset, end, headEnd, inlineLimit, body)
-	if err != nil {
-		return err
-	}
-	offset += extended
-
 	for at := offset; at < end; {
-		stop := at + insertLimit
+		stop := at + sessionOutputChunkBytes
 		if stop > end {
 			stop = end
 		}
@@ -391,57 +359,6 @@ func appendSessionOutputChunks(
 		at = stop
 	}
 	return nil
-}
-
-// extendTailSessionOutputChunk appends contiguous bytes to the newest chunk row
-// when it has inline capacity on the same side of head_end, avoiding a new
-// chunk row and index B-tree write per small fragment.
-func extendTailSessionOutputChunk(
-	ctx context.Context, tx *sql.Tx, sessionID string,
-	offset, end, headEnd, inlineLimit int64, body []byte,
-) (int64, error) {
-	if offset >= end {
-		return 0, nil
-	}
-	var tailAt int64
-	var tailBody []byte
-	err := tx.QueryRowContext(ctx,
-		`SELECT byte_offset, body FROM session_output_chunks
-		  WHERE session_id = ? ORDER BY byte_offset DESC LIMIT 1`,
-		sessionID).Scan(&tailAt, &tailBody)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("content: session output: read tail chunk: %w", err)
-	}
-	// Never merge across a Skip hole, past inlineLimit, or across head_end.
-	if tailAt+int64(len(tailBody)) != offset || int64(len(tailBody)) >= inlineLimit {
-		return 0, nil
-	}
-	if tailAt < headEnd && offset >= headEnd {
-		return 0, nil
-	}
-	space := inlineLimit - int64(len(tailBody))
-	if tailAt < headEnd && headEnd-offset < space {
-		space = headEnd - offset
-	}
-	if space <= 0 {
-		return 0, nil
-	}
-	take := end - offset
-	if take > space {
-		take = space
-	}
-	merged := make([]byte, len(tailBody)+int(take))
-	copy(merged, tailBody)
-	copy(merged[len(tailBody):], body[:take])
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE session_output_chunks SET body = ? WHERE session_id = ? AND byte_offset = ?`,
-		merged, sessionID, tailAt); err != nil {
-		return 0, fmt.Errorf("content: session output: extend tail chunk at %d: %w", tailAt, err)
-	}
-	return take, nil
 }
 
 // evictSessionOutput drops the oldest droppable chunks and returns their

@@ -812,9 +812,9 @@ func TestSessionRecording_CapEvictionsAreOneLogEpisode(t *testing.T) {
 			t.Fatalf("the opening line = %+v, want the first pass's 512 bytes", lines[0])
 		}
 
-		// The next interval's first pass writes the second line, carrying
-		// every byte the 200 passes since the first one dropped.
-		time.Sleep(time.Minute)
+		// Pass the reporting interval without staying quiet for a full
+		// interval. The next pass reports the accumulated drops.
+		time.Sleep(59 * time.Second)
 		if err := ring.write(recordingStream(1024)); err != nil {
 			t.Fatalf("write after the interval: %v", err)
 		}
@@ -896,9 +896,9 @@ func TestSessionRecording_AlternatingCapDropsBoundedEpisodeRegression(t *testing
 			t.Fatalf("opening line = %+v, want {since: 1024, total: 1024}", lines[0])
 		}
 
-		// After one capReportInterval elapses, the next evicting pass emits the
-		// second interval line with every unreported byte from the alternating run.
-		time.Sleep(capReportInterval)
+		// Pass the reporting interval while the episode is still open.
+		// The next eviction reports the accumulated drops.
+		time.Sleep(56 * time.Second)
 		if err := ring.write(recordingStream(512)); err != nil {
 			t.Fatalf("write after interval: %v", err)
 		}
@@ -936,4 +936,73 @@ func TestSessionRecording_AlternatingCapDropsBoundedEpisodeRegression(t *testing
 			t.Fatalf("lines sum to %d with closing total %d, want %d", summed, lines[2].total, want)
 		}
 	})
+}
+
+// A final eviction must reach the attached subscriber even if the PTY
+// produces no further bytes and stays open.
+func TestSessionRecording_QuietCapEpisodePublishesFinalRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logger := log.NewSlogAdapter(logtest.Slog(t))
+		rec := &capRecoveryRecorder{newFakeRecorder()}
+		rec.setDropPattern(1024, 1024, 0)
+		ws := NewWSServer(logger, newRegWithStub(logger), WithSessionOutputRecorder(rec))
+		const sid session.ID = "cap-quiet"
+		ring := newOutputRing()
+		rx := &sessionRx{ring: ring, effectWake: make(chan struct{})}
+		subscriber := &wsConn{}
+		rx.setSubscriber(subscriber, nil)
+		ws.rx[sid] = rx
+		done := make(chan struct{})
+		go func() {
+			ws.recordSessionOutput(context.Background(), sid, ring)
+			close(done)
+		}()
+		defer func() {
+			ring.close()
+			<-done
+		}()
+
+		for range 3 {
+			if err := ring.write(recordingStream(1024)); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			time.Sleep(time.Millisecond)
+		}
+		assertRevision := func(end int64) {
+			t.Helper()
+			raw := rx.takeRecovery(subscriber)
+			var got sessionRecoveryRevision
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatalf("missing or invalid recovery revision for %d dropped bytes: %s", end, raw)
+			}
+			want := content.Gap{Start: 0, End: end, Reason: content.GapReasonCap}
+			if len(got.Gaps) != 1 || got.Gaps[0] != want {
+				t.Fatalf("recovery gaps = %v, want [%v]", got.Gaps, want)
+			}
+		}
+		assertRevision(1024)
+		time.Sleep(2 * capReportInterval)
+		synctest.Wait()
+		assertRevision(2048)
+
+		time.Sleep(2 * capReportInterval)
+		synctest.Wait()
+		if raw := rx.takeRecovery(subscriber); raw != nil {
+			t.Fatalf("idle recorder repeated its final recovery revision: %s", raw)
+		}
+	})
+}
+
+// capRecoveryRecorder projects the two synthetic evictions used above.
+type capRecoveryRecorder struct{ *fakeRecorder }
+
+func (r *capRecoveryRecorder) RecoveryStatus(ctx context.Context, sid string) (content.SessionOutputRecoveryStatus, error) {
+	status, err := r.fakeRecorder.RecoveryStatus(ctx, sid)
+	end := int64(2048)
+	if status.Produced == 1024 {
+		end = 1024
+	}
+	status.Gaps = []content.Gap{{Start: 0, End: end, Reason: content.GapReasonCap}}
+	return status, err
 }

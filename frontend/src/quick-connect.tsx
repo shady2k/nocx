@@ -58,6 +58,7 @@ import {
   createMemo,
   createEffect,
   on,
+  untrack,
   type Component,
   type JSX,
   type Setter,
@@ -895,10 +896,11 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
    */
   const loadItems = async (
     providers: readonly QuickConnectProvider[],
+    variant: PaletteVariant,
     currentGen: number,
   ): Promise<void> => {
     const all: GroupedItem[] = []
-    const shown = VARIANT_KINDS[props.variant]
+    const shown = VARIANT_KINDS[variant]
     for (const provider of providers) {
       // Not applicable to this variant: not consulted. getItems is a wire
       // call for most providers and a vault read for one of them.
@@ -962,9 +964,13 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
       return
     }
 
-    // Read the providers inside the tracked scope, so a change to them
-    // re-runs this effect; everything after the handoff is untracked.
+    // Read the providers and variant inside the tracked scope, so a change to
+    // them re-runs this effect; everything after the handoff is untracked. An
+    // async function runs synchronously up to its first await, so untrack() is
+    // what stops a synchronous provider.getItems() from subscribing this effect
+    // to unrelated signals (and wiping the user's filter mid-typing).
     const providers = props.providers
+    const variant = props.variant
 
     setLoadingItems(true)
     setHostListUnknown(false)
@@ -974,7 +980,9 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
     setDrill(null)
     setStepCache({})
 
-    void loadItems(providers, currentGen)
+    untrack(() => {
+      void loadItems(providers, variant, currentGen)
+    })
   })
 
   /** Enter a command's drill: step 0 replaces the list. */

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi, afterEach, beforeEach, type Mock } from 'vitest'
 import { cleanup } from '@solidjs/testing-library'
+import { createSignal } from 'solid-js'
 import {
   ActionsQuickConnectProvider,
   SSHQuickConnectProvider,
@@ -2110,5 +2111,50 @@ describe('sections and the row column (ALX-3577)', () => {
     } finally {
       proto.scrollIntoView = original
     }
+  })
+
+  it('does not wipe the typed filter or reload when a provider signal changes while open', async () => {
+    const [remoteTargetsRevision, setRemoteTargetsRevision] = createSignal(0)
+    const openSSH = vi.fn()
+    const listProfiles = vi.fn().mockResolvedValue([
+      {
+        id: 'ssh:custom:c4-six-tabs:uuid',
+        type: 'ssh' as const,
+        name: 'C4 six tabs',
+        options: { host: '127.0.0.1', user: 'e2e', port: 44599 },
+      },
+    ])
+    const profileClient = {
+      listProfiles,
+      listGroups: vi.fn().mockResolvedValue([]),
+      listSSHAliases: vi.fn().mockResolvedValue({ aliases: [], unavailable: null }),
+    }
+    const readRemoteTargets = (): QuickConnectItem[] => {
+      remoteTargetsRevision()
+      return []
+    }
+    const ctrl = new QuickConnectController()
+    afterEach(() => ctrl.destroy())
+    ctrl.mount(container, [
+      new ActionsQuickConnectProvider(vi.fn(), vi.fn(), undefined, undefined, readRemoteTargets),
+      new SSHQuickConnectProvider(profileClient as never, openSSH),
+    ])
+    ctrl.showPalette()
+    await waitForItems()
+
+    typeQuery(input(), 'C4 six tabs')
+    expect(rowTexts()).toHaveLength(1)
+    expect(rowTexts()[0]).toContain('C4 six tabs')
+
+    // A background pane finishing open bumps the signal read by
+    // ActionsQuickConnectProvider; the open palette must not reset its
+    // filter or drop back to Loading… right before Enter.
+    setRemoteTargetsRevision((n) => n + 1)
+
+    expect(input().value).toBe('C4 six tabs')
+    expect(listProfiles).toHaveBeenCalledTimes(1)
+
+    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    expect(openSSH).toHaveBeenCalledOnce()
   })
 })

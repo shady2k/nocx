@@ -2304,6 +2304,46 @@ function main(): void {
     },
   }
 
+  const remoteReconnectCommand: DrillCommand = {
+    id: '__remote_reconnect__',
+    get label() {
+      return t('processes.remoteReconnect', 'Reconnect remote helper')
+    },
+    get detail() {
+      return t('processes.remoteDetail', 'The current terminal session and command keep running.')
+    },
+    steps: [
+      {
+        name: 'session',
+        fetch: () => {
+          const targets = remoteReconnectTargets()
+          if (targets.length === 0) {
+            return Promise.resolve([
+              {
+                id: '__no_remote_sessions__',
+                label: t('processes.noRemoteSessions', 'No remote helper sessions to reconnect.'),
+                system: true,
+              },
+            ])
+          }
+          return Promise.resolve(
+            targets.map((target) => ({
+              id: target.id,
+              label: target.title,
+            })),
+          )
+        },
+      },
+    ],
+    run: (selections) => {
+      const chosenId = selections[0]?.item.id
+      if (!chosenId) return
+      remoteReconnectTargets()
+        .find((target) => target.id === chosenId)
+        ?.run()
+    },
+  }
+
   const qcProviders: QuickConnectProvider[] = [
     new ActionsQuickConnectProvider(
       () => tm.newPane(),
@@ -2320,13 +2360,18 @@ function main(): void {
           }
         : undefined,
       () =>
-        remoteReconnectTargets().map((target) => ({
-          id: `__remote_reconnect_${target.id}`,
-          kind: 'command',
-          label: t('processes.remoteReconnect', 'Reconnect remote helper'),
-          detail: target.title,
-          run: target.run,
-        })),
+        remoteReconnectTargets().length > 0
+          ? [
+              {
+                id: remoteReconnectCommand.id,
+                kind: 'command',
+                label: remoteReconnectCommand.label,
+                detail: remoteReconnectCommand.detail,
+                drill: remoteReconnectCommand,
+                run: () => {},
+              },
+            ]
+          : [],
     ),
     sshProvider,
     // Snippets: one kind set of its own (the 'snippets' variant), so its

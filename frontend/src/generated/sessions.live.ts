@@ -23,7 +23,7 @@ export interface SessionsLiveResult {
     }
   }
   /**
-   * The live sessions, in no defined order. An empty array is the ordinary answer on a backend that holds nothing — an array, never null, because the renderer maps over it.
+   * The live session bindings, in no defined order. A remote session whose bridge is being restored keeps its pane and claim identity and is listed as unattached until the coordinator commits a new bridge or confirms that the shell ended. An empty array is the ordinary answer on a backend that holds nothing — an array, never null, because the renderer maps over it.
    */
   sessions: LiveSession[]
 }

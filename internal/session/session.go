@@ -463,6 +463,8 @@ type Registry interface {
 	Open(ctx context.Context, cfg Config) (Session, error)
 	Get(id ID) (Session, error)
 	Close(id ID) error
+	// PrepareDetachSession is the detach counterpart to PrepareEndSession.
+	PrepareDetachSession(id ID) (Session, func() error, error)
 	// EndSession is Close's sibling for a caller that knows nobody will ever
 	// want this session again (nocx-isjh4) — see Reg.EndSession's own doc for
 	// the full rule of which callers use which verb.
@@ -867,17 +869,22 @@ func (r *Reg) OwnedProcessPID(id ID) (int, bool) {
 }
 
 func (r *Reg) Close(id ID) error {
-	r.mu.Lock()
-	s, ok := r.sessions[id]
-	if ok {
-		delete(r.sessions, id)
+	_, finish, err := r.PrepareDetachSession(id)
+	if err != nil {
+		return err
 	}
-	r.mu.Unlock()
+	return finish()
+}
 
-	if !ok {
-		return fmt.Errorf("session not found: %s", id)
+func (r *Reg) PrepareDetachSession(id ID) (Session, func() error, error) {
+	s, err := r.removeSession(id)
+	if err != nil {
+		return nil, nil, err
 	}
+	return s, func() error { return r.finishDetachSession(s) }, nil
+}
 
+func (r *Reg) finishDetachSession(s *realSession) error {
 	// The SESSION's logger, not the registry's: it carries the exchange that
 	// opened this session, so a close reads under the same trace as the open
 	// — which is the pairing somebody diagnosing a torn-down pane is looking
@@ -889,7 +896,7 @@ func (r *Reg) Close(id ID) error {
 	// session's open attempts unknown and closing the ledger entry of a
 	// command that is still running (ADR-0076).
 	s.runLifecycleDetach()
-	s.log.Info("session closed", "id", string(id))
+	s.log.Info("session closed", "id", string(s.id))
 	err := s.Close()
 	if r.usageTracker != nil && s.profileID != "" {
 		r.usageTracker.SessionClosed(s.profileID)

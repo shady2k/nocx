@@ -23,6 +23,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -31,11 +32,13 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/shady2k/nocx/internal/content"
+	"github.com/shady2k/nocx/internal/helper/endpoint"
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	helpersession "github.com/shady2k/nocx/internal/helper/session"
@@ -85,10 +88,11 @@ func (o *faultHostedOpener) OpenHosted(ctx context.Context, cfg session.Config, 
 // production so WSServer.openInto records the restored binding generation and
 // publishes pane.opened with NewShell=false.
 type bindingReattacher struct {
-	inner      *paneShellReattacher
-	driver     *panedriver.Driver
-	binding    sshPaneBinding
-	afterReset func(context.Context) error
+	inner        *paneShellReattacher
+	driver       *panedriver.Driver
+	binding      sshPaneBinding
+	afterReset   func(context.Context) error
+	afterReadopt func(context.Context, session.Session) error
 }
 
 func (b *bindingReattacher) ReattachPaneShell(ctx context.Context, spec transport.OpenSpec, cfg session.Config) (transport.PaneShellReattach, bool, error) {
@@ -104,6 +108,11 @@ func (b *bindingReattacher) ReattachPaneShell(ctx context.Context, spec transpor
 	taken, took, err := b.inner.ReattachPaneShell(ctx, spec, cfg)
 	if err != nil || !took {
 		return taken, took, err
+	}
+	if b.afterReadopt != nil {
+		if err := b.afterReadopt(ctx, taken.Session); err != nil {
+			return taken, took, err
+		}
 	}
 	gen := b.driver.Bind(cfg.PaneID, b.binding.connectionID)
 	transport.BindPaneConnection(ctx, gen)
@@ -162,10 +171,10 @@ type faultWSStand struct {
 
 func newFaultWSStand(t *testing.T, connID string, reattachTimeout time.Duration) *faultWSStand {
 	t.Helper()
-	return newFaultWSStandWithReset(t, connID, reattachTimeout, nil, nil)
+	return newFaultWSStandWithReset(t, connID, reattachTimeout, nil, nil, false)
 }
 
-func newFaultWSStandWithReset(t *testing.T, connID string, reattachTimeout time.Duration, afterReset func(context.Context) error, helperSpawner helpersession.Spawner) *faultWSStand {
+func newFaultWSStandWithReset(t *testing.T, connID string, reattachTimeout time.Duration, afterReset func(context.Context) error, helperSpawner helpersession.Spawner, cutFirstReadopt bool) *faultWSStand {
 	t.Helper()
 	spawner := &scriptedSpawner{}
 	if helperSpawner == nil {
@@ -210,12 +219,22 @@ func newFaultWSStandWithReset(t *testing.T, connID string, reattachTimeout time.
 		},
 		timeout: reattachTimeout,
 	}
-	ws.SetPaneShellReattacher(&bindingReattacher{
-		inner:      reattacher,
-		driver:     driver,
-		binding:    binding,
-		afterReset: afterReset,
-	})
+	wiredReattacher := &bindingReattacher{inner: reattacher, driver: driver, binding: binding, afterReset: afterReset}
+	if cutFirstReadopt {
+		var cut atomic.Bool
+		wiredReattacher.afterReadopt = func(ctx context.Context, sess session.Session) error {
+			if cut.CompareAndSwap(false, true) {
+				proxy.Cut()
+				select {
+				case <-sess.Done():
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return nil
+		}
+	}
+	ws.SetPaneShellReattacher(wiredReattacher)
 
 	stand := &faultWSStand{
 		coord:      first,
@@ -319,37 +338,62 @@ func newFaultWSStandWithReset(t *testing.T, connID string, reattachTimeout time.
 }
 
 func TestProcessesSoftReconnectKeepsTheRemoteShell(t *testing.T) {
-	for _, reachable := range []bool{true, false} {
-		t.Run(strconv.FormatBool(reachable), func(t *testing.T) {
-			stand := newFaultWSStand(t, "conn-soft", time.Second)
+	for _, fault := range []struct {
+		name       string
+		inject     func(*sshtest.FaultProxy)
+		cutReadopt bool
+	}{
+		{name: "responding"},
+		{name: "blackholed", inject: (*sshtest.FaultProxy).Blackhole},
+		{name: "unavailable socket", inject: (*sshtest.FaultProxy).Refuse},
+		{name: "bridge lost before reconnect answers", cutReadopt: true},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			stand := newFaultWSStandWithReset(t, "conn-soft", time.Second, nil, nil, fault.cutReadopt)
 			before, ok := shellOnHost(t, stand.svc, stand.binding)
 			if !ok {
 				t.Fatal("remote shell missing before reconnect")
 			}
 			spawned := stand.spawned()
-			retryStarted := make(chan struct{}, 1)
-			stand.driver.SetRetryBackoff(func(int) time.Duration {
-				stand.proxy.Pass()
+			retry := make(chan struct{})
+			stand.driver.SetRetryBackoff(func(int) time.Duration { return 0 })
+			stand.driver.SetAction(func(ctx context.Context, paneID string, generation uint64) error {
 				select {
-				case retryStarted <- struct{}{}:
-				default:
+				case <-retry:
+					return stand.ws.ReconnectPane(ctx, paneID, generation)
+				case <-ctx.Done():
+					return ctx.Err()
 				}
-				return 0
 			})
-			if !reachable {
-				stand.proxy.Blackhole()
+			if fault.inject != nil {
+				fault.inject(stand.proxy)
 				defer stand.proxy.Pass()
 			}
+			failed := fault.inject != nil || fault.cutReadopt
 			reply := stand.softReconnect(t)
-			if (reply.Error == nil) != reachable {
-				t.Fatalf("reconnect reply = %+v, reachable = %v", reply.Error, reachable)
+			if (reply.Error != nil) != failed {
+				t.Fatalf("reconnect reply = %+v", reply.Error)
 			}
-			if !reachable {
-				select {
-				case <-retryStarted:
-				case <-time.After(10 * time.Second):
-					t.Fatal("the pane did not schedule recovery after the helper stopped answering")
+			if failed {
+				if !stand.sawRetryableFailure() {
+					t.Fatal("the pane did not show a retryable failure")
 				}
+				reader := dialTraceWSServer(t, stand.ws)
+				live := callAppWS(t, reader, "sessions.live", map[string]any{}, 3)
+				var inventory struct {
+					Sessions []struct {
+						SessionID string `json:"sessionId"`
+						PaneID    string `json:"paneId"`
+						Attached  bool   `json:"attached"`
+					} `json:"sessions"`
+				}
+				if err := json.Unmarshal(live.Result, &inventory); err != nil || len(inventory.Sessions) != 1 ||
+					inventory.Sessions[0].SessionID != stand.binding ||
+					inventory.Sessions[0].PaneID != stand.paneID || inventory.Sessions[0].Attached {
+					t.Fatalf("live inventory lost the disconnected pane's binding: %s", live.Result)
+				}
+				stand.proxy.Pass()
+				close(retry)
 			}
 			select {
 			case opened := <-stand.openedCh:
@@ -401,7 +445,7 @@ read -r finish
 		<-ctx.Done()
 		close(canceled)
 		return ctx.Err()
-	}, spawner)
+	}, spawner, false)
 	waitForCommandStage := func(stage string) {
 		t.Helper()
 		waittest.WaitFor(t, "the running command reaches "+stage, func() bool {
@@ -585,6 +629,9 @@ func relayedHelperPeer(t *testing.T, svc *helpersession.Service, ln net.Listener
 	t.Helper()
 	return func(in io.Reader, out io.Writer) int {
 		down, err := net.Dial("tcp", relayAddr)
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			return endpoint.ExitNoEndpoint
+		}
 		if err != nil {
 			t.Errorf("dial the relay: %v", err)
 			return 1

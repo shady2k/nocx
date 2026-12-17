@@ -83,6 +83,7 @@ type sessionRx struct {
 	screenResetRevision  uint64     // visibility fence allocated with the current subscriber slot
 	monitorOnce          sync.Once
 	bridgeReset          atomic.Bool // intentional detach of a remote bridge
+	softReadoptPending   atomic.Bool // replacement bridge awaits the reconnect answer
 	closeRequested       atomic.Bool // expected exit intent, retained even after rx removal
 	// deliveryMu linearizes binary PTY frames and effects before they enter
 	// the shared outbound queue. Effects wait in this bounded list until the
@@ -3037,11 +3038,23 @@ func (s *WSServer) enqueueOpenAnswer(sess session.Session, enqueue func() error)
 	if !s.canClaimCloseLocked(sess) {
 		return context.Canceled
 	}
+	rx := s.rx[sess.ID()]
+	softPending := rx != nil && rx.softReadoptPending.Load()
+	if softPending {
+		select {
+		case <-sess.Done():
+			return remoteBridgeLostBeforeAnswer()
+		default:
+		}
+	}
 	if s.openStep != nil {
 		s.openStep("before-answer-enqueue")
 	}
 	if err := enqueue(); err != nil {
 		return err
+	}
+	if softPending {
+		rx.softReadoptPending.Store(false)
 	}
 	delete(s.unanswered, sess.ID())
 	return nil
@@ -3076,11 +3089,15 @@ func (s *WSServer) stopSession(sess session.Session) {
 
 // retireExitedSession takes the natural end only if neither another closer
 // nor shutdown has claimed it. Retire under the fence, but finish outside it.
-func (s *WSServer) retireExitedSession(rx *sessionRx, sess session.Session) func() error {
+func (s *WSServer) retireExitedSession(rx *sessionRx, sess session.Session, detach bool) func() error {
 	s.ringsMu.Lock()
 	defer s.ringsMu.Unlock()
 	if s.stopped || rx.closeRequested.Load() || !s.canClaimCloseLocked(sess) {
 		return nil
+	}
+	if detach {
+		_, finish, _ := s.registry.PrepareDetachSession(sess.ID())
+		return finish
 	}
 	_, finish, _ := s.registry.PrepareEndSession(sess.ID())
 	return finish
@@ -5063,7 +5080,8 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// session. Publish the receipt before it can see the retired registry
 	// entry, and release the fence before the helper round trip.
 	s.paneMu.Lock()
-	finish := s.retireExitedSession(rx, sess)
+	bridgeInterrupted := cause == session.ExitInterrupted && (rx.bridgeReset.Load() || rx.softReadoptPending.Load())
+	finish := s.retireExitedSession(rx, sess, bridgeInterrupted)
 	// The panel of a session that ended has no host left to read: its child is
 	// retired here, with the session, rather than at the next bootstrap.
 	s.closeServerPanelFrames(0, string(sess.ID()))
@@ -5118,7 +5136,6 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// registered so a reconnect can ask the helper whether the shell survived
 	// (design §5.4, C16).
 	requested := rx.closeRequested.Swap(false)
-	plannedDetach := cause == session.ExitInterrupted && !requested && rx.bridgeReset.Load()
 	shutdown := s.stopping()
 
 	wconn, state := rx.getSubscriber()
@@ -5214,7 +5231,7 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// happen is the soft degrade AGENTS.md forbids the product to show — and
 	// it is the same verdict the exit notification below reads, from this one
 	// read, so the two halves of one end cannot part company.
-	if s.notifyRaiser != nil && !requested && !shutdown && !plannedDetach {
+	if s.notifyRaiser != nil && !requested && !shutdown && !bridgeInterrupted {
 		level := notify.LevelWarning
 		body := ""
 		if cause == session.ExitExited {
@@ -5267,7 +5284,7 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// is refused there — which delivers the very same cause to the very
 	// same callback. So a session that is gone still reads as gone; one that
 	// was re-adopted is no longer slandered.
-	if shutdown || plannedDetach {
+	if shutdown || (bridgeInterrupted && !requested) {
 		return
 	}
 

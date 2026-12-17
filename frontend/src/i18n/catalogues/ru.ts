@@ -211,6 +211,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'ui.toast.browserOpenFailed':
     'Не удалось открыть браузер. Повторите попытку или откройте заметки о выпуске в браузере вручную.',
   'ui.connection.status': 'Состояние подключения',
+  'ui.connection.actions': 'Действия подключения',
   'ui.connection.retry': 'Повторить',
   'ui.collection.actions': 'Действия с коллекцией',
   'ui.completion.listbox': 'подсказки',

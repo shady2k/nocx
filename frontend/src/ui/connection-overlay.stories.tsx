@@ -30,7 +30,7 @@ function OverlayPreview(props: {
       state,
       onRetry: () => {},
       minimumVisibleMs: 0,
-      labels: { status: 'Connection status', retry: 'Retry' },
+      labels: { status: 'Connection status', actions: 'Connection actions', retry: 'Retry' },
     })
     onCleanup(() => overlay.destroy())
   })

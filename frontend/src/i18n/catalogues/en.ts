@@ -455,6 +455,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'ui.collision.applyMany': 'Apply to the {count} remaining files',
   'ui.toast.dismiss': 'Dismiss notification',
   'ui.connection.status': 'Connection status',
+  'ui.connection.actions': 'Connection actions',
   'ui.connection.retry': 'Retry',
   'ui.collection.actions': 'Collection actions',
   'ui.completion.listbox': 'completions',

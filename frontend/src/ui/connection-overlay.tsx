@@ -77,6 +77,7 @@ export interface ConnectionRestartAction {
 
 export interface ConnectionOverlayLabels {
   status: string
+  actions: string
   retry: string
 }
 
@@ -201,7 +202,7 @@ function ConnectionOverlayView(props: {
           class="ui-connection-overlay__action"
           data-available={canRetry() || (props.restart && props.recovering()) ? 'true' : 'false'}
         >
-          <ActionGroup ariaLabel={props.labels.status}>
+          <ActionGroup ariaLabel={props.labels.actions}>
             <Button
               onClick={() => (recoveryAction()?.run ?? props.onRetry)()}
               disabled={!canRetry() || recoveryAction()?.disabled || props.restart?.disabled}

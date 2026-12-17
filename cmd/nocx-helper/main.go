@@ -335,19 +335,6 @@ func serve(ctx context.Context, log *slog.Logger, dir, home string, generation p
 		}
 	}()
 
-	ln, err := endpoint.Listen(dir, generation)
-	if err != nil {
-		if errors.Is(err, endpoint.ErrAlreadyServing) {
-			// Lost the bind between the probe and here. The winner serves;
-			// this process changed nothing and has nothing to report.
-			log.Info("another helper took the endpoint first", "generation", generation)
-			return 0
-		}
-		log.Error("endpoint", "err", err)
-		return 1
-	}
-	log.Info("serving", "endpoint", ln.Addr(), "generation", generation, "binary", exe)
-
 	factory := local.NewFactory()
 	defer factory.Stop()
 
@@ -412,17 +399,41 @@ func serve(ctx context.Context, log *slog.Logger, dir, home string, generation p
 	defer stopDaemon()
 	sudoBroker, closeSudoBroker := openSudoBroker(daemonCtx, agentHelperPath)
 	defer closeSudoBroker()
+	generationAdmission, err := endpoint.OpenGenerationAdmission(dir, generation)
+	if err != nil {
+		nocxlog.From(ctx).Error("open helper generation admission", "err", err)
+		return 1
+	}
+	var ln net.Listener
+	err = generationAdmission.Activate(daemonCtx, func() error {
+		var listenErr error
+		ln, listenErr = endpoint.Listen(dir, generation)
+		return listenErr
+	})
+	if ln != nil {
+		defer func() { _ = ln.Close() }()
+	}
+	if errors.Is(err, endpoint.ErrAlreadyServing) {
+		nocxlog.From(ctx).Info("another helper took the endpoint first", "generation", generation)
+		return 0
+	}
+	if err != nil {
+		nocxlog.From(ctx).Error("activate helper generation", "generation", generation, "err", err)
+		return 1
+	}
+	log.Info("serving", "endpoint", ln.Addr(), "generation", generation, "binary", exe)
 	sessions := session.New(session.Options{
-		Generation:     generation,
-		StartupGrace:   session.MeasuredStartupGrace,
-		ConnectedGrace: session.ConnectedIdleGrace,
-		OnDrained:      stopDaemon,
-		Spawner:        session.NewLocalSpawner(log, session.Shell{}, agentHelperPath),
-		SudoBroker:     sudoBroker,
-		SSHSpawner:     sshCap.sessionSpawner,
-		Inspector:      session.NewInspector(),
-		Log:            log,
-		Limits:         session.DefaultLimits(),
+		ReserveGeneration: generationAdmission.Reserve,
+		Generation:        generation,
+		StartupGrace:      session.MeasuredStartupGrace,
+		ConnectedGrace:    session.ConnectedIdleGrace,
+		OnDrained:         stopDaemon,
+		Spawner:           session.NewLocalSpawner(log, session.Shell{}, agentHelperPath),
+		SudoBroker:        sudoBroker,
+		SSHSpawner:        sshCap.sessionSpawner,
+		Inspector:         session.NewInspector(),
+		Log:               log,
+		Limits:            session.DefaultLimits(),
 	})
 	defer sessions.Close()
 	// The daemon's admission is the session service's lifecycle; the fs service

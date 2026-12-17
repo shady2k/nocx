@@ -284,6 +284,7 @@ was left alone.
 | a4t8x1pd | 2026-12-12 | [Read defaults and exact approvals share the invocation policy](a4t8x1pd-read-defaults-and-exact-approvals-share-the-invocation-policy.md) | Accepted (owner decision, ALX-3863, `nocx-e6kmg.36`; supersedes the read default in ADR-ag529qer) |
 | s5hn0hj9 | 2026-12-13 | [The v6 panel pair searches and removes files through the helper](s5hn0hj9-the-v6-panel-pair-searches-and-removes-files-through-the-helper.md) | Proposed |
 | ywk3pv0w | 2026-12-14 | [EffectPolicy authorizes privileged panel commands](ywk3pv0w-effect-policy-authorizes-privileged-panel-commands.md) | Proposed (ALX-4058) |
+| 8dj14q1a | 2026-12-17 | [Only the current helper generation admits new sessions](8dj14q1a-only-the-current-helper-generation-admits-new-sessions.md) | Proposed (ALX-4520, ALX-4521) |
 
 ## Adding one
 

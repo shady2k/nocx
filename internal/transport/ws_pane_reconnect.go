@@ -350,6 +350,7 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		if current && systemSSH != nil && resultErr == nil {
 			rec.softRecovery = nil
 		}
+		heldShell := rec.reconnectShell()
 		s.paneMu.Unlock()
 		if !live || resultErr == nil || rec.ctx.Err() != nil || s.stopping() || (ctx.Err() != nil && softShell == nil) {
 			return
@@ -382,8 +383,8 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 			retryable := errors.As(resultErr, &waiting) ||
 				(softShell != nil && (ctx.Err() != nil || errors.Is(resultErr, context.Canceled)))
 			var retainedSessionID string
-			if recovery != nil && !errors.Is(resultErr, errRequiredShellAbsent) {
-				retainedSessionID = string(recovery.shell.Session)
+			if heldShell != nil && (recovery != nil || retryable) {
+				retainedSessionID = string(heldShell.Session)
 			}
 			policy.ShellFailed(rec.ctx, paneID, attemptGeneration, capture.failure.Code, capture.failure.Message, capture.failure.Data, retryable, retainedSessionID)
 		}

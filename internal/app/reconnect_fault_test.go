@@ -155,20 +155,21 @@ type paneOpenedWire struct {
 // a real panedriver.Driver, a real transport.WSServer wired with ReconnectPane
 // and paneShellReattacher, and a live WebSocket client watching pane.opened.
 type faultWSStand struct {
-	coord      *coordinator
-	svc        *helpersession.Service
-	proxy      *sshtest.FaultProxy
-	spawner    *scriptedSpawner
-	driver     *panedriver.Driver
-	ws         *transport.WSServer
-	conn       *websocket.Conn
-	reattacher *paneShellReattacher
-	paneID     string
-	connID     string
-	binding    string
-	pending    content.PendingSession
-	resolver   *faultProfileResolver
-	raised     *recordedRaises
+	coord         *coordinator
+	svc           *helpersession.Service
+	proxy         *sshtest.FaultProxy
+	spawner       *scriptedSpawner
+	driver        *panedriver.Driver
+	ws            *transport.WSServer
+	conn          *websocket.Conn
+	reattacher    *paneShellReattacher
+	paneID        string
+	connID        string
+	binding       string
+	pending       content.PendingSession
+	resolver      *faultProfileResolver
+	raised        *recordedRaises
+	otherInstance *atomic.Bool
 
 	snapMu    sync.Mutex
 	snapshots []panedriver.Snapshot
@@ -203,7 +204,19 @@ func newFaultWSStandWithReset(t *testing.T, connID string, reattachTimeout time.
 	t.Cleanup(func() { _ = ln.Close() })
 	proxy := sshtest.NewFaultProxy(t, ln.Addr().String())
 
-	provider := &fakeLaneProvider{owner: t.Name(), peer: relayedHelperPeer(t, svc, ln, proxy.Addr())}
+	var otherInstance atomic.Bool
+	empty := helpersession.New(helpersession.Options{
+		Generation: proto.GenerationID(syntheticArtifactHash),
+		Spawner:    helperSpawner,
+		Log:        discardLogger(t),
+	})
+	t.Cleanup(empty.Close)
+	provider := &fakeLaneProvider{owner: t.Name(), peer: relayedHelperPeer(t, ln, proxy.Addr(), func() (*helpersession.Service, string) {
+		if otherInstance.Load() {
+			return empty, "instance-2"
+		}
+		return svc, "instance-1"
+	})}
 	first := newCoordinatorWithoutFar(t, provider)
 	binding := serveFarShellConnection(t, first.reg, provider, proto.SSHDestination{Host: "host.example", Port: 22, User: "u"}, connID)
 	driver := panedriver.New("fault-harness", log.NewSlogAdapter(discardLogger(t)))
@@ -246,19 +259,20 @@ func newFaultWSStandWithReset(t *testing.T, connID string, reattachTimeout time.
 	ws.SetPaneShellReattacher(wiredReattacher)
 
 	stand := &faultWSStand{
-		coord:      first,
-		svc:        svc,
-		proxy:      proxy,
-		spawner:    spawner,
-		driver:     driver,
-		ws:         ws,
-		reattacher: reattacher,
-		resolver:   resolver,
-		raised:     raised,
-		paneID:     "0190d3a0-1c2b-7def-8abc-012345678902",
-		connID:     connID,
-		openedCh:   make(chan paneOpenedWire, 16),
-		replies:    make(chan wsRPCResult, 4),
+		coord:         first,
+		svc:           svc,
+		proxy:         proxy,
+		spawner:       spawner,
+		driver:        driver,
+		ws:            ws,
+		reattacher:    reattacher,
+		resolver:      resolver,
+		raised:        raised,
+		paneID:        "0190d3a0-1c2b-7def-8abc-012345678902",
+		connID:        connID,
+		otherInstance: &otherInstance,
+		openedCh:      make(chan paneOpenedWire, 16),
+		replies:       make(chan wsRPCResult, 4),
 	}
 
 	driver.SetPublisher(func(s panedriver.Snapshot) {
@@ -348,13 +362,15 @@ func newFaultWSStandWithReset(t *testing.T, connID string, reattachTimeout time.
 
 func TestProcessesSoftReconnectKeepsTheRemoteShell(t *testing.T) {
 	for _, fault := range []struct {
-		name       string
-		inject     func(*sshtest.FaultProxy)
-		cutReadopt bool
+		name          string
+		inject        func(*sshtest.FaultProxy)
+		cutReadopt    bool
+		otherInstance bool
 	}{
 		{name: "responding"},
 		{name: "blackholed", inject: (*sshtest.FaultProxy).Blackhole},
 		{name: "unavailable socket", inject: (*sshtest.FaultProxy).Refuse},
+		{name: "same build on a different helper instance", otherInstance: true},
 		{name: "bridge lost before reconnect answers", cutReadopt: true},
 	} {
 		t.Run(fault.name, func(t *testing.T) {
@@ -378,7 +394,8 @@ func TestProcessesSoftReconnectKeepsTheRemoteShell(t *testing.T) {
 				fault.inject(stand.proxy)
 				defer stand.proxy.Pass()
 			}
-			failed := fault.inject != nil || fault.cutReadopt
+			stand.otherInstance.Store(fault.otherInstance)
+			failed := fault.inject != nil || fault.cutReadopt || fault.otherInstance
 			reply := stand.softReconnect(t)
 			if (reply.Error != nil) != failed {
 				t.Fatalf("reconnect reply = %+v", reply.Error)
@@ -405,6 +422,7 @@ func TestProcessesSoftReconnectKeepsTheRemoteShell(t *testing.T) {
 					inventory.Sessions[0].PaneID != stand.paneID || inventory.Sessions[0].Attached {
 					t.Fatalf("live inventory lost the disconnected pane's binding: %s", live.Result)
 				}
+				stand.otherInstance.Store(false)
 				stand.proxy.Pass()
 				close(retry)
 			}
@@ -638,7 +656,7 @@ func (s *faultWSStand) sawRetryableFailure() bool {
 // relayedHelperPeer serves the helper daemon over the FaultProxy so the link
 // between coordinator and helper can be blackholed or reset on cue while the
 // helper daemon keeps its shell alive (D1).
-func relayedHelperPeer(t *testing.T, svc *helpersession.Service, ln net.Listener, relayAddr string) func(in io.Reader, out io.Writer) int {
+func relayedHelperPeer(t *testing.T, ln net.Listener, relayAddr string, peer func() (*helpersession.Service, string)) func(in io.Reader, out io.Writer) int {
 	t.Helper()
 	return func(in io.Reader, out io.Writer) int {
 		down, err := net.Dial("tcp", relayAddr)
@@ -661,7 +679,8 @@ func relayedHelperPeer(t *testing.T, svc *helpersession.Service, ln net.Listener
 			_ = down.Close()
 		}()
 		go func() { _, _ = io.Copy(out, down) }()
-		h := host.New(upstream, upstream, syntheticArtifactHash, "instance-1", discardLogger(t))
+		svc, instance := peer()
+		h := host.New(upstream, upstream, syntheticArtifactHash, instance, discardLogger(t))
 		h.Register(svc)
 		release := svc.Bind(h)
 		defer release()

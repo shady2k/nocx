@@ -42,6 +42,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
 )
@@ -238,7 +239,7 @@ func Listen(dir string, gen proto.GenerationID) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	if serr := clearStale(path); serr != nil {
+	if serr := clearStale(context.Background(), path); serr != nil {
 		return nil, serr
 	}
 	ln, err := net.Listen("unix", path)
@@ -329,11 +330,22 @@ func ensureDir(dir string) error {
 	return nil
 }
 
+// RemoveDeadSocket checks the known generation's endpoint under the caller's
+// exclusive generation lock. A working listener or an inconclusive probe
+// leaves the endpoint in place.
+func RemoveDeadSocket(ctx context.Context, dir string, gen proto.GenerationID) error {
+	path, err := prepare(dir, gen)
+	if err != nil {
+		return err
+	}
+	return clearStale(ctx, path)
+}
+
 // clearStale removes a socket file nothing is listening on, and refuses to
 // touch one that answers. The probe is a real connection: "does anything
 // accept here" is a fact, where "the last helper's pid file says it died" is
 // an inference.
-func clearStale(path string) error {
+func clearStale(ctx context.Context, path string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -346,9 +358,26 @@ func clearStale(path string) error {
 		// would be destroying a file we cannot account for.
 		return fmt.Errorf("endpoint: %s exists and is not a socket", path)
 	}
-	if conn, derr := net.Dial("unix", path); derr == nil {
+	if !ownedByThisAccount(info) {
+		return fmt.Errorf("endpoint: %s belongs to another account", path)
+	}
+	var dialer net.Dialer
+	conn, dialErr := dialer.DialContext(ctx, "unix", path)
+	switch {
+	case dialErr == nil:
 		_ = conn.Close()
 		return fmt.Errorf("%w: %s", ErrAlreadyServing, path)
+	case errors.Is(dialErr, os.ErrNotExist):
+		return nil
+	case !errors.Is(dialErr, syscall.ECONNREFUSED):
+		return fmt.Errorf("endpoint: cannot prove %s is dead: %w", path, dialErr)
+	}
+	current, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || !os.SameFile(info, current) {
+		return fmt.Errorf("endpoint: %s changed while checking the stale socket", path)
 	}
 	if err := os.Remove(path); err != nil {
 		return fmt.Errorf("endpoint: remove the stale socket %s: %w", path, err)

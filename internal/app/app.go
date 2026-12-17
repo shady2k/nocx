@@ -3522,6 +3522,9 @@ func (a *App) installLocalHelper(ctx context.Context, home string) {
 	if a.localHelper != nil {
 		a.localHelper.installedLocalGeneration(installed)
 	}
+	sweep, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	helperlocal.RetireStale(sweep, home, installed)
 }
 
 // SetLocalToolSocketPath tells this machine's local helper opener where THIS

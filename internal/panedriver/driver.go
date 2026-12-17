@@ -1286,7 +1286,7 @@ func (d *Driver) renameLocked(b *binding, connectionID string) {
 // The loop below is that attempt: it waits its own backoff, re-reads the
 // binding, and launches the same action the reconnect would — while the pane
 // lives, the connection is still connected, and the refusal is still a wait.
-func (d *Driver) ShellFailed(ctx context.Context, paneID string, generation uint64, code int, message string, data any, retryable bool) {
+func (d *Driver) ShellFailed(ctx context.Context, paneID string, generation uint64, code int, message string, data any, retryable bool, retainedSessionID string) {
 	d.mu.Lock()
 	b := d.panes[paneID]
 	if b == nil || b.generation != generation || ctx.Err() != nil {
@@ -1298,7 +1298,11 @@ func (d *Driver) ShellFailed(ctx context.Context, paneID string, generation uint
 		d.mu.Unlock()
 		return
 	}
-	b.sessionID = ""
+	// A soft reconnect that still owns this shell must keep its identity.
+	// RebindReadopt uses it to distinguish recovery from a new open.
+	if b.sessionID != retainedSessionID {
+		b.sessionID = ""
+	}
 	b.replacing = false
 	// A NEW REFUSAL IS A NEW FACT, never a republication of the last one: the
 	// sequence is what a surface uses to decide whether it already asked about

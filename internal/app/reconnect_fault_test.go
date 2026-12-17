@@ -83,10 +83,9 @@ func (o *faultHostedOpener) OpenHosted(ctx context.Context, cfg session.Config, 
 	return opened, true, nil
 }
 
-// bindingReattacher wraps the shipped paneShellReattacher and performs the
-// same post-reattach pane-connection bind that localHelperOpener performs in
-// production so WSServer.openInto records the restored binding generation and
-// publishes pane.opened with NewShell=false.
+// bindingReattacher wraps the shipped paneShellReattacher and uses the same
+// driver fence as the production bind, without asking a second helper to
+// name the fixture's SSH connection.
 type bindingReattacher struct {
 	inner        *paneShellReattacher
 	driver       *panedriver.Driver
@@ -96,6 +95,7 @@ type bindingReattacher struct {
 }
 
 func (b *bindingReattacher) ReattachPaneShell(ctx context.Context, spec transport.OpenSpec, cfg session.Config) (transport.PaneShellReattach, bool, error) {
+	lifetime := b.driver.PaneLifetime(cfg.PaneID)
 	ctx = context.WithValue(ctx, sshPaneBindingKey{}, b.binding)
 	if reset := spec.ResetRemoteBridge; reset != nil && b.afterReset != nil {
 		spec.ResetRemoteBridge = func(ctx context.Context, drop func()) error {
@@ -114,7 +114,16 @@ func (b *bindingReattacher) ReattachPaneShell(ctx context.Context, spec transpor
 			return taken, took, err
 		}
 	}
-	gen := b.driver.Bind(cfg.PaneID, b.binding.connectionID)
+	select {
+	case <-taken.Session.Done():
+		return taken, true, nil
+	default:
+	}
+	gen, bindErr := b.driver.RebindReadopt("", cfg.PaneID, b.binding.connectionID, string(taken.Session.ID()), lifetime, false)
+	if bindErr != nil {
+		// Production leaves the readopt alive even when its binding is refused.
+		return taken, true, nil
+	}
 	transport.BindPaneConnection(ctx, gen)
 	b.driver.AdoptSession(cfg.PaneID, b.binding.connectionID, string(taken.Session.ID()), "instance-1", gen)
 	return taken, true, nil
@@ -377,6 +386,10 @@ func TestProcessesSoftReconnectKeepsTheRemoteShell(t *testing.T) {
 			if failed {
 				if !stand.sawRetryableFailure() {
 					t.Fatal("the pane did not show a retryable failure")
+				}
+				snapshot, _ := stand.lastSnapshot()
+				if snapshot.SessionID != stand.binding {
+					t.Fatalf("retry lost the original session from the pane observation: %+v", snapshot)
 				}
 				reader := dialTraceWSServer(t, stand.ws)
 				live := callAppWS(t, reader, "sessions.live", map[string]any{}, 3)

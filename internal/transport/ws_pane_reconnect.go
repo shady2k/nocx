@@ -31,7 +31,7 @@ type paneShellPolicy interface {
 	// §5.4, C16): nobody could be asked whether the shell is still there, so
 	// the automatic attempt loop keeps trying instead of leaving the pane to a
 	// person's press.
-	ShellFailed(ctx context.Context, paneID string, generation uint64, code int, message string, data any, retryable bool)
+	ShellFailed(ctx context.Context, paneID string, generation uint64, code int, message string, data any, retryable bool, retainedSessionID string)
 	RequestReopen(context.Context, string, uint64) error
 }
 
@@ -381,7 +381,11 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 			var waiting *PaneShellWait
 			retryable := errors.As(resultErr, &waiting) ||
 				(softShell != nil && (ctx.Err() != nil || errors.Is(resultErr, context.Canceled)))
-			policy.ShellFailed(rec.ctx, paneID, attemptGeneration, capture.failure.Code, capture.failure.Message, capture.failure.Data, retryable)
+			var retainedSessionID string
+			if recovery != nil && !errors.Is(resultErr, errRequiredShellAbsent) {
+				retainedSessionID = string(recovery.shell.Session)
+			}
+			policy.ShellFailed(rec.ctx, paneID, attemptGeneration, capture.failure.Code, capture.failure.Message, capture.failure.Data, retryable, retainedSessionID)
 		}
 	}()
 	if s.opener == nil {

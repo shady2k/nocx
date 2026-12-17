@@ -544,8 +544,8 @@ test.describe('one ssh connection per host, answered unwatched, surviving the co
           { timeout: 180_000, message: 'the profile never opened a pane of its own' },
         )
         .toBe(true)
-      const paneSessionId = await activePane.getAttribute('data-session-id')
-      expect(paneSessionId).not.toBeNull()
+      const firstSSHSessionId = await activePane.getAttribute('data-session-id')
+      expect(firstSSHSessionId).not.toBeNull()
 
       // WHAT OPENED THIS PANE is structural rather than a second RPC: an ssh
       // pane exists ONLY because a helper claimed the destination
@@ -595,6 +595,26 @@ test.describe('one ssh connection per host, answered unwatched, surviving the co
         authenticatedConnections(fixture) - authBeforeOpen,
         'the far host did not serve the pane and its Files panel on ONE connection beyond the probe that asked about this machine (two is the ask; three or more means the consumers did not share the helper pool)',
       ).toBe(2)
+
+      // The first login can open a channel on the local helper while the far
+      // helper warms up. Open a fresh tab once the far helper is serving so
+      // the reconnect below exercises a PTY owned by that helper.
+      await expect(activePane.getByTestId('connection-head')).toHaveAttribute(
+        'data-helper',
+        'serving',
+      )
+      await openSavedProfile(first, PROFILE_NAME)
+      await expect
+        .poll(async () => {
+          const sid = await activePane.getAttribute('data-session-id')
+          return sid !== null && sid !== firstSSHSessionId && !starterSessions.includes(sid)
+        })
+        .toBe(true)
+      const paneSessionId = await activePane.getAttribute('data-session-id')
+      expect(paneSessionId).not.toBeNull()
+      const remoteTabId = await first
+        .locator('[role="tab"][aria-selected="true"][data-pane-id]')
+        .getAttribute('data-pane-id')
 
       // ── STAGE 2: the runtime answers with no browser client attached ─────
       //
@@ -656,7 +676,9 @@ test.describe('one ssh connection per host, answered unwatched, surviving the co
       await first.keyboard.press('ControlOrMeta+,')
       await settingsReady(first)
       await first.locator('.ui-grouped-nav__item[data-item="processes"]').click()
-      await first.getByRole('button', { name: 'Reconnect remote helper', exact: true }).click()
+      const reconnect = first.getByRole('button', { name: 'Reconnect remote helper', exact: true })
+      await expect(reconnect).toBeVisible()
+      await reconnect.click()
       await expect
         .poll(async () => {
           const same = (await liveSessions(endpoint)).find((s) => s.sessionId === paneSessionId)
@@ -666,7 +688,7 @@ test.describe('one ssh connection per host, answered unwatched, surviving the co
         })
         .toBe(true)
       expect(existsSync(answerPath)).toBe(false)
-      await first.getByRole('tab', { name: new RegExp(PROFILE_NAME) }).click()
+      await first.locator(`[role="tab"][data-pane-id="${remoteTabId}"]`).click()
       await expect(activePane).toHaveAttribute('data-session-id', paneSessionId!)
       const liveBeforeRestart = (await liveSessions(endpoint)).find(
         (session) => session.sessionId === paneSessionId,

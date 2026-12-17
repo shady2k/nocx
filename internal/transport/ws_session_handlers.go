@@ -522,6 +522,9 @@ func (h openHandlers) commitAnswer(ctx context.Context, paneRecord *paneRecord, 
 	if machine != nil && paneRecord != nil {
 		machine.paneMu.Lock()
 		defer machine.paneMu.Unlock()
+		if soft, ok := ctx.Value(softReconnectKey{}).(softReconnect); ok && paneRecord.softRecovery != soft.recovery {
+			return context.Canceled
+		}
 		if lost, socketGone := machine.paneBindingLostLocked(paneID, paneRecord, generation); lost || socketGone {
 			return context.Canceled
 		}
@@ -607,6 +610,12 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		} else {
 			spec.Reattach = rec.reconnectShell()
 		}
+	}
+	soft, softReconnectRequested := ctx.Value(softReconnectKey{}).(softReconnect)
+	if softReconnectRequested {
+		spec.Reattach = soft.recovery.shell
+		spec.RequireReattach = true
+		spec.ResetRemoteBridge = soft.reset
 	}
 
 	// THE PANE'S ROUTE IS BOUND BEFORE ANYTHING DIALS (design §5.5, §5.6).
@@ -775,7 +784,8 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 
 	if machine, ok := h.sess.(*WSServer); ok && paneRecord != nil {
 		machine.paneMu.Lock()
-		if machine.paneRecords[params.PaneID] != paneRecord || paneRecord.bindingGeneration != bindingGeneration || ctx.Err() != nil {
+		if machine.paneRecords[params.PaneID] != paneRecord || paneRecord.bindingGeneration != bindingGeneration ||
+			ctx.Err() != nil || (softReconnectRequested && paneRecord.softRecovery != soft.recovery) {
 			machine.paneMu.Unlock()
 			return openResult{}, context.Canceled
 		}
@@ -784,7 +794,9 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		// PTY, a plain shell — replaces what it had, and nil says so.
 		if parking == nil {
 			paneRecord.hostedShell = hostedShellOf(sess.ID(), hosted)
-			state.add(sess)
+			if !soft.awaitingAttach {
+				state.add(sess)
+			}
 		}
 		machine.paneMu.Unlock()
 	} else {
@@ -955,7 +967,7 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 	// cannot happen must not be dressed up as one that did.
 	installed := false
 	var pumpCtx context.Context
-	if wconn != nil && !socketGone {
+	if wconn != nil && !socketGone && !soft.awaitingAttach {
 		step("before-subscribe")
 		// Lock order: paneMu -> requestCancel.mu -> connState.mu. Socket
 		// teardown drops the state lock before withdrawing requests or
@@ -1398,9 +1410,24 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 		return
 	}
 
+	machine, _ := h.machine.(*WSServer)
+	if machine != nil {
+		if refusal := machine.recoverSoftAttach(ctx, wconn, state, params); refusal != nil {
+			_ = r.TryError(req.ID, *refusal)
+			return
+		}
+	}
+	bridgePending := RPCError{Code: -32000, Message: "The remote session bridge is still being restored"}
+	unknown := func() {
+		refusal := refuseClaim(reasonUnknownSession, "Invalid params: unknown sessionId")
+		if machine != nil && machine.bridgeRecoveryPending(sid) {
+			refusal = bridgePending
+		}
+		_ = r.TryError(req.ID, refusal)
+	}
 	op, err := h.ops.ForSession(sid)
 	if err != nil {
-		_ = r.TryError(req.ID, refuseClaim(reasonUnknownSession, "Invalid params: unknown sessionId"))
+		unknown()
 		return
 	}
 	attached := false
@@ -1417,6 +1444,11 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 			// order and attach to a candidate that is about to lose.
 			sess = nil
 		}
+		if sess == nil {
+			unknown()
+			return nil
+		}
+
 		if refusal := judgeClaim(h.instance, params.InstanceID, params.claimedEpoch(), sess); refusal != nil {
 			_ = r.TryError(req.ID, *refusal)
 			return nil
@@ -1490,11 +1522,15 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 		var prev *wsConn
 		var prevState *connState
 		var historyAvailable bool
-		if machine, ok := h.machine.(*WSServer); ok {
+		if machine != nil {
 			var active bool
 			prev, prevState, historyAvailable, active = machine.attachPaneSession(rx, sess, wconn, state)
 			if !active {
-				_ = r.TryError(req.ID, refuseClaim(reasonUnknownSession, "The pane's active session changed"))
+				refusal := refuseClaim(reasonUnknownSession, "The pane's active session changed")
+				if rx.bridgeReset.Load() {
+					refusal = bridgePending
+				}
+				_ = r.TryError(req.ID, refusal)
 				return nil
 			}
 		} else {
@@ -1541,7 +1577,7 @@ func (h sessionOpsHandlers) handleAttach(ctx context.Context, wconn *wsConn, r R
 			AwaitsIntegration: h.machine.sessionAwaitsIntegration(sid),
 			AccessEpoch:       accessEpochOf(ctx, h.intents, sid),
 		})
-		if machine, ok := h.machine.(*WSServer); ok && sess.Kind() == session.KindRemote {
+		if machine != nil && sess.Kind() == session.KindRemote {
 			machine.answerRemoteAttach(rx, sess, wconn, state, r, req.ID, result)
 		} else {
 			_ = r.TryResult(req.ID, result)
@@ -1897,6 +1933,10 @@ const maxShellPinRunes = 32
 // the offer carried, and nothing else. Both are required — a press with no
 // epoch is a press about a state nobody named — and neither may be null.
 func validatePaneReconnectRaw(raw json.RawMessage) string {
+	return validateReconnectPressRaw(raw, true)
+}
+
+func validateReconnectPressRaw(raw json.RawMessage, allowsAction bool) string {
 	var p paneReconnectParams
 	if msg := decodeObject(raw, &p, "paneId", "connectionEpoch", "action"); msg != "" {
 		return msg
@@ -1913,8 +1953,11 @@ func validatePaneReconnectRaw(raw json.RawMessage) string {
 	if p.ConnectionEpoch < 1 {
 		return "connectionEpoch must be at least 1"
 	}
-	if p.Action != nil && *p.Action != "open-plain" {
-		return "action must be open-plain"
+	if p.Action != nil && !allowsAction {
+		return "action is not accepted"
+	}
+	if p.Action != nil && *p.Action != "open-plain" && *p.Action != "soft" {
+		return "action must be open-plain or soft"
 	}
 	return ""
 }

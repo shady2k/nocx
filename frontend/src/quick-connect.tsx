@@ -58,6 +58,7 @@ import {
   createMemo,
   createEffect,
   on,
+  untrack,
   type Component,
   type JSX,
   type Setter,
@@ -249,8 +250,8 @@ export interface DrillCommand {
   readonly detail: string
   /** Steps after the command itself, walked in order. */
   readonly steps: readonly DrillStepSpec[]
-  /** Runs with the completed selection. */
-  run(selections: readonly DrillSelection[]): void
+  /** Runs with the completed selection. A refusal is displayed in the open palette. */
+  run(selections: readonly DrillSelection[]): string | void
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -261,6 +262,54 @@ export interface DrillCommand {
 // them. Every item here is a Command — it lives in the palette and never in
 // the caret's plain server list (nocx-4t37).
 // ═══════════════════════════════════════════════════════════════════════════
+
+export function createRemoteReconnectCommand(
+  targets: () => readonly { id: string; sessionId: string; title: string; run(): void }[],
+): DrillCommand {
+  return {
+    id: '__remote_reconnect__',
+    get label() {
+      return t('processes.remoteReconnect', 'Reconnect remote helper')
+    },
+    get detail() {
+      return t('processes.remoteDetail', 'The current terminal session and command keep running.')
+    },
+    steps: [
+      {
+        name: 'session',
+        fetch: () => {
+          const available = targets()
+          if (available.length === 0) {
+            return Promise.resolve([
+              {
+                id: '__no_remote_sessions__',
+                label: t('processes.noRemoteSessions', 'No remote helper sessions to reconnect.'),
+                system: true,
+              },
+            ])
+          }
+          return Promise.resolve(
+            available.map((target) => ({
+              id: target.id,
+              label: target.title,
+              value: target.sessionId,
+            })),
+          )
+        },
+      },
+    ],
+    run: (selections) => {
+      const choice = selections[0]?.item
+      const target = targets().find(
+        (target) => target.id === choice?.id && target.sessionId === choice.value,
+      )
+      if (!target) {
+        return t('processes.remoteFailed', 'Could not reconnect to the existing remote session.')
+      }
+      target.run()
+    },
+  }
+}
 
 /** An item for a target-needing command: activating it drills instead of
  *  running. */
@@ -293,6 +342,7 @@ export class ActionsQuickConnectProvider implements QuickConnectProvider {
      *  drills into its steps inside the palette. */
     private drillCommand?: DrillCommand,
     private restartServer?: QuickConnectItem,
+    private remoteReconnect?: () => QuickConnectItem[],
   ) {}
 
   getItems(): QuickConnectItem[] {
@@ -328,6 +378,7 @@ export class ActionsQuickConnectProvider implements QuickConnectProvider {
       items.push(drillItem(this.drillCommand))
     }
     if (this.restartServer) items.push(this.restartServer)
+    if (this.remoteReconnect) items.push(...this.remoteReconnect())
     return items
   }
 }
@@ -871,6 +922,8 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
   const [hostListUnknown, setHostListUnknown] = createSignal(false)
   const [selectedIndex, setSelectedIndex] = createSignal(0)
   const [drill, setDrill] = createSignal<DrillState | null>(null)
+  const [drillRefusal, setDrillRefusal] = createSignal<string>()
+  const notice = () => drillRefusal() ?? props.notice
   /** Choices per drill depth, so walking back restores a step without
    *  re-fetching it (the port step would otherwise re-sample). */
   const [stepCache, setStepCache] = createSignal<Record<number, DrillChoice[]>>({})
@@ -893,10 +946,11 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
    */
   const loadItems = async (
     providers: readonly QuickConnectProvider[],
+    variant: PaletteVariant,
     currentGen: number,
   ): Promise<void> => {
     const all: GroupedItem[] = []
-    const shown = VARIANT_KINDS[props.variant]
+    const shown = VARIANT_KINDS[variant]
     for (const provider of providers) {
       // Not applicable to this variant: not consulted. getItems is a wire
       // call for most providers and a vault read for one of them.
@@ -960,9 +1014,13 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
       return
     }
 
-    // Read the providers inside the tracked scope, so a change to them
-    // re-runs this effect; everything after the handoff is untracked.
+    // Read the providers and variant inside the tracked scope, so a change to
+    // them re-runs this effect; everything after the handoff is untracked. An
+    // async function runs synchronously up to its first await, so untrack() is
+    // what stops a synchronous provider.getItems() from subscribing this effect
+    // to unrelated signals (and wiping the user's filter mid-typing).
     const providers = props.providers
+    const variant = props.variant
 
     setLoadingItems(true)
     setHostListUnknown(false)
@@ -970,9 +1028,12 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
     setQuery('')
     setSelectedIndex(0)
     setDrill(null)
+    setDrillRefusal(undefined)
     setStepCache({})
 
-    void loadItems(providers, currentGen)
+    untrack(() => {
+      void loadItems(providers, variant, currentGen)
+    })
   })
 
   /** Enter a command's drill: step 0 replaces the list. */
@@ -1007,7 +1068,13 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
     if (!step) return
     const selections = [...state.selections, { stepName: step.name, item: choice }]
     if (selections.length >= state.command.steps.length) {
-      state.command.run(selections)
+      const refusal = state.command.run(selections)
+      if (refusal !== undefined) {
+        setDrillRefusal(refusal)
+        void loadStep(state, gen)
+        focusSearch()
+        return
+      }
       setDrill(null)
       props.onClose()
       return
@@ -1022,6 +1089,7 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
 
   /** Walk the drill back one step; at its root, back to the palette. */
   const walkBack = (): void => {
+    setDrillRefusal(undefined)
     props.onNoticeDone?.()
     const state = drill()
     if (!state) return
@@ -1205,6 +1273,7 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
   )
 
   function activate(index: number) {
+    setDrillRefusal(undefined)
     // Whatever this is — a row, a drill step, a walk-back — the person has
     // moved past the refusal that was on screen.
     props.onNoticeDone?.()
@@ -1343,10 +1412,12 @@ const QuickConnectDialog: Component<QuickConnectDialogProps> = (props) => {
         {/* What a refused fire came back with, kept on the surface it is
             about (design §11): the list stays underneath, so the person can
             pick something else without reopening anything. */}
-        <Show when={props.notice !== undefined && props.notice !== ''}>
-          <div class="quick-connect__notice" role="alert">
-            {props.notice}
-          </div>
+        <Show when={notice()}>
+          {(text) => (
+            <div class="quick-connect__notice" role="alert">
+              {text()}
+            </div>
+          )}
         </Show>
         {/* No listbox at all when nothing matches: the empty notice takes the
             list's place in the layout rather than sitting under a list box that

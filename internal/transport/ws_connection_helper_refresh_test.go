@@ -200,3 +200,19 @@ func TestConnectionHelperRefreshRefusesWhenTheOwnerSaysTheOfferIsGone(t *testing
 		t.Fatalf("answer = %+v, want a refused press", resp)
 	}
 }
+
+func TestConnectionHelperRefreshRefusesSoftReconnectOverTheWire(t *testing.T) {
+	schema := loadSchema(t, "connection.helperRefresh.params.schema.json")
+	if validateJSONErr(schema, []byte(`{"paneId":"pane-1","connectionEpoch":1,"action":"soft"}`)) == nil {
+		t.Fatal("the refresh schema accepted a soft reconnect")
+	}
+	ws, stop := newPaneConnectionServer(t)
+	defer stop()
+	conn := connectWS(t, ws)
+	resp := vaultCall(t, conn, "connection.helperRefresh", map[string]any{
+		"paneId": "pane-1", "connectionEpoch": 1, "action": "soft",
+	}, 7)
+	if resp.Error == nil || resp.Error.Code != -32602 || resp.Error.Message != "Invalid params: action is not accepted" {
+		t.Fatalf("reply = %+v, want refusal of the action field", resp.Error)
+	}
+}

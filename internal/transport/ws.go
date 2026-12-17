@@ -82,6 +82,7 @@ type sessionRx struct {
 	subscriberGeneration uint64     // each attachment has a distinct input binding
 	screenResetRevision  uint64     // visibility fence allocated with the current subscriber slot
 	monitorOnce          sync.Once
+	bridgeReset          atomic.Bool // intentional detach of a remote bridge
 	closeRequested       atomic.Bool // expected exit intent, retained even after rx removal
 	// deliveryMu linearizes binary PTY frames and effects before they enter
 	// the shared outbound queue. Effects wait in this bounded list until the
@@ -5117,6 +5118,7 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// registered so a reconnect can ask the helper whether the shell survived
 	// (design §5.4, C16).
 	requested := rx.closeRequested.Swap(false)
+	plannedDetach := cause == session.ExitInterrupted && !requested && rx.bridgeReset.Load()
 	shutdown := s.stopping()
 
 	wconn, state := rx.getSubscriber()
@@ -5212,7 +5214,7 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// happen is the soft degrade AGENTS.md forbids the product to show — and
 	// it is the same verdict the exit notification below reads, from this one
 	// read, so the two halves of one end cannot part company.
-	if s.notifyRaiser != nil && !requested && !shutdown {
+	if s.notifyRaiser != nil && !requested && !shutdown && !plannedDetach {
 		level := notify.LevelWarning
 		body := ""
 		if cause == session.ExitExited {
@@ -5265,7 +5267,7 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// is refused there — which delivers the very same cause to the very
 	// same callback. So a session that is gone still reads as gone; one that
 	// was re-adopted is no longer slandered.
-	if shutdown {
+	if shutdown || plannedDetach {
 		return
 	}
 

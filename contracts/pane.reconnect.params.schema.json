@@ -18,9 +18,9 @@
       "minimum": 1
     },
     "action": {
-      "description": "Explicitly start system SSH from the failed observation. Omit for ordinary Reconnect.",
+      "description": "Start system SSH from a failed observation or reattach the existing remote helper session over a fresh bridge. Omit for ordinary Reconnect.",
       "type": "string",
-      "const": "open-plain"
+      "enum": ["open-plain", "soft"]
     }
   }
 }

@@ -4,6 +4,7 @@
   "title": "PaneConnection",
   "description": "The pane.connection JSON-RPC notification: what a pane's SSH connection is doing, from the moment the pane opens (design §5.6, nocx-oalo1.5.3). Server-initiated and unsolicited, so the same three checks every notification gets apply. It is keyed by paneId and not sessionId because NO SESSION ID EXISTS WHILE OPENING (AD-7): the pane is the renderer's identity from its first frame, and the session id arrives later, in this same notification, when a shell is adopted. connectionEpoch is monotonic per pane and minted at observation, so a receiver can refuse a late observation; it is distinct from sessionEpoch, which names an incarnation, and from livenessEpoch. The transport object is a oneOf discriminated by state: a shape that cannot exist — a stage on a connected connection, a cause on an opening one — is not admitted. `plain` is in the set for the system's own ssh process, which only sees a process and its exit status; the reason identifies why it was selected.",
   "type": "object",
+  "dependentRequired": { "remoteBridge": ["sessionId"] },
   "allOf": [
     {
       "if": {
@@ -282,6 +283,10 @@
       "description": "The session the pane's shell became, once one is adopted. ABSENT until then, which is the ordinary state during opening: the connection is registered before the shell exists, and that is the whole reason this notification is keyed by pane. When present with instanceId/sessionEpoch it names the incarnation the pane is attached to.",
       "type": "string",
       "minLength": 1
+    },
+    "remoteBridge": {
+      "description": "The recorded session is hosted by a remote helper and can be reattached over a fresh bridge.",
+      "const": true
     },
     "transport": {
       "description": "The connection's state, in the state machine's own vocabulary (design §5.3). Each branch names exactly the fields its state makes true, so an impossible combination cannot be sent. stateMs is time in this state at observation and the renderer ticks it locally.",

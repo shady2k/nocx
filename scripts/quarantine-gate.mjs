@@ -20,9 +20,9 @@
  * written for that reader: the stable promotion reads no job log at all
  * (ADR-gvnw2nv8), and needs no expiring workflow artifact either.
  *
- * Every invocation fetches refs/tracker/state. A bead must exist in both the
- * active state and the published store and be nonterminal in both. Failure to
- * obtain either refuses; a branch-local bead protects nothing until published.
+ * Every invocation fetches the published tracker tip. If the checkout
+ * provides a tracker export, a bead must also exist there and be nonterminal
+ * in both snapshots. A branch-local bead protects nothing until published.
  *
  *   NOCX_EXPECTED_STEPS   required space-separated positive step manifest
  *   NOCX_TEST_LOG_DIR     the directory the gated steps wrote (required)
@@ -34,10 +34,11 @@
  *   NOCX_QUARANTINE_FILE  default docs/testing/quarantine.json
  *   NOCX_ISSUES_FILE      default .beads/issues.jsonl
  */
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 
 import {
@@ -212,18 +213,63 @@ export function gate({
   return 0
 }
 
-// The tracker lives on refs/tracker/state, outside every code branch. Fetch it
-// on EVERY invocation, including reruns of an old merge ref, so a closed bead
-// cannot be renewed from a cached checkout.
+// The tracker lives on refs/tracker/state, outside every code branch. Fetch
+// its tip on every invocation, including reruns of an old merge ref, so a
+// closed bead cannot be renewed from a cached checkout.
 function trackerStoreIssues() {
-  execFileSync('git', ['fetch', '--no-tags', 'origin', 'refs/tracker/state:refs/tracker/state'], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  return execFileSync('git', ['show', 'refs/tracker/state:.beads/issues.jsonl'], {
+  const options = {
     encoding: 'utf8',
     maxBuffer: 256 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
-  })
+  }
+  // Resolve checkout-local transport settings here, including credentials
+  // from actions/checkout's gitdir-conditional include. Pass them by
+  // environment so they are never written to the temporary repository.
+  const config = execFileSync(
+    'git',
+    ['config', '--local', '--includes', '--null', '--list'],
+    options,
+  )
+  const env = { ...process.env }
+  const localVariables = execFileSync('git', ['rev-parse', '--local-env-vars'], options)
+  for (const name of localVariables.trim().split('\n')) {
+    if (name !== 'GIT_CONFIG_COUNT' && name !== 'GIT_CONFIG_PARAMETERS') delete env[name]
+  }
+  const inheritedConfigCount = Number(env.GIT_CONFIG_COUNT ?? 0)
+  const inheritedConfig = Array.from({ length: inheritedConfigCount }, (_, i) => [
+    env[`GIT_CONFIG_KEY_${i}`],
+    env[`GIT_CONFIG_VALUE_${i}`],
+  ])
+  const transportConfig = []
+  for (const entry of config.split('\0')) {
+    const [key, ...value] = entry.split('\n')
+    if (
+      !/^(?:(?:http|credential|url|protocol)\.|remote\.origin\.(?:url|proxy|proxyauthmethod|uploadpack)$|core\.(?:sshcommand|gitproxy)$)/.test(
+        key,
+      )
+    )
+      continue
+    transportConfig.push([key, value.length ? value.join('\n') : 'true'])
+  }
+  const configEntries = [...transportConfig, ...inheritedConfig]
+  for (const [index, [key, value]] of configEntries.entries()) {
+    env[`GIT_CONFIG_KEY_${index}`] = key
+    env[`GIT_CONFIG_VALUE_${index}`] = value
+  }
+  env.GIT_CONFIG_COUNT = String(configEntries.length)
+
+  // Shallow boundaries and fetched refs belong to this snapshot alone. In a
+  // linked worktree the checkout's shallow file would affect the tracker too.
+  const snapshot = mkdtempSync(join(tmpdir(), 'nocx-quarantine-tracker-'))
+  const git = (...args) =>
+    execFileSync('git', ['--git-dir', snapshot, ...args], { ...options, env })
+  try {
+    git('init', '--bare', '--quiet', '--template=')
+    git('fetch', '--no-tags', '--depth=1', 'origin', 'refs/tracker/state:refs/tracker/state')
+    return git('show', 'refs/tracker/state:.beads/issues.jsonl')
+  } finally {
+    rmSync(snapshot, { recursive: true, force: true })
+  }
 }
 
 export function main(env = process.env) {
@@ -231,6 +277,7 @@ export function main(env = process.env) {
   const pull = env.NOCX_QUARANTINE_PULL?.trim()
   try {
     if (!logs) throw new Error('NOCX_TEST_LOG_DIR is not set: nothing to judge')
+    const publishedIssues = trackerStoreIssues()
     return gate({
       logs,
       expectedSteps: env.NOCX_EXPECTED_STEPS?.trim().split(/\s+/),
@@ -247,8 +294,8 @@ export function main(env = process.env) {
       issuesJsonl:
         env.NOCX_ISSUES_FILE && existsSync(env.NOCX_ISSUES_FILE)
           ? readFileSync(env.NOCX_ISSUES_FILE, 'utf8')
-          : trackerStoreIssues(),
-      mainIssuesJsonl: trackerStoreIssues(),
+          : publishedIssues,
+      mainIssuesJsonl: publishedIssues,
     })
   } catch (error) {
     // Fail closed: a check that cannot read its own evidence must never report

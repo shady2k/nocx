@@ -364,9 +364,9 @@ func TestVisiblePromptStaysStableWithoutLifecycleChannel(t *testing.T) {
 			shell := requireShell(t, tc.shell)
 			script := writeScriptFile(t, "nocx."+tc.shell, tc.script)
 			prog := `
-export NOCX_SHELL_INTEGRATION=1 NOCX_PROMPT_MODE=marker-only NOCX_SESSION_ID=completion-test
+export NOCX_PROMPT_MODE=marker-only
 unset NOCX_LIFECYCLE_FD NOCX_LIFECYCLE_PORT
-` + tc.prompt + `='visible> '
+` + launcherEnvBlock(LaunchOptions{Enhanced: true, NativePrompt: true, SessionID: "completion-test"}) + tc.prompt + `='visible> '
 source "$1"
 ` + tc.hook + `
 first="$` + tc.prompt + `"

@@ -2065,7 +2065,7 @@ __nocx_prompt_command() {
                 __nocx_lc_recovery_emitted=1
             fi
             PS1="${PS1}${__nocx_b_marker}"
-        elif [[ "$PS1" != *"$__nocx_b_marker" ]]; then
+        else
             PS1="${PS1}${__nocx_b_marker}"
         fi
     else

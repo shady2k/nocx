@@ -45,8 +45,9 @@ const ToolSocketEnvVar = "NOCX_TOOL_SOCKET"
 
 // LaunchOptions carries what the start command must embed.
 type LaunchOptions struct {
-	SessionID string // NOCX_SESSION_ID for this session; never empty when Enhanced
-	Enhanced  bool   // request marker-only prompt mode (ADR-0006)
+	SessionID    string // NOCX_SESSION_ID for this session; never empty when Enhanced
+	Enhanced     bool   // activate shell integration for this session
+	NativePrompt bool   // keep the shell's own prompt for a launch without a lifecycle channel
 	// Agents is the ENABLED agent set this shell's wrappers are generated from
 	// (nocx-t5e7d): the record's own answer, carried to the helper as a LIST by
 	// the spawn request that asks for the pane.
@@ -179,7 +180,12 @@ func launcherEnvBlock(opts LaunchOptions) string {
 func forLauncherEnv(opts LaunchOptions, emit func(name, value string)) {
 	emit("NOCX_SHELL_INTEGRATION", "1")
 	if opts.Enhanced {
-		emit("NOCX_PROMPT_MODE", "marker-only")
+		promptMode := promptModeMarkerOnly
+		if opts.NativePrompt {
+			// Override marker-only mode inherited from a parent shell.
+			promptMode = ""
+		}
+		emit("NOCX_PROMPT_MODE", promptMode)
 		emit("NOCX_SESSION_ID", opts.SessionID)
 	}
 	if opts.AgentHelperPath != "" {

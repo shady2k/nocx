@@ -1761,7 +1761,7 @@ if [[ "${NOCX_PROMPT_MODE:-}" == "marker-only" ]]; then
                     __nocx_lc_recovery_emitted=1
                 fi
                 PROMPT="${PROMPT}$__nocx_b_marker"
-            elif [[ "$PROMPT" != *"$__nocx_b_marker" ]]; then
+            else
                 # PROMPT and PS1 are the SAME parameter in zsh — assigning
                 # both would append the marker twice.
                 PROMPT="${PROMPT}$__nocx_b_marker"

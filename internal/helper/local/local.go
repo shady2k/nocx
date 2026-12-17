@@ -31,10 +31,9 @@
 // It does not PRUNE. The remote installer prunes every generation but the one
 // it just installed, which is safe there because the install is followed by
 // the only helper that host runs; locally a previous generation may still be
-// serving somebody's shells, and nothing retires a generation yet — the daemon
-// lifecycle (D2) is unimplemented and retirement is its own work. Removing an
-// install directory out from under a live daemon is not a footprint
-// optimisation, it is ending sessions nobody asked to end.
+// serving somebody's shells. RetireStale uses the daemon lifecycle (D2) to
+// remove dead socket entries and retire empty local processes. It keeps the
+// installed binaries that a recorded session binding may still need.
 //
 // It does not embed the artifact either: the bytes come in through
 // deploy.ArtifactSource, so the helper binary can link this package for its

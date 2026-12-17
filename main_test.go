@@ -668,10 +668,10 @@ func TestApplicationMenuUsesProductHelpAndFunctionalShowAll(t *testing.T) {
 	application.New(application.Options{Name: "nocx"})
 	quit, _ := quittingApp(t)
 	var opened string
-	menu, openDocumentation := quit.menu("nocx", func(url string) error {
+	menu, openDocumentation, restartItem := quit.menu("nocx", func(url string) error {
 		opened = url
 		return nil
-	})
+	}, func(*application.Context) {})
 
 	if menu.FindByRole(application.ShowAll) == nil {
 		t.Fatal("Window menu has no functional Show All item")
@@ -683,6 +683,10 @@ func TestApplicationMenuUsesProductHelpAndFunctionalShowAll(t *testing.T) {
 	learnMore := help.GetSubmenu().ItemAt(0)
 	if learnMore == nil || learnMore.Label() != "Learn More" {
 		t.Fatal("Help menu is missing Learn More")
+	}
+	restart := help.GetSubmenu().ItemAt(1)
+	if restart == nil || restart != restartItem || restart.Label() != "Restart server" {
+		t.Fatal("Help menu is missing Restart server")
 	}
 	openDocumentation(nil)
 	if opened != "https://shady2k.github.io/nocx/" {

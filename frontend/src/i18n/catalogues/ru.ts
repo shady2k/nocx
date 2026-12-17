@@ -211,6 +211,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'ui.toast.browserOpenFailed':
     'Не удалось открыть браузер. Повторите попытку или откройте заметки о выпуске в браузере вручную.',
   'ui.connection.status': 'Состояние подключения',
+  'ui.connection.actions': 'Действия подключения',
   'ui.connection.retry': 'Повторить',
   'ui.collection.actions': 'Действия с коллекцией',
   'ui.completion.listbox': 'подсказки',
@@ -2233,6 +2234,13 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'settings.page.connections.title': 'Подключения',
   'settings.page.updates.title': 'Обновления',
   'settings.page.about.title': 'О программе',
+  'settings.page.processes.title': 'Процессы',
+  'processes.server': 'Сервер (nocx-server)',
+  'processes.restart': 'Перезапустить сервер',
+  'processes.restartDetail':
+    'Окно переподключится автоматически. Активные сеансы терминала и SSH продолжат работу.',
+  'processes.restartFailed':
+    'Не удалось безопасно перезапустить сервер. Попробуйте переподключиться.',
   'settings.fallback.secrets.title': 'Секреты',
   'settings.fallback.protection.title': 'Защита',
   'settings.fallback.snippets.title': 'Сниппеты',

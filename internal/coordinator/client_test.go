@@ -425,3 +425,50 @@ func TestASightingOverSomethingThatIsNotAUnixSocketCarriesNoPID(t *testing.T) {
 		t.Errorf("pid = %d over a connection the kernel stamped nothing on", got.PID)
 	}
 }
+
+func TestRestartIdentifiesPeerWithoutWaitingForHello(t *testing.T) {
+	dir := shortDir(t)
+	if err := coordinator.PrepareRuntimeDir(dir, coordinator.SystemPathOwner{}, coordinator.SelfUID()); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(dir, "srv.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	// The real listening socket has no goroutine to receive or answer Hello.
+	client := newRealClient(t, dir)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	sighting, err := client.StopTarget(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sighting.PID != os.Getpid() {
+		t.Fatalf("stop target PID = %d, want the socket owner %d", sighting.PID, os.Getpid())
+	}
+}
+
+func TestRestartRefusesPeerWithoutKernelCredentials(t *testing.T) {
+	dir := shortDir(t)
+	if err := coordinator.PrepareRuntimeDir(dir, coordinator.SystemPathOwner{}, coordinator.SelfUID()); err != nil {
+		t.Fatal(err)
+	}
+	socket := coordinator.SocketPathIn(dir)
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	client, err := coordinator.NewClient(coordinator.ClientConfig{
+		Socket: socket, Self: selfIdentity(), Dialer: scriptedDialer{conn: &scriptedConn{}},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.StopTarget(t.Context()); err == nil || !strings.Contains(err.Error(), "no Unix socket peer") {
+		t.Fatalf("stop target without a kernel-verified peer: %v", err)
+	}
+}

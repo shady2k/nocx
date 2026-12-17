@@ -85,6 +85,7 @@ import { log } from './log'
 import {
   Page,
   PageSection,
+  RecordRow,
   type PageScrollerHandle,
   SearchField,
   Checkbox,
@@ -101,6 +102,7 @@ import {
   CodeBlock,
   Section,
 } from './ui'
+import type { ConnectionRestartAction } from './ui/connection-overlay'
 import { showToast } from './ui/toast'
 import { ResetIcon } from './ui/icons'
 import { Slider } from './ui/slider'
@@ -409,6 +411,7 @@ export interface SettingsComponentProps {
    *  embedding with no backend; the page then says it could not read the
    *  build rather than drawing rows of nothing. */
   aboutClient?: AboutClient
+  restartServer?: ConnectionRestartAction
   /** The clipboard the About page's Copy diagnostics writes through. Injected
    *  rather than reached for, because the platform seam is what a test
    *  substitutes and what refuses in a non-secure context. */
@@ -974,6 +977,36 @@ export function SettingsComponent(props: SettingsComponentProps) {
       ),
     }
 
+    const processesPage: SettingsPage = {
+      kind: 'component',
+      id: 'processes',
+      title: t('settings.page.processes.title', 'Processes'),
+      groupId: 'application',
+      scrollMode: 'page',
+      renderContent: () => (
+        <Show when={props.restartServer}>
+          {(restart) => (
+            <PageSection title={t('settings.page.processes.title', 'Processes')}>
+              <RecordRow
+                title={t('processes.server', 'Server (nocx-server)')}
+                meta={t(
+                  'processes.restartDetail',
+                  'The window will reconnect automatically. Live terminal and SSH sessions will continue.',
+                )}
+                metaLayout="wrap"
+                detail={restart().feedback}
+                actions={
+                  <Button onClick={() => void restart().run()} disabled={restart().disabled}>
+                    {restart().label}
+                  </Button>
+                }
+              />
+            </PageSection>
+          )}
+        </Show>
+      ),
+    }
+
     const aboutPage: SettingsPage = {
       kind: 'component',
       id: 'about',
@@ -1021,6 +1054,7 @@ export function SettingsComponent(props: SettingsComponentProps) {
       agentRecordsPage,
       agentAccessPage,
       screenDetectionPage,
+      ...(props.restartServer ? [processesPage] : []),
       aboutPage,
     ])
   })

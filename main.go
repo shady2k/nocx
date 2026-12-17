@@ -174,7 +174,14 @@ func main() {
 	// it once the application is running (macosApp.setApplicationMenu), which
 	// is also the only moment AppKit accepts a main menu.
 	if runtime.GOOS == "darwin" {
-		menu, _ := quit.menu(appName, shell.Browser.OpenURL)
+		menu, _, restartItem := quit.menu(appName, shell.Browser.OpenURL, func(*application.Context) {
+			shell.Event.Emit("nocx:restart-server")
+		})
+		shell.Event.On("nocx:restart-server-label", func(event *application.CustomEvent) {
+			if label, ok := event.Data.(string); ok && label != "" {
+				application.InvokeSync(func() { restartItem.SetLabel(label) })
+			}
+		})
 		shell.Menu.Set(menu)
 	}
 
@@ -789,6 +796,36 @@ func (w *WailsApp) runLaunch(ctx context.Context, execPath string) (coordinator.
 	)
 }
 
+// StopBackendForRestart stops only the peer of the profile's server socket.
+// The renderer's usual connection loop then reaches ResolveBackend.
+func (w *WailsApp) StopBackendForRestart() error {
+	w.launchMu.Lock()
+	defer w.launchMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
+	defer cancel()
+	dir, err := runtimeDir()
+	if err != nil {
+		return err
+	}
+	client, err := discoveryClient(dir, w.logger)
+	if err != nil {
+		return err
+	}
+	sighting, err := client.StopTarget(ctx)
+	switch {
+	case errors.Is(err, coordinator.ErrNoCoordinator):
+	case err != nil:
+		return fmt.Errorf("identifying the nocx server: %w", err)
+	default:
+		if err := coordinator.NewSignalStopper(coordinator.SignalStopperConfig{Logger: w.logger}).Stop(ctx, sighting); err != nil {
+			return err
+		}
+	}
+	w.launchFailure = nil
+	return nil
+}
+
 // ResolveBackend runs one discovery attempt. A startup failure is reported
 // once before a later call retries, so the renderer sees the original reason
 // without turning startup into a second launch.
@@ -1200,7 +1237,7 @@ func (q *quitSeam) keyBindings(goos string) map[string]func(application.Window) 
 // during this defect, and the one an application cannot log, test or label for
 // itself. File, Edit, View and Window remain Wails' menus; Help is written
 // here because Wails' default Learn More points to its framework homepage.
-func (q *quitSeam) menu(name string, openURL func(string) error) (*application.Menu, func(*application.Context)) {
+func (q *quitSeam) menu(name string, openURL func(string) error, restartServer func(*application.Context)) (*application.Menu, func(*application.Context), *application.MenuItem) {
 	menu := application.NewMenu()
 
 	appMenu := menu.AddSubmenu(name)
@@ -1225,7 +1262,8 @@ func (q *quitSeam) menu(name string, openURL func(string) error) (*application.M
 		}
 	}
 	helpMenu.Add("Learn More").OnClick(openDocumentation)
-	return menu, openDocumentation
+	restartItem := helpMenu.Add("Restart server").OnClick(restartServer)
+	return menu, openDocumentation, restartItem
 }
 
 // addQuitItem writes the item a person reads as "Quit nocx" and adds it to m.

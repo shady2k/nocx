@@ -292,6 +292,7 @@ export class ActionsQuickConnectProvider implements QuickConnectProvider {
     /** Optional target-needing command ("Forward a port"): activating it
      *  drills into its steps inside the palette. */
     private drillCommand?: DrillCommand,
+    private restartServer?: QuickConnectItem,
   ) {}
 
   getItems(): QuickConnectItem[] {
@@ -326,6 +327,7 @@ export class ActionsQuickConnectProvider implements QuickConnectProvider {
     if (this.drillCommand) {
       items.push(drillItem(this.drillCommand))
     }
+    if (this.restartServer) items.push(this.restartServer)
     return items
   }
 }

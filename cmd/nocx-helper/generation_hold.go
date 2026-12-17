@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -9,41 +8,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/shady2k/nocx/internal/contentkey"
-	"github.com/shady2k/nocx/internal/fsatomic"
 	"github.com/shady2k/nocx/internal/helper/deploy"
 )
 
-var errGenerationHeld = errors.New("helper generation is held")
-
-// generationHold keeps a machine's lock outside the install directory. The
-// pathname and inode survive retirement, so a daemon racing the rename
-// cannot acquire a new lock just because the old directory has moved.
-func generationHold(directory, generationDir string, kind int) (*os.File, error) {
-	// THE NAME MAY BE MINTED, and on a container it always is. What this
-	// directory is scoped to is "one machine as this home sees it", and the
-	// host's own identifier is only one way to answer that: a container
-	// reports none at all (the AppImage gate's Arch image has no
-	// /etc/machine-id), and a helper that refused to serve there took every
-	// nightly candidate down with it (nocx-8y0f5). Asking for the host's id
-	// directly was the whole defect — the same refusal the content key had
-	// already been taught to answer by minting one, so that answer is reused
-	// rather than made a second time.
-	machine, err := contentkey.MachineIDOrMinted(directory)
-	if err != nil {
-		return nil, err
-	}
-	lockDir := filepath.Join(directory, fmt.Sprintf("hold-%x", sha256.Sum256([]byte(machine))))
-	if mkdirErr := os.MkdirAll(lockDir, 0o700); mkdirErr != nil {
-		return nil, mkdirErr
-	}
-	lockPath := filepath.Join(lockDir, filepath.Base(generationDir)+".lock")
-	lock, err := fsatomic.OpenFlock(lockPath, kind|unix.LOCK_NB)
-	if errors.Is(err, unix.EWOULDBLOCK) {
-		return nil, errGenerationHeld
-	}
-	return lock, err
-}
+var errGenerationHeld = deploy.ErrGenerationLockHeld
 
 func holdServingGeneration(runDir, executable string) (*os.File, error) {
 	dir := filepath.Dir(executable)
@@ -54,7 +22,7 @@ func holdServingGeneration(runDir, executable string) (*os.File, error) {
 		// Tests and in-place developer builds can serve outside the managed tree.
 		return nil, nil
 	}
-	lock, err := generationHold(runDir, dir, unix.LOCK_SH)
+	lock, err := deploy.LockGeneration(runDir, dir, unix.LOCK_SH)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +44,7 @@ func retireGeneration(runDir, executable, dir, tombstone string) error {
 	if !deploy.ValidRetirement(dir, tombstone) {
 		return errors.New("invalid helper retirement paths")
 	}
-	lock, err := generationHold(runDir, dir, unix.LOCK_EX)
+	lock, err := deploy.LockGeneration(runDir, dir, unix.LOCK_EX)
 	if err != nil {
 		return err
 	}

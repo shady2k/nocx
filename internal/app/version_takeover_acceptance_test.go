@@ -18,6 +18,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/content"
@@ -28,6 +30,7 @@ import (
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/storage/storagetest"
 	"github.com/shady2k/nocx/internal/transport"
+	"github.com/shady2k/nocx/internal/waittest"
 )
 
 func TestANightlyTakeoverKeepsTheLiveShellAndRoutesNewPanesToTheInstalledGeneration(t *testing.T) {
@@ -35,7 +38,8 @@ func TestANightlyTakeoverKeepsTheLiveShellAndRoutesNewPanesToTheInstalledGenerat
 	// different linker build id changes the content-addressed generation,
 	// not the helper protocol or the implementation behind the shell.
 	oldSource := realHelperArtifacts(t)
-	newSource := versionTakeoverHelperArtifacts(t)
+	newSource := versionTakeoverHelperArtifacts(t, "nocx-version-takeover")
+	idleSource := versionTakeoverHelperArtifacts(t, "nocx-version-takeover-idle")
 	if oldSource.hash() == newSource.hash() {
 		t.Fatal("the two installed helpers have the same generation; routing would be untested")
 	}
@@ -50,7 +54,7 @@ func TestANightlyTakeoverKeepsTheLiveShellAndRoutesNewPanesToTheInstalledGenerat
 		if stand.socket != nil {
 			_ = stand.socket.Close()
 		}
-		for _, src := range []fakeArtifacts{oldSource, newSource} {
+		for _, src := range []fakeArtifacts{oldSource, newSource, idleSource} {
 			endTheDaemon(t, filepath.Join(helperRoot(home, src.hash()), "nocx-helper"))
 		}
 		waitForThePanes(t, shellPIDs)
@@ -102,6 +106,29 @@ func TestANightlyTakeoverKeepsTheLiveShellAndRoutesNewPanesToTheInstalledGenerat
 		t.Fatalf("use the original shell: %v", writeErr)
 	}
 	waitForMarkerAnywhere(t, first, sid, "BEFORE-held")
+	oldBinary := filepath.Join(helperRoot(home, oldSource.hash()), "nocx-helper")
+	oldDaemons := helperDaemonPIDs(t, oldBinary)
+	if len(oldDaemons) != 1 {
+		t.Fatalf("want one old helper serving the live pane, got %v", oldDaemons)
+	}
+	receiver := versionTakeoverCrashReceiver(t, oldDaemons[0])
+
+	// The stale empty generation has a bound client (such as a window
+	// that inspected its panels), so it has no natural last-session drain.
+	idle, err := helperlocal.Install(ctx, idleSource, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idleClient, err := helperlocal.Open(ctx, helperlocal.Config{
+		Dir: endpoint.Dir(home), Generation: idle.Generation, Binary: idle.Binary, Log: discardLogger(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = idleClient.Close() }()
+	if idleDaemons := helperDaemonPIDs(t, idle.Binary); len(idleDaemons) != 1 {
+		t.Fatalf("want one idle helper before takeover, got %v", idleDaemons)
+	}
 
 	self := coord.ClientIdentity{
 		Version: stand.build.Version, Commit: stand.build.Commit, BuiltAt: stand.build.BuiltAt, Protocol: coord.ProtocolVersion,
@@ -198,14 +225,40 @@ func TestANightlyTakeoverKeepsTheLiveShellAndRoutesNewPanesToTheInstalledGenerat
 		t.Fatalf("type into the new generation's shell: %v", writeErr)
 	}
 	waitForMarkerAnywhere(t, second, fresh.Session.ID(), "FRESH-usable")
+
+	waittest.WaitForTimeout(t, "the stale empty helper to stop", paneExitBound, func() bool {
+		return len(helperDaemonPIDs(t, idle.Binary)) == 0
+	})
+	if got := versionTakeoverCrashReceiver(t, oldDaemons[0]); got != receiver {
+		t.Fatalf("the live old helper's crash receiver changed from %q to %q", receiver, got)
+	}
+	if err := second.Session.EndSession(sid); err != nil {
+		t.Fatalf("close the last pane of the old generation: %v", err)
+	}
+	waittest.WaitForTimeout(t, "the old helper to leave after its last session", paneExitBound, func() bool {
+		return len(helperDaemonPIDs(t, oldBinary)) == 0
+	})
+	if entries := versionTakeoverInventory(t, home, newSource.hash()); len(entries) != 1 ||
+		entries[0].HostSessionID.Session != string(fresh.Session.ID()) {
+		t.Fatalf("the current helper lost its live pane: %+v", entries)
+	}
+}
+
+func versionTakeoverCrashReceiver(t *testing.T, daemon int) string {
+	t.Helper()
+	out, err := exec.Command("pgrep", "-P", strconv.Itoa(daemon), "-f", "nocx-helper receive-crash-report ").Output() //nolint:gosec // the daemon is owned by this test
+	if err != nil || len(strings.Fields(string(out))) != 1 {
+		t.Fatalf("want one crash receiver for live helper %d, got %q (%v)", daemon, out, err)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // The same production helper with a distinct build identity. No protocol
 // constants or binary payloads are patched, so both generations really run.
-func versionTakeoverHelperArtifacts(t *testing.T) fakeArtifacts {
+func versionTakeoverHelperArtifacts(t *testing.T, buildID string) fakeArtifacts {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "nocx-helper")
-	out, err := exec.Command("go", "build", "-ldflags=-buildid=nocx-version-takeover", "-o", binary, "../../cmd/nocx-helper").CombinedOutput() //nolint:gosec // fixed test-owned build arguments
+	out, err := exec.Command("go", "build", "-ldflags=-buildid="+buildID, "-o", binary, "../../cmd/nocx-helper").CombinedOutput() //nolint:gosec // fixed test-owned build arguments
 	if err != nil {
 		t.Fatalf("build the second helper generation: %v\n%s", err, out)
 	}

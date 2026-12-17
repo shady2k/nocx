@@ -71,6 +71,7 @@ export const operationRowLabels = (): OperationRowLabels => ({
 /** The words the connection overlay draws (ui/connection-overlay.tsx). */
 export const connectionOverlayLabels = (): ConnectionOverlayLabels => ({
   status: t('ui.connection.status', 'Connection status'),
+  actions: t('ui.connection.actions', 'Connection actions'),
   retry: t('ui.connection.retry', 'Retry'),
 })
 

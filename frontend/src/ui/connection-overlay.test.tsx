@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   CONNECTION_OVERLAY_EXIT_MS,
   mountConnectionOverlay,
+  type ConnectionOverlayProps,
   type ConnectionOverlayState,
 } from './connection-overlay'
 import { Prompt } from './prompt'
@@ -25,7 +26,7 @@ afterEach(() => {
 
 function subject(
   initial: ConnectionOverlayState,
-  options: { minimumVisibleMs?: number; onHidden?: () => void } = {},
+  options: Pick<ConnectionOverlayProps, 'minimumVisibleMs' | 'onHidden' | 'restart'> = {},
 ) {
   const [state, setState] = createSignal<ConnectionOverlayState>(initial)
   const retry = vi.fn()
@@ -73,6 +74,50 @@ function rule(selector: string): string {
 }
 
 describe('ConnectionOverlay', () => {
+  it('gives the connection dialog and its recovery actions distinct accessible names', () => {
+    const { host } = subject({ kind: 'waiting', nextAttemptInMs: 1500 }, { minimumVisibleMs: 0 })
+
+    expect(Array.from(host.querySelectorAll('[aria-label="Connection status"]'))).toEqual([
+      dialog(host),
+    ])
+    expect(dialog(host).querySelector('[role="group"]')?.getAttribute('aria-label')).toBe(
+      'Connection actions',
+    )
+  })
+
+  it('offers desktop restart during an outage and shows a failed restart inside the modal', () => {
+    const [feedback, setFeedback] = createSignal<string>()
+    const restart = vi.fn(() => {
+      setFeedback('Could not restart the server safely.')
+    })
+    const { host, retry, state } = subject(
+      { kind: 'waiting', nextAttemptInMs: 1000 },
+      {
+        minimumVisibleMs: 0,
+        restart: {
+          label: 'Restart server',
+          run: restart,
+          disabled: false,
+          get feedback() {
+            return feedback()
+          },
+        },
+      },
+    )
+    state({ kind: 'connecting' })
+    expect(
+      host.querySelector('.ui-connection-overlay__action')?.getAttribute('data-available'),
+    ).toBe('true')
+    const button = Array.from(host.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Restart server',
+    )
+    if (!button) throw new Error('missing desktop restart button')
+    fireEvent.click(button)
+    expect(restart).toHaveBeenCalledOnce()
+    expect(retry).not.toHaveBeenCalled()
+    expect(text(host, 'detail')).toBe('Could not restart the server safely.')
+  })
+
   it('uses one identity class and puts the state in data-state', () => {
     const { host } = subject({ kind: 'waiting', nextAttemptInMs: 1500 }, { minimumVisibleMs: 0 })
     const root = overlay(host)

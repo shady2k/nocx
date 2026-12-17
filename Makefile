@@ -610,7 +610,7 @@ OS_PKG_DIRS := cmd/check-helper-signature cmd/e2e-sshd cmd/nocx-helper cmd/nocx-
                internal/coordinator internal/desktopdialog internal/desktopidentity \
                internal/filesystem/local internal/filesystem/hostsvc internal/fsatomic \
                internal/git \
-               internal/helper/endpoint internal/helper/fishchannel \
+               internal/helper/deploy internal/helper/endpoint internal/helper/fishchannel internal/helper/local \
                internal/helper/session internal/lifecyclechannel \
                internal/loginshell internal/nativeports internal/procwatch \
                internal/pty internal/reveal internal/ssh internal/ssh/mux \

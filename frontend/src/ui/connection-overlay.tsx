@@ -5,7 +5,7 @@
  * condition, not a sentence each surface should invent. It is the application's
  * LOADING SCREEN: a full-bleed opaque ground with the app mark on it, one
  * sentence saying what is true, one dimmed line saying what happens next, and
- * the single action that can act in the state it is in.
+ * the available recovery actions.
  *
  * It is a sibling of `Dialog` rather than a mode of it. Both need the browser
  * top layer, and `createModalHost` is where that lives — but Dialog's own
@@ -15,10 +15,11 @@
  * of Dialog would have been a mode in which none of Dialog's props mean
  * anything.
  */
-import { createEffect, createSignal, onCleanup, untrack, type Accessor } from 'solid-js'
+import { createEffect, createSignal, onCleanup, Show, untrack, type Accessor } from 'solid-js'
 import { render } from 'solid-js/web'
 
 import { Button } from './button'
+import { ActionGroup } from './action-group'
 import { createModalHost } from './overlay/modal-host'
 
 export type ConnectionOverlayState =
@@ -62,12 +63,21 @@ export interface ConnectionOverlayProps {
   onHidden?: () => void
   /** Minimum visible time from first mount, in ms. */
   minimumVisibleMs?: number
-  /** The words the overlay draws: its accessible name and its one action. */
+  /** The words the overlay draws for its accessible name and Retry action. */
   labels: ConnectionOverlayLabels
+  restart?: ConnectionRestartAction
+}
+
+export interface ConnectionRestartAction {
+  label: string
+  run: () => void | Promise<void>
+  disabled: boolean
+  feedback?: string
 }
 
 export interface ConnectionOverlayLabels {
   status: string
+  actions: string
   retry: string
 }
 
@@ -127,6 +137,7 @@ function ConnectionOverlayView(props: {
   remainingMs: Accessor<number>
   labels: ConnectionOverlayLabels
   onRetry: () => void
+  restart?: ConnectionRestartAction
 }) {
   const host = createModalHost({
     open: () => props.visible(),
@@ -137,6 +148,7 @@ function ConnectionOverlayView(props: {
     const state = props.state()
     return state.kind === 'blocked' ? state.action : undefined
   }
+  const canRetry = () => canRecover(props.state())
 
   return (
     <dialog
@@ -174,7 +186,8 @@ function ConnectionOverlayView(props: {
         {/* Always rendered, even empty: the line holds its own height, so the
             mark above it does not jump when `connecting` becomes a countdown. */}
         <p class="ui-connection-overlay__detail">
-          {detail(props.state(), props.recovering(), props.remainingMs())}
+          {props.restart?.feedback ??
+            detail(props.state(), props.recovering(), props.remainingMs())}
         </p>
         {/* The action row is rendered in EVERY state and the button inside it
             is hidden rather than removed when it cannot act. A row that comes
@@ -187,15 +200,24 @@ function ConnectionOverlayView(props: {
             nothing. */}
         <div
           class="ui-connection-overlay__action"
-          data-available={canRecover(props.state()) ? 'true' : 'false'}
+          data-available={canRetry() || (props.restart && props.recovering()) ? 'true' : 'false'}
         >
-          <Button
-            onClick={() => (recoveryAction()?.run ?? props.onRetry)()}
-            disabled={recoveryAction()?.disabled}
-            variant="primary"
-          >
-            {recoveryAction()?.label ?? props.labels.retry}
-          </Button>
+          <ActionGroup ariaLabel={props.labels.actions}>
+            <Button
+              onClick={() => (recoveryAction()?.run ?? props.onRetry)()}
+              disabled={!canRetry() || recoveryAction()?.disabled || props.restart?.disabled}
+              variant="primary"
+            >
+              {recoveryAction()?.label ?? props.labels.retry}
+            </Button>
+            <Show when={props.restart}>
+              {(restart) => (
+                <Button onClick={() => void restart().run()} disabled={restart().disabled}>
+                  {restart().label}
+                </Button>
+              )}
+            </Show>
+          </ActionGroup>
         </div>
       </div>
     </dialog>
@@ -347,6 +369,7 @@ function ConnectionOverlay(props: ConnectionOverlayProps) {
       remainingMs={remainingMs}
       labels={props.labels}
       onRetry={props.onRetry}
+      restart={props.restart}
     />
   )
 }

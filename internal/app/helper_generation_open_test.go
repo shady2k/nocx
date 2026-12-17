@@ -58,7 +58,7 @@ func TestLocalOpenerUsesTheInstalledGenerationForNewAndDuplicateTabs(t *testing.
 	}
 
 	current := app.localHelper.installed.Generation
-	for _, spec := range []transport.OpenSpec{
+	for i, spec := range []transport.OpenSpec{
 		{Cols: 80, Rows: 24},
 		// The local Duplicate action carries the source tab's verified cwd
 		// through this same opener. It sends no old-generation binding.
@@ -71,6 +71,17 @@ func TestLocalOpenerUsesTheInstalledGenerationForNewAndDuplicateTabs(t *testing.
 		t.Cleanup(func() { _ = result.Session.Close() })
 		if result.Hosted == nil || result.Hosted.Generation != string(current) {
 			t.Fatalf("opening a new pane with cwd %q did not choose current generation %s", spec.Cwd, current)
+		}
+		if i == 0 {
+			// Lose the coordinator's current helper carrier before Duplicate.
+			// The source remains on its original daemon with its original id.
+			carrier, _, connectErr := app.localHelper.connect(ctx)
+			if connectErr != nil {
+				t.Fatal(connectErr)
+			}
+			if closeErr := carrier.Close(); closeErr != nil {
+				t.Fatal(closeErr)
+			}
 		}
 	}
 	oldSessions, err := oldPeer.Sessions(ctx)

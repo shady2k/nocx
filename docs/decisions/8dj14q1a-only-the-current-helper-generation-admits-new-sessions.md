@@ -36,3 +36,19 @@ continue to serve their existing sessions until their final close or expiry.
 A binary that was shipped before this change applies its original admission
 behavior until its process exits. The check adds no protocol operation or
 version and keeps session inventory in its existing owner.
+
+## Open constraints
+
+The local and deployable artifacts of a single release have different content
+hashes and both can be used on the same host and account. The Linux probe showed
+that the deployable artifact can take admission from the local artifact while
+the local coordinator still routes its new panes to the local executable. A
+raw hash is insufficient to settle that routing decision.
+
+The window opens its initial pane before it certifies an update. A restart with
+the previous coordinator and artifact can therefore follow a helper activation.
+The Linux rollback probe found that a fresh coordinator using the previous
+artifact could no longer open a pane. Restoring a coordinator needs a supported
+way to select the current helper again, with a transition distinct from a stale
+client opening another connection. Both constraints are pending review before
+this decision can be accepted.

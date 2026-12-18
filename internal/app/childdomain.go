@@ -525,5 +525,27 @@ func sshChildKernel(pub *lifecyclepub.Publisher, lane lifecycle.LaneID, observer
 	if !ok {
 		return pub
 	}
-	return helperclient.NewCompletionObservingKernel(pub, o)
+	return orderedSSHChild{
+		Kernel: helperclient.NewCompletionObservingKernel(pub, o),
+		order:  pub,
+		lane:   lane,
+	}
+}
+
+// The pane adapter takes its lane turn before locking the shared completion
+// downlink. A listener must do the same: otherwise a queued child goodbye
+// can hold the lock needed by the parent's earlier activation (nocx-oxa60).
+type orderedSSHChild struct {
+	lifecyclechannel.Kernel
+	order lifecyclechannel.FrameOrder
+	lane  lifecycle.LaneID
+}
+
+func (k orderedSSHChild) Ingest(ctx context.Context, t lifecycle.TransportID, env lifecycle.Envelope) error {
+	if env.Lane != k.lane {
+		return lifecycle.ErrWrongLane
+	}
+	return k.order.OrderLifecycleFrame(ctx, k.lane, func(ctx context.Context) error {
+		return k.Kernel.Ingest(ctx, t, env)
+	})
 }

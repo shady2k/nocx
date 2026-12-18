@@ -120,6 +120,11 @@ func TestFarHelperFootprint(t *testing.T) {
 				if installed.Dir != row.Path || installed.Generation != row.Hash {
 					t.Fatalf("result %+v disagrees with footprint %+v", installed, row)
 				}
+				if operation == "Install" {
+					if _, lerr := fs.Lstat(deploy.InstalledBridge(row.Path)); lerr != nil {
+						t.Fatalf("farHelperInstall.Install did not create bridge alias %s: %v", deploy.InstalledBridge(row.Path), lerr)
+					}
+				}
 				if !reflect.DeepEqual(channel.params.Destination, target.Destination) {
 					t.Fatal("install destination changed")
 				}

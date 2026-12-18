@@ -153,12 +153,26 @@ func (s *Service) openLane(ctx context.Context, p proto.LaneParams) (proto.OpenC
 	// The subcommand's NAME still has one owner: endpoint.BridgeCommand, which
 	// cmd/nocx-helper dispatches on, so a rename cannot leave a caller
 	// spelling it the old way.
-	command := deploy.InstalledBinary(p.Machine.Dir) + " " + endpoint.BridgeCommand + " " + string(p.Generation)
-	if p.Generation == endpoint.SpawnLookup {
+	// Inside a managed generation directory, prefer the hard-linked
+	// nocx-ssh-bridge alias when it is a non-symlink pointing to the same
+	// inode as nocx-helper, falling back inline to `nocx-helper bridge <gen>`
+	// when hard links are unavailable or tampered with (no retry exec).
+	var command string
+	switch {
+	case p.Generation == endpoint.SpawnLookup:
 		if !deploy.IsGenerationDir(p.Machine.Dir) {
 			return proto.OpenChannelResult{}, fmt.Errorf("%w: lookup requires an installed helper directory", errBadLaneParams)
 		}
 		command = remoteprobe.ShellQuote(deploy.InstalledBinary(p.Machine.Dir)) + " " + endpoint.ResolveSpawnCommand
+	case deploy.IsGenerationDir(p.Machine.Dir):
+		binary := deploy.InstalledBinary(p.Machine.Dir)
+		bridge := deploy.InstalledBridge(p.Machine.Dir)
+		qBinary := remoteprobe.ShellQuote(binary)
+		qBridge := remoteprobe.ShellQuote(bridge)
+		qGen := remoteprobe.ShellQuote(string(p.Generation))
+		command = "if [ ! -L " + qBridge + " ] && [ " + qBridge + " -ef " + qBinary + " ]; then exec " + qBridge + " " + qGen + "; fi; exec " + qBinary + " " + endpoint.BridgeCommand + " " + qGen
+	default:
+		command = deploy.InstalledBinary(p.Machine.Dir) + " " + endpoint.BridgeCommand + " " + string(p.Generation)
 	}
 
 	// A lane never accepts a host key on trust, and it is the same decision

@@ -261,6 +261,36 @@ func TestInstallFault_NoExecRefusesTheInstalledBinaryAndServesEverythingElse(t *
 	if string(out) != "RAN42" {
 		t.Fatalf("an ordinary command printed %q, want %q", out, "RAN42")
 	}
+
+	// Single-quoted resolve-spawn and managed lane selectors must also trigger
+	// noexec (emitting nocx-ssh-bridge when hard-linked, else nocx-helper).
+	genDir := filepath.Join(home, ".nocx", "helper", "59-linux-amd64-"+strings.Repeat("a", 64))
+	if err := os.MkdirAll(genDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(genDir, "nocx-helper")
+	bridge := filepath.Join(genDir, "nocx-ssh-bridge")
+	if err := os.WriteFile(bin, []byte("helper"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := installFaultNoExec
+	resolveCmd := "'" + bin + "' resolve-spawn"
+	if got, ok := f.refusedProgram(resolveCmd); !ok || got != bin {
+		t.Fatalf("refusedProgram(%q) = %q, %v; want %q, true", resolveCmd, got, ok, bin)
+	}
+	selectorCmd := "if [ ! -L '" + bridge + "' ] && [ '" + bridge + "' -ef '" + bin + "' ]; then exec '" + bridge + "' 'gen'; fi; exec '" + bin + "' bridge 'gen'"
+	if got, ok := f.refusedProgram(selectorCmd); !ok || got != bin {
+		t.Fatalf("selector without hardlink = %q, %v; want %q, true", got, ok, bin)
+	}
+	if err := os.Link(bin, bridge); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := f.refusedProgram(selectorCmd); !ok || got != bridge {
+		t.Fatalf("selector with hardlink = %q, %v; want %q, true", got, ok, bridge)
+	}
+	if got, ok := f.refusedProgram("bash -lc 'exec /bin/echo ok'"); ok {
+		t.Fatalf("plain bash command unexpectedly refused as %q", got)
+	}
 }
 
 // TestInstallFault_RefuseRetireRefusesTheLoaderTargetsAndServesEverythingElse

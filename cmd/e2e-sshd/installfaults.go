@@ -28,6 +28,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -178,19 +179,86 @@ func (f installFault) refusedProgram(command string) (string, bool) {
 	if f != installFaultNoExec {
 		return "", false
 	}
-	fields := strings.Fields(command)
-	if len(fields) == 0 {
-		return "", false
-	}
-	program := fields[0]
-	if !filepath.IsAbs(program) {
+	tokens, ok := splitShellTokens(command)
+	if !ok || len(tokens) == 0 {
 		return "", false
 	}
 	root := filepath.Join(accountHome(), ".nocx") + string(filepath.Separator)
-	if !strings.HasPrefix(program, root) {
+	if isProgramUnderRoot(tokens[0], root) {
+		return tokens[0], true
+	}
+	return laneSelectorProgramUnder(tokens, root)
+}
+
+func isProgramUnderRoot(program, root string) bool {
+	return filepath.IsAbs(program) && strings.HasPrefix(program, root)
+}
+
+func laneSelectorProgramUnder(tokens []string, root string) (string, bool) {
+	if len(tokens) != 21 ||
+		tokens[0] != "if" || tokens[1] != "[" || tokens[2] != "!" || tokens[3] != "-L" ||
+		tokens[5] != "]" || tokens[6] != "&&" || tokens[7] != "[" ||
+		tokens[9] != "-ef" || tokens[11] != "];" || tokens[12] != "then" ||
+		tokens[13] != "exec" || tokens[16] != "fi;" || tokens[17] != "exec" {
 		return "", false
 	}
-	return program, true
+	bridge, binary := tokens[4], tokens[10]
+	if tokens[8] != bridge || tokens[14] != bridge || tokens[18] != binary {
+		return "", false
+	}
+	if !isProgramUnderRoot(bridge, root) || !isProgramUnderRoot(binary, root) {
+		return "", false
+	}
+	bridgeInfo, lerr := os.Lstat(bridge)
+	binInfo, serr := os.Stat(binary)
+	if lerr == nil && serr == nil && bridgeInfo.Mode()&os.ModeSymlink == 0 && os.SameFile(bridgeInfo, binInfo) {
+		return bridge, true
+	}
+	return binary, true
+}
+
+func splitShellTokens(s string) ([]string, bool) {
+	var tokens []string
+	var cur strings.Builder
+	inToken := false
+	inSingle := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			} else {
+				cur.WriteByte(c)
+			}
+			continue
+		}
+		if c == ' ' || c == '\t' || c == '\n' {
+			if inToken {
+				tokens = append(tokens, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+			continue
+		}
+		inToken = true
+		if c == '\'' {
+			inSingle = true
+			continue
+		}
+		if c == '\\' && i+1 < len(s) {
+			i++
+			cur.WriteByte(s[i])
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	if inSingle {
+		return nil, false
+	}
+	if inToken {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens, true
 }
 
 // refuseExec answers a session's command as the kernel would on a noexec mount:

@@ -15,8 +15,10 @@ import (
 	"io"
 	iofs "io/fs"
 	"os"
+	"strings"
 
 	"github.com/pkg/sftp"
+	"github.com/shady2k/nocx/internal/helper/deploy"
 )
 
 // File is the write boundary SFTPFS.Create returns: Write, Sync and Close
@@ -99,6 +101,41 @@ func (f *SFTPFS) Rename(src, dst string) error {
 		return fmt.Errorf("check rename destination: %w", err)
 	}
 	return f.client.Rename(src, dst)
+}
+
+// Link creates a hard link at newname pointing to oldname via OpenSSH's
+// hardlink@openssh.com extension. Missing extension or filesystem-level
+// unsupported errors report deploy.ErrLinkUnsupported; existing targets report
+// io/fs.ErrExist. Unrelated I/O, permission or transport errors are preserved.
+func (f *SFTPFS) Link(oldname, newname string) error {
+	if _, ok := f.client.HasExtension("hardlink@openssh.com"); !ok {
+		return deploy.ErrLinkUnsupported
+	}
+	err := f.client.Link(oldname, newname)
+	if err == nil {
+		return nil
+	}
+	var status *sftp.StatusError
+	hasStatus := errors.As(err, &status)
+	if errors.Is(err, sftp.ErrSSHFxOpUnsupported) || (hasStatus && status.FxCode() == sftp.ErrSSHFxOpUnsupported) {
+		return fmt.Errorf("%w: %w", deploy.ErrLinkUnsupported, err)
+	}
+	if errors.Is(err, sftp.ErrSSHFxFailure) || (hasStatus && status.FxCode() == sftp.ErrSSHFxFailure) {
+		if _, lerr := f.client.Lstat(newname); lerr == nil {
+			return fmt.Errorf("%w: %w", iofs.ErrExist, err)
+		}
+		if isSFTPHardlinkUnsupportedMsg(err.Error()) {
+			return fmt.Errorf("%w: %w", deploy.ErrLinkUnsupported, err)
+		}
+	}
+	return err
+}
+
+func isSFTPHardlinkUnsupportedMsg(msg string) bool {
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "operation not supported") ||
+		strings.Contains(lower, "not supported") ||
+		strings.Contains(lower, "function not implemented")
 }
 
 // Remove deletes a single file, retrying as a directory removal when

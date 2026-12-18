@@ -342,8 +342,11 @@ func TestEnsureHonoursContextCancellation(t *testing.T) {
 type fakeFS struct {
 	mu sync.Mutex
 
-	dirs  map[string]bool
-	files map[string][]byte
+	dirs      map[string]bool
+	files     map[string][]byte
+	symlinks  map[string]bool
+	inodes    map[string]int
+	nextInode int
 	// modes records Chmod calls, keyed by path.
 	modes map[string]os.FileMode
 
@@ -374,10 +377,13 @@ type fakeFS struct {
 
 func newFakeFS() *fakeFS {
 	return &fakeFS{
-		dirs:  map[string]bool{"/": true},
-		files: map[string][]byte{},
-		modes: map[string]os.FileMode{},
-		fail:  map[string]error{},
+		dirs:      map[string]bool{"/": true},
+		files:     map[string][]byte{},
+		symlinks:  map[string]bool{},
+		inodes:    map[string]int{},
+		nextInode: 1,
+		modes:     map[string]os.FileMode{},
+		fail:      map[string]error{},
 	}
 }
 
@@ -477,11 +483,14 @@ func (f *fakeFS) Lstat(path string) (fs.FileInfo, error) {
 	if err := f.takeLocked("lstat"); err != nil {
 		return nil, err
 	}
+	if f.symlinks[path] {
+		return fakeFileInfo{name: filepath.Base(path), mode: os.ModeSymlink | 0o777}, nil
+	}
 	if f.dirs[path] {
-		return fakeFileInfo{name: filepath.Base(path), dir: true}, nil
+		return fakeFileInfo{name: filepath.Base(path), dir: true, mode: os.ModeDir | 0o700}, nil
 	}
 	if data, ok := f.files[path]; ok {
-		return fakeFileInfo{name: filepath.Base(path), size: int64(len(data))}, nil
+		return fakeFileInfo{name: filepath.Base(path), size: int64(len(data)), inode: f.inodes[path]}, nil
 	}
 	return nil, fs.ErrNotExist
 }
@@ -515,6 +524,8 @@ func (f *fakeFS) Create(path string, mode os.FileMode) (deploy.File, error) {
 	if err := f.createLeavesFile; err != nil {
 		f.createLeavesFile = nil
 		f.files[path] = []byte{}
+		f.inodes[path] = f.nextInode
+		f.nextInode++
 		f.modes[path] = mode
 		f.events = append(f.events, "create:"+path+":failed")
 		return nil, err
@@ -534,13 +545,19 @@ func (f *fakeFS) Create(path string, mode os.FileMode) (deploy.File, error) {
 	// The real adapters set the mode at creation (mkdir+chmod, create+chmod); the
 	// fake records it so an install's mode discipline is assertable.
 	f.modes[path] = mode
-	return &fakeFile{fs: f, path: path}, nil
+	inode := f.nextInode
+	f.nextInode++
+	return &fakeFile{fs: f, path: path, inode: inode}, nil
 }
 
-func (f *fakeFS) SyncDir(string) error {
+func (f *fakeFS) SyncDir(dir string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.takeLocked("syncdir")
+	if err := f.takeLocked("syncdir"); err != nil {
+		return err
+	}
+	f.events = append(f.events, "syncdir:"+dir)
+	return nil
 }
 
 // Sync is the RemoteFS.Sync boundary, named "syncpath" so a test can break the
@@ -569,6 +586,10 @@ func (f *fakeFS) Rename(src, dst string) error {
 	if data, ok := f.files[src]; ok {
 		delete(f.files, src)
 		f.files[dst] = data
+		if inode, ok := f.inodes[src]; ok {
+			delete(f.inodes, src)
+			f.inodes[dst] = inode
+		}
 		// A mode travels with the inode through a rename, which is exactly why
 		// the install chmods the temporary before committing it (nocx-evj4b.1.3).
 		if mode, ok := f.modes[src]; ok {
@@ -585,6 +606,34 @@ func (f *fakeFS) Rename(src, dst string) error {
 	return fs.ErrNotExist
 }
 
+func (f *fakeFS) Link(oldname, newname string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.takeLocked("link"); err != nil {
+		return err
+	}
+	f.events = append(f.events, "link:"+oldname+"->"+newname)
+	data, ok := f.files[oldname]
+	if !ok {
+		return fs.ErrNotExist
+	}
+	if _, exists := f.files[newname]; exists || f.dirs[newname] || f.symlinks[newname] {
+		return fs.ErrExist
+	}
+	f.files[newname] = append([]byte(nil), data...)
+	f.inodes[newname] = f.inodes[oldname]
+	if mode, ok := f.modes[oldname]; ok {
+		f.modes[newname] = mode
+	}
+	return nil
+}
+
+func (f *fakeFS) SameFile(a, b fs.FileInfo) bool {
+	fa, okA := a.(fakeFileInfo)
+	fb, okB := b.(fakeFileInfo)
+	return okA && okB && fa.inode != 0 && fa.inode == fb.inode
+}
+
 func (f *fakeFS) Remove(path string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -593,6 +642,12 @@ func (f *fakeFS) Remove(path string) error {
 	}
 	if _, ok := f.files[path]; ok {
 		delete(f.files, path)
+		delete(f.inodes, path)
+		delete(f.modes, path)
+		return nil
+	}
+	if f.symlinks[path] {
+		delete(f.symlinks, path)
 		return nil
 	}
 	if f.dirs[path] {
@@ -626,12 +681,17 @@ func (f *fakeFS) ReadDir(dir string) ([]fs.FileInfo, error) {
 	var out []fs.FileInfo
 	for p := range f.dirs {
 		if filepath.Dir(p) == dir && p != dir {
-			out = append(out, fakeFileInfo{name: filepath.Base(p), dir: true})
+			out = append(out, fakeFileInfo{name: filepath.Base(p), dir: true, mode: os.ModeDir | 0o700})
+		}
+	}
+	for p := range f.symlinks {
+		if filepath.Dir(p) == dir {
+			out = append(out, fakeFileInfo{name: filepath.Base(p), mode: os.ModeSymlink | 0o777})
 		}
 	}
 	for p := range f.files {
 		if filepath.Dir(p) == dir {
-			out = append(out, fakeFileInfo{name: filepath.Base(p), size: int64(len(f.files[p]))})
+			out = append(out, fakeFileInfo{name: filepath.Base(p), size: int64(len(f.files[p])), inode: f.inodes[p]})
 		}
 	}
 	return out, nil
@@ -647,6 +707,7 @@ func (f *fakeFS) ReadFile(path string) ([]byte, error) {
 	if !ok {
 		return nil, fs.ErrNotExist
 	}
+	f.events = append(f.events, "readfile:"+path)
 	f.readFiles++
 	f.readBytes += len(data)
 	return append([]byte(nil), data...), nil
@@ -680,9 +741,10 @@ func (f *fakeFS) hasAnyMarker() bool {
 // fakeFile is a RemoteFS File handle. The payload becomes visible on Close,
 // like the real adapter's write boundary.
 type fakeFile struct {
-	fs   *fakeFS
-	path string
-	buf  []byte
+	fs    *fakeFS
+	path  string
+	buf   []byte
+	inode int
 }
 
 func (ff *fakeFile) Write(p []byte) (int, error) {
@@ -723,6 +785,7 @@ func (ff *fakeFile) Close() error {
 		ff.buf[0] ^= 0xFF
 	}
 	ff.fs.files[ff.path] = ff.buf
+	ff.fs.inodes[ff.path] = ff.inode
 	return nil
 }
 
@@ -730,14 +793,21 @@ var _ deploy.File = (*fakeFile)(nil)
 
 // fakeFileInfo implements fs.FileInfo for the fake.
 type fakeFileInfo struct {
-	name string
-	size int64
-	dir  bool
+	name  string
+	size  int64
+	dir   bool
+	mode  os.FileMode
+	inode int
 }
 
-func (fi fakeFileInfo) Name() string       { return fi.name }
-func (fi fakeFileInfo) Size() int64        { return fi.size }
-func (fi fakeFileInfo) Mode() os.FileMode  { return 0o600 }
+func (fi fakeFileInfo) Name() string { return fi.name }
+func (fi fakeFileInfo) Size() int64  { return fi.size }
+func (fi fakeFileInfo) Mode() os.FileMode {
+	if fi.mode != 0 {
+		return fi.mode
+	}
+	return 0o600
+}
 func (fi fakeFileInfo) ModTime() time.Time { return time.Time{} }
 func (fi fakeFileInfo) IsDir() bool        { return fi.dir }
 func (fi fakeFileInfo) Sys() any           { return nil }
@@ -879,5 +949,249 @@ func TestFindIsReadOnlyForCompleteAndMissingInstall(t *testing.T) {
 	}
 	if got := fs.binaryCreateCount(); got != beforeCreates {
 		t.Fatalf("Find missing wrote binary: %d -> %d", beforeCreates, got)
+	}
+}
+
+func TestInstalledBridgeNamesSiblingAlias(t *testing.T) {
+	dir := filepath.Join("/home/u/.nocx/helper", proto.Version+"-linux-amd64-"+syntheticHash)
+	if got, want := deploy.InstalledBinary(dir), filepath.Join(dir, "nocx-helper"); got != want {
+		t.Fatalf("InstalledBinary = %q, want %q", got, want)
+	}
+	if got, want := deploy.InstalledBridge(dir), filepath.Join(dir, "nocx-ssh-bridge"); got != want {
+		t.Fatalf("InstalledBridge = %q, want %q", got, want)
+	}
+}
+
+func TestEnsureWithBridgeLinkOrdersLinkBeforeMarkerAndIsIdempotent(t *testing.T) {
+	fsys := newFakeFS()
+	platform := deploy.Platform{GOOS: "linux", GOARCH: "amd64"}
+
+	binary, hash, err := deploy.Ensure(context.Background(), fsys, syntheticSource{}, "/home/u", platform, nil, deploy.WithBridgeLink(fsys.Link))
+	if err != nil {
+		t.Fatalf("Ensure with bridge link: %v", err)
+	}
+	if hash != syntheticHash {
+		t.Fatalf("hash = %q, want %q", hash, syntheticHash)
+	}
+	dir := filepath.Dir(binary)
+	bridge := deploy.InstalledBridge(dir)
+	binInfo, err := fsys.Lstat(binary)
+	if err != nil {
+		t.Fatalf("Lstat binary: %v", err)
+	}
+	bridgeInfo, err := fsys.Lstat(bridge)
+	if err != nil {
+		t.Fatalf("Lstat bridge: %v", err)
+	}
+	if !fsys.SameFile(binInfo, bridgeInfo) {
+		t.Fatal("bridge alias does not share the binary's inode")
+	}
+
+	idx := func(prefix string) int {
+		for i, ev := range fsys.events {
+			if strings.HasPrefix(ev, prefix) {
+				return i
+			}
+		}
+		return -1
+	}
+	renameAt := idx("rename:")
+	verifyAt := idx("readfile:" + binary)
+	linkAt := idx("link:" + binary + "->" + bridge)
+	markerAt := idx("create:" + filepath.Join(dir, ".install-complete"))
+	finalSyncAt := -1
+	for i := linkAt + 1; i < len(fsys.events); i++ {
+		if fsys.events[i] == "syncdir:"+dir {
+			finalSyncAt = i
+			break
+		}
+	}
+	if !(0 <= renameAt && renameAt < verifyAt && verifyAt < linkAt && linkAt < finalSyncAt && finalSyncAt < markerAt) {
+		t.Fatalf("unexpected commit sequence: %v", fsys.events)
+	}
+
+	// Simulate an idempotent collision where bridge already links to the same
+	// inode (ErrExist from Link): Ensure must accept it and still write the marker.
+	fsysRace := newFakeFS()
+	called := 0
+	raceLink := func(oldname, newname string) error {
+		called++
+		if linkErr := fsysRace.Link(oldname, newname); linkErr != nil {
+			return linkErr
+		}
+		return fs.ErrExist
+	}
+	binary2, _, err := deploy.Ensure(context.Background(), fsysRace, syntheticSource{}, "/home/u", platform, nil, deploy.WithBridgeLink(raceLink))
+	if err != nil {
+		t.Fatalf("Ensure idempotent ErrExist failed: %v", err)
+	}
+	if called != 1 || !fsysRace.hasMarker(filepath.Dir(binary2)) {
+		t.Fatalf("expected marker after idempotent ErrExist (called=%d, hasMarker=%v)", called, fsysRace.hasMarker(filepath.Dir(binary2)))
+	}
+}
+
+func TestEnsureWithBridgeLinkSupportsUnsupportedFallbackAndFailsOtherErrors(t *testing.T) {
+	platform := deploy.Platform{GOOS: "linux", GOARCH: "amd64"}
+
+	fsUnsupported := newFakeFS()
+	binary, hash, err := deploy.Ensure(context.Background(), fsUnsupported, syntheticSource{}, "/home/u", platform, nil,
+		deploy.WithBridgeLink(func(string, string) error { return deploy.ErrLinkUnsupported }))
+	if err != nil {
+		t.Fatalf("Ensure with ErrLinkUnsupported failed: %v", err)
+	}
+	if hash != syntheticHash {
+		t.Fatalf("hash = %q, want %q", hash, syntheticHash)
+	}
+	dir := filepath.Dir(binary)
+	if !fsUnsupported.hasMarker(dir) {
+		t.Fatal("unsupported bridge link must still leave a complete canonical install")
+	}
+	if _, lerr := fsUnsupported.Lstat(deploy.InstalledBridge(dir)); !errors.Is(lerr, fs.ErrNotExist) {
+		t.Fatalf("bridge entry exists on unsupported host: %v", lerr)
+	}
+
+	fsFail := newFakeFS()
+	boom := errors.New("sftp: i/o error")
+	_, _, err = deploy.Ensure(context.Background(), fsFail, syntheticSource{}, "/home/u", platform, nil,
+		deploy.WithBridgeLink(func(string, string) error { return boom }))
+	if !errors.Is(err, boom) {
+		t.Fatalf("unrelated link error = %v, want %v", err, boom)
+	}
+	if fsFail.hasAnyMarker() {
+		t.Fatal("failed hard link must not write .install-complete")
+	}
+}
+
+func TestEnsureWithBridgeLinkRefusesCollisionsWithoutOverwriting(t *testing.T) {
+	platform := deploy.Platform{GOOS: "linux", GOARCH: "amd64"}
+	for _, tc := range []struct {
+		name  string
+		stage func(fsys *fakeFS, binary, bridge string)
+		check func(t *testing.T, fsys *fakeFS, bridge string)
+	}{
+		{
+			name: "symlink",
+			stage: func(fsys *fakeFS, _, bridge string) {
+				fsys.mu.Lock()
+				fsys.symlinks[bridge] = true
+				fsys.mu.Unlock()
+			},
+			check: func(t *testing.T, fsys *fakeFS, bridge string) {
+				t.Helper()
+				if !fsys.symlinks[bridge] {
+					t.Fatal("colliding symlink was removed or overwritten")
+				}
+			},
+		},
+		{
+			name: "directory",
+			stage: func(fsys *fakeFS, _, bridge string) {
+				fsys.mu.Lock()
+				fsys.dirs[bridge] = true
+				fsys.mu.Unlock()
+			},
+			check: func(t *testing.T, fsys *fakeFS, bridge string) {
+				t.Helper()
+				if !fsys.dirs[bridge] {
+					t.Fatal("colliding directory was removed or overwritten")
+				}
+			},
+		},
+		{
+			name: "foreign-regular-file",
+			stage: func(fsys *fakeFS, _, bridge string) {
+				fsys.mu.Lock()
+				fsys.files[bridge] = []byte("foreign")
+				fsys.inodes[bridge] = 99999
+				fsys.mu.Unlock()
+			},
+			check: func(t *testing.T, fsys *fakeFS, bridge string) {
+				t.Helper()
+				if got := string(fsys.files[bridge]); got != "foreign" {
+					t.Fatalf("foreign file modified to %q", got)
+				}
+			},
+		},
+		{
+			name: "same-bytes-different-inode",
+			stage: func(fsys *fakeFS, binary, bridge string) {
+				fsys.mu.Lock()
+				fsys.files[bridge] = append([]byte(nil), fsys.files[binary]...)
+				fsys.inodes[bridge] = fsys.inodes[binary] + 100
+				fsys.mu.Unlock()
+			},
+			check: func(t *testing.T, fsys *fakeFS, bridge string) {
+				t.Helper()
+				if _, ok := fsys.files[bridge]; !ok {
+					t.Fatal("colliding distinct-inode file was removed")
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fsys := newFakeFS()
+			_, _, err := deploy.Ensure(context.Background(), fsys, syntheticSource{}, "/home/u", platform, nil,
+				deploy.WithBridgeLink(func(oldname, newname string) error {
+					tc.stage(fsys, oldname, newname)
+					return fs.ErrExist
+				}))
+			if !errors.Is(err, fs.ErrExist) {
+				t.Fatalf("collision error = %v, want wrapped fs.ErrExist", err)
+			}
+			if fsys.hasAnyMarker() {
+				t.Fatal("collision left .install-complete marker")
+			}
+			dir := filepath.Join("/home/u/.nocx/helper", proto.Version+"-linux-amd64-"+syntheticHash)
+			tc.check(t, fsys, deploy.InstalledBridge(dir))
+		})
+	}
+}
+
+func TestEnsureDoesNotReinstallOldCompleteGenerationMissingBridgeLink(t *testing.T) {
+	fsys := newFakeFS()
+	platform := deploy.Platform{GOOS: "linux", GOARCH: "amd64"}
+	binary, _, err := deploy.Ensure(context.Background(), fsys, syntheticSource{}, "/home/u", platform, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(binary)
+	if _, lerr := fsys.Lstat(deploy.InstalledBridge(dir)); !errors.Is(lerr, fs.ErrNotExist) {
+		t.Fatalf("unexpected bridge without option: %v", lerr)
+	}
+
+	linkCalls := 0
+	beforeCreates := fsys.binaryCreateCount()
+	if _, _, _, findErr := deploy.Find(context.Background(), fsys, syntheticSource{}, "/home/u", platform); findErr != nil {
+		t.Fatal(findErr)
+	}
+	gotBin, _, err := deploy.Ensure(context.Background(), fsys, syntheticSource{}, "/home/u", platform, nil,
+		deploy.WithBridgeLink(func(string, string) error {
+			linkCalls++
+			return nil
+		}))
+	if err != nil {
+		t.Fatalf("Ensure on old complete generation: %v", err)
+	}
+	if gotBin != binary || linkCalls != 0 || fsys.binaryCreateCount() != beforeCreates {
+		t.Fatalf("old complete generation reinstalled or linked (linkCalls=%d, creates=%d->%d)",
+			linkCalls, beforeCreates, fsys.binaryCreateCount())
+	}
+}
+
+func TestRemoveTreeDeletesBothBinaryAndBridgeAlias(t *testing.T) {
+	fsys := newFakeFS()
+	platform := deploy.Platform{GOOS: "linux", GOARCH: "amd64"}
+	dir := filepath.Join("/home/u/.nocx/helper", proto.Version+"-linux-amd64-"+syntheticHash)
+	fsys.mkdirAll(dir)
+	fsys.touch(deploy.InstalledBinary(dir))
+	fsys.touch(deploy.InstalledBridge(dir))
+
+	// Incomplete dir containing both nocx-helper and nocx-ssh-bridge must be
+	// cleared by removeTree before a clean install without WithBridgeLink runs.
+	if _, _, err := deploy.Ensure(context.Background(), fsys, syntheticSource{}, "/home/u", platform, nil); err != nil {
+		t.Fatalf("Ensure over partial tree with bridge alias: %v", err)
+	}
+	if _, err := fsys.Lstat(deploy.InstalledBridge(dir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stale nocx-ssh-bridge survived removeTree: %v", err)
 	}
 }

@@ -80,7 +80,7 @@ func TestPaneClosedWhileItsOpenCompletesLeavesNoSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-helper.entered
-	ws.closeSessionsForPanes(map[string]struct{}{helperOpenPane: {}})
+	_ = ws.closeSessionsForPanes(map[string]struct{}{helperOpenPane: {}})
 	close(helper.resume)
 	for {
 		_, raw, err := conn.ReadMessage()

@@ -403,7 +403,7 @@ func TestPaneClosedAfterTheAnswerEndsTheSessionOnce(t *testing.T) {
 
 	// The pane leaves at the post-answer barrier, so the open
 	// meets the loss after the commit point rather than before it.
-	ws.closeSessionsForPanes(map[string]struct{}{helperOpenPane: {}})
+	_ = ws.closeSessionsForPanes(map[string]struct{}{helperOpenPane: {}})
 	close(release)
 
 	got := <-out

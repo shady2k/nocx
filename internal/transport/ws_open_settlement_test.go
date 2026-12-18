@@ -590,7 +590,7 @@ func TestACloserInsideEndSessionEndsItOnce(t *testing.T) {
 	// The pane leaves: its closer claims the end and stands inside EndSession.
 	closerDone := make(chan struct{})
 	go func() {
-		ws.closeSessionsForPanes(map[string]struct{}{helperOpenPane: {}})
+		_ = ws.closeSessionsForPanes(map[string]struct{}{helperOpenPane: {}})
 		close(closerDone)
 	}()
 	select {
@@ -641,7 +641,7 @@ func TestACloserThatFinishedBeforeTheOpenRegisteredLeavesNothing(t *testing.T) {
 
 	// The pane leaves and its closer finishes completely before the open
 	// registers anything.
-	ws.closeSessionsForPanes(map[string]struct{}{helperOpenPane: {}})
+	_ = ws.closeSessionsForPanes(map[string]struct{}{helperOpenPane: {}})
 	close(hold)
 
 	steps.wait(t, "done")

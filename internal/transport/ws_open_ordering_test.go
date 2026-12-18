@@ -42,7 +42,7 @@ func TestPaneRetiredBeforeOpenEnqueue(t *testing.T) {
 	conn := connectWS(t, ws)
 	openOverTheWire(t, conn, 1, helperOpenParams(helperOpenPane))
 	steps.wait(t, "before-register")
-	ws.closeSessionsForPanes(map[string]struct{}{helperOpenPane: {}})
+	_ = ws.closeSessionsForPanes(map[string]struct{}{helperOpenPane: {}})
 	close(hold)
 	steps.wait(t, "done")
 	if steps.has("before-answer-enqueue") {
@@ -112,7 +112,7 @@ func TestCloserClaimRejectsLateOpenReceiver(t *testing.T) {
 	steps.wait(t, "before-receiver")
 	closed := make(chan struct{})
 	go func() {
-		ws.closeSessionsForPanes(map[string]struct{}{helperOpenPane: {}})
+		_ = ws.closeSessionsForPanes(map[string]struct{}{helperOpenPane: {}})
 		close(closed)
 	}()
 	select {

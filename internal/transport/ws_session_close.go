@@ -154,7 +154,21 @@ func (s *WSServer) cancelPaneRecovery(rec *paneRecord) {
 	rec.cancel()
 }
 
-func (s *WSServer) closeLayoutPane(paneID string) {
+// Keep the tab addressable while the original shell is between attachments.
+func (s *WSServer) checkTabClose(panes map[string]struct{}) error {
+	s.paneMu.Lock()
+	defer s.paneMu.Unlock()
+	for pane := range panes {
+		rec, detached := s.paneRecords[pane], s.detachedPanes[pane]
+		if (rec != nil && rec.softRecovery != nil) ||
+			(detached != nil && detached.softRecovery != nil) {
+			return errors.New("the original shell is reconnecting; retry closing the tab after it reconnects")
+		}
+	}
+	return nil
+}
+
+func (s *WSServer) closeLayoutPane(paneID string) error {
 	s.paneMu.Lock()
 	rec := s.paneRecords[paneID]
 	var owner *connState
@@ -208,10 +222,11 @@ func (s *WSServer) closeLayoutPane(paneID string) {
 	if release != nil {
 		release()
 	}
-	_, _ = s.closeParkedPane(paneID, nil, "")
+	_, err := s.closeParkedPane(paneID, nil, "")
 	for _, closing := range closings {
-		_ = s.completeSessionClose(s.lifetimeCtx, closing, nil)
+		err = errors.Join(err, s.completeSessionClose(s.lifetimeCtx, closing, nil))
 	}
+	return err
 }
 
 func (s *WSServer) finishCloseClaim(closing *sessionClose, err error) {

@@ -38,7 +38,7 @@ func TestCloseLayoutDoesNotEndReplacementIncarnation(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ws.closeSessionsForPanes(map[string]struct{}{cfg.PaneID: {}})
+		_ = ws.closeSessionsForPanes(map[string]struct{}{cfg.PaneID: {}})
 	}()
 	waittest.WaitFor(t, "layout closer selects the original incarnation", func() bool {
 		select {

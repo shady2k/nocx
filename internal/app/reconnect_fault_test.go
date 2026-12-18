@@ -579,6 +579,82 @@ func TestClosePaneDuringSoftReconnectEndsRemoteCommand(t *testing.T) {
 	}
 }
 
+func TestCloseTabWhileOriginalHelperIsUnreachable(t *testing.T) {
+	reset := make(chan struct{})
+	resume := make(chan struct{})
+	stand := newFaultWSStandWithReset(t, "close-tab-offline", 10*time.Second, func(ctx context.Context) error {
+		close(reset)
+		select {
+		case <-resume:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}, helpersession.NewLocalSpawner(discardLogger(t), helpersession.Shell{Path: "/bin/sh", Args: []string{"-i"}}, ""), false)
+	before, ok := shellOnHost(t, stand.svc, stand.binding)
+	if !ok || before.pid <= 0 {
+		t.Fatalf("original helper has no live PTY: %+v", before)
+	}
+	carrier := stand.reattacher.carrierFor(session.ID(stand.binding))
+	if carrier == nil || carrier.closeControl == nil {
+		t.Fatal("original helper serving channel is missing")
+	}
+	stand.requestSoftReconnect(t)
+	select {
+	case <-reset:
+	case <-time.After(10 * time.Second):
+		t.Fatal("soft reconnect did not detach")
+	}
+	stand.proxy.Refuse()
+	stand.proxy.Cut()
+	select {
+	case <-carrier.closeControl.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("original helper serving channel is still open")
+	}
+
+	control := dialTraceWSServer(t, stand.ws)
+	defer func() { _ = control.Close() }()
+	params := map[string]any{
+		"id": "0198f2b0-0000-7000-8000-000000000011",
+		"replacement": map[string]any{
+			"tabId":  "0198f2b0-0000-7000-8000-000000000013",
+			"paneId": "0198f2b0-0000-7000-8000-000000000023", "cwd": "/",
+		},
+	}
+	reply := callAppWS(t, control, "tabs.close", params, 11)
+	after, exists := shellOnHost(t, stand.svc, stand.binding)
+	pidErr := syscall.Kill(before.pid, 0)
+	if reply.Error == nil {
+		t.Fatalf("tabs.close confirmed without ending the original PTY: reply=%s original=%+v inventory=%+v pid=%v", reply.Result, before, after, pidErr)
+	}
+	if reply.Error.Code != -32603 || !exists || after.pid != before.pid || pidErr != nil {
+		t.Fatalf("offline close must leave the original PTY recoverable: reply=%+v inventory=%+v pid=%v", reply.Error, after, pidErr)
+	}
+
+	stand.proxy.Pass()
+	close(resume)
+	select {
+	case recovered := <-stand.replies:
+		if recovered.Error != nil {
+			t.Fatalf("original shell could not reconnect: %+v", recovered.Error)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no reconnect reply after restoring the network")
+	}
+	after, exists = shellOnHost(t, stand.svc, stand.binding)
+	if !exists || after.pid != before.pid {
+		t.Fatalf("reconnect replaced the original PTY: before=%+v after=%+v", before, after)
+	}
+	if retry := callAppWS(t, control, "tabs.close", params, 12); retry.Error != nil {
+		t.Fatalf("closing the recovered tab failed: %+v", retry.Error)
+	}
+	waittest.WaitFor(t, "original PTY process exits after tab close", func() bool {
+		_, exists := shellOnHost(t, stand.svc, stand.binding)
+		return !exists && errors.Is(syscall.Kill(before.pid, 0), syscall.ESRCH)
+	})
+}
+
 func TestCloseDuringSoftReconnectDoesNotDialWhenOriginalHelperIsUnreachable(t *testing.T) {
 	reset := make(chan struct{})
 	stand := newFaultWSStandWithReset(t, "close-without-original-lane", 10*time.Second, func(ctx context.Context) error {

@@ -5497,9 +5497,9 @@ func (s *WSServer) discardLateOpenRegistrations(sid session.ID, sess session.Ses
 //
 // A session with no pane (Config.PaneID empty, e.g. one opened for a
 // backend-internal purpose) is never matched and never touched.
-func (s *WSServer) closeSessionsForPanes(paneIDs map[string]struct{}) {
+func (s *WSServer) closeSessionsForPanes(paneIDs map[string]struct{}) error {
 	if len(paneIDs) == 0 {
-		return
+		return nil
 	}
 	// ONE CLOSER FOR BOTH CALLERS: a pane leaving the layout and a pane being
 	// reconnected must tear their session down the same way, or one of them
@@ -5508,9 +5508,11 @@ func (s *WSServer) closeSessionsForPanes(paneIDs map[string]struct{}) {
 	for pane := range paneIDs {
 		panes[pane] = struct{}{}
 	}
+	var err error
 	for pane := range panes {
-		s.closeLayoutPane(pane)
+		err = errors.Join(err, s.closeLayoutPane(pane))
 	}
+	return err
 }
 
 // --- profile/group control-plane handlers -------------------------------

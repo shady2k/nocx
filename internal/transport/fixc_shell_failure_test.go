@@ -250,7 +250,7 @@ func TestOldReplacementFailureCannotPoisonReusedPane(t *testing.T) {
 			return false
 		}
 	})
-	ws.closeLayoutPane(helperOpenPane)
+	_ = ws.closeLayoutPane(helperOpenPane)
 	ws.bindPane(helperOpenPane, wc, newConnState(), params)
 	generation := driver.BindFrom(shellRecoveryHelperInstance, helperOpenPane, "conn-1")
 	driver.AdoptSession(helperOpenPane, "conn-1", "new-shell", "instance", generation)

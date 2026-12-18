@@ -113,6 +113,7 @@ type pendingIntent struct {
 	Canonical   canonicalIntent
 
 	admittedID sessionruntime.IntentID
+	readQuanta int
 }
 
 // The interactive lane relaxes draining only for truly unconditional input.
@@ -847,16 +848,30 @@ func (o *sessionOwner) finishRead(err error) {
 func (o *sessionOwner) advance() {
 	for !o.writerBusy && len(o.pending) > 0 {
 		it := o.pending[0]
-		barrier := o.drainLocal()
+		checked := it.kind == itemIntent && it.intent.requiresReadBarrier()
+		barrier := false
+		if !checked || it.intent.readQuanta < 8 {
+			barrier = o.drainLocal()
+			if checked && !barrier {
+				it.intent.readQuanta++
+			}
+		}
 		if len(o.incoming) != 0 {
 			// A revocation can arrive while the bounded read ingests. Let the
 			// next owner turn dispatch it before committing this pending head.
 			return
 		}
-		if it.kind == itemIntent && it.intent.requiresReadBarrier() && !barrier {
-			// Keep the head in place. Later input must not overtake a
-			// conditional write while it waits for a genuine read barrier.
-			return
+		if checked && !barrier {
+			if it.intent.readQuanta < 8 {
+				return
+			}
+			// The screen could not be proven current within the bounded
+			// read budget. Record the refusal before advancing the FIFO.
+			o.pending = o.pending[1:]
+			res := ownerResult{State: sessionruntime.IntentStateRefused, Err: sessionruntime.ErrCompletenessUnknown}
+			o.recordTokenOutcome(it.intent, res)
+			o.resolve(it, res)
+			continue
 		}
 		o.pending = o.pending[1:]
 		o.processHead(it)

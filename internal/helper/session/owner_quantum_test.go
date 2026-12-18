@@ -81,6 +81,107 @@ func TestContinuousReadableOutputAllowsInteractiveInputAndAccessBump(t *testing.
 	}
 }
 
+func TestContinuousReadableOutputRefusesCheckedIntentWithoutCheckingOrWriting(t *testing.T) {
+	proc := newContinuousRawProcess()
+	owner, rt := newTestOwner(t, proc)
+	ctrl := grantAgent(t, rt)
+	defer func() { _ = proc.Close() }()
+	checked := false
+	done := make(chan ownerResult, 1)
+	owner.pending = append(owner.pending, ownerItem{kind: itemIntent, done: done, intent: &pendingIntent{
+		Intent: keyIntent(rt, ctrl, "Enter"), Interactive: true,
+		Canonical: canonicalIntent{AccessEpoch: owner.currentAccessEpoch()},
+		Check:     func(sessionruntime.Snapshot) error { checked = true; return nil },
+	}})
+	for range 7 {
+		owner.advance()
+		if checked || len(owner.pending) != 1 || len(done) != 0 {
+			t.Fatal("checked intent resolved before the budget was exhausted")
+		}
+	}
+	owner.advance()
+	res := <-done
+	if !errors.Is(res.Err, sessionruntime.ErrCompletenessUnknown) || res.BytesWritten != 0 || checked {
+		t.Fatalf("checked intent = %+v, checked = %v", res, checked)
+	}
+	if len(proc.writtenPayloads()) != 0 {
+		t.Fatal("checked intent wrote bytes")
+	}
+}
+
+func TestContinuousReadableOutputRefusesPreconditionWithoutWriting(t *testing.T) {
+	proc := newContinuousRawProcess()
+	owner, rt := newTestOwner(t, proc)
+	ctrl := grantAgent(t, rt)
+	defer func() { _ = proc.Close() }()
+	intent := keyIntent(rt, ctrl, "Enter")
+	intent.Precondition = &sessionruntime.Precondition{}
+	done := make(chan ownerResult, 1)
+	owner.pending = append(owner.pending, ownerItem{kind: itemIntent, done: done, intent: &pendingIntent{
+		Intent: intent, Interactive: true, Canonical: canonicalIntent{AccessEpoch: owner.currentAccessEpoch()},
+	}})
+	for range 8 {
+		owner.advance()
+	}
+	if res := <-done; !errors.Is(res.Err, sessionruntime.ErrCompletenessUnknown) || res.BytesWritten != 0 {
+		t.Fatalf("precondition intent = %+v", res)
+	}
+}
+
+func TestContinuousReadableOutputRecordsRefusalAndAllowsLaterInput(t *testing.T) {
+	proc := newContinuousRawProcess()
+	hs, ctrl := newIntentTestSession(t, proc)
+	tok := mintRegionToken(t, hs)
+	first := awaitResult(t, submitIntent(t, hs, ctrl, tok, "blocked"))
+	if !errors.Is(first.Err, sessionruntime.ErrCompletenessUnknown) || first.BytesWritten != 0 {
+		t.Fatalf("first attempt = %+v", first)
+	}
+	retry := awaitResult(t, submitIntent(t, hs, ctrl, tok, "blocked"))
+	if !errors.Is(retry.Err, sessionruntime.ErrCompletenessUnknown) || retry.BytesWritten != 0 {
+		t.Fatalf("replayed attempt = %+v", retry)
+	}
+	done, err := hs.owner.submit(ownerItem{kind: itemIntent, intent: &pendingIntent{
+		Intent: keyIntent(hs.runtime, ctrl, "q"), Interactive: true,
+		Canonical: canonicalIntent{AccessEpoch: hs.owner.currentAccessEpoch()},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := awaitResult(t, done); res.Err != nil || res.State != sessionruntime.IntentStateExecuted {
+		t.Fatalf("later input = %+v", res)
+	}
+	if got := proc.writtenPayloads(); len(got) != 1 || string(got[0]) != "q" {
+		t.Fatalf("writes = %q, want only q", got)
+	}
+}
+
+func TestCheckedHeadAcceptsBarrierOnLastRead(t *testing.T) {
+	proc := newRawReaderFakeProcess()
+	owner, rt := newTestOwner(t, proc)
+	ctrl := grantAgent(t, rt)
+	defer func() { _ = proc.Close() }()
+	for range 7 {
+		proc.produce([]byte("x"))
+	}
+	checked := false
+	done := make(chan ownerResult, 1)
+	owner.pending = append(owner.pending, ownerItem{kind: itemIntent, done: done, intent: &pendingIntent{
+		Intent: keyIntent(rt, ctrl, "Enter"), Interactive: true,
+		Canonical: canonicalIntent{AccessEpoch: owner.currentAccessEpoch()},
+		Check:     func(sessionruntime.Snapshot) error { checked = true; return errors.New("checked") },
+	}})
+	for range 7 {
+		owner.advance()
+	}
+	if checked || len(done) != 0 {
+		t.Fatal("checked before the last read")
+	}
+	owner.advance()
+	if !checked || (<-done).Err == nil {
+		t.Fatal("last read barrier did not run the check")
+	}
+}
+
 func TestCheckedHeadWaitsForEveryReadableChunkAndEAGAIN(t *testing.T) {
 	proc := newRawReaderFakeProcess()
 	owner, rt := newTestOwner(t, proc)

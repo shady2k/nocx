@@ -1530,6 +1530,18 @@ __nocx_capture_status() {
     return $__nocx_exit_code
 }
 
+# Reporting EINTR from printf sets zsh's error flag, skipping the remaining
+# precmd hooks (including the one that appends B). syswrite resumes at the
+# first unwritten byte. On minimal builds isolate printf's error flag so
+# even a lost announcement cannot cancel the prompt hook.
+__nocx_prompt_write() {
+    if zmodload -F zsh/system b:syswrite 2>/dev/null; then
+        builtin syswrite "$1"
+    else
+        (builtin printf '%s' "$1")
+    fi
+}
+
 # Emit one OSC 133 lifecycle marker — \e]133;A, \e]133;B, \e]133;C or
 # \e]133;D[;<exit>]. A/B partition prompt bytes from output bytes for
 # rendering. D is the standard's command-boundary marker, kept for
@@ -1552,11 +1564,7 @@ __nocx_capture_status() {
 # at all, and the interval's output is everything it printed, as before.
 __nocx_marker() {
     local __kind="$1" __code="${2:-}"
-    if [[ -n "$__code" ]]; then
-        builtin printf '\e]133;%s;%s\a' "$__kind" "$__code"
-    else
-        builtin printf '\e]133;%s\a' "$__kind"
-    fi
+    __nocx_prompt_write $'\e]133;'"$__kind${__code:+;$__code}"$'\a'
 }
 
 # The lifecycle channel died mid-session: a send failed at a prompt
@@ -1628,7 +1636,7 @@ __nocx_postexec() {
         elif [[ "${__nocx_lc_attempt_open:-0}" == "1" ]]; then
             if __nocx_lc_fence; then
                 if __nocx_lc_send complete ',"attempt":"'"$__nocx_lc_attempt_id"'","exit_code":'"$__nocx_exit_code"',"fence":"'"$__nocx_lc_fence_hex"'"'; then
-                    builtin printf '\e]1337;NOCX_FENCE;%s\a' "$__nocx_lc_fence_hex"
+                    __nocx_prompt_write $'\e]1337;NOCX_FENCE;'"$__nocx_lc_fence_hex"$'\a'
                 else
                     __nocx_lc_recover
                 fi
@@ -1654,11 +1662,9 @@ __nocx_precmd() {
     # left below its parked cursor are erased before the prompt's A marker, so
     # the next command's block never starts on them. Same rule as nocx.bash;
     # zle would clear them at its first refresh, but only after this boundary.
-    builtin printf '\e[J'
+    __nocx_prompt_write $'\e[J'
     __nocx_marker A
-    builtin printf '\e]7;file://%s%s\a' \
-        "$(__nocx_encode_url "${HOST%%.*}")" \
-        "$(__nocx_encode_url "$PWD")"
+    __nocx_prompt_write $'\e]7;file://'"$(__nocx_encode_url "${HOST%%.*}")$(__nocx_encode_url "$PWD")"$'\a'
     __nocx_first_prompt=1
     # Command-existence snapshot (OSC 636): the enumeration started in the
     # background at source time, and this is where its payload reaches the
@@ -1988,7 +1994,7 @@ __nocx_snapshot_write() {
 # `$(<file)` reads the payload without a fork.
 __nocx_snapshot_emit() {
     __nocx_snapshot_done=1
-    builtin printf '\e]636;S;%s;%s\a' "$__nocx_snapshot_nonce" "$(<"$__nocx_snap_file")"
+    __nocx_prompt_write $'\e]636;S;'"$__nocx_snapshot_nonce;$(<"$__nocx_snap_file")"$'\a'
     rm -f "$__nocx_snap_staging" "$__nocx_snap_file"
 }
 

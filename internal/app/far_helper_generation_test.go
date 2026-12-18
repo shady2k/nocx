@@ -8,8 +8,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -24,6 +24,7 @@ import (
 	"github.com/shady2k/nocx/internal/remoteprobe"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
+	"github.com/shady2k/nocx/internal/version"
 	gossh "golang.org/x/crypto/ssh"
 )
 
@@ -43,6 +44,22 @@ func (f installedGenerationFixture) Install(context.Context, farhelper.Target, f
 }
 
 func TestFarShellOpensAndDuplicatesOnTheCurrentGeneration(t *testing.T) {
+	testFarShellGenerations(t, false)
+}
+
+func TestFarServingLeasePreservesTheSelectedHelpersRelease(t *testing.T) {
+	testFarShellGenerations(t, true)
+}
+
+func testFarShellGenerations(t *testing.T, mixedRelease bool) {
+	t.Helper()
+	r1 := version.BuildIdentity{Commit: "r1", BuiltAt: "2026-12-17T00:00:00Z"}
+	r2 := version.BuildIdentity{Commit: "r2", BuiltAt: "2026-12-18T00:00:00Z"}
+	if mixedRelease {
+		oldCommit, oldDate := version.Commit, version.Date
+		version.Commit, version.Date = r2.Commit, r2.BuiltAt
+		t.Cleanup(func() { version.Commit, version.Date = oldCommit, oldDate })
+	}
 	home, homeErr := os.MkdirTemp("", "nocx-far-")
 	if homeErr != nil {
 		t.Fatal(homeErr)
@@ -56,7 +73,11 @@ func TestFarShellOpensAndDuplicatesOnTheCurrentGeneration(t *testing.T) {
 	source := realHelperArtifacts(t)
 	for _, name := range []string{"far-a", "far-b", "far-c"} {
 		binary := filepath.Join(t.TempDir(), "nocx-helper")
-		build := exec.CommandContext(ctx, "go", "build", "-ldflags=-buildid="+name, "-o", binary, "../../cmd/nocx-helper")
+		args := []string{"build", "-ldflags=-buildid=" + name, "-o", binary}
+		if mixedRelease && name != "far-b" {
+			args = append(args, "-tags=nocx_local_ssh")
+		}
+		build := exec.CommandContext(ctx, "go", append(args, "../../cmd/nocx-helper")...)
 		if out, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("build %s: %v\n%s", name, err, out)
 		}
@@ -72,7 +93,23 @@ func TestFarShellOpensAndDuplicatesOnTheCurrentGeneration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		installed = append(installed, farhelper.Installed{Dir: path.Dir(helper.Binary), Generation: string(helper.Generation)})
+		installedArtifact := farHelperArtifact(helper.Binary, string(helper.Generation))
+		if mixedRelease && name == "far-a" {
+			installedArtifact.Release = r1
+		}
+		installed = append(installed, installedArtifact)
+		if mixedRelease && name == "far-a" {
+			previousHome := os.Getenv("HOME")
+			t.Setenv("HOME", home)
+			peer, openErr := helperlocal.Open(ctx, helperlocal.Config{
+				Dir: endpoint.Dir(home), Binary: helper.Binary, Generation: helper.Generation, Release: r1,
+			})
+			t.Setenv("HOME", previousHome)
+			if openErr != nil {
+				t.Fatal(openErr)
+			}
+			t.Cleanup(func() { _ = peer.Close() })
+		}
 		commands[helper.Binary+" "+endpoint.BridgeCommand+" "+string(helper.Generation)] = []string{helper.Binary, endpoint.BridgeCommand, string(helper.Generation)}
 		commands[remoteprobe.ShellQuote(helper.Binary)+" "+endpoint.ResolveSpawnCommand] = []string{helper.Binary, endpoint.ResolveSpawnCommand}
 		t.Cleanup(func() {
@@ -112,6 +149,17 @@ func TestFarShellOpensAndDuplicatesOnTheCurrentGeneration(t *testing.T) {
 
 	secrets := &askRecorder{value: openPasswordFixturePassword}
 	stand := startFilesStandWith(t, srv, secrets, nil)
+	if mixedRelease {
+		transportAdmission, admissionErr := endpoint.OpenGenerationAdmission(stand.opener.dir)
+		if admissionErr != nil {
+			t.Fatal(admissionErr)
+		}
+		if activateErr := transportAdmission.Activate(ctx, endpoint.GenerationSelection{
+			Generation: stand.opener.installed.Generation, Release: r2, SSH: true,
+		}, func() error { return nil }); activateErr != nil {
+			t.Fatal(activateErr)
+		}
+	}
 	over, ok := stand.routes.viaLocal.(*sshOverHelper)
 	if !ok {
 		t.Fatal("SSH stand is missing the helper's authenticated channel provider")
@@ -129,6 +177,12 @@ func TestFarShellOpensAndDuplicatesOnTheCurrentGeneration(t *testing.T) {
 	connections := newFarHelperConnections()
 	remote := farhelper.Target{ConnectionID: "generation-test", Destination: ssh.WireDestination(target), HostKeyFingerprint: fingerprint}
 	fixture := installedGenerationFixture{installed: installed[0]}
+	if mixedRelease {
+		fixture.installed = installed[1]
+		if selected, resolveErr := dial.ResolveSpawn(ctx, remote, installed[1]); resolveErr != nil || selected.Generation != installed[0].Generation {
+			t.Fatalf("deployable R2 must yield to A: %+v, %v", selected, resolveErr)
+		}
+	}
 	registryConfig := farhelper.Config{
 		Connections: connections, Modes: stand.modes, Consents: consent,
 		Probe: fixture, Install: fixture, Dial: dial, Spawn: dial, Log: log.NewSlogAdapter(stand.opener.log),
@@ -141,6 +195,11 @@ func TestFarShellOpensAndDuplicatesOnTheCurrentGeneration(t *testing.T) {
 	shells := newHostedShellRegistry(stand.routes, source, consent, stand.opener.log)
 	shells.registry, shells.far, shells.modes = stand.registry, registry, stand.modes
 	ctx = context.WithValue(ctx, sshPaneBindingKey{}, sshPaneBinding{connectionID: remote.ConnectionID})
+	if mixedRelease {
+		if _, acquireErr := registry.Acquire(ctx, remote.ConnectionID); acquireErr != nil {
+			t.Fatal(acquireErr)
+		}
+	}
 	open := func(cfg session.Config, name string, expected farhelper.Installed) session.ID {
 		t.Helper()
 		opened, hold, selected, openErr := shells.openHoldingLease(ctx, cfg, name)
@@ -166,6 +225,49 @@ func TestFarShellOpensAndDuplicatesOnTheCurrentGeneration(t *testing.T) {
 	original, err := oldPeer.Sessions(ctx)
 	if err != nil || len(original) != 1 || original[0].Launch == nil {
 		t.Fatalf("originating shell: %+v, %v", original, err)
+	}
+	if mixedRelease {
+		lease, acquireErr := registry.Acquire(ctx, remote.ConnectionID)
+		if acquireErr != nil || lease.Installed != installed[0] {
+			t.Fatalf("deployable R2 must yield to A: %+v, %v", lease, acquireErr)
+		}
+		if selected, lookupErr := registry.ResolveShell(ctx, lease); lookupErr != nil || selected != installed[0] {
+			t.Fatalf("lookup through A: %+v, %v", selected, lookupErr)
+		}
+		admission, admissionErr := endpoint.OpenGenerationAdmission(endpoint.Dir(home))
+		if admissionErr != nil {
+			t.Fatal(admissionErr)
+		}
+		if owner, ownerErr := admission.Current(ctx); ownerErr != nil || owner.Release != r1 {
+			t.Errorf("lookup through A changed its release: %+v, %v", owner, ownerErr)
+		}
+		if selected, resolveErr := dial.ResolveSpawn(ctx, remote, installed[2]); resolveErr != nil || selected != installed[2] {
+			t.Fatalf("SSH-capable R2 was refused: selected=%+v want=%s err=%v", selected, installed[2].Generation, resolveErr)
+		}
+		cfg.PaneID, cfg.Cwd = "new-pane", home
+		open(cfg, "new-shell", installed[2])
+		cfg.PaneID, cfg.Cwd = "duplicate-pane", dir
+		duplicate := open(cfg, "duplicate-shell", installed[2])
+		newPeer, dialErr := dial.Dial(ctx, remote, installed[2])
+		if dialErr != nil {
+			t.Fatal(dialErr)
+		}
+		defer func() { _ = newPeer.Close() }()
+		current, currentErr := newPeer.Sessions(ctx)
+		if currentErr != nil || len(current) != 2 {
+			t.Fatalf("R2 must own exactly the new shell and duplicate: %+v, %v", current, currentErr)
+		}
+		if !slices.ContainsFunc(current, func(shell helperclient.SessionEntry) bool {
+			return shell.HostSessionID.Session == string(duplicate) && shell.Launch != nil && shell.Launch.Cwd == dir
+		}) {
+			t.Fatalf("duplicate did not inherit the old shell's directory: %+v", current)
+		}
+		if sessions, listErr := oldPeer.Sessions(ctx); listErr != nil || len(sessions) != 1 ||
+			sessions[0].HostSessionID.Session != string(old) || sessions[0].Launch == nil || sessions[0].Launch.Pid != original[0].Launch.Pid {
+			t.Fatalf("A did not retain its original shell and PID: %+v, %v", sessions, listErr)
+		}
+		t.Logf("A (R1) %s retained PID %d; R2 %s opened the new shell and duplicate", installed[0].Generation, original[0].Launch.Pid, installed[2].Generation)
+		return
 	}
 	if _, resolveErr := dial.ResolveSpawn(ctx, remote, installed[1]); resolveErr != nil {
 		t.Fatal(resolveErr)

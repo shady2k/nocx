@@ -140,7 +140,7 @@ func (i *farHelperInstall) Find(ctx context.Context, target farhelper.Target, pl
 	if err := i.sweepRetired(ctx, conn, target, home); err != nil {
 		return farhelper.Installed{}, false, err
 	}
-	installed := farhelper.Installed{Dir: path.Dir(binary), Generation: hash}
+	installed := farHelperArtifact(binary, hash)
 	if err := i.record(target, installed); err != nil {
 		return farhelper.Installed{}, false, err
 	}
@@ -202,11 +202,19 @@ func (i *farHelperInstall) Install(ctx context.Context, target farhelper.Target,
 	if err := i.sweepRetired(ctx, conn, target, home); err != nil {
 		return farhelper.Installed{}, err
 	}
-	installed := farhelper.Installed{Dir: path.Dir(command), Generation: hash}
+	installed := farHelperArtifact(command, hash)
 	if err := i.record(target, installed); err != nil {
 		return farhelper.Installed{}, err
 	}
 	return installed, nil
+}
+
+func farHelperArtifact(binary, hash string) farhelper.Installed {
+	release := version.Identity()
+	if _, err := time.Parse(time.RFC3339, release.BuiltAt); err != nil {
+		release = version.BuildIdentity{}
+	}
+	return farhelper.Installed{Dir: path.Dir(binary), Generation: hash, Release: release}
 }
 
 func (i *farHelperInstall) sweepRetired(ctx context.Context, conn ssh.HelperInstallConn, target farhelper.Target, home string) error {
@@ -295,11 +303,7 @@ func (d *farHelperDial) ResolveSpawn(ctx context.Context, target farhelper.Targe
 	defer bounded()
 	defer func() { _ = lane.Close() }()
 
-	release := version.Identity()
-	if _, err := time.Parse(time.RFC3339, release.BuiltAt); err != nil {
-		release = version.BuildIdentity{}
-	}
-	if err := json.NewEncoder(lane.Stdin()).Encode(release); err != nil {
+	if err := json.NewEncoder(lane.Stdin()).Encode(candidate.Release); err != nil {
 		return farhelper.Installed{}, fmt.Errorf("send the supplying release to the selected host: %w", err)
 	}
 	var selected endpoint.GenerationSelection
@@ -325,7 +329,7 @@ func (d *farHelperDial) ResolveSpawn(ctx context.Context, target farhelper.Targe
 	if !ok || !deploy.IsGenerationDir(prefix+hash) {
 		return farhelper.Installed{}, errors.New("the selected remote helper has no canonical install directory")
 	}
-	return farhelper.Installed{Dir: prefix + hash, Generation: hash}, nil
+	return farhelper.Installed{Dir: prefix + hash, Generation: hash, Release: selected.Release}, nil
 }
 
 func (d *farHelperDial) Dial(ctx context.Context, target farhelper.Target, installed farhelper.Installed) (*helperclient.Client, error) {

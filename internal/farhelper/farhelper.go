@@ -19,7 +19,7 @@
 // machinery it already has. This package therefore imports no ssh client and
 // no transport; the dependency test beside the tests refuses those edges, and
 // only these packages are allowed: hostconn, helper/client, helper/proto,
-// hostmode, consent and log.
+// hostmode, consent, log and the release identity in version.
 //
 // # The two fences
 //
@@ -54,6 +54,7 @@ import (
 	"github.com/shady2k/nocx/internal/hostconn"
 	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/version"
 )
 
 // State is the helper axis as a surface draws it. It is the backend's fold of
@@ -156,6 +157,9 @@ type Platform struct {
 type Installed struct {
 	Dir        string
 	Generation string
+	// Release describes this artifact, including when the host selected a
+	// different artifact than the one supplied by this coordinator.
+	Release version.BuildIdentity
 }
 
 // installMachine names the far host as a row shows it: `user@host`, or the

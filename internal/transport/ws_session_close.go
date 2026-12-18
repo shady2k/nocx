@@ -14,8 +14,11 @@ import (
 // PaneShellEnd captures the coordinator-owned route to one helper-held shell.
 // Release gives back only the captured carrier, including on a failed end.
 type PaneShellEnd struct {
-	End     func(context.Context) error
-	Release func()
+	// ControlAvailable is a snapshot for layout admission. End checks the
+	// helper identity and connection again after the recovery attempt stops.
+	ControlAvailable bool
+	End              func(context.Context) error
+	Release          func()
 }
 
 type sessionClose struct {
@@ -156,14 +159,24 @@ func (s *WSServer) cancelPaneRecovery(rec *paneRecord) {
 	rec.cancel()
 }
 
-// Keep the tab addressable while the original shell is between attachments.
+// Keep an offline tab addressable for retry. A planned reset drops the pane
+// bridge, but the original helper can still accept a close on its serving lane.
 func (s *WSServer) checkTabClose(panes map[string]struct{}) error {
 	s.paneMu.Lock()
 	defer s.paneMu.Unlock()
 	for pane := range panes {
 		rec, detached := s.paneRecords[pane], s.detachedPanes[pane]
-		if (rec != nil && rec.softRecovery != nil) ||
-			(detached != nil && detached.softRecovery != nil) {
+		var recovery *plannedBridgeRecovery
+		if rec != nil {
+			recovery = rec.softRecovery
+		} else if detached != nil {
+			recovery = detached.softRecovery
+		}
+		if recovery == nil {
+			continue
+		}
+		if recovery.shell == nil || s.paneShellReattacher == nil ||
+			!s.paneShellReattacher.CapturePaneShellEnd(*recovery.shell).ControlAvailable {
 			return errors.New("the original shell is reconnecting; retry closing the tab after it reconnects")
 		}
 	}

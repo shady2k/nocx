@@ -402,7 +402,7 @@ type heldCloseAnswer struct {
 
 func (s *heldCloseAnswer) Call(ctx context.Context, op string, params json.RawMessage) (any, error) {
 	result, err := s.Service.Call(ctx, op, params)
-	if op == proto.OpCloseSession && s.calls.Add(1) == 1 {
+	if op == proto.OpCloseSession && s.calls.Add(1) == 1 && s.entered != nil {
 		close(s.entered)
 		<-s.release
 	}
@@ -506,12 +506,29 @@ func (s *faultWSStand) closeLayoutPane(t *testing.T, control *websocket.Conn) {
 }
 
 func TestClosePaneDuringSoftReconnectEndsRemoteCommand(t *testing.T) {
+	closeDuringSoftReconnect(t, (*faultWSStand).closeLayoutPane)
+}
+
+func TestCloseTabDuringSoftReconnectEndsRemoteCommand(t *testing.T) {
+	closeDuringSoftReconnect(t, func(s *faultWSStand, t *testing.T, control *websocket.Conn) {
+		if reply := callAppWS(t, control, "tabs.close", faultTabCloseParams(), 11); reply.Error != nil {
+			t.Fatalf("close tab: %+v", reply.Error)
+		}
+	})
+}
+
+func closeDuringSoftReconnect(t *testing.T, closeLayout func(*faultWSStand, *testing.T, *websocket.Conn)) {
+	t.Helper()
 	gate := make(chan struct{})
+	var calls atomic.Int32
 	stand := newFaultWSStandWithReset(t, "close-during-reset", 10*time.Second, func(ctx context.Context) error {
 		close(gate)
 		<-ctx.Done()
 		return ctx.Err()
-	}, helpersession.NewLocalSpawner(discardLogger(t), helpersession.Shell{Path: "/bin/sh", Args: []string{"-i"}}, ""), false)
+	}, helpersession.NewLocalSpawner(discardLogger(t), helpersession.Shell{Path: "/bin/sh", Args: []string{"-i"}}, ""), false,
+		func(svc *helpersession.Service) host.Service {
+			return &heldCloseAnswer{Service: svc, calls: &calls}
+		})
 	control := dialTraceWSServer(t, stand.ws)
 	defer func() { _ = control.Close() }()
 	before, ok := shellOnHost(t, stand.svc, stand.binding)
@@ -555,7 +572,7 @@ func TestClosePaneDuringSoftReconnectEndsRemoteCommand(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("reset did not start")
 	}
-	stand.closeLayoutPane(t, control)
+	closeLayout(stand, t, control)
 	waittest.WaitFor(t, "remote session and command end", func() bool {
 		_, exists := shellOnHost(t, stand.svc, stand.binding)
 		return !exists && errors.Is(syscall.Kill(before.pid, 0), syscall.ESRCH) && errors.Is(syscall.Kill(commandPID, 0), syscall.ESRCH)
@@ -572,10 +589,23 @@ func TestClosePaneDuringSoftReconnectEndsRemoteCommand(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("no result for close")
 	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("helper received %d close requests, want 1", got)
+	}
 	select {
 	case opened := <-stand.openedCh:
 		t.Fatalf("closed pane reopened: %+v", opened)
 	default:
+	}
+}
+
+func faultTabCloseParams() map[string]any {
+	return map[string]any{
+		"id": "0198f2b0-0000-7000-8000-000000000011",
+		"replacement": map[string]any{
+			"tabId":  "0198f2b0-0000-7000-8000-000000000013",
+			"paneId": "0198f2b0-0000-7000-8000-000000000023", "cwd": "/",
+		},
 	}
 }
 
@@ -615,13 +645,7 @@ func TestCloseTabWhileOriginalHelperIsUnreachable(t *testing.T) {
 
 	control := dialTraceWSServer(t, stand.ws)
 	defer func() { _ = control.Close() }()
-	params := map[string]any{
-		"id": "0198f2b0-0000-7000-8000-000000000011",
-		"replacement": map[string]any{
-			"tabId":  "0198f2b0-0000-7000-8000-000000000013",
-			"paneId": "0198f2b0-0000-7000-8000-000000000023", "cwd": "/",
-		},
-	}
+	params := faultTabCloseParams()
 	reply := callAppWS(t, control, "tabs.close", params, 11)
 	after, exists := shellOnHost(t, stand.svc, stand.binding)
 	pidErr := syscall.Kill(before.pid, 0)

@@ -3426,11 +3426,6 @@ func (c *connState) retireIfSame(sess session.Session, naturalExit bool) {
 	}
 }
 
-func (c *connState) recentlyExitedSession(id session.ID) bool {
-	found, err := c.closeReceipt(id)
-	return found && err == nil
-}
-
 // supersededByNewerIncarnation reports whether a different incarnation of
 // sess.ID() has already been admitted into s.registry. Because openInto
 // registers lifecycle lanes, integration status, connection membership and

@@ -68,9 +68,9 @@ func TestLocalArtifactSSHSurvivesIdle(t *testing.T) {
 	case "release-exit":
 		// A local pane has been owned, so the last SSH release drains the
 		// helper once no other work remains.
-		pty, err := local.Spawn(t.Context(), proto.SpawnParams{Cwd: "/", Cols: 80, Rows: 24, IdempotencyKey: "ssh-hold-pty"})
-		if err != nil {
-			t.Fatal(err)
+		pty, spawnErr := local.Spawn(t.Context(), proto.SpawnParams{Cwd: "/", Cols: 80, Rows: 24, IdempotencyKey: "ssh-hold-pty"})
+		if spawnErr != nil {
+			t.Fatal(spawnErr)
 		}
 		if closeErr := local.CloseSession(t.Context(), pty.HostSessionID); closeErr != nil {
 			t.Fatal(closeErr)
@@ -78,22 +78,22 @@ func TestLocalArtifactSSHSurvivesIdle(t *testing.T) {
 		if stopErr := local.StopDaemon(t.Context()); stopErr == nil {
 			t.Fatal("stop accepted while the SSH lane is live")
 		}
-		if err := remote.Close(); err != nil {
-			t.Fatal(err)
+		if closeErr := remote.Close(); closeErr != nil {
+			t.Fatal(closeErr)
 		}
-		if err := lane.Close(); err != nil {
-			t.Fatal(err)
+		if closeErr := lane.Close(); closeErr != nil {
+			t.Fatal(closeErr)
 		}
 		waitHelperExit(t, localHelper, 30*time.Second)
 		return
 	case "release-exit-silent":
 		// No local pane was ever owned: releasing the last SSH work resumes
 		// ConnectedIdleGrace and the bound silent client does not pin the helper.
-		if err := remote.Close(); err != nil {
-			t.Fatal(err)
+		if closeErr := remote.Close(); closeErr != nil {
+			t.Fatal(closeErr)
 		}
-		if err := lane.Close(); err != nil {
-			t.Fatal(err)
+		if closeErr := lane.Close(); closeErr != nil {
+			t.Fatal(closeErr)
 		}
 		waitHelperExit(t, localHelper, 150*time.Second)
 		return

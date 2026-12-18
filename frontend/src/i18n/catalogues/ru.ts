@@ -1096,6 +1096,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connections.group.fieldReadyTimeout': 'Тайм-аут готовности (мс)',
   'connections.group.fieldAgentForward': 'Проброс агента',
   'connections.group.fieldPortDiscovery': 'Определение порта',
+  'connections.group.impactUnavailable':
+    'Не удалось проверить затронутые подключения. Повторите попытку.',
   'connections.group.notSetInherit': '— Не задано (наследуется) —',
   'connections.group.inheritedHint':
     'Наследуется всеми подключениями этой группы и её подгруппами, если подключение не переопределяет значение.',
@@ -1232,6 +1234,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connections.auth.password': 'Пароль',
   'connections.auth.passwordSavesOnConnection':
     'Новый пароль сохраняется в подключении — здесь показана только привязка.',
+  'connections.auth.useGroup': 'Использовать данные группы',
   'connections.auth.notSetInherit': '— Не задано (наследуется) —',
   'connections.auth.yourUsername': '— Имя пользователя этой машины —',
   'connections.auth.none': '— Нет —',

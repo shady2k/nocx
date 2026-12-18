@@ -3027,6 +3027,42 @@ export class BlockManager {
     this._parkRecord(rec)
   }
 
+  /** Keep the refusal beside the retry control after the toast disappears.
+   *  The spinner and clock still belong to the live command. Settlement
+   *  replaces this same status word with the shell's result. */
+  setStopDelivery(
+    attemptId: string,
+    delivery: 'delivered' | 'undelivered',
+    message?: string,
+  ): void {
+    const rec = this.blockForAttempt(attemptId)
+    if (!rec || rec.status !== 'running') return
+    const failed = delivery === 'undelivered'
+    rec.stopRequested = !failed
+    if (rec !== this._runningBlock) return
+    const word = this._headerRight(rec)?.querySelector<HTMLSpanElement>(
+      ':scope > .ui-meta:not([data-column], .cmd-header-no-result)',
+    )
+    if (!word) return
+    if (failed) {
+      updateMeta(word, [t('sessionSignal.failed', 'Stop failed')], {
+        tone: 'danger',
+        size: 'terminal',
+        title:
+          message ??
+          t(
+            'terminal.stop.unreached',
+            'The command could not be reached, so it may still be running.',
+          ),
+      })
+    } else {
+      updateMeta(word, [t('scrollback.chrome.running', 'Running')], {
+        tone: 'accent',
+        size: 'terminal',
+      })
+    }
+  }
+
   /** The unparkable half: the attempt's `running` fact arrived again after the
    *  editor had already come back — the delayed start the kernel kept the
    *  attempt open for. THE SAME BLOCK returns to its running dress: same

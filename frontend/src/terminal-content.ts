@@ -6871,6 +6871,13 @@ export class TerminalContent extends BasePaneContent {
       // yet ready — is now closed on the renderer's own side instead.
       const before = this.lifecycle.state
       this.lifecycle.applyFact(fact)
+      // The notice is best effort. The accepted lifecycle replay also
+      // carries the verdict, including a later successful manual Stop.
+      const current = this.lifecycle.state
+      if (current !== before && current.kind === 'running' && current.attempt.state === 'open') {
+        const { id, signalDelivery } = current.attempt
+        if (signalDelivery) this.scrollback?.blockManager.setStopDelivery(id, signalDelivery)
+      }
       const attempt = fact.attempt
       if (
         this._bind === lifecycleBind &&
@@ -9195,9 +9202,16 @@ export class TerminalContent extends BasePaneContent {
    *  a notice about a command that has been replaced must not relabel the
    *  command that replaced it. */
   private _applySignalUndelivered(fact: SessionSignalUndelivered): void {
-    const block = this.scrollback?.blockManager.blockForAttempt(fact.attempt) ?? null
-    if (block) block.stopRequested = false
+    // A delivered retry takes precedence over an earlier press's notice.
+    if (this.lifecycle.attempt(fact.attempt)?.signalDelivery === 'delivered') return
     const notice = undeliveredNotice(fact)
+    const blocks = this.scrollback?.blockManager
+    if (notice?.level === 'warning') {
+      blocks?.setStopDelivery(fact.attempt, 'undelivered', notice.message)
+    } else {
+      const block = blocks?.blockForAttempt(fact.attempt)
+      if (block) block.stopRequested = false
+    }
     if (notice) showToast(notice)
   }
 
@@ -11634,8 +11648,8 @@ export class TerminalContent extends BasePaneContent {
             // written into that window is eaten by bash's own parser (upstream
             // bash 5.2 resumes an accepted line at the index readline had
             // reached: nocx-xn63t.6.11/.6.12). So the backend keeps the
-            // gesture and writes it the moment the shell authenticates the
-            // start.
+            // gesture until the shell authenticates the start. That alone
+            // cannot prove a safe signal target (nocx-qwbyz).
             //
             // `stopRequested` is the renderer's evidence that a person asked
             // for this command to stop and the backend took the request
@@ -11647,13 +11661,11 @@ export class TerminalContent extends BasePaneContent {
             // whose status is `unknown`, which draws no terminal chip and
             // never consults this flag. A command that finishes with exit 0 is
             // `success` whatever the flag says.
-            if (signal === 'stop') {
-              const waiter = targetBlock === null ? undefined : this.agentRuns.get(targetBlock)
-              if (waiter) waiter.stopped = true
-            }
             level = 'info'
-            message =
-              'The command had not started yet, so the stop is armed: it will land the moment the command starts.'
+            message = t(
+              'terminal.stop.armed',
+              'Stop is pending while nocx waits for the command to start.',
+            )
             break
           case 'unsupported':
             revertStopRequested()

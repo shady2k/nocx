@@ -657,6 +657,8 @@ const (
 	undeliveredWriteRefused = "write-refused"
 	// undeliveredWriteFailed: the terminal itself did not take the byte.
 	undeliveredWriteFailed = "write-failed"
+	// An authenticated start alone does not bind a safe signal target.
+	undeliveredTargetUnavailable = "target-unavailable"
 	// undeliveredLaneRefused: the delivery never reached the terminal — the
 	// signal lane refused the task, or the session's identity gate did.
 	undeliveredLaneRefused = "lane-refused"
@@ -1074,6 +1076,8 @@ func undeliveredReasonForOutcome(outcome foregroundOutcome) string {
 	switch outcome {
 	case foregroundNothingRunning:
 		return undeliveredAttemptClosed
+	case foregroundUnreconciled:
+		return undeliveredTargetUnavailable
 	case foregroundUnsupported:
 		return undeliveredUnsupported
 	default:

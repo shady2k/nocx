@@ -23840,7 +23840,8 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       const toast = calls[calls.length - 1]?.[0]
       // Said out loud, and said as what it is: the stop is armed, not done.
       expect(toast).toMatchObject({ level: 'info' })
-      expect(toast?.message).toContain('had not started yet')
+      expect(toast?.message).toContain('Stop is pending')
+      expect(toast?.message).not.toContain('will land')
       expect(toast?.message).not.toContain('Nothing is running')
       // The acceptance is kept, because the byte IS coming: reverting it
       // would make the completion below — SIGINT's 130 — read as the
@@ -23954,77 +23955,101 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
     }
   })
 
-  it('a refused delivery says so, and names only the attempt it belongs to', async () => {
-    const client = makeClient()
-    const { view, ed, content, teardown } = await mountTerminal(
-      makeClipboard(),
-      { attachToDocument: true },
-      client,
-    )
-    const restore = stubScrolling()
-    try {
-      content.setVisible(true)
-      const handler = lifecycleHandler(client)
-      handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
-      ed.insertText('sleep 30')
-      view.contentDOM.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+  it.each([
+    ['write-refused', 'interrupted'],
+    ['write-failed', 'backend-restarted'],
+    ['target-unavailable', 'exited'],
+  ] as const)(
+    'a refused delivery (%s) stays visible on its block until session exit (%s)',
+    async (reason, cause) => {
+      const client = makeClient()
+      const { view, ed, content, teardown } = await mountTerminal(
+        makeClipboard(),
+        { attachToDocument: true },
+        client,
       )
-      handler({
-        lane: 'lane-1',
-        lifecycle: 'running',
-        domain: 'd1',
-        epoch: 1,
-        attempt: {
-          id: 'att-refused-19',
-          state: 'open',
-          origin: 'app',
-          submitId: submitToken(client),
-          command: 'sleep 30',
-        },
-      })
-      const rec = scrollbackFor(content).blockManager.runningBlock!
-      sessionOf(content).signal.mockResolvedValue({ signal: 'stop', outcome: 'held' })
-      vi.mocked(showToast).mockClear()
-      itemNamed(runningBlockMenu(content), 'stop')!.click()
-      await vi.waitFor(() => expect(showToast).toHaveBeenCalled())
-      vi.mocked(showToast).mockClear()
+      const restore = stubScrolling()
+      try {
+        content.setVisible(true)
+        const handler = lifecycleHandler(client)
+        handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+        ed.insertText('sleep 30')
+        view.contentDOM.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        )
+        handler({
+          lane: 'lane-1',
+          lifecycle: 'running',
+          domain: 'd1',
+          epoch: 1,
+          attempt: {
+            id: 'att-refused-19',
+            state: 'open',
+            origin: 'app',
+            submitId: submitToken(client),
+            command: 'sleep 30',
+          },
+        })
+        const rec = scrollbackFor(content).blockManager.runningBlock!
+        sessionOf(content).signal.mockResolvedValue({ signal: 'stop', outcome: 'held' })
+        vi.mocked(showToast).mockClear()
+        itemNamed(runningBlockMenu(content), 'stop')!.click()
+        await vi.waitFor(() => expect(showToast).toHaveBeenCalled())
+        vi.mocked(showToast).mockClear()
 
-      // The MARK is attempt-scoped: a notice about ANOTHER attempt must not
-      // touch this block's, because a command that replaced it is not the one
-      // the person stopped. The MESSAGE is not — a stop addressed to this
-      // session that did not land is the person's own gesture whatever the
-      // block it named has become, and hiding it would be the silence the
-      // whole notice exists to end.
-      signalUndeliveredHandler(client)({
-        sessionId: sessionOf(content).sessionId,
-        signal: 'stop',
-        attempt: 'att-someone-else',
-        reason: 'write-refused',
-      })
-      expect(rec.stopRequested).toBe(true)
-      expect(showToast).toHaveBeenCalledTimes(1)
+        // The MARK is attempt-scoped: a notice about ANOTHER attempt must not
+        // touch this block's, because a command that replaced it is not the one
+        // the person stopped. The MESSAGE is not — a stop addressed to this
+        // session that did not land is the person's own gesture whatever the
+        // block it named has become, and hiding it would be the silence the
+        // whole notice exists to end.
+        signalUndeliveredHandler(client)({
+          sessionId: sessionOf(content).sessionId,
+          signal: 'stop',
+          attempt: 'att-someone-else',
+          reason: 'write-refused',
+        })
+        expect(rec.stopRequested).toBe(true)
+        expect(showToast).toHaveBeenCalledTimes(1)
+        expect(rec.el.textContent).not.toContain('Stop failed')
 
-      // The block's own notice: the mark comes off and the person is told the
-      // command may still be running, with what to do about it.
-      signalUndeliveredHandler(client)({
-        sessionId: sessionOf(content).sessionId,
-        signal: 'stop',
-        attempt: 'att-refused-19',
-        reason: 'write-refused',
-      })
-      expect(rec.stopRequested).toBe(false)
-      const calls = vi.mocked(showToast).mock.calls
-      const toast = calls[calls.length - 1]?.[0]
-      expect(toast).toMatchObject({ level: 'warning' })
-      expect(toast?.message).toContain('could not deliver the stop')
-      expect(toast?.message).toContain('press Stop again')
-    } finally {
-      restore()
-      teardown()
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    }
-  })
+        // The block's own notice: the mark comes off and the person is told the
+        // command may still be running, with what to do about it.
+        signalUndeliveredHandler(client)({
+          sessionId: sessionOf(content).sessionId,
+          signal: 'stop',
+          attempt: 'att-refused-19',
+          reason,
+        })
+        expect(rec.stopRequested).toBe(false)
+        const calls = vi.mocked(showToast).mock.calls
+        const toast = calls[calls.length - 1]?.[0]
+        expect(toast).toMatchObject({ level: 'warning' })
+        if (reason === 'target-unavailable') expect(toast?.message).toContain('safely identify')
+        else expect(toast?.message).toContain('could not deliver the stop')
+        expect(toast?.message).toContain('press Stop again')
+        expect(rec.el.querySelector('.cmd-header-right')?.textContent).toContain('Stop failed')
+        expect(rec.el.querySelector('[data-control="stop"]')).not.toBeNull()
+        expect(rec.status).toBe('running')
+        const session = sessionOf(content)
+        const exit = session.onExit.mock.calls[0][0] as Parameters<SessionHandle['onExit']>[0]
+        const identity = {
+          sessionId: session.sessionId,
+          instanceId: 'test-instance',
+          sessionEpoch: 1,
+        }
+        exit(cause === 'exited' ? { ...identity, cause, status: 1 } : { ...identity, cause })
+        await vi.waitFor(() => {
+          expect(rec.el.querySelector('.ui-spinner')).toBeNull()
+          expect(rec.status).toBe('unknown')
+        })
+      } finally {
+        restore()
+        teardown()
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      }
+    },
+  )
 
   it('the backend’s settlement decides "Stopped", with no notification at all', async () => {
     const client = makeClient()
@@ -24066,6 +24091,16 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       // (nocx-zas0d, review of 6830b43d, major 2): an outcome that only a
       // notification could carry would leave this command painted as one the
       // person stopped.
+      handler({
+        lane: 'lane-1',
+        lifecycle: 'running',
+        domain: 'd1',
+        epoch: 1,
+        signalDelivery: 'undelivered',
+        attempt: { id: 'att-state-19', state: 'open' },
+      })
+      expect(rec.el.querySelector('.cmd-header-right')?.textContent).toContain('Stop failed')
+      expect(rec.stopRequested).toBe(false)
       handler({
         lane: 'lane-1',
         lifecycle: 'running',
@@ -24126,11 +24161,28 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       itemNamed(runningBlockMenu(content), 'stop')!.click()
       await vi.waitFor(() => expect(rec.stopRequested).toBe(true))
 
-      handler({
+      const open = {
         lane: 'lane-1',
         lifecycle: 'running',
         domain: 'd1',
         epoch: 1,
+        attempt: { id: 'att-state-20', state: 'open' },
+      } as const
+      handler({ ...open, signalDelivery: 'undelivered' })
+      expect(rec.el.textContent).toContain('Stop failed')
+      handler({ ...open, signalDelivery: 'delivered' })
+      expect(rec.el.textContent).not.toContain('Stop failed')
+      // A delayed notice for the first press cannot undo the successful retry.
+      signalUndeliveredHandler(client)({
+        sessionId: sessionOf(content).sessionId,
+        signal: 'stop',
+        attempt: 'att-state-20',
+        reason: 'target-unavailable',
+      })
+      expect(rec.el.textContent).not.toContain('Stop failed')
+      expect(rec.stopRequested).toBe(true)
+      handler({
+        ...open,
         signalDelivery: 'delivered',
         attempt: {
           id: 'att-state-20',

@@ -800,8 +800,8 @@ func (r *helperRegistry) openHoldingLease(ctx context.Context, cfg session.Confi
 	cfg.Remote.IntegrationMode = string(mode)
 	resolver := newResolver(withStore(r.consent))
 	machine := Machine{Fingerprint: fingerprint, Mode: mode}
-	choice := resolver.Resolve(machine)
-	if choice == Refused && mode != hostmode.Raw && mode != hostmode.Script {
+	choice, probeArtifact := resolver.resolveForOpen(machine)
+	if probeArtifact {
 		probeCtx, cancel := context.WithTimeout(ctx, panedriver.DefaultOpenPause)
 		endProbe := diagnostics.Stage(ctx, diagnostics.StageProbe)
 		probeErr := checkHelperArtifact(probeCtx, hold.lease, r.source)
@@ -893,13 +893,19 @@ func (r *helperRegistry) openFarOrder(ctx context.Context, cfg session.Config, c
 	if err != nil {
 		return transport.HostedSessionOpen{}, err
 	}
-	carrier.result(shown)
+	result := carrier.result(shown)
 	shell, ok := shown.Shell.(*orderedShell)
 	if !ok || shell.hosted == nil {
 		return transport.HostedSessionOpen{}, errors.New("the chosen SSH shell has no open result")
 	}
 	opened := *shell.hosted
-	opened.AcceptFirst = carrier.AcceptFirst
+	if result.IntegrationProved && !cfg.ShellInput {
+		opened.IntegrationStatus = transport.IntegrationIntegrated
+		if opened.IntegrationShell == "" {
+			opened.IntegrationShell = "unknown"
+		}
+	}
+	opened.AcceptFirst = result.AcceptFirst
 	opened.BindingGeneration = binding.generation
 	return opened, nil
 }
@@ -1444,6 +1450,9 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 		ObserveOutputHoles: attached.OnOutputHole,
 	}
 	if candidate != nil {
+		if !cfg.ShellInput && entry.Launch != nil {
+			opened.IntegrationShell = entry.Launch.Shell
+		}
 		opened.AbortCarrier = func() {
 			r.mu.Lock()
 			delete(r.hosts, sid)

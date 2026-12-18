@@ -1199,6 +1199,12 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 	// this daemon does — whether the process inside is a PTY it forked here or
 	// a shell channel it dialed. That is exactly the fact paneScreen.owner
 	// cannot read off the session's kind.
+	o.trackHeldSession(res.Session)
+	return out, true, c, nil
+}
+
+func (o *localHelperOpener) trackHeldSession(sess session.Session) {
+	sid := sess.ID()
 	o.noteHeld(sid)
 	// THE OTHER END OF THE SET, for a session that ENDS (nocx-50w7p.5). The
 	// daemon reports the process's own end on the session, and an owner that
@@ -1217,10 +1223,9 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 	// context ends when the request that asked for the pane does, and a watcher
 	// that stopped there would forget a session that is still running.
 	go func() {
-		<-res.Session.Done()
+		<-sess.Done()
 		o.forgetHeld(sid)
 	}()
-	return out, true, c, nil
 }
 
 // paneAuthRejection is the sentence a person reads when the far host has
@@ -1987,10 +1992,19 @@ func (o *localHelperOpener) farOrderPlainCandidate(ctx context.Context, cfg sess
 	if err != nil {
 		return transport.HostedSessionOpen{}, err
 	}
-	o.noteHeld(res.Session.ID())
+	o.trackHeldSession(res.Session)
+	host, account := cfg.Host, target.User
+	if remote := res.Entry.RemoteLaunch; remote != nil {
+		if remote.Host != "" {
+			host = remote.Host
+		}
+		if remote.User != "" {
+			account = remote.User
+		}
+	}
 	return transport.HostedSessionOpen{
 		Session: res.Session, Generation: helperGeneration,
-		Host: cfg.Host, Account: cfg.Remote.User, Fingerprint: cfg.Remote.HostKeyFingerprint,
+		Host: host, Account: account, Fingerprint: cfg.Remote.HostKeyFingerprint,
 		ObserveOutputHoles: res.ObserveOutputHoles,
 		Claim:              key,
 		ConventionalInput:  true,

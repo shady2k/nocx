@@ -400,6 +400,17 @@ func (c *paneOrderCarrier) Close(_ context.Context, candidate panedriver.Candida
 		return errors.New("open order: close a candidate this carrier did not open")
 	}
 	shell.end()
+	// THE FAR CANDIDATE'S OWN CARRIER GOES WITH IT. Its lane, tools and client
+	// belong to this shell alone; the serving lease other panes share is not
+	// touched (ALX-2174).
+	if shell.hosted != nil {
+		if shell.hosted.AbortCarrier != nil {
+			defer shell.hosted.AbortCarrier()
+		}
+		if shell.hosted.AbortLifecycle != nil {
+			defer shell.hosted.AbortLifecycle()
+		}
+	}
 	if c.opener == nil || c.opener.registry == nil || shell.res.Session == nil {
 		return nil
 	}
@@ -413,17 +424,6 @@ func (c *paneOrderCarrier) Close(_ context.Context, candidate panedriver.Candida
 	sid := shell.res.Session.ID()
 	if err := c.opener.registry.EndSession(sid); err != nil {
 		return fmt.Errorf("end the %s candidate: %w", sid, err)
-	}
-	// THE FAR CANDIDATE'S OWN CARRIER GOES WITH IT. Its lane, tools and client
-	// belong to this shell alone; the serving lease other panes share is not
-	// touched (ALX-2174).
-	if shell.hosted != nil {
-		if shell.hosted.AbortLifecycle != nil {
-			shell.hosted.AbortLifecycle()
-		}
-		if shell.hosted.AbortCarrier != nil {
-			shell.hosted.AbortCarrier()
-		}
 	}
 	// THE ROW GOES WITH THE CONFIRMED END. A hidden candidate or a replaced
 	// plain shell has no pane and nobody who will ever show it, so its restore

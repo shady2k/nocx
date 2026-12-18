@@ -24,10 +24,11 @@ import (
 
 // fakeShell is one candidate the fake carrier hands out.
 type fakeShell struct {
-	name   string
-	ready  chan struct{}
-	failed chan error
-	typed  atomic.Bool
+	name    string
+	ready   chan struct{}
+	onReady func()
+	failed  chan error
+	typed   atomic.Bool
 	// gate is the lock the order shares with this shell's input admission.
 	// Nil is a shell no test drives input through, which is every existing
 	// case; a test that needs the ordering installs one.
@@ -48,9 +49,14 @@ func readyShell(name string) *fakeShell {
 	return s
 }
 
-func (s *fakeShell) Ready() <-chan struct{} { return s.ready }
-func (s *fakeShell) Failed() <-chan error   { return s.failed }
-func (s *fakeShell) Typed() bool            { return s.typed.Load() }
+func (s *fakeShell) Ready() <-chan struct{} {
+	if s.onReady != nil {
+		s.onReady()
+	}
+	return s.ready
+}
+func (s *fakeShell) Failed() <-chan error { return s.failed }
+func (s *fakeShell) Typed() bool          { return s.typed.Load() }
 
 // InputGate is the shell's half of the admission lock. The order must hold it
 // from before it reads Typed until the shell it replaces is closed; the input
@@ -1560,6 +1566,155 @@ func TestALateIntegratedCandidateKeepsTheCandidateTrying(t *testing.T) {
 			// whichever this case asked for.
 			close(release)
 			tc.continuation(t, carrier, integrated, plain, log)
+		})
+	}
+}
+
+func TestFixedOrderShowsTheProvedShellBeforeThePause(t *testing.T) {
+	d := panedriver.New("fixed-order", nil)
+	d.Bind("pane", "conn")
+	carrier := newCarrier()
+	integrated := readyShell("integrated")
+	carrier.integrated = func(context.Context) (panedriver.Candidate, error) { return integrated, nil }
+	plain := readyShell("plain")
+	carrier.plain = func(context.Context) (panedriver.Candidate, error) { return plain, nil }
+
+	shown, err := d.StartFixedOrder(t.Context(), "pane", carrier, hostconntest.New(), panedriver.DefaultOpenPause)
+	if err != nil || shown.Channel != panedriver.ShownIntegrated || shown.Shell != integrated {
+		t.Fatalf("initial shell = %+v, %v; want integrated", shown, err)
+	}
+	if carrier.countAction("plain") != 0 {
+		t.Fatalf("a proved shell also opened plain: %v", carrier.actionsSeen())
+	}
+}
+
+func TestFixedOrderCancelsLateSpawnAndKeepsPlain(t *testing.T) {
+	d, out := newDriver(t)
+	apply(d, connected(1, 1))
+	d.Bind("pane-1", "conn-a")
+	clock := hostconntest.New()
+	carrier := newCarrier()
+	integrated := newShell("integrated")
+	plain := readyShell("plain")
+	cancelled := make(chan struct{})
+	release := make(chan struct{})
+	defer func() { close(release) }()
+	carrier.integrated = func(ctx context.Context) (panedriver.Candidate, error) {
+		<-ctx.Done()
+		close(cancelled)
+		select {
+		case <-release:
+			return nil, ctx.Err()
+		case <-integrated.Ready():
+			return integrated, nil
+		}
+	}
+	carrier.plain = func(ctx context.Context) (panedriver.Candidate, error) {
+		select {
+		case <-cancelled:
+			return plain, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		shown, err := d.StartFixedOrder(ctx, "pane-1", carrier, clock, panedriver.DefaultOpenPause)
+		if err == nil && (shown.Channel != panedriver.ShownPlain || shown.Shell != plain) {
+			err = fmt.Errorf("initial shell = %+v; want plain", shown)
+		}
+		done <- err
+	}()
+	waitOpened(t, carrier, "integrated")
+	clock.Advance(panedriver.DefaultOpenPause)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	integrated.prove()
+	carrier.waitAction(t, "close:integrated")
+	current := out.last()
+	if current.Attempt.Shown != panedriver.ShownPlain || current.Attempt.Candidate != panedriver.CandidateFailed {
+		t.Fatalf("late proof changed the pane: %+v", current.Attempt)
+	}
+	if err := d.RequestReopen(ctx, "pane-1", current.ConnectionEpoch); !errors.Is(err, panedriver.ErrNoOffer) {
+		t.Fatalf("switch to blocks after timeout: %v", err)
+	}
+	if carrier.countAction("show:integrated") != 0 || plain.wasClosed() {
+		t.Fatalf("late proof displaced plain: %v", carrier.actionsSeen())
+	}
+}
+
+func TestFixedOrderWaitsForTheExpiredChannelsReleaseBeforeRetryingPlain(t *testing.T) {
+	for _, inFlight := range []bool{false, true} {
+		t.Run(fmt.Sprint("spawn_in_flight=", inFlight), func(t *testing.T) {
+			d := panedriver.New("fixed-order", nil)
+			d.Bind("pane", "conn")
+			clock := hostconntest.New()
+			carrier := newCarrier()
+			integrated := readyShell("integrated")
+			plain := readyShell("plain")
+			refused := errors.New("MaxSessions")
+			released := make(chan struct{})
+			carrier.integrated = func(ctx context.Context) (panedriver.Candidate, error) {
+				if inFlight {
+					<-ctx.Done()
+				}
+				return integrated, nil
+			}
+			if !inFlight {
+				integrated.onReady = func() { clock.Advance(panedriver.DefaultOpenPause) }
+			}
+			carrier.refused = func(err error) bool { return errors.Is(err, refused) }
+			plainCalls := 0
+			carrier.plain = func(context.Context) (panedriver.Candidate, error) {
+				plainCalls++
+				if plainCalls == 1 {
+					return nil, refused
+				}
+				select {
+				case <-released:
+					return plain, nil
+				default:
+					return nil, refused
+				}
+			}
+			confirmRelease := make(chan struct{})
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			carrier.closeFn = func(context.Context, panedriver.Candidate) error {
+				select {
+				case <-confirmRelease:
+					close(released)
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			type answer struct {
+				shown panedriver.Shown
+				err   error
+			}
+			done := make(chan answer, 1)
+			go func() {
+				shown, err := d.StartFixedOrder(ctx, "pane", carrier, clock, panedriver.DefaultOpenPause)
+				done <- answer{shown, err}
+			}()
+			waitOpened(t, carrier, "integrated")
+			if inFlight {
+				clock.Advance(panedriver.DefaultOpenPause)
+			}
+			waitOpened(t, carrier, "plain")
+			carrier.waitAction(t, "close:integrated")
+			close(confirmRelease)
+			got := <-done
+			if got.err != nil || got.shown.Channel != panedriver.ShownPlain || got.shown.Shell != plain {
+				t.Fatalf("initial shell = %+v, %v; want plain", got.shown, got.err)
+			}
+			if carrier.countAction("plain") != 2 || carrier.countAction("show:integrated") != 0 {
+				t.Fatalf("expected one retry and no expired winner: %v", carrier.actionsSeen())
+			}
 		})
 	}
 }

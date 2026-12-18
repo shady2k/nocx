@@ -259,7 +259,7 @@ was left alone.
 | rmmkybsg | 2026-12-04 | [A restored SSH tab waits on a direct LAN dial](rmmkybsg-a-restored-ssh-tab-waits-on-a-direct-lan-dial.md) | Proposed (nocx-iy5py, ALX-2650) |
 | 31s960fj | 2026-12-05 | [A re-adopted shell publishes what is known, and never a guess](31s960fj-a-readopted-shell-publishes-what-is-known-and-never-a-guess.md) | Accepted (ALX-2897, ALX-2882, `nocx-btsii`; protocol 69 → 70; reads ADR-ba6xet1b, changes nothing about its ownership) |
 | 8rqfq7r7 | 2026-12-05 | [Every Darwin helper a release ships is signed](8rqfq7r7-every-darwin-helper-a-release-ships-is-signed.md) | Proposed (ALX-2936; the release stages and publishes only signed darwin helpers) |
-| z48fqnay | 2026-12-05 | [The helper keeps crash reports across log rotation](z48fqnay-the-helper-keeps-crash-reports-across-log-rotation.md) | Accepted (ALX-2945, `nocx-myakl`) |
+| z48fqnay | 2026-12-05 | [The helper keeps crash reports across log rotation](z48fqnay-the-helper-keeps-crash-reports-across-log-rotation.md) | Accepted (ALX-2945, `nocx-myakl`); Superseded by ADR-ggf1321h after the v0.10.4 promotable nightly cut |
 | tjxv83z6 | 2026-12-05 | [A sudo password travels one host-owned ticket and the boundary is the UID](tjxv83z6-a-sudo-password-travels-one-host-owned-ticket-and-the-boundary-is-the-uid.md) | Accepted (owner decision 2026-12-04, `nocx-dks7q`, ALX-2839/ALX-2878; option B, S9 accepted) |
 | fxjk42zw | 2026-12-06 | [Recover the binding of a surviving SSH shell](fxjk42zw-recover-the-binding-of-a-surviving-ssh-shell.md) | Proposed (`nocx-9nn0s`, ALX-2981, protocol 72 → 73) |
 | fn39pxmz | 2026-12-06 | [A nightly publishes the release notes of the version it carries](fn39pxmz-a-nightly-publishes-the-release-notes-of-its-version.md) | Accepted (team-lead decision, 2026-12-06, `ALX-3022`; `nocx-nr71z`, found while releasing `v0.9.4`; supersedes in part ADR-0097 — the notes of the version being published are a publishable change) |
@@ -287,6 +287,7 @@ was left alone.
 | 8dj14q1a | 2026-12-17 | [Only the current helper generation admits new sessions](8dj14q1a-only-the-current-helper-generation-admits-new-sessions.md) | Accepted (ALX-4520, ALX-4521) |
 | kb39ezpx | 2026-12-17 | [The selected SSH mode chooses the shell owner](kb39ezpx-the-selected-ssh-mode-chooses-the-shell-owner.md) | Superseded by ADR-d3ggkw9d |
 | d3ggkw9d | 2026-12-18 | [A new SSH pane bounds its wait for the helper](d3ggkw9d-a-new-ssh-pane-bounds-its-wait-for-the-helper.md) | Accepted (ALX-4574, `nocx-gsp32`); supersedes ADR-kb39ezpx |
+| ggf1321h | 2026-12-19 | [The helper publishes crash reports on restart](ggf1321h-the-helper-publishes-crash-reports-on-restart.md) | Accepted (owner decision, ALX-4517; recorded in ALX-4632) |
 
 ## Adding one
 

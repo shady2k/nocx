@@ -446,8 +446,9 @@ type localHelperOpener struct {
 	// installed is what App.Start put on this machine, and dir is the
 	// endpoint directory derived from the same home. Both are empty until
 	// the install has run; an open before that is the refusal above.
-	installed helperlocal.Installed
-	dir       string
+	installed      helperlocal.Installed
+	sweptInstalled bool
+	dir            string
 	// installFailure is WHY Start could not put this machine's generation on
 	// disk, when it could not. It is recorded BESIDE the empty install rather
 	// than instead of it, and that is the whole of nocx-ie23r.4's install
@@ -810,6 +811,9 @@ func (o *localHelperOpener) routeDir(home string) {
 func (o *localHelperOpener) installedLocalGeneration(installed helperlocal.Installed) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if o.installed != installed {
+		o.sweptInstalled = false
+	}
 	o.installed = installed
 }
 
@@ -2445,19 +2449,22 @@ func (o *localHelperOpener) connectSelected(ctx context.Context) (*helperclient.
 	o.mu.Unlock()
 	if selected.Generation == installed.Generation {
 		c, generation, connectErr := o.connectInstalled(ctx, selected.Release)
-		if connectErr != nil || selected.Release == (version.BuildIdentity{}) {
+		if connectErr != nil {
 			return c, generation, connectErr
 		}
-		admission, refreshErr := endpoint.OpenGenerationAdmission(dir)
-		if refreshErr == nil {
-			refreshErr = admission.RefreshRelease(ctx, selected.Generation, selected.Release)
+		if selected.Release != (version.BuildIdentity{}) {
+			admission, refreshErr := endpoint.OpenGenerationAdmission(dir)
+			if refreshErr == nil {
+				refreshErr = admission.RefreshRelease(ctx, selected.Generation, selected.Release)
+			}
+			if errors.Is(refreshErr, endpoint.ErrGenerationChanged) {
+				return nil, "", refreshErr
+			}
+			if refreshErr != nil {
+				return nil, "", refuseLocalHelperUnreachable(refreshErr)
+			}
 		}
-		if errors.Is(refreshErr, endpoint.ErrGenerationChanged) {
-			return nil, "", refreshErr
-		}
-		if refreshErr != nil {
-			return nil, "", refuseLocalHelperUnreachable(refreshErr)
-		}
+		o.sweepAfterLocalActivation(ctx, dir, installed)
 		return c, generation, nil
 	}
 	home := filepath.Dir(filepath.Dir(dir))
@@ -2468,6 +2475,23 @@ func (o *localHelperOpener) connectSelected(ctx context.Context) (*helperclient.
 	}
 	_ = o.adoptConnectionTable(ctx, c)
 	return c, string(selected.Generation), nil
+}
+
+func (o *localHelperOpener) sweepAfterLocalActivation(ctx context.Context, dir string, installed helperlocal.Installed) {
+	o.mu.Lock()
+	if o.installed != installed || o.sweptInstalled || ctx.Err() != nil {
+		o.mu.Unlock()
+		return
+	}
+	o.sweptInstalled = true
+	o.mu.Unlock()
+
+	// Installation alone does not publish a generation. Repeat the sweep
+	// after connecting so the published owner can retire empty predecessors.
+	home := filepath.Dir(filepath.Dir(dir))
+	sweep, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	helperlocal.RetireStale(sweep, home, installed)
 }
 
 func (o *localHelperOpener) resolveSpawnOwner(ctx context.Context) (endpoint.GenerationSelection, error) {

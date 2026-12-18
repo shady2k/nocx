@@ -392,6 +392,14 @@ test('a person never sees busy under load', async ({ page }, testInfo) => {
     // leaves the keyboard on the activity-bar button (nocx-l5b5f).
     await promptReady(page)
 
+    // Establish both Helper shells before the churn starts. A new shell can
+    // legitimately fall back to a plain PTY if startup misses its deadline.
+    const blockedTabIndex = 3
+    await openConnection(page, blockedProfile)
+    await expect(page.locator(TAB)).toHaveCount(4)
+    await promptReady(page)
+    await activateTab(page, healthyTabIndex)
+
     // Create the corpus after the helper install. Yield on file writes so the
     // SSH relays can still forward traffic while the fixture is prepared.
     for (let d = 0; d < TREE_DIRS; d++) {
@@ -465,12 +473,8 @@ test('a person never sees busy under load', async ({ page }, testInfo) => {
     }
 
     // ── the blocked connection pauses its Files panel ────────────────────
-    // A second far tab, opened here rather than at the start: it is its own
-    // failure domain, and opening it now means the panel scopes to it once —
-    // no back-and-forth re-scoping of two far bindings while the network is
-    // being taken away.
-    await openConnection(page, blockedProfile)
-    await expect(page.locator(TAB)).toHaveCount(4)
+    // Switch to the already integrated tab in the other failure domain.
+    await activateTab(page, blockedTabIndex)
     // Same order as above, for the same reason.
     await promptReady(page)
     await showSidebarView(page, 'files')

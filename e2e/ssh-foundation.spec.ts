@@ -1580,6 +1580,16 @@ async function openHelperPane(stand: HelperStand): Promise<string> {
   await expect(tabs).toHaveCount(2)
   await waitForHelperSessionLive(stand)
 
+  // The connection installed the helper without moving the first shell.
+  // Reconnect tests need a helper-owned PTY and no ordinary shell on its link.
+  const warmupTab = tabs.nth(1)
+  await startConnection(page, Q5_PROFILE)
+  await expect(tabs).toHaveCount(3)
+  await waitForHelperSessionLive(stand)
+  await warmupTab.hover()
+  await warmupTab.getByRole('button', { name: 'Close tab' }).click()
+  await expect(tabs).toHaveCount(2)
+
   const sessionId = await page.locator(PANE).getAttribute('data-session-id')
   // Inventory reports a local PTY launch only for the helper that forked it.
   // A pane that still rides an SSH shell channel reports `remoteLaunch` instead.
@@ -1587,7 +1597,7 @@ async function openHelperPane(stand: HelperStand): Promise<string> {
     sessions: { hostSessionId: { session: string }; launch?: { pid: number } }[]
   }>(endpoint, 'sessions.inventory', {})
   const launch = sessions.find((entry) => entry.hostSessionId.session === sessionId)?.launch
-  expect(launch?.pid, 'the first SSH pane must have a PTY on the far helper').toBeGreaterThan(0)
+  expect(launch?.pid, 'the new SSH pane must have a PTY on the far helper').toBeGreaterThan(0)
 
   // Match wire notifications with the durable pane ID associated with this
   // session. The tab's data-pane-id belongs to the renderer's tab strip.

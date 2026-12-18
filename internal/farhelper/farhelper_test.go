@@ -1375,7 +1375,7 @@ func TestReviewFailedHelloAfterServingRedials(t *testing.T) {
 	h.want("failed-hello", farhelper.StateUnavailable, farhelper.ReasonHelperLost, farhelper.ActionRefresh)
 }
 
-func TestTheFirstShellCanInstallAfterConsentWithoutAReadyShell(t *testing.T) {
+func TestInstallationWaitsForAnOrdinaryShellAfterConsent(t *testing.T) {
 	h := newHarness(t)
 	h.modes.Set(machine, hostmode.Helper)
 	c := connected("c1", 1)
@@ -1388,11 +1388,19 @@ func TestTheFirstShellCanInstallAfterConsentWithoutAReadyShell(t *testing.T) {
 	}
 
 	h.consents.Set(machine, consent.Granted)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	lease, err := h.reg.AcquireShell(ctx, c.ID, machine)
-	if err != nil || lease.HostKeyFingerprint != machine || h.install.count() != 1 {
-		t.Fatalf("opening after consent: lease=%v, err=%v, installs=%d", lease, err, h.install.count())
+	wait, first := waitingShell(h, c.ID)
+	if h.install.count() != 0 {
+		t.Fatalf("an opening pane started %d installs without a ready shell", h.install.count())
+	}
+	c.ShellReady = true
+	h.conns.Put(c)
+	select {
+	case err := <-first:
+		if err != nil || h.install.count() != 1 {
+			t.Fatalf("after an ordinary shell opened: err=%v, installs=%d", err, h.install.count())
+		}
+	case <-wait.Context.Done():
+		t.Fatal("the background install did not serve after the ordinary shell opened")
 	}
 }
 
@@ -1402,7 +1410,6 @@ func TestCancelledShellWaitDoesNotStartASecondInstall(t *testing.T) {
 	h.install.gate = newGate()
 	t.Cleanup(h.install.gate.release)
 	c := connected("c1", 1)
-	c.ShellReady = false
 	h.conns.Put(c)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1438,7 +1445,6 @@ func TestANewShellOpenRetriesAFailedInstall(t *testing.T) {
 	h.granted(machine)
 	h.install.err = errors.New("installation failed")
 	c := connected("c1", 1)
-	c.ShellReady = false
 	h.conns.Put(c)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -1517,6 +1523,7 @@ func TestShellOpenWaitsForInputsOfTheAuthenticatedHost(t *testing.T) {
 	h.want(c.ID, farhelper.StateUnavailable, farhelper.ReasonConsentPending, farhelper.ActionNone)
 	wait, result := waitingShell(h, c.ID)
 	c.State = hostconn.Connected
+	c.ShellReady = true
 	c.HostKeyFingerprint = machine
 	h.conns.Put(c)
 	select {
@@ -1608,6 +1615,7 @@ func TestShellOpenRetriesFailedInstallWhenConnectionBecomesReady(t *testing.T) {
 	}
 	_, result := waitingShell(h, c.ID)
 	c.State = hostconn.Connected
+	c.ShellReady = true
 	h.conns.Put(c)
 	if err := <-result; err != nil {
 		t.Fatalf("open after becoming connected: %v", err)
@@ -1617,17 +1625,20 @@ func TestShellOpenRetriesFailedInstallWhenConnectionBecomesReady(t *testing.T) {
 	}
 }
 
-func TestTheFirstShellInstallsOnASlowConnection(t *testing.T) {
+func TestTheBackgroundInstallWaitsForAHealthyConnection(t *testing.T) {
 	h := newHarness(t)
 	h.granted(machine)
 	c := connected("c1", 1)
 	c.Slow = true
-	c.ShellReady = false
 	h.conns.Put(c)
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	if _, err := h.reg.AcquireShell(ctx, c.ID, machine); err != nil {
-		t.Fatalf("open over slow SSH: %v", err)
+	_, result := waitingShell(h, c.ID)
+	if got := h.install.count(); got != 0 {
+		t.Fatalf("install started on a slow connection: calls=%d", got)
+	}
+	c.Slow = false
+	h.conns.Put(c)
+	if err := <-result; err != nil {
+		t.Fatalf("serving after connection recovery: %v", err)
 	}
 	if got := h.install.count(); got != 1 {
 		t.Fatalf("install calls = %d, want one", got)

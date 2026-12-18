@@ -32,9 +32,10 @@ import (
 // is a lifecycle-capable process, so the order's channel 1 can still prove
 // itself once the test releases it.
 type blockingFarSpawner struct {
-	entered chan struct{}
-	release chan struct{}
-	once    sync.Once
+	entered  chan struct{}
+	release  chan struct{}
+	lateDone chan (<-chan struct{})
+	once     sync.Once
 
 	mu      sync.Mutex
 	spawned int
@@ -50,8 +51,10 @@ func (s *blockingFarSpawner) Spawn(req helpersession.SpawnRequest) (helpersessio
 	s.once.Do(func() { close(s.entered) })
 	<-s.release
 	helperEnd, shellEnd := net.Pipe()
+	done := make(chan struct{})
+	s.lateDone <- done
 	return &farLifecycleProcess{
-		idleProcess: &idleProcess{done: make(chan struct{}), pid: pid, id: req.SessionID},
+		idleProcess: &idleProcess{done: done, pid: pid, id: req.SessionID},
 		carrier:     helperEnd, shell: shellEnd,
 	}, nil
 }
@@ -235,8 +238,10 @@ func TestFarHelperShellCompletionOpensOneConventionalShell(t *testing.T) {
 	}
 }
 
-func TestSlowFarSpawnStillOpensOnlyTheFarShell(t *testing.T) {
-	spawner := &blockingFarSpawner{entered: make(chan struct{}), release: make(chan struct{})}
+func TestSlowFarSpawnLeavesThePaneOnItsOrdinaryShell(t *testing.T) {
+	spawner := &blockingFarSpawner{
+		entered: make(chan struct{}), release: make(chan struct{}), lateDone: make(chan (<-chan struct{}), 1),
+	}
 	stand := startFarOrderStand(t, spawner)
 	var release sync.Once
 	t.Cleanup(func() { release.Do(func() { close(spawner.release) }) })
@@ -287,21 +292,46 @@ func TestSlowFarSpawnStillOpensOnlyTheFarShell(t *testing.T) {
 	}
 
 	stand.clock.Advance(panedriver.DefaultOpenPause)
-	release.Do(func() { close(spawner.release) })
 	var got answer
 	select {
 	case got = <-answered:
 	case <-ctx.Done():
-		t.Fatal("open did not answer after the far spawn returned")
+		t.Fatal("open did not answer while the far spawn was still blocked")
 	}
-	if got.err != nil || got.opened.Session == nil {
-		t.Fatalf("opening the far shell: %v", got.err)
+	if got.err != nil || got.opened.Session == nil || got.opened.Hosted == nil {
+		t.Fatalf("opening the ordinary shell: %v", got.err)
 	}
 	defer func() { _ = got.opened.Session.Close() }()
 	sid, spawns := spawner.farSpawned()
-	if string(got.opened.Session.ID()) != sid || spawns != 1 || len(stand.spawner.sshSpawns()) != 0 {
+	if string(got.opened.Session.ID()) == sid || spawns != 1 || len(stand.spawner.sshSpawns()) != 1 {
 		t.Fatalf("open returned session %q, far spawn %q (%d), local spawns %d",
 			got.opened.Session.ID(), sid, spawns, len(stand.spawner.sshSpawns()))
+	}
+	release.Do(func() { close(spawner.release) })
+	select {
+	case done := <-spawner.lateDone:
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Fatal("the timed-out far shell survived its late spawn")
+		}
+	case <-ctx.Done():
+		t.Fatal("the far spawn did not return after its delay was released")
+	}
+	if paneShell, current := stand.driver.CurrentSession(pane, "conn", got.opened.Hosted.BindingGeneration); !current || paneShell != string(got.opened.Session.ID()) {
+		t.Fatalf("the pane did not keep its ordinary shell after the cancelled spawn: %q", paneShell)
+	}
+	const input = "echo still-here\n"
+	if _, err := got.opened.Session.Write([]byte(input)); err != nil {
+		t.Fatalf("typing after the late far spawn: %v", err)
+	}
+	select {
+	case got := <-stand.spawner.writes:
+		if got != input {
+			t.Fatalf("ordinary shell read %q, want %q", got, input)
+		}
+	case <-ctx.Done():
+		t.Fatal("input did not reach the ordinary shell after the late far spawn")
 	}
 }
 

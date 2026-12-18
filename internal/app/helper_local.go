@@ -973,18 +973,8 @@ func (o *localHelperOpener) openHostedReusing(ctx context.Context, cfg session.C
 	return transport.HostedSessionOpen{}, true, errors.New("local helper open retry exhausted")
 }
 
-func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Config, claim string) (transport.HostedSessionOpen, bool, *helperclient.Client, error) {
-	if o == nil || (cfg.Kind != session.KindLocal && cfg.Kind != session.KindRemote) {
-		return transport.HostedSessionOpen{}, false, nil, nil
-	}
-	if o.registry == nil {
-		return transport.HostedSessionOpen{}, true, nil, errors.New("local helper opener has no session registry")
-	}
-	c, generation, err := o.connect(ctx)
-	if err != nil {
-		return transport.HostedSessionOpen{}, true, nil, err
-	}
-	spawn := hostedSpawn{
+func (o *localHelperOpener) hostedSpawn(c *helperclient.Client) hostedSpawn {
+	return hostedSpawn{
 		client: c, registry: o.registry,
 		lifecycle: o.kernel, loss: o.lifecycleLoss,
 		reserveLifecycleLane: o.reserveLifecycleLane, abandonLifecycleLane: o.abandonLifecycleLane,
@@ -1001,6 +991,20 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 		helloTimeout: lifecycle.HelloTimeout,
 		log:          o.log,
 	}
+}
+
+func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Config, claim string) (transport.HostedSessionOpen, bool, *helperclient.Client, error) {
+	if o == nil || (cfg.Kind != session.KindLocal && cfg.Kind != session.KindRemote) {
+		return transport.HostedSessionOpen{}, false, nil, nil
+	}
+	if o.registry == nil {
+		return transport.HostedSessionOpen{}, true, nil, errors.New("local helper opener has no session registry")
+	}
+	c, generation, err := o.connect(ctx)
+	if err != nil {
+		return transport.HostedSessionOpen{}, true, nil, err
+	}
+	spawn := o.hostedSpawn(c)
 	var res hostedSpawnResult
 	if cfg.PlainSSH != nil {
 		spawn.lifecycle = nil
@@ -1958,6 +1962,41 @@ func (o *localHelperOpener) sshSpawnParams(cfg session.Config, target ssh.DialTa
 	}
 }
 
+func (o *localHelperOpener) farOrderPlainCandidate(ctx context.Context, cfg session.Config, client *helperclient.Client, target ssh.DialTarget, helperGeneration, claim string) (transport.HostedSessionOpen, error) {
+	if client == nil {
+		return transport.HostedSessionOpen{}, errors.New("the far order's plain shell has no helper client")
+	}
+	if cfg.Remote == nil {
+		return transport.HostedSessionOpen{}, errors.New("the far order's plain shell has no destination")
+	}
+	key := claimPlainKey(claim)
+	hiddenCfg := cfg
+	hiddenCfg.Hidden = true
+	spawn := o.hostedSpawn(client)
+	spawn.lifecycle = nil
+	spawn.claimKey = key
+	spawn.writeClaim = func(ctx context.Context) error {
+		return o.writeSpawnClaim(ctx, cfg, helperGeneration, key)
+	}
+	spawn.bindSpawned = o.bindSpawnedSession(hiddenCfg, key)
+	spawn.unbindSpawned = o.unbindSpawnedSession()
+	res, err := spawn.run(ctx, hiddenCfg, func(ctx context.Context, _ *proto.LifecycleLaunch) (helperclient.SessionEntry, error) {
+		params := o.sshSpawnParams(cfg, target, key, hostmode.Raw, cfg.Remote.HostKeyFingerprint)
+		return client.SpawnSSH(ctx, params)
+	})
+	if err != nil {
+		return transport.HostedSessionOpen{}, err
+	}
+	o.noteHeld(res.Session.ID())
+	return transport.HostedSessionOpen{
+		Session: res.Session, Generation: helperGeneration,
+		Host: cfg.Host, Account: cfg.Remote.User, Fingerprint: cfg.Remote.HostKeyFingerprint,
+		ObserveOutputHoles: res.ObserveOutputHoles,
+		Claim:              key,
+		ConventionalInput:  true,
+	}, nil
+}
+
 func (o *localHelperOpener) writeSpawnClaim(ctx context.Context, cfg session.Config, generation, id string) error {
 	if id == "" {
 		return nil
@@ -2888,11 +2927,13 @@ func (o *localHelperOpener) close() {
 }
 
 type sshPaneBinding struct {
-	client         *helperclient.Client
-	connectionID   string
-	generation     uint64
-	confirmHostKey func(string)
-	authenticate   func(context.Context) (*platformLease, error)
+	local            *localHelperOpener
+	helperGeneration string
+	client           *helperclient.Client
+	connectionID     string
+	generation       uint64
+	confirmHostKey   func(string)
+	authenticate     func(context.Context) (*platformLease, error)
 }
 
 type sshPaneBindingKey struct{}
@@ -3025,8 +3066,8 @@ func (o *localHelperOpener) bindSSHConnection(ctx context.Context, cfg session.C
 
 // recordConfirmedConnection is the one writer of a connection's confirmed host
 // key to the far-helper source. Both open branches reach it: the local opener
-// from its own authenticated lease, the remote branch from the platform probe
-// that selected the far host's helper, and readopt from the adopted shell's
+// from its own authenticated lease, the remote branch from the lease that
+// selected the far host's mode, and readopt from the adopted shell's
 // verified host key.
 func (o *localHelperOpener) recordConfirmedConnection(connectionID string, target ssh.DialTarget, fingerprint string) {
 	if o.farConnections == nil || connectionID == "" || fingerprint == "" {
@@ -3055,10 +3096,7 @@ type hostedOpeners struct {
 	remote *helperRegistry
 }
 
-// EndOpenOrder ends the open order racing for a pane, in whichever route this
-// dispatch gave the pane to. Only this machine's opener runs one today (the
-// order races the local helper's two channels); the far host's own helper
-// answers a single shell and has nothing to end.
+// EndOpenOrder ends the open order racing for a pane, using the pane driver shared by the local and far opening paths.
 func (h *hostedOpeners) EndOpenOrder(paneID string, generation uint64) {
 	if h == nil || h.local == nil {
 		return
@@ -3093,7 +3131,7 @@ func (h *hostedOpeners) OpenHosted(ctx context.Context, cfg session.Config, clai
 	}
 	var binding sshPaneBinding
 	if cfg.PaneID != "" && cfg.Remote != nil && h.local.paneConnections() != nil {
-		client, _, err := h.local.connect(ctx)
+		client, helperGeneration, err := h.local.connect(ctx)
 		if err != nil {
 			return transport.HostedSessionOpen{}, true, err
 		}
@@ -3101,6 +3139,8 @@ func (h *hostedOpeners) OpenHosted(ctx context.Context, cfg session.Config, clai
 		if err != nil {
 			return transport.HostedSessionOpen{}, true, err
 		}
+		binding.local = h.local
+		binding.helperGeneration = helperGeneration
 		binding.authenticate = func(ctx context.Context) (*platformLease, error) {
 			attemptID, endAttempt := h.local.attempts.begin(ctx, target)
 			defer endAttempt()
@@ -3125,7 +3165,7 @@ func (h *hostedOpeners) OpenHosted(ctx context.Context, cfg session.Config, clai
 		if waitForLocalNetwork {
 			return opened, true, localNetworkOpenRefusal(ctx)
 		}
-		if err == nil && opened.Session != nil && binding.connectionID != "" {
+		if err == nil && opened.Session != nil && binding.connectionID != "" && opened.AcceptFirst == nil {
 			h.local.paneConnections().AdoptSession(cfg.PaneID, binding.connectionID, string(opened.Session.ID()), string(opened.Session.Identity().InstanceID), binding.generation)
 		}
 		return opened, true, err

@@ -217,6 +217,7 @@ type Order struct {
 	pause    time.Duration
 	lifetime context.Context
 	publish  func(Attempt)
+	fixed    bool
 
 	signInOnce sync.Once
 	signIn     chan struct{}
@@ -291,8 +292,14 @@ func (o *Order) Run(ctx context.Context) (Shown, error) {
 	// extend the time before the person has a shell. The pause starts with
 	// sign-in and runs whether or not channel 1 has answered by its end.
 	opened := make(chan integrationOpen, 1)
+	candidateCtx := ctx
+	cancelCandidate := func() {}
+	if o.fixed {
+		candidateCtx, cancelCandidate = context.WithCancel(ctx)
+		defer cancelCandidate()
+	}
 	go func() {
-		candidate, err := o.carrier.Integrated(ctx)
+		candidate, err := o.carrier.Integrated(candidateCtx)
 		opened <- integrationOpen{candidate: candidate, err: err}
 	}()
 
@@ -316,7 +323,7 @@ func (o *Order) Run(ctx context.Context) (Shown, error) {
 				integrated = first.candidate
 				continue
 			case <-pause:
-				return o.fallback(ctx, opened, nil)
+				return o.expired(ctx, cancelCandidate, opened, nil)
 			}
 		}
 		select {
@@ -327,6 +334,13 @@ func (o *Order) Run(ctx context.Context) (Shown, error) {
 			o.close(integrated)
 			return Shown{}, ErrPaneGone
 		case <-integrated.Ready():
+			if o.fixed {
+				select {
+				case <-pause:
+					return o.expired(ctx, cancelCandidate, opened, integrated)
+				default:
+				}
+			}
 			// Q10: a healthy host paints no raw screen and opens one channel.
 			// Nothing else is asked of the carrier and nothing else is opened.
 			if err := o.carrier.Show(integrated); err != nil {
@@ -344,9 +358,22 @@ func (o *Order) Run(ctx context.Context) (Shown, error) {
 			o.close(integrated)
 			return o.plainInstead(ctx, err)
 		case <-pause:
-			return o.fallback(ctx, opened, integrated)
+			return o.expired(ctx, cancelCandidate, opened, integrated)
 		}
 	}
+}
+
+func (o *Order) expired(ctx context.Context, cancel context.CancelFunc, opened <-chan integrationOpen, integrated Candidate) (Shown, error) {
+	if !o.fixed {
+		return o.fallback(ctx, opened, integrated)
+	}
+	cancel()
+	if integrated == nil {
+		go o.closeWhenOpened(opened)
+	} else {
+		go o.close(integrated)
+	}
+	return o.plainInstead(ctx, errors.New("the helper shell did not become ready"))
 }
 
 // integrationOpen is channel 1's answer, sent once.
@@ -368,6 +395,12 @@ func (o *Order) plainInstead(ctx context.Context, cause error) (Shown, error) {
 	out, err := o.openPlain(ctx, nil, nil)
 	if err != nil {
 		return Shown{}, o.noChannel(err, cause)
+	}
+	if o.fixed {
+		if err := o.carrier.Show(out.plain); err != nil {
+			o.close(out.plain)
+			return Shown{}, o.noChannel(err, cause)
+		}
 	}
 	o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateFailed, Reason: reason})
 	return Shown{Channel: ShownPlain, Shell: out.plain}, nil

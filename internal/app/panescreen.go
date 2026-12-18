@@ -307,6 +307,38 @@ type helperPaneClient struct {
 	id     helperclient.HostSessionID
 }
 
+// incompatibleHelperArtifacts contains only distributed helper binaries whose
+// incompatibility is established by their build manifest and source run. No
+// artifact from the affected revision has a verified distribution hash yet.
+var incompatibleHelperArtifacts = []struct {
+	sha256   string
+	platform string
+	variant  string
+	runURL   string
+}{}
+
+func knownIncompatibleHelper(hash string, artifacts []struct {
+	sha256   string
+	platform string
+	variant  string
+	runURL   string
+},
+) bool {
+	if hash == "" {
+		return false
+	}
+	for _, artifact := range artifacts {
+		if hash == artifact.sha256 {
+			return true
+		}
+	}
+	return false
+}
+
+func (h helperPaneClient) tokenizedInputUnsupported() bool {
+	return knownIncompatibleHelper(h.client.BuildHash(), incompatibleHelperArtifacts)
+}
+
 func (h helperPaneClient) AccessBump(ctx context.Context, _ string, above uint64) (uint64, error) {
 	result, err := h.client.AccessBump(ctx, h.id, above)
 	if err != nil {

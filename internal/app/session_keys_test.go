@@ -15,6 +15,7 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/shady2k/nocx/internal/agentdriver"
@@ -94,6 +95,47 @@ func inputTargetRecord(access *DescendantPaneAccess, chain workers.Chain, sessio
 			Access: access, SessionID: sessionID, Chain: chain, AccessEpoch: 1,
 			View: assistant.TargetView{Token: "tok-1-signed", TokenID: "tok-1", Kind: sessionruntime.TargetInput},
 		},
+	}
+}
+
+type incompatibleKeysHelper struct {
+	fixedResultHelper
+	statusCalls int
+}
+
+func (*incompatibleKeysHelper) tokenizedInputUnsupported() bool { return true }
+
+func (h *incompatibleKeysHelper) IntentStatus(context.Context, string, string) (proto.IntentStatusResult, error) {
+	h.statusCalls++
+	return proto.IntentStatusResult{}, nil
+}
+
+func TestIncompatibleHelperRejectsKeysBeforeSending(t *testing.T) {
+	helper := &incompatibleKeysHelper{}
+	hub, access, chain, sessionID := newTestPaneAccess(t, "incompatible", helper)
+	keys := newPaneKeys(&fakeKeysReader{records: inputTargetRecord(access, chain, sessionID)}, hub)
+	key := assistant.KeyName("Enter")
+	_, err := keys.Send(context.Background(), access, assistant.KeysRequest{SessionID: sessionID, TokenID: "tok-1", Key: &key})
+	if err == nil || !strings.Contains(err.Error(), "session is preserved") {
+		t.Fatalf("expected explicit compatibility error, got %v", err)
+	}
+	if len(helper.calls) != 0 || helper.statusCalls != 0 {
+		t.Fatalf("unsupported helper: %d writes, %d status calls", len(helper.calls), helper.statusCalls)
+	}
+}
+
+func TestKnownIncompatibleHelperRequiresExactHash(t *testing.T) {
+	artifacts := []struct {
+		sha256   string
+		platform string
+		variant  string
+		runURL   string
+	}{{sha256: "abc", platform: "test", variant: "test", runURL: "test"}}
+	if !knownIncompatibleHelper("abc", artifacts) || knownIncompatibleHelper("ABC", artifacts) || knownIncompatibleHelper("", artifacts) || knownIncompatibleHelper("other", artifacts) {
+		t.Fatal("helper classification must use nonempty exact hashes")
+	}
+	if knownIncompatibleHelper("abc", incompatibleHelperArtifacts) {
+		t.Fatal("test hash must not classify a distributed artifact")
 	}
 }
 

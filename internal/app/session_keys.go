@@ -191,6 +191,10 @@ func (k *paneKeys) commitStep(ctx context.Context, da *DescendantPaneAccess, ses
 		return assistant.KeysResult{}, fmt.Errorf("session.keys: %w", errNoPaneRuntime)
 	}
 
+	if compatibility, ok := helper.(interface{ tokenizedInputUnsupported() bool }); ok && compatibility.tokenizedInputUnsupported() {
+		return assistant.KeysResult{}, errors.New("session.keys: this SSH session's helper does not support agent keystrokes. The session is preserved; use terminal input")
+	}
+
 	result, err := helper.Intent(ctx, sessionID, proto.IntentParams{
 		Token: token, AccessEpoch: accessEpoch, CommitBy: 0, Kind: kind, Payload: payload,
 	})

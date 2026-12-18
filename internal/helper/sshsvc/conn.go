@@ -27,8 +27,9 @@ import (
 
 // pooledConn is one held reference to a pooled connection.
 type pooledConn struct {
-	lease *hostconn.Lease
-	pool  *ssh.PooledConn
+	lease         *hostconn.Lease
+	pool          *ssh.PooledConn
+	releaseDaemon func()
 }
 
 // errNoPooledConnection is a holder that asks a reference it does not have —
@@ -117,5 +118,8 @@ func (c *pooledConn) Close() error {
 		return nil
 	}
 	c.lease.Release()
+	if c.releaseDaemon != nil {
+		c.releaseDaemon()
+	}
 	return nil
 }

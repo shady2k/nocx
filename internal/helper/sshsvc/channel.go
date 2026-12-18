@@ -318,6 +318,15 @@ func (s *Service) dialChannel(ctx context.Context, conn *host.Host, p proto.Open
 // every other caller passes zero and nil, which is a no-op through
 // ArmKeepalive's own guard and never claims the connection's one prober.
 func (s *Service) acquirePooled(ctx context.Context, conn *host.Host, d proto.SSHDestination, acceptOnTrust bool, fingerprint string, holdsPlainShell bool, probeInterval time.Duration) (*pooledConn, error) {
+	release, err := s.holdDaemon()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	// THE DESTINATION IS KEPT WHERE THE CONNECTION IS MADE, which is the one
 	// funnel every holder goes through (a shell, a lane, a forward, a lease, a
 	// probe op). A coordinator that restarted must redial what it finds, and a
@@ -399,7 +408,8 @@ func (s *Service) acquirePooled(ctx context.Context, conn *host.Host, d proto.SS
 		lease.Release()
 		return nil, fmt.Errorf("%w: this connection's carrier offers no channels", errNoChannelCarrier)
 	}
-	held := &pooledConn{lease: lease, pool: pooled}
+	held := &pooledConn{lease: lease, pool: pooled, releaseDaemon: release}
+	release = nil
 	// THE ONE READER the supervisor's state has until the wire carries it
 	// (stage 3): which steps this connection passed, and how long it took. It
 	// is Debug because it is per acquisition, and it is the line a developer

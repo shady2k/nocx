@@ -927,7 +927,20 @@ func (r *helperRegistry) openFarCandidate(ctx context.Context, cfg session.Confi
 	stop := context.AfterFunc(lease.Ctx, cancel)
 	defer stop()
 	defer cancel()
-	opened, selected, err := r.openFarHelper(openCtx, cfg, claim, opts, lease.Installed, fingerprint, candidate)
+	installed, err := r.far.ResolveShell(openCtx, lease)
+	if err != nil {
+		return transport.HostedSessionOpen{}, true, err
+	}
+	opened, selected, err := r.openFarHelper(openCtx, cfg, claim, opts, installed, fingerprint, candidate)
+	if helperDraining(err) && openCtx.Err() == nil {
+		next, resolveErr := r.far.ResolveShell(openCtx, lease)
+		if resolveErr != nil {
+			return transport.HostedSessionOpen{}, true, resolveErr
+		}
+		if next.Generation != installed.Generation {
+			opened, selected, err = r.openFarHelper(openCtx, cfg, claim, opts, next, fingerprint, candidate)
+		}
+	}
 	if ctx.Err() == nil && lease.Ctx.Err() != nil && errors.Is(err, context.Canceled) {
 		err = &farhelper.Unavailable{Reason: farhelper.ReasonHelperLost}
 	}
@@ -999,6 +1012,7 @@ func offeredHostKeyFingerprint(err error) string {
 
 // openFarHelper opens the pane's own lane to an already-serving generation.
 func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, claim string, opts []ssh.ConnectOption, snapshot farhelper.Installed, fingerprint string, candidate *orderedShell) (transport.HostedSessionOpen, bool, error) {
+	const spawnRollback = "open-rollback:spawn"
 	if err := ctx.Err(); err != nil {
 		return transport.HostedSessionOpen{}, true, err
 	}
@@ -1077,7 +1091,11 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 			cursor.onPromptReady = candidate.proved
 			reportLoss = func(lane lifecycle.LaneID, loss lifecyclechannel.Loss) {
 				r.reportLifecycleLoss(lane, loss)
-				candidate.failedWith(fmt.Errorf("the accepted domain was lost before prompt_ready: %s", loss.Cause))
+				// A refused spawn can retry on the selected generation with
+				// this same candidate. Its rollback ends only this lane.
+				if loss.ClosedBy != spawnRollback {
+					candidate.failedWith(fmt.Errorf("the accepted domain was lost before prompt_ready: %s", loss.Cause))
+				}
 			}
 		}
 		endChannel := diagnostics.Stage(ctx, diagnostics.StageLifecycle)
@@ -1203,7 +1221,12 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	cancelSpawn()
 	if err != nil {
 		endSpawn(err)
-		endLifecycleLeg("open-rollback:spawn")
+		endLifecycleLeg(spawnRollback)
+		if helperDraining(err) {
+			if releaseErr := transport.ReleaseRefusedSpawnClaim(ctx, claim); releaseErr != nil {
+				return transport.HostedSessionOpen{}, true, fmt.Errorf("clear the refused far spawn's claim: %w", releaseErr)
+			}
+		}
 		return transport.HostedSessionOpen{}, true, farHelperAnswerError("spawn", err)
 	}
 	// WHOSE SHELL IS IT. A reused reply names the one an earlier attempt at

@@ -46,6 +46,7 @@ import (
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/transport"
+	"github.com/shady2k/nocx/internal/version"
 )
 
 // sessionReadopter is the step reconcileSessions consults for a carried-over
@@ -1440,8 +1441,12 @@ func (o *localHelperOpener) readoptTransportClient(ctx context.Context, localGen
 	o.mu.Lock()
 	installed := o.installed.Generation
 	o.mu.Unlock()
-	if generation == "" || generation == installed {
+	if generation == "" {
 		c, _, err := o.connect(ctx)
+		return c, err
+	}
+	if generation == installed {
+		c, _, err := o.connectInstalled(ctx, version.BuildIdentity{})
 		return c, err
 	}
 	c, err := o.olderTransportClient(ctx, generation)

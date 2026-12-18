@@ -405,7 +405,8 @@ type WailsApp struct {
 
 	// launchFailure holds a startup failure until the first binding call can
 	// report it to the renderer. A later call retries the launcher.
-	launchFailure *coordinator.LaunchFailure
+	launchFailure   *coordinator.LaunchFailure
+	rollbackPending bool
 
 	// notices holds what the launcher said a person must be told — today
 	// only that an incompatible coordinator was replaced and its sessions
@@ -607,6 +608,13 @@ func (w *WailsApp) ServiceStartup(ctx context.Context, _ application.ServiceOpti
 	if w.updater != nil {
 		if reconcileErr := w.updater.Reconcile(ctx); reconcileErr != nil {
 			w.logger.Warn("update reconcile at startup failed", "error", reconcileErr)
+			if errors.Is(reconcileErr, update.ErrRollbackPending) {
+				w.launchMu.Lock()
+				w.rollbackPending = true
+				w.launchFailure = rollbackLaunchFailure(reconcileErr)
+				w.launchMu.Unlock()
+				return nil
+			}
 		}
 	}
 
@@ -853,6 +861,12 @@ func (w *WailsApp) ResolveBackend() BackendResolution {
 
 	ctx, cancel := context.WithTimeout(context.Background(), launchTimeout)
 	defer cancel()
+	if w.rollbackPending {
+		if err := w.updater.Reconcile(ctx); err != nil {
+			return backendFailureResolution(rollbackLaunchFailure(err))
+		}
+		w.rollbackPending = false
+	}
 	execPath, err := os.Executable()
 	if err != nil {
 		failure := coordinator.NewLaunchFailure(
@@ -895,6 +909,15 @@ func launchFailure(err error) *coordinator.LaunchFailure {
 		coordinator.FailureNotReady,
 		"The nocx backend could not be reached.",
 		"Retry the launch, then check the backend's startup log if it continues.",
+		err,
+	)
+}
+
+func rollbackLaunchFailure(err error) *coordinator.LaunchFailure {
+	return coordinator.NewLaunchFailure(
+		coordinator.FailureNotReady,
+		"The update rollback is waiting for the restored session helper.",
+		"Retry the backend launch to finish the rollback.",
 		err,
 	)
 }

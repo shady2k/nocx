@@ -14,7 +14,7 @@ package endpoint
 // responsibility record. setsid alone changes no responsible-code attribution.
 typedef int (*disclaim_fn)(posix_spawnattr_t *, int);
 
-static int spawn_helper(const char *path, char **env, pid_t *pid) {
+static int spawn_helper(const char *path, char **argv, char **env, pid_t *pid) {
  posix_spawnattr_t attr;
  posix_spawn_file_actions_t files;
  int err = posix_spawnattr_init(&attr);
@@ -31,7 +31,6 @@ static int spawn_helper(const char *path, char **env, pid_t *pid) {
   err = posix_spawn_file_actions_addopen(&files, fd, "/dev/null", fd == 0 ? O_RDONLY : O_WRONLY, 0);
   if (err) goto files_done;
  }
- char *argv[] = {(char *)path, "serve", NULL};
  err = posix_spawn(pid, path, &files, &attr, argv, env);
 files_done:
  posix_spawn_file_actions_destroy(&files);
@@ -53,9 +52,18 @@ import (
 // responsibility record (ADR references the reason). Never inherit the app's
 // responsible code: its on-disk executable can be replaced while this daemon
 // and its shells remain alive.
-func startHelper(exe string) (func() error, error) {
+func startHelper(exe string, args ...string) (func() error, error) {
 	path := C.CString(exe)
 	defer C.free(unsafe.Pointer(path))
+	argvMemory := C.malloc(C.size_t(len(args)+2) * C.size_t(unsafe.Sizeof(uintptr(0))))
+	defer C.free(argvMemory)
+	argv := unsafe.Slice((**C.char)(argvMemory), len(args)+2)
+	argv[0] = path
+	for i, arg := range args {
+		argv[i+1] = C.CString(arg)
+		defer C.free(unsafe.Pointer(argv[i+1]))
+	}
+	argv[len(args)+1] = nil
 	env := os.Environ()
 	memory := C.malloc(C.size_t(len(env)+1) * C.size_t(unsafe.Sizeof(uintptr(0))))
 	defer C.free(memory)
@@ -66,7 +74,7 @@ func startHelper(exe string) (func() error, error) {
 	}
 	entries[len(env)] = nil
 	var pid C.pid_t
-	if code := C.spawn_helper(path, (**C.char)(memory), &pid); code != 0 {
+	if code := C.spawn_helper(path, (**C.char)(argvMemory), (**C.char)(memory), &pid); code != 0 {
 		return nil, syscall.Errno(code)
 	}
 	process, err := os.FindProcess(int(pid))

@@ -200,3 +200,19 @@ func TestFingerprintRevisionClearsOldHostOutcomeAndBuild(t *testing.T) {
 		t.Fatalf("old host outcome/build survived new fingerprint: %+v", next)
 	}
 }
+
+func TestServingLeaseUsesTheGenerationThatAnsweredTheDial(t *testing.T) {
+	installed := Installed{Dir: "/helpers/a", Generation: "a"}
+	selected := Installed{Dir: "/helpers/b", Generation: "b"}
+	s := decisionState{
+		phase: phaseDeciding, conn: Connection{Generation: 2, State: hostconn.Connected},
+		haveConn: true, mode: hostmode.Helper, consent: consent.Granted, consentKnown: true,
+		installed: &installed, working: true, rev: 3, workID: 4,
+	}
+	next, _ := transition(s, event{kind: eventResult, result: stepResult{
+		kind: stepDial, generation: 2, revision: 3, id: 4, build: selected, peer: &client.Client{},
+	}})
+	if next.phase != phaseServing || next.installed == nil || *next.installed != selected {
+		t.Fatalf("serving state carries %+v, want %+v", next.installed, selected)
+	}
+}

@@ -252,7 +252,8 @@ func TestSlowFarSpawnLeavesThePaneOnItsOrdinaryShell(t *testing.T) {
 	defer cancel()
 
 	const pane = "pane-far-claims"
-	if _, err := stand.db.Layout().CreateWorkspace(ctx,
+	if _, err := stand.db.Layout().CreateWorkspace(
+		ctx,
 		content.Workspace{ID: content.DefaultWorkspaceID, Name: "default"},
 		content.Tab{ID: "tab-claims", WorkspaceID: content.DefaultWorkspaceID, Layout: content.LayoutRow},
 		content.Pane{ID: pane, TabID: "tab-claims", Cwd: "/", Kind: content.PaneLocal, SizeShare: 1},
@@ -260,7 +261,8 @@ func TestSlowFarSpawnLeavesThePaneOnItsOrdinaryShell(t *testing.T) {
 		t.Fatalf("create the pane: %v", err)
 	}
 	opener := &hostedOpeners{local: stand.local, remote: stand.remote}
-	ws := newSSHTestWSServer(log.NewSlogAdapter(discardLogger(t)), stand.registry, farOrderResolver{},
+	ws := newSSHTestWSServer(
+		log.NewSlogAdapter(discardLogger(t)), stand.registry, farOrderResolver{},
 		transport.WithContentDB(stand.db),
 		transport.WithHelperSessionOpener(opener),
 		transport.WithPaneConnectionPolicy(paneConnectionOwner{Driver: stand.driver, opener: stand.local}),
@@ -310,6 +312,12 @@ func TestSlowFarSpawnLeavesThePaneOnItsOrdinaryShell(t *testing.T) {
 	}
 	defer func() { _ = got.opened.Session.Close() }()
 	heldID := got.opened.Session.ID()
+	stand.local.mu.Lock()
+	owner := stand.local.held[heldID]
+	stand.local.mu.Unlock()
+	if owner == "" || string(owner) != got.opened.Hosted.Generation {
+		t.Fatalf("fallback owner generation = %q, want %q", owner, got.opened.Hosted.Generation)
+	}
 	if !stand.local.holds(heldID) || got.opened.Hosted.Host != "resolved.example" || got.opened.Hosted.Account != "ssh-config-user" {
 		t.Fatalf("fallback owner or resolved SSH identity missing: held=%t, %s@%s",
 			stand.local.holds(heldID), got.opened.Hosted.Account, got.opened.Hosted.Host)

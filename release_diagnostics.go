@@ -28,7 +28,7 @@ func productionWindowUpdaterConfig(logger log.Logger, probe *coordinator.LaunchP
 	evidence := &recordedManifestFetcher{source: fetch}
 	return update.UpdaterConfig{
 		Platform: update.NewPlatform(), Fetcher: evidence, Keyring: keyring,
-		CurrentVersion: version.Version, Coordinator: probe, Logger: logger,
+		CurrentVersion: version.Version, Coordinator: probe, HelperRollback: windowHelperRollback{}, Logger: logger,
 	}, fetch, evidence, err
 }
 

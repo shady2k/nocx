@@ -19,7 +19,7 @@
 // machinery it already has. This package therefore imports no ssh client and
 // no transport; the dependency test beside the tests refuses those edges, and
 // only these packages are allowed: hostconn, helper/client, helper/proto,
-// hostmode, consent and log.
+// hostmode, consent, log and the release identity in version.
 //
 // # The two fences
 //
@@ -54,6 +54,7 @@ import (
 	"github.com/shady2k/nocx/internal/hostconn"
 	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/version"
 )
 
 // State is the helper axis as a surface draws it. It is the backend's fold of
@@ -156,6 +157,9 @@ type Platform struct {
 type Installed struct {
 	Dir        string
 	Generation string
+	// Release describes this artifact, including when the host selected a
+	// different artifact than the one supplied by this coordinator.
+	Release version.BuildIdentity
 }
 
 // installMachine names the far host as a row shows it: `user@host`, or the
@@ -334,6 +338,11 @@ type Dialer interface {
 	Dial(ctx context.Context, target Target, installed Installed) (*client.Client, error)
 }
 
+// SpawnResolver resolves the selected helper on the authenticated target.
+type SpawnResolver interface {
+	ResolveSpawn(ctx context.Context, target Target, candidate Installed) (Installed, error)
+}
+
 // Config is everything a Registry needs. Every remote seam must be present; a
 // composition that has none answers exec-forbidden rather than panicking.
 type Config struct {
@@ -343,6 +352,7 @@ type Config struct {
 	Probe       Prober
 	Install     Installer
 	Dial        Dialer
+	Spawn       SpawnResolver
 	// InstallRows, when present, is told the row of every background helper
 	// install this registry starts. Nil draws nothing.
 	InstallRows InstallRowObserver
@@ -510,7 +520,23 @@ func (e *entry) servingLocked() (*Lease, bool) {
 	default:
 	}
 	installed := *e.installed
-	return &Lease{client: e.client, Ctx: e.servingCtx, Installed: installed, HostKeyFingerprint: e.conn.HostKeyFingerprint}, true
+	return &Lease{
+		client: e.client, Ctx: e.servingCtx, Installed: installed,
+		HostKeyFingerprint: e.conn.HostKeyFingerprint, target: e.target(e.decisionState),
+	}, true
+}
+
+// ResolveShell reads the actual owner for a new shell even when the actor's
+// client is still connected to a superseded generation.
+func (r *Registry) ResolveShell(ctx context.Context, lease *Lease) (Installed, error) {
+	return r.resolveSpawn(ctx, lease.target, lease.Installed)
+}
+
+func (r *Registry) resolveSpawn(ctx context.Context, target Target, candidate Installed) (Installed, error) {
+	if r.cfg.Spawn == nil {
+		return candidate, nil
+	}
+	return r.cfg.Spawn.ResolveSpawn(ctx, target, candidate)
 }
 
 // Acquire answers a lease on the connection's far helper. It waits while the
@@ -776,6 +802,7 @@ type Lease struct {
 	Ctx                context.Context
 	Installed          Installed
 	HostKeyFingerprint string
+	target             Target
 }
 
 // Client reads the registry-owned client. Only Acquire can supply it; a zero

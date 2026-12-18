@@ -89,6 +89,7 @@ type pwSSHServer struct {
 	supervisorClock  hostconn.Clock
 	beforeShellReply func()
 	onGlobalRequest  func(*gossh.Request)
+	onHelperExec     func(string, gossh.Channel, *gossh.Request) bool
 	// closeOnSFTPWrite closes the whole connection the moment the sftp
 	// subsystem's first packet arrives — a transport lost MID-PUBLISH, and
 	// deterministic: the subsystem handshake has already succeeded, so the
@@ -380,6 +381,12 @@ func (s *pwSSHServer) handleSession(ch gossh.Channel, reqs <-chan *gossh.Request
 			_ = gossh.Unmarshal(req.Payload, &m)
 			if s.refuseExec {
 				_ = req.Reply(false, nil)
+				return
+			}
+			s.mu.Lock()
+			helperExec := s.onHelperExec
+			s.mu.Unlock()
+			if helperExec != nil && helperExec(m.Command, ch, req) {
 				return
 			}
 			// A command this host does not recognise is the pane's own launch

@@ -20,8 +20,8 @@ import (
 
 // RetireStale checks managed generations that have a local socket for this
 // helper protocol. A live peer decides whether it is empty and closes
-// admission itself. An unreachable peer leaves nothing to stop, and its
-// socket can only be removed under the same generation lock Serve takes.
+// admission itself. Only a published current generation can request this of
+// a live peer. Dead sockets still use the same generation lock Serve takes.
 func RetireStale(ctx context.Context, home string, current Installed) {
 	dir := endpoint.Dir(home)
 	root := filepath.Dir(filepath.Dir(current.Binary))
@@ -62,11 +62,11 @@ func RetireStale(ctx context.Context, home string, current Installed) {
 		if entry.Type()&os.ModeSocket == 0 || len(candidates) != 1 || candidates[0].Generation == current.Generation {
 			continue
 		}
-		retireStale(ctx, dir, candidates[0])
+		retireStale(ctx, dir, current.Generation, candidates[0])
 	}
 }
 
-func retireStale(ctx context.Context, dir string, candidate Installed) {
+func retireStale(ctx context.Context, dir string, current proto.GenerationID, candidate Installed) {
 	ctx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
 	defer cancel()
 
@@ -86,6 +86,20 @@ func retireStale(ctx context.Context, dir string, candidate Installed) {
 		return
 	}
 	defer func() { _ = c.Close() }()
+	admission, err := endpoint.OpenGenerationAdmission(dir)
+	if err != nil {
+		log.From(ctx).Debug("could not open local helper generation admission", "error", err)
+		return
+	}
+	release, err := admission.Reserve(ctx, current)
+	if err != nil {
+		log.From(ctx).Debug("could not verify current local helper generation", "error", err)
+		return
+	}
+	if release == nil {
+		return
+	}
+	defer release()
 	if err := c.StopDaemon(ctx); err != nil {
 		var refused *client.RefusalError
 		if !errors.As(err, &refused) || refused.Code != proto.ErrCodeSessionsActive {

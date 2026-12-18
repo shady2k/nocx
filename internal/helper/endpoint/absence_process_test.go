@@ -39,7 +39,8 @@ func defaultAbsenceNow() time.Time {
 }
 `
 
-func TestServeExitsWhenItsLastUnattachedSessionExpires(t *testing.T) {
+func absenceClockOverlay(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
 	clockSource := filepath.Join(dir, "absence.go")
 	if err := os.WriteFile(clockSource, []byte(absenceClockFixture), 0o600); err != nil {
@@ -57,8 +58,12 @@ func TestServeExitsWhenItsLastUnattachedSessionExpires(t *testing.T) {
 	if err := os.WriteFile(overlay, replacements, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(dir, "nocx-helper")
-	generation, buildErr := buildHelperBinary(t, bin, "-overlay", overlay)
+	return overlay
+}
+
+func TestServeExitsWhenItsLastUnattachedSessionExpires(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "nocx-helper")
+	generation, buildErr := buildHelperBinary(t, bin, "-overlay", absenceClockOverlay(t))
 	if buildErr != nil {
 		t.Fatal(buildErr)
 	}

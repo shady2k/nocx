@@ -97,12 +97,13 @@ func TestRollbackVerifiesBundleIDsBeforeAndAfterReverseExchange(t *testing.T) {
 		}
 		writeJournalDocument(t, w.journal, doc)
 
-		// Replace swapPath with a brand-new file (different inode != OldBundleID).
+		// Replace swapPath via write+rename so ext4 cannot reuse the unlinked inode for OldBundleID.
 		swap := swapPath(w.installPath)
-		if err := os.RemoveAll(swap); err != nil {
+		foreign := swap + ".foreign"
+		if err := os.WriteFile(foreign, []byte("foreign-swap-bytes"), 0o700); err != nil { //nolint:gosec // test fixture
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(swap, []byte("foreign-swap-bytes"), 0o700); err != nil { //nolint:gosec // test fixture
+		if err := os.Rename(foreign, swap); err != nil {
 			t.Fatal(err)
 		}
 

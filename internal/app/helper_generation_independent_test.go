@@ -14,6 +14,7 @@ import (
 	helperlocal "github.com/shady2k/nocx/internal/helper/local"
 	helperproto "github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/transport"
+	"github.com/shady2k/nocx/internal/version"
 )
 
 // TestLocalOpenerResolvesSelectedEndpointAfterVerifiedRollback exercises the ALX-4522
@@ -91,7 +92,7 @@ func TestLocalOpenerResolvesSelectedEndpointAfterVerifiedRollback(t *testing.T) 
 		}
 		return peer.Close()
 	}
-	if err := admission.Restore(ctx, tx, verifyReady); err != nil {
+	if err := admission.RestoreBuilds(ctx, tx, version.BuildIdentity{}, version.BuildIdentity{}, verifyReady); err != nil {
 		t.Fatalf("verified rollback C -> A: %v", err)
 	}
 

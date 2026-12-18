@@ -160,11 +160,6 @@ type hostedSpawnResult struct {
 	// Claim is the key this shell's spawn carried. The binding completes THIS
 	// key's row and leaves the sibling attempt's claim to its own helper.
 	Claim string
-	// Hosted is the ready open answer for a candidate the far helper opened.
-	// The far route builds the whole shape itself (helper command, generation,
-	// address, lifecycle), and rebuilding it from local metadata would name a
-	// machine that is not there.
-	Hosted *transport.HostedSessionOpen
 	// LifecycleTransport names the transport the lane rides, which is what a
 	// nested sudo/su's grant is composed against (nocx-u7uh.11). Carried
 	// beside the lane rather than derived from it because only the adapter
@@ -413,6 +408,11 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 	if err != nil {
 		endSpawn(err)
 		abortLifecycleNow("open-rollback:spawn")
+		if helperDraining(err) {
+			if releaseErr := transport.ReleaseRefusedSpawnClaim(ctx, h.claimKey); releaseErr != nil {
+				return hostedSpawnResult{}, fmt.Errorf("clear the refused spawn's claim: %w", releaseErr)
+			}
+		}
 		return hostedSpawnResult{}, err
 	}
 	// THE HIDDEN CANDIDATE'S BINDING IS THE SPAWN'S FIRST CONSEQUENCE, and it

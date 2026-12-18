@@ -5,9 +5,9 @@
  *
  * # What each row proves, and how
  *
- * Each `test` is one line of design §10's "Shell:" fault list. The floor every
- * row asserts is §3's Q7 and §9's C2: whatever integration does, the terminal
- * in front of the person accepts what they type. That floor is a POSITIVE fact
+ * Each `test` is one line of design §10's "Shell:" fault list. A failed
+ * Helper-mode open leaves a retryable pane. A usable shell accepts input,
+ * including after the person chooses a different method. This is a positive fact
  * recorded by the far side — the bytes its pty accepted, in `cmd/e2e-sshd`'s
  * `-input-log` — never the absence of a block, because an empty screen says
  * nothing about where a keystroke went.
@@ -31,9 +31,9 @@
  * 1. a hung `.bashrc` — the plain shell takes the line, no block (Q7, C2);
  * 2. a noisy `.bashrc` — the raw lane runs the command, no block (C15);
  * 3. a legacy loader that cannot be retired — the shell still runs (C15);
- * 4. a full disk — the background install fails, the shell runs (Q7, C2);
- * 5. a noexec home — the far side refuses the helper's exec, the shell runs;
- * 6. a slow host — no install at all, the shell runs (C9);
+ * 4. a full disk — Helper fails and an explicitly selected Raw shell runs (Q7, C2);
+ * 5. a noexec home — Helper fails and the existing Script session still works;
+ * 6. a slow host — the waiting Helper pane installs and opens its remote shell (C9);
  * 7. design §10's "MaxSessions" line — one slot, so the integrated attempt and
  *    the plain fallback contend for it. The person gets a shell either way: the
  *    plain one when the fallback opens, or `failed(no-channel)` with the
@@ -56,6 +56,9 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+
+import type { PaneConnection } from '../frontend/src/generated/pane.connection'
+import type { SessionsInventoryResult } from '../frontend/src/generated/sessions.inventory'
 
 import {
   appReadyForInput,
@@ -772,20 +775,28 @@ test('a legacy loader that cannot be retired still leaves a shell that runs (C15
   }
 })
 
-/**
- * Design §10's Shell row, "full disk", and Q7/C2 with C9's neighbourhood: the
- * account's own install cannot happen while its shell still can.
- *
- * `-install-fault disk-full` answers every SFTP write as ENOSPC, between the
- * paced channel and the server. The helper install's bundle never lands, and
- * the shell bundle publish fails with it — so channel 1 never proves itself
- * and the open order shows the plain shell at the pause (the fixture records
- * `KIND=exec` then `KIND=shell`). The head's own sentence names the install's
- * outcome, which is the positive fact that the attempt ran and failed; the
- * person's terminal is unaffected, and the Operations row the install draws is
- * gone, with no finished entry left in its place.
- */
-test('a full disk fails the install in the background and leaves the shell working (Q7, C2)', async ({
+/** A refused Helper open reaches the connection head without adopting a shell. */
+async function expectHelperRefusal(page: Page, reason: string | RegExp): Promise<void> {
+  const pane = page.locator(PANE)
+  const head = pane.getByTestId('connection-head')
+  await expect(head).toHaveAttribute('data-state', 'failed', { timeout: 30_000 })
+  await expect(head).toContainText(reason)
+  await expect(pane).not.toHaveAttribute('data-session-id', /.+/)
+  await expect(pane.locator('[data-testid="pane-start-error"]')).toHaveCount(0)
+  await expect(pane.locator('.cmd-block')).toHaveCount(0)
+  await expect(head.getByRole('button', { name: 'Reconnect' })).toBeEnabled()
+  await expect(head.getByRole('button', { name: 'Open with plain ssh' })).toBeEnabled()
+}
+
+async function expectInstallRowGone(page: Page): Promise<void> {
+  await showOperationsPanel(page)
+  await expect(page.locator('.ui-operation-row').filter({ hasText: INSTALL_SENTENCE })).toHaveCount(
+    0,
+  )
+  await expect(page.getByTestId('operations-panel')).toContainText('Nothing is running')
+}
+
+test('a full disk refuses Helper and an explicitly selected Raw shell works (Q7, C2)', async ({
   page,
 }) => {
   test.setTimeout(180_000)
@@ -798,75 +809,37 @@ test('a full disk fails the install in the background and leaves the shell worki
     await page.goto('/')
     await appReadyForInput(page)
     await recordHeadTexts(page)
-    await openOperationsAndRecord(page)
     profileId = await createProfile(page, {
       name,
       port: stand.sshd.port,
       keyPath: stand.sshd.userKey,
     })
     await answerHostMethod(page, stand.sshd, 'helper')
-    await openSavedProfile(page, name)
+    await selectSavedProfile(page, name)
+    await expectHelperRefusal(page, /could not be installed|install-failed/)
+    expect(inputLogs(stand.sshd)).toEqual([])
+    await expectInstallRowGone(page)
 
-    // The plain lane the failed publish leaves behind.
+    await answerHostMethod(page, stand.sshd, 'raw')
+    await page.locator(HEAD).getByRole('button', { name: 'Reconnect' }).click()
     await expect
       .poll(() => inputLogs(stand!.sshd).filter((log) => log.kind === 'shell').length, {
         timeout: 90_000,
-        message: `no plain shell was shown; channels: ${JSON.stringify(inputLogs(stand!.sshd))}`,
       })
       .toBeGreaterThan(0)
-    // The install was ATTEMPTED and failed, in the product's own words.
-    await expect(page.locator(HEAD)).toContainText(
-      'The nocx helper could not be installed on this host',
-      { timeout: 60_000 },
-    )
-
     const typed = 'echo "NOCX""-DISK-$((6*7))"'
     await typeIntoLiveTerminal(page, typed)
     await expectInputLogged(stand.sshd, 'shell', typed)
     await expect(page.locator(PANE)).toContainText('NOCX-DISK-42', { timeout: 60_000 })
-
     await expect(page.locator(BLOCKS)).toHaveCount(0)
     expect(await headTexts(page)).not.toContain('Blocks are ready')
-    // The row the install drew is gone, and it left no finished record.
-    await showOperationsPanel(page)
-    await expect(
-      page.locator('.ui-operation-row').filter({ hasText: INSTALL_SENTENCE }),
-    ).toHaveCount(0)
-    await expect(page.getByTestId('operations-panel')).toContainText('Nothing is running')
-    await stopRecordingOperations(page)
-    // Evidence for the report: whether the row was ever observable at this
-    // speed. The assertion above is the row's own claim, not this count.
-    console.log('DISKFULL install row observations', JSON.stringify(await operationsRecord(page)))
   } finally {
-    await stopRecordingOperations(page).catch(() => {})
     await stopRecordingHeadTexts(page).catch(() => {})
     await closeRow(page, profileId, stand)
   }
 })
 
-/**
- * Design §10's Shell row, "noexec", and Q7/C2 — with the far side's refusal as
- * the signal.
- *
- * `-install-fault noexec` refuses to execute anything under `<home>/.nocx`, as
- * a noexec mount does, and answers `INSTALLFAULTEXEC=<path>`: the install's
- * verification exec of the helper binary is refused, so the helper never
- * becomes runnable here. The script integration is unaffected — it is sourced,
- * not executed — so the lane is the integrated one (`KIND=exec`) and the
- * person's command runs.
- *
- * A block is the accepted domain's own answer in that lane (C15 asks for
- * blocks only after an accepted domain, and this one reached `prompt_ready`),
- * so the row asserts the install's failure paints nothing and leaves nothing:
- * no block before anything is typed, no Operations row, no finished record.
- *
- * The head's sentence is NOT asserted, deliberately: which step of the install
- * fails first decides the words (the verification exec answers "refused to
- * run the nocx helper"; a copy that times out under a loaded box answers "could
- * not be installed"), and the row's fact is the far side's `INSTALLFAULTEXEC`
- * plus the axis reading `unavailable`. Measured both ways on this box.
- */
-test('a noexec home refuses the helper at exec and leaves the shell working (Q7, C2)', async ({
+test('a noexec home refuses Helper and leaves the Script session working (Q7, C2)', async ({
   page,
 }) => {
   test.setTimeout(180_000)
@@ -878,84 +851,78 @@ test('a noexec home refuses the helper at exec and leaves the shell working (Q7,
     trustHostKey(stand.sshd, stand.sshd.port)
     await page.goto('/')
     await appReadyForInput(page)
-    await recordHeadTexts(page)
-    await openOperationsAndRecord(page)
     profileId = await createProfile(page, {
       name,
       port: stand.sshd.port,
       keyPath: stand.sshd.userKey,
     })
+    // Open Script first so its publisher claims the integration directory
+    // before the Helper install creates a directory of its own.
+    await answerHostMethod(page, stand.sshd, 'script')
+    const scriptID = await openSavedProfile(page, name)
+    await promptReady(page)
+    const scriptTab = page.locator('.nocx-tab[aria-selected="true"]')
+    const scriptPanel = await scriptTab.getAttribute('aria-controls')
+    if (!scriptPanel) throw new Error('the Script tab has no panel')
+    const scriptChannels = inputLogs(stand.sshd)
+
     await answerHostMethod(page, stand.sshd, 'helper')
-    await openSavedProfile(page, name)
+    await selectSavedProfile(page, name)
 
-    // THE FAR SIDE'S OWN REFUSAL, not silence: the fixture names the program
-    // the mount would not execute. A run where the flag did not take would
-    // never print it, and this assertion is what fails then.
+    // The fixture identifies the denied binary even when the verification
+    // exec is reported to the pane as an installation failure.
     await expect
-      .poll(() => stand!.sshd.lines().filter((line) => line.startsWith('INSTALLFAULTEXEC=')), {
-        timeout: 90_000,
-        message: `the fixture never refused the helper's exec; lines: ${JSON.stringify(
-          stand!.sshd.lines(),
-        )}`,
-      })
-      .not.toHaveLength(0)
-    // AND THE HEAD SAYS THE HELPER IS NOT SERVING — the axis, not a sentence:
-    // which STEP of the install failed first decides the sentence ("refused to
-    // run" for the verification exec, "could not be installed" when the copy
-    // timed out under load), and the far side's refusal above is the fact this
-    // row is about. `unavailable` is the product's own statement that no helper
-    // serves this host, whatever the step.
-    await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'unavailable', {
-      timeout: 60_000,
-    })
-    // Nothing was painted by the failed install.
-    await expect(page.locator(BLOCKS)).toHaveCount(0)
+      .poll(() =>
+        stand!.sshd
+          .lines()
+          .some((line) => line.startsWith('INSTALLFAULTEXEC=') && line.endsWith('/nocx-helper')),
+      )
+      .toBe(true)
+    await expectHelperRefusal(
+      page,
+      /exec-forbidden|install-failed|refused to run|could not be installed/,
+    )
+    await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'unavailable')
+    expect(inputLogs(stand.sshd)).toEqual(scriptChannels)
+    await expectInstallRowGone(page)
 
-    // The shell the person has still runs their command, on the surface the
-    // open order says it shows.
+    await page.locator(`.nocx-tab[aria-controls="${scriptPanel}"]`).click()
+    await expect(page.locator(PANE)).toHaveAttribute('data-session-id', scriptID)
     const typed = 'echo "NOCX""-NOEXEC-$((6*7))"'
     expect(await typeAtShownShell(page, typed)).toBe('integrated')
+    await expectInputLogged(stand.sshd, 'exec', typed)
     await expect(page.locator(PANE)).toContainText('NOCX-NOEXEC-42', { timeout: 60_000 })
-    await expect(page.locator(BLOCKS).first()).toBeVisible({ timeout: 60_000 })
-
-    await showOperationsPanel(page)
-    await expect(
-      page.locator('.ui-operation-row').filter({ hasText: INSTALL_SENTENCE }),
-    ).toHaveCount(0)
-    await expect(page.getByTestId('operations-panel')).toContainText('Nothing is running')
+    await expect(page.locator(BLOCKS).first()).toBeVisible()
   } finally {
-    await stopRecordingOperations(page).catch(() => {})
-    await stopRecordingHeadTexts(page).catch(() => {})
     await closeRow(page, profileId, stand)
   }
 })
 
-/**
- * C9 — no helper install while `quality.slow`, and none on the way to a shell.
- *
- * `startFaultProxy(...).slow(600)` puts 600 ms of latency on every chunk in
- * both directions BEFORE the open, which is `quality.slow` (≥500 ms,
- * `internal/hostconn/quality.go`). The host's method is `helper`, so consent is
- * granted and the background install would run on a fast link; at slow quality
- * it must not, and the far side's own home must hold no installed binary when
- * the test ends. The shell still opens and still takes input, because the open
- * path never carries an install.
- */
-test('a slow host opens a shell that takes input and installs no helper (C9)', async ({ page }) => {
+/** An explicit Helper open can install on a slow connection. The background
+ * C9 gate still applies without a waiting Helper pane. */
+test('a waiting Helper pane installs on a slow connection and opens remotely (C9)', async ({
+  page,
+}) => {
   test.setTimeout(180_000)
   const name = `e2e-fault-slow-${Date.now()}`
   let stand: Stand | null = null
   let proxy: FaultProxy | null = null
   let profileId: string | null = null
+  const observations: PaneConnection[] = []
+  page.on('websocket', (socket) => {
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string') return
+      const frame = JSON.parse(payload) as { method?: string; params: PaneConnection }
+      if (frame.method === 'pane.connection') observations.push(frame.params)
+    })
+  })
   try {
     stand = await startStand([], { inputLog: true })
     proxy = await startFaultProxy(stand.sshd.host, stand.sshd.port)
-    // BEFORE the open: the decision reads quality while the attempt runs.
     proxy.slow(600)
     trustHostKey(stand.sshd, proxy.port)
     await page.goto('/')
     await appReadyForInput(page)
-    await recordHeadTexts(page)
     await openOperationsAndRecord(page)
     profileId = await createProfile(page, {
       name,
@@ -963,58 +930,46 @@ test('a slow host opens a shell that takes input and installs no helper (C9)', a
       keyPath: stand.sshd.userKey,
     })
     await answerHostMethod(page, stand.sshd, 'helper')
-    const openedAt = Date.now()
-    await openSavedProfile(page, name)
-
-    // Whatever half of the open order the slow link leaves, the person's
-    // terminal takes input on the surface that shell has.
-    const typed = 'echo "NOCX""-SLOW-$((6*7))"'
-    const lane = await typeAtShownShell(page, typed)
-    // The far side's own account, on whichever lane it serves.
+    await selectSavedProfile(page, name)
+    await expect(page.locator(HEAD)).toHaveCount(1)
+    await showOperationsPanel(page)
+    const pane = page.locator(PANE)
+    await expect(pane).toHaveAttribute('data-pane-wire-id', /.+/)
+    const wireId = await pane.getAttribute('data-pane-wire-id')
+    const row = page.locator('.ui-operation-row').filter({ hasText: INSTALL_SENTENCE })
+    await expect(row).toHaveCount(1, { timeout: 90_000 })
+    expect((await operationsRecord(page)).appeared).toBeGreaterThan(0)
     await expect
-      .poll(
-        () =>
-          inputLogs(stand!.sshd)
-            .map((log) => logBytes(log.file))
-            .find((b) => b.includes(typed)) ?? '',
-        {
-          timeout: 90_000,
-          message: `no channel took the line; ${JSON.stringify(inputLogs(stand!.sshd))}`,
-        },
+      .poll(() =>
+        observations.some(
+          (obs) =>
+            obs.paneId === wireId && obs.transport.state === 'connected' && obs.quality?.slow,
+        ),
       )
-      .toContain(`${typed}\r`)
-    await expect(page.locator(PANE)).toContainText('NOCX-SLOW-42', { timeout: 60_000 })
-    console.log(
-      'SLOW open ms',
-      Date.now() - openedAt,
-      'lane',
-      lane,
-      'channels',
-      JSON.stringify(inputLogs(stand.sshd)),
-    )
-
-    // NO INSTALL, on three independent witnesses:
-    //   - no Operations row for it was drawn at any moment of the test;
-    //   - nothing complete is installed under the account's home;
-    //   - the head never carried an install OUTCOME, which only an attempt
-    //     produces.
-    await stopRecordingOperations(page)
-    expect((await operationsRecord(page)).appeared).toBe(0)
-    await expect(
-      page.locator('.ui-operation-row').filter({ hasText: INSTALL_SENTENCE }),
-    ).toHaveCount(0)
+      .toBe(true)
+    await expect(pane).not.toHaveAttribute('data-session-id', /.+/)
     expect(installedHelpers(stand.home)).toEqual([])
-    // An OUTCOME, not the axis's "Preparing the nocx helper" (that is the
-    // decision being made, and a slow link may take a while to decide).
-    const installOutcomes = (await headTexts(page)).filter(
-      (text) =>
-        text.includes('could not be installed on this host') ||
-        text.includes('refused to run the nocx helper'),
-    )
-    expect(installOutcomes).toEqual([])
+    // The copy has started on the slow connection. Let it finish promptly.
+    proxy.pass()
+    await expect(row).toHaveCount(0, { timeout: 120_000 })
+    await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving')
+    await expect(pane).toHaveAttribute('data-session-id', /.+/)
+    expect(installedHelpers(stand.home)).toHaveLength(1)
+
+    const endpoint = await resolveBackend(page)
+    const sid = await pane.getAttribute('data-session-id')
+    const inventory = await rpc<SessionsInventoryResult>(page, endpoint, 'sessions.inventory', {})
+    const owner = inventory.sessions.find((session) => session.hostSessionId.session === sid)
+    expect(owner?.launch?.cwd).toBe(stand.home)
+    expect(owner?.launch?.pid ?? 0).toBeGreaterThan(0)
+    await promptReady(page)
+    const editor = page.locator(EDITOR)
+    await editor.pressSequentially('echo "NOCX""-SLOW-$((6*7))"')
+    await editor.press('Enter')
+    await expect(page.locator(BLOCKS).filter({ hasText: 'NOCX-SLOW-42' })).toBeVisible()
+    await expectInstallRowGone(page)
   } finally {
     await stopRecordingOperations(page).catch(() => {})
-    await stopRecordingHeadTexts(page).catch(() => {})
     await closeRow(page, profileId, stand, proxy)
   }
 })
@@ -1023,11 +978,11 @@ test('a slow host opens a shell that takes input and installs no helper (C9)', a
  * Design §5.2's "Second channel refused (MaxSessions)", with Q7/C2 and C15.
  *
  * `-max-sessions 1` gives the nocx connection one session channel at a time and
- * the host's method is `helper`, so channel 1 and the plain fallback contend for
+ * the host's method is `script`, so channel 1 and the plain fallback contend for
  * the same slot. `-bashrc hang` keeps the plain shell from ever finishing
  * starting (the integrated attempt's own rcfile does not read `.bashrc`, so a
- * shell that does start is the launcher's), and `-install-fault noexec` keeps
- * the far helper from being runnable here.
+ * shell that does start is the launcher's). Script mode exercises the shell
+ * order where both attempts use the local helper.
  *
  * THE ROW'S FLOOR IS DESIGN §5.2's SENTENCE, NOT ONE ENDING. Losing the slot
  * race leaves the person one of two states, and both are the design's:
@@ -1052,11 +1007,7 @@ test('MaxSessions leaves a shell the person can use, or a no-channel offer whose
   let stand: Stand | null = null
   let profileId: string | null = null
   try {
-    stand = await startStand(
-      ['-max-sessions', '1', '-install-fault', 'noexec', '-bashrc', 'hang'],
-      { inputLog: true },
-    )
-    expect(stand.sshd.lines()).toContain('INSTALLFAULT=noexec')
+    stand = await startStand(['-max-sessions', '1', '-bashrc', 'hang'], { inputLog: true })
     expect(stand.sshd.lines().some((line) => line.startsWith('BASHRC='))).toBe(true)
     trustHostKey(stand.sshd, stand.sshd.port)
     await page.goto('/')
@@ -1067,7 +1018,7 @@ test('MaxSessions leaves a shell the person can use, or a no-channel offer whose
       port: stand.sshd.port,
       keyPath: stand.sshd.userKey,
     })
-    await answerHostMethod(page, stand.sshd, 'helper')
+    await answerHostMethod(page, stand.sshd, 'script')
     const starter = await page.locator(PANE).getAttribute('id')
     const before = new Set(await liveSessions(page))
     await selectSavedProfile(page, name)
@@ -1077,7 +1028,9 @@ test('MaxSessions leaves a shell the person can use, or a no-channel offer whose
     const plain = pane.filter({
       has: page.locator('[data-testid="connection-head"][data-attempt^="plain:"]'),
     })
-    const failed = head.and(page.locator('[data-state="failed"]')).filter({ hasText: 'no-channel' })
+    const failed = head
+      .and(page.locator('[data-state="failed"]'))
+      .filter({ hasText: 'the server refused every session channel' })
     const readyReconnect = failed
       .getByRole('button', { name: 'Reconnect' })
       .and(page.locator('button:enabled'))

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/operation/catalog"
+	"github.com/shady2k/nocx/internal/panedriver"
 
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/diagnostics"
@@ -150,7 +151,7 @@ func (h *probeHold) release() {
 // exists for. Neither means the connection is unusable, and the open path keeps
 // it for exactly that reason; a hold whose connection died is evicted by the
 // pool on the next acquisition, so holding a dead one costs nothing.
-func probeHelperPlatformHeld(ctx context.Context, host string, opts []ssh.ConnectOption, lanes helperInstallProvider, source deploy.ArtifactSource) (*probeHold, string, deploy.Platform, bool, error) {
+func probeHelperPlatformHeld(ctx context.Context, host string, opts []ssh.ConnectOption, lanes helperInstallProvider, source deploy.ArtifactSource) (*probeHold, string, bool, error) {
 	// The probe dials with the interactive rung removed, and the reason is
 	// the open path rather than the git one. Selection runs BEFORE the
 	// session exists (OpenHosted), so this dial is the reference the whole
@@ -182,7 +183,7 @@ func probeHelperPlatformHeld(ctx context.Context, host string, opts []ssh.Connec
 	if err != nil {
 		// No lease, so no hold: the reference this function would hand back was
 		// never taken, and the caller's release is a no-op on nil.
-		return nil, "", deploy.Platform{}, false, fmt.Errorf("probe lease for %s: %w", host, err)
+		return nil, "", false, fmt.Errorf("probe lease for %s: %w", host, err)
 	}
 	// NO deferred Close here, and that absence IS this function: the reference
 	// travels back to the caller, which releases it once the interval it
@@ -192,14 +193,17 @@ func probeHelperPlatformHeld(ctx context.Context, host string, opts []ssh.Connec
 		fingerprint = fp.HostKeyFingerprint()
 	}
 	hold := &probeHold{lease: probe}
+	err = checkHelperArtifact(ctx, probe, source)
+	return hold, fingerprint, err == nil, err
+}
+
+func checkHelperArtifact(ctx context.Context, probe ssh.DiscoveryConn, source deploy.ArtifactSource) error {
 	platform, err := deploy.Probe(ctx, probeExec{probe})
 	if err != nil {
-		return hold, fingerprint, deploy.Platform{}, false, err
+		return err
 	}
-	if _, _, aerr := source.Artifact(platform); aerr != nil {
-		return hold, fingerprint, platform, false, aerr
-	}
-	return hold, fingerprint, platform, true, nil
+	_, _, err = source.Artifact(platform)
+	return err
 }
 
 // probeRefusalIsTheAnswer reports whether the selection probe's refusal is
@@ -666,25 +670,13 @@ func (r *helperRegistry) OpenHosted(ctx context.Context, cfg session.Config, cla
 // not serve, or a lease the helper refused to hand out. probeHold.release is
 // nil-safe and idempotent, so no arm has to test for either.
 func (r *helperRegistry) openHoldingLease(ctx context.Context, cfg session.Config, claim string) (transport.HostedSessionOpen, *probeHold, bool, error) {
-	return r.openHoldingLeaseWith(ctx, cfg, claim, nil)
-}
-
-// farOrderContext is the far route's half of an open ORDER: this machine's
-// opener supplies the plain channel, and the binding is the one connection the
-// whole open rides. It is nil for every open that races no order — a
-// destination with no pane, no driver, or no serving helper.
-type farOrderContext struct {
-	local   *localHelperOpener
-	binding sshPaneBinding
-}
-
-func (r *helperRegistry) openHoldingLeaseWith(ctx context.Context, cfg session.Config, claim string, order *farOrderContext) (transport.HostedSessionOpen, *probeHold, bool, error) {
 	if cfg.Kind != session.KindRemote || cfg.Remote == nil || r.install == nil || r.registry == nil {
 		return transport.HostedSessionOpen{}, nil, false, nil
 	}
 	opts := session.SSHOptionsFromConfig(cfg.Remote)
+	binding, bound := ctx.Value(sshPaneBindingKey{}).(sshPaneBinding)
 	endProbe := diagnostics.Stage(ctx, diagnostics.StageProbe)
-	hold, fingerprint, _, available, err := probeHelperPlatformHeld(ctx, cfg.Host, opts, r.install, r.source)
+	hold, fingerprint, available, err := probeHelperPlatformHeld(ctx, cfg.Host, opts, r.install, r.source)
 	endProbe(err)
 	// THE MODE ARRIVES WITH THE FINGERPRINT, and that order is the design
 	// rather than an accident: the record is keyed by the machine's host key,
@@ -755,23 +747,34 @@ func (r *helperRegistry) openHoldingLeaseWith(ctx context.Context, cfg session.C
 		// failure that also carries a fingerprint (deterministic from the
 		// offered key bytes, independent of trust — ssh.ErrUnknownHostKey /
 		// ErrHostKeyMismatch), so it is the one case that can need this ask
-		// before the key itself is even trusted. Every other probe failure
-		// (unreachable, no auth material, uname exec failed after the dial
-		// succeeded) is answered exactly as before: swallowed here, so the
-		// local opener's own dial a moment later produces the real,
-		// definitive refusal.
+		// before the key itself is even trusted. Platform probe failures on
+		// an authenticated lease still carry the key needed to choose the
+		// owner. Authentication may ask the person for a credential.
 		if ask := helperConsentAskForProbeFailure(cfg.ProfileID, cfg.Host, offeredHostKeyFingerprint(err), err, r.consent, mode); ask != nil {
 			return transport.HostedSessionOpen{}, hold, true, ask
 		}
-		if fingerprint == "" {
-			// known_hosts lists acceptable keys, not the key this connection
-			// authenticated. Defer delivery until the local opener has a lease.
-			mode = hostmode.Raw
+		if hold == nil {
+			// A pane's authentication can ask for a credential. Resolve the
+			// owner on the authenticated lease before either helper can spawn.
+			if offeredHostKeyFingerprint(err) != "" || hostKeyPinMismatch(err) {
+				return transport.HostedSessionOpen{}, nil, true, err
+			}
+			if binding.authenticate == nil {
+				cfg.Remote.IntegrationMode = string(hostmode.Raw)
+				return transport.HostedSessionOpen{}, nil, false, nil
+			}
+			probe, authErr := binding.authenticate(ctx)
+			if authErr != nil {
+				return transport.HostedSessionOpen{}, nil, true, authErr
+			}
+			hold = &probeHold{lease: probe}
+			fingerprint = probe.HostKeyFingerprint()
+			mode = hostModeFor(r.modes, fingerprint)
+			hold.modeFingerprint = fingerprint
+			available = checkHelperArtifact(ctx, probe, r.source) == nil
 		}
-		cfg.Remote.IntegrationMode = string(mode)
-		return transport.HostedSessionOpen{}, hold, false, nil
 	}
-	if binding, ok := ctx.Value(sshPaneBindingKey{}).(sshPaneBinding); ok && binding.confirmHostKey != nil {
+	if binding.confirmHostKey != nil {
 		binding.confirmHostKey(fingerprint)
 	}
 	// THE OPEN'S OWN CONFIG CARRIES THE HOST'S ANSWER. Every later reader of
@@ -789,46 +792,45 @@ func (r *helperRegistry) openHoldingLeaseWith(ctx context.Context, cfg session.C
 	)
 	switch resolver.Resolve(Machine{Fingerprint: fingerprint, Mode: mode}) {
 	case DesiredHelper:
-		// AN UNINSTALL IN PROGRESS REFUSES THE OPEN BEFORE ANYTHING IS
-		// RESERVED OR RACED. The old answer came from admitHelper; it is now a
-		// peek, because the admission itself must be held only across the far
-		// SPAWN and a reservation the race never takes would block the removal
-		// for the whole three-second pause (ALX-2174).
-		if err := r.helperReserved(fingerprint); err != nil {
-			return transport.HostedSessionOpen{}, hold, true, err
+		if !bound || r.far == nil || fingerprint == "" {
+			return transport.HostedSessionOpen{}, hold, true, farShellRefusal(&farhelper.Unavailable{Reason: farhelper.ReasonConnection})
 		}
-		binding, ok := ctx.Value(sshPaneBindingKey{}).(sshPaneBinding)
-		if !ok || r.far == nil {
-			return transport.HostedSessionOpen{}, hold, false, nil
-		}
-		lease, ok := r.far.Serving(binding.connectionID)
-		if !ok || fingerprint == "" || lease.HostKeyFingerprint != fingerprint {
-			return transport.HostedSessionOpen{}, hold, false, nil
-		}
-		// A SERVING FAR HELPER IS RACED, NOT WAITED FOR (ALX-2174, §5.2). The
-		// same order the local route runs gives the pane a shell in three
-		// seconds even when the far helper never answers its spawn: channel 1
-		// is the far shell, channel 2 is this machine's helper's raw shell on
-		// the same connection. No binding or driver is no order — the ordinary
-		// single-shell path stays exactly as it was.
-		// THE ORDER NEEDS A PROOF TO WAIT FOR. A build with no lifecycle kernel
-		// (a server without lifecycle publishing, and every test stand that
-		// wires none) cannot prove a far shell, so racing one would only turn a
-		// working conventional shell into a plain fallback after the pause. The
-		// ordinary single-shell path stays exactly as it was for that wiring —
-		// and it is where the far lane, the authenticated fingerprint and the
-		// installed command are recorded before the open answers (ALX-2176).
-		if !cfg.ShellInput && order != nil && order.local != nil && cfg.PaneID != "" && order.binding.generation != 0 && r.lifecycle != nil {
-			opened, selected, oerr := r.openFarOrder(ctx, cfg, claim, opts, lease.Installed, fingerprint, order.local, order.binding)
-			return opened, hold, selected, oerr
+		lease, err := r.far.AcquireShell(ctx, binding.connectionID, fingerprint)
+		if err != nil {
+			return transport.HostedSessionOpen{}, hold, true, farShellRefusal(err)
 		}
 		release, err := r.admitHelper(fingerprint)
 		if err != nil {
-			return transport.HostedSessionOpen{}, hold, true, err
+			return transport.HostedSessionOpen{}, hold, true, farShellRefusal(err)
 		}
 		defer release()
-		opened, selected, oerr := r.openFarHelper(ctx, cfg, claim, opts, lease.Installed, fingerprint, nil)
-		return opened, hold, selected, oerr
+		if lease.Ctx.Err() != nil {
+			return transport.HostedSessionOpen{}, hold, true, farShellRefusal(&farhelper.Unavailable{Reason: farhelper.ReasonHelperLost})
+		}
+		// Revoking the serving lease abandons a pending open. Existing
+		// terminal sessions have their own carrier and lifetime.
+		openCtx, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(lease.Ctx, cancel)
+		defer stop()
+		defer cancel()
+		installed, err := r.far.ResolveShell(openCtx, lease)
+		if err != nil {
+			return transport.HostedSessionOpen{}, hold, true, farShellRefusal(err)
+		}
+		opened, selected, err := r.openFarHelper(openCtx, cfg, claim, opts, installed, fingerprint)
+		if helperDraining(err) {
+			next, resolveErr := r.far.ResolveShell(openCtx, lease)
+			if resolveErr != nil {
+				return transport.HostedSessionOpen{}, hold, true, farShellRefusal(resolveErr)
+			}
+			if next.Generation != installed.Generation {
+				opened, selected, err = r.openFarHelper(openCtx, cfg, claim, opts, next, fingerprint)
+			}
+		}
+		if ctx.Err() == nil && lease.Ctx.Err() != nil && errors.Is(err, context.Canceled) {
+			err = &farhelper.Unavailable{Reason: farhelper.ReasonHelperLost}
+		}
+		return opened, hold, selected, farShellRefusal(err)
 	case ConsentRequired:
 		// The key is ALREADY trusted (the probe above just dialed it
 		// successfully) — nothing about the host key rides this refusal,
@@ -848,12 +850,26 @@ func (r *helperRegistry) openHoldingLeaseWith(ctx context.Context, cfg session.C
 		// this arm is where the second one is obtained.
 		return transport.HostedSessionOpen{}, hold, true, transport.NewHelperConsentNeeded(cfg.ProfileID, cfg.Host, fingerprint, nil)
 	default:
-		// Refused: raw, script, an explicit helper that failed elsewhere,
-		// or auto with a recorded decline. Falls through to the local
-		// opener exactly as before — declining leaves the connection
-		// usable without the helper.
+		if mode == hostmode.Helper {
+			reason := farhelper.ReasonUnsupportedPlatform
+			if available {
+				// With an artifact available, the resolver refuses explicit
+				// helper mode only after a recorded denial.
+				reason = farhelper.ReasonConsentDenied
+			}
+			return transport.HostedSessionOpen{}, hold, true, farShellRefusal(&farhelper.Unavailable{Reason: reason})
+		}
 		return transport.HostedSessionOpen{}, hold, false, nil
 	}
+}
+
+// farShellRefusal keeps a failed first open on the pane's existing Reconnect
+// path. A withdrawn request and a network permission prompt keep their own handling.
+func farShellRefusal(err error) error {
+	if err == nil || errors.Is(err, context.Canceled) || isLocalNetworkDialRefusal(err) || offeredHostKeyFingerprint(err) != "" {
+		return err
+	}
+	return &panedriver.NoChannelError{Refusal: err}
 }
 
 // helperConsentAskForProbeFailure decides whether a failed platform probe
@@ -911,32 +927,9 @@ func offeredHostKeyFingerprint(err error) string {
 }
 
 // openFarHelper opens the pane's own lane to an already-serving generation.
-// farOpenWiring is what the open ORDER needs from a far helper's spawn, and
-// nothing the ordinary single-shell path does. Nil is the ordinary path: one
-// shell, its proof and its binding are the transport's to install after the
-// answer.
-type farOpenWiring struct {
-	// promptReady is the order's proof: the shell's accepted domain reached
-	// prompt_ready.
-	promptReady func()
-	// loss is the order's typed failure: this leg ended before its proof.
-	loss func(lifecyclechannel.Loss)
-	// claimFacts writes the claim row immediately before the spawn.
-	claimFacts func(context.Context) error
-	// bindSpawning writes the session row immediately after the spawn and
-	// before the attach, which is what the lifecycle cursor applies against.
-	bindSpawning func(context.Context, client.SessionEntry) error
-	// claim is the key this spawn carries, carried out to the binding that
-	// completes the winner's row.
-	claim string
-}
-
-func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, claim string, opts []ssh.ConnectOption, snapshot farhelper.Installed, fingerprint string, w *farOpenWiring) (transport.HostedSessionOpen, bool, error) {
-	// A CANDIDATE IS INVISIBLE UNTIL ITS OPEN WINS (design §5.2). The order
-	// adopts it hidden and publishes it only after the transport accepts the
-	// answer.
-	if w != nil {
-		cfg.Hidden = true
+func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, claim string, opts []ssh.ConnectOption, snapshot farhelper.Installed, fingerprint string) (transport.HostedSessionOpen, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return transport.HostedSessionOpen{}, true, err
 	}
 	opts = append(append([]ssh.ConnectOption(nil), opts...), ssh.WithHostKeyPin(fingerprint))
 	installed := installedHelper{dir: snapshot.Dir, generation: snapshot.Generation, command: deploy.InstalledBinary(snapshot.Dir)}
@@ -1008,26 +1001,11 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 		var lifecycleErr error
 		// The caller's exchange, for the reason helper_hosted.go gives.
 		cursor = newLifecycleCursor(r.lifecycleCursors, r.lifecycleStopping)
-		if w != nil && w.promptReady != nil {
-			// THE ORDER'S PROOF, from the same committed cursor the local route
-			// uses: a prompt_ready that was not applied is not a fact.
-			cursor.onPromptReady = w.promptReady
-		}
 		endChannel := diagnostics.Stage(ctx, diagnostics.StageLifecycle)
 		order, _ := r.lifecycle.(lifecyclechannel.FrameOrder)
-		lossReport := r.reportLifecycleLoss
-		if w != nil && w.loss != nil {
-			axis := r.reportLifecycleLoss
-			lossReport = func(lane lifecycle.LaneID, loss lifecyclechannel.Loss) {
-				if axis != nil {
-					axis(lane, loss)
-				}
-				w.loss(loss)
-			}
-		}
 		lifecycleAdapter, lifecycleErr = lifecyclechannel.NewStream(
 			log.NewSlogAdapter(r.log).WithContext(ctx), driveKernel, coordinatorConn,
-			lifecyclechannel.WithLossReporter(lossReport),
+			lifecyclechannel.WithLossReporter(r.reportLifecycleLoss),
 			lifecyclechannel.WithFrameOrder(ctx, order),
 			lifecyclechannel.WithFrameScope(cursor.applyFrame),
 			lifecyclechannel.WithSetupTimeout(remoteShellSetupTimeout),
@@ -1108,8 +1086,12 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	// budget the adapter above gives the shell that follows them.
 	spawnCtx, cancelSpawn := context.WithTimeout(ctx, farHelperAnswerTimeout)
 	endSpawn := diagnostics.Stage(ctx, diagnostics.StageSpawn)
-	if w != nil && w.claimFacts != nil {
-		if cerr := w.claimFacts(ctx); cerr != nil {
+	if r.bindings != nil && claim != "" {
+		if cerr := transport.WriteSpawnClaim(ctx, content.Session{
+			ID: claim, ClaimGeneration: snapshot.Generation,
+			Host: cfg.Host, Account: f.account, ProfileID: cfg.ProfileID,
+			Route: transport.SessionRouteOf(cfg), Fingerprint: fingerprint, HelperCommand: installed.command,
+		}); cerr != nil {
 			cancelSpawn()
 			endSpawn(cerr)
 			endLifecycleLeg("open-rollback:claim")
@@ -1143,6 +1125,11 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	if err != nil {
 		endSpawn(err)
 		endLifecycleLeg("open-rollback:spawn")
+		if helperDraining(err) {
+			if releaseErr := transport.ReleaseRefusedSpawnClaim(ctx, claim); releaseErr != nil {
+				return transport.HostedSessionOpen{}, true, fmt.Errorf("clear the refused far spawn's claim: %w", releaseErr)
+			}
+		}
 		return transport.HostedSessionOpen{}, true, farHelperAnswerError("spawn", err)
 	}
 	// WHOSE SHELL IS IT. A reused reply names the one an earlier attempt at
@@ -1153,12 +1140,15 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	if downlink != nil {
 		downlink.Bind(entry.HostSessionID)
 	}
-	// AND ITS ROW EXISTS BEFORE THE ATTACH (ALX-2174). The hidden candidate's
-	// lifecycle leg is pumped by the order before it is shown, and a frame with
-	// no binding to apply against halts on ErrLifecycleCursorMissing — the same
-	// ordering the local route learned in nocx-oalo1.8.3.
-	if w != nil && w.bindSpawning != nil {
-		if berr := w.bindSpawning(ctx, entry); berr != nil {
+	// The binding must exist before the lifecycle cursor can apply a frame.
+	if r.bindings != nil && claim != "" {
+		zero := uint64(0)
+		if berr := r.bindings.BindSpawnedSession(ctx, content.Session{
+			ID: entry.HostSessionID.Session, Generation: entry.HostSessionID.Generation,
+			Host: cfg.Host, Account: f.account, ProfileID: cfg.ProfileID,
+			Route: transport.SessionRouteOf(cfg), Fingerprint: fingerprint, HelperCommand: installed.command,
+			LifecycleApplied: &zero,
+		}, claim); berr != nil {
 			endLifecycleLeg("open-rollback:binding")
 			if !entry.Reused {
 				r.rollbackUnacceptedShell(ctx, c, entry.HostSessionID, cfg.Host)
@@ -1368,8 +1358,8 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	}
 	opened := transport.HostedSessionOpen{
 		Session: sess, Host: cfg.Host, Account: f.account, Generation: installed.generation,
-		ConventionalInput: cfg.ShellInput,
-		HelperCommand:     installed.command, Fingerprint: fingerprint,
+		ConventionalInput: cfg.ShellInput, Claim: claim,
+		HelperCommand: installed.command, Fingerprint: fingerprint,
 		LifecycleLane: lifecycleLane, StartLifecycle: startLifecycle,
 		AbortLifecycle: abortLifecycle, DetachLifecycle: detachLifecycle,
 		// The two ends of one fact meet here and nowhere else: the
@@ -1379,130 +1369,7 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 		// function, and the content store stays where it is (nocx-k6p18.25).
 		ObserveOutputHoles: attached.OnOutputHole,
 	}
-	if w != nil {
-		opened.Claim = w.claim
-		// THE CANDIDATE'S OWN END: a hidden far shell that lost the race is
-		// closed by the order. Its lane, its tools and this carrier's client
-		// belong to it alone; the serving lease every pane shares is not
-		// touched.
-		opened.AbortCarrier = func() {
-			r.mu.Lock()
-			delete(r.hosts, sid)
-			r.mu.Unlock()
-			r.tearDownFarToolSocket(sid)
-			h.mu.Lock()
-			h.closeLocked()
-			h.mu.Unlock()
-		}
-	}
 	return opened, true, nil
-}
-
-// openFarOrder runs ONE open order over a serving far helper (ALX-2174).
-//
-// Channel 1 is the far helper's own shell, proved by its lifecycle cursor and
-// bound before its attach; channel 2 is THIS machine's helper's raw shell on the
-// same destination and the same pooled connection. The order is the same
-// panedriver.Order the local route runs, so the pause, the fallback, the quiet
-// swap and the first-bind barrier have one implementation rather than two.
-//
-// THE RESULT IS THE WINNER'S OWN OPEN ANSWER. The far route builds one
-// (helper command, generation, address, fingerprint, lifecycle lane); the plain
-// route builds one through its own spawn. Neither is rebuilt from the other's
-// metadata.
-func (r *helperRegistry) openFarOrder(ctx context.Context, cfg session.Config, claim string, opts []ssh.ConnectOption, snapshot farhelper.Installed, fingerprint string, local *localHelperOpener, binding sshPaneBinding) (transport.HostedSessionOpen, bool, error) {
-	// AN UNINSTALL IN PROGRESS REFUSES THE OPEN, and the order must not turn
-	// that refusal into a plain shell: the person asked for the far helper and
-	// its removal is a decision about that machine, not a slow answer. The
-	// admission itself is held only across the far SPAWN below.
-	if err := r.helperReserved(fingerprint); err != nil {
-		return transport.HostedSessionOpen{}, true, err
-	}
-	driver, clock, pause := local.orderParts()
-	if driver == nil {
-		return transport.HostedSessionOpen{}, true, errors.New("far order: no pane driver is wired")
-	}
-	target, err := sshTargetFor(ctx, local.resolveTarget, cfg.Host, opts...)
-	if err != nil {
-		return transport.HostedSessionOpen{}, true, fmt.Errorf("far order: resolve the destination once: %w", err)
-	}
-	carrier := &paneOrderCarrier{
-		opener: local, driver: driver, cfg: cfg,
-		ctx:          context.WithoutCancel(ctx),
-		binder:       local.binder,
-		connectionID: binding.connectionID, generation: binding.generation,
-		integratedOpen: func(ctx context.Context, shell *orderedShell) (transport.HostedSessionOpen, error) {
-			return r.farOrderSpawn(ctx, cfg, claim, opts, snapshot, fingerprint, shell)
-		},
-		plainOpen: func(ctx context.Context) (transport.HostedSessionOpen, error) {
-			return local.farOrderPlainCandidate(ctx, cfg, binding.client, target, binding.helperGeneration, claim)
-		},
-	}
-	shown, err := driver.StartOrder(ctx, cfg.PaneID, carrier, clock, pause)
-	if err != nil {
-		return transport.HostedSessionOpen{}, true, err
-	}
-	res := carrier.result(shown)
-	if res.Hosted == nil {
-		return transport.HostedSessionOpen{}, true, errors.New("far order: the shown shell carries no open answer")
-	}
-	hosted := *res.Hosted
-	hosted.AcceptFirst = carrier.AcceptFirst
-	hosted.BindingGeneration = binding.generation
-	hosted.Claim = res.Claim
-	return hosted, true, nil
-}
-
-// farOrderSpawn opens the order's channel 1 on the far helper, with its proof,
-// its loss and its durable binding wired to the candidate the order holds.
-//
-// THE ADMISSION LASTS FOR THIS SPAWN, not for the race: an uninstall waits for
-// the far spawn to register its carrier or roll back, which is the interval the
-// guard exists for. The plain channel and the person's answer afterwards are
-// not that interval.
-func (r *helperRegistry) farOrderSpawn(ctx context.Context, cfg session.Config, claim string, opts []ssh.ConnectOption, snapshot farhelper.Installed, fingerprint string, shell *orderedShell) (transport.HostedSessionOpen, error) {
-	release, err := r.admitHelper(fingerprint)
-	if err != nil {
-		return transport.HostedSessionOpen{}, err
-	}
-	defer release()
-	w := &farOpenWiring{
-		promptReady: shell.proved,
-		loss: func(loss lifecyclechannel.Loss) {
-			shell.failedWith(fmt.Errorf("the accepted domain was lost before prompt_ready: %s", loss.Cause))
-		},
-		claim: claim,
-	}
-	if r.bindings != nil {
-		helperCommand := deploy.InstalledBinary(snapshot.Dir)
-		account := accountFromOptions(opts)
-		w.claimFacts = func(ctx context.Context) error {
-			return transport.WriteSpawnClaim(ctx, content.Session{
-				ID: claim, ClaimGeneration: snapshot.Generation,
-				Host: cfg.Host, Account: account, ProfileID: cfg.ProfileID,
-				Route: transport.SessionRouteOf(cfg), Fingerprint: fingerprint,
-				HelperCommand: helperCommand,
-			})
-		}
-		w.bindSpawning = func(ctx context.Context, entry client.SessionEntry) error {
-			zero := uint64(0)
-			return r.bindings.BindSpawnedSession(ctx, content.Session{
-				ID:         entry.HostSessionID.Session,
-				Generation: entry.HostSessionID.Generation,
-				Host:       cfg.Host, Account: account, ProfileID: cfg.ProfileID,
-				Route: transport.SessionRouteOf(cfg), Fingerprint: fingerprint,
-				HelperCommand: helperCommand, LifecycleApplied: &zero,
-			}, claim)
-		}
-	}
-	opened, selected, oerr := r.openFarHelper(ctx, cfg, claim, opts, snapshot, fingerprint, w)
-	if oerr != nil {
-		return transport.HostedSessionOpen{}, oerr
-	}
-	if !selected {
-		return transport.HostedSessionOpen{}, errors.New("far order: the serving helper declined its own destination")
-	}
-	return opened, nil
 }
 
 // bridgeLifecycle carries the shell's lifecycle bytes between the helper
@@ -1851,17 +1718,6 @@ func (r *helperRegistry) admitHelper(fp string) (func(), error) {
 			delete(r.admitted, fp)
 		}
 	}, nil
-}
-
-// helperReserved answers, without taking an admission, whether an uninstall is
-// in progress for this machine.
-func (r *helperRegistry) helperReserved(fp string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, closing := r.closing[fp]; closing || (fp == "" && len(r.closing) != 0) {
-		return errors.New("helper uninstall in progress; retry after it finishes")
-	}
-	return nil
 }
 
 func (r *helperRegistry) reserveHelperClose(fp string) error {

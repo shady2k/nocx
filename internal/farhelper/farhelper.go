@@ -334,6 +334,11 @@ type Dialer interface {
 	Dial(ctx context.Context, target Target, installed Installed) (*client.Client, error)
 }
 
+// SpawnResolver resolves the selected helper on the authenticated target.
+type SpawnResolver interface {
+	ResolveSpawn(ctx context.Context, target Target, candidate Installed) (Installed, error)
+}
+
 // Config is everything a Registry needs. Every remote seam must be present; a
 // composition that has none answers exec-forbidden rather than panicking.
 type Config struct {
@@ -343,6 +348,7 @@ type Config struct {
 	Probe       Prober
 	Install     Installer
 	Dial        Dialer
+	Spawn       SpawnResolver
 	// InstallRows, when present, is told the row of every background helper
 	// install this registry starts. Nil draws nothing.
 	InstallRows InstallRowObserver
@@ -494,6 +500,10 @@ func (r *Registry) Serving(connectionID string) (*Lease, bool) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.servingLocked()
+}
+
+func (e *entry) servingLocked() (*Lease, bool) {
 	if e.ctx.Err() != nil || e.statusLocked().State != StateServing || e.client == nil || e.servingCtx == nil || e.installed == nil {
 		return nil, false
 	}
@@ -506,7 +516,23 @@ func (r *Registry) Serving(connectionID string) (*Lease, bool) {
 	default:
 	}
 	installed := *e.installed
-	return &Lease{client: e.client, Ctx: e.servingCtx, Installed: installed, HostKeyFingerprint: e.conn.HostKeyFingerprint}, true
+	return &Lease{
+		client: e.client, Ctx: e.servingCtx, Installed: installed,
+		HostKeyFingerprint: e.conn.HostKeyFingerprint, target: e.target(e.decisionState),
+	}, true
+}
+
+// ResolveShell reads the actual owner for a new shell even when the actor's
+// client is still connected to a superseded generation.
+func (r *Registry) ResolveShell(ctx context.Context, lease *Lease) (Installed, error) {
+	return r.resolveSpawn(ctx, lease.target, lease.Installed)
+}
+
+func (r *Registry) resolveSpawn(ctx context.Context, target Target, candidate Installed) (Installed, error) {
+	if r.cfg.Spawn == nil {
+		return candidate, nil
+	}
+	return r.cfg.Spawn.ResolveSpawn(ctx, target, candidate)
 }
 
 // Acquire answers a lease on the connection's far helper. It waits while the
@@ -518,43 +544,117 @@ func (r *Registry) Serving(connectionID string) (*Lease, bool) {
 // the background decision's. The caller's own context bounds the wait for a
 // decision that is still starting.
 func (r *Registry) Acquire(ctx context.Context, connectionID string) (*Lease, error) {
+	return r.acquire(ctx, connectionID, "")
+}
+
+// AcquireShell waits for the authenticated host's helper before a pane can
+// spawn. A waiting pane lets the connection's decision install on a healthy
+// link before a terminal channel exists.
+func (r *Registry) AcquireShell(ctx context.Context, connectionID, fingerprint string) (*Lease, error) {
+	if fingerprint == "" {
+		return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if lease, ready := r.Serving(connectionID); ready && lease.HostKeyFingerprint == fingerprint {
+		return lease, nil
+	}
+	return r.acquire(ctx, connectionID, fingerprint)
+}
+
+func (r *Registry) acquire(ctx context.Context, connectionID, shellFingerprint string) (*Lease, error) {
 	e := r.entry(connectionID)
 	if e == nil {
 		return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
 	}
-	for {
+	var retryID uint64
+	canRequestRetry := shellFingerprint != ""
+	var inputsChecked <-chan struct{}
+	if shellFingerprint != "" {
 		e.mu.Lock()
-		if e.ctx.Err() != nil {
+		if e.shellWaiters == nil {
+			e.shellWaiters = make(map[string]int)
+		}
+		e.shellWaiters[shellFingerprint]++
+		// The user's consent may have changed while the actor still has a
+		// refusal cached. Let the decision owner read the stores once more.
+		if !e.closed && !e.frozen && e.phase == phaseAbsent && !outcomeAbsent(e.reason) {
+			if e.shellInputs == nil {
+				e.shellInputs = make(chan struct{})
+			}
+			inputsChecked = e.shellInputs
+		}
+		e.mu.Unlock()
+		e.notify()
+		defer func() {
+			e.mu.Lock()
+			e.shellWaiters[shellFingerprint]--
+			if e.shellWaiters[shellFingerprint] == 0 {
+				delete(e.shellWaiters, shellFingerprint)
+			}
+			e.mu.Unlock()
+		}()
+	}
+	if inputsChecked != nil {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-e.ctx.Done():
+			return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
+		case <-inputsChecked:
+		}
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		e.mu.Lock()
+		if e.closed || e.ctx.Err() != nil {
 			e.mu.Unlock()
 			return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
 		}
-		if e.frozen && e.phase != phaseAbsent {
+		if e.frozen && (shellFingerprint != "" || e.phase != phaseAbsent) {
 			e.mu.Unlock()
 			return nil, &Unavailable{Reason: ReasonHelperLost, Action: ActionNone}
 		}
-		switch e.phase {
-		case phaseServing:
-			if e.client != nil && e.servingCtx != nil && e.installed != nil {
-				installed := *e.installed
-				lease := &Lease{client: e.client, Ctx: e.servingCtx, Installed: installed}
-				e.mu.Unlock()
-				return lease, nil
+		openingShell := shellFingerprint != "" && e.conn.State == hostconn.Opening
+		awaitingFingerprint := shellFingerprint != "" && e.conn.HostKeyFingerprint == ""
+		if shellFingerprint != "" && !openingShell &&
+			(!e.connectedLocked() || (!awaitingFingerprint && e.conn.HostKeyFingerprint != shellFingerprint)) {
+			e.mu.Unlock()
+			return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
+		}
+		if canRequestRetry && !openingShell && !awaitingFingerprint {
+			// An open that arrived during authentication gets its one retry
+			// once the authenticated connection is ready.
+			canRequestRetry = false
+			if e.shellCanRetryLocked() {
+				retryID = e.workID
+				e.shellRetry = retryID
+				e.notify()
 			}
-		case phaseAbsent:
-			status := e.statusLocked()
-			e.mu.Unlock()
-			return nil, &Unavailable{Reason: status.Reason, Action: status.Action}
-		case phaseBroken:
-			status := e.statusLocked()
-			e.mu.Unlock()
-			return nil, &Unavailable{Reason: status.Reason, Action: status.Action}
-		case phaseDeciding:
-			if e.connectedLocked() {
-				// Starting: a decision is running, and waiting is the honest
-				// answer because the wire has no "starting" reason.
-			} else {
+		}
+		awaitingRetry := retryID != 0 && retryID == e.workID && e.shellCanRetryLocked()
+		if !openingShell && !awaitingFingerprint && !awaitingRetry {
+			switch e.phase {
+			case phaseServing:
+				if lease, ready := e.servingLocked(); ready {
+					e.mu.Unlock()
+					if shellFingerprint != "" && lease.HostKeyFingerprint != shellFingerprint {
+						return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
+					}
+					return lease, nil
+				}
+			case phaseAbsent, phaseBroken:
+				status := e.statusLocked()
 				e.mu.Unlock()
-				return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
+				return nil, &Unavailable{Reason: status.Reason, Action: status.Action}
+			case phaseDeciding:
+				if !e.connectedLocked() {
+					e.mu.Unlock()
+					return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
+				}
 			}
 		}
 		ready := e.ready
@@ -699,6 +799,7 @@ type Lease struct {
 	Ctx                context.Context
 	Installed          Installed
 	HostKeyFingerprint string
+	target             Target
 }
 
 // Client reads the registry-owned client. Only Acquire can supply it; a zero

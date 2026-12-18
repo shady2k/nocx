@@ -23,25 +23,46 @@ import (
 )
 
 // DurableSpawnClaim is one open's two keys and the one writer that records
-// them. A key is written at most once, and only by the carrier that is about
-// to spend it.
+// them. A key is written by the carrier that is about to spend it and can be
+// routed again after an explicit refusal before admission.
 type DurableSpawnClaim struct {
 	key         string
 	plainKey    string
 	workspaceID string
 	paneID      string
 	write       func(context.Context, content.Session) error
+	remove      func(context.Context, string) error
 
 	mu      sync.Mutex
 	written map[string]bool
 }
 
-func newDurableSpawnClaim(key, workspaceID, paneID string, write func(context.Context, content.Session) error) *DurableSpawnClaim {
+func newDurableSpawnClaim(key, workspaceID, paneID string, write func(context.Context, content.Session) error, remove func(context.Context, string) error) *DurableSpawnClaim {
 	return &DurableSpawnClaim{
 		key: key, plainKey: key + "-plain",
-		workspaceID: workspaceID, paneID: paneID, write: write,
+		workspaceID: workspaceID, paneID: paneID, write: write, remove: remove,
 		written: make(map[string]bool, 2),
 	}
+}
+
+// ReleaseRefusedSpawnClaim withdraws the recorded route after the helper
+// explicitly refused admission before creating a session. A retry records its
+// own route before sending the same key to another generation.
+func ReleaseRefusedSpawnClaim(ctx context.Context, key string) error {
+	c, ok := DurableSpawnClaimFrom(ctx)
+	if !ok {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.written[key] {
+		return nil
+	}
+	if err := c.remove(ctx, key); err != nil {
+		return err
+	}
+	delete(c.written, key)
+	return nil
 }
 
 // Key is the integrated attempt's key.
@@ -80,19 +101,16 @@ func (c *DurableSpawnClaim) writeRow(ctx context.Context, sess content.Session) 
 		return fmt.Errorf("transport: claim %q is not one of this open's keys", sess.ID)
 	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.written[sess.ID] {
-		c.mu.Unlock()
 		return nil
 	}
-	c.mu.Unlock()
 	sess.WorkspaceID = c.workspaceID
 	sess.PaneID = c.paneID
 	if err := c.write(ctx, sess); err != nil {
 		return err
 	}
-	c.mu.Lock()
 	c.written[sess.ID] = true
-	c.mu.Unlock()
 	return nil
 }
 

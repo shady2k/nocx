@@ -110,7 +110,9 @@ type event struct {
 	// starts. It is minted by the tick's owner and carried in, so the reducer
 	// stays pure and the attempt's row is still named before any remote work
 	// begins.
-	operationID string
+	operationID    string
+	shellRequested bool
+	retryShell     bool
 }
 type stepResult struct {
 	kind                     stepKind
@@ -191,7 +193,7 @@ func transition(s decisionState, ev event) (decisionState, effects) {
 			// of the prior host's build or terminal outcome.
 			s.installed = nil
 			s.everServed = false
-			if s.phase == phaseAbsent && outcomeAbsent(s.reason) {
+			if s.phase == phaseAbsent {
 				s.phase = phaseDeciding
 				s.reason = ""
 				s.action = ActionNone
@@ -336,6 +338,7 @@ func transition(s decisionState, ev event) (decisionState, effects) {
 			case stepDial:
 				retire()
 				s.client = r.peer
+				s.installed = &r.build
 				s.phase = phaseServing
 				s.reason = ""
 				s.action = ActionNone
@@ -348,6 +351,19 @@ func transition(s decisionState, ev event) (decisionState, effects) {
 		interrupt()
 		s.closed = true
 	case eventTick:
+		if ev.retryShell && !s.frozen && s.conn.State == hostconn.Connected {
+			if s.phase == phaseAbsent && s.reason == ReasonInstallFailed {
+				s.platform = nil
+				s.found = false
+				s.installed = nil
+				s.readFailures = 0
+			}
+			s.phase = phaseDeciding
+			s.reason = ""
+			s.action = ActionNone
+			s.attempt = 0
+			s.nextAttemptAt = 0
+		}
 		if s.phase == phaseAbsent || s.closed || s.frozen {
 			return s, fx
 		}
@@ -363,7 +379,7 @@ func transition(s decisionState, ev event) (decisionState, effects) {
 				fx.step = stepProbe
 			case !s.found:
 				fx.step = stepFind
-			case !s.conn.Slow && s.conn.ShellReady:
+			case ev.shellRequested || (!s.conn.Slow && s.conn.ShellReady):
 				fx.step = stepInstall
 			default:
 				return s, fx
@@ -526,6 +542,9 @@ type entry struct {
 	wake            chan struct{}
 	stopped         chan struct{}
 	ready           chan struct{}
+	shellWaiters    map[string]int
+	shellInputs     chan struct{}
+	shellRetry      uint64
 	active          int
 	freezeAcks      []chan struct{}
 	uninstall       uninstallInbox
@@ -547,6 +566,13 @@ func newEntry(r *Registry, c Connection) *entry {
 }
 func (e *entry) start()                { go e.run() }
 func (e *entry) connectedLocked() bool { return e.haveConn && e.conn.State == hostconn.Connected }
+
+// shellCanRetryLocked permits a new pane open to retry a failed decision.
+func (e *entry) shellCanRetryLocked() bool {
+	return !e.closed && !e.frozen && e.connectedLocked() &&
+		(e.phase == phaseBroken || (e.phase == phaseAbsent && e.reason == ReasonInstallFailed))
+}
+
 func (e *entry) notify() {
 	select {
 	case e.wake <- struct{}{}:
@@ -611,9 +637,22 @@ func (e *entry) statusLocked() Status {
 func (e *entry) accept(ev event) {
 	ev.now = time.Duration(e.r.cfg.Clock.Now())
 	e.mu.Lock()
+	if ev.kind == eventTick {
+		ev.shellRequested = e.shellWaiters[e.conn.HostKeyFingerprint] > 0
+		if ev.shellRequested && e.shellRetry == e.workID && e.shellCanRetryLocked() {
+			ev.retryShell = true
+			e.shellRetry = 0
+		}
+	}
 	previous := e.client
+	previousFingerprint := e.conn.HostKeyFingerprint
+	previousState := e.conn.State
 	next, fx := transition(e.decisionState, ev)
 	e.decisionState = next
+	if (ev.kind == eventInputs || ev.kind == eventFreeze) && e.shellInputs != nil {
+		close(e.shellInputs)
+		e.shellInputs = nil
+	}
 	if previous != e.client || e.closed || ev.kind == eventFreeze || ev.kind == eventThaw {
 		if e.servingCancel != nil {
 			e.servingCancel()
@@ -627,7 +666,7 @@ func (e *entry) accept(ev event) {
 	}
 	status := e.statusLocked()
 	changed := status != e.lastStatus || ev.kind == eventClose
-	if changed {
+	if changed || ev.kind == eventFreeze || previousFingerprint != e.conn.HostKeyFingerprint || previousState != e.conn.State {
 		e.lastStatus = status
 		close(e.ready)
 		e.ready = make(chan struct{})
@@ -781,7 +820,7 @@ func (e *entry) launch(kind stepKind, s decisionState) {
 		cancel()
 	}
 	e.inboxMu.Unlock()
-	target := Target{ConnectionID: e.id, Destination: s.conn.Destination, HostKeyFingerprint: s.conn.HostKeyFingerprint, Generation: s.conn.Generation}
+	target := e.target(s)
 	go func() {
 		defer cancel()
 		result := stepResult{kind: kind, fingerprint: target.HostKeyFingerprint, generation: s.conn.Generation, revision: s.rev, id: s.workID}
@@ -796,11 +835,18 @@ func (e *entry) launch(kind stepKind, s decisionState) {
 			case stepInstall:
 				result.build, result.err = e.r.cfg.Install.Install(ctx, target, *s.platform, e.installProgress(s.install))
 			case stepDial:
-				result.peer, result.err = e.r.cfg.Dial.Dial(ctx, target, *s.installed)
+				result.build, result.err = e.r.resolveSpawn(ctx, target, *s.installed)
+				if result.err == nil {
+					result.peer, result.err = e.r.cfg.Dial.Dial(ctx, target, result.build)
+				}
 			}
 		}
 		e.results <- result
 	}()
+}
+
+func (e *entry) target(s decisionState) Target {
+	return Target{ConnectionID: e.id, Destination: s.conn.Destination, HostKeyFingerprint: s.conn.HostKeyFingerprint, Generation: s.conn.Generation}
 }
 
 func (e *entry) watchClient(peer *client.Client, ctx context.Context) {

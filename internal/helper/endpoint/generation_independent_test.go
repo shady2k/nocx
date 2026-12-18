@@ -130,7 +130,7 @@ func TestGenerationSelectionRecordContractInLockDir(t *testing.T) {
 	// Confirmed rollback C -> A swaps current and restored in place and records the exact triple.
 	tx1 := endpoint.GenerationRollback{Transaction: "tx-rollback-1", Expected: c.Generation, Restored: a.Generation}
 	readyOK := func(context.Context, endpoint.GenerationSelection) error { return nil }
-	if err = admission.Restore(ctx, tx1, readyOK); err != nil {
+	if err = admission.RestoreBuilds(ctx, tx1, c.Release, a.Release, readyOK); err != nil {
 		t.Fatalf("restore C -> A: %v", err)
 	}
 	_, rec = readSelectionRecord(t, dir)
@@ -145,7 +145,7 @@ func TestGenerationSelectionRecordContractInLockDir(t *testing.T) {
 	}
 
 	// Replay succeeds only when the full triple matches and current is restored.
-	if err = admission.Restore(ctx, tx1, readyOK); err != nil {
+	if err = admission.RestoreBuilds(ctx, tx1, c.Release, a.Release, readyOK); err != nil {
 		t.Fatalf("exact triple replay = %v, want nil", err)
 	}
 	for _, mismatch := range []struct {
@@ -156,7 +156,7 @@ func TestGenerationSelectionRecordContractInLockDir(t *testing.T) {
 		{"different-expected", endpoint.GenerationRollback{Transaction: tx1.Transaction, Expected: b.Generation, Restored: a.Generation}},
 		{"different-restored", endpoint.GenerationRollback{Transaction: tx1.Transaction, Expected: c.Generation, Restored: b.Generation}},
 	} {
-		if err = admission.Restore(ctx, mismatch.tx, readyOK); !errors.Is(err, endpoint.ErrGenerationChanged) {
+		if err = admission.RestoreBuilds(ctx, mismatch.tx, version.BuildIdentity{}, version.BuildIdentity{}, readyOK); !errors.Is(err, endpoint.ErrGenerationChanged) {
 			t.Fatalf("replay with %s = %v, want ErrGenerationChanged", mismatch.name, err)
 		}
 	}
@@ -166,7 +166,7 @@ func TestGenerationSelectionRecordContractInLockDir(t *testing.T) {
 		t.Fatalf("activate D: %v", err)
 	}
 	verifyCalled := false
-	err = admission.Restore(ctx, tx1, func(context.Context, endpoint.GenerationSelection) error {
+	err = admission.RestoreBuilds(ctx, tx1, c.Release, a.Release, func(context.Context, endpoint.GenerationSelection) error {
 		verifyCalled = true
 		return nil
 	})
@@ -204,7 +204,7 @@ func TestRestoreReplayStillVerifiesReadinessAfterInterruption(t *testing.T) {
 	}
 
 	tx := endpoint.GenerationRollback{Transaction: "tx-interrupted-after-publish", Expected: c.Generation, Restored: a.Generation}
-	if err := admission.Restore(ctx, tx, func(context.Context, endpoint.GenerationSelection) error { return nil }); err != nil {
+	if err := admission.RestoreBuilds(ctx, tx, c.Release, a.Release, func(context.Context, endpoint.GenerationSelection) error { return nil }); err != nil {
 		t.Fatalf("initial restore: %v", err)
 	}
 
@@ -212,7 +212,7 @@ func TestRestoreReplayStillVerifiesReadinessAfterInterruption(t *testing.T) {
 	// the replay MUST re-verify readiness of the restored endpoint before succeeding.
 	errNotReady := errors.New("restored endpoint is not ready on replay")
 	verifyCalls := 0
-	replayErr := admission.Restore(ctx, tx, func(_ context.Context, owner endpoint.GenerationSelection) error {
+	replayErr := admission.RestoreBuilds(ctx, tx, c.Release, a.Release, func(_ context.Context, owner endpoint.GenerationSelection) error {
 		verifyCalls++
 		if owner.Generation != a.Generation {
 			t.Errorf("verifyReady owner = %s, want %s", owner.Generation, a.Generation)
@@ -252,8 +252,8 @@ func TestSameHelperBytesAcrossReleasesUpdatesReleaseIdentityWithoutProcessSwap(t
 
 		// Restore must never be invoked with equal hashes; confirm the contract rejects it.
 		equalTx := endpoint.GenerationRollback{Transaction: "tx-equal-hash", Expected: sameHash, Restored: sameHash}
-		if err = admission.Restore(ctx, equalTx, func(context.Context, endpoint.GenerationSelection) error { return nil }); err == nil {
-			t.Fatal("Restore accepted equal expected/restored hashes, want rejection")
+		if err = admission.RestoreBuilds(ctx, equalTx, r2, r1, func(context.Context, endpoint.GenerationSelection) error { return nil }); err == nil {
+			t.Fatal("RestoreBuilds accepted equal expected/restored hashes, want rejection")
 		}
 
 		current, err := admission.Current(ctx)
@@ -309,6 +309,7 @@ func TestVerifiedRollbackWhenPreviousHelperAlreadyExited(t *testing.T) {
 	aSource := buildReleaseVariant(t, "-ldflags=-buildid=coord-rollback-A")
 	cSource := buildReleaseVariant(t, "-ldflags=-buildid=coord-rollback-C")
 	home := helperHome(t)
+	t.Setenv("HOME", home)
 	dir := endpoint.Dir(home)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -362,8 +363,8 @@ func TestVerifiedRollbackWhenPreviousHelperAlreadyExited(t *testing.T) {
 		return peer.Close()
 	}
 	badTx := endpoint.GenerationRollback{Transaction: "tx-bad-activate-under-lock", Expected: c.Generation, Restored: a.Generation}
-	if restoreErr := admission.Restore(deadlockCtx, badTx, badCheck); restoreErr == nil {
-		t.Fatal("Restore succeeded when verifyReady invoked ordinary local.Open(Binary)/Activate under the exclusive lock")
+	if restoreErr := admission.RestoreBuilds(deadlockCtx, badTx, version.BuildIdentity{}, version.BuildIdentity{}, badCheck); restoreErr == nil {
+		t.Fatal("RestoreBuilds succeeded when verifyReady invoked ordinary local.Open(Binary)/Activate under the exclusive lock")
 	}
 	if sel := currentFromHelper(t, ctx, home, c.Binary); sel.Generation != c.Generation {
 		t.Fatalf("current after failed lock-reentrant restore = %s, want C %s", sel.Generation, c.Generation)
@@ -372,6 +373,17 @@ func TestVerifiedRollbackWhenPreviousHelperAlreadyExited(t *testing.T) {
 
 	// Verified rollback C -> A when A has already exited must prepare/verify A without
 	// admitting new sessions before publication, then publish A while keeping C's PTY alive.
+	standbyPeer, err := local.PrepareRollback(ctx, local.Config{Dir: dir, Generation: a.Generation, Binary: a.Binary})
+	if err != nil {
+		t.Fatalf("prepare standby A for rollback: %v", err)
+	}
+	defer func() { _ = standbyPeer.Close() }()
+	_, err = standbyPeer.Spawn(ctx, params)
+	assertDraining(t, "standby A Spawn before RestoreBuilds publication", err)
+	if sel := currentFromHelper(t, ctx, home, c.Binary); sel.Generation != c.Generation {
+		t.Fatalf("current after standby preparation before publication = %s, want C %s", sel.Generation, c.Generation)
+	}
+
 	tx := endpoint.GenerationRollback{Transaction: "tx-rollback-exited-A", Expected: c.Generation, Restored: a.Generation}
 	checkReady := func(checkCtx context.Context, owner endpoint.GenerationSelection) error {
 		peer, openErr := local.Open(checkCtx, local.Config{Dir: dir, Generation: owner.Generation})
@@ -380,8 +392,8 @@ func TestVerifiedRollbackWhenPreviousHelperAlreadyExited(t *testing.T) {
 		}
 		return peer.Close()
 	}
-	if restoreErr := admission.Restore(ctx, tx, checkReady); restoreErr != nil {
-		// Verify C's PTY is still alive even when Restore fails on a6c7f6df2 with ErrNoEndpoint.
+	if restoreErr := admission.RestoreBuilds(ctx, tx, version.BuildIdentity{}, version.BuildIdentity{}, checkReady); restoreErr != nil {
+		// Verify C's PTY is still alive even when RestoreBuilds fails.
 		assertGenerationPTY(t, ctx, "C-still-alive-on-restore-error", cPeer, cSession)
 		t.Fatalf("verified rollback C -> A after A exited cleanly failed: %v (expected standby preparation and verified restore of A)", restoreErr)
 	}

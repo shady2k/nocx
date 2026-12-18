@@ -490,7 +490,7 @@ func (l *daemonLifecycle) maybeDrainLocked() bool {
 	// asked only while nobody has reached the daemon: the deadline it names
 	// was the question "was this helper ever dialed", and a bound client has
 	// answered it even if a stale callback once said otherwise (review M1).
-	if (!l.reached && l.deadlineExpired) || (l.connectedExpired && l.clients == 0 && l.sessions == 0) {
+	if (!l.reached && l.deadlineExpired) || (l.connectedExpired && l.working == 0 && l.sessions == 0) {
 		l.draining = true
 		return true
 	}

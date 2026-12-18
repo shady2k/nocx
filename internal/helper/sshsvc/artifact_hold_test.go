@@ -30,7 +30,7 @@ func TestLocalArtifactSSHSurvivesIdle(t *testing.T) {
 	hash := sha256.Sum256(data)
 	generation := proto.GenerationID(hex.EncodeToString(hash[:]))
 	home := helperAccount(t)
-	runHelperDaemon(t, bin, home, generation)
+	localHelper := runHelperDaemon(t, bin, home, generation)
 	raw, err := endpoint.Dial(t.Context(), endpoint.Dir(home), generation)
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +63,40 @@ func TestLocalArtifactSSHSurvivesIdle(t *testing.T) {
 	_, err = remote.Spawn(t.Context(), proto.SpawnParams{Cwd: "/", Cols: 80, Rows: 24, IdempotencyKey: "remote-hold-pty"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	switch os.Getenv("NOCX_SSH_HOLD_CASE") {
+	case "release-exit":
+		// A local pane has been owned, so the last SSH release drains the
+		// helper once no other work remains.
+		pty, spawnErr := local.Spawn(t.Context(), proto.SpawnParams{Cwd: "/", Cols: 80, Rows: 24, IdempotencyKey: "ssh-hold-pty"})
+		if spawnErr != nil {
+			t.Fatal(spawnErr)
+		}
+		if closeErr := local.CloseSession(t.Context(), pty.HostSessionID); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if stopErr := local.StopDaemon(t.Context()); stopErr == nil {
+			t.Fatal("stop accepted while the SSH lane is live")
+		}
+		if closeErr := remote.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if closeErr := lane.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		waitHelperExit(t, localHelper, 30*time.Second)
+		return
+	case "release-exit-silent":
+		// No local pane was ever owned: releasing the last SSH work resumes
+		// ConnectedIdleGrace and the bound silent client does not pin the helper.
+		if closeErr := remote.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if closeErr := lane.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		waitHelperExit(t, localHelper, 150*time.Second)
+		return
 	}
 	if os.Getenv("NOCX_SSH_HOLD_CASE") == "stop" {
 		if stopErr := local.StopDaemon(t.Context()); stopErr == nil {
@@ -102,5 +136,17 @@ func TestLocalArtifactSSHSurvivesIdle(t *testing.T) {
 	}
 	if err := remote.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func waitHelperExit(t *testing.T, helper *helperProcess, timeout time.Duration) {
+	t.Helper()
+	select {
+	case <-helper.done:
+		if helper.err != nil {
+			t.Fatalf("the helper exited with an error: %v", helper.err)
+		}
+	case <-time.After(timeout):
+		t.Fatal("the built helper did not exit after the last SSH release")
 	}
 }

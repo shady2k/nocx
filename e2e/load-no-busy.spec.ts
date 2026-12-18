@@ -88,7 +88,11 @@ async function activateTab(page: Page, index: number): Promise<void> {
 }
 
 /** Open a seeded profile through quick connect and wait for a real prompt. */
-async function openConnection(page: Page, profileName: string): Promise<void> {
+async function openConnection(
+  page: Page,
+  profileName: string,
+  waitForPrompt = true,
+): Promise<void> {
   await page.keyboard.press('Control+Shift+P')
   const search = page.locator('.quick-connect__search input')
   await expect(search).toBeVisible()
@@ -99,7 +103,9 @@ async function openConnection(page: Page, profileName: string): Promise<void> {
   await expect(savedRow).toBeVisible({ timeout: 10_000 })
   await expect(savedRow).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('Enter')
-  await expect(page.locator('.pane.active .nocx-editor-input')).toBeVisible({ timeout: 30_000 })
+  if (waitForPrompt) {
+    await expect(page.locator('.pane.active .nocx-editor-input')).toBeVisible({ timeout: 30_000 })
+  }
 }
 
 /** Instrument the page's ONE control socket: how many ordinary frames are in
@@ -367,8 +373,12 @@ test('a person never sees busy under load', async ({ page }, testInfo) => {
     // relays below are for the Files traffic this scenario measures.
     const prepareProfile = `e2e-load-prepare-${stamp}`
     await createProfile(prepareProfile, fixture.port)
-    await openConnection(page, prepareProfile)
-    await expect(page.getByTestId('connection-head')).toHaveAttribute('data-helper', 'serving')
+    await openConnection(page, prepareProfile, false)
+    await expect(page.locator('.pane.active').getByTestId('connection-head')).toHaveAttribute(
+      'data-helper',
+      'serving',
+      { timeout: 120_000 },
+    )
     // Leave the setup connection idle until fixture teardown. Tab-close
     // feedback would otherwise overlap the load scenario.
     await expect(page.locator(TAB)).toHaveCount(2)

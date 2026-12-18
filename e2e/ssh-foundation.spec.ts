@@ -18,6 +18,7 @@ import {
   bindEndpoint,
   expectToast,
   openControlPlane,
+  openHelperPaneAfterServing,
   promptReady,
   recordToasts,
   standalone,
@@ -30,6 +31,7 @@ import {
   VaultBackend,
 } from './harness'
 import { startFaultProxy, type FaultProxy } from './fault-proxy'
+import { recordPaneConnections } from './pane-connections'
 import { reboundPromptReady, type RebindFrame } from './ssh-foundation-rebind.mts'
 import {
   acceptedConnections,
@@ -1348,6 +1350,8 @@ for (const [reason, reasonText, locale = 'en'] of [
             name: russian ? 'Ключ хоста изменился' : 'Host key changed',
           })
           await expect(hostKeyDialog).toBeVisible()
+          // A changed key is rejected while acquiring the SSH connection,
+          // before the helper artifact probe can run.
           await expect
             .poll(() =>
               readFileSync(backend.logFile, 'utf8')
@@ -1355,7 +1359,7 @@ for (const [reason, reasonText, locale = 'en'] of [
                 .some(
                   (line) =>
                     line.includes('msg="open failed"') &&
-                    line.includes('last_stage=helper-probe') &&
+                    line.includes('last_stage=connection-hold') &&
                     line.includes('detail="the SSH host key changed"'),
                 ),
             )
@@ -1980,6 +1984,7 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
     context = client.context
     const page = client.page
     const unlockPrompts = countUnlockPrompts(page)
+    recordPaneConnections(page)
     await page.goto('/')
     await promptReady(page)
 
@@ -2007,6 +2012,7 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
         await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
           timeout: 120_000,
         })
+        await openHelperPaneAfterServing(page, C4_PROFILE)
       }
       await expect(page.locator(TAB)).toHaveCount(n + 1)
     }

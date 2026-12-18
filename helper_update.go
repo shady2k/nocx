@@ -81,6 +81,18 @@ func (windowHelperRollback) Confirm(ctx context.Context, txID string, plan updat
 		return admission.RestoreUnselected(ctx, txID, proto.GenerationID(plan.Expected.Generation), plan.Expected.Build, plan.Restored.Build)
 	}
 	cfg := helperlocal.Config{Dir: endpoint.Dir(home), Generation: restored}
+	err = confirmPreparedHelper(ctx, admission, txID, plan, cfg, home)
+	if restored != "" && errors.Is(err, endpoint.ErrNoEndpoint) {
+		// Retirement can remove an idle target between preparation and
+		// the locked readiness check. Prepare it again outside the lock.
+		// The second confirmation still checks the journal's exact owner.
+		return confirmPreparedHelper(ctx, admission, txID, plan, cfg, home)
+	}
+	return err
+}
+
+func confirmPreparedHelper(ctx context.Context, admission *endpoint.GenerationAdmission, txID string, plan update.HelperRollback, cfg helperlocal.Config, home string) error {
+	restored := cfg.Generation
 	verify := func(ctx context.Context, _ endpoint.GenerationSelection) error {
 		peer, err := helperlocal.Open(ctx, cfg)
 		if err != nil {

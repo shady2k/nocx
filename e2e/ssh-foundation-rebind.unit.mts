@@ -24,6 +24,16 @@ function lifecycle(
   }
 }
 
+test('a Script replacement must be bound in the active pane before typing', () => {
+  const replacement = { ...current, sessionId: 'new-shell' }
+  const frames = [opened(previous), lifecycle(previous)]
+  const cursor = frames.length
+  frames.push(opened(replacement), lifecycle(replacement))
+  assert.equal(reboundPromptReady(frames, cursor, paneId, previous.sessionId), false)
+  assert.equal(reboundPromptReady(frames, cursor, paneId, null), false)
+  assert.equal(reboundPromptReady(frames, cursor, paneId, replacement.sessionId), true)
+})
+
 test('a live transport needs a fresh open and its own prompt before typing', () => {
   const frames = [opened(previous), lifecycle(previous)]
   const cursor = frames.length

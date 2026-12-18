@@ -1015,6 +1015,21 @@ test('a connection that never drops performs no reconnect at all (paired normal)
   }
 })
 
+function observeRebinds(page: Page): RebindFrame[] {
+  const frames: RebindFrame[] = []
+  page.on('websocket', (socket) => {
+    if (new URL(socket.url()).pathname !== '/session') return
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string') return
+      const frame = JSON.parse(payload) as RebindFrame
+      if (frame.method === 'pane.opened' || frame.method === 'lifecycle.changed') {
+        frames.push(frame)
+      }
+    })
+  })
+  return frames
+}
+
 /**
  * Q6 + C4: six tabs on one account and route are ONE sign-in, and a tab on a
  * different account is its own.
@@ -1051,6 +1066,7 @@ test('six tabs on one host sign in once, and a tab on another account signs in a
   let w: Wired | null = null
   let otherProfileId = ''
   try {
+    const frames = observeRebinds(page)
     w = await wire(page, home)
     await setReconnectPolicy(page, 'auto')
     const endpoint = await resolveBackend(page)
@@ -1059,9 +1075,16 @@ test('six tabs on one host sign in once, and a tab on another account signs in a
     const e2eBefore = authenticatedConnectionsForUser(fixture, 'e2e')
     const otherBefore = authenticatedConnectionsForUser(fixture, 'e2e-other')
 
+    const originalSessions: string[] = []
+    const openTab = async (name: string): Promise<void> => {
+      await openConnectionPane(page, name)
+      const id = await page.locator(PANE).getAttribute('data-session-id')
+      if (!id) throw new Error('SSH tab has no session before the cut')
+      originalSessions.push(id)
+    }
     // Six tabs on ONE saved profile: one destination, one pool key.
     for (let n = 0; n < 6; n += 1) {
-      await openConnectionPane(page, w.profileName)
+      await openTab(w.profileName)
     }
     await expect
       .poll(() => authenticatedConnectionsForUser(fixture, 'e2e') - e2eBefore, { timeout: 120_000 })
@@ -1083,7 +1106,7 @@ test('six tabs on one host sign in once, and a tab on another account signs in a
       },
     })
     otherProfileId = created.id
-    await openConnectionPane(page, otherName)
+    await openTab(otherName)
     await expect
       .poll(() => authenticatedConnectionsForUser(fixture, 'e2e-other') - otherBefore, {
         timeout: 120_000,
@@ -1094,7 +1117,21 @@ test('six tabs on one host sign in once, and a tab on another account signs in a
     const e2eBeforeCut = authenticatedConnectionsForUser(fixture, 'e2e')
     const otherBeforeCut = authenticatedConnectionsForUser(fixture, 'e2e-other')
 
+    // pane.opened names the backend pane, distinct from the tab strip's ID.
+    const { sessions } = await rpc<{ sessions: { sessionId: string; paneId: string }[] }>(
+      page,
+      endpoint,
+      'sessions.live',
+      {},
+    )
+    const paneIds = originalSessions.map((id) => {
+      const paneId = sessions.find((session) => session.sessionId === id)?.paneId
+      if (!paneId) throw new Error(`No live pane for SSH session ${id}`)
+      return paneId
+    })
+    expect(new Set(paneIds).size).toBe(7)
     // EVERY FLOW DIES AT ONCE — the shape that makes a per-pane answer visible.
+    const cursor = frames.length
     w.proxy.cut()
 
     // First wait for BOTH pool keys (`e2e` and `e2e-other`) to complete their
@@ -1120,6 +1157,18 @@ test('six tabs on one host sign in once, and a tab on another account signs in a
       await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'connected', {
         timeout: 180_000,
       })
+      // Connected can precede the bind. Enter on the old binding returns
+      // the draft to the composer instead of sending it to another shell.
+      const paneId = paneIds[tabIdx - 1]
+      await expect
+        .poll(
+          async () => {
+            const rendered = await page.locator(PANE).getAttribute('data-session-id')
+            return reboundPromptReady(frames, cursor, paneId, rendered)
+          },
+          { message: `SSH tab ${tabIdx} never bound its recovered prompt` },
+        )
+        .toBe(true)
       await runAtPrompt(page, `RECOVERED-TAB-${tabIdx}`)
     }
 
@@ -1485,17 +1534,7 @@ async function startHelperStand(browser: Browser): Promise<HelperStand> {
     const client = await createBackendPage(browser, endpoint)
     context = client.context
     const page = client.page
-    const rebindFrames: RebindFrame[] = []
-    page.on('websocket', (socket) => {
-      if (new URL(socket.url()).pathname !== '/session') return
-      socket.on('framereceived', ({ payload }) => {
-        if (typeof payload !== 'string') return
-        const frame = JSON.parse(payload) as RebindFrame
-        if (frame.method === 'pane.opened' || frame.method === 'lifecycle.changed') {
-          rebindFrames.push(frame)
-        }
-      })
-    })
+    const rebindFrames = observeRebinds(page)
     await page.goto('/')
     await promptReady(page)
     // The vault seals ten seconds after the last client leaves, and the seeding

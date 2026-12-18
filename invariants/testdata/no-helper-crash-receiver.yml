@@ -1,0 +1,28 @@
+id: no-helper-crash-receiver
+valid:
+  - |
+    package main
+    func startCrashReporting() {}
+  - |
+    package main
+    // ADR-ggf1321h retired receive-crash-report in favor of startup recovery.
+    func dispatch(args []string) bool {
+      return len(args) > 0 && args[0] == "serve"
+    }
+invalid:
+  - |
+    package main
+    const crashReceiverCommand = "receive-crash-report"
+  - |
+    package main
+    func dispatch(args []string) bool {
+      return len(args) == 4 && args[0] == "receive-crash-report"
+    }
+  - |
+    package main
+    func launch(exe, path, pid, gen string) {
+      _ = exec.Command(exe, "receive-crash-report", path, pid, gen)
+    }
+  - |
+    package main
+    const subcmd = `receive-crash-report`

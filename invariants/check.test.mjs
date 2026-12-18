@@ -54,3 +54,43 @@ test('the local check reads the proposed commit and CI reads the candidate tree'
   assert.notEqual(candidate.status, 0)
   assert.match(candidate.stderr, /panel-policy-before-refusal/)
 })
+
+test('reintroducing receive-crash-report in production Go fails both staged and candidate checks', (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'nocx-invariant-crash-fixture-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', args, { cwd })
+  const run = (...args) => spawnSync(process.execPath, [check, ...args], { encoding: 'utf8', cwd })
+  git('init', '--quiet')
+  mkdirSync(join(cwd, 'cmd/nocx-helper'), { recursive: true })
+
+  const helperMain = 'cmd/nocx-helper/main.go'
+  const cleanMain = `package main
+func main() {}
+`
+  const dispatchReceiver = `package main
+func dispatch(args []string) bool {
+  return len(args) == 4 && args[0] == "receive-crash-report"
+}
+`
+  const launchReceiver = `package main
+func launch(exe string) {
+  _ = execCommand(exe, "receive-crash-report")
+}
+`
+  writeFileSync(join(cwd, helperMain), dispatchReceiver)
+  git('add', '--', helperMain)
+  writeFileSync(join(cwd, helperMain), cleanMain)
+
+  const staged = run('--staged')
+  assert.notEqual(staged.status, 0)
+  assert.match(staged.stderr, /no-helper-crash-receiver/)
+
+  const working = run()
+  assert.equal(working.status, 0, working.stderr)
+  assert.equal(working.stdout + working.stderr, '')
+
+  writeFileSync(join(cwd, 'cmd/nocx-helper/crashlog.go'), launchReceiver)
+  const candidate = run()
+  assert.notEqual(candidate.status, 0)
+  assert.match(candidate.stderr, /no-helper-crash-receiver/)
+})

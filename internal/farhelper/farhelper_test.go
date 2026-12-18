@@ -1445,24 +1445,57 @@ func TestANewShellOpenRetriesAFailedInstall(t *testing.T) {
 	h.granted(machine)
 	h.install.err = errors.New("installation failed")
 	c := connected("c1", 1)
+	c.ShellReady = false
 	h.conns.Put(c)
+
+	// Register the first open before the ordinary shell allows installation.
+	// Otherwise a background failure can precede both explicit opens.
+	_, first := waitingShell(h, c.ID)
+	c.ShellReady = true
+	h.conns.Put(c)
+
+	err := <-first
+	var unavailable *farhelper.Unavailable
+	if !errors.As(err, &unavailable) || unavailable.Reason != farhelper.ReasonInstallFailed {
+		t.Fatalf("first open: %v", err)
+	}
+	if got := h.install.count(); got != 1 {
+		t.Fatalf("install calls after first open = %d, want 1", got)
+	}
+	h.install.mu.Lock()
+	h.install.err = nil
+	h.install.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := h.reg.AcquireShell(ctx, c.ID, machine); err != nil {
+		t.Fatalf("second open: %v", err)
+	}
+	if got := h.install.count(); got != 2 {
+		t.Fatalf("install calls = %d, want one attempt per open", got)
+	}
+}
+
+func TestAShellOpenRetriesAnAlreadyFailedBackgroundInstallOnce(t *testing.T) {
+	h := newHarness(t)
+	h.granted(machine)
+	h.install.err = errors.New("installation failed")
+	c := connected("c1", 1)
+	h.conns.Put(c)
+	h.want(c.ID, farhelper.StateUnavailable, farhelper.ReasonInstallFailed, farhelper.ActionNone)
+	if got := h.install.count(); got != 1 {
+		t.Fatalf("background install calls = %d, want 1", got)
+	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	_, err := h.reg.AcquireShell(ctx, c.ID, machine)
 	var unavailable *farhelper.Unavailable
 	if !errors.As(err, &unavailable) || unavailable.Reason != farhelper.ReasonInstallFailed {
-		t.Fatalf("first open: %v", err)
-	}
-	h.install.mu.Lock()
-	h.install.err = nil
-	h.install.mu.Unlock()
-
-	if _, err := h.reg.AcquireShell(ctx, c.ID, machine); err != nil {
-		t.Fatalf("second open: %v", err)
+		t.Fatalf("open after background installation failed: %v", err)
 	}
 	if got := h.install.count(); got != 2 {
-		t.Fatalf("install calls = %d, want one attempt per open", got)
+		t.Fatalf("install calls = %d, want one background attempt and one retry", got)
 	}
 }
 

@@ -1,7 +1,7 @@
 # ADR-kb39ezpx — The selected SSH mode chooses the shell owner
 
 - Date: 2026-12-17
-- Status: Accepted by the owner in ALX-4511
+- Status: Superseded by ADR-d3ggkw9d
 - Work: `nocx-8odvb`
 - Narrows the shell order described in [ADR-bdq2sbjy](bdq2sbjy-a-connected-panes-second-press-opens-a-shell-with-blocks.md)
   and extends [ADR-727g63tr](727g63tr-the-far-helper-is-a-fact-of-the-connection-and-panels-reach-the-host-only-through-it.md).

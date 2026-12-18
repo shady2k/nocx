@@ -2,8 +2,8 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -11,33 +11,32 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/shady2k/nocx/internal/helper/endpoint"
+	helperlocal "github.com/shady2k/nocx/internal/helper/local"
+	"github.com/shady2k/nocx/internal/helper/proto"
 	nocxlog "github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/waittest"
+	"golang.org/x/sys/unix"
 )
 
-func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == crashReceiverCommand {
-		main()
-		return
-	}
-	os.Exit(m.Run())
-}
-
-func TestServeCrashReportSurvivesPeerRotation(t *testing.T) {
+func TestServeCrashReportPublishesOnRestartAndSurvivesPeerRotation(t *testing.T) {
 	for _, tt := range []struct{ mode, cause string }{
 		{"panic", "panic: intentional helper crash"},
 		{"quit", "SIGQUIT: quit"},
 	} {
 		t.Run(tt.mode, func(t *testing.T) {
 			home := t.TempDir()
-			cmd, release, _ := startCrashFixture(t, home, tt.mode)
+			cmd, release := startCrashFixture(t, home, tt.mode, "gen-fixture")
 			pid := cmd.Process.Pid
 			rotateServeLogInPeer(t, home)
 			if tt.mode == "quit" {
@@ -48,11 +47,23 @@ func TestServeCrashReportSurvivesPeerRotation(t *testing.T) {
 				release()
 			}
 			waitForRuntimeExit(t, cmd)
+
 			path := crashLogPath(home)
-			waittest.WaitFor(t, "the receiver to publish the crash report", func() bool {
-				_, err := os.Stat(path)
-				return err == nil
-			})
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("crash report appeared before restart: %v", err)
+			}
+			staged := listStagingFiles(t, home)
+			if len(staged) != 1 || staged[0].Size() == 0 {
+				t.Fatalf("expected one non-empty staging file after crash, got %d", len(staged))
+			}
+
+			ctx, _ := logtest.New(t)
+			reporter := startCrashReporting(ctx, home, "gen-restarted")
+			if reporter == nil {
+				t.Fatal("restarted helper did not initialize crash reporting")
+			}
+			reporter.close(ctx)
+
 			assertPrivateLog(t, path)
 			out := readServeLog(t, path)
 			for _, want := range []string{
@@ -65,13 +76,16 @@ func TestServeCrashReportSurvivesPeerRotation(t *testing.T) {
 					t.Fatalf("crash report is missing %q:\n%s", want, out)
 				}
 			}
+			if rem := listStagingFiles(t, home); len(rem) != 0 {
+				t.Fatalf("expected staging files cleaned up after recovery and normal exit, got %d", len(rem))
+			}
 		})
 	}
 }
 
 func TestServeLogPreservesAnOldHelpersPanicAfterRotation(t *testing.T) {
 	home := t.TempDir()
-	cmd, release, _ := startCrashFixture(t, home, "legacy")
+	cmd, release := startCrashFixture(t, home, "legacy", "gen-legacy")
 	rotateServeLogInPeer(t, home)
 	release()
 	waitForRuntimeExit(t, cmd)
@@ -83,93 +97,511 @@ func TestServeLogPreservesAnOldHelpersPanicAfterRotation(t *testing.T) {
 	}
 }
 
-func TestServeCrashReceiverDoesNotHangAnExitingHelper(t *testing.T) {
-	for _, mode := range []string{"stalled", "dead"} {
-		t.Run(mode, func(t *testing.T) {
-			home := t.TempDir()
-			cmd, release, receiverPID := startCrashFixture(t, home, mode)
-			if mode == "stalled" {
-				// After a crash this stopped reader is an orphan. The test
-				// owns the exact PID and releases it even on failure.
-				t.Cleanup(func() { _ = syscall.Kill(receiverPID, syscall.SIGKILL) })
-			}
-			release()
-			waitForRuntimeExit(t, cmd)
-		})
-	}
-}
-
-func TestServeCrashReceiverStopsWithTheHelper(t *testing.T) {
-	for _, mode := range []string{"normal", "stalled-shutdown"} {
-		t.Run(mode, func(t *testing.T) {
-			home := t.TempDir()
-			cmd, release, _ := startCrashFixture(t, home, mode)
-			release()
-			if err := cmd.Wait(); err != nil {
-				t.Fatalf("normal helper shutdown: %v", err)
-			}
-			if _, err := os.Stat(crashLogPath(home)); !os.IsNotExist(err) {
-				t.Fatalf("a normal helper shutdown created a crash report: %v", err)
-			}
-		})
-	}
-}
-
-func TestServeCrashReceiverDrainsAndBoundsTheReport(t *testing.T) {
+func TestCrashRecoveryReplacesWithBoundedOversizedReport(t *testing.T) {
 	home := t.TempDir()
-	_, file := openServeLog(home, "gen")
-	if file == nil {
-		t.Fatal("no log file opened")
+	cmd1, release1 := startCrashFixture(t, home, "panic-first", "gen-first")
+	pid1 := cmd1.Process.Pid
+	release1()
+	waitForRuntimeExit(t, cmd1)
+
+	ctx, _ := logtest.New(t)
+	r1 := startCrashReporting(ctx, home, "gen-recovery-1")
+	if r1 == nil {
+		t.Fatal("first recovery failed")
 	}
-	defer func() { _ = file.Close() }()
+	r1.close(ctx)
+
 	path := crashLogPath(home)
-	in := strings.NewReader("start of crash\n" + strings.Repeat("x", 3*maxCrashReportBytes))
-	if err := receiveCrashReport(in, path, "41", "gen"); err != nil {
+	firstOut := readServeLog(t, path)
+	if !strings.Contains(firstOut, fmt.Sprintf("nocx-helper crash pid=%d generation=gen-first\n", pid1)) ||
+		!strings.Contains(firstOut, "first-crash-reason") {
+		t.Fatalf("first crash report missing expected content:\n%s", firstOut)
+	}
+
+	cmd2, release2 := startCrashFixture(t, home, "oversized", "gen-second")
+	pid2 := cmd2.Process.Pid
+	release2()
+	waitForRuntimeExit(t, cmd2)
+
+	staged := listStagingFiles(t, home)
+	if len(staged) != 1 {
+		t.Fatalf("expected 1 staging file after oversized crash, got %d", len(staged))
+	}
+	if staged[0].Size() <= maxCrashReportBytes {
+		t.Fatalf("raw staging size = %d, expected > %d to exercise oversized crash output", staged[0].Size(), maxCrashReportBytes)
+	}
+
+	r2 := startCrashReporting(ctx, home, "gen-recovery-2")
+	if r2 == nil {
+		t.Fatal("second recovery failed")
+	}
+	r2.close(ctx)
+
+	info := assertPrivateLog(t, path)
+	if info.Size() > maxCrashReportBytes {
+		t.Fatalf("published crash report size = %d, exceeds %d", info.Size(), maxCrashReportBytes)
+	}
+	secondOut := readServeLog(t, path)
+	wantHeader := fmt.Sprintf("nocx-helper crash pid=%d generation=gen-second\n", pid2)
+	if !strings.HasPrefix(secondOut, wantHeader) {
+		t.Fatalf("second report missing header %q:\n%.200s", wantHeader, secondOut)
+	}
+	for _, want := range []string{"oversized-head-reason", crashTruncation, "oversized-tail-marker"} {
+		if !strings.Contains(secondOut, want) {
+			t.Fatalf("second report missing %q", want)
+		}
+	}
+	if strings.Contains(secondOut, "first-crash-reason") {
+		t.Fatal("second report still contains first crash report content")
+	}
+	if rem := listStagingFiles(t, home); len(rem) != 0 {
+		t.Fatalf("expected consumed staging file removed, got %d", len(rem))
+	}
+}
+
+func TestFormatBoundedCrashReport_SingleLongLine(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "huge.staging")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600) //nolint:gosec // test fixture path
+	if err != nil {
 		t.Fatal(err)
 	}
-	if in.Len() != 0 {
-		t.Fatalf("the report reader left %d bytes in the stream", in.Len())
+	defer func() { _ = f.Close() }()
+
+	payload := "panic: single-line-head-reason " + strings.Repeat("x", 2*maxCrashReportBytes) + " single-line-tail-marker"
+	if _, writeErr := f.WriteString(payload); writeErr != nil {
+		t.Fatal(writeErr)
 	}
-	out := readServeLog(t, path)
-	if len(out) != maxCrashReportBytes ||
-		!strings.HasPrefix(out, "nocx-helper crash pid=41 generation=gen\nstart of crash\n") ||
-		!strings.HasSuffix(out, crashTruncation) {
-		t.Fatalf("report size = %d, expected a bounded report with its header and truncation marker", len(out))
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	// Refuse the fixed temporary path without touching the last report.
+	report, err := buildCrashReport(f, info.Size(), "41", "gen-long")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report) > maxCrashReportBytes {
+		t.Fatalf("report size = %d, exceeds %d", len(report), maxCrashReportBytes)
+	}
+	out := string(report)
+	if !strings.HasPrefix(out, "nocx-helper crash pid=41 generation=gen-long\npanic: single-line-head-reason ") {
+		t.Fatalf("missing head in single-line bounded report:\n%.200s", out)
+	}
+	if !strings.Contains(out, crashTruncation) {
+		t.Fatal("missing truncation marker in bounded report")
+	}
+	if !strings.HasSuffix(out, "single-line-tail-marker") {
+		t.Fatal("missing tail marker in bounded report")
+	}
+}
+
+func TestNormalExitRemovesOnlyOwnEmptyStagingFileAndLeavesReportAlone(t *testing.T) {
+	home := t.TempDir()
+	path := crashLogPath(home)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const prior = "nocx-helper crash pid=99 generation=gen-prior\npanic: prior\n"
+	if err := os.WriteFile(path, []byte(prior), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beforeInfo := assertPrivateLog(t, path)
+
+	ctx, _ := logtest.New(t)
+	reporter := startCrashReporting(ctx, home, "gen-normal")
+	if reporter == nil {
+		t.Fatal("expected crash reporter")
+	}
+	if staged := listStagingFiles(t, home); len(staged) != 1 || staged[0].Size() != 0 {
+		t.Fatalf("expected 1 empty staging file while live, got %d", len(staged))
+	}
+	reporter.close(ctx)
+
+	if staged := listStagingFiles(t, home); len(staged) != 0 {
+		t.Fatalf("normal exit left %d staging file(s)", len(staged))
+	}
+	afterInfo := assertPrivateLog(t, path)
+	if !os.SameFile(beforeInfo, afterInfo) {
+		t.Fatal("normal exit replaced the existing crash report inode")
+	}
+	if got := readServeLog(t, path); got != prior {
+		t.Fatalf("normal exit altered prior crash report: %q", got)
+	}
+}
+
+func TestParallelGenerationsPreserveLiveStagingAndRecoverEachInTurn(t *testing.T) {
+	home := t.TempDir()
+	cmdA, releaseA := startCrashFixture(t, home, "panic-gen-a", "gen-alpha")
+	pidA := cmdA.Process.Pid
+	cmdB, releaseB := startCrashFixture(t, home, "panic-gen-b", "gen-beta")
+	pidB := cmdB.Process.Pid
+
+	if staged := listStagingFiles(t, home); len(staged) != 2 {
+		t.Fatalf("expected 2 live staging files, got %d", len(staged))
+	}
+
+	// Starting another generation while both are alive skips both locked files.
+	ctx, _ := logtest.New(t)
+	probe := startCrashReporting(ctx, home, "gen-probe")
+	if probe == nil {
+		t.Fatal("probe startup failed")
+	}
+	probe.close(ctx)
+	if _, err := os.Stat(crashLogPath(home)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("probe created crash report while live helpers stayed healthy: %v", err)
+	}
+	if staged := listStagingFiles(t, home); len(staged) != 2 {
+		t.Fatalf("probe touched live generations' staging files: count = %d", len(staged))
+	}
+
+	// Crash A while B stays alive.
+	releaseA()
+	waitForRuntimeExit(t, cmdA)
+
+	rC := startCrashReporting(ctx, home, "gen-gamma")
+	if rC == nil {
+		t.Fatal("recovery startup C failed")
+	}
+	outA := readServeLog(t, crashLogPath(home))
+	if !strings.Contains(outA, fmt.Sprintf("nocx-helper crash pid=%d generation=gen-alpha\n", pidA)) ||
+		!strings.Contains(outA, "panic-from-gen-a") {
+		t.Fatalf("report A missing expected crash details:\n%s", outA)
+	}
+	// While C is live, both B's and C's staging files stay present; A's was consumed.
+	if staged := listStagingFiles(t, home); len(staged) != 2 {
+		t.Fatalf("expected 2 live staging files (B and C) after recovering A, got %d", len(staged))
+	}
+	rC.close(ctx)
+	if staged := listStagingFiles(t, home); len(staged) != 1 {
+		t.Fatalf("expected B's live staging file preserved after C exited, got %d", len(staged))
+	}
+
+	// Now crash B and verify its crash report is recovered on the next start.
+	releaseB()
+	waitForRuntimeExit(t, cmdB)
+
+	rD := startCrashReporting(ctx, home, "gen-delta")
+	if rD == nil {
+		t.Fatal("recovery startup D failed")
+	}
+	rD.close(ctx)
+
+	outB := readServeLog(t, crashLogPath(home))
+	if !strings.Contains(outB, fmt.Sprintf("nocx-helper crash pid=%d generation=gen-beta\n", pidB)) ||
+		!strings.Contains(outB, "panic-from-gen-b") {
+		t.Fatalf("report B missing expected crash details:\n%s", outB)
+	}
+	if staged := listStagingFiles(t, home); len(staged) != 0 {
+		t.Fatalf("expected all staging files cleaned after B recovery, got %d", len(staged))
+	}
+}
+
+func TestCrashRecoverySelectsFreshestAndCleansOlderTails(t *testing.T) {
+	home := t.TempDir()
+	dir := crashStagingDir(home)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	olderName := fmt.Sprintf("crash.%020d.101.%s.%s.staging", 1000, encodeStagingGeneration("gen-old"), "00000000000000000000000000000001")
+	newerName := fmt.Sprintf("crash.%020d.102.%s.%s.staging", 2000, encodeStagingGeneration("gen-new"), "00000000000000000000000000000002")
+	olderPath := filepath.Join(dir, olderName)
+	newerPath := filepath.Join(dir, newerName)
+	if err := os.WriteFile(olderPath, []byte("older crash\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newerPath, []byte("newer crash\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Unix(1700000100, 0)
+	newTime := time.Unix(1700000200, 0)
+	if err := os.Chtimes(olderPath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(newerPath, newTime, newTime); err != nil {
+		t.Fatal(err)
+	}
+	// Non-owned entries (symlinks, foreign names) must be ignored and untouched.
+	foreignPath := filepath.Join(dir, "keep-me.txt")
+	if err := os.WriteFile(foreignPath, []byte("foreign"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkPath := filepath.Join(dir, fmt.Sprintf("crash.%020d.103.%s.%s.staging", 3000, encodeStagingGeneration("gen-sym"), "00000000000000000000000000000003"))
+	if err := os.Symlink(foreignPath, symlinkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, _ := logtest.New(t)
+	r1 := startCrashReporting(ctx, home, "gen-1")
+	if r1 == nil {
+		t.Fatal("startCrashReporting returned nil")
+	}
+	r1.close(ctx)
+
+	out := readServeLog(t, crashLogPath(home))
+	if !strings.Contains(out, "nocx-helper crash pid=102 generation=gen-new\nnewer crash\n") {
+		t.Fatalf("did not pick freshest crash:\n%s", out)
+	}
+	if _, err := os.Stat(olderPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("older tail survived cleanup: %v", err)
+	}
+	if _, err := os.Stat(newerPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("consumed candidate survived cleanup: %v", err)
+	}
+	if got, err := os.ReadFile(foreignPath); err != nil || string(got) != "foreign" { //nolint:gosec // test fixture
+		t.Fatalf("foreign file altered: %q, %v", got, err)
+	}
+	if _, err := os.Lstat(symlinkPath); err != nil {
+		t.Fatalf("symlink entry was removed: %v", err)
+	}
+
+	// Subsequent start leaves the published report alone.
+	if err := os.WriteFile(crashLogPath(home), []byte("pinned-report\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r2 := startCrashReporting(ctx, home, "gen-2")
+	r2.close(ctx)
+	if got := readServeLog(t, crashLogPath(home)); got != "pinned-report\n" {
+		t.Fatalf("subsequent start overwrote published report: %q", got)
+	}
+}
+
+func TestCrashRecoveryFailedPublishPreservesReportAndCandidateThenRetries(t *testing.T) {
+	home := t.TempDir()
+	path := crashLogPath(home)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const prior = "nocx-helper crash pid=1 generation=prior\nprevious report\n"
+	if err := os.WriteFile(path, []byte(prior), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := crashStagingDir(home)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	candName := fmt.Sprintf("crash.%020d.77.%s.%s.staging", 5000, encodeStagingGeneration("gen-pending"), "00000000000000000000000000000004")
+	candPath := filepath.Join(dir, candName)
+	if err := os.WriteFile(candPath, []byte("pending crash body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Block the atomic temp path through the existing filesystem seam.
 	tmp := path + ".tmp"
 	if err := os.Mkdir(tmp, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(tmp+"/blocking-file", nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(tmp, "blocking-file"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], crashReceiverCommand, path, "42", "next") //nolint:gosec // test binary itself
-	cmd.Stdin = strings.NewReader("new crash report")
-	stderr, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !bytes.Contains(stderr, []byte("level=WARN")) {
-		t.Fatalf("receiver failure: %v, output %q", err, stderr)
+
+	ctx, _ := logtest.New(t)
+	r1 := startCrashReporting(ctx, home, "gen-attempt-1")
+	if r1 == nil {
+		t.Fatal("startCrashReporting returned nil")
 	}
-	if got := readServeLog(t, path); got != out {
-		t.Fatal("a failed replacement changed the previous report")
+	r1.close(ctx)
+
+	if !logtest.WaitFor(ctx, time.Second, func(r logtest.Record) bool {
+		return r.Level == slog.LevelWarn
+	}) {
+		t.Fatal("expected failed publish warning through contextual logger")
+	}
+	if got := readServeLog(t, path); got != prior {
+		t.Fatalf("failed publish mutated previous report: %q", got)
+	}
+	if _, err := os.Stat(candPath); err != nil {
+		t.Fatalf("failed publish removed pending candidate: %v", err)
+	}
+
+	if err := os.RemoveAll(tmp); err != nil {
+		t.Fatal(err)
+	}
+	r2 := startCrashReporting(ctx, home, "gen-attempt-2")
+	if r2 == nil {
+		t.Fatal("retry startCrashReporting returned nil")
+	}
+	r2.close(ctx)
+
+	got := readServeLog(t, path)
+	if !strings.Contains(got, "nocx-helper crash pid=77 generation=gen-pending\npending crash body\n") {
+		t.Fatalf("retry did not publish pending candidate:\n%s", got)
+	}
+	if _, err := os.Stat(candPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("consumed candidate remained after successful retry: %v", err)
 	}
 }
 
-func TestServeCrashReceiverStartupFailureWarns(t *testing.T) {
-	var logs bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	ctx := nocxlog.WithLogger(t.Context(), nocxlog.NewSlogAdapter(logger))
+func TestConcurrentStartupRecoveryDoesNotRaceStagingCreation(t *testing.T) {
 	home := t.TempDir()
-	if receiver := startCrashReceiver(ctx, home+"/missing-helper", home, "gen"); receiver != nil {
-		receiver.stop(ctx)
-		t.Fatal("started the receiver with an unavailable executable")
+	const workers = 12
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range workers {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			ctx, _ := logtest.New(t)
+			r := startCrashReporting(ctx, home, fmt.Sprintf("gen-%d", i))
+			if r == nil {
+				t.Errorf("worker %d failed to start crash reporting", i)
+				return
+			}
+			r.close(ctx)
+		}(i)
 	}
-	if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "stderr only") {
-		t.Fatalf("unavailable receiver was not reported: %q", got)
+	close(start)
+	wg.Wait()
+
+	if staged := listStagingFiles(t, home); len(staged) != 0 {
+		t.Fatalf("concurrent startup/shutdown left %d staging files", len(staged))
+	}
+}
+
+func TestBuiltHelperBinaryCrashLifecycleAndNoReceiver(t *testing.T) {
+	binDir := t.TempDir()
+	buildHelper := func(name, id string) string {
+		bin := filepath.Join(binDir, name)
+		out, err := exec.Command("go", "build", "-ldflags=-buildid="+id, "-o", bin, ".").CombinedOutput() //nolint:gosec // fixed test build
+		if err != nil {
+			t.Fatalf("build %s: %v\n%s", name, err, out)
+		}
+		return bin
+	}
+	binA := buildHelper("nocx-helper-a", "crash-bin-a")
+	binB := buildHelper("nocx-helper-b", "crash-bin-b")
+	binC := buildHelper("nocx-helper-c", "crash-bin-c")
+
+	// Retired command must fail with usage error (exit 2).
+	cmdRetire := exec.CommandContext(t.Context(), binA, "receive-crash-report", filepath.Join(binDir, "out"), "1", "gen") //nolint:gosec // built test binary
+	if retireErr := cmdRetire.Run(); retireErr == nil {
+		t.Fatal("retired receive-crash-report command succeeded")
+	}
+
+	// Keep the isolated home short so Unix socket paths stay within Darwin's 103-byte limit.
+	home, err := os.MkdirTemp("", "ncxcrash-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	t.Setenv("HOME", home)
+	t.Setenv("GOTRACEBACK", "all")
+
+	// 1. Real crash -> restart -> report published, no crash receiver spawned.
+	clientA1, pidA1 := startBuiltServe(t, binA, home)
+	assertNoCrashReceiverChild(t, pidA1)
+	if killErr := syscall.Kill(pidA1, syscall.SIGQUIT); killErr != nil {
+		t.Fatal(killErr)
+	}
+	waittest.WaitFor(t, "crashed helper A1 to exit", func() bool {
+		return len(builtServePIDs(t, binA)) == 0
+	})
+	_ = clientA1.Close()
+
+	clientA2, pidA2 := startBuiltServe(t, binA, home)
+	assertNoCrashReceiverChild(t, pidA2)
+	reportA1 := readServeLog(t, crashLogPath(home))
+	if !strings.Contains(reportA1, fmt.Sprintf("nocx-helper crash pid=%d ", pidA1)) ||
+		!strings.Contains(reportA1, "SIGQUIT: quit") {
+		t.Fatalf("built binary restart did not publish A1's SIGQUIT report:\n%s", reportA1)
+	}
+
+	// 2. Normal exit removes only its own empty staging file and keeps the prior report.
+	_ = clientA2.Close()
+	if killErr := syscall.Kill(pidA2, syscall.SIGTERM); killErr != nil {
+		t.Fatal(killErr)
+	}
+	waittest.WaitFor(t, "helper A2 normal exit", func() bool {
+		return len(builtServePIDs(t, binA)) == 0
+	})
+	if got := readServeLog(t, crashLogPath(home)); got != reportA1 {
+		t.Fatal("normal exit modified published report")
+	}
+	if staged := listStagingFiles(t, home); len(staged) != 0 {
+		t.Fatalf("expected no staging files after normal exit, got %d", len(staged))
+	}
+
+	// 3. Parallel generations A and B: crash A while B stays live, start C to recover A without touching B.
+	clientA3, pidA3 := startBuiltServe(t, binA, home)
+	defer func() { _ = clientA3.Close() }()
+	clientB, pidB := startBuiltServe(t, binB, home)
+	defer func() { _ = clientB.Close() }()
+	assertNoCrashReceiverChild(t, pidB)
+
+	if killErr := syscall.Kill(pidA3, syscall.SIGQUIT); killErr != nil {
+		t.Fatal(killErr)
+	}
+	waittest.WaitFor(t, "crashed helper A3 to exit", func() bool {
+		return len(builtServePIDs(t, binA)) == 0
+	})
+	_ = clientA3.Close()
+
+	clientC1, pidC1 := startBuiltServe(t, binC, home)
+	assertNoCrashReceiverChild(t, pidC1)
+	reportA3 := readServeLog(t, crashLogPath(home))
+	if !strings.Contains(reportA3, fmt.Sprintf("nocx-helper crash pid=%d ", pidA3)) ||
+		!strings.Contains(reportA3, "SIGQUIT: quit") {
+		t.Fatalf("built binary C did not publish A3's SIGQUIT report:\n%s", reportA3)
+	}
+	// Both B and C1 remain live, so 2 staging files must exist.
+	if staged := listStagingFiles(t, home); len(staged) != 2 {
+		t.Fatalf("expected 2 live staging files (B and C1), got %d", len(staged))
+	}
+
+	// Stop C1 cleanly, then crash B and exercise failed publish + retry with C.
+	_ = clientC1.Close()
+	if killErr := syscall.Kill(pidC1, syscall.SIGTERM); killErr != nil {
+		t.Fatal(killErr)
+	}
+	waittest.WaitFor(t, "helper C1 normal exit", func() bool {
+		return len(builtServePIDs(t, binC)) == 0
+	})
+
+	if killErr := syscall.Kill(pidB, syscall.SIGQUIT); killErr != nil {
+		t.Fatal(killErr)
+	}
+	waittest.WaitFor(t, "crashed helper B to exit", func() bool {
+		return len(builtServePIDs(t, binB)) == 0
+	})
+	_ = clientB.Close()
+
+	tmpBlock := crashLogPath(home) + ".tmp"
+	if mkErr := os.Mkdir(tmpBlock, 0o700); mkErr != nil {
+		t.Fatal(mkErr)
+	}
+	if wrErr := os.WriteFile(filepath.Join(tmpBlock, "blocking"), nil, 0o600); wrErr != nil {
+		t.Fatal(wrErr)
+	}
+	clientC2, pidC2 := startBuiltServe(t, binC, home)
+	if got := readServeLog(t, crashLogPath(home)); got != reportA3 {
+		t.Fatal("failed publish changed prior report on built binary")
+	}
+	if staged := listStagingFiles(t, home); len(staged) != 2 {
+		t.Fatalf("expected failed publish to preserve B's candidate beside live C2, got %d", len(staged))
+	}
+	_ = clientC2.Close()
+	if killErr := syscall.Kill(pidC2, syscall.SIGTERM); killErr != nil {
+		t.Fatal(killErr)
+	}
+	waittest.WaitFor(t, "helper C2 normal exit", func() bool {
+		return len(builtServePIDs(t, binC)) == 0
+	})
+
+	if rmErr := os.RemoveAll(tmpBlock); rmErr != nil {
+		t.Fatal(rmErr)
+	}
+	clientC3, pidC3 := startBuiltServe(t, binC, home)
+	defer func() { _ = clientC3.Close() }()
+	assertNoCrashReceiverChild(t, pidC3)
+	reportB := readServeLog(t, crashLogPath(home))
+	if !strings.Contains(reportB, fmt.Sprintf("nocx-helper crash pid=%d ", pidB)) ||
+		!strings.Contains(reportB, "SIGQUIT: quit") {
+		t.Fatalf("retry on built binary C did not publish B's SIGQUIT report:\n%s", reportB)
+	}
+	if staged := listStagingFiles(t, home); len(staged) != 1 {
+		t.Fatalf("expected only live C3 staging file remaining, got %d", len(staged))
 	}
 }
 
@@ -193,39 +625,30 @@ func TestServeCrashFixture(t *testing.T) {
 		return
 	}
 
-	_, file := openServeLog(home, "gen-fixture")
+	gen := os.Getenv("NOCX_CRASH_FIXTURE_GEN")
+	if gen == "" {
+		gen = "gen-fixture"
+	}
+	serveLog, file := openServeLog(home, gen)
 	if file == nil {
 		t.Fatal("helper could not open the shared log")
 	}
 	defer func() { _ = file.Close() }()
-	ctx := t.Context()
-	receiver := startCrashReceiver(ctx, os.Args[0], home, "gen-fixture")
-	if receiver == nil {
-		t.Fatal("helper could not start its crash receiver")
+	ctx := nocxlog.WithLogger(t.Context(), nocxlog.NewSlogAdapter(serveLog))
+	reporter := startCrashReporting(ctx, home, gen)
+	if reporter == nil {
+		t.Fatal("helper could not start crash reporting")
 	}
+	crashFixtureReady(t)
 	switch mode {
-	case "stalled", "stalled-shutdown":
-		if err := receiver.process.Signal(syscall.SIGSTOP); err != nil {
-			t.Fatal(err)
-		}
-	case "dead":
-		if err := receiver.process.Kill(); err != nil {
-			t.Fatal(err)
-		}
-		<-receiver.done
-	}
-	crashFixtureReady(t, receiver.process.Pid)
-	switch mode {
-	case "normal", "stalled-shutdown":
-		receiver.stop(ctx)
-		select {
-		case <-receiver.done:
-			// Wait completed and reaped the child.
-		default:
-			t.Fatal("helper shutdown returned before reaping its crash receiver")
-		}
-	case "stalled":
-		panic("intentional helper crash " + strings.Repeat("x", 2*maxCrashReportBytes))
+	case "panic-first":
+		panic("first-crash-reason")
+	case "oversized":
+		panic("oversized-head-reason\n" + strings.Repeat("middle-frame-line\n", 120000) + "\noversized-tail-marker")
+	case "panic-gen-a":
+		panic("panic-from-gen-a")
+	case "panic-gen-b":
+		panic("panic-from-gen-b")
 	default:
 		panic("intentional helper crash")
 	}
@@ -245,39 +668,42 @@ func startLegacyCrashFixture(t *testing.T, home string) {
 	if err := debug.SetCrashOutput(fd, debug.CrashOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	crashFixtureReady(t, 0)
+	crashFixtureReady(t)
 	if _, err := fd.WriteString("old helper wrote after rotation\n"); err != nil {
 		t.Fatal(err)
 	}
 	panic("intentional helper crash")
 }
 
-func crashFixtureReady(t *testing.T, receiverPID int) {
+func crashFixtureReady(t *testing.T) {
 	t.Helper()
-	if _, err := fmt.Fprintln(os.Stdout, receiverPID); err != nil {
+	if _, err := fmt.Fprintln(os.Stdout, "ready"); err != nil {
 		t.Fatal(err)
 	}
-	// The subprocess has no signal handler for SIGQUIT. Its parent can
-	// trigger a panic by writing here or leave it blocked and signal it.
 	var gate [1]byte
 	if _, err := io.ReadFull(os.Stdin, gate[:]); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func newCrashFixture(t *testing.T, home, mode string) *exec.Cmd {
+func newCrashFixture(t *testing.T, home, mode, gen string) *exec.Cmd {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestServeCrashFixture$") //nolint:gosec // test binary itself
-	cmd.Env = append(os.Environ(), "NOCX_CRASH_FIXTURE_DIR="+home, "NOCX_CRASH_FIXTURE_MODE="+mode,
-		"NOCX_LOG_LEVEL=info", "GOTRACEBACK=single")
+	cmd.Env = append(os.Environ(),
+		"NOCX_CRASH_FIXTURE_DIR="+home,
+		"NOCX_CRASH_FIXTURE_MODE="+mode,
+		"NOCX_CRASH_FIXTURE_GEN="+gen,
+		"NOCX_LOG_LEVEL=info",
+		"GOTRACEBACK=single",
+	)
 	return cmd
 }
 
-func startCrashFixture(t *testing.T, home, mode string) (*exec.Cmd, func(), int) {
+func startCrashFixture(t *testing.T, home, mode, gen string) (*exec.Cmd, func()) {
 	t.Helper()
-	cmd := newCrashFixture(t, home, mode)
+	cmd := newCrashFixture(t, home, mode, gen)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -297,12 +723,8 @@ func startCrashFixture(t *testing.T, home, mode string) (*exec.Cmd, func(), int)
 		}
 	})
 	ready, err := bufio.NewReader(out).ReadString('\n')
-	if err != nil {
-		t.Fatalf("helper did not register crash output: %v", err)
-	}
-	receiverPID, err := strconv.Atoi(strings.TrimSpace(ready))
-	if err != nil {
-		t.Fatalf("invalid receiver PID %q: %v", ready, err)
+	if err != nil || strings.TrimSpace(ready) != "ready" {
+		t.Fatalf("helper did not register crash output: %q (%v)", ready, err)
 	}
 	release := func() {
 		t.Helper()
@@ -310,14 +732,14 @@ func startCrashFixture(t *testing.T, home, mode string) (*exec.Cmd, func(), int)
 			t.Fatal(err)
 		}
 	}
-	return cmd, release, receiverPID
+	return cmd, release
 }
 
 func rotateServeLogInPeer(t *testing.T, home string) {
 	t.Helper()
 	path := ServeLogPath(home)
 	before := assertPrivateLog(t, path)
-	if out, err := newCrashFixture(t, home, "rotate").CombinedOutput(); err != nil {
+	if out, err := newCrashFixture(t, home, "rotate", "peer").CombinedOutput(); err != nil {
 		t.Fatalf("peer rotation: %v\n%s", err, out)
 	}
 	assertTrimmedServeLog(t, path, "rotated by peer\n")
@@ -332,5 +754,130 @@ func waitForRuntimeExit(t *testing.T, cmd *exec.Cmd) {
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 2 {
 		t.Fatalf("helper did not exit through the Go runtime: %v", err)
+	}
+}
+
+func listStagingFiles(t *testing.T, home string) []os.FileInfo {
+	t.Helper()
+	dir := crashStagingDir(home)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []os.FileInfo
+	for _, e := range entries {
+		if _, _, ok := parseCrashStagingName(e.Name()); !ok {
+			continue
+		}
+		info := assertPrivateLog(t, filepath.Join(dir, e.Name()))
+		out = append(out, info)
+	}
+	return out
+}
+
+func encodeStagingGeneration(gen string) string {
+	if len(gen) > 128 {
+		gen = gen[:128]
+	}
+	return base64.RawURLEncoding.EncodeToString([]byte(gen))
+}
+
+func startBuiltServe(t *testing.T, bin, home string) (io.Closer, int) {
+	t.Helper()
+	hash, err := hashFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	client, err := helperlocal.Open(ctx, helperlocal.Config{
+		Dir:        endpoint.Dir(home),
+		Generation: proto.GenerationID(hash),
+		Binary:     bin,
+		Log:        logtest.Slog(t),
+	})
+	if err != nil {
+		t.Fatalf("start and connect to built serve %s: %v", bin, err)
+	}
+	t.Cleanup(func() {
+		_ = client.Close()
+		for _, pid := range builtServePIDs(t, bin) {
+			_ = syscall.Kill(pid, syscall.SIGTERM)
+		}
+		waittest.WaitFor(t, "built serve cleanup exit", func() bool {
+			return len(builtServePIDs(t, bin)) == 0
+		})
+	})
+	var pid int
+	waittest.WaitFor(t, "built serve pid and locked staging file", func() bool {
+		pids := builtServePIDs(t, bin)
+		if len(pids) != 1 {
+			return false
+		}
+		pid = pids[0]
+		return hasLockedStagingForPID(home, pid)
+	})
+	return client, pid
+}
+
+func builtServePIDs(t *testing.T, bin string) []int {
+	t.Helper()
+	pattern := "^" + regexp.QuoteMeta(bin) + " " + endpoint.ServeCommand + "$"
+	out, err := exec.Command("pgrep", "-f", pattern).Output() //nolint:gosec // test-owned binary path
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return nil
+		}
+		t.Fatalf("look up built serve %s: %v", bin, err)
+	}
+	var pids []int
+	for _, field := range strings.Fields(string(out)) {
+		pid, convErr := strconv.Atoi(field)
+		if convErr != nil || pid <= 0 {
+			t.Fatalf("invalid PID %q for %s", field, bin)
+		}
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
+func hasLockedStagingForPID(home string, pid int) bool {
+	dir := crashStagingDir(home)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	wantPID := strconv.Itoa(pid)
+	for _, e := range entries {
+		parsedPID, _, ok := parseCrashStagingName(e.Name())
+		if !ok || parsedPID != wantPID {
+			continue
+		}
+		f, openErr := os.OpenFile(filepath.Join(dir, e.Name()), os.O_RDWR, 0) //nolint:gosec // test home
+		if openErr != nil {
+			continue
+		}
+		lockErr := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		_ = f.Close()
+		if errors.Is(lockErr, unix.EWOULDBLOCK) {
+			return true
+		}
+	}
+	return false
+}
+
+func assertNoCrashReceiverChild(t *testing.T, daemon int) {
+	t.Helper()
+	out, err := exec.Command("pgrep", "-P", strconv.Itoa(daemon), "-f", "receive-crash-report").Output() //nolint:gosec // test-owned daemon
+	if err == nil {
+		t.Fatalf("unexpected crash receiver child for daemon %d: %s", daemon, out)
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("check crash receiver children for daemon %d: %v", daemon, err)
 	}
 }

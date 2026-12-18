@@ -1652,26 +1652,30 @@ export async function setDefaultModel(
 }
 
 /** The `nocx-helper serve` processes whose HOME is `home`, read off /proc. */
-function helperDaemonPids(home: string): number[] {
+function helperDaemons(home: string): Array<{ pid: number; binary: string }> {
   let entries: string[]
   try {
     entries = readdirSync('/proc')
   } catch {
     return []
   }
-  const pids: number[] = []
+  const daemons: Array<{ pid: number; binary: string }> = []
   for (const entry of entries) {
     if (!/^\d+$/.test(entry)) continue
     try {
       const argv = readFileSync(`/proc/${entry}/cmdline`, 'utf8').split('\0').filter(Boolean)
       if (argv.length !== 2 || argv[1] !== 'serve' || !argv[0].endsWith('nocx-helper')) continue
       const env = readFileSync(`/proc/${entry}/environ`, 'utf8').split('\0')
-      if (env.includes(`HOME=${home}`)) pids.push(Number(entry))
+      if (env.includes(`HOME=${home}`)) daemons.push({ pid: Number(entry), binary: argv[0] })
     } catch {
       /* gone, or not ours to read */
     }
   }
-  return pids
+  return daemons
+}
+
+function helperDaemonPids(home: string): number[] {
+  return helperDaemons(home).map((d) => d.pid)
 }
 
 const HELPER_CRASH_HEADER = /^nocx-helper crash pid=(\d+) generation=[^\n]+\n/
@@ -1987,9 +1991,9 @@ export class VaultBackend {
 
   /**
    * SIGQUIT the helper daemon serving this backend's home and keep its stacks.
-   * Find the daemon by its HOME and `serve` argument in /proc. Its separate
-   * receiver publishes the report atomically after EOF (ADR-z48fqnay). Wait
-   * for both the signaled daemon's exit and its report.
+   * Find the daemon by its HOME and `serve` argument in /proc, wait for it to
+   * exit so its crash staging lock is released, then start `serve` briefly so
+   * startup recovery publishes `helper.crash.log` atomically (ADR-ggf1321h).
    */
   private async captureHelperGoroutineDump(): Promise<void> {
     const home = this.isolation?.isolatedHome
@@ -1998,32 +2002,52 @@ export class VaultBackend {
       this.helperGoroutineDump = 'not captured: the backend was never started'
       return
     }
-    const pids = helperDaemonPids(home)
-    if (pids.length === 0) {
+    const daemons = helperDaemons(home)
+    if (daemons.length === 0) {
       this.helperGoroutineDump = 'not captured: no helper daemon serves this home'
       return
     }
+    const pids = daemons.map((d) => d.pid)
+    let recovery: ChildProcess | null = null
     try {
       const previous = existsSync(log) ? readFileSync(log, 'utf8') : ''
       for (const pid of pids) process.kill(pid, 'SIGQUIT')
       const deadline = Date.now() + 5_000
+      while (Date.now() < deadline && helperDaemonPids(home).some((p) => pids.includes(p))) {
+        await new Promise((r) => setTimeout(r, 25))
+      }
+      if (helperDaemonPids(home).some((p) => pids.includes(p))) {
+        this.helperGoroutineDump = `not captured: helper daemon (${pids.join(', ')}) did not exit after SIGQUIT within 5 s`
+        return
+      }
+      recovery = spawn(daemons[0].binary, ['serve'], {
+        env: { ...process.env, HOME: home },
+        stdio: 'ignore',
+      })
       while (Date.now() < deadline) {
         const report = existsSync(log) ? readFileSync(log, 'utf8') : ''
         const pid = Number(HELPER_CRASH_HEADER.exec(report)?.[1])
-        if (
-          report !== previous &&
-          pids.includes(pid) &&
-          report.includes('\nSIGQUIT: quit') &&
-          !helperDaemonPids(home).includes(pid)
-        ) {
+        if (report !== previous && pids.includes(pid) && report.includes('\nSIGQUIT: quit')) {
           this.helperGoroutineDump = report
           return
         }
-        await new Promise((r) => setTimeout(r, 50))
+        await new Promise((r) => setTimeout(r, 25))
       }
       this.helperGoroutineDump = `not captured: no new SIGQUIT report from an exited helper (expected pid ${pids.join(', ')}) in ${log} within 5 s`
     } catch (error) {
       this.helperGoroutineDump = `not captured: ${String(error)}`
+    } finally {
+      if (recovery && recovery.exitCode === null && recovery.signalCode === null) {
+        const proc = recovery
+        await new Promise<void>((resolveExit) => {
+          const timer = setTimeout(resolveExit, 1_000)
+          proc.once('exit', () => {
+            clearTimeout(timer)
+            resolveExit()
+          })
+          proc.kill('SIGTERM')
+        })
+      }
     }
   }
 

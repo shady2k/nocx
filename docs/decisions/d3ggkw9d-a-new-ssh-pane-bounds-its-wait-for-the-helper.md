@@ -17,7 +17,9 @@ establish an accepted domain and report `prompt_ready`. The existing pane order
 holds the candidate out of view while it waits for that proof. If the wait
 expires, the order cancels the candidate and opens the ordinary SSH PTY. Only
 the chosen shell is published to the pane. The budget bounds the helper wait.
-The ordinary PTY still needs its own server response.
+The ordinary PTY still needs its own server response. A tab opened with the
+existing Shell completion preference has no lifecycle lane. For that tab, the
+same budget covers opening and attaching the helper-owned PTY.
 
 A late candidate or completed installation cannot move the pane or get its
 input. New tabs can use the ready helper. Explicit switching remains governed

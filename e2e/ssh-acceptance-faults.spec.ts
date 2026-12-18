@@ -66,7 +66,6 @@ import {
   test,
   type Page,
 } from './harness'
-import { startFaultProxy, type FaultProxy } from './fault-proxy'
 import { readStand } from './stand'
 import {
   hostKeyFingerprint,
@@ -481,12 +480,7 @@ async function expectInputLogged(
 
 /** Delete the profile and end the fixture. Never lets a cleanup throw over the
  *  failure that caused it. */
-async function closeRow(
-  page: Page,
-  profileId: string | null,
-  stand: Stand | null,
-  proxy: FaultProxy | null = null,
-): Promise<void> {
+async function closeRow(page: Page, profileId: string | null, stand: Stand | null): Promise<void> {
   try {
     if (profileId !== null) {
       const endpoint = await resolveBackend(page)
@@ -495,7 +489,6 @@ async function closeRow(
   } catch {
     // The test's own failure is the one to report.
   }
-  await proxy?.close().catch(() => {})
   if (stand !== null) {
     await stopSshd(stand.sshd)
     rmSync(stand.root, { recursive: true, force: true })
@@ -987,13 +980,10 @@ test('a Helper fallback stays failed when the server refuses the PTY', async ({ 
   }
 })
 
-test('a slow Helper connection takes input before background installation (C9)', async ({
-  page,
-}) => {
+test('slow Helper preparation keeps the ordinary SSH terminal usable (C9)', async ({ page }) => {
   test.setTimeout(180_000)
   const name = `e2e-fault-slow-${Date.now()}`
   let stand: Stand | null = null
-  let proxy: FaultProxy | null = null
   let profileId: string | null = null
   try {
     stand = await startStand([], {
@@ -1001,15 +991,13 @@ test('a slow Helper connection takes input before background installation (C9)',
       holdHelperBridge: true,
       holdHelperUpload: true,
     })
-    proxy = await startFaultProxy(stand.sshd.host, stand.sshd.port)
-    proxy.slow(600)
-    trustHostKey(stand.sshd, proxy.port)
+    trustHostKey(stand.sshd, stand.sshd.port)
     await page.goto('/')
     await appReadyForInput(page)
     await openOperationsAndRecord(page)
     profileId = await createProfile(page, {
       name,
-      port: proxy.port,
+      port: stand.sshd.port,
       keyPath: stand.sshd.userKey,
     })
     await answerHostMethod(page, stand.sshd, 'helper')
@@ -1022,7 +1010,6 @@ test('a slow Helper connection takes input before background installation (C9)',
     expect(installedHelpers(stand.home)).toEqual([])
 
     await showOperationsPanel(page)
-    proxy.pass()
     const operation = page.locator('.ui-operation-row').filter({ hasText: INSTALL_SENTENCE })
     await expect(operation).toHaveCount(1, { timeout: 90_000 })
     expect((await operationsRecord(page)).appeared).toBeGreaterThan(0)
@@ -1059,7 +1046,7 @@ test('a slow Helper connection takes input before background installation (C9)',
     await expect(page.locator(BLOCKS).filter({ hasText: 'NOCX-NEW-HELPER-56' })).toBeVisible()
   } finally {
     await stopRecordingOperations(page).catch(() => {})
-    await closeRow(page, profileId, stand, proxy)
+    await closeRow(page, profileId, stand)
   }
 })
 

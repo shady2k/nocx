@@ -250,7 +250,7 @@ func (s generationState) accepts(candidate GenerationSelection) error {
 }
 
 // BindForRollback prepares a previously selected endpoint without changing
-// admission. Call it before Restore, which verifies readiness under the lock.
+// admission. Call it before RestoreBuilds, which verifies readiness under the lock.
 // The current generation is also eligible so journal recovery can restart
 // the endpoint after an already published rollback.
 func (a *GenerationAdmission) BindForRollback(ctx context.Context, candidate GenerationSelection, bind func() error) error {
@@ -269,15 +269,9 @@ func (a *GenerationAdmission) BindForRollback(ctx context.Context, candidate Gen
 	return bind()
 }
 
-// Restore is called by the updater after verifying its bundle exchange. The
-// readiness check must verify the restored endpoint and must not call Activate:
-// the selection remains exclusively locked until the check and write finish.
-func (a *GenerationAdmission) Restore(ctx context.Context, transition GenerationRollback, verifyReady func(context.Context, GenerationSelection) error) error {
-	return a.RestoreBuilds(ctx, transition, version.BuildIdentity{}, version.BuildIdentity{}, verifyReady)
-}
-
-// RestoreBuilds also checks the two exact release identities from the journal
-// under the admission lock, even when an endpoint's bytes were reused.
+// RestoreBuilds restores the selection after the updater verifies the bundle
+// exchange. When supplied, release identities must match the journal.
+// The readiness check runs under the admission lock and must not call Activate.
 func (a *GenerationAdmission) RestoreBuilds(ctx context.Context, transition GenerationRollback, expected, restoredBuild version.BuildIdentity, verifyReady func(context.Context, GenerationSelection) error) error {
 	if transition.Transaction == "" || transition.Expected == "" || transition.Restored == "" ||
 		transition.Expected == transition.Restored || verifyReady == nil {

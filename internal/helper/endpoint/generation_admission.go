@@ -29,8 +29,8 @@ var (
 	ErrPreferredGeneration = errors.New("endpoint: preferred helper variant already owns new sessions")
 	// ErrSSHGenerationRequired means the account needs a helper with the SSH client.
 	ErrSSHGenerationRequired = errors.New("endpoint: waiting for a helper generation that can open SSH sessions")
-	// ErrGenerationChanged means the rollback no longer names the selected owner.
-	ErrGenerationChanged = errors.New("endpoint: selected helper changed before rollback")
+	// ErrGenerationChanged means the operation no longer names the selected owner.
+	ErrGenerationChanged = errors.New("endpoint: selected helper generation changed")
 )
 
 // GenerationSelection separates provenance supplied by the installer from the
@@ -47,6 +47,10 @@ type GenerationRollback struct {
 	Transaction string             `json:"transaction"`
 	Expected    proto.GenerationID `json:"expected"`
 	Restored    proto.GenerationID `json:"restored"`
+	// The release pair distinguishes rollbacks that can reuse identical
+	// helper bytes, including when the restored bundle had no prior owner.
+	ExpectedRelease version.BuildIdentity `json:"expectedRelease,omitzero"`
+	RestoredRelease version.BuildIdentity `json:"restoredRelease,omitzero"`
 }
 
 type generationState struct {
@@ -109,12 +113,15 @@ func (a *GenerationAdmission) ResolveSpawn(ctx context.Context, candidate Genera
 		return GenerationSelection{}, err
 	}
 	if state.Current.Generation == candidate.Generation {
-		if newerRelease(candidate.Release, state.Current.Release) {
+		if state.canRefresh(candidate.Release) {
 			state.Current.Release = candidate.Release
 		}
 		return state.Current, nil
 	}
-	if state.accepts(candidate) != nil {
+	if err := state.accepts(candidate); err != nil {
+		if state.Current.Generation == "" {
+			return GenerationSelection{}, err
+		}
 		return state.Current, nil
 	}
 	return candidate, nil
@@ -155,8 +162,13 @@ func (a *GenerationAdmission) Activate(ctx context.Context, candidate Generation
 	if previous.Generation != "" {
 		state.Previous = append(state.Previous, previous)
 	}
+	if index := state.reusablePrevious(candidate.Generation, candidate.Release); index >= 0 {
+		state.Previous = slices.Delete(state.Previous, index, index+1)
+	} else if state.Rollback == nil || state.Rollback.Restored != "" ||
+		!state.Rollback.RestoredRelease.Equal(candidate.Release) || previous.Generation != "" {
+		state.Rollback = nil
+	}
 	state.Current = candidate
-	state.Rollback = nil
 	return a.publish(ctx, state)
 }
 
@@ -167,13 +179,13 @@ func (a *GenerationAdmission) RefreshRelease(ctx context.Context, generation pro
 		return nil
 	}
 	current, err := a.Current(ctx)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrNoEndpoint) {
 		return err
 	}
-	if current.Generation != generation {
+	if current.Generation != "" && current.Generation != generation {
 		return ErrGenerationChanged
 	}
-	if !newerRelease(release, current.Release) {
+	if current.Generation != "" && !newerRelease(release, current.Release) {
 		return nil
 	}
 	lock, err := a.lock(ctx, unix.LOCK_EX)
@@ -185,6 +197,14 @@ func (a *GenerationAdmission) RefreshRelease(ctx context.Context, generation pro
 	if err != nil {
 		return err
 	}
+	if index := state.reusablePrevious(generation, release); index >= 0 {
+		// The caller authenticated the serving endpoint before asking to
+		// reuse it. Its bytes are also the restored bundle's installed bytes.
+		state.Current = state.Previous[index]
+		state.Current.Release = release
+		state.Previous = slices.Delete(state.Previous, index, index+1)
+		return a.publish(ctx, state)
+	}
 	if state.Current.Generation != generation {
 		return ErrGenerationChanged
 	}
@@ -192,7 +212,7 @@ func (a *GenerationAdmission) RefreshRelease(ctx context.Context, generation pro
 }
 
 func (a *GenerationAdmission) refreshRelease(ctx context.Context, state generationState, release version.BuildIdentity) error {
-	if !newerRelease(release, state.Current.Release) {
+	if !state.canRefresh(release) {
 		return nil
 	}
 	state.Current.Release = release
@@ -207,6 +227,9 @@ func newerRelease(candidate, current version.BuildIdentity) bool {
 }
 
 func (s generationState) accepts(candidate GenerationSelection) error {
+	if s.reusablePrevious(candidate.Generation, candidate.Release) >= 0 {
+		return nil
+	}
 	if s.previousIndex(candidate.Generation) >= 0 {
 		return ErrSupersededGeneration
 	}
@@ -216,7 +239,7 @@ func (s generationState) accepts(candidate GenerationSelection) error {
 	if oldErr == nil && newErr == nil && newTime.Before(oldTime) {
 		return ErrSupersededGeneration
 	}
-	sameRelease := oldErr == nil && previous.Release.Commit != "" && previous.Release == candidate.Release
+	sameRelease := oldErr == nil && previous.Release.Commit != "" && previous.Release.Equal(candidate.Release)
 	if sameRelease && (previous.SSH || !candidate.SSH) {
 		return ErrPreferredGeneration
 	}
@@ -271,7 +294,7 @@ func (a *GenerationAdmission) RestoreBuilds(ctx context.Context, transition Gene
 		return err
 	}
 	if state.Rollback != nil && *state.Rollback == transition && state.Current.Generation == transition.Restored {
-		if restoredBuild != (version.BuildIdentity{}) && state.Current.Release != restoredBuild {
+		if restoredBuild != (version.BuildIdentity{}) && !state.Current.Release.Equal(restoredBuild) {
 			return ErrGenerationChanged
 		}
 		if readyErr := verifyReady(ctx, state.Current); readyErr != nil {
@@ -284,7 +307,7 @@ func (a *GenerationAdmission) RestoreBuilds(ctx context.Context, transition Gene
 		// the directory. Confirm the same state durably before journal cleanup.
 		return a.state.Write(activatedGenerations, state)
 	}
-	if state.Current.Generation != transition.Expected || (expected != (version.BuildIdentity{}) && state.Current.Release != expected) {
+	if state.Current.Generation != transition.Expected || (expected != (version.BuildIdentity{}) && !state.Current.Release.Equal(expected)) {
 		return ErrGenerationChanged
 	}
 	index := state.previousIndex(transition.Restored)
@@ -292,7 +315,7 @@ func (a *GenerationAdmission) RestoreBuilds(ctx context.Context, transition Gene
 		return errors.New("endpoint: restored helper was never selected on this account")
 	}
 	restored := state.Previous[index]
-	if restoredBuild != (version.BuildIdentity{}) && restored.Release != restoredBuild {
+	if restoredBuild != (version.BuildIdentity{}) && !restored.Release.Equal(restoredBuild) {
 		return ErrGenerationChanged
 	}
 	if state.Current.SSH && !restored.SSH {
@@ -312,6 +335,7 @@ func (a *GenerationAdmission) RestoreBuilds(ctx context.Context, transition Gene
 
 // RestoreTarget finds the previous owner by release. A digest recorded before
 // the bundle exchange also identifies releases sharing the current executable.
+// An empty result means the updater had no recorded owner to put back.
 func (a *GenerationAdmission) RestoreTarget(ctx context.Context, current GenerationSelection, release version.BuildIdentity, recorded proto.GenerationID) (proto.GenerationID, error) {
 	lock, err := a.lock(ctx, unix.LOCK_SH)
 	if err != nil {
@@ -329,11 +353,53 @@ func (a *GenerationAdmission) RestoreTarget(ctx context.Context, current Generat
 		return recorded, nil
 	}
 	for _, previous := range state.Previous {
-		if previous.Release == release && (recorded == "" || previous.Generation == recorded) {
+		if previous.Release.Equal(release) && (previous.Generation == recorded ||
+			(recorded == "" && release != (version.BuildIdentity{}))) {
 			return previous.Generation, nil
 		}
 	}
+	if recorded == "" {
+		return "", nil
+	}
 	return "", ErrGenerationChanged
+}
+
+// RestoreUnselected withdraws the failed release after the verified bundle
+// exchange when the restored bundle had no selected endpoint to confirm.
+func (a *GenerationAdmission) RestoreUnselected(ctx context.Context, transaction string, generation proto.GenerationID, expected, restored version.BuildIdentity) error {
+	if transaction == "" || generation == "" || expected == (version.BuildIdentity{}) {
+		return errors.New("endpoint: incomplete rollback selection")
+	}
+	lock, err := a.lock(ctx, unix.LOCK_EX)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	state, err := a.read()
+	if err != nil {
+		return err
+	}
+	if receipt := state.Rollback; receipt != nil && receipt.Restored == "" &&
+		receipt.Transaction == transaction && receipt.Expected == generation &&
+		receipt.ExpectedRelease.Equal(expected) && receipt.RestoredRelease.Equal(restored) &&
+		(state.Current.Generation == "" || state.Current.Release.Equal(restored)) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return a.state.Write(activatedGenerations, state)
+	}
+	if state.Current.Generation != generation || !state.Current.Release.Equal(expected) {
+		return ErrGenerationChanged
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	state.Rollback = &GenerationRollback{
+		Transaction: transaction, Expected: generation, ExpectedRelease: expected, RestoredRelease: restored,
+	}
+	state.Previous = append(state.Previous, state.Current)
+	state.Current = GenerationSelection{}
+	return a.state.Write(activatedGenerations, state)
 }
 
 // ConfirmSameOwner covers a rollback whose target is already selected or
@@ -354,12 +420,18 @@ func (a *GenerationAdmission) ConfirmSameOwner(ctx context.Context, transaction 
 	if generation == "" {
 		return nil
 	}
-	if state.Current.Release != expected && state.Current.Release != restored {
+	if !state.Current.Release.Equal(expected) && !state.Current.Release.Equal(restored) {
 		return ErrGenerationChanged
 	}
-	receipt := GenerationRollback{Transaction: transaction, Expected: generation, Restored: generation}
-	if expected != restored && state.Current.Release == restored && (state.Rollback == nil || *state.Rollback != receipt) {
-		return ErrGenerationChanged
+	receipt := GenerationRollback{
+		Transaction: transaction, Expected: generation, Restored: generation,
+		ExpectedRelease: expected, RestoredRelease: restored,
+	}
+	if !expected.Equal(restored) && state.Current.Release.Equal(restored) {
+		prior := state.Rollback
+		if prior == nil || prior.Transaction != transaction || prior.Expected != generation || prior.Restored != generation {
+			return ErrGenerationChanged
+		}
 	}
 	if err := verifyReady(ctx, state.Current); err != nil {
 		return err
@@ -367,11 +439,25 @@ func (a *GenerationAdmission) ConfirmSameOwner(ctx context.Context, transaction 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if expected != restored {
+	if !expected.Equal(restored) {
 		state.Rollback = &receipt
 	}
 	state.Current.Release = restored
 	return a.state.Write(activatedGenerations, state)
+}
+
+func (s generationState) reusablePrevious(generation proto.GenerationID, release version.BuildIdentity) int {
+	receipt := s.Rollback
+	if s.Current.Generation == "" && receipt != nil && receipt.Restored == "" && receipt.Expected == generation &&
+		release != (version.BuildIdentity{}) && receipt.RestoredRelease.Equal(release) {
+		return s.previousIndex(generation)
+	}
+	return -1
+}
+
+func (s generationState) canRefresh(release version.BuildIdentity) bool {
+	return (s.Rollback == nil || !s.Rollback.ExpectedRelease.Equal(release)) &&
+		newerRelease(release, s.Current.Release)
 }
 
 func (s generationState) previousIndex(generation proto.GenerationID) int {

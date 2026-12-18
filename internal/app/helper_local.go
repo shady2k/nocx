@@ -2423,6 +2423,19 @@ func helperConnectionEvents(panes *panedriver.Driver, far *farHelperConnections)
 }
 
 func (o *localHelperOpener) connect(ctx context.Context) (*helperclient.Client, string, error) {
+	c, generation, err := o.connectSelected(ctx)
+	if errors.Is(err, endpoint.ErrGenerationChanged) {
+		// The owner changed before we sent a spawn. Resolve it again without
+		// waiting for the displaced helper or closing its live connections.
+		c, generation, err = o.connectSelected(ctx)
+	}
+	if errors.Is(err, endpoint.ErrGenerationChanged) {
+		return nil, "", refuseLocalHelperUnreachable(err)
+	}
+	return c, generation, err
+}
+
+func (o *localHelperOpener) connectSelected(ctx context.Context) (*helperclient.Client, string, error) {
 	selected, err := o.resolveSpawnOwner(ctx)
 	if err != nil {
 		return nil, "", err
@@ -2438,6 +2451,9 @@ func (o *localHelperOpener) connect(ctx context.Context) (*helperclient.Client, 
 		admission, refreshErr := endpoint.OpenGenerationAdmission(dir)
 		if refreshErr == nil {
 			refreshErr = admission.RefreshRelease(ctx, selected.Generation, selected.Release)
+		}
+		if errors.Is(refreshErr, endpoint.ErrGenerationChanged) {
+			return nil, "", refreshErr
 		}
 		if refreshErr != nil {
 			return nil, "", refuseLocalHelperUnreachable(refreshErr)

@@ -35,8 +35,9 @@ func (windowHelperRollback) Snapshot(ctx context.Context, build version.BuildIde
 	if errors.Is(err, endpoint.ErrNoEndpoint) {
 		return snapshot, nil
 	}
-	if err == nil && current.Release == build {
+	if err == nil {
 		snapshot.Generation = string(current.Generation)
+		snapshot.Build = current.Release
 	}
 	return snapshot, err
 }
@@ -54,12 +55,12 @@ func (windowHelperRollback) Plan(ctx context.Context, expected version.BuildIden
 	if err != nil {
 		return plan, err
 	}
-	if current.Release == restored.Build && (restored.Generation == "" || restored.Generation == string(current.Generation)) {
+	if current.Release.Equal(restored.Build) && (restored.Generation == "" || restored.Generation == string(current.Generation)) {
 		// The candidate never selected a helper in this account.
 		plan.Restored.Generation = string(current.Generation)
 		return plan, nil
 	}
-	if current.Release != expected {
+	if !current.Release.Equal(expected) {
 		return plan, endpoint.ErrGenerationChanged
 	}
 	target, err := admission.RestoreTarget(ctx, current, restored.Build, proto.GenerationID(restored.Generation))
@@ -76,6 +77,9 @@ func (windowHelperRollback) Confirm(ctx context.Context, txID string, plan updat
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	restored := proto.GenerationID(plan.Restored.Generation)
+	if restored == "" && plan.Expected.Generation != "" {
+		return admission.RestoreUnselected(ctx, txID, proto.GenerationID(plan.Expected.Generation), plan.Expected.Build, plan.Restored.Build)
+	}
 	cfg := helperlocal.Config{Dir: endpoint.Dir(home), Generation: restored}
 	verify := func(ctx context.Context, _ endpoint.GenerationSelection) error {
 		peer, err := helperlocal.Open(ctx, cfg)

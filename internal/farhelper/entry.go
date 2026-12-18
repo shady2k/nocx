@@ -338,6 +338,7 @@ func transition(s decisionState, ev event) (decisionState, effects) {
 			case stepDial:
 				retire()
 				s.client = r.peer
+				s.installed = &r.build
 				s.phase = phaseServing
 				s.reason = ""
 				s.action = ActionNone
@@ -834,10 +835,9 @@ func (e *entry) launch(kind stepKind, s decisionState) {
 			case stepInstall:
 				result.build, result.err = e.r.cfg.Install.Install(ctx, target, *s.platform, e.installProgress(s.install))
 			case stepDial:
-				var selected Installed
-				selected, result.err = e.r.resolveSpawn(ctx, target, *s.installed)
+				result.build, result.err = e.r.resolveSpawn(ctx, target, *s.installed)
 				if result.err == nil {
-					result.peer, result.err = e.r.cfg.Dial.Dial(ctx, target, selected)
+					result.peer, result.err = e.r.cfg.Dial.Dial(ctx, target, result.build)
 				}
 			}
 		}

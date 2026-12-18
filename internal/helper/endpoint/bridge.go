@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/version"
 )
 
 // Bridge copies bytes between a carrier's two halves and a connection to the
@@ -151,6 +152,27 @@ const startAttempts = 3
 // helper about to bind (Listen → clearStale) and reported as ErrNoEndpoint by
 // anyone else; nothing else repairs it, deliberately.
 func Ensure(ctx context.Context, dir string, gen, exeGen proto.GenerationID, exe string) (net.Conn, error) {
+	return ensure(ctx, dir, gen, exeGen, exe, ServeCommand)
+}
+
+// EnsureRelease starts the candidate with the identity of the release that
+// supplied it. The same helper bytes can be embedded in several releases.
+func EnsureRelease(ctx context.Context, dir string, gen proto.GenerationID, exe string, release version.BuildIdentity) (net.Conn, error) {
+	args := []string{ServeCommand}
+	if release.Commit != "" && release.BuiltAt != "" {
+		args = append(args, "--release-commit", release.Commit, "--release-built-at", release.BuiltAt)
+	}
+	return ensure(ctx, dir, gen, gen, exe, args...)
+}
+
+// EnsureRollback connects to an installed rollback target, preparing it when
+// needed. The caller still has to authenticate the endpoint and confirm
+// admission through Restore.
+func EnsureRollback(ctx context.Context, dir string, gen proto.GenerationID, exe string) (net.Conn, error) {
+	return ensure(ctx, dir, gen, gen, exe, PrepareRollbackCommand)
+}
+
+func ensure(ctx context.Context, dir string, gen, exeGen proto.GenerationID, exe string, args ...string) (net.Conn, error) {
 	for attempt := 1; ; attempt++ {
 		conn, err := Dial(ctx, dir, gen)
 		if err == nil {
@@ -163,7 +185,7 @@ func Ensure(ctx context.Context, dir string, gen, exeGen proto.GenerationID, exe
 			return nil, fmt.Errorf("%w: this binary is generation %s and may not serve %s",
 				ErrNoEndpoint, short(exeGen), short(gen))
 		}
-		conn, yielded, err := startAndAwait(ctx, dir, gen, exe)
+		conn, yielded, err := startAndAwait(ctx, dir, gen, exe, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -185,8 +207,8 @@ func Ensure(ctx context.Context, dir string, gen, exeGen proto.GenerationID, exe
 // helper is not there any more. The caller owns what to do about that, and
 // Ensure answers it by making the start again (see startAttempts). Every other
 // outcome is a connection, or an error the caller keeps.
-func startAndAwait(ctx context.Context, dir string, gen proto.GenerationID, exe string) (conn net.Conn, yielded bool, err error) {
-	wait, err := startHelper(exe)
+func startAndAwait(ctx context.Context, dir string, gen proto.GenerationID, exe string, args ...string) (conn net.Conn, yielded bool, err error) {
+	wait, err := startHelper(exe, args...)
 	if err != nil {
 		return nil, false, fmt.Errorf("endpoint: start a helper for %s: %w", short(gen), err)
 	}

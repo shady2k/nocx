@@ -61,12 +61,16 @@ func pendingUpdate(t *testing.T, from, to string) (installPath, jp string) {
 
 	swap := swapPath(installPath)
 	makeMinimalAppImage(t, swap)
+	oldID, err := statBundleID(swap)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	jp = testJournalPath(t, installPath)
 	rec := &journalRecord{
 		TxID:           to,
 		InstallPath:    installPath,
-		OldBundleID:    bundleID{Dev: 999, Ino: 999},
+		OldBundleID:    oldID,
 		NewBundleID:    newID,
 		FromVersion:    from,
 		ToVersion:      to,

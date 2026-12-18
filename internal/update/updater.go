@@ -186,6 +186,10 @@ type UpdaterConfig struct {
 	// coordinator.LaunchProbe.
 	Coordinator CoordinatorProbe
 
+	// HelperRollback coordinates the local helper admission change with the
+	// bundle exchange. Its plan is persisted before either bundle moves.
+	HelperRollback HelperRollbackCoordinator
+
 	// HTTPClient is used for artefact downloads. If nil, a
 	// 30-second-timeout default is used.
 	HTTPClient *http.Client
@@ -204,6 +208,7 @@ type updater struct {
 	installPath    string
 	stateDir       string
 	coordinator    CoordinatorProbe
+	helperRollback HelperRollbackCoordinator
 	httpClient     *http.Client
 	log            log.Logger
 	lockPath       string // path to the flock file
@@ -235,6 +240,7 @@ func NewUpdater(cfg UpdaterConfig) Updater {
 		installPath:    cfg.InstallPath,
 		stateDir:       cfg.StateDir,
 		coordinator:    cfg.Coordinator,
+		helperRollback: cfg.HelperRollback,
 		httpClient:     hc,
 		log:            l,
 		lockPath:       lockPath,

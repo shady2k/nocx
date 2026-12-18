@@ -2,6 +2,7 @@ package update
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -142,7 +143,7 @@ func (u *updater) Apply(ctx context.Context, info *UpdateInfo) error {
 		return fmt.Errorf("update apply: stat install bundle: %w", err)
 	}
 
-	txID := info.Version // simple, unique per release
+	txID := rand.Text()
 	rec := &journalRecord{
 		TxID:           txID,
 		InstallPath:    u.installPath,
@@ -152,6 +153,13 @@ func (u *updater) Apply(ctx context.Context, info *UpdateInfo) error {
 		ToBuild:        info.buildIdentity(),
 		FromBuild:      u.currentBuild,
 		ArtifactSHA256: info.SHA256,
+	}
+	if u.helperRollback != nil {
+		fromHelper, snapshotErr := u.helperRollback.Snapshot(ctx, rec.FromBuild)
+		if snapshotErr != nil {
+			return fmt.Errorf("update apply: identify the previous helper: %w", snapshotErr)
+		}
+		rec.FromHelper = &fromHelper
 	}
 	if err = writeJournal(jp, rec); err != nil {
 		return fmt.Errorf("update apply: write journal: %w", err)
@@ -291,6 +299,10 @@ func (u *updater) Reconcile(ctx context.Context) error {
 		return fmt.Errorf("reconcile: lock error: %w", err)
 	}
 	if lk == nil {
+		rec, readErr := readJournal(journalPath(u.stateDir))
+		if readErr != nil || (rec != nil && rec.Rollback != nil) {
+			return errors.Join(ErrRollbackPending, readErr)
+		}
 		u.log.Debug("reconcile: another process holds the lock, skipping this launch")
 		return nil
 	}
@@ -330,6 +342,9 @@ func (u *updater) reconcileLocked(ctx context.Context) error {
 	}
 	if rec == nil {
 		return u.settleUnjournaledDebris(ctx)
+	}
+	if rec.Rollback != nil {
+		return u.reconcileRollback(ctx, jp, rec)
 	}
 	currentID, err := statBundleID(rec.InstallPath)
 	if err != nil {
@@ -389,7 +404,10 @@ func (u *updater) reconcileLocked(ctx context.Context) error {
 			return fmt.Errorf("reconcile: update launch count: %w", err)
 		}
 		if rec.LaunchAttempts >= 3 {
-			return u.rollback(ctx, jp, rec)
+			if err := u.rollback(ctx, jp, rec); err != nil {
+				return errors.Join(ErrRollbackPending, err)
+			}
+			return nil
 		}
 		u.log.Info("reconcile: waiting for health confirmation", "attempt", rec.LaunchAttempts)
 		return nil
@@ -552,22 +570,63 @@ func (u *updater) rollback(ctx context.Context, jp string, rec *journalRecord) e
 	if rec.OldBundleID.isZero() {
 		return errors.New("rollback: this was a first installation, with no previous target to restore; launch the original copy or install a known-good release")
 	}
-	swap := swapPath(rec.InstallPath)
+	if err := verifyRollbackBundles(rec, rec.NewBundleID, rec.OldBundleID); err != nil {
+		return err
+	}
+	plan := HelperRollback{
+		Expected: RollbackHelper{Build: rec.ToBuild},
+		Restored: RollbackHelper{Build: rec.FromBuild},
+	}
+	if u.helperRollback != nil {
+		var err error
+		restored := plan.Restored
+		if rec.FromHelper != nil {
+			restored = *rec.FromHelper
+		}
+		plan, err = u.helperRollback.Plan(ctx, rec.ToBuild, restored)
+		if err != nil {
+			return fmt.Errorf("rollback: plan helper selection: %w", err)
+		}
+		plan.Confirm = true
+	}
+	rec.Rollback = &plan
+	if err := writeJournal(jp, rec); err != nil {
+		return fmt.Errorf("rollback: record reverse exchange: %w", err)
+	}
+	return u.finishRollback(ctx, jp, rec)
+}
 
-	// Verify the swap peer still exists and holds newBundleID.
-	swapID, err := statBundleID(swap)
+func (u *updater) reconcileRollback(ctx context.Context, jp string, rec *journalRecord) error {
+	if err := u.finishRollback(ctx, jp, rec); err != nil {
+		return errors.Join(ErrRollbackPending, err)
+	}
+	return nil
+}
+
+func (u *updater) finishRollback(ctx context.Context, jp string, rec *journalRecord) error {
+	currentID, err := statBundleID(rec.InstallPath)
 	if err != nil {
-		return fmt.Errorf("rollback: stat swap bundle: %w", err)
+		return fmt.Errorf("rollback: stat install bundle: %w", err)
 	}
-	if swapID.isZero() {
-		return fmt.Errorf("rollback: swap bundle missing at %s — cannot roll back automatically; remove %s and follow the README manual rollback procedure", swap, jp)
+	if currentID.equal(rec.NewBundleID) {
+		if err := verifyRollbackBundles(rec, rec.NewBundleID, rec.OldBundleID); err != nil {
+			return err
+		}
+		if err := u.platform.Exchange(context.Background(), rec.InstallPath, swapPath(rec.InstallPath)); err != nil {
+			return fmt.Errorf("rollback: exchange back failed: %w", err)
+		}
 	}
-
-	// Exchange back.
-	if err := u.platform.Exchange(context.Background(), rec.InstallPath, swap); err != nil {
-		return fmt.Errorf("rollback: exchange back failed: %w", err)
+	if err := verifyRollbackBundles(rec, rec.OldBundleID, rec.NewBundleID); err != nil {
+		return err
 	}
-
+	if rec.Rollback.Confirm {
+		if u.helperRollback == nil {
+			return errors.New("rollback: helper selection coordinator is unavailable")
+		}
+		if err := u.helperRollback.Confirm(ctx, rec.TxID, *rec.Rollback); err != nil {
+			return fmt.Errorf("rollback: confirm restored helper: %w", err)
+		}
+	}
 	log.From(ctx).Warn("rollback: reverted to previous version",
 		"from", rec.ToVersion, "fromBuild", buildNumberOf(rec.ToBuild),
 		"to", rec.FromVersion, "toBuild", buildNumberOf(rec.FromBuild),
@@ -580,6 +639,23 @@ func (u *updater) rollback(ctx context.Context, jp string, rec *journalRecord) e
 	extractDir := extractionDir(rec.InstallPath, rec.TxID)
 	_ = os.RemoveAll(extractDir)
 
+	return nil
+}
+
+func verifyRollbackBundles(rec *journalRecord, wantInstall, wantSwap bundleID) error {
+	install, err := statBundleID(rec.InstallPath)
+	if err != nil {
+		return fmt.Errorf("rollback: stat install bundle: %w", err)
+	}
+	swap, err := statBundleID(swapPath(rec.InstallPath))
+	if err != nil {
+		return fmt.Errorf("rollback: stat swap bundle: %w", err)
+	}
+	if wantInstall.isZero() || wantSwap.isZero() || wantInstall.equal(wantSwap) ||
+		!install.equal(wantInstall) || !swap.equal(wantSwap) {
+		return fmt.Errorf("rollback: bundle identities differ: install=%v swap=%v, expected install=%v swap=%v",
+			install, swap, wantInstall, wantSwap)
+	}
 	return nil
 }
 
@@ -606,6 +682,9 @@ func (u *updater) HoldForCoordinator(ctx context.Context, runningVersion string)
 	}
 	if rec == nil {
 		return errors.New("hold update: no pending transaction")
+	}
+	if rec.Rollback != nil {
+		return ErrRollbackPending
 	}
 	if buildErr := u.checkReportingBuild(ctx, rec); buildErr != nil {
 		return fmt.Errorf("hold update: %w", buildErr)
@@ -652,6 +731,9 @@ func (u *updater) ReportHealthy(ctx context.Context) error {
 	if rec == nil {
 		// No record — nothing to finalise, not an error.
 		return nil
+	}
+	if rec.Rollback != nil {
+		return ErrRollbackPending
 	}
 
 	currentID, err := statBundleID(rec.InstallPath)

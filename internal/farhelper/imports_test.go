@@ -27,6 +27,7 @@ var allowedFarHelperImports = map[string]bool{
 	modulePath + "/internal/hostmode":       true,
 	modulePath + "/internal/helper/consent": true,
 	modulePath + "/internal/log":            true,
+	modulePath + "/internal/version":        true,
 }
 
 // forbiddenFarHelperDependencies are the edges C17 and C20 refuse through the

@@ -361,10 +361,10 @@ func TestOpenCancellationRetiresPassphraseOverTheWire(t *testing.T) {
 func TestPaneClosedAfterTheAnswerEndsTheSessionOnce(t *testing.T) {
 	ctx, logger := logtest.New(t)
 	reg := session.New(logger, nil)
-	counted := &countingEndRegistry{Registry: reg, ends: make(map[session.ID]int)}
+	attachment := newExitEndableChannel()
 	const sid = session.ID("0123456789abcdef0123456789abcdef")
-	opener := &commitPointOpener{reg: reg, id: sid, lane: lifecycle.LaneID("pane-closed-after-answer")}
-	ws, sched := commitPointServer(t, ctx, counted, opener)
+	opener := &commitPointOpener{reg: reg, id: sid, lane: lifecycle.LaneID("pane-closed-after-answer"), attachment: attachment}
+	ws, sched := commitPointServer(t, ctx, reg, opener)
 	conn := connectWS(t, ws)
 	defer func() { _ = conn.Close() }()
 	wc := soleWSConn(t, ws)
@@ -403,7 +403,7 @@ func TestPaneClosedAfterTheAnswerEndsTheSessionOnce(t *testing.T) {
 
 	// The pane leaves at the post-answer barrier, so the open
 	// meets the loss after the commit point rather than before it.
-	ws.closeSessionsForPanes(map[string]struct{}{helperOpenPane: {}})
+	_ = ws.closeSessionsForPanes(map[string]struct{}{helperOpenPane: {}})
 	close(release)
 
 	got := <-out
@@ -411,8 +411,8 @@ func TestPaneClosedAfterTheAnswerEndsTheSessionOnce(t *testing.T) {
 		t.Fatal("an open whose pane left after its answer reported success")
 	}
 	assertOpenLeftNothing(t, ws, reg, sched, sid, state)
-	if n := counted.endsFor(sid); n != 1 {
-		t.Fatalf("the session ended %d times, want exactly once", n)
+	if n := attachment.endCount(); n != 1 {
+		t.Fatalf("the helper received %d termination calls, want exactly one", n)
 	}
 	if started, _ := opener.lifecycleState(); started {
 		t.Fatal("a pane that left after the answer started lifecycle delivery")
@@ -486,11 +486,12 @@ func assertOpenLeftNothing(t *testing.T, ws *WSServer, reg session.Registry, sch
 // is adopted from a background context, because an external spawn can complete
 // after the request that asked for it is gone.
 type commitPointOpener struct {
-	reg     *session.Reg
-	id      session.ID
-	lane    lifecycle.LaneID
-	entered chan struct{}
-	resume  chan struct{}
+	reg        *session.Reg
+	id         session.ID
+	lane       lifecycle.LaneID
+	entered    chan struct{}
+	resume     chan struct{}
+	attachment *exitEndableChannel
 
 	mu      sync.Mutex
 	started bool
@@ -507,7 +508,11 @@ func (o *commitPointOpener) OpenHosted(ctx context.Context, cfg session.Config, 
 	if o.resume != nil {
 		<-o.resume
 	}
-	sess, err := o.reg.Adopt(context.Background(), cfg, o.id, newExitEndableChannel())
+	attachment := o.attachment
+	if attachment == nil {
+		attachment = newExitEndableChannel()
+	}
+	sess, err := o.reg.Adopt(context.Background(), cfg, o.id, attachment)
 	if err != nil {
 		return HostedSessionOpen{}, true, err
 	}

@@ -897,7 +897,8 @@ func validatePaneMoveRaw(raw json.RawMessage) string {
 // lifecycle through this one verb alone — never the registry, a lane or a
 // ring directly. WSServer implements it.
 type layoutSessionCloser interface {
-	closeSessionsForPanes(paneIDs map[string]struct{})
+	checkTabClose(paneIDs map[string]struct{}) error
+	closeSessionsForPanes(paneIDs map[string]struct{}) error
 }
 
 type layoutHandlers struct {
@@ -920,6 +921,7 @@ func (h layoutHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 	// session domain's network call for the reason the two have separate
 	// gates at all (AD-8, one owner per behaviour).
 	var closedPanes map[string]struct{}
+	var closedTabID string
 	err := h.op.Run(ctx, func(ctx context.Context, svc capability.LayoutService) error {
 		switch req.Method {
 		case "layout.read":
@@ -1061,11 +1063,17 @@ func (h layoutHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 				h.answer(req, snapErr, nil)
 				return nil
 			}
-			err := svc.DeleteTab(ctx, p.ID, p.replacement())
-			if err == nil {
-				closedPanes = affected
+			if h.sessions != nil {
+				if err := h.sessions.checkTabClose(affected); err != nil {
+					h.answer(req, err, nil)
+					return nil
+				}
 			}
-			h.answer(req, err, func() any { return closedResponse{ID: p.ID} })
+			if err := svc.DeleteTab(ctx, p.ID, p.replacement()); err != nil {
+				h.answer(req, err, nil)
+				return nil
+			}
+			closedPanes, closedTabID = affected, p.ID
 		case "panes.create":
 			var p paneCreateParams
 			if !h.decode(req, &p) {
@@ -1111,8 +1119,12 @@ func (h layoutHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 	// nothing addresses it as open), so its session, if it still has one,
 	// ends here. Outside the content gate on purpose — see the comment on
 	// closedPanes above.
+	var closeErr error
 	if h.sessions != nil {
-		h.sessions.closeSessionsForPanes(closedPanes)
+		closeErr = h.sessions.closeSessionsForPanes(closedPanes)
+	}
+	if closedTabID != "" {
+		h.answer(req, closeErr, func() any { return closedResponse{ID: closedTabID} })
 	}
 }
 

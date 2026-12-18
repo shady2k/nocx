@@ -245,8 +245,8 @@ func (r *heldEndSessionRegistry) EndSession(id session.ID) error {
 	return r.Registry.EndSession(id)
 }
 
-func (r *heldEndSessionRegistry) PrepareEndSession(id session.ID) (session.Session, func() error, error) {
-	sess, complete, err := r.Registry.PrepareEndSession(id)
+func (r *heldEndSessionRegistry) PrepareEndSession(id session.ID, expected ...session.Identity) (session.Session, func() error, error) {
+	sess, complete, err := r.Registry.PrepareEndSession(id, expected...)
 	if err != nil {
 		return nil, nil, err
 	}

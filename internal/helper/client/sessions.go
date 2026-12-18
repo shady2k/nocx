@@ -515,6 +515,8 @@ type AttachedSession struct {
 	lifecycleData *stream
 	done          chan struct{}
 	once          sync.Once
+	finishMu      sync.Mutex
+	closePending  int
 	// ack is this attachment's ack sender, minted on first use (ackSender):
 	// an attachment built without a constructor — three fixtures in this
 	// package build one by hand — reads without a nil sender. ackOnce is
@@ -1180,6 +1182,16 @@ func (a *AttachedSession) WaitErr() (error, bool) {
 // never owe a window. a.mu is NOT held by any caller (checked), so taking
 // it here cannot invert against the exitMu path above.
 func (a *AttachedSession) finish() {
+	a.finishMu.Lock()
+	defer a.finishMu.Unlock()
+	if a.closePending > 0 {
+		return
+	}
+	a.finishNow()
+}
+
+// finishNow requires finishMu and closes the attachment once.
+func (a *AttachedSession) finishNow() {
 	a.once.Do(func() {
 		a.mu.Lock()
 		if a.lifecycleDrain != nil {
@@ -1494,12 +1506,22 @@ func (a *AttachedSession) Close() error {
 // ErrLost — must still run the local half so this attachment does not hang
 // forever, which is why the error is captured rather than returned early.
 func (a *AttachedSession) EndSession(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, closeSessionAnswerTimeout)
+	defer cancel()
+	a.finishMu.Lock()
+	a.closePending++
+	a.finishMu.Unlock()
 	id := a.hostID()
 	err := a.client.CloseSession(ctx, id)
 	a.client.mu.Lock()
 	delete(a.client.attachments, a.subscriber)
 	a.client.mu.Unlock()
-	a.finish()
+	a.finishMu.Lock()
+	a.closePending--
+	if a.closePending == 0 {
+		a.finishNow()
+	}
+	a.finishMu.Unlock()
 	return err
 }
 
@@ -1535,6 +1557,8 @@ var ErrNoForegroundJob = fmt.Errorf("helper: this session's foreground process g
 // signalTimeout bounds one signal-seam call. It is a REQUEST bound and not a
 // policy: the ladder's own timing is the transport's, and what this stops is a
 // stop button that hangs on a helper that has gone quiet.
+const closeSessionAnswerTimeout = 10 * time.Second
+
 const signalTimeout = 5 * time.Second
 
 func (a *AttachedSession) hostID() HostSessionID {

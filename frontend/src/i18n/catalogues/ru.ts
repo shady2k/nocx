@@ -2246,6 +2246,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'processes.remoteReconnect': 'Переподключить удалённый хелпер',
   'processes.remoteDetail': 'Текущая сессия терминала и её команда продолжат работу.',
   'processes.remoteFailed': 'Не удалось переподключиться к действующей удалённой сессии.',
+  'processes.remoteBusy': 'Переподключение удалённого хелпера уже выполняется.',
   'processes.restartDetail':
     'Окно переподключится автоматически. Активные сеансы терминала и SSH продолжат работу.',
   'processes.restartFailed':

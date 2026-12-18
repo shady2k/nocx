@@ -66,6 +66,7 @@ func WithPaneConnectionPolicy(p PaneConnectionPolicy) WSServerOption {
 // keeps so the question can be asked at all: a transport loss removes the
 // session object, and with it everything that named the shell.
 type PaneShellRef struct {
+	PaneID        string
 	Session       session.ID
 	Host          string
 	Account       string
@@ -110,6 +111,9 @@ type PaneShellReattacher interface {
 	// is the one this open's answer carries, and an open whose binding did not
 	// move is refused as one that no longer owns its pane.
 	ReattachPaneShell(ctx context.Context, spec OpenSpec, cfg session.Config) (PaneShellReattach, bool, error)
+	// CapturePaneShellEnd pins the original carrier in the existing helper
+	// registry. It cannot dial or wait on the carrier while the pane is locked.
+	CapturePaneShellEnd(ref PaneShellRef) PaneShellEnd
 }
 
 // SetPaneShellReattacher attaches the coordinator's re-adoption half after the
@@ -152,10 +156,13 @@ type (
 // plannedBridgeRecovery belongs to the pane binding and names the exact
 // session that lost its local bridge. All fields are guarded by paneMu.
 type plannedBridgeRecovery struct {
-	shell    *PaneShellRef
-	identity session.Identity
-	cleaned  <-chan struct{}
-	attempt  chan struct{}
+	shell        *PaneShellRef
+	identity     session.Identity
+	adopted      session.Identity
+	cleaned      <-chan struct{}
+	attempt      chan struct{}
+	previous     *sessionRx
+	afterAttempt func()
 }
 
 type plainOpen struct {
@@ -202,21 +209,6 @@ type paneReconnectParams struct {
 	Action          *string `json:"action,omitempty"`
 	PaneID          string  `json:"paneId"`
 	ConnectionEpoch uint64  `json:"connectionEpoch"`
-}
-
-// closePaneSessions ends every session that is the pipe of one pane, through
-// the same closer the layout uses. Split out of closeSessionsForPanes so both
-// callers run one sequence rather than two that could drift.
-func (s *WSServer) closePaneSessions(paneID string) {
-	if paneID == "" {
-		return
-	}
-	for _, sess := range s.registry.List() {
-		if sess.PaneID() != paneID {
-			continue
-		}
-		_ = s.endPaneSession(sess) // The closer logs failures.
-	}
 }
 
 func (s *WSServer) endPaneSession(sess session.Session) error {
@@ -342,9 +334,12 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 			rec.awaitingAttach = previousAwaitingAttach
 		}
 		rec.busy = false
+		var release func()
 		if recovery != nil {
 			close(recovery.attempt)
 			recovery.attempt = nil
+			release = recovery.afterAttempt
+			recovery.afterAttempt = nil
 		}
 		current := s.paneRecords[paneID] == rec && rec.bindingGeneration == attemptGeneration
 		live := notifyFailure && current && (recovery == nil || rec.softRecovery == recovery)
@@ -361,6 +356,9 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		}
 		heldShell := rec.reconnectShell()
 		s.paneMu.Unlock()
+		if release != nil {
+			release()
+		}
 		if !live || resultErr == nil || rec.ctx.Err() != nil || s.stopping() || (ctx.Err() != nil && softShell == nil) {
 			return
 		}
@@ -471,13 +469,22 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 				// Mark the old receiver before closing the bridge. Its monitor
 				// must detach the lane and finish recording before Attach.
 				s.ringsMu.Lock()
-				cleaned := s.exitCleanup[softShell.Session]
-				if rx := s.rx[softShell.Session]; rx != nil {
-					rx.bridgeReset.Store(true)
-					cleaned = rx.exitCleaned
+				if _, closing := s.closing[softShell.Session]; closing {
+					s.ringsMu.Unlock()
+					s.paneMu.Unlock()
+					return context.Canceled
 				}
+				rx := s.rx[softShell.Session]
+				if rx == nil || !rx.sameIncarnation(recovery.identity) {
+					s.ringsMu.Unlock()
+					s.paneMu.Unlock()
+					return context.Canceled
+				}
+				rx.bridgeReset.Store(true)
 				s.ringsMu.Unlock()
-				recovery.cleaned = cleaned
+				recovery.previous = rx
+				recovery.cleaned = rx.exitCleaned
+				cleaned := recovery.cleaned
 				rec.softRecovery = recovery
 				notifyFailure = true
 				s.paneMu.Unlock()

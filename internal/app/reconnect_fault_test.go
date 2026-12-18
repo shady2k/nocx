@@ -129,6 +129,10 @@ func (b *bindingReattacher) ReattachPaneShell(ctx context.Context, spec transpor
 	return taken, true, nil
 }
 
+func (b *bindingReattacher) CapturePaneShellEnd(ref transport.PaneShellRef) transport.PaneShellEnd {
+	return b.inner.CapturePaneShellEnd(ref)
+}
+
 // faultProfileResolver returns a fixed SSH target for the test profile so
 // WSServer's open and ReconnectPane resolve the same destination.
 type faultProfileResolver struct {
@@ -163,6 +167,7 @@ type faultWSStand struct {
 	ws            *transport.WSServer
 	conn          *websocket.Conn
 	reattacher    *paneShellReattacher
+	wired         *bindingReattacher
 	paneID        string
 	connID        string
 	binding       string
@@ -174,9 +179,10 @@ type faultWSStand struct {
 	snapMu    sync.Mutex
 	snapshots []panedriver.Snapshot
 
-	openedCh chan paneOpenedWire
-	replies  chan wsRPCResult
-	exits    atomic.Int32
+	openedCh     chan paneOpenedWire
+	replies      chan wsRPCResult
+	closeReplies chan wsRPCResult
+	exits        atomic.Int32
 }
 
 func newFaultWSStand(t *testing.T, connID string, reattachTimeout time.Duration) *faultWSStand {
@@ -184,7 +190,7 @@ func newFaultWSStand(t *testing.T, connID string, reattachTimeout time.Duration)
 	return newFaultWSStandWithReset(t, connID, reattachTimeout, nil, nil, false)
 }
 
-func newFaultWSStandWithReset(t *testing.T, connID string, reattachTimeout time.Duration, afterReset func(context.Context) error, helperSpawner helpersession.Spawner, cutFirstReadopt bool) *faultWSStand {
+func newFaultWSStandWithReset(t *testing.T, connID string, reattachTimeout time.Duration, afterReset func(context.Context) error, helperSpawner helpersession.Spawner, cutFirstReadopt bool, wrap ...func(*helpersession.Service) host.Service) *faultWSStand {
 	t.Helper()
 	spawner := &scriptedSpawner{}
 	if helperSpawner == nil {
@@ -216,7 +222,7 @@ func newFaultWSStandWithReset(t *testing.T, connID string, reattachTimeout time.
 			return empty, "instance-2"
 		}
 		return svc, "instance-1"
-	})}
+	}, wrap...)}
 	first := newCoordinatorWithoutFar(t, provider)
 	binding := serveFarShellConnection(t, first.reg, provider, proto.SSHDestination{Host: "host.example", Port: 22, User: "u"}, connID)
 	driver := panedriver.New("fault-harness", log.NewSlogAdapter(discardLogger(t)))
@@ -227,9 +233,20 @@ func newFaultWSStandWithReset(t *testing.T, connID string, reattachTimeout time.
 		cwd:     t.TempDir(),
 	}
 
+	db, err := content.Open(context.Background(), content.Config{
+		Path: filepath.Join(t.TempDir(), "layout.db"), Key: make([]byte, 32),
+		Budget: content.Budget{RetentionBytes: 1 << 30, DiskCeilingBytes: 2 << 30, CompactionFloor: 0.8},
+		Logger: log.NewSlogAdapter(discardLogger(t)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
 	resolver := &faultProfileResolver{}
 	raised := &recordedRaises{}
 	ws := newSSHTestWSServer(log.NewSlogAdapter(discardLogger(t)), first.sess, resolver,
+		transport.WithContentDB(db),
+		transport.WithPaneAdmissions(&agentApprovalService{farToolSockets: first.reg}),
 		transport.WithHelperSessionOpener(opener),
 		transport.WithNotifyRaiser(raised),
 		transport.WithPaneConnectionPolicy(driver),
@@ -266,6 +283,7 @@ func newFaultWSStandWithReset(t *testing.T, connID string, reattachTimeout time.
 		driver:        driver,
 		ws:            ws,
 		reattacher:    reattacher,
+		wired:         wiredReattacher,
 		resolver:      resolver,
 		raised:        raised,
 		paneID:        "0190d3a0-1c2b-7def-8abc-012345678902",
@@ -273,6 +291,7 @@ func newFaultWSStandWithReset(t *testing.T, connID string, reattachTimeout time.
 		otherInstance: &otherInstance,
 		openedCh:      make(chan paneOpenedWire, 16),
 		replies:       make(chan wsRPCResult, 4),
+		closeReplies:  make(chan wsRPCResult, 4),
 	}
 
 	driver.SetPublisher(func(s panedriver.Snapshot) {
@@ -305,6 +324,15 @@ func newFaultWSStandWithReset(t *testing.T, connID string, reattachTimeout time.
 		Generation:   1,
 		State:        proto.ConnectionConnected,
 	})
+
+	seed := callAppWS(t, conn, "workspaces.create", map[string]any{
+		"id": "0198f2b0-0000-7000-8000-000000000001", "name": "test", "position": 0,
+		"firstTab":  map[string]any{"id": "0198f2b0-0000-7000-8000-000000000011", "position": 0, "layout": "row"},
+		"firstPane": map[string]any{"id": stand.paneID, "cwd": "/", "kind": "local", "sizeShare": 1},
+	}, 9)
+	if seed.Error != nil {
+		t.Fatalf("create layout: %+v", seed.Error)
+	}
 
 	// Open the helper-hosted shell through the real WebSocket `open` RPC so
 	// WSServer records the pane's reconnectShell reference and bindingGeneration.
@@ -351,13 +379,347 @@ func newFaultWSStandWithReset(t *testing.T, connID string, reattachTimeout time.
 				stand.exits.Add(1)
 			}
 			var reply wsRPCResult
-			if json.Unmarshal(raw, &reply) == nil && reply.ID == 2 {
-				stand.replies <- reply
+			if json.Unmarshal(raw, &reply) == nil {
+				switch reply.ID {
+				case 2:
+					stand.replies <- reply
+				case 12:
+					stand.closeReplies <- reply
+				}
 			}
 		}
 	}()
 
 	return stand
+}
+
+type heldCloseAnswer struct {
+	*helpersession.Service
+	entered chan struct{}
+	release chan struct{}
+	calls   *atomic.Int32
+}
+
+func (s *heldCloseAnswer) Call(ctx context.Context, op string, params json.RawMessage) (any, error) {
+	result, err := s.Service.Call(ctx, op, params)
+	if op == proto.OpCloseSession && s.calls.Add(1) == 1 {
+		close(s.entered)
+		<-s.release
+	}
+	return result, err
+}
+
+func TestClosePaneDoesNotBreakInFlightCloseAnswer(t *testing.T) {
+	for _, scenario := range []struct {
+		name        string
+		layoutFirst bool
+		lost        bool
+	}{
+		{name: "session close first"},
+		{name: "layout close first", layoutFirst: true},
+		{name: "disconnect before the answer", lost: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			entered, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			allowAnswer := func() { releaseOnce.Do(func() { close(release) }) }
+			defer allowAnswer()
+			var calls atomic.Int32
+			stand := newFaultWSStandWithReset(t, "close-answer", 10*time.Second, nil,
+				helpersession.NewLocalSpawner(discardLogger(t), helpersession.Shell{Path: "/bin/sh", Args: []string{"-i"}}, ""),
+				false, func(svc *helpersession.Service) host.Service {
+					return &heldCloseAnswer{Service: svc, entered: entered, release: release, calls: &calls}
+				})
+			control := dialTraceWSServer(t, stand.ws)
+			defer func() { _ = control.Close() }()
+			lifetime := stand.driver.PaneLifetime(stand.paneID)
+			if scenario.layoutFirst {
+				stand.closeLayoutPane(t, control)
+			} else {
+				stand.requestClose(t)
+			}
+			select {
+			case <-entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("helper never reached the held answer")
+			}
+			if scenario.layoutFirst {
+				stand.requestClose(t)
+			} else {
+				stand.closeLayoutPane(t, control)
+			}
+			waittest.WaitFor(t, "layout close unbinds the pane", func() bool {
+				return stand.driver.PaneLifetime(stand.paneID) != lifetime
+			})
+			// The helper already ended the shell while its response is held.
+			if _, exists := shellOnHost(t, stand.svc, stand.binding); exists {
+				t.Fatal("helper kept the closed shell")
+			}
+			carrier := stand.reattacher.carrierFor(session.ID(stand.binding))
+			if carrier == nil {
+				t.Fatal("layout close released the carrier before the helper answered")
+			}
+			if scenario.lost {
+				stand.proxy.Cut()
+			}
+			allowAnswer()
+			select {
+			case reply := <-stand.closeReplies:
+				if scenario.lost {
+					if reply.Error == nil || reply.Error.Code != -32603 {
+						t.Fatalf("lost answer was not reported as unconfirmed: %+v", reply)
+					}
+				} else if reply.Error != nil {
+					t.Fatalf("close failed after helper ended the shell: %+v", reply.Error)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("no result for close")
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("close requests: got %d, want 1", calls.Load())
+			}
+			waittest.WaitFor(t, "close releases the carrier", func() bool {
+				return stand.reattacher.carrierFor(session.ID(stand.binding)) == nil
+			})
+		})
+	}
+}
+
+func (s *faultWSStand) requestClose(t *testing.T) {
+	t.Helper()
+	if err := s.conn.WriteJSON(map[string]any{
+		"jsonrpc": "2.0", "id": 12, "method": "close",
+		"params": map[string]any{"sessionId": s.binding},
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (s *faultWSStand) closeLayoutPane(t *testing.T, control *websocket.Conn) {
+	t.Helper()
+	reply := callAppWS(t, control, "panes.close", map[string]any{"id": s.paneID, "replacement": map[string]any{
+		"tabId": "0198f2b0-0000-7000-8000-000000000013", "paneId": "0198f2b0-0000-7000-8000-000000000023", "cwd": "/",
+	}}, 11)
+	if reply.Error != nil {
+		t.Fatalf("close pane: %+v", reply.Error)
+	}
+}
+
+func TestClosePaneDuringSoftReconnectEndsRemoteCommand(t *testing.T) {
+	gate := make(chan struct{})
+	stand := newFaultWSStandWithReset(t, "close-during-reset", 10*time.Second, func(ctx context.Context) error {
+		close(gate)
+		<-ctx.Done()
+		return ctx.Err()
+	}, helpersession.NewLocalSpawner(discardLogger(t), helpersession.Shell{Path: "/bin/sh", Args: []string{"-i"}}, ""), false)
+	control := dialTraceWSServer(t, stand.ws)
+	defer func() { _ = control.Close() }()
+	before, ok := shellOnHost(t, stand.svc, stand.binding)
+	if !ok || before.pid <= 0 {
+		t.Fatalf("remote shell missing or invalid pid: %+v", before)
+	}
+	sess, err := stand.coord.sess.Get(session.ID(stand.binding))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pidFile := filepath.Join(t.TempDir(), "command.pid")
+	if _, writeErr := sess.Write([]byte("echo $$ > " + pidFile + "; exec sleep 300\n")); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	var commandPID int
+	waittest.WaitFor(t, "foreground command starts", func() bool {
+		b, readErr := os.ReadFile(pidFile)
+		if readErr != nil {
+			return false
+		}
+		var parseErr error
+		commandPID, parseErr = strconv.Atoi(strings.TrimSpace(string(b)))
+		return parseErr == nil && commandPID > 0 && syscall.Kill(commandPID, 0) == nil
+	})
+	params, err := json.Marshal(proto.SpawnParams{Cwd: t.TempDir(), Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := stand.svc.Call(context.Background(), proto.OpSpawn, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spawned, ok := raw.(proto.SpawnResult)
+	if !ok {
+		t.Fatalf("unexpected spawn result: %T", raw)
+	}
+	neighbor := spawned.Entry.Session.Session
+	stand.requestSoftReconnect(t)
+	select {
+	case <-gate:
+	case <-time.After(10 * time.Second):
+		t.Fatal("reset did not start")
+	}
+	stand.closeLayoutPane(t, control)
+	waittest.WaitFor(t, "remote session and command end", func() bool {
+		_, exists := shellOnHost(t, stand.svc, stand.binding)
+		return !exists && errors.Is(syscall.Kill(before.pid, 0), syscall.ESRCH) && errors.Is(syscall.Kill(commandPID, 0), syscall.ESRCH)
+	})
+	if _, exists := shellOnHost(t, stand.svc, neighbor); !exists {
+		t.Fatal("neighboring session ended")
+	}
+	stand.requestClose(t)
+	select {
+	case reply := <-stand.closeReplies:
+		if reply.Error != nil {
+			t.Fatalf("the original session close did not find its layout close receipt: %+v", reply.Error)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no result for close")
+	}
+	select {
+	case opened := <-stand.openedCh:
+		t.Fatalf("closed pane reopened: %+v", opened)
+	default:
+	}
+}
+
+func TestCloseTabWhileOriginalHelperIsUnreachable(t *testing.T) {
+	reset := make(chan struct{})
+	resume := make(chan struct{})
+	stand := newFaultWSStandWithReset(t, "close-tab-offline", 10*time.Second, func(ctx context.Context) error {
+		close(reset)
+		select {
+		case <-resume:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}, helpersession.NewLocalSpawner(discardLogger(t), helpersession.Shell{Path: "/bin/sh", Args: []string{"-i"}}, ""), false)
+	before, ok := shellOnHost(t, stand.svc, stand.binding)
+	if !ok || before.pid <= 0 {
+		t.Fatalf("original helper has no live PTY: %+v", before)
+	}
+	carrier := stand.reattacher.carrierFor(session.ID(stand.binding))
+	if carrier == nil || carrier.closeControl == nil {
+		t.Fatal("original helper serving channel is missing")
+	}
+	stand.requestSoftReconnect(t)
+	select {
+	case <-reset:
+	case <-time.After(10 * time.Second):
+		t.Fatal("soft reconnect did not detach")
+	}
+	stand.proxy.Refuse()
+	stand.proxy.Cut()
+	select {
+	case <-carrier.closeControl.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("original helper serving channel is still open")
+	}
+
+	control := dialTraceWSServer(t, stand.ws)
+	defer func() { _ = control.Close() }()
+	params := map[string]any{
+		"id": "0198f2b0-0000-7000-8000-000000000011",
+		"replacement": map[string]any{
+			"tabId":  "0198f2b0-0000-7000-8000-000000000013",
+			"paneId": "0198f2b0-0000-7000-8000-000000000023", "cwd": "/",
+		},
+	}
+	reply := callAppWS(t, control, "tabs.close", params, 11)
+	after, exists := shellOnHost(t, stand.svc, stand.binding)
+	pidErr := syscall.Kill(before.pid, 0)
+	if reply.Error == nil {
+		t.Fatalf("tabs.close confirmed without ending the original PTY: reply=%s original=%+v inventory=%+v pid=%v", reply.Result, before, after, pidErr)
+	}
+	if reply.Error.Code != -32603 || !exists || after.pid != before.pid || pidErr != nil {
+		t.Fatalf("offline close must leave the original PTY recoverable: reply=%+v inventory=%+v pid=%v", reply.Error, after, pidErr)
+	}
+
+	stand.proxy.Pass()
+	close(resume)
+	select {
+	case recovered := <-stand.replies:
+		if recovered.Error != nil {
+			t.Fatalf("original shell could not reconnect: %+v", recovered.Error)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no reconnect reply after restoring the network")
+	}
+	after, exists = shellOnHost(t, stand.svc, stand.binding)
+	if !exists || after.pid != before.pid {
+		t.Fatalf("reconnect replaced the original PTY: before=%+v after=%+v", before, after)
+	}
+	if retry := callAppWS(t, control, "tabs.close", params, 12); retry.Error != nil {
+		t.Fatalf("closing the recovered tab failed: %+v", retry.Error)
+	}
+	waittest.WaitFor(t, "original PTY process exits after tab close", func() bool {
+		_, exists := shellOnHost(t, stand.svc, stand.binding)
+		return !exists && errors.Is(syscall.Kill(before.pid, 0), syscall.ESRCH)
+	})
+}
+
+func TestCloseDuringSoftReconnectDoesNotDialWhenOriginalHelperIsUnreachable(t *testing.T) {
+	reset := make(chan struct{})
+	stand := newFaultWSStandWithReset(t, "close-without-original-lane", 10*time.Second, func(ctx context.Context) error {
+		close(reset)
+		<-ctx.Done()
+		return ctx.Err()
+	}, nil, false)
+	carrier := stand.reattacher.carrierFor(session.ID(stand.binding))
+	if carrier == nil || carrier.closeControl == nil {
+		t.Fatal("the fixture did not record the helper's serving lane")
+	}
+	stand.requestSoftReconnect(t)
+	select {
+	case <-reset:
+	case <-time.After(10 * time.Second):
+		t.Fatal("reset did not start")
+	}
+	// Cut existing bridges only. A new lane would still be able to reach
+	// this running helper, which makes an accidental redial observable.
+	stand.proxy.Cut()
+	select {
+	case <-carrier.closeControl.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the existing serving lane is still open")
+	}
+	stand.requestClose(t)
+	select {
+	case reply := <-stand.closeReplies:
+		if reply.Error == nil || reply.Error.Code != -32603 {
+			t.Fatalf("close claimed a result without a connection to the original helper: %+v", reply.Error)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no result for the unconfirmed close")
+	}
+	if _, ok := shellOnHost(t, stand.svc, stand.binding); !ok {
+		t.Fatal("close reached the shell through a new lane")
+	}
+	if stand.reattacher.carrierFor(session.ID(stand.binding)) != nil {
+		t.Fatal("unconfirmed close left its carrier registered")
+	}
+}
+
+func TestClosePaneAfterReadoptDuringSoftReconnectEndsOriginal(t *testing.T) {
+	stand := newFaultWSStand(t, "close-after-readopt", 10*time.Second)
+	ready := make(chan struct{})
+	stand.wired.afterReadopt = func(ctx context.Context, _ session.Session) error {
+		close(ready)
+		<-ctx.Done()
+		// Return the adopted session so openInto records this exact
+		// incarnation before declining publication on the cancelled pane.
+		return nil
+	}
+	control := dialTraceWSServer(t, stand.ws)
+	defer func() { _ = control.Close() }()
+	stand.requestSoftReconnect(t)
+	select {
+	case <-ready:
+	case <-time.After(10 * time.Second):
+		t.Fatal("readoption did not start")
+	}
+	stand.closeLayoutPane(t, control)
+	waittest.WaitFor(t, "original helper session ends", func() bool {
+		_, exists := shellOnHost(t, stand.svc, stand.binding)
+		return !exists
+	})
 }
 
 func TestProcessesSoftReconnectKeepsTheRemoteShell(t *testing.T) {
@@ -756,7 +1118,7 @@ func (s *faultWSStand) sawRetryableFailure() bool {
 // relayedHelperPeer serves the helper daemon over the FaultProxy so the link
 // between coordinator and helper can be blackholed or reset on cue while the
 // helper daemon keeps its shell alive (D1).
-func relayedHelperPeer(t *testing.T, ln net.Listener, relayAddr string, peer func() (*helpersession.Service, string)) func(in io.Reader, out io.Writer) int {
+func relayedHelperPeer(t *testing.T, ln net.Listener, relayAddr string, peer func() (*helpersession.Service, string), wrap ...func(*helpersession.Service) host.Service) func(in io.Reader, out io.Writer) int {
 	t.Helper()
 	return func(in io.Reader, out io.Writer) int {
 		down, err := net.Dial("tcp", relayAddr)
@@ -781,7 +1143,11 @@ func relayedHelperPeer(t *testing.T, ln net.Listener, relayAddr string, peer fun
 		go func() { _, _ = io.Copy(out, down) }()
 		svc, instance := peer()
 		h := host.New(upstream, upstream, syntheticArtifactHash, instance, discardLogger(t))
-		h.Register(svc)
+		var service host.Service = svc
+		if len(wrap) != 0 {
+			service = wrap[0](svc)
+		}
+		h.Register(service)
 		release := svc.Bind(h)
 		defer release()
 		if err := h.Serve(context.Background()); err != nil {

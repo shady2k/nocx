@@ -39,23 +39,17 @@ import (
 // it (migration map, close finding).
 type sessionMachine interface {
 	getRx(sid session.ID) *sessionRx
-	claimClose(sess session.Session) bool
-	releaseClose(id session.ID)
+	closeOwnedSession(context.Context, *connState, session.ID, *capability.SessionOperations) (bool, error)
 	laneFor(sid session.ID, sess session.Session) *sessionLane
 	// takeSize hands a session the geometry of the client that now owns it
 	// (nocx-eidfb.2). One narrow method rather than the lane itself: the
 	// handler may report the take it just performed, and the failure and the
 	// tombstone are answered in one place for both callers.
 	takeSize(rx *sessionRx, sess session.Session, reported session.Size)
-	closeLane(sid session.ID)
-	closeSession(sid session.ID, sess session.Session)
 	// detachSession drops only this connection's subscriber. It never closes
 	// the helper-owned session or its ring, and it must preserve a newer
 	// subscriber that displaced this connection.
 	detachSession(sid session.ID, wconn *wsConn, state *connState)
-	// markCloseRequested records that this session's end was asked for, so
-	// the exit it produces is not filed as news the user has to read.
-	markCloseRequested(sid session.ID)
 	ringToConn(ctx context.Context, wconn *wsConn, sidBytes [16]byte, rx *sessionRx, startOffset uint64)
 	flushFilesChanged(sid session.ID, wconn Responder)
 	// flushUploadDone re-emits the upload outcomes that settled while
@@ -721,6 +715,11 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 	}
 	opened, err := h.opener.Open(ctx, spec, func(sess session.Session, wasTakenBack bool) {
 		takenBack = wasTakenBack
+		if machine, ok := h.sess.(*WSServer); ok && softReconnectRequested && wasTakenBack && sess.ID() == soft.recovery.shell.Session {
+			machine.paneMu.Lock()
+			soft.recovery.adopted = sess.Identity()
+			machine.paneMu.Unlock()
+		}
 		h.sess.trackUnanswered(sess, wasTakenBack)
 	}, endUnanswered)
 	if err != nil {
@@ -760,7 +759,7 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		if hosted != nil && hosted.AbortLifecycle != nil {
 			hosted.AbortLifecycle()
 		}
-		state.remove(sess.ID())
+		state.retireIfSame(sess, false)
 		// ONE OWNER OF THIS SESSION'S END (nocx-oalo1.6.16). A closer that has
 		// claimed it — a pane that left, a reconnect replacing its shell, the
 		// shutdown — ends the registry entry and tears the transport state
@@ -1253,70 +1252,17 @@ func (h sessionOpsHandlers) handleClose(ctx context.Context, state *connState, r
 		_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: "Invalid params: no active parked open to cancel"})
 		return
 	}
-	owned, ok := state.get(sid)
-	var claimed bool
-	if machine, isServer := h.machine.(*WSServer); isServer {
-		// The ordinary close and parking commit share the pane fence.
-		// Once close claims the local identity, that open must roll back.
-		machine.paneMu.Lock()
-		claimed = ok && machine.findParkingForOwner(state, sid) == "" && h.machine.claimClose(owned)
-		machine.paneMu.Unlock()
-		if !claimed {
-			if closed, err := machine.closeParkedPane("", state, sid); closed {
-				if err != nil {
-					_ = respond(h.r, newJSONRPCError(req.ID, -32603, "Session termination failed"))
-				} else {
-					_ = h.r.TryResult(req.ID, mustMarshal(closeResult{}))
-				}
-				return
-			}
-		}
-	} else {
-		claimed = ok && h.machine.claimClose(owned)
-	}
-	if !claimed {
-		// Keep parked-pane teardown ahead of the exit receipt: a local
-		// shell restored beneath the ended remote can still need closing.
-		if state.recentlyExitedSession(sid) {
-			_ = h.r.TryResult(req.ID, mustMarshal(closeResult{}))
-		} else {
-			_ = respond(h.r, newJSONRPCError(req.ID, -32602, "Invalid params: unknown sessionId"))
-		}
-		return
-	}
-	defer h.machine.releaseClose(sid)
-
-	op, err := h.ops.ForSessionEnd(sid)
-	if err != nil {
-		_ = respond(h.r, newJSONRPCError(req.ID, -32602, "Invalid params: unknown sessionId"))
-		return
-	}
-	sess, err := op.Run(ctx, func(session.Session) {
-		// The ID is already retired, so another attach cannot claim it.
-		// Cancel resizes and mark the expected exit before process teardown
-		// wakes monitorExit. Neither step waits for a resize worker.
-		h.machine.closeLane(sid)
-		h.machine.markCloseRequested(sid)
-	})
-	if capability.IsRefused(err) {
+	found, err := h.machine.closeOwnedSession(ctx, state, sid, h.ops)
+	switch {
+	case capability.IsRefused(err):
 		answerOperationRefusal(h.r, req, err)
-		return
-	}
-	if sess == nil {
-		// Another terminal path removed the session after ForSessionEnd.
-		// Transport teardown still completes idempotently, as before.
-		h.machine.closeLane(sid)
-	} else if err != nil {
-		log.From(ctx).Warn("session teardown failed after retirement", "session_id", sid, "err", err)
-	}
-	h.machine.closeSession(sid, sess)
-	state.remove(sid)
-	if err != nil {
+	case !found:
+		_ = respond(h.r, newJSONRPCError(req.ID, -32602, "Invalid params: unknown sessionId"))
+	case err != nil:
 		_ = respond(h.r, newJSONRPCError(req.ID, -32603, "Session termination failed"))
-		return
+	default:
+		_ = h.r.TryResult(req.ID, mustMarshal(closeResult{}))
 	}
-
-	_ = h.r.TryResult(req.ID, mustMarshal(closeResult{}))
 }
 
 // handleDetach drops this connection's attachment without ending the

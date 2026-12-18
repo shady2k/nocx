@@ -473,7 +473,7 @@ type Registry interface {
 	// and its teardown. On success the caller must immediately defer the
 	// completion and invoke it exactly once, even after cancellation, outside
 	// any global registry-operation gate. On failure both results are nil.
-	PrepareEndSession(id ID) (Session, func() error, error)
+	PrepareEndSession(id ID, expected ...Identity) (Session, func() error, error)
 	List() []Session
 	// InstanceID is the backend instance every session this registry opens is
 	// stamped with — see Reg.InstanceID for why a claim cannot be judged
@@ -932,24 +932,22 @@ func (r *Reg) EndSession(id ID) error {
 // success the caller must immediately defer completion and invoke it exactly
 // once, even if cancelled, after releasing any global registry-operation gate.
 // An unknown id returns an error with no session or completion.
-func (r *Reg) PrepareEndSession(id ID) (Session, func() error, error) {
-	s, err := r.removeSession(id)
+func (r *Reg) PrepareEndSession(id ID, expected ...Identity) (Session, func() error, error) {
+	s, err := r.removeSession(id, expected...)
 	if err != nil {
 		return nil, nil, err
 	}
 	return s, func() error { return r.finishEndSession(s) }, nil
 }
 
-func (r *Reg) removeSession(id ID) (*realSession, error) {
+func (r *Reg) removeSession(id ID, expected ...Identity) (*realSession, error) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	s, ok := r.sessions[id]
-	if ok {
-		delete(r.sessions, id)
-	}
-	r.mu.Unlock()
-	if !ok {
+	if !ok || (len(expected) != 0 && !expected[0].SameIncarnation(id, s)) {
 		return nil, fmt.Errorf("session not found: %s", id)
 	}
+	delete(r.sessions, id)
 	return s, nil
 }
 

@@ -84,6 +84,7 @@ type sessionRx struct {
 	monitorOnce          sync.Once
 	bridgeReset          atomic.Bool // intentional detach of a remote bridge
 	softReadoptPending   atomic.Bool // replacement bridge awaits the reconnect answer
+	closeCompleted       atomic.Bool // explicit closer owns pane admissions
 	closeRequested       atomic.Bool // expected exit intent, retained even after rx removal
 	// deliveryMu linearizes binary PTY frames and effects before they enter
 	// the shared outbound queue. Effects wait in this bounded list until the
@@ -133,6 +134,7 @@ type sessionRx struct {
 	incarnation    session.Identity
 	hasIncarnation bool
 	exitCleaned    chan struct{} // closed after this receiver's ID-keyed teardown
+	afterExit      func()        // carrier release handed back after a close deadline, under ringsMu
 }
 
 type sessionRecorderDrain struct {
@@ -1113,7 +1115,7 @@ type WSServer struct {
 	// closing reserves the registry end while a transport closer is working.
 	// Once it returns, the registry (not a tombstone) rejects a late open.
 	// Guarded by ringsMu with receiver admission.
-	closing map[session.ID]struct{}
+	closing map[session.ID]*sessionClose
 	// A monitor that already took its receiver still owns the ID-keyed
 	// bindings until it finishes tearing them down. Guarded by ringsMu.
 	exitCleanup map[session.ID]chan struct{}
@@ -2111,7 +2113,7 @@ func NewWSServer(logger log.Logger, reg session.Registry, opts ...WSServerOption
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
 		rx:                         make(map[session.ID]*sessionRx),
-		closing:                    make(map[session.ID]struct{}),
+		closing:                    make(map[session.ID]*sessionClose),
 		exitCleanup:                make(map[session.ID]chan struct{}),
 		readopting:                 make(map[session.ID]struct{}),
 		recorderDrains:             make(map[session.ID]*sessionRecorderDrain),
@@ -2909,11 +2911,16 @@ func (s *WSServer) claimExitRx(sess session.Session) (*sessionRx, bool) {
 	return rx, present
 }
 
-func (s *WSServer) releaseExitRx(id session.ID) {
+func (s *WSServer) releaseExitRx(id session.ID, rx *sessionRx) {
 	s.ringsMu.Lock()
-	defer s.ringsMu.Unlock()
 	close(s.exitCleanup[id])
 	delete(s.exitCleanup, id)
+	release := rx.afterExit
+	rx.afterExit = nil
+	s.ringsMu.Unlock()
+	if release != nil {
+		release()
+	}
 }
 
 // NoteCloseRequested records that the end of this session was ASKED for by
@@ -2962,7 +2969,7 @@ func (s *WSServer) claimCloseLocked(sess session.Session) bool {
 	if !s.canClaimCloseLocked(sess) {
 		return false
 	}
-	s.closing[sess.ID()] = struct{}{}
+	s.closing[sess.ID()] = nil
 	return true
 }
 
@@ -3099,7 +3106,7 @@ func (s *WSServer) retireExitedSession(rx *sessionRx, sess session.Session, deta
 		_, finish, _ := s.registry.PrepareDetachSession(sess.ID())
 		return finish
 	}
-	_, finish, _ := s.registry.PrepareEndSession(sess.ID())
+	_, finish, _ := s.registry.PrepareEndSession(sess.ID(), sess.Identity())
 	return finish
 }
 
@@ -3329,7 +3336,7 @@ type connState struct {
 	sessions           map[session.ID]session.Session
 	// Oldest first. A natural exit stays here until eviction or this
 	// connection registers another incarnation of the same ID.
-	recentlyExited []session.ID
+	recentlyExited []sessionCloseReceipt
 	generation     uint64
 	// gone is set by this connection's own teardown before it cancels or
 	// scans anything. From that moment no open may install it as a
@@ -3387,7 +3394,7 @@ func (c *connState) add(sess session.Session) {
 
 func (c *connState) addLocked(sess session.Session) {
 	id := sess.ID()
-	if index := slices.Index(c.recentlyExited, id); index >= 0 {
+	if index := slices.IndexFunc(c.recentlyExited, func(receipt sessionCloseReceipt) bool { return receipt.id == id }); index >= 0 {
 		c.recentlyExited = slices.Delete(c.recentlyExited, index, index+1)
 	}
 	c.sessions[id] = sess
@@ -3415,19 +3422,8 @@ func (c *connState) retireIfSame(sess session.Session, naturalExit bool) {
 	}
 	delete(c.sessions, id)
 	if naturalExit {
-		if len(c.recentlyExited) == maxRecentlyExitedSessions {
-			copy(c.recentlyExited, c.recentlyExited[1:])
-			c.recentlyExited[maxRecentlyExitedSessions-1] = id
-		} else {
-			c.recentlyExited = append(c.recentlyExited, id)
-		}
+		c.rememberCloseLocked(id, nil)
 	}
-}
-
-func (c *connState) recentlyExitedSession(id session.ID) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Contains(c.recentlyExited, id)
 }
 
 // supersededByNewerIncarnation reports whether a different incarnation of
@@ -5080,6 +5076,11 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// session. Publish the receipt before it can see the retired registry
 	// entry, and release the fence before the helper round trip.
 	s.paneMu.Lock()
+	for close := s.liveClose(sess); close != nil; close = s.liveClose(sess) {
+		s.paneMu.Unlock()
+		<-close.done
+		s.paneMu.Lock()
+	}
 	bridgeInterrupted := cause == session.ExitInterrupted && (rx.bridgeReset.Load() || rx.softReadoptPending.Load())
 	finish := s.retireExitedSession(rx, sess, bridgeInterrupted)
 	// The panel of a session that ended has no host left to read: its child is
@@ -5164,7 +5165,7 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 
 	// The pane's observation closes here, once this incarnation's per-id maps
 	// are clean. Skip if a newer incarnation already owns this session.ID.
-	if !s.supersededByNewerIncarnation(sess) {
+	if !rx.closeCompleted.Load() && !s.supersededByNewerIncarnation(sess) {
 		if cause == session.ExitInterrupted && !requested && !shutdown {
 			s.unwatchPaneTransportLost(sess.ID())
 		} else {
@@ -5204,7 +5205,7 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 		s.forgetHostedShell(sess)
 	}
 	if owns {
-		s.releaseExitRx(sess.ID())
+		s.releaseExitRx(sess.ID(), rx)
 	}
 
 	// The feed's first attested source (spec §9). This is a registry fact,
@@ -5496,9 +5497,9 @@ func (s *WSServer) discardLateOpenRegistrations(sid session.ID, sess session.Ses
 //
 // A session with no pane (Config.PaneID empty, e.g. one opened for a
 // backend-internal purpose) is never matched and never touched.
-func (s *WSServer) closeSessionsForPanes(paneIDs map[string]struct{}) {
+func (s *WSServer) closeSessionsForPanes(paneIDs map[string]struct{}) error {
 	if len(paneIDs) == 0 {
-		return
+		return nil
 	}
 	// ONE CLOSER FOR BOTH CALLERS: a pane leaving the layout and a pane being
 	// reconnected must tear their session down the same way, or one of them
@@ -5507,15 +5508,11 @@ func (s *WSServer) closeSessionsForPanes(paneIDs map[string]struct{}) {
 	for pane := range paneIDs {
 		panes[pane] = struct{}{}
 	}
+	var err error
 	for pane := range panes {
-		// THE PANE IS GONE, so its binding goes too. A shared connection
-		// outlives one pane, and without this every later observation of it
-		// would still be produced and published for a pane that no longer
-		// exists — in the transport's maps and in the policy owner's.
-		s.unbindPane(pane)
-		_, _ = s.closeParkedPane(pane, nil, "")
-		s.closePaneSessions(pane)
+		err = errors.Join(err, s.closeLayoutPane(pane))
 	}
+	return err
 }
 
 // --- profile/group control-plane handlers -------------------------------

@@ -18,8 +18,8 @@ type heldSessionEndRegistry struct {
 	failure error
 }
 
-func (r *heldSessionEndRegistry) PrepareEndSession(id session.ID) (session.Session, func() error, error) {
-	sess, finish, err := r.Registry.PrepareEndSession(id)
+func (r *heldSessionEndRegistry) PrepareEndSession(id session.ID, expected ...session.Identity) (session.Session, func() error, error) {
+	sess, finish, err := r.Registry.PrepareEndSession(id, expected...)
 	if err != nil {
 		return nil, nil, err
 	}

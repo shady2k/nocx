@@ -53,6 +53,7 @@ type sessionEndOperation struct {
 	sessionGate control.Admission
 	registry    session.Registry
 	id          session.ID
+	expected    []session.Identity
 }
 
 // SessionTarget is the immutable routing snapshot a long-lived auxiliary
@@ -112,7 +113,7 @@ func (f *SessionOperations) ForSession(id session.ID) (SessionOperation, error) 
 // ForSessionEnd builds the terminal operation for one live session. Ordinary
 // SessionOperation cannot perform this work: its gate spans the entire callback,
 // whereas a helper's close round trip must not exclude unrelated sessions.
-func (f *SessionOperations) ForSessionEnd(id session.ID) (SessionEndOperation, error) {
+func (f *SessionOperations) ForSessionEnd(id session.ID, expected ...session.Identity) (SessionEndOperation, error) {
 	if _, err := f.registry.Get(id); err != nil {
 		return nil, fmt.Errorf("capability: unknown session %q", id)
 	}
@@ -120,6 +121,7 @@ func (f *SessionOperations) ForSessionEnd(id session.ID) (SessionEndOperation, e
 		sessionGate: f.sessionGate,
 		registry:    f.registry,
 		id:          id,
+		expected:    expected,
 	}, nil
 }
 
@@ -154,7 +156,7 @@ func (op *sessionEndOperation) Run(ctx context.Context, before func(session.Sess
 		return nil, cancelled
 	}
 
-	sess, finish, err := op.registry.PrepareEndSession(op.id)
+	sess, finish, err := op.registry.PrepareEndSession(op.id, op.expected...)
 	if err != nil {
 		return nil, err
 	}

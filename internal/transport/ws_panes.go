@@ -78,26 +78,31 @@ func WithPaneAdmissions(a paneAdmissions) WSServerOption {
 // returned kept a live tool connection, and with it a grant nobody held, for as
 // long as the socket happened to stay open.
 func (s *WSServer) unwatchPane(sid session.ID) {
-	if s.paneObserver != nil {
-		s.paneObserver.Unwatch(string(sid))
-	}
-	if s.paneScreens != nil {
-		s.paneScreens.Withdraw(string(sid))
-	}
+	s.withdrawPaneObservation(sid)
 	if s.paneAdmissions != nil {
 		s.paneAdmissions.SessionEnded(string(sid))
 	}
 }
 
-// unwatchPaneTransportLost closes the observation and admissions of a session
-// whose transport dropped while its far-helper shell may still be running.
-func (s *WSServer) unwatchPaneTransportLost(sid session.ID) {
+func (s *WSServer) withdrawPaneObservation(sid session.ID) {
 	if s.paneObserver != nil {
 		s.paneObserver.Unwatch(string(sid))
 	}
 	if s.paneScreens != nil {
 		s.paneScreens.Withdraw(string(sid))
 	}
+}
+
+// paneAdmissionReleaser retires the admission without looking up a carrier.
+// The caller holds the exact carrier release from the pane's closing claim.
+type paneAdmissionReleaser interface {
+	EndSessionAdmission(sessionID string)
+}
+
+// unwatchPaneTransportLost closes the observation and admissions of a session
+// whose transport dropped while its far-helper shell may still be running.
+func (s *WSServer) unwatchPaneTransportLost(sid session.ID) {
+	s.withdrawPaneObservation(sid)
 	if s.paneAdmissions != nil {
 		if lost, ok := s.paneAdmissions.(paneAdmissionsTransportLoss); ok {
 			lost.SessionTransportLost(string(sid))

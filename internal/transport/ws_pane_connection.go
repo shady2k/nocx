@@ -225,7 +225,7 @@ type paneRecord struct {
 
 // detachedPaneRecord preserves the socket-independent facts of a pane across
 // a WebSocket disconnect or a startup readopt before any renderer attaches.
-// Cleared when the pane itself closes (unbindPane) or is replaced by a fresh
+// Cleared when the pane itself closes (unbindPaneLocked) or is replaced by a fresh
 // open, and adopted back into paneRecord when a renderer attaches to the
 // pane's live session.
 type detachedPaneRecord struct {
@@ -276,15 +276,23 @@ func hostedShellOf(sid session.ID, hosted *HostedSessionOpen) *hostedPaneShell {
 // reconnectShell is the shell this open should try to take back, read under
 // the pane's lock. Nil is "this pane has nothing to ask about".
 func (r *paneRecord) reconnectShell() *PaneShellRef {
-	if r == nil || r.hostedShell == nil {
+	if r == nil {
+		return nil
+	}
+	return r.hostedShell.ref(r.params.PaneID)
+}
+
+func (shell *hostedPaneShell) ref(paneID string) *PaneShellRef {
+	if shell == nil {
 		return nil
 	}
 	return &PaneShellRef{
-		Session:       r.hostedShell.Session,
-		Host:          r.hostedShell.Host,
-		Account:       r.hostedShell.Account,
-		Generation:    r.hostedShell.Generation,
-		HelperCommand: r.hostedShell.HelperCommand,
+		PaneID:        paneID,
+		Session:       shell.Session,
+		Host:          shell.Host,
+		Account:       shell.Account,
+		Generation:    shell.Generation,
+		HelperCommand: shell.HelperCommand,
 	}
 }
 
@@ -397,37 +405,18 @@ func (s *WSServer) bindPaneForOpen(ctx context.Context, paneID string, wconn *ws
 // BOTH maps and the policy owner are cleared, and the policy owner last: it may
 // publish from its own goroutine, and a record that is already gone cannot
 // resurrect it.
-func (s *WSServer) unbindPane(paneID string) {
+func (s *WSServer) unbindPaneLocked(paneID string) PaneConnectionPolicy {
 	if paneID == "" {
-		return
+		return nil
 	}
-	var forgottenHosted session.ID
-	s.paneMu.Lock()
 	if rec := s.paneRecords[paneID]; rec != nil {
-		if rec.hostedShell != nil {
-			forgottenHosted = rec.hostedShell.Session
-		}
 		rec.cancel()
-	} else if detached := s.detachedPanes[paneID]; detached != nil && detached.hostedShell != nil {
-		forgottenHosted = detached.hostedShell.Session
 	}
 	delete(s.paneRecords, paneID)
 	delete(s.paneEpochs, paneID)
 	delete(s.paneConnections, paneID)
 	delete(s.detachedPanes, paneID)
-	policy := s.paneConnectionPolicy
-	s.paneMu.Unlock()
-	// A dropped transport keeps its far carrier registered so the pane can
-	// re-attach on reconnect. If the user closes the pane instead, retire that
-	// retained carrier once the session is no longer live in the registry.
-	if forgottenHosted != "" && s.paneAdmissions != nil {
-		if _, err := s.registry.Get(forgottenHosted); err != nil {
-			s.paneAdmissions.SessionEnded(string(forgottenHosted))
-		}
-	}
-	if policy != nil {
-		policy.PaneClosed(paneID)
-	}
+	return s.paneConnectionPolicy
 }
 
 // paneRecordOf answers one pane's backend record, or nil.

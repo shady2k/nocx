@@ -494,6 +494,10 @@ func (r *Registry) Serving(connectionID string) (*Lease, bool) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.servingLocked()
+}
+
+func (e *entry) servingLocked() (*Lease, bool) {
 	if e.ctx.Err() != nil || e.statusLocked().State != StateServing || e.client == nil || e.servingCtx == nil || e.installed == nil {
 		return nil, false
 	}
@@ -518,43 +522,117 @@ func (r *Registry) Serving(connectionID string) (*Lease, bool) {
 // the background decision's. The caller's own context bounds the wait for a
 // decision that is still starting.
 func (r *Registry) Acquire(ctx context.Context, connectionID string) (*Lease, error) {
+	return r.acquire(ctx, connectionID, "")
+}
+
+// AcquireShell waits for the authenticated host's helper before a pane can
+// spawn. A waiting pane lets the connection's decision install on a healthy
+// link before a terminal channel exists.
+func (r *Registry) AcquireShell(ctx context.Context, connectionID, fingerprint string) (*Lease, error) {
+	if fingerprint == "" {
+		return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if lease, ready := r.Serving(connectionID); ready && lease.HostKeyFingerprint == fingerprint {
+		return lease, nil
+	}
+	return r.acquire(ctx, connectionID, fingerprint)
+}
+
+func (r *Registry) acquire(ctx context.Context, connectionID, shellFingerprint string) (*Lease, error) {
 	e := r.entry(connectionID)
 	if e == nil {
 		return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
 	}
-	for {
+	var retryID uint64
+	canRequestRetry := shellFingerprint != ""
+	var inputsChecked <-chan struct{}
+	if shellFingerprint != "" {
 		e.mu.Lock()
-		if e.ctx.Err() != nil {
+		if e.shellWaiters == nil {
+			e.shellWaiters = make(map[string]int)
+		}
+		e.shellWaiters[shellFingerprint]++
+		// The user's consent may have changed while the actor still has a
+		// refusal cached. Let the decision owner read the stores once more.
+		if !e.closed && !e.frozen && e.phase == phaseAbsent && !outcomeAbsent(e.reason) {
+			if e.shellInputs == nil {
+				e.shellInputs = make(chan struct{})
+			}
+			inputsChecked = e.shellInputs
+		}
+		e.mu.Unlock()
+		e.notify()
+		defer func() {
+			e.mu.Lock()
+			e.shellWaiters[shellFingerprint]--
+			if e.shellWaiters[shellFingerprint] == 0 {
+				delete(e.shellWaiters, shellFingerprint)
+			}
+			e.mu.Unlock()
+		}()
+	}
+	if inputsChecked != nil {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-e.ctx.Done():
+			return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
+		case <-inputsChecked:
+		}
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		e.mu.Lock()
+		if e.closed || e.ctx.Err() != nil {
 			e.mu.Unlock()
 			return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
 		}
-		if e.frozen && e.phase != phaseAbsent {
+		if e.frozen && (shellFingerprint != "" || e.phase != phaseAbsent) {
 			e.mu.Unlock()
 			return nil, &Unavailable{Reason: ReasonHelperLost, Action: ActionNone}
 		}
-		switch e.phase {
-		case phaseServing:
-			if e.client != nil && e.servingCtx != nil && e.installed != nil {
-				installed := *e.installed
-				lease := &Lease{client: e.client, Ctx: e.servingCtx, Installed: installed}
-				e.mu.Unlock()
-				return lease, nil
+		openingShell := shellFingerprint != "" && e.conn.State == hostconn.Opening
+		awaitingFingerprint := shellFingerprint != "" && e.conn.HostKeyFingerprint == ""
+		if shellFingerprint != "" && !openingShell &&
+			(!e.connectedLocked() || (!awaitingFingerprint && e.conn.HostKeyFingerprint != shellFingerprint)) {
+			e.mu.Unlock()
+			return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
+		}
+		if canRequestRetry && !openingShell && !awaitingFingerprint {
+			// An open that arrived during authentication gets its one retry
+			// once the authenticated connection is ready.
+			canRequestRetry = false
+			if e.shellCanRetryLocked() {
+				retryID = e.workID
+				e.shellRetry = retryID
+				e.notify()
 			}
-		case phaseAbsent:
-			status := e.statusLocked()
-			e.mu.Unlock()
-			return nil, &Unavailable{Reason: status.Reason, Action: status.Action}
-		case phaseBroken:
-			status := e.statusLocked()
-			e.mu.Unlock()
-			return nil, &Unavailable{Reason: status.Reason, Action: status.Action}
-		case phaseDeciding:
-			if e.connectedLocked() {
-				// Starting: a decision is running, and waiting is the honest
-				// answer because the wire has no "starting" reason.
-			} else {
+		}
+		awaitingRetry := retryID != 0 && retryID == e.workID && e.shellCanRetryLocked()
+		if !openingShell && !awaitingFingerprint && !awaitingRetry {
+			switch e.phase {
+			case phaseServing:
+				if lease, ready := e.servingLocked(); ready {
+					e.mu.Unlock()
+					if shellFingerprint != "" && lease.HostKeyFingerprint != shellFingerprint {
+						return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
+					}
+					return lease, nil
+				}
+			case phaseAbsent, phaseBroken:
+				status := e.statusLocked()
 				e.mu.Unlock()
-				return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
+				return nil, &Unavailable{Reason: status.Reason, Action: status.Action}
+			case phaseDeciding:
+				if !e.connectedLocked() {
+					e.mu.Unlock()
+					return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}
+				}
 			}
 		}
 		ready := e.ready

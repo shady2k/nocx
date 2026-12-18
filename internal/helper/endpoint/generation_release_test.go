@@ -16,6 +16,7 @@ import (
 	"github.com/shady2k/nocx/internal/helper/endpoint"
 	"github.com/shady2k/nocx/internal/helper/local"
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/version"
 	"github.com/shady2k/nocx/internal/waittest"
 )
 
@@ -128,19 +129,19 @@ func TestVerifiedRollbackReturnsAdmissionWithoutEndingTheCurrentShell(t *testing
 	transition := endpoint.GenerationRollback{Transaction: "confirmed-swap-1", Expected: c.Generation, Restored: a.Generation}
 	notReady := errors.New("restored endpoint is not ready")
 	checkFailure := func(context.Context, endpoint.GenerationSelection) error { return notReady }
-	if restoreErr := admission.Restore(ctx, transition, checkFailure); !errors.Is(restoreErr, notReady) {
+	if restoreErr := admission.RestoreBuilds(ctx, transition, version.BuildIdentity{}, version.BuildIdentity{}, checkFailure); !errors.Is(restoreErr, notReady) {
 		t.Fatalf("rollback before readiness = %v, want readiness failure", restoreErr)
 	}
 	if selection := currentFromHelper(t, ctx, home, a.Binary); selection.Generation != c.Generation {
 		t.Fatalf("owner after failed readiness = %s, want %s", selection.Generation, c.Generation)
 	}
 	for range 2 {
-		if restoreErr := admission.Restore(ctx, transition, check); restoreErr != nil {
+		if restoreErr := admission.RestoreBuilds(ctx, transition, version.BuildIdentity{}, version.BuildIdentity{}, check); restoreErr != nil {
 			t.Fatalf("verified rollback: %v", restoreErr)
 		}
 	}
 	stale := endpoint.GenerationRollback{Transaction: "obsolete-swap", Expected: c.Generation, Restored: a.Generation}
-	if restoreErr := admission.Restore(ctx, stale, check); !errors.Is(restoreErr, endpoint.ErrGenerationChanged) {
+	if restoreErr := admission.RestoreBuilds(ctx, stale, version.BuildIdentity{}, version.BuildIdentity{}, check); !errors.Is(restoreErr, endpoint.ErrGenerationChanged) {
 		t.Fatalf("obsolete rollback = %v, want changed selection", restoreErr)
 	}
 	if selection := currentFromHelper(t, ctx, home, a.Binary); selection.Generation != a.Generation {
@@ -217,7 +218,7 @@ func TestVerifiedRollbackRestartsAClosedGeneration(t *testing.T) {
 		}
 		return peer.Close()
 	}
-	if restoreErr := admission.Restore(ctx, transition, check); restoreErr != nil {
+	if restoreErr := admission.RestoreBuilds(ctx, transition, version.BuildIdentity{}, version.BuildIdentity{}, check); restoreErr != nil {
 		t.Fatalf("verified rollback to a retired helper: %v", restoreErr)
 	}
 	_, err = current.Spawn(ctx, params)
@@ -239,7 +240,7 @@ func TestVerifiedRollbackRestartsAClosedGeneration(t *testing.T) {
 		absence = dialErr
 		return errors.Is(dialErr, endpoint.ErrNoEndpoint)
 	})
-	if replayErr := admission.Restore(ctx, transition, check); !errors.Is(replayErr, endpoint.ErrNoEndpoint) {
+	if replayErr := admission.RestoreBuilds(ctx, transition, version.BuildIdentity{}, version.BuildIdentity{}, check); !errors.Is(replayErr, endpoint.ErrNoEndpoint) {
 		t.Fatalf("journal replay without a ready endpoint = %v, want no endpoint", replayErr)
 	}
 	resumed, err := local.PrepareRollback(ctx, cfg)
@@ -247,7 +248,7 @@ func TestVerifiedRollbackRestartsAClosedGeneration(t *testing.T) {
 		t.Fatalf("prepare the endpoint again for journal replay: %v", err)
 	}
 	t.Cleanup(func() { _ = resumed.Close() })
-	if replayErr := admission.Restore(ctx, transition, check); replayErr != nil {
+	if replayErr := admission.RestoreBuilds(ctx, transition, version.BuildIdentity{}, version.BuildIdentity{}, check); replayErr != nil {
 		t.Fatalf("journal replay after readiness: %v", replayErr)
 	}
 	reopened := spawnInGeneration(t, ctx, resumed, params, a.Generation)

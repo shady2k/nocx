@@ -142,8 +142,9 @@ var (
 // the sessions), which is why it holds no per-connection state: what a request
 // needs from its connection is carried on the request's context, not here.
 type Service struct {
-	client Client
-	log    *slog.Logger
+	client   Client
+	log      *slog.Logger
+	admitSSH func() (func(), error)
 
 	// mu guards channels and forwards: the proxied channels and remote
 	// listeners this daemon holds, across every connection it serves. The
@@ -212,6 +213,16 @@ func New(client Client, log *slog.Logger) *Service {
 		log = slog.Default()
 	}
 	return &Service{client: client, log: log}
+}
+
+// SetAdmission connects SSH resource ownership to the daemon lifecycle before serving.
+func (s *Service) SetAdmission(admit func() (func(), error)) { s.admitSSH = admit }
+
+func (s *Service) holdDaemon() (func(), error) {
+	if s.admitSSH == nil {
+		return func() {}, nil
+	}
+	return s.admitSSH()
 }
 
 // Name is the service name the coordinator addresses (proto.ServiceSSH).

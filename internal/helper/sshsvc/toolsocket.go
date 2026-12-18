@@ -76,8 +76,9 @@ func (s *Service) toolSocketOps() []string { return []string{proto.OpToolSocket}
 // it is about a LISTENER and the streams it produced, and the pane's own
 // lifecycle carrier shares none of it.
 type toolSocket struct {
-	log *slog.Logger
-	ln  net.Listener
+	owner *host.Host
+	log   *slog.Logger
+	ln    net.Listener
 	// pool is the pooled reference taken for the listener's connection. The
 	// listener and the streams on it are one resource, so the reference is
 	// released when the listener ends and never per connection.
@@ -111,6 +112,7 @@ func (t *toolSocket) Path() string { return t.path }
 // gets a connection already marked closed: it is closed here rather than handed
 // to a forward nobody will end.
 func (t *toolSocket) accept() {
+	defer func() { _ = t.Close() }()
 	for {
 		conn, err := t.ln.Accept()
 		if err != nil {
@@ -319,6 +321,7 @@ func (s *Service) toolSocket(ctx context.Context, p proto.ToolSocketParams) (pro
 	}
 
 	ts := newToolSocket(s.log, ln, pool, p.Path, p.Target, p.Session)
+	ts.owner = conn
 	s.mu.Lock()
 	if s.toolSockets == nil {
 		s.toolSockets = make(map[proto.ForwardID]*toolSocket)

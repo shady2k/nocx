@@ -76,6 +76,7 @@ type daemonLifecycle struct {
 	afterFunc         lifecycleAfterFunc
 	deadline          time.Time
 	admissions        int
+	sshHolds          int
 	sessions          int
 	// clients counts the connections currently bound (Service.Bind), and
 	// reached records that one has ever been bound. Together they are the
@@ -200,6 +201,40 @@ func (l *daemonLifecycle) admit() (func(), error) {
 	return func() { once.Do(l.finishAdmission) }, nil
 }
 
+// admitSSH holds the daemon for the lifetime of an SSH resource. Existing SSH
+// work may open further channels after the last local session has ended.
+func (l *daemonLifecycle) admitSSH() (func(), error) {
+	if !l.enabled {
+		return func() {}, nil
+	}
+	l.mu.Lock()
+	if l.draining || (l.closingAdmissions && l.sshHolds == 0) || (!l.reached && !l.everOwned && (l.deadlineExpired || (l.grace > 0 && !time.Now().Before(l.deadline)))) {
+		l.mu.Unlock()
+		return nil, ErrDraining
+	}
+	l.sshHolds++
+	l.stopTimerLocked()
+	l.connectedExpired = false
+	l.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			l.mu.Lock()
+			l.sshHolds--
+			if l.sshHolds == 0 && !l.everOwned && l.reached && !l.draining && l.working == 0 {
+				l.stopTimerLocked()
+				l.connectedExpired = false
+				l.armConnectedDeadlineLocked()
+			}
+			fire := l.maybeDrainLocked()
+			l.mu.Unlock()
+			if fire {
+				l.fire()
+			}
+		})
+	}, nil
+}
+
 func (l *daemonLifecycle) finishAdmission() {
 	l.mu.Lock()
 	l.admissions--
@@ -235,7 +270,9 @@ func (l *daemonLifecycle) clientBound() {
 	l.reached = true
 	l.connectedExpired = false
 	l.stopTimerLocked()
-	l.armConnectedDeadlineLocked()
+	if l.sshHolds == 0 {
+		l.armConnectedDeadlineLocked()
+	}
 }
 
 // panelWorking records that a bound connection has asked for panel work: a
@@ -301,7 +338,7 @@ func (l *daemonLifecycle) clientReleased(worked bool) {
 	if l.clients != 0 && !lastWorker {
 		return
 	}
-	if l.everOwned || l.draining || l.working != 0 {
+	if l.everOwned || l.draining || l.working != 0 || l.sshHolds != 0 {
 		return
 	}
 	l.stopTimerLocked()
@@ -329,7 +366,7 @@ func (l *daemonLifecycle) connectedExpire(gen uint64) {
 	// (nocx-oalo1.12.5). The race is real — the timer runs on its own
 	// goroutine, so a `git` call can land after it started — which is why the
 	// answer is decided here, under the lock, and not by whether Stop won.
-	if !l.draining && !l.everOwned && l.sessions == 0 && l.admissions == 0 && l.working == 0 {
+	if !l.draining && !l.everOwned && l.sessions == 0 && l.admissions == 0 && l.working == 0 && l.sshHolds == 0 {
 		l.draining = true
 		shouldFire = true
 	}
@@ -351,7 +388,7 @@ func (l *daemonLifecycle) expire(gen uint64) {
 	l.timer = nil
 	l.deadlineExpired = true
 	shouldFire := false
-	if !l.reached && !l.everOwned && l.admissions == 0 {
+	if !l.reached && !l.everOwned && l.admissions == 0 && l.sshHolds == 0 {
 		l.draining = true
 		shouldFire = true
 	}
@@ -417,7 +454,7 @@ func (l *daemonLifecycle) requestStop() bool {
 	if l.draining {
 		return true
 	}
-	if l.sessions > 0 || l.admissions != 0 {
+	if l.sessions > 0 || l.admissions != 0 || l.sshHolds != 0 {
 		return false
 	}
 	l.draining = true
@@ -436,7 +473,7 @@ func (l *daemonLifecycle) fireDrained(shouldFire bool) {
 // after closing its last pane (nocx-2b0mq). Only the never-owned half asks
 // how many clients are bound.
 func (l *daemonLifecycle) maybeDrainLocked() bool {
-	if l.draining || l.admissions != 0 {
+	if l.draining || l.admissions != 0 || l.sshHolds != 0 {
 		return false
 	}
 	if l.everOwned {
@@ -453,7 +490,7 @@ func (l *daemonLifecycle) maybeDrainLocked() bool {
 	// asked only while nobody has reached the daemon: the deadline it names
 	// was the question "was this helper ever dialed", and a bound client has
 	// answered it even if a stale callback once said otherwise (review M1).
-	if (!l.reached && l.deadlineExpired) || (l.connectedExpired && l.clients == 0 && l.sessions == 0) {
+	if (!l.reached && l.deadlineExpired) || (l.connectedExpired && l.working == 0 && l.sessions == 0) {
 		l.draining = true
 		return true
 	}

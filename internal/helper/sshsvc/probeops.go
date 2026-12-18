@@ -67,6 +67,7 @@ var errBadLeaseParams = errors.New("probe lease params are incomplete")
 // command down rather than leave it running on somebody's host. Closing the
 // auxiliary session is the only thing that stops a remote exec.
 type probeLease struct {
+	conn        *host.Host
 	id          proto.LeaseID
 	pool        *pooledConn
 	fingerprint string
@@ -178,7 +179,7 @@ func (s *Service) lease(ctx context.Context, p proto.LeaseParams) (proto.LeaseRe
 	if s.leases == nil {
 		s.leases = make(map[proto.LeaseID]*probeLease)
 	}
-	s.leases[id] = &probeLease{id: id, pool: pool, fingerprint: fingerprint}
+	s.leases[id] = &probeLease{conn: conn, id: id, pool: pool, fingerprint: fingerprint}
 	s.mu.Unlock()
 	return proto.LeaseResult{Lease: id, HostKeyFingerprint: fingerprint}, nil
 }

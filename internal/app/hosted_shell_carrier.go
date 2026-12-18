@@ -809,14 +809,17 @@ func (r *helperRegistry) openHoldingLease(ctx context.Context, cfg session.Confi
 		resolver.artifactAvailable = probeErr == nil
 		probeTimedOut := probeCtx.Err() == context.DeadlineExceeded
 		cancel()
-		if ctx.Err() != nil {
+		choice = resolver.Resolve(machine)
+		// A completed probe can establish that consent is needed even if
+		// the caller has just cancelled. The dispatcher uses that result to
+		// release the provisional pane binding.
+		if ctx.Err() != nil && choice != ConsentRequired {
 			return transport.HostedSessionOpen{}, hold, true, ctx.Err()
 		}
-		if probeTimedOut {
+		if probeTimedOut && choice != ConsentRequired {
 			cfg.Remote.IntegrationMode = string(hostmode.Raw)
 			return transport.HostedSessionOpen{}, hold, false, nil
 		}
-		choice = resolver.Resolve(machine)
 	}
 	switch choice {
 	case DesiredHelper:

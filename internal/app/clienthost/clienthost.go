@@ -39,19 +39,23 @@ type Requester interface {
 
 // Dialogs is transport.DialogService backed by an attached client.
 //
-// It deliberately does NOT implement transport.UploadPicker. That picker
-// answers with a source ticket the renderer could not have authored (design
-// R2), and the mint has to happen where the path is; with the backend in
-// another process the picked path would have to cross the client to reach
-// the mint, which is exactly the property R2 exists to deny. So
-// dialog.openFileForUpload keeps reporting itself unavailable — the honest
-// degrade — until that is designed rather than quietly weakened.
+// Uploads use a separate native return channel. A RequestHost path is
+// renderer input and can never be used to open an upload source.
 type Dialogs struct {
 	req Requester
+	transport.UploadPicker
+}
+
+// DialogHost exposes both the ordinary picker and the trusted upload channel.
+type DialogHost interface {
+	Requester
+	transport.UploadPicker
 }
 
 // NewDialogs builds the client-backed picker.
-func NewDialogs(req Requester) *Dialogs { return &Dialogs{req: req} }
+func NewDialogs(req DialogHost) *Dialogs {
+	return &Dialogs{req: req, UploadPicker: req}
+}
 
 // OpenFile asks a client for the native file picker. The DialogService
 // contract is unchanged and is now literally true of the far side too: the

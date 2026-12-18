@@ -22,6 +22,7 @@ export interface HostRequest {
    */
   capability:
     | 'dialog.file'
+    | 'dialog.upload'
     | 'dialog.directory'
     | 'shell.openUrl'
     | 'attention.banner'

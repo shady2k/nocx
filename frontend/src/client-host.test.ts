@@ -54,6 +54,7 @@ function scriptedBindings(overrides: Partial<HostBindings> = {}): HostBindings &
   const seen: string[] = []
   return {
     seen,
+    openUpload: vi.fn(() => Promise.resolve(true)),
     openFile: vi.fn(() => {
       seen.push('openFile')
       return Promise.resolve('/home/dev/key')
@@ -138,6 +139,22 @@ beforeEach(() => {
 })
 
 describe('mountClientHost — the renderer performs what the coordinator asks', () => {
+  it.each([true, false])(
+    'reports only the native upload outcome (selected=%s)',
+    async (selected) => {
+      const d = scriptedDispatcher()
+      const openUpload = vi.fn(() => Promise.resolve(selected))
+      const b = scriptedBindings({ openUpload })
+      mount(d, b)
+      await request(d, { requestId: 'pick', capability: 'dialog.upload' })
+      expect(openUpload).toHaveBeenCalledWith('pick')
+      expect(lastResolution(d)).toEqual({
+        requestId: 'pick',
+        outcome: selected ? 'ok' : 'cancelled',
+      })
+    },
+  )
+
   it('opens the file picker and answers with the chosen path', async () => {
     const d = scriptedDispatcher()
     const b = scriptedBindings()
@@ -233,6 +250,7 @@ describe('mountClientHost — the renderer performs what the coordinator asks', 
   // platform said no, and the coordinator hears why instead of waiting.
   it.each([
     ['dialog.file', 'openFile'],
+    ['dialog.upload', 'openUpload'],
     ['dialog.directory', 'openDirectory'],
     ['shell.openUrl', 'openUrl'],
     ['attention.banner', 'banner'],
@@ -293,6 +311,7 @@ describe('mountClientHost — the renderer performs what the coordinator asks', 
   // not exist here.
   it.each([
     'dialog.file',
+    'dialog.upload',
     'dialog.directory',
     'shell.openUrl',
     'attention.banner',

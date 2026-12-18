@@ -435,7 +435,7 @@ type fakeUploadPicker struct {
 	fail  error
 }
 
-func (f *fakeUploadPicker) OpenFileForUpload(ctx context.Context) (SourcePick, error) {
+func (f *fakeUploadPicker) OpenFileForUpload(ctx context.Context, _ Conn) (SourcePick, error) {
 	f.opens++
 	if f.fail != nil {
 		return SourcePick{}, f.fail

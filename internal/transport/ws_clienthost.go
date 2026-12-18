@@ -44,12 +44,14 @@ import (
 
 // HostCapability names one native-host effect a client can perform for the
 // coordinator. A CLOSED server vocabulary: the transport builds every value,
-// the schema enumerates the same eight, and a client never invents one.
+// the schema enumerates the same capabilities, and a client never invents one.
 type HostCapability string
 
 const (
 	// HostCapOpenFile is the native file picker.
 	HostCapOpenFile HostCapability = "dialog.file"
+	// HostCapUpload returns only an outcome over the WebSocket.
+	HostCapUpload HostCapability = "dialog.upload"
 	// HostCapOpenDirectory is the native directory picker.
 	HostCapOpenDirectory HostCapability = "dialog.directory"
 	// HostCapOpenURL opens an http(s) URL in the platform browser.
@@ -246,7 +248,7 @@ func hostKind(cap HostCapability) RequestKind {
 // per capability, all wrapping ErrNoUIHost.
 func noHostErrFor(cap HostCapability) error {
 	switch cap {
-	case HostCapOpenFile, HostCapOpenDirectory:
+	case HostCapOpenFile, HostCapOpenDirectory, HostCapUpload:
 		return ErrNoDialogHost
 	case HostCapOpenURL:
 		return ErrNoURLHost
@@ -269,7 +271,7 @@ func noHostErrFor(cap HostCapability) error {
 // and is bounded.
 func hostTimeoutFor(cap HostCapability) time.Duration {
 	switch cap {
-	case HostCapOpenFile, HostCapOpenDirectory, HostCapAgentApproval:
+	case HostCapOpenFile, HostCapOpenDirectory, HostCapUpload, HostCapAgentApproval:
 		return 0
 	}
 	return hostAskTimeout

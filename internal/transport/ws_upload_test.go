@@ -495,10 +495,19 @@ func TestFilesUpload_ACollisionDoesNotSpendTheTicket(t *testing.T) {
 	if err := os.WriteFile(src, want, 0o600); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	pick, err := e.ws.UploadSources().Mint(t.Context(), src)
-	if err != nil {
-		t.Fatalf("Mint: %v", err)
+	e.ws.SetDialogService(&nativeDialogs{UploadPicker: e.ws})
+	writeRequest(t, e.conn, "dialog.openFileForUpload", nil, 50)
+	req := awaitHostRequest(t, e.conn)
+	if err := e.ws.UploadSources().Dropped(t.Context(), []string{src}, map[string]string{"uploadRequest": req.RequestID}); err != nil {
+		t.Fatal(err)
 	}
+	resolveHost(t, e.conn, map[string]any{"requestId": req.RequestID, "outcome": "ok"})
+	raw, err := awaitFrame(e.conn, time.Now().Add(wantWithin), isResponseTo(50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pick SourcePick
+	decodeJSONRPCResult(t, raw, &pick)
 
 	first := uploadParams(bid, dir, "taken.txt", pick.Size)
 	first["sourceTicket"] = pick.Ticket

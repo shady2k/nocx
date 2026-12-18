@@ -80,6 +80,7 @@ func (s *WSServer) SetDialogService(ds DialogService) {
 // off-loop machinery (the work submission and the inflight registration) lives
 // in the registration, not in the handler.
 type dialogHandlers struct {
+	window Conn
 	dialog *dialogServiceHolder
 	// admit is the native picker: a capacity-one WAITING gate (ws.go,
 	// buildControlPlane). It is acquired HERE, on the task goroutine, rather
@@ -195,7 +196,7 @@ type UploadPicker interface {
 	// DialogService.OpenFile's, unchanged: this call shares the
 	// capacity-one dialog admission with it, so no second picker can stack
 	// over the first.
-	OpenFileForUpload(ctx context.Context) (SourcePick, error)
+	OpenFileForUpload(ctx context.Context, window Conn) (SourcePick, error)
 }
 
 // handleDialogOpenFileForUpload answers dialog.openFileForUpload: the
@@ -228,7 +229,7 @@ func (h dialogHandlers) handleDialogOpenFileForUpload(ctx context.Context, req j
 	}
 	defer permit.Release()
 
-	pick, err := picker.OpenFileForUpload(ctx)
+	pick, err := picker.OpenFileForUpload(ctx, h.window)
 	if err != nil {
 		// rpcErrorFor carries the adapter's own message. The adapter is
 		// contracted not to put the path in it (ws_upload_source.go), and

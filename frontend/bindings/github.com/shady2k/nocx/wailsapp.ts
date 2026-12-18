@@ -157,6 +157,14 @@ export function HostOpenFile(): $CancellablePromise<string> {
 }
 
 /**
+ * HostOpenUpload sends the selection directly to the coordinator. Only
+ * the request id and an outcome cross the webview boundary.
+ */
+export function HostOpenUpload(requestID: string): $CancellablePromise<boolean> {
+    return $Call.ByName("main.WailsApp.HostOpenUpload", requestID);
+}
+
+/**
  * HostOpenUrl opens a URL in the system browser. The coordinator has already
  * refused anything that is not an http(s) URL with a host (ws_openurl.go);
  * this side adds no second gate, because a second answer to one question is

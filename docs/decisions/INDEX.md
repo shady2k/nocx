@@ -286,6 +286,7 @@ was left alone.
 | ywk3pv0w | 2026-12-14 | [EffectPolicy authorizes privileged panel commands](ywk3pv0w-effect-policy-authorizes-privileged-panel-commands.md) | Proposed (ALX-4058) |
 | 8dj14q1a | 2026-12-17 | [Only the current helper generation admits new sessions](8dj14q1a-only-the-current-helper-generation-admits-new-sessions.md) | Accepted (ALX-4520, ALX-4521) |
 | kb39ezpx | 2026-12-17 | [The selected SSH mode chooses the shell owner](kb39ezpx-the-selected-ssh-mode-chooses-the-shell-owner.md) | Accepted (ALX-4511); partially supersedes ADR-bdq2sbjy and ADR-tyekqwf3 for the first Helper-mode open |
+| 1m94gcms | 2026-12-18 | [The upload picker returns the selection over discovery](1m94gcms-the-upload-picker-returns-the-selection-over-discovery.md) | Proposed (nocx-ktfvc) |
 
 ## Adding one
 

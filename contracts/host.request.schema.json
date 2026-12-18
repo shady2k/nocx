@@ -16,6 +16,7 @@
       "type": "string",
       "enum": [
         "dialog.file",
+        "dialog.upload",
         "dialog.directory",
         "shell.openUrl",
         "attention.banner",

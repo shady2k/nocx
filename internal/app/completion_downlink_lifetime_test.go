@@ -116,9 +116,12 @@ func awaitArrival(t *testing.T, rec *recordingCompletions) proto.LifecycleComple
 // lane, with the one op the downlink sends made observable.
 func sharedRecordingPeer(t testing.TB, svc *helpersession.Service, rec *recordingCompletions) func(in io.Reader, out io.Writer) int {
 	contentHash := syntheticArtifactHash
+	// The daemon owns the login-shell probe across coordinator reconnects.
+	factory := localgit.NewFactory()
+	t.Cleanup(factory.Stop)
 	return func(in io.Reader, out io.Writer) int {
 		h := host.New(in, out, contentHash, "instance-1", discardLogger(t))
-		h.Register(hostsvc.New(localgit.NewFactory()))
+		h.Register(hostsvc.New(factory))
 		h.Register(rec)
 		release := svc.Bind(h)
 		defer release()
@@ -161,6 +164,8 @@ func startLifecycleLocalEndpoint(t *testing.T, dir, generation string) *lifecycl
 	t.Cleanup(svc.Close)
 	rec := &recordingCompletions{Service: svc, arrived: make(chan struct{}, 16)}
 	ep := &lifecycleLocalEndpoint{ln: ln, svc: svc, spawner: spawner, rec: rec}
+	factory := localgit.NewFactory()
+	t.Cleanup(factory.Stop)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
 		cancel()
@@ -173,7 +178,7 @@ func startLifecycleLocalEndpoint(t *testing.T, dir, generation string) *lifecycl
 			// startFakeLocalEndpoint states: the sessions outlive the
 			// connection, and that is the whole of D1.
 			h := host.New(conn, conn, generation, "instance-1", discardLogger(t))
-			h.Register(hostsvc.New(localgit.NewFactory()))
+			h.Register(hostsvc.New(factory))
 			h.Register(rec)
 			release := svc.Bind(h)
 			defer release()

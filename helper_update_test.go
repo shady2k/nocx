@@ -138,6 +138,37 @@ func TestWindowHelperRollbackConfirmsAndReplaysWithServingHelper(t *testing.T) {
 	}
 }
 
+func TestWindowHelperRollbackRetriesOnlyAMissingEndpoint(t *testing.T) {
+	missing := fmt.Errorf("readiness check: %w", endpoint.ErrNoEndpoint)
+	for _, tc := range []struct {
+		name       string
+		generation proto.GenerationID
+		first      error
+		second     error
+		want       error
+		attempts   int
+	}{
+		{name: "retired endpoint", generation: "old", first: missing, attempts: 2},
+		{name: "still missing", generation: "old", first: missing, second: missing, want: missing, attempts: 2},
+		{name: "changed owner", generation: "old", first: endpoint.ErrGenerationChanged, want: endpoint.ErrGenerationChanged, attempts: 1},
+		{name: "no recorded owner", first: missing, want: missing, attempts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attempts := 0
+			err := retryMissingRollbackHelper(tc.generation, func() error {
+				attempts++
+				if attempts == 1 {
+					return tc.first
+				}
+				return tc.second
+			})
+			if !errors.Is(err, tc.want) || attempts != tc.attempts {
+				t.Fatalf("confirmation returned %v after %d attempts, want %v after %d", err, attempts, tc.want, tc.attempts)
+			}
+		})
+	}
+}
+
 func helperRollbackHome(t *testing.T) string {
 	t.Helper()
 	home, err := os.MkdirTemp("", "nr-")

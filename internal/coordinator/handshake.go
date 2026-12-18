@@ -421,7 +421,9 @@ import "context"
 // Version 114 updates the open contract for a detached session retaining its size.
 // Version 115 carries the subscriber's session.visibility report.
 // Version 116 offers soft reconnection of a pane's existing remote helper bridge.
-const ProtocolVersion = 116
+// Version 117 distinguishes a Stop without a safe target from a failed write
+// in session.signalUndelivered (nocx-k5pc7).
+const ProtocolVersion = 117
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

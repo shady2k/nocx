@@ -129,10 +129,11 @@ func TestFarShellOpensAndDuplicatesOnTheCurrentGeneration(t *testing.T) {
 	connections := newFarHelperConnections()
 	remote := farhelper.Target{ConnectionID: "generation-test", Destination: ssh.WireDestination(target), HostKeyFingerprint: fingerprint}
 	fixture := installedGenerationFixture{installed: installed[0]}
-	registry := farhelper.New(farhelper.Config{
+	registryConfig := farhelper.Config{
 		Connections: connections, Modes: stand.modes, Consents: consent,
 		Probe: fixture, Install: fixture, Dial: dial, Spawn: dial, Log: log.NewSlogAdapter(stand.opener.log),
-	})
+	}
+	registry := farhelper.New(registryConfig)
 	t.Cleanup(registry.Close)
 	connections.Observe(farhelper.Connection{
 		ID: remote.ConnectionID, Destination: remote.Destination, State: hostconn.Connected, HostKeyFingerprint: fingerprint,
@@ -230,9 +231,24 @@ func TestFarShellOpensAndDuplicatesOnTheCurrentGeneration(t *testing.T) {
 		t.Fatalf("attach on the original owner: %v", err)
 	}
 	defer func() { _ = attachment.Close() }()
-	if sessions, err := recovered.Sessions(ctx); err != nil || len(sessions) != 1 ||
+	if sessions, listErr := recovered.Sessions(ctx); listErr != nil || len(sessions) != 1 ||
 		sessions[0].HostSessionID != (helperclient.HostSessionID{Generation: installed[0].Generation, Session: string(old)}) ||
 		sessions[0].Launch == nil || sessions[0].Launch.Cwd != dir || sessions[0].Launch.Pid != original[0].Launch.Pid {
-		t.Fatalf("original shell after A → B → C: %+v, %v", sessions, err)
+		t.Fatalf("original shell after A → B → C: %+v, %v", sessions, listErr)
+	}
+
+	// A new coordinator still supplies A, but its initial dial resolves to C.
+	// Once A's artifact is gone its serving lease must resolve through C.
+	restarted := farhelper.New(registryConfig)
+	t.Cleanup(restarted.Close)
+	lease, err := restarted.Acquire(ctx, remote.ConnectionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(installed[0].Dir, filepath.Join(home, "displaced-artifact")); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := restarted.ResolveShell(ctx, lease); err != nil || current != installed[2] {
+		t.Fatalf("resolve through the serving generation after removing A: %+v, %v", current, err)
 	}
 }

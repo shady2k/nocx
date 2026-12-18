@@ -11,7 +11,8 @@ import (
 // before opening a session.
 var ErrRollbackPending = errors.New("update rollback is awaiting reconciliation")
 
-// RollbackHelper identifies the exact helper and release of one bundle.
+// RollbackHelper records an observed selection, including its release
+// metadata. Without a selection, Build identifies the supplying bundle.
 type RollbackHelper struct {
 	Generation string                `json:"generation"`
 	Build      version.BuildIdentity `json:"build"`

@@ -303,11 +303,19 @@ func (d *farHelperDial) ResolveSpawn(ctx context.Context, target farhelper.Targe
 		return farhelper.Installed{}, fmt.Errorf("send the supplying release to the selected host: %w", err)
 	}
 	var selected endpoint.GenerationSelection
-	if err := json.NewDecoder(io.LimitReader(lane.Stdout(), 2048)).Decode(&selected); err != nil {
-		return farhelper.Installed{}, fmt.Errorf("read the selected remote helper: %w", err)
+	decodeErr := json.NewDecoder(io.LimitReader(lane.Stdout(), 2048)).Decode(&selected)
+	if decodeErr != nil && !errors.Is(decodeErr, io.EOF) {
+		return farhelper.Installed{}, fmt.Errorf("read the selected remote helper: %w", decodeErr)
 	}
-	if status, err := lane.Wait(); err != nil || status != 0 {
-		return farhelper.Installed{}, fmt.Errorf("resolve the selected remote helper: exit=%d, error=%v", status, err)
+	status, waitErr := lane.Wait()
+	if waitErr != nil {
+		return farhelper.Installed{}, fmt.Errorf("resolve the selected remote helper: %w", waitErr)
+	}
+	if status != 0 {
+		return farhelper.Installed{}, fmt.Errorf("resolve the selected remote helper: exit status %d", status)
+	}
+	if decodeErr != nil {
+		return farhelper.Installed{}, fmt.Errorf("read the selected remote helper: %w", decodeErr)
 	}
 	hash := string(selected.Generation)
 	if digest, err := hex.DecodeString(hash); err != nil || len(digest) != 32 || hash != strings.ToLower(hash) || selected.Generation == endpoint.SpawnLookup {

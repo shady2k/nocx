@@ -402,10 +402,6 @@ func (o *Order) fallback(ctx context.Context, opened <-chan integrationOpen, int
 		return Shown{}, o.noChannel(err, nil)
 	}
 	if out.winner != nil {
-		// CHANNEL 1 WON WHILE CHANNEL 2 WAS BEING REFUSED (design §5.2: a
-		// candidate that has already proved itself is never closed for
-		// MaxSessions). There is no plain shell to show and nothing to keep
-		// behind one; this is the fast integrated answer, only late.
 		if serr := o.carrier.Show(out.winner); serr != nil {
 			o.attempt(Attempt{Shown: ShownNone, Candidate: CandidateFailed, Reason: oneLine(serr)})
 			o.close(out.winner)
@@ -444,14 +440,13 @@ func (o *Order) fallback(ctx context.Context, opened <-chan integrationOpen, int
 }
 
 // plainOpen is what opening channel 2 decided, including what became of channel
-// 1 while the far side was refusing it. The fields are disjoint on purpose:
+// 1 while the plain spawn was in flight. The fields are disjoint on purpose:
 // plain, winner, or the state of a candidate left behind one describes the
 // answer.
 type plainOpen struct {
 	// plain is channel 2, when it was granted.
 	plain Candidate
-	// winner is channel 1, when it proved itself before a plain shell could be
-	// had. The caller shows it; no plain shell was opened.
+	// winner is channel 1, when it proved itself before plain was shown.
 	winner Candidate
 	// candidate is an unproven channel 1 the order still holds; the caller
 	// watches it behind the plain shell.
@@ -488,6 +483,25 @@ func (o *Order) openPlain(ctx context.Context, opened <-chan integrationOpen, in
 	out := plainOpen{candidate: integrated}
 	plain, err := o.carrier.Plain(ctx)
 	if err == nil {
+		// Both shells are still hidden. Integration may have reached the
+		// prompt during plain adoption, even if its spawn was pending at the
+		// pause. Never delay a usable plain shell waiting for that answer.
+		if integrated == nil && opened != nil {
+			select {
+			case first := <-opened:
+				out.consumed = true
+				if first.err == nil {
+					out.candidate = first.candidate
+				} else if _, fatal := fatalOf(first.err); !fatal {
+					out.failure = first.err
+				}
+			default:
+			}
+		}
+		if out.candidate != nil && readyNow(out.candidate) {
+			o.close(plain)
+			return plainOpen{winner: out.candidate}, nil
+		}
 		out.plain = plain
 		return out, nil
 	}

@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ClipboardGate } from './clipboard'
 import { Pane } from './panes'
+import { ServerPanelContent } from './server/server-panel'
 import { SURFACE_TERMINAL } from './pane-content'
 import { showToast } from './ui/toast'
 import { TerminalContent, type TerminalContentHooks } from './terminal-content'
@@ -291,14 +292,41 @@ describe('the connection input gate (nocx-oalo1.5.1)', () => {
     expect(head?.querySelector('.ui-button')?.textContent).toBe('Retry shell')
   })
 
-  it('adopts an automatic replacement without a press', async () => {
+  it('adopts an automatic replacement and retires the old Services frame', async () => {
     await mount()
     const first = client._sessions[0]
     publish({ sessionId: first.sessionId })
+    const close = vi.fn()
+    const back = vi.fn()
+    const url = 'http://127.0.0.1:52341/old/'
+    const openServices = (url: string) =>
+      new ServerPanelContent(
+        content.sessionId(),
+        'h',
+        'h',
+        'ssh',
+        'services',
+        0,
+        back,
+        () => Promise.resolve({ url, sandbox: 'allow-scripts' }),
+        undefined,
+        close,
+        undefined,
+        undefined,
+        content.panelLifetime(),
+      )
+    const root = document.createElement('div')
+    document.body.append(root)
+    const dispose = openServices(url).renderContent(root)
+    await vi.waitFor(() => expect(root.querySelector('iframe')?.src).toBe(url))
+    publish({ sessionId: first.sessionId })
+    expect(root.textContent).toContain('Connected · via nocx')
     publish({
       sessionId: first.sessionId,
       transport: { state: 'reconnecting', attempt: 1, stateMs: 0 },
     })
+    expect(root.querySelector('iframe')).toBeNull()
+    expect(close).toHaveBeenCalledWith(url)
     const automatic = makeSession()
     automatic.sessionId = 'automatic-shell'
     client._sessions.push(automatic)
@@ -324,6 +352,18 @@ describe('the connection input gate (nocx-oalo1.5.1)', () => {
       ).toBe('automatic-shell'),
     )
     expect(tab.pane.querySelector('[data-reconnect-boundary]')).not.toBeNull()
+    expect(root.textContent).not.toContain('Connected · via nocx')
+    expect(root.textContent).toContain('Unavailable')
+    expect(root.textContent).toContain('reopen Services')
+    root.querySelector('button')?.click()
+    expect(back).toHaveBeenCalledOnce()
+    dispose()
+    expect(close).toHaveBeenCalledOnce()
+    const fresh = 'http://127.0.0.1:52342/new/'
+    const closeFresh = openServices(fresh).renderContent(root)
+    await vi.waitFor(() => expect(root.querySelector('iframe')?.src).toBe(fresh))
+    expect(root.textContent).toContain('Connected · via nocx')
+    closeFresh()
   })
 
   // ── type-ahead across the open order (design §5.8; nocx-oalo1.8.4) ─────

@@ -771,6 +771,8 @@ interface BindIdentity {
  */
 class BindState {
   constructor(readonly generation: number) {}
+  /** A one-shot panel bridge cannot follow a shell across a reconnect. */
+  readonly panels = new AbortController()
   /** `opening` until _finishBind says the bind produced (or gave up on) its
    *  session; only `live` may release held submissions. */
   phase: 'opening' | 'live' = 'opening'
@@ -2539,6 +2541,9 @@ export class TerminalContent extends BasePaneContent {
     const observation = this._connectionStore.current()?.observation ?? null
     const previous = this._connectionCondition
     this._connectionCondition = this._connectionStore.condition()
+    if (this._connectionCondition === 'lost' || observation?.transport.state === 'reconnecting') {
+      this._bind.panels.abort()
+    }
     // A usable connection is a new loss's beginning, so the one refusal line
     // is available again.
     const state = observation?.transport.state
@@ -3226,6 +3231,10 @@ export class TerminalContent extends BasePaneContent {
    *  surface's press to this pane's connection (ALX-1019). */
   get backendPaneId(): string {
     return this.pane.paneId
+  }
+
+  panelLifetime(): AbortSignal {
+    return this._bind.panels.signal
   }
 
   private _syncRemoteBridgeSession(): void {
@@ -6777,6 +6786,7 @@ export class TerminalContent extends BasePaneContent {
     // (AD-8), which is why the settle belongs here and not in the swap.
     this._settleDeferredShellSubmissions()
     if (this._target) this.hooks.onStepSourceRemoved?.([this._target])
+    this._bind.panels.abort()
     this._bind = new BindState(this._bind.generation + 1)
     // AND THE EDITOR'S OWN PER-SUBMIT STATE (review round 10, P2): a reference
     // resolution still pending from the lost session left `_submitInFlight`
@@ -7627,6 +7637,7 @@ export class TerminalContent extends BasePaneContent {
   }
 
   private _handleSessionExit(session: SessionHandle, exit: SessionExit): void {
+    this._bind.panels.abort()
     if ('restored' in exit && exit.restored) {
       this._restoreParkedLocal(exit.restored)
       return
@@ -12682,6 +12693,7 @@ export class TerminalContent extends BasePaneContent {
     this.sudoCard?.cancel()
     if (this._target) this.hooks.onStepSourceRemoved?.([this._target])
     this._disposed = true
+    this._bind.panels.abort()
     this._typedSSHOpening?.abort()
     this._disposeEndsSession = reason === 'end-session'
     this._endOpeningStatement()

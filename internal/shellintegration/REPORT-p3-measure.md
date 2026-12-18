@@ -7,7 +7,7 @@ the filesystem seam and counts calls across publish paths.
 ## Current maximum
 
 - Maximum filesystem-seam calls per publish: **63**.
-- Maximum bytes written per publish: **94,197**.
+- Maximum bytes written per publish: **94,271**.
 - Measured worst path: replacement plus sweep, with the launch carrier absent.
 - Fault position used for the reported worst case: `remove#4`.
 
@@ -239,3 +239,8 @@ it. The forty-five in `nocx.bash` are a close the bash tier never had:
 staged rcfile descriptor no longer survives the launch. Comments are stripped at
 publish, so neither number is a comment. The worst path is still replacement
 plus sweep with the launch carrier absent, at fault `remove#4`.
+
+On 2026-12-18 (`nocx-rbuer`), the interrupt-safe prompt writer in `nocx.zsh`
+added 74 published bytes. `TestMeasuredMaximumIsStill` measured **94,271**
+bytes and **63** filesystem calls on the same replacement and sweep path,
+with the launch carrier absent and the fault at `remove#4`.

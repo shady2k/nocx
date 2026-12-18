@@ -188,6 +188,10 @@
     {
       "test": "go:TestStartupFidelity_ZshRunsEveryUserLoginPhase",
       "bead": "nocx-rbuer"
+    },
+    {
+      "test": "e2e:e2e/ssh-zsh-blocks.spec.ts › zsh over SSH: Stop and Ctrl+C both end a running command",
+      "bead": "nocx-ux128"
     }
   ]
 }

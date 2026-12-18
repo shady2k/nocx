@@ -447,9 +447,16 @@ func helperAccount(t *testing.T) string {
 	return home
 }
 
+// helperProcess is one started `nocx-helper serve` process whose Wait is
+// owned here, so a test can observe its own exit without racing cleanup.
+type helperProcess struct {
+	done chan struct{}
+	err  error
+}
+
 // runHelperDaemon starts `nocx-helper serve` and waits for its endpoint to
 // ACCEPT — an observable state, never a duration.
-func runHelperDaemon(t *testing.T, bin, home string, generation proto.GenerationID) {
+func runHelperDaemon(t *testing.T, bin, home string, generation proto.GenerationID) *helperProcess {
 	t.Helper()
 	cmd := exec.Command(bin, endpoint.ServeCommand) //nolint:gosec // bin is this test's own build output
 	cmd.Env = append(os.Environ(), "HOME="+home)
@@ -457,18 +464,33 @@ func runHelperDaemon(t *testing.T, bin, home string, generation proto.Generation
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start the helper daemon: %v", err)
 	}
+	process := &helperProcess{done: make(chan struct{})}
+	go func() {
+		process.err = cmd.Wait()
+		close(process.done)
+	}()
 	t.Cleanup(func() {
 		// SIGTERM rather than SIGKILL: the helper's own shutdown closes what it
 		// holds, so nothing is orphaned onto this machine.
 		_ = cmd.Process.Signal(os.Interrupt)
-		_ = cmd.Wait()
+		select {
+		case <-process.done:
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			<-process.done
+		}
 	})
 	dir := endpoint.Dir(home)
 	for {
 		conn, err := endpoint.Dial(t.Context(), dir, generation)
 		if err == nil {
 			_ = conn.Close()
-			return
+			return process
+		}
+		select {
+		case <-process.done:
+			t.Fatalf("the helper exited before answering on its endpoint: %v (dial: %v)", process.err, err)
+		default:
 		}
 		if t.Context().Err() != nil {
 			t.Fatalf("the helper never answered on its endpoint: %v", err)

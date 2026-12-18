@@ -123,7 +123,7 @@ func testDescendant(t *testing.T, helper paneHelpers) (sessionID string, hub *pa
 	if helper != nil {
 		lookup.helpers[sessionID] = helper
 	}
-	hub = newPaneAccessHub(registrar, lookup, nil)
+	hub = newPaneAccessHub(registrar, lookup)
 	access = hub.Bind("sess-C", session.Identity{InstanceID: "backend-A", Epoch: 1}, EndpointAuthority{AdmissionEpoch: 1})
 	return sessionID, hub, access
 }
@@ -277,7 +277,7 @@ func TestANonDescendantIsNotReachable(t *testing.T) {
 		string(wA.Participant.ID): helperA,
 		string(wB.Participant.ID): helperB,
 	}}
-	hub := newPaneAccessHub(registrar, lookup, nil)
+	hub := newPaneAccessHub(registrar, lookup)
 	accessA := hub.Bind("sess-A", session.Identity{}, EndpointAuthority{AdmissionEpoch: 1})
 	accessB := hub.Bind("sess-B", session.Identity{}, EndpointAuthority{AdmissionEpoch: 2})
 	agents := &fakePaneAgentSource{}

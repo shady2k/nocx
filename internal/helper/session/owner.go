@@ -70,7 +70,6 @@ import (
 
 	"github.com/shady2k/nocx/internal/emulator"
 	"github.com/shady2k/nocx/internal/log"
-	"github.com/shady2k/nocx/internal/monoclock"
 	"github.com/shady2k/nocx/internal/pty"
 	"github.com/shady2k/nocx/internal/sessionruntime"
 )
@@ -95,14 +94,11 @@ const (
 // through (nocx-6q1uh.4); this task supplies the seam and a caller with
 // nothing to check yet passes nil.
 //
-// Token, Canonical and CommitBy are nocx-6q1uh.4's own addition: the one-shot
-// target this intent is spending, the canonical form [tokenBook.Consume]
-// binds it to, and the monotonic deadline past which the commit point
-// refuses `commit_deadline` rather than admit it at all. Whoever submits a
-// wire-driven session.intent (nocx-6q1uh.6 wires the op) fills these in; a
-// caller with no token — Task 2's own tests, and any intent this package
-// admits without one — leaves Token's ID at its zero value, which
-// commitIntent reads as "no token gate applies".
+// Token and Canonical are nocx-6q1uh.4's own addition: the one-shot target
+// this intent is spending and the canonical form [tokenBook.Consume] binds it
+// to. Whoever submits a wire-driven session.intent fills these in; a caller
+// with no token leaves Token's ID at its zero value, which commitIntent reads
+// as "no token gate applies".
 //
 // admittedID is filled in by commitIntent once sessionruntime.Admit answers,
 // so the owner can correct the runtime's record through ReportOutcome if the
@@ -115,9 +111,9 @@ type pendingIntent struct {
 	Token       Token
 	Interactive bool
 	Canonical   canonicalIntent
-	CommitBy    int64
 
 	admittedID sessionruntime.IntentID
+	readQuanta int
 }
 
 // The interactive lane relaxes draining only for truly unconditional input.
@@ -294,22 +290,7 @@ type sessionOwner struct {
 	// WRITE to it happens on run()'s own goroutine, same as every other
 	// field below this comment.
 	accessEpoch atomic.Uint64
-	// nowMono answers the commit point's monotonic clock, in the units a
-	// pendingIntent's CommitBy is expressed in: internal/monoclock.Now
-	// (CLOCK_MONOTONIC on Linux, CLOCK_MONOTONIC_RAW on Darwin), never
-	// time.Now — a wall clock can jump (NTP, a suspend/resume) in either
-	// direction, and a deadline built on one could be defeated or tripped by
-	// an event that has nothing to do with how long the intent actually
-	// waited (nocx-6q1uh.6, spec §7.2). A test wanting a fake clock sets the
-	// field directly, in-package.
-	nowMono func() int64
 
-	// deadlineAfterFunc supplies the owner-only pending deadline wakeup.
-	deadlineAfterFunc lifecycleAfterFunc
-	deadlineTimer     lifecycleTimer
-	deadlineWake      chan struct{}
-	deadlineMono      int64
-	deadlineWall      time.Time
 	// detachSignal, detachOnce, detachPending and detached are the SSH
 	// detach path (spec §5.7, nocx-6q1uh.3, owner_ssh.go): stop marks
 	// detachPending and closes detachSignal, once, when its own deadline
@@ -393,12 +374,7 @@ func newSessionOwner(proc Process, rt *sessionruntime.Session, win *window, lg *
 		cancelRead:    cancelRead,
 		writeReq:      make(chan []byte),
 		writeRes:      make(chan writeOutcome, 1),
-		nowMono:       func() int64 { return int64(monoclock.Now()) },
 		detachSignal:  make(chan struct{}),
-		deadlineWake:  make(chan struct{}, 1),
-		deadlineAfterFunc: func(d time.Duration, f func()) lifecycleTimer {
-			return time.AfterFunc(d, f)
-		},
 	}
 	// A fresh incarnation starts at epoch 1 (spec §7.2, §6.1): the zero
 	// value an unset atomic.Uint64 would otherwise report is not a real
@@ -424,11 +400,6 @@ func (o *sessionOwner) SetTokens(tb *tokenBook) {
 // anyway.
 func (o *sessionOwner) run() {
 	defer close(o.stopped)
-	defer func() {
-		if o.deadlineTimer != nil {
-			o.deadlineTimer.Stop()
-		}
-	}()
 	defer func() { o.recordTerminationError(o.proc.Close()) }()
 	defer o.cancelReadAndWake()
 
@@ -514,7 +485,6 @@ func (o *sessionOwner) run() {
 				remaining = 0
 			}
 		}
-		o.expirePending()
 		if len(o.incoming) == 0 {
 			// Refilled incoming may contain a priority revocation. Delay
 			// only writer advancement, never the event turn below: reads,
@@ -525,7 +495,6 @@ func (o *sessionOwner) run() {
 			close(o.writeReq)
 			return
 		}
-		o.armPendingDeadline()
 		var continueRead <-chan struct{}
 		if o.localReadPending {
 			continueRead = readMore
@@ -549,13 +518,6 @@ func (o *sessionOwner) run() {
 			o.readinessEnded(err)
 		case ev := <-readEvents:
 			o.handleReadEvent(ev)
-		case <-o.deadlineWake:
-			// The callback may be stale; stop the current timer before rearming.
-			// Only expirePending judges deadlines on the next owner turn.
-			if o.deadlineTimer != nil {
-				o.deadlineTimer.Stop()
-				o.deadlineTimer = nil
-			}
 		case res := <-o.writeRes:
 			o.completeWrite(res)
 		case <-detachSignal:
@@ -886,106 +848,34 @@ func (o *sessionOwner) finishRead(err error) {
 func (o *sessionOwner) advance() {
 	for !o.writerBusy && len(o.pending) > 0 {
 		it := o.pending[0]
-		if it.kind == itemIntent && o.refuseExpiredIntent(it) {
-			o.pending = o.pending[1:]
-			continue
+		checked := it.kind == itemIntent && it.intent.requiresReadBarrier()
+		barrier := false
+		if !checked || it.intent.readQuanta < 8 {
+			barrier = o.drainLocal()
+			if checked && !barrier {
+				it.intent.readQuanta++
+			}
 		}
-		barrier := o.drainLocal()
 		if len(o.incoming) != 0 {
 			// A revocation can arrive while the bounded read ingests. Let the
 			// next owner turn dispatch it before committing this pending head.
 			return
 		}
-		if it.kind == itemIntent && it.intent.requiresReadBarrier() && !barrier {
-			// Keep the head in place. Later input must not overtake a
-			// conditional write while it waits for a genuine read barrier.
-			return
+		if checked && !barrier {
+			if it.intent.readQuanta < 8 {
+				return
+			}
+			// The screen could not be proven current within the bounded
+			// read budget. Record the refusal before advancing the FIFO.
+			o.pending = o.pending[1:]
+			res := ownerResult{State: sessionruntime.IntentStateRefused, Err: sessionruntime.ErrCompletenessUnknown}
+			o.recordTokenOutcome(it.intent, res)
+			o.resolve(it, res)
+			continue
 		}
 		o.pending = o.pending[1:]
 		o.processHead(it)
 	}
-}
-
-// expirePending also runs when admission keeps refilling incoming or the
-// writer is occupied, independently of whether a write may advance this turn.
-func (o *sessionOwner) expirePending() {
-	// Deadlines must settle even behind an occupied writer. Refusal writes
-	// no bytes, so removing expired items does not reorder surviving input.
-	kept := o.pending[:0]
-	for _, it := range o.pending {
-		if it.kind != itemIntent || !o.refuseExpiredIntent(it) {
-			kept = append(kept, it)
-		}
-	}
-	o.pending = kept
-}
-
-// armPendingDeadline schedules the next pending deadline.
-func (o *sessionOwner) armPendingDeadline() {
-	var earliest time.Duration
-	var nextMono int64
-	var nextWall time.Time
-	found := false
-	consider := func(d time.Duration, mono int64, wall time.Time) {
-		if !found || d < earliest {
-			earliest, nextMono, nextWall, found = d, mono, wall, true
-		}
-	}
-	for _, it := range o.pending {
-		if it.kind != itemIntent {
-			continue
-		}
-		pi := it.intent
-		if pi.CommitBy != 0 {
-			consider(time.Duration(pi.CommitBy-o.nowMono()), pi.CommitBy, time.Time{})
-		}
-		if pi.Token.ID != (TokenID{}) && o.tokens != nil {
-			consider(pi.Token.ExpiresAt.Sub(o.tokens.now()), 0, pi.Token.ExpiresAt)
-		}
-	}
-	if found && o.deadlineTimer != nil && nextMono == o.deadlineMono && nextWall.Equal(o.deadlineWall) {
-		return
-	}
-	if o.deadlineTimer != nil {
-		o.deadlineTimer.Stop()
-		o.deadlineTimer = nil
-	}
-	o.deadlineMono, o.deadlineWall = nextMono, nextWall
-	if !found {
-		return
-	}
-	// Refusal is strictly past the deadline, not at equality.
-	if earliest < 0 {
-		earliest = 0
-	} else if earliest < time.Duration(1<<63-1) {
-		earliest++
-	}
-	o.deadlineTimer = o.deadlineAfterFunc(earliest, func() {
-		select {
-		case o.deadlineWake <- struct{}{}:
-		default:
-		}
-	})
-}
-
-// refuseExpiredIntent runs between read quanta, never against the screen.
-// Caller cancellation deliberately does not cancel an admitted wire intent
-// (intent_ops.go, D11); shutdown and access bumps retain their existing paths.
-func (o *sessionOwner) refuseExpiredIntent(it ownerItem) bool {
-	pi := it.intent
-	var err error
-	if pi.CommitBy != 0 && o.nowMono() > pi.CommitBy {
-		err = errCommitDeadline
-	} else if pi.Token.ID != (TokenID{}) && o.tokens != nil && o.tokens.now().After(pi.Token.ExpiresAt) {
-		err = ErrExpired
-	}
-	if err == nil {
-		return false
-	}
-	res := ownerResult{State: sessionruntime.IntentStateRefused, Err: err}
-	o.recordTokenOutcome(pi, res)
-	o.resolve(it, res)
-	return true
 }
 
 // processHead handles an item only after advance's bounded drain. Checked
@@ -1022,16 +912,8 @@ func (o *sessionOwner) processHead(it ownerItem) {
 // nocx-6q1uh.4/.5) by the time it reaches here: run() (this file) gates it
 // at receipt, before it is ever appended to o.pending, so nothing this
 // method dequeues as an itemIntent can be a replay, an in-flight duplicate,
-// or one refused for a reason tokenGate already decided. What tokenGate
-// cannot decide at receipt is whether time itself has since run out: an
-// intent within its commitBy when it arrived can still fall past it while
-// queued behind other input, with no bump involved at all — so this method
-// re-checks the deadline, alone, right before ever calling Admit (spec
-// §7.2: "refuses AT RECEIPT and AT THE COMMIT POINT").
+// or one refused for a reason tokenGate already decided.
 func (o *sessionOwner) commitIntent(it ownerItem) {
-	if o.refuseExpiredIntent(it) {
-		return
-	}
 	// A session with no read barrier (spec §5.2 — today, an SSH channel: a
 	// blocking reader may be holding bytes this owner has not ingested yet)
 	// cannot prove the screen a check function is about to read is the
@@ -1045,16 +927,6 @@ func (o *sessionOwner) commitIntent(it ownerItem) {
 	pi := it.intent
 	if pi.Interactive && pi.Canonical.AccessEpoch != o.currentAccessEpoch() {
 		o.resolve(it, ownerResult{State: sessionruntime.IntentStateRefused, Err: errAccessRevoked})
-		return
-	}
-	if pi.Interactive && pi.CommitBy != 0 && o.nowMono() > pi.CommitBy {
-		o.resolve(it, ownerResult{State: sessionruntime.IntentStateRefused, Err: errCommitDeadline})
-		return
-	}
-	if pi.Token.ID != (TokenID{}) && o.nowMono() > pi.CommitBy {
-		res := ownerResult{State: sessionruntime.IntentStateRefused, Err: errCommitDeadline}
-		o.recordTokenOutcome(pi, res)
-		o.resolve(it, res)
 		return
 	}
 	id, err := o.rt.Admit(pi.Intent)

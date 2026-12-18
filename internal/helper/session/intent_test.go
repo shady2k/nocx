@@ -13,14 +13,11 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"math"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
-	"github.com/shady2k/nocx/internal/monoclock"
 	"github.com/shady2k/nocx/internal/sessionruntime"
 )
 
@@ -170,7 +167,7 @@ func mintRegionToken(t *testing.T, hs *hostSession) Token {
 // o.incoming in matters (a victim queued before the bump that revokes it):
 // sequential calls from ONE goroutine preserve that order on a single
 // channel; two independent goroutines racing their own submits would not.
-func submitIntent(t *testing.T, hs *hostSession, control sessionruntime.Control, tok Token, payload string, commitBy int64) <-chan ownerResult {
+func submitIntent(t *testing.T, hs *hostSession, control sessionruntime.Control, tok Token, payload string) <-chan ownerResult {
 	t.Helper()
 	canon := canonicalIntent{Kind: sessionruntime.IntentKindText, Payload: []byte(payload), AccessEpoch: tok.AccessEpoch}
 	done, err := hs.owner.submit(ownerItem{
@@ -183,7 +180,6 @@ func submitIntent(t *testing.T, hs *hostSession, control sessionruntime.Control,
 			Check:     checkToken(tok),
 			Token:     tok,
 			Canonical: canon,
-			CommitBy:  commitBy,
 		},
 	})
 	if err != nil {
@@ -212,70 +208,6 @@ func awaitResult(t *testing.T, done <-chan ownerResult) ownerResult {
 	}
 }
 
-// TestAnIntentPastCommitByIsRefused is nocx-6q1uh.6's own acceptance
-// criterion: spec §7.2's "refuses at receipt one whose commitBy has already
-// passed" and "refuses it again at the commit point" are two SEPARATE
-// checks in this tree — tokenGate (tokens.go) gates at receipt, the moment
-// an itemIntent comes off o.incoming (owner.go's run()), before it is ever
-// queued; commitIntent (owner.go) re-checks alone, right before Admit, for
-// an intent that was fine when it arrived and stopped being so while queued
-// behind other input. Both are exercised here, separately, each with its
-// own fake clock.
-func TestAnIntentPastCommitByIsRefused(t *testing.T) {
-	t.Run("at receipt", func(t *testing.T) {
-		// rawReaderFakeProcess (owner_adversarial_test.go), not
-		// newScriptedProcess: this test needs a session WITH a read barrier
-		// so tokenGate's own commitBy check (the thing under test) is what
-		// refuses it, never the read-barrier check ahead of it in the same
-		// function (nocx-6q1uh.15).
-		proc := newRawReaderFakeProcess()
-		hs, control := newIntentTestSession(t, proc)
-		hs.owner.nowMono = func() int64 { return 1000 }
-		tok := mintRegionToken(t, hs)
-
-		res := awaitResult(t, submitIntent(t, hs, control, tok, "x", 999))
-		if res.State != sessionruntime.IntentStateRefused || !errors.Is(res.Err, errCommitDeadline) {
-			t.Fatalf("at receipt: got state=%v err=%v, want Refused/errCommitDeadline", res.State, res.Err)
-		}
-		if res.BytesWritten != 0 {
-			t.Fatalf("a commit_deadline refusal reported %d bytes written, want 0", res.BytesWritten)
-		}
-		if got := proc.writtenPayloads(); len(got) != 0 {
-			t.Fatalf("a commit_deadline refusal wrote to the program: %q", got)
-		}
-	})
-
-	t.Run("at the commit point", func(t *testing.T) {
-		proc := newBlockingProcess()
-		hs, control := newIntentTestSession(t, proc)
-		var clock int64 = 1000
-		hs.owner.nowMono = func() int64 { return atomic.LoadInt64(&clock) }
-
-		blockerTok := mintRegionToken(t, hs)
-		blockerDone := submitIntent(t, hs, control, blockerTok, "q", math.MaxInt64)
-		proc.awaitEntered(t)
-
-		// Within its deadline the instant it arrives: tokenGate's own
-		// receipt check must let it through and queue it behind the block.
-		victimTok := mintRegionToken(t, hs)
-		victimDone := submitIntent(t, hs, control, victimTok, "v", atomic.LoadInt64(&clock)+500)
-
-		// The deadline is crossed WHILE the victim waits behind the blocked
-		// write — never merely by having been submitted late.
-		atomic.StoreInt64(&clock, clock+1000)
-		proc.release()
-
-		blocker := awaitResult(t, blockerDone)
-		if blocker.State != sessionruntime.IntentStateExecuted {
-			t.Fatalf("blocker: got %v, err=%v, want Executed", blocker.State, blocker.Err)
-		}
-		victim := awaitResult(t, victimDone)
-		if victim.State != sessionruntime.IntentStateRefused || !errors.Is(victim.Err, errCommitDeadline) {
-			t.Fatalf("at the commit point: got state=%v err=%v, want Refused/errCommitDeadline", victim.State, victim.Err)
-		}
-	})
-}
-
 // TestABumpAcknowledgesOnlyAfterOlderIntentsAreTerminal is spec §7.2's own
 // acceptance criterion: session.access-bump raises this session's access
 // epoch and refuses every intent still queued from before it
@@ -286,7 +218,7 @@ func TestABumpAcknowledgesOnlyAfterOlderIntentsAreTerminal(t *testing.T) {
 	hs, control := newIntentTestSession(t, proc)
 
 	blockerTok := mintRegionToken(t, hs)
-	blockerDone := submitIntent(t, hs, control, blockerTok, "q", math.MaxInt64)
+	blockerDone := submitIntent(t, hs, control, blockerTok, "q")
 	proc.awaitEntered(t)
 
 	// Queued behind the block, at the CURRENT epoch — submitted before the
@@ -294,7 +226,7 @@ func TestABumpAcknowledgesOnlyAfterOlderIntentsAreTerminal(t *testing.T) {
 	// on o.incoming regardless of how the owner's own select interleaves
 	// its other cases.
 	victimTok := mintRegionToken(t, hs)
-	victimDone := submitIntent(t, hs, control, victimTok, "v", math.MaxInt64)
+	victimDone := submitIntent(t, hs, control, victimTok, "v")
 
 	bumpDone := submitBump(t, hs, 1)
 
@@ -386,7 +318,7 @@ func TestAnIntentWhoseEpochASupersededBumpLeftBehindIsRefusedAtReceipt(t *testin
 
 	// Only now does the held intent arrive, carrying the epoch its check
 	// observed (submitIntent builds canonicalIntent from tok.AccessEpoch).
-	res := awaitResult(t, submitIntent(t, hs, control, tok, "x", math.MaxInt64))
+	res := awaitResult(t, submitIntent(t, hs, control, tok, "x"))
 	if res.State != sessionruntime.IntentStateRefused || !errors.Is(res.Err, errAccessRevoked) {
 		t.Fatalf("an intent arriving after the bump: got state=%v err=%v, want Refused/errAccessRevoked", res.State, res.Err)
 	}
@@ -400,7 +332,7 @@ func TestAnIntentWhoseEpochASupersededBumpLeftBehindIsRefusedAtReceipt(t *testin
 	// And it is RECORDED, not merely refused — the order tokenGate's own
 	// epoch check documents: a retry of the same token+intent answers the
 	// recorded result rather than a fresh chance to race the same check.
-	retry := awaitResult(t, submitIntent(t, hs, control, tok, "x", math.MaxInt64))
+	retry := awaitResult(t, submitIntent(t, hs, control, tok, "x"))
 	if retry.State != sessionruntime.IntentStateRefused || !errors.Is(retry.Err, errAccessRevoked) {
 		t.Fatalf("retry: got state=%v err=%v, want the recorded Refused/errAccessRevoked", retry.State, retry.Err)
 	}
@@ -421,10 +353,10 @@ func TestARetryWhileTheFirstWriteIsBlockedGetsInProgress(t *testing.T) {
 	hs, control := newIntentTestSession(t, proc)
 	tok := mintRegionToken(t, hs)
 
-	firstDone := submitIntent(t, hs, control, tok, "hi", math.MaxInt64)
+	firstDone := submitIntent(t, hs, control, tok, "hi")
 	proc.awaitEntered(t)
 
-	retry := awaitResult(t, submitIntent(t, hs, control, tok, "hi", math.MaxInt64))
+	retry := awaitResult(t, submitIntent(t, hs, control, tok, "hi"))
 	if retry.State != sessionruntime.IntentStateAdmitted {
 		t.Fatalf("retry while blocked: got %v, want Admitted (the wire's in_progress)", retry.State)
 	}
@@ -469,7 +401,6 @@ func TestCancellingTheCallDoesNotCancelTheIntent(t *testing.T) {
 		res, callErr := hs.intent(ctx, proto.IntentParams{
 			Token:       wireTok,
 			AccessEpoch: tok.AccessEpoch,
-			CommitBy:    math.MaxInt64,
 			Kind:        "text",
 			Payload:     []byte("hi"),
 		})
@@ -553,10 +484,9 @@ func TestASessionIntentRefusalShowsTheRegionOnceThenOmitsIt(t *testing.T) {
 		t.Fatalf("ingest: %v", err)
 	}
 
-	commitBy := int64(monoclock.Now()) + int64(5*time.Second)
 	first := callOp[proto.IntentResult](t, svc, proto.OpIntent, proto.IntentParams{
 		Session: hs.id, Token: target.Token, AccessEpoch: snap.AccessEpoch,
-		CommitBy: commitBy, Kind: "text", Payload: []byte("hi"),
+		Kind: "text", Payload: []byte("hi"),
 	})
 	if first.State != "refused" || first.Refusal == nil || first.Refusal.Cause != "stale_target" {
 		t.Fatalf("the first attempt = %+v, want refused/stale_target", first)
@@ -570,7 +500,7 @@ func TestASessionIntentRefusalShowsTheRegionOnceThenOmitsIt(t *testing.T) {
 	// short-circuit, so RegionOmitted follows the SAME rule a moment later.
 	replay := callOp[proto.IntentResult](t, svc, proto.OpIntent, proto.IntentParams{
 		Session: hs.id, Token: target.Token, AccessEpoch: snap.AccessEpoch,
-		CommitBy: commitBy, Kind: "text", Payload: []byte("hi"),
+		Kind: "text", Payload: []byte("hi"),
 	})
 	if replay.State != "refused" || replay.Refusal == nil || replay.Refusal.Cause != "stale_target" {
 		t.Fatalf("the replay = %+v, want the same refused/stale_target", replay)
@@ -601,21 +531,9 @@ func TestASessionIntentRefusalShowsTheRegionOnceThenOmitsIt(t *testing.T) {
 func TestInteractiveIntentEncodesThroughRuntime(t *testing.T) {
 	proc := newRawReaderFakeProcess()
 	hs, _ := newIntentTestSession(t, proc)
-	hs.owner.nowMono = func() int64 { return 1000 }
-
-	expired, err := hs.intent(context.Background(), proto.IntentParams{
-		Interactive: true, AccessEpoch: 1, CommitBy: 999, Kind: "key", Payload: []byte("Enter"),
-	})
-	if err != nil {
-		t.Fatalf("expired intent: %v", err)
-	}
-	if expired.State != "refused" || expired.Refusal == nil || expired.Refusal.Cause != "commit_deadline" ||
-		expired.BytesWritten != 0 || len(proc.writtenPayloads()) != 0 {
-		t.Fatalf("expired interactive input = %+v, writes %q; want a zero-byte deadline refusal", expired, proc.writtenPayloads())
-	}
 
 	got, err := hs.intent(context.Background(), proto.IntentParams{
-		Interactive: true, AccessEpoch: 1, CommitBy: 1001, Kind: "key", Payload: []byte("Enter"),
+		Interactive: true, AccessEpoch: 1, CommitBy: 1, Kind: "key", Payload: []byte("Enter"),
 	})
 	if err != nil {
 		t.Fatalf("intent: %v", err)
@@ -637,7 +555,7 @@ func TestInteractiveIntentRefusesRevokedAccessEpochWithoutWriting(t *testing.T) 
 	}
 
 	got, err := hs.intent(context.Background(), proto.IntentParams{
-		Interactive: true, AccessEpoch: 1, CommitBy: math.MaxInt64, Kind: "text", Payload: []byte("stale"),
+		Interactive: true, AccessEpoch: 1, Kind: "text", Payload: []byte("stale"),
 	})
 	if err != nil {
 		t.Fatalf("intent: %v", err)
@@ -656,14 +574,14 @@ func TestInteractiveArrowIntentFollowsProgramCursorMode(t *testing.T) {
 
 	proc.produce([]byte("\x1b[?1h"))
 	application, err := hs.intent(context.Background(), proto.IntentParams{
-		Interactive: true, AccessEpoch: 1, CommitBy: math.MaxInt64, Kind: "key", Payload: []byte("Left"),
+		Interactive: true, AccessEpoch: 1, Kind: "key", Payload: []byte("Left"),
 	})
 	if err != nil || application.State != "executed" {
 		t.Fatalf("application-cursor intent = %+v, err=%v", application, err)
 	}
 	proc.produce([]byte("\x1b[?1l"))
 	legacy, err := hs.intent(context.Background(), proto.IntentParams{
-		Interactive: true, AccessEpoch: 1, CommitBy: math.MaxInt64, Kind: "key", Payload: []byte("Left"),
+		Interactive: true, AccessEpoch: 1, Kind: "key", Payload: []byte("Left"),
 	})
 	if err != nil || legacy.State != "executed" {
 		t.Fatalf("normal-cursor intent = %+v, err=%v", legacy, err)
@@ -739,7 +657,7 @@ func TestInteractiveMouseAndFocusIntentsFollowTheProgramsModes(t *testing.T) {
 	// not get, and the renderer keeps a refusal in its queue — an event the
 	// program's own modes can never carry would hold every later key forever.
 	unheard, err := hs.intent(context.Background(), proto.IntentParams{
-		Interactive: true, AccessEpoch: 1, CommitBy: math.MaxInt64,
+		Interactive: true, AccessEpoch: 1,
 		Kind: "mouse", Payload: []byte("press left 2 3"),
 	})
 	if err != nil {
@@ -752,7 +670,7 @@ func TestInteractiveMouseAndFocusIntentsFollowTheProgramsModes(t *testing.T) {
 	// Focus is the same state dependence for the third kind: nothing to a
 	// program that did not ask for it, and nothing owed.
 	unwatched, err := hs.intent(context.Background(), proto.IntentParams{
-		Interactive: true, AccessEpoch: 1, CommitBy: math.MaxInt64,
+		Interactive: true, AccessEpoch: 1,
 		Kind: "focus", Payload: []byte("in"),
 	})
 	if err != nil {
@@ -767,7 +685,7 @@ func TestInteractiveMouseAndFocusIntentsFollowTheProgramsModes(t *testing.T) {
 	// the emulator's own conversion and not this layer's.
 	proc.produce([]byte("\x1b[?1000h\x1b[?1006h"))
 	click, err := hs.intent(context.Background(), proto.IntentParams{
-		Interactive: true, AccessEpoch: 1, CommitBy: math.MaxInt64,
+		Interactive: true, AccessEpoch: 1,
 		Kind: "mouse", Payload: []byte("press left 2 3"),
 	})
 	if err != nil {
@@ -780,14 +698,14 @@ func TestInteractiveMouseAndFocusIntentsFollowTheProgramsModes(t *testing.T) {
 	// And focus, once the program has asked to be told.
 	proc.produce([]byte("\x1b[?1004h"))
 	gained, err := hs.intent(context.Background(), proto.IntentParams{
-		Interactive: true, AccessEpoch: 1, CommitBy: math.MaxInt64,
+		Interactive: true, AccessEpoch: 1,
 		Kind: "focus", Payload: []byte("in"),
 	})
 	if err != nil || gained.State != "executed" {
 		t.Fatalf("focus gained = %+v, err=%v", gained, err)
 	}
 	lost, err := hs.intent(context.Background(), proto.IntentParams{
-		Interactive: true, AccessEpoch: 1, CommitBy: math.MaxInt64,
+		Interactive: true, AccessEpoch: 1,
 		Kind: "focus", Payload: []byte("out"),
 	})
 	if err != nil || lost.State != "executed" {
@@ -820,7 +738,7 @@ func TestARefusedInteractiveIntentAnswersWithTheEpochInForce(t *testing.T) {
 	}
 
 	stale, err := hs.intent(context.Background(), proto.IntentParams{
-		Interactive: true, AccessEpoch: 1, CommitBy: math.MaxInt64,
+		Interactive: true, AccessEpoch: 1,
 		Kind: "text", Payload: []byte("stale"),
 	})
 	if err != nil {
@@ -836,7 +754,7 @@ func TestARefusedInteractiveIntentAnswersWithTheEpochInForce(t *testing.T) {
 	// The same intent, presented with the epoch the refusal named, is the
 	// write the first attempt was not allowed to make.
 	again, err := hs.intent(context.Background(), proto.IntentParams{
-		Interactive: true, AccessEpoch: stale.AccessEpoch, CommitBy: math.MaxInt64,
+		Interactive: true, AccessEpoch: stale.AccessEpoch,
 		Kind: "text", Payload: []byte("stale"),
 	})
 	if err != nil {
@@ -860,7 +778,7 @@ func TestAnInteractiveIntentWithNoEpochYetIsRefusedWithTheOneInForce(t *testing.
 	hs, _ := newIntentTestSession(t, proc)
 
 	got, err := hs.intent(context.Background(), proto.IntentParams{
-		Interactive: true, AccessEpoch: 0, CommitBy: math.MaxInt64,
+		Interactive: true, AccessEpoch: 0,
 		Kind: "text", Payload: []byte("first"),
 	})
 	if err != nil {

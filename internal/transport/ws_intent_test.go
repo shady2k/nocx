@@ -83,6 +83,9 @@ func TestSessionIntentOverTheWireForwardsStructuredInput(t *testing.T) {
 	if call.params.Token != "" {
 		t.Fatalf("interactive input unexpectedly minted a screen token: %q", call.params.Token)
 	}
+	if call.params.CommitBy != 0 {
+		t.Fatalf("interactive input unexpectedly stamped CommitBy=%d, want 0 (no cross-machine monotonic deadline)", call.params.CommitBy)
+	}
 }
 
 // TestAnIntentsBytesCountAsThePersonsInput — the open order decides whether it

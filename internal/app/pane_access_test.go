@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
@@ -85,28 +86,7 @@ func (l *fakeLookup) HelperFor(_ context.Context, sessionID string) (paneHelpers
 	return h, ok
 }
 
-// fakePaneClock is a monotonicClock a test moves by hand — the "wait on an
-// observable state change, never on a duration" rule applied to §7.2's
-// commitBy wait: a test drives "the deadline has passed" as an explicit
-// fact instead of a real elapsed interval.
-type fakePaneClock struct {
-	mu  sync.Mutex
-	now Nanos
-}
-
-func (c *fakePaneClock) Now() Nanos {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *fakePaneClock) advance(to Nanos) {
-	c.mu.Lock()
-	c.now = to
-	c.mu.Unlock()
-}
-
-// watch is the shared "did this finish yet" watchdog pattern already used in
+// watchdogBound is the shared "did this finish yet" watchdog pattern already used in
 // this codebase (internal/workers/wait_close_test.go): a generous safety-net
 // bound against a genuine hang, never a correctness assertion about how fast
 // something ran.
@@ -133,7 +113,7 @@ func TestAdmitBindsTheSessionsOwnIdentityAndPaneAccess(t *testing.T) {
 		t.Fatalf("new tool authorizer: %v", err)
 	}
 	registrar, _ := newGroupTwoCallersRecord()
-	hub := newPaneAccessHub(registrar, nil, nil)
+	hub := newPaneAccessHub(registrar, nil)
 	auth.BindPaneAccess(hub)
 
 	inv, _, admitErr := auth.Admit(toolendpoint.Peer{UID: 1000, PID: 9001}, publishForTest)
@@ -256,7 +236,7 @@ func TestDescendantPaneAccessResolvesThroughTheBoundRegistrar(t *testing.T) {
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	hub := newPaneAccessHub(registrar, nil, nil)
+	hub := newPaneAccessHub(registrar, nil)
 	access := hub.Bind("sess-C", session.Identity{InstanceID: "backend-A", Epoch: 1},
 		EndpointAuthority{AdmissionEpoch: 7})
 
@@ -296,7 +276,7 @@ func TestRevokeWaitsForTheHelpersAcknowledgementBeforeReportingAck(t *testing.T)
 	release := make(chan struct{})
 	helper := &fakeHelper{entered: make(chan struct{}), release: release, epoch: 5}
 	lookup := &fakeLookup{helpers: map[string]paneHelpers{"sess-w1": helper}}
-	hub := newPaneAccessHub(nil, lookup, nil)
+	hub := newPaneAccessHub(nil, lookup)
 
 	doneCh := make(chan map[string]string, 1)
 	go func() { doneCh <- hub.revoke(context.Background(), []string{"sess-w1"}) }()
@@ -308,7 +288,7 @@ func TestRevokeWaitsForTheHelpersAcknowledgementBeforeReportingAck(t *testing.T)
 	}
 	// Deterministic, not a race: revoke cannot have returned yet, because
 	// its only paths to returning are the helper answering (blocked, on
-	// h.release) or a commitBy deadline (none set for this session).
+	// h.release), an error, or ctx cancellation.
 	select {
 	case res := <-doneCh:
 		t.Fatalf("revoke reported %v before the helper acknowledged", res)
@@ -325,18 +305,15 @@ func TestRevokeWaitsForTheHelpersAcknowledgementBeforeReportingAck(t *testing.T)
 	}
 }
 
-// A helper that never answers is waited out by the LATEST commitBy this
-// coordinator recorded for that session, on the injected clock — never on
-// real elapsed time (design §7.2).
-func TestAHelperThatDoesNotAnswerIsWaitedOutByCommitBy(t *testing.T) {
-	clock := &fakePaneClock{now: 1000}
+// Caller cancellation ends the wait without confirming revocation.
+func TestRevokeResolvesAsErrorOnlyWhenCancelledWhileHelperWaits(t *testing.T) {
 	helper := &fakeHelper{entered: make(chan struct{}), never: true}
 	lookup := &fakeLookup{helpers: map[string]paneHelpers{"sess-w1": helper}}
-	hub := newPaneAccessHub(nil, lookup, clock)
-	hub.noteCommitBy("sess-w1", 2000)
+	hub := newPaneAccessHub(nil, lookup)
 
+	ctx, cancel := context.WithCancel(context.Background())
 	doneCh := make(chan map[string]string, 1)
-	go func() { doneCh <- hub.revoke(context.Background(), []string{"sess-w1"}) }()
+	go func() { doneCh <- hub.revoke(ctx, []string{"sess-w1"}) }()
 
 	select {
 	case <-helper.entered:
@@ -345,39 +322,50 @@ func TestAHelperThatDoesNotAnswerIsWaitedOutByCommitBy(t *testing.T) {
 	}
 	select {
 	case res := <-doneCh:
-		t.Fatalf("revoke reported %v before the clock passed commitBy", res)
+		t.Fatalf("revoke reported %v before ctx was cancelled", res)
 	default:
 	}
-	clock.advance(2500)
+	cancel()
 	select {
 	case res := <-doneCh:
-		if res["sess-w1"] != "deadline" {
-			t.Fatalf("confirmedBy = %v, want deadline", res)
+		if res["sess-w1"] != "error" {
+			t.Fatalf("confirmedBy = %v, want error", res)
 		}
 	case <-time.After(watchdogBound):
-		t.Fatal("revoke did not resolve after the clock passed commitBy")
+		t.Fatal("revoke did not resolve after ctx cancellation")
 	}
 }
 
-// Paired successes/failures for revokeOne's non-deadline path: a session
-// nothing holds any more needs no bump at all, and a helper that answers
-// with an error is treated the same as one that never answered.
-func TestRevokeIsAckImmediatelyWhenNoHelperHoldsTheSession(t *testing.T) {
+func TestRevokeTimesOutWithoutConfirmingOrReopeningAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		helper := &fakeHelper{never: true}
+		lookup := &fakeLookup{helpers: map[string]paneHelpers{"sess-w1": helper}}
+		hub := newPaneAccessHub(nil, lookup)
+
+		result := hub.revoke(t.Context(), []string{"sess-w1"})
+		if result["sess-w1"] != "error" || hub.admitting("sess-w1") {
+			t.Fatalf("unanswered AccessBump: result=%v admitting=%v", result, hub.admitting("sess-w1"))
+		}
+	})
+}
+
+// A missing helper lookup cannot distinguish a closed session from a broken channel.
+func TestRevokeKeepsAdmissionClosedWhenHelperLookupFails(t *testing.T) {
 	lookup := &fakeLookup{helpers: map[string]paneHelpers{}}
-	hub := newPaneAccessHub(nil, lookup, nil)
+	hub := newPaneAccessHub(nil, lookup)
 	res := hub.revoke(context.Background(), []string{"sess-gone"})
-	if res["sess-gone"] != "ack" {
-		t.Fatalf("confirmedBy = %v, want ack for a session nothing holds", res)
+	if res["sess-gone"] != "error" || hub.admitting("sess-gone") {
+		t.Fatalf("unconfirmed revocation must remain closed: %v", res)
 	}
 }
 
-func TestRevokeReportsDeadlineWhenTheHelperErrors(t *testing.T) {
+func TestRevokeReportsErrorWhenTheHelperErrors(t *testing.T) {
 	helper := &fakeHelper{entered: make(chan struct{}), err: errors.New("bump refused")}
 	lookup := &fakeLookup{helpers: map[string]paneHelpers{"sess-w1": helper}}
-	hub := newPaneAccessHub(nil, lookup, nil)
+	hub := newPaneAccessHub(nil, lookup)
 	res := hub.revoke(context.Background(), []string{"sess-w1"})
-	if res["sess-w1"] != "deadline" {
-		t.Fatalf("confirmedBy = %v, want deadline when the helper's bump errors", res)
+	if res["sess-w1"] != "error" {
+		t.Fatalf("confirmedBy = %v, want error when the helper's bump errors", res)
 	}
 }
 
@@ -406,7 +394,7 @@ func TestNoRegistrarLockIsHeldAcrossAHelperCall(t *testing.T) {
 
 	helper := &fakeHelper{entered: make(chan struct{}), never: true}
 	lookup := &fakeLookup{helpers: map[string]paneHelpers{w1Session: helper}}
-	hub := newPaneAccessHub(registrar, lookup, nil)
+	hub := newPaneAccessHub(registrar, lookup)
 
 	blockedCtx, cancel := context.WithCancel(ctx)
 	defer cancel() // releases the leaked goroutine once the test ends
@@ -437,7 +425,7 @@ func TestNoRegistrarLockIsHeldAcrossAHelperCall(t *testing.T) {
 // be admitted (design §7.2: "until a session's bump is acknowledged ... the
 // coordinator admits no new intent there").
 func TestAdmittingReflectsWhetherABumpIsOutstanding(t *testing.T) {
-	hub := newPaneAccessHub(nil, nil, nil)
+	hub := newPaneAccessHub(nil, nil)
 	if !hub.admitting("sess-w1") {
 		t.Fatal("a session with no outstanding bump should admit")
 	}
@@ -451,19 +439,25 @@ func TestAdmittingReflectsWhetherABumpIsOutstanding(t *testing.T) {
 	}
 }
 
-// noteCommitBy keeps the LATEST deadline recorded for a session — an older
-// one arriving after a later one must not shorten the wait §7.2 promises.
-func TestNoteCommitByKeepsTheLatestDeadline(t *testing.T) {
-	hub := newPaneAccessHub(nil, nil, nil)
-	hub.noteCommitBy("sess-w1", 2000)
-	hub.noteCommitBy("sess-w1", 1000) // older, must not move the deadline back
-	got, ok := hub.commitByFor("sess-w1")
-	if !ok || got != 2000 {
-		t.Fatalf("commitBy = %v, %v, want 2000, true", got, ok)
+func TestRevokeFirstBumpStartsAboveInitialEpochAndTracksObservedEpochs(t *testing.T) {
+	helper := &fakeHelper{epoch: 2}
+	lookup := &fakeLookup{helpers: map[string]paneHelpers{"sess-w1": helper}}
+	hub := newPaneAccessHub(nil, lookup)
+
+	res := hub.revoke(context.Background(), []string{"sess-w1"})
+	if res["sess-w1"] != "ack" {
+		t.Fatalf("first revoke = %v, want ack", res)
 	}
-	hub.noteCommitBy("sess-w1", 3000) // newer, must move it forward
-	got, ok = hub.commitByFor("sess-w1")
-	if !ok || got != 3000 {
-		t.Fatalf("commitBy = %v, %v, want 3000, true", got, ok)
+	if len(helper.calls) != 1 || helper.calls[0] != 1 {
+		t.Fatalf("first AccessBump above = %v, want [1] so helper bumps initial epoch 1->2", helper.calls)
+	}
+
+	// Higher observed epoch advances aboveFor monotonically; lower value cannot move it backward.
+	hub.noteEpoch("sess-w1", 5)
+	hub.noteEpoch("sess-w1", 3)
+	helper.epoch = 6
+	_ = hub.revoke(context.Background(), []string{"sess-w1"})
+	if len(helper.calls) != 2 || helper.calls[1] != 5 {
+		t.Fatalf("second AccessBump above = %v, want [1 5]", helper.calls)
 	}
 }

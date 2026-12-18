@@ -9,14 +9,10 @@ import (
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/log"
-	"github.com/shady2k/nocx/internal/monoclock"
 	"github.com/shady2k/nocx/internal/session"
 )
 
-const (
-	maxSessionIntentBytes    = 1 << 20
-	sessionIntentBudgetNanos = int64(5_000_000_000)
-)
+const maxSessionIntentBytes = 1 << 20
 
 // sessionIntentKinds is the wire's closed kind set: the whole of
 // sessionruntime's intent vocabulary and nothing else (nocx-zg3k3.3.1). It is a
@@ -207,7 +203,7 @@ func (h sessionIntentHandler) handle(ctx context.Context, req jsonrpcRequest) {
 	result, err := h.source.Intent(ctx, p.SessionID, proto.IntentParams{
 		Interactive: true,
 		AccessEpoch: p.AccessEpoch,
-		CommitBy:    int64(monoclock.Now()) + sessionIntentBudgetNanos,
+		CommitBy:    0,
 		Kind:        p.Kind,
 		Payload:     p.Payload,
 		Framing:     p.Framing,

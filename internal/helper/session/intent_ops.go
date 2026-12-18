@@ -167,7 +167,6 @@ func (hs *hostSession) intent(ctx context.Context, p proto.IntentParams) (proto.
 		Check:     checkToken(tok),
 		Token:     tok,
 		Canonical: canonicalIntent{Kind: kind, Payload: p.Payload, AccessEpoch: p.AccessEpoch},
-		CommitBy:  p.CommitBy,
 	}
 	done, err := hs.owner.submit(ownerItem{kind: itemIntent, intent: pi})
 	if err != nil {
@@ -199,7 +198,6 @@ func (hs *hostSession) interactiveIntent(ctx context.Context, p proto.IntentPara
 		},
 		Interactive: true,
 		Canonical:   canonicalIntent{Kind: kind, Payload: p.Payload, AccessEpoch: p.AccessEpoch},
-		CommitBy:    p.CommitBy,
 	}
 	done, err := hs.owner.submit(ownerItem{kind: itemIntent, intent: pi})
 	if err != nil {

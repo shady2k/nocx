@@ -36,14 +36,9 @@ import (
 // already finished sweeping o.pending will never see that intent again.
 var errAccessRevoked = errors.New("session: access_revoked")
 
-// errCommitDeadline names an intent refused because its commitBy deadline
-// has passed. It is checked in two places for the two ways it can fire:
-// tokenGate (tokens.go) refuses it AT RECEIPT, before the intent is ever
-// admitted to the runtime's queue; commitIntent (owner.go) refuses it AGAIN
-// at the commit point, for the intent that was still within its deadline
-// when it arrived and stopped being so while queued behind other input —
-// time passing needs no bump to make an old deadline true, unlike the epoch
-// check above, which only ever changes at a bump.
+// errCommitDeadline names an intent refused for exceeding a commitBy deadline.
+// Cross-machine commitBy enforcement is disabled (protocol 59 keeps the wire
+// spelling for wire-level decoding and legacy replay records).
 var errCommitDeadline = errors.New("session: commit_deadline")
 
 // interactiveGate checks a pane controller's expected access epoch at
@@ -52,10 +47,6 @@ var errCommitDeadline = errors.New("session: commit_deadline")
 func (o *sessionOwner) interactiveGate(it ownerItem) bool {
 	if it.intent.Canonical.AccessEpoch != o.currentAccessEpoch() {
 		o.resolve(it, ownerResult{State: sessionruntime.IntentStateRefused, Err: errAccessRevoked})
-		return true
-	}
-	if it.intent.CommitBy != 0 && o.nowMono() > it.intent.CommitBy {
-		o.resolve(it, ownerResult{State: sessionruntime.IntentStateRefused, Err: errCommitDeadline})
 		return true
 	}
 	return false

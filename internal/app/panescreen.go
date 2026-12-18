@@ -307,15 +307,19 @@ type helperPaneClient struct {
 	id     helperclient.HostSessionID
 }
 
-// incompatibleHelperArtifacts contains only distributed helper binaries whose
-// incompatibility is established by their build manifest and source run. No
-// artifact from the affected revision has a verified distribution hash yet.
+// incompatibleHelperArtifacts contains distributed helper binaries whose
+// incompatibility is established by a verified build manifest and source run.
 var incompatibleHelperArtifacts = []struct {
 	sha256   string
 	platform string
 	variant  string
 	runURL   string
-}{}
+}{{
+	sha256:   "cbdb9f8d6d84429374fa03d6924eb8677a3bec59be2e51610fc229bee4ca02a8",
+	platform: "linux/amd64",
+	variant:  "v0.10.4-nightly.202612171618",
+	runURL:   "https://github.com/shady2k/nocx/actions/runs/50098836695",
+}}
 
 func knownIncompatibleHelper(hash string, artifacts []struct {
 	sha256   string

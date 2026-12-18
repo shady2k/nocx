@@ -137,6 +137,9 @@ func TestKnownIncompatibleHelperRequiresExactHash(t *testing.T) {
 	if knownIncompatibleHelper("abc", incompatibleHelperArtifacts) {
 		t.Fatal("test hash must not classify a distributed artifact")
 	}
+	if !knownIncompatibleHelper("cbdb9f8d6d84429374fa03d6924eb8677a3bec59be2e51610fc229bee4ca02a8", incompatibleHelperArtifacts) {
+		t.Fatal("verified linux/amd64 nightly helper was not classified")
+	}
 }
 
 // TestASpentTokenIsRefused: the same token sent twice with different keys —

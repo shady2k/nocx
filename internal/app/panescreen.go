@@ -307,54 +307,6 @@ type helperPaneClient struct {
 	id     helperclient.HostSessionID
 }
 
-// incompatibleHelperArtifacts contains distributed helper binaries whose
-// incompatibility is established by a verified build manifest and source run.
-var incompatibleHelperArtifacts = []struct {
-	sha256   string
-	platform string
-	variant  string
-	runURL   string
-}{{
-	sha256:   "cbdb9f8d6d84429374fa03d6924eb8677a3bec59be2e51610fc229bee4ca02a8",
-	platform: "linux/amd64",
-	variant:  "deploy",
-	runURL:   "https://github.com/shady2k/nocx/actions/runs/50098836695",
-}, {
-	sha256: "9499fc811f3003b872fd89de89fae67e9f481f52777ab1e936150405ce6c198b", platform: "linux/arm64", variant: "deploy", runURL: "https://github.com/shady2k/nocx/actions/runs/50098836695",
-}, {
-	sha256: "dbf87e5c3101d9c565dd7a7238d80148f2675c06e6abd9436dc9921a169131d6", platform: "darwin/amd64", variant: "deploy", runURL: "https://github.com/shady2k/nocx/actions/runs/50098836695",
-}, {
-	sha256: "03efa57727c86df8a97a4bec13ba231332d5bc9a369ec162a3f67ac9698fd15b", platform: "darwin/arm64", variant: "deploy", runURL: "https://github.com/shady2k/nocx/actions/runs/50098836695",
-}, {
-	sha256: "e5b3faf4be939434f5841a3e31795e323f63feef004f9254cd2f7194d1fddfd2", platform: "linux/amd64", variant: "local", runURL: "https://github.com/shady2k/nocx/actions/runs/50098836695",
-}, {
-	sha256: "253afb1eb6a5114f646ec9a1e687958d54ad9456bd012b6f2c3e743cae7bf656", platform: "darwin/amd64", variant: "local", runURL: "https://github.com/shady2k/nocx/actions/runs/50098836695",
-}, {
-	sha256: "9a70e6d6b45b6931a5bd36ab4d595ada71196b7776d029129ec4101b85073130", platform: "darwin/arm64", variant: "local", runURL: "https://github.com/shady2k/nocx/actions/runs/50098836695",
-}}
-
-func knownIncompatibleHelper(hash string, artifacts []struct {
-	sha256   string
-	platform string
-	variant  string
-	runURL   string
-},
-) bool {
-	if hash == "" {
-		return false
-	}
-	for _, artifact := range artifacts {
-		if hash == artifact.sha256 {
-			return true
-		}
-	}
-	return false
-}
-
-func (h helperPaneClient) tokenizedInputUnsupported() bool {
-	return knownIncompatibleHelper(h.client.BuildHash(), incompatibleHelperArtifacts)
-}
-
 func (h helperPaneClient) AccessBump(ctx context.Context, _ string, above uint64) (uint64, error) {
 	result, err := h.client.AccessBump(ctx, h.id, above)
 	if err != nil {

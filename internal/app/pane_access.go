@@ -3,29 +3,20 @@ package app
 // DescendantPaneAccess and the revocation that cannot be outrun it carries
 // (design §7, spec revision 6).
 //
-// This file has two halves with different production status. Resolve and
-// the type that carries it (DescendantPaneAccess, Bind) are pure — they
-// consult only workers.Registrar, which Task 7 wires in production
-// (worker_auth.go's toolAuthorizer.BindRevoker uses the Registrar directly
-// for the same reason). The helper-epoch half (paneAccessHub.revoke,
-// admitting, noteCommitBy) needs a helper client and a monotonic clock that
-// Task 5 has not built yet; paneHelpers and monotonicClock below are the
-// seams that let this half compile and be fully tested against fakes before
-// then. Nothing in app.go constructs a *paneAccessHub with real
-// implementations of either — that wiring is Task 8's, once Task 5 exists.
-// A toolAuthorizer never given one via BindPaneAccess simply leaves
-// RunContext.PaneAccess nil, which is the correct, safe answer for "no
-// adapter has bound descendant authority yet".
-
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/toolendpoint"
 	"github.com/shady2k/nocx/internal/workers"
 )
+
+// paneHelperResponseTimeout bounds coordinator waits for helper confirmation.
+// A timeout neither cancels an intent nor confirms a revocation.
+const paneHelperResponseTimeout = 5 * time.Second
 
 // paneHelpers is the per-session helper wire operations revocation and
 // session.read both need. AccessBump is revocation's own (§7.2); Snapshot
@@ -377,6 +368,8 @@ type bumpOutcome struct {
 // itself is made on its own goroutine, entirely outside any lock this hub
 // or the Registrar holds.
 func (h *paneAccessHub) revokeOne(ctx context.Context, sessionID string) string {
+	ctx, cancel := context.WithTimeout(ctx, paneHelperResponseTimeout)
+	defer cancel()
 	if h.lookup == nil {
 		return "error"
 	}

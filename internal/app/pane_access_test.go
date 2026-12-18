@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
@@ -304,8 +305,7 @@ func TestRevokeWaitsForTheHelpersAcknowledgementBeforeReportingAck(t *testing.T)
 	}
 }
 
-// A helper that never answers stays pending until ctx cancels (returning "error"),
-// never resolving via a local wall or monotonic commit deadline.
+// Caller cancellation ends the wait without confirming revocation.
 func TestRevokeResolvesAsErrorOnlyWhenCancelledWhileHelperWaits(t *testing.T) {
 	helper := &fakeHelper{entered: make(chan struct{}), never: true}
 	lookup := &fakeLookup{helpers: map[string]paneHelpers{"sess-w1": helper}}
@@ -334,6 +334,19 @@ func TestRevokeResolvesAsErrorOnlyWhenCancelledWhileHelperWaits(t *testing.T) {
 	case <-time.After(watchdogBound):
 		t.Fatal("revoke did not resolve after ctx cancellation")
 	}
+}
+
+func TestRevokeTimesOutWithoutConfirmingOrReopeningAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		helper := &fakeHelper{never: true}
+		lookup := &fakeLookup{helpers: map[string]paneHelpers{"sess-w1": helper}}
+		hub := newPaneAccessHub(nil, lookup)
+
+		result := hub.revoke(t.Context(), []string{"sess-w1"})
+		if result["sess-w1"] != "error" || hub.admitting("sess-w1") {
+			t.Fatalf("unanswered AccessBump: result=%v admitting=%v", result, hub.admitting("sess-w1"))
+		}
+	})
 }
 
 // A missing helper lookup cannot distinguish a closed session from a broken channel.

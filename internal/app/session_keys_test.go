@@ -15,8 +15,9 @@ package app
 import (
 	"context"
 	"errors"
-	"strings"
+	"math"
 	"testing"
+	"testing/synctest"
 
 	"github.com/shady2k/nocx/internal/agentdriver"
 	"github.com/shady2k/nocx/internal/assistant"
@@ -95,50 +96,6 @@ func inputTargetRecord(access *DescendantPaneAccess, chain workers.Chain, sessio
 			Access: access, SessionID: sessionID, Chain: chain, AccessEpoch: 1,
 			View: assistant.TargetView{Token: "tok-1-signed", TokenID: "tok-1", Kind: sessionruntime.TargetInput},
 		},
-	}
-}
-
-type incompatibleKeysHelper struct {
-	fixedResultHelper
-	statusCalls int
-}
-
-func (*incompatibleKeysHelper) tokenizedInputUnsupported() bool { return true }
-
-func (h *incompatibleKeysHelper) IntentStatus(context.Context, string, string) (proto.IntentStatusResult, error) {
-	h.statusCalls++
-	return proto.IntentStatusResult{}, nil
-}
-
-func TestIncompatibleHelperRejectsKeysBeforeSending(t *testing.T) {
-	helper := &incompatibleKeysHelper{}
-	hub, access, chain, sessionID := newTestPaneAccess(t, "incompatible", helper)
-	keys := newPaneKeys(&fakeKeysReader{records: inputTargetRecord(access, chain, sessionID)}, hub)
-	key := assistant.KeyName("Enter")
-	_, err := keys.Send(context.Background(), access, assistant.KeysRequest{SessionID: sessionID, TokenID: "tok-1", Key: &key})
-	if err == nil || !strings.Contains(err.Error(), "session is preserved") {
-		t.Fatalf("expected explicit compatibility error, got %v", err)
-	}
-	if len(helper.calls) != 0 || helper.statusCalls != 0 {
-		t.Fatalf("unsupported helper: %d writes, %d status calls", len(helper.calls), helper.statusCalls)
-	}
-}
-
-func TestKnownIncompatibleHelperRequiresExactHash(t *testing.T) {
-	artifacts := []struct {
-		sha256   string
-		platform string
-		variant  string
-		runURL   string
-	}{{sha256: "abc", platform: "test", variant: "test", runURL: "test"}}
-	if !knownIncompatibleHelper("abc", artifacts) || knownIncompatibleHelper("ABC", artifacts) || knownIncompatibleHelper("", artifacts) || knownIncompatibleHelper("other", artifacts) {
-		t.Fatal("helper classification must use nonempty exact hashes")
-	}
-	if knownIncompatibleHelper("abc", incompatibleHelperArtifacts) {
-		t.Fatal("test hash must not classify a distributed artifact")
-	}
-	if !knownIncompatibleHelper("cbdb9f8d6d84429374fa03d6924eb8677a3bec59be2e51610fc229bee4ca02a8", incompatibleHelperArtifacts) {
-		t.Fatal("verified linux/amd64 nightly helper was not classified")
 	}
 }
 
@@ -618,7 +575,7 @@ func (h *recoveryPollHelper) Target(context.Context, string, proto.TargetParams)
 	return proto.TargetResult{}, errors.New("recoveryPollHelper: Target not configured")
 }
 
-func TestPaneKeysSendsZeroCommitByAndPollsInProgressUntilTerminalWithoutRetry(t *testing.T) {
+func TestPaneKeysSendsLegacyNoDeadlineAndPollsUntilTerminalWithoutRetry(t *testing.T) {
 	helper := &recoveryPollHelper{
 		statusScript: []proto.IntentStatusResult{
 			{State: "in_progress"},
@@ -641,12 +598,32 @@ func TestPaneKeysSendsZeroCommitByAndPollsInProgressUntilTerminalWithoutRetry(t 
 	if helper.intentCalls != 1 {
 		t.Fatalf("Intent called %d times, want 1 (must never auto-retry on uncertain outcome)", helper.intentCalls)
 	}
-	if helper.intentParams[0].CommitBy != 0 {
-		t.Fatalf("CommitBy sent = %d, want 0", helper.intentParams[0].CommitBy)
+	if helper.intentParams[0].CommitBy != math.MaxInt64 {
+		t.Fatalf("CommitBy sent = %d, want %d for protocol 59 helpers", helper.intentParams[0].CommitBy, int64(math.MaxInt64))
 	}
 	if helper.statusCalls != 3 {
 		t.Fatalf("IntentStatus calls = %d, want 3", helper.statusCalls)
 	}
+}
+
+func TestPaneKeysStopsPollingAnUnresolvedIntentWithoutRetryingIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		helper := &recoveryPollHelper{}
+		hub, access, chain, sessionID := newTestPaneAccess(t, "poll-timeout", helper)
+		reader := &fakeKeysReader{records: inputTargetRecord(access, chain, sessionID)}
+		keys := newPaneKeys(reader, hub)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*paneHelperResponseTimeout)
+		defer cancel()
+		key := assistant.KeyName("Enter")
+		result, err := keys.Send(ctx, access, assistant.KeysRequest{SessionID: sessionID, TokenID: "tok-1", Key: &key})
+		if err != nil || result.State != "indeterminate" || helper.intentCalls != 1 || helper.statusCalls == 0 {
+			t.Fatalf("Send = %+v, %v, intent calls = %d, status calls = %d", result, err, helper.intentCalls, helper.statusCalls)
+		}
+		if ctx.Err() != nil {
+			t.Fatal("status polling outlasted its own response timeout")
+		}
+	})
 }
 
 func TestPaneKeysPollTerminatesAsIndeterminateOnErrorOrCancelWithoutRetry(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/shady2k/nocx/internal/agentdriver"
@@ -191,12 +192,11 @@ func (k *paneKeys) commitStep(ctx context.Context, da *DescendantPaneAccess, ses
 		return assistant.KeysResult{}, fmt.Errorf("session.keys: %w", errNoPaneRuntime)
 	}
 
-	if compatibility, ok := helper.(interface{ tokenizedInputUnsupported() bool }); ok && compatibility.tokenizedInputUnsupported() {
-		return assistant.KeysResult{}, errors.New("session.keys: this SSH session's helper does not support agent keystrokes. The session is preserved; use terminal input")
-	}
-
+	// Protocol 59 helpers that enforce CommitBy compare it against their
+	// own monotonic clock. The largest wire value leaves delivery open
+	// without using either machine's clock.
 	result, err := helper.Intent(ctx, sessionID, proto.IntentParams{
-		Token: token, AccessEpoch: accessEpoch, CommitBy: 0, Kind: kind, Payload: payload,
+		Token: token, AccessEpoch: accessEpoch, CommitBy: math.MaxInt64, Kind: kind, Payload: payload,
 	})
 	if err == nil {
 		return fromIntentResult(result, 0), nil
@@ -211,8 +211,11 @@ func (k *paneKeys) commitStep(ctx context.Context, da *DescendantPaneAccess, ses
 
 // pollStatus is commitStep's recovery loop: retry session.intent.status
 // while the helper reports "in_progress" until a terminal result arrives, an
-// error occurs, status leaves "in_progress" (e.g. "unknown"), or ctx ends.
+// error occurs, status leaves "in_progress" (e.g. "unknown"), or the
+// coordinator stops waiting. That wait does not control intent delivery.
 func (k *paneKeys) pollStatus(ctx context.Context, sessionID, tokenID string) (assistant.KeysResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, paneHelperResponseTimeout)
+	defer cancel()
 	if k.hub.lookup == nil {
 		return assistant.KeysResult{State: "indeterminate"}, nil
 	}

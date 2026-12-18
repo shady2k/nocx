@@ -268,8 +268,7 @@ func TestRevocationAcksImmediatelyWhenNothingIsHeld(t *testing.T) {
 	}
 }
 
-// revoke confirms only through remote AccessBump acknowledgement, helper error,
-// or caller ctx cancellation — never through a timer or monotonic clock cutoff.
+// Cancelling the wait for AccessBump leaves admission closed.
 func TestRevokeWaitsForHelperOrCtxCancelAndAdmittingTracksPending(t *testing.T) {
 	helper := &fakeHelper{entered: make(chan struct{}), never: true}
 	lookup := &fakeLookup{helpers: map[string]paneHelpers{"sess-w1": helper}}
@@ -766,9 +765,7 @@ func newHeldIntentStand(t *testing.T) *heldIntentStand {
 	// the two calls the read path makes — Snapshot, then a target minted from
 	// it — are separated by more than that on a loaded machine with nothing
 	// wrong (nocx-oalo1.6.10). It is frozen rather than driven, because the
-	// ordering this test is about is the revocation's; the one deadline that
-	// must still move is the intent's CommitBy, and that comes from
-	// internal/monoclock (owner.go's nowMono), which this seam never touches.
+	// ordering this test is about is the revocation's.
 	standNow := time.Now()
 	svc := helpersession.New(helpersession.Options{
 		Generation: proto.GenerationID(generation),

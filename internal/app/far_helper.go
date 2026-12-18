@@ -25,10 +25,14 @@ package app
 
 import (
 	"context"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"path"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,6 +41,7 @@ import (
 	"github.com/shady2k/nocx/internal/helper/consent"
 	"github.com/shady2k/nocx/internal/helper/deploy"
 	helperartifacts "github.com/shady2k/nocx/internal/helper/deploy/artifacts"
+	"github.com/shady2k/nocx/internal/helper/endpoint"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/hostconn"
 	nocxlog "github.com/shady2k/nocx/internal/log"
@@ -44,6 +49,7 @@ import (
 	"github.com/shady2k/nocx/internal/panedriver"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/transport"
+	"github.com/shady2k/nocx/internal/version"
 )
 
 // farHelperProbe asks the far host what it is over a probe lease on the
@@ -266,6 +272,52 @@ type farHelperDial struct {
 	reverse *helperclient.ReverseRegistry
 	over    *sshOverHelper
 	log     *slog.Logger
+}
+
+func (d *farHelperDial) ResolveSpawn(ctx context.Context, target farhelper.Target, candidate farhelper.Installed) (farhelper.Installed, error) {
+	openCtx, cancel := context.WithTimeout(context.WithoutCancel(withoutOpenSSHTarget(ctx)), farHelperAnswerTimeout)
+	defer cancel()
+	lane, err := d.over.openLaneFor(openCtx, proto.LaneParams{
+		HostKeyFingerprint: target.HostKeyFingerprint,
+		Destination:        target.Destination,
+		Machine:            proto.Machine{Dir: candidate.Dir},
+		Generation:         endpoint.SpawnLookup,
+	})
+	if err != nil {
+		if errors.Is(err, helperclient.ErrLost) || errors.Is(err, context.DeadlineExceeded) {
+			return farhelper.Installed{}, errors.Join(farhelper.ErrUnconfirmedRemoteEffect, err)
+		}
+		return farhelper.Installed{}, classifyFarHelperRefusal(err)
+	}
+	stop := context.AfterFunc(ctx, func() { _ = lane.Close() })
+	bounded := context.AfterFunc(openCtx, func() { _ = lane.Close() })
+	defer stop()
+	defer bounded()
+	defer func() { _ = lane.Close() }()
+
+	release := version.Identity()
+	if _, err := time.Parse(time.RFC3339, release.BuiltAt); err != nil {
+		release = version.BuildIdentity{}
+	}
+	if err := json.NewEncoder(lane.Stdin()).Encode(release); err != nil {
+		return farhelper.Installed{}, fmt.Errorf("send the supplying release to the selected host: %w", err)
+	}
+	var selected endpoint.GenerationSelection
+	if err := json.NewDecoder(io.LimitReader(lane.Stdout(), 2048)).Decode(&selected); err != nil {
+		return farhelper.Installed{}, fmt.Errorf("read the selected remote helper: %w", err)
+	}
+	if status, err := lane.Wait(); err != nil || status != 0 {
+		return farhelper.Installed{}, fmt.Errorf("resolve the selected remote helper: exit=%d, error=%v", status, err)
+	}
+	hash := string(selected.Generation)
+	if digest, err := hex.DecodeString(hash); err != nil || len(digest) != 32 || hash != strings.ToLower(hash) || selected.Generation == endpoint.SpawnLookup {
+		return farhelper.Installed{}, errors.New("the selected remote helper returned an invalid digest")
+	}
+	prefix, ok := strings.CutSuffix(candidate.Dir, candidate.Generation)
+	if !ok || !deploy.IsGenerationDir(prefix+hash) {
+		return farhelper.Installed{}, errors.New("the selected remote helper has no canonical install directory")
+	}
+	return farhelper.Installed{Dir: prefix + hash, Generation: hash}, nil
 }
 
 func (d *farHelperDial) Dial(ctx context.Context, target farhelper.Target, installed farhelper.Installed) (*helperclient.Client, error) {

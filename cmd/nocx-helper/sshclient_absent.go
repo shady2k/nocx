@@ -8,6 +8,8 @@ import (
 	"github.com/shady2k/nocx/internal/helper/host"
 )
 
+const supportsSSH = false
+
 // holdSSHClient answers a seam that registers nothing and releases nothing, and
 // that is the point of the build: this binary links no ssh client at all,
 // because nocx_local_ssh — what puts one in the helper installed on this

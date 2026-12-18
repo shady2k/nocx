@@ -68,6 +68,17 @@ const (
 	// leave a caller spelling it the old way.
 	ServeCommand  = "serve"
 	BridgeCommand = "bridge"
+	// PrepareRollbackCommand binds an existing generation without changing
+	// which helper may accept new sessions.
+	PrepareRollbackCommand = "prepare-rollback"
+	// CurrentGenerationCommand reads the account's selected spawn endpoint.
+	CurrentGenerationCommand = "current-generation"
+	// ResolveSpawnCommand runs on the target account, before an explicit
+	// bridge is opened to the resolved generation.
+	ResolveSpawnCommand = "resolve-spawn"
+	// SpawnLookup names a lookup on an SSH lane. All actual endpoint
+	// handshakes and session bindings still use the executable's digest.
+	SpawnLookup proto.GenerationID = "0000000000000000000000000000000000000000000000000000000000000000"
 	// genPrefix is how much of the generation names the socket. The whole
 	// content hash plus a directory does not fit in sun_path, and 64 bits of
 	// it distinguishes every generation an account will ever hold at once.

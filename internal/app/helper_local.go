@@ -38,6 +38,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -47,6 +48,7 @@ import (
 	"github.com/shady2k/nocx/internal/diagnostics"
 	"github.com/shady2k/nocx/internal/farhelper"
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/deploy"
 	"github.com/shady2k/nocx/internal/helper/endpoint"
 	helperlocal "github.com/shady2k/nocx/internal/helper/local"
 	"github.com/shady2k/nocx/internal/helper/proto"
@@ -62,6 +64,7 @@ import (
 	"github.com/shady2k/nocx/internal/shellintegration"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/transport"
+	"github.com/shady2k/nocx/internal/version"
 )
 
 // errNoLocalGeneration is the state a refusal is raised out of: Start has not
@@ -528,7 +531,7 @@ type localHelperOpener struct {
 	reattached map[session.ID]localSessionConn
 	// held is this machine's daemon's own set of sessions — see its doc below
 	// for the interval and for why the carrier is not read off the kind.
-	held map[session.ID]struct{}
+	held map[session.ID]proto.GenerationID
 }
 
 // held is the set of session ids THIS MACHINE'S DAEMON holds — the answer to
@@ -554,12 +557,16 @@ type localHelperOpener struct {
 // kind of state as `reattached` — which sessions this process has a claim on —
 // and two locks over one object is how a deadlock is written.
 func (o *localHelperOpener) noteHeld(sid session.ID) {
+	o.noteSessionOwner(sid, "")
+}
+
+func (o *localHelperOpener) noteSessionOwner(sid session.ID, generation proto.GenerationID) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.held == nil {
-		o.held = make(map[session.ID]struct{})
+		o.held = make(map[session.ID]proto.GenerationID)
 	}
-	o.held[sid] = struct{}{}
+	o.held[sid] = generation
 }
 
 // forgetHeld drops a session this opener no longer holds, for the one case
@@ -961,10 +968,24 @@ func (o *localHelperOpener) OpenHosted(ctx context.Context, cfg session.Config, 
 
 // openHostedReusing retries once after a lost helper instance.
 func (o *localHelperOpener) openHostedReusing(ctx context.Context, cfg session.Config, claim string) (transport.HostedSessionOpen, bool, error) {
+	var retryOwner string
 	for attempt := 0; attempt < 2; attempt++ {
-		opened, selected, client, err := o.openHostedOnce(ctx, cfg, claim)
+		opened, selected, client, err := o.openHostedOnce(ctx, cfg, claim, retryOwner)
 		if err == nil || attempt == 1 || !retryableLocalHelperOpen(err) {
 			return opened, selected, err
+		}
+		next, resolveErr := o.resolveSpawnOwner(ctx)
+		if resolveErr != nil {
+			return transport.HostedSessionOpen{}, true, resolveErr
+		}
+		if client != nil && string(next.Generation) != client.BuildHash() {
+			if !helperDraining(err) {
+				return opened, selected, err
+			}
+			continue
+		}
+		if client != nil && !helperDraining(err) {
+			retryOwner = client.BuildHash()
 		}
 		if err := o.waitForClientLoss(ctx, client); err != nil {
 			return transport.HostedSessionOpen{}, true, fmt.Errorf("wait for the retiring local helper: %w", err)
@@ -973,7 +994,7 @@ func (o *localHelperOpener) openHostedReusing(ctx context.Context, cfg session.C
 	return transport.HostedSessionOpen{}, true, errors.New("local helper open retry exhausted")
 }
 
-func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Config, claim string) (transport.HostedSessionOpen, bool, *helperclient.Client, error) {
+func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Config, claim, retryOwner string) (transport.HostedSessionOpen, bool, *helperclient.Client, error) {
 	if o == nil || (cfg.Kind != session.KindLocal && cfg.Kind != session.KindRemote) {
 		return transport.HostedSessionOpen{}, false, nil, nil
 	}
@@ -983,6 +1004,9 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 	c, generation, err := o.connect(ctx)
 	if err != nil {
 		return transport.HostedSessionOpen{}, true, nil, err
+	}
+	if retryOwner != "" && retryOwner != generation {
+		return transport.HostedSessionOpen{}, true, nil, fmt.Errorf("the previous open lost its answer before the helper changed: %w", helperclient.ErrLost)
 	}
 	spawn := hostedSpawn{
 		client: c, registry: o.registry,
@@ -1195,7 +1219,7 @@ func (o *localHelperOpener) openHostedOnce(ctx context.Context, cfg session.Conf
 	// this daemon does — whether the process inside is a PTY it forked here or
 	// a shell channel it dialed. That is exactly the fact paneScreen.owner
 	// cannot read off the session's kind.
-	o.noteHeld(sid)
+	o.noteSessionOwner(sid, proto.GenerationID(res.Entry.HostSessionID.Generation))
 	// THE OTHER END OF THE SET, for a session that ENDS (nocx-50w7p.5). The
 	// daemon reports the process's own end on the session, and an owner that
 	// went on routing to it would be pointing at a terminal that is gone. It is
@@ -1409,7 +1433,7 @@ func (o *localHelperOpener) swapPaneShell(ctx context.Context, cfg session.Confi
 	// was hidden while it raced, so nothing had noted it yet, and a screen read
 	// or an inventory after the swap must find it by the same predicate as the
 	// shell it replaced.
-	o.noteHeld(sid)
+	o.noteSessionOwner(sid, proto.GenerationID(res.Entry.HostSessionID.Generation))
 	if res.LifecycleLane != "" && o.noteChildDomainParent != nil {
 		o.noteChildDomainParent(res.LifecycleTransport, res.LifecycleLane, string(sid), false)
 	}
@@ -2251,7 +2275,14 @@ func (o *localHelperOpener) screenClient(ctx context.Context, sid string) (*help
 			Generation: string(conn.generation), Session: sid,
 		}, nil
 	}
-	c, generation, err := o.connect(ctx)
+	o.mu.Lock()
+	owner, installed := o.held[session.ID(sid)], o.installed.Generation
+	o.mu.Unlock()
+	if owner != "" && owner != installed {
+		c, err := o.olderTransportClient(ctx, owner)
+		return c, helperclient.HostSessionID{Generation: string(owner), Session: sid}, err
+	}
+	c, generation, err := o.connectInstalled(ctx, version.BuildIdentity{})
 	if err != nil {
 		return nil, helperclient.HostSessionID{}, err
 	}
@@ -2392,6 +2423,61 @@ func helperConnectionEvents(panes *panedriver.Driver, far *farHelperConnections)
 }
 
 func (o *localHelperOpener) connect(ctx context.Context) (*helperclient.Client, string, error) {
+	selected, err := o.resolveSpawnOwner(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	o.mu.Lock()
+	installed, dir := o.installed, o.dir
+	o.mu.Unlock()
+	if selected.Generation == installed.Generation {
+		c, generation, connectErr := o.connectInstalled(ctx, selected.Release)
+		if connectErr != nil || selected.Release == (version.BuildIdentity{}) {
+			return c, generation, connectErr
+		}
+		admission, refreshErr := endpoint.OpenGenerationAdmission(dir)
+		if refreshErr == nil {
+			refreshErr = admission.RefreshRelease(ctx, selected.Generation, selected.Release)
+		}
+		if refreshErr != nil {
+			return nil, "", refuseLocalHelperUnreachable(refreshErr)
+		}
+		return c, generation, nil
+	}
+	home := filepath.Dir(filepath.Dir(dir))
+	binary := deploy.InstalledPath(home, helperlocal.Platform(), string(selected.Generation))
+	c, err := o.transportClient(ctx, selected.Generation, binary, selected.Release)
+	if err != nil {
+		return nil, "", refuseLocalHelperUnreachable(err)
+	}
+	_ = o.adoptConnectionTable(ctx, c)
+	return c, string(selected.Generation), nil
+}
+
+func (o *localHelperOpener) resolveSpawnOwner(ctx context.Context) (endpoint.GenerationSelection, error) {
+	o.mu.Lock()
+	installed, dir, installFailure := o.installed, o.dir, o.installFailure
+	o.mu.Unlock()
+	if installed.Generation == "" || installed.Binary == "" || dir == "" {
+		if installFailure == nil {
+			installFailure = errNoLocalGeneration
+		}
+		return endpoint.GenerationSelection{}, refuseLocalHelperNotInstalled(installFailure)
+	}
+	admission, err := endpoint.OpenGenerationAdmission(dir)
+	if err != nil {
+		return endpoint.GenerationSelection{}, refuseLocalHelperUnreachable(err)
+	}
+	release := version.Identity()
+	if _, err := time.Parse(time.RFC3339, release.BuiltAt); err != nil {
+		release = version.BuildIdentity{}
+	}
+	return admission.ResolveSpawn(ctx, endpoint.GenerationSelection{
+		Generation: installed.Generation, Release: release, SSH: true,
+	})
+}
+
+func (o *localHelperOpener) connectInstalled(ctx context.Context, release version.BuildIdentity) (*helperclient.Client, string, error) {
 	o.mu.Lock()
 	installed, dir, existing, reverse, paneConns := o.installed, o.dir, o.client, o.reverse, o.paneConns
 	farConns := o.farConnections
@@ -2421,7 +2507,8 @@ func (o *localHelperOpener) connect(ctx context.Context) (*helperclient.Client, 
 	}
 	c, err := helperlocal.Open(ctx, helperlocal.Config{
 		Dir: dir, Generation: installed.Generation, Binary: installed.Binary,
-		Log: o.log,
+		Release: release,
+		Log:     o.log,
 		// The answers this coordinator gives the helper when it dials
 		// (helper_reverse.go). Read under the lock with everything else the
 		// connection is built from, so a connection is opened with ONE view of
@@ -2468,8 +2555,13 @@ func (o *localHelperOpener) isInstalledTransport(c *helperclient.Client) bool {
 // olderTransportClient keeps one subscription carrier per previous generation
 // reached by readopt. Attachment clients keep their own session lifetimes.
 func (o *localHelperOpener) olderTransportClient(ctx context.Context, generation proto.GenerationID) (*helperclient.Client, error) {
+	return o.transportClient(ctx, generation, "", version.BuildIdentity{})
+}
+
+func (o *localHelperOpener) transportClient(ctx context.Context, generation proto.GenerationID, binary string, release version.BuildIdentity) (*helperclient.Client, error) {
 	o.mu.Lock()
 	existing, dir, panes, reverse := o.olderTransport[generation], o.dir, o.paneConns, o.reverse
+	farConns := o.farConnections
 	if existing != nil {
 		select {
 		case <-existing.Done():
@@ -2482,8 +2574,8 @@ func (o *localHelperOpener) olderTransportClient(ctx context.Context, generation
 	}
 	o.mu.Unlock()
 	c, err := helperlocal.Open(ctx, helperlocal.Config{
-		Dir: dir, Generation: generation, Log: o.log, Reverse: reverse,
-		OnConnectionEvent: helperConnectionEvents(panes, nil),
+		Dir: dir, Generation: generation, Binary: binary, Release: release, Log: o.log, Reverse: reverse,
+		OnConnectionEvent: helperConnectionEvents(panes, farConns),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errLocalEndpointUnreachable, err)
@@ -2759,8 +2851,12 @@ func retryableLocalHelperOpen(err error) bool {
 	if errors.Is(err, helperclient.ErrLost) {
 		return true
 	}
+	return helperDraining(err)
+}
+
+func helperDraining(err error) bool {
 	var refusal *helperclient.RefusalError
-	return errors.As(err, &refusal) && refusal.Code == "draining"
+	return errors.As(err, &refusal) && refusal.Code == proto.ErrCodeDraining
 }
 
 // helperRetireWaitTimeout bounds an open's wait for a retiring local

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"time"
@@ -67,14 +68,15 @@ type lifecycleTimer = LifecycleTimer
 type lifecycleAfterFunc func(time.Duration, func()) lifecycleTimer
 
 type daemonLifecycle struct {
-	mu             sync.Mutex
-	enabled        bool
-	grace          time.Duration
-	connectedGrace time.Duration
-	afterFunc      lifecycleAfterFunc
-	deadline       time.Time
-	admissions     int
-	sessions       int
+	reserveGeneration func(context.Context) (func(), error)
+	mu                sync.Mutex
+	enabled           bool
+	grace             time.Duration
+	connectedGrace    time.Duration
+	afterFunc         lifecycleAfterFunc
+	deadline          time.Time
+	admissions        int
+	sessions          int
 	// clients counts the connections currently bound (Service.Bind), and
 	// reached records that one has ever been bound. Together they are the
 	// event this daemon's retirement is built on: a helper a coordinator has
@@ -136,6 +138,30 @@ func (l *daemonLifecycle) fire() {
 	if l.onDrained != nil {
 		l.once.Do(l.onDrained)
 	}
+}
+
+// admitSpawn adds the host's generation reservation to the daemon's ordinary
+// lifecycle reservation. Filesystem writes use the latter independently.
+func (l *daemonLifecycle) admitSpawn(ctx context.Context) (func(), error) {
+	if l.reserveGeneration == nil {
+		return l.admit()
+	}
+	release, err := l.reserveGeneration(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if release == nil {
+		return nil, ErrDraining
+	}
+	finish, err := l.admit()
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return func() {
+		defer release()
+		finish()
+	}, nil
 }
 
 // admit reserves the right to finish a spawn. The reservation covers the

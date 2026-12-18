@@ -1,0 +1,106 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"time"
+
+	"github.com/shady2k/nocx/internal/helper/deploy"
+	"github.com/shady2k/nocx/internal/helper/endpoint"
+	helperlocal "github.com/shady2k/nocx/internal/helper/local"
+	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/update"
+	"github.com/shady2k/nocx/internal/version"
+)
+
+type windowHelperRollback struct{}
+
+func rollbackAdmission() (*endpoint.GenerationAdmission, string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, "", err
+	}
+	admission, err := endpoint.OpenGenerationAdmission(endpoint.Dir(home))
+	return admission, home, err
+}
+
+func (windowHelperRollback) Snapshot(ctx context.Context, build version.BuildIdentity) (update.RollbackHelper, error) {
+	snapshot := update.RollbackHelper{Build: build}
+	admission, _, err := rollbackAdmission()
+	if err != nil {
+		return snapshot, err
+	}
+	current, err := admission.Current(ctx)
+	if errors.Is(err, endpoint.ErrNoEndpoint) {
+		return snapshot, nil
+	}
+	if err == nil && current.Release == build {
+		snapshot.Generation = string(current.Generation)
+	}
+	return snapshot, err
+}
+
+func (windowHelperRollback) Plan(ctx context.Context, expected version.BuildIdentity, restored update.RollbackHelper) (update.HelperRollback, error) {
+	plan := update.HelperRollback{Expected: update.RollbackHelper{Build: expected}, Restored: restored}
+	admission, _, err := rollbackAdmission()
+	if err != nil {
+		return plan, err
+	}
+	current, err := admission.Current(ctx)
+	if errors.Is(err, endpoint.ErrNoEndpoint) && restored.Generation == "" {
+		return plan, nil
+	}
+	if err != nil {
+		return plan, err
+	}
+	if current.Release == restored.Build && (restored.Generation == "" || restored.Generation == string(current.Generation)) {
+		// The candidate never selected a helper in this account.
+		plan.Restored.Generation = string(current.Generation)
+		return plan, nil
+	}
+	if current.Release != expected {
+		return plan, endpoint.ErrGenerationChanged
+	}
+	target, err := admission.RestoreTarget(ctx, current, restored.Build, proto.GenerationID(restored.Generation))
+	plan.Expected.Generation = string(current.Generation)
+	plan.Restored.Generation = string(target)
+	return plan, err
+}
+
+func (windowHelperRollback) Confirm(ctx context.Context, txID string, plan update.HelperRollback) error {
+	admission, home, err := rollbackAdmission()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	restored := proto.GenerationID(plan.Restored.Generation)
+	cfg := helperlocal.Config{Dir: endpoint.Dir(home), Generation: restored}
+	verify := func(ctx context.Context, _ endpoint.GenerationSelection) error {
+		peer, err := helperlocal.Open(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		return peer.Close()
+	}
+	if restored != "" {
+		start := cfg
+		start.Binary = deploy.InstalledPath(home, helperlocal.Platform(), string(restored))
+		peer, err := helperlocal.PrepareRollback(ctx, start)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = peer.Close() }()
+	}
+	if plan.Expected.Generation == "" || plan.Expected.Generation == plan.Restored.Generation {
+		expectedBuild := plan.Expected.Build
+		if plan.Expected.Generation == "" {
+			expectedBuild = plan.Restored.Build
+		}
+		return admission.ConfirmSameOwner(ctx, txID, restored, expectedBuild, plan.Restored.Build, verify)
+	}
+	return admission.RestoreBuilds(ctx, endpoint.GenerationRollback{
+		Transaction: txID, Expected: proto.GenerationID(plan.Expected.Generation), Restored: restored,
+	}, plan.Expected.Build, plan.Restored.Build, verify)
+}

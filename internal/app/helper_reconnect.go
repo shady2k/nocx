@@ -10,6 +10,7 @@ import (
 	"github.com/shady2k/nocx/internal/panedriver"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
+	"github.com/shady2k/nocx/internal/version"
 )
 
 // RegisterReconnect registers the connection supervisor's operation before any
@@ -60,7 +61,7 @@ func (o *localHelperOpener) reconnectTransportPeer(ctx context.Context, instance
 	o.mu.Unlock()
 	var err error
 	if installed {
-		peer, _, err = o.connect(ctx)
+		peer, _, err = o.connectInstalled(ctx, version.BuildIdentity{})
 	} else if peer != nil {
 		peer, err = o.olderTransportClient(ctx, proto.GenerationID(peer.BuildHash()))
 	} else {

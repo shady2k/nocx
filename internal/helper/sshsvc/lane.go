@@ -54,6 +54,7 @@ import (
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/helper/sshconn"
+	"github.com/shady2k/nocx/internal/remoteprobe"
 	gossh "golang.org/x/crypto/ssh"
 )
 
@@ -153,6 +154,12 @@ func (s *Service) openLane(ctx context.Context, p proto.LaneParams) (proto.OpenC
 	// cmd/nocx-helper dispatches on, so a rename cannot leave a caller
 	// spelling it the old way.
 	command := deploy.InstalledBinary(p.Machine.Dir) + " " + endpoint.BridgeCommand + " " + string(p.Generation)
+	if p.Generation == endpoint.SpawnLookup {
+		if !deploy.IsGenerationDir(p.Machine.Dir) {
+			return proto.OpenChannelResult{}, fmt.Errorf("%w: lookup requires an installed helper directory", errBadLaneParams)
+		}
+		command = remoteprobe.ShellQuote(deploy.InstalledBinary(p.Machine.Dir)) + " " + endpoint.ResolveSpawnCommand
+	}
 
 	// A lane never accepts a host key on trust, and it is the same decision
 	// `ssh.open`'s callers make: the accept flow belongs to a pane open, where

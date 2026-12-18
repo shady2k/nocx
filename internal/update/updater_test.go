@@ -942,7 +942,7 @@ func TestUpdater_Apply_HappyPath(t *testing.T) {
 	}
 
 	// Extraction directory should have been cleaned up.
-	extractDir := extractionDir(installPath, "0.2.0")
+	extractDir := extractionDir(installPath, rec.TxID)
 	if _, err := os.Stat(extractDir); !os.IsNotExist(err) {
 		t.Error("extraction directory not cleaned up after Apply")
 	}

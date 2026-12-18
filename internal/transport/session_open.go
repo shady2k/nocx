@@ -883,7 +883,7 @@ func (o *sessionOpener) claimSpawn(ctx context.Context, spec OpenSpec, workspace
 	// carrier writes: they say which helper owns an id space, and a claim names
 	// a request. ClaimGeneration is the one generation a claim carries, and it
 	// is the helper whose key table settles the request.
-	claim := newDurableSpawnClaim(key, workspaceID, spec.PaneID, o.ledger.CreateSession)
+	claim := newDurableSpawnClaim(key, workspaceID, spec.PaneID, o.ledger.CreateSession, o.ledger.DeleteSession)
 	return key, claim, nil
 }
 

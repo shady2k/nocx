@@ -819,7 +819,7 @@ func (e *entry) launch(kind stepKind, s decisionState) {
 		cancel()
 	}
 	e.inboxMu.Unlock()
-	target := Target{ConnectionID: e.id, Destination: s.conn.Destination, HostKeyFingerprint: s.conn.HostKeyFingerprint, Generation: s.conn.Generation}
+	target := e.target(s)
 	go func() {
 		defer cancel()
 		result := stepResult{kind: kind, fingerprint: target.HostKeyFingerprint, generation: s.conn.Generation, revision: s.rev, id: s.workID}
@@ -834,11 +834,19 @@ func (e *entry) launch(kind stepKind, s decisionState) {
 			case stepInstall:
 				result.build, result.err = e.r.cfg.Install.Install(ctx, target, *s.platform, e.installProgress(s.install))
 			case stepDial:
-				result.peer, result.err = e.r.cfg.Dial.Dial(ctx, target, *s.installed)
+				var selected Installed
+				selected, result.err = e.r.resolveSpawn(ctx, target, *s.installed)
+				if result.err == nil {
+					result.peer, result.err = e.r.cfg.Dial.Dial(ctx, target, selected)
+				}
 			}
 		}
 		e.results <- result
 	}()
+}
+
+func (e *entry) target(s decisionState) Target {
+	return Target{ConnectionID: e.id, Destination: s.conn.Destination, HostKeyFingerprint: s.conn.HostKeyFingerprint, Generation: s.conn.Generation}
 }
 
 func (e *entry) watchClient(peer *client.Client, ctx context.Context) {

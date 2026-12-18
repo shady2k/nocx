@@ -47,6 +47,7 @@ import (
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/shellintegration"
 	"github.com/shady2k/nocx/internal/ssh"
+	"github.com/shady2k/nocx/internal/transport"
 )
 
 // remoteShellSetupTimeout is a deliberate spawn-to-first-PTY-output budget,
@@ -407,6 +408,11 @@ func (h hostedSpawn) run(ctx context.Context, cfg session.Config, spawn spawnFun
 	if err != nil {
 		endSpawn(err)
 		abortLifecycleNow("open-rollback:spawn")
+		if helperDraining(err) {
+			if releaseErr := transport.ReleaseRefusedSpawnClaim(ctx, h.claimKey); releaseErr != nil {
+				return hostedSpawnResult{}, fmt.Errorf("clear the refused spawn's claim: %w", releaseErr)
+			}
+		}
 		return hostedSpawnResult{}, err
 	}
 	// THE HIDDEN CANDIDATE'S BINDING IS THE SPAWN'S FIRST CONSEQUENCE, and it

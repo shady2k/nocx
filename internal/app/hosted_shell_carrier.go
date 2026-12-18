@@ -813,7 +813,20 @@ func (r *helperRegistry) openHoldingLease(ctx context.Context, cfg session.Confi
 		stop := context.AfterFunc(lease.Ctx, cancel)
 		defer stop()
 		defer cancel()
-		opened, selected, err := r.openFarHelper(openCtx, cfg, claim, opts, lease.Installed, fingerprint)
+		installed, err := r.far.ResolveShell(openCtx, lease)
+		if err != nil {
+			return transport.HostedSessionOpen{}, hold, true, farShellRefusal(err)
+		}
+		opened, selected, err := r.openFarHelper(openCtx, cfg, claim, opts, installed, fingerprint)
+		if helperDraining(err) {
+			next, resolveErr := r.far.ResolveShell(openCtx, lease)
+			if resolveErr != nil {
+				return transport.HostedSessionOpen{}, hold, true, farShellRefusal(resolveErr)
+			}
+			if next.Generation != installed.Generation {
+				opened, selected, err = r.openFarHelper(openCtx, cfg, claim, opts, next, fingerprint)
+			}
+		}
 		if ctx.Err() == nil && lease.Ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			err = &farhelper.Unavailable{Reason: farhelper.ReasonHelperLost}
 		}
@@ -1112,6 +1125,11 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	if err != nil {
 		endSpawn(err)
 		endLifecycleLeg("open-rollback:spawn")
+		if helperDraining(err) {
+			if releaseErr := transport.ReleaseRefusedSpawnClaim(ctx, claim); releaseErr != nil {
+				return transport.HostedSessionOpen{}, true, fmt.Errorf("clear the refused far spawn's claim: %w", releaseErr)
+			}
+		}
 		return transport.HostedSessionOpen{}, true, farHelperAnswerError("spawn", err)
 	}
 	// WHOSE SHELL IS IT. A reused reply names the one an earlier attempt at

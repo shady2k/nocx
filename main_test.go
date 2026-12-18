@@ -301,6 +301,45 @@ func TestResolveBackendReturnsHeldStartupFailureBeforeRetry(t *testing.T) {
 	}
 }
 
+type pendingRollbackUpdater struct {
+	update.Updater
+	ready bool
+}
+
+func (u *pendingRollbackUpdater) Reconcile(context.Context) error {
+	if !u.ready {
+		return update.ErrRollbackPending
+	}
+	return nil
+}
+
+func TestResolveBackendWaitsForTheRollbackBeforeOpeningTheFirstTab(t *testing.T) {
+	updater := &pendingRollbackUpdater{}
+	launches := 0
+	window := &WailsApp{
+		updater: updater, rollbackPending: true,
+		launchFailure: rollbackLaunchFailure(update.ErrRollbackPending),
+		launchCoordinatorFn: func(context.Context, string) (coordinator.Launch, error) {
+			launches++
+			if !updater.ready {
+				t.Fatal("the startup tab could reach a coordinator before rollback confirmation")
+			}
+			return coordinator.Launch{Hello: coordinator.Hello{
+				WSAddress: "127.0.0.1:4322", WSToken: "restored",
+			}}, nil
+		},
+	}
+	for range 2 {
+		if result := window.ResolveBackend(); result.OK || result.Kind != string(coordinator.FailureNotReady) {
+			t.Fatalf("ResolveBackend while rollback is pending = %+v", result)
+		}
+	}
+	updater.ready = true
+	if result := window.ResolveBackend(); !result.OK || result.Token != "restored" || launches != 1 {
+		t.Fatalf("ResolveBackend after rollback = %+v, launches=%d", result, launches)
+	}
+}
+
 func TestResolveBackendOffersUpdateRestartOnlyAfterTheHoldIsSaved(t *testing.T) {
 	for _, tc := range []struct {
 		name string

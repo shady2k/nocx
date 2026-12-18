@@ -13,6 +13,8 @@ import (
 	nocxlog "github.com/shady2k/nocx/internal/log"
 )
 
+const supportsSSH = true
+
 // holdSSHClient opens the ssh client this daemon holds and answers the seam
 // that serves it, for a build that has one: nocx_local_ssh is the tag
 // `make helper-local` passes, and it is what the client's own package is gated

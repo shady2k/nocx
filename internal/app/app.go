@@ -1061,13 +1061,15 @@ func New(opts ...Option) (*App, error) {
 	// during an install shows the row again without waiting for progress.
 	operationRows := transport.NewOperationRows()
 	panelSudoRelay := &remoteSudoRelay{}
+	farDial := &farHelperDial{over: overHelper, log: slogger, reverse: panelSudoRelay.handlers()}
 	farHelpers := farhelper.New(farhelper.Config{
 		Connections: farConns,
 		Modes:       hostModes,
 		Consents:    helperConsent,
 		Probe:       &farHelperProbe{local: localOpener, source: helperartifacts.DefaultSource},
 		Install:     &farHelperInstall{local: localOpener, over: overHelper, source: helperartifacts.DefaultSource, installs: helperInstalls},
-		Dial:        &farHelperDial{over: overHelper, log: slogger, reverse: panelSudoRelay.handlers()},
+		Dial:        farDial,
+		Spawn:       farDial,
 		InstallRows: farHelperInstallRows{rows: operationRows},
 		Log:         log.NewSlogAdapter(slogger),
 	})

@@ -326,12 +326,9 @@ func (h *paneAccessHub) setEpoch(sessionID string, epoch uint64) {
 	h.epochs[sessionID] = epoch
 }
 
-// revoke sends session.access.bump to every session in sessions and waits
-// each out independently: "ack" once the helper's AccessBump returns
-// successfully, or "error" if AccessBump fails or ctx is cancelled. It never
-// holds mu, or any other coordinator lock, while calling into a helper: the
-// call happens on its own goroutine, and only the result is read back under
-// mu.
+// revoke sends session.access.bump to every session and waits independently
+// for each helper. It reports "ack" on success and "error" if AccessBump
+// fails, the caller cancels, or paneHelperResponseTimeout expires.
 func (h *paneAccessHub) revoke(ctx context.Context, sessions []string) map[string]string {
 	result := make(map[string]string, len(sessions))
 	if len(sessions) == 0 {
@@ -362,11 +359,9 @@ type bumpOutcome struct {
 	err   error
 }
 
-// revokeOne is revoke's per-session body. It is separate so the "no lock
-// held across a helper call" property is visible in one place: everything
-// above this line runs with mu held for a lookup at most; the helper call
-// itself is made on its own goroutine, entirely outside any lock this hub
-// or the Registrar holds.
+// revokeOne limits the local wait for one AccessBump to
+// paneHelperResponseTimeout. It calls the helper outside coordinator locks.
+// A timeout leaves the revocation unconfirmed.
 func (h *paneAccessHub) revokeOne(ctx context.Context, sessionID string) string {
 	ctx, cancel := context.WithTimeout(ctx, paneHelperResponseTimeout)
 	defer cancel()

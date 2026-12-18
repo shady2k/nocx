@@ -71,14 +71,8 @@ type paneKeys struct {
 	hub    *paneAccessHub
 }
 
-// newPaneKeys builds a PaneKeys over reader (the session.read path's own
-// mint record and its Read for the option loop's re-reads) and hub (the
-// authority chain's StillHolds, the admission gate, the commitBy ledger,
-// the per-session helper lookup and the monotonic clock — hub already owns
-// all five, so a caller passing its own helpers/clock alongside hub would
-// be a second owner of facts hub already keeps; this is a deliberate,
-// documented narrowing of the plan's newPaneKeys(reader, hub, helpers)
-// signature to newPaneKeys(reader, hub) for that reason).
+// newPaneKeys shares the target records from session.read and uses the hub
+// for authority checks, admission and per-session helper lookup.
 func newPaneKeys(reader paneKeysReader, hub *paneAccessHub) *paneKeys {
 	return &paneKeys{reader: reader, hub: hub}
 }

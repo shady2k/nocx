@@ -236,26 +236,73 @@ func TestContinuousReadableOutputDoesNotPreventStop(t *testing.T) {
 
 func TestContinuousReadableOutputRevokesQueuedCheckedIntent(t *testing.T) {
 	proc := newContinuousRawProcess()
-	hs, ctrl := newIntentTestSession(t, proc)
-	proc.wake()
-	proc.awaitQuantum(t)
+	owner, rt := newTestOwner(t, proc)
+	ctrl := grantAgent(t, rt)
+	defer func() { _ = proc.Close() }()
+	hs := &hostSession{owner: owner, runtime: rt, now: time.Now}
+	hs.tokens = newTokenBook(rt.Incarnation(), time.Now)
+	owner.SetTokens(hs.tokens)
 	tok := mintRegionToken(t, hs)
 	done := submitIntent(t, hs, ctrl, tok, "must-not-write")
-	bump, err := hs.owner.submit(ownerItem{kind: itemAccessBump, above: tok.AccessEpoch})
-	if err != nil {
-		t.Fatal(err)
+	owner.dispatchIncoming(<-owner.incoming)
+	reads := 0
+	var bump <-chan ownerResult
+	proc.onRead = func() {
+		reads++
+		if reads == 8 {
+			var err error
+			bump, err = owner.submit(ownerItem{kind: itemAccessBump, above: tok.AccessEpoch})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
+	for range 8 {
+		owner.advance()
+	}
+	if reads != 8 || bump == nil || len(done) != 0 {
+		t.Fatalf("last quantum: reads=%d, bump queued=%v, resolved=%v", reads, bump != nil, len(done) != 0)
+	}
+	owner.dispatchIncoming(<-owner.incoming)
 	if res := awaitResult(t, bump); res.Epoch != tok.AccessEpoch+1 {
 		t.Fatalf("bump = %+v", res)
 	}
-	if res := awaitResult(t, done); !errors.Is(res.Err, errAccessRevoked) {
-		t.Fatalf("queued intent = %+v, want access_revoked", res)
+	if res := awaitResult(t, done); !errors.Is(res.Err, errAccessRevoked) || res.BytesWritten != 0 {
+		t.Fatalf("queued intent = %+v, want access_revoked and zero bytes", res)
 	}
 	if got := proc.writtenPayloads(); len(got) != 0 {
 		t.Fatalf("revoked checked intent wrote %q", got)
 	}
 	if state, _ := hs.tokens.Status(tok.ID); state != "recorded" {
 		t.Fatalf("revoked token state = %q", state)
+	}
+}
+
+func TestContinuousReadableOutputRefusesTokenOnlyWithoutWriting(t *testing.T) {
+	proc := newContinuousRawProcess()
+	owner, rt := newTestOwner(t, proc)
+	ctrl := grantAgent(t, rt)
+	defer func() { _ = proc.Close() }()
+	hs := &hostSession{owner: owner, runtime: rt, now: time.Now}
+	hs.tokens = newTokenBook(rt.Incarnation(), time.Now)
+	owner.SetTokens(hs.tokens)
+	tok := mintRegionToken(t, hs)
+	done := make(chan ownerResult, 1)
+	owner.pending = append(owner.pending, ownerItem{kind: itemIntent, done: done, intent: &pendingIntent{
+		Intent: keyIntent(rt, ctrl, "Enter"), Interactive: true, Token: tok,
+		Canonical: canonicalIntent{AccessEpoch: tok.AccessEpoch},
+	}})
+	for range 8 {
+		owner.advance()
+	}
+	if res := <-done; !errors.Is(res.Err, sessionruntime.ErrCompletenessUnknown) || res.BytesWritten != 0 {
+		t.Fatalf("token-only intent = %+v", res)
+	}
+	if got := proc.writtenPayloads(); len(got) != 0 {
+		t.Fatalf("token-only intent wrote %q", got)
+	}
+	if state, _ := hs.tokens.Status(tok.ID); state != "recorded" {
+		t.Fatalf("token state = %q", state)
 	}
 }
 

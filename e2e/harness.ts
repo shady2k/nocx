@@ -1134,6 +1134,20 @@ export function documentDir(isolatedHome: string): string {
     : join(isolatedHome, '.config', app)
 }
 
+/** The persisted active tab in the backend's uistate.json — the durable
+ *  seam. It is a UI-state document and not a setting (ADR-0048): which tab
+ *  was in front is not a decision anybody made. */
+export function persistedActiveTab(backend: VaultBackend): unknown {
+  try {
+    const doc = JSON.parse(
+      readFileSync(join(documentDir(backend.isolatedHome), 'uistate.json'), 'utf8'),
+    ) as { activeTab?: unknown }
+    return doc.activeTab
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Where an API collection's folder lives under a given isolated home.
  *

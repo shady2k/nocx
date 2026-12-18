@@ -153,6 +153,40 @@ export async function promptReadyForOpenedShell(
   await promptReady(page)
 }
 
+/** Open a saved SSH profile through Quick Connect. */
+export async function selectSavedSSHProfile(page: Page, name: string): Promise<void> {
+  await page.keyboard.press('Control+Shift+P')
+  const search = page.locator('.quick-connect__search input')
+  await baseExpect(search).toBeVisible()
+  await search.fill(name)
+  const row = page.locator('.quick-connect__item:not(.quick-connect__item--system)', {
+    hasText: name,
+  })
+  await baseExpect(row).toBeVisible()
+  await baseExpect(row).toHaveAttribute('aria-selected', 'true')
+  await page.keyboard.press('Enter')
+}
+
+/** Replace the cold setup tab with a new Helper tab after installation (ADR-d3ggkw9d). */
+export async function openHelperPaneAfterServing(page: Page, profileName: string): Promise<void> {
+  const activeTab = page.locator('.nocx-tab[aria-selected="true"]')
+  const head = page.locator('.pane.active [data-testid="connection-head"]')
+  await baseExpect(head).toHaveAttribute('data-helper', 'serving', { timeout: 120_000 })
+  const setupPaneID = await activeTab.getAttribute('aria-controls')
+  if (!setupPaneID) throw new Error('The SSH setup tab has no pane')
+
+  await selectSavedSSHProfile(page, profileName)
+  await baseExpect(activeTab).not.toHaveAttribute('aria-controls', setupPaneID)
+  await promptReadyForOpenedShell(page)
+
+  const setupTab = page.locator(`.nocx-tab[aria-controls="${setupPaneID}"]`)
+  await setupTab.hover()
+  await setupTab.getByRole('button', { name: 'Close tab', exact: true }).click()
+  await baseExpect(setupTab).toHaveCount(0)
+  await clickIntoEditor(page)
+  await promptReady(page)
+}
+
 /**
  * Put the sidebar on `viewId` and leave it there.
  *

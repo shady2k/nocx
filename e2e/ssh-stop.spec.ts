@@ -9,7 +9,15 @@
  * and session.signal answered every remote session "unsupported" before
  * asking the helper, which can signal the host's own foreground group.
  */
-import { appReadyForInput, test, expect, promptReady, resolveBackend } from './harness'
+import {
+  appReadyForInput,
+  test,
+  expect,
+  promptReady,
+  resolveBackend,
+  selectSavedSSHProfile,
+  openHelperPaneAfterServing,
+} from './harness'
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -141,20 +149,14 @@ for (const method of ['Helper', 'Script'] as const) {
           keyPath: fixture.userKey,
         },
       })
-      await page.keyboard.press('Control+Shift+P')
-      const search = page.locator('.quick-connect__search input')
-      await expect(search).toBeVisible()
-      await search.fill(profileName)
-      await expect(page.locator('.quick-connect__item', { hasText: profileName })).toBeVisible({
-        timeout: 10_000,
-      })
-      await page.keyboard.press('Enter')
+      await selectSavedSSHProfile(page, profileName)
       const helperDialog = page.getByRole('dialog').filter({ hasText: 'Choose how nocx connects' })
       await expect(helperDialog).toBeVisible({ timeout: 30_000 })
       await helperDialog.getByRole('radio', { name: method }).click()
       await helperDialog.getByRole('button', { name: 'Continue' }).click()
       await expect(page.locator(TAB)).toHaveCount(2, { timeout: 30_000 })
-      await promptReady(page)
+      if (method === 'Helper') await openHelperPaneAfterServing(page, profileName)
+      else await promptReady(page)
       await expect(
         page.locator('.pane.active').getByRole('status', { name: 'Checking this shell…' }),
       ).toHaveCount(0, { timeout: 30_000 })

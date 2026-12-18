@@ -51,7 +51,8 @@ import {
   appReadyForInput,
   bindEndpoint,
   ensureAssistantVault,
-  promptReady,
+  selectSavedSSHProfile,
+  openHelperPaneAfterServing,
   VaultBackend,
   type BackendEndpoint,
 } from './harness'
@@ -72,8 +73,6 @@ import { askFromPrompt, chatRequests, toolResults } from './ask-gesture'
 const test = base
 
 const TAB = '.nocx-tab'
-const QUICK_CONNECT_SEARCH = '.quick-connect__search input'
-const QUICK_CONNECT_ITEM = '.quick-connect__item'
 const APPROVAL_TITLE = 'This action needs your approval'
 const ANSWER_BODY = '.cmd-output[data-answer-body]'
 
@@ -196,21 +195,14 @@ async function openPane(page: Page, profileName: string, method: 'raw' | 'helper
   await recordHostMethod(page, endpoint, hostKeyFingerprint(fixture.knownHosts), method)
   const tabs = page.locator(TAB)
   const beforeTabs = await tabs.count()
-  await page.keyboard.press('Control+Shift+P')
-  const search = page.locator(QUICK_CONNECT_SEARCH)
-  await expect(search).toBeVisible({ timeout: 30_000 })
-  await search.fill(profileName)
-  await expect(page.locator(QUICK_CONNECT_ITEM, { hasText: profileName })).toBeVisible({
-    timeout: 30_000,
-  })
-  await page.keyboard.press('Enter')
+  await selectSavedSSHProfile(page, profileName)
   await expect(tabs).toHaveCount(beforeTabs + 1, { timeout: 120_000 })
 }
 
 /** Open a pane to the fixture host in Helper mode and wait for its editor. */
 async function openHelperPane(page: Page, profileName: string): Promise<void> {
   await openPane(page, profileName, 'helper')
-  await promptReady(page)
+  await openHelperPaneAfterServing(page, profileName)
 }
 
 /** Create the saved connection this file opens, once per test that needs it:

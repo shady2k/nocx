@@ -286,6 +286,77 @@ test.describe('Vault — no keyring, full round trip', () => {
   })
 })
 
+test('a new SSH connection follows its group login and Vault password after rotation', async ({
+  page,
+}) => {
+  const backend = new VaultBackend(serverBin(), asDisposableRoot(createXdgDirs()))
+  const endpoint = await backend.start()
+  const wire = await openControlPlane(endpoint.port, endpoint.token)
+  try {
+    await wire.call('vault.setup', { passphrase: 'group-fixture-vault' })
+    const save = async (name: string) =>
+      (
+        (await wire.call('secrets.savePassword', {
+          name,
+          password: `fixture-${name}`,
+        })) as { row: string }
+      ).row
+    const group = {
+      id: 'g-prod',
+      name: 'Production',
+      defaults: {
+        user: 'deploy',
+        auth: 'password',
+        passwordSecret: await save('first'),
+      },
+    }
+    await wire.call('groups.create', group)
+    await bindEndpoint(page, endpoint)
+    await page.goto('/')
+    await appReadyForInput(page)
+    await page.keyboard.press('Meta+,')
+    await settingsReady(page)
+    await page.locator('.ui-grouped-nav__item[data-item="connections"]').click()
+    await page.locator('[role="toolbar"]').getByRole('button', { name: '+ New connection' }).click()
+    await page.locator('#quick-connect-input').fill('db.example')
+    await page.getByRole('button', { name: 'Next', exact: true }).click()
+    await page.locator('.cm-form').getByRole('combobox', { name: 'Group' }).selectOption(group.id)
+    await page.locator('.cm-form').getByRole('tab', { name: 'Authentication' }).click()
+    await expect(page.locator('#profile-auth-user')).toHaveValue('deploy')
+    await page.getByRole('button', { name: 'Create Connection', exact: true }).click()
+    await expect(page.locator('.cm-form')).not.toBeVisible()
+    const profiles = (await wire.call('profiles.list', {})) as SSHProfile[]
+    const profile = profiles.find((p) => p.options.host === 'db.example')!
+    for (const key of ['user', 'auth', 'passwordSecret'])
+      expect(profile.options).not.toHaveProperty(key)
+    const check = async () => {
+      const result = await wire.call('profiles.effective', { ids: [profile.id] })
+      expect(result).toMatchObject({
+        profiles: [
+          {
+            fields: {
+              user: { value: group.defaults.user },
+              auth: { value: 'password' },
+              passwordSecret: {
+                value: group.defaults.passwordSecret,
+                source: { kind: 'group', id: group.id },
+              },
+            },
+          },
+        ],
+      })
+    }
+    await check()
+    group.defaults.user = 'release'
+    group.defaults.passwordSecret = await save('second')
+    await wire.call('groups.apply', [group])
+    await check()
+  } finally {
+    wire.close()
+    backend.stop()
+  }
+})
+
 test('duplicates Vault-bound SSH profiles after unlock and keeps the original bindings', async ({
   page,
 }) => {

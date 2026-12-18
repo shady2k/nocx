@@ -3,12 +3,94 @@ package panedriver_test
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/panedriver"
 	"github.com/shady2k/nocx/internal/waittest"
 )
+
+func TestSecondLossDuringReadoptionRecoversTheSamePaneOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, out := newDriver(t)
+		defer d.Unbind("pane")
+		var attempts []uint64
+		d.SetAction(func(_ context.Context, pane string, generation uint64) error {
+			if pane != "pane" {
+				t.Errorf("unexpected recovery for %s", pane)
+			}
+			attempts = append(attempts, generation)
+			return nil
+		})
+		apply(d, connected(1, 1))
+		first := d.Bind("pane", "conn-a")
+		d.AdoptSession("pane", "conn-a", "shell", "instance", first)
+		apply(d, reconnecting(2, 1, "lost-link"))
+		apply(d, connected(3, 0))
+		synctest.Wait()
+		if len(attempts) != 1 || attempts[0] != first {
+			t.Fatalf("first recovery = %v, want binding %d", attempts, first)
+		}
+
+		// The supervisor reports a second loss between bindSSHConnection
+		// and AdoptSession in the reattacher.
+		next, err := d.RebindReadopt("", "pane", "conn-a", "shell", d.PaneLifetime("pane"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		apply(d, reconnecting(4, 1, "lost-link"))
+		d.AdoptSession("pane", "conn-a", "shell", "instance", next)
+		synctest.Wait()
+		if len(attempts) != 1 || out.last().SessionID != "shell" {
+			t.Fatalf("while offline: attempts=%v, pane=%+v", attempts, out.last())
+		}
+		apply(d, connected(5, 0))
+		apply(d, connected(6, 1))
+		synctest.Wait()
+		if len(attempts) != 2 || attempts[1] != next {
+			t.Fatalf("recovery attempts = %v, want [%d %d]", attempts, first, next)
+		}
+	})
+}
+
+func TestSecondReturnWaitsForThePreviousReconnectToFinish(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, _ := newDriver(t)
+		defer d.Unbind("pane")
+		apply(d, connected(1, 1))
+		first := d.Bind("pane", "conn-a")
+		d.AdoptSession("pane", "conn-a", "shell", "instance", first)
+		release := make(chan struct{})
+		var attempts []uint64
+		d.SetAction(func(_ context.Context, _ string, generation uint64) error {
+			attempts = append(attempts, generation)
+			if generation == first {
+				<-release // The transport still holds the pane's reconnect guard.
+			}
+			return nil
+		})
+		apply(d, reconnecting(2, 1, "lost-link"))
+		apply(d, connected(3, 0))
+		synctest.Wait()
+		next, err := d.RebindReadopt("", "pane", "conn-a", "shell", d.PaneLifetime("pane"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		apply(d, reconnecting(4, 1, "lost-link"))
+		apply(d, connected(5, 0))
+		d.AdoptSession("pane", "conn-a", "shell", "instance", next)
+		synctest.Wait()
+		if len(attempts) != 1 {
+			t.Fatalf("overlapping recovery attempts: %v", attempts)
+		}
+		close(release)
+		synctest.Wait()
+		if len(attempts) != 2 || attempts[1] != next {
+			t.Fatalf("recovery attempts = %v, want [%d %d]", attempts, first, next)
+		}
+	})
+}
 
 func TestSameConnectionRebindClearsSessionAndRefusesOlderAdoption(t *testing.T) {
 	d, out := newDriver(t)

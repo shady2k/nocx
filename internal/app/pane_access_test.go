@@ -336,14 +336,13 @@ func TestRevokeResolvesAsErrorOnlyWhenCancelledWhileHelperWaits(t *testing.T) {
 	}
 }
 
-// Paired successes/failures for revokeOne: a session nothing holds any more
-// needs no bump at all, and a helper that answers with an error resolves as "error".
-func TestRevokeIsAckImmediatelyWhenNoHelperHoldsTheSession(t *testing.T) {
+// A missing helper lookup cannot distinguish a closed session from a broken channel.
+func TestRevokeKeepsAdmissionClosedWhenHelperLookupFails(t *testing.T) {
 	lookup := &fakeLookup{helpers: map[string]paneHelpers{}}
 	hub := newPaneAccessHub(nil, lookup)
 	res := hub.revoke(context.Background(), []string{"sess-gone"})
-	if res["sess-gone"] != "ack" {
-		t.Fatalf("confirmedBy = %v, want ack for a session nothing holds", res)
+	if res["sess-gone"] != "error" || hub.admitting("sess-gone") {
+		t.Fatalf("unconfirmed revocation must remain closed: %v", res)
 	}
 }
 

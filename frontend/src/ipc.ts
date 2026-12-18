@@ -692,7 +692,7 @@ export class SessionHandle {
    *  actually writes. A retry that dropped it would deliver the same
    *  keystrokes under a different encoding than the one the surface chose. */
   intent(kind: SessionIntentKind, payload: string, framing?: 'bare'): Promise<SessionIntentResult> {
-    return this._intent(kind, payload, true, framing)
+    return this._intent(kind, payload, framing)
   }
 
   /** The wire's own encoding of one intent payload, in the one place that
@@ -714,7 +714,6 @@ export class SessionHandle {
   private async _intent(
     kind: SessionIntentKind,
     payload: string,
-    mayRepresent: boolean,
     framing?: 'bare',
     attempt = 1,
     epoch = this.intentEpoch,
@@ -738,15 +737,6 @@ export class SessionHandle {
     // after this point re-presents or re-seats a cancelled intent.
     if (epoch < this.intentEpoch) {
       return result
-    }
-    if (
-      mayRepresent &&
-      result.state === 'refused' &&
-      result.refusal?.cause === 'access_revoked' &&
-      result.bytesWritten === 0 &&
-      this.accessEpoch !== presented
-    ) {
-      return this._intent(kind, payload, false, framing)
     }
     // Retry only a zero-byte refusal for queue capacity. The caller settles
     // expired commands and can release the input queue after a refused focus.
@@ -779,7 +769,7 @@ export class SessionHandle {
         if (epoch !== this.intentEpoch) return result
         // THE SAME FRAMING, ON EVERY PRESENTATION (nocx-evj4b.1.2): the wait
         // is about WHEN the intent is presented, never about HOW.
-        return this._intent(kind, payload, false, framing, attempt + 1, epoch)
+        return this._intent(kind, payload, framing, attempt + 1, epoch)
       }
       if (cause !== 'access_revoked') {
         log.warn('nocx: a keystroke was refused with nothing written and is not retried', {

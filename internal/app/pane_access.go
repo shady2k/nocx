@@ -354,7 +354,9 @@ func (h *paneAccessHub) revoke(ctx context.Context, sessions []string) map[strin
 		go func(sid string) {
 			defer wg.Done()
 			confirmed := h.revokeOne(ctx, sid)
-			h.markPending(sid, false)
+			if confirmed == "ack" {
+				h.markPending(sid, false)
+			}
 			mu.Lock()
 			result[sid] = confirmed
 			mu.Unlock()
@@ -376,13 +378,12 @@ type bumpOutcome struct {
 // or the Registrar holds.
 func (h *paneAccessHub) revokeOne(ctx context.Context, sessionID string) string {
 	if h.lookup == nil {
-		return "ack"
+		return "error"
 	}
 	helper, ok := h.lookup.HelperFor(ctx, sessionID)
 	if !ok {
-		// Nothing holds this pane's terminal any more. There is no old
-		// intent left that could still commit against it.
-		return "ack"
+		// A lookup failure does not prove the remote session has ended.
+		return "error"
 	}
 	above := h.aboveFor(sessionID)
 

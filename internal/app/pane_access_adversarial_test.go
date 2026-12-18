@@ -304,8 +304,8 @@ func TestRevokeWaitsForHelperOrCtxCancelAndAdmittingTracksPending(t *testing.T) 
 	case <-time.After(watchdogBound):
 		t.Fatal("revoke did not resolve once ctx cancelled")
 	}
-	if !hub.admitting("sess-w1") {
-		t.Fatal("admitting did not restore after revoke finished")
+	if hub.admitting("sess-w1") {
+		t.Fatal("unconfirmed revocation reopened admission")
 	}
 }
 

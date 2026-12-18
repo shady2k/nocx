@@ -1,8 +1,8 @@
 /**
- * A cold Helper-mode open waits for its remote owner (ADR-kb39ezpx).
+ * A cold Helper-mode open runs an ordinary shell (ADR-d3ggkw9d).
  * The paced upload exposes one Operations row with progress and no Cancel
  * (ADR-tyekqwf3). An already open pane still runs commands. Releasing the
- * upload lets the first remote shell start, and reopening reuses the install.
+ * upload lets a new tab use the installed helper.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -19,6 +19,7 @@ import {
   test,
   appReadyForInput,
   promptReady,
+  promptReadyForOpenedShell,
   type BackendEndpoint,
   resolveBackend,
   showSidebarView,
@@ -174,7 +175,11 @@ test('one install row tracks the wait for the first remote shell', async ({ page
     const wireId = await firstPane.getAttribute('data-pane-wire-id')
     if (wireId === null) throw new Error('the opening SSH pane has no wire id')
     await expect.poll(() => connections.get(wireId)?.transport.state).toBe('connected')
-    await expect(firstPane).not.toHaveAttribute('data-session-id', /.+/)
+    await expect(firstPane.getByTestId('connection-head')).toHaveAttribute(
+      'data-attempt',
+      /^plain:/,
+    )
+    await expect(firstPane).toHaveAttribute('data-session-id', /.+/)
 
     // THE ROW. It names the catalogue's sentence because it is the row for
     // this attempt, and nothing else in the product says that sentence.
@@ -196,7 +201,9 @@ test('one install row tracks the wait for the first remote shell', async ({ page
       )
       .toBe(true)
 
-    // The opening pane is pending. The already running session keeps its
+    const firstSession = await firstPane.getAttribute('data-session-id')
+    if (firstSession === null) throw new Error('the ordinary SSH pane has no session')
+    // The ordinary pane is open. The already running local session keeps its
     // original identity and round-trips input while the separate copy runs.
     await localTab.click()
     await expect(page.locator(PANE)).toHaveAttribute('data-session-id', localSession)
@@ -205,7 +212,7 @@ test('one install row tracks the wait for the first remote shell', async ({ page
     await expect(firstPane).toHaveAttribute('data-pane-wire-id', wireId)
     await showSidebarView(page, 'operations')
     await expect(row).toHaveCount(1)
-    await expect(firstPane).not.toHaveAttribute('data-session-id', /.+/)
+    await expect(firstPane).toHaveAttribute('data-session-id', firstSession)
     expect(connections.get(wireId)?.transport.state).toBe('connected')
 
     writeFileSync(fixture.release, '')
@@ -213,15 +220,15 @@ test('one install row tracks the wait for the first remote shell', async ({ page
     await expect(page.getByTestId('operations-panel')).toContainText('Nothing is running')
     await expect(page.locator('.ui-operation-row')).toHaveCount(0)
 
-    const first = await remoteOwner(page, endpoint, fixture.home)
-    await runCommand(page, 'echo INSTALL-DONE-$((2121*2))', 'INSTALL-DONE-4242')
+    await expect(firstPane).toHaveAttribute('data-session-id', firstSession)
 
     await openFromPalette(page, name)
     await expect(tabs).toHaveCount(3, { timeout: 30_000 })
     await expect(tabs.last()).toHaveAttribute('aria-selected', 'true')
+    await promptReadyForOpenedShell(page)
     const reopened = await remoteOwner(page, endpoint, fixture.home)
-    expect(reopened.session).not.toBe(first.session)
-    expect(reopened.generation).toBe(first.generation)
+    expect(reopened.session).not.toBe(firstSession)
+    await runCommand(page, 'echo INSTALL-DONE-$((2121*2))', 'INSTALL-DONE-4242')
     await expect(
       page.getByRole('dialog').filter({ hasText: 'Choose how nocx connects' }),
     ).toHaveCount(0)

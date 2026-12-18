@@ -136,6 +136,8 @@ export interface StartSshdOptions {
    * the host's own tools are whatever the machine has.
    */
   portsTools?: 'fake' | 'absent'
+  /** Host fixture tools that take priority over the machine's PATH. */
+  pathPrefix?: string
   /** Extra flags, e.g. `['-password', 'secret']`. */
   args?: string[]
 }
@@ -253,6 +255,9 @@ export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Pro
       cwd: opts.cwd,
       env: {
         ...process.env,
+        ...(opts.pathPrefix === undefined
+          ? {}
+          : { PATH: [opts.pathPrefix, process.env.PATH].join(path.delimiter) }),
         HOME: opts.home,
         ZDOTDIR: opts.home,
         XDG_CONFIG_HOME: path.join(opts.home, '.config'),

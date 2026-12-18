@@ -1205,9 +1205,8 @@ func TestHostedOpenReusesServingHelperWithoutAnArtifactToUpload(t *testing.T) {
 		t.Fatalf("the serving helper did not open the shell: selected=%v err=%v", selected, err)
 	}
 	defer func() { _ = opened.Session.Close() }()
-	want := []deploy.Platform{{GOOS: "linux", GOARCH: "amd64"}}
-	if !slices.Equal(lookedUp, want) {
-		t.Fatalf("artifact lookups = %+v, want %+v", lookedUp, want)
+	if len(lookedUp) != 0 {
+		t.Fatalf("an already serving helper needs no artifact lookup, got %+v", lookedUp)
 	}
 	if provider.install != nil || provider.laneCount() != before+1 {
 		t.Fatal("opening a shell on the serving helper should add only one shell lane")

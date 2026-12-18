@@ -12504,14 +12504,13 @@ export class TerminalContent extends BasePaneContent {
         // its height. It is glided; the freeze that precedes it has its own.
         this._setEditorPlacement('inline')
         if (!editor.isVisible) {
-          // Readiness can leave this same attempt open. Reveal its composer
-          // without taking a control's keyboard; a real completion retains
-          // the ordinary hand-back to the prompt.
+          // A returning prompt can reclaim the grid, but a focused text
+          // field elsewhere keeps the keyboard even after command completion.
           const attemptId = this.scrollback?.blockManager.runningBlock?.attemptId
           const focus =
-            !attemptId ||
-            this.lifecycle.attempt(attemptId)?.state !== 'open' ||
-            this.keyboardOnGridOrUnclaimed()
+            this.keyboardOnGridOrUnclaimed() ||
+            (!isTextEntry(document.activeElement) &&
+              (!attemptId || this.lifecycle.attempt(attemptId)?.state !== 'open'))
           const sb = this.scrollback
           if (sb) {
             sb.settleAround(() => {

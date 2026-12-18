@@ -29,11 +29,13 @@ import (
 	"github.com/shady2k/nocx/internal/helper/consent"
 	"github.com/shady2k/nocx/internal/helper/deploy"
 	"github.com/shady2k/nocx/internal/helper/host"
+	helperlocal "github.com/shady2k/nocx/internal/helper/local"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	helpersession "github.com/shady2k/nocx/internal/helper/session"
 	"github.com/shady2k/nocx/internal/helper/sshconn"
 	"github.com/shady2k/nocx/internal/helper/sshdial"
 	"github.com/shady2k/nocx/internal/helper/sshsvc"
+	"github.com/shady2k/nocx/internal/hostconn/hostconntest"
 	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/lifecyclepub"
@@ -101,10 +103,16 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(shortRoot) })
 	home := filepath.Join(shortRoot, "h")
 	source := realHelperArtifacts(t)
-	installedPath := deploy.InstalledPath(home, deploy.Platform{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH}, source.hash())
+	platform := deploy.Platform{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH}
+	installedPath := deploy.InstalledPath(home, platform, source.hash())
 	// Stop the SSH stand and its in-flight work before looking up the daemon.
 	t.Cleanup(func() { endTheDaemon(t, installedPath) })
 	fx := startLiveSshd(t, true, withLiveSessionHome(home))
+	// This journey starts with the Helper already deployed. Cold deployment
+	// waits for a working SSH shell and is covered by the slow-preparation test.
+	if _, _, installErr := deploy.Ensure(t.Context(), helperlocal.FS{}, source, home, platform, nil); installErr != nil {
+		t.Fatalf("seed the installed far helper: %v", installErr)
+	}
 	logger := logtest.Slog(t)
 	sshLog := log.NewSlogAdapter(logger)
 	signerBlock, err := gossh.MarshalPrivateKey(fx.clientRaw, "")
@@ -184,6 +192,9 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 		paneConns: driver, farConnections: farConns, modes: modes,
 		log: logger, registry: registry, client: peer, sshTargets: rc,
 		dir: t.TempDir(), installed: helperInstalledStub(),
+		// The CWD journey requires the real prompt_ready event. A fake clock
+		// keeps CI scheduling from selecting Plain before that event arrives.
+		orderClock: hostconntest.New(),
 	}
 	lifePub := lifecyclepub.New(lifecycle.New(lifecycle.Options{}))
 	opener.kernel = lifePub
@@ -252,9 +263,11 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 	t.Cleanup(func() { _ = ws.Stop(context.Background()) })
 
 	// In helper mode the first pane is already owned by the installed helper.
-	first, err := ws.OpenSession(t.Context(), transport.OpenSpec{
+	firstCtx, cancelFirst := context.WithTimeout(t.Context(), time.Minute)
+	first, err := ws.OpenSession(firstCtx, transport.OpenSpec{
 		Kind: "ssh", ProfileID: "live-sshd-cwd", PaneID: firstPaneID, Cols: 100, Rows: 30,
 	})
+	cancelFirst()
 	if err != nil {
 		t.Fatalf("open initial SSH pane: %v", err)
 	}
@@ -266,6 +279,9 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 	connectionID, bound := driver.SessionConnectionID(firstPaneID, string(firstSID))
 	if !bound || first.Hosted == nil || first.Hosted.HelperCommand != installedPath || first.Hosted.Fingerprint != fingerprint {
 		t.Fatalf("initial SSH pane did not open through the installed far helper: bound=%t, hosted=%+v", bound, first.Hosted)
+	}
+	if first.Hosted.IntegrationStatus != transport.IntegrationIntegrated {
+		t.Fatalf("initial helper shell did not prove readiness: %q", first.Hosted.IntegrationStatus)
 	}
 	firstLease, serving := far.Serving(connectionID)
 	if !serving {
@@ -323,7 +339,9 @@ func TestARealRemoteCDReachesTheAttachedRendererAsCwdMetadata(t *testing.T) {
 	}
 	// An open retried after local-helper replacement must not reuse the
 	// retiring client's binding, even when the destination has not changed.
-	openCtx := context.WithValue(context.Background(), sshPaneBindingKey{}, sshPaneBinding{
+	retryCtx, cancelRetry := context.WithTimeout(t.Context(), time.Minute)
+	defer cancelRetry()
+	openCtx := context.WithValue(retryCtx, sshPaneBindingKey{}, sshPaneBinding{
 		client: &helperclient.Client{}, connectionID: "retired-connection", generation: generation,
 	})
 	opened, err := ws.OpenSession(openCtx, transport.OpenSpec{

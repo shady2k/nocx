@@ -46,12 +46,15 @@ import {
   standalone as base,
   bindEndpoint,
   openControlPlane,
+  openHelperPaneAfterServing,
   promptReady,
+  promptReadyForOpenedShell,
   type BackendEndpoint,
   type DisposableRoot,
   VaultBackend,
 } from './harness'
 import { startSshd, type SshdFixture } from './sshd-fixture'
+import { recordPaneConnections } from './pane-connections'
 import { readStand } from './stand'
 
 const test = base
@@ -110,6 +113,7 @@ async function freshClient(browser: Browser, ep: BackendEndpoint): Promise<Page>
   // config's `use`, so `goto('/')` would have no origin to resolve against.
   const context = await browser.newContext({ baseURL: BASE_URL })
   const page = await context.newPage()
+  recordPaneConnections(page)
   await bindEndpoint(page, ep)
   await page.goto('/')
   return page
@@ -171,7 +175,7 @@ async function seedVaultKeyProfile(
  * a shell ever started.
  */
 async function openProfileAndWaitForItsPane(
-  browser: Browser,
+  page: Page,
   ep: BackendEndpoint,
   profileName: string,
   /** Whether this open still owes the connect-time ask. The answer is keyed by
@@ -180,8 +184,6 @@ async function openProfileAndWaitForItsPane(
    *  it produces is the proof that nothing was asked. */
   answerAsk: boolean,
 ): Promise<string> {
-  const page = await freshClient(browser, ep)
-  await promptReady(page)
   const before = (await liveSessions(ep)).map((s) => s.sessionId)
   await openSavedProfile(page, profileName)
   if (answerAsk) {
@@ -193,6 +195,9 @@ async function openProfileAndWaitForItsPane(
     await helperAsk.getByRole('radio', { name: 'Helper' }).click()
     await helperAsk.getByRole('button', { name: 'Continue' }).click()
     await expect(helperAsk).not.toBeVisible()
+    await openHelperPaneAfterServing(page, profileName)
+  } else {
+    await promptReadyForOpenedShell(page)
   }
 
   const activePane = page.locator('.pane.active')
@@ -200,12 +205,10 @@ async function openProfileAndWaitForItsPane(
   await expect
     .poll(
       async () => {
-        const fresh = (await liveSessions(ep)).find(
-          (session) => !before.includes(session.sessionId),
-        )
-        if (fresh === undefined) return false
-        if ((await activePane.getAttribute('data-session-id')) !== fresh.sessionId) return false
-        opened = fresh.sessionId
+        const bound = await activePane.getAttribute('data-session-id')
+        if (bound === null || before.includes(bound)) return false
+        if (!(await liveSessions(ep)).some((session) => session.sessionId === bound)) return false
+        opened = bound
         return true
       },
       { timeout: 120_000, message: `opening ${profileName} never produced a pane of its own` },
@@ -263,8 +266,10 @@ test.describe('a vault-held key opens a pane through the helper', () => {
       // after the far host accepted a signature made with rsa-sha2-256 or
       // -512. With the helper's signer unable to be asked for an algorithm,
       // this was `ssh-rsa`, the host refused it, and no pane appeared.
+      const page = await freshClient(browser, endpoint)
+      await promptReady(page)
       const beforeRsa = authenticatedConnections(fixture)
-      await openProfileAndWaitForItsPane(browser, endpoint, RSA_PROFILE, true)
+      await openProfileAndWaitForItsPane(page, endpoint, RSA_PROFILE, true)
       expect(
         authenticatedConnections(fixture),
         'the far host did not authenticate the RSA-keyed pane',
@@ -280,7 +285,7 @@ test.describe('a vault-held key opens a pane through the helper', () => {
       // first open's answer was recorded against this host's fingerprint, which
       // is what "asked once per machine" means. A dialog here would fail the
       // wait below, so the pane is the assertion.
-      await openProfileAndWaitForItsPane(browser, endpoint, ED25519_PROFILE, false)
+      await openProfileAndWaitForItsPane(page, endpoint, ED25519_PROFILE, false)
       expect(
         authenticatedConnections(fixture),
         'the far host did not authenticate the ed25519-keyed pane',

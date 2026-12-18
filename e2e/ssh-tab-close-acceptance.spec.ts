@@ -6,7 +6,9 @@ import {
   bindEndpoint,
   endDaemonsUnder,
   expect,
+  openHelperPaneAfterServing,
   promptReady,
+  promptReadyForOpenedShell,
   resolveBackend,
   standalone as test,
   VaultBackend,
@@ -97,6 +99,11 @@ for (const method of ['helper', 'script'] as const) {
       await expect(page.locator('.quick-connect__item', { hasText: name })).toBeVisible()
       await page.keyboard.press('Enter')
       await expect(page.locator(TAB)).toHaveCount(2, { timeout: 120_000 })
+      if (method === 'helper') {
+        // The cold tab may use an ordinary PTY while the helper installs.
+        // Duplicate from a fresh tab whose shell is owned by the ready helper.
+        await openHelperPaneAfterServing(page, name)
+      }
       const source = page.locator(`${TAB}[aria-selected="true"]`)
       const sourceId = (await source.getAttribute('data-pane-id'))!
       const first = await command(page, 'echo SOURCE-A; echo SHELLA=$$; tty', 'SOURCE-A')
@@ -106,6 +113,7 @@ for (const method of ['helper', 'script'] as const) {
       await source.click({ button: 'right' })
       await page.locator('.ui-context-menu__item', { hasText: 'Duplicate' }).first().click()
       await expect(page.locator(TAB)).toHaveCount(3, { timeout: 120_000 })
+      if (method === 'helper') await promptReadyForOpenedShell(page)
       const copyId = (await page
         .locator(`${TAB}[aria-selected="true"]`)
         .getAttribute('data-pane-id'))!

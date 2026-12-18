@@ -46,7 +46,15 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import type { Page } from '@playwright/test'
-import { test, expect, promptReady, clickIntoEditor, resolveBackend } from './harness'
+import {
+  test,
+  expect,
+  promptReady,
+  clickIntoEditor,
+  resolveBackend,
+  selectSavedSSHProfile,
+  openHelperPaneAfterServing,
+} from './harness'
 import {
   hostKeyFingerprint,
   recordHostMethod,
@@ -282,22 +290,17 @@ for (const hostMode of ['script', 'helper'] as const) {
         if (hostMode === 'script') {
           await recordHostMethod(page, info, hostKeyFingerprint(fixture.knownHosts), 'script')
         }
-        await page.keyboard.press('Control+Shift+P')
-        const search = page.locator('.quick-connect__search input')
-        await expect(search).toBeVisible({ timeout: 30_000 })
-        await search.fill(profileName)
-        await expect(page.locator('.quick-connect__item', { hasText: profileName })).toBeVisible({
-          timeout: 30_000,
-        })
-        await page.keyboard.press('Enter')
+        await selectSavedSSHProfile(page, profileName)
         if (hostMode === 'helper') {
           const helperAsk = page.getByRole('dialog').filter({ hasText: 'Choose how nocx connects' })
           await expect(helperAsk).toBeVisible({ timeout: 30_000 })
           await helperAsk.getByRole('radio', { name: 'Helper' }).click()
           await helperAsk.getByRole('button', { name: 'Continue' }).click()
           await expect(helperAsk).not.toBeVisible()
+          await openHelperPaneAfterServing(page, profileName)
+        } else {
+          await promptReady(page)
         }
-        await promptReady(page)
         if (scenario === 'top') await expectOneBlockAcrossRepaints(page)
         else await expectHistoryFirstRepaint(page, scenario === 'clear')
         // The pane really is the far host's: the block's where-line names the

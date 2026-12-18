@@ -551,9 +551,8 @@ func (r *Registry) Acquire(ctx context.Context, connectionID string) (*Lease, er
 	return r.acquire(ctx, connectionID, "")
 }
 
-// AcquireShell waits for the authenticated host's helper before a pane can
-// spawn. A waiting pane lets the connection's decision install on a healthy
-// link before a terminal channel exists.
+// AcquireShell waits for the authenticated host's helper within the pane's
+// budget. The connection actor decides when the background install may start.
 func (r *Registry) AcquireShell(ctx context.Context, connectionID, fingerprint string) (*Lease, error) {
 	if fingerprint == "" {
 		return nil, &Unavailable{Reason: ReasonConnection, Action: ActionNone}

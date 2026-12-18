@@ -106,6 +106,7 @@ func TestRemoteHelperOpenRecordsTheAuthenticatedFingerprint(t *testing.T) {
 
 	hosted := &hostedOpeners{local: stand.opener, remote: remote}
 	cfg := stand.sshConfig("helper", nil)
+	cfg.ShellInput = true
 	cfg.PaneID = "alx895-pane"
 	cfg.ProfileID = "ssh:alx895"
 	cfg.Cols, cfg.Rows = 80, 24
@@ -150,6 +151,7 @@ func TestRemoteHelperOpenRecordsTheAuthenticatedFingerprint(t *testing.T) {
 	}
 
 	cfg = stand.sshConfig("helper", nil)
+	cfg.ShellInput = true
 	cfg.PaneID = "alx895-next-pane"
 	cfg.ProfileID = "ssh:alx895"
 	cfg.Cols, cfg.Rows = 80, 24

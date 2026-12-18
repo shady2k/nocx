@@ -57,9 +57,6 @@ import {
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import type { PaneConnection } from '../frontend/src/generated/pane.connection'
-import type { SessionsInventoryResult } from '../frontend/src/generated/sessions.inventory'
-
 import {
   appReadyForInput,
   expect,
@@ -69,7 +66,6 @@ import {
   test,
   type Page,
 } from './harness'
-import { startFaultProxy, type FaultProxy } from './fault-proxy'
 import { readStand } from './stand'
 import {
   hostKeyFingerprint,
@@ -133,14 +129,59 @@ interface Stand {
 }
 
 /** Start a fixture on its own disposable home, with the row's fault switches. */
-async function startStand(args: string[], options: { inputLog?: boolean } = {}): Promise<Stand> {
+async function startStand(
+  args: string[],
+  options: {
+    inputLog?: boolean
+    holdPlatformProbe?: boolean
+    holdHelperBridge?: boolean
+    holdHelperUpload?: boolean
+  } = {},
+): Promise<Stand> {
   const root = mkdtempSync(path.join(tmpdir(), 'nocx-fault-row-'))
   const home = path.join(root, 'home')
   mkdirSync(home, { recursive: true, mode: 0o700 })
   const logRoot = path.join(root, 'input')
   mkdirSync(logRoot, { recursive: true, mode: 0o700 })
+  const tools = path.join(root, 'tools')
+  const fixtureTools = options.holdPlatformProbe || options.holdHelperBridge
+  if (fixtureTools) mkdirSync(tools)
+  if (options.holdPlatformProbe) {
+    writeFileSync(
+      path.join(tools, 'uname'),
+      `#!/bin/sh
+if [ "$*" = "-s -m" ]; then
+  : > "$HOME/platform-probe-started"
+  while [ ! -f "$HOME/platform-probe-released" ]; do sleep 1; done
+fi
+exec /usr/bin/uname "$@"
+`,
+      { mode: 0o700 },
+    )
+  }
+  if (options.holdHelperBridge) {
+    writeFileSync(
+      path.join(tools, 'bash'),
+      `#!/bin/sh
+case "$2" in
+  *"/nocx-helper bridge "*)
+    if [ -e "$HOME/hold-helper-bridge" ]; then
+      : > "$HOME/helper-bridge-started"
+      while [ -e "$HOME/hold-helper-bridge" ]; do sleep 1; done
+    fi
+    ;;
+esac
+exec /bin/bash "$@"
+`,
+      { mode: 0o700 },
+    )
+  }
   const sshd = await startSshd({
     home,
+    pathPrefix: fixtureTools ? tools : undefined,
+    slowSftp: options.holdHelperUpload
+      ? { until: path.join(home, 'release-helper-upload'), bytesPerSecond: 16_384 }
+      : undefined,
     cwd: home,
     args: [...(options.inputLog === true ? ['-input-log', logRoot] : []), ...args],
   })
@@ -439,12 +480,7 @@ async function expectInputLogged(
 
 /** Delete the profile and end the fixture. Never lets a cleanup throw over the
  *  failure that caused it. */
-async function closeRow(
-  page: Page,
-  profileId: string | null,
-  stand: Stand | null,
-  proxy: FaultProxy | null = null,
-): Promise<void> {
+async function closeRow(page: Page, profileId: string | null, stand: Stand | null): Promise<void> {
   try {
     if (profileId !== null) {
       const endpoint = await resolveBackend(page)
@@ -453,7 +489,6 @@ async function closeRow(
   } catch {
     // The test's own failure is the one to report.
   }
-  await proxy?.close().catch(() => {})
   if (stand !== null) {
     await stopSshd(stand.sshd)
     rmSync(stand.root, { recursive: true, force: true })
@@ -775,17 +810,13 @@ test('a legacy loader that cannot be retired still leaves a shell that runs (C15
   }
 })
 
-/** A refused Helper open reaches the connection head without adopting a shell. */
 async function expectHelperRefusal(page: Page, reason: string | RegExp): Promise<void> {
   const pane = page.locator(PANE)
   const head = pane.getByTestId('connection-head')
-  await expect(head).toHaveAttribute('data-state', 'failed', { timeout: 30_000 })
+  await expect(head).toHaveAttribute('data-helper', 'unavailable', { timeout: 30_000 })
   await expect(head).toContainText(reason)
-  await expect(pane).not.toHaveAttribute('data-session-id', /.+/)
-  await expect(pane.locator('[data-testid="pane-start-error"]')).toHaveCount(0)
+  await expect(pane).toHaveAttribute('data-session-id', /.+/)
   await expect(pane.locator('.cmd-block')).toHaveCount(0)
-  await expect(head.getByRole('button', { name: 'Reconnect' })).toBeEnabled()
-  await expect(head.getByRole('button', { name: 'Open with plain ssh' })).toBeEnabled()
 }
 
 async function expectInstallRowGone(page: Page): Promise<void> {
@@ -796,9 +827,7 @@ async function expectInstallRowGone(page: Page): Promise<void> {
   await expect(page.getByTestId('operations-panel')).toContainText('Nothing is running')
 }
 
-test('a full disk refuses Helper and an explicitly selected Raw shell works (Q7, C2)', async ({
-  page,
-}) => {
+test('a full disk refuses Helper and the ordinary shell takes input (Q7, C2)', async ({ page }) => {
   test.setTimeout(180_000)
   const name = `e2e-fault-diskfull-${Date.now()}`
   let stand: Stand | null = null
@@ -817,11 +846,7 @@ test('a full disk refuses Helper and an explicitly selected Raw shell works (Q7,
     await answerHostMethod(page, stand.sshd, 'helper')
     await selectSavedProfile(page, name)
     await expectHelperRefusal(page, /could not be installed|install-failed/)
-    expect(inputLogs(stand.sshd)).toEqual([])
     await expectInstallRowGone(page)
-
-    await answerHostMethod(page, stand.sshd, 'raw')
-    await page.locator(HEAD).getByRole('button', { name: 'Reconnect' }).click()
     await expect
       .poll(() => inputLogs(stand!.sshd).filter((log) => log.kind === 'shell').length, {
         timeout: 90_000,
@@ -869,6 +894,10 @@ test('a noexec home refuses Helper and leaves the Script session working (Q7, C2
     await answerHostMethod(page, stand.sshd, 'helper')
     await selectSavedProfile(page, name)
 
+    await expectHelperRefusal(
+      page,
+      /exec-forbidden|install-failed|refused to run|could not be installed/,
+    )
     // The fixture identifies the denied binary even when the verification
     // exec is reported to the pane as an installation failure.
     await expect
@@ -878,12 +907,10 @@ test('a noexec home refuses Helper and leaves the Script session working (Q7, C2
           .some((line) => line.startsWith('INSTALLFAULTEXEC=') && line.endsWith('/nocx-helper')),
       )
       .toBe(true)
-    await expectHelperRefusal(
-      page,
-      /exec-forbidden|install-failed|refused to run|could not be installed/,
-    )
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'unavailable')
-    expect(inputLogs(stand.sshd)).toEqual(scriptChannels)
+    expect(inputLogs(stand.sshd).filter((log) => log.kind === 'exec')).toEqual(
+      scriptChannels.filter((log) => log.kind === 'exec'),
+    )
     await expectInstallRowGone(page)
 
     await page.locator(`.nocx-tab[aria-controls="${scriptPanel}"]`).click()
@@ -898,79 +925,128 @@ test('a noexec home refuses Helper and leaves the Script session working (Q7, C2
   }
 })
 
-/** An explicit Helper open can install on a slow connection. The background
- * C9 gate still applies without a waiting Helper pane. */
-test('a waiting Helper pane installs on a slow connection and opens remotely (C9)', async ({
-  page,
-}) => {
+for (const mode of ['raw', 'script'] as const) {
+  test(`${mode} runs a command while the helper platform probe is held`, async ({ page }) => {
+    const name = `e2e-held-platform-${mode}-${Date.now()}`
+    const stand = await startStand([], { inputLog: true, holdPlatformProbe: true })
+    let profileId: string | null = null
+    try {
+      trustHostKey(stand.sshd, stand.sshd.port)
+      await page.goto('/')
+      await appReadyForInput(page)
+      profileId = await createProfile(page, {
+        name,
+        port: stand.sshd.port,
+        keyPath: stand.sshd.userKey,
+      })
+      await answerHostMethod(page, stand.sshd, mode)
+      await openSavedProfile(page, name)
+      const line = 'echo "NOCX""-PLATFORM-$((6*7))"'
+      if (mode === 'raw') {
+        await typeIntoLiveTerminal(page, line)
+      } else {
+        expect(await typeAtShownShell(page, line)).toBe('integrated')
+      }
+      await expect(page.locator(PANE)).toContainText('NOCX-PLATFORM-42')
+      expect(existsSync(path.join(stand.home, 'platform-probe-started'))).toBe(false)
+    } finally {
+      writeFileSync(path.join(stand.home, 'platform-probe-released'), '')
+      await closeRow(page, profileId, stand)
+    }
+  })
+}
+
+test('a Helper fallback stays failed when the server refuses the PTY', async ({ page }) => {
+  const name = `e2e-refused-pty-${Date.now()}`
+  const stand = await startStand(['-refuse-pty'], { inputLog: true })
+  let profileId: string | null = null
+  try {
+    trustHostKey(stand.sshd, stand.sshd.port)
+    await page.goto('/')
+    await appReadyForInput(page)
+    profileId = await createProfile(page, {
+      name,
+      port: stand.sshd.port,
+      keyPath: stand.sshd.userKey,
+    })
+    await answerHostMethod(page, stand.sshd, 'helper')
+    await selectSavedProfile(page, name)
+    await expect.poll(() => stand.sshd.lines().includes('PTYREFUSED=1')).toBe(true)
+    await expect(page.locator(PANE)).not.toHaveAttribute('data-session-id', /.+/)
+    await expect(page.locator(PANE).getByTestId('pane-start-error')).toContainText('pty-req failed')
+    expect(inputLogs(stand.sshd)).toEqual([])
+  } finally {
+    await closeRow(page, profileId, stand)
+  }
+})
+
+test('slow Helper preparation keeps the ordinary SSH terminal usable (C9)', async ({ page }) => {
   test.setTimeout(180_000)
   const name = `e2e-fault-slow-${Date.now()}`
   let stand: Stand | null = null
-  let proxy: FaultProxy | null = null
   let profileId: string | null = null
-  const observations: PaneConnection[] = []
-  page.on('websocket', (socket) => {
-    socket.on('framereceived', ({ payload }) => {
-      if (typeof payload !== 'string') return
-      const frame = JSON.parse(payload) as { method?: string; params: PaneConnection }
-      if (frame.method === 'pane.connection') observations.push(frame.params)
-    })
-  })
   try {
-    stand = await startStand([], { inputLog: true })
-    proxy = await startFaultProxy(stand.sshd.host, stand.sshd.port)
-    proxy.slow(600)
-    trustHostKey(stand.sshd, proxy.port)
+    stand = await startStand([], {
+      inputLog: true,
+      holdHelperBridge: true,
+      holdHelperUpload: true,
+    })
+    trustHostKey(stand.sshd, stand.sshd.port)
     await page.goto('/')
     await appReadyForInput(page)
     await openOperationsAndRecord(page)
     profileId = await createProfile(page, {
       name,
-      port: proxy.port,
+      port: stand.sshd.port,
       keyPath: stand.sshd.userKey,
     })
     await answerHostMethod(page, stand.sshd, 'helper')
-    await selectSavedProfile(page, name)
-    await expect(page.locator(HEAD)).toHaveCount(1)
-    await showOperationsPanel(page)
+    const sid = await openSavedProfile(page, name)
     const pane = page.locator(PANE)
-    await expect(pane).toHaveAttribute('data-pane-wire-id', /.+/)
-    const wireId = await pane.getAttribute('data-pane-wire-id')
-    const row = page.locator('.ui-operation-row').filter({ hasText: INSTALL_SENTENCE })
-    await expect(row).toHaveCount(1, { timeout: 90_000 })
-    expect((await operationsRecord(page)).appeared).toBeGreaterThan(0)
-    await expect
-      .poll(() =>
-        observations.some(
-          (obs) =>
-            obs.paneId === wireId && obs.transport.state === 'connected' && obs.quality?.slow,
-        ),
-      )
-      .toBe(true)
-    await expect(pane).not.toHaveAttribute('data-session-id', /.+/)
+    const firstCommand = 'echo "NOCX""-SLOW-$((6*7))"'
+    expect(await typeAtShownShell(page, firstCommand)).toBe('plain')
+    const ptyLog = await expectInputLogged(stand.sshd, 'shell', firstCommand)
+    await expect(pane).toContainText('NOCX-SLOW-42')
     expect(installedHelpers(stand.home)).toEqual([])
-    // The copy has started on the slow connection. Let it finish promptly.
-    proxy.pass()
-    await expect(row).toHaveCount(0, { timeout: 120_000 })
-    await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving')
-    await expect(pane).toHaveAttribute('data-session-id', /.+/)
-    expect(installedHelpers(stand.home)).toHaveLength(1)
 
-    const endpoint = await resolveBackend(page)
-    const sid = await pane.getAttribute('data-session-id')
-    const inventory = await rpc<SessionsInventoryResult>(page, endpoint, 'sessions.inventory', {})
-    const owner = inventory.sessions.find((session) => session.hostSessionId.session === sid)
-    expect(owner?.launch?.cwd).toBe(stand.home)
-    expect(owner?.launch?.pid ?? 0).toBeGreaterThan(0)
-    await promptReady(page)
-    const editor = page.locator(EDITOR)
-    await editor.pressSequentially('echo "NOCX""-SLOW-$((6*7))"')
-    await editor.press('Enter')
-    await expect(page.locator(BLOCKS).filter({ hasText: 'NOCX-SLOW-42' })).toBeVisible()
+    await showOperationsPanel(page)
+    const operation = page.locator('.ui-operation-row').filter({ hasText: INSTALL_SENTENCE })
+    await expect(operation).toHaveCount(1, { timeout: 90_000 })
+    expect((await operationsRecord(page)).appeared).toBeGreaterThan(0)
+    writeFileSync(path.join(stand.home, 'release-helper-upload'), '')
+    await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 120_000 })
+    expect(installedHelpers(stand.home)).toHaveLength(1)
+    await expect(pane).toHaveAttribute('data-session-id', sid)
+    const secondCommand = 'echo "NOCX""-SAME-PTY-$((6*8))"'
+    expect(await typeAtShownShell(page, secondCommand)).toBe('plain')
+    expect(await expectInputLogged(stand.sshd, 'shell', secondCommand)).toBe(ptyLog)
+    await expect(pane).toContainText('NOCX-SAME-PTY-48')
     await expectInstallRowGone(page)
+
+    const bridgeGate = path.join(stand.home, 'hold-helper-bridge')
+    writeFileSync(bridgeGate, '')
+    const fallbackSID = await openSavedProfile(page, name)
+    expect(fallbackSID).not.toBe(sid)
+    expect(existsSync(path.join(stand.home, 'helper-bridge-started'))).toBe(true)
+    const heldCommand = 'echo "NOCX""-HELD-HELPER-$((5*6))"'
+    expect(await typeAtShownShell(page, heldCommand)).toBe('plain')
+    const fallbackPTY = await expectInputLogged(stand.sshd, 'shell', heldCommand)
+    await expect(pane).toContainText('NOCX-HELD-HELPER-30')
+    rmSync(bridgeGate)
+    const releasedCommand = 'echo "NOCX""-RELEASED-HELPER-$((5*7))"'
+    expect(await typeAtShownShell(page, releasedCommand)).toBe('plain')
+    expect(await expectInputLogged(stand.sshd, 'shell', releasedCommand)).toBe(fallbackPTY)
+    await expect(pane).toHaveAttribute('data-session-id', fallbackSID)
+    await expect(pane).toContainText('NOCX-RELEASED-HELPER-35')
+
+    const nextSID = await openSavedProfile(page, name)
+    expect(nextSID).not.toBe(fallbackSID)
+    const helperCommand = 'echo "NOCX""-NEW-HELPER-$((7*8))"'
+    expect(await typeAtShownShell(page, helperCommand)).toBe('integrated')
+    await expect(page.locator(BLOCKS).filter({ hasText: 'NOCX-NEW-HELPER-56' })).toBeVisible()
   } finally {
     await stopRecordingOperations(page).catch(() => {})
-    await closeRow(page, profileId, stand, proxy)
+    await closeRow(page, profileId, stand)
   }
 })
 

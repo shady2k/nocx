@@ -379,7 +379,7 @@ func transition(s decisionState, ev event) (decisionState, effects) {
 				fx.step = stepProbe
 			case !s.found:
 				fx.step = stepFind
-			case ev.shellRequested || (!s.conn.Slow && s.conn.ShellReady):
+			case !s.conn.Slow && s.conn.ShellReady:
 				fx.step = stepInstall
 			default:
 				return s, fx

@@ -415,6 +415,10 @@ func TestWSServer_SizeContract_OpenAtSize(t *testing.T) {
 }
 
 func TestWSServer_Resize(t *testing.T) {
+	const prompt = "nocx-resize-ready> "
+	t.Setenv("PS1", prompt)
+	t.Setenv("PROMPT_COMMAND", "")
+
 	sess := newRegWithReal(log.NewSlogAdapter(nil))
 	ws := NewWSServer(log.NewSlogAdapter(nil), sess)
 
@@ -427,29 +431,55 @@ func TestWSServer_Resize(t *testing.T) {
 	conn := connectWS(t, ws)
 	defer func() { _ = conn.Close() }()
 
-	resp := jsonrpcCallWithID(t, conn, "open", map[string]uint16{
-		"cols": 80, "rows": 24, "xpixel": 0, "ypixel": 0,
-	}, 1)
-
-	var r struct {
-		Result struct {
-			SessionID string `json:"sessionId"`
-		} `json:"result"`
+	sid := openSessionOnConn(t, ws, conn, 1)
+	sidBytes, err := session.IDToBytes(session.ID(sid))
+	if err != nil {
+		t.Fatal(err)
 	}
-	_ = json.Unmarshal(resp, &r)
-	sid := r.Result.SessionID
 
-	_ = jsonrpcCallWithID(t, conn, "resize", map[string]any{
+	// Readline reads and writes back the PTY geometry while preparing its
+	// first prompt. A resize between those ioctls succeeds, then Bash writes
+	// back the opening size. Wait for the prompt before measuring the resize
+	// of a ready shell (nocx-m75b7).
+	var startup strings.Builder
+	if _, promptErr := awaitFrame(conn, time.Now().Add(wantWithin), func(data []byte) bool {
+		frame, decodeErr := DecodeFrame(data)
+		if decodeErr != nil || frame.MsgType != MsgTypeData || frame.SessionID != sidBytes {
+			return false
+		}
+		startup.Write(frame.Payload)
+		return strings.Contains(startup.String(), prompt)
+	}); promptErr != nil {
+		t.Fatalf("waiting for Bash's first prompt: %v, output %q", promptErr, clipPayload([]byte(startup.String())))
+	}
+
+	resizeResponse := jsonrpcCallWithID(t, conn, "resize", map[string]any{
 		"sessionId": sid,
 		"cols":      100,
 		"rows":      30,
 		"xpixel":    0,
 		"ypixel":    0,
 	}, 2)
+	var resizeAnswer struct {
+		Result json.RawMessage  `json:"result"`
+		Error  *jsonrpcErrorObj `json:"error"`
+	}
+	if decodeErr := json.Unmarshal(resizeResponse, &resizeAnswer); decodeErr != nil || resizeAnswer.Error != nil || string(resizeAnswer.Result) != "{}" {
+		t.Fatalf("expected a successful resize reply, got %s (decode: %v)", resizeResponse, decodeErr)
+	}
+	activeSession, err := sess.Get(session.ID(sid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSize := session.Size{Cols: 100, Rows: 30}
+	if size := activeSession.EffectiveSize(); size != wantSize {
+		t.Fatalf("effective size after resize reply %s: got %+v, want %+v", resizeResponse, size, wantSize)
+	}
 
-	sidBytes, _ := session.IDToBytes(session.ID(sid))
 	f := Frame{Version: FrameVersion, MsgType: MsgTypeData, SessionID: sidBytes, Payload: []byte("stty size\n")}
-	_ = conn.WriteMessage(websocket.BinaryMessage, f.Encode())
+	if err := conn.WriteMessage(websocket.BinaryMessage, f.Encode()); err != nil {
+		t.Fatalf("send stty size: %v", err)
+	}
 
 	reader := newWSReader(conn)
 	// WHAT THIS SESSION ACTUALLY SENT, for the failure below (nocx-atpw5.1.37).
@@ -463,19 +493,19 @@ func TestWSServer_Resize(t *testing.T) {
 	for {
 		select {
 		case <-deadline:
-			t.Fatalf("timed out waiting for stty size output: %d data frame(s) for this session said %q", seen, clipPayload(said))
+			t.Fatalf("timed out waiting for stty size output after resize reply %s with effective size %+v: %d data frame(s) said %q", resizeResponse, activeSession.EffectiveSize(), seen, clipPayload(said))
 		case frame, ok := <-reader.frames:
 			if !ok {
 				t.Fatalf("connection closed before stty output arrived: %d data frame(s) for this session said %q", seen, clipPayload(said))
 			}
-			if string(session.IDFromBytes(frame.SessionID)) != sid {
+			if frame.MsgType != MsgTypeData || frame.SessionID != sidBytes {
 				continue
 			}
 			seen++
 			if len(said) < 512 {
 				said = append(said, frame.Payload...)
 			}
-			output := string(frame.Payload)
+			output := string(said)
 			if strings.Contains(output, "30 100") || strings.Contains(output, "30\t100") {
 				return
 			}

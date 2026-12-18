@@ -66,6 +66,8 @@ func TestSecondReturnWaitsForThePreviousReconnectToFinish(t *testing.T) {
 		d.SetAction(func(_ context.Context, _ string, generation uint64) error {
 			attempts = append(attempts, generation)
 			if generation == first {
+				finish := d.BeginShellRecovery("pane", generation)
+				defer finish(true)
 				<-release // The transport still holds the pane's reconnect guard.
 			}
 			return nil
@@ -88,6 +90,41 @@ func TestSecondReturnWaitsForThePreviousReconnectToFinish(t *testing.T) {
 		synctest.Wait()
 		if len(attempts) != 2 || attempts[1] != next {
 			t.Fatalf("recovery attempts = %v, want [%d %d]", attempts, first, next)
+		}
+	})
+}
+
+func TestDirectSoftReconnectDefersAutomaticReturnUntilRelease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, _ := newDriver(t)
+		defer d.Unbind("pane")
+		apply(d, connected(1, 1))
+		first := d.Bind("pane", "conn-a")
+		d.AdoptSession("pane", "conn-a", "shell", "instance", first)
+		var attempts []uint64
+		d.SetAction(func(_ context.Context, _ string, generation uint64) error {
+			attempts = append(attempts, generation)
+			return nil
+		})
+		// A direct pane.reconnect action enters through transport, without
+		// a preceding ApplyFrom or a driver-launched action.
+		finish := d.BeginShellRecovery("pane", first)
+		next, err := d.RebindReadopt("", "pane", "conn-a", "shell", d.PaneLifetime("pane"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		apply(d, reconnecting(2, 1, "lost-link"))
+		apply(d, connected(3, 0))
+		d.AdoptSession("pane", "conn-a", "shell", "instance", next)
+		apply(d, connected(4, 1))
+		synctest.Wait()
+		if len(attempts) != 0 {
+			t.Fatalf("automatic recovery raced soft reconnect: %v", attempts)
+		}
+		finish(true)
+		synctest.Wait()
+		if len(attempts) != 1 || attempts[0] != next {
+			t.Fatalf("automatic recovery = %v, want [%d]", attempts, next)
 		}
 	})
 }

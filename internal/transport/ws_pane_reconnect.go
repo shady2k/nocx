@@ -27,6 +27,8 @@ type PaneConnectionPolicy interface {
 
 // paneShellPolicy is the pane action owner's failure and reopen boundary.
 type paneShellPolicy interface {
+	// Finish receives the result once the transport releases the pane.
+	BeginShellRecovery(paneID string, generation uint64) func(success bool)
 	// retryable says the refusal is a WAIT rather than an answer (design
 	// §5.4, C16): nobody could be asked whether the shell is still there, so
 	// the automatic attempt loop keeps trying instead of leaving the pane to a
@@ -322,6 +324,12 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	}
 	attemptGeneration := expectedBinding
 	s.paneMu.Unlock()
+	// A soft press and an automatic recovery own the same guard. Give the
+	// driver a pending transport return only after rec.busy is cleared below.
+	if policy, ok := s.paneConnectionPolicy.(paneShellPolicy); ok {
+		finish := policy.BeginShellRecovery(paneID, expectedBinding)
+		defer func() { finish(resultErr == nil) }()
+	}
 	notifyFailure := false
 	// Release rec.busy BEFORE notifying policy.ShellFailed (LIFO order in two
 	// separate defers previously invoked ShellFailed while rec.busy was still

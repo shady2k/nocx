@@ -1552,17 +1552,19 @@ type shellAction struct {
 	sessionID string
 }
 
-func (d *Driver) launchAction(ctx context.Context, pane string, b *binding, generation uint64, action func(context.Context, string, uint64) error) {
+// BeginShellRecovery spans the transport's exclusive reconnect operation,
+// including direct soft reconnects. Finish runs after the guard is released.
+func (d *Driver) BeginShellRecovery(pane string, generation uint64) func(bool) {
 	d.mu.Lock()
-	if d.panes[pane] != b || b.generation != generation || ctx.Err() != nil {
+	b := d.panes[pane]
+	if b == nil || b.generation != generation || b.sessionID == "" {
 		d.mu.Unlock()
-		return
+		return func(bool) {}
 	}
 	call := &shellAction{sessionID: b.sessionID}
 	b.activeAction = call
 	d.mu.Unlock()
-	go func() {
-		err := action(ctx, pane, generation)
+	return func(success bool) {
 		d.mu.Lock()
 		if b.activeAction != call {
 			d.mu.Unlock()
@@ -1571,14 +1573,23 @@ func (d *Driver) launchAction(ctx context.Context, pane string, b *binding, gene
 		b.activeAction = nil
 		// A second return can arrive while the transport is still committing
 		// the first recovery. A later return goes through ApplyFrom instead.
-		next := b.generation
-		again := err == nil && d.panes[pane] == b && next != generation &&
-			call.sessionID != "" && b.sessionID == call.sessionID && b.claimReturnLocked(d.conns[b.connectionKey])
+		next, action := b.generation, d.action
+		again := success && action != nil && d.panes[pane] == b && next != generation &&
+			b.sessionID == call.sessionID && b.claimReturnLocked(d.conns[b.connectionKey])
 		d.mu.Unlock()
 		if again {
-			d.launchAction(ctx, pane, b, next, action)
+			d.launchAction(b.ctx, pane, b, next, action)
 		}
-	}()
+	}
+}
+
+func (d *Driver) launchAction(ctx context.Context, pane string, b *binding, generation uint64, action func(context.Context, string, uint64) error) {
+	d.mu.Lock()
+	live := d.panes[pane] == b && b.generation == generation && ctx.Err() == nil
+	d.mu.Unlock()
+	if live {
+		go func() { _ = action(ctx, pane, generation) }()
+	}
 }
 
 // cancelRetryTimerLocked ends a pending retry timer without clearing the

@@ -233,7 +233,9 @@ func (i *farHelperInstall) record(target farhelper.Target, installed farhelper.I
 	destination := target.Destination
 	if err := i.installs.Record(consent.Install{
 		Fingerprint: target.HostKeyFingerprint,
-		Identity:    fmt.Sprintf("%s@%s:%d", destination.User, destination.Host, destination.Port),
+		Identity: ssh.IdentityKey(&ssh.HostConfig{
+			User: destination.User, HostName: destination.Host, Port: destination.Port,
+		}),
 		Path:        installed.Dir,
 		Hash:        installed.Generation,
 		InstalledAt: time.Now().UTC(),

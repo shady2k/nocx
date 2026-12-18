@@ -639,7 +639,7 @@ jobs:
           npm ci --prefer-offline --no-audit --no-fund
           (cd frontend && npm ci --prefer-offline --no-audit --no-fund)
           npx playwright install chromium
-          PW_PROJECTS=chromium NOCX_QUARANTINE_WRAPPER_STATUS=/tmp/nocx-macos-wrapper.status NOCX_QUARANTINE_REPORT=test-results/quarantine-macos.json PLAYWRIGHT_JSON_OUTPUT_NAME=test-results/quarantine-macos.json scripts/ci-run-logged.sh e2e-macos-first-command e2e/run-headless-macos.sh e2e/first-command-completes.spec.ts --reporter=line,json
+          PW_PROJECTS=chromium NOCX_QUARANTINE_WRAPPER_STATUS=/tmp/nocx-macos-wrapper.status NOCX_QUARANTINE_REPORT=test-results/quarantine-macos.json PLAYWRIGHT_JSON_OUTPUT_NAME=test-results/quarantine-macos.json scripts/ci-run-logged.sh e2e-macos-first-command e2e/run-headless-macos.sh e2e/first-command-completes.spec.ts e2e/ssh-tab-close-acceptance.spec.ts --reporter=line,json
 
       # The quarantine decides this job, once, here: see the header for why the
       # evidence is the job's own output and why this step runs `always()`.

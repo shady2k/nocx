@@ -441,13 +441,18 @@ func (s *Service) retainPane(ctx context.Context, conn *host.Host, pane string, 
 	if s.paneHolds == nil {
 		s.paneHolds = make(map[paneHoldKey]paneHold)
 	}
+	if old, ok := s.paneHolds[k]; ok && old.key == key {
+		return nil
+	}
+	releaseDaemon, err := s.holdDaemon()
+	if err != nil {
+		return err
+	}
 	if old, ok := s.paneHolds[k]; ok {
-		if old.key == key {
-			return nil
-		}
 		old.release()
 	}
-	s.paneHolds[k] = paneHold{key: key, release: s.client.RetainConnection(key, policy)}
+	releaseConnection := s.client.RetainConnection(key, policy)
+	s.paneHolds[k] = paneHold{key: key, release: func() { releaseConnection(); releaseDaemon() }}
 	return nil
 }
 

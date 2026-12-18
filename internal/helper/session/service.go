@@ -443,6 +443,9 @@ func (s *Service) sweepLoop(interval time.Duration) {
 // (nocx-oalo1.12.5).
 func (s *Service) Admit() (func(), error) { return s.lifecycle.admit() }
 
+// AdmitSSH holds this generation while an SSH resource is active.
+func (s *Service) AdmitSSH() (func(), error) { return s.lifecycle.admitSSH() }
+
 // ConnectionPanelWork is the host.PanelWork capability: this connection has
 // asked `git` or `fs` for something, so it is not a client on its way to a
 // spawn and ConnectedIdleGrace has nothing left to ask about it

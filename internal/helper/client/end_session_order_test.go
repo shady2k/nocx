@@ -25,8 +25,10 @@ package client_test
 // connection, the session is gone once EndSession returns.
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"sync"
@@ -36,33 +38,41 @@ import (
 	"github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/helper/session"
+	"github.com/shady2k/nocx/internal/log/logtest"
 )
 
-// delayedCloseSession wraps a real session service and holds every
-// close-session request open until release fires — every other op passes
-// straight through to the real service, unchanged. Ops(), ParamsSchema and
-// every optional interface (DataPlane, LifecycleDataPlane, ResponseObserver)
-// the real service implements are promoted by embedding, so this is
-// registered and bound exactly like the service it wraps.
-type delayedCloseSession struct {
+// delayedSessionOperation holds one operation on a real helper service.
+// Embedding keeps the wrapped service's data planes and response observer.
+type delayedSessionOperation struct {
 	*session.Service
+	op      string
 	reached chan struct{}
 	release chan struct{}
 	once    sync.Once
 }
 
-func (d *delayedCloseSession) Call(ctx context.Context, op string, params json.RawMessage) (any, error) {
-	if op == proto.OpCloseSession {
-		d.once.Do(func() { close(d.reached) })
-		<-d.release
+func (d *delayedSessionOperation) Call(ctx context.Context, op string, params json.RawMessage) (any, error) {
+	if op != d.op {
+		return d.Service.Call(ctx, op, params)
 	}
+	if op == proto.OpDetach {
+		result, err := d.Service.Call(ctx, op, params)
+		d.hold()
+		return result, err
+	}
+	d.hold()
 	return d.Service.Call(ctx, op, params)
 }
 
-// hostedSessionDelayingClose builds a helper peer, shared across every
+func (d *delayedSessionOperation) hold() {
+	d.once.Do(func() { close(d.reached) })
+	<-d.release
+}
+
+// hostedSessionWithDelayedOperation builds a helper peer, shared across every
 // connection dialed against it (cmd/nocx-helper's own shape: one session
-// service, many connections), whose close-session op is held open by wrap.
-func hostedSessionDelayingClose(t *testing.T, wrap *delayedCloseSession) func(in io.Reader, out io.Writer) int {
+// service, many connections).
+func hostedSessionWithDelayedOperation(t *testing.T, wrap *delayedSessionOperation) func(in io.Reader, out io.Writer) int {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return func(in io.Reader, out io.Writer) int {
@@ -104,8 +114,8 @@ func TestEndSessionTellsTheFarHelperBeforeTheAttachmentReportsDone(t *testing.T)
 		Limits:     session.DefaultLimits(),
 	})
 	t.Cleanup(svc.Close)
-	wrap := &delayedCloseSession{Service: svc, reached: make(chan struct{}), release: make(chan struct{})}
-	peer := hostedSessionDelayingClose(t, wrap)
+	wrap := &delayedSessionOperation{Service: svc, op: proto.OpCloseSession, reached: make(chan struct{}), release: make(chan struct{})}
+	peer := hostedSessionWithDelayedOperation(t, wrap)
 
 	c, err := client.Dial(context.Background(), client.Config{
 		Exec: newFakeConn(peer), Command: "/opt/nocx-helper", ExpectHash: "testhash", SentinelTTL: 5 * time.Second,
@@ -177,5 +187,153 @@ func TestEndSessionTellsTheFarHelperBeforeTheAttachmentReportsDone(t *testing.T)
 		if e.HostSessionID.Session == spawned.Entry.Session.Session {
 			t.Fatalf("the far helper still lists a session this coordinator already ended: %+v", e)
 		}
+	}
+}
+
+func TestDetachWaitsForReplyBeforeCarrierRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lost bool
+	}{
+		{name: "confirmed"},
+		{name: "carrier lost before reply", lost: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testCtx, _ := logtest.New(t)
+			ctx, cancel := context.WithTimeout(testCtx, 10*time.Second)
+			defer cancel()
+			log := logtest.Slog(t)
+			svc := session.New(session.Options{
+				Generation: "testhash",
+				Spawner: session.NewLocalSpawner(log, session.Shell{
+					Path: "/bin/sh",
+					Args: []string{"-c", `
+printf 'shell-ready\n'
+read -r reply
+printf 'original-shell: %s\n' "$reply"
+read -r finish
+`},
+				}, ""),
+				Inspector: session.NewInspector(),
+				Log:       log,
+				Limits:    session.DefaultLimits(),
+			})
+			t.Cleanup(svc.Close)
+			wrap := &delayedSessionOperation{
+				Service: svc, op: proto.OpDetach, reached: make(chan struct{}), release: make(chan struct{}),
+			}
+			release := sync.OnceFunc(func() { close(wrap.release) })
+			defer release()
+			peer := hostedSessionWithDelayedOperation(t, wrap)
+			lane := newFakeConn(peer)
+			c, err := client.Dial(ctx, client.Config{
+				Exec: lane, Command: "/opt/nocx-helper", ExpectHash: "testhash", Log: log,
+			})
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			t.Cleanup(func() { _ = c.Close() })
+
+			var spawned proto.SpawnResult
+			if spawnErr := c.Call(ctx, proto.ServiceSession, proto.OpSpawn, proto.SpawnParams{Cols: 80, Rows: 24}, &spawned); spawnErr != nil {
+				t.Fatalf("spawn: %v", spawnErr)
+			}
+			attached, err := c.Attach(ctx, proto.AttachParams{
+				Subscriber: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+				Session:    spawned.Entry.Session, Fresh: true, RequestWrite: true,
+			})
+			if err != nil {
+				t.Fatalf("attach: %v", err)
+			}
+			waitForDetachShellLine(t, ctx, attached, "shell-ready")
+
+			// Like monitorExit's transport-loss cleanup, the attachment's Done
+			// authorizes this watcher to close the carrier it was using.
+			released := make(chan error, 1)
+			go func() {
+				select {
+				case <-attached.Done():
+					released <- c.Close()
+				case <-ctx.Done():
+				}
+			}()
+			detached := make(chan error, 1)
+			go func() { detached <- attached.Close() }()
+
+			select {
+			case <-wrap.reached:
+			case detachErr := <-detached:
+				t.Fatalf("detach returned before the helper reached its reply: %v", detachErr)
+			case <-ctx.Done():
+				t.Fatal("the helper did not reach the detach reply")
+			}
+			select {
+			case <-attached.Done():
+				t.Fatal("attachment published Done while the helper's detach reply was still held")
+			default:
+			}
+
+			if tc.lost {
+				lane.lose(io.ErrUnexpectedEOF)
+			} else {
+				release()
+			}
+			select {
+			case detachErr := <-detached:
+				switch {
+				case tc.lost && !errors.Is(detachErr, client.ErrLost):
+					t.Fatalf("detach without a reply = %v, want ErrLost", detachErr)
+				case !tc.lost && detachErr != nil:
+					t.Fatalf("confirmed detach: %v", detachErr)
+				}
+			case <-ctx.Done():
+				t.Fatal("detach did not settle")
+			}
+			select {
+			case releaseErr := <-released:
+				if releaseErr != nil {
+					t.Fatalf("releasing the carrier: %v", releaseErr)
+				}
+			case <-ctx.Done():
+				t.Fatal("Done did not release the carrier after detach settled")
+			}
+			release()
+
+			reconnect := dialFreshInventoryClient(t, peer)
+			reattached, err := reconnect.Attach(ctx, proto.AttachParams{
+				Subscriber: "cccccccccccccccccccccccccccccccc",
+				Session:    spawned.Entry.Session, Offset: spawned.Entry.Window.Base, RequestWrite: true,
+			})
+			if err != nil {
+				t.Fatalf("reattach to the original shell: %v", err)
+			}
+			if _, err := reattached.Write([]byte("reconnected\n")); err != nil {
+				t.Fatalf("write to the reattached shell: %v", err)
+			}
+			waitForDetachShellLine(t, ctx, reattached, "original-shell: reconnected")
+		})
+	}
+}
+
+func waitForDetachShellLine(t *testing.T, ctx context.Context, attached *client.AttachedSession, want string) {
+	t.Helper()
+	matched := make(chan bool, 1)
+	go func() {
+		scanner := bufio.NewScanner(attached)
+		for scanner.Scan() {
+			if scanner.Text() == want {
+				matched <- true
+				return
+			}
+		}
+		matched <- false
+	}()
+	select {
+	case found := <-matched:
+		if !found {
+			t.Fatalf("shell stream ended before %q", want)
+		}
+	case <-ctx.Done():
+		t.Fatalf("waiting for shell output %q: %v", want, ctx.Err())
 	}
 }

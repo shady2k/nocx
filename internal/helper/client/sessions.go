@@ -1455,7 +1455,9 @@ func (a *AttachedSession) Close() error {
 	a.mu.Lock()
 	attachment := a.attachment
 	a.mu.Unlock()
-	a.finish()
+	// Done lets the exit monitor release this carrier. Publish it only after
+	// the detach call receives a reply or fails.
+	defer a.finish()
 	return a.client.Call(context.Background(), proto.ServiceSession, proto.OpDetach,
 		proto.DetachParams{Attachment: attachment}, nil)
 }

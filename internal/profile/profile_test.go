@@ -352,11 +352,23 @@ func TestResolveEffectiveProfile_GlobalDefaults(t *testing.T) {
 	}
 	global := SparseSSHOptions{
 		PasswordSecret: new("sec:global:1"),
+		User:           new("global-user"),
+		Auth:           Ptr(AuthPassword),
 		Port:           new(2222),
+	}
+	preview, err := ResolveDraft(SSHProfile{}, nil, global)
+	if err != nil {
+		t.Fatal(err)
 	}
 	eff, err := ResolveEffectiveProfile(profile, nil, global)
 	if err != nil {
 		t.Fatalf("ResolveEffectiveProfile: %v", err)
+	}
+	if preview.ResolvedOptions.User != "global-user" || preview.ResolvedOptions.Auth != AuthPassword ||
+		preview.ResolvedOptions.PasswordSecret != "sec:global:1" || preview.Source["user"] != FieldSourceGlobal ||
+		preview.ResolvedOptions.User != eff.ResolvedOptions.User || preview.ResolvedOptions.Auth != eff.ResolvedOptions.Auth ||
+		preview.ResolvedOptions.PasswordSecret != eff.ResolvedOptions.PasswordSecret {
+		t.Fatalf("global login preview differs from saved profile: %v, %v", preview, eff)
 	}
 	if eff.ResolvedOptions.Port != 2222 {
 		t.Errorf("port = %d, want 2222 (global)", eff.ResolvedOptions.Port)

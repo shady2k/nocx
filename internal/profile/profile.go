@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -744,7 +745,18 @@ func ResolveEffectiveProfile(
 	if strings.TrimSpace(profile.Options.Host) == "" {
 		return EffectiveProfile{}, errors.New("profile host is required and cannot be inherited")
 	}
+	return resolveOptions(profile, groups, globalDefaults)
+}
 
+// ResolveDraft uses the saved-profile cascade before the editor has a host.
+func ResolveDraft(draft SSHProfile, groups []ProfileGroup, globalDefaults SparseSSHOptions) (EffectiveProfile, error) {
+	if draft.Group != "" && !slices.ContainsFunc(groups, func(g ProfileGroup) bool { return g.ID == draft.Group }) {
+		return EffectiveProfile{}, ErrGroupNotFound
+	}
+	return resolveOptions(draft, groups, globalDefaults)
+}
+
+func resolveOptions(profile SSHProfile, groups []ProfileGroup, globalDefaults SparseSSHOptions) (EffectiveProfile, error) {
 	// Build group chain (nearest ancestor first, then parent, up to root).
 	groupChain := make([]ProfileGroup, 0)
 	if profile.Group != "" {
@@ -841,6 +853,19 @@ func applySparseLayer(acc *SparseSSHOptions, source *map[string]FieldSource, src
 	if src.PasswordSecret != nil {
 		acc.PasswordSecret = src.PasswordSecret
 		setSource(source, "passwordSecret", layer)
+	}
+	// The nearest key binding replaces the other key source and its
+	// passphrase. A passphrase in the same layer is applied below.
+	if src.KeySecret != nil && *src.KeySecret != "" {
+		acc.KeyPath = nil
+		acc.KeyPassphraseSecret = nil
+		delete(*source, "keyPath")
+		delete(*source, "keyPassphraseSecret")
+	} else if src.KeyPath != nil && *src.KeyPath != "" {
+		acc.KeySecret = nil
+		acc.KeyPassphraseSecret = nil
+		delete(*source, "keySecret")
+		delete(*source, "keyPassphraseSecret")
 	}
 	if src.KeySecret != nil {
 		acc.KeySecret = src.KeySecret
@@ -1208,6 +1233,7 @@ func ToEffectiveDTO(eff EffectiveProfile, groupByID map[string]ProfileGroup) Eff
 	addField("port", p.Port, eff.Source["port"])
 	addField("passwordSecret", p.PasswordSecret, eff.Source["passwordSecret"])
 	addField("keySecret", p.KeySecret, eff.Source["keySecret"])
+	addField("keyPath", p.KeyPath, eff.Source["keyPath"])
 	addField("keyPassphraseSecret", p.KeyPassphraseSecret, eff.Source["keyPassphraseSecret"])
 	addField("user", p.User, eff.Source["user"])
 	addField("auth", string(p.Auth), eff.Source["auth"])

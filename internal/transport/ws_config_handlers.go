@@ -230,11 +230,17 @@ func validateForwardList(field string, fs []profile.ForwardSpec) string {
 // validateStoredOptions checks every reachable field of a profile's stored
 // options block — the fields the connection layer reads at connect time.
 func validateStoredOptions(o profile.StoredSSHProfileOptions) string {
-	if o.Host == "" {
+	return validateProfileOptions(o, true)
+}
+
+func validateProfileOptions(o profile.StoredSSHProfileOptions, requireHost bool) string {
+	if requireHost && o.Host == "" {
 		return "options.host is required"
 	}
-	if msg := validateSSHHost("options.host", o.Host); msg != "" {
-		return msg
+	if o.Host != "" {
+		if msg := validateSSHHost("options.host", o.Host); msg != "" {
+			return msg
+		}
 	}
 	if o.Port != nil && (*o.Port < 0 || *o.Port > 65535) {
 		return "options.port must be between 0 and 65535"
@@ -379,8 +385,26 @@ func validateProfileDeleteRaw(raw json.RawMessage) string {
 // result); every id in a batch is bounded.
 func validateEffectiveRaw(raw json.RawMessage) string {
 	var p effectiveParams
-	if msg := decodeObject(raw, &p); msg != "" {
+	if msg := decodeObject(raw, &p, "draft", "ids"); msg != "" {
 		return msg
+	}
+	if p.Draft != nil {
+		if p.IDs != nil {
+			return "ids and draft are mutually exclusive"
+		}
+		if p.Draft.Options == nil {
+			return "draft.options must be an object"
+		}
+		if msg := configIDRunes("draft.group", p.Draft.Group); msg != "" {
+			return msg
+		}
+		opts := *p.Draft.Options
+		for _, row := range []string{opts.PasswordSecret, opts.KeySecret, opts.KeyPassphraseSecret} {
+			if row != "" && !strings.HasPrefix(row, "secrow:") {
+				return "draft credentials must be Vault row handles"
+			}
+		}
+		return validateProfileOptions(opts, false)
 	}
 	for _, id := range p.IDs {
 		if msg := configIDRunes("ids", id); msg != "" {
@@ -895,8 +919,15 @@ func (h profileHandlers) handleEffective(ctx context.Context, svc capability.Con
 		return
 	}
 
+	if params.Draft != nil {
+		h.handleEffectiveDraft(svc, req, profile.SSHProfile{
+			Base:    profile.Base{Group: params.Draft.Group},
+			Options: *params.Draft.Options,
+		})
+		return
+	}
 	if len(params.IDs) == 0 {
-		_ = h.r.TryResult(req.ID, mustMarshal(effectiveResponse{}))
+		_ = h.r.TryResult(req.ID, mustMarshal(effectiveResponse{Profiles: []profile.EffectiveProfileDTO{}}))
 		return
 	}
 
@@ -920,7 +951,7 @@ func (h profileHandlers) handleEffective(ctx context.Context, svc capability.Con
 		groupByID[g.ID] = g
 	}
 
-	var dtos []profile.EffectiveProfileDTO
+	dtos := make([]profile.EffectiveProfileDTO, 0, len(params.IDs))
 	var errs []profileErrorEntry
 
 	for _, id := range params.IDs {
@@ -948,6 +979,36 @@ func (h profileHandlers) handleEffective(ctx context.Context, svc capability.Con
 		Profiles: dtos,
 		Errors:   errs,
 	}))
+}
+
+func (h profileHandlers) handleEffectiveDraft(svc capability.ConfigService, req jsonrpcRequest, draft profile.SSHProfile) {
+	groups, err := svc.ListGroups()
+	if err != nil {
+		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: fmt.Sprintf("load groups: %v", err)})
+		return
+	}
+	eff, err := profile.ResolveDraft(draft, groups, profile.SparseSSHOptions{})
+	if err != nil {
+		_ = h.r.TryError(req.ID, RPCError{Code: profileMethodErrorCode(err), Message: err.Error()})
+		return
+	}
+	groupByID := make(map[string]profile.ProfileGroup, len(groups))
+	for _, g := range groups {
+		groupByID[g.ID] = g
+	}
+	dto := profile.ToEffectiveDTO(eff, groupByID)
+	// Only inherited values are backend references. Explicit draft bindings
+	// are already row handles and persist through the regular Vault write gate.
+	for _, name := range []string{"passwordSecret", "keySecret", "keyPassphraseSecret"} {
+		field := dto.Fields[name]
+		if field.Source.Kind != profile.EffectiveSourceProfile {
+			if ref, ok := field.Value.(string); ok {
+				field.Value = secretRefToRow(ref)
+				dto.Fields[name] = field
+			}
+		}
+	}
+	_ = h.r.TryResult(req.ID, mustMarshal(effectiveResponse{Profiles: []profile.EffectiveProfileDTO{dto}}))
 }
 
 // handlePatch applies explicit set/unset operations (profiles.patch). The
@@ -1259,7 +1320,6 @@ func (h groupHandlers) handleProfileMoveImpact(ctx context.Context, req jsonrpcR
 			_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})
 			return nil
 		}
-
 		resp := computeProfileMoveImpact(params.ProfileIDs, params.TargetGroupID, allProfiles, allGroups)
 		_ = h.r.TryResult(req.ID, mustMarshal(resp))
 		return nil

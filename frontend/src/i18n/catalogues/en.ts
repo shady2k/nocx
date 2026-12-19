@@ -792,6 +792,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connections.group.fieldReadyTimeout': 'Ready timeout (ms)',
   'connections.group.fieldAgentForward': 'Agent forward',
   'connections.group.fieldPortDiscovery': 'Port discovery',
+  'connections.group.impactUnavailable': 'Could not check affected connections. Try again.',
   'connections.group.notSetInherit': '— Not set (inherit) —',
   'connections.group.inheritedHint':
     'Inherited by every connection in this group and its subgroups, unless the connection overrides it.',
@@ -925,6 +926,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connections.auth.password': 'Password',
   'connections.auth.passwordSavesOnConnection':
     'A new password is saved on the connection — this value only shows the binding.',
+  'connections.auth.useGroup': 'Use group credentials',
+  'connections.auth.previewFailed':
+    'Could not load SSH defaults. Select the group again or reopen the connection.',
   'connections.auth.notSetInherit': '— Not set (inherit) —',
   'connections.auth.yourUsername': '— Your local username —',
   'connections.auth.none': '— None —',

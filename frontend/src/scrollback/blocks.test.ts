@@ -2380,6 +2380,24 @@ describe("the block's close: the completion and the backend's block.closed (nocx
     ).toBeUndefined()
   })
 
+  it('keeps the specific Stop refusal through parking and lifecycle replay until a retry lands', () => {
+    const rec = manager.startBlock('sleep 30', '~', 0)
+    manager.bindAttempt('att-1')
+    manager.setStopDelivery('att-1', 'undelivered', 'Cannot identify the target')
+    manager.parkBlock('att-1')
+    manager.setStopDelivery('att-1', 'undelivered')
+    manager.unparkBlock('att-1')
+    const right = rec.el.querySelector('.cmd-header-right')!
+    const failure = right.querySelector<HTMLElement>('.ui-meta[data-tone="danger"]')!
+    expect(presented(failure)).toBe(true)
+    expect(failure.textContent).toBe('Stop failed')
+    expect(failure.title).toBe('Cannot identify the target')
+    manager.setStopDelivery('att-1', 'delivered')
+    expect(right.textContent).toContain('Running')
+    expect(right.textContent).not.toContain('Stop failed')
+    expect(right.querySelector('[title="Cannot identify the target"]')).toBeNull()
+  })
+
   it('a block whose editor came back without a completion stops claiming to run, and says it has no result (ALX-2804)', () => {
     // `prompt_ready -> running(att-1, open) -> prompt_ready`, with no
     // completion and no block.closed. The kernel keeps the attempt open so a

@@ -868,6 +868,9 @@ export interface BlockRecord {
    *  `delivered` rather than the last word (nocx-zas0d, review of 6830b43d,
    *  major 2). */
   stopRequested: boolean
+  /** The latest refusal belongs to this attempt, not to its header node. */
+  stopFailure?: string
+  stopStatusElement?: HTMLSpanElement
   /** Run once, after the VISUAL freeze has replaced `el`.
    *
    *  The two freezes are separate moments (u7uh.8): the logical one lands on
@@ -1126,6 +1129,7 @@ function createHeader(
   status: HeaderStatus,
   store: CommandSnapshotStore,
   author: CommandAuthor = 'shell',
+  statusElement?: (element: HTMLSpanElement) => void,
 ): HTMLElement {
   const {
     header,
@@ -1182,9 +1186,12 @@ function createHeader(
     right.appendChild(
       createSpinner({ label: t('scrollback.chrome.running', 'Running'), size: 'sm' }),
     )
-    right.appendChild(
-      createMeta([t('scrollback.chrome.running', 'Running')], { tone: 'accent', size: 'terminal' }),
-    )
+    const word = createMeta([t('scrollback.chrome.running', 'Running')], {
+      tone: 'accent',
+      size: 'terminal',
+    })
+    right.appendChild(word)
+    statusElement?.(word)
   } else if (status === 'waiting' && rules.statusChips) {
     // The kind's own in-progress vocabulary: the ask block says it is
     // thinking until the first delta lands, and the answer lifecycle removes
@@ -2076,6 +2083,7 @@ export function createRunningBlock(
   /** What this block's ⋮ menu can do about the command while it runs. Absent
    *  in a bare-bones embedding, and then the menu is exactly what it was. */
   running?: RunningBlockActions,
+  statusElement?: (element: HTMLSpanElement) => void,
 ): HTMLElement {
   const wrapper = document.createElement('div')
   wrapper.className = 'cmd-block cmd-block-running'
@@ -2084,7 +2092,16 @@ export function createRunningBlock(
   wrapper.dataset.blockKind = 'command'
   if (command && findReferences(command).length > 0) wrapper.dataset.recordedCommand = command
 
-  const header = createHeader('command', command, cwd, location, 'running', store, author)
+  const header = createHeader(
+    'command',
+    command,
+    cwd,
+    location,
+    'running',
+    store,
+    author,
+    statusElement,
+  )
   const right = header.querySelector('.cmd-header-right')
 
   // ADR-3kqrem7v: native, always-visible controls in the same header node.
@@ -3027,6 +3044,49 @@ export class BlockManager {
     this._parkRecord(rec)
   }
 
+  /** Keep the refusal beside the retry control after the toast disappears.
+   *  The spinner and clock still belong to the live command. Settlement
+   *  replaces this same status word with the shell's result. */
+  setStopDelivery(
+    attemptId: string,
+    delivery: 'delivered' | 'undelivered',
+    message?: string,
+  ): void {
+    const rec = this.blockForAttempt(attemptId)
+    if (!rec || rec.status !== 'running') return
+    const failed = delivery === 'undelivered'
+    rec.stopRequested = !failed
+    // Replay carries only the verdict. Keep the notice's specific reason
+    // until a retry lands or the command settles.
+    rec.stopFailure = failed
+      ? (message ??
+        rec.stopFailure ??
+        t(
+          'terminal.stop.unreached',
+          'The command could not be reached, so it may still be running.',
+        ))
+      : undefined
+    this._renderStopDelivery(rec)
+  }
+
+  /** Rebuild the kit status from the attempt's model, including after repaint. */
+  private _renderStopDelivery(rec: BlockRecord): void {
+    const word = rec.stopStatusElement
+    if (!word || rec.status !== 'running') return
+    if (rec.stopFailure !== undefined) {
+      updateMeta(word, [t('sessionSignal.failed', 'Stop failed')], {
+        tone: 'danger',
+        size: 'terminal',
+        title: rec.stopFailure,
+      })
+    } else {
+      updateMeta(word, [t('scrollback.chrome.running', 'Running')], {
+        tone: 'accent',
+        size: 'terminal',
+      })
+    }
+  }
+
   /** The unparkable half: the attempt's `running` fact arrived again after the
    *  editor had already come back — the delayed start the kernel kept the
    *  attempt open for. THE SAME BLOCK returns to its running dress: same
@@ -3046,6 +3106,7 @@ export class BlockManager {
     if (right === null) return
     right.querySelector(':scope > .cmd-header-no-result')?.remove()
     for (const node of parked.nodes) node.removeAttribute('hidden')
+    this._renderStopDelivery(rec)
     // THE KEYBOARD GOES BACK WHERE IT WAS (the guarantee this dress exists
     // under: availability never revokes a choice the person made). Only onto
     // nobody: a person who focused something else meanwhile keeps it.
@@ -3700,6 +3761,7 @@ export class BlockManager {
     const startedAt = this._now()
     this._cmdStartTime = startedAt
 
+    let stopStatusElement: HTMLSpanElement | undefined
     const el = createRunningBlock(
       id,
       command,
@@ -3713,6 +3775,9 @@ export class BlockManager {
       this._snapshotStore,
       author,
       this._runningActions,
+      (element) => {
+        stopStatusElement = element
+      },
     )
     this._ownNext(el)
     // The running command's BODY is the live region, and it goes INSIDE this
@@ -3745,6 +3810,7 @@ export class BlockManager {
       endLine: startLine,
       cReceived: false,
       stopRequested: false,
+      stopStatusElement,
       el,
     }
     this._blocks.push(rec)
@@ -3958,6 +4024,8 @@ export class BlockManager {
         : blockMs
     rec.exitCode = exitCode
     rec.status = status
+    rec.stopFailure = undefined
+    rec.stopStatusElement = undefined
     // A PARKED BLOCK IS SETTLED BY THIS, and the signals it held must never
     // come back: `settleBlockOutcome` below draws the outcome in their place,
     // so the parked nodes are dropped rather than left for a `running` fact

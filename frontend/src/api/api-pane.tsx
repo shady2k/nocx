@@ -27,6 +27,7 @@ import {
   For,
   Show,
   createEffect,
+  createMemo,
   createSignal,
   onCleanup,
   onMount,
@@ -1345,12 +1346,22 @@ export function ApiPane(props: ApiPaneProps) {
   const anyAskOpen = (): boolean =>
     naming() || opening() || foldering() || importing() || curling() || envOpen()
 
-  const rows = (): ApiTreeRow[] =>
-    flattenCollections(
+  // Solid's For tracks objects by identity. Replacing an unchanged request
+  // between pointer down and up loses the click when another collection loads.
+  const rows = createMemo<ApiTreeRow[]>((previous) => {
+    const prior = new Map(previous.map((row) => [row.key, row]))
+    return flattenCollections(
       filterCollections(store.collections(), filter()),
       filter().trim() === '' ? collapsed() : NOTHING_COLLAPSED,
       filter().trim() !== '',
-    )
+    ).map((row) => {
+      const old = prior.get(row.key)
+      if (!old) return row
+      const fields = Object.keys(row) as (keyof ApiTreeRow)[]
+      if (fields.length !== Object.keys(old).length) return row
+      return fields.every((key) => old[key] === row[key]) ? old : row
+    })
+  }, [])
 
   /** What a connection is CALLED, by the id a run reports. The id is the
    *  fact the backend hands back; the name is this window's, and it falls

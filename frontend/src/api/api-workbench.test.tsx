@@ -296,7 +296,7 @@ async function openRequest(bar: HTMLElement): Promise<void> {
 // anything except where the point IS the button.
 
 describe('the workbench notices the folder changed', () => {
-  it('a change on disk puts the new request on screen with nothing pressed', async () => {
+  it('shows a new request automatically without losing a click on an unchanged request', async () => {
     const watch = watchFixture()
     const list = vi.fn().mockResolvedValue({ collections: [collectionsFixture()] })
     const { bar } = await mountApp({ listCollections: list, watchCollections: watch.port })
@@ -304,6 +304,8 @@ describe('the workbench notices the folder changed', () => {
     await vi.waitFor(() => row(CREATE_REL_PATH))
     await watching()
     expect(workbench().textContent).not.toContain('delete.json')
+    const pressed = row(CREATE_REL_PATH)
+    fireEvent.mouseDown(pressed)
 
     // The colleague's `git pull` lands. The backend is the only thing that
     // says so, through the subscription the store itself registered.
@@ -322,6 +324,10 @@ describe('the workbench notices the folder changed', () => {
     watch.changed(COLLECTION_PATH)
 
     await vi.waitFor(() => row('users/delete.json'))
+    // A refresh between down and up must not detach the original click target.
+    fireEvent.mouseUp(pressed)
+    fireEvent.click(pressed)
+    await vi.waitFor(() => expect(field('api-url').value).toBe('{{baseUrl}}/users'))
   })
 
   it('the roots it renders are the set it watches, and it watches them from a local session', async () => {

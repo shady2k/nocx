@@ -3056,8 +3056,11 @@ export class BlockManager {
     if (!rec || rec.status !== 'running') return
     const failed = delivery === 'undelivered'
     rec.stopRequested = !failed
+    // Replay carries only the verdict. Keep the notice's specific reason
+    // until a retry lands or the command settles.
     rec.stopFailure = failed
       ? (message ??
+        rec.stopFailure ??
         t(
           'terminal.stop.unreached',
           'The command could not be reached, so it may still be running.',
@@ -4021,6 +4024,8 @@ export class BlockManager {
         : blockMs
     rec.exitCode = exitCode
     rec.status = status
+    rec.stopFailure = undefined
+    rec.stopStatusElement = undefined
     // A PARKED BLOCK IS SETTLED BY THIS, and the signals it held must never
     // come back: `settleBlockOutcome` below draws the outcome in their place,
     // so the parked nodes are dropped rather than left for a `running` fact

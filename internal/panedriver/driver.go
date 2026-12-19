@@ -268,11 +268,14 @@ type connectionKey struct {
 type binding struct {
 	paneID string
 	connectionKey
-	epoch        uint64
-	sessionID    string
-	generation   uint64
-	lost         bool
-	replacing    bool
+	epoch      uint64
+	sessionID  string
+	generation uint64
+	lost       bool
+	replacing  bool
+	// The transport keeps its reconnect guard until the callback returns,
+	// even after it has adopted a new binding for the same shell.
+	activeAction *shellAction
 	shellFailure *ShellFailure
 	// openingFailure is a pane-local channel refusal, not connection state: a
 	// shared connection may still carry another pane's live shell.
@@ -807,6 +810,9 @@ func (d *Driver) bindLocked(paneID string, key connectionKey, sessionID string) 
 	// This open owns the new shell; a previous attempt's loss must not
 	// launch a second open when this attempt connects.
 	b.lost = false
+	if sessionID == "" {
+		b.activeAction = nil
+	}
 	generation := b.generation
 	c := d.conns[key]
 	if c == nil {
@@ -1018,6 +1024,7 @@ func (d *Driver) rebindProcessLocked(b *binding, connectionID string, transport 
 	b.generation = d.nextGeneration
 	b.sessionID = ""
 	b.lost = false
+	b.activeAction = nil
 	b.replacing = false
 	b.openingFailure = false
 	b.shellFailure = nil
@@ -1242,10 +1249,13 @@ func (d *Driver) AdoptSession(paneID, connectionID, sessionID, instanceID string
 		d.mu.Unlock()
 		return
 	}
+	// RebindReadopt already named this shell and cleared the previous loss.
+	// A loss observed since then still needs recovery when the link returns.
+	// A fresh open, in contrast, owns the shell it just created.
+	b.lost = b.lost && b.sessionID == sessionID
 	b.sessionID = sessionID
 	b.openingFailure = false
 	b.shellFailure = nil
-	b.lost = false
 	b.replacing = false
 	d.stopRetryLocked(b)
 	c := d.conns[b.connectionKey]
@@ -1429,8 +1439,7 @@ func (d *Driver) ApplyFrom(source string, ev proto.ConnectionStateEvent) {
 				b.retryDone == nil && !b.replacing {
 				d.armRetryLocked(b, c)
 			}
-			if ev.State == proto.ConnectionConnected && b.lost && !b.replacing && b.shellFailure == nil {
-				b.replacing = true
+			if b.claimReturnLocked(c) {
 				replacements = append(replacements, replacement{paneID, b, b.ctx, b.generation})
 			}
 		}
@@ -1528,6 +1537,52 @@ func (d *Driver) RequestReopen(ctx context.Context, paneID string, epoch uint64)
 	return nil
 }
 
+func (b *binding) claimReturnLocked(c *connection) bool {
+	if c == nil || c.transport.State != proto.ConnectionConnected || !b.lost ||
+		b.replacing || b.shellFailure != nil || b.activeAction != nil {
+		return false
+	}
+	b.replacing = true
+	return true
+}
+
+// A retry can run on the same binding before its predecessor returns.
+// Only the current call may release the guard and consume a pending return.
+type shellAction struct {
+	sessionID string
+}
+
+// BeginShellRecovery spans the transport's exclusive reconnect operation,
+// including direct soft reconnects. Finish runs after the guard is released.
+func (d *Driver) BeginShellRecovery(pane string, generation uint64) func(bool) {
+	d.mu.Lock()
+	b := d.panes[pane]
+	if b == nil || b.generation != generation || b.sessionID == "" {
+		d.mu.Unlock()
+		return func(bool) {}
+	}
+	call := &shellAction{sessionID: b.sessionID}
+	b.activeAction = call
+	d.mu.Unlock()
+	return func(success bool) {
+		d.mu.Lock()
+		if b.activeAction != call {
+			d.mu.Unlock()
+			return
+		}
+		b.activeAction = nil
+		// A second return can arrive while the transport is still committing
+		// the first recovery. A later return goes through ApplyFrom instead.
+		next, action := b.generation, d.action
+		again := success && action != nil && d.panes[pane] == b && next != generation &&
+			b.sessionID == call.sessionID && b.claimReturnLocked(d.conns[b.connectionKey])
+		d.mu.Unlock()
+		if again {
+			d.launchAction(b.ctx, pane, b, next, action)
+		}
+	}
+}
+
 func (d *Driver) launchAction(ctx context.Context, pane string, b *binding, generation uint64, action func(context.Context, string, uint64) error) {
 	d.mu.Lock()
 	live := d.panes[pane] == b && b.generation == generation && ctx.Err() == nil
@@ -1611,7 +1666,7 @@ func (d *Driver) retryShell(ctx context.Context, paneID string, generation uint6
 	if action == nil {
 		return
 	}
-	go func() { _ = action(paneCtx, paneID, generation) }()
+	d.launchAction(paneCtx, paneID, b, generation, action)
 }
 
 // snapshotLocked mints the pane's next epoch and renders what it is owed. The

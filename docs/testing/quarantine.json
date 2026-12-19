@@ -134,10 +134,6 @@
       "bead": "nocx-y5jx1.1"
     },
     {
-      "test": "e2e:e2e/auto-reconnect-readopt.spec.ts › keeps the live SSH process and its command through a helper update",
-      "bead": "nocx-82bfd"
-    },
-    {
       "test": "e2e:e2e/server-panel.spec.ts › Services keeps its host when switching tabs and leaves the terminal alive",
       "bead": "nocx-wfcb4"
     },

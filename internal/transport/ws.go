@@ -5138,6 +5138,8 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// (design §5.4, C16).
 	requested := rx.closeRequested.Swap(false)
 	shutdown := s.stopping()
+	superseded := s.supersededByNewerIncarnation(sess)
+	recovering := cause == session.ExitInterrupted && s.bridgeRecoveryPending(sess.ID())
 
 	wconn, state := rx.getSubscriber()
 	if state != nil {
@@ -5232,7 +5234,7 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// happen is the soft degrade AGENTS.md forbids the product to show — and
 	// it is the same verdict the exit notification below reads, from this one
 	// read, so the two halves of one end cannot part company.
-	if s.notifyRaiser != nil && !requested && !shutdown && !bridgeInterrupted {
+	if s.notifyRaiser != nil && !requested && !shutdown && !bridgeInterrupted && !superseded && !recovering {
 		level := notify.LevelWarning
 		body := ""
 		if cause == session.ExitExited {
@@ -5285,7 +5287,7 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// is refused there — which delivers the very same cause to the very
 	// same callback. So a session that is gone still reads as gone; one that
 	// was re-adopted is no longer slandered.
-	if shutdown || (bridgeInterrupted && !requested) {
+	if shutdown || superseded || recovering || (bridgeInterrupted && !requested) {
 		return
 	}
 

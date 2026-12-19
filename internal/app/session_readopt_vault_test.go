@@ -36,6 +36,7 @@ package app
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,6 +48,7 @@ import (
 	"github.com/shady2k/nocx/internal/storage"
 	"github.com/shady2k/nocx/internal/vault"
 	vaultfile "github.com/shady2k/nocx/internal/vault/file"
+	"github.com/shady2k/nocx/internal/waittest"
 )
 
 // refusingUnlockRequester is the production answer for zero connected
@@ -540,4 +542,218 @@ func TestFailedReadoptDiscardsAnUnconsumedStagedHelper(t *testing.T) {
 	if stillStaged {
 		t.Fatal("failed Readopt left its staged helper in the registry")
 	}
+}
+
+type ledgerPublishingAdopter struct {
+	stubAdopter
+	mu    sync.Mutex
+	panes []string
+}
+
+func (a *ledgerPublishingAdopter) PublishLedgerReconciled(_ context.Context, paneID string) {
+	a.mu.Lock()
+	a.panes = append(a.panes, paneID)
+	a.mu.Unlock()
+}
+
+func (a *ledgerPublishingAdopter) publishedPanes() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.panes...)
+}
+
+// TestRetryVaultSealedPass_AttemptTimeoutDoesNotAbortLoopWhenParentAlive pins
+// nocx-6ouza: a single staging attempt that outlives the short per-attempt
+// timeout while the parent app context is still alive must NOT return false
+// and kill retryVaultSealedSessions. Once the vault is unsealed on a later
+// attempt, the session is reconciled and ledger.reconciled is published for
+// its pane.
+func TestRetryVaultSealedPass_AttemptTimeoutDoesNotAbortLoopWhenParentAlive(t *testing.T) {
+	svc := sharedHelperService(t)
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
+
+	v := freshlySetUpVaultForReadopt(t)
+	first := newCoordinator(t, provider)
+	first.reg.lanes = &vaultGatedLaneProvider{v: v, reason: "the ssh session needs its key", inner: provider}
+	binding := openHostedFixture(t, first, "pane-vault-retry")
+	first.quit()
+
+	v.Seal()
+	requester := &suspendingUnlockRequester{raised: make(chan struct{}, 4)}
+	v.SetUnlockRequester(requester)
+	v.ClientsAttached(1)
+
+	second := newCoordinator(t, provider)
+	second.reg.lanes = &vaultGatedLaneProvider{v: v, reason: "the ssh session needs its key", inner: provider}
+	adopter := &ledgerPublishingAdopter{}
+	pass := readoptFixture(t, second, routesFor(binding), &adopter.stubAdopter)
+	pass.adopter = adopter
+	pass.timeout = 40 * time.Millisecond
+
+	ids := map[string]struct{}{binding.SessionID: {}}
+	attemptOne := &recordingReconciler{pending: []content.PendingSession{binding}}
+	if !retryVaultSealedPass(context.Background(), attemptOne, ids, second.reg, pass, time.Hour, quietLogger(t)) {
+		t.Fatal("retryVaultSealedPass returned false on a per-attempt staging timeout while the parent context is still alive")
+	}
+
+	if err := v.Unseal(context.Background(), vault.UnsealRequest{Passphrase: "hunter2"}); err != nil {
+		t.Fatalf("Unseal: %v", err)
+	}
+	pass.timeout = readoptAttemptTimeout
+	attemptTwo := &recordingReconciler{pending: []content.PendingSession{binding}}
+	if !retryVaultSealedPass(context.Background(), attemptTwo, ids, second.reg, pass, time.Hour, quietLogger(t)) {
+		t.Fatal("retryVaultSealedPass returned false after vault unseal")
+	}
+	if len(attemptTwo.applied) != 1 || attemptTwo.applied[0].Verdict != content.VerdictLive {
+		t.Fatalf("attempt two applied = %+v, want one live verdict", attemptTwo.applied)
+	}
+	if got := adopter.publishedPanes(); len(got) == 0 || got[0] != binding.PaneID {
+		t.Fatalf("PublishLedgerReconciled panes = %v, want %q", got, binding.PaneID)
+	}
+}
+
+type statefulPendingReconciler struct {
+	mu      sync.Mutex
+	pending []content.PendingSession
+	applied []content.SessionJudgement
+}
+
+func (r *statefulPendingReconciler) Pending(context.Context) ([]content.PendingSession, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]content.PendingSession(nil), r.pending...), nil
+}
+
+func (r *statefulPendingReconciler) Apply(_ context.Context, j content.SessionJudgement) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.applied = append(r.applied, j)
+	if j.Verdict == content.VerdictAbsent || j.Verdict == content.VerdictLive {
+		out := r.pending[:0]
+		for _, p := range r.pending {
+			if p.SessionID != j.SessionID {
+				out = append(out, p)
+			}
+		}
+		r.pending = out
+	}
+	return nil
+}
+
+func (r *statefulPendingReconciler) SweepStale(context.Context, time.Duration) (int, error) {
+	return 0, nil
+}
+
+func (r *statefulPendingReconciler) DropSpawnClaim(context.Context, string) error { return nil }
+
+func (r *statefulPendingReconciler) snapshot() ([]content.PendingSession, []content.SessionJudgement) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]content.PendingSession(nil), r.pending...), append([]content.SessionJudgement(nil), r.applied...)
+}
+
+// TestVaultSealedReconcile_TriggersOnVaultUnsealAndLiveHostConnection pins
+// nocx-6ouza: even after any startup poll has ended, unsealing the vault or
+// establishing a live helper connection to the host triggers reconciliation for
+// pending CauseVaultSealed sessions, clears pending, and publishes
+// ledger.reconciled to the tab.
+func TestVaultSealedReconcile_TriggersOnVaultUnsealAndLiveHostConnection(t *testing.T) {
+	t.Run("vault unseal triggers reconcile and publishes ledger.reconciled", func(t *testing.T) {
+		svc := sharedHelperService(t)
+		provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
+
+		v := freshlySetUpVaultForReadopt(t)
+		first := newCoordinator(t, provider)
+		first.reg.lanes = &vaultGatedLaneProvider{v: v, reason: "the ssh session needs its key", inner: provider}
+		binding := openHostedFixture(t, first, "pane-unseal-trigger")
+		binding.Cause = content.CauseVaultSealed
+		first.quit()
+
+		v.Seal()
+
+		second := newCoordinator(t, provider)
+		second.reg.lanes = &vaultGatedLaneProvider{v: v, reason: "the ssh session needs its key", inner: provider}
+		adopter := &ledgerPublishingAdopter{}
+		rec := &statefulPendingReconciler{pending: []content.PendingSession{binding}}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		a := &App{
+			helperRegistry:    second.reg,
+			sessionReconciler: rec,
+			sessionRoutes:     routesFor(binding),
+			vaultState:        v,
+			vaultRetryCtx:     ctx,
+			vaultRetryCancel:  cancel,
+			vaultRetryWake:    make(chan struct{}, 1),
+			vaultSealedIDs:    map[string]struct{}{binding.SessionID: {}},
+			vaultRetryAdopter: adopter,
+			slogger:           quietLogger(t),
+		}
+		v.SetOnUnsealed(func() { a.triggerVaultSealedReconcile("") })
+
+		if err := v.Unseal(context.Background(), vault.UnsealRequest{Passphrase: "hunter2"}); err != nil {
+			t.Fatalf("Unseal: %v", err)
+		}
+
+		waittest.WaitForTimeout(t, "unseal-triggered reconcile and ledger.reconciled publication", 10*time.Second, func() bool {
+			pending, applied := rec.snapshot()
+			return len(pending) == 0 && len(applied) > 0 && len(adopter.publishedPanes()) > 0
+		})
+		_, applied := rec.snapshot()
+		if applied[0].Verdict != content.VerdictLive {
+			t.Fatalf("verdict = %q, want live", applied[0].Verdict)
+		}
+		if got := adopter.publishedPanes(); got[0] != binding.PaneID {
+			t.Fatalf("published pane = %q, want %q", got[0], binding.PaneID)
+		}
+	})
+
+	t.Run("live host connection triggers reconcile even when old session is absent", func(t *testing.T) {
+		svc := sharedHelperService(t)
+		provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
+		second := newCoordinator(t, provider)
+		adopter := &ledgerPublishingAdopter{}
+		binding := content.PendingSession{
+			SessionID:     string(session.NewID()),
+			Host:          "192.168.0.25",
+			Account:       "dev",
+			ProfileID:     "profile-1",
+			Generation:    syntheticArtifactHash,
+			HelperCommand: "/opt/nocx/helper",
+			PaneID:        "pane-host-trigger",
+			Cause:         content.CauseVaultSealed,
+		}
+		rec := &statefulPendingReconciler{pending: []content.PendingSession{binding}}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		a := &App{
+			helperRegistry:    second.reg,
+			sessionReconciler: rec,
+			sessionRoutes:     routesFor(binding),
+			vaultRetryCtx:     ctx,
+			vaultRetryCancel:  cancel,
+			vaultRetryWake:    make(chan struct{}, 1),
+			vaultSealedIDs:    map[string]struct{}{binding.SessionID: {}},
+			vaultRetryAdopter: adopter,
+			slogger:           quietLogger(t),
+		}
+		second.reg.onHostConnected = func(host, _ string) { a.triggerVaultSealedReconcile(host) }
+
+		// Simulate a live helper connection established to 192.168.0.25.
+		second.reg.onHostConnected(binding.Host, binding.Account)
+
+		waittest.WaitForTimeout(t, "host-connected reconcile and ledger.reconciled publication", 10*time.Second, func() bool {
+			pending, applied := rec.snapshot()
+			return len(pending) == 0 && len(applied) > 0 && len(adopter.publishedPanes()) > 0
+		})
+		_, applied := rec.snapshot()
+		if applied[0].Verdict != content.VerdictAbsent {
+			t.Fatalf("verdict = %q, want absent", applied[0].Verdict)
+		}
+		if got := adopter.publishedPanes(); got[0] != binding.PaneID {
+			t.Fatalf("published pane = %q, want %q", got[0], binding.PaneID)
+		}
+	})
 }

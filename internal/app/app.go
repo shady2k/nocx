@@ -131,7 +131,21 @@ type App struct {
 	// vaultCloser releases the vault's background worker and seals it at
 	// shutdown. Held as a minimal interface rather than *vault.Vault so the
 	// composition root keeps depending on behaviour instead of a type.
-	vaultCloser       interface{ Close() }
+	vaultCloser interface{ Close() }
+	vaultState  interface {
+		State() vault.State
+		SetOnUnsealed(func())
+	}
+	vaultRetryMu      sync.Mutex
+	vaultRetryCtx     context.Context
+	vaultRetryCancel  context.CancelFunc
+	vaultRetryWake    chan struct{}
+	vaultSealedIDs    map[string]struct{}
+	vaultRetryRunning bool
+	vaultRetryAgain   bool
+	// vaultRetryAdopter overrides a.Transport in unit tests driving App's
+	// triggered reconciliation without a full WebSocket server.
+	vaultRetryAdopter sessionAdopter
 	toolSurfaceCloser interface{ Close() }
 	// noteCloser closes the notes database on shutdown; nil when the store
 	// never opened.
@@ -2949,6 +2963,7 @@ func New(opts ...Option) (*App, error) {
 		ShellIntegration:        shint,
 		Credentials:             v,
 		vaultCloser:             v,
+		vaultState:              v,
 		noteCloser:              noteCloser,
 		panelSource:             panelSource,
 		contentCloser:           contentDB,
@@ -3317,8 +3332,26 @@ func (a *App) Start(ctx context.Context) error {
 	// unreachable host, a timeout) is unchanged by a client attaching, so it
 	// is left for the pass above. See retryVaultSealedSessions for why the
 	// retry itself is a poll and not one suspended attempt.
-	if ids := vaultSealedSessionIDs(ctx, a.sessionReconciler, a.slogger); len(ids) > 0 {
-		go a.retryVaultSealedSessions(ctx, ids)
+	retryCtx, retryCancel := context.WithCancel(ctx)
+	wake := make(chan struct{}, 1)
+	ids := vaultSealedSessionIDs(ctx, a.sessionReconciler, a.slogger)
+	a.vaultRetryMu.Lock()
+	a.vaultRetryCtx = retryCtx
+	a.vaultRetryCancel = retryCancel
+	a.vaultRetryWake = wake
+	a.vaultSealedIDs = make(map[string]struct{}, len(ids))
+	for id := range ids {
+		a.vaultSealedIDs[id] = struct{}{}
+	}
+	a.vaultRetryMu.Unlock()
+	if a.vaultState != nil {
+		a.vaultState.SetOnUnsealed(func() { a.triggerVaultSealedReconcile("") })
+	}
+	if a.helperRegistry != nil {
+		a.helperRegistry.onHostConnected = func(host, _ string) { a.triggerVaultSealedReconcile(host) }
+	}
+	if len(ids) > 0 {
+		go a.retryVaultSealedSessions(retryCtx, ids)
 	}
 
 	// THE CHECKOUT SWEEP's first pass and cadence (nocx-xn63t.1.6), after
@@ -3417,14 +3450,82 @@ func retryVaultSealedPass(
 		log.From(ctx).Warn("could not list sessions for readopt helper staging", "error", err)
 		return ctx.Err() == nil
 	}
-	stageCtx, cancelStage := context.WithTimeout(ctx, vaultSealedRetryAttempt)
+	if len(pending) == 0 {
+		return ctx.Err() == nil
+	}
+	attemptBound := vaultSealedRetryAttempt
+	if pass != nil && pass.timeout > 0 {
+		attemptBound = pass.timeout
+	}
+	stageCtx, cancelStage := context.WithTimeout(ctx, attemptBound)
 	staged := stagePendingReadoptHelpers(stageCtx, pass, pending, logger)
 	cancelStage()
 	if !staged {
-		return false
+		// Distinguish parent app cancellation from a single staging attempt
+		// expiring its per-attempt bound (nocx-6ouza): only a cancelled parent
+		// context ends the retry loop.
+		return ctx.Err() == nil
 	}
 	reconcileSessions(ctx, filtered, registry.inventories(), pass, retention, logger)
 	return ctx.Err() == nil
+}
+
+func (a *App) vaultSealedAttemptTimeout() time.Duration {
+	if a.vaultState != nil && a.vaultState.State() == vault.StateUnsealed {
+		return readoptAttemptTimeout
+	}
+	return vaultSealedRetryAttempt
+}
+
+func (a *App) pruneResolvedVaultSealedIDs(ctx context.Context, remaining map[string]struct{}) {
+	if a.helperRegistry != nil {
+		for _, inv := range a.helperRegistry.inventories() {
+			for id := range remaining {
+				if inv.Owns(id) {
+					delete(remaining, id)
+				}
+			}
+		}
+	}
+	if len(remaining) > 0 && a.sessionReconciler != nil {
+		if pending, err := a.sessionReconciler.Pending(ctx); err == nil {
+			stillPending := make(map[string]struct{}, len(pending))
+			for _, p := range pending {
+				stillPending[p.SessionID] = struct{}{}
+			}
+			for id := range remaining {
+				if _, ok := stillPending[id]; !ok {
+					delete(remaining, id)
+				}
+			}
+		}
+	}
+	a.vaultRetryMu.Lock()
+	for id := range a.vaultSealedIDs {
+		if _, ok := remaining[id]; !ok {
+			delete(a.vaultSealedIDs, id)
+		}
+	}
+	a.vaultRetryMu.Unlock()
+}
+
+func (a *App) newVaultRetryPass(timeout time.Duration) *readoptPass {
+	pass := &readoptPass{
+		registry: a.helperRegistry, routes: a.sessionRoutes, adopter: a.vaultRetryAdopter,
+		timeout: timeout,
+	}
+	if a.localHelper != nil {
+		pass.local = a.localHelper
+	}
+	if a.Transport != nil {
+		if pass.adopter == nil {
+			pass.adopter = a.Transport
+		}
+		pass.publishScreen = a.Transport.PublishScreenFrame
+		pass.publishEffect = a.Transport.PublishSessionEffect
+		pass.blockRows = a.Transport
+	}
+	return pass
 }
 
 func (a *App) retryVaultSealedSessions(ctx context.Context, ids map[string]struct{}) {
@@ -3439,24 +3540,133 @@ func (a *App) retryVaultSealedSessions(ctx context.Context, ids map[string]struc
 			return
 		default:
 		}
-		pass := &readoptPass{
-			registry: a.helperRegistry, routes: a.sessionRoutes, adopter: a.Transport,
-			local: a.localHelper, timeout: vaultSealedRetryAttempt,
-			publishScreen: a.Transport.PublishScreenFrame,
-			publishEffect: a.Transport.PublishSessionEffect,
-			blockRows:     a.Transport,
-		}
+		attemptStart := time.Now()
+		pass := a.newVaultRetryPass(a.vaultSealedAttemptTimeout())
 		if !retryVaultSealedPass(ctx, a.sessionReconciler, remaining, a.helperRegistry, pass,
 			content.DefaultUnreconciledRetention, a.slogger) {
 			return
 		}
-		for _, inv := range a.helperRegistry.inventories() {
-			for id := range remaining {
-				if inv.Owns(id) {
-					delete(remaining, id)
-				}
+		a.pruneResolvedVaultSealedIDs(ctx, remaining)
+		if len(remaining) == 0 {
+			return
+		}
+		// Avoid spinning when a sealed vault refuses immediately (no client
+		// attached yet), while waking at once if the vault unseals or a host
+		// connects.
+		if wait := vaultSealedRetryAttempt - time.Since(attemptStart); wait > 0 {
+			timer := time.NewTimer(wait)
+			a.vaultRetryMu.Lock()
+			wake := a.vaultRetryWake
+			a.vaultRetryMu.Unlock()
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-wake:
+				timer.Stop()
+			case <-timer.C:
 			}
 		}
+	}
+}
+
+// triggerVaultSealedReconcile wakes any active startup retry loop and runs a
+// single-flight reconciliation pass for pending CauseVaultSealed sessions once
+// the vault unseals or a live helper connection to a host is established
+// (nocx-6ouza). This ensures a vault unlocked after vaultSealedRetryBudget, or
+// a tab that reconnects to the same host, still clears its stale banner.
+func (a *App) triggerVaultSealedReconcile(host string) {
+	a.vaultRetryMu.Lock()
+	ctx := a.vaultRetryCtx
+	wake := a.vaultRetryWake
+	if wake != nil {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+	if ctx == nil || ctx.Err() != nil || a.sessionReconciler == nil || a.helperRegistry == nil {
+		a.vaultRetryMu.Unlock()
+		return
+	}
+	tracked := make(map[string]struct{}, len(a.vaultSealedIDs))
+	for id := range a.vaultSealedIDs {
+		tracked[id] = struct{}{}
+	}
+	a.vaultRetryMu.Unlock()
+
+	pending, err := a.sessionReconciler.Pending(ctx)
+	if err != nil {
+		return
+	}
+	targetIDs := make(map[string]struct{})
+	for _, p := range pending {
+		if host != "" && p.Host != host {
+			continue
+		}
+		_, wasTracked := tracked[p.SessionID]
+		if p.Cause == content.CauseVaultSealed || wasTracked {
+			targetIDs[p.SessionID] = struct{}{}
+		}
+	}
+	if len(targetIDs) == 0 {
+		return
+	}
+
+	a.vaultRetryMu.Lock()
+	for id := range targetIDs {
+		if a.vaultSealedIDs == nil {
+			a.vaultSealedIDs = make(map[string]struct{})
+		}
+		a.vaultSealedIDs[id] = struct{}{}
+	}
+	if a.vaultRetryRunning {
+		a.vaultRetryAgain = true
+		a.vaultRetryMu.Unlock()
+		return
+	}
+	a.vaultRetryRunning = true
+	a.vaultRetryMu.Unlock()
+
+	go a.runTriggeredVaultSealedReconcile(ctx)
+}
+
+func (a *App) runTriggeredVaultSealedReconcile(ctx context.Context) {
+	defer func() {
+		a.vaultRetryMu.Lock()
+		a.vaultRetryRunning = false
+		a.vaultRetryAgain = false
+		a.vaultRetryMu.Unlock()
+	}()
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		a.vaultRetryMu.Lock()
+		a.vaultRetryAgain = false
+		remaining := make(map[string]struct{}, len(a.vaultSealedIDs))
+		for id := range a.vaultSealedIDs {
+			remaining[id] = struct{}{}
+		}
+		a.vaultRetryMu.Unlock()
+		if len(remaining) == 0 {
+			return
+		}
+		pass := a.newVaultRetryPass(readoptAttemptTimeout)
+		if !retryVaultSealedPass(ctx, a.sessionReconciler, remaining, a.helperRegistry, pass,
+			content.DefaultUnreconciledRetention, a.slogger) {
+			return
+		}
+		a.pruneResolvedVaultSealedIDs(ctx, remaining)
+
+		a.vaultRetryMu.Lock()
+		again := a.vaultRetryAgain && len(a.vaultSealedIDs) > 0
+		if !again {
+			a.vaultRetryRunning = false
+			a.vaultRetryMu.Unlock()
+			return
+		}
+		a.vaultRetryMu.Unlock()
 	}
 }
 
@@ -3560,6 +3770,12 @@ func (a *App) Shutdown(ctx context.Context) {
 	// from here on (lifecycleCursor.applyFrame).
 	if a.lifecycleStopping != nil {
 		a.lifecycleStopping.Store(true)
+	}
+	a.vaultRetryMu.Lock()
+	cancelVaultRetry := a.vaultRetryCancel
+	a.vaultRetryMu.Unlock()
+	if cancelVaultRetry != nil {
+		cancelVaultRetry()
 	}
 	if a.helperRegistry != nil {
 		a.helperRegistry.discardAllReadoptHelpers()

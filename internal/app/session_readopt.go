@@ -1342,6 +1342,19 @@ func (rp *readoptPass) settleReplayedSession(ctx context.Context, sid session.ID
 	}
 }
 
+// NotifyLedgerReconciled publishes ledger.reconciled for a pane whose pending
+// session has reached a concrete verdict (live or absent), prompting an
+// attached renderer to refresh its blocks and clear any stale unreconciled
+// notice (nocx-6ouza).
+func (rp *readoptPass) NotifyLedgerReconciled(ctx context.Context, paneID string) {
+	if rp == nil || paneID == "" {
+		return
+	}
+	if publisher, ok := rp.adopter.(interface{ PublishLedgerReconciled(context.Context, string) }); ok {
+		publisher.PublishLedgerReconciled(context.WithoutCancel(ctx), paneID)
+	}
+}
+
 // paneGeneration is the pane's binding generation before this readopt does any
 // work, or zero when the pane has none. A route that cannot answer has no pane
 // driver at all, and then there is no capture to fence against.

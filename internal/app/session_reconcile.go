@@ -141,6 +141,13 @@ type targetOwnedInventory interface {
 	Account() string
 }
 
+// ledgerReconciledNotifier invalidates a pane's reconciliation notice once its
+// carried-over session reaches a concrete verdict (live or absent) so an
+// attached tab clears any stale "vault is locked" banner (nocx-6ouza).
+type ledgerReconciledNotifier interface {
+	NotifyLedgerReconciled(ctx context.Context, paneID string)
+}
+
 // reconcileSessions is one pass: every session the store carried over gets
 // exactly one verdict, and then the age bound runs.
 //
@@ -296,6 +303,12 @@ func reconcileSessions(
 			// The session stays pending and the next pass repeats it.
 			logger.Warn("a carried-over session could not be reconciled",
 				"session", p.SessionID, "verdict", string(j.Verdict), "error", applyErr)
+			continue
+		}
+		if p.PaneID != "" && (j.Verdict == content.VerdictAbsent || j.Verdict == content.VerdictLive) {
+			if notifier, ok := readopt.(ledgerReconciledNotifier); ok {
+				notifier.NotifyLedgerReconciled(ctx, p.PaneID)
+			}
 		}
 	}
 

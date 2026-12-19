@@ -519,6 +519,16 @@ export class ProfileClient {
     return this.call('profiles.moveImpact', params)
   }
 
+  /** A draft has no prior options. Its move diff contains the resolved
+   * defaults, including Vault row handles, before any overrides are applied. */
+  async previewDefaults(targetGroupId: string): Promise<Record<string, unknown>> {
+    const id = 'draft:ssh'
+    const result = await this.moveImpact({ profileIds: [id], targetGroupId })
+    const draft = result.affectedProfiles?.find((p) => p.profileId === id)
+    if (!draft) throw new Error('Missing SSH draft preview')
+    return Object.fromEntries(draft.diffs.map((d) => [d.field, d.newValue]))
+  }
+
   tabbyPreview(configYAML: string, passphrase?: string): Promise<TabbyPreviewResponse> {
     const params: Record<string, string> = { config: configYAML }
     if (passphrase) params.passphrase = passphrase

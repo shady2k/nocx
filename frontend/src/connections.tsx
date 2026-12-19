@@ -531,6 +531,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     pendingMints: Set<Promise<SecretEntry | undefined>>
     settlePasswordAsk?: (entry: SecretEntry | undefined) => void
     hostModeRequest: number
+    preview?: Promise<boolean>
     /** Successful creates in this Add more series, including replies newer than the list. */
     confirmedCopies?: readonly SSHProfile[]
     /** The CREATE this opening is running, or undefined when none is. A second
@@ -2145,7 +2146,9 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     // Open on the key source the connection actually uses: the bound secret,
     // the path, or the default. A saved connection must show what it
     // authenticates with, not the first segment (b5bu).
+    setDefaults(undefined)
     showCredentialKeyMode(profile)
+    previewDefaults(owner, profile.group ?? '')
     setProfileKeyText('')
     setProfileKeyFingerprint(undefined)
     setProfileKeyTextError(undefined)
@@ -2426,25 +2429,42 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     'keyPassphraseSecret',
   ] as const
 
-  // The server's effective profile describes the saved group. Preview unsaved
-  // changes separately so inherited credentials never enter the stored draft.
-  const groupCredentials = createMemo(() => {
-    const values: Record<string, unknown> = {}
-    const seen = new Set<string>()
-    let id = editing()?.group
-    while (id && !seen.has(id)) {
-      seen.add(id)
-      const group = groups().find((g) => g.id === id)
-      for (const field of credentialFields) values[field] ??= group?.defaults?.[field]
-      id = group?.parentGroupId
-    }
-    return values
-  })
+  const [defaults, setDefaults] = createSignal<Record<string, unknown>>()
+
+  function previewDefaults(owner: EditorOpening, group: string) {
+    setDefaults(undefined)
+    const request = props.client
+      .previewDefaults(group)
+      .then((values) => {
+        if (owner !== opening || owner.preview !== request) return false
+        setDefaults(values)
+        if (
+          !untrack(profileKeyText) &&
+          !untrack(dirtyFields).has('keyPath') &&
+          !untrack(dirtyFields).has('keySecret')
+        )
+          showCredentialKeyMode(untrack(editing)!)
+        return true
+      })
+      .catch((err: unknown) => {
+        if (owner === opening && owner.preview === request) {
+          log.error('Failed to resolve SSH defaults', { message: (err as Error).message })
+          showToast({
+            level: 'danger',
+            message: t(
+              'connections.auth.previewFailed',
+              'Could not load SSH defaults. Select the group again or reopen the connection.',
+            ),
+          })
+        }
+        return false
+      })
+    owner.preview = request
+  }
 
   function showCredentialKeyMode(profile: SSHProfile) {
-    const key =
-      profile.options.keySecret || profile.options.keyPath ? profile.options : groupCredentials()
-    setProfileKeyMode(key.keySecret ? 'secret' : key.keyPath ? 'path' : DEFAULT_KEY_MODE)
+    const key = profile.options.keySecret || profile.options.keyPath ? profile.options : defaults()
+    setProfileKeyMode(key?.keySecret ? 'secret' : key?.keyPath ? 'path' : DEFAULT_KEY_MODE)
   }
 
   /** Both inputs and validators read the same effective value (nocx-a88r). */
@@ -2455,11 +2475,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     const own = (draft.options as unknown as Record<string, unknown>)[key]
     if (own !== undefined && own !== null) return own
     if (key === 'passwordSecret' && profilePasswordValue()) return undefined
-    if (
-      credentialFields.some((field) => field === key) &&
-      (!draft.id || dirty.has('group') || dirty.has(key))
-    )
-      return groupCredentials()[key]
+    if (credentialFields.some((field) => field === key)) return defaults()?.[key]
     if (dirty.has(key)) return undefined
     const eff = effectiveData()[draft.id]?.fields[key]
     if (eff !== undefined) return eff.value
@@ -2542,8 +2558,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
       // at connect time. The key may come from a stored secret, a path, or
       // pasted material — whichever it is, a missing key blocks save.
       key: () => {
-        const p = formProfile()
-        if (!p || p.options.auth !== 'publicKey') return undefined
+        if (fieldText('auth') !== 'publicKey') return undefined
         if (fieldValue('keySecret') || fieldValue('keyPath')) return undefined
         if (suppliesMaterial(profileKeyMode()) && profileKeyText()) return undefined
         return 'Choose a private key: a file, a path, pasted material, or a stored secret'
@@ -2619,6 +2634,13 @@ export function ConnectionsView(props: ConnectionsViewProps) {
   // ── Save / delete / connect ────────────────────────────────────────────
 
   async function saveProfile(owner: EditorOpening, profile: SSHProfile): Promise<void> {
+    const preview = owner.preview
+    if (
+      !defaults() &&
+      preview &&
+      (!(await preview) || owner !== opening || preview !== owner.preview || editing() !== profile)
+    )
+      return
     // All editor inputs belong to the press of Save, not its continuation.
     const isNew = !profile.id || !profiles().some((x) => x.id === profile.id)
     if (!isNew) return saveProfileOnce(owner, profile, false)
@@ -2932,14 +2954,16 @@ export function ConnectionsView(props: ConnectionsViewProps) {
   }
 
   async function computeMoveImpact(owner: EditorOpening, profileId: string, targetGroupId: string) {
+    const preview = owner.preview
     whileOpen(owner, () => setProfileMoveImpact(null))
     try {
       const result = await props.client.moveImpact({ profileIds: [profileId], targetGroupId })
-      whileOpen(owner, () => setProfileMoveImpact(result))
+      whileOpen(owner, () => {
+        if (owner.preview === preview) setProfileMoveImpact(result)
+      })
     } catch (err) {
       const message = (err as Error).message
       log.error('Failed to compute move impact', { message })
-      whileOpen(owner, () => setProfileMoveImpact(null))
     }
   }
 
@@ -3502,7 +3526,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                         const targetGroupId = v || ''
                         setEditing({ ...profile(), group: targetGroupId || undefined })
                         setDirtyFields((prev) => new Set(prev).add('group'))
-                        if (!profileKeyText()) showCredentialKeyMode(profile())
+                        if (opening) previewDefaults(opening, targetGroupId)
                         if (isSaved()) {
                           const owner = opening
                           if (owner) void computeMoveImpact(owner, profile().id, targetGroupId)

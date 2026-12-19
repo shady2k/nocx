@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -744,7 +745,19 @@ func ResolveEffectiveProfile(
 	if strings.TrimSpace(profile.Options.Host) == "" {
 		return EffectiveProfile{}, errors.New("profile host is required and cannot be inherited")
 	}
+	return resolveOptions(profile, groups, globalDefaults)
+}
 
+// ResolveDefaults previews the options an empty draft inherits, even before
+// the editor has a host. A saved destination still requires a host.
+func ResolveDefaults(group string, groups []ProfileGroup, globalDefaults SparseSSHOptions) (EffectiveProfile, error) {
+	if group != "" && !slices.ContainsFunc(groups, func(g ProfileGroup) bool { return g.ID == group }) {
+		return EffectiveProfile{}, errors.New("connection group no longer exists")
+	}
+	return resolveOptions(SSHProfile{Base: Base{Group: group}}, groups, globalDefaults)
+}
+
+func resolveOptions(profile SSHProfile, groups []ProfileGroup, globalDefaults SparseSSHOptions) (EffectiveProfile, error) {
 	// Build group chain (nearest ancestor first, then parent, up to root).
 	groupChain := make([]ProfileGroup, 0)
 	if profile.Group != "" {

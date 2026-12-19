@@ -1249,17 +1249,26 @@ func (h groupHandlers) handleProfileMoveImpact(ctx context.Context, req jsonrpcR
 	}
 
 	err := h.op.Run(ctx, func(ctx context.Context, svc capability.ConfigService) error {
-		allProfiles, err := svc.ListProfiles()
-		if err != nil {
-			_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})
-			return nil
-		}
 		allGroups, err := svc.ListGroups()
 		if err != nil {
 			_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})
 			return nil
 		}
 
+		if len(params.ProfileIDs) == 1 && params.ProfileIDs[0] == draftProfileID {
+			resp, previewErr := draftMoveImpact(params.TargetGroupID, allGroups)
+			if previewErr != nil {
+				_ = h.r.TryError(req.ID, RPCError{Code: -32602, Message: previewErr.Error()})
+				return nil
+			}
+			_ = h.r.TryResult(req.ID, mustMarshal(resp))
+			return nil
+		}
+		allProfiles, err := svc.ListProfiles()
+		if err != nil {
+			_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: err.Error()})
+			return nil
+		}
 		resp := computeProfileMoveImpact(params.ProfileIDs, params.TargetGroupID, allProfiles, allGroups)
 		_ = h.r.TryResult(req.ID, mustMarshal(resp))
 		return nil

@@ -32,9 +32,7 @@ import (
 // integration/, lock polls) are measured separately by
 // TestMeasurePublishScaling and TestMeasureLockLoopCost and are NOT folded
 // into these constants.
-// measuredMaxPublishBytes has moved thirteen times, and every move is the ratchet
-// working rather than failing. Every byte of each move is the launch carrier,
-// which is the only bundle file these changes touched.
+// The measurements below track changes to the published bundle.
 //
 // 2026-08-21, first move: it was 57,496 when measured against a tree that had
 // the carrier but not stage-1; merging the two grew the launch carrier from
@@ -373,9 +371,12 @@ import (
 // seventh cannot stage. Comments are stripped at publish and neither number is
 // a comment. No file is added, removed or written twice: the 63-call maximum is
 // unchanged.
+//
+// 2026-12-19 (nocx-rbuer): the interrupt-safe zsh prompt writer adds 83
+// published bytes. The worst path still makes 63 filesystem calls.
 const (
 	measuredMaxPublishCalls = 63
-	measuredMaxPublishBytes = 94197
+	measuredMaxPublishBytes = 94280
 
 	// measuredMaxBoundedResidue is the same figure for the worst attempt
 	// that is still inside the residue bounds the design asks P3 to enforce

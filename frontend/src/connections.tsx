@@ -531,7 +531,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     pendingMints: Set<Promise<SecretEntry | undefined>>
     settlePasswordAsk?: (entry: SecretEntry | undefined) => void
     hostModeRequest: number
-    preview?: Promise<boolean>
+    preview?: { ready: boolean; completion: Promise<boolean> }
     moveImpact?: Promise<GroupImpactResponse>
     keyModePicked?: boolean
     /** Successful creates in this Add more series, including replies newer than the list. */
@@ -2140,6 +2140,8 @@ export function ConnectionsView(props: ConnectionsViewProps) {
 
   function openEditDialog(profile: SSHProfile, confirmedCopies?: readonly SSHProfile[]) {
     const owner = beginOpening(confirmedCopies)
+    setResolvedDraft(undefined)
+    setClearedCredentialInputs(new Set<CredentialInput>())
     ensureSshAliases()
     setProfileSection('general')
     setEditing(profile)
@@ -2149,7 +2151,6 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     // Open on the key source the connection actually uses: the bound secret,
     // the path, or the default. A saved connection must show what it
     // authenticates with, not the first segment (b5bu).
-    setResolvedDraft(undefined)
     showCredentialKeyMode(profile)
     setProfileKeyText('')
     setProfileKeyFingerprint(undefined)
@@ -2432,6 +2433,10 @@ export function ConnectionsView(props: ConnectionsViewProps) {
   ] as const
 
   const [resolvedDraft, setResolvedDraft] = createSignal<Record<string, unknown>>()
+  type CredentialInput = 'user' | 'keyPath'
+  const [clearedCredentialInputs, setClearedCredentialInputs] = createSignal(
+    new Set<CredentialInput>(),
+  )
 
   const draftCredentials = createMemo(
     (previous?: {
@@ -2458,31 +2463,36 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     const draft = draftCredentials()
     if (!draft) return
     const { owner } = draft
-    setResolvedDraft(undefined)
-    const request = props.client
-      .previewDraft(draft.group, draft.options)
-      .then((values) => {
-        if (owner !== opening || owner.preview !== request) return false
-        setResolvedDraft(values)
-        if (!owner.keyModePicked && !untrack(profileKeyText)) {
-          showCredentialKeyMode(untrack(editing)!)
-        }
-        return true
-      })
-      .catch((err: unknown) => {
-        if (owner === opening && owner.preview === request) {
-          log.error('Failed to resolve SSH defaults', { message: (err as Error).message })
-          showToast({
-            level: 'danger',
-            message: t(
-              'connections.auth.previewFailed',
-              'Could not load SSH defaults. Select the group again or reopen the connection.',
-            ),
-          })
-        }
-        return false
-      })
-    owner.preview = request
+    // Keep the last preview on screen while the current request is pending.
+    // Clearing it would unmount the authentication controls mid-edit.
+    const preview: NonNullable<EditorOpening['preview']> = {
+      ready: false,
+      completion: props.client
+        .previewDraft(draft.group, draft.options)
+        .then((values) => {
+          if (owner !== opening || owner.preview !== preview) return false
+          setResolvedDraft(values)
+          if (!owner.keyModePicked && !untrack(profileKeyText)) {
+            showCredentialKeyMode(untrack(editing)!)
+          }
+          preview.ready = true
+          return true
+        })
+        .catch((err: unknown) => {
+          if (owner === opening && owner.preview === preview) {
+            log.error('Failed to resolve SSH defaults', { message: (err as Error).message })
+            showToast({
+              level: 'danger',
+              message: t(
+                'connections.auth.previewFailed',
+                'Could not load SSH defaults. Select the group again or reopen the connection.',
+              ),
+            })
+          }
+          return false
+        }),
+    }
+    owner.preview = preview
   })
 
   function showCredentialKeyMode(profile: SSHProfile) {
@@ -2498,11 +2508,11 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     const dirty = dirtyFields()
     const own = (draft.options as unknown as Record<string, unknown>)[key]
     if (key === 'passwordSecret' && profilePasswordValue()) return undefined
-    if (credentialFields.some((field) => field === key)) return resolvedDraft()?.[key] ?? own
     if (own !== undefined && own !== null) return own
+    if (credentialFields.some((field) => field === key)) return resolvedDraft()?.[key]
+    if (dirty.has(key)) return undefined
     const resolved = resolvedDraft()?.[key]
     if (resolved !== undefined) return resolved
-    if (dirty.has(key)) return undefined
     const eff = effectiveData()[draft.id]?.fields[key]
     if (eff !== undefined) return eff.value
     return undefined
@@ -2662,9 +2672,12 @@ export function ConnectionsView(props: ConnectionsViewProps) {
   async function saveProfile(owner: EditorOpening, profile: SSHProfile): Promise<void> {
     const preview = owner.preview
     if (
-      !resolvedDraft() &&
-      preview &&
-      (!(await preview) || owner !== opening || preview !== owner.preview || editing() !== profile)
+      !preview ||
+      (!preview.ready &&
+        (!(await preview.completion) ||
+          owner !== opening ||
+          preview !== owner.preview ||
+          editing() !== profile))
     )
       return
     // All editor inputs belong to the press of Save, not its continuation.
@@ -3361,9 +3374,23 @@ export function ConnectionsView(props: ConnectionsViewProps) {
       })
     }
 
-    const keyPathValue = () => fvStr('keyPath')
+    // Clearing either text box is a local editing choice. The draft omits the
+    // override, so the server can still resolve the inherited value for Save.
+    const credentialInputValue = (key: CredentialInput) =>
+      clearedCredentialInputs().has(key) ? '' : fvStr(key)
+    function setCredentialInput(key: CredentialInput, value: string | undefined) {
+      setClearedCredentialInputs((previous) => {
+        const next = new Set(previous)
+        if (value === undefined) next.add(key)
+        else next.delete(key)
+        return next
+      })
+      setOption(key, value)
+    }
+    const keyPathValue = () => credentialInputValue('keyPath')
     function useGroupCredentials() {
       if (opening) opening.keyModePicked = false
+      setClearedCredentialInputs(new Set<CredentialInput>())
       for (const field of credentialFields) {
         if (profile().options[field] !== undefined) setOption(field, undefined)
       }
@@ -3374,7 +3401,8 @@ export function ConnectionsView(props: ConnectionsViewProps) {
       showCredentialKeyMode(profile())
     }
     function handleKeyPathChange(v: string | undefined) {
-      setOption('keyPath', v || undefined)
+      if (opening) opening.keyModePicked = true
+      setCredentialInput('keyPath', v || undefined)
       // A path and a bound key secret are mutually exclusive (ADR-0017).
       setOption('keySecret', undefined)
     }
@@ -3580,8 +3608,8 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                         </Button>
                       </Show>
                     }
-                    username={fvStr('user')}
-                    onUsernameChange={(value) => setOption('user', value)}
+                    username={credentialInputValue('user')}
+                    onUsernameChange={(value) => setCredentialInput('user', value)}
                     auth={fvStr('auth') as AuthMode}
                     onAuthChange={(value) => setOption('auth', value)}
                     passwordEntries={passwordEntries()}

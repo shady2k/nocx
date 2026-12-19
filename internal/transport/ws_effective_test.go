@@ -525,11 +525,12 @@ func TestEffectiveDraft_OverTheWireConformsToContract(t *testing.T) {
 			t.Fatalf("unexpected resolved credentials for %+v: user=%v keyPath=%v keySecret=%v", tc, fields["user"].Value, fields["keyPath"].Value, fields["keySecret"].Value)
 		}
 	}
-	for _, draft := range []map[string]any{
-		{"group": "missing", "options": map[string]any{}},
-		{"options": map[string]any{"passwordSecret": "sec:v1:test:00112233445566778899aabbccddeeff"}},
+	for _, params := range []map[string]any{
+		{"draft": map[string]any{"group": "missing", "options": map[string]any{}}},
+		{"draft": map[string]any{"options": map[string]any{"passwordSecret": "sec:v1:test:00112233445566778899aabbccddeeff"}}},
+		{"ids": []string{"saved"}, "draft": map[string]any{"options": map[string]any{}}},
 	} {
-		resp := jsonrpcCall(t, conn, "profiles.effective", map[string]any{"draft": draft})
+		resp := jsonrpcCall(t, conn, "profiles.effective", params)
 		var envelope struct {
 			Error *jsonrpcErrorObj `json:"error"`
 		}

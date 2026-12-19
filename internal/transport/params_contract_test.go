@@ -369,6 +369,7 @@ func TestParamsContractsAgreeWithRegisteredValidators(t *testing.T) {
 		},
 		"profiles.effective": {
 			[]byte(`{"draft":{"group":"child","options":{"user":"deploy"}}}`),
+			[]byte(`{"draft":{"options":{"host":""}}}`),
 			[]byte(`{}`),
 			[]byte(`{"ids":[]}`),
 		},

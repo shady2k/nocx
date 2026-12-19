@@ -45,7 +45,8 @@
     },
     "options": {
       "$ref": "#/$defs/sshOptions",
-      "required": ["host"]
+      "required": ["host"],
+      "properties": { "host": { "minLength": 1 } }
     }
   },
   "$defs": {
@@ -54,8 +55,7 @@
       "additionalProperties": false,
       "properties": {
         "host": {
-          "type": "string",
-          "minLength": 1
+          "type": "string"
         },
         "port": {
           "type": "integer",

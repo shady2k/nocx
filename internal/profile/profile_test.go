@@ -11,6 +11,36 @@ import (
 	"unicode/utf8"
 )
 
+func TestApplySparseLayerReplacesInheritedKeyAndPassphrase(t *testing.T) {
+	path := SparseSSHOptions{KeyPath: Ptr("/keys/deploy")}
+	secret := SparseSSHOptions{KeySecret: Ptr("stored-key")}
+	for _, tc := range []struct {
+		name                string
+		inherited, override SparseSSHOptions
+	}{
+		{"file replaces Vault key", secret, path},
+		{"Vault key replaces file", path, secret},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got SparseSSHOptions
+			source := map[string]FieldSource{}
+			tc.inherited.KeyPassphraseSecret = Ptr("inherited-passphrase")
+			applySparseLayer(&got, &source, tc.inherited, FieldSourceGlobal)
+			applySparseLayer(&got, &source, tc.override, FieldSourceProfile)
+			if !reflect.DeepEqual(got, tc.override) {
+				t.Fatalf("resolved key options = %+v, want only %+v", got, tc.override)
+			}
+			field := "keyPath"
+			if tc.override.KeySecret != nil {
+				field = "keySecret"
+			}
+			if !reflect.DeepEqual(source, map[string]FieldSource{field: FieldSourceProfile}) {
+				t.Fatalf("resolved key provenance = %v, want only %s from the profile", source, field)
+			}
+		})
+	}
+}
+
 func TestHardcodedDefaults(t *testing.T) {
 	d := hardcodedDefaults()
 	if d.Port == nil || *d.Port != 22 {

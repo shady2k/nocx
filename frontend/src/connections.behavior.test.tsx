@@ -642,6 +642,139 @@ describe('quick connect', () => {
     { ...MOCK_GROUPS[0], parentGroupId: 'parent' },
   ]
 
+  function fullDraftPreview(auth: string) {
+    return {
+      host: '',
+      port: 2222,
+      passwordSecret: '',
+      keySecret: '',
+      keyPassphraseSecret: '',
+      keyPath: '/keys/deploy',
+      user: 'deploy',
+      auth,
+      keepaliveInterval: 0,
+      readyTimeout: 0,
+      jumpHost: '',
+      agentForward: false,
+      portDiscovery: 'auto',
+      canBeJumpServer: false,
+      behaviorOnSessionEnd: 'auto',
+    }
+  }
+
+  function deferredDraftPreview() {
+    let resolve!: (fields: Record<string, unknown>) => void
+    const promise = new Promise<Record<string, unknown>>((done) => {
+      resolve = done
+    })
+    return { promise, resolve }
+  }
+
+  it('keeps the inherited public key editor focused during a pending draft preview', async () => {
+    const { container, client } = mount({
+      groups,
+      profiles: [
+        { ...MOCK_PROFILES[1], options: { ...MOCK_PROFILES[1].options, user: undefined } },
+      ],
+    })
+    const preview = vi
+      .spyOn(client, 'previewDraft')
+      .mockResolvedValue(fullDraftPreview('publicKey'))
+    await waitForProfiles(container, 1)
+    await openProfileEditor(container, 'prod-db')
+    selectProfileSection(container, 'Authentication')
+    const path = () => container.querySelector<HTMLInputElement>('#profile-key-path')
+    await vi.waitFor(() => expect(path()?.value).toBe('/keys/deploy'))
+    const input = path()!
+    const pending = deferredDraftPreview()
+    preview.mockReturnValue(pending.promise)
+    input.focus()
+    fireEvent.input(input, { target: { value: '/keys/new' } })
+    expect(path()).toBe(input)
+    expect(document.activeElement).toBe(input)
+    fireEvent.input(input, { target: { value: '' } })
+    expect(path()).toBe(input)
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('')
+    fireEvent.input(input, { target: { value: '/keys/new' } })
+    expect(path()).toBe(input)
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('/keys/new')
+    const update = vi
+      .spyOn(client, 'updateProfile')
+      .mockImplementation((profile) => Promise.resolve(profile))
+    clickButtonByText(container, 'Save Connection')
+    await Promise.resolve()
+    expect(update).not.toHaveBeenCalled()
+    pending.resolve({ ...fullDraftPreview('publicKey'), keyPath: '/keys/new' })
+    await vi.waitFor(() => expect(update.mock.calls[0]?.[0].options.keyPath).toBe('/keys/new'))
+  })
+
+  it('clears an inherited login while a draft preview is pending', async () => {
+    const { container, client } = mount({
+      groups,
+      profiles: [
+        { ...MOCK_PROFILES[1], options: { ...MOCK_PROFILES[1].options, user: undefined } },
+      ],
+    })
+    const preview = vi.spyOn(client, 'previewDraft').mockResolvedValue(fullDraftPreview('password'))
+    await waitForProfiles(container, 1)
+    await openProfileEditor(container, 'prod-db')
+    selectProfileSection(container, 'Authentication')
+    const user = container.querySelector<HTMLInputElement>('#profile-auth-user')!
+    await vi.waitFor(() => expect(user.value).toBe('deploy'))
+    const pending = deferredDraftPreview()
+    preview.mockReturnValue(pending.promise)
+    fireEvent.input(user, { target: { value: 'root' } })
+    fireEvent.input(user, { target: { value: '' } })
+    expect(user.value).toBe('')
+    pending.resolve(fullDraftPreview('password'))
+    await pending.promise
+    expect(user.value).toBe('')
+    fireEvent.input(user, { target: { value: 'root' } })
+    await pending.promise
+    expect(user.value).toBe('root')
+  })
+
+  it('keeps cleared port and port discovery inherited in a copy', async () => {
+    const { container, client } = mount({
+      groups,
+      profiles: [
+        {
+          ...MOCK_PROFILES[1],
+          options: { ...MOCK_PROFILES[1].options, port: 22, portDiscovery: 'off' },
+        },
+      ],
+    })
+    const pending = deferredDraftPreview()
+    vi.spyOn(client, 'previewDraft').mockReturnValue(pending.promise)
+    const create = vi
+      .spyOn(client, 'createProfile')
+      .mockImplementation((p) => Promise.resolve({ ...p, id: 'ssh:copy' }))
+    await waitForProfiles(container, 1)
+    fireEvent.click(within(container).getByRole('button', { name: 'Duplicate prod-db' }))
+    const port = () => container.querySelector<HTMLInputElement>('#profile-port')!
+    await vi.waitFor(() => expect(port().value).toBe('22'))
+    fireEvent.input(port(), { target: { value: '' } })
+    expect(port().value).toBe('')
+    selectProfileSection(container, 'Advanced')
+    const discovery = Array.from(container.querySelectorAll('select')).find((el) =>
+      Array.from(el.options).some((option) => option.value === 'off'),
+    )!
+    expect(discovery.value).toBe('off')
+    fireEvent.change(discovery, { target: { value: '' } })
+    expect(discovery.value).toBe('')
+    pending.resolve(fullDraftPreview('password'))
+    await pending.promise
+    expect(discovery.value).toBe('')
+    selectProfileSection(container, 'General')
+    expect(port().value).toBe('')
+    clickButtonByText(container, 'Create Connection')
+    await vi.waitFor(() => expect(create).toHaveBeenCalled())
+    expect(create.mock.calls[0][0].options.port).toBeUndefined()
+    expect(create.mock.calls[0][0].options.portDiscovery).toBeUndefined()
+  })
+
   it('previews inherited credentials without pinning them on create', async () => {
     const { container, client } = mount({
       profiles: [],

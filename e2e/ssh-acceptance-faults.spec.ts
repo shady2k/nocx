@@ -134,7 +134,6 @@ async function startStand(
   options: {
     inputLog?: boolean
     holdPlatformProbe?: boolean
-    holdHelperBridge?: boolean
     holdHelperUpload?: boolean
   } = {},
 ): Promise<Stand> {
@@ -144,7 +143,7 @@ async function startStand(
   const logRoot = path.join(root, 'input')
   mkdirSync(logRoot, { recursive: true, mode: 0o700 })
   const tools = path.join(root, 'tools')
-  const fixtureTools = options.holdPlatformProbe || options.holdHelperBridge
+  const fixtureTools = options.holdPlatformProbe
   if (fixtureTools) mkdirSync(tools)
   if (options.holdPlatformProbe) {
     writeFileSync(
@@ -155,23 +154,6 @@ if [ "$*" = "-s -m" ]; then
   while [ ! -f "$HOME/platform-probe-released" ]; do sleep 1; done
 fi
 exec /usr/bin/uname "$@"
-`,
-      { mode: 0o700 },
-    )
-  }
-  if (options.holdHelperBridge) {
-    writeFileSync(
-      path.join(tools, 'bash'),
-      `#!/bin/sh
-case "$2" in
-  *"/nocx-helper bridge "*|*"/bin/sh -c "*" bridge "*"/nocx-ssh-bridge"*"/nocx-helper"*)
-    if [ -e "$HOME/hold-helper-bridge" ]; then
-      : > "$HOME/helper-bridge-started"
-      while [ -e "$HOME/hold-helper-bridge" ]; do sleep 1; done
-    fi
-    ;;
-esac
-exec /bin/bash "$@"
 `,
       { mode: 0o700 },
     )
@@ -992,7 +974,6 @@ test('slow Helper preparation upgrades untouched SSH and offers blocks after inp
   try {
     stand = await startStand([], {
       inputLog: true,
-      holdHelperBridge: true,
       holdHelperUpload: true,
     })
     trustHostKey(stand.sshd, stand.sshd.port)
@@ -1026,20 +1007,32 @@ test('slow Helper preparation upgrades untouched SSH and offers blocks after inp
     await expect(page.locator(BLOCKS).filter({ hasText: 'NOCX-QUIET-HELPER-48' })).toBeVisible()
     await expectInstallRowGone(page)
 
-    const bridgeGate = path.join(stand.home, 'hold-helper-bridge')
-    writeFileSync(bridgeGate, '')
+    // Hold the integrated shell before its first prompt, after the helper
+    // bridge has completed its own handshake. Plain SSH also sources .bashrc.
+    const shellReady = path.join(stand.home, 'integrated-shell-started')
+    const releaseShell = path.join(stand.home, 'release-integrated-shell')
+    writeFileSync(
+      path.join(stand.home, '.bashrc'),
+      [
+        'if [ "${__nocx_loaded:-}" = launcher ]; then',
+        '  : > "$HOME/integrated-shell-started"',
+        '  while [ ! -e "$HOME/release-integrated-shell" ]; do sleep 0.02; done',
+        'fi',
+        '',
+      ].join('\n'),
+    )
     const fallbackSID = await openSavedProfile(page, name)
     expect(fallbackSID).not.toBe(sid)
-    await expect.poll(() => existsSync(path.join(stand!.home, 'helper-bridge-started'))).toBe(true)
+    await expect.poll(() => existsSync(shellReady)).toBe(true)
     const heldCommand = 'echo "NOCX""-HELD-HELPER-$((5*6))"'
     expect(await typeAtShownShell(page, heldCommand)).toBe('plain')
     const fallbackPTY = await expectInputLogged(stand.sshd, 'shell', heldCommand)
-    await expect(pane).toContainText('NOCX-HELD-HELPER-30')
     await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', 'plain:trying')
-    rmSync(bridgeGate)
+    writeFileSync(releaseShell, '')
     await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', 'plain:ready')
     await expect(page.locator(HEAD)).toContainText('Blocks are ready')
     await expect(pane).toHaveAttribute('data-session-id', fallbackSID)
+    await expect(pane).toContainText('NOCX-HELD-HELPER-30')
     const releasedCommand = 'echo "NOCX""-RELEASED-HELPER-$((5*7))"'
     expect(await typeAtShownShell(page, releasedCommand)).toBe('plain')
     expect(await expectInputLogged(stand.sshd, 'shell', releasedCommand)).toBe(fallbackPTY)

@@ -227,15 +227,20 @@ func (i *farHelperInstall) sweepRetired(ctx context.Context, conn ssh.HelperInst
 	return nil
 }
 
+func destinationIdentity(dest proto.SSHDestination) string {
+	return ssh.IdentityKey(&ssh.HostConfig{
+		User:     dest.User,
+		HostName: dest.Host,
+		Port:     dest.Port,
+	})
+}
+
 // record keeps the footprint surface's durable observation beside the remote
 // success. A failed observation is an error, not an untracked success.
 func (i *farHelperInstall) record(target farhelper.Target, installed farhelper.Installed) error {
-	destination := target.Destination
 	if err := i.installs.Record(consent.Install{
 		Fingerprint: target.HostKeyFingerprint,
-		Identity: ssh.IdentityKey(&ssh.HostConfig{
-			User: destination.User, HostName: destination.Host, Port: destination.Port,
-		}),
+		Identity:    destinationIdentity(target.Destination),
 		Path:        installed.Dir,
 		Hash:        installed.Generation,
 		InstalledAt: time.Now().UTC(),
@@ -1008,7 +1013,7 @@ func (h *sshOverHelper) probeUninstallGeneration(ctx context.Context, fingerprin
 		return nil, err
 	}
 	dest := ssh.WireDestination(target)
-	if identity := fmt.Sprintf("%s@%s:%d", dest.User, dest.Host, dest.Port); install.Identity != identity {
+	if identity := destinationIdentity(dest); install.Identity != identity {
 		return nil, fmt.Errorf("uninstall profile resolves to %s, not recorded route %s", identity, install.Identity)
 	}
 	return (&farHelperDial{over: h, log: h.log}).Dial(ctx, farhelper.Target{

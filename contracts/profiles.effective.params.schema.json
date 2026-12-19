@@ -2,11 +2,39 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nocx.local/contracts/profiles.effective.params.schema.json",
   "title": "ProfilesEffectiveParams",
-  "description": "Params for profiles.effective.",
+  "description": "Resolve saved profiles by id or resolve one unsaved SSH draft.",
+  "not": {
+    "required": ["ids", "draft"]
+  },
   "type": "object",
   "additionalProperties": false,
   "required": [],
   "properties": {
+    "draft": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["options"],
+      "properties": {
+        "group": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "options": {
+          "$ref": "profiles.create.params.schema.json#/$defs/sshOptions",
+          "properties": {
+            "passwordSecret": {
+              "pattern": "^(secrow:|$)"
+            },
+            "keySecret": {
+              "pattern": "^(secrow:|$)"
+            },
+            "keyPassphraseSecret": {
+              "pattern": "^(secrow:|$)"
+            }
+          }
+        }
+      }
+    },
     "ids": {
       "type": "array",
       "items": {

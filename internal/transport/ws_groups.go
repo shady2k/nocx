@@ -354,22 +354,6 @@ type profileMoveImpactParams struct {
 	TargetGroupID string   `json:"targetGroupId"`
 }
 
-// Outside the ssh: namespace minted by NewProfileID. A draft has no
-// previous values, so its move shows all defaults, including root defaults.
-const draftProfileID = "draft:ssh"
-
-func draftMoveImpact(group string, groups []profile.ProfileGroup) (groupImpactResponse, error) {
-	eff, err := profile.ResolveDefaults(group, groups, profile.SparseSSHOptions{})
-	if err != nil {
-		return groupImpactResponse{}, err
-	}
-	diffs := diffResolvedOptions(profile.EffectiveProfile{}, eff, nil, nil)
-	return groupImpactResponse{
-		Dangerous:        true,
-		AffectedProfiles: []profileImpact{{ProfileID: draftProfileID, Diffs: diffs}},
-	}, nil
-}
-
 func (p profileMoveImpactParams) validate() error {
 	if len(p.ProfileIDs) == 0 {
 		return errors.New("profileIds is required")

@@ -642,6 +642,71 @@ describe('the window reopens on the tab that was in front', () => {
     expect(stripTabs(bar)).toHaveLength(2)
     expect(activeTabIndex(bar)).toBe(0)
   })
+
+  it('focuses the restored active pane input after its async mount finishes (nocx-8hpdi)', async () => {
+    const backend = await seededBackend({ decorate: false })
+    const ui = makeUIStateBackend({ activeTab: 'pane-b' })
+
+    const restored = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      ui.newClient(),
+    )
+
+    expect(activeTabIndex(restored.bar)).toBe(1)
+    const input = restored.panes.querySelector<HTMLTextAreaElement>(
+      '.pane.active .ui-terminal-input',
+    )
+    expect(input).not.toBeNull()
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('does not block initialPaneReady on a slow restored SSH pane, and focuses it once mounted (nocx-8hpdi)', async () => {
+    const backend = await backendWithAnSSHRow()
+    const ui = makeUIStateBackend({ activeTab: 'pane-ssh' })
+
+    const client = makeClient()
+    const defaultOpen = client.openSSHSession.getMockImplementation()
+    let releaseOpen!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseOpen = resolve
+    })
+    client.openSSHSession.mockImplementation(async (...args) => {
+      await gate
+      return defaultOpen!(...args)
+    })
+
+    const restored = await mountPaneManager(
+      client,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      ui.newClient(),
+      [savedProfile()],
+    )
+
+    // initialPaneReady already resolved inside mountPaneManager without
+    // waiting on the remote SSH open.
+    expect(activeTabIndex(restored.bar)).toBe(0)
+    await vi.waitFor(() => {
+      expect(client.openSSHSession).toHaveBeenCalledTimes(1)
+    })
+
+    // Once the SSH open settles while the pane is still active, focus lands on
+    // its terminal input.
+    releaseOpen()
+    await vi.waitFor(() => {
+      const input = restored.panes.querySelector<HTMLTextAreaElement>(
+        '.pane.active .ui-terminal-input',
+      )
+      expect(input).not.toBeNull()
+      expect(document.activeElement).toBe(input)
+    })
+  })
 })
 
 // ── the panel is the tab's (nocx-ouru5.1.18) ─────────────────────────────

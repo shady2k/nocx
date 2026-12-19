@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/helper/consent"
 	"github.com/shady2k/nocx/internal/helper/endpoint"
@@ -250,35 +252,10 @@ func TestSlowFarSpawnFollowsThePaneLifetime(t *testing.T) {
 
 func slowFarSpawn(t *testing.T, closePane bool) {
 	t.Helper()
-	spawner := &blockingFarSpawner{
-		entered: make(chan struct{}), release: make(chan struct{}), lateShell: make(chan *farLifecycleProcess, 1),
-	}
-	stand := startFarOrderStand(t, spawner)
-	var release sync.Once
-	t.Cleanup(func() { release.Do(func() { close(spawner.release) }) })
+	const pane = "pane-far-claims"
+	stand, spawner, ws, release := startSlowFarSpawn(t, pane)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-
-	const pane = "pane-far-claims"
-	if _, err := stand.db.Layout().CreateWorkspace(
-		ctx,
-		content.Workspace{ID: content.DefaultWorkspaceID, Name: "default"},
-		content.Tab{ID: "tab-claims", WorkspaceID: content.DefaultWorkspaceID, Layout: content.LayoutRow},
-		content.Pane{ID: pane, TabID: "tab-claims", Cwd: "/", Kind: content.PaneLocal, SizeShare: 1},
-	); err != nil {
-		t.Fatalf("create the pane: %v", err)
-	}
-	opener := &hostedOpeners{local: stand.local, remote: stand.remote}
-	ws := newSSHTestWSServer(
-		log.NewSlogAdapter(discardLogger(t)), stand.registry, farOrderResolver{},
-		transport.WithContentDB(stand.db),
-		transport.WithHelperSessionOpener(opener),
-		transport.WithPaneConnectionPolicy(paneConnectionOwner{Driver: stand.driver, opener: stand.local}),
-	)
-	if err := ws.Start(ctx); err != nil {
-		t.Fatalf("start the server: %v", err)
-	}
-	t.Cleanup(func() { _ = ws.Stop(context.Background()) })
 
 	type answer struct {
 		opened transport.OpenedSession
@@ -347,7 +324,7 @@ func slowFarSpawn(t *testing.T, closePane bool) {
 			t.Fatalf("closing the ordinary shell: %v", err)
 		}
 	}
-	release.Do(func() { close(spawner.release) })
+	release()
 	select {
 	case process := <-spawner.lateShell:
 		if closePane {
@@ -371,6 +348,142 @@ func slowFarSpawn(t *testing.T, closePane bool) {
 		return ok && current == sid
 	})
 	waittest.WaitFor(t, "the local opener to release the ordinary shell", func() bool { return !stand.local.holds(heldID) })
+	if err := stand.registry.EndSession(session.ID(sid)); err != nil {
+		t.Fatalf("ending the far shell: %v", err)
+	}
+}
+
+func startSlowFarSpawn(t *testing.T, pane string) (*farOrderStand, *blockingFarSpawner, *transport.WSServer, func()) {
+	t.Helper()
+	spawner := &blockingFarSpawner{
+		entered: make(chan struct{}), release: make(chan struct{}), lateShell: make(chan *farLifecycleProcess, 1),
+	}
+	stand := startFarOrderStand(t, spawner)
+	var release sync.Once
+	ctx := t.Context()
+
+	if _, err := stand.db.Layout().CreateWorkspace(
+		ctx,
+		content.Workspace{ID: content.DefaultWorkspaceID, Name: "default"},
+		content.Tab{ID: "tab-claims", WorkspaceID: content.DefaultWorkspaceID, Layout: content.LayoutRow},
+		content.Pane{ID: pane, TabID: "tab-claims", Cwd: "/", Kind: content.PaneLocal, SizeShare: 1},
+	); err != nil {
+		t.Fatalf("create the pane: %v", err)
+	}
+	opener := &hostedOpeners{local: stand.local, remote: stand.remote}
+	ws := newSSHTestWSServer(
+		log.NewSlogAdapter(discardLogger(t)), stand.registry, farOrderResolver{},
+		transport.WithContentDB(stand.db),
+		transport.WithHelperSessionOpener(opener),
+		transport.WithPaneConnectionPolicy(paneConnectionOwner{Driver: stand.driver, opener: stand.local}),
+	)
+	if err := ws.Start(ctx); err != nil {
+		t.Fatalf("start the server: %v", err)
+	}
+	t.Cleanup(func() { _ = ws.Stop(context.Background()) })
+	unblock := func() { release.Do(func() { close(spawner.release) }) }
+	t.Cleanup(unblock)
+	return stand, spawner, ws, unblock
+}
+
+func TestSlowFarSpawnSwitchesTheTypedPaneOverTheWire(t *testing.T) {
+	pane := uuid.Must(uuid.NewV7()).String()
+	stand, spawner, ws, release := startSlowFarSpawn(t, pane)
+	stand.local.adoptSwappedShell = ws.AdoptSwappedShell
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	conn := dialTraceWSServer(t, ws)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	ready := make(chan panedriver.Snapshot, 1)
+	stand.driver.SetPublisher(func(s panedriver.Snapshot) {
+		ws.PublishPaneConnection(paneConnectionWire(s))
+		if s.PaneID == pane && s.Attempt.Candidate == panedriver.CandidateReady && s.Reconnect != nil {
+			select {
+			case ready <- s:
+			default:
+			}
+		}
+	})
+	go func() {
+		select {
+		case <-spawner.entered:
+			stand.clock.Advance(panedriver.DefaultOpenPause)
+		case <-ctx.Done():
+		}
+	}()
+	response := callAppWS(t, conn, "open", map[string]any{
+		"kind": "ssh", "profileId": "far-order", "paneId": pane, "cols": 80, "rows": 24,
+	}, 1)
+	if response.Error != nil {
+		t.Fatalf("opening the ordinary pane over the wire: %+v", response.Error)
+	}
+	var opened struct {
+		SessionID session.ID `json:"sessionId"`
+	}
+	if err := json.Unmarshal(response.Result, &opened); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := stand.registry.Get(opened.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, _, err := stand.local.connect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stand.driver.ApplyFrom(client.InstanceID(), proto.ConnectionStateEvent{
+		ConnectionID: "conn", Seq: 1, State: proto.ConnectionConnected, PlainShells: 1,
+	})
+	if _, writeErr := plain.Write([]byte("x")); writeErr != nil {
+		t.Fatalf("typing in the ordinary pane: %v", writeErr)
+	}
+	select {
+	case input := <-stand.spawner.writes:
+		if input != "x" {
+			t.Fatalf("ordinary shell received %q, want x", input)
+		}
+	case <-ctx.Done():
+		t.Fatal("the ordinary shell did not receive input")
+	}
+
+	release()
+	select {
+	case process := <-spawner.lateShell:
+		shell := &shellSide{conn: process.shell, launch: process.launch}
+		defer func() { _ = shell.conn.Close() }()
+		shell.drain()
+		shell.send(t, lifecycle.Event{Kind: lifecycle.KindHello, Hello: &lifecycle.Hello{Shell: "bash"}})
+		shell.send(t, lifecycle.Event{Kind: lifecycle.KindPromptReady, PromptReady: &lifecycle.PromptReady{}})
+	case <-ctx.Done():
+		t.Fatal("the far shell did not start")
+	}
+
+	select {
+	case offer := <-ready:
+		if offer.SessionID != string(opened.SessionID) {
+			t.Fatalf("ready offer changed the typed shell to %q", offer.SessionID)
+		}
+		press := callAppWS(t, conn, "pane.reconnect", map[string]any{
+			"paneId": pane, "connectionEpoch": offer.ConnectionEpoch,
+		}, 2)
+		if press.Error != nil {
+			t.Fatalf("pressing Switch to blocks: %+v", press.Error)
+		}
+	case <-ctx.Done():
+		t.Fatal("the typed pane never offered Switch to blocks")
+	}
+
+	sid, _ := spawner.farSpawned()
+	waittest.WaitFor(t, "the ordinary shell to be released after switching", func() bool {
+		return !stand.local.holds(opened.SessionID)
+	})
+	outcome, err := ws.AwaitIntegration(ctx, session.ID(sid))
+	if err != nil || !outcome.Registered || outcome.Status != transport.IntegrationIntegrated {
+		t.Fatalf("the adopted far shell's transport integration = %+v, err = %v", outcome, err)
+	}
 	if err := stand.registry.EndSession(session.ID(sid)); err != nil {
 		t.Fatalf("ending the far shell: %v", err)
 	}

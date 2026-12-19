@@ -175,18 +175,19 @@ test.describe('first SSH connection: trust the key, then recover in the tab', ()
       await method.getByRole('button', { name: 'Continue' }).click()
       await expect(method).not.toBeVisible({ timeout: 60_000 })
 
-      // 4. The same tab opens an ordinary shell while Helper installs.
+      // 4. Run a command after Helper takes ownership of the original tab.
       const head = pane.getByTestId('connection-head')
-      await expect(head).toHaveAttribute('data-attempt', /^plain:/, { timeout: 30_000 })
+      await expect(head).toHaveAttribute('data-attempt', 'integrated:none', { timeout: 120_000 })
       await expect(pane).toHaveAttribute('data-session-id', /.+/)
       await expect(page.locator(TAB)).toHaveCount(2)
-      await pane.locator('.terminal-live-container').click()
-      const stamp = Date.now()
-      const marker = `ready-after-reconnect-${stamp}`
-      await page.keyboard.type(`echo "ready-after-""reconnect-${stamp}"`)
-      await page.keyboard.press('Enter')
-      await expect(pane).toContainText(marker, { timeout: 30_000 })
-      await expect(head).toHaveAttribute('data-helper', 'serving', { timeout: 120_000 })
+      const editor = pane.locator(EDITOR)
+      await editor.click()
+      const marker = `ready-after-reconnect-${Date.now()}`
+      await editor.pressSequentially(`echo ${marker}`)
+      await editor.press('Enter')
+      const block = pane.locator('.cmd-block', { hasText: marker }).first()
+      await expect(block).toHaveAttribute('data-outcome', 'success', { timeout: 30_000 })
+      await expect(block.locator(':scope > .cmd-output')).toContainText(marker)
 
       // 5. THE ANSWER IS THE HOST'S (ADR-727g63tr decision 1), so opening the
       // same saved connection again asks nothing: not the method, not the key.

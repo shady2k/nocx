@@ -4,7 +4,7 @@
 - Status: Accepted in ALX-4688
 - Work: `nocx-v7fo8` (ALX-4689)
 - Supersedes: [ADR-d3ggkw9d](d3ggkw9d-a-new-ssh-pane-bounds-its-wait-for-the-helper.md)
-- Owner decision: [ALX-4688, 2026-12-19 at 13:52 MSK](mention://issue/01a28def-1bba-716e-88d8-a340474547a1).
+- Owner decision: ALX-4688, 2026-12-19 at 13:52 MSK.
 - Applies AD-4, AD-6, AD-7 and AD-9.
 
 A Helper-mode open uses the SSH foundation §5.2 pane order after host-key

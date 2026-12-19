@@ -24170,6 +24170,12 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       } as const
       handler({ ...open, signalDelivery: 'undelivered' })
       expect(rec.el.textContent).toContain('Stop failed')
+      // A repaint must recover the refusal from the attempt, not the old DOM text.
+      const blocks = scrollbackFor(content).blockManager
+      blocks.parkBlock('att-state-20')
+      rec.stopStatusElement!.textContent = ''
+      blocks.unparkBlock('att-state-20')
+      expect(rec.el.textContent).toContain('Stop failed')
       handler({ ...open, signalDelivery: 'delivered' })
       expect(rec.el.textContent).not.toContain('Stop failed')
       // A delayed notice for the first press cannot undo the successful retry.

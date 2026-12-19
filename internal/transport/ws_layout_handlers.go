@@ -897,7 +897,8 @@ func validatePaneMoveRaw(raw json.RawMessage) string {
 // lifecycle through this one verb alone — never the registry, a lane or a
 // ring directly. WSServer implements it.
 type layoutSessionCloser interface {
-	checkTabClose(paneIDs map[string]struct{}) error
+	checkTabClose(paneIDs map[string]struct{}) ([]string, error)
+	closeTabSoftRecoveries(ctx context.Context, paneIDs []string, admit func(context.Context, string) error) error
 	closeSessionsForPanes(paneIDs map[string]struct{}) error
 }
 
@@ -922,6 +923,8 @@ func (h layoutHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 	// gates at all (AD-8, one owner per behaviour).
 	var closedPanes map[string]struct{}
 	var closedTabID string
+	var deferredTabClose *layoutCloseParams
+	var deferredSoftPanes []string
 	err := h.op.Run(ctx, func(ctx context.Context, svc capability.LayoutService) error {
 		switch req.Method {
 		case "layout.read":
@@ -1064,8 +1067,19 @@ func (h layoutHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 				return nil
 			}
 			if h.sessions != nil {
-				if err := h.sessions.checkTabClose(affected); err != nil {
+				softPanes, err := h.sessions.checkTabClose(affected)
+				if err != nil {
 					h.answer(req, err, nil)
+					return nil
+				}
+				if len(softPanes) > 0 {
+					if err := svc.CheckDeleteTab(ctx, p.ID, p.replacement()); err != nil {
+						h.answer(req, err, nil)
+						return nil
+					}
+					paramsCopy := p
+					deferredTabClose = &paramsCopy
+					deferredSoftPanes = softPanes
 					return nil
 				}
 			}
@@ -1113,6 +1127,58 @@ func (h layoutHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 	if err != nil {
 		answerOperationRefusal(h.r, req, err)
 		return
+	}
+	if deferredTabClose != nil {
+		admitPane := func(admitCtx context.Context, paneID string) error {
+			var admitErr error
+			runErr := h.op.Run(admitCtx, func(runCtx context.Context, svc capability.LayoutService) error {
+				if err := svc.CheckDeleteTab(runCtx, deferredTabClose.ID, deferredTabClose.replacement()); err != nil {
+					admitErr = err
+					return nil
+				}
+				affected, snapErr := panesOfTab(runCtx, svc, deferredTabClose.ID)
+				if snapErr != nil {
+					admitErr = snapErr
+					return nil
+				}
+				if _, ok := affected[paneID]; !ok {
+					admitErr = errPaneNoLongerInTab
+				}
+				return nil
+			})
+			if runErr != nil {
+				return runErr
+			}
+			return admitErr
+		}
+		if err := h.sessions.closeTabSoftRecoveries(ctx, deferredSoftPanes, admitPane); err != nil {
+			if capability.IsRefused(err) {
+				answerOperationRefusal(h.r, req, err)
+			} else {
+				h.answer(req, err, nil)
+			}
+			return
+		}
+		err := h.op.Run(ctx, func(ctx context.Context, svc capability.LayoutService) error {
+			affected, snapErr := panesOfTab(ctx, svc, deferredTabClose.ID)
+			if snapErr != nil {
+				h.answer(req, snapErr, nil)
+				return nil
+			}
+			if err := svc.DeleteTab(ctx, deferredTabClose.ID, deferredTabClose.replacement()); err != nil {
+				h.answer(req, err, nil)
+				return nil
+			}
+			closedPanes, closedTabID = affected, deferredTabClose.ID
+			return nil
+		})
+		if err != nil {
+			answerOperationRefusal(h.r, req, err)
+			return
+		}
+		if closedTabID == "" {
+			return
+		}
 	}
 	// Closer 1 of nocx-isjh4: a pane that just left the layout for good can
 	// never be reattached to again (its row survives for entries.pane_id, but

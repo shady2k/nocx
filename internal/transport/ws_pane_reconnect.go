@@ -158,13 +158,15 @@ type (
 // plannedBridgeRecovery belongs to the pane binding and names the exact
 // session that lost its local bridge. All fields are guarded by paneMu.
 type plannedBridgeRecovery struct {
-	shell        *PaneShellRef
-	identity     session.Identity
-	adopted      session.Identity
-	cleaned      <-chan struct{}
-	attempt      chan struct{}
-	previous     *sessionRx
-	afterAttempt func()
+	shell         *PaneShellRef
+	identity      session.Identity
+	adopted       session.Identity
+	cleaned       <-chan struct{}
+	attempt       chan struct{}
+	cancelAttempt context.CancelFunc
+	stopRequested bool
+	previous      *sessionRx
+	afterAttempt  func()
 }
 
 type plainOpen struct {
@@ -315,6 +317,8 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	if recovery != nil {
 		softShell = recovery.shell
 		recovery.attempt = make(chan struct{})
+		recovery.cancelAttempt = nil
+		recovery.stopRequested = false
 	}
 	rec.busy = true
 	awaitingAttach := attachRecovery != nil
@@ -346,6 +350,8 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		if recovery != nil {
 			close(recovery.attempt)
 			recovery.attempt = nil
+			recovery.cancelAttempt = nil
+			recovery.stopRequested = false
 			release = recovery.afterAttempt
 			recovery.afterAttempt = nil
 		}
@@ -455,6 +461,14 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	openCtx, cancel := context.WithCancel(rec.ctx)
 	stop := context.AfterFunc(ctx, cancel)
 	defer func() { stop(); cancel() }()
+	if recovery != nil {
+		s.paneMu.Lock()
+		recovery.cancelAttempt = cancel
+		if recovery.stopRequested {
+			cancel()
+		}
+		s.paneMu.Unlock()
+	}
 	bindCtx := context.WithValue(openCtx, paneBindingKey{}, func(generation uint64) {
 		attemptGeneration = generation
 	})

@@ -154,7 +154,10 @@ func (rx *sessionRx) finishScreenOffer(wconn *wsConn) bool {
 	return true
 }
 
-func (rx *sessionRx) waitScreenOffer(ctx context.Context, wconn *wsConn, revision uint64) error {
+// waitScreenOffer yields to the ring pump when an effect arrives. The pump
+// can send a recovery revision and then recheck the screen dependency before
+// it delivers the prompt boundary or any later PTY bytes.
+func (rx *sessionRx) waitScreenOffer(ctx context.Context, wconn *wsConn, revision uint64, effectWake <-chan struct{}) error {
 	for {
 		offerCtx, _, offered, failed, _, wake, ok := rx.screenOfferSnapshot(wconn)
 		if !ok {
@@ -168,6 +171,8 @@ func (rx *sessionRx) waitScreenOffer(ctx context.Context, wconn *wsConn, revisio
 			return ctx.Err()
 		case <-offerCtx.Done():
 			return offerCtx.Err()
+		case <-effectWake:
+			return nil
 		case <-wake:
 		}
 	}

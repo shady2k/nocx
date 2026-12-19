@@ -1,11 +1,15 @@
 package transport
 
 import (
+	"context"
 	"encoding/json"
+	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/shady2k/nocx/internal/content"
+	"github.com/shady2k/nocx/internal/session"
 )
 
 // The recording's answer to "what does this session's output no longer hold"
@@ -110,6 +114,84 @@ func TestTheRecordingRevisionsReachTheAttachedClient(t *testing.T) {
 	stated, _ := json.Marshal(ledger.Gaps)
 	if string(revised) != string(stated) {
 		t.Fatalf("revision gaps = %s, ledger gaps = %s", revised, stated)
+	}
+}
+
+func TestQuietRecoveryRevisionReachesSocketWhilePromptWaitsForItsScreen(t *testing.T) {
+	const screenRevision = 7
+	repo := openRecoveryStatusRecordingStore(t, 1024).SessionOutput()
+	baseline, started, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var requests atomic.Int32
+	resender := screenOfferResenderFunc(func(ctx context.Context, _ string) error {
+		switch requests.Add(1) {
+		case 1:
+			close(baseline)
+			return nil
+		case 2:
+			close(started)
+		}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	ws, stop := newRecordingWSServer(t, newFeedablePTY(), WithSessionOutputRecorder(repo), WithScreenResender(resender))
+	defer stop()
+	conn := connectWS(t, ws)
+	defer func() { _ = conn.Close() }()
+	tap := newSocketTap(conn)
+	opened := openInPaneTapped(t, ws, conn, tap, reclaimPane, 1)
+	sid := session.ID(opened.SessionID)
+	awaitScreenOfferSignal(t, baseline, "the initial screen request after open")
+	for _, in := range []content.SessionOutputAppend{
+		{SessionID: string(sid), Body: recordingStream(1024)},
+		{SessionID: string(sid), Offset: 1024, Body: recordingStream(512)},
+	} {
+		if got, err := repo.Append(t.Context(), in); err != nil || !got.Kept {
+			t.Fatalf("seed the retained recording at %d: %+v, %v", in.Offset, got, err)
+		}
+	}
+
+	// Queue at the pump boundary so the resend is requested by ringToConn
+	// itself. The worker starting proves the pump has reached the barrier.
+	rx := ws.getRx(sid)
+	wconn, _ := rx.getSubscriber()
+	prompt := sessionEffectParams{
+		SessionID: string(sid), Kind: "promptBoundary", Generation: "2", EffectID: "9", ScreenRevision: screenRevision,
+	}
+	if accepted, _ := rx.queueEffect(wconn, 0, false, screenRevision, "session.effect", mustMarshal(prompt)); !accepted {
+		t.Fatal("prompt boundary was not queued")
+	}
+	awaitScreenOfferSignal(t, started, "the screen resend requested by the ring pump")
+
+	// Publishing a recovery revision must wake the attached socket while
+	// the PTY stays silent and the prompt still waits for a screen frame.
+	ws.publishRecoveryRevision(t.Context(), sid)
+	frames := readFrames(t, tap, "recovery revision while the prompt waits for its screen", func(frames []wireFrame) bool {
+		method := frames[len(frames)-1].method
+		return method == "session.recoveryChanged" || method == "session.effect"
+	})
+	last := frames[len(frames)-1]
+	if last.method != "session.recoveryChanged" {
+		t.Fatalf("received %s before the screen was offered", last.method)
+	}
+	var got sessionRecoveryRevision
+	wantGap := content.Gap{Start: 512, End: 1024, Reason: content.GapReasonCap}
+	if err := json.Unmarshal(last.params, &got); err != nil || got.SessionID != string(sid) ||
+		got.Produced != 1536 || len(got.Gaps) != 1 || got.Gaps[0] != wantGap {
+		t.Fatalf("recovery revision = %+v, %v; want 1536 produced and gap %+v", got, err, wantGap)
+	}
+
+	if !ws.PublishScreenFrame(sid, screenRevision, []byte(`{"revision":7}`)) {
+		t.Fatal("the matching screen frame was not accepted")
+	}
+	close(release)
+	raw := tapNotification(t, tap, "session.effect")
+	var effect sessionEffectParams
+	if err := json.Unmarshal(raw, &effect); err != nil || !reflect.DeepEqual(effect, prompt) {
+		t.Fatalf("effect after the screen offer = %+v, %v; want %+v", effect, err, prompt)
 	}
 }
 

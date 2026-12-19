@@ -3344,10 +3344,25 @@ export class PaneManager {
     log.info('nocx: pane.setActive(true) called', {
       paneClasses: pane.pane.className,
     })
+    const focusBeforeStart = document.activeElement
     await (started ?? pane.start())
     if (this.activePane !== pane) return
-    pane.focus()
+    if (this.canFocusAfterStart(pane, focusBeforeStart)) {
+      pane.focus()
+    }
     this.onActivePaneChange?.()
+  }
+
+  /** True when focusing `pane` after an async `pane.start()` will not steal
+   *  focus from an element focused outside the pane while start was pending
+   *  (nocx-8hpdi). */
+  private canFocusAfterStart(pane: Pane, focusBeforeStart: Element | null): boolean {
+    const active = document.activeElement
+    if (active === null || active === document.body || active === document.documentElement) {
+      return true
+    }
+    if (pane.pane.contains(active)) return true
+    return active === focusBeforeStart
   }
 
   /**

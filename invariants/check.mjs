@@ -25,7 +25,7 @@ const staged =
     ? git(['diff', '--cached', '--name-only', '--no-renames', '-z']).toString().split('\0')
     : []
 const rulesChanged = staged.some((file) => file.startsWith('invariants/'))
-const assistantPaths =
+const goPaths =
   mode === '--staged'
     ? git([
         'diff',
@@ -35,13 +35,14 @@ const assistantPaths =
         '--diff-filter=ACM',
         '-z',
         '--',
-        'internal/assistant/',
+        'cmd/',
+        'internal/',
       ])
         .toString()
         .split('\0')
         .filter((file) => file.endsWith('.go'))
     : []
-if (mode === '--staged' && !rulesChanged && assistantPaths.length === 0) process.exit(0)
+if (mode === '--staged' && !rulesChanged && goPaths.length === 0) process.exit(0)
 if (!existsSync(bin)) {
   console.error('The invariant checks require ast-grep. Run npm ci at the repository root.')
   process.exit(2)
@@ -62,7 +63,8 @@ function run(args, cwd = process.cwd()) {
 
 if (mode === '--fixtures' || rulesChanged) run(['test', '--skip-snapshot-tests'])
 
-const scan = [
+const scanTargets = (cwd) => ['cmd', 'internal'].filter((dir) => existsSync(join(cwd, dir)))
+const scanArgs = (targets) => [
   'scan',
   '--no-ignore',
   'dot',
@@ -72,16 +74,21 @@ const scan = [
   'exclude',
   '--no-ignore',
   'vcs',
-  'internal/assistant',
+  ...targets,
 ]
-if (!process.exitCode && !mode) run(scan)
-if (!process.exitCode && mode === '--staged' && assistantPaths.length !== 0) {
+
+if (!process.exitCode && !mode) {
+  const targets = scanTargets(process.cwd())
+  if (targets.length !== 0) run(scanArgs(targets))
+}
+if (!process.exitCode && mode === '--staged' && goPaths.length !== 0) {
   const index = mkdtempSync(join(tmpdir(), 'nocx-invariants-'))
   try {
     git(['checkout-index', '--stdin', '-z', `--prefix=${index}${sep}`], {
-      input: `${assistantPaths.join('\0')}\0`,
+      input: `${goPaths.join('\0')}\0`,
     })
-    run(scan, index)
+    const targets = scanTargets(index)
+    if (targets.length !== 0) run(scanArgs(targets), index)
   } finally {
     rmSync(index, { recursive: true, force: true })
   }

@@ -15,6 +15,7 @@ import {
   watchPageForTest,
 } from './failure-context'
 import { PER_TEST_LOG_BYTES, tailOf } from './log-tail.mts'
+import { HELPER_CRASH_HEADER, captureDiagnosticsDumps, helperDaemonPids } from './helper-dump.mts'
 import { reportStandingModals } from './modal-report'
 import { recordPaneConnections, shownIntegratedSession } from './pane-connections'
 import { readStand } from './stand'
@@ -987,15 +988,7 @@ function uuidv7(): string {
 //   const { port: p2, token: t2 } = await backend.restart()
 
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
-import {
-  existsSync,
-  readFileSync,
-  readdirSync,
-  openSync,
-  mkdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
+import { existsSync, readFileSync, openSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { resolve, basename, join } from 'node:path'
 
 import { awaitCoordinator } from './coordinator.mjs'
@@ -1651,31 +1644,6 @@ export async function setDefaultModel(
   await baseExpect(answering.locator('.roles-role__state')).toHaveCount(0, { timeout: 10_000 })
 }
 
-/** The `nocx-helper serve` processes whose HOME is `home`, read off /proc. */
-function helperDaemonPids(home: string): number[] {
-  let entries: string[]
-  try {
-    entries = readdirSync('/proc')
-  } catch {
-    return []
-  }
-  const pids: number[] = []
-  for (const entry of entries) {
-    if (!/^\d+$/.test(entry)) continue
-    try {
-      const argv = readFileSync(`/proc/${entry}/cmdline`, 'utf8').split('\0').filter(Boolean)
-      if (argv.length !== 2 || argv[1] !== 'serve' || !argv[0].endsWith('nocx-helper')) continue
-      const env = readFileSync(`/proc/${entry}/environ`, 'utf8').split('\0')
-      if (env.includes(`HOME=${home}`)) pids.push(Number(entry))
-    } catch {
-      /* gone, or not ours to read */
-    }
-  }
-  return pids
-}
-
-const HELPER_CRASH_HEADER = /^nocx-helper crash pid=(\d+) generation=[^\n]+\n/
-
 export class VaultBackend {
   private proc: ChildProcess | null = null
   private logPath = ''
@@ -1935,96 +1903,15 @@ export class VaultBackend {
    * test-only probe needs no production debug endpoint or additional server surface.
    */
   async captureGoroutineDump(): Promise<void> {
-    // The helper first: the backend's stacks can only show it waiting on the
-    // helper, and the helper's say what it is waiting on in turn.
-    await this.captureHelperGoroutineDump()
-    const proc = this.proc
-    if (!proc || proc.exitCode !== null) {
-      this.goroutineDump = 'not captured: backend was already stopped'
-      return
-    }
-
-    this.goroutineDumpOffset = undefined
-    let exitTimer: NodeJS.Timeout | undefined
-    const exited = new Promise<boolean>((resolveExit) => {
-      if (proc.exitCode !== null) {
-        resolveExit(true)
-        return
-      }
-      proc.once('close', () => {
-        if (exitTimer) clearTimeout(exitTimer)
-        resolveExit(true)
-      })
-      // Do not let a failed diagnostic hang the test after its assertion failed.
-      exitTimer = setTimeout(() => resolveExit(false), 5_000)
+    const dumps = await captureDiagnosticsDumps({
+      home: this.isolation?.isolatedHome,
+      helperCrashLogFile: this.helperCrashLogFile,
+      backendProc: this.proc,
+      backendLogPath: this.logPath,
     })
-    try {
-      const dumpSearchFrom = readFileSync(this.logPath, 'utf8').length
-      if (!proc.kill('SIGQUIT')) {
-        if (exitTimer) clearTimeout(exitTimer)
-        this.goroutineDump = 'not captured: SIGQUIT could not be sent to the backend'
-        return
-      }
-      if (!(await exited)) {
-        this.goroutineDump = 'not captured: backend did not exit after SIGQUIT within 5 s'
-        return
-      }
-      const log = readFileSync(this.logPath, 'utf8')
-      const marker = 'SIGQUIT: quit'
-      const start = log.indexOf(marker, dumpSearchFrom)
-      if (start < 0) {
-        this.goroutineDump =
-          'not captured: backend exited after SIGQUIT without a Go goroutine dump marker'
-        return
-      }
-      this.goroutineDumpOffset = start
-      this.goroutineDump = log.slice(start).trimEnd()
-    } catch (error) {
-      if (exitTimer) clearTimeout(exitTimer)
-      this.goroutineDump = `not captured: ${String(error)}`
-    }
-  }
-
-  /**
-   * SIGQUIT the helper daemon serving this backend's home and keep its stacks.
-   * Find the daemon by its HOME and `serve` argument in /proc. Its separate
-   * receiver publishes the report atomically after EOF (ADR-z48fqnay). Wait
-   * for both the signaled daemon's exit and its report.
-   */
-  private async captureHelperGoroutineDump(): Promise<void> {
-    const home = this.isolation?.isolatedHome
-    const log = this.helperCrashLogFile
-    if (!home || !log) {
-      this.helperGoroutineDump = 'not captured: the backend was never started'
-      return
-    }
-    const pids = helperDaemonPids(home)
-    if (pids.length === 0) {
-      this.helperGoroutineDump = 'not captured: no helper daemon serves this home'
-      return
-    }
-    try {
-      const previous = existsSync(log) ? readFileSync(log, 'utf8') : ''
-      for (const pid of pids) process.kill(pid, 'SIGQUIT')
-      const deadline = Date.now() + 5_000
-      while (Date.now() < deadline) {
-        const report = existsSync(log) ? readFileSync(log, 'utf8') : ''
-        const pid = Number(HELPER_CRASH_HEADER.exec(report)?.[1])
-        if (
-          report !== previous &&
-          pids.includes(pid) &&
-          report.includes('\nSIGQUIT: quit') &&
-          !helperDaemonPids(home).includes(pid)
-        ) {
-          this.helperGoroutineDump = report
-          return
-        }
-        await new Promise((r) => setTimeout(r, 50))
-      }
-      this.helperGoroutineDump = `not captured: no new SIGQUIT report from an exited helper (expected pid ${pids.join(', ')}) in ${log} within 5 s`
-    } catch (error) {
-      this.helperGoroutineDump = `not captured: ${String(error)}`
-    }
+    this.helperGoroutineDump = dumps.helperGoroutineDump
+    this.goroutineDump = dumps.goroutineDump
+    this.goroutineDumpOffset = dumps.goroutineDumpOffset
   }
 
   /** Lose the coordinator without delivering session exits to it. Wait for

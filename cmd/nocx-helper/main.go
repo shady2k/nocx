@@ -106,14 +106,6 @@ func main() {
 	if isBridgeAliasName(os.Args[0]) {
 		os.Exit(runBridgeAlias(log, args))
 	}
-	if len(args) == 4 && args[0] == crashReceiverCommand {
-		if err := receiveCrashReport(os.Stdin, args[1], args[2], args[3]); err != nil {
-			ctx := nocxlog.WithLogger(context.Background(), nocxlog.NewSlogAdapter(log))
-			nocxlog.From(ctx).Warn("helper crash report could not be saved", "path", args[1], "err", err)
-			os.Exit(1)
-		}
-		return
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if len(args) > 0 && args[0] == "fish-channel" {
@@ -242,9 +234,9 @@ func main() {
 		if args[0] == endpoint.PrepareRollbackCommand {
 			bindGeneration = (*endpoint.GenerationAdmission).BindForRollback
 		}
-		crash := startCrashReceiver(ctx, exe, home, string(generation))
+		crash := startCrashReporting(ctx, home, string(generation))
 		code := serve(ctx, serveLog, dir, home, generation, contentHash, exe, release, bindGeneration)
-		crash.stop(ctx)
+		crash.close(ctx)
 		if logFile != nil {
 			_ = logFile.Close()
 		}
@@ -482,6 +474,7 @@ func serve(ctx context.Context, log *slog.Logger, dir, home string, generation p
 	// The daemon's admission is the session service's lifecycle; the fs service
 	// was built with this binding before the endpoint existed.
 	admission.sessions = sessions
+	maybeTriggerCrashTest()
 
 	if err := endpoint.Serve(daemonCtx, ln, func(conn net.Conn) {
 		h := host.New(conn, conn, contentHash, instanceID, log)

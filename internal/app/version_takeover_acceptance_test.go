@@ -111,7 +111,8 @@ func TestANightlyTakeoverKeepsTheLiveShellAndRoutesNewPanesToTheInstalledGenerat
 	if len(oldDaemons) != 1 {
 		t.Fatalf("want one old helper serving the live pane, got %v", oldDaemons)
 	}
-	receiver := versionTakeoverCrashReceiver(t, oldDaemons[0])
+	assertNoCrashReceiver(t, oldDaemons[0])
+	oldStaging := helperStagingForPID(t, home, oldDaemons[0])
 
 	// The stale empty generation has a bound client (such as a window
 	// that inspected its panels), so it has no natural last-session drain.
@@ -229,8 +230,9 @@ func TestANightlyTakeoverKeepsTheLiveShellAndRoutesNewPanesToTheInstalledGenerat
 	waittest.WaitForTimeout(t, "the stale empty helper to stop", paneExitBound, func() bool {
 		return len(helperDaemonPIDs(t, idle.Binary)) == 0
 	})
-	if got := versionTakeoverCrashReceiver(t, oldDaemons[0]); got != receiver {
-		t.Fatalf("the live old helper's crash receiver changed from %q to %q", receiver, got)
+	assertNoCrashReceiver(t, oldDaemons[0])
+	if _, statErr := os.Stat(oldStaging); statErr != nil {
+		t.Fatalf("the live old helper's crash staging file %s vanished: %v", oldStaging, statErr)
 	}
 	if err := second.Session.EndSession(sid); err != nil {
 		t.Fatalf("close the last pane of the old generation: %v", err)
@@ -238,19 +240,42 @@ func TestANightlyTakeoverKeepsTheLiveShellAndRoutesNewPanesToTheInstalledGenerat
 	waittest.WaitForTimeout(t, "the old helper to leave after its last session", paneExitBound, func() bool {
 		return len(helperDaemonPIDs(t, oldBinary)) == 0
 	})
+	if _, statErr := os.Stat(oldStaging); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("the exited old helper left its empty staging file %s: %v", oldStaging, statErr)
+	}
 	if entries := versionTakeoverInventory(t, home, newSource.hash()); len(entries) != 1 ||
 		entries[0].HostSessionID.Session != string(fresh.Session.ID()) {
 		t.Fatalf("the current helper lost its live pane: %+v", entries)
 	}
 }
 
-func versionTakeoverCrashReceiver(t *testing.T, daemon int) string {
+func assertNoCrashReceiver(t *testing.T, daemon int) {
 	t.Helper()
-	out, err := exec.Command("pgrep", "-P", strconv.Itoa(daemon), "-f", "nocx-helper receive-crash-report ").Output() //nolint:gosec // the daemon is owned by this test
-	if err != nil || len(strings.Fields(string(out))) != 1 {
-		t.Fatalf("want one crash receiver for live helper %d, got %q (%v)", daemon, out, err)
+	out, err := exec.Command("pgrep", "-P", strconv.Itoa(daemon), "-f", "receive-crash-report").Output() //nolint:gosec // the daemon is owned by this test
+	if err == nil {
+		t.Fatalf("unexpected crash receiver child for live helper %d: %q", daemon, out)
 	}
-	return strings.TrimSpace(string(out))
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("check crash receiver children for live helper %d: %v", daemon, err)
+	}
+}
+
+func helperStagingForPID(t *testing.T, home string, pid int) string {
+	t.Helper()
+	dir := filepath.Join(home, ".nocx", "crash-staging")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read crash staging dir %s: %v", dir, err)
+	}
+	needle := "." + strconv.Itoa(pid) + "."
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "crash.") && strings.HasSuffix(e.Name(), ".staging") && strings.Contains(e.Name(), needle) {
+			return filepath.Join(dir, e.Name())
+		}
+	}
+	t.Fatalf("no crash staging file found for helper pid %d in %s", pid, dir)
+	return ""
 }
 
 // The same production helper with a distinct build identity. No protocol

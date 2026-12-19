@@ -494,6 +494,39 @@ func TestAClosePastTheLastTabWithoutAReplacementIdentityIsRefused(t *testing.T) 
 	}
 }
 
+func TestCheckDeleteTabAdmissibility(t *testing.T) {
+	_, layout := newLayout(t)
+	ctx := context.Background()
+	seedWorkspace(t, layout, "ws-1", "tab-1", "pane-1")
+
+	if err := layout.CheckDeleteTab(ctx, "tab-1", content.Replacement{}); !errors.Is(err, content.ErrNoReplacement) {
+		t.Fatalf("CheckDeleteTab(last tab, empty): err = %v, want content.ErrNoReplacement", err)
+	}
+	if err := layout.CheckDeleteTab(ctx, "tab-1", content.Replacement{TabID: "tab-1", PaneID: "pane-new"}); !errors.Is(err, content.ErrIDConflict) {
+		t.Fatalf("CheckDeleteTab(last tab, conflicting tabId): err = %v, want content.ErrIDConflict", err)
+	}
+	if err := layout.CheckDeleteTab(ctx, "tab-1", content.Replacement{TabID: "tab-new", PaneID: "pane-1"}); !errors.Is(err, content.ErrIDConflict) {
+		t.Fatalf("CheckDeleteTab(last tab, conflicting paneId): err = %v, want content.ErrIDConflict", err)
+	}
+	if err := layout.CheckDeleteTab(ctx, "tab-1", content.Replacement{TabID: "tab-new", PaneID: "pane-new", Cwd: "/"}); err != nil {
+		t.Fatalf("CheckDeleteTab(last tab, valid replacement): err = %v, want nil", err)
+	}
+	if err := layout.CheckDeleteTab(ctx, "tab-missing", content.Replacement{}); err != nil {
+		t.Fatalf("CheckDeleteTab(missing tab): err = %v, want nil", err)
+	}
+	// CheckDeleteTab must not mutate the layout.
+	if got := tabIDs(t, layout, "ws-1"); len(got) != 1 || got[0] != "tab-1" {
+		t.Fatalf("tabs after CheckDeleteTab = %v, want [tab-1]", got)
+	}
+	// With a second open tab, empty replacement is admissible.
+	if _, err := layout.CreateTab(ctx, aTab("tab-2", "ws-1"), aPane("pane-2", "tab-2", "/")); err != nil {
+		t.Fatalf("CreateTab(tab-2): %v", err)
+	}
+	if err := layout.CheckDeleteTab(ctx, "tab-1", content.Replacement{}); err != nil {
+		t.Fatalf("CheckDeleteTab(non-last tab, empty replacement): err = %v, want nil", err)
+	}
+}
+
 // The DEFAULT workspace is the one exemption from dissolution, and it is not
 // a special case for its own sake: it is where the replacement tab goes, it
 // never renders, and the ledger records every session nobody named a
@@ -729,6 +762,7 @@ func TestLifecycleOnAClosedStore(t *testing.T) {
 		}},
 		{"DeletePane", func() error { return layout.DeletePane(ctx, "p", aReplacement()) }},
 		{"DeleteTab", func() error { return layout.DeleteTab(ctx, "t", aReplacement()) }},
+		{"CheckDeleteTab", func() error { return layout.CheckDeleteTab(ctx, "t", aReplacement()) }},
 		{"DeleteWorkspace", func() error { return layout.DeleteWorkspace(ctx, "w", aReplacement()) }},
 		{"MovePane", func() error {
 			_, err := layout.MovePane(ctx, "p", "t")

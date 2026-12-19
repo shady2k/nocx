@@ -2663,6 +2663,50 @@ describe('a pane reports work that finished (nocx-n3nfg)', () => {
     expect(reported).toEqual([])
   })
 
+  it('clears callbacks and aborts with pane-closed reason on close', () => {
+    let mountSignal: AbortSignal | undefined
+    class SignalCaptureContent extends CountingTestContent {
+      override async mount(
+        target: HTMLElement,
+        host: PaneHost,
+        signal: AbortSignal,
+      ): Promise<void> {
+        mountSignal = signal
+        await super.mount(target, host, signal)
+      }
+    }
+    const content = new SignalCaptureContent()
+    const pane = new Pane(
+      content,
+      {
+        surfaceType: SURFACE_TERMINAL,
+        singletonKey: null,
+        restoreDescriptor: { type: 'local' },
+        supportsAttention: true,
+        defaultTitle: '',
+      },
+      1,
+      'tab-wire-close-cleanup',
+    )
+    pane.onDisplayChange = vi.fn()
+    pane.onWorkFinished = vi.fn()
+    pane.onCloseRequested = vi.fn()
+    pane.setAdoptState(true, vi.fn())
+    void pane.start()
+
+    expect(mountSignal).toBeDefined()
+    expect(mountSignal!.aborted).toBe(false)
+
+    pane.close('end-session')
+
+    expect(mountSignal!.aborted).toBe(true)
+    expect(mountSignal!.reason).toBe('pane-closed')
+    expect(pane.onDisplayChange).toBeNull()
+    expect(pane.onWorkFinished).toBeNull()
+    expect(pane.onCloseRequested).toBeUndefined()
+    expect(pane.onAdopt).toBeNull()
+  })
+
   it('says nothing about a session the pane no longer has', () => {
     const { pane, content, reported } = sessionedPane()
 

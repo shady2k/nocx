@@ -148,6 +148,7 @@ interface PaneDisplayRecord {
   pinned: boolean
   groupKey: string
   depth: number
+  onAdopt: (() => void) | null
 }
 
 function paneDisplayRecord(tab: PaneView): PaneDisplayRecord {
@@ -169,6 +170,7 @@ function paneDisplayRecord(tab: PaneView): PaneDisplayRecord {
     pinned: tab.pinned === true,
     groupKey: tab.groupKey ?? '',
     depth: tab.depth ?? 0,
+    onAdopt: tab.onAdopt ?? null,
   }
 }
 
@@ -229,8 +231,19 @@ function isSubagent(item: StripItem): item is StripSubagentItem {
   return 'parentId' in item
 }
 
+/**
+ * Stable lightweight key for a pane inside TabStripBase.
+ * Keeping only `(id, paneId)` in the `<For>` signal prevents SolidJS's
+ * mapArray disposer closures from retaining closed `PaneView` (`Pane`) instances
+ * when the strip shrinks from a transient peak.
+ */
+interface StripPaneItem {
+  readonly id: number
+  readonly paneId: string
+}
+
 /** The three things the strip draws, in one list. */
-type StripItem = StripHeadingItem | PaneView | StripSubagentItem
+type StripItem = StripHeadingItem | StripPaneItem | StripSubagentItem
 
 /** How deep a row is drawn before the indent stops growing. A 240px column
  *  cannot indent forever, and a label squeezed to nothing is worse than a
@@ -369,8 +382,12 @@ abstract class TabStripBase implements TabStrip {
   private releaseStylesTimer: ReturnType<typeof setTimeout> | null = null
 
   // Solid stores/signals — set during mount(), used by imperative API
-  private _setPaneViews!: Setter<PaneView[]>
-  private _getPaneViews!: () => PaneView[]
+  private _setPaneViews!: Setter<StripPaneItem[]>
+  private _getPaneViews!: () => StripPaneItem[]
+  private _toPaneItem!: (tab: PaneView) => StripPaneItem
+  private _deletePaneCache!: (paneId: number) => void
+  private _clearCaches!: () => void
+  private readonly viewRefs = new Map<number, WeakRef<PaneView>>()
   private _setDisplay!: (...args: unknown[]) => void
   private _setGroupHeadings!: Setter<StripGroupHeading[]>
   private _setExpandedGroup!: Setter<string | null>
@@ -427,6 +444,9 @@ abstract class TabStripBase implements TabStrip {
     this.mounted = false
     this.endWidthFreeze()
     this.frozenTabs = null
+    this.viewRefs.clear()
+    this._setPaneViews([])
+    this._clearCaches()
     this.container?.removeEventListener('keydown', this.onTablistKeydown)
     this.container = null
     this.dispose?.()
@@ -442,7 +462,15 @@ abstract class TabStripBase implements TabStrip {
     container.addEventListener('keydown', this.onTablistKeydown)
     this.dispose = render(() => {
       createEffect(() => container.setAttribute('aria-label', t('tabs.aria', 'Terminal tabs')))
-      const [paneViews, setPaneViews] = createSignal<PaneView[]>([])
+      const [paneViews, setPaneViews] = createSignal<StripPaneItem[]>([])
+      const paneItems = new Map<number, StripPaneItem>()
+      const toPaneItem = (tab: PaneView): StripPaneItem => {
+        const cached = paneItems.get(tab.id)
+        if (cached && cached.paneId === tab.paneId) return cached
+        const item: StripPaneItem = { id: tab.id, paneId: tab.paneId }
+        paneItems.set(tab.id, item)
+        return item
+      }
       const [display, setDisplay] = createStore<{
         records: Record<number, PaneDisplayRecord>
         activeId: number
@@ -492,6 +520,16 @@ abstract class TabStripBase implements TabStrip {
 
       this._getPaneViews = paneViews
       this._setPaneViews = setPaneViews
+      this._toPaneItem = toPaneItem
+      this._deletePaneCache = (paneId: number) => {
+        paneItems.delete(paneId)
+        subagentItems.delete(paneId)
+      }
+      this._clearCaches = () => {
+        paneItems.clear()
+        headingItems.clear()
+        subagentItems.clear()
+      }
       this._setDisplay = setDisplay
       this._setGroupHeadings = setGroupHeadings
       this._setExpandedGroup = setExpandedGroup
@@ -563,7 +601,10 @@ abstract class TabStripBase implements TabStrip {
        * feature exists for is the pane that spawns the most.
        */
       const subagentItems = new Map<number, Map<string, StripSubagentItem>>()
-      const childRows = (view: PaneView, children: readonly PaneChild[]): StripSubagentItem[] => {
+      const childRows = (
+        view: StripPaneItem,
+        children: readonly PaneChild[],
+      ): StripSubagentItem[] => {
         const previous = subagentItems.get(view.id)
         const next = new Map<string, StripSubagentItem>()
         const depth = Math.min((display.records[view.id]?.depth ?? 0) + 1, MAX_DRAWN_DEPTH)
@@ -590,7 +631,7 @@ abstract class TabStripBase implements TabStrip {
       /** A pane row followed by its children's rows — the one place the two
        *  are put in order, so a child cannot end up under a different parent
        *  by being appended at a second site. */
-      const rowWithChildren = (view: PaneView): StripItem[] => {
+      const rowWithChildren = (view: StripPaneItem): StripItem[] => {
         // ONLY THE VERTICAL STRIP HAS AN UNDER. The horizontal one is a row of
         // tabs and draws no tree at all — the same rule lineage depth already
         // follows (tab.css) — so it emits no child rows rather than emitting
@@ -612,7 +653,7 @@ abstract class TabStripBase implements TabStrip {
        *  place — so this is also what a heading has to ask before it draws:
        *  a heading over a group the filter has emptied reads as a broken
        *  list. */
-      const matchesFilter = (view: PaneView): boolean => {
+      const matchesFilter = (view: StripPaneItem): boolean => {
         const q = searchQuery().toLowerCase().trim()
         if (!q) return true
         const record = display.records[view.id]
@@ -638,7 +679,7 @@ abstract class TabStripBase implements TabStrip {
        * rather than a rebuild — which is what ADR-0012 §1's node identity and
        * any drag in progress depend on.
        */
-      const folded = (view: PaneView): boolean => {
+      const folded = (view: StripPaneItem): boolean => {
         if (this.orientation === 'vertical') return false
         const key = display.records[view.id]?.groupKey ?? ''
         if (key === '') return false
@@ -660,7 +701,7 @@ abstract class TabStripBase implements TabStrip {
       /** What one workspace's pill has to say about the panes inside it. Read
        *  off the rows the strip already holds — every pane is in the row now,
        *  folded or not, so nothing has to be plumbed in for this. */
-      const groupMembers = (key: string): PaneView[] =>
+      const groupMembers = (key: string): StripPaneItem[] =>
         paneViews().filter((v) => (display.records[v.id]?.groupKey ?? '') === key)
 
       const items = (): StripItem[] => {
@@ -918,7 +959,7 @@ abstract class TabStripBase implements TabStrip {
             warning={display.records[item.id]?.warning === true}
             warningLabel={display.records[item.id]?.warningLabel || undefined}
             remote={display.records[item.id]?.remote === true}
-            onAdopt={item.onAdopt ?? undefined}
+            onAdopt={display.records[item.id]?.onAdopt ?? undefined}
             title={display.records[item.id]?.title ?? ''}
             tooltip={display.records[item.id]?.tooltip ?? ''}
             subtitle={display.records[item.id]?.subtitle ?? ''}
@@ -1359,7 +1400,8 @@ abstract class TabStripBase implements TabStrip {
   addPane(tab: PaneView, visible = true): void {
     if (!this.mounted) return
 
-    if (visible) this._setPaneViews((prev) => [...prev, tab])
+    this.viewRefs.set(tab.id, new WeakRef(tab))
+    if (visible) this._setPaneViews((prev) => [...prev, this._toPaneItem(tab)])
     this.refreshPane(tab)
 
     // Link pane to button (aria-labelledby)
@@ -1369,22 +1411,20 @@ abstract class TabStripBase implements TabStrip {
 
   refreshPane(tab: PaneView): void {
     if (!this.mounted) return
+    if (!this.viewRefs.get(tab.id)?.deref()) this.viewRefs.set(tab.id, new WeakRef(tab))
     this._setDisplay('records', tab.id, paneDisplayRecord(tab))
   }
 
   removePane(paneId: number): void {
     if (!this.mounted) return
-    this._setPaneViews((prev) => {
-      const removed = prev.find((t) => t.id === paneId)
-      if (removed) removed.onDisplayChange = null
-      return prev.filter((t) => t.id !== paneId)
-    })
-    // Delete store entry — functional update avoids referencing current state.
-    this._setDisplay('records', (prev: Record<number, PaneDisplayRecord>) => {
-      const next = { ...prev }
-      delete next[paneId]
-      return next
-    })
+    const removed = this.viewRefs.get(paneId)?.deref()
+    if (removed) removed.onDisplayChange = null
+    this.viewRefs.delete(paneId)
+    this._setPaneViews((prev) => prev.filter((t) => t.id !== paneId))
+    this._deletePaneCache(paneId)
+    // Remove key with `undefined`: Solid's createStore merges function-returned
+    // objects and keeps deleted keys unless explicitly cleared.
+    this._setDisplay('records', paneId, undefined)
   }
 
   setActive(paneId: number): void {
@@ -1456,7 +1496,10 @@ abstract class TabStripBase implements TabStrip {
     // dependent effects synchronously outside a batch, so the DOM is settled by
     // the time _setPaneViews returns and restoring focus here is enough.
     const active = document.activeElement
-    this._setPaneViews([...tabs])
+    for (const tab of tabs) {
+      if (!this.viewRefs.get(tab.id)?.deref()) this.viewRefs.set(tab.id, new WeakRef(tab))
+    }
+    this._setPaneViews(tabs.map((tab) => this._toPaneItem(tab)))
     if (active instanceof HTMLElement && this.container?.contains(active)) {
       active.focus({ preventScroll: true })
     }

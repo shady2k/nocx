@@ -4250,7 +4250,7 @@ export class TerminalContent extends BasePaneContent {
       return
     }
     this.mountAbortController = new AbortController()
-    const onAbort = () => this.mountAbortController!.abort()
+    const onAbort = () => this.mountAbortController?.abort(signal.reason ?? 'pane-closed')
     signal.addEventListener('abort', onAbort, { once: true })
 
     try {
@@ -12728,7 +12728,8 @@ export class TerminalContent extends BasePaneContent {
     this._homeUnsub = null
     this.branchSource?.dispose()
     this._mounted = false
-    this.mountAbortController?.abort()
+    this.mountAbortController?.abort('pane-closed')
+    this.mountAbortController = null
     clearTimeout(this._settleTimer)
     this._settleTimer = undefined
     clearTimeout(this.resizeTimer)

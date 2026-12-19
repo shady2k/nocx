@@ -253,8 +253,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'terminal.assistant.closeTitle': 'Закрыть ассистента (Esc)',
   'terminal.assistant.resizeAria': 'Изменить размер ассистента поверх замороженного экрана',
   'terminal.startFailed': 'Не удалось запустить терминал:',
-  'terminal.stop.armed':
-    'Команда ещё не запустилась, поэтому остановка взведена: она сработает в момент запуска команды.',
+  'terminal.stop.armed': 'Запрос на остановку принят. nocx ждёт запуска команды.',
   'terminal.stop.remote':
     'Эта команда выполняется на удалённом хосте, и nocx не может подать ей сигнал отсюда.',
   'terminal.stop.unreconciled':
@@ -640,6 +639,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'recovery.enableEditor': 'Включить редактор команд',
   'recovery.restoreEditor': 'Восстановить редактор команд',
   'sessionSignal.attemptClosed': 'Команда завершилась раньше, чем остановка до неё дошла.',
+  'sessionSignal.failed': 'Не удалось остановить',
+  'sessionSignal.targetUnavailable':
+    'nocx не смог безопасно определить, какую команду остановить. Если она всё ещё на переднем плане, снова нажмите «Остановить».',
   'sessionSignal.unsupported':
     'Эта команда выполняется на хосте, который nocx не может остановить отсюда.',
   'sessionSignal.undelivered':

@@ -499,8 +499,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'terminal.assistant.closeTitle': 'Close the assistant (Esc)',
   'terminal.assistant.resizeAria': 'Resize the assistant against the frozen screen',
   'terminal.startFailed': 'Terminal failed to start:',
-  'terminal.stop.armed':
-    'The command had not started yet, so the stop is armed: it will land the moment the command starts.',
+  'terminal.stop.armed': 'Stop is pending while nocx waits for the command to start.',
   'terminal.stop.remote':
     'This command is running on the remote host, which nocx cannot signal from here.',
   'terminal.stop.unreconciled':
@@ -3120,6 +3119,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'recall.search.placeholder': 'search history',
   'recall.search.aria': 'search history',
   'sessionSignal.attemptClosed': 'The command had ended before the stop could reach it.',
+  'sessionSignal.failed': 'Stop failed',
+  'sessionSignal.targetUnavailable':
+    'nocx could not safely identify the command to stop. If it is still in the foreground, press Stop again.',
   'sessionSignal.unsupported': 'This command is running on a host nocx cannot signal from here.',
   'sessionSignal.undelivered':
     'nocx could not deliver the stop to the command. The command may still be running — press Stop again to reach it.',

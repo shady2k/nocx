@@ -69,6 +69,14 @@ export function undeliveredNotice(
           'The command had ended before the stop could reach it.',
         ),
       }
+    case 'target-unavailable':
+      return {
+        level: 'warning',
+        message: t(
+          'sessionSignal.targetUnavailable',
+          'nocx could not safely identify the command to stop. If it is still in the foreground, press Stop again.',
+        ),
+      }
     case 'unsupported':
       return {
         level: 'warning',

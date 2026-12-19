@@ -59,6 +59,7 @@ describe('session.signalUndelivered at the boundary (nocx-zas0d)', () => {
     // sentence would fail here rather than show a blank toast.
     const reasons: SessionSignalUndelivered['reason'][] = [
       'attempt-closed',
+      'target-unavailable',
       'write-refused',
       'write-failed',
       'lane-refused',

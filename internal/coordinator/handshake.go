@@ -421,8 +421,9 @@ import "context"
 // Version 114 updates the open contract for a detached session retaining its size.
 // Version 115 carries the subscriber's session.visibility report.
 // Version 116 offers soft reconnection of a pane's existing remote helper bridge.
-// Version 118 adds dialog.upload and its native discovery reply. Version
-// 117 is reserved for the independent SSH stop change.
+// Version 117 distinguishes a Stop without a safe target from a failed write
+// in session.signalUndelivered (nocx-k5pc7).
+// Version 118 adds dialog.upload and its native discovery reply (nocx-ktfvc).
 const ProtocolVersion = 118
 
 // RequestHello is the request a launcher sends to learn which daemon is

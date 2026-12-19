@@ -553,7 +553,7 @@ func TestHeldStop_StartedAttemptWithoutBoundTargetIsUndelivered(t *testing.T) {
 	})
 	s.recorder.assertNoStopDelivery(t)
 	notice := s.awaitUndelivered(t)
-	if notice.Attempt != s.appAttemptID || notice.Reason != undeliveredWriteFailed {
+	if notice.Attempt != s.appAttemptID || notice.Reason != "target-unavailable" {
 		t.Fatalf("held Stop notice = %+v, want an undelivered Stop for %q", notice, s.appAttemptID)
 	}
 }
@@ -665,6 +665,14 @@ func TestInterrupt_Window_AQueuedByteIsDiscardedWhenItsAttemptClosesFirst(t *tes
 	}
 }
 
+func TestSignalUndelivered_DTOConformsToContract(t *testing.T) {
+	params := signalUndeliveredParams{
+		SessionID: "session", Signal: signalStop, Attempt: "attempt", Reason: undeliveredTargetUnavailable,
+	}
+	validateJSON(t, loadSchema(t, "session.signalUndelivered.schema.json"), mustMarshal(params),
+		"session.signalUndelivered")
+}
+
 // TestHeldStop_UndeliveredReasonsAreToldAndRetained is the settlement itself,
 // for every reason the renderer can be given: the notice goes out with that
 // reason, and the obligation is kept unless its addressee has gone for good.
@@ -676,6 +684,7 @@ func TestHeldStop_UndeliveredReasonsAreToldAndRetained(t *testing.T) {
 		reason string
 	}{
 		{reason: undeliveredAttemptClosed},
+		{reason: undeliveredTargetUnavailable},
 		{reason: undeliveredUnsupported},
 		{reason: undeliveredWriteRefused},
 		{reason: undeliveredWriteFailed},

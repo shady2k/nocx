@@ -200,6 +200,7 @@ export class Pane implements PaneHost {
   private _viewportObserver: ResizeObserver | null = null
   private _latestViewport: ContentViewport | null = null
   private _mountStarted = false
+  private _starting: Promise<void> | null = null
 
   constructor(content: PaneContent, descriptor: ContentDescriptor, id: number, wireId: string) {
     this.id = id
@@ -592,10 +593,20 @@ export class Pane implements PaneHost {
    *  the seam, not by a private flag inside one implementation (nocx-njrx.2).
    *  The pane is already visible by now — the content received it through
    *  setTarget() in the constructor — so mount and the first viewport
-   *  delivery both measure a laid-out element. */
-  async start(): Promise<void> {
-    if (this._mountStarted) return
+   *  delivery both measure a laid-out element.
+   *
+   *  Returning the in-flight promise (nocx-8hpdi) ensures that a caller
+   *  activating a pane already started in the background (such as boot()
+   *  activating a pane adopted by readLayout()) still awaits content.mount()
+   *  before calling pane.focus(). */
+  start(): Promise<void> {
+    if (this._starting !== null) return this._starting
     this._mountStarted = true
+    this._starting = this._start()
+    return this._starting
+  }
+
+  private async _start(): Promise<void> {
     log.info('nocx: Pane.start() called', { id: this.id })
     const mounting = this.content.mount(this.pane, this, this._mountAbort.signal)
     // A terminal can open its PTY during async mount. Deliver the box now,
@@ -1441,14 +1452,13 @@ export class PaneManager {
     if (initialPanel && tab?.panelView === '' && !tab.panelCollapsed) {
       this.setPanePanel(front, initialPanel)
     }
-    await this.activate(front)
-    if (this._disposed) return
     const content = front.content
     if (!(content instanceof TerminalContent)) {
       // `initialPaneReady` is what reports the app healthy, so it may only
       // ever resolve from terminal content.
       throw new Error('initial pane is not a terminal')
     }
+    const activation = this.activate(front)
     // A RESTORED CONNECTION IS NOT WHAT "the application started" MEANS, and
     // the window must not wait on one. Its session is a round trip to another
     // machine: it can be refused by a host that is down, or take a minute to
@@ -1457,7 +1467,12 @@ export class PaneManager {
     // or did not happen to the connection is the pane's own to report
     // (watchReconnect), and it reports it whether anybody was in front of it
     // or not.
-    if (this.layout.panes().find((row) => row.id === front.wireId)?.kind === 'ssh') return
+    if (this.layout.panes().find((row) => row.id === front.wireId)?.kind === 'ssh') {
+      void activation
+      return
+    }
+    await activation
+    if (this._disposed) return
     const ok = await content.ready
     // A start that FAILED in a window that is already gone is not a start
     // that failed: `initialPaneReady` reports the application's health, and
@@ -3329,10 +3344,25 @@ export class PaneManager {
     log.info('nocx: pane.setActive(true) called', {
       paneClasses: pane.pane.className,
     })
+    const focusBeforeStart = document.activeElement
     await (started ?? pane.start())
     if (this.activePane !== pane) return
-    pane.focus()
+    if (this.canFocusAfterStart(pane, focusBeforeStart)) {
+      pane.focus()
+    }
     this.onActivePaneChange?.()
+  }
+
+  /** True when focusing `pane` after an async `pane.start()` will not steal
+   *  focus from an element focused outside the pane while start was pending
+   *  (nocx-8hpdi). */
+  private canFocusAfterStart(pane: Pane, focusBeforeStart: Element | null): boolean {
+    const active = document.activeElement
+    if (active === null || active === document.body || active === document.documentElement) {
+      return true
+    }
+    if (pane.pane.contains(active)) return true
+    return active === focusBeforeStart
   }
 
   /**

@@ -227,3 +227,39 @@ test('the repeat sets its own time bound: the count arithmetic, under a ceiling'
     './internal/foo',
   ])
 })
+
+test('repeat a shared fixture’s spec importers and keep direct spec edits local', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'nocx-repeat-fixture-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const git = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  git(['init', '-q'])
+  git(['config', 'user.email', 'test@example.com'])
+  git(['config', 'user.name', 'test'])
+  mkdirSync(join(root, 'e2e'))
+  const fixture = join(root, 'e2e', 'shared.fixture.ts')
+  const left = join(root, 'e2e', 'left.spec.ts')
+  writeFileSync(fixture, 'export const value = 1\n')
+  writeFileSync(left, "import { value } from './shared.fixture'\n")
+  writeFileSync(
+    join(root, 'e2e', 'right.spec.ts'),
+    'import {\n  value,\n} from "./shared.fixture.ts"\n',
+  )
+  writeFileSync(join(root, 'e2e', 'other.spec.ts'), "import './other.fixture'\n")
+  git(['add', '.'])
+  git(['commit', '-qm', 'base'])
+  const base = git(['rev-parse', 'HEAD'])
+
+  writeFileSync(fixture, 'export const value = 2\n')
+  git(['commit', '-qam', 'fixture edit'])
+  const shared = git(['rev-parse', 'HEAD'])
+  assert.deepEqual(listChangedTests({ base, head: shared, root }).specs, [
+    'e2e/left.spec.ts',
+    'e2e/right.spec.ts',
+  ])
+
+  writeFileSync(left, "import { value } from './shared.fixture'\ntest('changed', () => value)\n")
+  git(['commit', '-qam', 'spec edit'])
+  assert.deepEqual(listChangedTests({ base: shared, head: 'HEAD', root }).specs, [
+    'e2e/left.spec.ts',
+  ])
+})

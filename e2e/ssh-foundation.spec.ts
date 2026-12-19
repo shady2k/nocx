@@ -1,5 +1,5 @@
 /**
- * The SSH foundation's browser acceptance check (design §3, Q1–Q10).
+ * The SSH foundation's browser acceptance checks (design §3, Q3–Q10).
  * The relay and cmd/e2e-sshd supply the faults and record what reached the
  * host. The browser drives the same tabs, composer and keyboard as a person.
  */
@@ -40,129 +40,39 @@ import {
   authenticatedConnections,
   authenticatedConnectionsForUser,
   failedHandshakes,
-  hostKeyFingerprint,
-  recordHostMethod,
   rotateHostKey,
   startSshd,
   stopSshd,
   rpc,
   type SshdFixture,
 } from './sshd-fixture'
+import {
+  EDITOR,
+  HEAD,
+  PANE,
+  QUICK_CONNECT,
+  TAB,
+  knownHostsFor,
+  trustHostKey,
+  wire,
+  seedScriptProfile,
+  unwire,
+  startConnection,
+  runAtPrompt,
+  type Wired,
+} from './ssh-foundation.fixture'
 import { readStand } from './stand'
 
-const TAB = '.nocx-tab'
-const EDITOR = '.pane.active .nocx-editor-input'
-const HEAD = '.pane.active [data-testid="connection-head"]'
 const RECONNECT = `${HEAD} .ui-button`
 const GRID = '.pane.active .terminal-live-grid'
 const LIVE = '.pane.active .terminal-live-container'
-const QUICK_CONNECT = '.quick-connect__search input'
 const BOUNDARY = '[data-reconnect-boundary="true"]'
-const PANE = '.pane.active'
 
 /** The head's sentence for a changed host key (frontend/src/connection/
  *  connection-head.tsx's FAILED_WORDS). Asserted by text because the cause is
  *  what the person is told, and it is the one word C3's "stops and explains"
  *  turns on. */
 const HOST_KEY_CHANGED = /the host key changed, and nothing signs in over a new one/
-
-function knownHostsFor(fixture: SshdFixture, port: number): string {
-  const rest = fixture.knownHosts.slice(fixture.knownHosts.indexOf(' ') + 1)
-  return `[127.0.0.1]:${port} ${rest}`
-}
-
-function trustHostKey(line: string, home = readStand().home): void {
-  const sshDir = path.join(home, '.ssh')
-  mkdirSync(sshDir, { recursive: true, mode: 0o700 })
-  writeFileSync(path.join(sshDir, 'known_hosts'), line + '\n')
-}
-
-interface Wired {
-  fixture: SshdFixture
-  proxy: FaultProxy
-  profileId: string
-  profileName: string
-}
-
-interface WireOptions {
-  /** A directory whose `cue` file rotates the fixture's host key (Q8/C3). */
-  hostKeyCue?: string
-  fixtureArgs?: string[]
-  clientHome?: string
-}
-
-async function wire(page: Page, home: string, opts: WireOptions = {}): Promise<Wired> {
-  const fixture = await startSshd({
-    home,
-    cwd: home,
-    args: [
-      ...(opts.fixtureArgs ?? []),
-      ...(opts.hostKeyCue === undefined ? [] : ['-host-key-cue', opts.hostKeyCue]),
-    ],
-  })
-  const proxy = await startFaultProxy(fixture.host, fixture.port)
-  trustHostKey(knownHostsFor(fixture, proxy.port), opts.clientHome)
-
-  await page.goto('/')
-  await appReadyForInput(page)
-  await expect(page.locator(TAB)).toHaveCount(1)
-
-  const profileName = `e2e-foundation-${Date.now()}`
-  const profileId = await seedScriptProfile(page, fixture, proxy.port, profileName)
-  return { fixture, proxy, profileId, profileName }
-}
-
-async function seedScriptProfile(
-  page: Page,
-  fixture: SshdFixture,
-  port: number,
-  name: string,
-  keepaliveInterval = 2000,
-): Promise<string> {
-  const endpoint = await resolveBackend(page)
-  const created = await rpc<{ id: string }>(page, endpoint, 'profiles.create', {
-    type: 'ssh',
-    name,
-    options: {
-      host: fixture.host,
-      port,
-      user: 'e2e',
-      keyPath: fixture.userKey,
-      keepaliveInterval,
-    },
-  })
-  // The method is the HOST's (ADR-727g63tr decision 1): recorded for the
-  // machine this profile reaches, not carried on the profile.
-  await recordHostMethod(page, endpoint, hostKeyFingerprint(fixture.knownHosts), 'script')
-  return created.id
-}
-
-async function unwire(page: Page, w: Wired | null): Promise<void> {
-  if (!w) return
-  try {
-    const endpoint = await resolveBackend(page)
-    await rpc(page, endpoint, 'profiles.delete', { id: w.profileId })
-  } catch {
-    // A cleanup that throws would replace the real failure with its own.
-  }
-  await w.proxy.close()
-  await stopSshd(w.fixture)
-}
-
-/** Put the profile in the palette and press Enter, WITHOUT waiting for a
- *  shell: the wait is the thing the Q1 test is about. */
-async function startConnection(page: Page, profileName: string): Promise<void> {
-  await page.keyboard.press('Control+Shift+P')
-  const search = page.locator(QUICK_CONNECT)
-  await expect(search).toBeVisible()
-  await search.fill(profileName)
-  const savedRow = page.locator('.quick-connect__item:not(.quick-connect__item--system)', {
-    hasText: profileName,
-  })
-  await expect(savedRow).toBeVisible({ timeout: 10_000 })
-  await expect(savedRow).toHaveAttribute('aria-selected', 'true')
-  await page.keyboard.press('Enter')
-}
 
 async function openConnectionPane(page: Page, profileName: string): Promise<void> {
   const endpoint = await resolveBackend(page)
@@ -202,36 +112,6 @@ async function openConnectionPane(page: Page, profileName: string): Promise<void
   // saying input has somewhere to go, and the composer's focus is where it goes.
   await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'connected', { timeout: 120_000 })
   await expect(page.locator(EDITOR)).toBeFocused({ timeout: 30_000 })
-}
-
-/**
- * Type one line at the prompt and wait for its OUTPUT on the screen.
- *
- * The marker is split across the shell's own string concatenation, so the pty's
- * echo of the typed line cannot be mistaken for the program's answer — the same
- * trick e2e/auto-reconnect-readopt.spec.ts uses, and for the same reason.
- *
- * It deliberately does NOT wait for a command block. A block is the shell
- * integration's answer, and integration arriving late is a different defect from
- * the connection's — a spec about a connection that WORKS must not fail because
- * an unrelated stage of the open is slow.
- */
-async function runAtPrompt(page: Page, marker: string, deadline?: number): Promise<void> {
-  const left = (fallback: number): number =>
-    deadline === undefined ? fallback : Math.max(1, deadline - performance.now())
-  const editor = page.locator(EDITOR)
-  await expect(editor).toBeVisible({ timeout: left(30_000) })
-  const actionTimeout = (): { timeout?: number } =>
-    deadline === undefined ? {} : { timeout: left(5_000) }
-  await editor.click(actionTimeout())
-  await editor.pressSequentially(`echo "NOCX""${marker}"`, actionTimeout())
-  await editor.press('Enter', actionTimeout())
-  // Check the active pane rather than only `.terminal-live-grid`: in Helper
-  // mode, fast-completing commands seal into a `.cmd-block` and the live grid
-  // clears before the assertion polls. Because the typed line splits the marker
-  // across quotes (`"NOCX""${marker}"`), neither the composer nor echoed input
-  // contains the concatenated `NOCX${marker}`.
-  await expect(page.locator(PANE)).toContainText(`NOCX${marker}`, { timeout: left(45_000) })
 }
 
 /**
@@ -307,118 +187,6 @@ function captureFrames(page: Page): string[] {
   })
   return frames
 }
-
-test('a cold SSH tab shows its stage before dialing and survives a five-minute banner hold (Q1, Q2)', async ({
-  page,
-}, testInfo) => {
-  test.setTimeout(420_000)
-  const home = testInfo.outputPath('foundation-banner-home')
-  mkdirSync(home, { recursive: true })
-  let w: Wired | null = null
-  try {
-    w = await wire(page, home)
-    await promptReady(page)
-    const { fixture, proxy, profileName } = w
-    proxy.holdBanner()
-
-    // Time the visible stage from Enter. At the open RPC, separately verify
-    // that the head is already visible before the backend can start dialing.
-    await page.evaluate(
-      ({ head, search }) => {
-        const timing: { enter?: number; stageAt?: number; atOpen?: number; text?: string } = {}
-        Object.assign(window, { __foundationOpenTiming: timing })
-        const visibleHead = (): HTMLElement | null => {
-          const element = document.querySelector<HTMLElement>(head)
-          return element?.getClientRects().length &&
-            getComputedStyle(element).visibility === 'visible'
-            ? element
-            : null
-        }
-        const stage = new MutationObserver(() => {
-          if (timing.enter === undefined || !visibleHead()?.textContent?.includes('Connecting'))
-            return
-          timing.stageAt = performance.now()
-          stage.disconnect()
-        })
-        stage.observe(document.body, {
-          subtree: true,
-          childList: true,
-          attributes: true,
-          characterData: true,
-        })
-        document.addEventListener(
-          'keydown',
-          (event) => {
-            if (
-              event.key === 'Enter' &&
-              event.target instanceof Element &&
-              event.target.matches(search)
-            ) {
-              timing.enter = performance.now()
-            }
-          },
-          { capture: true },
-        )
-        const send = WebSocket.prototype.send
-        WebSocket.prototype.send = function (data) {
-          if (
-            typeof data === 'string' &&
-            data.includes('"method":"open"') &&
-            timing.atOpen === undefined
-          ) {
-            timing.atOpen = performance.now()
-            timing.text = visibleHead()?.textContent ?? undefined
-          }
-          send.call(this, data)
-        }
-      },
-      { head: HEAD, search: QUICK_CONNECT },
-    )
-    await startConnection(page, profileName)
-    const head = page.locator(HEAD)
-    await expect(head).toBeVisible({ timeout: 1_000 })
-    const readOpenTiming = () =>
-      page.evaluate(
-        () =>
-          (
-            window as Window & {
-              __foundationOpenTiming?: {
-                enter?: number
-                stageAt?: number
-                atOpen?: number
-                text?: string
-              }
-            }
-          ).__foundationOpenTiming,
-      )
-    await expect.poll(readOpenTiming).toEqual({
-      enter: expect.any(Number),
-      stageAt: expect.any(Number),
-      atOpen: expect.any(Number),
-      text: expect.stringContaining('Connecting'),
-    })
-    const timing = await readOpenTiming()
-    expect(timing!.stageAt! - timing!.enter!).toBeLessThan(1_000)
-    expect(timing!.stageAt!).toBeLessThanOrEqual(timing!.atOpen!)
-
-    await expect.poll(() => acceptedConnections(fixture)).toBe(1)
-    await expect.poll(() => proxy.heldChunks()).toBeGreaterThan(0)
-    // TCP is the latest proved stage until the carrier reads the first SSH
-    // bytes. Use that stage's own clock as the cue to release the exchange.
-    await expect(head).toHaveAttribute('data-stage', 'tcp', { timeout: 10_000 })
-    await expect(head).toContainText(/Connecting.*5:\d{2}.*reaching the host/, { timeout: 320_000 })
-    expect(acceptedConnections(fixture)).toBe(1)
-    expect(authAttempts(fixture)).toBe(0)
-
-    proxy.pass()
-    await expect(head).toHaveAttribute('data-state', 'connected', { timeout: 60_000 })
-    await runAtPrompt(page, 'AFTER-THE-BANNER')
-    expect(acceptedConnections(fixture)).toBe(1)
-    expect(authenticatedConnections(fixture)).toBe(1)
-  } finally {
-    await unwire(page, w)
-  }
-})
 
 test('a silently cut link reads stalled within thirty seconds and keeps its shell (Q3)', async ({
   page,

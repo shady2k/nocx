@@ -376,8 +376,8 @@ func TestSlowSessionCloseDoesNotStallOtherSessionsOverTheWire(t *testing.T) {
 						t.Fatalf("attach did not report A as unknown: %s (decode error %v)", raw, err)
 					}
 
-					// Repeated close is admitted while the first close is held;
-					// same-session FIFO may defer its answer until teardown ends.
+					// The owner can repeat close while teardown is held and
+					// receives the same outcome after it ends.
 					if err := ownerA.WriteMessage(websocket.TextMessage, mustMarshal(map[string]any{
 						"jsonrpc": "2.0", "id": 11, "method": "close", "params": map[string]any{"sessionId": sidA},
 					})); err != nil {
@@ -389,12 +389,10 @@ func TestSlowSessionCloseDoesNotStallOtherSessionsOverTheWire(t *testing.T) {
 						if err != nil {
 							t.Fatalf("read A close response %d: %v", id, err)
 						}
-						if id == 10 {
-							assertResponseOK(t, response, id)
-						} else {
-							assertResponseError(t, response, id, -32602)
-						}
+						assertResponseOK(t, response, id)
 					}
+					raw = jsonrpcCallWithID(t, claimant, "close", map[string]any{"sessionId": sidA}, 31)
+					assertResponseError(t, raw, 31, -32602)
 				})
 			}
 		})

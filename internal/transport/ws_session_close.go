@@ -117,7 +117,9 @@ func (s *WSServer) closeOwnedSession(ctx context.Context, owner *connState, id s
 	s.ringsMu.Lock()
 	pending := s.closing[id]
 	s.ringsMu.Unlock()
-	if pending != nil && pending.hosted && pending.owner == owner {
+	// A layout close can already own teardown when the renderer closes the
+	// same session. Return that outcome even for an ordinary SSH channel.
+	if pending != nil && pending.owner == owner {
 		s.paneMu.Unlock()
 		if err := waitReadopt(ctx, pending.done); err != nil {
 			return true, err
@@ -261,12 +263,8 @@ func (s *WSServer) completeSessionClose(ctx context.Context, closing *sessionClo
 		s.closeSession(closing.id, retired)
 		s.releaseClosedPane(closing, retired)
 	}
-	if closing.owner != nil {
-		if closing.hosted && (retired != nil || closing.recovery != nil) {
-			closing.owner.recordClose(closing.id, retired, err)
-		} else if retired != nil {
-			closing.owner.retireIfSame(retired, false)
-		}
+	if closing.owner != nil && (retired != nil || closing.recovery != nil) {
+		closing.owner.recordClose(closing.id, retired, err)
 	}
 	if err != nil && !capability.IsRefused(err) {
 		log.From(ctx).Warn("session termination unconfirmed", "session_id", closing.id, "error", err)

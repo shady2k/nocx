@@ -771,6 +771,11 @@ interface BindIdentity {
  */
 class BindState {
   constructor(readonly generation: number) {}
+  /** A one-shot panel bridge cannot follow a shell across a transport loss;
+   *  each availability epoch of the bind owns its own AbortController so a
+   *  recovery on the same bind mints a fresh signal without reviving retired
+   *  frames. */
+  panels = new AbortController()
   /** `opening` until _finishBind says the bind produced (or gave up on) its
    *  session; only `live` may release held submissions. */
   phase: 'opening' | 'live' = 'opening'
@@ -2542,6 +2547,17 @@ export class TerminalContent extends BasePaneContent {
     // A usable connection is a new loss's beginning, so the one refusal line
     // is available again.
     const state = observation?.transport.state
+    const bridgeUnavailable = this._connectionCondition === 'lost' || state === 'reconnecting'
+    if (bridgeUnavailable) {
+      this._bind.panels.abort()
+    } else if (
+      !this._disposed &&
+      !this._sessionExited &&
+      (state === 'connected' || state === 'plain' || state === 'unknown') &&
+      this._bind.panels.signal.aborted
+    ) {
+      this._bind.panels = new AbortController()
+    }
     // `unknown` is a live shell whose transport nobody confirmed (nocx-btsii),
     // so it is as usable as the other two: the process exists and takes input.
     if (state === 'connected' || state === 'plain' || state === 'unknown')
@@ -3226,6 +3242,10 @@ export class TerminalContent extends BasePaneContent {
    *  surface's press to this pane's connection (ALX-1019). */
   get backendPaneId(): string {
     return this.pane.paneId
+  }
+
+  panelLifetime(): AbortSignal {
+    return this._bind.panels.signal
   }
 
   private _syncRemoteBridgeSession(): void {
@@ -6777,6 +6797,7 @@ export class TerminalContent extends BasePaneContent {
     // (AD-8), which is why the settle belongs here and not in the swap.
     this._settleDeferredShellSubmissions()
     if (this._target) this.hooks.onStepSourceRemoved?.([this._target])
+    this._bind.panels.abort()
     this._bind = new BindState(this._bind.generation + 1)
     // AND THE EDITOR'S OWN PER-SUBMIT STATE (review round 10, P2): a reference
     // resolution still pending from the lost session left `_submitInFlight`
@@ -7634,6 +7655,7 @@ export class TerminalContent extends BasePaneContent {
   }
 
   private _handleSessionExit(session: SessionHandle, exit: SessionExit): void {
+    this._bind.panels.abort()
     if ('restored' in exit && exit.restored) {
       this._restoreParkedLocal(exit.restored)
       return
@@ -12694,6 +12716,7 @@ export class TerminalContent extends BasePaneContent {
     this.sudoCard?.cancel()
     if (this._target) this.hooks.onStepSourceRemoved?.([this._target])
     this._disposed = true
+    this._bind.panels.abort()
     this._typedSSHOpening?.abort()
     this._disposeEndsSession = reason === 'end-session'
     this._endOpeningStatement()

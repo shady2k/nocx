@@ -3694,8 +3694,9 @@ export class PaneManager {
     }
   }
 
-  returnToSession(sessionId: string): void {
-    const pane = this.paneForSession(sessionId)
+  /** The original terminal tab survives an SSH session replacement. */
+  returnToPanelTerminal(paneId: number): void {
+    const pane = this.panes.find((candidate) => candidate.id === paneId)
     if (pane) void this.activate(pane)
   }
 

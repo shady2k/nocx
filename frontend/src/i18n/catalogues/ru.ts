@@ -2642,6 +2642,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'rail.server.saveFailed':
     'Не удалось сохранить раскладку панели — после перезапуска она не восстановится',
   'serverPanel.terminal': 'К терминалу',
+  'serverPanel.retired':
+    'Соединение SSH завершено. Вернитесь в терминал и снова откройте «{module}» в меню «Сервер».',
   'machine.this': 'Эта машина',
   'serverPanel.status.marker': 'Состояние панели',
   'serverPanel.status.connecting': 'Подключение…',

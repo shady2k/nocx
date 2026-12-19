@@ -2226,6 +2226,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'rail.server.saveFailed': 'Could not save the rail arrangement — it will not survive a restart',
   'machine.this': 'This machine',
   'serverPanel.terminal': 'To terminal',
+  'serverPanel.retired':
+    'The SSH connection ended. Return to the terminal and reopen {module} from Server.',
   'serverPanel.status.marker': 'Panel state',
   'serverPanel.status.connecting': 'Connecting…',
   'serverPanel.status.connected': 'Connected · via nocx',

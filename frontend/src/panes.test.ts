@@ -3611,6 +3611,7 @@ describe('a Server Panel tab answers the host it is bound to', () => {
     )
     const terminalTarget = panelTarget(manager)
     expect(terminalTarget.kind).toBe('ssh')
+    const terminal = manager.activeTerminalContent()
 
     openPanel(manager, terminalTarget)
 
@@ -3623,6 +3624,8 @@ describe('a Server Panel tab answers the host it is bound to', () => {
       host: 'host.example.com',
       ordinal: 0,
     })
+    manager.returnToPanelTerminal(terminalTarget.paneId)
+    await vi.waitFor(() => expect(manager.activeTerminalContent()).toBe(terminal))
   })
 
   it('numbers the terminals on the host, never the panel tab itself', async () => {

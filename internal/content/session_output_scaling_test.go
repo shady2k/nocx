@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -188,6 +189,90 @@ func TestSessionOutput_RollsBackChunksAndGapsOnMetadataFailure(t *testing.T) {
 	if want := (content.Gap{Start: 2_048, End: 3_072, Reason: content.GapReasonCap}); err != nil || status.Produced != 5_120 || !slices.Equal(status.Gaps, []content.Gap{want}) {
 		t.Fatalf("retry status: %+v %v", status, err)
 	}
+}
+
+// A full recording with small appends should be able to use the space the
+// oldest chunks already occupy. Count logical WAL bytes from the real store
+// below its auto-checkpoint threshold, where the WAL only grows.
+func TestSessionOutput_SmallAppendsAtCapLimitWALGrowth(t *testing.T) {
+	const (
+		capBytes = 256 << 10
+		headEnd  = capBytes / 2
+		initial  = 1024
+		fragment = 512
+		passes   = 160
+		sid      = "recording-small-appends-at-cap"
+	)
+	ctx := t.Context()
+	policy := content.NewPolicy()
+	policy.SetOutputCapBytes(capBytes)
+	db, dir := newRecordingStore(t, policy)
+	repo := db.SessionOutput()
+	stream := streamOf(capBytes + passes*fragment)
+	if dropped := appendAll(t, repo, sid, stream[:capBytes], initial); dropped != 0 {
+		t.Fatalf("filling the cap dropped %d bytes", dropped)
+	}
+
+	path := filepath.Join(dir, "content.db")
+	if err := rawLedger(t, path, hex.EncodeToString(testKey()), "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		t.Fatal(err)
+	}
+	walSize := func() int64 {
+		t.Helper()
+		info, err := os.Stat(path + "-wal")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Size()
+	}
+	if size := walSize(); size != 0 {
+		t.Fatalf("WAL at start = %d bytes, want an empty WAL", size)
+	}
+
+	var walBytes int64
+	for pass := 0; pass < passes; pass++ {
+		at := capBytes + pass*fragment
+		got, err := repo.Append(ctx, content.SessionOutputAppend{
+			SessionID: sid, Offset: uint64(at), Body: stream[at : at+fragment], //nolint:gosec // test offsets are positive
+		})
+		wantDrop := uint64(initial)
+		if pass%2 != 0 {
+			wantDrop = 0
+		}
+		if err != nil || !got.Kept || got.Dropped != wantDrop {
+			t.Fatalf("append %d = %+v, %v; want %d dropped bytes", pass, got, err, wantDrop)
+		}
+		if size := walSize(); size <= walBytes {
+			t.Fatalf("WAL stopped growing at append %d (%d → %d bytes); the fixture must stay below checkpoint reuse", pass, walBytes, size)
+		} else {
+			walBytes = size
+		}
+		if pass == 0 {
+			status, err := repo.RecoveryStatus(ctx, sid)
+			wantGap := content.Gap{Start: headEnd, End: headEnd + initial, Reason: content.GapReasonCap}
+			if err != nil || status.Produced != capBytes+fragment || !slices.Equal(status.Gaps, []content.Gap{wantGap}) {
+				t.Fatalf("first recovery status = %+v, %v; want gap %+v", status, err, wantGap)
+			}
+		}
+	}
+
+	rec, err := repo.Read(ctx, sid)
+	const gapEnd = headEnd + passes/2*initial
+	wantGap := content.Gap{Start: headEnd, End: gapEnd, Reason: content.GapReasonCap}
+	if err != nil || rec.Produced != uint64(len(stream)) || !slices.Equal(rec.Gaps, []content.Gap{wantGap}) ||
+		len(rec.Runs) != 2 || rec.Runs[0].Offset != 0 || !bytes.Equal(rec.Runs[0].Body, stream[:headEnd]) ||
+		rec.Runs[1].Offset != gapEnd || !bytes.Equal(rec.Runs[1].Body, stream[gapEnd:]) {
+		t.Fatalf("retained recording has produced=%d, gaps=%+v, runs=%d, error=%v", rec.Produced, rec.Gaps, len(rec.Runs), err)
+	}
+
+	// With the fixture below the checkpoint threshold, allow four frames
+	// per append on average: the recording row, its chunk page, and two
+	// index leaves. Include headers and rounding by the encrypted VFS.
+	const maxWAL = (32 + (4096+24)*4*passes + 4095) / 4096 * 4096
+	if walBytes > maxWAL {
+		t.Fatalf("WAL retained %d bytes for %d small appends; want at most %d bytes", walBytes, passes, maxWAL)
+	}
+	t.Logf("WAL retained %d bytes for %d small appends (budget %d)", walBytes, passes, maxWAL)
 }
 
 func BenchmarkSessionOutputAppendAtCap(b *testing.B) {

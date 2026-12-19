@@ -264,13 +264,9 @@ func (s *sqliteContent) appendSessionOutput(ctx context.Context, in SessionOutpu
 			ErrSessionOutputDiscontinuous, in.SessionID, row.next, offset)
 	}
 
-	if insertErr := insertSessionOutputChunks(ctx, tx, in.SessionID, offset, end, row.headEnd, in.Body); insertErr != nil {
-		return SessionOutputResult{}, insertErr
-	}
 	row.byteLen += int64(len(in.Body))
 	row.next = end
-
-	dropped, evicted, err := evictSessionOutput(ctx, tx, in.SessionID, &row, capBytes)
+	dropped, evicted, err := storeSessionOutputChunks(ctx, tx, in, offset, &row, capBytes)
 	if err != nil {
 		return SessionOutputResult{}, err
 	}
@@ -331,6 +327,65 @@ func loadOrCreateSessionOutput(ctx context.Context, tx *sql.Tx, sessionID string
 	return row, nil
 }
 
+// storeSessionOutputChunks reuses a chunk's table row when this append would
+// evict that whole chunk and its own bytes fit in the row. The new chunk keeps
+// its own stream offset and size. Moving the row's index key avoids writing
+// a second table leaf for an insert at the far end of the stream.
+func storeSessionOutputChunks(
+	ctx context.Context, tx *sql.Tx, in SessionOutputAppend, offset int64, row *sessionOutputRow, capBytes int64,
+) (int64, []Gap, error) {
+	excess := row.byteLen - capBytes
+	if excess > 0 && offset >= row.headEnd && len(in.Body) <= sessionOutputChunkBytes {
+		gap, err := reuseSessionOutputChunk(ctx, tx, in, offset, row.headEnd, excess)
+		if err != nil {
+			return 0, nil, err
+		}
+		if dropped := gap.End - gap.Start; dropped > 0 {
+			row.byteLen -= dropped
+			return dropped, []Gap{gap}, nil
+		}
+	}
+	if err := insertSessionOutputChunks(ctx, tx, in.SessionID, offset, row.next, row.headEnd, in.Body); err != nil {
+		return 0, nil, err
+	}
+	return evictSessionOutput(ctx, tx, in.SessionID, row, capBytes)
+}
+
+func reuseSessionOutputChunk(
+	ctx context.Context, tx *sql.Tx, in SessionOutputAppend, offset, headEnd, excess int64,
+) (Gap, error) {
+	at, size, err := oldestSessionOutputChunk(ctx, tx, in.SessionID, headEnd)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Gap{}, nil
+	}
+	if err != nil {
+		return Gap{}, err
+	}
+	// Use the ordinary insert and eviction walk for appends that need
+	// multiple victims or would grow the existing row.
+	if size < max(excess, int64(len(in.Body))) {
+		return Gap{}, nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE session_output_chunks SET byte_offset = ?, body = ?
+		  WHERE session_id = ? AND byte_offset = ?`,
+		offset, in.Body, in.SessionID, at); err != nil {
+		return Gap{}, fmt.Errorf("content: session output: replace the oldest chunk: %w", err)
+	}
+	return Gap{Start: at, End: at + size, Reason: GapReasonCap}, nil
+}
+
+func oldestSessionOutputChunk(ctx context.Context, tx *sql.Tx, sessionID string, headEnd int64) (at, size int64, err error) {
+	err = tx.QueryRowContext(ctx,
+		`SELECT byte_offset, length(body) FROM session_output_chunks
+		  WHERE session_id = ? AND byte_offset >= ? ORDER BY byte_offset LIMIT 1`,
+		sessionID, headEnd).Scan(&at, &size)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		err = fmt.Errorf("content: session output: find the oldest chunk: %w", err)
+	}
+	return at, size, err
+}
+
 // insertSessionOutputChunks splits the body into rows, cutting at the head
 // boundary so a chunk is wholly inside the head or wholly outside it —
 // eviction takes whole chunks, and a chunk that straddled the boundary would
@@ -369,16 +424,12 @@ func evictSessionOutput(ctx context.Context, tx *sql.Tx, sessionID string, row *
 	var dropped int64
 	var evicted []Gap
 	for row.byteLen > capBytes {
-		var at, n int64
-		err := tx.QueryRowContext(ctx,
-			`SELECT byte_offset, length(body) FROM session_output_chunks
-			  WHERE session_id = ? AND byte_offset >= ? ORDER BY byte_offset LIMIT 1`,
-			sessionID, row.headEnd).Scan(&at, &n)
+		at, n, err := oldestSessionOutputChunk(ctx, tx, sessionID, row.headEnd)
 		if errors.Is(err, sql.ErrNoRows) {
 			break
 		}
 		if err != nil {
-			return 0, nil, fmt.Errorf("content: session output: find the oldest chunk: %w", err)
+			return 0, nil, err
 		}
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM session_output_chunks WHERE session_id = ? AND byte_offset = ?`,

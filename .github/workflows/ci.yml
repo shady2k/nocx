@@ -332,9 +332,9 @@ jobs:
 
       # THE ARCHIVES ARE ONE PIN FOR THE WHOLE RUN (nocx-atpw5.1.44). Every job
       # downloads the same 13 files — 93.6 MiB — from the release, so a run of
-      # this workflow makes 169 requests (thirteen jobs: ci-mac, both ci-backend
-      # legs, both ci-linux legs, and the eight ci-e2e legs through
-      # `make helpers-this-machine`) and moves 1217 MiB, each request a chance
+      # this workflow makes 117 requests (nine jobs: ci-mac, both ci-backend
+      # legs, both ci-linux legs, and the four ci-e2e legs through
+      # `make helpers-this-machine`) and moves 842.4 MiB, each request a chance
       # for the release host to answer 504. The verified tree is 96.4 MiB on
       # disk and 23.4 MiB compressed (`tar cz` of build/libghostty-vt measured
       # 2026-11-05), so one entry keyed by the pin's own manifest turns a warm
@@ -704,9 +704,9 @@ jobs:
 
       # THE ARCHIVES ARE ONE PIN FOR THE WHOLE RUN (nocx-atpw5.1.44). Every job
       # downloads the same 13 files — 93.6 MiB — from the release, so a run of
-      # this workflow makes 169 requests (thirteen jobs: ci-mac, both ci-backend
-      # legs, both ci-linux legs, and the eight ci-e2e legs through
-      # `make helpers-this-machine`) and moves 1217 MiB, each request a chance
+      # this workflow makes 117 requests (nine jobs: ci-mac, both ci-backend
+      # legs, both ci-linux legs, and the four ci-e2e legs through
+      # `make helpers-this-machine`) and moves 842.4 MiB, each request a chance
       # for the release host to answer 504. The verified tree is 96.4 MiB on
       # disk and 23.4 MiB compressed (`tar cz` of build/libghostty-vt measured
       # 2026-11-05), so one entry keyed by the pin's own manifest turns a warm
@@ -963,9 +963,9 @@ jobs:
 
       # THE ARCHIVES ARE ONE PIN FOR THE WHOLE RUN (nocx-atpw5.1.44). Every job
       # downloads the same 13 files — 93.6 MiB — from the release, so a run of
-      # this workflow makes 169 requests (thirteen jobs: ci-mac, both ci-backend
-      # legs, both ci-linux legs, and the eight ci-e2e legs through
-      # `make helpers-this-machine`) and moves 1217 MiB, each request a chance
+      # this workflow makes 117 requests (nine jobs: ci-mac, both ci-backend
+      # legs, both ci-linux legs, and the four ci-e2e legs through
+      # `make helpers-this-machine`) and moves 842.4 MiB, each request a chance
       # for the release host to answer 504. The verified tree is 96.4 MiB on
       # disk and 23.4 MiB compressed (`tar cz` of build/libghostty-vt measured
       # 2026-11-05), so one entry keyed by the pin's own manifest turns a warm
@@ -1377,7 +1377,7 @@ jobs:
     needs: [changes, ci-pipeline]
     if: ${{ needs.changes.outputs.product == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-24.04
-    # Changed-spec repeats are spread over all four chromium legs. Each uses the
+    # Changed-spec repeats are spread over both chromium legs. Each uses the
     # ordinary run's measured JSON durations to budget up to three repeats in
     # 40 minutes, with visible reductions/skips; the suite shares this limit.
     timeout-minutes: 90
@@ -1426,8 +1426,18 @@ jobs:
     # The timing data averages Playwright-reported case durations from the two
     # successful CI runs named in the data file. The planner runs Playwright's
     # --list first, proves every collected spec and case appears exactly once
-    # across the four file lists, then runs only the selected list. New or
+    # across the two file lists, then runs only the selected list. New or
     # removed spec files make the plan fail until its measurements are updated.
+    #
+    # TWO SHARDS PER BROWSER (ALX-4751). Four shards made eight legs, and under
+    # `max-parallel: 4` that ran as two waves: on the four product runs measured
+    # 2026-12-19 (50508903478, 50498118342, 50504822092, 50497297850) WebKit
+    # waited 20-35 minutes for a Chromium leg to free a slot, while the whole
+    # e2e phase spanned 48.5-49.9 minutes. Two shards per browser keep the same
+    # four-slot cap and run all four legs at once: each carries 32.5 minutes of
+    # Chromium or 34.4 minutes of WebKit measured test time, about 40 minutes
+    # with the image build and setup, so the phase is one ~40-minute wave with
+    # the same coverage, four fewer image builds and no new required status.
     # The legs are one more axis of the job that already exists, so the split
     # adds no image-build job of its own.
     # THE LOCAL RUNNER IS UNCHANGED — without the CI-only env flag,
@@ -1450,9 +1460,9 @@ jobs:
       # 5,842 jobs, a sustained ceiling of exactly 20 simultaneous jobs against
       # a documented 20, and macOS peaking at exactly 5. nocx occupied 69% of
       # the slot-time and madarch 29%; the pool sat at 18 or more busy for 43%
-      # of the 48 hours. A product pull request releases this matrix as eight
+      # of the 48 hours. A product pull request releases this matrix as four
       # legs at once on top of its five other ubuntu jobs, so two parallel pull
-      # requests ask for 26 runners and a third for 39.
+      # requests ask for 18 runners and a third for 27.
       #
       # That is the queue this was filed about, and it is not this job's own
       # slowness. PR #1128 and PR #1129 released their legs 32 seconds apart on
@@ -1463,12 +1473,12 @@ jobs:
       # Over the 48 hours, `changes` waited p50 54 s / p90 708 s, and a leg p50
       # 165 s / p90 1,298 s / max 5,426 s.
       #
-      # FOUR IS THE NUMBER THAT FITS: five steady ubuntu jobs plus four legs is
-      # nine per pull request, so two pull requests (18) leave two slots for the
-      # light checks of a third, which is exactly what starves today. No check
-      # is removed — all eight legs still run, in two waves — and nothing new is
-      # paid for. The price is wall clock when the pool is free: e2e spans about
-      # twice a leg's 21 minutes instead of once.
+      # FOUR IS THE CAP THAT FITS: five steady ubuntu jobs plus four browser
+      # legs is nine per pull request, so two pull requests (18) leave two slots
+      # for the light checks of a third, which is exactly what starves today.
+      # No check is removed — all four legs run in one wave — and nothing new is
+      # paid for. The price is wall clock when the pool is free: e2e spans one
+      # leg's ~40 minutes.
       # FOUR IS FOR A DELIVERY HEAD ONLY; A PERF BATCH GETS ONE (ALX-4007, nocx-3ysoh).
       # The `perf/*` pull requests are experiments and they arrive as a herd:
       # nine were pushed inside eight minutes on 13 December (14:26-14:34Z),
@@ -1478,13 +1488,13 @@ jobs:
       # leg, against p50 13 / p90 57 over the day. `max-parallel: 4` bounds ONE
       # pull request; it cannot bound nine, which ask for 36 legs.
       #
-      # So a `perf/*` head runs its eight legs one at a time instead of four:
-      # the same 72 minutes of suite time, spread over eight waves, and at most
-      # nine fleet-wide instead of thirty-six. Nothing is skipped, no check
-      # name changes, no cap is raised, and no run is cancelled -- a slower
-      # perf leg simply queues less of the pool at once. The experiment pays
-      # for it in wall clock: its e2e spans about 3 hours instead of 50
-      # minutes, and a `perf/*` pull request cannot merge before that.
+      # So a `perf/*` head runs its four legs one at a time instead of four:
+      # the same suite time, spread over four waves, and at most nine
+      # fleet-wide instead of thirty-six. Nothing is skipped, no check name
+      # changes, no cap is raised, and no run is cancelled -- a slower perf leg
+      # simply queues less of the pool at once. The experiment pays for it in
+      # wall clock: its e2e spans about 2.5 hours instead of 40 minutes, and a
+      # `perf/*` pull request cannot merge before that.
       #
       # THIS DOES NOT SEPARATE THE QUEUES BY ITSELF. A perf run also launches
       # its five steady jobs, and nine of those runs at once still ask for
@@ -1494,7 +1504,7 @@ jobs:
       max-parallel: ${{ startsWith(github.head_ref, 'perf/') && 1 || 4 }}
       matrix:
         project: [chromium, webkit]
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v7
 
@@ -1692,12 +1702,12 @@ jobs:
           # shard's tests are simply never run, and the suite goes green having
           # skipped them.
           PROJECT_TOTAL: 2
-          SHARD_TOTAL: 4
+          SHARD_TOTAL: 2
           PW_PROJECTS: ${{ matrix.project }}
           NOCX_E2E_IMAGE: nocx-e2e:local
           NOCX_E2E_CACHE_ROOT: ${{ runner.temp }}/nocx-e2e-cache
 
-      # REPEAT THE CHANGED SPECS across all four chromium legs
+      # REPEAT THE CHANGED SPECS across both chromium legs
       # (nocx-1ebrs.66.1.37). Each leg intersects the changed specs with its own
       # ordinary run's actual Playwright JSON report and sums all result
       # durations, including retries. Repeat count is min(3, floor(2400 /
@@ -1722,7 +1732,7 @@ jobs:
           SHARD_NUMBER: ${{ matrix.shard }}
           # The shard list's length again, for the same reason the run step
           # writes it: this leg must refuse a shard the matrix no longer has.
-          SHARD_TOTAL: 4
+          SHARD_TOTAL: 2
           PW_PROJECTS: chromium
           NOCX_E2E_IMAGE: nocx-e2e:local
           NOCX_E2E_CACHE_ROOT: ${{ runner.temp }}/nocx-e2e-cache
@@ -1731,8 +1741,8 @@ jobs:
       # Named per project AND per shard: two jobs uploading one name is a
       # collision, and the trace you want is the one from the browser and the
       # shard that failed. The shard belongs in the name for the same reason
-      # the project did — without it the eight legs are four pairs fighting over
-      # four names.
+      # the project did — without it the four legs are two pairs fighting over
+      # two names.
       - name: Upload traces and duration report
         if: always()
         uses: actions/upload-artifact@v7

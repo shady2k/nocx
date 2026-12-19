@@ -192,6 +192,16 @@ type readoptPass struct {
 	// the fresh-open path carries: a restored pane's runtime goes on streaming
 	// the rows that leave its screen (helper_block_rows.go). Nil wires nothing.
 	blockRows blockRowsSink
+	// stageAttemptCtx overrides per-session staging timeout derivation in unit
+	// tests so attempt expiry is deterministic without wall-clock sleeps.
+	stageAttemptCtx func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc)
+}
+
+func (rp *readoptPass) newStageAttemptCtx(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	if rp != nil && rp.stageAttemptCtx != nil {
+		return rp.stageAttemptCtx(parent, bound)
+	}
+	return context.WithTimeout(parent, bound)
 }
 
 var _ sessionReadopter = (*readoptPass)(nil)

@@ -37,6 +37,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -588,17 +589,42 @@ func TestRetryVaultSealedPass_AttemptTimeoutDoesNotAbortLoopWhenParentAlive(t *t
 	adopter := &ledgerPublishingAdopter{}
 	pass := readoptFixture(t, second, routesFor(binding), &adopter.stubAdopter)
 	pass.adopter = adopter
-	pass.timeout = 40 * time.Millisecond
+
+	// Cancel attempt one's per-session context deterministically as soon as the
+	// unlock prompt is raised, rather than relying on wall-clock time.
+	attemptCtxReady := make(chan context.CancelFunc, 1)
+	pass.stageAttemptCtx = func(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		c, cancel := context.WithCancel(parent)
+		attemptCtxReady <- cancel
+		return c, cancel
+	}
 
 	ids := map[string]struct{}{binding.SessionID: {}}
 	attemptOne := &recordingReconciler{pending: []content.PendingSession{binding}}
-	if !retryVaultSealedPass(context.Background(), attemptOne, ids, second.reg, pass, time.Hour, quietLogger(t)) {
-		t.Fatal("retryVaultSealedPass returned false on a per-attempt staging timeout while the parent context is still alive")
+	attemptOneDone := make(chan bool, 1)
+	go func() {
+		attemptOneDone <- retryVaultSealedPass(context.Background(), attemptOne, ids, second.reg, pass, time.Hour, quietLogger(t))
+	}()
+	select {
+	case <-requester.raised:
+	case <-time.After(10 * time.Second):
+		t.Fatal("attempt one never raised an unlock prompt")
+	}
+	cancelAttempt := <-attemptCtxReady
+	cancelAttempt()
+	select {
+	case keepGoing := <-attemptOneDone:
+		if !keepGoing {
+			t.Fatal("retryVaultSealedPass returned false on a per-attempt staging expiry while the parent context is still alive")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("attempt one did not return after its per-attempt context was cancelled")
 	}
 
 	if err := v.Unseal(context.Background(), vault.UnsealRequest{Passphrase: "hunter2"}); err != nil {
 		t.Fatalf("Unseal: %v", err)
 	}
+	pass.stageAttemptCtx = nil
 	pass.timeout = readoptAttemptTimeout
 	attemptTwo := &recordingReconciler{pending: []content.PendingSession{binding}}
 	if !retryVaultSealedPass(context.Background(), attemptTwo, ids, second.reg, pass, time.Hour, quietLogger(t)) {
@@ -609,6 +635,254 @@ func TestRetryVaultSealedPass_AttemptTimeoutDoesNotAbortLoopWhenParentAlive(t *t
 	}
 	if got := adopter.publishedPanes(); len(got) == 0 || got[0] != binding.PaneID {
 		t.Fatalf("PublishLedgerReconciled panes = %v, want %q", got, binding.PaneID)
+	}
+}
+
+type blockingFirstLaneProvider struct {
+	slowHost    string
+	slowStarted chan struct{}
+	slowCalls   atomic.Int32
+	inner       laneProvider
+}
+
+func (p *blockingFirstLaneProvider) LaneConn(
+	ctx context.Context, host string, machine proto.Machine, generation proto.GenerationID,
+	opts ...ssh.ConnectOption,
+) (helperclient.HelperConn, ssh.DialTarget, error) {
+	if host == p.slowHost {
+		if p.slowCalls.Add(1) == 1 {
+			close(p.slowStarted)
+		}
+		<-ctx.Done()
+		return nil, ssh.DialTarget{}, ctx.Err()
+	}
+	return p.inner.LaneConn(ctx, host, machine, generation, opts...)
+}
+
+type multiHostRoutes struct {
+	byProfile map[string]struct {
+		host string
+		cfg  *ssh.ConnectConfig
+	}
+}
+
+func (r *multiHostRoutes) Resolve(profileID string) (string, *ssh.ConnectConfig, error) {
+	entry, ok := r.byProfile[profileID]
+	if !ok {
+		return "", nil, errors.New("profile not found")
+	}
+	return entry.host, entry.cfg, nil
+}
+
+// TestRetryVaultSealedPass_SlowSessionDoesNotStarveNextSession pins nocx-6ouza
+// review point 3: a slow/unreachable first session must get its own bounded
+// per-session staging context and must not exhaust the pass or prevent a
+// subsequent healthy session from being staged and reconciled in the same pass.
+func TestRetryVaultSealedPass_SlowSessionDoesNotStarveNextSession(t *testing.T) {
+	svc := sharedHelperService(t)
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
+
+	first := newCoordinator(t, provider)
+	fastBinding := openHostedFixture(t, first, "pane-fast")
+	fastBinding.Cause = content.CauseVaultSealed
+	first.quit()
+
+	slowBinding := content.PendingSession{
+		SessionID:     string(session.NewID()),
+		Host:          "slow.example",
+		Account:       "u",
+		ProfileID:     "profile-slow",
+		Generation:    syntheticArtifactHash,
+		HelperCommand: "/opt/nocx/helper",
+		PaneID:        "pane-slow",
+		Cause:         content.CauseVaultSealed,
+	}
+
+	second := newCoordinator(t, provider)
+	slowStarted := make(chan struct{})
+	gated := &blockingFirstLaneProvider{
+		slowHost:    slowBinding.Host,
+		slowStarted: slowStarted,
+		inner:       provider,
+	}
+	second.reg.lanes = gated
+	adopter := &ledgerPublishingAdopter{}
+	routes := &multiHostRoutes{
+		byProfile: map[string]struct {
+			host string
+			cfg  *ssh.ConnectConfig
+		}{
+			slowBinding.ProfileID: {host: slowBinding.Host, cfg: helperConnection(slowBinding.Account)},
+			fastBinding.ProfileID: {host: fastBinding.Host, cfg: helperConnection(fastBinding.Account)},
+		},
+	}
+	t.Cleanup(adopter.endAdopted)
+	pass := &readoptPass{registry: second.reg, routes: routes, adopter: adopter}
+
+	var stageCall atomic.Int32
+	slowCancelReady := make(chan context.CancelFunc, 1)
+	pass.stageAttemptCtx = func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		if stageCall.Add(1) == 1 {
+			c, cancel := context.WithCancel(parent)
+			slowCancelReady <- cancel
+			return c, cancel
+		}
+		return context.WithTimeout(parent, bound)
+	}
+
+	// Put slowBinding FIRST in Pending so any shared staging window would starve fastBinding.
+	rec := &statefulPendingReconciler{pending: []content.PendingSession{slowBinding, fastBinding}}
+	ids := map[string]struct{}{
+		slowBinding.SessionID: {},
+		fastBinding.SessionID: {},
+	}
+	done := make(chan bool, 1)
+	go func() {
+		done <- retryVaultSealedPass(context.Background(), rec, ids, second.reg, pass, time.Hour, quietLogger(t))
+	}()
+
+	select {
+	case <-slowStarted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("slow session staging never started")
+	}
+	cancelSlow := <-slowCancelReady
+	cancelSlow()
+
+	select {
+	case keepGoing := <-done:
+		if !keepGoing {
+			t.Fatal("retryVaultSealedPass returned false while parent context is alive")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("retryVaultSealedPass hung after slow session attempt was cancelled")
+	}
+
+	pending, applied := rec.snapshot()
+	if len(applied) != 1 || applied[0].SessionID != fastBinding.SessionID || applied[0].Verdict != content.VerdictLive {
+		t.Fatalf("applied = %+v, want only fastBinding (%s) as live", applied, fastBinding.SessionID)
+	}
+	if len(pending) != 1 || pending[0].SessionID != slowBinding.SessionID {
+		t.Fatalf("pending = %+v, want slowBinding kept pending for later retry", pending)
+	}
+	if got := gated.slowCalls.Load(); got != 1 {
+		t.Fatalf("slow host Open calls = %d, want 1 (reconcileSessions must not re-dial failed stage)", got)
+	}
+	if got := adopter.publishedPanes(); len(got) != 1 || got[0] != fastBinding.PaneID {
+		t.Fatalf("published panes = %v, want [%q]", got, fastBinding.PaneID)
+	}
+}
+
+// TestVaultSealedReconcile_OverlapUnlockAndStartupPassSerializesSingleOwner
+// pins nocx-6ouza review point 1: when Vault.Unseal fires while a startup poll
+// pass is still in flight, the single worker serializes the queued unlock pass
+// behind the in-flight startup pass instead of running two concurrent passes
+// over shared helperRegistry.pendingReadopts.
+func TestVaultSealedReconcile_OverlapUnlockAndStartupPassSerializesSingleOwner(t *testing.T) {
+	svc := sharedHelperService(t)
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
+
+	v := freshlySetUpVaultForReadopt(t)
+	first := newCoordinator(t, provider)
+	first.reg.lanes = &vaultGatedLaneProvider{v: v, reason: "the ssh session needs its key", inner: provider}
+	binding := openHostedFixture(t, first, "pane-overlap")
+	binding.Cause = content.CauseVaultSealed
+	first.quit()
+
+	v.Seal()
+	requester := &suspendingUnlockRequester{raised: make(chan struct{}, 4)}
+	v.SetUnlockRequester(requester)
+	v.ClientsAttached(1)
+
+	second := newCoordinator(t, provider)
+	second.reg.lanes = &vaultGatedLaneProvider{v: v, reason: "the ssh session needs its key", inner: provider}
+	adopter := &ledgerPublishingAdopter{}
+	t.Cleanup(adopter.endAdopted)
+	rec := &statefulPendingReconciler{pending: []content.PendingSession{binding}}
+
+	var active, maxActive, calls atomic.Int32
+	firstCancelReady := make(chan context.CancelFunc, 1)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := &App{
+		helperRegistry:    second.reg,
+		sessionReconciler: rec,
+		sessionRoutes:     routesFor(binding),
+		vaultState:        v,
+		vaultRetryCtx:     ctx,
+		vaultRetryCancel:  cancel,
+		vaultRetryWake:    make(chan struct{}, 1),
+		vaultSealedIDs:    map[string]struct{}{binding.SessionID: {}},
+		vaultRetryAdopter: adopter,
+		slogger:           quietLogger(t),
+		vaultRetryStageAttemptCtx: func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+			cur := active.Add(1)
+			for {
+				prev := maxActive.Load()
+				if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			n := calls.Add(1)
+			if n == 1 {
+				c, cCancel := context.WithCancel(parent)
+				wrapped := func() {
+					cCancel()
+				}
+				firstCancelReady <- wrapped
+				return c, func() {
+					cCancel()
+					active.Add(-1)
+				}
+			}
+			c, cCancel := context.WithTimeout(parent, bound)
+			return c, func() {
+				cCancel()
+				active.Add(-1)
+			}
+		},
+	}
+	v.SetOnUnsealed(func() { a.triggerVaultSealedReconcile("") })
+
+	a.startVaultSealedRetry(map[string]struct{}{binding.SessionID: {}}, vaultSealedRetryBudget)
+
+	// Wait until the startup pass is actively blocked inside staging.
+	select {
+	case <-requester.raised:
+	case <-time.After(10 * time.Second):
+		t.Fatal("startup pass never reached vault-gated staging")
+	}
+	cancelFirst := <-firstCancelReady
+
+	// Unseal while the startup pass is STILL in flight.
+	if err := v.Unseal(context.Background(), vault.UnsealRequest{Passphrase: "hunter2"}); err != nil {
+		t.Fatalf("Unseal: %v", err)
+	}
+	if got := maxActive.Load(); got != 1 {
+		t.Fatalf("max concurrent staging passes while startup in flight = %d, want 1", got)
+	}
+
+	// Release the in-flight startup attempt; the same worker must immediately
+	// run the queued unlock pass and reconcile the session cleanly.
+	cancelFirst()
+
+	waittest.WaitForTimeout(t, "serialized unlock pass after startup attempt", 10*time.Second, func() bool {
+		pending, applied := rec.snapshot()
+		return len(pending) == 0 && len(applied) > 0 && len(adopter.publishedPanes()) > 0
+	})
+	if got := maxActive.Load(); got != 1 {
+		t.Fatalf("max concurrent passes = %d, want 1 (single-flight owner violated)", got)
+	}
+	_, applied := rec.snapshot()
+	if applied[0].Verdict != content.VerdictLive {
+		t.Fatalf("verdict = %q, want live", applied[0].Verdict)
+	}
+	second.reg.mu.Lock()
+	leftover := len(second.reg.pendingReadopts)
+	second.reg.mu.Unlock()
+	if leftover != 0 {
+		t.Fatalf("leftover pendingReadopts = %d, want 0", leftover)
 	}
 }
 
@@ -674,6 +948,7 @@ func TestVaultSealedReconcile_TriggersOnVaultUnsealAndLiveHostConnection(t *test
 		second := newCoordinator(t, provider)
 		second.reg.lanes = &vaultGatedLaneProvider{v: v, reason: "the ssh session needs its key", inner: provider}
 		adopter := &ledgerPublishingAdopter{}
+		t.Cleanup(adopter.endAdopted)
 		rec := &statefulPendingReconciler{pending: []content.PendingSession{binding}}
 
 		ctx, cancel := context.WithCancel(context.Background())
@@ -709,51 +984,143 @@ func TestVaultSealedReconcile_TriggersOnVaultUnsealAndLiveHostConnection(t *test
 		}
 	})
 
-	t.Run("live host connection triggers reconcile even when old session is absent", func(t *testing.T) {
+	t.Run("live host connection via OpenHosted isolates hosts and prunes only confirmed verdicts", func(t *testing.T) {
 		svc := sharedHelperService(t)
 		provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 		second := newCoordinator(t, provider)
 		adopter := &ledgerPublishingAdopter{}
-		binding := content.PendingSession{
+		t.Cleanup(adopter.endAdopted)
+
+		bindingA := content.PendingSession{
 			SessionID:     string(session.NewID()),
-			Host:          "192.168.0.25",
-			Account:       "dev",
-			ProfileID:     "profile-1",
+			Host:          "host-a.example",
+			Account:       "u",
+			ProfileID:     "profile-a",
 			Generation:    syntheticArtifactHash,
 			HelperCommand: "/opt/nocx/helper",
-			PaneID:        "pane-host-trigger",
+			PaneID:        "pane-host-a",
 			Cause:         content.CauseVaultSealed,
 		}
-		rec := &statefulPendingReconciler{pending: []content.PendingSession{binding}}
+		bindingB := content.PendingSession{
+			SessionID:     string(session.NewID()),
+			Host:          "host.example",
+			Account:       "u",
+			ProfileID:     "profile-b",
+			Generation:    syntheticArtifactHash,
+			HelperCommand: "/opt/nocx/helper",
+			PaneID:        "pane-host-b",
+			Cause:         content.CauseVaultSealed,
+		}
+		rec := &statefulPendingReconciler{pending: []content.PendingSession{bindingA, bindingB}}
+		routes := &multiHostRoutes{
+			byProfile: map[string]struct {
+				host string
+				cfg  *ssh.ConnectConfig
+			}{
+				bindingA.ProfileID: {host: bindingA.Host, cfg: helperConnection(bindingA.Account)},
+				bindingB.ProfileID: {host: bindingB.Host, cfg: helperConnection(bindingB.Account)},
+			},
+		}
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
+		wake := make(chan struct{}, 1)
 		a := &App{
 			helperRegistry:    second.reg,
 			sessionReconciler: rec,
-			sessionRoutes:     routesFor(binding),
+			sessionRoutes:     routes,
 			vaultRetryCtx:     ctx,
 			vaultRetryCancel:  cancel,
-			vaultRetryWake:    make(chan struct{}, 1),
-			vaultSealedIDs:    map[string]struct{}{binding.SessionID: {}},
+			vaultRetryWake:    wake,
+			vaultSealedIDs: map[string]struct{}{
+				bindingA.SessionID: {},
+				bindingB.SessionID: {},
+			},
 			vaultRetryAdopter: adopter,
 			slogger:           quietLogger(t),
 		}
 		second.reg.onHostConnected = func(host, _ string) { a.triggerVaultSealedReconcile(host) }
 
-		// Simulate a live helper connection established to 192.168.0.25.
-		second.reg.onHostConnected(binding.Host, binding.Account)
+		// An event for an unrelated host must not wake the loop or start a pass.
+		a.triggerVaultSealedReconcile("unrelated.example")
+		if len(wake) != 0 {
+			t.Fatal("unrelated host event signaled vaultRetryWake")
+		}
+
+		// Connect a real live helper to host.example via OpenHosted; its
+		// registration fires onHostConnected("host.example", "u").
+		openHostedFixture(t, second, "pane-live-host-b")
 
 		waittest.WaitForTimeout(t, "host-connected reconcile and ledger.reconciled publication", 10*time.Second, func() bool {
 			pending, applied := rec.snapshot()
-			return len(pending) == 0 && len(applied) > 0 && len(adopter.publishedPanes()) > 0
+			return len(pending) == 1 && len(applied) == 1 && len(adopter.publishedPanes()) == 1
 		})
-		_, applied := rec.snapshot()
-		if applied[0].Verdict != content.VerdictAbsent {
-			t.Fatalf("verdict = %q, want absent", applied[0].Verdict)
+		pending, applied := rec.snapshot()
+		if applied[0].SessionID != bindingB.SessionID || applied[0].Verdict != content.VerdictAbsent {
+			t.Fatalf("applied = %+v, want bindingB (%s) absent", applied, bindingB.SessionID)
 		}
-		if got := adopter.publishedPanes(); got[0] != binding.PaneID {
-			t.Fatalf("published pane = %q, want %q", got[0], binding.PaneID)
+		if pending[0].SessionID != bindingA.SessionID {
+			t.Fatalf("remaining pending = %+v, want host-a bindingA untouched", pending)
+		}
+		if got := adopter.publishedPanes(); got[0] != bindingB.PaneID {
+			t.Fatalf("published pane = %q, want %q", got[0], bindingB.PaneID)
+		}
+		a.vaultRetryMu.Lock()
+		_, hasA := a.vaultSealedIDs[bindingA.SessionID]
+		_, hasB := a.vaultSealedIDs[bindingB.SessionID]
+		a.vaultRetryMu.Unlock()
+		if !hasA {
+			t.Fatal("host.example inventory falsely pruned host-a.example session from vaultSealedIDs")
+		}
+		if hasB {
+			t.Fatal("resolved host.example session was not pruned from vaultSealedIDs")
+		}
+	})
+
+	t.Run("ambiguous inventory does not prune vaultSealedIDs", func(t *testing.T) {
+		svc := sharedHelperService(t)
+		provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
+		second := newCoordinator(t, provider)
+
+		// Two live tabs on the same host/account/generation produce two matching
+		// inventories -> CauseAmbiguousInventory (VerdictUnknown).
+		openHostedFixture(t, second, "pane-ambig-1")
+		openHostedFixture(t, second, "pane-ambig-2")
+
+		binding := content.PendingSession{
+			SessionID:     string(session.NewID()),
+			Host:          "host.example",
+			Account:       "u",
+			ProfileID:     "profile-1",
+			Generation:    syntheticArtifactHash,
+			HelperCommand: "/opt/nocx/helper",
+			PaneID:        "pane-ambig-pending",
+			Cause:         content.CauseVaultSealed,
+		}
+		rec := &statefulPendingReconciler{pending: []content.PendingSession{binding}}
+		a := &App{
+			helperRegistry:    second.reg,
+			sessionReconciler: rec,
+			sessionRoutes:     routesFor(binding),
+			vaultSealedIDs:    map[string]struct{}{binding.SessionID: {}},
+			slogger:           quietLogger(t),
+		}
+		pass := a.newVaultRetryPass(readoptAttemptTimeout)
+		ids := map[string]struct{}{binding.SessionID: {}}
+		if !retryVaultSealedPass(context.Background(), rec, ids, second.reg, pass, time.Hour, quietLogger(t)) {
+			t.Fatal("retryVaultSealedPass returned false")
+		}
+		a.pruneResolvedVaultSealedIDs(context.Background(), ids)
+
+		_, applied := rec.snapshot()
+		if len(applied) != 1 || applied[0].Verdict != content.VerdictUnknown || applied[0].Cause != content.CauseAmbiguousInventory {
+			t.Fatalf("applied = %+v, want unknown/ambiguousInventory", applied)
+		}
+		a.vaultRetryMu.Lock()
+		_, stillTracked := a.vaultSealedIDs[binding.SessionID]
+		a.vaultRetryMu.Unlock()
+		if !stillTracked {
+			t.Fatal("ambiguous inventory verdict falsely pruned session from vaultSealedIDs")
 		}
 	})
 }

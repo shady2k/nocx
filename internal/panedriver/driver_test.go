@@ -1555,3 +1555,39 @@ func TestAForeignInstanceCannotAdoptThisCoordinatorsPane(t *testing.T) {
 		t.Fatalf("the confirmed fact was overwritten: %+v", got)
 	}
 }
+
+// TestDroppingConnectionPausesServingHelperImmediately prevents a transient
+// {reconnecting, serving} snapshot while ApplyFrom runs before the far helper
+// registry finishes folding the same disconnect event.
+func TestDroppingConnectionPausesServingHelperImmediately(t *testing.T) {
+	d, out := newDriver(t)
+	source := newFakeHelper()
+	d.SetHelperSource(source)
+
+	apply(d, connected(1, 0))
+	d.Bind("pane-1", "conn-a")
+	source.put("conn-a", panedriver.Helper{State: panedriver.HelperServing, Action: panedriver.HelperActionNone})
+
+	apply(d, reconnecting(2, 1, "lost-link"))
+	got := out.last()
+	if got.Transport.State != proto.ConnectionReconnecting {
+		t.Fatalf("transport state = %q, want reconnecting", got.Transport.State)
+	}
+	if got.Helper.State != panedriver.HelperPaused || got.Helper.Reason != "connection" {
+		t.Fatalf("helper on disconnect = %+v, want paused(connection)", got.Helper)
+	}
+
+	// Paired case: an unavailable host choice stays unavailable when the link drops.
+	source.put("conn-b", panedriver.Helper{
+		State:  panedriver.HelperUnavailable,
+		Reason: "mode-raw",
+		Action: panedriver.HelperActionHostSettings,
+	})
+	d.ApplyFrom("", proto.ConnectionStateEvent{ConnectionID: "conn-b", Seq: 1, State: proto.ConnectionConnected})
+	d.Bind("pane-2", "conn-b")
+	d.ApplyFrom("", proto.ConnectionStateEvent{ConnectionID: "conn-b", Seq: 2, State: proto.ConnectionReconnecting, Attempt: 1})
+	raw := out.last()
+	if raw.Helper.State != panedriver.HelperUnavailable || raw.Helper.Reason != "mode-raw" {
+		t.Fatalf("raw helper on disconnect = %+v, want unavailable(mode-raw)", raw.Helper)
+	}
+}

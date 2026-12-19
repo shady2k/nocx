@@ -163,18 +163,18 @@ func TestRecentNaturalExitsAreBoundedAndForgetReadoptedIDs(t *testing.T) {
 	}
 	for i := range maxRecentlyExitedSessions + 1 {
 		id := session.ID(fmt.Sprintf("%032x", i))
-		if got := state.recentlyExitedSession(id); got != (i != 0) {
-			t.Errorf("recently exited session %d = %v, want %v", i, got, i != 0)
+		if found, err := state.closeReceipt(id); found != (i != 0) || err != nil {
+			t.Errorf("close receipt for session %d: found=%v, err=%v, want found=%v and no error", i, found, err, i != 0)
 		}
 	}
 
 	reused := &closeReceiptSession{id: "00000000000000000000000000000001"}
 	state.add(reused)
-	if state.recentlyExitedSession(reused.ID()) {
+	if found, _ := state.closeReceipt(reused.ID()); found {
 		t.Fatal("exit receipt still present after the ID was registered again")
 	}
 	state.retireIfSame(reused, false)
-	if state.recentlyExitedSession(reused.ID()) {
+	if found, _ := state.closeReceipt(reused.ID()); found {
 		t.Fatal("explicit teardown created a natural exit receipt")
 	}
 
@@ -183,7 +183,7 @@ func TestRecentNaturalExitsAreBoundedAndForgetReadoptedIDs(t *testing.T) {
 	state.mu.Lock()
 	state.addLocked(reused) // Parking registers the remote with this lock held.
 	state.mu.Unlock()
-	if state.recentlyExitedSession(reused.ID()) {
+	if found, _ := state.closeReceipt(reused.ID()); found {
 		t.Fatal("parking a new incarnation left an old exit receipt")
 	}
 }

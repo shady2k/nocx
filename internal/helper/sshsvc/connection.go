@@ -441,13 +441,18 @@ func (s *Service) retainPane(ctx context.Context, conn *host.Host, pane string, 
 	if s.paneHolds == nil {
 		s.paneHolds = make(map[paneHoldKey]paneHold)
 	}
+	if old, ok := s.paneHolds[k]; ok && old.key == key {
+		return nil
+	}
+	releaseDaemon, err := s.holdDaemon()
+	if err != nil {
+		return err
+	}
 	if old, ok := s.paneHolds[k]; ok {
-		if old.key == key {
-			return nil
-		}
 		old.release()
 	}
-	s.paneHolds[k] = paneHold{key: key, release: s.client.RetainConnection(key, policy)}
+	releaseConnection := s.client.RetainConnection(key, policy)
+	s.paneHolds[k] = paneHold{key: key, release: func() { releaseConnection(); releaseDaemon() }}
 	return nil
 }
 
@@ -476,6 +481,27 @@ func (s *Service) ConnectionClosed(conn *host.Host) {
 	var stops []func()
 	var releases []func()
 	var channels []*openChannel
+	var leases []*probeLease
+	var forwards []*openForward
+	var sockets []*toolSocket
+	for id, lease := range s.leases {
+		if lease.conn == conn {
+			delete(s.leases, id)
+			leases = append(leases, lease)
+		}
+	}
+	for id, forward := range s.forwards {
+		if forward.conn == conn {
+			delete(s.forwards, id)
+			forwards = append(forwards, forward)
+		}
+	}
+	for id, socket := range s.toolSockets {
+		if socket.owner == conn {
+			delete(s.toolSockets, id)
+			sockets = append(sockets, socket)
+		}
+	}
 	for _, ch := range s.channels {
 		if ch.conn == conn {
 			channels = append(channels, ch)
@@ -502,6 +528,15 @@ func (s *Service) ConnectionClosed(conn *host.Host) {
 		}
 	}
 	s.mu.Unlock()
+	for _, lease := range leases {
+		lease.end()
+	}
+	for _, forward := range forwards {
+		forward.finish(s, "coordinator disconnected")
+	}
+	for _, socket := range sockets {
+		_ = socket.Close()
+	}
 	for _, stop := range stops {
 		stop()
 	}

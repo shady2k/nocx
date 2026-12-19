@@ -596,9 +596,11 @@ test.describe('one ssh connection per host, answered unwatched, surviving the co
         'the far host did not serve the pane and its Files panel on ONE connection beyond the probe that asked about this machine (two is the ask; three or more means the consumers did not share the helper pool)',
       ).toBe(2)
 
-      // The first login can open a channel on the local helper while the far
-      // helper warms up. Open a fresh tab once the far helper is serving so
-      // the reconnect below exercises a PTY owned by that helper.
+      // The first SSH shell gave the connection time to prepare its helper.
+      // The detached DSR and reclaim criteria require a helper-owned PTY.
+      const selectedTab = first.locator('[role="tab"][aria-selected="true"][data-pane-id]')
+      const warmupPaneId = await selectedTab.getAttribute('data-pane-id')
+      if (!warmupPaneId) throw new Error('the warmup SSH tab has no pane ID')
       await expect(activePane.getByTestId('connection-head')).toHaveAttribute(
         'data-helper',
         'serving',
@@ -606,15 +608,16 @@ test.describe('one ssh connection per host, answered unwatched, surviving the co
       await openSavedProfile(first, PROFILE_NAME)
       await expect
         .poll(async () => {
-          const sid = await activePane.getAttribute('data-session-id')
-          return sid !== null && sid !== firstSSHSessionId && !starterSessions.includes(sid)
+          const id = await activePane.getAttribute('data-session-id')
+          return id && id !== firstSSHSessionId ? id : ''
         })
-        .toBe(true)
+        .not.toBe('')
       const paneSessionId = await activePane.getAttribute('data-session-id')
-      expect(paneSessionId).not.toBeNull()
-      const remoteTabId = await first
-        .locator('[role="tab"][aria-selected="true"][data-pane-id]')
-        .getAttribute('data-pane-id')
+      const remoteTabId = await selectedTab.getAttribute('data-pane-id')
+      const warmupTab = first.locator(`[role="tab"][data-pane-id="${warmupPaneId}"]`)
+      await warmupTab.hover()
+      await warmupTab.getByRole('button', { name: 'Close tab' }).click()
+      await expect(warmupTab).toHaveCount(0)
 
       // ── STAGE 2: the runtime answers with no browser client attached ─────
       //

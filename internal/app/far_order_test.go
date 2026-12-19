@@ -1,15 +1,5 @@
 package app
 
-// THE SERVING FAR HELPER IS RACED, NOT WAITED FOR (ALX-2174, design §5.2).
-//
-// A far helper that is already installed and serving used to answer one shell
-// synchronously: the open waited for its spawn, its attach and its adoption
-// before the person saw anything. The order gives the pane the same three
-// seconds every other destination gets — channel 1 is the far shell, channel 2
-// is THIS machine's helper's raw shell on the same connection — and the far
-// helper's slow spawn becomes a candidate behind a working prompt instead of a
-// blank pane.
-
 import (
 	"context"
 	"encoding/json"
@@ -21,13 +11,14 @@ import (
 	"time"
 
 	"github.com/shady2k/nocx/internal/content"
-	helperclient "github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/consent"
 	"github.com/shady2k/nocx/internal/helper/endpoint"
 	helperhost "github.com/shady2k/nocx/internal/helper/host"
 	helperlocal "github.com/shady2k/nocx/internal/helper/local"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	helpersession "github.com/shady2k/nocx/internal/helper/session"
 	"github.com/shady2k/nocx/internal/hostconn/hostconntest"
+	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/lifecyclepub"
 	"github.com/shady2k/nocx/internal/log"
@@ -44,29 +35,31 @@ import (
 // is a lifecycle-capable process, so the order's channel 1 can still prove
 // itself once the test releases it.
 type blockingFarSpawner struct {
-	entered chan struct{}
-	release chan struct{}
-	once    sync.Once
+	entered  chan struct{}
+	release  chan struct{}
+	lateDone chan (<-chan struct{})
+	once     sync.Once
 
 	mu      sync.Mutex
 	spawned int
 	sid     string
-	shell   *shellSide
 }
 
 func (s *blockingFarSpawner) Spawn(req helpersession.SpawnRequest) (helpersession.Process, error) {
 	s.mu.Lock()
 	s.spawned++
 	s.sid = req.SessionID
+	pid := 7000 + s.spawned
 	s.mu.Unlock()
 	s.once.Do(func() { close(s.entered) })
 	<-s.release
 	helperEnd, shellEnd := net.Pipe()
-	proc := &farLifecycleProcess{idleProcess: &idleProcess{done: make(chan struct{}), pid: 7000 + s.spawned, id: req.SessionID}, carrier: helperEnd}
-	s.mu.Lock()
-	s.shell = &shellSide{conn: shellEnd, launch: *req.Lifecycle}
-	s.mu.Unlock()
-	return proc, nil
+	done := make(chan struct{})
+	s.lateDone <- done
+	return &farLifecycleProcess{
+		idleProcess: &idleProcess{done: done, pid: pid, id: req.SessionID},
+		carrier:     helperEnd, shell: shellEnd,
+	}, nil
 }
 
 func (s *blockingFarSpawner) farSpawned() (string, int) {
@@ -75,34 +68,16 @@ func (s *blockingFarSpawner) farSpawned() (string, int) {
 	return s.sid, s.spawned
 }
 
-func (s *blockingFarSpawner) shellSide() *shellSide {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.shell
-}
-
-// farSnapshotSink records the driver's observations for the assertion that the
-// pane moved to the proved shell.
-type farSnapshotSink struct {
-	mu   sync.Mutex
-	list []panedriver.Snapshot
-}
-
-func (s *farSnapshotSink) add(snap panedriver.Snapshot) {
-	s.mu.Lock()
-	s.list = append(s.list, snap)
-	s.mu.Unlock()
-}
-
-func (s *farSnapshotSink) all() []panedriver.Snapshot {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]panedriver.Snapshot(nil), s.list...)
-}
-
 type farLifecycleProcess struct {
 	*idleProcess
 	carrier net.Conn
+	shell   net.Conn
+}
+
+func (p *farLifecycleProcess) Close() error {
+	_ = p.shell.Close()
+	_ = p.carrier.Close()
+	return p.idleProcess.Close()
 }
 
 func (p *farLifecycleProcess) Lifecycle() io.ReadWriteCloser { return p.carrier }
@@ -151,17 +126,15 @@ func farOnlyPeer(t testing.TB, spawner helpersession.Spawner) func(in io.Reader,
 // farOrderStand is the product's open over a serving far helper and this
 // machine's helper at once.
 type farOrderStand struct {
-	local           *localHelperOpener
-	spawner         *orderRecordingSpawner
-	remote          *helperRegistry
-	registry        *session.Reg
-	driver          *panedriver.Driver
-	clock           *hostconntest.Clock
-	sink            *farSnapshotSink
-	db              content.ContentDB
-	path            string
-	key             []byte
-	localGeneration string
+	local    *localHelperOpener
+	spawner  *orderRecordingSpawner
+	remote   *helperRegistry
+	registry *session.Reg
+	driver   *panedriver.Driver
+	clock    *hostconntest.Clock
+	db       content.ContentDB
+	path     string
+	key      []byte
 }
 
 func startFarOrderStand(t *testing.T, spawner helpersession.Spawner) *farOrderStand {
@@ -181,8 +154,6 @@ func startFarOrderStand(t *testing.T, spawner helpersession.Spawner) *farOrderSt
 	}
 	kernel := lifecyclepub.New(lifecycle.New(lifecycle.Options{}))
 	driver := panedriver.New("far-order-stand", productLog)
-	sink := &farSnapshotSink{}
-	driver.SetPublisher(sink.add)
 
 	dbPath := t.TempDir()
 	key := make([]byte, 32)
@@ -216,8 +187,8 @@ func startFarOrderStand(t *testing.T, spawner helpersession.Spawner) *farOrderSt
 	c.reg.lifecycle = kernel
 	c.reg.lifecycleCursors = db.Ledger()
 	return &farOrderStand{
-		local: local, spawner: localSpawner, remote: c.reg, registry: c.sess, driver: driver, clock: clock, sink: sink,
-		db: db, path: dbPath + "/content.db", key: key, localGeneration: localGen,
+		local: local, spawner: localSpawner, remote: c.reg, registry: c.sess, driver: driver, clock: clock,
+		db: db, path: dbPath + "/content.db", key: key,
 	}
 }
 
@@ -232,52 +203,6 @@ func farOrderConfig(pane string) session.Config {
 			IntegrationMode:    "helper",
 		},
 	}
-}
-
-// openServingFar opens the pane through the shipped dispatcher, on a serving
-// far helper, and answers the plain winner plus the far shell's own id.
-func (s *farOrderStand) openServingFar(t *testing.T, spawner *blockingFarSpawner, pane string) (transport.HostedSessionOpen, sshPaneBinding) {
-	t.Helper()
-	ctx := context.Background()
-	generation := s.driver.Bind(pane, "conn")
-	client, helperGeneration, err := s.local.connect(ctx)
-	if err != nil {
-		t.Fatalf("connect this machine's helper: %v", err)
-	}
-	binding := sshPaneBinding{client: client, connectionID: "conn", generation: generation, helperGeneration: helperGeneration}
-	ctx = context.WithValue(ctx, sshPaneBindingKey{}, binding)
-	ops := &hostedOpeners{local: s.local, remote: s.remote}
-	cfg := farOrderConfig(pane)
-	type answer struct {
-		opened transport.HostedSessionOpen
-		err    error
-	}
-	answered := make(chan answer, 1)
-	go func() {
-		opened, selected, oerr := ops.OpenHosted(ctx, cfg, "spawn-far-order")
-		if !selected {
-			oerr = errors.New("the dispatcher declined its own destination")
-		}
-		answered <- answer{opened: opened, err: oerr}
-	}()
-	select {
-	case <-spawner.entered:
-	case got := <-answered:
-		t.Fatalf("the open answered before the far spawn entered: opened=%v err=%v", got.opened.Session, got.err)
-	case <-time.After(30 * time.Second):
-		t.Fatal("the far spawn was never entered")
-	}
-	s.clock.Advance(panedriver.DefaultOpenPause)
-	var got answer
-	select {
-	case got = <-answered:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the open never answered after the pause")
-	}
-	if got.err != nil {
-		t.Fatalf("opening the pane: %v", got.err)
-	}
-	return got.opened, binding
 }
 
 type farShellInputSpawner struct {
@@ -316,170 +241,30 @@ func TestFarHelperShellCompletionOpensOneConventionalShell(t *testing.T) {
 	}
 }
 
-func TestServingFarSpawnTimeoutShowsLocalPlain(t *testing.T) {
-	spawner := &blockingFarSpawner{entered: make(chan struct{}), release: make(chan struct{})}
+func TestSlowFarSpawnLeavesThePaneOnItsOrdinaryShell(t *testing.T) {
+	spawner := &blockingFarSpawner{
+		entered: make(chan struct{}), release: make(chan struct{}), lateDone: make(chan (<-chan struct{}), 1),
+	}
 	stand := startFarOrderStand(t, spawner)
-	const pane = "pane-far-order"
-	plain, binding := stand.openServingFar(t, spawner, pane)
+	var release sync.Once
+	t.Cleanup(func() { release.Do(func() { close(spawner.release) }) })
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 
-	farSID, farSpawns := spawner.farSpawned()
-	if farSpawns != 1 {
-		t.Fatalf("the far helper was asked for %d shells, want one", farSpawns)
-	}
-	if plain.Session == nil || string(plain.Session.ID()) == farSID {
-		t.Fatalf("the pane was shown %v, want this machine's plain shell, not the far candidate %q", plain.Session, farSID)
-	}
-	// ONE FAR SPAWN, ONE RAW SPAWN: the fallback does not open a second far
-	// helper, and it does not dial the coordinator's own route.
-	if got := len(stand.spawner.sshSpawns()); got != 1 {
-		t.Fatalf("this machine's helper spawned %d ssh shells, want the one plain channel", got)
-	}
-	// THE TRANSPORT'S ACCEPTANCE, as openInto runs it after its commit.
-	if plain.AcceptFirst == nil {
-		t.Fatal("the plain winner carries no acceptance")
-	}
-	if err := plain.AcceptFirst(); err != nil {
-		t.Fatalf("accepting the first shown shell: %v", err)
-	}
-	if pub, ok := plain.Session.(interface{ Published() bool }); ok && !pub.Published() {
-		t.Fatal("the accepted plain shell is hidden")
-	}
-	// The plain row carries the pane, as recordHostedBinding writes it.
-	zero := uint64(0)
-	if err := stand.local.binder.BindSpawnedSession(context.Background(), content.Session{
-		ID: string(plain.Session.ID()), WorkspaceID: content.DefaultWorkspaceID, PaneID: pane, LifecycleApplied: &zero,
-	}, "spawn-far-order-plain"); err != nil {
-		t.Fatalf("record the plain binding: %v", err)
-	}
-
-	// THE LATE PROOF: no input reached the plain shell, so the far shell takes
-	// the pane once it proves itself.
-	close(spawner.release)
-	waittest.WaitFor(t, "the far candidate to be adopted hidden", func() bool {
-		_, err := stand.registry.Get(session.ID(farSID))
-		return err == nil
-	})
-	if cand, err := stand.registry.Get(session.ID(farSID)); err == nil {
-		if pub, ok := cand.(interface{ Published() bool }); ok && pub.Published() {
-			t.Fatal("the far candidate was published before it proved itself")
-		}
-	}
-	shell := spawner.shellSide()
-	if shell == nil {
-		t.Fatal("the far spawn produced no shell side")
-	}
-	shell.drain()
-	shell.send(t, lifecycle.Event{Kind: lifecycle.KindHello, Hello: &lifecycle.Hello{Shell: "bash"}})
-	shell.send(t, lifecycle.Event{Kind: lifecycle.KindPromptReady, PromptReady: &lifecycle.PromptReady{}})
-	waittest.WaitFor(t, "the far shell to take the pane", func() bool {
-		for _, snap := range stand.sink.all() {
-			if snap.PaneID == pane && snap.SessionID == farSID &&
-				snap.Attempt == (panedriver.Attempt{Shown: panedriver.ShownIntegrated, Candidate: panedriver.CandidateNone}) {
-				return true
-			}
-		}
-		return false
-	})
-	if cand, err := stand.registry.Get(session.ID(farSID)); err != nil {
-		t.Fatalf("the proved far shell is not held: %v", err)
-	} else if pub, ok := cand.(interface{ Published() bool }); ok && !pub.Published() {
-		t.Fatal("the proved far shell was not published")
-	}
-	_ = binding
-
-	t.Run("typed plain keeps the pane", func(t *testing.T) {
-		spawner := &blockingFarSpawner{entered: make(chan struct{}), release: make(chan struct{})}
-		stand := startFarOrderStand(t, spawner)
-		const pane = "pane-far-order-typed"
-		plain, _ := stand.openServingFar(t, spawner, pane)
-		if err := plain.AcceptFirst(); err != nil {
-			t.Fatalf("accepting the plain shell: %v", err)
-		}
-		zero := uint64(0)
-		if err := stand.local.binder.BindSpawnedSession(context.Background(), content.Session{
-			ID: string(plain.Session.ID()), WorkspaceID: content.DefaultWorkspaceID, PaneID: pane, LifecycleApplied: &zero,
-		}, "spawn-far-order-plain"); err != nil {
-			t.Fatalf("record the plain binding: %v", err)
-		}
-		// THE PERSON TYPED: the proved far shell is announced, never swapped
-		// in. The byte must have REACHED the shell before the proof, so the
-		// write is waited for at the far end of the helper's own wire rather
-		// than assumed to have run (ALX-2176).
-		if _, err := plain.Session.Write([]byte("x")); err != nil {
-			t.Fatalf("typing into the plain shell: %v", err)
-		}
-		select {
-		case got := <-stand.spawner.writes:
-			if got != "x" {
-				t.Fatalf("the plain shell received %q, want %q", got, "x")
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("the plain shell never received the keystroke")
-		}
-		close(spawner.release)
-		waittest.WaitFor(t, "the far shell side", func() bool { return spawner.shellSide() != nil })
-		shell := spawner.shellSide()
-		shell.drain()
-		shell.send(t, lifecycle.Event{Kind: lifecycle.KindHello, Hello: &lifecycle.Hello{Shell: "bash"}})
-		shell.send(t, lifecycle.Event{Kind: lifecycle.KindPromptReady, PromptReady: &lifecycle.PromptReady{}})
-		waittest.WaitFor(t, "the proved shell to be announced behind the typed one", func() bool {
-			for _, snap := range stand.sink.all() {
-				if snap.PaneID == pane && snap.SessionID == string(plain.Session.ID()) &&
-					snap.Attempt == (panedriver.Attempt{Shown: panedriver.ShownPlain, Candidate: panedriver.CandidateReady}) {
-					return true
-				}
-			}
-			return false
-		})
-		_ = plain.Session.Close()
-		stand.driver.PaneClosed(pane)
-	})
-
-	t.Run("cancel closes the candidate and keeps the serving lease", func(t *testing.T) {
-		spawner := &blockingFarSpawner{entered: make(chan struct{}), release: make(chan struct{})}
-		stand := startFarOrderStand(t, spawner)
-		const pane = "pane-far-order-cancel"
-		plain, _ := stand.openServingFar(t, spawner, pane)
-		if err := plain.AcceptFirst(); err != nil {
-			t.Fatalf("accepting the plain shell: %v", err)
-		}
-		farSID, _ := spawner.farSpawned()
-		// THE PANE LEFT. The hidden far candidate is this order's to close;
-		// the connection the serving lease shares is not.
-		stand.driver.PaneClosed(pane)
-		close(spawner.release)
-		waittest.WaitFor(t, "the hidden far candidate to be closed", func() bool {
-			_, err := stand.registry.Get(session.ID(farSID))
-			return err != nil
-		})
-		if _, ok := stand.remote.far.Serving("conn"); !ok {
-			t.Fatal("closing the hidden candidate closed the serving lease every pane shares")
-		}
-		_ = plain.Session.Close()
-	})
-}
-
-// TestDispatchClaimsSurvivePlainWinAndSettleOnTheirOwnHelper is piece 10's
-// claim half (ALX-2174): the two attempts of one open are two requests on two
-// machines, and the plain win must leave the far helper's claim for THAT helper
-// to settle.
-func TestDispatchClaimsSurvivePlainWinAndSettleOnTheirOwnHelper(t *testing.T) {
-	spawner := &blockingFarSpawner{entered: make(chan struct{}), release: make(chan struct{})}
-	stand := startFarOrderStand(t, spawner)
 	const pane = "pane-far-claims"
-	ctx := context.Background()
-	if _, err := stand.db.Layout().CreateWorkspace(ctx,
+	if _, err := stand.db.Layout().CreateWorkspace(
+		ctx,
 		content.Workspace{ID: content.DefaultWorkspaceID, Name: "default"},
 		content.Tab{ID: "tab-claims", WorkspaceID: content.DefaultWorkspaceID, Layout: content.LayoutRow},
 		content.Pane{ID: pane, TabID: "tab-claims", Cwd: "/", Kind: content.PaneLocal, SizeShare: 1},
 	); err != nil {
 		t.Fatalf("create the pane: %v", err)
 	}
-
-	ops := &hostedOpeners{local: stand.local, remote: stand.remote}
-	ws := newSSHTestWSServer(log.NewSlogAdapter(discardLogger(t)), stand.registry, farOrderResolver{},
+	opener := &hostedOpeners{local: stand.local, remote: stand.remote}
+	ws := newSSHTestWSServer(
+		log.NewSlogAdapter(discardLogger(t)), stand.registry, farOrderResolver{},
 		transport.WithContentDB(stand.db),
-		transport.WithHelperSessionOpener(ops),
+		transport.WithHelperSessionOpener(opener),
 		transport.WithPaneConnectionPolicy(paneConnectionOwner{Driver: stand.driver, opener: stand.local}),
 	)
 	if err := ws.Start(ctx); err != nil {
@@ -493,7 +278,11 @@ func TestDispatchClaimsSurvivePlainWinAndSettleOnTheirOwnHelper(t *testing.T) {
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		opened, err := ws.OpenSession(ctx, transport.OpenSpec{
+		openCtx := withOpenSSHTarget(ctx, "host.example", ssh.DialTarget{DialEndpoint: ssh.DialEndpoint{
+			Host: "resolved.example", User: "ssh-config-user", Port: 22,
+			Auth: ssh.DialAuthPassword, Credential: ssh.VaultRef("sec:far-order:1"),
+		}})
+		opened, err := ws.OpenSession(openCtx, transport.OpenSpec{
 			Kind: "ssh", ProfileID: "far-order", PaneID: pane, Cols: 80, Rows: 24,
 		})
 		answered <- answer{opened: opened, err: err}
@@ -501,96 +290,99 @@ func TestDispatchClaimsSurvivePlainWinAndSettleOnTheirOwnHelper(t *testing.T) {
 	select {
 	case <-spawner.entered:
 	case got := <-answered:
-		t.Fatalf("the open answered before the far spawn entered: %v", got.err)
-	case <-time.After(30 * time.Second):
+		t.Fatalf("open answered before the far spawn entered: %v", got.err)
+	case <-ctx.Done():
 		t.Fatal("the far spawn was never entered")
 	}
+	pending := reopenedPending(t, stand.path, stand.key)
+	if len(pending) != 1 || pending[0].ClaimGeneration != syntheticArtifactHash ||
+		pending[0].HelperCommand == "" || pending[0].Route == nil || pending[0].Generation != "" {
+		t.Fatalf("a suspended spawn must leave a claim naming its far helper: %+v", pending)
+	}
+
 	stand.clock.Advance(panedriver.DefaultOpenPause)
 	var got answer
 	select {
 	case got = <-answered:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the open never answered after the pause")
+	case <-ctx.Done():
+		t.Fatal("open did not answer while the far spawn was still blocked")
 	}
-	if got.err != nil {
-		t.Fatalf("opening the pane: %v", got.err)
+	if got.err != nil || got.opened.Session == nil || got.opened.Hosted == nil {
+		t.Fatalf("opening the ordinary shell: %v", got.err)
 	}
-	plainSID := string(got.opened.Session.ID())
-	farSID, _ := spawner.farSpawned()
-	if plainSID == farSID {
-		t.Fatal("the pane was shown the far candidate")
+	defer func() { _ = got.opened.Session.Close() }()
+	heldID := got.opened.Session.ID()
+	stand.local.mu.Lock()
+	owner := stand.local.held[heldID]
+	stand.local.mu.Unlock()
+	if owner == "" || string(owner) != got.opened.Hosted.Generation {
+		t.Fatalf("fallback owner generation = %q, want %q", owner, got.opened.Hosted.Generation)
 	}
-
-	// A LOCAL CLAIM, as this machine's helper would leave one: no session id
-	// space, the LOCAL generation, and no installed command.
-	const localClaim = "spawn-local-claim"
-	if err := stand.db.Ledger().CreateSession(ctx, content.Session{
-		ID: localClaim, WorkspaceID: content.DefaultWorkspaceID, PaneID: pane,
-		ClaimGeneration: stand.localGeneration,
-	}); err != nil {
-		t.Fatalf("write the local claim: %v", err)
+	if !stand.local.holds(heldID) || got.opened.Hosted.Host != "resolved.example" || got.opened.Hosted.Account != "ssh-config-user" {
+		t.Fatalf("fallback owner or resolved SSH identity missing: held=%t, %s@%s",
+			stand.local.holds(heldID), got.opened.Hosted.Account, got.opened.Hosted.Host)
 	}
-
-	pending := reopenedPending(t, stand.path, stand.key)
-	var farClaim, localRow *content.PendingSession
-	for i := range pending {
-		p := &pending[i]
-		if p.ClaimGeneration != "" && p.HelperCommand != "" && p.Generation == "" {
-			farClaim = p
+	sid, spawns := spawner.farSpawned()
+	if string(got.opened.Session.ID()) == sid || spawns != 1 || len(stand.spawner.sshSpawns()) != 1 {
+		t.Fatalf("open returned session %q, far spawn %q (%d), local spawns %d",
+			got.opened.Session.ID(), sid, spawns, len(stand.spawner.sshSpawns()))
+	}
+	release.Do(func() { close(spawner.release) })
+	select {
+	case done := <-spawner.lateDone:
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Fatal("the timed-out far shell survived its late spawn")
 		}
-		if p.SessionID == localClaim {
-			localRow = p
+	case <-ctx.Done():
+		t.Fatal("the far spawn did not return after its delay was released")
+	}
+	if paneShell, current := stand.driver.CurrentSession(pane, "conn", got.opened.Hosted.BindingGeneration); !current || paneShell != string(got.opened.Session.ID()) {
+		t.Fatalf("the pane did not keep its ordinary shell after the cancelled spawn: %q", paneShell)
+	}
+	const input = "echo still-here\n"
+	if _, err := got.opened.Session.Write([]byte(input)); err != nil {
+		t.Fatalf("typing after the late far spawn: %v", err)
+	}
+	select {
+	case got := <-stand.spawner.writes:
+		if got != input {
+			t.Fatalf("ordinary shell read %q, want %q", got, input)
 		}
+	case <-ctx.Done():
+		t.Fatal("input did not reach the ordinary shell after the late far spawn")
 	}
-	if farClaim == nil {
-		t.Fatalf("the far claim did not survive the plain win: %+v", pending)
+	if err := stand.registry.EndSession(heldID); err != nil {
+		t.Fatalf("ending the ordinary shell: %v", err)
 	}
-	// IT NAMES THE FAR MACHINE AND ITS OWN GENERATION, and it is not a
-	// binding: a claim has no session id space.
-	if farClaim.HelperCommand == "" || farClaim.Route == nil || farClaim.Host == "" {
-		t.Fatalf("the far claim carries no route back: %+v", farClaim)
-	}
-	if farClaim.ClaimGeneration != syntheticArtifactHash {
-		t.Fatalf("the far claim records generation %q, want the serving helper's", farClaim.ClaimGeneration)
-	}
-	if farClaim.Generation != "" {
-		t.Fatalf("the far claim looks like a binding: %+v", farClaim)
-	}
-	if localRow == nil {
-		t.Fatalf("the local claim was not read back: %+v", pending)
-	}
-	// AND THE PLAIN WINNER'S ROW IS A BINDING, not a claim.
-	foundPlain := false
-	for _, p := range pending {
-		if p.SessionID == plainSID && p.PaneID == pane && p.Generation != "" {
-			foundPlain = true
-		}
-	}
-	if !foundPlain {
-		t.Fatalf("the plain shell has no binding under its own key: %+v", pending)
-	}
+	waittest.WaitFor(t, "the local opener to release the ended shell", func() bool { return !stand.local.holds(heldID) })
+}
 
-	// RECONCILIATION, BY THE MACHINE EACH ROW NAMES.
-	closer := &claimCloser{}
-	dropper := &claimDropper{SessionReconciler: stand.db.Reconcile()}
-	reconcileSpawnClaims(ctx, dropper, closer, pending)
-	if len(closer.seen) != 2 {
-		t.Fatalf("reconciliation asked about %d claims, want the far one and the local one", len(closer.seen))
+func TestHelperLessModeUsesLocalShellEvenWithServingFarHelper(t *testing.T) {
+	for _, mode := range []hostmode.Mode{hostmode.Raw, hostmode.Script} {
+		t.Run(string(mode), func(t *testing.T) {
+			far := &farShellInputSpawner{requests: make(chan helpersession.SpawnRequest, 1)}
+			stand := startFarOrderStand(t, far)
+			mustRecordHostMode(t, stand.remote.modes, "SHA256:test-host", mode)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			cfg := farOrderConfig("pane-local-owner")
+			cfg.ShellInput = true
+			opener := &hostedOpeners{local: stand.local, remote: stand.remote}
+			opened, _, err := opener.OpenHosted(ctx, cfg, "claim-local-owner")
+			if err != nil || opened.Session == nil {
+				t.Fatalf("opening the local shell: %v", err)
+			}
+			defer func() { _ = opened.Session.Close() }()
+			if got := len(stand.spawner.sshSpawns()); got != 1 {
+				t.Fatalf("local helper spawned %d shells, want one", got)
+			}
+			if len(far.requests) != 0 {
+				t.Fatal("the far helper spawned a shell in helper-less mode")
+			}
+		})
 	}
-	if got := dropper.dropped; len(got) != 1 || got[0] != farClaim.SessionID {
-		t.Fatalf("reconciliation dropped %v, want only the far key %q", got, farClaim.SessionID)
-	}
-	// THE UNKNOWN LOCAL ANSWER LEAVES ITS ROW: nothing confirmed that request
-	// over, so the next start asks again.
-	for _, id := range dropper.dropped {
-		if id == localClaim {
-			t.Fatal("an unconfirmed local claim was removed")
-		}
-	}
-
-	close(spawner.release)
-	stand.driver.PaneClosed(pane)
-	_ = got.opened.Session.Close()
 }
 
 // farOrderResolver is the saved connection the transport's resolveRemote reads.
@@ -598,35 +390,12 @@ type farOrderResolver struct{}
 
 func (farOrderResolver) Resolve(string) (string, *ssh.ConnectConfig, error) {
 	return "host.example", &ssh.ConnectConfig{
-		User: "test", Port: 22, AuthMode: "password",
+		Port: 22, AuthMode: "password",
 		Secrets:            rememberedPassword{value: openPasswordFixturePassword},
 		SecretID:           "sec:far-order:1",
 		AuthorizedEndpoint: "host.example:22",
 		IntegrationMode:    "helper",
 	}, nil
-}
-
-// claimCloser answers the way the machine each row names would: the far
-// helper confirmed the request, this machine could not (its generation is a
-// different id space from the one the far row recorded).
-type claimCloser struct{ seen []content.PendingSession }
-
-func (c *claimCloser) CloseClaimedSession(_ context.Context, p content.PendingSession) (helperclient.ClaimOutcome, error) {
-	c.seen = append(c.seen, p)
-	if p.ClaimGeneration != "" && p.HelperCommand != "" {
-		return helperclient.ClaimClosed, nil
-	}
-	return helperclient.ClaimUnknown, nil
-}
-
-type claimDropper struct {
-	content.SessionReconciler
-	dropped []string
-}
-
-func (d *claimDropper) DropSpawnClaim(ctx context.Context, id string) error {
-	d.dropped = append(d.dropped, id)
-	return d.SessionReconciler.DropSpawnClaim(ctx, id)
 }
 
 // reopenedPending reads the carried-over set the way a LATER coordinator does:
@@ -647,4 +416,111 @@ func reopenedPending(t *testing.T, path string, key []byte) []content.PendingSes
 		t.Fatalf("Pending: %v", err)
 	}
 	return pending
+}
+
+func TestFarOrderReturnsTheProvedIntegrationWithTheFirstShell(t *testing.T) {
+	spawner := &lifecycleSpawner{}
+	stand := startFarOrderStand(t, spawner)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cfg := farOrderConfig("pane-far-ready")
+	opener := &hostedOpeners{local: stand.local, remote: stand.remote}
+
+	type answer struct {
+		opened transport.HostedSessionOpen
+		err    error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		opened, _, err := opener.OpenHosted(ctx, cfg, "claim-far-ready")
+		answered <- answer{opened, err}
+	}()
+	waittest.WaitFor(t, "the far shell to launch", func() bool {
+		spawner.mu.Lock()
+		defer spawner.mu.Unlock()
+		return len(spawner.procs) == 1
+	})
+	shell, _ := spawner.theShell(t)
+	defer func() { _ = shell.conn.Close() }()
+	shell.drain()
+	shell.send(t, lifecycle.Event{Kind: lifecycle.KindHello, Hello: &lifecycle.Hello{Shell: "bash"}})
+	shell.send(t, lifecycle.Event{Kind: lifecycle.KindPromptReady, PromptReady: &lifecycle.PromptReady{}})
+	got := <-answered
+	if got.err != nil || got.opened.Session == nil {
+		t.Fatalf("open the proved far shell: %v", got.err)
+	}
+	defer func() { _ = got.opened.Session.Close() }()
+	if got.opened.IntegrationStatus != transport.IntegrationIntegrated || got.opened.IntegrationShell != "/bin/scripted" {
+		t.Fatalf("proved far shell returned %q (%q)", got.opened.IntegrationStatus, got.opened.IntegrationShell)
+	}
+	if len(stand.spawner.sshSpawns()) != 0 {
+		t.Fatal("a proved far shell also opened an ordinary SSH channel")
+	}
+}
+
+func TestFarOrderClosesBothLegsEvenWhenEndSessionFails(t *testing.T) {
+	stand := startFarOrderStand(t, &scriptedSpawner{})
+	cfg := farOrderConfig("pane-far-close")
+	cfg.ShellInput = true
+	opener := &hostedOpeners{local: stand.local, remote: stand.remote}
+	opened, _, err := opener.OpenHosted(t.Context(), cfg, "claim-far-close")
+	if err != nil || opened.Session == nil || opened.AbortCarrier == nil {
+		t.Fatalf("open a far candidate: %v", err)
+	}
+	defer opened.AbortCarrier()
+	shell := newOrderedShell()
+	shell.res.Session = opened.Session
+	shell.hosted = &opened
+
+	// Another closer has already removed the session from the registry.
+	if err := stand.registry.EndSession(opened.Session.ID()); err != nil {
+		t.Fatalf("end the candidate concurrently: %v", err)
+	}
+	lifecycleClosed := false
+	opened.AbortLifecycle = func() { lifecycleClosed = true }
+	carrier := &paneOrderCarrier{opener: stand.local, binder: stand.db.Ledger(), ctx: t.Context()}
+	if err := carrier.Close(t.Context(), shell); err == nil {
+		t.Fatal("closing an already-removed candidate should report the registry error")
+	}
+	stand.remote.mu.Lock()
+	_, carrierHeld := stand.remote.hosts[opened.Session.ID()]
+	stand.remote.mu.Unlock()
+	if !lifecycleClosed || carrierHeld {
+		t.Fatalf("failed EndSession left cleanup incomplete: lifecycle closed=%t, carrier held=%t", lifecycleClosed, carrierHeld)
+	}
+}
+
+type countingFarDiscovery struct {
+	fakeLaneProvider
+	probe *countingFarProbe
+}
+
+func (p *countingFarDiscovery) DiscoveryConn(context.Context, string, ...ssh.ConnectOption) (ssh.DiscoveryConn, error) {
+	return p.probe, nil
+}
+
+type countingFarProbe struct {
+	fakeProbeConn
+	calls int
+}
+
+func (p *countingFarProbe) Exec(context.Context, string) (*ssh.ExecResult, error) {
+	p.calls++
+	return nil, errors.New("no capability probe expected")
+}
+
+func TestDeniedAutoKeepsItsModeWithoutProbingTheHelperArtifact(t *testing.T) {
+	const fingerprint = "SHA256:test-host"
+	store := seedAnswersDocument(t, t.TempDir(), map[string]consent.Answer{fingerprint: consent.Denied})
+	probe := &countingFarProbe{fakeProbeConn: fakeProbeConn{fingerprint: fingerprint}}
+	reg := newTestRegistry(t, &fakeLaneProvider{owner: t.Name()}, store)
+	reg.install = &countingFarDiscovery{probe: probe}
+	cfg := farOrderConfig("pane-denied-auto")
+	_, hold, selected, err := reg.openHoldingLease(t.Context(), cfg, "")
+	if hold != nil {
+		defer func() { _ = hold.lease.Close() }()
+	}
+	if err != nil || selected || cfg.Remote.IntegrationMode != string(hostmode.Auto) || probe.calls != 0 {
+		t.Fatalf("denied auto: selected=%t, mode=%q, probe calls=%d, err=%v", selected, cfg.Remote.IntegrationMode, probe.calls, err)
+	}
 }

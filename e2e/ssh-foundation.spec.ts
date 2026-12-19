@@ -18,6 +18,7 @@ import {
   bindEndpoint,
   expectToast,
   openControlPlane,
+  openHelperPaneAfterServing,
   promptReady,
   recordToasts,
   standalone,
@@ -30,6 +31,7 @@ import {
   VaultBackend,
 } from './harness'
 import { startFaultProxy, type FaultProxy } from './fault-proxy'
+import { recordPaneConnections } from './pane-connections'
 import { reboundPromptReady, type RebindFrame } from './ssh-foundation-rebind.mts'
 import {
   acceptedConnections,
@@ -1348,6 +1350,8 @@ for (const [reason, reasonText, locale = 'en'] of [
             name: russian ? 'Ключ хоста изменился' : 'Host key changed',
           })
           await expect(hostKeyDialog).toBeVisible()
+          // A changed key is rejected while acquiring the SSH connection,
+          // before the helper artifact probe can run.
           await expect
             .poll(() =>
               readFileSync(backend.logFile, 'utf8')
@@ -1355,7 +1359,7 @@ for (const [reason, reasonText, locale = 'en'] of [
                 .some(
                   (line) =>
                     line.includes('msg="open failed"') &&
-                    line.includes('last_stage=helper-probe') &&
+                    line.includes('last_stage=connection-hold') &&
                     line.includes('detail="the SSH host key changed"'),
                 ),
             )
@@ -1569,7 +1573,6 @@ async function waitForReboundPrompt(
 async function openHelperPane(stand: HelperStand): Promise<string> {
   const { page, endpoint } = stand
   const tabs = page.locator(TAB)
-  const activeTab = page.locator(`${TAB}[aria-selected="true"]`)
   await expect(tabs).toHaveCount(1)
   await startConnection(page, Q5_PROFILE)
   // Choosing Helper grants deployment for this host key (ADR-0105).
@@ -1581,39 +1584,29 @@ async function openHelperPane(stand: HelperStand): Promise<string> {
   await expect(tabs).toHaveCount(2)
   await waitForHelperSessionLive(stand)
 
-  // The cold shell stays on its original carrier even when its connection
-  // reaches Serving. Only a subsequent open can use the far helper (ADR-akhhb098).
-  const coldPaneId = await activeTab.getAttribute('data-pane-id')
-  const coldSessionId = await page.locator(PANE).getAttribute('data-session-id')
-  expect(coldPaneId).not.toBeNull()
-  expect(coldSessionId).not.toBeNull()
+  // The connection installed the helper without moving the first shell.
+  // Reconnect tests need a helper-owned PTY and no ordinary shell on its link.
+  const warmupTab = tabs.nth(1)
   await startConnection(page, Q5_PROFILE)
   await expect(tabs).toHaveCount(3)
-  await expect(activeTab).not.toHaveAttribute('data-pane-id', coldPaneId!)
   await waitForHelperSessionLive(stand)
-  const warmSessionId = await page.locator(PANE).getAttribute('data-session-id')
-  expect(warmSessionId).not.toBe(coldSessionId)
+  await warmupTab.hover()
+  await warmupTab.getByRole('button', { name: 'Close tab' }).click()
+  await expect(tabs).toHaveCount(2)
 
+  const sessionId = await page.locator(PANE).getAttribute('data-session-id')
   // Inventory reports a local PTY launch only for the helper that forked it.
   // A pane that still rides an SSH shell channel reports `remoteLaunch` instead.
   const { sessions } = await ask<{
     sessions: { hostSessionId: { session: string }; launch?: { pid: number } }[]
   }>(endpoint, 'sessions.inventory', {})
-  const launch = sessions.find((entry) => entry.hostSessionId.session === warmSessionId)?.launch
-  expect(launch?.pid, 'the warm SSH pane must have a PTY on the far helper').toBeGreaterThan(0)
-
-  // A plain shell on this transport would veto the automatic close on silence.
-  // Keep it only long enough to hand the already-serving connection to the warm tab.
-  const coldTab = page.locator(`${TAB}[data-pane-id="${coldPaneId}"]`)
-  await coldTab.hover()
-  await coldTab.getByRole('button', { name: 'Close tab', exact: true }).click()
-  await expect(coldTab).toHaveCount(0)
-  await expect(page.locator(PANE)).toHaveAttribute('data-session-id', warmSessionId!)
+  const launch = sessions.find((entry) => entry.hostSessionId.session === sessionId)?.launch
+  expect(launch?.pid, 'the new SSH pane must have a PTY on the far helper').toBeGreaterThan(0)
 
   // Match wire notifications with the durable pane ID associated with this
   // session. The tab's data-pane-id belongs to the renderer's tab strip.
   const live = await ask<SessionsLiveResult>(endpoint, 'sessions.live', {})
-  const paneId = live.sessions.find((session) => session.sessionId === warmSessionId)?.paneId
+  const paneId = live.sessions.find((session) => session.sessionId === sessionId)?.paneId
   if (!paneId) throw new Error('the active helper session has no registered pane ID')
   return paneId
 }
@@ -1991,6 +1984,7 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
     context = client.context
     const page = client.page
     const unlockPrompts = countUnlockPrompts(page)
+    recordPaneConnections(page)
     await page.goto('/')
     await promptReady(page)
 
@@ -2018,6 +2012,7 @@ standalone('six tabs on a sealed vault ask once and sign in once (C4)', async ({
         await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
           timeout: 120_000,
         })
+        await openHelperPaneAfterServing(page, C4_PROFILE)
       }
       await expect(page.locator(TAB)).toHaveCount(n + 1)
     }

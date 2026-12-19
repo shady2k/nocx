@@ -163,7 +163,7 @@ func TestVerifyRefusesATamperedOrExpiredToken(t *testing.T) {
 		}
 	})
 
-	t.Run("expired", func(t *testing.T) {
+	t.Run("expired unused token is refused", func(t *testing.T) {
 		clock.Advance(tokenLifetime + time.Second)
 		if err := book.Verify(tok); !errors.Is(err, ErrExpired) {
 			t.Fatalf("got %v, want ErrExpired", err)

@@ -28,7 +28,7 @@ func TestReviewRevocationQueuedDuringReadPrecedesConditionalCommit(t *testing.T)
 	hs.tokens = newTokenBook(rt.Incarnation(), time.Now)
 	owner.SetTokens(hs.tokens)
 	tok := mintRegionToken(t, hs)
-	victim := submitIntent(t, hs, ctrl, tok, "must-not-write", 1<<62)
+	victim := submitIntent(t, hs, ctrl, tok, "must-not-write")
 	owner.dispatchIncoming(<-owner.incoming)
 	var bump <-chan ownerResult
 	proc.onRead = func() { bump = submitBump(t, hs, tok.AccessEpoch) }

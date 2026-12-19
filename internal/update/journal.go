@@ -2,6 +2,7 @@ package update
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -79,6 +80,10 @@ type journalRecord struct {
 	// says "unknown" rather than inventing a build.
 	FromBuild      version.BuildIdentity `json:"fromBuild"`
 	ArtifactSHA256 string                `json:"artifactSHA256"`
+	FromHelper     *RollbackHelper       `json:"fromHelper,omitempty"`
+	// Rollback is written before the reverse exchange and retained until the
+	// restored helper selection is ready and durable.
+	Rollback *HelperRollback `json:"rollback,omitempty"`
 	// LaunchAttempts counts starts of the build this transaction installed:
 	// how many times a process running it reached startup without certifying
 	// health. §7.5 rolls back on the third.
@@ -184,8 +189,9 @@ func writeJournal(path string, r *journalRecord) error {
 	if err != nil {
 		return fmt.Errorf("open journal dir for fsync: %w", err)
 	}
-	_ = dir.Sync()
-	_ = dir.Close()
+	if err := errors.Join(dir.Sync(), dir.Close()); err != nil {
+		return fmt.Errorf("sync journal directory: %w", err)
+	}
 
 	return nil
 }

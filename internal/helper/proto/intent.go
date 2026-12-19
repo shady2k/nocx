@@ -122,9 +122,8 @@ type TargetResult struct {
 	ExpiresAtMs int64  `json:"expiresAtMs"`
 }
 
-// IntentParams spends one target: the token it was minted onto, the access
-// epoch and commit deadline the coordinator read at the same moment, and the
-// key or text payload design §6.5 defines.
+// IntentParams spends a target using its token, access epoch and the key
+// or text payload design §6.5 defines.
 type IntentParams struct {
 	Session HostSessionID `json:"session"`
 	Token   string        `json:"token"`
@@ -138,10 +137,9 @@ type IntentParams struct {
 	// a replay of the same token under a DIFFERENT epoch is refused
 	// token_spent rather than silently re-admitted under the new one.
 	AccessEpoch uint64 `json:"accessEpoch"`
-	// CommitBy is an absolute deadline on the shared monotonic clock
-	// (internal/monoclock), 5s after the coordinator sent this intent. The
-	// owner refuses commit_deadline at receipt and at the commit point for
-	// any intent past it.
+	// Older protocol 59 helpers interpret CommitBy as an absolute
+	// deadline on their monotonic clock. Tokenized session.keys sends
+	// math.MaxInt64 so those helpers can admit it without a deadline.
 	CommitBy int64 `json:"commitBy"`
 	// Kind is "key" or "text" (design §6.5); sessionruntime.IntentKindKey/
 	// IntentKindText is what it maps to.

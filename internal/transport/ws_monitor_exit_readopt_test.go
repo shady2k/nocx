@@ -52,7 +52,7 @@ func TestMonitorExitTeardownPreservesReadoptedIncarnation(t *testing.T) {
 	if cur, ok := state.get(sid); !ok || cur != newSess {
 		t.Fatalf("connState evicted re-adopted successor: ok=%v cur==new:%v", ok, cur == newSess)
 	}
-	if state.recentlyExitedSession(sid) {
+	if found, _ := state.closeReceipt(sid); found {
 		t.Fatal("connState remembered an exit for a live successor")
 	}
 	ws.lifecycleMu.Lock()
@@ -77,8 +77,8 @@ func TestMonitorExitTeardownPreservesReadoptedIncarnation(t *testing.T) {
 	ws.unregisterLifecycleLanesFor(newSess)
 	ws.unregisterIntegrationFor(newSess)
 
-	if state.has(sid) || !state.recentlyExitedSession(sid) {
-		t.Fatal("connState did not replace the exited session with a close receipt")
+	if found, err := state.closeReceipt(sid); state.has(sid) || !found || err != nil {
+		t.Fatalf("connState did not replace the exited session with a successful close receipt: found=%v, err=%v", found, err)
 	}
 	ws.lifecycleMu.Lock()
 	_, laneOK = ws.lifecycleLanes[lane]

@@ -195,22 +195,10 @@ describe('session.intent', () => {
     })
   })
 
-  // A revocation lands between two keystrokes: the epoch the handle holds goes
-  // stale, the session refuses with access_revoked and writes NOTHING, and the
-  // answer names the epoch in force. The intent is presented again on the same
-  // socket with that epoch — once — so the keystroke is a round trip rather
-  // than a keystroke lost (nocx-zg3k3.3.1).
-  it('re-presents a refusal that wrote nothing, with the epoch the refusal named', async () => {
+  it('does not resend input refused after revocation', async () => {
     const { session, ws } = await connectedSession()
     const pending = session.intent('key', 'Enter')
-
     const first = ws.requests().filter((candidate) => candidate.method === 'session.intent')[0]
-    expect(first.params).toEqual({
-      sessionId: SID,
-      accessEpoch: 3,
-      kind: 'key',
-      payload: btoa('Enter'),
-    })
     ws.deliverText({
       jsonrpc: '2.0',
       id: first.id,
@@ -222,27 +210,11 @@ describe('session.intent', () => {
         refusal: { cause: 'access_revoked' },
       },
     })
-
+    await expect(pending).resolves.toMatchObject({ state: 'refused', bytesWritten: 0 })
     await flushMicrotasks()
-    const resent = ws.requests().filter((candidate) => candidate.method === 'session.intent')
-    expect(resent).toHaveLength(2)
-    expect(resent[1].params).toEqual({
-      sessionId: SID,
-      accessEpoch: 9,
-      kind: 'key',
-      payload: btoa('Enter'),
-    })
-    ws.deliverText({
-      jsonrpc: '2.0',
-      id: resent[1].id,
-      result: { state: 'executed', bytesWritten: 1, fenceAfter: 5, accessEpoch: 9 },
-    })
-    await expect(pending).resolves.toEqual({
-      state: 'executed',
-      bytesWritten: 1,
-      fenceAfter: 5,
-      accessEpoch: 9,
-    })
+    expect(ws.requests().filter((candidate) => candidate.method === 'session.intent')).toHaveLength(
+      1,
+    )
     expect(session.accessEpoch).toBe(9)
   })
 
@@ -429,10 +401,7 @@ describe('session.intent', () => {
     await expect(pending).resolves.toMatchObject({ state: 'executed', bytesWritten: 1 })
   })
 
-  // THE SAME RULE ON THE RE-SEATING PATH. A revoked epoch re-presents the
-  // intent once with the epoch the refusal named; the framing is the intent's,
-  // so it rides that presentation too (nocx-evj4b.1.2).
-  it('keeps a bare paste bare when a revocation re-presents it', async () => {
+  it('does not resend a bare paste after revocation', async () => {
     const { session, ws } = await connectedSession()
     const attempts = (): ReturnType<typeof ws.requests> =>
       ws.requests().filter((candidate) => candidate.method === 'session.intent')
@@ -448,20 +417,9 @@ describe('session.intent', () => {
         refusal: { cause: 'access_revoked' },
       },
     })
-    await expect.poll(() => attempts().length, { timeout: 2_000 }).toBe(2)
-    expect(attempts()[1].params).toEqual({
-      sessionId: SID,
-      accessEpoch: 9,
-      kind: 'paste',
-      payload: btoa('echo hi'),
-      framing: 'bare',
-    })
-    ws.deliverText({
-      jsonrpc: '2.0',
-      id: attempts()[1].id,
-      result: { state: 'executed', bytesWritten: 1, fenceAfter: 6, accessEpoch: 9 },
-    })
-    await expect(pending).resolves.toMatchObject({ state: 'executed', bytesWritten: 1 })
+    await expect(pending).resolves.toMatchObject({ state: 'refused', bytesWritten: 0 })
+    await flushMicrotasks()
+    expect(attempts()).toHaveLength(1)
   })
 
   // A BUSY SESSION IS BACKPRESSURE, NOT AN ANSWER ABOUT THE CHARACTER
@@ -738,23 +696,14 @@ describe('session.intent', () => {
         refusal: { cause: 'access_revoked' },
       },
     })
+    await expect(pending).resolves.toMatchObject({ state: 'refused', bytesWritten: 0 })
     await flushMicrotasks()
-    const resent = socket()
-      .requests()
-      .filter((candidate) => candidate.method === 'session.intent')
-    expect(resent).toHaveLength(2)
-    expect(resent[1].params).toEqual({
-      sessionId: SID,
-      accessEpoch: 1,
-      kind: 'text',
-      payload: btoa('hi'),
-    })
-    socket().deliverText({
-      jsonrpc: '2.0',
-      id: resent[1].id,
-      result: { state: 'executed', bytesWritten: 1, fenceAfter: 1, accessEpoch: 1 },
-    })
-    await expect(pending).resolves.toMatchObject({ state: 'executed' })
+    expect(
+      socket()
+        .requests()
+        .filter((candidate) => candidate.method === 'session.intent'),
+    ).toHaveLength(1)
+    expect(session.accessEpoch).toBe(1)
   })
 
   // The kinds are the whole of the runtime's intent vocabulary, and a renderer

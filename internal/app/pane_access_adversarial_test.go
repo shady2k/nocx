@@ -170,7 +170,7 @@ func TestAnIntentAlreadyAdmittedCompletesUnrefusedByALaterRevocation(t *testing.
 		intentEntered: make(chan struct{}), release: make(chan struct{}), intentDone: make(chan struct{}),
 	}
 	lookup := &fakeLookup{helpers: map[string]paneHelpers{sessionID: helper}}
-	hub := newPaneAccessHub(registrar, lookup, nil)
+	hub := newPaneAccessHub(registrar, lookup)
 	hub.setEpoch(sessionID, oldEpoch)
 	access := hub.Bind("sess-D", session.Identity{InstanceID: "backend-A", Epoch: 1}, EndpointAuthority{AdmissionEpoch: 1})
 
@@ -259,7 +259,7 @@ func TestAnIntentAlreadyAdmittedCompletesUnrefusedByALaterRevocation(t *testing.
 func TestRevocationAcksImmediatelyWhenNothingIsHeld(t *testing.T) {
 	helper := &fakeHelper{epoch: 3}
 	lookup := &fakeLookup{helpers: map[string]paneHelpers{"sess-w1": helper}}
-	hub := newPaneAccessHub(nil, lookup, nil)
+	hub := newPaneAccessHub(nil, lookup)
 	hub.setEpoch("sess-w1", 1)
 
 	res := hub.revoke(context.Background(), []string{"sess-w1"})
@@ -268,22 +268,15 @@ func TestRevocationAcksImmediatelyWhenNothingIsHeld(t *testing.T) {
 	}
 }
 
-// ── item 4: an unanswering helper waited out step by step by commitBy ─────
-
-// revoke must never report a result before the injected clock actually
-// crosses the latest noted commitBy — checked at several intermediate clock
-// readings, not just the final one, so a poll loop that fired early on some
-// intermediate value (rather than only at or after the deadline) would be
-// caught (design §7.2: "observe state, not durations", AGENTS.md).
-func TestRevokeIsNeverConfirmedBeforeTheClockCrossesTheLatestCommitBy(t *testing.T) {
-	clock := &fakePaneClock{now: 1000}
+// Cancelling the wait for AccessBump leaves admission closed.
+func TestRevokeWaitsForHelperOrCtxCancelAndAdmittingTracksPending(t *testing.T) {
 	helper := &fakeHelper{entered: make(chan struct{}), never: true}
 	lookup := &fakeLookup{helpers: map[string]paneHelpers{"sess-w1": helper}}
-	hub := newPaneAccessHub(nil, lookup, clock)
-	hub.noteCommitBy("sess-w1", 2000)
+	hub := newPaneAccessHub(nil, lookup)
 
+	ctx, cancel := context.WithCancel(context.Background())
 	doneCh := make(chan map[string]string, 1)
-	go func() { doneCh <- hub.revoke(context.Background(), []string{"sess-w1"}) }()
+	go func() { doneCh <- hub.revoke(ctx, []string{"sess-w1"}) }()
 
 	select {
 	case <-helper.entered:
@@ -291,45 +284,39 @@ func TestRevokeIsNeverConfirmedBeforeTheClockCrossesTheLatestCommitBy(t *testing
 		t.Fatal("revoke never reached the helper")
 	}
 
-	for _, step := range []Nanos{1200, 1500, 1800, 1950, 1999} {
-		clock.advance(step)
-		// Give the production poll loop (pollInterval, a real 1ms ticker)
-		// several real cycles to have rechecked and wrongly fired before
-		// asserting it did not — a false PASS is impossible here (the
-		// select is non-blocking), only a slow scheduler could produce a
-		// false confidence, which the sleep below is sized against.
-		time.Sleep(10 * time.Millisecond)
-		select {
-		case res := <-doneCh:
-			t.Fatalf("revoke reported %v at clock=%d, before its commitBy 2000 passed", res, step)
-		default:
-		}
+	if hub.admitting("sess-w1") {
+		t.Fatal("admitting stayed true while remote AccessBump was outstanding")
 	}
-
-	clock.advance(2001)
+	time.Sleep(10 * time.Millisecond)
 	select {
 	case res := <-doneCh:
-		if res["sess-w1"] != "deadline" {
-			t.Fatalf("confirmedBy = %v, want deadline", res)
+		t.Fatalf("revoke reported %v before AccessBump resolved or ctx cancelled", res)
+	default:
+	}
+
+	cancel()
+	select {
+	case res := <-doneCh:
+		if res["sess-w1"] != "error" {
+			t.Fatalf("confirmedBy = %v, want error", res)
 		}
 	case <-time.After(watchdogBound):
-		t.Fatal("revoke did not resolve once the clock passed commitBy")
+		t.Fatal("revoke did not resolve once ctx cancelled")
+	}
+	if hub.admitting("sess-w1") {
+		t.Fatal("unconfirmed revocation reopened admission")
 	}
 }
 
-// Paired ordinary success: a helper that answers promptly acks right away
-// even though a commitBy deadline is pending far in the future — the
-// deadline is a bound on the WAIT, never a delay revoke imposes on its own.
-func TestRevokeAcksAsSoonAsTheHelperAnswersDespiteAPendingCommitBy(t *testing.T) {
-	clock := &fakePaneClock{now: 1000}
+// Paired ordinary success: a helper that answers promptly acks right away.
+func TestRevokeAcksAsSoonAsTheHelperAnswers(t *testing.T) {
 	helper := &fakeHelper{epoch: 9}
 	lookup := &fakeLookup{helpers: map[string]paneHelpers{"sess-w1": helper}}
-	hub := newPaneAccessHub(nil, lookup, clock)
-	hub.noteCommitBy("sess-w1", 1_000_000) // far in the future
+	hub := newPaneAccessHub(nil, lookup)
 
 	res := hub.revoke(context.Background(), []string{"sess-w1"})
 	if res["sess-w1"] != "ack" {
-		t.Fatalf("confirmedBy = %v, want ack — a prompt answer must not wait for any deadline", res)
+		t.Fatalf("confirmedBy = %v, want ack — a prompt answer must ack immediately", res)
 	}
 }
 
@@ -358,7 +345,7 @@ func TestBoundControllersCannotResolveEachOthersDescendants(t *testing.T) {
 		t.Fatalf("register under B: %v", err)
 	}
 
-	hub := newPaneAccessHub(registrar, nil, nil)
+	hub := newPaneAccessHub(registrar, nil)
 	accessA := hub.Bind("sess-A", session.Identity{InstanceID: "backend-A", Epoch: 1}, EndpointAuthority{AdmissionEpoch: 1})
 	accessB := hub.Bind("sess-B", session.Identity{InstanceID: "backend-A", Epoch: 1}, EndpointAuthority{AdmissionEpoch: 2})
 
@@ -401,7 +388,7 @@ func TestAKernelBoundAccessRefusesTheEndpointAccessorAndViceVersa(t *testing.T) 
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	hub := newPaneAccessHub(registrar, nil, nil)
+	hub := newPaneAccessHub(registrar, nil)
 
 	endpointBound := hub.Bind("sess-C", session.Identity{InstanceID: "backend-A", Epoch: 1},
 		EndpointAuthority{AdmissionEpoch: 7})
@@ -479,7 +466,7 @@ func TestSixteenConcurrentResolvesCompleteWhileOneRevokeBlocksOnItsHelperForever
 
 	helper := &fakeHelper{entered: make(chan struct{}), never: true}
 	lookup := &fakeLookup{helpers: map[string]paneHelpers{blockedSession: helper}}
-	hub := newPaneAccessHub(registrar, lookup, nil)
+	hub := newPaneAccessHub(registrar, lookup)
 
 	blockedCtx, cancel := context.WithCancel(ctx)
 	defer cancel() // releases the leaked goroutine once the test ends
@@ -778,9 +765,7 @@ func newHeldIntentStand(t *testing.T) *heldIntentStand {
 	// the two calls the read path makes — Snapshot, then a target minted from
 	// it — are separated by more than that on a loaded machine with nothing
 	// wrong (nocx-oalo1.6.10). It is frozen rather than driven, because the
-	// ordering this test is about is the revocation's; the one deadline that
-	// must still move is the intent's CommitBy, and that comes from
-	// internal/monoclock (owner.go's nowMono), which this seam never touches.
+	// ordering this test is about is the revocation's.
 	standNow := time.Now()
 	svc := helpersession.New(helpersession.Options{
 		Generation: proto.GenerationID(generation),
@@ -875,12 +860,7 @@ func newHeldIntentStand(t *testing.T) *heldIntentStand {
 	sessionID := string(w.Participant.ID)
 
 	lookup := &fakeLookup{helpers: map[string]paneHelpers{sessionID: carrier}}
-	// The production clock, not a fake: the commitBy this coordinator promises
-	// is expressed in internal/monoclock's own units and the helper beside it
-	// reads the SAME clock (owner.go's nowMono), which is §7.2's premise for a
-	// local helper — a fake started at zero would put every intent in this
-	// stand past its deadline before it was ever sent.
-	hub := newPaneAccessHub(registrar, lookup, systemMonoClock{})
+	hub := newPaneAccessHub(registrar, lookup)
 	hub.setEpoch(sessionID, snap.AccessEpoch)
 	access := hub.Bind("sess-D", session.Identity{InstanceID: "backend-A", Epoch: 1}, EndpointAuthority{AdmissionEpoch: 1})
 	reach, err := access.Resolve(ctx, sessionID, workers.EffectSendInput)

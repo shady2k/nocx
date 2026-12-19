@@ -2,10 +2,9 @@
  * e2e: a slow SSH open states the wait and destination in the pane, offers
  * Cancel, and draws no cursor until the pane has a grid (nocx-q9od5).
  *
- * Helper installation now runs in the background (C9), so slowing an SFTP
- * upload no longer holds a pane open. Instead, hold a real SSH handshake on
- * the wire until the person cancels. A separate, healthy open proves that a
- * live pane still draws its cursor and records its first prompt.
+ * Hold a real SSH handshake on the wire to exercise cancellation before
+ * authentication and shell selection. A separate healthy Script open proves
+ * that a live pane draws its cursor and records its first prompt.
  */
 import path from 'node:path'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'

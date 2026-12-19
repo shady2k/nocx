@@ -1165,9 +1165,9 @@ func TestHelperSessionsRedialsAfterCarrierLoss(t *testing.T) {
 	}
 }
 
-// An installed artifact alone does not authorize a hosted open: the far
-// helper must already be serving this connection. Opening must not upload.
-func TestHostedOpenDoesNotUseInstallWithoutServingLease(t *testing.T) {
+// An installed artifact alone does not authorize reaching a helper without a
+// live connection. Opening must leave the pane unbound and the install intact.
+func TestHostedOpenRefusesWithoutALiveConnection(t *testing.T) {
 	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeerWithSpawner(t)}
 	c := newCoordinator(t, provider)
 	if _, err := installHelperFixture(t.Context(), "host.example", nil, provider, c.reg.source, deploy.Platform{GOOS: "linux", GOARCH: "amd64"}); err != nil {
@@ -1175,8 +1175,8 @@ func TestHostedOpenDoesNotUseInstallWithoutServingLease(t *testing.T) {
 	}
 	before := provider.install.uploadCount()
 	_, selected, err := c.reg.OpenHosted(t.Context(), remoteConfigFor(), "")
-	if err != nil || selected {
-		t.Fatalf("open without serving lease selected=%v err=%v", selected, err)
+	if err == nil || !selected {
+		t.Fatalf("open without a live connection selected=%v err=%v, want a refusal", selected, err)
 	}
 	if got := provider.install.uploadCount() - before; got != 0 {
 		t.Fatalf("hosted open uploaded %d files, want 0", got)
@@ -1186,10 +1186,8 @@ func TestHostedOpenDoesNotUseInstallWithoutServingLease(t *testing.T) {
 	}
 }
 
-// A destination with no available helper artifact must decline hosted delivery
-// before taking an install lease or opening a lane. The ordinary opener can
-// still serve the pane; declining is not permission to deploy another binary.
-func TestHostedOpenRefusesUnavailableArtifactWithoutInstalling(t *testing.T) {
+// An authenticated serving helper can own a shell without copying an artifact.
+func TestHostedOpenReusesServingHelperWithoutAnArtifactToUpload(t *testing.T) {
 	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeerWithSpawner(t)}
 	c := newCoordinatorWithoutFar(t, provider)
 	cfg := remoteConfigFor()
@@ -1202,15 +1200,15 @@ func TestHostedOpenRefusesUnavailableArtifactWithoutInstalling(t *testing.T) {
 		lookedUp = append(lookedUp, platform)
 	}}
 	before := provider.laneCount()
-	_, selected, err := c.reg.OpenHosted(ctx, cfg, "")
-	if err != nil || selected {
-		t.Fatalf("unavailable hosted helper selected=%v err=%v", selected, err)
+	opened, selected, err := c.reg.OpenHosted(ctx, cfg, "")
+	if err != nil || !selected || opened.Session == nil {
+		t.Fatalf("the serving helper did not open the shell: selected=%v err=%v", selected, err)
 	}
-	want := []deploy.Platform{{GOOS: "linux", GOARCH: "amd64"}}
-	if !slices.Equal(lookedUp, want) {
-		t.Fatalf("artifact lookups = %+v, want %+v", lookedUp, want)
+	defer func() { _ = opened.Session.Close() }()
+	if len(lookedUp) != 0 {
+		t.Fatalf("an already serving helper needs no artifact lookup, got %+v", lookedUp)
 	}
-	if provider.install != nil || provider.laneCount() != before {
-		t.Fatal("unavailable artifact installed or opened another helper lane")
+	if provider.install != nil || provider.laneCount() != before+1 {
+		t.Fatal("opening a shell on the serving helper should add only one shell lane")
 	}
 }

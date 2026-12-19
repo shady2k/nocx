@@ -495,7 +495,7 @@ func newS14Stand(t *testing.T) *s14Stand {
 	// over s14FakeHelper rather than a real helper daemon connection — see
 	// the file doc for exactly what that substitutes and what it does not.
 	helper := newS14FakeHelper(t, paneDrivers)
-	hub := newPaneAccessHub(record, helper, systemMonoClock{})
+	hub := newPaneAccessHub(record, helper)
 	// The real composition root's own wiring (app.go): a caller names a
 	// descendant by workers.spawn's participant id, never its real backend
 	// session, so Resolve needs enrol's own translation to find it — exactly

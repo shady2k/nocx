@@ -235,7 +235,10 @@ type Options struct {
 	// service mints is qualified by it, so a durable handle addresses its
 	// generation rather than needing a lookup service (D10).
 	Generation proto.GenerationID
-	Spawner    Spawner
+	// ReserveGeneration holds admission on this host until a spawn finishes.
+	// A nil release with no error means another generation owns admission.
+	ReserveGeneration func(context.Context) (release func(), err error)
+	Spawner           Spawner
 	// SSHSpawner opens a session whose process is a shell channel on a far
 	// host (nocx-50w7p.4). NIL IS A BUILD FACT, not a misconfiguration: a
 	// helper built without nocx_local_ssh links no ssh client, so it has
@@ -395,6 +398,7 @@ func newWithLifecycleTimer(opts Options, afterFunc lifecycleAfterFunc) *Service 
 	} else {
 		s.lifecycle = newDaemonLifecycleWithTimer(opts.StartupGrace, opts.ConnectedGrace, opts.OnDrained, afterFunc)
 	}
+	s.lifecycle.reserveGeneration = opts.ReserveGeneration
 	interval := opts.SweepInterval
 	if interval <= 0 {
 		interval = defaultSweepInterval
@@ -438,6 +442,9 @@ func (s *Service) sweepLoop(interval time.Duration) {
 // session so the last hosted session's drain waits for a commit or an abort
 // (nocx-oalo1.12.5).
 func (s *Service) Admit() (func(), error) { return s.lifecycle.admit() }
+
+// AdmitSSH holds this generation while an SSH resource is active.
+func (s *Service) AdmitSSH() (func(), error) { return s.lifecycle.admitSSH() }
 
 // ConnectionPanelWork is the host.PanelWork capability: this connection has
 // asked `git` or `fs` for something, so it is not a client on its way to a
@@ -1028,7 +1035,7 @@ func agentSet(set map[string]bool) []string {
 }
 
 func (s *Service) spawn(ctx context.Context, p proto.SpawnParams) (_ proto.SpawnResult, err error) {
-	finishAdmission, admissionErr := s.lifecycle.admit()
+	finishAdmission, admissionErr := s.lifecycle.admitSpawn(ctx)
 	if admissionErr != nil {
 		return proto.SpawnResult{}, admissionErr
 	}
@@ -1196,7 +1203,7 @@ func (s *Service) spawn(ctx context.Context, p proto.SpawnParams) (_ proto.Spawn
 // code on purpose: a second copy of "a session is registered once its process
 // exists" is where the two kinds of session would start disagreeing.
 func (s *Service) spawnSSH(ctx context.Context, p proto.SSHSpawnParams) (_ proto.SpawnResult, err error) {
-	finishAdmission, admissionErr := s.lifecycle.admit()
+	finishAdmission, admissionErr := s.lifecycle.admitSpawn(ctx)
 	if admissionErr != nil {
 		return proto.SpawnResult{}, admissionErr
 	}
@@ -2638,8 +2645,10 @@ type closedClaimedSession struct {
 	drains bool
 }
 
-// ResponseWritten drains the daemon once the answer to the close that ended
-// its last session is on the wire (host.ResponseObserver).
+// ResponseWritten drains the daemon once writing the answer to the close that
+// ended its last session has been attempted (host.ResponseObserver). A failed
+// write still must drain: admission is already closed, and keeping this daemon
+// alive cannot deliver the lost answer.
 //
 // The drain stops the daemon, and stopping it closes every connection — the
 // one carrying that answer included. Fired inside the handler, as it once

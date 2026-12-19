@@ -36,11 +36,11 @@ import (
 type exitEndableChannel struct {
 	done chan struct{}
 
-	mu      sync.Mutex
-	waitErr error
-	waitSet bool
-	closed  bool
-	ended   bool
+	mu       sync.Mutex
+	waitErr  error
+	waitSet  bool
+	closed   bool
+	endCalls int
 }
 
 func newExitEndableChannel() *exitEndableChannel {
@@ -78,7 +78,7 @@ func (c *exitEndableChannel) Close() error {
 // session again calls it instead of Close.
 func (c *exitEndableChannel) EndSession(context.Context) error {
 	c.mu.Lock()
-	c.ended = true
+	c.endCalls++
 	c.mu.Unlock()
 	return nil
 }
@@ -86,7 +86,13 @@ func (c *exitEndableChannel) EndSession(context.Context) error {
 func (c *exitEndableChannel) state() (closed, ended bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.closed, c.ended
+	return c.closed, c.endCalls > 0
+}
+
+func (c *exitEndableChannel) endCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.endCalls
 }
 
 // exitAt records the wait outcome and THEN closes done, mirroring exactly

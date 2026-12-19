@@ -13,6 +13,8 @@ import (
 	nocxlog "github.com/shady2k/nocx/internal/log"
 )
 
+const supportsSSH = true
+
 // holdSSHClient opens the ssh client this daemon holds and answers the seam
 // that serves it, for a build that has one: nocx_local_ssh is the tag
 // `make helper-local` passes, and it is what the client's own package is gated
@@ -35,7 +37,7 @@ import (
 // It takes no tool endpoint, and it used to (nocx-50w7p.18): that is a fact
 // about the caller that opens a pane, so it arrives on each spawn request
 // rather than being frozen here at the daemon's start.
-func holdSSHClient(log *slog.Logger) (sshSeam, error) {
+func holdSSHClient(log *slog.Logger, admission ...*daemonAdmission) (sshSeam, error) {
 	client, err := sshdial.New(log)
 	if err != nil {
 		return sshSeam{}, err
@@ -45,6 +47,9 @@ func holdSSHClient(log *slog.Logger) (sshSeam, error) {
 	// what that supervisor dials is this line. A second transport is a package
 	// and a different constructor here.
 	svc := sshsvc.New(sshconn.New(client, nocxlog.NewSlogAdapter(log)), log)
+	if len(admission) != 0 {
+		svc.SetAdmission(func() (func(), error) { return admission[0].sessions.AdmitSSH() })
+	}
 	log.Info("ssh service: this helper dials; the artifact it came from was built with nocx_local_ssh")
 	return sshSeam{
 		register: func(h *host.Host) { h.Register(svc) },

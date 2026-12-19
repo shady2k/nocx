@@ -1121,6 +1121,61 @@ func TestExplicitCloseOfLastSessionDrainsDaemon(t *testing.T) {
 	}
 }
 
+// A failed write still settles the close: leaving the daemon in draining state
+// without firing its callback would strand a generation that refuses spawns.
+func TestFailedCloseAnswerStillDrains(t *testing.T) {
+	drained := make(chan struct{})
+	svc := session.New(session.Options{
+		Generation: "gen-under-test",
+		Spawner:    &fakeSpawner{},
+		Log:        discardLog(),
+		OnDrained:  func() { close(drained) },
+	})
+	release := bindTo(svc, newSink())
+	t.Cleanup(func() { release(); svc.Close() })
+	entry := spawnOne(t, svc)
+	result, err := svc.Call(callCtx(), proto.OpCloseSession, mustJSON(t, proto.CloseSessionParams{Session: entry.Session}))
+	if err != nil {
+		t.Fatalf("close-session: %v", err)
+	}
+	select {
+	case <-drained:
+		t.Fatal("drained before the answer was attempted")
+	default:
+	}
+	svc.ResponseWritten(callCtx(), proto.OpCloseSession, result, host.AnswerDelivery{Withdrawn: true})
+	select {
+	case <-drained:
+	default:
+		t.Fatal("failed answer left the daemon draining indefinitely")
+	}
+}
+
+func TestFailedStopAnswerStillDrains(t *testing.T) {
+	drained := make(chan struct{})
+	svc := session.New(session.Options{
+		Generation: "gen-under-test",
+		Log:        discardLog(),
+		OnDrained:  func() { close(drained) },
+	})
+	t.Cleanup(svc.Close)
+	result, err := svc.Call(callCtx(), proto.OpStop, mustJSON(t, proto.StopParams{}))
+	if err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	select {
+	case <-drained:
+		t.Fatal("drained before the stop answer was attempted")
+	default:
+	}
+	svc.ResponseWritten(callCtx(), proto.OpStop, result, host.AnswerDelivery{Withdrawn: true})
+	select {
+	case <-drained:
+	default:
+		t.Fatal("failed stop answer did not drain the daemon")
+	}
+}
+
 // TestCloseSessionOfANonFinalSessionDoesNotDrainWhenAnswered proves the
 // answer hook drains only for the close that ended the daemon's last session.
 func TestCloseSessionOfANonFinalSessionDoesNotDrainWhenAnswered(t *testing.T) {

@@ -1061,13 +1061,15 @@ func New(opts ...Option) (*App, error) {
 	// during an install shows the row again without waiting for progress.
 	operationRows := transport.NewOperationRows()
 	panelSudoRelay := &remoteSudoRelay{}
+	farDial := &farHelperDial{over: overHelper, log: slogger, reverse: panelSudoRelay.handlers()}
 	farHelpers := farhelper.New(farhelper.Config{
 		Connections: farConns,
 		Modes:       hostModes,
 		Consents:    helperConsent,
 		Probe:       &farHelperProbe{local: localOpener, source: helperartifacts.DefaultSource},
 		Install:     &farHelperInstall{local: localOpener, over: overHelper, source: helperartifacts.DefaultSource, installs: helperInstalls},
-		Dial:        &farHelperDial{over: overHelper, log: slogger, reverse: panelSudoRelay.handlers()},
+		Dial:        farDial,
+		Spawn:       farDial,
 		InstallRows: farHelperInstallRows{rows: operationRows},
 		Log:         log.NewSlogAdapter(slogger),
 	})
@@ -2817,7 +2819,7 @@ func New(opts ...Option) (*App, error) {
 	// and classifies with paneDrivers, the SAME agent rule registry the
 	// watcher and the calibration already share (paneWatch is also this
 	// reader's answer for "what agent does this pane run").
-	accessHub := newPaneAccessHub(workerRecord, screenSource, systemMonoClock{})
+	accessHub := newPaneAccessHub(workerRecord, screenSource)
 	// A caller of session.read/keys/message names a descendant by
 	// workers.spawn's own "id" (workers.ParticipantID,
 	// contracts/tools/workers.spawn.schema.json's result) — the only id it

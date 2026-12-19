@@ -6569,6 +6569,10 @@ export class TerminalContent extends BasePaneContent {
       offer = standing
     }
     try {
+      const transport = this._connectionStore.current()?.observation.transport
+      if (transport?.state === 'failed' && transport.cause === 'no-channel') {
+        this._connectionHead?.note(null)
+      }
       await this._connectionClient.reconnectPane(this.pane.paneId, offer.connectionEpoch)
       return true
     } catch (err) {
@@ -6604,6 +6608,7 @@ export class TerminalContent extends BasePaneContent {
       return
     }
     try {
+      this._connectionHead?.note(null)
       await this._connectionClient.reconnectPane(paneId, epoch, 'open-plain')
     } catch (err) {
       const offer = this._connectionStore.plainOffer()
@@ -7062,6 +7067,7 @@ export class TerminalContent extends BasePaneContent {
               this._readyResolve(false)
               return this._finishBind('aborted')
             }
+            this._connectionHead?.note(err.message)
             return this._finishBind('no-channel')
           }
         }
@@ -12498,14 +12504,13 @@ export class TerminalContent extends BasePaneContent {
         // its height. It is glided; the freeze that precedes it has its own.
         this._setEditorPlacement('inline')
         if (!editor.isVisible) {
-          // Readiness can leave this same attempt open. Reveal its composer
-          // without taking a control's keyboard; a real completion retains
-          // the ordinary hand-back to the prompt.
+          // A returning prompt can reclaim the grid, but a focused text
+          // field elsewhere keeps the keyboard even after command completion.
           const attemptId = this.scrollback?.blockManager.runningBlock?.attemptId
           const focus =
-            !attemptId ||
-            this.lifecycle.attempt(attemptId)?.state !== 'open' ||
-            this.keyboardOnGridOrUnclaimed()
+            this.keyboardOnGridOrUnclaimed() ||
+            (!isTextEntry(document.activeElement) &&
+              (!attemptId || this.lifecycle.attempt(attemptId)?.state !== 'open'))
           const sb = this.scrollback
           if (sb) {
             sb.settleAround(() => {

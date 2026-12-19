@@ -263,6 +263,7 @@ func run() error {
 	helperKillDir := flag.String("helper-kill-dir", "", "watch <dir>/cue for the far helper's kill cue, announcing HELPERKILL=<dir>/cue: each new content SIGKILLs the helper daemon installed under this account's home and answers on stdout; empty disables the switch, and the directory is the caller's to remove")
 	portsTools := flag.String("ports-tools", "", "put port-probe fixtures in front of the session's PATH: `fake` is an ss that prints one fixed listener, `absent` is ss/netstat/lsof/sockstat exiting 127 with \"not found\" — a host with no port tool at all. Announced as PORTSTOOLS=<dir>, whose `calls` file records every invocation (portstools.go)")
 	hostKeyCue := flag.String("host-key-cue", "", "watch <dir>/cue for a rotation cue, announcing HOSTKEYCUE=<path>: each new content makes the NEXT connection present a different host key, the shape of a host whose key was replaced under a client that still trusts the old one; KNOWNHOSTS= keeps naming the original key. Answers HOSTKEYROTATED=<n> cue=<cue>, or HOSTKEYROTATEFAILED=<msg> cue=<cue>. Empty disables the switch, and the directory is the caller's to remove")
+	refusePTY := flag.Bool("refuse-pty", false, "reject PTY requests while allowing authentication and ordinary exec channels")
 	maxSessions := flag.Int("max-sessions", 0, "refuse the session channel beyond this many open at once on one connection, the way sshd's MaxSessions does, and free the slot when a channel closes: the client sees a channel refused as administratively prohibited (0 disables)")
 	bashrc := flag.String("bashrc", "", "plant <home>/.bashrc for an account whose login shell is broken: `hang` never finishes starting, `noisy` chatters and then works. Announced as BASHRC=<path>, and both write <home>/.e2e-sshd-bashrc-started as the positive signal that bash sourced it (sessionfaults.go)")
 	installFaultFlag := flag.String("install-fault", "", "make the account's own install impossible while its shell still works: `disk-full` answers every SFTP write as ENOSPC, `noexec` refuses to execute a program under <home>/.nocx (installfaults.go). Announced as INSTALLFAULT=<mode>")
@@ -318,6 +319,7 @@ func run() error {
 		changedHostKey:  *changedHostKey,
 		signInDelay:     *signInDelay,
 		maxSessions:     *maxSessions,
+		refusePTY:       *refusePTY,
 		installFault:    installFaultValue,
 	}
 
@@ -554,6 +556,7 @@ type serverFaults struct {
 	// with `administratively prohibited`, and the slot a channel held is free
 	// again once that channel closes (sessionfaults.go). Zero is no limit.
 	maxSessions int
+	refusePTY   bool
 	// installFault makes the account's own install impossible while the
 	// sessions it grants keep working: a full disk, or a home that cannot be
 	// executed from (installfaults.go). Empty stages nothing.
@@ -1174,6 +1177,11 @@ func handleSession(ch gossh.Channel, reqs <-chan *gossh.Request, faults serverFa
 		for req := range reqs {
 			switch req.Type {
 			case "pty-req":
+				if st.faults.refusePTY {
+					printLine("PTYREFUSED=1")
+					_ = req.Reply(false, nil)
+					continue
+				}
 				// RFC 4254 §6.2: term, cols, rows, width, height, modes.
 				var p struct {
 					Term  string

@@ -119,7 +119,7 @@
     },
     {
       "test": "e2e:e2e/ssh-foundation.spec.ts › six tabs on a sealed vault ask once and sign in once (C4)",
-      "bead": "nocx-8re3n"
+      "bead": "nocx-2dy8t"
     },
     {
       "test": "go:TestChannelCloseEndsForegroundJobWithoutClosingConnection",
@@ -188,6 +188,10 @@
     {
       "test": "go:TestStartupFidelity_ZshRunsEveryUserLoginPhase",
       "bead": "nocx-rbuer"
+    },
+    {
+      "test": "e2e:e2e/ssh-zsh-blocks.spec.ts › zsh over SSH: Stop and Ctrl+C both end a running command",
+      "bead": "nocx-ux128"
     },
     {
       "test": "go:TestSupersededHelpersRefuseSpawnsOnOpenConnections",

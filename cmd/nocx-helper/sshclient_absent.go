@@ -8,6 +8,8 @@ import (
 	"github.com/shady2k/nocx/internal/helper/host"
 )
 
+const supportsSSH = false
+
 // holdSSHClient answers a seam that registers nothing and releases nothing, and
 // that is the point of the build: this binary links no ssh client at all,
 // because nocx_local_ssh — what puts one in the helper installed on this
@@ -21,7 +23,7 @@ import (
 // able to. What a coordinator gets instead is `unknown_service` from the
 // dispatcher, which is a sentence about this build rather than a failure it has
 // to guess at (cmd/nocx-helper/sshservice.go).
-func holdSSHClient(*slog.Logger) (sshSeam, error) {
+func holdSSHClient(*slog.Logger, ...*daemonAdmission) (sshSeam, error) {
 	return sshSeam{
 		register: func(*host.Host) {},
 		release:  func() {},

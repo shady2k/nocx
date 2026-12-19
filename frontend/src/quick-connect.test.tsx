@@ -2204,4 +2204,104 @@ describe('sections and the row column (ALX-3577)', () => {
     input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     expect(openSSH).toHaveBeenCalledOnce()
   })
+
+  it('refuses a second remote helper reconnect while one is in progress and preserves palette, filter, and focus', async () => {
+    let resolveA!: () => void
+    const reconnectA = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveA = resolve
+        }),
+    )
+    const reconnectB = vi.fn(() => Promise.resolve())
+    let pending = false
+    const isPending = () => pending
+    const targets = [
+      {
+        id: 'pane-a',
+        sessionId: 'session-a',
+        title: 'Host Alpha',
+        pending: isPending,
+        run: () => {
+          if (pending) return
+          pending = true
+          void reconnectA().finally(() => {
+            pending = false
+          })
+        },
+      },
+      {
+        id: 'pane-b',
+        sessionId: 'session-b',
+        title: 'Host Beta',
+        pending: isPending,
+        run: () => {
+          if (pending) return
+          pending = true
+          void reconnectB().finally(() => {
+            pending = false
+          })
+        },
+      },
+    ]
+    const ctrl = new QuickConnectController()
+    const command = createRemoteReconnectCommand(() => targets)
+    try {
+      ctrl.mount(container, [
+        new ActionsQuickConnectProvider(vi.fn(), vi.fn(), undefined, undefined, () => [
+          {
+            id: command.id,
+            label: command.label,
+            detail: command.detail,
+            kind: 'command',
+            drill: command,
+            run: vi.fn(),
+          },
+        ]),
+      ])
+
+      const enter = () =>
+        input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+
+      // Launch A first and hold it in flight.
+      ctrl.showPalette()
+      await vi.waitFor(() => expect(rowTexts().join(' ')).toContain('Reconnect remote helper'))
+      typeQuery(input(), 'Reconnect remote helper')
+      enter()
+      await vi.waitFor(() => expect(rowTexts().join(' ')).toContain('Host Alpha'))
+      typeQuery(input(), 'Alpha')
+      enter()
+      expect(reconnectA).toHaveBeenCalledOnce()
+      expect(isPending()).toBe(true)
+      await vi.waitFor(() => expect(container.querySelector('dialog')?.open).toBe(false))
+
+      // While A is in flight, open Quick Connect and select B.
+      ctrl.showPalette()
+      await vi.waitFor(() => expect(rowTexts().join(' ')).toContain('Reconnect remote helper'))
+      typeQuery(input(), 'Reconnect remote helper')
+      enter()
+      await vi.waitFor(() => expect(rowTexts().join(' ')).toContain('Host Beta'))
+      typeQuery(input(), 'Beta')
+      input().focus()
+      enter()
+
+      // Visible refusal, palette/filter/focus kept, B not launched.
+      expect(reconnectB).not.toHaveBeenCalled()
+      expect(container.querySelector('dialog')?.open).toBe(true)
+      expect(input().value).toBe('Beta')
+      await vi.waitFor(() => expect(document.activeElement).toBe(input()))
+      expect(container.querySelector('[role="alert"]')?.textContent ?? '').toContain(
+        'A remote helper reconnect is already in progress.',
+      )
+
+      // Finish A, then select B again -> launches B exactly once and closes.
+      resolveA()
+      await vi.waitFor(() => expect(isPending()).toBe(false))
+      enter()
+      expect(reconnectB).toHaveBeenCalledOnce()
+      await vi.waitFor(() => expect(container.querySelector('dialog')?.open).toBe(false))
+    } finally {
+      ctrl.destroy()
+    }
+  })
 })

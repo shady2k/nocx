@@ -45,6 +45,9 @@ function observation(over: Partial<PaneConnection> = {}): PaneConnection {
     connectionEpoch: 1,
     generation: 1,
     instanceId: 'instance-1',
+    ...(over.transport?.state === 'connected' && over.shellFailure === undefined
+      ? { sessionId: 'shell' }
+      : {}),
     helper: { state: 'serving', action: 'none' },
     transport: { state: 'opening', stage: 'tcp', stateMs: 2000 },
     attempt: { shown: 'none', candidate: 'none', reason: '' },
@@ -598,6 +601,7 @@ describe('the connection head', () => {
       'pane.connection',
       observation({
         connectionEpoch: 2,
+        sessionId: 'shell',
         transport: { state: 'connected', plainShells: 0, stateMs: 0 },
       }),
     )
@@ -620,6 +624,22 @@ describe('the connection head', () => {
     expect(
       target.querySelector('[data-testid="connection-head"]')?.getAttribute('data-helper'),
     ).toBe('starting')
+  })
+
+  it('waits for the pane’s shell after SSH connects', () => {
+    mount()
+    const transport = { state: 'connected', stateMs: 1400, plainShells: 0 } as const
+    const pending = observation({ transport })
+    delete pending.sessionId
+    wire.deliver('pane.connection', pending)
+    expect(line()).toContain('Connecting')
+    expect(line()).not.toContain('Connected')
+
+    wire.deliver(
+      'pane.connection',
+      observation({ transport, connectionEpoch: 2, sessionId: 'shell' }),
+    )
+    expect(line()).toContain('Connected')
   })
 
   it('says nothing about a serving helper', () => {

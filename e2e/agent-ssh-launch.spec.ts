@@ -43,6 +43,8 @@ import {
   bindEndpoint,
   openControlPlane,
   promptReady,
+  selectSavedSSHProfile,
+  openHelperPaneAfterServing,
   type BackendEndpoint,
   type DisposableRoot,
   VaultBackend,
@@ -53,8 +55,6 @@ import { readStand } from './stand'
 const test = base
 
 const TAB = '.nocx-tab'
-const QUICK_CONNECT_SEARCH = '.quick-connect__search input'
-const QUICK_CONNECT_ITEM = '.quick-connect__item'
 const AGENT_APPROVAL_TITLE = "Allow this agent to use nocx's tools?"
 
 const serverBin = () => readStand().server
@@ -142,20 +142,13 @@ test.describe('a typed agent starts where its pane is', () => {
           keyPath: fixture.userKey,
         },
       })
-      await page.keyboard.press('Control+Shift+P')
-      const search = page.locator(QUICK_CONNECT_SEARCH)
-      await expect(search).toBeVisible({ timeout: 30_000 })
-      await search.fill(profileName)
-      await expect(page.locator(QUICK_CONNECT_ITEM, { hasText: profileName })).toBeVisible({
-        timeout: 30_000,
-      })
-      await page.keyboard.press('Enter')
+      await selectSavedSSHProfile(page, profileName)
       const methodAsk = page.getByRole('dialog').filter({ hasText: 'Choose how nocx connects' })
       await expect(methodAsk).toBeVisible({ timeout: 30_000 })
       await methodAsk.getByRole('radio', { name: 'Helper' }).click()
       await methodAsk.getByRole('button', { name: 'Continue' }).click()
       await expect(page.locator(TAB)).toHaveCount(2, { timeout: 120_000 })
-      await promptReady(page)
+      await openHelperPaneAfterServing(page, profileName)
 
       await page.keyboard.type('claude')
       await page.keyboard.press('Enter')

@@ -226,15 +226,13 @@ func TestAHostWithNothingConfiguredDialsTwentyTwo(t *testing.T) {
 // ── one open, one destination ──────────────────────────────────────────────
 //
 // THE INTERVAL, BOTH ENDS NAMED (nocx-u0yy1). An ssh open that runs the far
-// host's platform probe, the script publish and this machine's spawn is ONE
+// host's authentication, the script publish and this machine's spawn is ONE
 // attempt, and every leg of it dials the destination the attempt resolved. The
 // two failure modes this catches are the same shape: a leg that asks
 // ~/.ssh/config again and lands on an authority the person's open never named.
 //
-// The fixture's resolver can be switched AT THE PROBE — after the probe
-// authenticated, before it answered — which is an edited config with no sleep
-// in it. Everything after that point is only correct if it never resolves
-// again.
+// The resolver changes its answer as soon as it hands the open its snapshot.
+// Every later leg must use that snapshot.
 
 // aliasDestinationResolver is ~/.ssh/config for one alias, switchable between
 // two answers. EVERY ResolveConfig question is recorded, because "resolved
@@ -242,19 +240,9 @@ func TestAHostWithNothingConfiguredDialsTwentyTwo(t *testing.T) {
 type aliasDestinationResolver struct {
 	mu        sync.Mutex
 	current   ssh.HostConfig
+	next      ssh.HostConfig
 	configs   []string
 	hostCalls []string
-}
-
-func newAliasDestinationResolver(config ssh.HostConfig) *aliasDestinationResolver {
-	return &aliasDestinationResolver{current: config}
-}
-
-// use changes the answer a later question would receive.
-func (r *aliasDestinationResolver) use(config ssh.HostConfig) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.current = cloneHostConfig(config)
 }
 
 func cloneHostConfig(config ssh.HostConfig) ssh.HostConfig {
@@ -289,6 +277,7 @@ func (r *aliasDestinationResolver) ResolveConfig(_ context.Context, host string)
 	defer r.mu.Unlock()
 	r.configs = append(r.configs, host)
 	config := cloneHostConfig(r.current)
+	r.current = r.next
 	return &config, nil
 }
 
@@ -327,7 +316,7 @@ func fixturePort(t *testing.T, srv *pwSSHServer) int {
 
 // TestOneOpenResolvesTheAliasOnceAndEveryLegDialsIt is the regression the plan
 // names: through the REAL dispatcher (hostedOpeners.OpenHosted), a direct-host
-// alias runs the platform probe, the script publish and the shell, while the
+// alias authenticates, publishes the scripts and launches the shell, while the
 // fixture's ~/.ssh/config answer is replaced under the open. Exactly one
 // ResolveConfig question may be asked, it must be about the alias, and every
 // leg must have dialed fixture A.
@@ -342,18 +331,17 @@ func TestOneOpenResolvesTheAliasOnceAndEveryLegDialsIt(t *testing.T) {
 	srvB.acceptedKey = signerB.PublicKey()
 	srvB.acceptLaunchExec = true
 
-	resolver := newAliasDestinationResolver(ssh.HostConfig{
+	current := ssh.HostConfig{
 		HostName: "127.0.0.1", Port: fixturePort(t, srvA), User: filesFixtureUser,
 		IdentityFiles: []string{keyA}, IdentitiesOnly: true,
-	})
+	}
 	// WHAT A LATER LOOKUP WOULD FIND. Different port, different key: either one
 	// alone makes a second dial land on a machine the open never named.
 	next := ssh.HostConfig{
 		HostName: "127.0.0.1", Port: fixturePort(t, srvB), User: filesFixtureUser,
 		IdentityFiles: []string{keyB}, IdentitiesOnly: true,
 	}
-	switchOnce := sync.Once{}
-	srvA.onUname = func() { switchOnce.Do(func() { resolver.use(next) }) }
+	resolver := &aliasDestinationResolver{current: current, next: next}
 
 	stand := startFilesStandWithClient(t, srvA, nil, nil,
 		[]ssh.RealClientOption{ssh.WithConfigResolver(resolver)}, srvB)
@@ -409,22 +397,20 @@ func TestOneOpenResolvesTheAliasOnceAndEveryLegDialsIt(t *testing.T) {
 			offers, gossh.FingerprintSHA256(signerA.PublicKey()))
 	}
 	if got := srvB.acceptCount(); got != 0 {
-		t.Fatalf("fixture B accepted %d connection(s), want 0: no leg of this open may resolve after the probe",
+		t.Fatalf("fixture B accepted %d connection(s), want 0: every leg must use the open’s first resolution",
 			got)
 	}
 
-	// A'S OWN ACCOUNT OF THE OPEN: the probe's question, the home the publish
-	// writes into, the sftp channel it writes over, then the launch the shell
-	// was started with — in that order, on that host.
+	// Script publishes to the remote home over SFTP, then launches the shell.
+	// The first exec is the home lookup because Script skips platform discovery.
 	events := srvA.eventLog()
 	want := []string{
-		"exec:" + remoteprobe.UnameCommand,
 		"exec:" + remoteprobe.HomeCommand,
 		"subsystem:sftp",
 	}
 	if len(events) < len(want)+1 || !slices.Equal(events[:len(want)], want) ||
 		!strings.HasPrefix(events[len(want)], "launch:") {
-		t.Fatalf("fixture A was asked to do %v, want %v then a launch — the probe, the publish and the shell are one open", events, want)
+		t.Fatalf("fixture A was asked to do %v, want %v then a launch — the publish and the shell use the same destination", events, want)
 	}
 	if _, err := os.Stat(bundleManifest(homeA)); err != nil {
 		t.Fatalf("the bundle is not under fixture A's session home (%s): %v", homeA, err)
@@ -442,6 +428,11 @@ func TestOneOpenResolvesTheAliasOnceAndEveryLegDialsIt(t *testing.T) {
 	// A NEW OPEN IS A NEW QUESTION, and after the switch it lands on B: the
 	// snapshot covers this attempt and this attempt only.
 	second := cfg
+	// The transport builds a fresh config for each open, with no pin from
+	// the SSH connection a previous open authenticated.
+	secondRemote := *cfg.Remote
+	secondRemote.HostKeyFingerprint = ""
+	second.Remote = &secondRemote
 	second.PaneID = "0198f2b0-0000-7000-8000-0000000000ca"
 	openPanes(t, ctx, seam, second, "claim-second-alias-open")
 	if got := srvB.connCount(); got != 1 {

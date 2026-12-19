@@ -414,7 +414,7 @@ func TestPaneCloseRemovesTheBinding(t *testing.T) {
 	publishTestConnection(ws, "pane-1", 1, "connected", nil)
 	readNotification(t, conn, "pane.connection", wantWithin)
 
-	ws.closeSessionsForPanes(map[string]struct{}{"pane-1": {}})
+	_ = ws.closeSessionsForPanes(map[string]struct{}{"pane-1": {}})
 	if got := spy.closedPanes(); len(got) != 1 || got[0] != "pane-1" {
 		t.Fatalf("policy saw closures %v, want [pane-1]", got)
 	}

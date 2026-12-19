@@ -55,6 +55,7 @@ import (
 	"github.com/shady2k/nocx/internal/helper/endpoint"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	nocxlog "github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/version"
 )
 
 // Platform is this machine's build target. It is what the remote path learns
@@ -165,7 +166,8 @@ type Config struct {
 	// rather than a degenerate case: the daemon's own pre-bind probe asks
 	// whether a helper of its generation is already serving, and a process
 	// about to bind the endpoint must not spawn a competitor for it.
-	Binary string
+	Binary  string
+	Release version.BuildIdentity
 	// SentinelTTL bounds the handshake; zero is client.DefaultSentinelTTL.
 	SentinelTTL time.Duration
 	Log         *slog.Logger
@@ -257,8 +259,24 @@ type Config struct {
 // attempt and the reason — through log.From(ctx), which is what carries the
 // trace and request id the coordinator's own lines are read by.
 func Open(ctx context.Context, cfg Config) (*client.Client, error) {
+	return open(ctx, cfg, reach)
+}
+
+// PrepareRollback reaches an authenticated rollback target, starting its
+// installed helper if necessary. Keep the client open until Restore finishes.
+// Preparation leaves spawn admission with the selected helper.
+func PrepareRollback(ctx context.Context, cfg Config) (*client.Client, error) {
+	return open(ctx, cfg, func(ctx context.Context, cfg Config) (net.Conn, error) {
+		if cfg.Binary == "" {
+			return endpoint.Dial(ctx, cfg.Dir, cfg.Generation)
+		}
+		return endpoint.EnsureRollback(ctx, cfg.Dir, cfg.Generation, cfg.Binary)
+	})
+}
+
+func open(ctx context.Context, cfg Config, dial func(context.Context, Config) (net.Conn, error)) (*client.Client, error) {
 	for attempt := 1; ; attempt++ {
-		c, err := openOnce(ctx, cfg)
+		c, err := openOnce(ctx, cfg, dial)
 		if err == nil || !peerWentAway(err) {
 			return c, err
 		}
@@ -299,8 +317,8 @@ func peerWentAway(err error) bool {
 // openOnce makes ONE reach: dial (starting the installed binary when nothing
 // is serving and this caller supplied one), then perform the full handshake
 // over that socket.
-func openOnce(ctx context.Context, cfg Config) (*client.Client, error) {
-	conn, err := reach(ctx, cfg)
+func openOnce(ctx context.Context, cfg Config, dial func(context.Context, Config) (net.Conn, error)) (*client.Client, error) {
+	conn, err := dial(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +356,7 @@ func reach(ctx context.Context, cfg Config) (net.Conn, error) {
 	// generation we are reaching for, because Install put it there under its
 	// own content hash. The two arguments differ only for the bridge, which
 	// runs one generation's binary and may be asked for another's.
-	conn, err := endpoint.Ensure(ctx, cfg.Dir, cfg.Generation, cfg.Generation, cfg.Binary)
+	conn, err := endpoint.EnsureRelease(ctx, cfg.Dir, cfg.Generation, cfg.Binary, cfg.Release)
 	if err != nil {
 		return nil, fmt.Errorf("local helper %s: %w", short(cfg.Generation), err)
 	}

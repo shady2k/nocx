@@ -15,7 +15,6 @@ package session
 
 import (
 	"context"
-	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -75,7 +74,6 @@ func sendText(t *testing.T, hs *hostSession, epoch sessionruntime.ControlEpoch, 
 	got, err := hs.intent(context.Background(), proto.IntentParams{
 		Interactive: true,
 		AccessEpoch: uint64(epoch),
-		CommitBy:    math.MaxInt64,
 		Kind:        "text",
 		Payload:     []byte(text),
 	})

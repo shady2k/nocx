@@ -30801,9 +30801,14 @@ describe('a pane recovered by Retry takes the same gestures as any other', () =>
 // ═══════════════════════════════════════════════════════════════════════════
 // The composer does not name the machine twice (nocx-ygfkq)
 describe('a first SSH open with no session channel', () => {
-  it.each(['before', 'after'] as const)(
-    'allows Reconnect and resizes its shell when the offer arrives %s the RPC error',
-    async (when) => {
+  it.each([
+    ['Reconnect', 'before'],
+    ['Reconnect', 'after'],
+    ['Open with plain ssh', 'before'],
+    ['Open with plain ssh', 'after'],
+  ] as const)(
+    'allows %s and resizes its shell when the offer arrives %s the RPC error',
+    async (action, when) => {
       const client = makeClient()
       const pane = anchoredPane()
       const replacement = makeSession()
@@ -30840,13 +30845,16 @@ describe('a first SSH open with no session channel', () => {
         expect(tab.pane.querySelector('[data-testid="pane-start-error"]')).toBeNull()
 
         const head = tab.pane.querySelector('[data-testid="connection-head"]')
-        const button = head?.querySelector('button')
+        const button = [...(head?.querySelectorAll('button') ?? [])].find(
+          (candidate) => candidate.textContent === action,
+        )
         expect(head?.getAttribute('data-state')).toBe('failed')
-        expect(button?.textContent).toBe('Reconnect')
+        expect(head?.textContent).toContain('the far side granted no session channel')
         expect(button?.disabled).toBe(false)
         tab.setActive(true)
         button!.click()
         await vi.waitFor(() => expect(sessionOf(content).sessionId).toBe(replacement.sessionId))
+        expect(head?.textContent).not.toContain('the far side granted no session channel')
 
         replacement.fireScreenFrame(screenFrame(1, ['$ ']))
         await vi.waitFor(() => expect(paneScreen()?.revision).toBe(1))

@@ -42,6 +42,7 @@ import (
 	helpersession "github.com/shady2k/nocx/internal/helper/session"
 	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/session"
+	"github.com/shady2k/nocx/internal/settings"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/storage/storagetest"
 	"github.com/shady2k/nocx/internal/transport"
@@ -853,6 +854,13 @@ func TestAnUnacceptedReconnectKeepsTheShellItTookBack(t *testing.T) {
 			farMode := hostmode.Helper
 			stand := newHelperOpenStand(t, host, true, farMode)
 			conn, paneID := seedPane(t, stand.app)
+			// The spawner is a conventional shell under this reconnect test.
+			set := callAppWS(t, conn, "settings.set", map[string]any{
+				"key": settings.TerminalCompletionMode.Key(), "value": settings.CompletionModeShell,
+			}, 6)
+			if set.Error != nil {
+				t.Fatalf("select shell completion: %+v", set.Error)
+			}
 			generation := openOverWS(t, conn, stand.openSpec(paneID), 7)
 			before := stand.spawner().spawnedSessionIDs()
 			if len(before) != 1 {
@@ -931,6 +939,13 @@ func TestAnUnacceptedReconnectLeavesNoLiveHelperSessionAfterShutdown(t *testing.
 			}
 			stand := newHelperOpenStand(t, host, true, farMode)
 			conn, paneID := seedPane(t, stand.app)
+			// The spawner is a conventional shell under this reconnect test.
+			set := callAppWS(t, conn, "settings.set", map[string]any{
+				"key": settings.TerminalCompletionMode.Key(), "value": settings.CompletionModeShell,
+			}, 6)
+			if set.Error != nil {
+				t.Fatalf("select shell completion: %+v", set.Error)
+			}
 			generation := openOverWS(t, conn, stand.openSpec(paneID), 7)
 			first := stand.spawner().spawnedSessionIDs()
 			if len(first) != 1 {

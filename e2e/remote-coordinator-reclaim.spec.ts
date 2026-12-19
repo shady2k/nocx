@@ -106,6 +106,8 @@ import {
   clickIntoEditor,
   openControlPlane,
   promptReady,
+  selectSavedSSHProfile,
+  openHelperPaneAfterServing,
   showSidebarView,
   snapshotWatchedClients,
   watchClient,
@@ -115,6 +117,7 @@ import {
 } from './harness'
 import { rpc, startSshd, type SshdFixture } from './sshd-fixture'
 import { readStand } from './stand'
+import { recordPaneConnections } from './pane-connections'
 
 const test = base
 
@@ -198,6 +201,7 @@ async function freshClient(
   }
   // On the failure report from its first byte, and the harness's to close.
   watchClient(page, label)
+  recordPaneConnections(page)
   await bindEndpoint(page, endpoint)
   await page.goto('/')
   return page
@@ -360,16 +364,6 @@ function seedKnownHost(backend: VaultBackend, fixture: SshdFixture): void {
   writeFileSync(join(sshDir, 'known_hosts'), `${fixture.knownHosts}\n`)
 }
 
-async function openSavedProfile(page: Page, profileName: string): Promise<void> {
-  await page.keyboard.press('Control+Shift+P')
-  const search = page.locator('.quick-connect__search input')
-  await expect(search).toBeVisible({ timeout: 10_000 })
-  await search.fill(profileName)
-  const option = page.locator('.quick-connect__item', { hasText: profileName })
-  await expect(option).toBeVisible({ timeout: 10_000 })
-  await page.keyboard.press('Enter')
-}
-
 async function createProfileAndOpen(
   page: Page,
   endpoint: BackendEndpoint,
@@ -386,7 +380,7 @@ async function createProfileAndOpen(
       keyPath: fixture.userKey,
     },
   })
-  await openSavedProfile(page, profileName)
+  await selectSavedSSHProfile(page, profileName)
   return profileName
 }
 
@@ -397,8 +391,8 @@ async function createProfileAndOpen(
  *  helper on the host. The open itself does not resolve, and the tab does
  *  not appear, until the ask is answered.
  *
- *  The shell that comes up is NOT inside the seeded repository. Since
- *  ADR-0057 every pane is helper-hosted: the far nocx-helper spawns it
+ *  The new Helper tab starts after the first ordinary SSH tab has let the
+ *  installation finish (ADR-d3ggkw9d). The far nocx-helper spawns its shell
  *  through internal/pty (NewLocal), whose resolveCwd falls back to the
  *  login user's home when no cwd is given — the same place a REAL sshd
  *  starts a login shell. e2e-sshd's own `-repo` seeding only chdirs a shell
@@ -422,7 +416,7 @@ async function installHelperThroughProduct(
   await helperDialog.getByRole('button', { name: 'Continue' }).click()
   await expect(helperDialog).not.toBeVisible()
   await expect(page.locator(TAB)).toHaveCount(2, { timeout: 30_000 })
-  await promptReady(page)
+  await openHelperPaneAfterServing(page, profileName)
   // The editor can be focused before shell integration finishes; wait for the
   // product's observable readiness state before sending the cd command.
   await expect(
@@ -496,7 +490,7 @@ test('a remote helper build survives a fresh coordinator, names what it lost, an
     // The inventory entry below is what proves this is not the conventional
     // ssh path wearing the same tab: a conventional session has no
     // hostSessionId and appears in no inventory at all.
-    await openSavedProfile(first, profileName)
+    await selectSavedSSHProfile(first, profileName)
     await expect(first.locator(TAB)).toHaveCount(3, { timeout: 30_000 })
     const activePane = first.locator('.pane.active')
     await expect(activePane).toHaveAttribute('data-session-id', /.+/, { timeout: 90_000 })

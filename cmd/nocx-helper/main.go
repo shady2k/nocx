@@ -30,6 +30,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net"
@@ -59,6 +60,7 @@ import (
 	"github.com/shady2k/nocx/internal/portsprobe"
 	portshostsvc "github.com/shady2k/nocx/internal/portsprobe/hostsvc"
 	"github.com/shady2k/nocx/internal/sudoask"
+	"github.com/shady2k/nocx/internal/version"
 )
 
 func main() {
@@ -100,14 +102,6 @@ func main() {
 	// so every diagnostic goes to stderr (D22).
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	args := os.Args[1:]
-	if len(args) == 4 && args[0] == crashReceiverCommand {
-		if err := receiveCrashReport(os.Stdin, args[1], args[2], args[3]); err != nil {
-			ctx := nocxlog.WithLogger(context.Background(), nocxlog.NewSlogAdapter(log))
-			nocxlog.From(ctx).Warn("helper crash report could not be saved", "path", args[1], "err", err)
-			os.Exit(1)
-		}
-		return
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if len(args) > 0 && args[0] == "fish-channel" {
@@ -190,7 +184,15 @@ func main() {
 	generation := proto.GenerationID(contentHash)
 
 	switch {
-	case len(args) == 1 && args[0] == endpoint.ServeCommand:
+	case len(args) > 0 && (args[0] == endpoint.ServeCommand || args[0] == endpoint.PrepareRollbackCommand):
+		release, err := serveRelease(args[0], args[1:])
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		if err != nil {
+			nocxlog.From(startupCtx).Error("serve helper arguments", "err", err)
+			os.Exit(2)
+		}
 		// THE FILE OPENS BEFORE THE FIRST THING THAT CAN REFUSE. The daemon
 		// is started with no inherited streams (endpoint.startHelper), so a
 		// refusal logged to stderr reaches /dev/null and the app has nothing
@@ -222,9 +224,13 @@ func main() {
 			}
 			os.Exit(1)
 		}
-		crash := startCrashReceiver(ctx, exe, home, string(generation))
-		code := serve(ctx, serveLog, dir, home, generation, contentHash, exe)
-		crash.stop(ctx)
+		bindGeneration := (*endpoint.GenerationAdmission).Activate
+		if args[0] == endpoint.PrepareRollbackCommand {
+			bindGeneration = (*endpoint.GenerationAdmission).BindForRollback
+		}
+		crash := startCrashReporting(ctx, home, string(generation))
+		code := serve(ctx, serveLog, dir, home, generation, contentHash, exe, release, bindGeneration)
+		crash.close(ctx)
 		if logFile != nil {
 			_ = logFile.Close()
 		}
@@ -236,9 +242,19 @@ func main() {
 		ctx = nocxlog.WithLogger(ctx, nocxlog.NewSlogAdapter(log))
 		nocxlog.SetRoot(nocxlog.NewSlogAdapter(log))
 		os.Exit(bridge(ctx, log, dir, proto.GenerationID(args[1]), generation, exe))
+	case len(args) == 1 && args[0] == endpoint.CurrentGenerationCommand:
+		if err := printCurrentGeneration(startupCtx, dir, os.Stdout); err != nil {
+			nocxlog.From(startupCtx).Error("resolve current helper generation", "err", err)
+			os.Exit(1)
+		}
+	case len(args) == 1 && args[0] == endpoint.ResolveSpawnCommand:
+		if err := resolveSpawnGeneration(startupCtx, dir, exe, generation, supportsSSH, os.Stdin, os.Stdout); err != nil {
+			nocxlog.From(startupCtx).Error("resolve helper for new sessions", "err", err)
+			os.Exit(1)
+		}
 	default:
-		fmt.Fprintf(os.Stderr, "usage: nocx-helper %s | nocx-helper %s <generation> | nocx-helper mcp --socket <path> | nocx-helper --licenses\n",
-			endpoint.ServeCommand, endpoint.BridgeCommand)
+		fmt.Fprintf(os.Stderr, "usage: nocx-helper %s [-release-commit <commit> -release-built-at <UTC time>] | nocx-helper %s | nocx-helper %s <generation> | nocx-helper %s | nocx-helper %s | nocx-helper mcp --socket <path> | nocx-helper --licenses\n",
+			endpoint.ServeCommand, endpoint.PrepareRollbackCommand, endpoint.BridgeCommand, endpoint.CurrentGenerationCommand, endpoint.ResolveSpawnCommand)
 		os.Exit(2)
 	}
 }
@@ -251,7 +267,7 @@ func main() {
 // changed nothing. That is the race two coordinators reaching for the same
 // generation at the same time produce, and the socket is the only authority
 // present on both sides of it.
-func serve(ctx context.Context, log *slog.Logger, dir, home string, generation proto.GenerationID, contentHash, exe string) int {
+func serve(ctx context.Context, log *slog.Logger, dir, home string, generation proto.GenerationID, contentHash, exe string, release version.BuildIdentity, bindGeneration func(*endpoint.GenerationAdmission, context.Context, endpoint.GenerationSelection, func() error) error) int {
 	// Everything that can fail and is not the endpoint happens BEFORE the
 	// bind. The instance id used to be minted after it, which left one window
 	// in which the socket existed and this process was about to exit without
@@ -273,6 +289,16 @@ func serve(ctx context.Context, log *slog.Logger, dir, home string, generation p
 	}
 
 	if alreadyServing(ctx, log, dir, generation) {
+		if release != (version.BuildIdentity{}) {
+			admission, admissionErr := endpoint.OpenGenerationAdmission(dir)
+			if admissionErr == nil {
+				admissionErr = admission.RefreshRelease(ctx, generation, release)
+			}
+			if admissionErr != nil {
+				nocxlog.From(ctx).Error("refresh serving helper release", "err", admissionErr)
+				return 1
+			}
+		}
 		log.Info("a helper of this generation is already serving", "generation", generation)
 		return 0
 	}
@@ -335,19 +361,6 @@ func serve(ctx context.Context, log *slog.Logger, dir, home string, generation p
 		}
 	}()
 
-	ln, err := endpoint.Listen(dir, generation)
-	if err != nil {
-		if errors.Is(err, endpoint.ErrAlreadyServing) {
-			// Lost the bind between the probe and here. The winner serves;
-			// this process changed nothing and has nothing to report.
-			log.Info("another helper took the endpoint first", "generation", generation)
-			return 0
-		}
-		log.Error("endpoint", "err", err)
-		return 1
-	}
-	log.Info("serving", "endpoint", ln.Addr(), "generation", generation, "binary", exe)
-
 	factory := local.NewFactory()
 	defer factory.Stop()
 
@@ -401,7 +414,7 @@ func serve(ctx context.Context, log *slog.Logger, dir, home string, generation p
 	// artifact `make helpers` produces, which is what reaches a host nobody
 	// here controls — returns a seam that registers nothing, so every ssh op is
 	// answered `unknown_service`.
-	sshCap, err := holdSSHClient(log)
+	sshCap, err := holdSSHClient(log, admission)
 	if err != nil {
 		log.Error("ssh client", "err", err)
 		return 1
@@ -412,7 +425,34 @@ func serve(ctx context.Context, log *slog.Logger, dir, home string, generation p
 	defer stopDaemon()
 	sudoBroker, closeSudoBroker := openSudoBroker(daemonCtx, agentHelperPath)
 	defer closeSudoBroker()
+	generationAdmission, err := endpoint.OpenGenerationAdmission(dir)
+	if err != nil {
+		nocxlog.From(ctx).Error("open helper generation admission", "err", err)
+		return 1
+	}
+	var ln net.Listener
+	selection := endpoint.GenerationSelection{Generation: generation, Release: release, SSH: sshCap.sessionSpawner != nil}
+	err = bindGeneration(generationAdmission, daemonCtx, selection, func() error {
+		var listenErr error
+		ln, listenErr = endpoint.Listen(dir, generation)
+		return listenErr
+	})
+	if ln != nil {
+		defer func() { _ = ln.Close() }()
+	}
+	if errors.Is(err, endpoint.ErrAlreadyServing) {
+		nocxlog.From(ctx).Info("another helper took the endpoint first", "generation", generation)
+		return 0
+	}
+	if err != nil {
+		nocxlog.From(ctx).Error("bind helper generation", "generation", generation, "err", err)
+		return 1
+	}
+	log.Info("serving", "endpoint", ln.Addr(), "generation", generation, "binary", exe)
 	sessions := session.New(session.Options{
+		ReserveGeneration: func(ctx context.Context) (func(), error) {
+			return generationAdmission.Reserve(ctx, generation)
+		},
 		Generation:     generation,
 		StartupGrace:   session.MeasuredStartupGrace,
 		ConnectedGrace: session.ConnectedIdleGrace,
@@ -428,6 +468,7 @@ func serve(ctx context.Context, log *slog.Logger, dir, home string, generation p
 	// The daemon's admission is the session service's lifecycle; the fs service
 	// was built with this binding before the endpoint existed.
 	admission.sessions = sessions
+	maybeTriggerCrashTest()
 
 	if err := endpoint.Serve(daemonCtx, ln, func(conn net.Conn) {
 		h := host.New(conn, conn, contentHash, instanceID, log)

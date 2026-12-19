@@ -22,6 +22,21 @@ var ErrGenerationLockHeld = errors.New("helper generation is held")
 // pathname and inode survive retirement, so a daemon racing the rename
 // cannot acquire a new lock just because the old directory has moved.
 func LockGeneration(directory, generationDir string, kind int) (*os.File, error) {
+	lockDir, err := GenerationLockDir(directory)
+	if err != nil {
+		return nil, err
+	}
+	lockPath := filepath.Join(lockDir, filepath.Base(generationDir)+".lock")
+	lock, err := fsatomic.OpenFlock(lockPath, kind|unix.LOCK_NB)
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		return nil, ErrGenerationLockHeld
+	}
+	return lock, err
+}
+
+// GenerationLockDir is the machine-specific coordination directory in the
+// account's private endpoint directory, including on hosts with a shared home.
+func GenerationLockDir(directory string) (string, error) {
 	// THE NAME MAY BE MINTED, and on a container it always is. What this
 	// directory is scoped to is "one machine as this home sees it", and the
 	// host's own identifier is only one way to answer that: a container
@@ -33,16 +48,11 @@ func LockGeneration(directory, generationDir string, kind int) (*os.File, error)
 	// rather than made a second time.
 	machine, err := contentkey.MachineIDOrMinted(directory)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	lockDir := filepath.Join(directory, fmt.Sprintf("hold-%x", sha256.Sum256([]byte(machine))))
 	if mkdirErr := os.MkdirAll(lockDir, 0o700); mkdirErr != nil {
-		return nil, mkdirErr
+		return "", mkdirErr
 	}
-	lockPath := filepath.Join(lockDir, filepath.Base(generationDir)+".lock")
-	lock, err := fsatomic.OpenFlock(lockPath, kind|unix.LOCK_NB)
-	if errors.Is(err, unix.EWOULDBLOCK) {
-		return nil, ErrGenerationLockHeld
-	}
-	return lock, err
+	return lockDir, nil
 }

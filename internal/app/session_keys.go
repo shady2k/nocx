@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/shady2k/nocx/internal/agentdriver"
@@ -23,13 +24,6 @@ import (
 	"github.com/shady2k/nocx/internal/sessionruntime"
 	"github.com/shady2k/nocx/internal/workers"
 )
-
-// commitWindow is how far ahead of "now" every intent's own commitBy is set
-// (design §7.2): 5s after the coordinator sends it, on the shared monotonic
-// clock, so a helper that never acknowledges an access-epoch bump is waited
-// out by the LATEST commitBy this coordinator sent that session, never by a
-// duration a test would have to fake elapsing.
-const commitWindow = 5 * time.Second
 
 // optionSettle bounds how long the option loop (design §6.4) waits, after
 // sending one Up/Down, for a snapshot whose selection moved by exactly one.
@@ -77,14 +71,8 @@ type paneKeys struct {
 	hub    *paneAccessHub
 }
 
-// newPaneKeys builds a PaneKeys over reader (the session.read path's own
-// mint record and its Read for the option loop's re-reads) and hub (the
-// authority chain's StillHolds, the admission gate, the commitBy ledger,
-// the per-session helper lookup and the monotonic clock — hub already owns
-// all five, so a caller passing its own helpers/clock alongside hub would
-// be a second owner of facts hub already keeps; this is a deliberate,
-// documented narrowing of the plan's newPaneKeys(reader, hub, helpers)
-// signature to newPaneKeys(reader, hub) for that reason).
+// newPaneKeys shares the target records from session.read and uses the hub
+// for authority checks, admission and per-session helper lookup.
 func newPaneKeys(reader paneKeysReader, hub *paneAccessHub) *paneKeys {
 	return &paneKeys{reader: reader, hub: hub}
 }
@@ -175,12 +163,11 @@ func encodeKeyOrText(req assistant.KeysRequest) (kind string, payload []byte, er
 
 // commitStep is the one place that spends a target: the authority re-check
 // (design §7.1's "resolved server-side per call", §6.2's StillHolds), the
-// admission gate a bump holds closed (§7.2), the commitBy this coordinator
-// promises (§7.2), and the helper round trip with its own transport-error
-// recovery (§7.2's "transport timeouts are not safety boundaries" — a
-// failed call is resolved through session.intent.status before it is ever
-// reported, and only reported indeterminate, never cancelled, once that
-// cannot answer either).
+// admission gate a bump holds closed (§7.2), and the helper round trip with
+// its own transport-error recovery (§7.2's "transport timeouts are not safety
+// boundaries" — a failed call is resolved through session.intent.status before
+// it is ever reported, and only reported indeterminate, never cancelled or
+// retried with payload, once that cannot answer either).
 func (k *paneKeys) commitStep(ctx context.Context, da *DescendantPaneAccess, sessionID string, chain workers.Chain, token, tokenID string, accessEpoch uint64, kind string, payload []byte) (assistant.KeysResult, error) {
 	if !k.hub.admitting(sessionID) {
 		// A revocation's bump is outstanding for this session right now
@@ -198,12 +185,12 @@ func (k *paneKeys) commitStep(ctx context.Context, da *DescendantPaneAccess, ses
 	if !ok {
 		return assistant.KeysResult{}, fmt.Errorf("session.keys: %w", errNoPaneRuntime)
 	}
-	now := k.clockNow()
-	commitBy := now + Nanos(commitWindow)
-	k.hub.noteCommitBy(sessionID, commitBy)
 
+	// Protocol 59 helpers that enforce CommitBy compare it against their
+	// own monotonic clock. The largest wire value leaves delivery open
+	// without using either machine's clock.
 	result, err := helper.Intent(ctx, sessionID, proto.IntentParams{
-		Token: token, AccessEpoch: accessEpoch, CommitBy: int64(commitBy), Kind: kind, Payload: payload,
+		Token: token, AccessEpoch: accessEpoch, CommitBy: math.MaxInt64, Kind: kind, Payload: payload,
 	})
 	if err == nil {
 		return fromIntentResult(result, 0), nil
@@ -211,18 +198,18 @@ func (k *paneKeys) commitStep(ctx context.Context, da *DescendantPaneAccess, ses
 	// The RPC itself failed: this step's own outcome is unknown, never
 	// assumed not to have happened (design §7.2). session.intent.status
 	// (never presenting the payload again) is asked before anything is
-	// reported; pollStatus tries it at least once even if commitBy has
-	// already passed, and reports indeterminate — never cancelled — once
+	// reported, and reports indeterminate — never cancelled — once
 	// neither the call nor the poll can answer.
-	return k.pollStatus(ctx, sessionID, tokenID, commitBy)
+	return k.pollStatus(ctx, sessionID, tokenID)
 }
 
-// pollStatus is commitStep's short recovery loop: retry session.intent.status
-// until it answers a terminal result or commitBy passes, never longer —
-// once commitBy has passed, no old intent can still commit (design §7.2),
-// so an answer of "unknown" or "in_progress" past that point is reported
-// indeterminate rather than waited on further.
-func (k *paneKeys) pollStatus(ctx context.Context, sessionID, tokenID string, commitBy Nanos) (assistant.KeysResult, error) {
+// pollStatus is commitStep's recovery loop: retry session.intent.status
+// while the helper reports "in_progress" until a terminal result arrives, an
+// error occurs, status leaves "in_progress" (e.g. "unknown"), or the
+// coordinator stops waiting. That wait does not control intent delivery.
+func (k *paneKeys) pollStatus(ctx context.Context, sessionID, tokenID string) (assistant.KeysResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, paneHelperResponseTimeout)
+	defer cancel()
 	if k.hub.lookup == nil {
 		return assistant.KeysResult{State: "indeterminate"}, nil
 	}
@@ -235,7 +222,7 @@ func (k *paneKeys) pollStatus(ctx context.Context, sessionID, tokenID string, co
 		if err == nil && status.Result != nil {
 			return fromIntentResult(*status.Result, 0), nil
 		}
-		if k.clockNow() >= commitBy {
+		if err != nil || status.State != "in_progress" {
 			return assistant.KeysResult{State: "indeterminate"}, nil
 		}
 		select {
@@ -244,13 +231,6 @@ func (k *paneKeys) pollStatus(ctx context.Context, sessionID, tokenID string, co
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-}
-
-func (k *paneKeys) clockNow() Nanos {
-	if k.hub.clock == nil {
-		return 0
-	}
-	return k.hub.clock.Now()
 }
 
 // sendOption is the coordinator-side loop design §6.4 describes: under the

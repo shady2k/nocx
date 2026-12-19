@@ -172,7 +172,7 @@ func TestPaneClosedWhileReplacementOpensLeavesNoSession(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { result <- ws.ReconnectPane(context.Background(), helperOpenPane, 1) }()
 	<-helper.entered
-	ws.closeSessionsForPanes(map[string]struct{}{helperOpenPane: {}})
+	_ = ws.closeSessionsForPanes(map[string]struct{}{helperOpenPane: {}})
 	close(helper.resume)
 	if err := <-result; err == nil {
 		t.Fatal("closed pane replacement succeeded")

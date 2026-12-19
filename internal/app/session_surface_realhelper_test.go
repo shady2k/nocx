@@ -668,7 +668,7 @@ func newS14RealStand(t *testing.T, mockDir, stateDir string, opts ...s14RealOpti
 	// this test opens is local, and paneScreen.owner asks the local opener
 	// first (see its own doc). The SAME screen built above feeds both this
 	// hub and paneobserve/WithPaneScreens — one real source, not two.
-	hub := newPaneAccessHub(record, screen, systemMonoClock{})
+	hub := newPaneAccessHub(record, screen)
 	// See newS14Stand's own note (session_surface_happypath_test.go): a
 	// caller names a descendant by workers.spawn's participant id, and
 	// Resolve needs enrol's translation to reach its real backend session.

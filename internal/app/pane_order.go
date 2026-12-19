@@ -71,14 +71,10 @@ type paneOrderCarrier struct {
 	// integrated and plain are the same seam with one difference that matters:
 	// the plain one carries no lifecycle kernel, because a raw login shell has
 	// no accepted domain to prove.
-	integrated hostedSpawn
-	plain      hostedSpawn
-	// integratedOpen and plainOpen are the far route's carriers (ALX-2174).
-	// The far helper's shell has its own attach, adoption and lifecycle, and
-	// this machine's helper supplies the plain shell; neither is spawn.run on
-	// the local carrier. Nil keeps the local script/raw arms above.
-	integratedOpen func(ctx context.Context, shell *orderedShell) (transport.HostedSessionOpen, error)
-	plainOpen      func(ctx context.Context) (transport.HostedSessionOpen, error)
+	integrated     hostedSpawn
+	plain          hostedSpawn
+	integratedOpen func(context.Context, *orderedShell) (transport.HostedSessionOpen, error)
+	plainOpen      func(context.Context) (transport.HostedSessionOpen, error)
 
 	mu               sync.Mutex
 	integratedParams proto.SSHSpawnParams
@@ -127,7 +123,8 @@ func (c *paneOrderCarrier) Integrated(ctx context.Context) (panedriver.Candidate
 			return nil, err
 		}
 		shell.claim = hosted.Claim
-		shell.res = hostedSpawnResult{Session: hosted.Session, Hosted: &hosted, Claim: hosted.Claim}
+		shell.hosted = &hosted
+		shell.res = hostedSpawnResult{Session: hosted.Session, Claim: hosted.Claim}
 		if hosted.StartLifecycle != nil {
 			hosted.StartLifecycle()
 		}
@@ -184,7 +181,8 @@ func (c *paneOrderCarrier) Plain(ctx context.Context) (panedriver.Candidate, err
 			return nil, err
 		}
 		shell.claim = hosted.Claim
-		shell.res = hostedSpawnResult{Session: hosted.Session, Hosted: &hosted, Claim: hosted.Claim}
+		shell.hosted = &hosted
+		shell.res = hostedSpawnResult{Session: hosted.Session, Claim: hosted.Claim}
 		shell.proved()
 		shell.tapInput()
 		return shell, nil
@@ -402,6 +400,17 @@ func (c *paneOrderCarrier) Close(_ context.Context, candidate panedriver.Candida
 		return errors.New("open order: close a candidate this carrier did not open")
 	}
 	shell.end()
+	// THE FAR CANDIDATE'S OWN CARRIER GOES WITH IT. Its lane, tools and client
+	// belong to this shell alone; the serving lease other panes share is not
+	// touched (ALX-2174).
+	if shell.hosted != nil {
+		if shell.hosted.AbortCarrier != nil {
+			defer shell.hosted.AbortCarrier()
+		}
+		if shell.hosted.AbortLifecycle != nil {
+			defer shell.hosted.AbortLifecycle()
+		}
+	}
 	if c.opener == nil || c.opener.registry == nil || shell.res.Session == nil {
 		return nil
 	}
@@ -415,17 +424,6 @@ func (c *paneOrderCarrier) Close(_ context.Context, candidate panedriver.Candida
 	sid := shell.res.Session.ID()
 	if err := c.opener.registry.EndSession(sid); err != nil {
 		return fmt.Errorf("end the %s candidate: %w", sid, err)
-	}
-	// THE FAR CANDIDATE'S OWN CARRIER GOES WITH IT. Its lane, tools and client
-	// belong to this shell alone; the serving lease other panes share is not
-	// touched (ALX-2174).
-	if shell.res.Hosted != nil {
-		if shell.res.Hosted.AbortLifecycle != nil {
-			shell.res.Hosted.AbortLifecycle()
-		}
-		if shell.res.Hosted.AbortCarrier != nil {
-			shell.res.Hosted.AbortCarrier()
-		}
 	}
 	// THE ROW GOES WITH THE CONFIRMED END. A hidden candidate or a replaced
 	// plain shell has no pane and nobody who will ever show it, so its restore
@@ -535,11 +533,6 @@ func (c *paneOrderCarrier) isChannelRefusal(err error) bool {
 	return errors.As(err, &refusal) && refusal.Code == proto.ErrCodeChannelRefused
 }
 
-// farIntegrationFatal answers whether a far candidate's failure is one a plain
-// shell would meet too: a host key nobody accepted, a refused credential, a
-// consent decision the person has not given. A far helper PROCESS that timed
-// out or died is not one of those, and the plain channel is exactly the shell
-// that gives the person a prompt (ALX-2174).
 func farIntegrationFatal(err error) bool {
 	if err == nil {
 		return false
@@ -562,7 +555,8 @@ func farIntegrationFatal(err error) bool {
 // orderedShell is one candidate: a real helper-hosted shell, plus the two
 // channels the order reads it through.
 type orderedShell struct {
-	res hostedSpawnResult
+	res    hostedSpawnResult
+	hosted *transport.HostedSessionOpen
 
 	ready  chan struct{}
 	failed chan error

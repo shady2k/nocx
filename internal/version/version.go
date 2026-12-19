@@ -103,6 +103,19 @@ type BuildIdentity struct {
 	BuiltAt string `json:"builtAt"`
 }
 
+// Equal compares the release commit and build instant across RFC 3339 encodings.
+func (b BuildIdentity) Equal(other BuildIdentity) bool {
+	if b == other {
+		return true
+	}
+	if b.Commit != other.Commit {
+		return false
+	}
+	left, leftErr := time.Parse(time.RFC3339, b.BuiltAt)
+	right, rightErr := time.Parse(time.RFC3339, other.BuiltAt)
+	return leftErr == nil && rightErr == nil && left.Equal(right)
+}
+
 // Identity reads the existing link-time stamps; it owns no second copy.
 func Identity() BuildIdentity {
 	return BuildIdentity{Commit: Commit, BuiltAt: Date}

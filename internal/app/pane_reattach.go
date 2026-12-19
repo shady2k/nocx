@@ -264,6 +264,65 @@ func (r *paneShellReattacher) carrierFor(sid session.ID) *hostedShellCarrier {
 	return r.registry.hosts[sid]
 }
 
+// CapturePaneShellEnd pins the carrier during the pane's closing claim.
+func (r *paneShellReattacher) CapturePaneShellEnd(ref transport.PaneShellRef) transport.PaneShellEnd {
+	carrier := r.carrierFor(ref.Session)
+	if carrier == nil || carrier.f == nil || carrier.f.host != ref.Host || carrier.f.account != ref.Account ||
+		carrier.f.install.generation != ref.Generation || carrier.f.install.command != ref.HelperCommand {
+		return transport.PaneShellEnd{}
+	}
+	// Prefer the serving lane the pane opened with. A restored pane can also
+	// have established a serving lease by the time its bridge is reset.
+	control := carrier.closeControl
+	if control == nil && r.opener != nil && r.registry.far != nil {
+		if connection, bound := r.opener.paneConnections().SessionConnectionID(ref.PaneID, string(ref.Session)); bound {
+			if lease, serving := r.registry.far.Serving(connection); serving && lease.HostKeyFingerprint == carrier.f.fp &&
+				lease.Installed.Generation == ref.Generation {
+				control = lease.Client()
+			}
+		}
+	}
+	return transport.PaneShellEnd{
+		End: func(ctx context.Context) error {
+			release, err := r.registry.admitHelper(carrier.f.fp)
+			if err != nil {
+				return err
+			}
+			defer release()
+			carrier.mu.Lock()
+			current, instance := carrier.client, carrier.shellInstance
+			carrier.mu.Unlock()
+			c := existingShellConnection(current, instance)
+			if c == nil {
+				c = existingShellConnection(control, instance)
+			}
+			if c == nil {
+				return errors.New("no open connection to the original remote helper")
+			}
+			err = c.CloseSession(ctx, client.HostSessionID{Generation: ref.Generation, Session: string(ref.Session)})
+			if isNoSuchSession(err) {
+				return nil
+			}
+			return err
+		},
+		Release: func() { r.registry.endHostedCarrier(carrier) },
+	}
+}
+
+// A close may borrow an open connection to the original process. A new
+// bridge can start a daemon, so acquiring one cannot confirm the old process.
+func existingShellConnection(c *client.Client, instance string) *client.Client {
+	if c == nil || instance == "" || c.InstanceID() != instance {
+		return nil
+	}
+	select {
+	case <-c.Done():
+		return nil
+	default:
+		return c
+	}
+}
+
 // inventory asks the helper once what it holds. A failure is an ERROR and never
 // an empty answer: "the host did not answer" and "the host holds nothing" are
 // the two facts C16 exists to separate.

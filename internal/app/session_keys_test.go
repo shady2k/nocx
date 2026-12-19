@@ -15,7 +15,9 @@ package app
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
+	"testing/synctest"
 
 	"github.com/shady2k/nocx/internal/agentdriver"
 	"github.com/shady2k/nocx/internal/assistant"
@@ -79,7 +81,7 @@ func newTestPaneAccess(t *testing.T, suffix string, helper paneHelpers) (*paneAc
 	}
 	sessionID := string(w.Participant.ID)
 	lookup := &fakeLookup{helpers: map[string]paneHelpers{sessionID: helper}}
-	hub := newPaneAccessHub(registrar, lookup, &fakePaneClock{})
+	hub := newPaneAccessHub(registrar, lookup)
 	access := hub.Bind(controllerSession, session.Identity{InstanceID: "backend-A", Epoch: 1}, EndpointAuthority{AdmissionEpoch: 1})
 	reach, err := access.Resolve(ctx, sessionID, workers.EffectSendInput)
 	if err != nil {
@@ -268,21 +270,15 @@ func TestALostResponseIsRecoveredByStatus(t *testing.T) {
 	}
 }
 
-// unanswerableHelper never answers a terminal status; it advances the
-// shared fake clock itself on every status poll, so the test needs no real
-// sleep to reach "commitBy has passed" (AGENTS.md: wait on an observable
-// state change, never a duration) — the observable state here being the
-// clock reading this fake itself advances.
-type unanswerableHelper struct {
-	clock *fakePaneClock
-}
+// unanswerableHelper answers Status with "unknown" after an uncertain Intent
+// failure, so the poll terminates immediately as indeterminate without retrying.
+type unanswerableHelper struct{}
 
 func (h *unanswerableHelper) Intent(context.Context, string, proto.IntentParams) (proto.IntentResult, error) {
 	return proto.IntentResult{}, errors.New("transport: no response")
 }
 
 func (h *unanswerableHelper) IntentStatus(context.Context, string, string) (proto.IntentStatusResult, error) {
-	h.clock.advance(h.clock.Now() + Nanos(10_000_000_000)) // +10s: past any 5s commitWindow
 	return proto.IntentStatusResult{State: "unknown"}, nil
 }
 
@@ -309,10 +305,9 @@ func TestAnUnanswerableIntentIsIndeterminateNeverCancelled(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	sessionID := string(w.Participant.ID)
-	clock := &fakePaneClock{}
-	helper := &unanswerableHelper{clock: clock}
+	helper := &unanswerableHelper{}
 	lookup := &fakeLookup{helpers: map[string]paneHelpers{sessionID: helper}}
-	hub := newPaneAccessHub(registrar, lookup, clock)
+	hub := newPaneAccessHub(registrar, lookup)
 	access := hub.Bind("sess-unanswerable", session.Identity{InstanceID: "backend-A", Epoch: 1}, EndpointAuthority{AdmissionEpoch: 1})
 	reach, err := access.Resolve(ctx, sessionID, workers.EffectSendInput)
 	if err != nil {
@@ -534,3 +529,177 @@ func TestAnOptionAlreadySelectedConfirmsInOneStep(t *testing.T) {
 }
 
 func strPtr(s string) *string { return &s }
+
+type recoveryPollHelper struct {
+	intentCalls   int
+	intentParams  []proto.IntentParams
+	statusCalls   int
+	statusScript  []proto.IntentStatusResult
+	statusErrors  []error
+	accessBumpErr error
+}
+
+func (h *recoveryPollHelper) Intent(_ context.Context, _ string, p proto.IntentParams) (proto.IntentResult, error) {
+	h.intentCalls++
+	h.intentParams = append(h.intentParams, p)
+	return proto.IntentResult{}, errors.New("transport: interrupted")
+}
+
+func (h *recoveryPollHelper) IntentStatus(ctx context.Context, _, _ string) (proto.IntentStatusResult, error) {
+	idx := h.statusCalls
+	h.statusCalls++
+	if idx < len(h.statusErrors) && h.statusErrors[idx] != nil {
+		return proto.IntentStatusResult{}, h.statusErrors[idx]
+	}
+	if idx < len(h.statusScript) {
+		return h.statusScript[idx], nil
+	}
+	if err := ctx.Err(); err != nil {
+		return proto.IntentStatusResult{}, err
+	}
+	return proto.IntentStatusResult{State: "in_progress"}, nil
+}
+
+func (h *recoveryPollHelper) AccessBump(_ context.Context, _ string, above uint64) (uint64, error) {
+	if h.accessBumpErr != nil {
+		return 0, h.accessBumpErr
+	}
+	return above + 1, nil
+}
+
+func (h *recoveryPollHelper) Snapshot(context.Context, string) (proto.SnapshotResult, error) {
+	return proto.SnapshotResult{}, errors.New("recoveryPollHelper: Snapshot not configured")
+}
+
+func (h *recoveryPollHelper) Target(context.Context, string, proto.TargetParams) (proto.TargetResult, error) {
+	return proto.TargetResult{}, errors.New("recoveryPollHelper: Target not configured")
+}
+
+func TestPaneKeysSendsLegacyNoDeadlineAndPollsUntilTerminalWithoutRetry(t *testing.T) {
+	helper := &recoveryPollHelper{
+		statusScript: []proto.IntentStatusResult{
+			{State: "in_progress"},
+			{State: "in_progress"},
+			{State: "executed", Result: &proto.IntentResult{State: "executed", BytesWritten: 1}},
+		},
+	}
+	hub, access, chain, sessionID := newTestPaneAccess(t, "poll-terminal", helper)
+	reader := &fakeKeysReader{records: inputTargetRecord(access, chain, sessionID)}
+	keys := newPaneKeys(reader, hub)
+
+	key := assistant.KeyName("Enter")
+	res, err := keys.Send(context.Background(), access, assistant.KeysRequest{SessionID: sessionID, TokenID: "tok-1", Key: &key})
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if res.State != "executed" || res.BytesWritten != 1 {
+		t.Fatalf("Send result = %+v, want executed/1 after in_progress polling", res)
+	}
+	if helper.intentCalls != 1 {
+		t.Fatalf("Intent called %d times, want 1 (must never auto-retry on uncertain outcome)", helper.intentCalls)
+	}
+	if helper.intentParams[0].CommitBy != math.MaxInt64 {
+		t.Fatalf("CommitBy sent = %d, want %d for protocol 59 helpers", helper.intentParams[0].CommitBy, int64(math.MaxInt64))
+	}
+	if helper.statusCalls != 3 {
+		t.Fatalf("IntentStatus calls = %d, want 3", helper.statusCalls)
+	}
+}
+
+func TestPaneKeysStopsPollingAnUnresolvedIntentWithoutRetryingIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		helper := &recoveryPollHelper{}
+		hub, access, chain, sessionID := newTestPaneAccess(t, "poll-timeout", helper)
+		reader := &fakeKeysReader{records: inputTargetRecord(access, chain, sessionID)}
+		keys := newPaneKeys(reader, hub)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*paneHelperResponseTimeout)
+		defer cancel()
+		key := assistant.KeyName("Enter")
+		result, err := keys.Send(ctx, access, assistant.KeysRequest{SessionID: sessionID, TokenID: "tok-1", Key: &key})
+		if err != nil || result.State != "indeterminate" || helper.intentCalls != 1 || helper.statusCalls == 0 {
+			t.Fatalf("Send = %+v, %v, intent calls = %d, status calls = %d", result, err, helper.intentCalls, helper.statusCalls)
+		}
+		if ctx.Err() != nil {
+			t.Fatal("status polling outlasted its own response timeout")
+		}
+	})
+}
+
+func TestPaneKeysPollTerminatesAsIndeterminateOnErrorOrCancelWithoutRetry(t *testing.T) {
+	t.Run("status_error", func(t *testing.T) {
+		helper := &recoveryPollHelper{
+			statusScript: []proto.IntentStatusResult{{State: "in_progress"}},
+			statusErrors: []error{nil, errors.New("socket closed")},
+		}
+		hub, access, chain, sessionID := newTestPaneAccess(t, "poll-error", helper)
+		reader := &fakeKeysReader{records: inputTargetRecord(access, chain, sessionID)}
+		keys := newPaneKeys(reader, hub)
+
+		key := assistant.KeyName("Enter")
+		res, err := keys.Send(context.Background(), access, assistant.KeysRequest{SessionID: sessionID, TokenID: "tok-1", Key: &key})
+		if err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+		if res.State != "indeterminate" || helper.intentCalls != 1 || helper.statusCalls != 2 {
+			t.Fatalf("got res=%+v intentCalls=%d statusCalls=%d, want indeterminate/1/2", res, helper.intentCalls, helper.statusCalls)
+		}
+	})
+
+	t.Run("ctx_canceled_during_in_progress", func(t *testing.T) {
+		helper := &recoveryPollHelper{}
+		hub, access, chain, sessionID := newTestPaneAccess(t, "poll-cancel", helper)
+		reader := &fakeKeysReader{records: inputTargetRecord(access, chain, sessionID)}
+		keys := newPaneKeys(reader, hub)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		key := assistant.KeyName("Enter")
+		res, err := keys.Send(ctx, access, assistant.KeysRequest{SessionID: sessionID, TokenID: "tok-1", Key: &key})
+		if err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+		if res.State != "indeterminate" || helper.intentCalls != 1 {
+			t.Fatalf("got res=%+v intentCalls=%d, want indeterminate/1", res, helper.intentCalls)
+		}
+	})
+}
+
+func TestPaneKeysRefusesAfterRevocationWithoutCallingHelper(t *testing.T) {
+	helper := &fixedResultHelper{result: proto.IntentResult{State: "executed", BytesWritten: 1}}
+	registrar, _ := newGroupTwoCallersRecord()
+	ctx := context.Background()
+	w, err := registrar.Register(ctx, workers.RegisterRequest{
+		CoordinatorSession: "sess-keys-revoke", Role: workers.RoleWorker,
+		Task: "t", Command: "agent", Environment: "env-local",
+	})
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	sessionID := string(w.Participant.ID)
+	lookup := &fakeLookup{helpers: map[string]paneHelpers{sessionID: helper}}
+	hub := newPaneAccessHub(registrar, lookup)
+	access := hub.Bind("sess-keys-revoke", session.Identity{InstanceID: "backend-A", Epoch: 1}, EndpointAuthority{AdmissionEpoch: 1})
+	reach, err := access.Resolve(ctx, sessionID, workers.EffectSendInput)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	reader := &fakeKeysReader{records: inputTargetRecord(access, reach.Chain, sessionID)}
+	keys := newPaneKeys(reader, hub)
+
+	if _, revokeErr := hub.RevokeParticipant(ctx, w.Participant.ID, "stop"); revokeErr != nil {
+		t.Fatalf("RevokeParticipant: %v", revokeErr)
+	}
+
+	key := assistant.KeyName("Enter")
+	res, err := keys.Send(ctx, access, assistant.KeysRequest{SessionID: sessionID, TokenID: "tok-1", Key: &key})
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if res.State != "refused" || res.Refusal == nil || res.Refusal.Cause != "access_revoked" {
+		t.Fatalf("post-revoke Send = %+v, want refused/access_revoked", res)
+	}
+	if len(helper.calls) != 0 {
+		t.Fatalf("revoked Send still called helper %d times", len(helper.calls))
+	}
+}

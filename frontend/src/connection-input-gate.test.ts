@@ -366,6 +366,68 @@ describe('the connection input gate (nocx-oalo1.5.1)', () => {
     closeFresh()
   })
 
+  it('retires the old Services frame and mints a fresh signal when the same bind recovers', async () => {
+    await mount()
+    const first = client._sessions[0]
+    publish({ sessionId: first.sessionId })
+    const close = vi.fn()
+    const back = vi.fn()
+    const oldUrl = 'http://127.0.0.1:52351/old/'
+    const openServices = (url: string) =>
+      new ServerPanelContent(
+        content.sessionId(),
+        'h',
+        'h',
+        'ssh',
+        'services',
+        0,
+        back,
+        () => Promise.resolve({ url, sandbox: 'allow-scripts' }),
+        undefined,
+        close,
+        undefined,
+        undefined,
+        content.panelLifetime(),
+      )
+
+    const oldRoot = document.createElement('div')
+    document.body.append(oldRoot)
+    const disposeOld = openServices(oldUrl).renderContent(oldRoot)
+    await vi.waitFor(() => expect(oldRoot.querySelector('iframe')?.src).toBe(oldUrl))
+
+    // Transport drops on the same bind/session.
+    publish({
+      sessionId: first.sessionId,
+      transport: { state: 'reconnecting', attempt: 1, stateMs: 0 },
+    })
+    expect(oldRoot.querySelector('iframe')).toBeNull()
+    expect(close).toHaveBeenCalledWith(oldUrl)
+
+    // Transport recovers without replacing the bind or session ID.
+    publish({
+      sessionId: first.sessionId,
+      transport: { state: 'connected', stateMs: 10, plainShells: 1 },
+    })
+    expect(content.sessionId()).toBe(first.sessionId)
+    // Old frame stays retired and its return-to-terminal action still works.
+    expect(oldRoot.querySelector('iframe')).toBeNull()
+    expect(oldRoot.textContent).toContain('Unavailable')
+    oldRoot.querySelector('button')?.click()
+    expect(back).toHaveBeenCalledOnce()
+    disposeOld()
+    expect(close).toHaveBeenCalledOnce()
+
+    // A newly opened Services panel on the recovered bind gets a fresh signal
+    // and completes bootstrap.
+    const freshUrl = 'http://127.0.0.1:52352/fresh/'
+    const freshRoot = document.createElement('div')
+    document.body.append(freshRoot)
+    const disposeFresh = openServices(freshUrl).renderContent(freshRoot)
+    await vi.waitFor(() => expect(freshRoot.querySelector('iframe')?.src).toBe(freshUrl))
+    expect(freshRoot.textContent).toContain('Connected · via nocx')
+    disposeFresh()
+  })
+
   // ── type-ahead across the open order (design §5.8; nocx-oalo1.8.4) ─────
   //
   // Keys pressed before a shell exists are held, and where they go is decided

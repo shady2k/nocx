@@ -771,8 +771,11 @@ interface BindIdentity {
  */
 class BindState {
   constructor(readonly generation: number) {}
-  /** A one-shot panel bridge cannot follow a shell across a reconnect. */
-  readonly panels = new AbortController()
+  /** A one-shot panel bridge cannot follow a shell across a transport loss;
+   *  each availability epoch of the bind owns its own AbortController so a
+   *  recovery on the same bind mints a fresh signal without reviving retired
+   *  frames. */
+  panels = new AbortController()
   /** `opening` until _finishBind says the bind produced (or gave up on) its
    *  session; only `live` may release held submissions. */
   phase: 'opening' | 'live' = 'opening'
@@ -2541,12 +2544,20 @@ export class TerminalContent extends BasePaneContent {
     const observation = this._connectionStore.current()?.observation ?? null
     const previous = this._connectionCondition
     this._connectionCondition = this._connectionStore.condition()
-    if (this._connectionCondition === 'lost' || observation?.transport.state === 'reconnecting') {
-      this._bind.panels.abort()
-    }
     // A usable connection is a new loss's beginning, so the one refusal line
     // is available again.
     const state = observation?.transport.state
+    const bridgeUnavailable = this._connectionCondition === 'lost' || state === 'reconnecting'
+    if (bridgeUnavailable) {
+      this._bind.panels.abort()
+    } else if (
+      !this._disposed &&
+      !this._sessionExited &&
+      (state === 'connected' || state === 'plain' || state === 'unknown') &&
+      this._bind.panels.signal.aborted
+    ) {
+      this._bind.panels = new AbortController()
+    }
     // `unknown` is a live shell whose transport nobody confirmed (nocx-btsii),
     // so it is as usable as the other two: the process exists and takes input.
     if (state === 'connected' || state === 'plain' || state === 'unknown')

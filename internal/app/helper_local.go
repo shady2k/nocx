@@ -1423,29 +1423,7 @@ func remoteIntegrationFacts(cfg session.Config, res hostedSpawnResult) (shell, s
 	return shell, "", "", ssh.ReasonNone
 }
 
-// swapPaneShell hands the transport the shell a quiet swap has just made the
-// pane's (design §5.2, nocx-oalo1.8.8).
-//
-// THE TRANSPORT'S HALF COMES BEFORE THE STORE'S, and the order is the point
-// (ALX-2156 §2): the winner's receiver, output pump, exit monitor, lifecycle
-// lane and integration axis have to exist before anything publishes its id, or
-// the renderer adopts a session this process cannot serve and the pane sits on
-// its startup composer.
-//
-// NOTHING HERE IS A SECOND ADOPTION. The order adopted the shell through the
-// same hostedSpawn.run every hosted pane uses; what this adds is the facts the
-// transport would otherwise only have learned from an open answer that never
-// mentioned this session. A nil hook is a build or a test with no transport
-// watching, and the swap then publishes the store's binding alone.
-func (o *localHelperOpener) swapPaneShell(ctx context.Context, cfg session.Config, shown session.ID,
-	connectionID string, generation uint64,
-	commit func(func() error) (func(), bool, error),
-	store func(context.Context, string, string, string) error, reveal func() error,
-	res hostedSpawnResult,
-) error {
-	if res.Session == nil {
-		return nil
-	}
+func (o *localHelperOpener) localSwappedShell(cfg session.Config, res hostedSpawnResult) transport.HostedSessionOpen {
 	sid := res.Session.ID()
 	// THE SET THAT ANSWERS "WHO HOLDS THIS TERMINAL" (nocx-50w7p.5): the winner
 	// was hidden while it raced, so nothing had noted it yet, and a screen read
@@ -1454,36 +1432,6 @@ func (o *localHelperOpener) swapPaneShell(ctx context.Context, cfg session.Confi
 	o.noteSessionOwner(sid, proto.GenerationID(res.Entry.HostSessionID.Generation))
 	if res.LifecycleLane != "" && o.noteChildDomainParent != nil {
 		o.noteChildDomainParent(res.LifecycleTransport, res.LifecycleLane, string(sid), false)
-	}
-	if o.adoptSwappedShell == nil {
-		// NO TRANSPORT IS WATCHING (a backend with none wired, or a test that
-		// wired only the opener). The commit is still one act: the driver's
-		// conditional adoption runs the store transaction inside it and the
-		// winner is revealed after it, which is the same order the transport
-		// enforces when it is present.
-		if commit == nil {
-			return fmt.Errorf("hand the proved shell to the transport: no pane driver is wired")
-		}
-		emit, ok, err := commit(func() error {
-			if store == nil {
-				return nil
-			}
-			return store(ctx, cfg.PaneID, string(shown), string(res.Session.ID()))
-		})
-		if err != nil {
-			return fmt.Errorf("hand the proved shell to the transport: %w", err)
-		}
-		if !ok {
-			return fmt.Errorf("hand the proved shell to the transport: the pane no longer shows %s", shown)
-		}
-		if reveal != nil {
-			if rerr := reveal(); rerr != nil {
-				emit()
-				return fmt.Errorf("hand the proved shell to the transport: %w", rerr)
-			}
-		}
-		emit()
-		return nil
 	}
 	shell, shellVersion, status, reason := remoteIntegrationFacts(cfg, res)
 	hosted := transport.HostedSessionOpen{
@@ -1503,6 +1451,63 @@ func (o *localHelperOpener) swapPaneShell(ctx context.Context, cfg session.Confi
 	if cfg.Remote != nil {
 		hosted.Host = cfg.Host
 		hosted.Account = cfg.Remote.User
+	}
+	return hosted
+}
+
+// swapPaneShell hands the transport the shell a quiet swap has just made the
+// pane's (design §5.2, nocx-oalo1.8.8).
+//
+// THE TRANSPORT'S HALF COMES BEFORE THE STORE'S, and the order is the point
+// (ALX-2156 §2): the winner's receiver, output pump, exit monitor, lifecycle
+// lane and integration axis have to exist before anything publishes its id, or
+// the renderer adopts a session this process cannot serve and the pane sits on
+// its startup composer.
+//
+// NOTHING HERE IS A SECOND ADOPTION. The order adopted the shell through the
+// same hostedSpawn.run every hosted pane uses; what this adds is the facts the
+// transport would otherwise only have learned from an open answer that never
+// mentioned this session. A nil hook is a build or a test with no transport
+// watching, and the swap then publishes the store's binding alone.
+func (o *localHelperOpener) swapPaneShell(ctx context.Context, cfg session.Config, shown session.ID,
+	connectionID string, generation uint64,
+	commit func(func() error) (func(), bool, error),
+	store func(context.Context, string, string, string) error, reveal func() error,
+	hosted transport.HostedSessionOpen,
+) error {
+	if hosted.Session == nil {
+		return nil
+	}
+	sid := hosted.Session.ID()
+	if o.adoptSwappedShell == nil {
+		// NO TRANSPORT IS WATCHING (a backend with none wired, or a test that
+		// wired only the opener). The commit is still one act: the driver's
+		// conditional adoption runs the store transaction inside it and the
+		// winner is revealed after it, which is the same order the transport
+		// enforces when it is present.
+		if commit == nil {
+			return fmt.Errorf("hand the proved shell to the transport: no pane driver is wired")
+		}
+		emit, ok, err := commit(func() error {
+			if store == nil {
+				return nil
+			}
+			return store(ctx, cfg.PaneID, string(shown), string(sid))
+		})
+		if err != nil {
+			return fmt.Errorf("hand the proved shell to the transport: %w", err)
+		}
+		if !ok {
+			return fmt.Errorf("hand the proved shell to the transport: the pane no longer shows %s", shown)
+		}
+		if reveal != nil {
+			if rerr := reveal(); rerr != nil {
+				emit()
+				return fmt.Errorf("hand the proved shell to the transport: %w", rerr)
+			}
+		}
+		emit()
+		return nil
 	}
 	swap := transport.PaneShellSwap{
 		PaneID: cfg.PaneID, Shown: shown, Hosted: hosted,

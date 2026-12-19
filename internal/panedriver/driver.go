@@ -436,16 +436,6 @@ func (d *Driver) PaneClosed(paneID string) { d.Unbind(paneID) }
 // answering a password prompt happened before this call, so no timer could have
 // counted it. The pause begins at the first line of the order.
 func (d *Driver) StartOrder(ctx context.Context, paneID string, carrier OrderCarrier, clock Clock, pause time.Duration) (Shown, error) {
-	return d.startOrder(ctx, paneID, carrier, clock, pause, false)
-}
-
-// StartFixedOrder selects the pane's owner once. A candidate that misses
-// readiness is cancelled before the order opens the ordinary SSH shell.
-func (d *Driver) StartFixedOrder(ctx context.Context, paneID string, carrier OrderCarrier, clock Clock, pause time.Duration) (Shown, error) {
-	return d.startOrder(ctx, paneID, carrier, clock, pause, true)
-}
-
-func (d *Driver) startOrder(ctx context.Context, paneID string, carrier OrderCarrier, clock Clock, pause time.Duration, fixed bool) (Shown, error) {
 	if d == nil || carrier == nil {
 		return Shown{}, ErrUnknownPane
 	}
@@ -463,13 +453,16 @@ func (d *Driver) startOrder(ctx context.Context, paneID string, carrier OrderCar
 	order := NewOrder(carrier, clock, pause, lifetime, func(a Attempt) {
 		d.attemptChanged(paneID, generation, a)
 	})
-	order.fixed = fixed
 	b.orderCancel = cancel
 	b.switchToBlocks = order.switchToBlocks
 	d.mu.Unlock()
 
 	order.SignIn()
-	return order.Run(ctx)
+	shown, err := order.Run(ctx)
+	if err != nil {
+		cancel()
+	}
+	return shown, err
 }
 
 // EndOrder ends the open order racing for a pane, if one is running.

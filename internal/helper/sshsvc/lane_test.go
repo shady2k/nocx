@@ -26,12 +26,14 @@ package sshsvc_test
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,6 +44,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pkg/sftp"
 	"github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/deploy"
 	"github.com/shady2k/nocx/internal/helper/endpoint"
@@ -50,6 +53,7 @@ import (
 	"github.com/shady2k/nocx/internal/hostconn/hostconntest"
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/remoteprobe"
+	"github.com/shady2k/nocx/internal/ssh"
 	gossh "golang.org/x/crypto/ssh"
 )
 
@@ -142,7 +146,9 @@ func TestALaneRunsTheInstalledBridgeAndCarriesItsBytes(t *testing.T) {
 	if !strings.Contains(execs[0], remoteprobe.ShellQuote(deploy.InstalledBridge(laneDir()))) {
 		t.Fatalf("the lane's command %q does not name the bridge alias in %s", execs[0], laneDir())
 	}
-	if !strings.Contains(execs[0], remoteprobe.ShellQuote(deploy.InstalledBinary(laneDir()))+" "+endpoint.BridgeCommand+" "+remoteprobe.ShellQuote(laneGeneration)) {
+	if !strings.Contains(execs[0], remoteprobe.ShellQuote(deploy.InstalledBinary(laneDir()))) ||
+		!strings.Contains(execs[0], endpoint.BridgeCommand) ||
+		!strings.Contains(execs[0], remoteprobe.ShellQuote(laneGeneration)) {
 		t.Fatalf("the lane's command %q does not keep the fallback to InstalledBinary + bridge + generation", execs[0])
 	}
 
@@ -615,7 +621,7 @@ func expectedManagedLaneSelector(dir, gen string) string {
 	qBridge := remoteprobe.ShellQuote(bridge)
 	qBinary := remoteprobe.ShellQuote(binary)
 	qGen := remoteprobe.ShellQuote(gen)
-	return "if [ ! -L " + qBridge + " ] && [ " + qBridge + " -ef " + qBinary + " ]; then exec " + qBridge + " " + qGen + "; fi; exec " + qBinary + " " + endpoint.BridgeCommand + " " + qGen
+	return "sh -c 'if [ ! -L \"$1\" ] && [ \"$1\" -ef \"$2\" ]; then exec \"$1\" \"$3\"; fi; exec \"$2\" " + endpoint.BridgeCommand + " \"$3\"' _ " + qBridge + " " + qBinary + " " + qGen
 }
 
 func TestALanePrefersHardlinkedBridgeAndFallsBackSafelyInManagedDir(t *testing.T) {
@@ -745,6 +751,220 @@ func TestALanePrefersHardlinkedBridgeAndFallsBackSafelyInManagedDir(t *testing.T
 			t.Fatalf("expected single SSH exec with no retry, got %d (%q)", len(execs), execs)
 		}
 	})
+
+	t.Run("non-posix-account-shells", func(t *testing.T) {
+		for _, shellName := range []string{"fish", "tcsh"} {
+			shellPath, lookErr := exec.LookPath(shellName)
+			if lookErr != nil {
+				t.Logf("%s unavailable: %v", shellName, lookErr)
+				continue
+			}
+			for _, withHardlink := range []bool{true, false} {
+				caseName := shellName + "-fallback"
+				if withHardlink {
+					caseName = shellName + "-hardlink"
+				}
+				t.Run(caseName, func(t *testing.T) {
+					_ = os.Remove(bridge)
+					if withHardlink {
+						if linkErr := os.Link(installedBin, bridge); linkErr != nil {
+							t.Fatal(linkErr)
+						}
+					}
+					f := newFixture(t, "pw", newSigner(t))
+					f.execRun = true
+					f.execShell = true
+					f.execLoginShell = shellPath
+					f.execEnv = []string{"HOME=" + home}
+					stand := newStand(t, &coordinator{
+						password: "pw", verdict: proto.HostKeyTrusted, fingerprint: f.hostKeyFingerprint(),
+					})
+					params := laneParams(t, f)
+					params.Machine.Dir = genDir
+					params.Generation = generation
+
+					lane, openErr := stand.client.OpenLane(ctx, params)
+					if openErr != nil {
+						t.Fatalf("OpenLane (%s): %v", caseName, openErr)
+					}
+					t.Cleanup(func() { _ = lane.Close() })
+					helper, dialErr := client.Dial(ctx, client.Config{
+						Exec: lane, ExpectHash: string(generation), SentinelTTL: 10 * time.Second,
+					})
+					if dialErr != nil {
+						t.Fatalf("Dial (%s): %v", caseName, dialErr)
+					}
+					t.Cleanup(func() { _ = helper.Close() })
+					if sessions, sessErr := helper.Sessions(ctx); sessErr != nil || len(sessions) != 0 {
+						t.Fatalf("Sessions (%s) = %v, %v", caseName, sessions, sessErr)
+					}
+				})
+			}
+		}
+	})
+}
+
+type builtLaneArtifact struct {
+	compressed []byte
+	hash       string
+}
+
+func (a builtLaneArtifact) Artifact(_ deploy.Platform) ([]byte, string, error) {
+	return a.compressed, a.hash, nil
+}
+
+type sftpLaneDeployFS struct{ *ssh.SFTPFS }
+
+func (a sftpLaneDeployFS) Create(p string, m os.FileMode) (deploy.File, error) {
+	return a.SFTPFS.Create(p, m)
+}
+
+func TestALaneAfterRealSFTPInstallAndForeignBridgeCollision(t *testing.T) {
+	builtBin, generation := builtHelperBinary(t)
+	payload, err := os.ReadFile(builtBin) // #nosec G304 — built test helper binary
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compressed bytes.Buffer
+	zw := gzip.NewWriter(&compressed)
+	if _, werr := zw.Write(payload); werr != nil {
+		t.Fatal(werr)
+	}
+	if cerr := zw.Close(); cerr != nil {
+		t.Fatal(cerr)
+	}
+	artifact := builtLaneArtifact{compressed: compressed.Bytes(), hash: string(generation)}
+	platform := deploy.Platform{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH}
+
+	for _, tc := range []struct {
+		name  string
+		stage func(t *testing.T, oldname, newname string)
+		check func(t *testing.T, oldname, newname string)
+	}{
+		{
+			name: "same-hash-foreign-copy",
+			stage: func(t *testing.T, _, newname string) {
+				t.Helper()
+				// Identical bytes (same SHA-256) on a separate inode with 0600 mode:
+				// deploy.Ensure must not treat it as an alias or modify it, and the
+				// lane selector's -ef check must reject it and launch canonical nocx-helper.
+				if werr := os.WriteFile(newname, payload, 0o600); werr != nil {
+					t.Fatal(werr)
+				}
+			},
+			check: func(t *testing.T, oldname, newname string) {
+				t.Helper()
+				oi, oerr := os.Lstat(oldname)
+				ni, nerr := os.Lstat(newname)
+				if oerr != nil || nerr != nil {
+					t.Fatalf("Lstat failed: %v / %v", oerr, nerr)
+				}
+				if os.SameFile(oi, ni) {
+					t.Fatal("foreign same-hash copy shares inode with nocx-helper")
+				}
+				got, rerr := os.ReadFile(newname) // #nosec G304 — test path in t.TempDir()
+				if rerr != nil || !bytes.Equal(got, payload) {
+					t.Fatalf("foreign file modified: err=%v len=%d", rerr, len(got))
+				}
+			},
+		},
+		{
+			name: "symlink",
+			stage: func(t *testing.T, oldname, newname string) {
+				t.Helper()
+				if serr := os.Symlink(oldname, newname); serr != nil {
+					t.Fatal(serr)
+				}
+			},
+			check: func(t *testing.T, oldname, newname string) {
+				t.Helper()
+				info, lerr := os.Lstat(newname)
+				if lerr != nil || info.Mode()&os.ModeSymlink == 0 {
+					t.Fatalf("colliding symlink altered: info=%v err=%v", info, lerr)
+				}
+				if target, rerr := os.Readlink(newname); rerr != nil || target != oldname {
+					t.Fatalf("symlink target = %q, want %q (err=%v)", target, oldname, rerr)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := helperAccount(t)
+			clientConn, serverConn := net.Pipe()
+			t.Cleanup(func() {
+				_ = clientConn.Close()
+				_ = serverConn.Close()
+			})
+			srv, serr := sftp.NewServer(serverConn, sftp.WithServerWorkingDirectory(home))
+			if serr != nil {
+				t.Fatal(serr)
+			}
+			served := make(chan struct{})
+			go func() {
+				defer close(served)
+				_ = srv.Serve()
+			}()
+			t.Cleanup(func() {
+				_ = serverConn.Close()
+				<-served
+			})
+			sftpClient, cerr := sftp.NewClientPipe(clientConn, clientConn)
+			if cerr != nil {
+				t.Fatal(cerr)
+			}
+			t.Cleanup(func() { _ = sftpClient.Close() })
+			sftpFS := ssh.NewSFTPFS(sftpClient)
+
+			installedBin, _, ensureErr := deploy.Ensure(context.Background(), sftpLaneDeployFS{sftpFS}, artifact, home, platform, nil,
+				deploy.WithBridgeLink(func(oldname, newname string) error {
+					tc.stage(t, oldname, newname)
+					return sftpFS.Link(oldname, newname)
+				}))
+			if ensureErr != nil {
+				t.Fatalf("deploy.Ensure: %v", ensureErr)
+			}
+			genDir := filepath.Dir(installedBin)
+			bridge := deploy.InstalledBridge(genDir)
+			tc.check(t, installedBin, bridge)
+
+			// Repeat Ensure preserves the foreign entry and keeps installation complete.
+			if _, _, err := deploy.Ensure(context.Background(), sftpLaneDeployFS{sftpFS}, artifact, home, platform, nil,
+				deploy.WithBridgeLink(sftpFS.Link)); err != nil {
+				t.Fatalf("repeat deploy.Ensure: %v", err)
+			}
+			tc.check(t, installedBin, bridge)
+
+			runHelperDaemon(t, installedBin, home, generation)
+			f := newFixture(t, "pw", newSigner(t))
+			f.execRun = true
+			f.execShell = true
+			f.execEnv = []string{"HOME=" + home}
+			stand := newStand(t, &coordinator{
+				password: "pw", verdict: proto.HostKeyTrusted, fingerprint: f.hostKeyFingerprint(),
+			})
+			params := laneParams(t, f)
+			params.Machine.Dir = genDir
+			params.Generation = generation
+
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			lane, openErr := stand.client.OpenLane(ctx, params)
+			if openErr != nil {
+				t.Fatalf("OpenLane: %v", openErr)
+			}
+			t.Cleanup(func() { _ = lane.Close() })
+			helper, dialErr := client.Dial(ctx, client.Config{
+				Exec: lane, ExpectHash: string(generation), SentinelTTL: 10 * time.Second,
+			})
+			if dialErr != nil {
+				t.Fatalf("Dial canonical fallback after collision: %v", dialErr)
+			}
+			t.Cleanup(func() { _ = helper.Close() })
+			if sessions, sessErr := helper.Sessions(ctx); sessErr != nil || len(sessions) != 0 {
+				t.Fatalf("Sessions = %v, %v", sessions, sessErr)
+			}
+		})
+	}
 }
 
 func TestALaneLookupAlwaysUsesCanonicalInstalledBinary(t *testing.T) {

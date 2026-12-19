@@ -119,7 +119,7 @@ func testFarShellGenerations(t *testing.T, mixedRelease bool) {
 		qBridge := remoteprobe.ShellQuote(bridgeAlias)
 		qBinary := remoteprobe.ShellQuote(installedBin)
 		qGen := remoteprobe.ShellQuote(gen)
-		laneSelector := "if [ ! -L " + qBridge + " ] && [ " + qBridge + " -ef " + qBinary + " ]; then exec " + qBridge + " " + qGen + "; fi; exec " + qBinary + " " + endpoint.BridgeCommand + " " + qGen
+		laneSelector := "sh -c 'if [ ! -L \"$1\" ] && [ \"$1\" -ef \"$2\" ]; then exec \"$1\" \"$3\"; fi; exec \"$2\" " + endpoint.BridgeCommand + " \"$3\"' _ " + qBridge + " " + qBinary + " " + qGen
 		commands[laneSelector] = []string{installedBin, endpoint.BridgeCommand, gen}
 		commands[qBinary+" "+endpoint.ResolveSpawnCommand] = []string{installedBin, endpoint.ResolveSpawnCommand}
 		t.Cleanup(func() {

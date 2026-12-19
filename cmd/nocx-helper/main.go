@@ -553,8 +553,21 @@ func isBridgeAliasName(argv0 string) bool {
 	return filepath.Base(argv0) == path.Base(deploy.InstalledBridge(""))
 }
 
+func isValidBridgeGenerationArg(arg string) bool {
+	if len(arg) != 64 {
+		return false
+	}
+	for i := 0; i < len(arg); i++ {
+		c := arg[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func runBridgeAlias(log *slog.Logger, args []string) int {
-	if len(args) != 1 || args[0] == "" || strings.HasPrefix(args[0], "-") {
+	if len(args) != 1 || !isValidBridgeGenerationArg(args[0]) {
 		fmt.Fprintf(os.Stderr, "usage: %s <generation>\n", path.Base(deploy.InstalledBridge("")))
 		return 2
 	}
@@ -567,7 +580,7 @@ func runBridgeAlias(log *slog.Logger, args []string) int {
 }
 
 func runBridgeAliasWithExe(log *slog.Logger, exe, argv0 string, args []string) int {
-	if len(args) != 1 || args[0] == "" || strings.HasPrefix(args[0], "-") {
+	if len(args) != 1 || !isValidBridgeGenerationArg(args[0]) {
 		fmt.Fprintf(os.Stderr, "usage: %s <generation>\n", path.Base(deploy.InstalledBridge("")))
 		return 2
 	}

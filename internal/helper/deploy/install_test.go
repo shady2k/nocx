@@ -1010,23 +1010,31 @@ func TestEnsureWithBridgeLinkOrdersLinkBeforeMarkerAndIsIdempotent(t *testing.T)
 		t.Fatalf("unexpected commit sequence: %v", fsys.events)
 	}
 
-	// Simulate an idempotent collision where bridge already links to the same
-	// inode (ErrExist from Link): Ensure must accept it and still write the marker.
+	// If Link returns fs.ErrExist, Ensure must not overwrite, remove, or read the
+	// existing entry, and must still write .install-complete for canonical nocx-helper.
 	fsysRace := newFakeFS()
 	called := 0
-	raceLink := func(oldname, newname string) error {
+	raceLink := func(_, newname string) error {
 		called++
-		if linkErr := fsysRace.Link(oldname, newname); linkErr != nil {
-			return linkErr
-		}
+		fsysRace.mu.Lock()
+		fsysRace.files[newname] = []byte("other-process")
+		fsysRace.inodes[newname] = 99999
+		fsysRace.mu.Unlock()
 		return fs.ErrExist
 	}
 	binary2, _, err := deploy.Ensure(context.Background(), fsysRace, syntheticSource{}, "/home/u", platform, nil, deploy.WithBridgeLink(raceLink))
 	if err != nil {
-		t.Fatalf("Ensure idempotent ErrExist failed: %v", err)
+		t.Fatalf("Ensure after ErrExist failed: %v", err)
 	}
-	if called != 1 || !fsysRace.hasMarker(filepath.Dir(binary2)) {
-		t.Fatalf("expected marker after idempotent ErrExist (called=%d, hasMarker=%v)", called, fsysRace.hasMarker(filepath.Dir(binary2)))
+	dir2 := filepath.Dir(binary2)
+	bridge2 := deploy.InstalledBridge(dir2)
+	if called != 1 || !fsysRace.hasMarker(dir2) {
+		t.Fatalf("expected marker after ErrExist (called=%d, hasMarker=%v)", called, fsysRace.hasMarker(dir2))
+	}
+	for _, ev := range fsysRace.events {
+		if ev == "readfile:"+bridge2 {
+			t.Fatalf("Ensure read colliding bridge file %q: %v", bridge2, fsysRace.events)
+		}
 	}
 }
 
@@ -1062,12 +1070,12 @@ func TestEnsureWithBridgeLinkSupportsUnsupportedFallbackAndFailsOtherErrors(t *t
 	}
 }
 
-func TestEnsureWithBridgeLinkRefusesCollisionsWithoutOverwriting(t *testing.T) {
+func TestEnsureWithBridgeLinkPreservesForeignEntriesAndCompletesCanonical(t *testing.T) {
 	platform := deploy.Platform{GOOS: "linux", GOARCH: "amd64"}
 	for _, tc := range []struct {
 		name  string
 		stage func(fsys *fakeFS, binary, bridge string)
-		check func(t *testing.T, fsys *fakeFS, bridge string)
+		check func(t *testing.T, fsys *fakeFS, binary, bridge string)
 	}{
 		{
 			name: "symlink",
@@ -1076,7 +1084,7 @@ func TestEnsureWithBridgeLinkRefusesCollisionsWithoutOverwriting(t *testing.T) {
 				fsys.symlinks[bridge] = true
 				fsys.mu.Unlock()
 			},
-			check: func(t *testing.T, fsys *fakeFS, bridge string) {
+			check: func(t *testing.T, fsys *fakeFS, _, bridge string) {
 				t.Helper()
 				if !fsys.symlinks[bridge] {
 					t.Fatal("colliding symlink was removed or overwritten")
@@ -1090,7 +1098,7 @@ func TestEnsureWithBridgeLinkRefusesCollisionsWithoutOverwriting(t *testing.T) {
 				fsys.dirs[bridge] = true
 				fsys.mu.Unlock()
 			},
-			check: func(t *testing.T, fsys *fakeFS, bridge string) {
+			check: func(t *testing.T, fsys *fakeFS, _, bridge string) {
 				t.Helper()
 				if !fsys.dirs[bridge] {
 					t.Fatal("colliding directory was removed or overwritten")
@@ -1105,7 +1113,7 @@ func TestEnsureWithBridgeLinkRefusesCollisionsWithoutOverwriting(t *testing.T) {
 				fsys.inodes[bridge] = 99999
 				fsys.mu.Unlock()
 			},
-			check: func(t *testing.T, fsys *fakeFS, bridge string) {
+			check: func(t *testing.T, fsys *fakeFS, _, bridge string) {
 				t.Helper()
 				if got := string(fsys.files[bridge]); got != "foreign" {
 					t.Fatalf("foreign file modified to %q", got)
@@ -1120,29 +1128,55 @@ func TestEnsureWithBridgeLinkRefusesCollisionsWithoutOverwriting(t *testing.T) {
 				fsys.inodes[bridge] = fsys.inodes[binary] + 100
 				fsys.mu.Unlock()
 			},
-			check: func(t *testing.T, fsys *fakeFS, bridge string) {
+			check: func(t *testing.T, fsys *fakeFS, binary, bridge string) {
 				t.Helper()
 				if _, ok := fsys.files[bridge]; !ok {
 					t.Fatal("colliding distinct-inode file was removed")
+				}
+				if fsys.inodes[bridge] == fsys.inodes[binary] {
+					t.Fatal("colliding distinct-inode file was replaced with a hard link")
 				}
 			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fsys := newFakeFS()
-			_, _, err := deploy.Ensure(context.Background(), fsys, syntheticSource{}, "/home/u", platform, nil,
+			linkCalls := 0
+			binary, _, err := deploy.Ensure(context.Background(), fsys, syntheticSource{}, "/home/u", platform, nil,
 				deploy.WithBridgeLink(func(oldname, newname string) error {
+					linkCalls++
 					tc.stage(fsys, oldname, newname)
 					return fs.ErrExist
 				}))
-			if !errors.Is(err, fs.ErrExist) {
-				t.Fatalf("collision error = %v, want wrapped fs.ErrExist", err)
+			if err != nil {
+				t.Fatalf("Ensure on collision failed: %v", err)
 			}
-			if fsys.hasAnyMarker() {
-				t.Fatal("collision left .install-complete marker")
+			dir := filepath.Dir(binary)
+			if !fsys.hasMarker(dir) {
+				t.Fatal("collision did not write .install-complete for canonical nocx-helper")
 			}
-			dir := filepath.Join("/home/u/.nocx/helper", proto.Version+"-linux-amd64-"+syntheticHash)
-			tc.check(t, fsys, deploy.InstalledBridge(dir))
+			bridge := deploy.InstalledBridge(dir)
+			for _, ev := range fsys.events {
+				if ev == "readfile:"+bridge {
+					t.Fatalf("unexpected ReadFile on colliding bridge %q: %v", bridge, fsys.events)
+				}
+			}
+			tc.check(t, fsys, binary, bridge)
+
+			// Repeat Ensure sees the complete marker, skips removeTree, and preserves the colliding entry.
+			createsBefore := fsys.binaryCreateCount()
+			if _, _, err := deploy.Ensure(context.Background(), fsys, syntheticSource{}, "/home/u", platform, nil,
+				deploy.WithBridgeLink(func(string, string) error {
+					linkCalls++
+					return nil
+				})); err != nil {
+				t.Fatalf("repeat Ensure failed: %v", err)
+			}
+			if linkCalls != 1 || fsys.binaryCreateCount() != createsBefore {
+				t.Fatalf("repeat Ensure re-uploaded or re-linked (linkCalls=%d, creates=%d->%d)",
+					linkCalls, createsBefore, fsys.binaryCreateCount())
+			}
+			tc.check(t, fsys, binary, bridge)
 		})
 	}
 }

@@ -123,7 +123,8 @@ func WithInflate(fn Inflate) Option {
 
 // WithBridgeLink asks commitInstall to hard-link InstalledBridge(dir) to
 // InstalledBinary(dir) before completing the directory. When linkBridge returns
-// ErrLinkUnsupported, the install still completes with canonical nocx-helper.
+// ErrLinkUnsupported or fs.ErrExist, any existing entry is left untouched and
+// the install still completes with canonical nocx-helper.
 func WithBridgeLink(fn LinkBridge) Option {
 	return func(o *installOptions) { o.linkBridge = fn }
 }
@@ -616,7 +617,7 @@ func commitInstall(ctx context.Context, fs RemoteFS, dir, tmp, binary, contentHa
 	if !ok {
 		return fmt.Errorf("%w: %s", ErrHashMismatch, binary)
 	}
-	linked, err := ensureBridgeLink(ctx, fs, linkBridge, binary, InstalledBridge(dir), contentHash)
+	linked, err := ensureBridgeLink(ctx, linkBridge, binary, InstalledBridge(dir))
 	if err != nil {
 		return err
 	}
@@ -637,11 +638,7 @@ func commitInstall(ctx context.Context, fs RemoteFS, dir, tmp, binary, contentHa
 	return nil
 }
 
-type sameFiler interface {
-	SameFile(a, b iofs.FileInfo) bool
-}
-
-func ensureBridgeLink(ctx context.Context, fs RemoteFS, linkBridge LinkBridge, binary, bridge, contentHash string) (bool, error) {
+func ensureBridgeLink(ctx context.Context, linkBridge LinkBridge, binary, bridge string) (bool, error) {
 	if linkBridge == nil {
 		return false, nil
 	}
@@ -652,44 +649,15 @@ func ensureBridgeLink(ctx context.Context, fs RemoteFS, linkBridge LinkBridge, b
 	if err == nil {
 		return true, nil
 	}
-	if errors.Is(err, ErrLinkUnsupported) {
+	if errors.Is(err, ErrLinkUnsupported) || errors.Is(err, iofs.ErrExist) {
+		// Ensure removes incomplete trees before commitInstall, so an existing
+		// entry at bridge can only come from another writer or foreign entry.
+		// Leave it untouched (never overwrite, delete, or verify by hash) and
+		// complete the canonical nocx-helper install so repeat Ensure calls
+		// keep the foreign entry intact and the launch selector skips it.
 		return false, nil
-	}
-	if errors.Is(err, iofs.ErrExist) {
-		same, serr := sameRegularFile(fs, binary, bridge, contentHash)
-		if serr != nil {
-			return false, fmt.Errorf("deploy: inspect existing bridge link: %w", serr)
-		}
-		if same {
-			return true, nil
-		}
-		return false, fmt.Errorf("deploy: create bridge link %s: %w", bridge, iofs.ErrExist)
 	}
 	return false, fmt.Errorf("deploy: create bridge link: %w", err)
-}
-
-func sameRegularFile(fs RemoteFS, binary, bridge, contentHash string) (bool, error) {
-	bridgeInfo, err := fs.Lstat(bridge)
-	if err != nil {
-		return false, err
-	}
-	if !bridgeInfo.Mode().IsRegular() {
-		return false, nil
-	}
-	binInfo, err := fs.Lstat(binary)
-	if err != nil {
-		return false, err
-	}
-	if !binInfo.Mode().IsRegular() || bridgeInfo.Size() != binInfo.Size() {
-		return false, nil
-	}
-	if os.SameFile(binInfo, binInfo) {
-		return os.SameFile(binInfo, bridgeInfo), nil
-	}
-	if sf, ok := fs.(sameFiler); ok {
-		return sf.SameFile(binInfo, bridgeInfo), nil
-	}
-	return hashesTo(fs, bridge, contentHash)
 }
 
 // gunzip decompresses one embedded artifact — the payload is uploaded

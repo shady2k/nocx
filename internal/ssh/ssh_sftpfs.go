@@ -104,9 +104,22 @@ func (f *SFTPFS) Rename(src, dst string) error {
 }
 
 // Link creates a hard link at newname pointing to oldname via OpenSSH's
-// hardlink@openssh.com extension. Missing extension or filesystem-level
-// unsupported errors report deploy.ErrLinkUnsupported; existing targets report
-// io/fs.ErrExist. Unrelated I/O, permission or transport errors are preserved.
+// hardlink@openssh.com extension.
+//
+// Agreed degradation boundary (protocol 59, no host-side probe added):
+//   - Missing hardlink@openssh.com extension -> deploy.ErrLinkUnsupported.
+//   - SSH_FX_OP_UNSUPPORTED -> deploy.ErrLinkUnsupported.
+//   - SSH_FX_FAILURE when newname exists (Lstat == nil) -> io/fs.ErrExist (the
+//     caller leaves the existing entry untouched and completes canonical
+//     nocx-helper without treating it as an alias).
+//   - SSH_FX_FAILURE when newname is absent (Lstat returns ErrNotExist) ->
+//     deploy.ErrLinkUnsupported for OpenSSH's generic "Failure" reply (which
+//     OpenSSH sftp-server emits for EOPNOTSUPP/EXDEV/EMLINK) and explicit
+//     unsupported messages; specific errno strings such as no-space or I/O
+//     errors remain hard errors.
+//   - All other SFTP statuses (PERMISSION_DENIED, NO_SUCH_FILE, NO_SPACE, etc.),
+//     inconclusive Lstat failures, and transport errors -> returned as real
+//     errors, never masked as unsupported.
 func (f *SFTPFS) Link(oldname, newname string) error {
 	if _, ok := f.client.HasExtension("hardlink@openssh.com"); !ok {
 		return deploy.ErrLinkUnsupported
@@ -123,19 +136,25 @@ func (f *SFTPFS) Link(oldname, newname string) error {
 	if errors.Is(err, sftp.ErrSSHFxFailure) || (hasStatus && status.FxCode() == sftp.ErrSSHFxFailure) {
 		if _, lerr := f.client.Lstat(newname); lerr == nil {
 			return fmt.Errorf("%w: %w", iofs.ErrExist, err)
+		} else if !errors.Is(lerr, iofs.ErrNotExist) {
+			return err
 		}
-		if isSFTPHardlinkUnsupportedMsg(err.Error()) {
+		if isSFTPHardlinkUnsupportedFailure(err.Error()) {
 			return fmt.Errorf("%w: %w", deploy.ErrLinkUnsupported, err)
 		}
 	}
 	return err
 }
 
-func isSFTPHardlinkUnsupportedMsg(msg string) bool {
-	lower := strings.ToLower(msg)
+func isSFTPHardlinkUnsupportedFailure(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	if lower == `sftp: "failure" (ssh_fx_failure)` || lower == `sftp: "" (ssh_fx_failure)` || lower == "failure" || lower == "" {
+		return true
+	}
 	return strings.Contains(lower, "operation not supported") ||
 		strings.Contains(lower, "not supported") ||
-		strings.Contains(lower, "function not implemented")
+		strings.Contains(lower, "function not implemented") ||
+		strings.Contains(lower, "cross-device link")
 }
 
 // Remove deletes a single file, retrying as a directory removal when

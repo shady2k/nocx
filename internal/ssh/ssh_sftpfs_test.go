@@ -2,14 +2,20 @@ package ssh
 
 import (
 	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	iofs "io/fs"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 
@@ -128,8 +134,12 @@ func TestSFTPFSLinkCreatesHardLinkHandlesCollisionAndDetectsUnsupported(t *testi
 		t.Fatalf("without extension = %v, want deploy.ErrLinkUnsupported", err)
 	}
 
-	// Server status failures for hardlink: "operation not supported" maps to
-	// ErrLinkUnsupported when target is absent, whereas EPERM / I/O error are preserved.
+	// Server status failures for hardlink:
+	// - SSH_FX_OP_UNSUPPORTED -> deploy.ErrLinkUnsupported
+	// - SSH_FX_FAILURE with generic OpenSSH "Failure" or unsupported wording when
+	//   target is absent -> deploy.ErrLinkUnsupported
+	// - SSH_FX_FAILURE with existing target -> io/fs.ErrExist
+	// - permission denied, no such file, no space, I/O and transport errors -> real errors
 	for _, tc := range []struct {
 		name            string
 		statusCode      uint32
@@ -137,8 +147,12 @@ func TestSFTPFSLinkCreatesHardLinkHandlesCollisionAndDetectsUnsupported(t *testi
 		wantUnsupported bool
 	}{
 		{name: "op-unsupported-status", statusCode: 8, message: "unsupported", wantUnsupported: true},
+		{name: "failure-openssh-generic", statusCode: 4, message: "Failure", wantUnsupported: true},
 		{name: "failure-eopnotsupp", statusCode: 4, message: "operation not supported", wantUnsupported: true},
+		{name: "failure-nospace", statusCode: 4, message: "no space left on device", wantUnsupported: false},
+		{name: "nospace-status", statusCode: 14, message: "no space left on device", wantUnsupported: false},
 		{name: "failure-permission", statusCode: 3, message: "permission denied", wantUnsupported: false},
+		{name: "failure-no-such-file", statusCode: 2, message: "no such file", wantUnsupported: false},
 		{name: "failure-io", statusCode: 4, message: "input/output error", wantUnsupported: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -151,6 +165,250 @@ func TestSFTPFSLinkCreatesHardLinkHandlesCollisionAndDetectsUnsupported(t *testi
 			} else if err == nil || errors.Is(err, deploy.ErrLinkUnsupported) {
 				t.Fatalf("err = %v, must preserve non-unsupported failure", err)
 			}
+		})
+	}
+
+	// Transport error must not be masked as ErrLinkUnsupported.
+	fsClosed, closedClient := startTestSFTPFS(t, dir, nil)
+	_ = closedClient.Close()
+	if err := fsClosed.Link(bin, filepath.Join(dir, "closed-bridge")); err == nil || errors.Is(err, deploy.ErrLinkUnsupported) {
+		t.Fatalf("closed client Link = %v, must fail as transport error", err)
+	}
+}
+
+type sftpTestArtifact struct {
+	compressed []byte
+	payload    []byte
+	hash       string
+}
+
+func newSFTPTestArtifact(t *testing.T) sftpTestArtifact {
+	t.Helper()
+	payload := bytes.Repeat([]byte("sftp-deploy-bridge-test\n"), 64)
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(payload)
+	return sftpTestArtifact{
+		compressed: buf.Bytes(),
+		payload:    payload,
+		hash:       hex.EncodeToString(sum[:]),
+	}
+}
+
+func (a sftpTestArtifact) Artifact(_ deploy.Platform) ([]byte, string, error) {
+	return a.compressed, a.hash, nil
+}
+
+func findOpenSSHSFTPServer() string {
+	for _, candidate := range []string{
+		"/usr/lib/openssh/sftp-server",
+		"/usr/libexec/openssh/sftp-server",
+		"/usr/libexec/sftp-server",
+	} {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	if p, err := exec.LookPath("sftp-server"); err == nil {
+		return p
+	}
+	return ""
+}
+
+func startRealOpenSSHSFTPFS(t *testing.T, serverBin, workDir string) *SFTPFS {
+	t.Helper()
+	cmd := exec.Command(serverBin, "-d", workDir) // #nosec G204 — real OpenSSH sftp-server binary under test
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if startErr := cmd.Start(); startErr != nil {
+		t.Fatal(startErr)
+	}
+	client, err := sftp.NewClientPipe(stdout, stdin)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	return NewSFTPFS(client)
+}
+
+type sftpDeployFS struct{ *SFTPFS }
+
+func (a sftpDeployFS) Create(p string, m os.FileMode) (deploy.File, error) {
+	return a.SFTPFS.Create(p, m)
+}
+
+func TestSFTPFSLinkAndDeployEnsureAgainstRealOpenSSHSFTPServer(t *testing.T) {
+	serverBin := findOpenSSHSFTPServer()
+	if serverBin == "" {
+		t.Skip("OpenSSH sftp-server binary not found")
+	}
+
+	home := t.TempDir()
+	fsys := startRealOpenSSHSFTPFS(t, serverBin, home)
+	art := newSFTPTestArtifact(t)
+	platform := deploy.Platform{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH}
+
+	// 1. Fresh install via real OpenSSH sftp-server creates a real hardlink (same inode on host).
+	binary, _, err := deploy.Ensure(context.Background(), sftpDeployFS{fsys}, art, home, platform, nil, deploy.WithBridgeLink(fsys.Link))
+	if err != nil {
+		t.Fatalf("deploy.Ensure over real OpenSSH sftp-server: %v", err)
+	}
+	dir := filepath.Dir(binary)
+	bridge := deploy.InstalledBridge(dir)
+	binInfo, err := os.Lstat(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridgeInfo, err := os.Lstat(bridge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(binInfo, bridgeInfo) {
+		t.Fatal("real OpenSSH sftp-server link does not share host inode")
+	}
+
+	// 2. Real OpenSSH sftp-server collision errors (existing target) -> ErrExist,
+	//    permission denied -> real error, missing source -> real error.
+	if err := fsys.Link(binary, bridge); !errors.Is(err, iofs.ErrExist) {
+		t.Fatalf("colliding Link on real OpenSSH = %v, want iofs.ErrExist", err)
+	}
+	roDir := filepath.Join(home, "ro")
+	if mkdirErr := os.MkdirAll(roDir, 0o500); mkdirErr != nil {
+		t.Fatal(mkdirErr)
+	}
+	t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) }) //nolint:gosec // restore directory permission for TempDir cleanup
+	if err := fsys.Link(binary, filepath.Join(roDir, "denied")); err == nil || errors.Is(err, deploy.ErrLinkUnsupported) {
+		t.Fatalf("EACCES on real OpenSSH = %v, must remain real error", err)
+	}
+	if err := fsys.Link(filepath.Join(home, "missing-src"), filepath.Join(home, "missing-dst")); err == nil || errors.Is(err, deploy.ErrLinkUnsupported) {
+		t.Fatalf("ENOENT on real OpenSSH = %v, must remain real error", err)
+	}
+
+	// 3. Real OpenSSH sftp-server SSH_FX_FAILURE ("Failure") on unsupported cross-device/FS link
+	//    when target is absent degrades to deploy.ErrLinkUnsupported and completes canonical nocx-helper.
+	if shmInfo, serr := os.Stat("/dev/shm"); serr == nil && shmInfo.IsDir() {
+		shmProbe, terr := os.MkdirTemp("/dev/shm", "nocx-sftp-exdev-*")
+		if terr == nil {
+			t.Cleanup(func() { _ = os.RemoveAll(shmProbe) })
+			exdevDst := filepath.Join(shmProbe, "bridge")
+			if err := fsys.Link(binary, exdevDst); !errors.Is(err, deploy.ErrLinkUnsupported) {
+				t.Fatalf("cross-device Link on real OpenSSH = %v, want deploy.ErrLinkUnsupported", err)
+			}
+			unsupportedHome := t.TempDir()
+			uFS := startRealOpenSSHSFTPFS(t, serverBin, unsupportedHome)
+			uBin, _, uErr := deploy.Ensure(context.Background(), sftpDeployFS{uFS}, art, unsupportedHome, platform, nil,
+				deploy.WithBridgeLink(func(oldname, _ string) error {
+					return uFS.Link(oldname, filepath.Join(shmProbe, "unsupported-bridge"))
+				}))
+			if uErr != nil {
+				t.Fatalf("deploy.Ensure on unsupported Link: %v", uErr)
+			}
+			if _, statErr := os.Stat(filepath.Join(filepath.Dir(uBin), ".install-complete")); statErr != nil {
+				t.Fatalf("canonical install missing .install-complete: %v", statErr)
+			}
+			if _, lerr := os.Lstat(deploy.InstalledBridge(filepath.Dir(uBin))); !errors.Is(lerr, iofs.ErrNotExist) {
+				t.Fatalf("unexpected bridge entry on unsupported install: %v", lerr)
+			}
+		}
+	}
+
+	// 4. Collisions through real OpenSSH sftp-server: separate identical-byte copy and symlink
+	//    must NOT be treated as aliases, must NOT be modified, and must survive repeat Ensure.
+	for _, tc := range []struct {
+		name  string
+		stage func(t *testing.T, oldname, newname string)
+		check func(t *testing.T, oldname, newname string)
+	}{
+		{
+			name: "separate-copy-same-hash",
+			stage: func(t *testing.T, _, newname string) {
+				t.Helper()
+				if err := os.WriteFile(newname, art.payload, 0o700); err != nil { //nolint:gosec // colliding foreign executable copy under test
+					t.Fatal(err)
+				}
+			},
+			check: func(t *testing.T, oldname, newname string) {
+				t.Helper()
+				oldInfo, err := os.Lstat(oldname)
+				if err != nil {
+					t.Fatal(err)
+				}
+				newInfo, err := os.Lstat(newname)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if os.SameFile(oldInfo, newInfo) {
+					t.Fatal("separate identical-byte file was replaced with hardlink")
+				}
+				got, err := os.ReadFile(newname)
+				if err != nil || !bytes.Equal(got, art.payload) {
+					t.Fatalf("foreign identical-byte file changed: err=%v len=%d", err, len(got))
+				}
+			},
+		},
+		{
+			name: "symlink",
+			stage: func(t *testing.T, oldname, newname string) {
+				t.Helper()
+				if err := os.Symlink(oldname, newname); err != nil {
+					t.Fatal(err)
+				}
+			},
+			check: func(t *testing.T, oldname, newname string) {
+				t.Helper()
+				info, err := os.Lstat(newname)
+				if err != nil || info.Mode()&os.ModeSymlink == 0 {
+					t.Fatalf("colliding symlink altered: info=%v err=%v", info, err)
+				}
+				target, err := os.Readlink(newname)
+				if err != nil || target != oldname {
+					t.Fatalf("symlink target = %q, want %q (err=%v)", target, oldname, err)
+				}
+			},
+		},
+	} {
+		t.Run("real-sftp-collision-"+tc.name, func(t *testing.T) {
+			cHome := t.TempDir()
+			cFS := startRealOpenSSHSFTPFS(t, serverBin, cHome)
+			cBin, _, cErr := deploy.Ensure(context.Background(), sftpDeployFS{cFS}, art, cHome, platform, nil,
+				deploy.WithBridgeLink(func(oldname, newname string) error {
+					tc.stage(t, oldname, newname)
+					return cFS.Link(oldname, newname)
+				}))
+			if cErr != nil {
+				t.Fatalf("Ensure on collision failed: %v", cErr)
+			}
+			cDir := filepath.Dir(cBin)
+			cBridge := deploy.InstalledBridge(cDir)
+			if _, statErr := os.Stat(filepath.Join(cDir, ".install-complete")); statErr != nil {
+				t.Fatalf("collision left incomplete install: %v", statErr)
+			}
+			tc.check(t, cBin, cBridge)
+
+			// Repeat Ensure must preserve the colliding entry untouched.
+			if _, _, err := deploy.Ensure(context.Background(), sftpDeployFS{cFS}, art, cHome, platform, nil, deploy.WithBridgeLink(cFS.Link)); err != nil {
+				t.Fatalf("repeat Ensure failed: %v", err)
+			}
+			tc.check(t, cBin, cBridge)
 		})
 	}
 }

@@ -561,6 +561,8 @@ type serverFaults struct {
 	// sessions it grants keep working: a full disk, or a home that cannot be
 	// executed from (installfaults.go). Empty stages nothing.
 	installFault installFault
+	// printLine overrides stdout announcements in unit tests; nil writes to stdout.
+	printLine func(string)
 }
 
 // acceptor runs the fixture's accept loop: it drops what the faults say to
@@ -1495,9 +1497,10 @@ func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 	if !st.claim() {
 		return
 	}
-	if program, refused := st.faults.installFault.refusedProgram(command); refused {
-		refuseExec(ch, st, program)
-		return
+	var noExec *noExecObserver
+	if st.faults.installFault == installFaultNoExec {
+		stripNoExecPermissions(accountHome())
+		noExec = newNoExecObserver(accountHome(), st.faults.printLine)
 	}
 
 	master, slave, err := pty.Open()
@@ -1562,7 +1565,11 @@ func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 	// is what keeps the output ahead of the status on the wire.
 	copied := make(chan struct{})
 	go func() {
-		_, _ = io.Copy(ch, master)
+		var src io.Reader = master
+		if noExec != nil {
+			src = io.TeeReader(master, noExec)
+		}
+		_, _ = io.Copy(ch, src)
 		close(copied)
 	}()
 	go func() {
@@ -1585,6 +1592,9 @@ func startCommand(ch gossh.Channel, st *sessionState, command, kind string) {
 		// exits, so a signal reports as 255 the way a shell would.
 		if code < 0 {
 			code = 255
+		}
+		if noExec != nil {
+			noExec.announceIfRefused(code)
 		}
 		_, _ = ch.SendRequest(
 			"exit-status",
@@ -1658,9 +1668,10 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 	}
 	st.started = true
 	st.mu.Unlock()
-	if program, refused := st.faults.installFault.refusedProgram(command); refused {
-		refuseExec(ch, st, program)
-		return
+	var noExec *noExecObserver
+	if st.faults.installFault == installFaultNoExec {
+		stripNoExecPermissions(accountHome())
+		noExec = newNoExecObserver(accountHome(), st.faults.printLine)
 	}
 
 	bash, err := exec.LookPath("bash")
@@ -1699,7 +1710,11 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 	}
 	cmd.Stdin = inR
 	cmd.Stdout = ch
-	cmd.Stderr = ch.Stderr()
+	if noExec != nil {
+		cmd.Stderr = io.MultiWriter(ch.Stderr(), noExec)
+	} else {
+		cmd.Stderr = ch.Stderr()
+	}
 	// ITS OWN PROCESS GROUP (ALX-3532 review). A pty session is a session
 	// leader (ptySetctty), so `kill(-pid)` is exactly its tree; a pipe session
 	// used to stay in THIS process's group, where the sweep could not signal
@@ -1737,6 +1752,9 @@ func startPipeCommand(ch gossh.Channel, st *sessionState, command string) {
 		// exits, so a signal reports as 255 the way a shell would.
 		if code < 0 {
 			code = 255
+		}
+		if noExec != nil {
+			noExec.announceIfRefused(code)
 		}
 		_, _ = ch.SendRequest(
 			"exit-status",

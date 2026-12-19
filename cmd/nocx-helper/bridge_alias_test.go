@@ -91,6 +91,12 @@ func TestBridgeAliasDispatchAndColdDaemonServeName(t *testing.T) {
 			nil,
 			{"-h"},
 			{"--licenses"},
+			{"serve"},
+			{"bridge"},
+			{"deadbeef"},
+			{strings.Repeat("a", 63)},
+			{strings.Repeat("A", 64)},
+			{strings.Repeat("g", 64)},
 			{"serve", "--release-commit", "abc"},
 			{"mcp", "--socket", "/tmp/s"},
 			{"gen1", "gen2"},
@@ -112,6 +118,26 @@ func TestBridgeAliasDispatchAndColdDaemonServeName(t *testing.T) {
 			if !strings.Contains(stderr.String(), "usage: nocx-ssh-bridge <generation>") {
 				t.Fatalf("args %q stderr = %q, want usage", args, stderr.String())
 			}
+		}
+	})
+
+	t.Run("unserved-valid-generation-exits-43", func(t *testing.T) {
+		other := strings.Repeat("f", 64)
+		if other == contentHash {
+			other = strings.Repeat("e", 64)
+		}
+		cmd := exec.Command(bridge, other) // #nosec G204 — compiled test binary
+		cmd.Env = append(os.Environ(), "HOME="+home)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != endpoint.ExitNoEndpoint {
+			t.Fatalf("unserved generation exited %v, want exit %d (stderr=%q)", err, endpoint.ExitNoEndpoint, stderr.String())
+		}
+		if stdout.Len() != 0 {
+			t.Fatalf("unserved generation polluted stdout: %q", stdout.String())
 		}
 	})
 

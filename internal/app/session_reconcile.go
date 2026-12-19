@@ -141,6 +141,40 @@ type targetOwnedInventory interface {
 	Account() string
 }
 
+func inventoryMatchesSession(inv sessionInventory, p content.PendingSession) bool {
+	if typed, ok := inv.(generationOwnedInventory); ok {
+		if p.Generation == "" || typed.Generation() != p.Generation {
+			return false
+		}
+	}
+	if typed, ok := inv.(targetOwnedInventory); ok {
+		if p.Host != typed.Host() || p.Account != typed.Account() {
+			return false
+		}
+	} else if p.Host != "" || p.Account != "" {
+		// A stored target must not be judged by an inventory that
+		// cannot prove it answers that target.
+		return false
+	}
+	return inv.Owns(p.SessionID)
+}
+
+func hasMatchingInventory(inventories []sessionInventory, p content.PendingSession) bool {
+	for _, inv := range inventories {
+		if inventoryMatchesSession(inv, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// ledgerReconciledNotifier invalidates a pane's reconciliation notice once its
+// carried-over session reaches a concrete verdict (live or absent) so an
+// attached tab clears any stale "vault is locked" banner (nocx-6ouza).
+type ledgerReconciledNotifier interface {
+	NotifyLedgerReconciled(ctx context.Context, paneID string)
+}
+
 // reconcileSessions is one pass: every session the store carried over gets
 // exactly one verdict, and then the age bound runs.
 //
@@ -209,6 +243,9 @@ func reconcileSessions(
 	}
 
 	for _, p := range pending {
+		if ctx.Err() != nil {
+			return
+		}
 		if isSpawnClaim(p) {
 			// A CLAIM IS NOT A SESSION. It has no id space, so no inventory
 			// owns it, and `unknown` here would put "a command may still be
@@ -221,21 +258,7 @@ func reconcileSessions(
 		owner := -1
 		matches := 0
 		for i, inv := range inventories {
-			if typed, ok := inv.(generationOwnedInventory); ok {
-				if p.Generation == "" || typed.Generation() != p.Generation {
-					continue
-				}
-			}
-			if typed, ok := inv.(targetOwnedInventory); ok {
-				if p.Host != typed.Host() || p.Account != typed.Account() {
-					continue
-				}
-			} else if p.Host != "" || p.Account != "" {
-				// A stored target must not be judged by an inventory that
-				// cannot prove it answers that target.
-				continue
-			}
-			if inv.Owns(p.SessionID) {
+			if inventoryMatchesSession(inv, p) {
 				owner = i
 				matches++
 			}
@@ -296,9 +319,18 @@ func reconcileSessions(
 			// The session stays pending and the next pass repeats it.
 			logger.Warn("a carried-over session could not be reconciled",
 				"session", p.SessionID, "verdict", string(j.Verdict), "error", applyErr)
+			continue
+		}
+		if p.PaneID != "" && (j.Verdict == content.VerdictAbsent || j.Verdict == content.VerdictLive) {
+			if notifier, ok := readopt.(ledgerReconciledNotifier); ok {
+				notifier.NotifyLedgerReconciled(ctx, p.PaneID)
+			}
 		}
 	}
 
+	if ctx.Err() != nil {
+		return
+	}
 	// The replacement bound, and it runs every pass rather than only at
 	// startup: `dropDeadSessions` was the ONLY bound on session recordings,
 	// and the absent path restores it only for hosts that come back. This is

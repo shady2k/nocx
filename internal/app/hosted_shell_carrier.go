@@ -381,6 +381,7 @@ type helperRegistry struct {
 	// refused as a lane nobody owns. It is the same closure the local opener
 	// and the remote lifecycle provider are handed.
 	registerLane    func(lane lifecycle.LaneID, sid string)
+	onHostConnected func(host, account string)
 	mu              sync.Mutex
 	hosts           map[session.ID]*hostedShellCarrier
 	pendingReadopts map[session.ID]*hostedShellCarrier
@@ -1364,7 +1365,11 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	}
 	r.mu.Lock()
 	r.hosts[sid] = h
+	onConnected := r.onHostConnected
 	r.mu.Unlock()
+	if onConnected != nil {
+		onConnected(cfg.Host, f.account)
+	}
 	// THE REGISTRY IS THE OWNER FROM HERE, and the open's own defer above stands
 	// down: closing the channel now is the stand's end, the helper's retire or
 	// the session's own end — the three things that already close every entry

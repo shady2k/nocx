@@ -846,6 +846,8 @@ test('a full disk refuses Helper and the ordinary shell takes input (Q7, C2)', a
     await answerHostMethod(page, stand.sshd, 'helper')
     await selectSavedProfile(page, name)
     await expectHelperRefusal(page, /could not be installed|install-failed/)
+    await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', 'plain:failed')
+    await expect(page.locator(HEAD)).toContainText('Blocks unavailable')
     await expectInstallRowGone(page)
     await expect
       .poll(() => inputLogs(stand!.sshd).filter((log) => log.kind === 'shell').length, {
@@ -980,7 +982,9 @@ test('a Helper fallback stays failed when the server refuses the PTY', async ({ 
   }
 })
 
-test('slow Helper preparation keeps the ordinary SSH terminal usable (C9)', async ({ page }) => {
+test('slow Helper preparation upgrades untouched SSH and offers blocks after input (C9)', async ({
+  page,
+}) => {
   test.setTimeout(180_000)
   const name = `e2e-fault-slow-${Date.now()}`
   let stand: Stand | null = null
@@ -1003,10 +1007,8 @@ test('slow Helper preparation keeps the ordinary SSH terminal usable (C9)', asyn
     await answerHostMethod(page, stand.sshd, 'helper')
     const sid = await openSavedProfile(page, name)
     const pane = page.locator(PANE)
-    const firstCommand = 'echo "NOCX""-SLOW-$((6*7))"'
-    expect(await typeAtShownShell(page, firstCommand)).toBe('plain')
-    const ptyLog = await expectInputLogged(stand.sshd, 'shell', firstCommand)
-    await expect(pane).toContainText('NOCX-SLOW-42')
+    await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', 'plain:trying')
+    await expect(pane.locator('.terminal-live-container')).toBeVisible()
     expect(installedHelpers(stand.home)).toEqual([])
 
     await showOperationsPanel(page)
@@ -1016,28 +1018,41 @@ test('slow Helper preparation keeps the ordinary SSH terminal usable (C9)', asyn
     writeFileSync(path.join(stand.home, 'release-helper-upload'), '')
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 120_000 })
     expect(installedHelpers(stand.home)).toHaveLength(1)
-    await expect(pane).toHaveAttribute('data-session-id', sid)
-    const secondCommand = 'echo "NOCX""-SAME-PTY-$((6*8))"'
-    expect(await typeAtShownShell(page, secondCommand)).toBe('plain')
-    expect(await expectInputLogged(stand.sshd, 'shell', secondCommand)).toBe(ptyLog)
-    await expect(pane).toContainText('NOCX-SAME-PTY-48')
+    await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', 'integrated:none')
+    await expect(pane).not.toHaveAttribute('data-session-id', sid)
+    await expect.poll(() => liveSessions(page)).not.toContain(sid)
+    const quietCommand = 'echo "NOCX""-QUIET-HELPER-$((6*8))"'
+    expect(await typeAtShownShell(page, quietCommand)).toBe('integrated')
+    await expect(page.locator(BLOCKS).filter({ hasText: 'NOCX-QUIET-HELPER-48' })).toBeVisible()
     await expectInstallRowGone(page)
 
     const bridgeGate = path.join(stand.home, 'hold-helper-bridge')
     writeFileSync(bridgeGate, '')
     const fallbackSID = await openSavedProfile(page, name)
     expect(fallbackSID).not.toBe(sid)
-    expect(existsSync(path.join(stand.home, 'helper-bridge-started'))).toBe(true)
+    await expect.poll(() => existsSync(path.join(stand!.home, 'helper-bridge-started'))).toBe(true)
     const heldCommand = 'echo "NOCX""-HELD-HELPER-$((5*6))"'
     expect(await typeAtShownShell(page, heldCommand)).toBe('plain')
     const fallbackPTY = await expectInputLogged(stand.sshd, 'shell', heldCommand)
     await expect(pane).toContainText('NOCX-HELD-HELPER-30')
+    await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', 'plain:trying')
     rmSync(bridgeGate)
+    await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', 'plain:ready')
+    await expect(page.locator(HEAD)).toContainText('Blocks are ready')
+    await expect(pane).toHaveAttribute('data-session-id', fallbackSID)
     const releasedCommand = 'echo "NOCX""-RELEASED-HELPER-$((5*7))"'
     expect(await typeAtShownShell(page, releasedCommand)).toBe('plain')
     expect(await expectInputLogged(stand.sshd, 'shell', releasedCommand)).toBe(fallbackPTY)
-    await expect(pane).toHaveAttribute('data-session-id', fallbackSID)
     await expect(pane).toContainText('NOCX-RELEASED-HELPER-35')
+    await page.locator(HEAD).getByRole('button', { name: 'Switch to blocks' }).click()
+    const confirm = page.getByRole('dialog').filter({ hasText: 'Switch to blocks' })
+    await confirm.getByRole('button', { name: 'Switch to blocks', exact: true }).click()
+    await expect(page.locator(HEAD)).toHaveAttribute('data-attempt', 'integrated:none')
+    await expect(pane).not.toHaveAttribute('data-session-id', fallbackSID)
+    await expect.poll(() => liveSessions(page)).not.toContain(fallbackSID)
+    const switchedCommand = 'echo "NOCX""-SWITCHED-HELPER-$((4*9))"'
+    expect(await typeAtShownShell(page, switchedCommand)).toBe('integrated')
+    await expect(page.locator(BLOCKS).filter({ hasText: 'NOCX-SWITCHED-HELPER-36' })).toBeVisible()
 
     const nextSID = await openSavedProfile(page, name)
     expect(nextSID).not.toBe(fallbackSID)

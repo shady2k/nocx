@@ -310,10 +310,8 @@ async function typeAtShell(page: Page, text: string): Promise<void> {
     )
     .toContain(flat)
   await page.keyboard.press('Enter')
-  // A COLD SESSION CAN LOSE THE FIRST ENTER. A second one runs the same line
-  // when the first was lost and is an empty command when it was not; a
-  // program that reads its stdin sees a harmless newline.
-  await page.keyboard.press('Enter')
+  // openSshPane already proved the shell reads a line. Another Enter can
+  // echo a newline between two dots and split the last-column probe.
 }
 
 // THE FIRST SSH FIXTURE OF A FRESH CONTAINER IS COLD: the helper is installed

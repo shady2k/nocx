@@ -17,7 +17,7 @@ Tabs, command output, notes and interface layout restore after restart; running 
 
 **Stack:** Go backend (PTY, SSH, session, transport) + client-painted cell renderer + Wails v3 desktop shell. Wails uses the platform WebView (WKWebView on macOS and WebKitGTK on Linux; the Linux AppImage carries WebKitGTK).
 
-**Status:** `v0.10.4`, early release (nightly track in preparation, not yet published as a stable release), no formal support. macOS (universal) and Linux (x86_64 AppImage). See the [0.10.4 release notes](docs/release-notes/v0.10.4.md).
+**Status:** `v0.10.5`, early release (nightly track in preparation, not yet published as a stable release), no formal support. macOS (universal) and Linux (x86_64 AppImage). See the [0.10.5 release notes](docs/release-notes/v0.10.5.md).
 
 ## What makes it different
 

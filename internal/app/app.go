@@ -3425,14 +3425,6 @@ const vaultSealedPassBudget = 2 * readoptAttemptTimeout
 // for as long as it stays in retryReconciler's set, so removing it once
 // owned is what lets the loop stop before vaultSealedRetryBudget elapses
 // rather than spending the whole budget after everything already succeeded.
-func stagePendingReadoptHelpers(ctx context.Context, pass *readoptPass, pending []content.PendingSession, logger *slog.Logger) bool {
-	attemptBound := vaultSealedRetryAttempt
-	if pass != nil && pass.timeout > 0 {
-		attemptBound = pass.timeout
-	}
-	_, ok := stagePendingReadoptHelpersForPass(ctx, pass, pending, nil, attemptBound, logger)
-	return ok
-}
 
 // stagePendingReadoptHelpersForPass stages remote helpers for pending sessions
 // that are not already covered by a live inventory. Each remote session gets

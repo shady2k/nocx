@@ -492,7 +492,7 @@ func TestCanceledReadoptReadinessDoesNotLeaveAStagedHelper(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	pending := []content.PendingSession{{SessionID: "session", Host: "host", ProfileID: "profile", Generation: "generation", HelperCommand: "/helper"}}
-	if stagePendingReadoptHelpers(ctx, pass, pending, quietLogger(t)) {
+	if _, ok := stagePendingReadoptHelpersForPass(ctx, pass, pending, nil, vaultSealedRetryAttempt, quietLogger(t)); ok {
 		t.Fatal("canceled readiness staging reported success")
 	}
 	second.reg.mu.Lock()

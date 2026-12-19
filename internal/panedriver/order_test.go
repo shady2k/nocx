@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/shady2k/nocx/internal/hostconn/hostconntest"
@@ -381,6 +382,58 @@ func TestAFastIntegratedShellIsShownAndThePlainChannelNeverOpens(t *testing.T) {
 	noOpenOf(t, carrier, "plain")
 	if integrated.wasClosed() {
 		t.Fatal("the order closed the shell it just showed")
+	}
+}
+
+// Q10: the pause starts a second spawn. The integrated prompt can arrive
+// while that spawn is still adopting its hidden shell (CI run 49050739874).
+func TestIntegratedPromptBeforePlainAdoptionWinsTheFirstBinding(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("spawnInFlightAtPause=%t", late), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				clock := hostconntest.New()
+				carrier := newCarrier()
+				integrated, plain := newShell("integrated"), readyShell("plain")
+				spawn, adopt := make(chan struct{}), make(chan struct{})
+				carrier.integrated = func(context.Context) (panedriver.Candidate, error) {
+					<-spawn
+					return integrated, nil
+				}
+				carrier.plain = func(context.Context) (panedriver.Candidate, error) {
+					<-adopt
+					return plain, nil
+				}
+				log := newAttemptLog()
+				order := panedriver.NewOrder(carrier, clock, panedriver.DefaultOpenPause, t.Context(), log.publish)
+				order.SignIn()
+				run := startOrder(order, t.Context())
+				waitOpened(t, carrier, "integrated")
+				if !late {
+					close(spawn)
+					synctest.Wait()
+				}
+				clock.Advance(panedriver.DefaultOpenPause)
+				waitOpened(t, carrier, "plain")
+				if late {
+					close(spawn)
+					synctest.Wait()
+				}
+				integrated.prove()
+				close(adopt)
+				shown, err := run.wait(t)
+				if err != nil || shown.Channel != panedriver.ShownIntegrated || shown.Shell != integrated {
+					t.Fatalf("first binding = %q, %v; want integrated; attempts: %+v", shown.Channel, err, log.all())
+				}
+				for _, a := range log.all() {
+					if a.Shown == panedriver.ShownPlain {
+						t.Fatalf("published plain before binding: %+v", log.all())
+					}
+				}
+				if carrier.countAction("close:plain") != 1 || integrated.wasClosed() || carrier.countAction("show:integrated") != 1 {
+					t.Fatalf("want only integrated shown and only plain closed: %v", carrier.actionsSeen())
+				}
+			})
+		})
 	}
 }
 

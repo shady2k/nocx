@@ -38,6 +38,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -621,7 +622,82 @@ func expectedManagedLaneSelector(dir, gen string) string {
 	qBridge := remoteprobe.ShellQuote(bridge)
 	qBinary := remoteprobe.ShellQuote(binary)
 	qGen := remoteprobe.ShellQuote(gen)
-	return "sh -c 'if [ ! -L \"$1\" ] && [ \"$1\" -ef \"$2\" ]; then exec \"$1\" \"$3\"; fi; exec \"$2\" " + endpoint.BridgeCommand + " \"$3\"' _ " + qBridge + " " + qBinary + " " + qGen
+	return "/bin/sh -c 'if [ ! -L \"$1\" ] && [ \"$1\" -ef \"$2\" ]; then exec \"$1\" \"$3\"; fi; exec \"$2\" " + endpoint.BridgeCommand + " \"$3\"' _ " + qBridge + " " + qBinary + " " + qGen
+}
+
+type laneProcess struct {
+	pid  int
+	args string
+}
+
+func laneProcessTree(rootPID int) ([]laneProcess, error) {
+	out, err := exec.Command("ps", "-ax", "-o", "pid=,ppid=").Output()
+	if err != nil {
+		return nil, err
+	}
+	children := make(map[int][]int)
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		pid, perr := strconv.Atoi(fields[0])
+		ppid, rerr := strconv.Atoi(fields[1])
+		if perr != nil || rerr != nil || pid <= 0 {
+			continue
+		}
+		children[ppid] = append(children[ppid], pid)
+	}
+	var tree []laneProcess
+	seen := map[int]bool{rootPID: true}
+	queue := []int{rootPID}
+	for len(queue) > 0 {
+		pid := queue[0]
+		queue = queue[1:]
+		argsOut, aerr := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "args=").Output() // #nosec G204 — numeric PID recorded by this test's fixture
+		if aerr == nil {
+			if args := strings.TrimSpace(string(argsOut)); args != "" {
+				tree = append(tree, laneProcess{pid: pid, args: args})
+			}
+		}
+		for _, child := range children[pid] {
+			if !seen[child] {
+				seen[child] = true
+				queue = append(queue, child)
+			}
+		}
+	}
+	return tree, nil
+}
+
+func assertLaunchedBridgeProcess(t *testing.T, f *fixture, wantArgs, forbidArgs string) {
+	t.Helper()
+	pids := f.ranPIDs()
+	if len(pids) != 1 {
+		t.Fatalf("recorded %d started exec PIDs, want 1", len(pids))
+	}
+	procs, err := laneProcessTree(pids[0])
+	if err != nil {
+		t.Fatalf("inspect exec process tree: %v", err)
+	}
+	var foundWant, foundForbid bool
+	var lines strings.Builder
+	for _, p := range procs {
+		lines.WriteString(strconv.Itoa(p.pid))
+		lines.WriteByte(' ')
+		lines.WriteString(p.args)
+		lines.WriteByte('\n')
+		if p.args == wantArgs {
+			foundWant = true
+		}
+		if forbidArgs != "" && p.args == forbidArgs {
+			foundForbid = true
+		}
+	}
+	if !foundWant || foundForbid {
+		t.Fatalf("launched process mismatch (want=%q found=%v, forbid=%q found=%v):\n%s",
+			wantArgs, foundWant, forbidArgs, foundForbid, lines.String())
+	}
 }
 
 func TestALanePrefersHardlinkedBridgeAndFallsBackSafelyInManagedDir(t *testing.T) {
@@ -643,17 +719,19 @@ func TestALanePrefersHardlinkedBridgeAndFallsBackSafelyInManagedDir(t *testing.T
 		t.Fatal(markerErr)
 	}
 	bridge := deploy.InstalledBridge(genDir)
+	wantBridgeArgs := bridge + " " + string(generation)
+	wantCanonicalArgs := installedBin + " " + endpoint.BridgeCommand + " " + string(generation)
 	runHelperDaemon(t, installedBin, home, generation)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	assertBridgeWorks := func(t *testing.T, label string) {
+	assertBridgeWorks := func(t *testing.T, label string, wantHardlink bool, extraEnv ...string) {
 		t.Helper()
 		f := newFixture(t, "pw", newSigner(t))
 		f.execRun = true
 		f.execShell = true
-		f.execEnv = []string{"HOME=" + home}
+		f.execEnv = append([]string{"HOME=" + home}, extraEnv...)
 		stand := newStand(t, &coordinator{
 			password: "pw", verdict: proto.HostKeyTrusted, fingerprint: f.hostKeyFingerprint(),
 		})
@@ -683,6 +761,11 @@ func TestALanePrefersHardlinkedBridgeAndFallsBackSafelyInManagedDir(t *testing.T
 		if execs := f.ran(); len(execs) != 1 || execs[0] != expectedManagedLaneSelector(genDir, string(generation)) {
 			t.Fatalf("%s: ran %q, want 1 selector exec", label, execs)
 		}
+		if wantHardlink {
+			assertLaunchedBridgeProcess(t, f, wantBridgeArgs, wantCanonicalArgs)
+		} else {
+			assertLaunchedBridgeProcess(t, f, wantCanonicalArgs, wantBridgeArgs)
+		}
 	}
 
 	t.Run("hardlink-present", func(t *testing.T) {
@@ -690,12 +773,12 @@ func TestALanePrefersHardlinkedBridgeAndFallsBackSafelyInManagedDir(t *testing.T
 		if linkErr := os.Link(installedBin, bridge); linkErr != nil {
 			t.Fatal(linkErr)
 		}
-		assertBridgeWorks(t, "hardlink-present")
+		assertBridgeWorks(t, "hardlink-present", true)
 	})
 
 	t.Run("hardlink-absent-fallback", func(t *testing.T) {
 		_ = os.Remove(bridge)
-		assertBridgeWorks(t, "hardlink-absent-fallback")
+		assertBridgeWorks(t, "hardlink-absent-fallback", false)
 	})
 
 	t.Run("symlink-rejected-fallback", func(t *testing.T) {
@@ -703,7 +786,7 @@ func TestALanePrefersHardlinkedBridgeAndFallsBackSafelyInManagedDir(t *testing.T
 		if symErr := os.Symlink(installedBin, bridge); symErr != nil {
 			t.Fatal(symErr)
 		}
-		assertBridgeWorks(t, "symlink-rejected-fallback")
+		assertBridgeWorks(t, "symlink-rejected-fallback", false)
 	})
 
 	t.Run("different-inode-rejected-fallback", func(t *testing.T) {
@@ -713,7 +796,22 @@ func TestALanePrefersHardlinkedBridgeAndFallsBackSafelyInManagedDir(t *testing.T
 		if writeErr := os.WriteFile(bridge, []byte("#!/bin/sh\nexit 99\n"), 0o700); writeErr != nil { // #nosec G306 -- test executable script
 			t.Fatal(writeErr)
 		}
-		assertBridgeWorks(t, "different-inode-rejected-fallback")
+		assertBridgeWorks(t, "different-inode-rejected-fallback", false)
+	})
+
+	t.Run("restricted-path-absent-fallback", func(t *testing.T) {
+		_ = os.Remove(bridge)
+		emptyPath := t.TempDir()
+		assertBridgeWorks(t, "restricted-path-absent-fallback", false, "PATH="+emptyPath)
+	})
+
+	t.Run("restricted-path-hardlink", func(t *testing.T) {
+		_ = os.Remove(bridge)
+		if linkErr := os.Link(installedBin, bridge); linkErr != nil {
+			t.Fatal(linkErr)
+		}
+		emptyPath := t.TempDir()
+		assertBridgeWorks(t, "restricted-path-hardlink", true, "PATH="+emptyPath)
 	})
 
 	t.Run("missing-generation-exit-43-no-retry", func(t *testing.T) {
@@ -759,14 +857,19 @@ func TestALanePrefersHardlinkedBridgeAndFallsBackSafelyInManagedDir(t *testing.T
 				t.Logf("%s unavailable: %v", shellName, lookErr)
 				continue
 			}
-			for _, withHardlink := range []bool{true, false} {
-				caseName := shellName + "-fallback"
-				if withHardlink {
-					caseName = shellName + "-hardlink"
-				}
+			for _, tc := range []struct {
+				suffix         string
+				withHardlink   bool
+				restrictedPath bool
+			}{
+				{suffix: "hardlink", withHardlink: true},
+				{suffix: "fallback", withHardlink: false},
+				{suffix: "restricted-path-fallback", withHardlink: false, restrictedPath: true},
+			} {
+				caseName := shellName + "-" + tc.suffix
 				t.Run(caseName, func(t *testing.T) {
 					_ = os.Remove(bridge)
-					if withHardlink {
+					if tc.withHardlink {
 						if linkErr := os.Link(installedBin, bridge); linkErr != nil {
 							t.Fatal(linkErr)
 						}
@@ -776,6 +879,9 @@ func TestALanePrefersHardlinkedBridgeAndFallsBackSafelyInManagedDir(t *testing.T
 					f.execShell = true
 					f.execLoginShell = shellPath
 					f.execEnv = []string{"HOME=" + home}
+					if tc.restrictedPath {
+						f.execEnv = append(f.execEnv, "PATH="+t.TempDir())
+					}
 					stand := newStand(t, &coordinator{
 						password: "pw", verdict: proto.HostKeyTrusted, fingerprint: f.hostKeyFingerprint(),
 					})
@@ -797,6 +903,11 @@ func TestALanePrefersHardlinkedBridgeAndFallsBackSafelyInManagedDir(t *testing.T
 					t.Cleanup(func() { _ = helper.Close() })
 					if sessions, sessErr := helper.Sessions(ctx); sessErr != nil || len(sessions) != 0 {
 						t.Fatalf("Sessions (%s) = %v, %v", caseName, sessions, sessErr)
+					}
+					if tc.withHardlink {
+						assertLaunchedBridgeProcess(t, f, wantBridgeArgs, wantCanonicalArgs)
+					} else {
+						assertLaunchedBridgeProcess(t, f, wantCanonicalArgs, wantBridgeArgs)
 					}
 				})
 			}
@@ -963,6 +1074,7 @@ func TestALaneAfterRealSFTPInstallAndForeignBridgeCollision(t *testing.T) {
 			if sessions, sessErr := helper.Sessions(ctx); sessErr != nil || len(sessions) != 0 {
 				t.Fatalf("Sessions = %v, %v", sessions, sessErr)
 			}
+			assertLaunchedBridgeProcess(t, f, installedBin+" "+endpoint.BridgeCommand+" "+string(generation), bridge+" "+string(generation))
 		})
 	}
 }

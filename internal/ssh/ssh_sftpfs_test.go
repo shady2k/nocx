@@ -138,32 +138,86 @@ func TestSFTPFSLinkCreatesHardLinkHandlesCollisionAndDetectsUnsupported(t *testi
 	// - SSH_FX_OP_UNSUPPORTED -> deploy.ErrLinkUnsupported
 	// - SSH_FX_FAILURE with generic OpenSSH "Failure" or unsupported wording when
 	//   target is absent -> deploy.ErrLinkUnsupported
-	// - SSH_FX_FAILURE with existing target -> io/fs.ErrExist
-	// - permission denied, no such file, no space, I/O and transport errors -> real errors
+	// - SSH_FX_FAILURE with generic OpenSSH "Failure" when target exists -> io/fs.ErrExist
+	// - explicit SSH_FX_FAILURE causes ("no space left on device", "input/output error"),
+	//   permission denied, no such file, NO_SPACE status, and transport errors ->
+	//   real errors even when target exists, and deploy.Ensure must NOT publish .install-complete
 	for _, tc := range []struct {
-		name            string
-		statusCode      uint32
-		message         string
-		wantUnsupported bool
+		name               string
+		statusCode         uint32
+		message            string
+		wantUnsupported    bool
+		wantExistWhenBuilt bool
 	}{
 		{name: "op-unsupported-status", statusCode: 8, message: "unsupported", wantUnsupported: true},
-		{name: "failure-openssh-generic", statusCode: 4, message: "Failure", wantUnsupported: true},
+		{name: "failure-openssh-generic", statusCode: 4, message: "Failure", wantUnsupported: true, wantExistWhenBuilt: true},
 		{name: "failure-eopnotsupp", statusCode: 4, message: "operation not supported", wantUnsupported: true},
-		{name: "failure-nospace", statusCode: 4, message: "no space left on device", wantUnsupported: false},
-		{name: "nospace-status", statusCode: 14, message: "no space left on device", wantUnsupported: false},
-		{name: "failure-permission", statusCode: 3, message: "permission denied", wantUnsupported: false},
-		{name: "failure-no-such-file", statusCode: 2, message: "no such file", wantUnsupported: false},
-		{name: "failure-io", statusCode: 4, message: "input/output error", wantUnsupported: false},
+		{name: "failure-nospace", statusCode: 4, message: "no space left on device"},
+		{name: "nospace-status", statusCode: 14, message: "no space left on device"},
+		{name: "failure-permission", statusCode: 3, message: "permission denied"},
+		{name: "failure-no-such-file", statusCode: 2, message: "no such file"},
+		{name: "failure-io", statusCode: 4, message: "input/output error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fsStatus := startSFTPFSWithHardlinkStatus(t, dir, tc.statusCode, tc.message)
-			err := fsStatus.Link(bin, filepath.Join(dir, "status-"+tc.name))
+			err := fsStatus.Link(bin, filepath.Join(dir, "status-absent-"+tc.name))
 			if tc.wantUnsupported {
 				if !errors.Is(err, deploy.ErrLinkUnsupported) {
-					t.Fatalf("err = %v, want deploy.ErrLinkUnsupported", err)
+					t.Fatalf("absent target err = %v, want deploy.ErrLinkUnsupported", err)
 				}
 			} else if err == nil || errors.Is(err, deploy.ErrLinkUnsupported) {
-				t.Fatalf("err = %v, must preserve non-unsupported failure", err)
+				t.Fatalf("absent target err = %v, must preserve non-unsupported failure", err)
+			}
+
+			existing := filepath.Join(dir, "status-existing-"+tc.name)
+			if werr := os.WriteFile(existing, []byte("foreign"), 0o600); werr != nil {
+				t.Fatal(werr)
+			}
+			existingErr := fsStatus.Link(bin, existing)
+			switch {
+			case tc.wantExistWhenBuilt:
+				if !errors.Is(existingErr, iofs.ErrExist) {
+					t.Fatalf("existing target err = %v, want iofs.ErrExist", existingErr)
+				}
+			case tc.wantUnsupported:
+				if !errors.Is(existingErr, deploy.ErrLinkUnsupported) {
+					t.Fatalf("existing target err = %v, want deploy.ErrLinkUnsupported", existingErr)
+				}
+			default:
+				if existingErr == nil || errors.Is(existingErr, iofs.ErrExist) || errors.Is(existingErr, deploy.ErrLinkUnsupported) {
+					t.Fatalf("existing target err = %v, must preserve explicit failure without masking as ErrExist/ErrLinkUnsupported", existingErr)
+				}
+			}
+		})
+	}
+
+	// Explicit SSH_FX_FAILURE errors ("no space left on device", "input/output error")
+	// with an existing bridge entry must fail deploy.Ensure and must NOT publish .install-complete.
+	art := newSFTPTestArtifact(t)
+	platform := deploy.Platform{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH}
+	for _, tc := range []struct {
+		name    string
+		message string
+	}{
+		{name: "ensure-occupied-nospace", message: "no space left on device"},
+		{name: "ensure-occupied-io", message: "input/output error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eHome := t.TempDir()
+			fsStatus := startSFTPFSWithHardlinkStatus(t, eHome, 4, tc.message)
+			_, _, ensureErr := deploy.Ensure(context.Background(), sftpDeployFS{fsStatus}, art, eHome, platform, nil,
+				deploy.WithBridgeLink(func(oldname, newname string) error {
+					if werr := os.WriteFile(newname, []byte("foreign"), 0o600); werr != nil {
+						return werr
+					}
+					return fsStatus.Link(oldname, newname)
+				}))
+			if ensureErr == nil || errors.Is(ensureErr, iofs.ErrExist) || errors.Is(ensureErr, deploy.ErrLinkUnsupported) {
+				t.Fatalf("deploy.Ensure with occupied target and %q = %v, want real failure", tc.message, ensureErr)
+			}
+			genDir := filepath.Dir(deploy.InstalledPath(eHome, platform, art.hash))
+			if _, statErr := os.Stat(filepath.Join(genDir, ".install-complete")); !errors.Is(statErr, iofs.ErrNotExist) {
+				t.Fatalf(".install-complete unexpectedly published on explicit failure: %v", statErr)
 			}
 		})
 	}
@@ -223,23 +277,35 @@ func findOpenSSHSFTPServer() string {
 
 func startRealOpenSSHSFTPFS(t *testing.T, serverBin, workDir string) *SFTPFS {
 	t.Helper()
-	cmd := exec.Command(serverBin, "-d", workDir) // #nosec G204 — real OpenSSH sftp-server binary under test
-	stdin, err := cmd.StdinPipe()
+	fsys, err := startOpenSSHSFTPFSWithProcAttr(t, serverBin, workDir, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return fsys
+}
+
+func startOpenSSHSFTPFSWithProcAttr(t *testing.T, serverBin, workDir string, procAttr func(*exec.Cmd)) (*SFTPFS, error) {
+	t.Helper()
+	cmd := exec.Command(serverBin, "-d", workDir) // #nosec G204 — real OpenSSH sftp-server binary under test
+	if procAttr != nil {
+		procAttr(cmd)
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	if startErr := cmd.Start(); startErr != nil {
-		t.Fatal(startErr)
+		return nil, startErr
 	}
 	client, err := sftp.NewClientPipe(stdout, stdin)
 	if err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		t.Fatal(err)
+		return nil, err
 	}
 	t.Cleanup(func() {
 		_ = client.Close()
@@ -247,7 +313,7 @@ func startRealOpenSSHSFTPFS(t *testing.T, serverBin, workDir string) *SFTPFS {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	})
-	return NewSFTPFS(client)
+	return NewSFTPFS(client), nil
 }
 
 type sftpDeployFS struct{ *SFTPFS }
@@ -291,17 +357,49 @@ func TestSFTPFSLinkAndDeployEnsureAgainstRealOpenSSHSFTPServer(t *testing.T) {
 	if err := fsys.Link(binary, bridge); !errors.Is(err, iofs.ErrExist) {
 		t.Fatalf("colliding Link on real OpenSSH = %v, want iofs.ErrExist", err)
 	}
-	roDir := filepath.Join(home, "ro")
-	if mkdirErr := os.MkdirAll(roDir, 0o500); mkdirErr != nil {
-		t.Fatal(mkdirErr)
-	}
-	t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) }) //nolint:gosec // restore directory permission for TempDir cleanup
-	if err := fsys.Link(binary, filepath.Join(roDir, "denied")); err == nil || errors.Is(err, deploy.ErrLinkUnsupported) {
-		t.Fatalf("EACCES on real OpenSSH = %v, must remain real error", err)
-	}
 	if err := fsys.Link(filepath.Join(home, "missing-src"), filepath.Join(home, "missing-dst")); err == nil || errors.Is(err, deploy.ErrLinkUnsupported) {
 		t.Fatalf("ENOENT on real OpenSSH = %v, must remain real error", err)
 	}
+	t.Run("eacces", func(t *testing.T) {
+		if os.Geteuid() != 0 {
+			roDir := filepath.Join(home, "ro")
+			if mkdirErr := os.MkdirAll(roDir, 0o500); mkdirErr != nil {
+				t.Fatal(mkdirErr)
+			}
+			t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) }) //nolint:gosec // restore directory permission for TempDir cleanup
+			if err := fsys.Link(binary, filepath.Join(roDir, "denied")); err == nil || errors.Is(err, deploy.ErrLinkUnsupported) {
+				t.Fatalf("EACCES on real OpenSSH = %v, must remain real error", err)
+			}
+			return
+		}
+		eaccesDir, mkErr := os.MkdirTemp("", "nocx-sftp-eacces-*")
+		if mkErr != nil {
+			t.Fatal(mkErr)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(eaccesDir) })
+		if chErr := os.Chmod(eaccesDir, 0o755); chErr != nil { //nolint:gosec // allow unprivileged sftp-server to traverse to roDir
+			t.Fatal(chErr)
+		}
+		roDir := filepath.Join(eaccesDir, "ro")
+		if mkErr := os.Mkdir(roDir, 0o555); mkErr != nil { //nolint:gosec // root-owned 0555 directory denies link for unprivileged sftp-server
+			t.Fatal(mkErr)
+		}
+		t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) }) //nolint:gosec // restore directory permission for cleanup
+		srcFile := filepath.Join(eaccesDir, "nocx-helper")
+		if wErr := os.WriteFile(srcFile, []byte("helper-bytes"), 0o644); wErr != nil { //nolint:gosec // readable by unprivileged sftp-server
+			t.Fatal(wErr)
+		}
+		uFS, skipReason := startUnprivilegedOpenSSHSFTPFS(t, serverBin, eaccesDir)
+		if skipReason != "" {
+			t.Skip(skipReason)
+		}
+		if _, statErr := uFS.Lstat(srcFile); statErr != nil {
+			t.Skipf("unprivileged sftp-server cannot traverse temp dir %s: %v", eaccesDir, statErr)
+		}
+		if err := uFS.Link(srcFile, filepath.Join(roDir, "denied")); err == nil || errors.Is(err, deploy.ErrLinkUnsupported) {
+			t.Fatalf("EACCES on unprivileged real OpenSSH = %v, must remain real error", err)
+		}
+	})
 
 	// 3. Real OpenSSH sftp-server SSH_FX_FAILURE ("Failure") on unsupported cross-device/FS link
 	//    when target is absent degrades to deploy.ErrLinkUnsupported and completes canonical nocx-helper.

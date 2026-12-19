@@ -20,6 +20,7 @@ import (
 	"github.com/shady2k/nocx/internal/helper/deploy"
 	"github.com/shady2k/nocx/internal/helper/endpoint"
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/storage/storagetest"
 )
 
 func TestServeExecutableForBridgeUsesCanonicalInstalledBinary(t *testing.T) {
@@ -59,7 +60,7 @@ func TestBridgeAliasDispatchAndColdDaemonServeName(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	home := t.TempDir()
+	home := storagetest.SocketDir(t)
 	bin := deploy.InstalledPath(home, deploy.Platform{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH}, contentHash)
 	genDir := filepath.Dir(bin)
 	if mkdirErr := os.MkdirAll(genDir, 0o700); mkdirErr != nil {
@@ -84,7 +85,8 @@ func TestBridgeAliasDispatchAndColdDaemonServeName(t *testing.T) {
 		t.Fatalf("bridge hash %q != binary hash %q", bridgeHash, contentHash)
 	}
 
-	t.Cleanup(func() { stopDaemonsMatching(t, bin) })
+	var daemonPIDs []int
+	t.Cleanup(func() { stopDaemonsByPID(daemonPIDs, bin+" "+endpoint.ServeCommand) })
 
 	t.Run("invalid-args-exit-2", func(t *testing.T) {
 		for _, args := range [][]string{
@@ -143,6 +145,17 @@ func TestBridgeAliasDispatchAndColdDaemonServeName(t *testing.T) {
 
 	t.Run("cold-daemon-starts-as-nocx-helper-and-holds-generation", func(t *testing.T) {
 		lane := newBridgeLane(t, bridge, home, contentHash)
+		t.Cleanup(func() {
+			if lane.cmd.Process != nil {
+				if procs, perr := testProcessTree(lane.cmd.Process.Pid); perr == nil {
+					for _, p := range procs {
+						if p.pid != lane.cmd.Process.Pid {
+							daemonPIDs = append(daemonPIDs, p.pid)
+						}
+					}
+				}
+			}
+		})
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 
@@ -162,16 +175,30 @@ func TestBridgeAliasDispatchAndColdDaemonServeName(t *testing.T) {
 			t.Fatalf("OpSessions: %v", callErr)
 		}
 
-		psOut, err := exec.Command("ps", "-ax", "-o", "pid=,args=").Output()
+		if lane.cmd.Process == nil {
+			t.Fatal("bridge process missing PID")
+		}
+		procs, err := testProcessTree(lane.cmd.Process.Pid)
 		if err != nil {
-			t.Fatalf("ps: %v", err)
+			t.Fatalf("inspect test process tree: %v", err)
 		}
-		psText := string(psOut)
-		if !strings.Contains(psText, bin+" "+endpoint.ServeCommand) {
-			t.Fatalf("cold daemon did not start as canonical %q:\n%s", bin+" "+endpoint.ServeCommand, psText)
+		wantDaemonArgs := bin + " " + endpoint.ServeCommand
+		wantBridgeArgs := bridge + " " + contentHash
+		var hasDaemon, hasBridge bool
+		for _, p := range procs {
+			switch p.args {
+			case wantDaemonArgs:
+				hasDaemon = true
+				daemonPIDs = append(daemonPIDs, p.pid)
+			case wantBridgeArgs:
+				hasBridge = true
+			}
 		}
-		if !strings.Contains(psText, bridge+" "+contentHash) {
-			t.Fatalf("bridge process missing %q in ps:\n%s", bridge+" "+contentHash, psText)
+		if !hasDaemon {
+			t.Fatalf("cold daemon did not start as canonical %q; test processes:\n%s", wantDaemonArgs, formatTestProcesses(procs))
+		}
+		if !hasBridge {
+			t.Fatalf("bridge process missing %q; test processes:\n%s", wantBridgeArgs, formatTestProcesses(procs))
 		}
 
 		// Verify generation_hold.go accepted the cold-started daemon under lock.
@@ -187,6 +214,17 @@ func TestBridgeAliasDispatchAndColdDaemonServeName(t *testing.T) {
 
 	t.Run("legacy-bridge-subcommand-still-reuses-daemon", func(t *testing.T) {
 		lane := newBridgeLane(t, bin, home, endpoint.BridgeCommand, contentHash)
+		t.Cleanup(func() {
+			if lane.cmd.Process != nil {
+				if procs, perr := testProcessTree(lane.cmd.Process.Pid); perr == nil {
+					for _, p := range procs {
+						if p.pid != lane.cmd.Process.Pid {
+							daemonPIDs = append(daemonPIDs, p.pid)
+						}
+					}
+				}
+			}
+		})
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		c, err := client.Dial(ctx, client.Config{
@@ -269,39 +307,95 @@ func (l *bridgeLane) Close() error {
 	return nil
 }
 
-func stopDaemonsMatching(t *testing.T, needle string) {
-	t.Helper()
-	pids := findDaemonPIDs(needle)
-	for _, pid := range pids {
-		if proc, ferr := os.FindProcess(pid); ferr == nil {
-			_ = proc.Signal(syscall.SIGTERM)
-		}
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for len(pids) > 0 && time.Now().Before(deadline) {
-		time.Sleep(25 * time.Millisecond)
-		pids = findDaemonPIDs(needle)
-	}
+type testProcess struct {
+	pid  int
+	args string
 }
 
-func findDaemonPIDs(needle string) []int {
-	out, err := exec.Command("ps", "-ax", "-o", "pid=,args=").Output()
+// testProcessTree returns rootPID and its descendants using numeric pid/ppid
+// listing first, then querying args only for those test-owned PIDs so argv of
+// unrelated processes on the host is never inspected or logged.
+func testProcessTree(rootPID int) ([]testProcess, error) {
+	out, err := exec.Command("ps", "-ax", "-o", "pid=,ppid=").Output()
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	var pids []int
+	children := make(map[int][]int)
 	for _, line := range strings.Split(string(out), "\n") {
-		if !strings.Contains(line, needle+" "+endpoint.ServeCommand) {
-			continue
-		}
 		fields := strings.Fields(line)
-		if len(fields) == 0 {
+		if len(fields) != 2 {
 			continue
 		}
 		pid, perr := strconv.Atoi(fields[0])
-		if perr == nil && pid > 0 {
-			pids = append(pids, pid)
+		ppid, rerr := strconv.Atoi(fields[1])
+		if perr != nil || rerr != nil || pid <= 0 {
+			continue
+		}
+		children[ppid] = append(children[ppid], pid)
+	}
+
+	var tree []testProcess
+	seen := map[int]bool{rootPID: true}
+	queue := []int{rootPID}
+	for len(queue) > 0 {
+		pid := queue[0]
+		queue = queue[1:]
+		argsOut, aerr := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "args=").Output() // #nosec G204 — numeric PID from local process tree
+		if aerr == nil {
+			if args := strings.TrimSpace(string(argsOut)); args != "" {
+				tree = append(tree, testProcess{pid: pid, args: args})
+			}
+		}
+		for _, child := range children[pid] {
+			if !seen[child] {
+				seen[child] = true
+				queue = append(queue, child)
+			}
 		}
 	}
-	return pids
+	return tree, nil
+}
+
+func formatTestProcesses(procs []testProcess) string {
+	var b strings.Builder
+	for _, p := range procs {
+		b.WriteString(strconv.Itoa(p.pid))
+		b.WriteByte(' ')
+		b.WriteString(p.args)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func stopDaemonsByPID(pids []int, wantArgs string) {
+	seen := make(map[int]bool, len(pids))
+	var active []int
+	for _, pid := range pids {
+		if pid <= 0 || seen[pid] {
+			continue
+		}
+		seen[pid] = true
+		out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "args=").Output() // #nosec G204 — numeric PID spawned by this test
+		if err != nil || strings.TrimSpace(string(out)) != wantArgs {
+			continue
+		}
+		if proc, ferr := os.FindProcess(pid); ferr == nil {
+			_ = proc.Signal(syscall.SIGTERM)
+			active = append(active, pid)
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(active) > 0 && time.Now().Before(deadline) {
+		var remaining []int
+		for _, pid := range active {
+			out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "args=").Output() // #nosec G204 — numeric PID spawned by this test
+			if err == nil && strings.TrimSpace(string(out)) == wantArgs {
+				remaining = append(remaining, pid)
+			}
+		}
+		active = remaining
+		if len(active) > 0 {
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
 }

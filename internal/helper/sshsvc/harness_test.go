@@ -181,7 +181,8 @@ type fixture struct {
 	// was asked to run, in order, and the three ways a fixture answers one —
 	// three rather than one because two planes ask and each has its own
 	// subject.
-	execs []string
+	execs    []string
+	execPIDs []int
 	// execHandler scripts an exec's streams and status as STRINGS: the probe
 	// plane, whose subject is which named probe ran and what it answered. Nil
 	// means this fixture runs no handler of that kind.
@@ -290,6 +291,21 @@ func (f *fixture) ran() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.execs...)
+}
+
+func (f *fixture) recordExecPID(pid int) {
+	if pid <= 0 {
+		return
+	}
+	f.mu.Lock()
+	f.execPIDs = append(f.execPIDs, pid)
+	f.mu.Unlock()
+}
+
+func (f *fixture) ranPIDs() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]int(nil), f.execPIDs...)
 }
 
 // setExecHandler scripts what an exec request answers.
@@ -890,7 +906,7 @@ func (f *fixture) serveExec(ch gossh.Channel, req *gossh.Request) {
 		reply(true)
 		code := 0
 		if run {
-			code = runExecCommand(ch, m.Command, env, shell, loginShell)
+			code = runExecCommand(ch, m.Command, env, shell, loginShell, f.recordExecPID)
 		} else {
 			code = peer(ch, ch)
 		}
@@ -913,7 +929,7 @@ func (f *fixture) serveExec(ch gossh.Channel, req *gossh.Request) {
 // shell being present, which a NixOS box does not promise and which would make
 // the case skip exactly where it is needed. The command STRING is asserted
 // separately, byte for byte.
-func runExecCommand(ch gossh.Channel, command string, env []string, shell bool, loginShell string) int {
+func runExecCommand(ch gossh.Channel, command string, env []string, shell bool, loginShell string, onStart func(int)) int {
 	var cmd *exec.Cmd
 	if shell || loginShell != "" {
 		sh := loginShell
@@ -944,6 +960,9 @@ func runExecCommand(ch gossh.Channel, command string, env []string, shell bool, 
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		return 127
+	}
+	if onStart != nil && cmd.Process != nil {
+		onStart(cmd.Process.Pid)
 	}
 	go func() {
 		_, _ = io.Copy(stdin, ch)

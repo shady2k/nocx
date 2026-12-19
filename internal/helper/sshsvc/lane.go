@@ -153,12 +153,12 @@ func (s *Service) openLane(ctx context.Context, p proto.LaneParams) (proto.OpenC
 	// The subcommand's NAME still has one owner: endpoint.BridgeCommand, which
 	// cmd/nocx-helper dispatches on, so a rename cannot leave a caller
 	// spelling it the old way.
-	// Inside a managed generation directory, run the selector explicitly via sh
-	// so POSIX syntax never reaches non-POSIX account shells (Fish, tcsh).
-	// Prefer the hard-linked nocx-ssh-bridge alias when it is a non-symlink
-	// pointing to the same inode as nocx-helper, falling back inline to
-	// `nocx-helper bridge <gen>` when hard links are unavailable or tampered with
-	// (no retry exec).
+	// Inside a managed generation directory, run the selector explicitly via
+	// /bin/sh so POSIX syntax never reaches non-POSIX account shells (Fish,
+	// tcsh) and no PATH lookup for `sh` is required. Prefer the hard-linked
+	// nocx-ssh-bridge alias when it is a non-symlink pointing to the same inode
+	// as nocx-helper, falling back inline to `nocx-helper bridge <gen>` when
+	// hard links are unavailable or tampered with (no retry exec).
 	var command string
 	switch {
 	case p.Generation == endpoint.SpawnLookup:
@@ -172,7 +172,7 @@ func (s *Service) openLane(ctx context.Context, p proto.LaneParams) (proto.OpenC
 		qBinary := remoteprobe.ShellQuote(binary)
 		qBridge := remoteprobe.ShellQuote(bridge)
 		qGen := remoteprobe.ShellQuote(string(p.Generation))
-		command = "sh -c 'if [ ! -L \"$1\" ] && [ \"$1\" -ef \"$2\" ]; then exec \"$1\" \"$3\"; fi; exec \"$2\" " + endpoint.BridgeCommand + " \"$3\"' _ " + qBridge + " " + qBinary + " " + qGen
+		command = "/bin/sh -c 'if [ ! -L \"$1\" ] && [ \"$1\" -ef \"$2\" ]; then exec \"$1\" \"$3\"; fi; exec \"$2\" " + endpoint.BridgeCommand + " \"$3\"' _ " + qBridge + " " + qBinary + " " + qGen
 	default:
 		command = deploy.InstalledBinary(p.Machine.Dir) + " " + endpoint.BridgeCommand + " " + string(p.Generation)
 	}

@@ -302,7 +302,7 @@ func TestInstallFault_NoExecRefusesTheInstalledBinaryAndServesEverythingElse(t *
 		t.Fatalf("plain sh command unexpectedly announced %q", got)
 	}
 
-	// Single-quoted resolve-spawn and sh -c managed lane selectors run through the
+	// Single-quoted resolve-spawn and /bin/sh -c managed lane selectors run through the
 	// real shell over SSH and trigger noexec via stripped permissions under .nocx.
 	genDir := filepath.Join(home, ".nocx", "helper", "59-linux-amd64-"+strings.Repeat("a", 64))
 	if err := os.MkdirAll(genDir, 0o700); err != nil {
@@ -338,7 +338,7 @@ func TestInstallFault_NoExecRefusesTheInstalledBinaryAndServesEverythingElse(t *
 
 	runRefusedSSH(t, "'"+bin+"' resolve-spawn", bin)
 
-	selectorCmd := "sh -c 'if [ ! -L \"$1\" ] && [ \"$1\" -ef \"$2\" ]; then exec \"$1\" \"$3\"; fi; exec \"$2\" bridge \"$3\"' _ '" + bridge + "' '" + bin + "' 'gen'"
+	selectorCmd := "/bin/sh -c 'if [ ! -L \"$1\" ] && [ \"$1\" -ef \"$2\" ]; then exec \"$1\" \"$3\"; fi; exec \"$2\" bridge \"$3\"' _ '" + bridge + "' '" + bin + "' 'gen'"
 	if err := os.Chmod(bin, 0o700); err != nil { //nolint:gosec // fixture executable whose +x is stripped by noexec
 		t.Fatal(err)
 	}

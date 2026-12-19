@@ -109,17 +109,21 @@ func (f *SFTPFS) Rename(src, dst string) error {
 // Agreed degradation boundary (protocol 59, no host-side probe added):
 //   - Missing hardlink@openssh.com extension -> deploy.ErrLinkUnsupported.
 //   - SSH_FX_OP_UNSUPPORTED -> deploy.ErrLinkUnsupported.
-//   - SSH_FX_FAILURE when newname exists (Lstat == nil) -> io/fs.ErrExist (the
-//     caller leaves the existing entry untouched and completes canonical
-//     nocx-helper without treating it as an alias).
-//   - SSH_FX_FAILURE when newname is absent (Lstat returns ErrNotExist) ->
-//     deploy.ErrLinkUnsupported for OpenSSH's generic "Failure" reply (which
-//     OpenSSH sftp-server emits for EOPNOTSUPP/EXDEV/EMLINK) and explicit
-//     unsupported messages; specific errno strings such as no-space or I/O
-//     errors remain hard errors.
-//   - All other SFTP statuses (PERMISSION_DENIED, NO_SUCH_FILE, NO_SPACE, etc.),
-//     inconclusive Lstat failures, and transport errors -> returned as real
-//     errors, never masked as unsupported.
+//   - SSH_FX_FAILURE with explicit unsupported wording ("operation not
+//     supported", "cross-device link", etc.) -> deploy.ErrLinkUnsupported.
+//   - SSH_FX_FAILURE with explicit exists wording ("file exists", "already
+//     exists") -> io/fs.ErrExist.
+//   - SSH_FX_FAILURE with ambiguous generic OpenSSH wording ("Failure" / "") ->
+//     Lstat(newname):
+//   - Lstat == nil -> io/fs.ErrExist (caller leaves the existing entry
+//     untouched and completes canonical nocx-helper).
+//   - Lstat returns ErrNotExist -> deploy.ErrLinkUnsupported (OpenSSH
+//     sftp-server emits generic "Failure" for EOPNOTSUPP/EXDEV/EMLINK).
+//   - Inconclusive Lstat error -> returned as real error.
+//   - Explicit SSH_FX_FAILURE causes ("no space left on device", "input/output
+//     error", etc.), all other SFTP statuses (PERMISSION_DENIED, NO_SUCH_FILE,
+//     NO_SPACE, etc.), and transport errors -> returned as real errors even if
+//     newname exists, never masked as ErrExist or ErrLinkUnsupported.
 func (f *SFTPFS) Link(oldname, newname string) error {
 	if _, ok := f.client.HasExtension("hardlink@openssh.com"); !ok {
 		return deploy.ErrLinkUnsupported
@@ -134,23 +138,40 @@ func (f *SFTPFS) Link(oldname, newname string) error {
 		return fmt.Errorf("%w: %w", deploy.ErrLinkUnsupported, err)
 	}
 	if errors.Is(err, sftp.ErrSSHFxFailure) || (hasStatus && status.FxCode() == sftp.ErrSSHFxFailure) {
-		if _, lerr := f.client.Lstat(newname); lerr == nil {
+		msg := err.Error()
+		switch {
+		case isSFTPHardlinkExplicitUnsupported(msg):
+			return fmt.Errorf("%w: %w", deploy.ErrLinkUnsupported, err)
+		case isSFTPHardlinkExistFailure(msg):
 			return fmt.Errorf("%w: %w", iofs.ErrExist, err)
-		} else if !errors.Is(lerr, iofs.ErrNotExist) {
-			return err
-		}
-		if isSFTPHardlinkUnsupportedFailure(err.Error()) {
+		case isSFTPHardlinkAmbiguousFailure(msg):
+			if _, lerr := f.client.Lstat(newname); lerr == nil {
+				return fmt.Errorf("%w: %w", iofs.ErrExist, err)
+			} else if !errors.Is(lerr, iofs.ErrNotExist) {
+				return err
+			}
 			return fmt.Errorf("%w: %w", deploy.ErrLinkUnsupported, err)
 		}
 	}
 	return err
 }
 
-func isSFTPHardlinkUnsupportedFailure(msg string) bool {
+func isSFTPHardlinkAmbiguousFailure(msg string) bool {
 	lower := strings.ToLower(strings.TrimSpace(msg))
-	if lower == `sftp: "failure" (ssh_fx_failure)` || lower == `sftp: "" (ssh_fx_failure)` || lower == "failure" || lower == "" {
-		return true
-	}
+	return lower == `sftp: "failure" (ssh_fx_failure)` ||
+		lower == `sftp: "" (ssh_fx_failure)` ||
+		lower == "failure" ||
+		lower == ""
+}
+
+func isSFTPHardlinkExistFailure(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	return strings.Contains(lower, "file exists") ||
+		strings.Contains(lower, "already exists")
+}
+
+func isSFTPHardlinkExplicitUnsupported(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
 	return strings.Contains(lower, "operation not supported") ||
 		strings.Contains(lower, "not supported") ||
 		strings.Contains(lower, "function not implemented") ||

@@ -339,12 +339,20 @@ test.describe('the submit grace (nocx-j9v81, ADR-tqjt5rkk)', () => {
   }, testInfo) => {
     await openWarmPrompt(page)
     await record(page)
-    await page.locator(INPUT).fill('read v; echo grace-$v')
+    await page.locator(INPUT).fill("printf 'grace-%s\\n' ready; read v; echo grace-$v")
     await page.keyboard.press('Enter')
     // Immediately, while the box is still on screen and the program has owned
     // the keyboard since the submit: the shape of a leak is a letter in the
     // composer, and the shape of the fix is the letter in `read`'s variable.
     await page.keyboard.type('q')
+    // Keep q immediate. While readline still owns the tty, Enter can queue
+    // as a literal CR instead of the newline `read` needs. Only finish the
+    // line once the shell has printed a marker absent from the command echo.
+    await expect(
+      page.locator('.pane.active .terminal-live-container .term-grid-row', {
+        hasText: 'grace-ready',
+      }),
+    ).toBeVisible()
     await page.keyboard.press('Enter')
 
     await expect(

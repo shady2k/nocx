@@ -115,7 +115,7 @@
     },
     {
       "test": "e2e:e2e/ssh-foundation.spec.ts › six tabs on a sealed vault ask once and sign in once (C4)",
-      "bead": "nocx-2dy8t"
+      "bead": "nocx-q6-sealed-vault-quarantine-f84r7"
     },
     {
       "test": "e2e:e2e/restore-uncertain-adoption.spec.ts › a restore whose live inventory cannot be read (nocx-3an1s.1.5) › a session the backend proves absent still gets a fresh shell",
@@ -144,10 +144,6 @@
     {
       "test": "e2e:e2e/restore.spec.ts › the application opens on what you left (nocx-l21ib) › the tabs, and the output of what ran in them, come back",
       "bead": "nocx-89drz"
-    },
-    {
-      "test": "e2e:e2e/ssh-foundation.spec.ts › six tabs on one host sign in once, and a tab on another account signs in apart (Q6, C4)",
-      "bead": "nocx-2dy8t"
     },
     {
       "test": "e2e:e2e/ssh-legacy-integration.spec.ts › remote zsh retires an installer-era loader and completes its first command",

@@ -55,6 +55,7 @@ import (
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/remoteprobe"
 	"github.com/shady2k/nocx/internal/ssh"
+	"github.com/shady2k/nocx/internal/storage/storagetest"
 	gossh "golang.org/x/crypto/ssh"
 )
 
@@ -1000,7 +1001,10 @@ func TestALaneAfterRealSFTPInstallAndForeignBridgeCollision(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home := helperAccount(t)
+			home, evalErr := filepath.EvalSymlinks(storagetest.SocketDir(t))
+			if evalErr != nil {
+				t.Fatalf("EvalSymlinks(SocketDir): %v", evalErr)
+			}
 			clientConn, serverConn := net.Pipe()
 			t.Cleanup(func() {
 				_ = clientConn.Close()

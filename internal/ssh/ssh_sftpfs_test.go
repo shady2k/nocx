@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -95,7 +96,7 @@ func (c *sftpReadCounter) Write(data []byte) (int, error) {
 }
 
 func TestSFTPFSLinkCreatesHardLinkHandlesCollisionAndDetectsUnsupported(t *testing.T) {
-	dir := t.TempDir()
+	dir := realTempDir(t)
 	bin := filepath.Join(dir, "nocx-helper")
 	bridge := filepath.Join(dir, "nocx-ssh-bridge")
 	if err := os.WriteFile(bin, []byte("helper-bytes"), 0o600); err != nil {
@@ -203,17 +204,22 @@ func TestSFTPFSLinkCreatesHardLinkHandlesCollisionAndDetectsUnsupported(t *testi
 		{name: "ensure-occupied-io", message: "input/output error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			eHome := t.TempDir()
+			eHome := realTempDir(t)
 			fsStatus := startSFTPFSWithHardlinkStatus(t, eHome, 4, tc.message)
+			linkCalled := false
 			_, _, ensureErr := deploy.Ensure(context.Background(), sftpDeployFS{fsStatus}, art, eHome, platform, nil,
 				deploy.WithBridgeLink(func(oldname, newname string) error {
+					linkCalled = true
 					if werr := os.WriteFile(newname, []byte("foreign"), 0o600); werr != nil {
 						return werr
 					}
 					return fsStatus.Link(oldname, newname)
 				}))
-			if ensureErr == nil || errors.Is(ensureErr, iofs.ErrExist) || errors.Is(ensureErr, deploy.ErrLinkUnsupported) {
-				t.Fatalf("deploy.Ensure with occupied target and %q = %v, want real failure", tc.message, ensureErr)
+			if !linkCalled {
+				t.Fatalf("WithBridgeLink was not called; ensureErr=%v", ensureErr)
+			}
+			if ensureErr == nil || errors.Is(ensureErr, iofs.ErrExist) || errors.Is(ensureErr, deploy.ErrLinkUnsupported) || !strings.Contains(ensureErr.Error(), tc.message) {
+				t.Fatalf("deploy.Ensure with occupied target and %q = %v, want real failure containing %q", tc.message, ensureErr, tc.message)
 			}
 			genDir := filepath.Dir(deploy.InstalledPath(eHome, platform, art.hash))
 			if _, statErr := os.Stat(filepath.Join(genDir, ".install-complete")); !errors.Is(statErr, iofs.ErrNotExist) {
@@ -322,13 +328,22 @@ func (a sftpDeployFS) Create(p string, m os.FileMode) (deploy.File, error) {
 	return a.SFTPFS.Create(p, m)
 }
 
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks(TempDir): %v", err)
+	}
+	return dir
+}
+
 func TestSFTPFSLinkAndDeployEnsureAgainstRealOpenSSHSFTPServer(t *testing.T) {
 	serverBin := findOpenSSHSFTPServer()
 	if serverBin == "" {
 		t.Skip("OpenSSH sftp-server binary not found")
 	}
 
-	home := t.TempDir()
+	home := realTempDir(t)
 	fsys := startRealOpenSSHSFTPFS(t, serverBin, home)
 	art := newSFTPTestArtifact(t)
 	platform := deploy.Platform{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH}
@@ -372,9 +387,14 @@ func TestSFTPFSLinkAndDeployEnsureAgainstRealOpenSSHSFTPServer(t *testing.T) {
 			}
 			return
 		}
-		eaccesDir, mkErr := os.MkdirTemp("", "nocx-sftp-eacces-*")
+		rawEaccesDir, mkErr := os.MkdirTemp("", "nocx-sftp-eacces-*")
 		if mkErr != nil {
 			t.Fatal(mkErr)
+		}
+		eaccesDir, evalErr := filepath.EvalSymlinks(rawEaccesDir)
+		if evalErr != nil {
+			_ = os.RemoveAll(rawEaccesDir)
+			t.Fatalf("EvalSymlinks(%s): %v", rawEaccesDir, evalErr)
 		}
 		t.Cleanup(func() { _ = os.RemoveAll(eaccesDir) })
 		if chErr := os.Chmod(eaccesDir, 0o755); chErr != nil { //nolint:gosec // allow unprivileged sftp-server to traverse to roDir
@@ -406,12 +426,15 @@ func TestSFTPFSLinkAndDeployEnsureAgainstRealOpenSSHSFTPServer(t *testing.T) {
 	if shmInfo, serr := os.Stat("/dev/shm"); serr == nil && shmInfo.IsDir() {
 		shmProbe, terr := os.MkdirTemp("/dev/shm", "nocx-sftp-exdev-*")
 		if terr == nil {
+			if resolved, evalErr := filepath.EvalSymlinks(shmProbe); evalErr == nil {
+				shmProbe = resolved
+			}
 			t.Cleanup(func() { _ = os.RemoveAll(shmProbe) })
 			exdevDst := filepath.Join(shmProbe, "bridge")
 			if err := fsys.Link(binary, exdevDst); !errors.Is(err, deploy.ErrLinkUnsupported) {
 				t.Fatalf("cross-device Link on real OpenSSH = %v, want deploy.ErrLinkUnsupported", err)
 			}
-			unsupportedHome := t.TempDir()
+			unsupportedHome := realTempDir(t)
 			uFS := startRealOpenSSHSFTPFS(t, serverBin, unsupportedHome)
 			uBin, _, uErr := deploy.Ensure(context.Background(), sftpDeployFS{uFS}, art, unsupportedHome, platform, nil,
 				deploy.WithBridgeLink(func(oldname, _ string) error {
@@ -485,7 +508,7 @@ func TestSFTPFSLinkAndDeployEnsureAgainstRealOpenSSHSFTPServer(t *testing.T) {
 		},
 	} {
 		t.Run("real-sftp-collision-"+tc.name, func(t *testing.T) {
-			cHome := t.TempDir()
+			cHome := realTempDir(t)
 			cFS := startRealOpenSSHSFTPFS(t, serverBin, cHome)
 			cBin, _, cErr := deploy.Ensure(context.Background(), sftpDeployFS{cFS}, art, cHome, platform, nil,
 				deploy.WithBridgeLink(func(oldname, newname string) error {

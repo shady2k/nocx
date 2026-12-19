@@ -122,7 +122,7 @@
 //	                        (installfaults.go). `disk-full` answers every SFTP
 //	                        write as ENOSPC, so the background helper install
 //	                        fails; `noexec` refuses to execute a program under
-//	                        <home>/.nocx, answering bash's "Permission denied"
+//	                        <home>/.nocx/helper, answering bash's "Permission denied"
 //	                        and exit 126, and announces each refusal as
 //	                        INSTALLFAULTEXEC=<path>. Announced as INSTALLFAULT=<mode>.
 //
@@ -266,7 +266,7 @@ func run() error {
 	refusePTY := flag.Bool("refuse-pty", false, "reject PTY requests while allowing authentication and ordinary exec channels")
 	maxSessions := flag.Int("max-sessions", 0, "refuse the session channel beyond this many open at once on one connection, the way sshd's MaxSessions does, and free the slot when a channel closes: the client sees a channel refused as administratively prohibited (0 disables)")
 	bashrc := flag.String("bashrc", "", "plant <home>/.bashrc for an account whose login shell is broken: `hang` never finishes starting, `noisy` chatters and then works. Announced as BASHRC=<path>, and both write <home>/.e2e-sshd-bashrc-started as the positive signal that bash sourced it (sessionfaults.go)")
-	installFaultFlag := flag.String("install-fault", "", "make the account's own install impossible while its shell still works: `disk-full` answers every SFTP write as ENOSPC, `noexec` refuses to execute a program under <home>/.nocx (installfaults.go). Announced as INSTALLFAULT=<mode>")
+	installFaultFlag := flag.String("install-fault", "", "make the account's own install impossible while its shell still works: `disk-full` answers every SFTP write as ENOSPC, `noexec` refuses to execute a program under <home>/.nocx/helper (installfaults.go). Announced as INSTALLFAULT=<mode>")
 	flag.Parse()
 	if fixtureLoginShell != "" {
 		resolved, err := exec.LookPath(fixtureLoginShell)

@@ -14,15 +14,16 @@ package main
 //     helper install writes its bundle there, so the background install fails;
 //     the shell channel is another channel on the same connection and is
 //     untouched.
-//   - noexec refuses to execute a program under the account's `.nocx` directory,
-//     which is where the installed helper lives. That is what a `noexec` mount
-//     does: the file is there, readable and complete, and execve answers EACCES.
+//   - noexec refuses to execute a program under the account's `.nocx/helper`
+//     directory, which is where the installed helper and bridge live. That is
+//     what a `noexec` mount does for helper binaries: the file is there,
+//     readable and complete, and execve answers EACCES.
 //
 // WHAT IS DELIBERATELY NOT FAULTED. The fixture keeps serving ordinary sessions,
-// ordinary SFTP for anything else, and the script integration (its launcher runs
-// as `bash --rcfile …`, not as a program inside `.nocx`). A fixture that broke
-// every channel would stage "no shell at all", which is a different criterion,
-// and a spec asserting Q7 over it would be asserting nothing.
+// ordinary SFTP for anything else, and the script integration (its carrier runs
+// `$HOME/.nocx/launch`, outside `.nocx/helper`). A fixture that broke every
+// channel would stage "no shell at all", which is a different criterion, and a
+// spec asserting Q7 over it would be asserting nothing.
 
 import (
 	"bytes"
@@ -167,12 +168,20 @@ func (f *diskFullSFTP) refuse(id uint32) {
 	f.refused.Add(1)
 }
 
+// noExecRoot returns the helper install directory whose regular files lose
+// execute bits under -install-fault noexec, keeping Script integration's
+// `<home>/.nocx/launch` carrier executable.
+func noExecRoot(home string) string {
+	return filepath.Join(home, ".nocx", "helper")
+}
+
 // stripNoExecPermissions removes execute bits from every regular file under
-// <home>/.nocx so the real shell's execve fails with EACCES and exit 126,
-// modeling a noexec mount without parsing command strings. Directories keep
-// their execute bit so path traversal and `test -ef` still work.
+// <home>/.nocx/helper so the real shell's execve fails with EACCES and exit
+// 126, modeling a noexec mount without parsing command strings or breaking
+// Script integration's launch carrier. Directories keep their execute bit so
+// path traversal and `test -ef` still work.
 func stripNoExecPermissions(home string) {
-	root := filepath.Join(home, ".nocx")
+	root := noExecRoot(home)
 	_ = filepath.WalkDir(root, func(p string, d iofs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
 			return nil
@@ -189,8 +198,8 @@ func stripNoExecPermissions(home string) {
 }
 
 // noExecObserver watches the real shell's stderr/pty stream for kernel EACCES
-// diagnostics naming a path under <home>/.nocx and announces INSTALLFAULTEXEC
-// when the command exits 126.
+// diagnostics naming a path under <home>/.nocx/helper and announces
+// INSTALLFAULTEXEC when the command exits 126.
 type noExecObserver struct {
 	root  string
 	print func(string)
@@ -205,7 +214,7 @@ func newNoExecObserver(home string, printer func(string)) *noExecObserver {
 		printer = printLine
 	}
 	return &noExecObserver{
-		root:  filepath.Join(home, ".nocx") + string(filepath.Separator),
+		root:  noExecRoot(home) + string(filepath.Separator),
 		print: printer,
 	}
 }

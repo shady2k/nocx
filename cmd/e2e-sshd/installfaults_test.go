@@ -302,15 +302,23 @@ func TestInstallFault_NoExecRefusesTheInstalledBinaryAndServesEverythingElse(t *
 		t.Fatalf("plain sh command unexpectedly announced %q", got)
 	}
 
+	// Script integration's launch carrier lives directly under .nocx/ and must
+	// remain executable and runnable while helper execution under .nocx/helper/
+	// is refused.
+	scriptLaunch := filepath.Join(home, ".nocx", "launch")
+	if err = os.WriteFile(scriptLaunch, []byte("#!/bin/sh\necho script-launch-ok\n"), 0o700); err != nil { //nolint:gosec // fixture launch carrier whose +x must survive noexec
+		t.Fatal(err)
+	}
+
 	// Single-quoted resolve-spawn and /bin/sh -c managed lane selectors run through the
-	// real shell over SSH and trigger noexec via stripped permissions under .nocx.
+	// real shell over SSH and trigger noexec via stripped permissions under .nocx/helper.
 	genDir := filepath.Join(home, ".nocx", "helper", "59-linux-amd64-"+strings.Repeat("a", 64))
-	if err := os.MkdirAll(genDir, 0o700); err != nil {
+	if err = os.MkdirAll(genDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(genDir, "nocx-helper")
 	bridge := filepath.Join(genDir, "nocx-ssh-bridge")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho helper\n"), 0o700); err != nil { //nolint:gosec // fixture executable whose +x is stripped by noexec
+	if err = os.WriteFile(bin, []byte("#!/bin/sh\necho helper\n"), 0o700); err != nil { //nolint:gosec // fixture executable whose +x is stripped by noexec
 		t.Fatal(err)
 	}
 
@@ -339,18 +347,34 @@ func TestInstallFault_NoExecRefusesTheInstalledBinaryAndServesEverythingElse(t *
 	runRefusedSSH(t, "'"+bin+"' resolve-spawn", bin)
 
 	selectorCmd := "/bin/sh -c 'if [ ! -L \"$1\" ] && [ \"$1\" -ef \"$2\" ]; then exec \"$1\" \"$3\"; fi; exec \"$2\" bridge \"$3\"' _ '" + bridge + "' '" + bin + "' 'gen'"
-	if err := os.Chmod(bin, 0o700); err != nil { //nolint:gosec // fixture executable whose +x is stripped by noexec
+	if err = os.Chmod(bin, 0o700); err != nil { //nolint:gosec // fixture executable whose +x is stripped by noexec
 		t.Fatal(err)
 	}
 	runRefusedSSH(t, selectorCmd, bin)
 
-	if err := os.Chmod(bin, 0o700); err != nil { //nolint:gosec // fixture executable whose +x is stripped by noexec
+	if err = os.Chmod(bin, 0o700); err != nil { //nolint:gosec // fixture executable whose +x is stripped by noexec
 		t.Fatal(err)
 	}
-	if err := os.Link(bin, bridge); err != nil {
+	if err = os.Link(bin, bridge); err != nil {
 		t.Fatal(err)
 	}
 	runRefusedSSH(t, selectorCmd, bridge)
+
+	launchSess, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("new session for script launch: %v", err)
+	}
+	t.Cleanup(func() { _ = launchSess.Close() })
+	launchOut, err := launchSess.Output("'" + scriptLaunch + "'")
+	if err != nil || strings.TrimSpace(string(launchOut)) != "script-launch-ok" {
+		t.Fatalf("script launch carrier = %q, %v; want script-launch-ok", launchOut, err)
+	}
+	if info, statErr := os.Stat(scriptLaunch); statErr != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("script launch mode = %v (err=%v), want 0700", info, statErr)
+	}
+	if got := takeAnnounced(); len(got) != 0 {
+		t.Fatalf("script launch unexpectedly announced %q", got)
+	}
 }
 
 // TestInstallFault_RefuseRetireRefusesTheLoaderTargetsAndServesEverythingElse

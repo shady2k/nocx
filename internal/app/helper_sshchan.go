@@ -64,7 +64,7 @@ type sshOverHelper struct {
 	// never calls Connect, TunnelConn or any sibling, and the only
 	// methods it touches are the resolution seam and the error vocabulary
 	// (ssh.RealClient.ResolveTarget).
-	resolve *ssh.RealClient
+	resolve sshTargetResolver
 	log     *slog.Logger
 }
 

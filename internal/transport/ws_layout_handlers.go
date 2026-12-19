@@ -898,7 +898,7 @@ func validatePaneMoveRaw(raw json.RawMessage) string {
 // ring directly. WSServer implements it.
 type layoutSessionCloser interface {
 	checkTabClose(paneIDs map[string]struct{}) ([]string, error)
-	closeTabSoftRecoveries(ctx context.Context, paneIDs []string) error
+	closeTabSoftRecoveries(ctx context.Context, paneIDs []string, admit func(context.Context, string) error) error
 	closeSessionsForPanes(paneIDs map[string]struct{}) error
 }
 
@@ -1073,6 +1073,10 @@ func (h layoutHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 					return nil
 				}
 				if len(softPanes) > 0 {
+					if err := svc.CheckDeleteTab(ctx, p.ID, p.replacement()); err != nil {
+						h.answer(req, err, nil)
+						return nil
+					}
 					paramsCopy := p
 					deferredTabClose = &paramsCopy
 					deferredSoftPanes = softPanes
@@ -1125,8 +1129,34 @@ func (h layoutHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 		return
 	}
 	if deferredTabClose != nil {
-		if err := h.sessions.closeTabSoftRecoveries(ctx, deferredSoftPanes); err != nil {
-			h.answer(req, err, nil)
+		admitPane := func(admitCtx context.Context, paneID string) error {
+			var admitErr error
+			runErr := h.op.Run(admitCtx, func(runCtx context.Context, svc capability.LayoutService) error {
+				if err := svc.CheckDeleteTab(runCtx, deferredTabClose.ID, deferredTabClose.replacement()); err != nil {
+					admitErr = err
+					return nil
+				}
+				affected, snapErr := panesOfTab(runCtx, svc, deferredTabClose.ID)
+				if snapErr != nil {
+					admitErr = snapErr
+					return nil
+				}
+				if _, ok := affected[paneID]; !ok {
+					admitErr = errPaneNoLongerInTab
+				}
+				return nil
+			})
+			if runErr != nil {
+				return runErr
+			}
+			return admitErr
+		}
+		if err := h.sessions.closeTabSoftRecoveries(ctx, deferredSoftPanes, admitPane); err != nil {
+			if capability.IsRefused(err) {
+				answerOperationRefusal(h.r, req, err)
+			} else {
+				h.answer(req, err, nil)
+			}
 			return
 		}
 		err := h.op.Run(ctx, func(ctx context.Context, svc capability.LayoutService) error {

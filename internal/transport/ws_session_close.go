@@ -31,9 +31,12 @@ type sessionClose struct {
 	hosted                 bool
 	layoutClose            bool // paneMu, set when a committed layout deletion joins a live close
 	keepAddressableOnError bool
+	beforeEnd              func(context.Context) error
 	done                   chan struct{}
 	err                    error
 }
+
+var errPaneNoLongerInTab = errors.New("pane is no longer in the tab being closed")
 
 type sessionCloseReceipt struct {
 	id  session.ID
@@ -190,18 +193,26 @@ func (s *WSServer) checkTabClose(panes map[string]struct{}) ([]string, error) {
 
 // closeTabSoftRecoveries runs the existing close claim for panes in soft
 // recovery BEFORE tabs.close removes the tab from the layout. If the serving
-// lane drops between admission and close, the pane and its carrier remain
-// addressable so the user can retry after the connection returns.
-func (s *WSServer) closeTabSoftRecoveries(ctx context.Context, panes []string) error {
+// lane drops between admission and close, or admit rejects the delete before
+// irreversible teardown, the pane and its carrier remain addressable.
+func (s *WSServer) closeTabSoftRecoveries(ctx context.Context, panes []string, admit func(context.Context, string) error) error {
 	for _, paneID := range panes {
-		if err := s.closeTabSoftRecoveryPane(ctx, paneID); err != nil {
+		if err := s.closeTabSoftRecoveryPane(ctx, paneID, admit); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *WSServer) closeTabSoftRecoveryPane(ctx context.Context, paneID string) error {
+func (s *WSServer) closeTabSoftRecoveryPane(ctx context.Context, paneID string, admit func(context.Context, string) error) error {
+	if admit != nil {
+		if err := admit(ctx, paneID); err != nil {
+			if errors.Is(err, errPaneNoLongerInTab) {
+				return nil
+			}
+			return err
+		}
+	}
 	s.paneMu.Lock()
 	rec := s.paneRecords[paneID]
 	detached := s.detachedPanes[paneID]
@@ -235,6 +246,11 @@ func (s *WSServer) closeTabSoftRecoveryPane(ctx context.Context, paneID string) 
 		return nil
 	}
 	closing.keepAddressableOnError = true
+	if admit != nil {
+		closing.beforeEnd = func(endCtx context.Context) error {
+			return admit(endCtx, paneID)
+		}
+	}
 	recovery.stopRequested = true
 	if recovery.cancelAttempt != nil {
 		recovery.cancelAttempt()
@@ -243,6 +259,14 @@ func (s *WSServer) closeTabSoftRecoveryPane(ctx context.Context, paneID string) 
 
 	err := s.completeSessionClose(ctx, closing, nil)
 	if err != nil {
+		s.paneMu.Lock()
+		if recovery.attempt == nil {
+			recovery.stopRequested = false
+		}
+		s.paneMu.Unlock()
+		if errors.Is(err, errPaneNoLongerInTab) {
+			return nil
+		}
 		return err
 	}
 	s.paneMu.Lock()
@@ -354,7 +378,7 @@ func (s *WSServer) completeSessionClose(ctx context.Context, closing *sessionClo
 	if closing.owner != nil && !(closing.keepAddressableOnError && err != nil) && (retired != nil || closing.recovery != nil) {
 		closing.owner.recordClose(closing.id, retired, err)
 	}
-	if err != nil && !capability.IsRefused(err) {
+	if err != nil && !capability.IsRefused(err) && !errors.Is(err, errPaneNoLongerInTab) {
 		log.From(ctx).Warn("session termination unconfirmed", "session_id", closing.id, "error", err)
 	}
 	s.finishCloseClaim(closing, err)
@@ -410,6 +434,14 @@ func (s *WSServer) endRecoveringShell(closing *sessionClose) (session.Session, e
 		if err := waitReadopt(ctx, done); err != nil {
 			if !closing.keepAddressableOnError {
 				s.deferCarrierRelease(recovery, closing.shell.Release)
+			}
+			return nil, err
+		}
+	}
+	if closing.beforeEnd != nil {
+		if err := closing.beforeEnd(ctx); err != nil {
+			if !closing.keepAddressableOnError && closing.shell.Release != nil {
+				closing.shell.Release()
 			}
 			return nil, err
 		}

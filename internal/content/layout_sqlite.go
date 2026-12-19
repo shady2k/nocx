@@ -886,6 +886,50 @@ func (s *sqliteContent) DeleteTab(ctx context.Context, id string, next Replaceme
 	})
 }
 
+// CheckDeleteTab reports whether DeleteTab(id, next) would be admitted on the
+// current layout without modifying any rows.
+func (s *sqliteContent) CheckDeleteTab(ctx context.Context, id string, next Replacement) error {
+	return s.run(ctx, func(ctx context.Context) error {
+		return s.inTx(ctx, func(tx *sql.Tx) error {
+			var workspaceID string
+			switch err := tx.QueryRowContext(ctx,
+				`SELECT workspace_id FROM tabs WHERE id = ? AND closed_at IS NULL`, id).Scan(&workspaceID); {
+			case errors.Is(err, sql.ErrNoRows):
+				return nil
+			case err != nil:
+				return err
+			}
+			var otherOpen int
+			if err := tx.QueryRowContext(ctx,
+				`SELECT EXISTS (SELECT 1 FROM tabs WHERE closed_at IS NULL AND id != ?)`, id).Scan(&otherOpen); err != nil {
+				return err
+			}
+			if otherOpen != 0 {
+				return nil
+			}
+			if strings.TrimSpace(next.TabID) == "" || strings.TrimSpace(next.PaneID) == "" {
+				return ErrNoReplacement
+			}
+			var exists int
+			if err := tx.QueryRowContext(ctx,
+				`SELECT EXISTS (SELECT 1 FROM tabs WHERE id = ?)`, next.TabID).Scan(&exists); err != nil {
+				return err
+			}
+			if exists != 0 {
+				return ErrIDConflict
+			}
+			if err := tx.QueryRowContext(ctx,
+				`SELECT EXISTS (SELECT 1 FROM panes WHERE id = ?)`, next.PaneID).Scan(&exists); err != nil {
+				return err
+			}
+			if exists != 0 {
+				return ErrIDConflict
+			}
+			return nil
+		})
+	})
+}
+
 // ── panes ────────────────────────────────────────────────────────────────
 
 // CreatePane adds a pane to a tab that already exists — the split. A tab's

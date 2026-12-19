@@ -484,6 +484,12 @@ type LayoutRepository interface {
 	// if it was the application's last the replacement is minted — all in the
 	// one transaction.
 	DeleteTab(ctx context.Context, id string, next Replacement) error
+	// CheckDeleteTab validates whether DeleteTab(id, next) is admissible
+	// without mutating the layout: closing the last open tab requires a fresh
+	// replacement tab and pane identity. Callers that must settle an external
+	// close claim before committing DeleteTab call this first so an
+	// inadmissible close never tears down a live session.
+	CheckDeleteTab(ctx context.Context, id string, next Replacement) error
 	// CreatePane records one pane under an existing tab: a SPLIT, the one
 	// creation that adds a member to a container that already exists. The
 	// first pane of a tab arrives with the tab, through CreateTab.

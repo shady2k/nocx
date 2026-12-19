@@ -188,6 +188,10 @@
     {
       "test": "go:TestStartupFidelity_ZshRunsEveryUserLoginPhase",
       "bead": "nocx-rbuer"
+    },
+    {
+      "test": "go:TestSupersededHelpersRefuseSpawnsOnOpenConnections",
+      "bead": "nocx-e0nei"
     }
   ]
 }

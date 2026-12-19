@@ -11,7 +11,13 @@ import (
 // ---------------------------------------------------------------------------
 
 type effectiveParams struct {
-	IDs []string `json:"ids"`
+	IDs   []string              `json:"ids"`
+	Draft *effectiveDraftParams `json:"draft"`
+}
+
+type effectiveDraftParams struct {
+	Group   string                           `json:"group"`
+	Options *profile.StoredSSHProfileOptions `json:"options"`
 }
 
 // profileErrorEntry is a typed per-profile error in the batch response.

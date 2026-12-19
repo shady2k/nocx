@@ -1,4 +1,11 @@
 import { Dispatcher } from './dispatcher'
+import type {
+  EffectiveField,
+  EffectiveProfile,
+  FieldSource,
+  ProfileError,
+  ProfilesEffectiveResponse,
+} from './generated/profiles.effective'
 import type { ConnectionTestResult } from './generated/connections.probe'
 import type { SettingsSet } from './generated/settings.set'
 import type { TrustHostKeyResult } from './generated/connections.trustHostKey'
@@ -352,30 +359,15 @@ export function describeHostAuth(profile: SSHProfile): HostAuthDescription {
 
 // ── Effective profile types (wire format from profiles.effective) ──────────
 
-// EffectiveSourceKind is a closed enum — switch on this, never parse id/label.
-export type EffectiveSourceKind = 'profile' | 'group' | 'sshConfig' | 'global' | 'default'
-export interface FieldSourceDTO {
-  kind: EffectiveSourceKind
-  id: string
-  label: string
-}
+// The editor's effective view reads only the profile id and resolved fields.
+export type EffectiveSourceKind = FieldSource['kind']
+export type FieldSourceDTO = FieldSource
+export type EffectiveFieldDTO = EffectiveField
+export type EffectiveProfileDTO = Pick<EffectiveProfile, 'id' | 'fields'>
 
-// EffectiveFieldDTO is the per-field wire representation.
-export interface EffectiveFieldDTO {
-  value: unknown
-  source: FieldSourceDTO
-}
-
-// EffectiveProfileDTO is the per-profile wire representation.
-export interface EffectiveProfileDTO {
-  id: string
-  fields: Record<string, EffectiveFieldDTO>
-}
-
-// EffectiveBatchResponse is the response from profiles.effective.
 export interface EffectiveBatchResponse {
   profiles: EffectiveProfileDTO[]
-  errors?: { id: string; error: string }[]
+  errors?: ProfileError[]
 }
 
 // ── SSH config alias types (wave 7 — nocx-c2ym.3) ─────────────────────
@@ -519,14 +511,20 @@ export class ProfileClient {
     return this.call('profiles.moveImpact', params)
   }
 
-  /** A draft has no prior options. Its move diff contains the resolved
-   * defaults, including Vault row handles, before any overrides are applied. */
-  async previewDefaults(targetGroupId: string): Promise<Record<string, unknown>> {
-    const id = 'draft:ssh'
-    const result = await this.moveImpact({ profileIds: [id], targetGroupId })
-    const draft = result.affectedProfiles?.find((p) => p.profileId === id)
+  /** Resolve the proposed credential overrides and group through the same
+   * cascade as a saved connection. The request carries only Vault row handles. */
+  async previewDraft(
+    group: string,
+    options: Partial<SSHProfile['options']>,
+  ): Promise<Record<string, unknown>> {
+    const result = await this.call<ProfilesEffectiveResponse>('profiles.effective', {
+      draft: { group, options },
+    })
+    const draft = result.profiles[0]
     if (!draft) throw new Error('Missing SSH draft preview')
-    return Object.fromEntries(draft.diffs.map((d) => [d.field, d.newValue]))
+    return Object.fromEntries(
+      Object.entries(draft.fields).map(([key, field]) => [key, field.value]),
+    )
   }
 
   tabbyPreview(configYAML: string, passphrase?: string): Promise<TabbyPreviewResponse> {

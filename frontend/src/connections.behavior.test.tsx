@@ -140,7 +140,7 @@ function createMockClient(overrides?: {
   vi.spyOn(pc, 'listGroups').mockResolvedValue(overrides?.groups ?? [])
   vi.spyOn(pc, 'sessionStatus').mockResolvedValue({ statuses: overrides?.sessionStatuses ?? {} })
   vi.spyOn(pc, 'loadEffective').mockResolvedValue({ profiles: overrides?.effectiveProfiles ?? [] })
-  vi.spyOn(pc, 'previewDefaults').mockResolvedValue({})
+  vi.spyOn(pc, 'previewDraft').mockResolvedValue({})
   const connectionTest = vi
     .spyOn(pc, 'connectionTest')
     .mockResolvedValue(overrides?.connectionTestResult ?? { outcome: 'accepted' })
@@ -648,7 +648,7 @@ describe('quick connect', () => {
       groups,
       secretRows: [{ ...MOCK_SECRET_ROWS[1], id: 'secrow:prod-pass' }],
     })
-    vi.spyOn(client, 'previewDefaults').mockImplementation((group) =>
+    vi.spyOn(client, 'previewDraft').mockImplementation((group) =>
       Promise.resolve(group === 'group:prod' ? inherited : { user: 'global-user' }),
     )
     const create = vi.spyOn(client, 'createProfile')
@@ -686,7 +686,7 @@ describe('quick connect', () => {
       profiles: [],
       groups: MOCK_GROUPS,
     })
-    vi.spyOn(client, 'previewDefaults').mockResolvedValue({ auth: 'publicKey' })
+    vi.spyOn(client, 'previewDraft').mockResolvedValue({ auth: 'publicKey' })
     const create = vi.spyOn(client, 'createProfile')
     await vi.waitFor(() => expect(container.textContent).toContain('Production'))
     clickButtonByText(container, '+ New connection')
@@ -704,7 +704,7 @@ describe('quick connect', () => {
 
   it('refuses a failed preview, then accepts an inherited key path without storing it', async () => {
     const { container, client } = mount({ profiles: [], groups: MOCK_GROUPS })
-    vi.spyOn(client, 'previewDefaults').mockImplementation((group) => {
+    vi.spyOn(client, 'previewDraft').mockImplementation((group) => {
       if (!group) return Promise.reject(new Error('offline'))
       return Promise.resolve({ auth: 'publicKey', keyPath: '/keys/deploy' })
     })
@@ -751,16 +751,29 @@ describe('quick connect', () => {
         },
       ],
     })
-    vi.spyOn(client, 'previewDefaults').mockResolvedValue(inherited)
+    const preview = vi.spyOn(client, 'previewDraft').mockImplementation((_group, options) =>
+      Promise.resolve({
+        ...inherited,
+        ...(options.passwordSecret && { passwordSecret: options.passwordSecret }),
+      }),
+    )
     const patch = vi.spyOn(client, 'patchProfile').mockResolvedValue(MOCK_EFFECTIVE_CRED)
     await waitForProfiles(container, 1)
     await openProfileEditor(container, 'prod-db')
     selectProfileSection(container, 'Authentication')
+    expect(preview).toHaveBeenCalledWith(
+      MOCK_PROFILES[1].group,
+      expect.objectContaining({ user: '', auth: '', passwordSecret: 'secrow:local' }),
+    )
     clickButtonByText(container, 'Use group credentials')
     await vi.waitFor(() =>
       expect((container.querySelector('#profile-auth-user') as HTMLInputElement).value).toBe(
         'deploy',
       ),
+    )
+    expect(preview).toHaveBeenLastCalledWith(
+      MOCK_PROFILES[1].group,
+      expect.objectContaining({ user: undefined, auth: undefined, passwordSecret: undefined }),
     )
     clickButtonByText(container, 'Save Connection')
     await vi.waitFor(() =>
@@ -778,7 +791,7 @@ describe('quick connect', () => {
       profiles: [MOCK_PROFILES[1]],
       secretRows: [{ ...MOCK_SECRET_ROWS[0], id: 'secrow:kmat' }],
     })
-    vi.spyOn(client, 'previewDefaults').mockImplementation((group) =>
+    vi.spyOn(client, 'previewDraft').mockImplementation((group) =>
       Promise.resolve(
         group === 'keys' ? { auth: 'publicKey', keySecret: 'secrow:kmat' } : inherited,
       ),
@@ -892,7 +905,7 @@ describe('inline password minting', () => {
       groups: MOCK_GROUPS,
       secretRows: [{ ...MOCK_SECRET_ROWS[1], id: 'secrow:prod-pass' }],
     })
-    vi.spyOn(client, 'previewDefaults').mockResolvedValue({ passwordSecret: 'secrow:prod-pass' })
+    vi.spyOn(client, 'previewDraft').mockResolvedValue({ passwordSecret: 'secrow:prod-pass' })
     const mint = vi.spyOn(client, 'savePassword').mockResolvedValue({ row: 'secrow:new' })
     const patch = vi.spyOn(client, 'patchProfile').mockResolvedValue(MOCK_EFFECTIVE_CRED)
     await waitForProfiles(container, 1)
@@ -2617,40 +2630,55 @@ describe('group editor', () => {
     expect(impactSpy).toHaveBeenCalled()
   })
 
-  it('binds a password typed in the group to a Vault row before applying defaults', async () => {
-    const { container, client } = mount({ profiles: MOCK_PROFILES, groups: MOCK_GROUPS })
-    const mint = vi.spyOn(client, 'savePassword').mockResolvedValue({ row: 'secrow:shared' })
-    const apply = vi.spyOn(client, 'groupApply').mockResolvedValue([])
-    vi.spyOn(client, 'groupImpact').mockImplementation(({ group }) =>
-      Promise.resolve(group?.defaults?.passwordSecret ? IMPACT_DANGEROUS : IMPACT_COSMETIC),
-    )
-    await waitForProfiles(container, 3)
-    await openGroupEditorByName(container, 'Production')
-    selectGroupSection(container, 'Connection')
-    clickSegmentedOption(container, 'Password')
-    fireEvent.input(container.querySelector('#group-default-auth-password')!, {
-      target: { value: 'fixture-password' },
-    })
-    clickButtonByText(
-      container,
-      'Save Group',
-      findDialogByTitle(container, 'Edit Group: Production')!,
-    )
-    const confirm = '.cm-danger-confirm input[type="checkbox"]'
-    await vi.waitFor(() => expect(container.querySelector(confirm)).toBeTruthy())
-    expect(apply).not.toHaveBeenCalled()
-    fireEvent.click(container.querySelector(confirm)!)
-    clickButtonByText(
-      container,
-      'Save Group',
-      findDialogByTitle(container, 'Edit Group: Production')!,
-    )
-    await vi.waitFor(() => expect(apply).toHaveBeenCalled())
-    expect(mint).toHaveBeenCalledTimes(1)
-    expect(mint).toHaveBeenCalledWith('fixture-password', expect.any(String))
-    expect(apply.mock.calls[0][0][0].defaults?.passwordSecret).toBe('secrow:shared')
-    expect(JSON.stringify(apply.mock.calls)).not.toContain('fixture-password')
-  })
+  it.each(['confirm', 'cancel'])(
+    'reviews the final group password binding before %s',
+    async (decision) => {
+      const { container, client } = mount({ profiles: MOCK_PROFILES, groups: MOCK_GROUPS })
+      const mint = vi.spyOn(client, 'savePassword').mockResolvedValue({ row: 'secrow:shared' })
+      const apply = vi.spyOn(client, 'groupApply').mockResolvedValue([])
+      vi.spyOn(client, 'groupImpact').mockImplementation(({ group }) =>
+        Promise.resolve(
+          group?.defaults?.passwordSecret === 'secrow:shared' ? IMPACT_DANGEROUS : IMPACT_COSMETIC,
+        ),
+      )
+      await waitForProfiles(container, 3)
+      await openGroupEditorByName(container, 'Production')
+      selectGroupSection(container, 'Connection')
+      clickSegmentedOption(container, 'Password')
+      fireEvent.input(container.querySelector('#group-default-auth-password')!, {
+        target: { value: 'fixture-password' },
+      })
+      clickButtonByText(
+        container,
+        'Save Group',
+        findDialogByTitle(container, 'Edit Group: Production')!,
+      )
+      const confirm = '.cm-danger-confirm input[type="checkbox"]'
+      await vi.waitFor(() => expect(container.querySelector(confirm)).toBeTruthy())
+      expect(apply).not.toHaveBeenCalled()
+      const dialog = findDialogByTitle(container, 'Edit Group: Production')!
+      expect(dialog.querySelector('.cm-impact-profile')?.textContent).toBe('prod-db')
+      expect(dialog.querySelector('.cm-impact-diffs')?.textContent).toContain('secrow:new')
+      if (decision === 'cancel') {
+        clickButtonByText(container, 'Cancel', dialog)
+        await openGroupEditorByName(container, 'Production')
+        expect(apply).not.toHaveBeenCalled()
+        expect(container.querySelector(confirm)).toBeNull()
+        return
+      }
+      fireEvent.click(container.querySelector(confirm)!)
+      clickButtonByText(
+        container,
+        'Save Group',
+        findDialogByTitle(container, 'Edit Group: Production')!,
+      )
+      await vi.waitFor(() => expect(apply).toHaveBeenCalled())
+      expect(mint).toHaveBeenCalledTimes(1)
+      expect(mint).toHaveBeenCalledWith('fixture-password', expect.any(String))
+      expect(apply.mock.calls[0][0][0].defaults?.passwordSecret).toBe('secrow:shared')
+      expect(JSON.stringify(apply.mock.calls)).not.toContain('fixture-password')
+    },
+  )
 
   it('keeps the group editable when Vault refuses a typed password and clears the draft on cancel', async () => {
     const { container, client } = mount({ profiles: MOCK_PROFILES, groups: MOCK_GROUPS })

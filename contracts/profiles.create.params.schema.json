@@ -44,6 +44,12 @@
       "type": "boolean"
     },
     "options": {
+      "$ref": "#/$defs/sshOptions",
+      "required": ["host"]
+    }
+  },
+  "$defs": {
+    "sshOptions": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -126,7 +132,7 @@
           "type": "string"
         }
       },
-      "required": ["host"]
+      "required": []
     }
   }
 }

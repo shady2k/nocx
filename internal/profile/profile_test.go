@@ -356,7 +356,7 @@ func TestResolveEffectiveProfile_GlobalDefaults(t *testing.T) {
 		Auth:           Ptr(AuthPassword),
 		Port:           new(2222),
 	}
-	preview, err := ResolveDefaults("", nil, global)
+	preview, err := ResolveDraft(SSHProfile{}, nil, global)
 	if err != nil {
 		t.Fatal(err)
 	}

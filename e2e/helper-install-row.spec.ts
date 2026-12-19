@@ -10,6 +10,7 @@ import path from 'node:path'
 
 import type { Page } from '@playwright/test'
 
+import type { LayoutReadResult } from '../frontend/src/generated/layout.read'
 import type { OperationRow } from '../frontend/src/generated/operation.row'
 import type { PaneConnection } from '../frontend/src/generated/pane.connection'
 import type { SessionsInventoryResult } from '../frontend/src/generated/sessions.inventory'
@@ -18,6 +19,7 @@ import {
   expect,
   test,
   appReadyForInput,
+  openControlPlane,
   promptReady,
   promptReadyForOpenedShell,
   type BackendEndpoint,
@@ -255,13 +257,28 @@ test('one install row tracks the wait for the first remote shell', async ({ page
       starts[0].operationId,
     ])
   } finally {
-    if (profileId !== null) {
-      const endpoint = await resolveBackend(page).catch(() => null)
-      if (endpoint !== null) {
-        await rpc(page, endpoint, 'profiles.delete', { id: profileId }).catch(() => {})
+    try {
+      if (profileId !== null) {
+        const { port, token } = readStand()
+        const wire = await openControlPlane(port, token)
+        try {
+          // Close the tabs while their helper is reachable. The next test
+          // shares the backend, and inventory also queries retained helpers.
+          const { panes } = (await wire.call('layout.read', {})) as LayoutReadResult
+          const tabIds = new Set(
+            panes.filter((pane) => pane.profileId === profileId).map((pane) => pane.tabId),
+          )
+          for (const id of tabIds) {
+            await wire.call('tabs.close', { id })
+          }
+          await wire.call('profiles.delete', { id: profileId })
+        } finally {
+          wire.close()
+        }
       }
+    } finally {
+      await stopSshd(fixture.sshd)
+      rmSync(path.dirname(fixture.home), { recursive: true, force: true })
     }
-    await stopSshd(fixture.sshd)
-    rmSync(path.dirname(fixture.home), { recursive: true, force: true })
   }
 })

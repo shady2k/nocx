@@ -23,6 +23,7 @@ function mountEmpty() {
   vi.spyOn(pc, 'listGroups').mockResolvedValue([])
   vi.spyOn(pc, 'sessionStatus').mockResolvedValue({ statuses: {} })
   vi.spyOn(pc, 'loadEffective').mockResolvedValue({ profiles: [] })
+  vi.spyOn(pc, 'previewDefaults').mockResolvedValue({})
   vi.spyOn(pc, 'connectionTest').mockResolvedValue({ outcome: 'accepted' })
 
   const vaultClient = {

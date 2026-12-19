@@ -1235,6 +1235,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connections.auth.passwordSavesOnConnection':
     'Новый пароль сохраняется в подключении — здесь показана только привязка.',
   'connections.auth.useGroup': 'Использовать данные группы',
+  'connections.auth.previewFailed':
+    'Не удалось загрузить настройки SSH. Выберите группу заново или снова откройте подключение.',
   'connections.auth.notSetInherit': '— Не задано (наследуется) —',
   'connections.auth.yourUsername': '— Имя пользователя этой машины —',
   'connections.auth.none': '— Нет —',

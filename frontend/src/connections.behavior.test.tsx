@@ -140,6 +140,7 @@ function createMockClient(overrides?: {
   vi.spyOn(pc, 'listGroups').mockResolvedValue(overrides?.groups ?? [])
   vi.spyOn(pc, 'sessionStatus').mockResolvedValue({ statuses: overrides?.sessionStatuses ?? {} })
   vi.spyOn(pc, 'loadEffective').mockResolvedValue({ profiles: overrides?.effectiveProfiles ?? [] })
+  vi.spyOn(pc, 'previewDefaults').mockResolvedValue({})
   const connectionTest = vi
     .spyOn(pc, 'connectionTest')
     .mockResolvedValue(overrides?.connectionTestResult ?? { outcome: 'accepted' })
@@ -632,11 +633,11 @@ describe('bound password secret', () => {
 // ── Quick connect ────────────────────────────────────────────────────
 
 describe('quick connect', () => {
+  const inherited = { user: 'deploy', auth: 'password', passwordSecret: 'secrow:prod-pass' }
   const groups = [
     {
       id: 'parent',
       name: 'Parent',
-      defaults: { user: 'deploy', auth: 'password', passwordSecret: 'secrow:prod-pass' },
     },
     { ...MOCK_GROUPS[0], parentGroupId: 'parent' },
   ]
@@ -647,6 +648,9 @@ describe('quick connect', () => {
       groups,
       secretRows: [{ ...MOCK_SECRET_ROWS[1], id: 'secrow:prod-pass' }],
     })
+    vi.spyOn(client, 'previewDefaults').mockImplementation((group) =>
+      Promise.resolve(group === 'group:prod' ? inherited : { user: 'global-user' }),
+    )
     const create = vi.spyOn(client, 'createProfile')
     await vi.waitFor(() => expect(container.textContent).toContain('Production'))
     clickButtonByText(container, '+ New connection')
@@ -654,6 +658,11 @@ describe('quick connect', () => {
       target: { value: 'db.example' },
     })
     clickButtonByText(container, 'Next')
+    await vi.waitFor(() =>
+      expect(container.querySelector<HTMLInputElement>('#profile-auth-user')?.value).toBe(
+        'global-user',
+      ),
+    )
     fireEvent.change(within(container).getByRole('combobox', { name: 'Group' }), {
       target: { value: 'group:prod' },
     })
@@ -672,6 +681,61 @@ describe('quick connect', () => {
     expect(options.passwordSecret).toBeUndefined()
   })
 
+  it('blocks a public key login without a key even when the method comes from the group', async () => {
+    const { container, client } = mount({
+      profiles: [],
+      groups: MOCK_GROUPS,
+    })
+    vi.spyOn(client, 'previewDefaults').mockResolvedValue({ auth: 'publicKey' })
+    const create = vi.spyOn(client, 'createProfile')
+    await vi.waitFor(() => expect(container.textContent).toContain('Production'))
+    clickButtonByText(container, '+ New connection')
+    fireEvent.input(container.querySelector('#quick-connect-input')!, {
+      target: { value: 'db.example' },
+    })
+    clickButtonByText(container, 'Next')
+    fireEvent.change(within(container).getByRole('combobox', { name: 'Group' }), {
+      target: { value: 'group:prod' },
+    })
+    clickButtonByText(container, 'Create Connection')
+    await vi.waitFor(() => expect(container.textContent).toContain('Choose a private key'))
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('refuses a failed preview, then accepts an inherited key path without storing it', async () => {
+    const { container, client } = mount({ profiles: [], groups: MOCK_GROUPS })
+    vi.spyOn(client, 'previewDefaults').mockImplementation((group) => {
+      if (!group) return Promise.reject(new Error('offline'))
+      return Promise.resolve({ auth: 'publicKey', keyPath: '/keys/deploy' })
+    })
+    const create = vi
+      .spyOn(client, 'createProfile')
+      .mockImplementation((p) => Promise.resolve({ ...p, id: 'ssh:new' }))
+    await vi.waitFor(() => expect(container.textContent).toContain('Production'))
+    clickButtonByText(container, '+ New connection')
+    fireEvent.input(container.querySelector('#quick-connect-input')!, {
+      target: { value: 'db.example' },
+    })
+    clickButtonByText(container, 'Next')
+    clickButtonByText(container, 'Create Connection')
+    await vi.waitFor(() =>
+      expect(toasts().some((t) => t.message.includes('Could not load SSH defaults'))).toBe(true),
+    )
+    expect(create).not.toHaveBeenCalled()
+    fireEvent.change(within(container).getByRole('combobox', { name: 'Group' }), {
+      target: { value: 'group:prod' },
+    })
+    selectProfileSection(container, 'Authentication')
+    await vi.waitFor(() =>
+      expect(container.querySelector<HTMLInputElement>('#profile-key-path')?.value).toBe(
+        '/keys/deploy',
+      ),
+    )
+    clickButtonByText(container, 'Create Connection')
+    await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+    expect(create.mock.calls[0][0].options.keyPath).toBeUndefined()
+  })
+
   it('returns a saved connection with empty overrides to group credentials', async () => {
     const { container, client } = mount({
       groups,
@@ -687,12 +751,17 @@ describe('quick connect', () => {
         },
       ],
     })
+    vi.spyOn(client, 'previewDefaults').mockResolvedValue(inherited)
     const patch = vi.spyOn(client, 'patchProfile').mockResolvedValue(MOCK_EFFECTIVE_CRED)
     await waitForProfiles(container, 1)
     await openProfileEditor(container, 'prod-db')
     selectProfileSection(container, 'Authentication')
     clickButtonByText(container, 'Use group credentials')
-    expect((container.querySelector('#profile-auth-user') as HTMLInputElement).value).toBe('deploy')
+    await vi.waitFor(() =>
+      expect((container.querySelector('#profile-auth-user') as HTMLInputElement).value).toBe(
+        'deploy',
+      ),
+    )
     clickButtonByText(container, 'Save Connection')
     await vi.waitFor(() =>
       expect(patch).toHaveBeenCalledWith({
@@ -705,13 +774,15 @@ describe('quick connect', () => {
 
   it('switches the credential preview to the destination key without copying it on move', async () => {
     const { container, client } = mount({
-      groups: [
-        ...groups,
-        { id: 'keys', name: 'Keys', defaults: { auth: 'publicKey', keySecret: 'secrow:kmat' } },
-      ],
+      groups: [...groups, { id: 'keys', name: 'Keys' }],
       profiles: [MOCK_PROFILES[1]],
       secretRows: [{ ...MOCK_SECRET_ROWS[0], id: 'secrow:kmat' }],
     })
+    vi.spyOn(client, 'previewDefaults').mockImplementation((group) =>
+      Promise.resolve(
+        group === 'keys' ? { auth: 'publicKey', keySecret: 'secrow:kmat' } : inherited,
+      ),
+    )
     vi.spyOn(client, 'moveImpact').mockResolvedValue(IMPACT_COSMETIC)
     const update = vi.spyOn(client, 'updateProfile').mockImplementation((p) => Promise.resolve(p))
     await waitForProfiles(container, 1)
@@ -819,19 +890,9 @@ describe('inline password minting', () => {
     const { container, client } = mount({
       profiles: [{ ...MOCK_PROFILES[0], group: 'group:prod' }],
       groups: MOCK_GROUPS,
-      effectiveProfiles: [
-        {
-          id: MOCK_PROFILES[0].id,
-          fields: {
-            passwordSecret: {
-              value: 'secrow:prod-pass',
-              source: { kind: 'group', id: 'group:prod', label: 'Production' },
-            },
-          },
-        },
-      ],
       secretRows: [{ ...MOCK_SECRET_ROWS[1], id: 'secrow:prod-pass' }],
     })
+    vi.spyOn(client, 'previewDefaults').mockResolvedValue({ passwordSecret: 'secrow:prod-pass' })
     const mint = vi.spyOn(client, 'savePassword').mockResolvedValue({ row: 'secrow:new' })
     const patch = vi.spyOn(client, 'patchProfile').mockResolvedValue(MOCK_EFFECTIVE_CRED)
     await waitForProfiles(container, 1)

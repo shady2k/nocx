@@ -868,6 +868,60 @@ func TestGroupImpact_DeleteUnknownGroup(t *testing.T) {
 // profiles.moveImpact tests
 // ---------------------------------------------------------------------------
 
+func TestDraftMoveImpact(t *testing.T) {
+	ps := profile.NewJSONStore(filepath.Join(t.TempDir(), "p.json"))
+	for _, g := range []profile.ProfileGroup{
+		{ID: "parent", Name: "Parent", Defaults: &profile.ProfileDefaults{SparseSSHOptions: profile.SparseSSHOptions{
+			User: profile.Ptr("deploy"), Auth: profile.Ptr(profile.AuthPublicKey), KeyPath: profile.Ptr("/keys/deploy"),
+		}}},
+		{ID: "child", Name: "Child", ParentGroupID: "parent"},
+	} {
+		if err := ps.CreateGroup(g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws := NewWSServer(log.NewSlogAdapter(nil), newRegWithStub(log.NewSlogAdapter(nil)),
+		WithProfileRepository(ps), WithGroupRepository(ps))
+	ctx := context.Background()
+	if err := ws.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.Stop(ctx) })
+	conn := connectWS(t, ws)
+	t.Cleanup(func() { _ = conn.Close() })
+	for _, group := range []string{"child", "", "missing"} {
+		resp := jsonrpcCall(t, conn, "profiles.moveImpact", map[string]any{
+			"profileIds": []string{"draft:ssh"}, "targetGroupId": group,
+		})
+		var got struct {
+			Result groupImpactResponse `json:"result"`
+			Error  *jsonrpcErrorObj    `json:"error"`
+		}
+		if err := json.Unmarshal(resp, &got); err != nil {
+			t.Fatal(err)
+		}
+		if group == "missing" {
+			if got.Error == nil {
+				t.Fatalf("missing group accepted: %s", resp)
+			}
+			continue
+		}
+		if len(got.Result.AffectedProfiles) != 1 {
+			t.Fatalf("missing preview: %s", resp)
+		}
+		fields := map[string]any{}
+		for _, d := range got.Result.AffectedProfiles[0].Diffs {
+			fields[d.Field] = d.NewValue
+		}
+		if group == "child" && (fields["user"] != "deploy" || fields["auth"] != "publicKey" || fields["keyPath"] != "/keys/deploy") {
+			t.Fatalf("wrong inherited credentials: %v", fields)
+		}
+		if group == "" && (fields["port"] != float64(22) || fields["keyPath"] != nil) {
+			t.Fatalf("wrong root defaults: %v", fields)
+		}
+	}
+}
+
 // TestProfileMoveImpact_DefaultsChange asserts that moving a profile into a
 // group whose defaults differ reports those fields as changed, with dangerous
 // ones marked.
@@ -1306,6 +1360,13 @@ func TestGroupSecretDefaults_Seam(t *testing.T) {
 	}
 	if bytes.Contains(listResp, []byte("sec:v1:")) {
 		t.Errorf("groups.list leaks the backend reference: %s", listResp)
+	}
+
+	preview := jsonrpcCall(t, conn, "profiles.moveImpact", map[string]any{
+		"profileIds": []string{"draft:ssh"}, "targetGroupId": "g1",
+	})
+	if !bytes.Contains(preview, []byte(rowA)) || bytes.Contains(preview, []byte("sec:v1:")) {
+		t.Errorf("draft preview must expose only the Vault row: %s", preview)
 	}
 
 	// groups.apply: a different row resolves to its ref and is persisted.

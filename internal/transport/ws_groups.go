@@ -65,6 +65,7 @@ type groupImpactResponse struct {
 var dangerousFields = map[string]bool{
 	"passwordSecret":      true,
 	"keySecret":           true,
+	"keyPath":             true,
 	"keyPassphraseSecret": true,
 	"user":                true,
 	"auth":                true,
@@ -330,6 +331,7 @@ func diffResolvedOptions(oldEff, newEff profile.EffectiveProfile, oldErr, newErr
 
 	addDiff("passwordSecret", secretRefToRow(oldOpts.PasswordSecret), secretRefToRow(newOpts.PasswordSecret))
 	addDiff("keySecret", secretRefToRow(oldOpts.KeySecret), secretRefToRow(newOpts.KeySecret))
+	addDiff("keyPath", oldOpts.KeyPath, newOpts.KeyPath)
 	addDiff("keyPassphraseSecret", secretRefToRow(oldOpts.KeyPassphraseSecret), secretRefToRow(newOpts.KeyPassphraseSecret))
 	addDiff("port", oldOpts.Port, newOpts.Port)
 	addDiff("user", oldOpts.User, newOpts.User)
@@ -350,6 +352,22 @@ func diffResolvedOptions(oldEff, newEff profile.EffectiveProfile, oldErr, newErr
 type profileMoveImpactParams struct {
 	ProfileIDs    []string `json:"profileIds"`
 	TargetGroupID string   `json:"targetGroupId"`
+}
+
+// Outside the ssh: namespace minted by NewProfileID. A draft has no
+// previous values, so its move shows all defaults, including root defaults.
+const draftProfileID = "draft:ssh"
+
+func draftMoveImpact(group string, groups []profile.ProfileGroup) (groupImpactResponse, error) {
+	eff, err := profile.ResolveDefaults(group, groups, profile.SparseSSHOptions{})
+	if err != nil {
+		return groupImpactResponse{}, err
+	}
+	diffs := diffResolvedOptions(profile.EffectiveProfile{}, eff, nil, nil)
+	return groupImpactResponse{
+		Dangerous:        true,
+		AffectedProfiles: []profileImpact{{ProfileID: draftProfileID, Diffs: diffs}},
+	}, nil
 }
 
 func (p profileMoveImpactParams) validate() error {

@@ -620,9 +620,13 @@ export class Pane implements PaneHost {
     // about to say about itself is no longer true. The other three cancels
     // are transitions and live in updateAgentStatus.
     this._workWatch.cancel()
-    this._mountAbort.abort()
+    this._mountAbort.abort('pane-closed')
     this._viewportObserver?.disconnect()
     this._viewportObserver = null
+    this.onDisplayChange = null
+    this.onWorkFinished = null
+    this.onCloseRequested = undefined
+    this._onAdopt = null
     this.content.dispose(reason)
   }
   // ── Internals ─────────────────────────────────────────────────────────

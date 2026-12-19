@@ -400,7 +400,20 @@ test("a failing commit shows git's own output and keeps the typed message", asyn
     await expect(page.locator(STAGED).locator(ROW, { hasText: repo.file })).toBeVisible({
       timeout: 20_000,
     })
-    await page.locator(SUBJECT).fill('should not land')
+    // Complete a shell command while the subject field owns the keyboard.
+    // The file gate makes the prompt return after focus moves to Git.
+    const composer = page.locator('.pane.active .nocx-editor-input')
+    const release = path.join(repo.root, '.git', 'release-command')
+    await composer.fill(`while [ ! -e "${release}" ]; do sleep 0.05; done`)
+    await composer.press('Enter')
+    await expect(composer).toBeHidden()
+    const subject = page.locator(SUBJECT)
+    await subject.click()
+    await expect(subject).toBeFocused()
+    writeFileSync(release, '')
+    await expect(composer).toBeVisible()
+    await expect(subject).toBeFocused()
+    await page.keyboard.type('should not land')
     await page.locator(COMMIT).click()
 
     // git's own output appears in the panel…

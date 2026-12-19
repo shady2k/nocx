@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, mkdirSync, rmSync, unlinkSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { gate } from './quarantine-gate.mjs'
 import {
@@ -286,11 +287,9 @@ test('a job that failed before any test step says so, naming itself and the step
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const bin = join(root, 'bin')
   mkdirSync(bin)
-  // Both tracker reads are the same stub: this test is about the missing
-  // evidence, not about the store.
   writeFileSync(
     join(bin, 'git'),
-    '#!/bin/sh\ncase "$1" in\n  fetch) exit 0 ;;\n  show) printf \'%s\\n\' \'{"id":"nocx-a","status":"open"}\' ;;\n  *) exit 1 ;;\nesac\n',
+    '#!/bin/sh\nif [ "$1" = "--git-dir" ]; then shift 2; fi\nif [ "$1" = "show" ]; then printf \'%s\\n\' \'{"id":"nocx-a","status":"open"}\'; fi\n',
     { mode: 0o755 },
   )
   // An empty quarantine file: this test is about the missing evidence, not
@@ -302,6 +301,7 @@ test('a job that failed before any test step says so, naming itself and the step
     env: {
       ...process.env,
       NOCX_QUARANTINE_FILE: quarantineFile,
+      NOCX_ISSUES_FILE: join(root, 'missing-export.jsonl'),
       NOCX_TEST_LOG_DIR: logs,
       NOCX_EXPECTED_STEPS: 'go-backend',
       NOCX_QUARANTINE_JOB: 'ci-backend (no-secret-service)',
@@ -493,30 +493,93 @@ test('the actual producer seals ordinary test failures and preserves both comman
   assert.notEqual(bad.status, 0)
 })
 
-test('a gate CLI refuses a failed tracker-store fetch instead of using a cached snapshot', (t) => {
-  const { logs } = evidence(t, [{ name: 'go-backend', status: 0, log: 'ok\n' }])
-  const bin = join(logs, 'bin')
-  mkdirSync(bin)
-  writeFileSync(join(bin, 'git'), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FETCH_TRACE"\nexit 45\n', {
-    mode: 0o755,
-  })
-  const trace = join(logs, 'fetch-trace')
-  const result = spawnSync('node', ['scripts/quarantine-gate.mjs'], {
-    env: {
-      ...process.env,
-      NOCX_TEST_LOG_DIR: logs,
-      NOCX_EXPECTED_STEPS: 'go-backend',
-      FETCH_TRACE: trace,
-      PATH: `${bin}:${process.env.PATH}`,
-    },
-    encoding: 'utf8',
-  })
-  assert.equal(result.status, 1, result.stderr)
-  assert.match(result.stderr, /FAILED/)
-  assert.equal(
-    readFileSync(trace, 'utf8'),
-    'fetch --no-tags origin refs/tracker/state:refs/tracker/state\n',
+test('the gate follows the published tracker without changing the checkout or its history', (t) => {
+  const { logs } = evidence(t, [{ name: 'go-backend', status: 1, log: failure('TestA') }])
+  const remote = pathToFileURL(join(logs, 'origin.git')).href
+  const checkout = join(logs, 'checkout')
+  mkdirSync(checkout)
+  const git = (...args) =>
+    execFileSync('git', args, {
+      cwd: checkout,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim()
+  git('init', '--bare', fileURLToPath(remote))
+  git('init')
+  // Like checkout credentials, this setting is included only for the checkout.
+  const transportConfig = join(logs, 'transport.gitconfig')
+  git('config', '--file', transportConfig, `url.${remote}.insteadOf`, 'fixture:tracker')
+  const gitDir = git('rev-parse', '--absolute-git-dir')
+  git('config', `includeIf.gitdir:${gitDir}.path`, transportConfig)
+  git('remote', 'add', 'origin', 'fixture:tracker')
+  mkdirSync(join(checkout, '.beads'))
+  const issuesFile = join(checkout, '.beads', 'issues.jsonl')
+  const issues = (status) => JSON.stringify({ id: 'nocx-a', status }) + '\n'
+  const commit = (status) => {
+    writeFileSync(issuesFile, issues(status))
+    git('add', '-f', '.beads/issues.jsonl')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', status)
+    return git('rev-parse', 'HEAD')
+  }
+  const openTip = commit('open')
+  const closedTip = commit('closed')
+  const trackerRef = 'refs/tracker/state'
+  git('update-ref', trackerRef, openTip)
+  const quarantineFile = join(logs, 'quarantine.json')
+  writeFileSync(
+    quarantineFile,
+    JSON.stringify({ schema: 1, tests: [{ test: 'go:TestA', bead: 'nocx-a' }] }),
   )
+  const run = (checkoutStatus, expectedStatus, message, fetchSucceeds = true) => {
+    writeFileSync(issuesFile, issues(checkoutStatus))
+    const trace = join(logs, 'git-trace')
+    writeFileSync(trace, '')
+    const result = spawnSync(
+      'node',
+      [fileURLToPath(new URL('./quarantine-gate.mjs', import.meta.url))],
+      {
+        cwd: checkout,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GITHUB_RUN_ID: '22',
+          GITHUB_RUN_ATTEMPT: '1',
+          GIT_TRACE2_EVENT: trace,
+          NOCX_QUARANTINE_FILE: quarantineFile,
+          NOCX_ISSUES_FILE: checkoutStatus ? issuesFile : '',
+          NOCX_TEST_LOG_DIR: logs,
+          NOCX_EXPECTED_STEPS: 'go-backend',
+        },
+      },
+    )
+    const output = result.stdout + result.stderr
+    assert.equal(result.status, expectedStatus, output)
+    assert.match(output, message)
+    const commands = readFileSync(trace, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+      .filter((event) => event.event === 'start')
+      .map((event) => event.argv)
+    const fetches = commands.filter((args) => args.includes('fetch'))
+    assert.equal(fetches.length, 1)
+    assert.ok(fetches[0].includes('--depth=1'))
+    assert.equal(commands.filter((args) => args.includes('show')).length, fetchSucceeds ? 1 : 0)
+    assert.equal(git('rev-parse', trackerRef), openTip)
+    assert.equal(git('rev-parse', '--is-shallow-repository'), 'false')
+    assert.equal(git('merge-base', trackerRef, 'HEAD'), openTip)
+  }
+  git('push', 'origin', `${openTip}:${trackerRef}`)
+  run(undefined, 0, /quarantined by nocx-a/)
+  run('open', 0, /quarantined by nocx-a/)
+  git('push', 'origin', `${closedTip}:${trackerRef}`)
+  run(undefined, 1, /a closed bead protects nothing/)
+  run('open', 1, /a closed bead protects nothing/)
+  git('push', 'origin', `+${openTip}:${trackerRef}`)
+  run('closed', 1, /a closed bead protects nothing/)
+  run(undefined, 0, /quarantined by nocx-a/)
+  git('push', 'origin', '--delete', trackerRef)
+  run('open', 1, /quarantine: FAILED:.*fetch/, false)
 })
 
 test('the real helper and gate leave rejudgeable evidence even when a quarantine makes the job green', (t) => {

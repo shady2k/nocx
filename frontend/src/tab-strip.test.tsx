@@ -792,4 +792,32 @@ describe('an unmounted strip releases everything it held (nocx-gd87c)', () => {
       vi.useRealTimers()
     }
   })
+
+  it('clears onDisplayChange and removes closed rows after a transient peak', () => {
+    const { strip, container } = setupVerticalStrip()
+    const first = makePane(1, 'shell-1', '~')
+    const second: PaneView = {
+      ...makePane(2, 'shell-2', '~'),
+      adoptable: true,
+      onAdopt: vi.fn(),
+      onDisplayChange: vi.fn(),
+    }
+
+    strip.addPane(first)
+    strip.addPane(second)
+    expect(container.querySelectorAll('.nocx-tab')).toHaveLength(2)
+    expect(container.querySelector('[aria-label="Save as connection"]')).not.toBeNull()
+
+    strip.removePane(second.id)
+
+    expect(second.onDisplayChange).toBeNull()
+    expect(container.querySelectorAll('.nocx-tab')).toHaveLength(1)
+    expect(container.querySelector('#tab-btn-2')).toBeNull()
+
+    // Reusing the same id after removal starts from a clean display record.
+    const replacement = makePane(2, 'fresh', '~')
+    strip.addPane(replacement)
+    expect(container.querySelectorAll('.nocx-tab')).toHaveLength(2)
+    expect(container.querySelector('[aria-label="Save as connection"]')).toBeNull()
+  })
 })

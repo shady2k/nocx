@@ -69,6 +69,50 @@ func TestCapEpisode_OneLinePerIntervalWithTheTotalSinceTheLast(t *testing.T) {
 	}
 }
 
+// Alternating evicting and zero-drop passes inside one interval belong to one
+// episode rather than opening a fresh episode on every eviction; only a full
+// interval without evictions closes the episode while the session stays active.
+func TestCapEpisode_AlternatingZeroDropsKeepEpisodeOpenWithinInterval(t *testing.T) {
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	e := newCapEpisode(time.Minute, clock.Now)
+
+	since, total, reported := e.evicted(1024)
+	if !reported || since != 1024 || total != 1024 {
+		t.Fatalf("first eviction = (%d, %d, %v), want (1024, 1024, true)", since, total, reported)
+	}
+
+	// 159 alternating passes 31 ms apart (< 1 minute): zero-drop passes must
+	// not close the episode or let the next eviction bypass capReportInterval.
+	for i := 1; i < 160; i++ {
+		clock.advance(31 * time.Millisecond)
+		if i%2 == 1 {
+			if s, tot, rep := e.retained(); rep || s != 0 || tot != 0 {
+				t.Fatalf("pass %d (zero drop) unexpectedly reported (%d, %d, %v)", i, s, tot, rep)
+			}
+			continue
+		}
+		if s, tot, rep := e.evicted(1024); rep || s != 0 || tot != 0 {
+			t.Fatalf("pass %d (evict) bypassed interval and reported (%d, %d, %v)", i, s, tot, rep)
+		}
+	}
+
+	// Once a full interval passes with no drops, the active episode closes and
+	// reports every unreported byte from the alternating run.
+	clock.advance(time.Minute)
+	since, total, reported = e.retained()
+	if !reported || since != 79*1024 || total != 80*1024 {
+		t.Fatalf("closing after quiet interval = (%d, %d, %v), want (%d, %d, true)",
+			since, total, reported, 79*1024, 80*1024)
+	}
+
+	// A subsequent eviction opens a fresh episode only after the quiet interval.
+	clock.advance(31 * time.Millisecond)
+	since, total, reported = e.evicted(512)
+	if !reported || since != 512 || total != 512 {
+		t.Fatalf("new episode after quiet interval = (%d, %d, %v), want (512, 512, true)", since, total, reported)
+	}
+}
+
 // An episode that never opened writes nothing when it stops — the ordinary
 // path of every session that never reached its cap.
 func TestCapEpisode_NoEvictionMeansNoClosingLine(t *testing.T) {

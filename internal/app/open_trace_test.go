@@ -272,7 +272,7 @@ func waitForClosedBy(t *testing.T, rec *diagnostics.Recorder, closer string) {
 // The completed open names the probe and the per-shell connection hold. It
 // never claims that it installed a helper; the connection's background
 // decision had already found one. Assert on the record, not on durations.
-func TestAFarOpensRecordNamesTheProbeAndTheHold(t *testing.T) {
+func TestAnInstalledHelperOpenRecordsTheHoldAndSpawn(t *testing.T) {
 	sl := logtest.Slog(t)
 	appLog := log.NewSlogAdapter(sl)
 	provider := &fakeLaneProvider{owner: t.Name(), peer: realHelperPeerWithSpawner(t)}
@@ -304,11 +304,11 @@ func TestAFarOpensRecordNamesTheProbeAndTheHold(t *testing.T) {
 	for _, stage := range snap.Recent[0].Stages {
 		seen[stage.Name] = true
 	}
-	if seen[diagnostics.StageInstall] {
-		t.Fatalf("the open's record names an install, which belongs to the background decision: %v", seen)
+	if seen[diagnostics.StageProbe] || seen[diagnostics.StageInstall] {
+		t.Fatalf("the open recorded discovery or installation for an already serving helper: %v", seen)
 	}
 	for _, want := range []string{
-		diagnostics.StageProbe, diagnostics.StageHold, diagnostics.StageSpawn,
+		diagnostics.StageHold, diagnostics.StageSpawn,
 	} {
 		if !seen[want] {
 			t.Fatalf("the open's record does not name stage %q; it names %v", want, seen)

@@ -532,3 +532,54 @@ func TestSessionOutput_ARecordingOutlivesTheCoordinatorUntilAHostSaysOtherwise(t
 		t.Errorf("a recording of a session the host does not report survived: %+v", gone)
 	}
 }
+
+// Small deliveries after a full recording evict whole original chunks.
+// The eviction results and both read paths must describe the same bytes.
+func TestSessionOutput_SmallAppendsPreserveEvictionBoundaries(t *testing.T) {
+	const (
+		capBytes = 256 << 10
+		headEnd  = capBytes / 2
+		initial  = 1024
+		fragment = 512
+		passes   = 160
+		sid      = "small-output-at-cap"
+	)
+	ctx := context.Background()
+	policy := content.NewPolicy()
+	policy.SetOutputCapBytes(capBytes)
+	db, _ := newRecordingStore(t, policy)
+	repo := db.SessionOutput()
+	stream := streamOf(capBytes + passes*fragment)
+	if dropped := appendAll(t, repo, sid, stream[:capBytes], initial); dropped != 0 {
+		t.Fatalf("filling the cap dropped %d bytes", dropped)
+	}
+
+	for pass := 0; pass < passes; pass++ {
+		at := capBytes + pass*fragment
+		res, err := repo.Append(ctx, content.SessionOutputAppend{
+			SessionID: sid, Offset: uint64(at), Body: stream[at : at+fragment], //nolint:gosec // test offsets are positive
+		})
+		wantDropped := uint64(initial)
+		if pass%2 != 0 {
+			wantDropped = 0
+		}
+		if err != nil || !res.Kept || res.Dropped != wantDropped {
+			t.Fatalf("append %d = %+v, %v; want %d dropped bytes", pass, res, err, wantDropped)
+		}
+
+		gapEnd := headEnd + int64((pass/2+1)*initial)
+		wantGap := content.Gap{Start: headEnd, End: gapEnd, Reason: content.GapReasonCap}
+		status, err := repo.RecoveryStatus(ctx, sid)
+		if err != nil || status.Produced != uint64(at+fragment) || len(status.Gaps) != 1 || status.Gaps[0] != wantGap { //nolint:gosec // test offsets are positive
+			t.Fatalf("recovery after append %d = %+v, %v; want gap %+v", pass, status, err, wantGap)
+		}
+		rec, err := repo.Read(ctx, sid)
+		if err != nil || len(rec.Gaps) != 1 || rec.Gaps[0] != wantGap || len(rec.Runs) != 2 {
+			t.Fatalf("reading after append %d: %d runs, gaps %+v, error %v; want gap %+v", pass, len(rec.Runs), rec.Gaps, err, wantGap)
+		}
+		if rec.Runs[0].Offset != 0 || !bytes.Equal(rec.Runs[0].Body, stream[:headEnd]) ||
+			rec.Runs[1].Offset != uint64(gapEnd) || !bytes.Equal(rec.Runs[1].Body, stream[gapEnd:at+fragment]) { //nolint:gosec // test offsets are positive
+			t.Fatalf("retained head or tail after append %d differs from the original stream", pass)
+		}
+	}
+}

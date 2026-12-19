@@ -17,8 +17,8 @@ package transport
 // The ends, stated as an interval: an episode opens with its first evicted
 // byte and writes a line at once; while it lasts it writes at most one line
 // per interval, each naming the bytes dropped since the previous line and the
-// episode's total; when it stops — the store stops evicting, or the session
-// ends — the closing line names whatever had no line of its own. No pass is
+// episode's total; when it stops — a full interval passes without an eviction, or
+// the session ends — the closing line names whatever had no line of its own. No pass is
 // forgotten and no byte is counted twice, which is what makes the lines a
 // substitute for the flood and not a sample of it.
 
@@ -40,6 +40,7 @@ type capEpisode struct {
 
 	open      bool
 	last      time.Time
+	lastDrop  time.Time
 	sinceLast uint64
 	total     uint64
 }
@@ -54,20 +55,44 @@ func newCapEpisode(interval time.Duration, now func() time.Time) *capEpisode {
 // the one that writes a line, with the numbers that line names: the bytes
 // since the previous line, and the episode's total.
 func (e *capEpisode) evicted(n uint64) (since, total uint64, reported bool) {
+	if n == 0 {
+		return e.retained()
+	}
+	now := e.now()
 	e.total += n
 	e.sinceLast += n
+	e.lastDrop = now
 	if !e.open {
 		// The first eviction is the episode's start, and a person reading the
 		// log wants to know it started rather than a minute later.
 		e.open = true
-		e.last = e.now()
+		e.last = now
 		return e.report()
 	}
-	if e.now().Sub(e.last) < e.interval {
+	if now.Sub(e.last) < e.interval {
 		return 0, 0, false
 	}
-	e.last = e.now()
+	e.last = now
 	return e.report()
+}
+
+// retained closes a quiet episode, even when the PTY sends no more output.
+// Alternating evicting/non-evicting passes (for example small writes at cap
+// that drop one chunk every few passes) keep the current episode open; only a
+// full interval without evictions ends the episode.
+func (e *capEpisode) retained() (since, total uint64, reported bool) {
+	if !e.open || e.now().Sub(e.lastDrop) < e.interval {
+		return 0, 0, false
+	}
+	return e.stopped()
+}
+
+// pendingDeadline wakes an idle recorder only when a closing report is owed.
+func (e *capEpisode) pendingDeadline() time.Time {
+	if e.sinceLast == 0 {
+		return time.Time{}
+	}
+	return e.lastDrop.Add(e.interval)
 }
 
 // stopped ends the episode and reports the closing line, if anything is left
@@ -79,7 +104,7 @@ func (e *capEpisode) stopped() (since, total uint64, reported bool) {
 		return 0, 0, false
 	}
 	since, total = e.sinceLast, e.total
-	e.open, e.sinceLast, e.total = false, 0, 0
+	e.open, e.last, e.lastDrop, e.sinceLast, e.total = false, time.Time{}, time.Time{}, 0, 0
 	if since == 0 {
 		return 0, 0, false
 	}

@@ -78,6 +78,8 @@ import {
   appReadyForInput,
   expect,
   resolveBackend,
+  selectSavedSSHProfile,
+  openHelperPaneAfterServing,
   showSidebarView,
   test,
   type Page,
@@ -229,22 +231,6 @@ async function stopHost(host: Host): Promise<void> {
   // that reports the product and one that reports itself.
   rmSync(host.repo.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
   if (host.killDir !== null) rmSync(host.killDir, { recursive: true, force: true })
-}
-
-/** Open a saved connection through the palette and wait for the SAVED row
- *  before Enter — an empty list's fallback row contains every profile name,
- *  and Enter on it dials the name as a host (nocx-k1691). */
-async function openSavedProfile(page: Page, name: string): Promise<void> {
-  await page.keyboard.press('Control+Shift+P')
-  const search = page.locator('.quick-connect__search input')
-  await expect(search).toBeVisible()
-  await search.fill(name)
-  const row = page.locator('.quick-connect__item:not(.quick-connect__item--system)', {
-    hasText: name,
-  })
-  await expect(row).toBeVisible({ timeout: 10_000 })
-  await expect(row).toHaveAttribute('aria-selected', 'true')
-  await page.keyboard.press('Enter')
 }
 
 /** Answer the connection-password ask the fixture poses: the one password it
@@ -506,8 +492,8 @@ test('a serving helper opens the repository and says nothing on the head', async
   test.setTimeout(180_000)
   const wired = await wire(page, { mode: 'helper' })
   try {
-    await openSavedProfile(page, wired.profileName)
-    await expect(page.locator(EDITOR)).toBeVisible({ timeout: 90_000 })
+    await selectSavedSSHProfile(page, wired.profileName)
+    await openHelperPaneAfterServing(page, wired.profileName)
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 30_000 })
 
     await showSidebarView(page, 'git')
@@ -528,7 +514,7 @@ test('a raw host draws the same reason and Host settings on the head and in Git,
   test.setTimeout(180_000)
   const wired = await wire(page, { mode: 'raw' })
   try {
-    await openSavedProfile(page, wired.profileName)
+    await selectSavedSSHProfile(page, wired.profileName)
     await expect(page.locator(TAB)).toHaveCount(2, { timeout: 60_000 })
     await waitForPrompt(page)
 
@@ -603,10 +589,9 @@ test('one port tool on one host: the saved tab and the hand-typed tab both list 
       options: { host: fixture.host, port: fixture.port, user: fixture.user, auth: 'password' },
     })
     profileId = created.id
-    await openSavedProfile(page, profileName)
+    await selectSavedSSHProfile(page, profileName)
     await answerPasswordAsk(page, password)
     await expect(page.locator(TAB)).toHaveCount(2, { timeout: 60_000 })
-    await expect(page.locator(EDITOR)).toBeVisible({ timeout: 90_000 })
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 30_000 })
     // The tab in front is the SAVED one, and what follows is what it shows.
     await expect(page.locator(TAB).nth(1)).toHaveAttribute('aria-selected', 'true')
@@ -703,7 +688,7 @@ test('a raw host draws the Ports card and never runs the port tool', async ({ pa
   test.setTimeout(180_000)
   const wired = await wire(page, { mode: 'raw', portsTools: 'fake' })
   try {
-    await openSavedProfile(page, wired.profileName)
+    await selectSavedSSHProfile(page, wired.profileName)
     await expect(page.locator(TAB)).toHaveCount(2, { timeout: 60_000 })
     await waitForPrompt(page)
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'unavailable', {
@@ -751,8 +736,8 @@ test('a host with no port tool says so, while Git and Files keep working', async
   // answers with its own typed outcome; the other two panels must not notice.
   const wired = await wire(page, { mode: 'helper', portsTools: 'absent' })
   try {
-    await openSavedProfile(page, wired.profileName)
-    await expect(page.locator(EDITOR)).toBeVisible({ timeout: 90_000 })
+    await selectSavedSSHProfile(page, wired.profileName)
+    await openHelperPaneAfterServing(page, wired.profileName)
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 30_000 })
 
     await showSidebarView(page, 'ports')
@@ -792,8 +777,8 @@ test('a cut pauses the axis, and the return opens the repository again with no p
   test.setTimeout(240_000)
   const wired = await wire(page, { mode: 'helper', throughProxy: true })
   try {
-    await openSavedProfile(page, wired.profileName)
-    await expect(page.locator(EDITOR)).toBeVisible({ timeout: 90_000 })
+    await selectSavedSSHProfile(page, wired.profileName)
+    await openHelperPaneAfterServing(page, wired.profileName)
     await showSidebarView(page, 'git')
     await expect(page.locator(GIT_BRANCH)).toBeVisible({ timeout: 60_000 })
 
@@ -837,6 +822,31 @@ test('a cut pauses the axis, and the return opens the repository again with no p
     })
 
     wired.proxy!.cut()
+
+    // Wait until the pause is actually observed on both the head and Git before
+    // waiting for serving again — otherwise `HEAD` still carries its pre-cut
+    // `serving` attribute and `GIT_BRANCH` still shows `main`.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() => {
+            const seen = (
+              window as unknown as {
+                __axis: Array<Record<string, string | null>>
+              }
+            ).__axis
+            return (
+              seen.some(
+                (r) =>
+                  r.headState === 'reconnecting' &&
+                  r.head === 'paused' &&
+                  String(r.headText).includes('Waiting for the server'),
+              ) && seen.some((r) => r.git === 'paused')
+            )
+          }),
+        { timeout: 60_000 },
+      )
+      .toBe(true)
 
     // The backend redials by itself (ssh.reconnect defaults to auto). Nothing
     // in this spec presses anything.
@@ -910,7 +920,7 @@ test('a helper killed with the transport up offers Refresh on both surfaces, and
   // the scenario would prove nothing about an untouched shell.
   const wired = await wire(page, { mode: 'script', killable: true })
   try {
-    await openSavedProfile(page, wired.profileName)
+    await selectSavedSSHProfile(page, wired.profileName)
     await expect(page.locator(EDITOR)).toBeVisible({ timeout: 90_000 })
     const endpoint = await resolveBackend(page)
     await recordHostMethod(
@@ -1057,8 +1067,8 @@ test('a serving helper lets Files list, open, upload and download on the far hos
   test.setTimeout(240_000)
   const wired = await wire(page, { mode: 'helper' })
   try {
-    await openSavedProfile(page, wired.profileName)
-    await expect(page.locator(EDITOR)).toBeVisible({ timeout: 90_000 })
+    await selectSavedSSHProfile(page, wired.profileName)
+    await openHelperPaneAfterServing(page, wired.profileName)
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 30_000 })
     await openFilesOnTab(page, wired.host.repo.root)
 
@@ -1118,7 +1128,7 @@ test('a raw host draws the same reason in Files as on the head, with Host settin
   test.setTimeout(180_000)
   const wired = await wire(page, { mode: 'raw' })
   try {
-    await openSavedProfile(page, wired.profileName)
+    await selectSavedSSHProfile(page, wired.profileName)
     await expect(page.locator(TAB)).toHaveCount(2, { timeout: 60_000 })
     await waitForPrompt(page)
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'unavailable', {
@@ -1174,8 +1184,8 @@ test('a cut pauses the Files panel, and the return lists again with the opened f
   const wired = await wire(page, { mode: 'helper', throughProxy: true })
   try {
     const kept = seedRemoteDir(wired.host, 'kept')
-    await openSavedProfile(page, wired.profileName)
-    await expect(page.locator(EDITOR)).toBeVisible({ timeout: 90_000 })
+    await selectSavedSSHProfile(page, wired.profileName)
+    await openHelperPaneAfterServing(page, wired.profileName)
     // Verify the first Helper pane and the Files tree share a serving connection.
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 90_000 })
     await openFilesOnTab(page, wired.host.repo.root)
@@ -1225,6 +1235,24 @@ test('a cut pauses the Files panel, and the return lists again with the opened f
     // listing (ALX-1793 round 1, M3).
     const afterCut = path.join(kept, 'after-cut.txt')
     writeFileSync(afterCut, 'made during the cut\n')
+
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            (sentence) =>
+              (
+                window as unknown as {
+                  __filesAxis: Array<Record<string, string | null>>
+                }
+              ).__filesAxis.some(
+                (r) => r.files === 'paused' && String(r.filesText).includes(sentence),
+              ),
+            PAUSED_SENTENCE,
+          ),
+        { timeout: 60_000 },
+      )
+      .toBe(true)
 
     // The backend redials by itself. NOTHING in this spec presses anything.
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
@@ -1279,7 +1307,7 @@ test('a helper killed with the transport up offers Refresh on the Files card, an
   const wired = await wire(page, { mode: 'script', killable: true })
   try {
     const kept = seedRemoteDir(wired.host, 'kept')
-    await openSavedProfile(page, wired.profileName)
+    await selectSavedSSHProfile(page, wired.profileName)
     await expect(page.locator(EDITOR)).toBeVisible({ timeout: 90_000 })
     const endpoint = await resolveBackend(page)
     await recordHostMethod(
@@ -1385,8 +1413,8 @@ test('a directory that cannot be read shows its refusal while the axis stays ser
     // test of the `fs` service (nocx-oalo1.12.2); what this spec is about is
     // the PANEL's rule — a listing error is not an axis change.
     const broken = seedRemoteDir(wired.host, 'not-a-dir')
-    await openSavedProfile(page, wired.profileName)
-    await expect(page.locator(EDITOR)).toBeVisible({ timeout: 90_000 })
+    await selectSavedSSHProfile(page, wired.profileName)
+    await openHelperPaneAfterServing(page, wired.profileName)
     await openFilesOnTab(page, wired.host.repo.root)
     const row = page.locator(`${FILES_ROW}[data-path="${broken}"]`).getByRole('treeitem')
     await expect(row).toHaveAttribute('data-disclosure', 'collapsed', { timeout: 30_000 })

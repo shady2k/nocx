@@ -5,6 +5,8 @@ import {
   standalone as test,
   expect,
   promptReady,
+  selectSavedSSHProfile,
+  openHelperPaneAfterServing,
   clickIntoEditor,
   bindEndpoint,
   openControlPlane,
@@ -64,20 +66,13 @@ for (const kind of ['local', 'ssh'] as const) {
         } finally {
           wire.close()
         }
-        await page.keyboard.press('Control+Shift+P')
-        const search = page.locator('.quick-connect__search input')
-        await expect(search).toBeVisible()
-        await search.fill('Close session host')
-        await expect(
-          page.locator('.quick-connect__item', { hasText: 'Close session host' }),
-        ).toBeVisible()
-        await page.keyboard.press('Enter')
+        await selectSavedSSHProfile(page, 'Close session host')
         const ask = page.getByRole('dialog').filter({ hasText: 'Choose how nocx connects' })
         await expect(ask).toBeVisible({ timeout: 30_000 })
         await ask.getByRole('radio', { name: 'Helper' }).click()
         await ask.getByRole('button', { name: 'Continue' }).click()
         await expect(page.locator('.nocx-tab')).toHaveCount(2, { timeout: 30_000 })
-        await promptReady(page)
+        await openHelperPaneAfterServing(page, 'Close session host')
       }
       // The pid belongs to the program on the execution host. The SSH fixture
       // runs on this machine too, so the kernel is an independent witness in

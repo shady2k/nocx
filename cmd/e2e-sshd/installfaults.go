@@ -14,27 +14,30 @@ package main
 //     helper install writes its bundle there, so the background install fails;
 //     the shell channel is another channel on the same connection and is
 //     untouched.
-//   - noexec refuses to execute a program under the account's `.nocx` directory,
-//     which is where the installed helper lives. That is what a `noexec` mount
-//     does: the file is there, readable and complete, and execve answers EACCES.
+//   - noexec refuses to execute a program under the account's `.nocx/helper`
+//     directory, which is where the installed helper and bridge live. That is
+//     what a `noexec` mount does for helper binaries: the file is there,
+//     readable and complete, and execve answers EACCES.
 //
 // WHAT IS DELIBERATELY NOT FAULTED. The fixture keeps serving ordinary sessions,
-// ordinary SFTP for anything else, and the script integration (its launcher runs
-// as `bash --rcfile …`, not as a program inside `.nocx`). A fixture that broke
-// every channel would stage "no shell at all", which is a different criterion,
-// and a spec asserting Q7 over it would be asserting nothing.
+// ordinary SFTP for anything else, and the script integration (its carrier runs
+// `$HOME/.nocx/launch`, outside `.nocx/helper`). A fixture that broke every
+// channel would stage "no shell at all", which is a different criterion, and a
+// spec asserting Q7 over it would be asserting nothing.
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
+	iofs "io/fs"
+	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
-
-	gossh "golang.org/x/crypto/ssh"
 )
 
 // installFault is one way the account's own install cannot happen while its
@@ -165,53 +168,106 @@ func (f *diskFullSFTP) refuse(id uint32) {
 	f.refused.Add(1)
 }
 
-// refusedProgram answers the program this host will not execute, and whether
-// there is one at all.
-//
-// The rule is the mount's, not a substring match on the command: an absolute
-// program path under the account's `.nocx` directory is a file the mount does
-// not allow execve on. Everything the fixture starts for a person — the plain
-// `exec bash -i` and the script integration's `bash --rcfile …` — is `bash`
-// itself, which a noexec home does not stop; the installed helper binary is the
-// only thing there that a session runs.
-func (f installFault) refusedProgram(command string) (string, bool) {
-	if f != installFaultNoExec {
-		return "", false
-	}
-	fields := strings.Fields(command)
-	if len(fields) == 0 {
-		return "", false
-	}
-	program := fields[0]
-	if !filepath.IsAbs(program) {
-		return "", false
-	}
-	root := filepath.Join(accountHome(), ".nocx") + string(filepath.Separator)
-	if !strings.HasPrefix(program, root) {
-		return "", false
-	}
-	return program, true
+// noExecRoot returns the helper install directory whose regular files lose
+// execute bits under -install-fault noexec, keeping Script integration's
+// `<home>/.nocx/launch` carrier executable.
+func noExecRoot(home string) string {
+	return filepath.Join(home, ".nocx", "helper")
 }
 
-// refuseExec answers a session's command as the kernel would on a noexec mount:
-// the shell that tried to start it reports EACCES and exits 126, and the session
-// is otherwise served normally — which is the state Q7 is stated in, because the
-// plain shell on that host is a different channel.
-func refuseExec(ch gossh.Channel, st *sessionState, program string) {
-	// The far side's own account of the refusal, so a spec asserts the fault
-	// happened rather than inferring it from a shell that quietly worked.
-	printLine("INSTALLFAULTEXEC=" + program)
-	if st.sawPtyReq() {
-		// On a pty the shell's complaint reaches the terminal like any other
-		// line, and the tty would have ended it with CRLF.
-		_, _ = ch.Write([]byte("bash: " + program + ": Permission denied\r\n"))
-	} else {
-		// The helper's own lane is a pipe channel, and bash writes this to
-		// stderr; stdout stays the binary protocol's own stream.
-		_, _ = ch.Stderr().Write([]byte("bash: " + program + ": Permission denied\n"))
+// stripNoExecPermissions removes execute bits from every regular file under
+// <home>/.nocx/helper so the real shell's execve fails with EACCES and exit
+// 126, modeling a noexec mount without parsing command strings or breaking
+// Script integration's launch carrier. Directories keep their execute bit so
+// path traversal and `test -ef` still work.
+func stripNoExecPermissions(home string) {
+	root := noExecRoot(home)
+	_ = filepath.WalkDir(root, func(p string, d iofs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		info, ierr := os.Lstat(p)
+		if ierr != nil || !info.Mode().IsRegular() {
+			return nil
+		}
+		if mode := info.Mode().Perm(); mode&0o111 != 0 {
+			_ = os.Chmod(p, mode&^0o111)
+		}
+		return nil
+	})
+}
+
+// noExecObserver watches the real shell's stderr/pty stream for kernel EACCES
+// diagnostics naming a path under <home>/.nocx/helper and announces
+// INSTALLFAULTEXEC when the command exits 126.
+type noExecObserver struct {
+	root  string
+	print func(string)
+
+	mu    sync.Mutex
+	buf   []byte
+	paths []string
+}
+
+func newNoExecObserver(home string, printer func(string)) *noExecObserver {
+	if printer == nil {
+		printer = printLine
 	}
-	_, _ = ch.SendRequest("exit-status", false, gossh.Marshal(struct{ Status uint32 }{Status: 126}))
-	_ = ch.Close()
+	return &noExecObserver{
+		root:  noExecRoot(home) + string(filepath.Separator),
+		print: printer,
+	}
+}
+
+func (o *noExecObserver) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.buf = append(o.buf, p...)
+	for {
+		idx := bytes.IndexByte(o.buf, '\n')
+		if idx < 0 {
+			break
+		}
+		o.observeLine(string(o.buf[:idx]))
+		o.buf = o.buf[idx+1:]
+	}
+	const maxPartialLine = 64 * 1024
+	if len(o.buf) > maxPartialLine {
+		o.buf = o.buf[len(o.buf)-maxPartialLine:]
+	}
+	return len(p), nil
+}
+
+func (o *noExecObserver) announceIfRefused(exitCode int) {
+	o.mu.Lock()
+	if len(o.buf) > 0 {
+		o.observeLine(string(o.buf))
+		o.buf = nil
+	}
+	paths := append([]string(nil), o.paths...)
+	o.mu.Unlock()
+	if exitCode != 126 {
+		return
+	}
+	for _, p := range paths {
+		o.print("INSTALLFAULTEXEC=" + p)
+	}
+}
+
+func (o *noExecObserver) observeLine(raw string) {
+	line := strings.TrimRight(raw, "\r")
+	prefix, ok := strings.CutSuffix(line, ": Permission denied")
+	if !ok {
+		return
+	}
+	idx := strings.Index(prefix, o.root)
+	if idx < 0 {
+		return
+	}
+	p := prefix[idx:]
+	if !slices.Contains(o.paths, p) {
+		o.paths = append(o.paths, p)
+	}
 }
 
 // The SFTP opcodes and status this filter judges. Only two requests are

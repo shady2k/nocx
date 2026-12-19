@@ -15,12 +15,15 @@ import (
 
 	"github.com/shady2k/nocx/internal/farhelper"
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/deploy"
 	"github.com/shady2k/nocx/internal/helper/endpoint"
 	helperlocal "github.com/shady2k/nocx/internal/helper/local"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/hostconn"
+	"github.com/shady2k/nocx/internal/hostconn/hostconntest"
 	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/panedriver"
 	"github.com/shady2k/nocx/internal/remoteprobe"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
@@ -110,8 +113,15 @@ func testFarShellGenerations(t *testing.T, mixedRelease bool) {
 			}
 			t.Cleanup(func() { _ = peer.Close() })
 		}
-		commands[helper.Binary+" "+endpoint.BridgeCommand+" "+string(helper.Generation)] = []string{helper.Binary, endpoint.BridgeCommand, string(helper.Generation)}
-		commands[remoteprobe.ShellQuote(helper.Binary)+" "+endpoint.ResolveSpawnCommand] = []string{helper.Binary, endpoint.ResolveSpawnCommand}
+		installedBin := helper.Binary
+		bridgeAlias := deploy.InstalledBridge(filepath.Dir(installedBin))
+		gen := string(helper.Generation)
+		qBridge := remoteprobe.ShellQuote(bridgeAlias)
+		qBinary := remoteprobe.ShellQuote(installedBin)
+		qGen := remoteprobe.ShellQuote(gen)
+		laneSelector := "/bin/sh -c 'if [ ! -L \"$1\" ] && [ \"$1\" -ef \"$2\" ]; then exec \"$1\" \"$3\"; fi; exec \"$2\" " + endpoint.BridgeCommand + " \"$3\"' _ " + qBridge + " " + qBinary + " " + qGen
+		commands[laneSelector] = []string{installedBin, endpoint.BridgeCommand, gen}
+		commands[qBinary+" "+endpoint.ResolveSpawnCommand] = []string{installedBin, endpoint.ResolveSpawnCommand}
 		t.Cleanup(func() {
 			endTheDaemon(t, helper.Binary)
 		})
@@ -149,6 +159,9 @@ func testFarShellGenerations(t *testing.T, mixedRelease bool) {
 
 	secrets := &askRecorder{value: openPasswordFixturePassword}
 	stand := startFilesStandWith(t, srv, secrets, nil)
+	driver := panedriver.New("generation-test", log.NewSlogAdapter(stand.opener.log))
+	stand.opener.paneConns = driver
+	stand.opener.orderClock = hostconntest.New()
 	if mixedRelease {
 		transportAdmission, admissionErr := endpoint.OpenGenerationAdmission(stand.opener.dir)
 		if admissionErr != nil {
@@ -194,7 +207,6 @@ func testFarShellGenerations(t *testing.T, mixedRelease bool) {
 	})
 	shells := newHostedShellRegistry(stand.routes, source, consent, stand.opener.log)
 	shells.registry, shells.far, shells.modes = stand.registry, registry, stand.modes
-	ctx = context.WithValue(ctx, sshPaneBindingKey{}, sshPaneBinding{connectionID: remote.ConnectionID})
 	if mixedRelease {
 		if _, acquireErr := registry.Acquire(ctx, remote.ConnectionID); acquireErr != nil {
 			t.Fatal(acquireErr)
@@ -202,10 +214,21 @@ func testFarShellGenerations(t *testing.T, mixedRelease bool) {
 	}
 	open := func(cfg session.Config, name string, expected farhelper.Installed) session.ID {
 		t.Helper()
-		opened, hold, selected, openErr := shells.openHoldingLease(ctx, cfg, name)
+		cfg.PaneID = name
+		generation := driver.Bind(name, remote.ConnectionID)
+		openCtx := context.WithValue(ctx, sshPaneBindingKey{}, sshPaneBinding{
+			local: stand.opener, connectionID: remote.ConnectionID, generation: generation,
+		})
+		opened, hold, selected, openErr := shells.openHoldingLease(openCtx, cfg, name)
 		defer hold.release()
 		if openErr != nil || !selected || opened.Session == nil || opened.Generation != expected.Generation {
 			t.Fatalf("%s: selected=%v generation=%s want=%s err=%v", name, selected, opened.Generation, expected.Generation, openErr)
+		}
+		if opened.AcceptFirst == nil {
+			t.Fatal("the shell bypassed the fixed pane order")
+		}
+		if acceptErr := opened.AcceptFirst(); acceptErr != nil {
+			t.Fatalf("accept %s: %v", name, acceptErr)
 		}
 		t.Cleanup(func() { _ = opened.Session.Close() })
 		return opened.Session.ID()

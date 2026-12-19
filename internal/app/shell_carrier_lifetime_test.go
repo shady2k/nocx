@@ -107,6 +107,7 @@ func TestModeSwitchKeepsExistingFarShellAndClosesPanelLane(t *testing.T) {
 			hosted := &hostedOpeners{local: stand.opener, remote: reg}
 			open := func(pane string) (transport.HostedSessionOpen, string) {
 				cfg := stand.sshConfig("helper", nil)
+				cfg.ShellInput = true
 				cfg.PaneID, cfg.Cols, cfg.Rows = pane, 80, 24
 				opened, selected, err := hosted.OpenHosted(t.Context(), cfg, "")
 				if err != nil || !selected || opened.Session == nil {

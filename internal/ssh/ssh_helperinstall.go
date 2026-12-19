@@ -58,6 +58,7 @@ type HelperInstallConn interface {
 	Create(path string, mode os.FileMode) (File, error)
 	SyncDir(path string) error
 	Rename(src, dst string) error
+	Link(oldname, newname string) error
 	Remove(path string) error
 	ReadDir(path string) ([]iofs.FileInfo, error)
 	ReadFile(path string) ([]byte, error)

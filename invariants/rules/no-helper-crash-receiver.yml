@@ -1,0 +1,17 @@
+id: no-helper-crash-receiver
+language: Go
+severity: error
+message: Do not reintroduce receive-crash-report in production Go code.
+note: ADR-ggf1321h retired the receive-crash-report child process; stage crash output to a locked private file and publish on startup.
+files:
+  - cmd/**/*.go
+  - internal/**/*.go
+ignores:
+  - cmd/**/*_test.go
+  - internal/**/*_test.go
+rule:
+  any:
+    - kind: interpreted_string_literal
+      regex: 'receive-crash-report'
+    - kind: raw_string_literal
+      regex: 'receive-crash-report'

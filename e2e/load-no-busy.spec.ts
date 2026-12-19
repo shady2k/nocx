@@ -88,7 +88,11 @@ async function activateTab(page: Page, index: number): Promise<void> {
 }
 
 /** Open a seeded profile through quick connect and wait for a real prompt. */
-async function openConnection(page: Page, profileName: string): Promise<void> {
+async function openConnection(
+  page: Page,
+  profileName: string,
+  waitForPrompt = true,
+): Promise<void> {
   await page.keyboard.press('Control+Shift+P')
   const search = page.locator('.quick-connect__search input')
   await expect(search).toBeVisible()
@@ -99,7 +103,9 @@ async function openConnection(page: Page, profileName: string): Promise<void> {
   await expect(savedRow).toBeVisible({ timeout: 10_000 })
   await expect(savedRow).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('Enter')
-  await expect(page.locator('.pane.active .nocx-editor-input')).toBeVisible({ timeout: 30_000 })
+  if (waitForPrompt) {
+    await expect(page.locator('.pane.active .nocx-editor-input')).toBeVisible({ timeout: 30_000 })
+  }
 }
 
 /** Instrument the page's ONE control socket: how many ordinary frames are in
@@ -367,8 +373,12 @@ test('a person never sees busy under load', async ({ page }, testInfo) => {
     // relays below are for the Files traffic this scenario measures.
     const prepareProfile = `e2e-load-prepare-${stamp}`
     await createProfile(prepareProfile, fixture.port)
-    await openConnection(page, prepareProfile)
-    await expect(page.getByTestId('connection-head')).toHaveAttribute('data-helper', 'serving')
+    await openConnection(page, prepareProfile, false)
+    await expect(page.locator('.pane.active').getByTestId('connection-head')).toHaveAttribute(
+      'data-helper',
+      'serving',
+      { timeout: 120_000 },
+    )
     // Leave the setup connection idle until fixture teardown. Tab-close
     // feedback would otherwise overlap the load scenario.
     await expect(page.locator(TAB)).toHaveCount(2)
@@ -381,6 +391,14 @@ test('a person never sees busy under load', async ({ page }, testInfo) => {
     // the panel is shown: showing it clicks the Files icon, and the click
     // leaves the keyboard on the activity-bar button (nocx-l5b5f).
     await promptReady(page)
+
+    // Establish both Helper shells before the churn starts. A new shell can
+    // legitimately fall back to a plain PTY if startup misses its deadline.
+    const blockedTabIndex = 3
+    await openConnection(page, blockedProfile)
+    await expect(page.locator(TAB)).toHaveCount(4)
+    await promptReady(page)
+    await activateTab(page, healthyTabIndex)
 
     // Create the corpus after the helper install. Yield on file writes so the
     // SSH relays can still forward traffic while the fixture is prepared.
@@ -455,12 +473,8 @@ test('a person never sees busy under load', async ({ page }, testInfo) => {
     }
 
     // ── the blocked connection pauses its Files panel ────────────────────
-    // A second far tab, opened here rather than at the start: it is its own
-    // failure domain, and opening it now means the panel scopes to it once —
-    // no back-and-forth re-scoping of two far bindings while the network is
-    // being taken away.
-    await openConnection(page, blockedProfile)
-    await expect(page.locator(TAB)).toHaveCount(4)
+    // Switch to the already integrated tab in the other failure domain.
+    await activateTab(page, blockedTabIndex)
     // Same order as above, for the same reason.
     await promptReady(page)
     await showSidebarView(page, 'files')

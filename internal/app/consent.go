@@ -105,14 +105,17 @@ type resolver struct {
 // swallows a command, and degrade is toward the plain terminal, never
 // toward the larger privilege).
 func (r *resolver) Resolve(m Machine) Outcome {
-	mode := m.Mode
-	if mode == "" {
-		mode = hostmode.Auto
-	}
-	switch mode {
+	outcome, _ := r.resolveForOpen(m)
+	return outcome
+}
+
+// resolveForOpen also says whether the connect-time caller needs to probe for
+// an artifact before deciding how to present this outcome.
+func (r *resolver) resolveForOpen(m Machine) (outcome Outcome, probeArtifact bool) {
+	switch m.Mode {
 	case hostmode.Raw:
 		// raw: nothing is written and nothing is asked (§4.2).
-		return Refused
+		return Refused, false
 	case hostmode.Helper:
 		// An explicit helper names the METHOD this host uses; it is not the
 		// machine's permission to have a binary deployed on it
@@ -142,7 +145,7 @@ func (r *resolver) Resolve(m Machine) Outcome {
 		//
 		// The user is not stranded: refusedHelperReason names the modes
 		// that do offer the helper, and both are one Select away.
-		return Refused
+		return Refused, false
 	}
 	// auto falls through: the machine's own answer, or the ask.
 	return r.forMachine(m)
@@ -159,24 +162,25 @@ func (r *resolver) Resolve(m Machine) Outcome {
 // default is unchanged: a machine with nothing to offer — no artifact for its
 // platform (§3.1 arm 3) — is never asked, because there is nothing to ask
 // about.
-func (r *resolver) forMachine(m Machine) Outcome {
+func (r *resolver) forMachine(m Machine) (Outcome, bool) {
 	if r.store != nil {
 		if ans, ok := r.store.Lookup(m.Fingerprint); ok {
 			switch ans {
 			case consent.Granted:
 				// A stored answer is honoured silently (§4.4).
-				return DesiredHelper
+				return DesiredHelper, false
 			case consent.Denied:
-				// Answered and declined: never asked again, never upgraded.
-				return Refused
+				// An explicit Helper open distinguishes a denial from an
+				// unsupported platform. Auto can use the ordinary path now.
+				return Refused, m.Mode == hostmode.Helper && !r.artifactAvailable
 			}
 		}
 	}
 	if !r.artifactAvailable {
-		return Refused
+		return Refused, true
 	}
 	// No helper-tier answer, on a machine that has not answered: the
 	// connect-time caller raises the ask (ADR-0068), before anything is
 	// written (§4 step 4); every other caller treats this as Refused.
-	return ConsentRequired
+	return ConsentRequired, false
 }

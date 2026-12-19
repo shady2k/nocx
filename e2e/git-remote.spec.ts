@@ -45,7 +45,14 @@
 // Timing: every wait is on an observable state change — a row appearing, a
 // badge appearing, a marker file existing. There is no waitForTimeout in
 // this file.
-import { appReadyForInput, test, expect, promptReady, resolveBackend } from './harness'
+import {
+  appReadyForInput,
+  test,
+  expect,
+  resolveBackend,
+  selectSavedSSHProfile,
+  openHelperPaneAfterServing,
+} from './harness'
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -263,15 +270,7 @@ test('a commit from the panel, on a remote host, through its own pre-commit hook
     })
     createdProfileId = created?.id ?? null
 
-    // Open the connection through quick connect: the palette's host search
-    // reaches a saved profile and Enter opens it directly.
-    await page.keyboard.press('Control+Shift+P')
-    const search = page.locator('.quick-connect__search input')
-    await expect(search).toBeVisible()
-    await search.fill(profileName)
-    const option = page.locator('.quick-connect__item', { hasText: profileName })
-    await expect(option).toBeVisible({ timeout: 10_000 })
-    await page.keyboard.press('Enter')
+    await selectSavedSSHProfile(page, profileName)
 
     // The ask comes first, at the connection rather than the feature
     // (ADR-0069): the host key is already trusted (trustHostKey, above),
@@ -288,8 +287,8 @@ test('a commit from the panel, on a remote host, through its own pre-commit hook
     await helperDialog.getByRole('button', { name: 'Continue' }).click()
     await expect(helperDialog).not.toBeVisible()
 
-    // The SSH tab opens and becomes active. Since ADR-0057 every pane is
-    // helper-hosted: the far nocx-helper spawns this shell through
+    // After the first tab lets the Helper finish installing, the new tab
+    // uses its shell. The far nocx-helper spawns this shell through
     // internal/pty (NewLocal), whose resolveCwd falls back to the login
     // user's home when no cwd is given — the same place a REAL sshd starts
     // a login shell. e2e-sshd's own -repo seeding only chdirs a shell IT
@@ -297,7 +296,7 @@ test('a commit from the panel, on a remote host, through its own pre-commit hook
     // lands in e2e's home, not in the seeded repository, and this moves
     // into the repository the way a person would: by typing `cd`.
     await expect(page.locator(TAB)).toHaveCount(2, { timeout: 30_000 })
-    await promptReady(page)
+    await openHelperPaneAfterServing(page, profileName)
     // The editor can be focused before shell integration finishes; wait for the
     // product's observable readiness state before sending the cd command.
     await expect(

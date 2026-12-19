@@ -698,6 +698,23 @@ func (f *fakeInstallConn) Rename(src, dst string) error {
 	return iofs.ErrNotExist
 }
 
+func (f *fakeInstallConn) Link(oldname, newname string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	data, ok := f.files[oldname]
+	if !ok {
+		return iofs.ErrNotExist
+	}
+	if _, exists := f.files[newname]; exists || f.dirs[newname] {
+		return iofs.ErrExist
+	}
+	f.files[newname] = append([]byte(nil), data...)
+	if mode, hasMode := f.modes[oldname]; hasMode {
+		f.modes[newname] = mode
+	}
+	return nil
+}
+
 func (f *fakeInstallConn) Remove(p string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1205,9 +1222,8 @@ func TestHostedOpenReusesServingHelperWithoutAnArtifactToUpload(t *testing.T) {
 		t.Fatalf("the serving helper did not open the shell: selected=%v err=%v", selected, err)
 	}
 	defer func() { _ = opened.Session.Close() }()
-	want := []deploy.Platform{{GOOS: "linux", GOARCH: "amd64"}}
-	if !slices.Equal(lookedUp, want) {
-		t.Fatalf("artifact lookups = %+v, want %+v", lookedUp, want)
+	if len(lookedUp) != 0 {
+		t.Fatalf("an already serving helper needs no artifact lookup, got %+v", lookedUp)
 	}
 	if provider.install != nil || provider.laneCount() != before+1 {
 		t.Fatal("opening a shell on the serving helper should add only one shell lane")

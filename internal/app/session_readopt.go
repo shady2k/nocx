@@ -250,7 +250,7 @@ func readoptMachineConsent(reg *helperRegistry, p content.PendingSession) string
 		return ""
 	}
 	resolver := newResolver(withStore(reg.consent), withHelperArtifactAvailable(true))
-	if got := resolver.forMachine(Machine{Fingerprint: p.Fingerprint}); got != DesiredHelper {
+	if got := resolver.Resolve(Machine{Fingerprint: p.Fingerprint}); got != DesiredHelper {
 		return readoptConsentRefusal(got, p.Host)
 	}
 	return ""

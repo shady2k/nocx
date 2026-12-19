@@ -181,7 +181,8 @@ type fixture struct {
 	// was asked to run, in order, and the three ways a fixture answers one —
 	// three rather than one because two planes ask and each has its own
 	// subject.
-	execs []string
+	execs    []string
+	execPIDs []int
 	// execHandler scripts an exec's streams and status as STRINGS: the probe
 	// plane, whose subject is which named probe ran and what it answered. Nil
 	// means this fixture runs no handler of that kind.
@@ -192,9 +193,13 @@ type fixture struct {
 	execPeer func(in io.Reader, out io.Writer) int
 	// execRun runs the command FOR REAL, with the channel as its stdio: the
 	// lane's end-to-end case, which runs the shipped bridge binary instead of a
-	// scripted far side.
-	execRun bool
-	execEnv []string
+	// scripted far side. When execShell is also set, execRun invokes
+	// execLoginShell (or /bin/sh when empty) with `-c`, so shell selectors built
+	// for managed generation dirs run under the simulated account login shell.
+	execRun        bool
+	execShell      bool
+	execLoginShell string
+	execEnv        []string
 	// noExit drops the exit-status request, which is what an sshd does for a
 	// channel that dies rather than one that exits.
 	noExit         bool
@@ -286,6 +291,21 @@ func (f *fixture) ran() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.execs...)
+}
+
+func (f *fixture) recordExecPID(pid int) {
+	if pid <= 0 {
+		return
+	}
+	f.mu.Lock()
+	f.execPIDs = append(f.execPIDs, pid)
+	f.mu.Unlock()
+}
+
+func (f *fixture) ranPIDs() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]int(nil), f.execPIDs...)
 }
 
 // setExecHandler scripts what an exec request answers.
@@ -853,7 +873,7 @@ func (f *fixture) serveExec(ch gossh.Channel, req *gossh.Request) {
 		return
 	}
 	f.mu.Lock()
-	handler, peer, run := f.execHandler, f.execPeer, f.execRun
+	handler, peer, run, shell, loginShell := f.execHandler, f.execPeer, f.execRun, f.execShell, f.execLoginShell
 	env, noExit := append([]string(nil), f.execEnv...), f.noExit
 	f.execs = append(f.execs, m.Command)
 	f.mu.Unlock()
@@ -886,7 +906,7 @@ func (f *fixture) serveExec(ch gossh.Channel, req *gossh.Request) {
 		reply(true)
 		code := 0
 		if run {
-			code = runExecCommand(ch, m.Command, env)
+			code = runExecCommand(ch, m.Command, env, shell, loginShell, f.recordExecPID)
 		} else {
 			code = peer(ch, ch)
 		}
@@ -909,12 +929,21 @@ func (f *fixture) serveExec(ch gossh.Channel, req *gossh.Request) {
 // shell being present, which a NixOS box does not promise and which would make
 // the case skip exactly where it is needed. The command STRING is asserted
 // separately, byte for byte.
-func runExecCommand(ch gossh.Channel, command string, env []string) int {
-	fields := strings.Fields(command)
-	if len(fields) == 0 {
-		return 127
+func runExecCommand(ch gossh.Channel, command string, env []string, shell bool, loginShell string, onStart func(int)) int {
+	var cmd *exec.Cmd
+	if shell || loginShell != "" {
+		sh := loginShell
+		if sh == "" {
+			sh = "/bin/sh"
+		}
+		cmd = exec.Command(sh, "-c", command) // #nosec G204 — this test's own build output and its own lane selector
+	} else {
+		fields := strings.Fields(command)
+		if len(fields) == 0 {
+			return 127
+		}
+		cmd = exec.Command(fields[0], fields[1:]...) // #nosec G204 — this test's own build output and its own argv
 	}
-	cmd := exec.Command(fields[0], fields[1:]...) // #nosec G204 — this test's own build output and its own argv
 	cmd.Env = append(os.Environ(), env...)
 	// The child's stdin is OUR pipe, pumped from the channel by a goroutine,
 	// and not the channel itself. Handing the channel to exec would make
@@ -931,6 +960,9 @@ func runExecCommand(ch gossh.Channel, command string, env []string) int {
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		return 127
+	}
+	if onStart != nil && cmd.Process != nil {
+		onStart(cmd.Process.Pid)
 	}
 	go func() {
 		_, _ = io.Copy(stdin, ch)

@@ -679,6 +679,110 @@ func TestCloseTabWhileOriginalHelperIsUnreachable(t *testing.T) {
 	})
 }
 
+func TestCloseTabDuringSoftReconnectKeepsTabAddressableWhenServingLaneDrops(t *testing.T) {
+	resetEntered := make(chan struct{})
+	var resetCount atomic.Int32
+	var stand *faultWSStand
+	var carrier *hostedShellCarrier
+	stand = newFaultWSStandWithReset(t, "close-tab-lane-drop-after-admit", 10*time.Second, func(ctx context.Context) error {
+		if resetCount.Add(1) > 1 {
+			return nil
+		}
+		close(resetEntered)
+		<-ctx.Done()
+		// Deterministically drop the serving lane after tabs.close passed
+		// admission and cancelled the readopt attempt, before End runs.
+		stand.proxy.Refuse()
+		stand.proxy.Cut()
+		select {
+		case <-carrier.closeControl.Done():
+		case <-time.After(10 * time.Second):
+			return errors.New("serving channel did not close")
+		}
+		return ctx.Err()
+	}, helpersession.NewLocalSpawner(discardLogger(t), helpersession.Shell{Path: "/bin/sh", Args: []string{"-i"}}, ""), false)
+
+	before, ok := shellOnHost(t, stand.svc, stand.binding)
+	if !ok || before.pid <= 0 {
+		t.Fatalf("original helper has no live PTY: %+v", before)
+	}
+	carrier = stand.reattacher.carrierFor(session.ID(stand.binding))
+	if carrier == nil || carrier.closeControl == nil {
+		t.Fatal("original helper serving channel is missing")
+	}
+
+	stand.requestSoftReconnect(t)
+	select {
+	case <-resetEntered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("soft reconnect did not start")
+	}
+
+	control := dialTraceWSServer(t, stand.ws)
+	defer func() { _ = control.Close() }()
+	params := faultTabCloseParams()
+	reply := callAppWS(t, control, "tabs.close", params, 11)
+	if reply.Error == nil {
+		t.Fatalf("tabs.close succeeded after serving lane dropped: reply=%s", reply.Result)
+	}
+	after, exists := shellOnHost(t, stand.svc, stand.binding)
+	if !exists || after.pid != before.pid || syscall.Kill(before.pid, 0) != nil {
+		t.Fatalf("failed close must leave original PTY alive: before=%+v after=%+v exists=%v", before, after, exists)
+	}
+	layoutReply := callAppWS(t, control, "layout.read", map[string]any{}, 12)
+	if layoutReply.Error != nil {
+		t.Fatalf("layout.read failed: %+v", layoutReply.Error)
+	}
+	var layout struct {
+		Tabs []struct {
+			ID string `json:"id"`
+		} `json:"tabs"`
+	}
+	if err := json.Unmarshal(layoutReply.Result, &layout); err != nil {
+		t.Fatalf("decode layout.read: %v", err)
+	}
+	tabStillPresent := false
+	for _, tab := range layout.Tabs {
+		if tab.ID == params["id"] {
+			tabStillPresent = true
+			break
+		}
+	}
+	if !tabStillPresent {
+		t.Fatalf("tab %v was removed from layout despite failed close: %+v", params["id"], layout.Tabs)
+	}
+
+	// Drain the cancelled first reconnect reply before restoring the link.
+	select {
+	case <-stand.replies:
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancelled soft reconnect did not finish")
+	}
+
+	stand.proxy.Pass()
+	stand.requestSoftReconnect(t)
+	select {
+	case recovered := <-stand.replies:
+		if recovered.Error != nil {
+			t.Fatalf("original shell could not reconnect after link return: %+v", recovered.Error)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no reconnect reply after restoring the network")
+	}
+	after, exists = shellOnHost(t, stand.svc, stand.binding)
+	if !exists || after.pid != before.pid {
+		t.Fatalf("reconnect replaced the original PTY: before=%+v after=%+v", before, after)
+	}
+
+	if retry := callAppWS(t, control, "tabs.close", params, 13); retry.Error != nil {
+		t.Fatalf("retry tabs.close after recovery failed: %+v", retry.Error)
+	}
+	waittest.WaitFor(t, "original PTY process exits after retried tab close", func() bool {
+		_, exists := shellOnHost(t, stand.svc, stand.binding)
+		return !exists && errors.Is(syscall.Kill(before.pid, 0), syscall.ESRCH)
+	})
+}
+
 func TestCloseDuringSoftReconnectDoesNotDialWhenOriginalHelperIsUnreachable(t *testing.T) {
 	reset := make(chan struct{})
 	stand := newFaultWSStandWithReset(t, "close-without-original-lane", 10*time.Second, func(ctx context.Context) error {

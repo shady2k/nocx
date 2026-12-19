@@ -22,16 +22,17 @@ type PaneShellEnd struct {
 }
 
 type sessionClose struct {
-	id          session.ID
-	owner       *connState
-	live        session.Session
-	recovery    *plannedBridgeRecovery
-	attempt     <-chan struct{}
-	shell       PaneShellEnd
-	hosted      bool
-	layoutClose bool // paneMu, set when a committed layout deletion joins a live close
-	done        chan struct{}
-	err         error
+	id                     session.ID
+	owner                  *connState
+	live                   session.Session
+	recovery               *plannedBridgeRecovery
+	attempt                <-chan struct{}
+	shell                  PaneShellEnd
+	hosted                 bool
+	layoutClose            bool // paneMu, set when a committed layout deletion joins a live close
+	keepAddressableOnError bool
+	done                   chan struct{}
+	err                    error
 }
 
 type sessionCloseReceipt struct {
@@ -161,9 +162,12 @@ func (s *WSServer) cancelPaneRecovery(rec *paneRecord) {
 
 // Keep an offline tab addressable for retry. A planned reset drops the pane
 // bridge, but the original helper can still accept a close on its serving lane.
-func (s *WSServer) checkTabClose(panes map[string]struct{}) error {
+// Returns the panes currently in soft recovery so tabs.close can complete their
+// close claim before deleting the tab from the layout.
+func (s *WSServer) checkTabClose(panes map[string]struct{}) ([]string, error) {
 	s.paneMu.Lock()
 	defer s.paneMu.Unlock()
+	var softPanes []string
 	for pane := range panes {
 		rec, detached := s.paneRecords[pane], s.detachedPanes[pane]
 		var recovery *plannedBridgeRecovery
@@ -177,9 +181,80 @@ func (s *WSServer) checkTabClose(panes map[string]struct{}) error {
 		}
 		if recovery.shell == nil || s.paneShellReattacher == nil ||
 			!s.paneShellReattacher.CapturePaneShellEnd(*recovery.shell).ControlAvailable {
-			return errors.New("the original shell is reconnecting; retry closing the tab after it reconnects")
+			return nil, errors.New("the original shell is reconnecting; retry closing the tab after it reconnects")
+		}
+		softPanes = append(softPanes, pane)
+	}
+	return softPanes, nil
+}
+
+// closeTabSoftRecoveries runs the existing close claim for panes in soft
+// recovery BEFORE tabs.close removes the tab from the layout. If the serving
+// lane drops between admission and close, the pane and its carrier remain
+// addressable so the user can retry after the connection returns.
+func (s *WSServer) closeTabSoftRecoveries(ctx context.Context, panes []string) error {
+	for _, paneID := range panes {
+		if err := s.closeTabSoftRecoveryPane(ctx, paneID); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+func (s *WSServer) closeTabSoftRecoveryPane(ctx context.Context, paneID string) error {
+	s.paneMu.Lock()
+	rec := s.paneRecords[paneID]
+	detached := s.detachedPanes[paneID]
+	var owner *connState
+	var recovery *plannedBridgeRecovery
+	var shell *PaneShellRef
+	if rec != nil {
+		owner, recovery, shell = rec.state, rec.softRecovery, rec.reconnectShell()
+	} else if detached != nil {
+		recovery = detached.softRecovery
+		shell = detached.hostedShell.ref(paneID)
+	}
+	if recovery == nil || recovery.shell == nil {
+		s.paneMu.Unlock()
+		return nil
+	}
+	sid := recovery.shell.Session
+	s.ringsMu.Lock()
+	pending := s.closing[sid]
+	s.ringsMu.Unlock()
+	if pending != nil {
+		s.paneMu.Unlock()
+		if err := waitReadopt(ctx, pending.done); err != nil {
+			return err
+		}
+		return pending.err
+	}
+	closing := s.reserveSessionClose(sid, owner, nil, recovery, shell)
+	if closing == nil {
+		s.paneMu.Unlock()
+		return nil
+	}
+	closing.keepAddressableOnError = true
+	recovery.stopRequested = true
+	if recovery.cancelAttempt != nil {
+		recovery.cancelAttempt()
+	}
+	s.paneMu.Unlock()
+
+	err := s.completeSessionClose(ctx, closing, nil)
+	if err != nil {
+		return err
+	}
+	s.paneMu.Lock()
+	if cur := s.paneRecords[paneID]; cur != nil && cur.softRecovery == recovery {
+		cur.softRecovery = nil
+		cur.hostedShell = nil
+	}
+	if cur := s.detachedPanes[paneID]; cur != nil && cur.softRecovery == recovery {
+		cur.softRecovery = nil
+		cur.hostedShell = nil
+	}
+	s.paneMu.Unlock()
 	return nil
 }
 
@@ -276,7 +351,7 @@ func (s *WSServer) completeSessionClose(ctx context.Context, closing *sessionClo
 		s.closeSession(closing.id, retired)
 		s.releaseClosedPane(closing, retired)
 	}
-	if closing.owner != nil && (retired != nil || closing.recovery != nil) {
+	if closing.owner != nil && !(closing.keepAddressableOnError && err != nil) && (retired != nil || closing.recovery != nil) {
 		closing.owner.recordClose(closing.id, retired, err)
 	}
 	if err != nil && !capability.IsRefused(err) {
@@ -333,7 +408,9 @@ func (s *WSServer) endRecoveringShell(closing *sessionClose) (session.Session, e
 	recovery := closing.recovery
 	for _, done := range []<-chan struct{}{closing.attempt, recovery.cleaned} {
 		if err := waitReadopt(ctx, done); err != nil {
-			s.deferCarrierRelease(recovery, closing.shell.Release)
+			if !closing.keepAddressableOnError {
+				s.deferCarrierRelease(recovery, closing.shell.Release)
+			}
 			return nil, err
 		}
 	}
@@ -347,18 +424,28 @@ func (s *WSServer) endRecoveringShell(closing *sessionClose) (session.Session, e
 		} else {
 			err = errors.New("a different session incarnation now holds the ID")
 		}
-		if closing.shell.Release != nil {
+		if !closing.keepAddressableOnError && closing.shell.Release != nil {
+			closing.shell.Release()
+		}
+		return nil, err
+	}
+	if closing.shell.End == nil {
+		if !closing.keepAddressableOnError && closing.shell.Release != nil {
+			closing.shell.Release()
+		}
+		return nil, errors.New("the original remote shell's route is unavailable")
+	}
+	err := closing.shell.End(ctx)
+	if err != nil {
+		if !closing.keepAddressableOnError && closing.shell.Release != nil {
 			closing.shell.Release()
 		}
 		return nil, err
 	}
 	if closing.shell.Release != nil {
-		defer closing.shell.Release()
+		closing.shell.Release()
 	}
-	if closing.shell.End == nil {
-		return nil, errors.New("the original remote shell's route is unavailable")
-	}
-	return nil, closing.shell.End(ctx)
+	return nil, nil
 }
 
 // At a deadline each outstanding operation hands back the exact carrier when

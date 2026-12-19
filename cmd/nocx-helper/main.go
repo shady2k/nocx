@@ -36,6 +36,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -102,6 +103,9 @@ func main() {
 	// so every diagnostic goes to stderr (D22).
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	args := os.Args[1:]
+	if isBridgeAliasName(os.Args[0]) {
+		os.Exit(runBridgeAlias(log, args))
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if len(args) > 0 && args[0] == "fish-channel" {
@@ -184,6 +188,8 @@ func main() {
 	generation := proto.GenerationID(contentHash)
 
 	switch {
+	case isBridgeAliasName(exe):
+		os.Exit(runBridgeAliasWithExe(log, exe, os.Args[0], args))
 	case len(args) > 0 && (args[0] == endpoint.ServeCommand || args[0] == endpoint.PrepareRollbackCommand):
 		release, err := serveRelease(args[0], args[1:])
 		if errors.Is(err, flag.ErrHelp) {
@@ -534,6 +540,72 @@ func alreadyServing(ctx context.Context, log *slog.Logger, dir string, generatio
 	}
 	_ = c.Close()
 	return true
+}
+
+func isBridgeAliasName(argv0 string) bool {
+	return filepath.Base(argv0) == path.Base(deploy.InstalledBridge(""))
+}
+
+func isValidBridgeGenerationArg(arg string) bool {
+	if len(arg) != 64 {
+		return false
+	}
+	for i := 0; i < len(arg); i++ {
+		c := arg[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func runBridgeAlias(log *slog.Logger, args []string) int {
+	if len(args) != 1 || !isValidBridgeGenerationArg(args[0]) {
+		fmt.Fprintf(os.Stderr, "usage: %s <generation>\n", path.Base(deploy.InstalledBridge("")))
+		return 2
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		log.Error("executable", "err", err)
+		return 1
+	}
+	return runBridgeAliasWithExe(log, exe, os.Args[0], args)
+}
+
+func runBridgeAliasWithExe(log *slog.Logger, exe, argv0 string, args []string) int {
+	if len(args) != 1 || !isValidBridgeGenerationArg(args[0]) {
+		fmt.Fprintf(os.Stderr, "usage: %s <generation>\n", path.Base(deploy.InstalledBridge("")))
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		log.Error("home", "err", err)
+		return 1
+	}
+	contentHash, err := hashFile(exe)
+	if err != nil {
+		log.Error("content hash", "err", err)
+		return 1
+	}
+	generation := proto.GenerationID(contentHash)
+	dir := endpoint.Dir(home)
+	serveExe := serveExecutableForBridge(exe, argv0)
+	ctx = nocxlog.WithLogger(ctx, nocxlog.NewSlogAdapter(log))
+	nocxlog.SetRoot(nocxlog.NewSlogAdapter(log))
+	return bridge(ctx, log, dir, proto.GenerationID(args[0]), generation, serveExe)
+}
+
+// serveExecutableForBridge resolves the canonical nocx-helper path sibling to
+// the running bridge so cold daemon spawns keep the nocx-helper process name and
+// pass holdServingGeneration.
+func serveExecutableForBridge(exe, argv0 string) string {
+	dir := filepath.Dir(exe)
+	if invokedDir := filepath.Dir(argv0); deploy.IsGenerationDir(invokedDir) {
+		dir = invokedDir
+	}
+	return deploy.InstalledBinary(dir)
 }
 
 // bridge connects to the endpoint for the generation the coordinator asked for

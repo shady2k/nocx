@@ -23,7 +23,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/pkg/sftp"
@@ -202,7 +204,23 @@ func TestInstallFault_DiskFullRefusesEverySftpWriteAndKeepsTheShell(t *testing.T
 func TestInstallFault_NoExecRefusesTheInstalledBinaryAndServesEverythingElse(t *testing.T) {
 	home := homeWithAccount(t)
 	program := installedHelperBinary(t, home)
-	addr, hostKey, userSigner := startFixtureWithFaults(t, serverFaults{installFault: installFaultNoExec})
+	var mu sync.Mutex
+	var announced []string
+	addr, hostKey, userSigner := startFixtureWithFaults(t, serverFaults{
+		installFault: installFaultNoExec,
+		printLine: func(line string) {
+			mu.Lock()
+			announced = append(announced, line)
+			mu.Unlock()
+		},
+	})
+	takeAnnounced := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := append([]string(nil), announced...)
+		announced = nil
+		return out
+	}
 	client := dial(t, addr, hostKey, userSigner)
 
 	// The helper's own lane: a session with no pty, whose stderr is where bash
@@ -225,6 +243,9 @@ func TestInstallFault_NoExecRefusesTheInstalledBinaryAndServesEverythingElse(t *
 	if !strings.Contains(stderr.String(), "Permission denied") {
 		t.Fatalf("the refusal said %q; a shell names the kernel's answer, Permission denied", stderr.String())
 	}
+	if got := takeAnnounced(); !slices.Equal(got, []string{"INSTALLFAULTEXEC=" + program}) {
+		t.Fatalf("announced = %q, want [%q]", got, "INSTALLFAULTEXEC="+program)
+	}
 
 	// The pty lane: the same program asked for on a terminal, which is the shape
 	// an interactive session has.
@@ -246,6 +267,9 @@ func TestInstallFault_NoExecRefusesTheInstalledBinaryAndServesEverythingElse(t *
 	if !strings.Contains(screen.String(), "Permission denied") {
 		t.Fatalf("the terminal showed %q, want the shell's Permission denied", screen.String())
 	}
+	if got := takeAnnounced(); !slices.Equal(got, []string{"INSTALLFAULTEXEC=" + program}) {
+		t.Fatalf("pty announced = %q, want [%q]", got, "INSTALLFAULTEXEC="+program)
+	}
 
 	// Everything that is NOT a program inside `.nocx` still runs: the fault is
 	// the mount's, and a host whose every command failed would stage "no shell".
@@ -260,6 +284,96 @@ func TestInstallFault_NoExecRefusesTheInstalledBinaryAndServesEverythingElse(t *
 	}
 	if string(out) != "RAN42" {
 		t.Fatalf("an ordinary command printed %q, want %q", out, "RAN42")
+	}
+	if got := takeAnnounced(); len(got) != 0 {
+		t.Fatalf("ordinary command unexpectedly announced %q", got)
+	}
+
+	plainSH, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("new session for plain sh command: %v", err)
+	}
+	t.Cleanup(func() { _ = plainSH.Close() })
+	outSH, err := plainSH.Output("sh -c 'exec /bin/echo plain-ok'")
+	if err != nil || strings.TrimSpace(string(outSH)) != "plain-ok" {
+		t.Fatalf("plain sh command = %q, %v; want plain-ok", outSH, err)
+	}
+	if got := takeAnnounced(); len(got) != 0 {
+		t.Fatalf("plain sh command unexpectedly announced %q", got)
+	}
+
+	// Script integration's launch carrier lives directly under .nocx/ and must
+	// remain executable and runnable while helper execution under .nocx/helper/
+	// is refused.
+	scriptLaunch := filepath.Join(home, ".nocx", "launch")
+	if err = os.WriteFile(scriptLaunch, []byte("#!/bin/sh\necho script-launch-ok\n"), 0o700); err != nil { //nolint:gosec // fixture launch carrier whose +x must survive noexec
+		t.Fatal(err)
+	}
+
+	// Single-quoted resolve-spawn and /bin/sh -c managed lane selectors run through the
+	// real shell over SSH and trigger noexec via stripped permissions under .nocx/helper.
+	genDir := filepath.Join(home, ".nocx", "helper", "59-linux-amd64-"+strings.Repeat("a", 64))
+	if err = os.MkdirAll(genDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(genDir, "nocx-helper")
+	bridge := filepath.Join(genDir, "nocx-ssh-bridge")
+	if err = os.WriteFile(bin, []byte("#!/bin/sh\necho helper\n"), 0o700); err != nil { //nolint:gosec // fixture executable whose +x is stripped by noexec
+		t.Fatal(err)
+	}
+
+	runRefusedSSH := func(t *testing.T, cmdLine, wantProgram string) {
+		t.Helper()
+		s, serr := client.NewSession()
+		if serr != nil {
+			t.Fatalf("new session: %v", serr)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		var errBuf strings.Builder
+		s.Stderr = &errBuf
+		rerr := s.Run(cmdLine)
+		var ee *gossh.ExitError
+		if !errors.As(rerr, &ee) || ee.ExitStatus() != 126 {
+			t.Fatalf("command %q exited %v, want 126 (stderr=%q)", cmdLine, rerr, errBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), "Permission denied") || !strings.Contains(errBuf.String(), wantProgram) {
+			t.Fatalf("command %q stderr = %q, want Permission denied for %s", cmdLine, errBuf.String(), wantProgram)
+		}
+		if got := takeAnnounced(); !slices.Equal(got, []string{"INSTALLFAULTEXEC=" + wantProgram}) {
+			t.Fatalf("command %q announced = %q, want [%q]", cmdLine, got, "INSTALLFAULTEXEC="+wantProgram)
+		}
+	}
+
+	runRefusedSSH(t, "'"+bin+"' resolve-spawn", bin)
+
+	selectorCmd := "/bin/sh -c 'if [ ! -L \"$1\" ] && [ \"$1\" -ef \"$2\" ]; then exec \"$1\" \"$3\"; fi; exec \"$2\" bridge \"$3\"' _ '" + bridge + "' '" + bin + "' 'gen'"
+	if err = os.Chmod(bin, 0o700); err != nil { //nolint:gosec // fixture executable whose +x is stripped by noexec
+		t.Fatal(err)
+	}
+	runRefusedSSH(t, selectorCmd, bin)
+
+	if err = os.Chmod(bin, 0o700); err != nil { //nolint:gosec // fixture executable whose +x is stripped by noexec
+		t.Fatal(err)
+	}
+	if err = os.Link(bin, bridge); err != nil {
+		t.Fatal(err)
+	}
+	runRefusedSSH(t, selectorCmd, bridge)
+
+	launchSess, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("new session for script launch: %v", err)
+	}
+	t.Cleanup(func() { _ = launchSess.Close() })
+	launchOut, err := launchSess.Output("'" + scriptLaunch + "'")
+	if err != nil || strings.TrimSpace(string(launchOut)) != "script-launch-ok" {
+		t.Fatalf("script launch carrier = %q, %v; want script-launch-ok", launchOut, err)
+	}
+	if info, statErr := os.Stat(scriptLaunch); statErr != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("script launch mode = %v (err=%v), want 0700", info, statErr)
+	}
+	if got := takeAnnounced(); len(got) != 0 {
+		t.Fatalf("script launch unexpectedly announced %q", got)
 	}
 }
 

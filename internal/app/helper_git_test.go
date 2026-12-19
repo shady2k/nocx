@@ -698,6 +698,23 @@ func (f *fakeInstallConn) Rename(src, dst string) error {
 	return iofs.ErrNotExist
 }
 
+func (f *fakeInstallConn) Link(oldname, newname string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	data, ok := f.files[oldname]
+	if !ok {
+		return iofs.ErrNotExist
+	}
+	if _, exists := f.files[newname]; exists || f.dirs[newname] {
+		return iofs.ErrExist
+	}
+	f.files[newname] = append([]byte(nil), data...)
+	if mode, hasMode := f.modes[oldname]; hasMode {
+		f.modes[newname] = mode
+	}
+	return nil
+}
+
 func (f *fakeInstallConn) Remove(p string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

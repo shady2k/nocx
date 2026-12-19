@@ -164,7 +164,7 @@ exec /usr/bin/uname "$@"
       path.join(tools, 'bash'),
       `#!/bin/sh
 case "$2" in
-  *"/nocx-helper bridge "*)
+  *"/nocx-helper bridge "*|*"/bin/sh -c "*" bridge "*"/nocx-ssh-bridge"*"/nocx-helper"*)
     if [ -e "$HOME/hold-helper-bridge" ]; then
       : > "$HOME/helper-bridge-started"
       while [ -e "$HOME/hold-helper-bridge" ]; do sleep 1; done

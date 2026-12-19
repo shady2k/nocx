@@ -292,6 +292,7 @@ func (a installFS) Create(p string, m fs.FileMode) (deploy.File, error) {
 
 func (a installFS) SyncDir(p string) error                  { return a.conn.SyncDir(p) }
 func (a installFS) Rename(s, d string) error                { return a.conn.Rename(s, d) }
+func (a installFS) Link(oldname, newname string) error      { return a.conn.Link(oldname, newname) }
 func (a installFS) Remove(p string) error                   { return a.conn.Remove(p) }
 func (a installFS) ReadDir(p string) ([]fs.FileInfo, error) { return a.conn.ReadDir(p) }
 func (a installFS) ReadFile(p string) ([]byte, error)       { return a.conn.ReadFile(p) }

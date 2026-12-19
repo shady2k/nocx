@@ -44,6 +44,9 @@ const (
 	markerName = ".install-complete"
 	// binaryName is the installed helper's file name.
 	binaryName = "nocx-helper"
+	// bridgeName is the hard-linked alias used when launching a remote bridge
+	// so process lists distinguish per-connection bridges from the daemon.
+	bridgeName = "nocx-ssh-bridge"
 	// dirMode is the install directory's mode: private to the account that
 	// installed it, on a host that may be shared.
 	dirMode = 0o700
@@ -98,12 +101,16 @@ type Progress func(stage Stage, written, total int64)
 // where the decompressed helper is 15.3 MB, on every host, after every update.
 type Inflate func(ctx context.Context, path string) error
 
+// LinkBridge creates a hard link at newname pointing to oldname.
+type LinkBridge func(oldname, newname string) error
+
 // Option shapes one install. The zero set is the install this package has
 // always done.
 type Option func(*installOptions)
 
 type installOptions struct {
-	inflate Inflate
+	inflate    Inflate
+	linkBridge LinkBridge
 }
 
 // WithInflate lets the install write the artifact's own bytes and ask the host
@@ -112,6 +119,14 @@ type installOptions struct {
 // (internal/app's ssh route); a nil Inflate is the plain path.
 func WithInflate(fn Inflate) Option {
 	return func(o *installOptions) { o.inflate = fn }
+}
+
+// WithBridgeLink asks commitInstall to hard-link InstalledBridge(dir) to
+// InstalledBinary(dir) before completing the directory. When linkBridge returns
+// ErrLinkUnsupported or fs.ErrExist, any existing entry is left untouched and
+// the install still completes with canonical nocx-helper.
+func WithBridgeLink(fn LinkBridge) Option {
+	return func(o *installOptions) { o.linkBridge = fn }
 }
 
 // RemoteFS is the filesystem seam the installer writes through: the same
@@ -159,6 +174,11 @@ type File interface {
 // helperVersionMismatch rather than looping.
 var ErrHashMismatch = errors.New("deploy: installed helper does not match its content hash after reinstall")
 
+// ErrLinkUnsupported is returned by a LinkBridge callback when the remote
+// server or underlying filesystem cannot create hard links. An install ignores
+// it and leaves the canonical nocx-helper binary ready to run.
+var ErrLinkUnsupported = errors.New("deploy: remote filesystem does not support hard links")
+
 // installDir returns the D7 install directory for p and contentHash:
 // ~/.nocx/helper/<version>-<goos>-<goarch>-<hash>. Two platforms never
 // collide on one name — one account on an arm64 and an amd64 machine (NFS,
@@ -197,6 +217,11 @@ func InstalledPath(home string, p Platform, generation string) string {
 // (internal/helper/sshsvc, nocx-50w7p.10).
 func InstalledBinary(dir string) string {
 	return path.Join(dir, binaryName)
+}
+
+// InstalledBridge is the hard-linked bridge alias inside an install directory.
+func InstalledBridge(dir string) string {
+	return path.Join(dir, bridgeName)
 }
 
 // Ensure installs the artifact for p if it is not already complete, and
@@ -324,7 +349,7 @@ func Ensure(ctx context.Context, fs RemoteFS, src ArtifactSource, home string, p
 	if err = ctx.Err(); err != nil {
 		return "", "", err
 	}
-	if err = install(ctx, fs, dir, binary, contentHash, data, progress, options.inflate); err != nil {
+	if err = install(ctx, fs, dir, binary, contentHash, data, progress, options.inflate, options.linkBridge); err != nil {
 		return "", "", err
 	}
 	return binary, contentHash, nil
@@ -372,7 +397,7 @@ func hashesTo(fs RemoteFS, binary, contentHash string) (bool, error) {
 // so a cancelled install removes its temporary and leaves a markerless tree.
 // Neither reader can exist if the whole payload goes out in one Write, which
 // is what this used to do.
-func install(ctx context.Context, fs RemoteFS, dir, binary, contentHash string, compressed []byte, progress Progress, inflate Inflate) error {
+func install(ctx context.Context, fs RemoteFS, dir, binary, contentHash string, compressed []byte, progress Progress, inflate Inflate, linkBridge LinkBridge) error {
 	if err := mkdirAll(fs, dir, dirMode); err != nil {
 		return fmt.Errorf("deploy: install directory: %w", err)
 	}
@@ -394,7 +419,7 @@ func install(ctx context.Context, fs RemoteFS, dir, binary, contentHash string, 
 	// result as sending 15.3 MB. A host without gzip is not a failure: every
 	// error here falls through to the upload this package has always done.
 	if inflate != nil && writeInflated(ctx, fs, tmp, compressed, report, inflate) {
-		return commitInstall(ctx, fs, dir, tmp, binary, contentHash, report)
+		return commitInstall(ctx, fs, dir, tmp, binary, contentHash, report, linkBridge)
 	}
 	payload, err := decompressedPayload(compressed)
 	if err != nil {
@@ -403,7 +428,7 @@ func install(ctx context.Context, fs RemoteFS, dir, binary, contentHash string, 
 	if err := writePlain(ctx, fs, tmp, payload, report); err != nil {
 		return err
 	}
-	return commitInstall(ctx, fs, dir, tmp, binary, contentHash, report)
+	return commitInstall(ctx, fs, dir, tmp, binary, contentHash, report, linkBridge)
 }
 
 // writeInflated sends the artifact's own bytes and asks the host to decompress
@@ -560,7 +585,7 @@ func writePlain(ctx context.Context, fs RemoteFS, tmp string, payload []byte, re
 
 // commitInstall renames the written helper into place, verifies it once and
 // writes the marker (D7, D21).
-func commitInstall(ctx context.Context, fs RemoteFS, dir, tmp, binary, contentHash string, report func(Stage, int64, int64)) error {
+func commitInstall(ctx context.Context, fs RemoteFS, dir, tmp, binary, contentHash string, report func(Stage, int64, int64), linkBridge LinkBridge) error {
 	if err := ctx.Err(); err != nil {
 		_ = fs.Remove(tmp)
 		return err
@@ -592,6 +617,15 @@ func commitInstall(ctx context.Context, fs RemoteFS, dir, tmp, binary, contentHa
 	if !ok {
 		return fmt.Errorf("%w: %s", ErrHashMismatch, binary)
 	}
+	linked, err := ensureBridgeLink(ctx, linkBridge, binary, InstalledBridge(dir))
+	if err != nil {
+		return err
+	}
+	if linked {
+		if serr := fs.SyncDir(dir); serr != nil {
+			return fmt.Errorf("deploy: sync install directory after bridge link: %w", serr)
+		}
+	}
 	// The marker is written last, after every byte of the binary is durable
 	// and verified: its presence is the claim "this directory is complete".
 	m, err := fs.Create(path.Join(dir, markerName), markerMode)
@@ -602,6 +636,28 @@ func commitInstall(ctx context.Context, fs RemoteFS, dir, tmp, binary, contentHa
 		return fmt.Errorf("deploy: close install marker: %w", cerr)
 	}
 	return nil
+}
+
+func ensureBridgeLink(ctx context.Context, linkBridge LinkBridge, binary, bridge string) (bool, error) {
+	if linkBridge == nil {
+		return false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	err := linkBridge(binary, bridge)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, ErrLinkUnsupported) || errors.Is(err, iofs.ErrExist) {
+		// Ensure removes incomplete trees before commitInstall, so an existing
+		// entry at bridge can only come from another writer or foreign entry.
+		// Leave it untouched (never overwrite, delete, or verify by hash) and
+		// complete the canonical nocx-helper install so repeat Ensure calls
+		// keep the foreign entry intact and the launch selector skips it.
+		return false, nil
+	}
+	return false, fmt.Errorf("deploy: create bridge link: %w", err)
 }
 
 // gunzip decompresses one embedded artifact — the payload is uploaded

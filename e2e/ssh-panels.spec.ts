@@ -823,6 +823,31 @@ test('a cut pauses the axis, and the return opens the repository again with no p
 
     wired.proxy!.cut()
 
+    // Wait until the pause is actually observed on both the head and Git before
+    // waiting for serving again — otherwise `HEAD` still carries its pre-cut
+    // `serving` attribute and `GIT_BRANCH` still shows `main`.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() => {
+            const seen = (
+              window as unknown as {
+                __axis: Array<Record<string, string | null>>
+              }
+            ).__axis
+            return (
+              seen.some(
+                (r) =>
+                  r.headState === 'reconnecting' &&
+                  r.head === 'paused' &&
+                  String(r.headText).includes('Waiting for the server'),
+              ) && seen.some((r) => r.git === 'paused')
+            )
+          }),
+        { timeout: 60_000 },
+      )
+      .toBe(true)
+
     // The backend redials by itself (ssh.reconnect defaults to auto). Nothing
     // in this spec presses anything.
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {
@@ -1210,6 +1235,24 @@ test('a cut pauses the Files panel, and the return lists again with the opened f
     // listing (ALX-1793 round 1, M3).
     const afterCut = path.join(kept, 'after-cut.txt')
     writeFileSync(afterCut, 'made during the cut\n')
+
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            (sentence) =>
+              (
+                window as unknown as {
+                  __filesAxis: Array<Record<string, string | null>>
+                }
+              ).__filesAxis.some(
+                (r) => r.files === 'paused' && String(r.filesText).includes(sentence),
+              ),
+            PAUSED_SENTENCE,
+          ),
+        { timeout: 60_000 },
+      )
+      .toBe(true)
 
     // The backend redials by itself. NOTHING in this spec presses anything.
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', {

@@ -26,21 +26,26 @@ package sshsvc_test
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/pkg/sftp"
 	"github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/deploy"
 	"github.com/shady2k/nocx/internal/helper/endpoint"
@@ -48,6 +53,9 @@ import (
 	"github.com/shady2k/nocx/internal/helper/sshsvc"
 	"github.com/shady2k/nocx/internal/hostconn/hostconntest"
 	"github.com/shady2k/nocx/internal/log/logtest"
+	"github.com/shady2k/nocx/internal/remoteprobe"
+	"github.com/shady2k/nocx/internal/ssh"
+	"github.com/shady2k/nocx/internal/storage/storagetest"
 	gossh "golang.org/x/crypto/ssh"
 )
 
@@ -131,20 +139,19 @@ func TestALaneRunsTheInstalledBridgeAndCarriesItsBytes(t *testing.T) {
 	if len(execs) != 1 {
 		t.Fatalf("the server was asked to run %d commands %q, want the one lane", len(execs), execs)
 	}
-	want := deploy.InstalledBinary(laneDir()) + " bridge " + laneGeneration
+	want := expectedManagedLaneSelector(laneDir(), laneGeneration)
 	if execs[0] != want {
 		t.Fatalf("the lane ran %q, want %q", execs[0], want)
 	}
-	// And the two halves of that command are the values the caller NAMED — the
-	// install directory it recorded and the generation it installed — rather
-	// than a spelling this op accepted from anybody: the derivation is
-	// deploy's, and the helper's `endpoint.BridgeCommand` is what makes the
-	// middle word.
-	if !strings.HasPrefix(execs[0], laneDir()+"/") {
-		t.Fatalf("the lane's command %q does not start with the install directory the caller named", execs[0])
+	// And the selector references deploy's own InstalledBridge, InstalledBinary
+	// and endpoint.BridgeCommand inside the managed generation directory.
+	if !strings.Contains(execs[0], remoteprobe.ShellQuote(deploy.InstalledBridge(laneDir()))) {
+		t.Fatalf("the lane's command %q does not name the bridge alias in %s", execs[0], laneDir())
 	}
-	if !strings.HasSuffix(execs[0], " "+endpoint.BridgeCommand+" "+laneGeneration) {
-		t.Fatalf("the lane's command %q does not end with the bridge subcommand and the generation", execs[0])
+	if !strings.Contains(execs[0], remoteprobe.ShellQuote(deploy.InstalledBinary(laneDir()))) ||
+		!strings.Contains(execs[0], endpoint.BridgeCommand) ||
+		!strings.Contains(execs[0], remoteprobe.ShellQuote(laneGeneration)) {
+		t.Fatalf("the lane's command %q does not keep the fallback to InstalledBinary + bridge + generation", execs[0])
 	}
 
 	// ── the bytes, and the exit status ─────────────────────────────────
@@ -607,5 +614,494 @@ func TestALaneToAGenerationNothingServesIsClassifiedByTheBridgeExit(t *testing.T
 	if !errors.Is(err, client.ErrHelperNotServing) {
 		t.Fatalf("a lane to a generation nothing serves = %v, want %v — the bridge's exit status is the only "+
 			"thing that can tell this apart from a host that refused the exec", err, client.ErrHelperNotServing)
+	}
+}
+
+func expectedManagedLaneSelector(dir, gen string) string {
+	binary := deploy.InstalledBinary(dir)
+	bridge := deploy.InstalledBridge(dir)
+	qBridge := remoteprobe.ShellQuote(bridge)
+	qBinary := remoteprobe.ShellQuote(binary)
+	qGen := remoteprobe.ShellQuote(gen)
+	return "/bin/sh -c 'if [ ! -L \"$1\" ] && [ \"$1\" -ef \"$2\" ]; then exec \"$1\" \"$3\"; fi; exec \"$2\" " + endpoint.BridgeCommand + " \"$3\"' _ " + qBridge + " " + qBinary + " " + qGen
+}
+
+type laneProcess struct {
+	pid  int
+	args string
+}
+
+func laneProcessTree(rootPID int) ([]laneProcess, error) {
+	out, err := exec.Command("ps", "-ax", "-o", "pid=,ppid=").Output()
+	if err != nil {
+		return nil, err
+	}
+	children := make(map[int][]int)
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		pid, perr := strconv.Atoi(fields[0])
+		ppid, rerr := strconv.Atoi(fields[1])
+		if perr != nil || rerr != nil || pid <= 0 {
+			continue
+		}
+		children[ppid] = append(children[ppid], pid)
+	}
+	var tree []laneProcess
+	seen := map[int]bool{rootPID: true}
+	queue := []int{rootPID}
+	for len(queue) > 0 {
+		pid := queue[0]
+		queue = queue[1:]
+		argsOut, aerr := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "args=").Output() // #nosec G204 — numeric PID recorded by this test's fixture
+		if aerr == nil {
+			if args := strings.TrimSpace(string(argsOut)); args != "" {
+				tree = append(tree, laneProcess{pid: pid, args: args})
+			}
+		}
+		for _, child := range children[pid] {
+			if !seen[child] {
+				seen[child] = true
+				queue = append(queue, child)
+			}
+		}
+	}
+	return tree, nil
+}
+
+func assertLaunchedBridgeProcess(t *testing.T, f *fixture, wantArgs, forbidArgs string) {
+	t.Helper()
+	pids := f.ranPIDs()
+	if len(pids) != 1 {
+		t.Fatalf("recorded %d started exec PIDs, want 1", len(pids))
+	}
+	procs, err := laneProcessTree(pids[0])
+	if err != nil {
+		t.Fatalf("inspect exec process tree: %v", err)
+	}
+	var foundWant, foundForbid bool
+	var lines strings.Builder
+	for _, p := range procs {
+		lines.WriteString(strconv.Itoa(p.pid))
+		lines.WriteByte(' ')
+		lines.WriteString(p.args)
+		lines.WriteByte('\n')
+		if p.args == wantArgs {
+			foundWant = true
+		}
+		if forbidArgs != "" && p.args == forbidArgs {
+			foundForbid = true
+		}
+	}
+	if !foundWant || foundForbid {
+		t.Fatalf("launched process mismatch (want=%q found=%v, forbid=%q found=%v):\n%s",
+			wantArgs, foundWant, forbidArgs, foundForbid, lines.String())
+	}
+}
+
+func TestALanePrefersHardlinkedBridgeAndFallsBackSafelyInManagedDir(t *testing.T) {
+	builtBin, generation := builtHelperBinary(t)
+	payload, err := os.ReadFile(builtBin) // #nosec G304 — built test helper binary
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := helperAccount(t)
+	installedBin := deploy.InstalledPath(home, deploy.Platform{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH}, string(generation))
+	genDir := filepath.Dir(installedBin)
+	if mkdirErr := os.MkdirAll(genDir, 0o700); mkdirErr != nil {
+		t.Fatal(mkdirErr)
+	}
+	if writeErr := os.WriteFile(installedBin, payload, 0o700); writeErr != nil { // #nosec G306 -- test executable binary
+		t.Fatal(writeErr)
+	}
+	if markerErr := os.WriteFile(filepath.Join(genDir, ".install-complete"), nil, 0o600); markerErr != nil {
+		t.Fatal(markerErr)
+	}
+	bridge := deploy.InstalledBridge(genDir)
+	wantBridgeArgs := bridge + " " + string(generation)
+	wantCanonicalArgs := installedBin + " " + endpoint.BridgeCommand + " " + string(generation)
+	runHelperDaemon(t, installedBin, home, generation)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	assertBridgeWorks := func(t *testing.T, label string, wantHardlink bool, extraEnv ...string) {
+		t.Helper()
+		f := newFixture(t, "pw", newSigner(t))
+		f.execRun = true
+		f.execShell = true
+		f.execEnv = append([]string{"HOME=" + home}, extraEnv...)
+		stand := newStand(t, &coordinator{
+			password: "pw", verdict: proto.HostKeyTrusted, fingerprint: f.hostKeyFingerprint(),
+		})
+		params := laneParams(t, f)
+		params.Machine.Dir = genDir
+		params.Generation = generation
+
+		lane, openErr := stand.client.OpenLane(ctx, params)
+		if openErr != nil {
+			t.Fatalf("%s: OpenLane: %v", label, openErr)
+		}
+		t.Cleanup(func() { _ = lane.Close() })
+		helper, dialErr := client.Dial(ctx, client.Config{
+			Exec: lane, ExpectHash: string(generation), SentinelTTL: 10 * time.Second,
+		})
+		if dialErr != nil {
+			t.Fatalf("%s: Dial: %v", label, dialErr)
+		}
+		t.Cleanup(func() { _ = helper.Close() })
+		sessions, sessErr := helper.Sessions(ctx)
+		if sessErr != nil {
+			t.Fatalf("%s: Sessions: %v", label, sessErr)
+		}
+		if len(sessions) != 0 {
+			t.Fatalf("%s: got %d sessions, want 0", label, len(sessions))
+		}
+		if execs := f.ran(); len(execs) != 1 || execs[0] != expectedManagedLaneSelector(genDir, string(generation)) {
+			t.Fatalf("%s: ran %q, want 1 selector exec", label, execs)
+		}
+		if wantHardlink {
+			assertLaunchedBridgeProcess(t, f, wantBridgeArgs, wantCanonicalArgs)
+		} else {
+			assertLaunchedBridgeProcess(t, f, wantCanonicalArgs, wantBridgeArgs)
+		}
+	}
+
+	t.Run("hardlink-present", func(t *testing.T) {
+		_ = os.Remove(bridge)
+		if linkErr := os.Link(installedBin, bridge); linkErr != nil {
+			t.Fatal(linkErr)
+		}
+		assertBridgeWorks(t, "hardlink-present", true)
+	})
+
+	t.Run("hardlink-absent-fallback", func(t *testing.T) {
+		_ = os.Remove(bridge)
+		assertBridgeWorks(t, "hardlink-absent-fallback", false)
+	})
+
+	t.Run("symlink-rejected-fallback", func(t *testing.T) {
+		_ = os.Remove(bridge)
+		if symErr := os.Symlink(installedBin, bridge); symErr != nil {
+			t.Fatal(symErr)
+		}
+		assertBridgeWorks(t, "symlink-rejected-fallback", false)
+	})
+
+	t.Run("different-inode-rejected-fallback", func(t *testing.T) {
+		_ = os.Remove(bridge)
+		// Foreign non-executable bytes on a separate inode would fail if executed,
+		// proving `-ef` really falls back to nocx-helper.
+		if writeErr := os.WriteFile(bridge, []byte("#!/bin/sh\nexit 99\n"), 0o700); writeErr != nil { // #nosec G306 -- test executable script
+			t.Fatal(writeErr)
+		}
+		assertBridgeWorks(t, "different-inode-rejected-fallback", false)
+	})
+
+	t.Run("restricted-path-absent-fallback", func(t *testing.T) {
+		_ = os.Remove(bridge)
+		emptyPath := t.TempDir()
+		assertBridgeWorks(t, "restricted-path-absent-fallback", false, "PATH="+emptyPath)
+	})
+
+	t.Run("restricted-path-hardlink", func(t *testing.T) {
+		_ = os.Remove(bridge)
+		if linkErr := os.Link(installedBin, bridge); linkErr != nil {
+			t.Fatal(linkErr)
+		}
+		emptyPath := t.TempDir()
+		assertBridgeWorks(t, "restricted-path-hardlink", true, "PATH="+emptyPath)
+	})
+
+	t.Run("missing-generation-exit-43-no-retry", func(t *testing.T) {
+		_ = os.Remove(bridge)
+		if linkErr := os.Link(installedBin, bridge); linkErr != nil {
+			t.Fatal(linkErr)
+		}
+		f := newFixture(t, "pw", newSigner(t))
+		f.execRun = true
+		f.execShell = true
+		f.execEnv = []string{"HOME=" + home}
+		stand := newStand(t, &coordinator{
+			password: "pw", verdict: proto.HostKeyTrusted, fingerprint: f.hostKeyFingerprint(),
+		})
+		other := proto.GenerationID(strings.Repeat("e", 64))
+		if other == generation {
+			t.Fatal("need distinct generation")
+		}
+		params := laneParams(t, f)
+		params.Machine.Dir = genDir
+		params.Generation = other
+
+		lane, openErr := stand.client.OpenLane(ctx, params)
+		if openErr != nil {
+			t.Fatalf("OpenLane: %v", openErr)
+		}
+		t.Cleanup(func() { _ = lane.Close() })
+		_, dialErr := client.Dial(ctx, client.Config{
+			Exec: lane, ExpectHash: string(other), SentinelTTL: 10 * time.Second,
+		})
+		if !errors.Is(dialErr, client.ErrHelperNotServing) {
+			t.Fatalf("missing generation = %v, want %v", dialErr, client.ErrHelperNotServing)
+		}
+		if execs := f.ran(); len(execs) != 1 {
+			t.Fatalf("expected single SSH exec with no retry, got %d (%q)", len(execs), execs)
+		}
+	})
+
+	t.Run("non-posix-account-shells", func(t *testing.T) {
+		for _, shellName := range []string{"fish", "tcsh"} {
+			shellPath, lookErr := exec.LookPath(shellName)
+			if lookErr != nil {
+				t.Logf("%s unavailable: %v", shellName, lookErr)
+				continue
+			}
+			for _, tc := range []struct {
+				suffix         string
+				withHardlink   bool
+				restrictedPath bool
+			}{
+				{suffix: "hardlink", withHardlink: true},
+				{suffix: "fallback", withHardlink: false},
+				{suffix: "restricted-path-fallback", withHardlink: false, restrictedPath: true},
+			} {
+				caseName := shellName + "-" + tc.suffix
+				t.Run(caseName, func(t *testing.T) {
+					_ = os.Remove(bridge)
+					if tc.withHardlink {
+						if linkErr := os.Link(installedBin, bridge); linkErr != nil {
+							t.Fatal(linkErr)
+						}
+					}
+					f := newFixture(t, "pw", newSigner(t))
+					f.execRun = true
+					f.execShell = true
+					f.execLoginShell = shellPath
+					f.execEnv = []string{"HOME=" + home}
+					if tc.restrictedPath {
+						f.execEnv = append(f.execEnv, "PATH="+t.TempDir())
+					}
+					stand := newStand(t, &coordinator{
+						password: "pw", verdict: proto.HostKeyTrusted, fingerprint: f.hostKeyFingerprint(),
+					})
+					params := laneParams(t, f)
+					params.Machine.Dir = genDir
+					params.Generation = generation
+
+					lane, openErr := stand.client.OpenLane(ctx, params)
+					if openErr != nil {
+						t.Fatalf("OpenLane (%s): %v", caseName, openErr)
+					}
+					t.Cleanup(func() { _ = lane.Close() })
+					helper, dialErr := client.Dial(ctx, client.Config{
+						Exec: lane, ExpectHash: string(generation), SentinelTTL: 10 * time.Second,
+					})
+					if dialErr != nil {
+						t.Fatalf("Dial (%s): %v", caseName, dialErr)
+					}
+					t.Cleanup(func() { _ = helper.Close() })
+					if sessions, sessErr := helper.Sessions(ctx); sessErr != nil || len(sessions) != 0 {
+						t.Fatalf("Sessions (%s) = %v, %v", caseName, sessions, sessErr)
+					}
+					if tc.withHardlink {
+						assertLaunchedBridgeProcess(t, f, wantBridgeArgs, wantCanonicalArgs)
+					} else {
+						assertLaunchedBridgeProcess(t, f, wantCanonicalArgs, wantBridgeArgs)
+					}
+				})
+			}
+		}
+	})
+}
+
+type builtLaneArtifact struct {
+	compressed []byte
+	hash       string
+}
+
+func (a builtLaneArtifact) Artifact(_ deploy.Platform) ([]byte, string, error) {
+	return a.compressed, a.hash, nil
+}
+
+type sftpLaneDeployFS struct{ *ssh.SFTPFS }
+
+func (a sftpLaneDeployFS) Create(p string, m os.FileMode) (deploy.File, error) {
+	return a.SFTPFS.Create(p, m)
+}
+
+func TestALaneAfterRealSFTPInstallAndForeignBridgeCollision(t *testing.T) {
+	builtBin, generation := builtHelperBinary(t)
+	payload, err := os.ReadFile(builtBin) // #nosec G304 — built test helper binary
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compressed bytes.Buffer
+	zw := gzip.NewWriter(&compressed)
+	if _, werr := zw.Write(payload); werr != nil {
+		t.Fatal(werr)
+	}
+	if cerr := zw.Close(); cerr != nil {
+		t.Fatal(cerr)
+	}
+	artifact := builtLaneArtifact{compressed: compressed.Bytes(), hash: string(generation)}
+	platform := deploy.Platform{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH}
+
+	for _, tc := range []struct {
+		name  string
+		stage func(t *testing.T, oldname, newname string)
+		check func(t *testing.T, oldname, newname string)
+	}{
+		{
+			name: "same-hash-foreign-copy",
+			stage: func(t *testing.T, _, newname string) {
+				t.Helper()
+				// Identical bytes (same SHA-256) on a separate inode with 0600 mode:
+				// deploy.Ensure must not treat it as an alias or modify it, and the
+				// lane selector's -ef check must reject it and launch canonical nocx-helper.
+				if werr := os.WriteFile(newname, payload, 0o600); werr != nil {
+					t.Fatal(werr)
+				}
+			},
+			check: func(t *testing.T, oldname, newname string) {
+				t.Helper()
+				oi, oerr := os.Lstat(oldname)
+				ni, nerr := os.Lstat(newname)
+				if oerr != nil || nerr != nil {
+					t.Fatalf("Lstat failed: %v / %v", oerr, nerr)
+				}
+				if os.SameFile(oi, ni) {
+					t.Fatal("foreign same-hash copy shares inode with nocx-helper")
+				}
+				got, rerr := os.ReadFile(newname) // #nosec G304 — test path in t.TempDir()
+				if rerr != nil || !bytes.Equal(got, payload) {
+					t.Fatalf("foreign file modified: err=%v len=%d", rerr, len(got))
+				}
+			},
+		},
+		{
+			name: "symlink",
+			stage: func(t *testing.T, oldname, newname string) {
+				t.Helper()
+				if serr := os.Symlink(oldname, newname); serr != nil {
+					t.Fatal(serr)
+				}
+			},
+			check: func(t *testing.T, oldname, newname string) {
+				t.Helper()
+				info, lerr := os.Lstat(newname)
+				if lerr != nil || info.Mode()&os.ModeSymlink == 0 {
+					t.Fatalf("colliding symlink altered: info=%v err=%v", info, lerr)
+				}
+				if target, rerr := os.Readlink(newname); rerr != nil || target != oldname {
+					t.Fatalf("symlink target = %q, want %q (err=%v)", target, oldname, rerr)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, evalErr := filepath.EvalSymlinks(storagetest.SocketDir(t))
+			if evalErr != nil {
+				t.Fatalf("EvalSymlinks(SocketDir): %v", evalErr)
+			}
+			clientConn, serverConn := net.Pipe()
+			t.Cleanup(func() {
+				_ = clientConn.Close()
+				_ = serverConn.Close()
+			})
+			srv, serr := sftp.NewServer(serverConn, sftp.WithServerWorkingDirectory(home))
+			if serr != nil {
+				t.Fatal(serr)
+			}
+			served := make(chan struct{})
+			go func() {
+				defer close(served)
+				_ = srv.Serve()
+			}()
+			t.Cleanup(func() {
+				_ = serverConn.Close()
+				<-served
+			})
+			sftpClient, cerr := sftp.NewClientPipe(clientConn, clientConn)
+			if cerr != nil {
+				t.Fatal(cerr)
+			}
+			t.Cleanup(func() { _ = sftpClient.Close() })
+			sftpFS := ssh.NewSFTPFS(sftpClient)
+
+			installedBin, _, ensureErr := deploy.Ensure(context.Background(), sftpLaneDeployFS{sftpFS}, artifact, home, platform, nil,
+				deploy.WithBridgeLink(func(oldname, newname string) error {
+					tc.stage(t, oldname, newname)
+					return sftpFS.Link(oldname, newname)
+				}))
+			if ensureErr != nil {
+				t.Fatalf("deploy.Ensure: %v", ensureErr)
+			}
+			genDir := filepath.Dir(installedBin)
+			bridge := deploy.InstalledBridge(genDir)
+			tc.check(t, installedBin, bridge)
+
+			// Repeat Ensure preserves the foreign entry and keeps installation complete.
+			if _, _, err := deploy.Ensure(context.Background(), sftpLaneDeployFS{sftpFS}, artifact, home, platform, nil,
+				deploy.WithBridgeLink(sftpFS.Link)); err != nil {
+				t.Fatalf("repeat deploy.Ensure: %v", err)
+			}
+			tc.check(t, installedBin, bridge)
+
+			runHelperDaemon(t, installedBin, home, generation)
+			f := newFixture(t, "pw", newSigner(t))
+			f.execRun = true
+			f.execShell = true
+			f.execEnv = []string{"HOME=" + home}
+			stand := newStand(t, &coordinator{
+				password: "pw", verdict: proto.HostKeyTrusted, fingerprint: f.hostKeyFingerprint(),
+			})
+			params := laneParams(t, f)
+			params.Machine.Dir = genDir
+			params.Generation = generation
+
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			lane, openErr := stand.client.OpenLane(ctx, params)
+			if openErr != nil {
+				t.Fatalf("OpenLane: %v", openErr)
+			}
+			t.Cleanup(func() { _ = lane.Close() })
+			helper, dialErr := client.Dial(ctx, client.Config{
+				Exec: lane, ExpectHash: string(generation), SentinelTTL: 10 * time.Second,
+			})
+			if dialErr != nil {
+				t.Fatalf("Dial canonical fallback after collision: %v", dialErr)
+			}
+			t.Cleanup(func() { _ = helper.Close() })
+			if sessions, sessErr := helper.Sessions(ctx); sessErr != nil || len(sessions) != 0 {
+				t.Fatalf("Sessions = %v, %v", sessions, sessErr)
+			}
+			assertLaunchedBridgeProcess(t, f, installedBin+" "+endpoint.BridgeCommand+" "+string(generation), bridge+" "+string(generation))
+		})
+	}
+}
+
+func TestALaneLookupAlwaysUsesCanonicalInstalledBinary(t *testing.T) {
+	f := newFixture(t, "pw", newSigner(t))
+	f.execPeer = func(io.Reader, io.Writer) int { return 0 }
+	stand := newStand(t, &coordinator{
+		password: "pw", verdict: proto.HostKeyTrusted, fingerprint: f.hostKeyFingerprint(),
+	})
+	params := laneParams(t, f)
+	params.Generation = endpoint.SpawnLookup
+
+	opened, err := stand.lane(t, params)
+	if err != nil {
+		t.Fatalf("lookup lane: %v", err)
+	}
+	if opened.Channel.IsZero() {
+		t.Fatal("expected non-zero channel id")
+	}
+	want := remoteprobe.ShellQuote(deploy.InstalledBinary(laneDir())) + " " + endpoint.ResolveSpawnCommand
+	execs := f.ran()
+	if len(execs) != 1 || execs[0] != want {
+		t.Fatalf("resolve-spawn ran %q, want %q", execs, want)
 	}
 }

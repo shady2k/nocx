@@ -15,6 +15,7 @@ import (
 
 	"github.com/shady2k/nocx/internal/farhelper"
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/deploy"
 	"github.com/shady2k/nocx/internal/helper/endpoint"
 	helperlocal "github.com/shady2k/nocx/internal/helper/local"
 	"github.com/shady2k/nocx/internal/helper/proto"
@@ -112,8 +113,15 @@ func testFarShellGenerations(t *testing.T, mixedRelease bool) {
 			}
 			t.Cleanup(func() { _ = peer.Close() })
 		}
-		commands[helper.Binary+" "+endpoint.BridgeCommand+" "+string(helper.Generation)] = []string{helper.Binary, endpoint.BridgeCommand, string(helper.Generation)}
-		commands[remoteprobe.ShellQuote(helper.Binary)+" "+endpoint.ResolveSpawnCommand] = []string{helper.Binary, endpoint.ResolveSpawnCommand}
+		installedBin := helper.Binary
+		bridgeAlias := deploy.InstalledBridge(filepath.Dir(installedBin))
+		gen := string(helper.Generation)
+		qBridge := remoteprobe.ShellQuote(bridgeAlias)
+		qBinary := remoteprobe.ShellQuote(installedBin)
+		qGen := remoteprobe.ShellQuote(gen)
+		laneSelector := "/bin/sh -c 'if [ ! -L \"$1\" ] && [ \"$1\" -ef \"$2\" ]; then exec \"$1\" \"$3\"; fi; exec \"$2\" " + endpoint.BridgeCommand + " \"$3\"' _ " + qBridge + " " + qBinary + " " + qGen
+		commands[laneSelector] = []string{installedBin, endpoint.BridgeCommand, gen}
+		commands[qBinary+" "+endpoint.ResolveSpawnCommand] = []string{installedBin, endpoint.ResolveSpawnCommand}
 		t.Cleanup(func() {
 			endTheDaemon(t, helper.Binary)
 		})

@@ -15,8 +15,10 @@ import (
 	"io"
 	iofs "io/fs"
 	"os"
+	"strings"
 
 	"github.com/pkg/sftp"
+	"github.com/shady2k/nocx/internal/helper/deploy"
 )
 
 // File is the write boundary SFTPFS.Create returns: Write, Sync and Close
@@ -99,6 +101,81 @@ func (f *SFTPFS) Rename(src, dst string) error {
 		return fmt.Errorf("check rename destination: %w", err)
 	}
 	return f.client.Rename(src, dst)
+}
+
+// Link creates a hard link at newname pointing to oldname via OpenSSH's
+// hardlink@openssh.com extension.
+//
+// Agreed degradation boundary (protocol 59, no host-side probe added):
+//   - Missing hardlink@openssh.com extension -> deploy.ErrLinkUnsupported.
+//   - SSH_FX_OP_UNSUPPORTED -> deploy.ErrLinkUnsupported.
+//   - SSH_FX_FAILURE with explicit unsupported wording ("operation not
+//     supported", "cross-device link", etc.) -> deploy.ErrLinkUnsupported.
+//   - SSH_FX_FAILURE with explicit exists wording ("file exists", "already
+//     exists") -> io/fs.ErrExist.
+//   - SSH_FX_FAILURE with ambiguous generic OpenSSH wording ("Failure" / "") ->
+//     Lstat(newname):
+//   - Lstat == nil -> io/fs.ErrExist (caller leaves the existing entry
+//     untouched and completes canonical nocx-helper).
+//   - Lstat returns ErrNotExist -> deploy.ErrLinkUnsupported (OpenSSH
+//     sftp-server emits generic "Failure" for EOPNOTSUPP/EXDEV/EMLINK).
+//   - Inconclusive Lstat error -> returned as real error.
+//   - Explicit SSH_FX_FAILURE causes ("no space left on device", "input/output
+//     error", etc.), all other SFTP statuses (PERMISSION_DENIED, NO_SUCH_FILE,
+//     NO_SPACE, etc.), and transport errors -> returned as real errors even if
+//     newname exists, never masked as ErrExist or ErrLinkUnsupported.
+func (f *SFTPFS) Link(oldname, newname string) error {
+	if _, ok := f.client.HasExtension("hardlink@openssh.com"); !ok {
+		return deploy.ErrLinkUnsupported
+	}
+	err := f.client.Link(oldname, newname)
+	if err == nil {
+		return nil
+	}
+	var status *sftp.StatusError
+	hasStatus := errors.As(err, &status)
+	if errors.Is(err, sftp.ErrSSHFxOpUnsupported) || (hasStatus && status.FxCode() == sftp.ErrSSHFxOpUnsupported) {
+		return fmt.Errorf("%w: %w", deploy.ErrLinkUnsupported, err)
+	}
+	if errors.Is(err, sftp.ErrSSHFxFailure) || (hasStatus && status.FxCode() == sftp.ErrSSHFxFailure) {
+		msg := err.Error()
+		switch {
+		case isSFTPHardlinkExplicitUnsupported(msg):
+			return fmt.Errorf("%w: %w", deploy.ErrLinkUnsupported, err)
+		case isSFTPHardlinkExistFailure(msg):
+			return fmt.Errorf("%w: %w", iofs.ErrExist, err)
+		case isSFTPHardlinkAmbiguousFailure(msg):
+			if _, lerr := f.client.Lstat(newname); lerr == nil {
+				return fmt.Errorf("%w: %w", iofs.ErrExist, err)
+			} else if !errors.Is(lerr, iofs.ErrNotExist) {
+				return err
+			}
+			return fmt.Errorf("%w: %w", deploy.ErrLinkUnsupported, err)
+		}
+	}
+	return err
+}
+
+func isSFTPHardlinkAmbiguousFailure(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	return lower == `sftp: "failure" (ssh_fx_failure)` ||
+		lower == `sftp: "" (ssh_fx_failure)` ||
+		lower == "failure" ||
+		lower == ""
+}
+
+func isSFTPHardlinkExistFailure(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	return strings.Contains(lower, "file exists") ||
+		strings.Contains(lower, "already exists")
+}
+
+func isSFTPHardlinkExplicitUnsupported(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	return strings.Contains(lower, "operation not supported") ||
+		strings.Contains(lower, "not supported") ||
+		strings.Contains(lower, "function not implemented") ||
+		strings.Contains(lower, "cross-device link")
 }
 
 // Remove deletes a single file, retrying as a directory removal when

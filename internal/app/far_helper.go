@@ -179,7 +179,8 @@ func (i *farHelperInstall) Install(ctx context.Context, target farhelper.Target,
 	if err != nil {
 		return farhelper.Installed{}, fmt.Errorf("remote home: %w", err)
 	}
-	var opts []deploy.Option
+	fs := installFS{conn}
+	opts := []deploy.Option{deploy.WithBridgeLink(fs.Link)}
 	var inflateUnconfirmed error
 	if i.inflate(ctx, target, "") == nil {
 		opts = append(opts, deploy.WithInflate(func(ctx context.Context, file string) error {
@@ -190,7 +191,7 @@ func (i *farHelperInstall) Install(ctx context.Context, target farhelper.Target,
 			return inflateErr
 		}))
 	}
-	command, hash, err := deploy.Ensure(ctx, installFS{conn}, i.source, home, deploy.Platform{
+	command, hash, err := deploy.Ensure(ctx, fs, i.source, home, deploy.Platform{
 		GOOS: platform.GOOS, GOARCH: platform.GOARCH,
 	}, deployProgress, opts...)
 	if inflateUnconfirmed != nil {

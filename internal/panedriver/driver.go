@@ -1397,6 +1397,16 @@ func (d *Driver) ApplyFrom(source string, ev proto.ConnectionStateEvent) {
 	}
 	c.seq = ev.Seq
 	c.transport, c.quality, c.observed = transport, quality, time.Now()
+	if c.transport.State != proto.ConnectionConnected &&
+		c.transport.State != "" &&
+		c.transport.State != "plain" &&
+		(c.helper.State == HelperServing ||
+			(c.helper.State == HelperUnavailable && c.helper.Reason == "helper-lost")) {
+		// Wait no longer than the transport event itself: once the transport
+		// leaves connected, a live helper axis cannot stay serving while the
+		// far helper registry finishes folding the same connection event.
+		c.helper = Helper{State: HelperPaused, Reason: "connection", Action: HelperActionNone}
+	}
 	snaps := make([]Snapshot, 0, len(c.panes))
 	type replacement struct {
 		pane       string

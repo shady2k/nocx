@@ -424,7 +424,8 @@ import "context"
 // Version 117 distinguishes a Stop without a safe target from a failed write
 // in session.signalUndelivered (nocx-k5pc7).
 // Version 118 adds dialog.upload and its native discovery reply (nocx-ktfvc).
-const ProtocolVersion = 118
+// Version 119 publishes interrupt-safe zsh prompt and snapshot writes (nocx-rbuer).
+const ProtocolVersion = 119
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

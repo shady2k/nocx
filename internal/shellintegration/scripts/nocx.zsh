@@ -1536,7 +1536,7 @@ __nocx_capture_status() {
 # even a lost announcement cannot cancel the prompt hook.
 __nocx_prompt_write() {
     if zmodload -F zsh/system b:syswrite 2>/dev/null; then
-        builtin syswrite "$1"
+        builtin syswrite -- "$1"
     else
         (builtin printf '%s' "$1")
     fi
@@ -2098,7 +2098,7 @@ if (( __nocx_snapshot_announce )); then
         __nocx_snap_lstart="$(ps -o lstart= -p "$__nocx_snap_job" 2>/dev/null | tr -s ' ')"
     fi
     # Announce the session nonce before the first prompt.
-    builtin printf '\e]636;H;%s\a' "$__nocx_snapshot_nonce"
+    __nocx_prompt_write $'\e]636;H;'"$__nocx_snapshot_nonce"$'\a'
 fi
 
 # Nested interception registration (see the mechanism note at the nested

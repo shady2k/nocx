@@ -372,11 +372,11 @@ import (
 // a comment. No file is added, removed or written twice: the 63-call maximum is
 // unchanged.
 //
-// 2026-12-18 (nocx-rbuer): the interrupt-safe zsh prompt writer adds 74
+// 2026-12-19 (nocx-rbuer): the interrupt-safe zsh prompt writer adds 83
 // published bytes. The worst path still makes 63 filesystem calls.
 const (
 	measuredMaxPublishCalls = 63
-	measuredMaxPublishBytes = 94271
+	measuredMaxPublishBytes = 94280
 
 	// measuredMaxBoundedResidue is the same figure for the worst attempt
 	// that is still inside the residue bounds the design asks P3 to enforce

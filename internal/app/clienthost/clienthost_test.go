@@ -297,14 +297,18 @@ var (
 	_ transport.AttentionActivation = (*Attention)(nil)
 )
 
-// And it deliberately does NOT satisfy the upload picker: minting a source
-// ticket needs the path where the mint is, and with the backend in another
-// process the path would have to cross the client to get there — which is the
-// property design R2 exists to deny. dialog.openFileForUpload keeps reporting
-// itself unavailable until that is designed rather than quietly weakened.
-func TestDialogs_IsNotAnUploadPicker(t *testing.T) {
-	var ds transport.DialogService = NewDialogs(&fakeRequester{})
-	if _, ok := ds.(transport.UploadPicker); ok {
-		t.Fatal("the client-backed picker claims to mint upload tickets; see design R2")
+func (f *fakeRequester) OpenFileForUpload(context.Context, transport.Conn) (transport.SourcePick, error) {
+	return transport.SourcePick{Ticket: "native"}, nil
+}
+
+func TestDialogs_UploadUsesOnlyTheNativeTicket(t *testing.T) {
+	var ds transport.DialogService = NewDialogs(&fakeRequester{answer: transport.HostAnswer{Path: "/untrusted"}})
+	picker, ok := ds.(transport.UploadPicker)
+	if !ok {
+		t.Fatal("desktop Files has no upload picker")
+	}
+	pick, err := picker.OpenFileForUpload(t.Context(), "window")
+	if err != nil || pick != (transport.SourcePick{Ticket: "native"}) {
+		t.Fatalf("upload choice: %+v, %v", pick, err)
 	}
 }

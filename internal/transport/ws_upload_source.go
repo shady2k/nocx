@@ -220,6 +220,7 @@ func (e *sourceTicketEntry) close() { _ = e.file.Close() }
 // and shared by the two mint sites; the transport reaches it through the
 // dialog seam, and the window drop calls Dropped directly.
 type SourceTicketStore struct {
+	picker    *nativeSelection // guarded by mu; dialog admission allows one
 	publishMu sync.Mutex
 	mu        sync.Mutex
 	entries   map[string]*sourceTicketEntry
@@ -474,6 +475,12 @@ func (s *SourceTicketStore) Close() {
 // ticket nobody is told about is a live credential waiting out its TTL for
 // no reason.
 func (s *SourceTicketStore) Dropped(ctx context.Context, filenames []string, attrs map[string]string) error {
+	if id, ok := attrs[filedrop.UploadRequest]; ok {
+		if len(attrs) != 1 || len(filenames) != 1 {
+			return errUnexpectedSelection
+		}
+		return s.selected(ctx, id, filenames[0])
+	}
 	sessionID := attrs[dropSessionAttr]
 	if sessionID == "" {
 		return errDropNamesNoTab

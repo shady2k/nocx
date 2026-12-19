@@ -79,8 +79,8 @@ func (s *WSServer) seamSpecs(sessionGate control.Admission) []methodSpec {
 		// dialog.openFileForUpload rides the SAME capacity-one picker
 		// gate: it opens the same native picker, and two pickers must
 		// never stack whichever method asked for them.
-		regResponder(s.dialogSub, catalog.OpDialogOpenFileForUpload, noParams(), func(r Responder) handlerFunc {
-			h := dialogHandlers{dialog: dialog, admit: s.dialogAdmit, r: r}
+		reg(s.dialogSub, catalog.OpDialogOpenFileForUpload, noParams(), func(w *wsConn, _ *connState, r Responder) handlerFunc {
+			h := dialogHandlers{dialog: dialog, admit: s.dialogAdmit, r: r, window: w}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleDialogOpenFileForUpload(ctx, req) }
 		}),
 		regResponder(s.work, catalog.OpSshConfigAliases, noParams(), func(r Responder) handlerFunc {

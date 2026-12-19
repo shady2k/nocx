@@ -44,6 +44,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -89,6 +90,8 @@ type Deliver func(conn Conn, method string, params json.RawMessage) error
 // the same requestId, so the renderer can withdraw the effect before writing
 // to its data plane.
 type RequestKind struct {
+	// A window-local gesture must be delivered to its initiating client only.
+	window Conn
 	// NotifyMethod is the server→client notification that carries the
 	// request (with requestId merged into its params), e.g.
 	// "vault.unlockRequest".
@@ -339,6 +342,13 @@ func (b *Broker) RequestParkable(ctx context.Context, kind RequestKind, params a
 	// notification will reach — never a subset, never a stale superset that
 	// outlives a death.
 	recipients := b.conns()
+	if kind.window != nil {
+		if !slices.Contains(recipients, kind.window) {
+			b.drop(rid)
+			return "", kind.NoClientErr
+		}
+		recipients = []Conn{kind.window}
+	}
 	if len(recipients) == 0 {
 		b.drop(rid)
 		return "", kind.NoClientErr

@@ -423,7 +423,8 @@ import "context"
 // Version 116 offers soft reconnection of a pane's existing remote helper bridge.
 // Version 117 distinguishes a Stop without a safe target from a failed write
 // in session.signalUndelivered (nocx-k5pc7).
-const ProtocolVersion = 117
+// Version 118 adds dialog.upload and its native discovery reply (nocx-ktfvc).
+const ProtocolVersion = 118
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

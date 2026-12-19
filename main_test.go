@@ -1115,7 +1115,7 @@ func (windowTestBackend) WSToken() string   { return "test-token" }
 
 // startWindowTestCoordinator serves the discovery socket for the isolated
 // profile this test owns, answering as the named build.
-func startWindowTestCoordinator(t *testing.T, versionText, commit string) string {
+func startWindowTestCoordinator(t *testing.T, versionText, commit string, dropper coordinator.Dropper) string {
 	t.Helper()
 	root, err := os.MkdirTemp("", "nx")
 	if err != nil {
@@ -1136,6 +1136,7 @@ func startWindowTestCoordinator(t *testing.T, versionText, commit string) string
 		Dir:     dir,
 		Build:   coordinator.Build{Version: versionText, Commit: commit},
 		Backend: windowTestBackend{},
+		Dropper: dropper,
 		Peers:   coordinator.SystemPeerCredentials{},
 		Owner:   coordinator.SystemPathOwner{},
 		SelfUID: coordinator.SelfUID(),
@@ -1231,7 +1232,7 @@ func TestFinishPendingUpdateRefusesWhenNothingIsHeld(t *testing.T) {
 // version is the turnover the update was waiting for — stopping it would
 // end fresh sessions for nothing, and the next ordinary start certifies.
 func TestStopKeptCoordinatorSparesOneThatAlreadyTurnedOver(t *testing.T) {
-	dir := startWindowTestCoordinator(t, version.Version, version.Commit)
+	dir := startWindowTestCoordinator(t, version.Version, version.Commit, nil)
 	w := &WailsApp{logger: logtest.Slog(t)}
 
 	stopped, err := w.stopKeptCoordinator(context.Background())

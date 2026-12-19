@@ -25,6 +25,7 @@ import {
   HostFocusWindow,
   HostOpenDirectory,
   HostOpenFile,
+  HostOpenUpload,
   HostOpenUrl,
 } from '../bindings/github.com/shady2k/nocx/wailsapp'
 import { bindingReachable } from './wails-runtime'
@@ -38,6 +39,7 @@ import type { HostResolved } from './generated/host.resolved'
  *  the generated Wails bindings; a test binds doubles and needs no runtime. */
 export interface HostBindings {
   openFile(): Promise<string>
+  openUpload(requestId: string): Promise<boolean>
   openDirectory(): Promise<string>
   openUrl(url: string): Promise<void>
   banner(title: string, body: string, sessionId: string): Promise<void>
@@ -78,11 +80,11 @@ export interface ApprovalFacts {
   workspace: string
   /** The machine the answer would be given for. The backend sets one on every
    *  approval ask; it is optional here only because this capability's params
-   *  are shared with the six that carry none. */
+   *  are shared with capabilities that carry none. */
   machine?: MachineFacts
 }
 
-/** The one binding name the reachability probe is asked about. All seven live
+/** The one binding name the reachability probe is asked about. All bindings live
  *  on the same bound struct, so one answer covers the set: either this client
  *  is inside a Wails webview (or a shim that carries them) or it is not. */
 const HOST_BINDING = 'main.WailsApp.HostFocusWindow'
@@ -100,6 +102,7 @@ export interface HostEvents {
 
 const wailsBindings: HostBindings = {
   openFile: () => HostOpenFile(),
+  openUpload: (id) => HostOpenUpload(id),
   openDirectory: () => HostOpenDirectory(),
   openUrl: (url) => HostOpenUrl(url),
   banner: (title, body, sessionId) => HostBanner(title, body, sessionId),
@@ -178,8 +181,8 @@ async function answer(
   p: HostRequest,
 ): Promise<void> {
   // Can THIS CLIENT perform THIS capability — not "is this client native".
-  // The six below are native effects and nothing else can produce them; the
-  // seventh is a prompt this renderer draws, so what it needs is a mounted
+  // The native effects require Wails. Agent approval is a prompt this
+  // renderer draws, so what it needs is a mounted
   // surface and never a webview. One question, answered per capability,
   // because the two capabilities have genuinely different requirements
   // (nocx-qlp9w) — this is not a special case bolted onto a uniform rule.
@@ -240,6 +243,8 @@ async function perform(
   switch (p.capability) {
     case 'dialog.file':
       return picked(await bindings.openFile())
+    case 'dialog.upload':
+      return { ...done, cancelled: !(await bindings.openUpload(p.requestId)) }
     case 'dialog.directory':
       return picked(await bindings.openDirectory())
     case 'shell.openUrl':

@@ -287,6 +287,7 @@ was left alone.
 | 8dj14q1a | 2026-12-17 | [Only the current helper generation admits new sessions](8dj14q1a-only-the-current-helper-generation-admits-new-sessions.md) | Accepted (ALX-4520, ALX-4521) |
 | kb39ezpx | 2026-12-17 | [The selected SSH mode chooses the shell owner](kb39ezpx-the-selected-ssh-mode-chooses-the-shell-owner.md) | Superseded by ADR-d3ggkw9d |
 | d3ggkw9d | 2026-12-18 | [A new SSH pane bounds its wait for the helper](d3ggkw9d-a-new-ssh-pane-bounds-its-wait-for-the-helper.md) | Accepted (ALX-4574, `nocx-gsp32`); supersedes ADR-kb39ezpx |
+| 1m94gcms | 2026-12-18 | [The upload picker returns the selection over discovery](1m94gcms-the-upload-picker-returns-the-selection-over-discovery.md) | Proposed (nocx-ktfvc) |
 | ggf1321h | 2026-12-19 | [The helper publishes crash reports on restart](ggf1321h-the-helper-publishes-crash-reports-on-restart.md) | Accepted (owner decision, ALX-4517; recorded in ALX-4632) |
 
 ## Adding one

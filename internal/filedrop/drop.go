@@ -11,6 +11,8 @@ const (
 
 	SessionAttr = "data-session-id"
 	TargetAttr  = "data-file-drop-target"
+	// UploadRequest identifies a native picker reply, never a DOM attribute.
+	UploadRequest = "uploadRequest"
 
 	// MaxFrameBytes includes the fixed request fields, separators and the
 	// worst-case JSON escaping of each path byte.

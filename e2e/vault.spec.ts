@@ -15,7 +15,7 @@
 import { expect, type Page } from '@playwright/test'
 import { execSync } from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
-import { mkdtempSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -29,6 +29,7 @@ import {
   type DisposableRoot,
 } from './harness'
 import { readStand } from './stand'
+import { startSshd, stopSshd, authenticatedConnectionsForUser } from './sshd-fixture'
 import { observeControlPlane } from './control-plane'
 import { addSecretFromLock, pressLock } from './secret-field'
 import type { SSHProfile } from '../frontend/src/profiles'
@@ -284,6 +285,104 @@ test.describe('Vault — no keyring, full round trip', () => {
     // Verify the new tab is not Settings.
     await expect(page.locator('.nocx-tab-title').last()).not.toHaveText('Settings')
   })
+})
+
+test('a new SSH connection follows its group login and Vault password after rotation', async ({
+  page,
+}) => {
+  const dirs = createXdgDirs()
+  const backend = new VaultBackend(serverBin(), asDisposableRoot(dirs))
+  const endpoint = await backend.start()
+  const wire = await openControlPlane(endpoint.port, endpoint.token)
+  const fixture = await startSshd({
+    home: dirs.cache,
+    cwd: dirs.cache,
+    args: ['-password', 'fixture-second'],
+  })
+  try {
+    const ssh = join(backend.isolatedHome, '.ssh')
+    mkdirSync(ssh, { recursive: true, mode: 0o700 })
+    writeFileSync(join(ssh, 'known_hosts'), `${fixture.knownHosts}\n`)
+    await wire.call('vault.setup', { passphrase: 'group-fixture-vault' })
+    const save = async (name: string) =>
+      (
+        (await wire.call('secrets.savePassword', {
+          name,
+          password: `fixture-${name}`,
+        })) as { row: string }
+      ).row
+    const group = {
+      id: 'g-prod',
+      name: 'Production',
+      defaults: {
+        user: 'deploy',
+        auth: 'password',
+        passwordSecret: await save('first'),
+      },
+    }
+    await wire.call('groups.create', group)
+    await wire.call('groups.create', { id: 'g-leaf', name: 'Leaf', parentGroupId: group.id })
+    await bindEndpoint(page, endpoint)
+    await page.goto('/')
+    await appReadyForInput(page)
+    await page.keyboard.press('Meta+,')
+    await settingsReady(page)
+    await page.locator('.ui-grouped-nav__item[data-item="connections"]').click()
+    await page.locator('[role="toolbar"]').getByRole('button', { name: '+ New connection' }).click()
+    await page.locator('#quick-connect-input').fill(`${fixture.host}:${fixture.port}`)
+    await page.getByRole('button', { name: 'Next', exact: true }).click()
+    await page.locator('.cm-form').getByRole('combobox', { name: 'Group' }).selectOption('g-leaf')
+    await page.locator('.cm-form').getByRole('tab', { name: 'Authentication' }).click()
+    await expect(page.locator('#profile-auth-user')).toHaveValue('deploy')
+    await page.getByRole('button', { name: 'Create Connection', exact: true }).click()
+    await expect(page.locator('.cm-form')).not.toBeVisible()
+    const profiles = (await wire.call('profiles.list', {})) as SSHProfile[]
+    const profile = profiles.find((p) => p.options.host === fixture.host)!
+    for (const key of ['user', 'auth', 'passwordSecret'])
+      expect(profile.options).not.toHaveProperty(key)
+    const check = async () => {
+      const result = await wire.call('profiles.effective', { ids: [profile.id] })
+      expect(result).toMatchObject({
+        profiles: [
+          {
+            fields: {
+              user: { value: group.defaults.user },
+              auth: { value: 'password' },
+              passwordSecret: {
+                value: group.defaults.passwordSecret,
+                source: { kind: 'group', id: group.id },
+              },
+            },
+          },
+        ],
+      })
+    }
+    await check()
+    const oldRow = group.defaults.passwordSecret
+    group.defaults.user = fixture.user
+    group.defaults.passwordSecret = await save('second')
+    await wire.call('groups.apply', [group])
+    await check()
+    expect(await wire.call('secrets.usage', { row: oldRow })).toMatchObject({ profiles: [] })
+    expect(await wire.call('secrets.usage', { row: group.defaults.passwordSecret })).toMatchObject({
+      profiles: [{ profileId: profile.id, source: 'group', groupId: group.id }],
+    })
+    expect(await wire.call('connections.test', { profileId: profile.id })).toMatchObject({
+      outcome: 'accepted',
+    })
+    await expect.poll(() => authenticatedConnectionsForUser(fixture, fixture.user)).toBe(1)
+    await page.locator('.ui-grouped-nav__item[data-item="secrets"]').click()
+    await page.getByRole('button', { name: 'Delete second', exact: true }).click()
+    await expect(
+      page
+        .getByRole('dialog')
+        .filter({ has: page.getByRole('button', { name: 'Delete secret', exact: true }) }),
+    ).toContainText(profile.name)
+  } finally {
+    wire.close()
+    backend.stop()
+    await stopSshd(fixture)
+  }
 })
 
 test('duplicates Vault-bound SSH profiles after unlock and keeps the original bindings', async ({

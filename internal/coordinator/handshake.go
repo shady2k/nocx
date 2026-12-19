@@ -425,7 +425,7 @@ import "context"
 // in session.signalUndelivered (nocx-k5pc7).
 // Version 118 adds dialog.upload and its native discovery reply (nocx-ktfvc).
 // Version 119 publishes interrupt-safe zsh prompt and snapshot writes (nocx-rbuer).
-const ProtocolVersion = 119
+const ProtocolVersion = 120
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

@@ -50,6 +50,7 @@ function createMockClient() {
   vi.spyOn(pc, 'listGroups').mockResolvedValue([])
   vi.spyOn(pc, 'sessionStatus').mockResolvedValue({ statuses: {} })
   vi.spyOn(pc, 'loadEffective').mockResolvedValue({ profiles: [] })
+  vi.spyOn(pc, 'previewDraft').mockResolvedValue({})
   const patchProfile = vi.spyOn(pc, 'patchProfile').mockResolvedValue({ id: 'ssh:p1', fields: {} })
   const updateProfile = vi.spyOn(pc, 'updateProfile').mockResolvedValue(PROFILE)
   return { client: pc, patchProfile, updateProfile }

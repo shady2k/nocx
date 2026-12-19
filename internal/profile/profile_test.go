@@ -11,6 +11,36 @@ import (
 	"unicode/utf8"
 )
 
+func TestApplySparseLayerReplacesInheritedKeyAndPassphrase(t *testing.T) {
+	path := SparseSSHOptions{KeyPath: Ptr("/keys/deploy")}
+	secret := SparseSSHOptions{KeySecret: Ptr("stored-key")}
+	for _, tc := range []struct {
+		name                string
+		inherited, override SparseSSHOptions
+	}{
+		{"file replaces Vault key", secret, path},
+		{"Vault key replaces file", path, secret},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got SparseSSHOptions
+			source := map[string]FieldSource{}
+			tc.inherited.KeyPassphraseSecret = Ptr("inherited-passphrase")
+			applySparseLayer(&got, &source, tc.inherited, FieldSourceGlobal)
+			applySparseLayer(&got, &source, tc.override, FieldSourceProfile)
+			if !reflect.DeepEqual(got, tc.override) {
+				t.Fatalf("resolved key options = %+v, want only %+v", got, tc.override)
+			}
+			field := "keyPath"
+			if tc.override.KeySecret != nil {
+				field = "keySecret"
+			}
+			if !reflect.DeepEqual(source, map[string]FieldSource{field: FieldSourceProfile}) {
+				t.Fatalf("resolved key provenance = %v, want only %s from the profile", source, field)
+			}
+		})
+	}
+}
+
 func TestHardcodedDefaults(t *testing.T) {
 	d := hardcodedDefaults()
 	if d.Port == nil || *d.Port != 22 {
@@ -352,11 +382,23 @@ func TestResolveEffectiveProfile_GlobalDefaults(t *testing.T) {
 	}
 	global := SparseSSHOptions{
 		PasswordSecret: new("sec:global:1"),
+		User:           new("global-user"),
+		Auth:           Ptr(AuthPassword),
 		Port:           new(2222),
+	}
+	preview, err := ResolveDraft(SSHProfile{}, nil, global)
+	if err != nil {
+		t.Fatal(err)
 	}
 	eff, err := ResolveEffectiveProfile(profile, nil, global)
 	if err != nil {
 		t.Fatalf("ResolveEffectiveProfile: %v", err)
+	}
+	if preview.ResolvedOptions.User != "global-user" || preview.ResolvedOptions.Auth != AuthPassword ||
+		preview.ResolvedOptions.PasswordSecret != "sec:global:1" || preview.Source["user"] != FieldSourceGlobal ||
+		preview.ResolvedOptions.User != eff.ResolvedOptions.User || preview.ResolvedOptions.Auth != eff.ResolvedOptions.Auth ||
+		preview.ResolvedOptions.PasswordSecret != eff.ResolvedOptions.PasswordSecret {
+		t.Fatalf("global login preview differs from saved profile: %v, %v", preview, eff)
 	}
 	if eff.ResolvedOptions.Port != 2222 {
 		t.Errorf("port = %d, want 2222 (global)", eff.ResolvedOptions.Port)

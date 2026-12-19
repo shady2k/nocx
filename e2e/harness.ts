@@ -1285,6 +1285,7 @@ type ResolvableBackendResolution =
       kind: ''
       message: ''
       remedy: ''
+      traceparent?: string
     }
   | { ok: false; kind: string; message: string; remedy: string }
 

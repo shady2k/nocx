@@ -35,10 +35,10 @@ import (
 // is a lifecycle-capable process, so the order's channel 1 can still prove
 // itself once the test releases it.
 type blockingFarSpawner struct {
-	entered  chan struct{}
-	release  chan struct{}
-	lateDone chan (<-chan struct{})
-	once     sync.Once
+	entered   chan struct{}
+	release   chan struct{}
+	lateShell chan *farLifecycleProcess
+	once      sync.Once
 
 	mu      sync.Mutex
 	spawned int
@@ -55,11 +55,12 @@ func (s *blockingFarSpawner) Spawn(req helpersession.SpawnRequest) (helpersessio
 	<-s.release
 	helperEnd, shellEnd := net.Pipe()
 	done := make(chan struct{})
-	s.lateDone <- done
-	return &farLifecycleProcess{
+	proc := &farLifecycleProcess{
 		idleProcess: &idleProcess{done: done, pid: pid, id: req.SessionID},
-		carrier:     helperEnd, shell: shellEnd,
-	}, nil
+		carrier:     helperEnd, shell: shellEnd, launch: *req.Lifecycle,
+	}
+	s.lateShell <- proc
+	return proc, nil
 }
 
 func (s *blockingFarSpawner) farSpawned() (string, int) {
@@ -72,6 +73,7 @@ type farLifecycleProcess struct {
 	*idleProcess
 	carrier net.Conn
 	shell   net.Conn
+	launch  proto.LifecycleLaunch
 }
 
 func (p *farLifecycleProcess) Close() error {
@@ -241,9 +243,15 @@ func TestFarHelperShellCompletionOpensOneConventionalShell(t *testing.T) {
 	}
 }
 
-func TestSlowFarSpawnLeavesThePaneOnItsOrdinaryShell(t *testing.T) {
+func TestSlowFarSpawnFollowsThePaneLifetime(t *testing.T) {
+	t.Run("open request ends", func(t *testing.T) { slowFarSpawn(t, false) })
+	t.Run("pane closes", func(t *testing.T) { slowFarSpawn(t, true) })
+}
+
+func slowFarSpawn(t *testing.T, closePane bool) {
+	t.Helper()
 	spawner := &blockingFarSpawner{
-		entered: make(chan struct{}), release: make(chan struct{}), lateDone: make(chan (<-chan struct{}), 1),
+		entered: make(chan struct{}), release: make(chan struct{}), lateShell: make(chan *farLifecycleProcess, 1),
 	}
 	stand := startFarOrderStand(t, spawner)
 	var release sync.Once
@@ -277,8 +285,10 @@ func TestSlowFarSpawnLeavesThePaneOnItsOrdinaryShell(t *testing.T) {
 		err    error
 	}
 	answered := make(chan answer, 1)
+	requestCtx, endRequest := context.WithCancel(ctx)
+	defer endRequest()
 	go func() {
-		openCtx := withOpenSSHTarget(ctx, "host.example", ssh.DialTarget{DialEndpoint: ssh.DialEndpoint{
+		openCtx := withOpenSSHTarget(requestCtx, "host.example", ssh.DialTarget{DialEndpoint: ssh.DialEndpoint{
 			Host: "resolved.example", User: "ssh-config-user", Port: 22,
 			Auth: ssh.DialAuthPassword, Credential: ssh.VaultRef("sec:far-order:1"),
 		}})
@@ -327,36 +337,43 @@ func TestSlowFarSpawnLeavesThePaneOnItsOrdinaryShell(t *testing.T) {
 		t.Fatalf("open returned session %q, far spawn %q (%d), local spawns %d",
 			got.opened.Session.ID(), sid, spawns, len(stand.spawner.sshSpawns()))
 	}
+	if paneShell, current := stand.driver.CurrentSession(pane, "conn", got.opened.Hosted.BindingGeneration); !current || paneShell != string(heldID) {
+		t.Fatalf("the ordinary shell was not bound to its pane: %q", paneShell)
+	}
+	endRequest()
+	if closePane {
+		stand.driver.PaneClosed(pane)
+		if err := stand.registry.EndSession(heldID); err != nil {
+			t.Fatalf("closing the ordinary shell: %v", err)
+		}
+	}
 	release.Do(func() { close(spawner.release) })
 	select {
-	case done := <-spawner.lateDone:
-		select {
-		case <-done:
-		case <-ctx.Done():
-			t.Fatal("the timed-out far shell survived its late spawn")
+	case process := <-spawner.lateShell:
+		if closePane {
+			select {
+			case <-process.Done():
+			case <-ctx.Done():
+				t.Fatal("the far process outlived its closed pane")
+			}
+			return
 		}
+		shell := &shellSide{conn: process.shell, launch: process.launch}
+		defer func() { _ = shell.conn.Close() }()
+		shell.drain()
+		shell.send(t, lifecycle.Event{Kind: lifecycle.KindHello, Hello: &lifecycle.Hello{Shell: "bash"}})
+		shell.send(t, lifecycle.Event{Kind: lifecycle.KindPromptReady, PromptReady: &lifecycle.PromptReady{}})
 	case <-ctx.Done():
 		t.Fatal("the far spawn did not return after its delay was released")
 	}
-	if paneShell, current := stand.driver.CurrentSession(pane, "conn", got.opened.Hosted.BindingGeneration); !current || paneShell != string(got.opened.Session.ID()) {
-		t.Fatalf("the pane did not keep its ordinary shell after the cancelled spawn: %q", paneShell)
+	waittest.WaitFor(t, "the late far shell to replace the ordinary one", func() bool {
+		current, ok := stand.driver.CurrentSession(pane, "conn", got.opened.Hosted.BindingGeneration)
+		return ok && current == sid
+	})
+	waittest.WaitFor(t, "the local opener to release the ordinary shell", func() bool { return !stand.local.holds(heldID) })
+	if err := stand.registry.EndSession(session.ID(sid)); err != nil {
+		t.Fatalf("ending the far shell: %v", err)
 	}
-	const input = "echo still-here\n"
-	if _, err := got.opened.Session.Write([]byte(input)); err != nil {
-		t.Fatalf("typing after the late far spawn: %v", err)
-	}
-	select {
-	case got := <-stand.spawner.writes:
-		if got != input {
-			t.Fatalf("ordinary shell read %q, want %q", got, input)
-		}
-	case <-ctx.Done():
-		t.Fatal("input did not reach the ordinary shell after the late far spawn")
-	}
-	if err := stand.registry.EndSession(heldID); err != nil {
-		t.Fatalf("ending the ordinary shell: %v", err)
-	}
-	waittest.WaitFor(t, "the local opener to release the ended shell", func() bool { return !stand.local.holds(heldID) })
 }
 
 func TestHelperLessModeUsesLocalShellEvenWithServingFarHelper(t *testing.T) {

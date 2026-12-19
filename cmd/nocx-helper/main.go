@@ -468,6 +468,7 @@ func serve(ctx context.Context, log *slog.Logger, dir, home string, generation p
 	// The daemon's admission is the session service's lifecycle; the fs service
 	// was built with this binding before the endpoint existed.
 	admission.sessions = sessions
+	maybeTriggerCrashTest()
 
 	if err := endpoint.Serve(daemonCtx, ln, func(conn net.Conn) {
 		h := host.New(conn, conn, contentHash, instanceID, log)

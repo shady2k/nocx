@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -234,6 +237,15 @@ func recoverCrashReports(ctx context.Context, home string) {
 	}
 	winner := nonempty[winnerIdx]
 
+	if published, hasPublished := readPublishedCrashOrder(pubLock, reportPath); hasPublished && !newerCrashCandidate(winner, published) {
+		// All unlocked candidates are older than (or identical to) the already
+		// published report; drop them along with empty leftovers so a later
+		// startup cannot resurrect an older leftover if the report is removed.
+		removeStagingCandidates(ctx, empty)
+		removeStagingCandidates(ctx, nonempty)
+		return
+	}
+
 	report, err := buildCrashReport(winner.file, winner.size, winner.pid, winner.gen)
 	if err != nil {
 		nocxlog.From(ctx).Warn("read helper crash report candidate", "path", winner.path, "err", err)
@@ -242,6 +254,10 @@ func recoverCrashReports(ctx context.Context, home string) {
 	if err := writePublishedCrashReport(reportPath, report); err != nil {
 		nocxlog.From(ctx).Warn("helper crash report could not be saved", "path", reportPath, "err", err)
 		return
+	}
+	orderErr := writePublishedCrashOrder(pubLock, winner, report)
+	if orderErr != nil {
+		nocxlog.From(ctx).Warn("helper crash publication order could not be recorded", "path", reportPath+".lock", "err", orderErr)
 	}
 
 	// Remove empty leftovers and older nonempty tails before removing the winner
@@ -257,11 +273,87 @@ func recoverCrashReports(ctx context.Context, home string) {
 			nocxlog.From(ctx).Warn("remove older helper crash staging file", "path", c.path, "err", err)
 		}
 	}
-	if !olderFailed {
+	if !olderFailed && orderErr == nil {
 		if err := os.Remove(winner.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			nocxlog.From(ctx).Warn("remove consumed helper crash staging file", "path", winner.path, "err", err)
 		}
 	}
+}
+
+func readPublishedCrashOrder(pubLock *os.File, reportPath string) (crashCandidate, bool) {
+	info, err := os.Lstat(reportPath)
+	if err != nil || !isOwnedPrivateRegular(info) {
+		return crashCandidate{}, false
+	}
+	if _, seekErr := pubLock.Seek(0, io.SeekStart); seekErr != nil {
+		return crashCandidate{}, false
+	}
+	raw, err := io.ReadAll(io.LimitReader(pubLock, 1024))
+	if err != nil {
+		return crashCandidate{}, false
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) != 5 {
+		return crashCandidate{}, false
+	}
+	sec, err := strconv.ParseInt(fields[0], 10, 64)
+	if err != nil {
+		return crashCandidate{}, false
+	}
+	nsec, err := strconv.ParseInt(fields[1], 10, 64)
+	if err != nil || nsec < 0 || nsec >= int64(time.Second) {
+		return crashCandidate{}, false
+	}
+	name := fields[2]
+	if _, _, ok := parseCrashStagingName(name); !ok {
+		return crashCandidate{}, false
+	}
+	wantSize, err := strconv.ParseInt(fields[3], 10, 64)
+	if err != nil || wantSize < 0 || wantSize > maxCrashReportBytes || info.Size() != wantSize {
+		return crashCandidate{}, false
+	}
+	wantSum, err := hex.DecodeString(fields[4])
+	if err != nil || len(wantSum) != sha256.Size {
+		return crashCandidate{}, false
+	}
+	fd, err := unix.Open(reportPath, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return crashCandidate{}, false
+	}
+	f := os.NewFile(uintptr(fd), reportPath)
+	defer func() { _ = f.Close() }()
+	finfo, err := f.Stat()
+	if err != nil || !os.SameFile(finfo, info) || finfo.Size() != wantSize {
+		return crashCandidate{}, false
+	}
+	body, err := io.ReadAll(io.LimitReader(f, maxCrashReportBytes+1))
+	if err != nil || int64(len(body)) != wantSize {
+		return crashCandidate{}, false
+	}
+	sum := sha256.Sum256(body)
+	if !bytes.Equal(sum[:], wantSum) {
+		return crashCandidate{}, false
+	}
+	return crashCandidate{
+		name:    name,
+		modTime: time.Unix(sec, nsec),
+	}, true
+}
+
+func writePublishedCrashOrder(pubLock *os.File, winner crashCandidate, report []byte) error {
+	sum := sha256.Sum256(report)
+	mod := winner.modTime.UTC()
+	record := fmt.Sprintf("%d %d %s %d %x\n", mod.Unix(), mod.Nanosecond(), winner.name, len(report), sum)
+	if _, err := pubLock.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if err := pubLock.Truncate(0); err != nil {
+		return err
+	}
+	if _, err := pubLock.WriteString(record); err != nil {
+		return err
+	}
+	return pubLock.Sync()
 }
 
 func removeStagingCandidates(ctx context.Context, list []crashCandidate) {
@@ -374,7 +466,7 @@ func trimIncompleteUTF8End(b []byte) []byte {
 }
 
 func trimIncompleteUTF8Start(b []byte) []byte {
-	for i := 0; i < utf8.UTFMax-1 && i < len(b); i++ {
+	for i := 0; i < utf8.UTFMax && i < len(b); i++ {
 		if utf8.RuneStart(b[i]) {
 			return b[i:]
 		}

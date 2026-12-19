@@ -1,8 +1,8 @@
 /**
- * A cold Helper-mode open runs an ordinary shell (ADR-d3ggkw9d).
+ * A cold Helper-mode open shows an ordinary shell while the helper prepares.
  * The paced upload exposes one Operations row with progress and no Cancel
  * (ADR-tyekqwf3). An already open pane still runs commands. Releasing the
- * upload lets a new tab use the installed helper.
+ * upload lets the untouched pane switch quietly to blocks (ADR-1r60y0bm).
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -170,10 +170,11 @@ test('one install row tracks the wait for the first remote shell', async ({ page
     await openProfileAnsweringMethod(page, name)
     await expect(tabs).toHaveCount(2, { timeout: 30_000 })
     const remoteTab = tabs.getByText(name, { exact: false })
-    const firstPane = page.locator(PANE)
-    await expect(firstPane).toHaveAttribute('data-pane-wire-id', /.+/)
-    const wireId = await firstPane.getAttribute('data-pane-wire-id')
+    const activePane = page.locator(PANE)
+    await expect(activePane).toHaveAttribute('data-pane-wire-id', /.+/)
+    const wireId = await activePane.getAttribute('data-pane-wire-id')
     if (wireId === null) throw new Error('the opening SSH pane has no wire id')
+    const firstPane = page.locator(`${PANE}[data-pane-wire-id="${wireId}"]`)
     await expect.poll(() => connections.get(wireId)?.transport.state).toBe('connected')
     await expect(firstPane.getByTestId('connection-head')).toHaveAttribute(
       'data-attempt',
@@ -220,14 +221,21 @@ test('one install row tracks the wait for the first remote shell', async ({ page
     await expect(page.getByTestId('operations-panel')).toContainText('Nothing is running')
     await expect(page.locator('.ui-operation-row')).toHaveCount(0)
 
-    await expect(firstPane).toHaveAttribute('data-session-id', firstSession)
+    await expect(firstPane.getByTestId('connection-head')).toHaveAttribute(
+      'data-attempt',
+      'integrated:none',
+      { timeout: 60_000 },
+    )
+    await expect(firstPane).not.toHaveAttribute('data-session-id', firstSession)
+    const switched = await remoteOwner(page, endpoint, fixture.home)
+    expect(switched.session).not.toBe(firstSession)
 
     await openFromPalette(page, name)
     await expect(tabs).toHaveCount(3, { timeout: 30_000 })
     await expect(tabs.last()).toHaveAttribute('aria-selected', 'true')
     await promptReadyForOpenedShell(page)
     const reopened = await remoteOwner(page, endpoint, fixture.home)
-    expect(reopened.session).not.toBe(firstSession)
+    expect(reopened.session).not.toBe(switched.session)
     await runCommand(page, 'echo INSTALL-DONE-$((2121*2))', 'INSTALL-DONE-4242')
     await expect(
       page.getByRole('dialog').filter({ hasText: 'Choose how nocx connects' }),

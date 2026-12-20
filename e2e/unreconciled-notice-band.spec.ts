@@ -249,8 +249,9 @@ test.describe('the third state sits in the pane as a band (nocx-xn63t.6.36)', ()
 
   test('the notice spans the pane and meets what is under it with no gap', async () => {
     // THE CEILING HAS TO BE ABOVE THE WAITS THIS TEST DECLARES (30 s for the
-    // running block, 90 s for the restored tab, 60 s for the notice, and the
-    // crash, the restart and the reload between them). The suite's 30 s ceiling
+    // running block, 90 s for the restored tab, 30 s for the connection overlay
+    // to close, 60 s for the notice, and the crash, the restart and the reload
+    // between them). The suite's 30 s ceiling
     // exists to cut off a test that hangs; this one spends that much on its
     // FIRST wait and then asks for 150 s more, so at 30 s Playwright cut it off
     // while it was still legitimately waiting. Measured in CI run 49147555686,
@@ -272,6 +273,15 @@ test.describe('the third state sits in the pane as a band (nocx-xn63t.6.36)', ()
     endpoint = await backend.start()
     await page.reload()
     await expect(page.locator(TAB)).toHaveCount(1, { timeout: 90_000 })
+
+    // ConnectionOverlay stays open in the top layer for its 1 s minimum display
+    // plus exit fade even after the tab and notice render behind it, while the
+    // closed <dialog> stays mounted without `open`. Wait for it to leave before
+    // measuring and taking screenshots.
+    const overlay = page.locator('dialog.ui-connection-overlay')
+    await expect(overlay).toHaveCount(1, { timeout: 30_000 })
+    await expect(overlay).not.toHaveAttribute('open', { timeout: 30_000 })
+    await expect(overlay).toBeHidden()
 
     // THE THIRD STATE IS UP, which is the state the whole spec is about: the
     // notice is drawn because a row's session could not be judged.
@@ -310,5 +320,181 @@ test.describe('the third state sits in the pane as a band (nocx-xn63t.6.36)', ()
     // back — the surface may place a component and never repaint it.
     expect(g.cardStyle.borderRadius, `the band is still rounded: ${JSON.stringify(g)}`).toBe('0px')
     expect(g.cardStyle.marginBottom, `the band still owns air below it`).toBe('0px')
+
+    // AND A PET CROSSING THE REAL BANNER IS CLIPPED OUT OVER ITS TEXT while
+    // remaining painted below the card's bottom edge (nocx-vnmzv). Comparing
+    // the painted pixels rather than only the `clip-path` string catches a
+    // stacking, coordinate-origin, or polygon bug in the real browser engine.
+    const petLayer = page.locator('#app > .pet-layer')
+    await expect(petLayer).toBeAttached()
+    await expect
+      .poll(async () => petLayer.evaluate((el) => getComputedStyle(el).clipPath))
+      .toMatch(/^polygon\(/)
+    await expect(petLayer.locator('.pet-world')).toBeVisible()
+
+    const probe = await page.evaluate(() => {
+      const card = document.querySelector(
+        '.pane.active .nocx-unreconciled-notice .ui-status-card',
+      ) as HTMLElement
+      const desc = card.querySelector('.ui-status-card__desc') as HTMLElement
+      const range = document.createRange()
+      range.selectNodeContents(desc)
+      const textRects = [...range.getClientRects()].filter((r) => r.width > 8 && r.height > 6)
+      if (textRects.length === 0) throw new Error('expected visible text rect inside StatusCard')
+      const textRect = textRects[textRects.length - 1]
+      const cardRect = card.getBoundingClientRect()
+      const layer = document.querySelector('#app > .pet-layer') as HTMLElement
+      const layerRect = layer.getBoundingClientRect()
+      const left = Math.round(textRect.left + Math.min(textRect.width / 2, 120) - 24)
+      const width = 48
+      const top = Math.round(textRect.top - 2)
+      const bottom = Math.round(cardRect.bottom + 32)
+      const height = bottom - top
+
+      const style = document.createElement('style')
+      style.dataset.petClipProbe = ''
+      style.textContent = [
+        `#app > .pet-layer .pet-world { transform: translate(${left - layerRect.left}px, ${top - layerRect.top}px) scaleX(1) !important; width: ${width}px !important; height: ${height}px !important; }`,
+        `#app > .pet-layer .pet-sprite { width: ${width}px !important; height: ${height}px !important; transform: none !important; background-image: none !important; background-color: rgb(255, 0, 255) !important; visibility: hidden !important; }`,
+        '#app > .pet-layer .pet-shadow { visibility: hidden !important; }',
+      ].join('\n')
+      document.head.appendChild(style)
+
+      return {
+        clip: {
+          x: Math.max(0, Math.floor(left - 2)),
+          y: Math.max(0, Math.floor(top - 2)),
+          width: width + 4,
+          height: height + 4,
+        },
+        textZone: {
+          left: Math.max(left, textRect.left) + 2,
+          top: textRect.top + 2,
+          right: Math.min(left + width, textRect.right) - 2,
+          bottom: Math.min(textRect.bottom, cardRect.bottom) - 2,
+        },
+        outsideZone: {
+          left: left + 4,
+          top: cardRect.bottom + 6,
+          right: left + width - 4,
+          bottom: bottom - 4,
+        },
+      }
+    })
+
+    const waitTwoFrames = () =>
+      page.evaluate(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+      )
+
+    let diff: {
+      textTotal: number
+      textChanged: number
+      outsideTotal: number
+      outsideMagenta: number
+    }
+    try {
+      await expect(overlay).toHaveCount(1)
+      await expect(overlay).not.toHaveAttribute('open')
+      await expect(overlay).toBeHidden()
+      await waitTwoFrames()
+      const before = await page.screenshot({ clip: probe.clip, animations: 'allow' })
+      await page.evaluate(() => {
+        const style = document.querySelector<HTMLStyleElement>('style[data-pet-clip-probe]')!
+        style.textContent = (style.textContent ?? '').replace(
+          'visibility: hidden !important;',
+          'visibility: visible !important;',
+        )
+      })
+      await waitTwoFrames()
+      const after = await page.screenshot({ clip: probe.clip, animations: 'allow' })
+
+      diff = await page.evaluate(
+        async ({ beforeB64, afterB64, clip, textZone, outsideZone }) => {
+          const load = async (b64: string) => {
+            // Decode in memory instead of fetch('data:...'): connect-src forbids data: URLs.
+            const binary = atob(b64)
+            const bytes = new Uint8Array(binary.length)
+            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+            const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }))
+            try {
+              const canvas = document.createElement('canvas')
+              canvas.width = bmp.width
+              canvas.height = bmp.height
+              const ctx = canvas.getContext('2d')!
+              ctx.drawImage(bmp, 0, 0)
+              return {
+                width: bmp.width,
+                height: bmp.height,
+                data: ctx.getImageData(0, 0, bmp.width, bmp.height).data,
+              }
+            } finally {
+              bmp.close()
+            }
+          }
+          const a = await load(beforeB64)
+          const b = await load(afterB64)
+          const sx = a.width / clip.width
+          const sy = a.height / clip.height
+          const bounds = (zone: typeof textZone) => ({
+            x0: Math.max(0, Math.ceil((zone.left - clip.x) * sx)),
+            y0: Math.max(0, Math.ceil((zone.top - clip.y) * sy)),
+            x1: Math.min(a.width, Math.floor((zone.right - clip.x) * sx)),
+            y1: Math.min(a.height, Math.floor((zone.bottom - clip.y) * sy)),
+          })
+          const tz = bounds(textZone)
+          const oz = bounds(outsideZone)
+          let textTotal = 0
+          let textChanged = 0
+          for (let y = tz.y0; y < tz.y1; y++) {
+            for (let x = tz.x0; x < tz.x1; x++) {
+              const i = (y * a.width + x) * 4
+              textTotal++
+              if (
+                Math.abs(b.data[i] - a.data[i]) > 8 ||
+                Math.abs(b.data[i + 1] - a.data[i + 1]) > 8 ||
+                Math.abs(b.data[i + 2] - a.data[i + 2]) > 8
+              ) {
+                textChanged++
+              }
+            }
+          }
+          let outsideTotal = 0
+          let outsideMagenta = 0
+          for (let y = oz.y0; y < oz.y1; y++) {
+            for (let x = oz.x0; x < oz.x1; x++) {
+              const i = (y * a.width + x) * 4
+              outsideTotal++
+              if (b.data[i] > 220 && b.data[i + 1] < 35 && b.data[i + 2] > 220) {
+                outsideMagenta++
+              }
+            }
+          }
+          return { textTotal, textChanged, outsideTotal, outsideMagenta }
+        },
+        {
+          beforeB64: before.toString('base64'),
+          afterB64: after.toString('base64'),
+          clip: probe.clip,
+          textZone: probe.textZone,
+          outsideZone: probe.outsideZone,
+        },
+      )
+    } finally {
+      await page.evaluate(() => {
+        document.querySelector('style[data-pet-clip-probe]')?.remove()
+      })
+    }
+
+    expect(diff.textTotal).toBeGreaterThan(0)
+    expect(diff.textChanged, `sprite painted over StatusCard text: ${JSON.stringify(diff)}`).toBe(0)
+    expect(diff.outsideTotal).toBeGreaterThan(0)
+    expect(
+      diff.outsideMagenta / diff.outsideTotal,
+      `sprite was not visible below StatusCard: ${JSON.stringify(diff)}`,
+    ).toBeGreaterThan(0.9)
   })
 })

@@ -7,10 +7,13 @@
 // computes no layout, so the rectangles are stated — the arithmetic they feed
 // is what is under test, and the pixels are confirmed in the browser.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createComponent } from 'solid-js'
+import { render } from 'solid-js/web'
 import { PetOverlay, timingFrom, DEFAULT_LEDGES } from './overlay'
 import { loadPack, type ImageSource, type PetPack } from './pack'
 import { DEFAULT_TUNING, type PetTuning } from './pet'
 import { CommandEditor } from '../editor'
+import { StatusCard } from '../ui/status-card'
 
 const CELL = 10
 
@@ -1404,6 +1407,396 @@ describe('the ground keeps clear of what is drawn above it (nocx-2aa9o)', () => 
       expect(yOf()).toBeGreaterThan(200)
     } finally {
       overlay.dispose()
+    }
+  })
+})
+
+describe('the pet stays out of top status-card banners (nocx-vnmzv)', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '<style>* { overflow-x: visible; overflow-y: visible; }</style>'
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  function addTabbar(s: Stand, bottom = 42): HTMLElement {
+    const strip = document.createElement('div')
+    strip.className = 'tabbar'
+    strip.getBoundingClientRect = () => rect(0, 0, 600, bottom)
+    s.host.prepend(strip)
+    return strip
+  }
+
+  function addBanner(
+    s: Stand,
+    wrapperClass: string | null,
+    bounds: { left: number; top: number; right: number; bottom: number },
+    withCard = true,
+  ): HTMLElement {
+    const bannerRect = () => rect(bounds.left, bounds.top, bounds.right, bounds.bottom)
+    const card = document.createElement('div')
+    card.className = 'ui-status-card'
+    card.dataset.band = ''
+    card.textContent = 'One command in this tab: neither running nor finished'
+    card.getBoundingClientRect = bannerRect
+    if (wrapperClass === null) {
+      s.blocks.prepend(card)
+      return card
+    }
+    const wrapper = document.createElement('div')
+    wrapper.className = wrapperClass
+    wrapper.getBoundingClientRect = bannerRect
+    if (withCard) wrapper.appendChild(card)
+    s.blocks.prepend(wrapper)
+    return wrapper
+  }
+
+  function petBounds(s: Stand): {
+    left: number
+    top: number
+    right: number
+    bottom: number
+  } {
+    const world = s.host.querySelector<HTMLElement>('.pet-world')!
+    const match = /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(world.style.transform)!
+    const left = Number(match[1])
+    const top = Number(match[2])
+    const width = Number.parseFloat(world.style.width)
+    const height = Number.parseFloat(world.style.height)
+    return { left, top, right: left + width, bottom: top + height }
+  }
+
+  it('keeps a falling pet clipped out of a top .ui-status-card under .tabbar and lands cleanly above it', async () => {
+    const s = stand([])
+    addTabbar(s, 42)
+    addBanner(s, 'nocx-unreconciled-notice', {
+      left: 0,
+      top: 42,
+      right: 600,
+      bottom: 126,
+    })
+    const overlay = overlayOn({ ...s, blocks: s.host })
+    try {
+      await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+      const layer = s.host.querySelector<HTMLElement>('.pet-layer')!
+      // While falling or standing, the layer clips out the banner rectangle so no
+      // falling/jumping frame can paint over the banner text.
+      expect(layer.style.clipPath).toBe(
+        'polygon(evenodd, 0px 0px, 600px 0px, 600px 400px, 0px 400px, 0px 0px, 0px 42px, 0px 126px, 600px 126px, 600px 42px, 0px 42px, 0px 0px)',
+      )
+      s.pump(3)
+      const pet = petBounds(s)
+      // On the tabbar underside shelf, feet rest at 42 — strictly above the banner.
+      expect(pet.bottom).toBeLessThanOrEqual(42)
+    } finally {
+      overlay.dispose()
+    }
+  })
+
+  it('refuses a block directly under a top banner so the pet never stands over its empty or text area', async () => {
+    const s = stand([126, 240])
+    // Fill tabbar so the pet cannot perch there and must fall past the banner.
+    const tabbar = addTabbar(s, 42)
+    tabbar.textContent = 'tab'
+    vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([
+      rect(0, 0, 600, 42),
+    ] as unknown as DOMRectList)
+    addBanner(s, null, { left: 0, top: 42, right: 600, bottom: 126 })
+    const overlay = overlayOn({ ...s, blocks: s.host })
+    try {
+      await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+      s.pump(3)
+      const pet = petBounds(s)
+      // Block at y=126 overlaps the banner (band 92..126), so the pet skips it
+      // and lands on the clear block at y=240.
+      expect(pet.bottom).toBeCloseTo(240, 0)
+      expect(pet.top).toBeGreaterThanOrEqual(126)
+    } finally {
+      overlay.dispose()
+    }
+  })
+
+  it('protects all top pane notice variants and clears the clip when removed', async () => {
+    for (const wrapperClass of [
+      'nocx-unreconciled-notice',
+      'nocx-integration-notice',
+      'nocx-publish-notice',
+      'nocx-pane-error',
+      'nocx-tool-surface-notice',
+    ]) {
+      document.body.innerHTML = '<style>* { overflow-x: visible; overflow-y: visible; }</style>'
+      const s = stand([130, 260])
+      const banner = addBanner(
+        s,
+        wrapperClass,
+        { left: 0, top: 42, right: 600, bottom: 126 },
+        false,
+      )
+      const overlay = overlayOn({ ...s, blocks: s.host })
+      try {
+        await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+        const layer = s.host.querySelector<HTMLElement>('.pet-layer')!
+        expect(layer.style.clipPath, wrapperClass).toContain('0px 42px, 0px 126px, 600px 126px')
+        s.pump(3)
+        expect(petBounds(s).bottom, wrapperClass).toBeCloseTo(260, 0)
+
+        banner.remove()
+        await Promise.resolve()
+        s.pump(0.2)
+        expect(layer.style.clipPath, wrapperClass).toBe('')
+      } finally {
+        overlay.dispose()
+      }
+    }
+  })
+
+  it('immediately drops a standing pet and clips a banner added before the next sweep', async () => {
+    const s = stand([130, 280])
+    const overlay = overlayOn({ ...s, blocks: s.host })
+    try {
+      await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+      s.pump(3)
+      overlay.invalidate()
+      s.pump(1 / 60)
+      expect(petBounds(s).bottom).toBeCloseTo(130, 0)
+
+      addBanner(s, 'nocx-integration-notice', {
+        left: 0,
+        top: 42,
+        right: 600,
+        bottom: 126,
+      })
+      await Promise.resolve()
+      // Only 50ms — still inside the 100ms sweep cooldown.
+      s.pump(0.05)
+      const layer = s.host.querySelector<HTMLElement>('.pet-layer')!
+      expect(layer.style.clipPath).toContain('0px 42px, 0px 126px, 600px 126px')
+      expect(petBounds(s).bottom).toBeGreaterThan(130)
+    } finally {
+      overlay.dispose()
+    }
+  })
+
+  it('re-measures a visible StatusCard when ResizeObserver reports a font-swap height change', async () => {
+    class ResizeWatch {
+      static current: ResizeWatch | null = null
+      readonly observed = new Set<Element>()
+      constructor(private readonly cb: ResizeObserverCallback) {
+        ResizeWatch.current = this
+      }
+      observe(el: Element): void {
+        this.observed.add(el)
+      }
+      unobserve(el: Element): void {
+        this.observed.delete(el)
+      }
+      disconnect(): void {
+        this.observed.clear()
+      }
+      fire(targets: readonly Element[]): void {
+        this.cb(
+          targets.map((target) => ({ target }) as ResizeObserverEntry),
+          this,
+        )
+      }
+    }
+    vi.stubGlobal('ResizeObserver', ResizeWatch)
+    try {
+      const s = stand([110, 260])
+      const wrapper = document.createElement('div')
+      wrapper.className = 'nocx-unreconciled-notice'
+      let cardBottom = 96
+      const disposeCard = render(
+        () =>
+          createComponent(StatusCard, {
+            band: true,
+            title: 'One command in this tab: neither running nor finished',
+            description: 'Its session could not be checked.',
+          }),
+        wrapper,
+      )
+      const card = wrapper.querySelector<HTMLElement>('.ui-status-card')!
+      wrapper.getBoundingClientRect = () => rect(0, 42, 600, cardBottom)
+      card.getBoundingClientRect = () => rect(0, 42, 600, cardBottom)
+      s.blocks.prepend(wrapper)
+
+      const overlay = overlayOn({ ...s, blocks: s.host })
+      try {
+        await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+        const ro = ResizeWatch.current!
+        expect(ro.observed.has(wrapper)).toBe(true)
+        expect(ro.observed.has(card)).toBe(true)
+
+        // Let the pet land on y=110 (band 76..110 overlaps card 42..96, so it
+        // first lands on y=260; check initial clip matches 42..96).
+        const layer = s.host.querySelector<HTMLElement>('.pet-layer')!
+        expect(layer.style.clipPath).toContain('0px 42px, 0px 96px, 600px 96px')
+
+        // Now shrink the card first so y=110 is clear (42..70 -> band 76..110).
+        cardBottom = 70
+        ro.fire([card, wrapper])
+        s.pump(3)
+        overlay.invalidate()
+        s.pump(1 / 60)
+        expect(petBounds(s).bottom).toBeCloseTo(110, 0)
+        expect(layer.style.clipPath).toContain('0px 42px, 0px 70px, 600px 70px')
+
+        // Simulate font-display: swap wrapping the description onto another line:
+        // no DOM mutation, no window resize, only the banner itself resized.
+        cardBottom = 104
+        ro.fire([card, wrapper])
+        // Still inside the 100ms sweep cooldown (50ms).
+        s.pump(0.05)
+        expect(layer.style.clipPath).toContain('0px 42px, 0px 104px, 600px 104px')
+        expect(petBounds(s).bottom).toBeGreaterThan(110)
+
+        // Removing the banner must stop observing it.
+        wrapper.remove()
+        await Promise.resolve()
+        expect(ro.observed.has(wrapper)).toBe(false)
+        expect(ro.observed.has(card)).toBe(false)
+      } finally {
+        overlay.dispose()
+        disposeCard()
+      }
+    } finally {
+      vi.unstubAllGlobals()
+      ResizeWatch.current = null
+    }
+  })
+
+  it('tracks banner candidates via mutations instead of scanning #app on scroll frames', async () => {
+    class ResizeWatch {
+      static current: ResizeWatch | null = null
+      readonly observed = new Set<Element>()
+      constructor(private readonly cb: ResizeObserverCallback) {
+        ResizeWatch.current = this
+      }
+      observe(el: Element): void {
+        this.observed.add(el)
+      }
+      unobserve(el: Element): void {
+        this.observed.delete(el)
+      }
+      disconnect(): void {
+        this.observed.clear()
+      }
+      fire(targets: readonly Element[]): void {
+        this.cb(
+          targets.map((target) => ({ target }) as ResizeObserverEntry),
+          this,
+        )
+      }
+    }
+    vi.stubGlobal('ResizeObserver', ResizeWatch)
+    try {
+      const s = stand([200])
+      const backgroundPane = document.createElement('div')
+      backgroundPane.className = 'pane'
+      const backgroundCard = document.createElement('div')
+      backgroundCard.className = 'ui-status-card'
+      let backgroundReads = 0
+      backgroundCard.getBoundingClientRect = () => {
+        backgroundReads++
+        return rect(0, 42, 600, 120)
+      }
+      backgroundPane.appendChild(backgroundCard)
+      s.host.appendChild(backgroundPane)
+
+      const overlay = overlayOn({ ...s, blocks: s.host })
+      try {
+        await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+        s.pump(3)
+        overlay.invalidate()
+        s.pump(1 / 60)
+        // Background banner is neither observed nor measured while inactive.
+        expect(ResizeWatch.current!.observed.has(backgroundCard)).toBe(false)
+        expect(backgroundReads).toBe(0)
+
+        const querySpy = vi.spyOn(s.host, 'querySelectorAll')
+        // Repeated scroll events right after a sweep trigger `_follow()` on each
+        // frame without rescanning `#app` for the six banner selectors.
+        for (let i = 0; i < 4; i++) {
+          s.blocks.dispatchEvent(new Event('scroll'))
+          s.pump(1 / 60)
+        }
+        expect(querySpy).not.toHaveBeenCalled()
+        expect(backgroundReads).toBe(0)
+
+        // Switching to the pane that holds a banner discovers, observes, and clips it
+        // without rescanning `#app` for the banner selectors.
+        s.blocks.classList.remove('active')
+        backgroundPane.classList.add('active')
+        await Promise.resolve()
+        querySpy.mockClear()
+        s.pump(0.05)
+        const bannerQueries = querySpy.mock.calls.filter(
+          ([sel]) => sel.includes('status-card') || sel.includes('notice') || sel.includes('error'),
+        )
+        expect(bannerQueries).toEqual([])
+        expect(ResizeWatch.current!.observed.has(backgroundCard)).toBe(true)
+        expect(backgroundReads).toBeGreaterThan(0)
+        const layer = s.host.querySelector<HTMLElement>('.pet-layer')!
+        expect(layer.style.clipPath).toContain('0px 42px, 0px 120px, 600px 120px')
+
+        // Switching away again untracks and unobserves the banner and clears the clip.
+        backgroundPane.classList.remove('active')
+        s.blocks.classList.add('active')
+        await Promise.resolve()
+        s.pump(0.05)
+        expect(ResizeWatch.current!.observed.has(backgroundCard)).toBe(false)
+        expect(layer.style.clipPath).toBe('')
+      } finally {
+        overlay.dispose()
+      }
+    } finally {
+      vi.unstubAllGlobals()
+      ResizeWatch.current = null
+    }
+  })
+
+  it('refreshes banner clip when document.fonts finishes loading', async () => {
+    const listeners = new Map<string, Set<EventListener>>()
+    const fakeFonts = {
+      addEventListener(type: string, cb: EventListener) {
+        const set = listeners.get(type) ?? new Set()
+        set.add(cb)
+        listeners.set(type, set)
+      },
+      removeEventListener(type: string, cb: EventListener) {
+        listeners.get(type)?.delete(cb)
+      },
+    }
+    const prev = Object.getOwnPropertyDescriptor(document, 'fonts')
+    Object.defineProperty(document, 'fonts', { configurable: true, value: fakeFonts })
+    try {
+      const s = stand([])
+      let top = 42
+      let bottom = 100
+      const card = document.createElement('div')
+      card.className = 'ui-status-card'
+      card.getBoundingClientRect = () => rect(0, top, 600, bottom)
+      s.blocks.prepend(card)
+
+      const overlay = overlayOn({ ...s, blocks: s.host })
+      try {
+        await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+        const layer = s.host.querySelector<HTMLElement>('.pet-layer')!
+        expect(layer.style.clipPath).toContain('0px 42px, 0px 100px, 600px 100px')
+
+        // A sibling above shifted the card down without changing its own size.
+        top = 54
+        bottom = 112
+        for (const cb of listeners.get('loadingdone') ?? []) cb(new Event('loadingdone'))
+        s.pump(0.05)
+        expect(layer.style.clipPath).toContain('0px 54px, 0px 112px, 600px 112px')
+      } finally {
+        overlay.dispose()
+      }
+      expect(listeners.get('loadingdone')?.size ?? 0).toBe(0)
+    } finally {
+      if (prev) Object.defineProperty(document, 'fonts', prev)
+      else delete (document as { fonts?: unknown }).fonts
     }
   })
 })

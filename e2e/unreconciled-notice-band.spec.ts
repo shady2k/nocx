@@ -402,17 +402,24 @@ test.describe('the third state sits in the pane as a band (nocx-xn63t.6.36)', ()
       diff = await page.evaluate(
         async ({ beforeB64, afterB64, clip, textZone, outsideZone }) => {
           const load = async (b64: string) => {
-            const res = await fetch(`data:image/png;base64,${b64}`)
-            const bmp = await createImageBitmap(await res.blob())
-            const canvas = document.createElement('canvas')
-            canvas.width = bmp.width
-            canvas.height = bmp.height
-            const ctx = canvas.getContext('2d')!
-            ctx.drawImage(bmp, 0, 0)
-            return {
-              width: bmp.width,
-              height: bmp.height,
-              data: ctx.getImageData(0, 0, bmp.width, bmp.height).data,
+            // Decode in memory instead of fetch('data:...'): connect-src forbids data: URLs.
+            const binary = atob(b64)
+            const bytes = new Uint8Array(binary.length)
+            for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+            const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }))
+            try {
+              const canvas = document.createElement('canvas')
+              canvas.width = bmp.width
+              canvas.height = bmp.height
+              const ctx = canvas.getContext('2d')!
+              ctx.drawImage(bmp, 0, 0)
+              return {
+                width: bmp.width,
+                height: bmp.height,
+                data: ctx.getImageData(0, 0, bmp.width, bmp.height).data,
+              }
+            } finally {
+              bmp.close()
             }
           }
           const a = await load(beforeB64)

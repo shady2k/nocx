@@ -1,0 +1,26 @@
+name: Native sandbox probe
+
+on:
+  push:
+    branches: [feat/native-tab-sandbox]
+    paths:
+      - '.github/workflows/native-sandbox-probe.yml'
+      - 'internal/sandbox/**'
+      - 'cmd/sandboxprobe/**'
+
+permissions:
+  contents: read
+
+jobs:
+  darwin:
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go run ./cmd/sandboxprobe

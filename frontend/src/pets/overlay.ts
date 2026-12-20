@@ -102,14 +102,22 @@ export const DEFAULT_LEDGES: readonly LedgeSource[] = [
 ]
 
 const ACTIVE_PANE_SELECTOR = '.pane.active'
-const PANE_BANNER_SELECTOR = [
-  '.pane.active .ui-status-card',
-  '.pane.active .nocx-unreconciled-notice',
-  '.pane.active .nocx-integration-notice',
-  '.pane.active .nocx-publish-notice',
-  '.pane.active .nocx-pane-error',
-  '.pane.active .nocx-tool-surface-notice',
-].join(', ')
+const BANNER_SELECTORS = [
+  '.ui-status-card',
+  '.nocx-unreconciled-notice',
+  '.nocx-integration-notice',
+  '.nocx-publish-notice',
+  '.nocx-pane-error',
+  '.nocx-tool-surface-notice',
+] as const
+const BANNER_ELEMENT_SELECTOR = BANNER_SELECTORS.join(', ')
+const PANE_BANNER_SELECTOR = BANNER_SELECTORS.map((s) => `${ACTIVE_PANE_SELECTOR} ${s}`).join(', ')
+
+function wasActivePane(oldValue: string | null): boolean {
+  if (oldValue === null) return false
+  const classes = oldValue.split(/\s+/)
+  return classes.includes('pane') && classes.includes('active')
+}
 
 export function timingFrom(pack: PetPack, loaded: LoadedPack | null = null): PetTiming {
   const clipTiming = (name: string) => {
@@ -426,6 +434,10 @@ export class PetOverlay {
   private _stale = true
   private _obstacles: ObstacleRect[] = []
   private _obstaclesStale = true
+  /** Tracked active-pane banners, kept in sync by MutationObserver so follow
+   *  frames measure only known candidates instead of rescanning the tree. */
+  private _obstacleCandidates: Set<Element> | null = null
+  private _resizeObserver: ResizeObserver | null = null
   private _clipPath = ''
   private _viewport = { width: 0, height: 0 }
   private _disposed = false
@@ -607,6 +619,9 @@ export class PetOverlay {
     this._observers.length = 0
     this._nearWatched.clear()
     this._near?.clear()
+    this._obstacleCandidates?.clear()
+    this._obstacleCandidates = null
+    this._resizeObserver = null
   }
 
   // ── geometry ─────────────────────────────────────────────────────────────
@@ -638,6 +653,7 @@ export class PetOverlay {
     if (typeof ResizeObserver !== 'undefined') {
       const ro = new ResizeObserver(mark)
       ro.observe(this._host)
+      this._resizeObserver = ro
       this._observers.push(ro)
     }
     if (typeof IntersectionObserver !== 'undefined') {
@@ -655,8 +671,11 @@ export class PetOverlay {
       this._discover(this._blocks)
     }
     if (typeof MutationObserver !== 'undefined') {
+      this._obstacleCandidates = new Set()
+      this._discoverObstacles(this._blocks)
       const mo = new MutationObserver((records) => {
         this._rediscover(records)
+        this._rediscoverObstacles(records)
         // Keep tracking removals even in a background pane. Its descendants
         // cannot change the default terrain until the pane itself is shown.
         // Pane transitions, shared chrome and custom ledges still invalidate.
@@ -679,15 +698,25 @@ export class PetOverlay {
       // Meta updates mutate existing Text nodes in place, whose ink narrows
       // usable ground even while the scroll position stands still. The
       // attribute filter is what keeps this affordable — the editor rewrites
-      // other attributes on every keystroke.
+      // other attributes on every keystroke. `attributeOldValue` lets banner
+      // discovery spot pane activation edges without rescanning active panes
+      // on unrelated class toggles.
       mo.observe(this._blocks, {
         childList: true,
         subtree: true,
         characterData: true,
         attributes: true,
         attributeFilter: ['class'],
+        attributeOldValue: true,
       })
       this._observers.push(mo)
+    }
+    const fonts = document.fonts
+    if (fonts !== undefined && typeof fonts.addEventListener === 'function') {
+      fonts.addEventListener('loadingdone', mark)
+      this._observers.push({
+        disconnect: () => fonts.removeEventListener('loadingdone', mark),
+      })
     }
     // On the DOCUMENT, in the capture phase. A scroll event does not bubble,
     // and the animal lives over the whole window rather than inside the
@@ -797,6 +826,67 @@ export class PetOverlay {
     return out
   }
 
+  private _trackObstacle(el: Element): void {
+    const candidates = this._obstacleCandidates
+    if (!candidates || candidates.has(el)) return
+    candidates.add(el)
+    this._resizeObserver?.observe(el)
+  }
+
+  private _untrackObstacle(el: Element): void {
+    const candidates = this._obstacleCandidates
+    if (!candidates || !candidates.delete(el)) return
+    this._resizeObserver?.unobserve(el)
+  }
+
+  private _discoverObstacles(root: Element): void {
+    if (!this._obstacleCandidates) return
+    if (root.matches(PANE_BANNER_SELECTOR)) this._trackObstacle(root)
+    if (root.closest(ACTIVE_PANE_SELECTOR) !== null) {
+      for (const el of root.querySelectorAll(BANNER_ELEMENT_SELECTOR)) {
+        this._trackObstacle(el)
+      }
+      return
+    }
+    const pane = root.closest('.pane')
+    if (pane !== null && !pane.matches(ACTIVE_PANE_SELECTOR)) return
+    for (const el of root.querySelectorAll(PANE_BANNER_SELECTOR)) {
+      this._trackObstacle(el)
+    }
+  }
+
+  private _rediscoverObstacles(records: readonly MutationRecord[]): void {
+    const candidates = this._obstacleCandidates
+    if (!candidates) return
+    let prune = false
+    for (const record of records) {
+      if (record.type === 'characterData') continue
+      if (record.type === 'attributes') {
+        if (!(record.target instanceof Element)) continue
+        const target = record.target
+        if (target.matches(ACTIVE_PANE_SELECTOR)) {
+          if (!wasActivePane(record.oldValue)) this._discoverObstacles(target)
+        } else if (wasActivePane(record.oldValue)) {
+          prune = true
+        } else {
+          if (target.matches(PANE_BANNER_SELECTOR)) this._trackObstacle(target)
+          else if (candidates.has(target)) this._untrackObstacle(target)
+        }
+        continue
+      }
+      for (const node of record.addedNodes) {
+        if (node instanceof Element) this._discoverObstacles(node)
+      }
+      if (record.removedNodes.length > 0) prune = true
+    }
+    if (!prune || candidates.size === 0) return
+    for (const el of candidates) {
+      if (!el.isConnected || !el.matches(PANE_BANNER_SELECTOR)) {
+        this._untrackObstacle(el)
+      }
+    }
+  }
+
   private _refreshObstacles(
     hostLeft = this._hostLeft,
     hostTop = this._hostTop,
@@ -815,8 +905,12 @@ export class PetOverlay {
         bottom: r.bottom - hostTop,
       })
     }
-    if (this._blocks.matches(PANE_BANNER_SELECTOR)) collect(this._blocks)
-    for (const el of this._blocks.querySelectorAll(PANE_BANNER_SELECTOR)) collect(el)
+    if (this._obstacleCandidates !== null) {
+      for (const el of this._obstacleCandidates) collect(el)
+    } else {
+      if (this._blocks.matches(PANE_BANNER_SELECTOR)) collect(this._blocks)
+      for (const el of this._blocks.querySelectorAll(PANE_BANNER_SELECTOR)) collect(el)
+    }
     this._obstacles = obstacles
     this._obstaclesStale = false
     const clipPath = obstacleClipPath(viewport, obstacles)

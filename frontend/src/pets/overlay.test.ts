@@ -1407,3 +1407,170 @@ describe('the ground keeps clear of what is drawn above it (nocx-2aa9o)', () => 
     }
   })
 })
+
+describe('the pet stays out of top status-card banners (nocx-vnmzv)', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '<style>* { overflow-x: visible; overflow-y: visible; }</style>'
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  function addTabbar(s: Stand, bottom = 42): HTMLElement {
+    const strip = document.createElement('div')
+    strip.className = 'tabbar'
+    strip.getBoundingClientRect = () => rect(0, 0, 600, bottom)
+    s.host.prepend(strip)
+    return strip
+  }
+
+  function addBanner(
+    s: Stand,
+    wrapperClass: string | null,
+    bounds: { left: number; top: number; right: number; bottom: number },
+    withCard = true,
+  ): HTMLElement {
+    const bannerRect = () => rect(bounds.left, bounds.top, bounds.right, bounds.bottom)
+    const card = document.createElement('div')
+    card.className = 'ui-status-card'
+    card.dataset.band = ''
+    card.textContent = 'One command in this tab: neither running nor finished'
+    card.getBoundingClientRect = bannerRect
+    if (wrapperClass === null) {
+      s.blocks.prepend(card)
+      return card
+    }
+    const wrapper = document.createElement('div')
+    wrapper.className = wrapperClass
+    wrapper.getBoundingClientRect = bannerRect
+    if (withCard) wrapper.appendChild(card)
+    s.blocks.prepend(wrapper)
+    return wrapper
+  }
+
+  function petBounds(s: Stand): {
+    left: number
+    top: number
+    right: number
+    bottom: number
+  } {
+    const world = s.host.querySelector<HTMLElement>('.pet-world')!
+    const match = /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(world.style.transform)!
+    const left = Number(match[1])
+    const top = Number(match[2])
+    const width = Number.parseFloat(world.style.width)
+    const height = Number.parseFloat(world.style.height)
+    return { left, top, right: left + width, bottom: top + height }
+  }
+
+  it('keeps a falling pet clipped out of a top .ui-status-card under .tabbar and lands cleanly above it', async () => {
+    const s = stand([])
+    addTabbar(s, 42)
+    addBanner(s, 'nocx-unreconciled-notice', {
+      left: 0,
+      top: 42,
+      right: 600,
+      bottom: 126,
+    })
+    const overlay = overlayOn({ ...s, blocks: s.host })
+    try {
+      await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+      const layer = s.host.querySelector<HTMLElement>('.pet-layer')!
+      // While falling or standing, the layer clips out the banner rectangle so no
+      // falling/jumping frame can paint over the banner text.
+      expect(layer.style.clipPath).toBe(
+        'polygon(evenodd, 0px 0px, 600px 0px, 600px 400px, 0px 400px, 0px 0px, 0px 42px, 0px 126px, 600px 126px, 600px 42px, 0px 42px, 0px 0px)',
+      )
+      s.pump(3)
+      const pet = petBounds(s)
+      // On the tabbar underside shelf, feet rest at 42 — strictly above the banner.
+      expect(pet.bottom).toBeLessThanOrEqual(42)
+    } finally {
+      overlay.dispose()
+    }
+  })
+
+  it('refuses a block directly under a top banner so the pet never stands over its empty or text area', async () => {
+    const s = stand([126, 240])
+    // Fill tabbar so the pet cannot perch there and must fall past the banner.
+    const tabbar = addTabbar(s, 42)
+    tabbar.textContent = 'tab'
+    vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([
+      rect(0, 0, 600, 42),
+    ] as unknown as DOMRectList)
+    addBanner(s, null, { left: 0, top: 42, right: 600, bottom: 126 })
+    const overlay = overlayOn({ ...s, blocks: s.host })
+    try {
+      await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+      s.pump(3)
+      const pet = petBounds(s)
+      // Block at y=126 overlaps the banner (band 92..126), so the pet skips it
+      // and lands on the clear block at y=240.
+      expect(pet.bottom).toBeCloseTo(240, 0)
+      expect(pet.top).toBeGreaterThanOrEqual(126)
+    } finally {
+      overlay.dispose()
+    }
+  })
+
+  it('protects all top pane notice variants and clears the clip when removed', async () => {
+    for (const wrapperClass of [
+      'nocx-unreconciled-notice',
+      'nocx-integration-notice',
+      'nocx-publish-notice',
+      'nocx-pane-error',
+      'nocx-tool-surface-notice',
+    ]) {
+      document.body.innerHTML = '<style>* { overflow-x: visible; overflow-y: visible; }</style>'
+      const s = stand([130, 260])
+      const banner = addBanner(
+        s,
+        wrapperClass,
+        { left: 0, top: 42, right: 600, bottom: 126 },
+        false,
+      )
+      const overlay = overlayOn({ ...s, blocks: s.host })
+      try {
+        await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+        const layer = s.host.querySelector<HTMLElement>('.pet-layer')!
+        expect(layer.style.clipPath, wrapperClass).toContain('0px 42px, 0px 126px, 600px 126px')
+        s.pump(3)
+        expect(petBounds(s).bottom, wrapperClass).toBeCloseTo(260, 0)
+
+        banner.remove()
+        await Promise.resolve()
+        s.pump(0.2)
+        expect(layer.style.clipPath, wrapperClass).toBe('')
+      } finally {
+        overlay.dispose()
+      }
+    }
+  })
+
+  it('immediately drops a standing pet and clips a banner added before the next sweep', async () => {
+    const s = stand([130, 280])
+    const overlay = overlayOn({ ...s, blocks: s.host })
+    try {
+      await vi.waitFor(() => expect(s.frames.length).toBeGreaterThan(0))
+      s.pump(3)
+      overlay.invalidate()
+      s.pump(1 / 60)
+      expect(petBounds(s).bottom).toBeCloseTo(130, 0)
+
+      addBanner(s, 'nocx-integration-notice', {
+        left: 0,
+        top: 42,
+        right: 600,
+        bottom: 126,
+      })
+      await Promise.resolve()
+      // Only 50ms — still inside the 100ms sweep cooldown.
+      s.pump(0.05)
+      const layer = s.host.querySelector<HTMLElement>('.pet-layer')!
+      expect(layer.style.clipPath).toContain('0px 42px, 0px 126px, 600px 126px')
+      expect(petBounds(s).bottom).toBeGreaterThan(130)
+    } finally {
+      overlay.dispose()
+    }
+  })
+})

@@ -46,8 +46,11 @@ import {
   constrainLedgeToViewport,
   deriveTerrain,
   isLedgeUsable,
+  obstacleClipPath,
+  obstacleSpans,
   type Ledge,
   type LedgeCandidate,
+  type ObstacleRect,
   type Span,
 } from './terrain'
 import { onPetsSettingsChanged, petHeight, petPack, petsEnabled } from './setting'
@@ -99,6 +102,14 @@ export const DEFAULT_LEDGES: readonly LedgeSource[] = [
 ]
 
 const ACTIVE_PANE_SELECTOR = '.pane.active'
+const PANE_BANNER_SELECTOR = [
+  '.pane.active .ui-status-card',
+  '.pane.active .nocx-unreconciled-notice',
+  '.pane.active .nocx-integration-notice',
+  '.pane.active .nocx-publish-notice',
+  '.pane.active .nocx-pane-error',
+  '.pane.active .nocx-tool-surface-notice',
+].join(', ')
 
 export function timingFrom(pack: PetPack, loaded: LoadedPack | null = null): PetTiming {
   const clipTiming = (name: string) => {
@@ -413,6 +424,9 @@ export class PetOverlay {
     coveredStale: boolean
   } | null = null
   private _stale = true
+  private _obstacles: ObstacleRect[] = []
+  private _obstaclesStale = true
+  private _clipPath = ''
   private _viewport = { width: 0, height: 0 }
   private _disposed = false
   private _running = false
@@ -581,6 +595,7 @@ export class PetOverlay {
   /** The layout moved; re-read it before the next frame. */
   invalidate(): void {
     this._stale = true
+    this._obstaclesStale = true
     if (this._standingOn !== null) this._standingOn.coveredStale = true
   }
 
@@ -782,10 +797,42 @@ export class PetOverlay {
     return out
   }
 
+  private _refreshObstacles(
+    hostLeft = this._hostLeft,
+    hostTop = this._hostTop,
+    viewport = this._viewport,
+  ): void {
+    const obstacles: ObstacleRect[] = []
+    const collect = (el: Element): void => {
+      if (!(el instanceof HTMLElement)) return
+      if (el.closest('[hidden]') !== null || isInvisible(el)) return
+      const r = el.getBoundingClientRect()
+      if (r.width <= 0 || r.height <= 0) return
+      obstacles.push({
+        left: r.left - hostLeft,
+        right: r.right - hostLeft,
+        top: r.top - hostTop,
+        bottom: r.bottom - hostTop,
+      })
+    }
+    if (this._blocks.matches(PANE_BANNER_SELECTOR)) collect(this._blocks)
+    for (const el of this._blocks.querySelectorAll(PANE_BANNER_SELECTOR)) collect(el)
+    this._obstacles = obstacles
+    this._obstaclesStale = false
+    const clipPath = obstacleClipPath(viewport, obstacles)
+    if (this._clipPath !== clipPath) {
+      this._clipPath = clipPath
+      this._layer.style.clipPath = clipPath
+    }
+  }
+
   private _measure(): void {
     const host = this._host.getBoundingClientRect()
     this._hostLeft = host.left
     this._hostTop = host.top
+    const viewport = { width: host.width, height: host.height }
+    this._viewport = viewport
+    this._refreshObstacles(host.left, host.top, viewport)
     const candidates: LedgeCandidate[] = []
     /** The shelf the animal may fall back to when the sill has no room: the
      *  tab strip, whose own usable span the sweep works out below. */
@@ -828,8 +875,6 @@ export class PetOverlay {
         candidates.push(candidate)
       }
     }
-    const viewport = { width: host.width, height: host.height }
-    this._viewport = viewport
     this._terrain = deriveTerrain(candidates, {
       ...DEFAULT_TERRAIN,
       petHeight: this._height,
@@ -877,7 +922,10 @@ export class PetOverlay {
     const sillBand = { top: sill.y - this._height, bottom: sill.y }
     // The active transcript is the source of the ink above the composer.
     // Window-level siblings (such as toasts) have their own layout and layer.
-    const covered = inkInside(pane ?? this._blocks, sillBand, origin)
+    const covered = [
+      ...inkInside(pane ?? this._blocks, sillBand, origin),
+      ...obstacleSpans(this._obstacles, sillBand),
+    ]
     const clear = clearSpan(sill, covered, halfBody + DEFAULT_TERRAIN.inset)
     const shelf = this._terrain.find((ledge) => ledge.id === stripId)
     const fallback = shelf ?? this._terrain.filter((ledge) => ledge.y <= sill.y).pop()
@@ -896,11 +944,16 @@ export class PetOverlay {
   private _coveredFor(el: Element, source: LedgeSource, edge: number): Span[] {
     const band = { top: edge - this._height, bottom: edge }
     const origin = { x: this._hostLeft, y: this._hostTop }
-    return source.edge === 'bottom' ? inkInside(el, band, origin) : inkAbove(el, band, origin)
+    if (source.edge === 'bottom') return inkInside(el, band, origin)
+    return [...inkAbove(el, band, origin), ...obstacleSpans(this._obstacles, band)]
   }
 
   /** Keep the ledge underfoot current without re-deriving the world. */
   private _follow(): void {
+    if (this._obstaclesStale) {
+      this._refreshObstacles()
+      if (this._standingOn !== null) this._standingOn.coveredStale = true
+    }
     const held = this._standingOn
     if (held === null) return
     if (!held.el.isConnected) {

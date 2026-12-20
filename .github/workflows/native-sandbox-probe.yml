@@ -24,3 +24,4 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: go run ./cmd/sandboxprobe
+      - run: go test -race ./internal/sandbox ./cmd/sandboxprobe

@@ -1581,3 +1581,139 @@ func TestHeldStop_AReattachedPaneReadsTheCompletionFromTheLedger(t *testing.T) {
 	}
 	t.Fatalf("ledger.query for the pane has no row for the completed attempt %q: %+v", stand.appAttemptID, page.Entries)
 }
+
+// TestStopDelivery_LiveReplayAndLedgerAgree proves over the real WebSocket that
+// the coordinator's authoritative Stop delivery verdict is identical on the
+// live completion lifecycle.changed frame, on attach ReplayLane, and in the
+// persisted ledger.query row (nocx-6vgu1).
+func TestStopDelivery_LiveReplayAndLedgerAgree(t *testing.T) {
+	cases := []struct {
+		name       string
+		wantSignal string
+		wantReason string
+	}{
+		{name: "delivered-stop", wantSignal: signalDeliveryDelivered, wantReason: string(content.TermUserKilled)},
+		{name: "undelivered-held-stop", wantSignal: signalDeliveryUndelivered, wantReason: string(content.TermCompleted)},
+		{name: "no-stop", wantSignal: "", wantReason: string(content.TermCompleted)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stand := newHeldStopStandWithStore(t)
+			var attempt lifecycle.AttemptID
+			var live lifecycleChangedParams
+
+			switch tc.name {
+			case "delivered-stop":
+				stand.establishWith(t, true)
+				marker := filepath.Join(t.TempDir(), "parity-ready")
+				if err := os.WriteFile(marker, []byte("PARITY-READY\n"), 0o600); err != nil {
+					t.Fatalf("write readiness marker: %v", err)
+				}
+				command := "tail -f '" + marker + "'"
+				stand.submit(t, 5, command)
+				attempt = lifecycle.AttemptID(stand.appAttemptID)
+				submitCommand(t, stand.conn, stand.sid, command)
+				stand.ingest(t, lifecycleStartEvt(new(stand.shellIDFor(1)), command))
+				tapDataFor(t, stand.tap, stand.sid, "PARITY-READY", 20*time.Second)
+				sendControl(t, stand.conn, "session.signal", map[string]any{"sessionId": stand.sid, "signal": "stop"}, 7)
+				waittest.WaitForDetail(t, "the Stop rung to be recorded against the attempt",
+					func() string {
+						d, u, n := stand.stopRecord(attempt)
+						return fmt.Sprintf("delivered=%v undelivered=%v inflight=%d", d, u, n)
+					},
+					func() bool { delivered, _, _ := stand.stopRecord(attempt); return delivered })
+				stand.ingest(t, lifecycleCompleteEvt(attempt, 130, lifecycleFence(0x21)))
+				msgs := stand.awaitMessages(t, "the completion fact and Stop reply",
+					stand.factAbout(t, stand.appAttemptID, lifecyclepub.AttemptCompleted), responseTo(7))
+				live = factParams(t, msgs[0])
+			case "undelivered-held-stop":
+				stand.establish(t)
+				stand.submit(t, 5, "sleep 30")
+				attempt = lifecycle.AttemptID(stand.appAttemptID)
+				if got := stand.stop(t, 6); got != string(foregroundHeld) {
+					t.Fatalf("held Stop outcome = %q, want %q", got, foregroundHeld)
+				}
+				stand.ingest(t, lifecycleStartEvt(new(stand.shellIDFor(1)), "sleep 30"))
+				stand.ingest(t, lifecycleCompleteEvt(attempt, 130, lifecycleFence(0x22)))
+				live = factParams(t, stand.awaitMessages(t, "the completion fact",
+					stand.factAbout(t, stand.appAttemptID, lifecyclepub.AttemptCompleted))[0])
+			case "no-stop":
+				stand.establish(t)
+				stand.submit(t, 5, "sleep 30")
+				attempt = lifecycle.AttemptID(stand.appAttemptID)
+				stand.ingest(t, lifecycleStartEvt(new(stand.shellIDFor(1)), "sleep 30"))
+				stand.ingest(t, lifecycleCompleteEvt(attempt, 130, lifecycleFence(0x23)))
+				live = factParams(t, stand.awaitMessages(t, "the completion fact",
+					stand.factAbout(t, stand.appAttemptID, lifecyclepub.AttemptCompleted))[0])
+			}
+
+			if live.SignalDelivery != tc.wantSignal {
+				t.Fatalf("live signalDelivery = %q, want %q", live.SignalDelivery, tc.wantSignal)
+			}
+			if live.Attempt == nil || live.Attempt.ExitCode == nil || *live.Attempt.ExitCode != 130 {
+				t.Fatalf("live exitCode = %+v, want 130", live.Attempt)
+			}
+
+			// Reattach over a fresh WebSocket and confirm ReplayLane emits the exact same verdict.
+			stand.ws.getRx(session.ID(stand.sid)).setSubscriber(nil, nil)
+			connB := connectWS(t, stand.ws)
+			t.Cleanup(func() { _ = connB.Close() })
+			tapB := newSocketTap(connB)
+			at := tapCall(t, connB, tapB, 2, "attach", map[string]any{"sessionId": stand.sid, "offset": 0})
+			var atEnv struct {
+				Error *jsonrpcErrorObj `json:"error"`
+			}
+			if err := json.Unmarshal(at, &atEnv); err != nil || atEnv.Error != nil {
+				t.Fatalf("attach: %v %+v", err, atEnv.Error)
+			}
+			matchCompleted := stand.factAbout(t, stand.appAttemptID, lifecyclepub.AttemptCompleted)
+			var replayedMsg json.RawMessage
+			deadline := time.Now().Add(wantWithin)
+			for replayedMsg == nil && time.Now().Before(deadline) {
+				select {
+				case msg, ok := <-tapB.msgs:
+					if !ok {
+						t.Fatal("reattached socket closed before replayed completion lifecycle.changed")
+					}
+					if matchCompleted(msg) {
+						replayedMsg = msg
+					}
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
+			if replayedMsg == nil {
+				t.Fatal("timed out waiting for replayed completion lifecycle.changed")
+			}
+			replayed := factParams(t, replayedMsg)
+			if replayed.SignalDelivery != live.SignalDelivery {
+				t.Fatalf("replayed signalDelivery = %q, live = %q", replayed.SignalDelivery, live.SignalDelivery)
+			}
+			if replayed.Attempt == nil || replayed.Attempt.ExitCode == nil || *replayed.Attempt.ExitCode != 130 {
+				t.Fatalf("replayed exitCode = %+v, want 130", replayed.Attempt)
+			}
+
+			// Verify ledger.query agrees with both live and replayed facts.
+			raw := tapCall(t, connB, tapB, 3, "ledger.query",
+				map[string]any{"scope": "everywhere", "paneId": heldStopPane, "limit": 50})
+			result := resultOf(t, raw)
+			validateJSON(t, loadSchema(t, "ledger.query.schema.json"), result, "ledger.query, over the wire")
+			var page ledgerQueryResponse
+			if err := json.Unmarshal(result, &page); err != nil {
+				t.Fatalf("ledger.query result: %v", err)
+			}
+			for _, row := range page.Entries {
+				if row.ID != stand.appAttemptID {
+					continue
+				}
+				if row.Status != string(content.EntryFailure) || row.ExitCode == nil || *row.ExitCode != 130 {
+					t.Fatalf("ledger row = status %q exit %v, want failure/130", row.Status, row.ExitCode)
+				}
+				if row.TerminationReason == nil || *row.TerminationReason != tc.wantReason {
+					t.Fatalf("ledger terminationReason = %v, want %q", row.TerminationReason, tc.wantReason)
+				}
+				return
+			}
+			t.Fatalf("ledger.query has no row for %q: %+v", stand.appAttemptID, page.Entries)
+		})
+	}
+}

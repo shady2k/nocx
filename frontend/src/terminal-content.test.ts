@@ -23769,6 +23769,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
         lifecycle: 'running',
         domain: 'd1',
         epoch: 1,
+        signalDelivery: 'delivered',
         attempt: {
           id: 'att-stop-19',
           state: 'completed',
@@ -23795,7 +23796,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
     }
   })
 
-  it('a Stop accepted before the command started is armed, and its 130 still reads as stopped', async () => {
+  it('a held Stop is only pending until the backend reports signalDelivery on completion (nocx-6vgu1)', async () => {
     const client = makeClient()
     const { view, ed, content, teardown } = await mountTerminal(
       makeClipboard(),
@@ -23843,11 +23844,11 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       expect(toast?.message).toContain('Stop is pending')
       expect(toast?.message).not.toContain('will land')
       expect(toast?.message).not.toContain('Nothing is running')
-      // The acceptance is kept, because the byte IS coming: reverting it
-      // would make the completion below — SIGINT's 130 — read as the
-      // program's own failure.
-      expect(rec.stopRequested).toBe(true)
+      // Clicking Stop never sets a local outcome flag on the block (nocx-6vgu1).
+      expect('stopRequested' in rec).toBe(false)
 
+      // Completion without backend signalDelivery=delivered settles as failure,
+      // even though this tab clicked Stop and received `held`.
       handler({
         lane: 'lane-1',
         lifecycle: 'running',
@@ -23862,14 +23863,14 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
         },
       })
       blockClosedHandler(client)('att-held-19')
-      expect(rec.status).toBe('cancelled')
+      expect(rec.status).toBe('failure')
 
       await vi.waitFor(() => expect(rec.el.classList.contains('cmd-block-running')).toBe(false))
-      expect(rec.el.dataset.outcome).toBe('cancelled')
+      expect(rec.el.dataset.outcome).toBe('failure')
       expect(
         rec.el.querySelector(':scope > .cmd-header .cmd-header-right > .ui-meta:not([data-column])')
           ?.textContent,
-      ).toBe('Stopped')
+      ).toBe('Exit 130')
     } finally {
       restore()
       teardown()
@@ -23911,20 +23912,18 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       vi.mocked(showToast).mockClear()
       itemNamed(runningBlockMenu(content), 'stop')!.click()
       await vi.waitFor(() => expect(showToast).toHaveBeenCalled())
-      expect(rec.stopRequested).toBe(true)
+      expect('stopRequested' in rec).toBe(false)
 
       // The obligation ends without a write: the attempt is gone before the
-      // byte could be put in (nocx-zas0d, review finding 2). The acceptance is
-      // therefore NOT evidence of a stop, and the pane must stop treating it as
-      // one — this is the reviewer's case: a nonzero completion arriving after
-      // a stop that never landed.
+      // byte could be put in (nocx-zas0d, nocx-6vgu1). The block stays the
+      // backend's own outcome.
       signalUndeliveredHandler(client)({
         sessionId: sessionOf(content).sessionId,
         signal: 'stop',
         attempt: 'att-undelivered-19',
         reason: 'attempt-closed',
       })
-      expect(rec.stopRequested).toBe(false)
+      expect(rec.el.textContent).not.toContain('Stop failed')
 
       handler({
         lane: 'lane-1',
@@ -24009,19 +24008,18 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
           attempt: 'att-someone-else',
           reason: 'write-refused',
         })
-        expect(rec.stopRequested).toBe(true)
+        expect('stopRequested' in rec).toBe(false)
         expect(showToast).toHaveBeenCalledTimes(1)
         expect(rec.el.textContent).not.toContain('Stop failed')
 
-        // The block's own notice: the mark comes off and the person is told the
-        // command may still be running, with what to do about it.
+        // The block's own notice: the warning label appears and the person is
+        // told the command may still be running, with what to do about it.
         signalUndeliveredHandler(client)({
           sessionId: sessionOf(content).sessionId,
           signal: 'stop',
           attempt: 'att-refused-19',
           reason,
         })
-        expect(rec.stopRequested).toBe(false)
         const calls = vi.mocked(showToast).mock.calls
         const toast = calls[calls.length - 1]?.[0]
         expect(toast).toMatchObject({ level: 'warning' })
@@ -24082,15 +24080,15 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       })
       const rec = scrollbackFor(content).blockManager.runningBlock!
       sessionOf(content).signal.mockResolvedValue({ signal: 'stop', outcome: 'held' })
+      vi.mocked(showToast).mockClear()
       itemNamed(runningBlockMenu(content), 'stop')!.click()
-      await vi.waitFor(() => expect(rec.stopRequested).toBe(true))
+      await vi.waitFor(() => expect(showToast).toHaveBeenCalled())
+      expect('stopRequested' in rec).toBe(false)
 
       // NO session.signalUndelivered IS EVER DELIVERED — a dropped frame, or a
       // reconnect that replayed the fact instead. The completion fact carries
       // the backend's own settlement, and THAT is what the block settles by
-      // (nocx-zas0d, review of 6830b43d, major 2): an outcome that only a
-      // notification could carry would leave this command painted as one the
-      // person stopped.
+      // (nocx-zas0d, nocx-6vgu1).
       handler({
         lane: 'lane-1',
         lifecycle: 'running',
@@ -24100,7 +24098,6 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
         attempt: { id: 'att-state-19', state: 'open' },
       })
       expect(rec.el.querySelector('.cmd-header-right')?.textContent).toContain('Stop failed')
-      expect(rec.stopRequested).toBe(false)
       handler({
         lane: 'lane-1',
         lifecycle: 'running',
@@ -24158,8 +24155,10 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       })
       const rec = scrollbackFor(content).blockManager.runningBlock!
       sessionOf(content).signal.mockResolvedValue({ signal: 'stop', outcome: 'held' })
+      vi.mocked(showToast).mockClear()
       itemNamed(runningBlockMenu(content), 'stop')!.click()
-      await vi.waitFor(() => expect(rec.stopRequested).toBe(true))
+      await vi.waitFor(() => expect(showToast).toHaveBeenCalled())
+      expect('stopRequested' in rec).toBe(false)
 
       const open = {
         lane: 'lane-1',
@@ -24186,7 +24185,6 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
         reason: 'target-unavailable',
       })
       expect(rec.el.textContent).not.toContain('Stop failed')
-      expect(rec.stopRequested).toBe(true)
       handler({
         ...open,
         signalDelivery: 'delivered',
@@ -24236,8 +24234,9 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       handler({ lane: 'lane-1', lifecycle: 'running', domain: 'd1', epoch: 1, attempt: open })
       const rec = scrollbackFor(content).blockManager.runningBlock!
       sessionOf(content).signal.mockResolvedValue({ signal: 'stop', outcome: 'held' })
+      vi.mocked(showToast).mockClear()
       itemNamed(runningBlockMenu(content), 'stop')!.click()
-      await vi.waitFor(() => expect(rec.stopRequested).toBe(true))
+      await vi.waitFor(() => expect(showToast).toHaveBeenCalled())
 
       // The held Stop FAILED, and the notice was dropped: what reaches the pane
       // is the open attempt's fact, re-published with its record (item 4).
@@ -24349,6 +24348,111 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       teardown()
     }
   })
+
+  it.each([
+    {
+      label: 'delivered',
+      signalDelivery: 'delivered' as const,
+      wantStatus: 'cancelled' as const,
+      wantChip: 'Stopped',
+    },
+    {
+      label: 'undelivered',
+      signalDelivery: 'undelivered' as const,
+      wantStatus: 'failure' as const,
+      wantChip: 'Exit 130',
+    },
+    {
+      label: 'absent',
+      signalDelivery: undefined,
+      wantStatus: 'failure' as const,
+      wantChip: 'Exit 130',
+    },
+  ])(
+    'Stop clicker, second tab and reconnect/replay agree on backend exit 130 when signalDelivery is $label (nocx-6vgu1)',
+    async ({ label, signalDelivery, wantStatus, wantChip }) => {
+      const attemptId = `att-parity-${label}`
+      const completionFact = {
+        lane: 'lane-1',
+        lifecycle: 'running' as const,
+        domain: 'd1',
+        epoch: 1,
+        ...(signalDelivery !== undefined ? { signalDelivery } : {}),
+        attempt: {
+          id: attemptId,
+          state: 'completed' as const,
+          exitCode: 130,
+          completedAt: '2026-09-15T00:00:00Z',
+          fence: '8'.repeat(64),
+        },
+      }
+      const runPane = async (clickStop: boolean, replay: boolean) => {
+        const client = makeClient()
+        const { view, ed, content, teardown } = await mountTerminal(
+          makeClipboard(),
+          { attachToDocument: true },
+          client,
+        )
+        const restore = stubScrolling()
+        try {
+          content.setVisible(true)
+          const handler = lifecycleHandler(client)
+          handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+          ed.insertText('sleep 30')
+          view.contentDOM.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+          )
+          const openFact = {
+            lane: 'lane-1',
+            lifecycle: 'running' as const,
+            domain: 'd1',
+            epoch: 1,
+            attempt: {
+              id: attemptId,
+              state: 'open' as const,
+              origin: 'app' as const,
+              submitId: submitToken(client),
+              command: 'sleep 30',
+            },
+          }
+          handler(openFact)
+          const rec = scrollbackFor(content).blockManager.runningBlock!
+          if (clickStop) {
+            // Keep session.signal unresolved (or held) so only backend facts can settle.
+            sessionOf(content).signal.mockResolvedValue({ signal: 'stop', outcome: 'held' })
+            itemNamed(runningBlockMenu(content), 'stop')!.click()
+            await waitForSessionQueue(content)
+          }
+          if (replay) {
+            // Simulate reconnect/replay re-emitting the open and completed facts.
+            handler(openFact)
+          }
+          handler(completionFact)
+          blockClosedHandler(client)(attemptId)
+          await vi.waitFor(() => expect(rec.el.classList.contains('cmd-block-running')).toBe(false))
+          return {
+            status: rec.status,
+            outcome: rec.el.dataset.outcome,
+            chip: rec.el.querySelector(
+              ':scope > .cmd-header .cmd-header-right > .ui-meta:not([data-column])',
+            )?.textContent,
+          }
+        } finally {
+          restore()
+          teardown()
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        }
+      }
+
+      const clicker = await runPane(true, false)
+      const secondTab = await runPane(false, false)
+      const replayed = await runPane(false, true)
+      const expected = { status: wantStatus, outcome: wantStatus, chip: wantChip }
+      expect(clicker).toEqual(expected)
+      expect(secondTab).toEqual(expected)
+      expect(replayed).toEqual(expected)
+    },
+  )
 })
 
 // ═══════════════════════════════════════════════════════════════════════════

@@ -172,10 +172,11 @@ const MAX_PENDING_STORED_ROWS = 8
 /** A block status that has left `running` — the terminal set the DOM
  *  freeze and the block record share. The LOGICAL freeze produces it and
  *  hands it to the VISUAL freeze, so serialization is typed to follow a
- *  terminalized record. `cancelled` (nocx-9bpeq.19) is the live path's own
- *  outcome for a stopped command — unlike `unreconciled`, which the LIVE
- *  path can never produce, this one now can: `freezeFromAttempt` derives it
- *  from `BlockRecord.stopRequested`, never from the exit code alone. */
+ *  terminalized record. `cancelled` (nocx-9bpeq.19, nocx-6vgu1) is the live
+ *  path's own outcome for a stopped command — unlike `unreconciled`, which the
+ *  LIVE path can never produce, this one now can: `freezeFromAttempt` derives
+ *  it solely from the backend's `attempt.signalDelivery === 'delivered'`,
+ *  never from a local Stop click flag or from the exit code alone. */
 export type FrozenStatus = 'success' | 'failure' | 'cancelled' | 'entered' | 'unknown'
 
 /** Where a block is, as its HEADER reports it (nocx-hoeq3).
@@ -846,28 +847,6 @@ export interface BlockRecord {
     readonly nodes: readonly HTMLElement[]
     readonly focused: HTMLElement | null
   }
-  /** Whether THIS block's running command was sent a stop request through
-   *  nocx (nocx-9bpeq.19) — the Stop button or the ⋮ menu's Stop item,
-   *  never Ctrl+C's plain interrupt. Recorded by terminal-content.ts's
-   *  `signalActiveCommand` at the moment the gesture fires, before the
-   *  round trip: the backend states no "stopped by request" fact on a
-   *  completed attempt, and the completion notification can reach the
-   *  renderer before the signal call's own response does over the same
-   *  connection, so waiting for a confirmed `delivered` would still race a
-   *  freeze that got there first. Reverted to false when the backend did
-   *  NOT take the request — `unsupported`, `unreconciled`, `nothing-running`
-   *  — so a stop that never happened cannot mislabel this block's real,
-   *  possibly much later, completion. It is KEPT for `held` (nocx-zas0d),
-   *  which is the backend saying it accepted the Stop and is holding the
-   *  byte until the shell has begun the command: the completion that stop
-   *  causes is SIGINT's 130, and reverting here would paint it as the
-   *  program's own failure. Read once, by `freezeFromAttempt`, to turn a
-   *  nonzero exit into `cancelled` instead of `failure` — and OUTRANKED there
-   *  by the attempt's own `signalDelivery` whenever the backend has one, which
-   *  is what makes this mark a fallback for the request path's synchronous
-   *  `delivered` rather than the last word (nocx-zas0d, review of 6830b43d,
-   *  major 2). */
-  stopRequested: boolean
   /** The latest refusal belongs to this attempt, not to its header node. */
   stopFailure?: string
   stopStatusElement?: HTMLSpanElement
@@ -2171,9 +2150,9 @@ export function createRunningBlock(
  * `status` is the presentation, never derived from the exit code alone:
  * 'entered' (N6) freezes on environment entry — neither success nor
  * failure, no exit code — and the old exitCode === null → 'failure' mapping
- * is exactly the bug this must not inherit. 'cancelled' (nocx-9bpeq.19) is
- * the other exception: a nonzero exit the caller already knows was caused
- * by a stop request through nocx, never derived here either. The D path
+ * is exactly the bug this must not inherit. 'cancelled' (nocx-9bpeq.19,
+ * nocx-6vgu1) is the other exception: a nonzero exit whose backend completion
+ * fact reported `signalDelivery === 'delivered'`, never derived here either. The D path
  * passes 'success'/'failure'/'cancelled' from `freezeFromAttempt`'s own
  * derivation; entry passes 'entered' with a null code.
  */
@@ -3055,7 +3034,6 @@ export class BlockManager {
     const rec = this.blockForAttempt(attemptId)
     if (!rec || rec.status !== 'running') return
     const failed = delivery === 'undelivered'
-    rec.stopRequested = !failed
     // Replay carries only the verdict. Keep the notice's specific reason
     // until a retry lands or the command settles.
     rec.stopFailure = failed
@@ -3809,7 +3787,6 @@ export class BlockManager {
       // Output start is unknown until the backend publishes its screen anchor.
       endLine: startLine,
       cReceived: false,
-      stopRequested: false,
       stopStatusElement,
       el,
     }
@@ -4180,7 +4157,7 @@ export class BlockManager {
     if (attempt.state !== 'completed') return null
     const rec = this.blockForAttempt(attempt.id)
     if (!rec || rec.status !== 'running') return null
-    const { code, status } = this._completedStatus(attempt, rec.stopRequested)
+    const { code, status } = this._completedStatus(attempt)
 
     // LOGICAL freeze — the authenticated event alone flips the block's
     // status, exit code and duration and frees the running slot.
@@ -4195,33 +4172,18 @@ export class BlockManager {
    *  header carries. One owner for the rule, because the running block and a
    *  displaced one are the same question (nocx-evj4b.1.9).
    *
-   *  A nonzero exit is a failure UNLESS the block was sent a stop request
-   *  through nocx (nocx-9bpeq.19): the backend's own completion fact never
-   *  says why the process died — SIGINT's 130 and the escalation ladder's own
-   *  143/137 read exactly like a program's own failure otherwise.
-   *
-   *  THE BACKEND'S OWN SETTLEMENT OUTRANKS THE PANE'S GESTURE (nocx-zas0d,
-   *  review of 6830b43d, major 2). `stopRequested` is the pane's evidence that
-   *  a person asked and the backend ACCEPTED — and for a Stop that arrived
-   *  before the shell's start, acceptance is not delivery. The attempt's
-   *  `signalDelivery` is the backend saying what actually happened, carried
-   *  on the lifecycle fact so it survives a dropped frame and a reconnect: a
-   *  notification a reconnect could lose must not be the only thing keeping a
-   *  command that ran to its own end from being painted as one the person
-   *  stopped. Absent (no Stop was ever accepted for this attempt) is the case
-   *  where the pane's own mark is the whole evidence. */
-  private _completedStatus(
-    attempt: ExecutionAttempt,
-    stopRequested: boolean,
-  ): { code: number | null; status: 'success' | 'failure' | 'cancelled' } {
+   *  The backend alone decides whether a nonzero exit was caused by a Stop
+   *  (nocx-6vgu1): `attempt.signalDelivery === 'delivered'` on the lifecycle
+   *  fact produces `cancelled`; anything else (`undelivered` or absent)
+   *  produces `failure`. No local click flag is ever consulted, so the tab
+   *  that clicked Stop, a second tab, and reconnect/replay always agree. */
+  private _completedStatus(attempt: ExecutionAttempt): {
+    code: number | null
+    status: 'success' | 'failure' | 'cancelled'
+  } {
     const code = attempt.exitCode ?? null
-    const stopped =
-      attempt.signalDelivery === 'delivered'
-        ? true
-        : attempt.signalDelivery === 'undelivered'
-          ? false
-          : stopRequested
-    const status = code === 0 ? 'success' : stopped ? 'cancelled' : 'failure'
+    const status =
+      code === 0 ? 'success' : attempt.signalDelivery === 'delivered' ? 'cancelled' : 'failure'
     return { code, status }
   }
 

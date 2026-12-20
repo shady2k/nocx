@@ -2,7 +2,7 @@ name: Native sandbox probe
 
 on:
   push:
-    branches: [feat/native-tab-sandbox]
+    branches: [feat/sandbox-current]
     paths:
       - '.github/workflows/native-sandbox-probe.yml'
       - 'internal/sandbox/**'

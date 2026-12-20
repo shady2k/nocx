@@ -1,6 +1,6 @@
 # Native sandbox development probe
 
-This is a diagnostic for [the draft sandbox decision](https://github.com/avlokhturov/nocx/blob/2326a66ad0050d34d21dd190b6bf67cb9f7ab63c/docs/decisions/0peks186-native-sandbox-on-linux-and-macos.md).
+This is a diagnostic for [the draft sandbox decision](../../docs/decisions/pr91/0peks186-native-sandbox-on-linux-and-macos.md).
 It runs fixed commands against disposable directories. Do not use it to run
 untrusted workloads. It has no connection to production tabs.
 

@@ -35,10 +35,13 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"strconv"
 	"time"
 
 	"github.com/shady2k/nocx/internal/content"
+	"github.com/shady2k/nocx/internal/git"
 	"github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/deploy"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/hostconn"
 	nocxlog "github.com/shady2k/nocx/internal/log"
@@ -195,6 +198,58 @@ type readoptPass struct {
 	// stageAttemptCtx overrides per-session staging timeout derivation in unit
 	// tests so attempt expiry is deterministic without wall-clock sleeps.
 	stageAttemptCtx func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc)
+	// onPermanent records a session whose reconciliation hit a permanent
+	// incompatible-helper failure after Apply persisted the updated cause.
+	onPermanent func(sessionID string)
+}
+
+var (
+	errHelperIncompatible             = errors.New("helper generation is incompatible with this coordinator")
+	errIncompleteRemoteReadoptBinding = errors.New("incomplete remote readopt binding")
+)
+
+func openOutcomeError(outcome git.OpenOutcome) error {
+	if outcome.State == git.OpenHelperVersionMismatch {
+		return fmt.Errorf("%w: %s", errHelperIncompatible, outcome.Message)
+	}
+	return errors.New(outcome.Message)
+}
+
+func isIncompatibleHelperError(err error) bool {
+	return errors.Is(err, client.ErrVersionMismatch) ||
+		errors.Is(err, client.ErrHashMismatch) ||
+		errors.Is(err, errHelperIncompatible)
+}
+
+// incompatibleHelperGenerationError refuses a canonical helper install whose
+// protocol generation cannot speak proto.Version before any SSH lane or remote
+// process is started (nocx-xzi2t). Non-canonical paths return nil so the
+// handshake check remains the authority.
+func incompatibleHelperGenerationError(helperCommand string) error {
+	if helperCommand == "" {
+		return nil
+	}
+	dir := path.Dir(helperCommand)
+	if !deploy.IsGenerationDir(dir) {
+		return nil
+	}
+	ver, err := deploy.GenerationVersion(dir)
+	if err != nil {
+		return nil
+	}
+	if strconv.Itoa(ver) != proto.Version {
+		return fmt.Errorf("helper generation protocol %d is incompatible with %s: %w", ver, proto.Version, client.ErrVersionMismatch)
+	}
+	return nil
+}
+
+// NotePermanentUnreconciled notifies retryVaultSealedPass that a session
+// settled on a permanent incompatible-helper error and must leave
+// vaultSealedIDs immediately (nocx-xzi2t).
+func (rp *readoptPass) NotePermanentUnreconciled(sessionID string) {
+	if rp != nil && rp.onPermanent != nil && sessionID != "" {
+		rp.onPermanent(sessionID)
+	}
 }
 
 func (rp *readoptPass) newStageAttemptCtx(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
@@ -289,7 +344,10 @@ func resumable(p content.PendingSession) bool { return p.PaneID != "" && p.Gener
 // consumes this exact helper; errors leave no staged channel behind.
 func (rp *readoptPass) stageReadopt(ctx context.Context, p content.PendingSession) error {
 	if rp == nil || rp.registry == nil || rp.routes == nil || p.SessionID == "" || p.Generation == "" || p.Host == "" || p.ProfileID == "" || p.HelperCommand == "" {
-		return errors.New("incomplete remote readopt binding")
+		return errIncompleteRemoteReadoptBinding
+	}
+	if err := incompatibleHelperGenerationError(p.HelperCommand); err != nil {
+		return err
 	}
 	host, cfg, err := rp.routes.Resolve(p.ProfileID)
 	if err != nil {
@@ -297,6 +355,9 @@ func (rp *readoptPass) stageReadopt(ctx context.Context, p content.PendingSessio
 	}
 	if cfg == nil {
 		return errors.New("the connection this session was opened on resolved to nothing")
+	}
+	if err := checkRecordedRoute(p, host, cfg); err != nil {
+		return err
 	}
 	opts := session.SSHOptionsFromConfig(cfg)
 	if account := accountFromOptions(opts); host != p.Host || account != p.Account {
@@ -341,6 +402,9 @@ func (rp *readoptPass) CloseClaimedSession(ctx context.Context, p content.Pendin
 func (rp *readoptPass) closeFarClaim(ctx context.Context, p content.PendingSession) (client.ClaimOutcome, error) {
 	if rp.registry == nil || p.ClaimGeneration == "" {
 		return client.ClaimUnknown, nil
+	}
+	if err := incompatibleHelperGenerationError(p.HelperCommand); err != nil {
+		return client.ClaimUnknown, err
 	}
 	// THE SAME PINNED ROUTE, NO INSTALL AND NO SPAWN (ALX-2174). The claim is
 	// settled by the helper that would have run the request: its installed
@@ -394,6 +458,12 @@ func (rp *readoptPass) closeLocalClaim(ctx context.Context, p content.PendingSes
 func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (sessionInventory, error) {
 	if rp == nil {
 		return nil, nil
+	}
+	if !isLocalBinding(p) && rp.registry != nil && p.SessionID != "" {
+		// Release any staged channel on every remote return path — including
+		// non-resumable rows, missing routes/adopter, admitHelper refusal, and
+		// route mismatches — before Readopt hands control back (nocx-xzi2t).
+		defer rp.registry.discardReadoptHelper(session.ID(p.SessionID))
 	}
 	if !resumable(p) {
 		// A LOCAL BINDING NOBODY SHOWED IS STILL A QUESTION (nocx-oalo1.8.7,
@@ -450,11 +520,6 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 		return nil, err
 	}
 	defer release()
-	defer func() {
-		if p.SessionID != "" {
-			rp.registry.discardReadoptHelper(session.ID(p.SessionID))
-		}
-	}()
 	// THE ROUTE IS REQUIRED IN FULL, and a partial one is refused rather than
 	// completed by inference. Deriving a host from a session id, or a
 	// generation from a host, is exactly what nocx-k6p18.15's ordering exists
@@ -470,6 +535,9 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 		p.HelperCommand == "" || p.PaneID == "" ||
 		(p.ProfileID == "" && p.Route == nil) {
 		return nil, nil
+	}
+	if compatErr := incompatibleHelperGenerationError(p.HelperCommand); compatErr != nil {
+		return nil, compatErr
 	}
 
 	_, cfg, err := rp.routeFor(p)
@@ -546,7 +614,7 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 		h.mu.Lock()
 		h.closeLocked()
 		h.mu.Unlock()
-		return nil, errors.New(outcome.Message)
+		return nil, openOutcomeError(outcome)
 	}
 
 	entries, err := c.Sessions(ctx)

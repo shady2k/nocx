@@ -31743,3 +31743,91 @@ describe('the sudo password card owns its input', () => {
     }
   })
 })
+
+describe('an open tab updates its unreconciled banner on ledger.reconciled (nocx-xzi2t)', () => {
+  it('changes vault-locked text to the updated cause and removes the banner when reconciled', async () => {
+    let unreconciled: 'vaultSealed' | 'noInventory' | null = 'vaultSealed'
+    let ledgerReads = 0
+    const client = makeClient()
+    client.call.mockImplementation((method: string, params?: unknown) => {
+      if (method === 'ledger.query') {
+        ledgerReads += 1
+        const p = params as { paneId?: string }
+        const status = unreconciled === null ? 'completed' : 'unreconciled'
+        return Promise.resolve({
+          entries: p.paneId
+            ? [
+                {
+                  id: 'e-vault-locked',
+                  seq: 1,
+                  environmentId: 'env',
+                  host: 'host.example',
+                  cwd: '/repo',
+                  kind: 'shell',
+                  source: 'user',
+                  intent: 'sleep 100',
+                  status,
+                  unreconciled,
+                  startedAt: 1000,
+                  durationMs: unreconciled === null ? 500 : null,
+                  exitCode: unreconciled === null ? 0 : null,
+                  terminationReason: unreconciled === null ? 'exited' : null,
+                },
+              ]
+            : [],
+          scope: 'everywhere',
+          exhausted: true,
+          hasRows: true,
+          coverage: null,
+        })
+      }
+      if (method === 'ledger.get') {
+        return Promise.resolve({ entry: {}, edges: [], artifacts: [] })
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+
+    const anchored = anchoredPane()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { pane: anchored },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      await vi.waitFor(() => {
+        const notice = tab.pane.querySelector('.nocx-unreconciled-notice')
+        expect(notice?.textContent ?? '').toContain('the vault is locked')
+      })
+
+      const notify = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'ledger.reconciled',
+      )?.[1] as ((params: unknown) => void) | undefined
+      expect(notify).toBeDefined()
+
+      const readsBeforeOtherPane = ledgerReads
+      notify!({ paneId: 'other-pane' })
+      await Promise.resolve()
+      expect(ledgerReads).toBe(readsBeforeOtherPane)
+      expect(tab.pane.querySelector('.nocx-unreconciled-notice')?.textContent ?? '').toContain(
+        'the vault is locked',
+      )
+
+      unreconciled = 'noInventory'
+      notify!({ paneId: anchored.paneId })
+      await vi.waitFor(() => {
+        const text = tab.pane.querySelector('.nocx-unreconciled-notice')?.textContent ?? ''
+        expect(text).not.toContain('the vault is locked')
+        expect(text).toContain('nothing on this host can be asked')
+      })
+
+      unreconciled = null
+      notify!({ paneId: anchored.paneId })
+      await vi.waitFor(() => {
+        expect(tab.pane.querySelector('.nocx-unreconciled-notice')).toBeNull()
+      })
+    } finally {
+      teardown()
+    }
+  })
+})

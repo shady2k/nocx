@@ -175,6 +175,174 @@ type ledgerReconciledNotifier interface {
 	NotifyLedgerReconciled(ctx context.Context, paneID string)
 }
 
+type permanentUnreconciledObserver interface {
+	NotePermanentUnreconciled(sessionID string)
+}
+
+// reconciliationInventories memoizes inventory LiveSessions answers across one
+// reconciliation pass so each matching inventory is queried at most once.
+type reconciliationInventories struct {
+	list     []sessionInventory
+	answers  []map[string]struct{}
+	failures []error
+	asked    []bool
+}
+
+func newReconciliationInventories(inventories []sessionInventory) *reconciliationInventories {
+	return &reconciliationInventories{
+		list:     inventories,
+		answers:  make([]map[string]struct{}, len(inventories)),
+		failures: make([]error, len(inventories)),
+		asked:    make([]bool, len(inventories)),
+	}
+}
+
+// judgeFromInventory turns ONE inventory's answer into ONE verdict, and it is
+// the only place in this file that does. Two callers — an inventory this
+// coordinator already held, and one a re-adoption brought into existence — and
+// one rule for both, because "an error is unknown, an answer that names the
+// session is live, an answer that does not is absent" is a single decision and
+// two copies of it would be two decisions that agree until they do not (AD-8).
+func judgeFromInventory(j *content.SessionJudgement, sessionID string, live map[string]struct{}, err error) {
+	switch {
+	case err != nil:
+		j.Verdict = content.VerdictUnknown
+		j.Cause = causeFor(err)
+		j.Detail = err.Error()
+	default:
+		if _, isLive := live[sessionID]; isLive {
+			j.Verdict = content.VerdictLive
+		} else {
+			// The one path to absent: an inventory that owns this id
+			// space was asked, answered, and does not report it.
+			j.Verdict = content.VerdictAbsent
+		}
+	}
+}
+
+// reconcilePendingSession evaluates, applies, and notifies for one pending
+// session within a larger pass, without re-reading Pending or running
+// SweepStale mid-queue (nocx-xzi2t).
+func reconcilePendingSession(
+	ctx context.Context,
+	rec content.SessionReconciler,
+	p content.PendingSession,
+	invs *reconciliationInventories,
+	readopt sessionReadopter,
+	logger *slog.Logger,
+) {
+	if ctx.Err() != nil {
+		return
+	}
+	if isSpawnClaim(p) {
+		// A CLAIM IS NOT A SESSION. It has no id space, so no inventory
+		// owns it, and `unknown` here would put "a command may still be
+		// running" in front of a person for a request nobody ever named.
+		// Its own pass above is where its fate is decided; a claim that
+		// could not be settled stays carried over and is asked about again.
+		return
+	}
+	j := content.SessionJudgement{SessionID: p.SessionID}
+	var incompatibleErr error
+	owner := -1
+	matches := 0
+	for i, inv := range invs.list {
+		if inventoryMatchesSession(inv, p) {
+			owner = i
+			matches++
+		}
+	}
+	switch {
+	case matches > 1:
+		// Multiple owners indicate duplicate registration. Choosing one
+		// would make a broken ownership map silently first-wins.
+		j.Verdict = content.VerdictUnknown
+		j.Cause = content.CauseAmbiguousInventory
+		j.Detail = "multiple inventories claim this session id space"
+	case matches == 1:
+		if !invs.asked[owner] {
+			invs.answers[owner], invs.failures[owner] = invs.list[owner].LiveSessions(ctx)
+			invs.asked[owner] = true
+		}
+		incompatibleErr = invs.failures[owner]
+		judgeFromInventory(&j, p.SessionID, invs.answers[owner], invs.failures[owner])
+	case readopt == nil:
+		j.Verdict = content.VerdictUnknown
+		j.Cause = content.CauseNoInventory
+	default:
+		// NOBODY THIS COORDINATOR ALREADY HOLDS CAN JUDGE IT — which on a
+		// cold start is every carried-over session, because helper channels
+		// are opened by tabs and a process that has opened no tab has none.
+		// This is where the binding stops being only a fact and becomes a
+		// connection: the readopter dials the generation the binding names,
+		// asks it once, and takes the session back if it is there
+		// (nocx-k6p18.30).
+		//
+		// THE ANSWER IS NOT REUSED FOR THE NEXT SESSION, deliberately. Each
+		// carried-over session is offered to the readopter on its own, so
+		// two sessions on one host are two re-adoptions rather than one
+		// re-adoption and one session judged live and left behind. The cost
+		// is one helper channel per session, which is what OpenHosted
+		// already spends and for the same reason.
+		inv, readoptErr := readopt.Readopt(ctx, p)
+		switch {
+		case readoptErr != nil:
+			// A failure is never a verdict, here least of all: this is the
+			// branch a host that is simply switched off arrives on, and
+			// `absent` would delete the recording of a build that is merely
+			// out of reach.
+			incompatibleErr = readoptErr
+			j.Verdict = content.VerdictUnknown
+			j.Cause = causeFor(readoptErr)
+			j.Detail = readoptErr.Error()
+		case inv == nil || !inv.Owns(p.SessionID):
+			// No route was recorded, or what answered does not own this id
+			// space. Either way nobody may judge it, which is exactly the
+			// answer that stood before re-adoption existed.
+			j.Verdict = content.VerdictUnknown
+			j.Cause = content.CauseNoInventory
+		default:
+			live, liveErr := inv.LiveSessions(ctx)
+			incompatibleErr = liveErr
+			judgeFromInventory(&j, p.SessionID, live, liveErr)
+		}
+	}
+	if applyErr := rec.Apply(ctx, j); applyErr != nil {
+		// The session stays pending and the next pass repeats it.
+		logger.Warn("a carried-over session could not be reconciled",
+			"session", p.SessionID, "verdict", string(j.Verdict), "error", applyErr)
+		return
+	}
+	if j.Verdict == content.VerdictUnknown && isIncompatibleHelperError(incompatibleErr) {
+		if observer, ok := readopt.(permanentUnreconciledObserver); ok {
+			observer.NotePermanentUnreconciled(p.SessionID)
+		}
+	}
+	if p.PaneID != "" && (j.Verdict == content.VerdictAbsent || j.Verdict == content.VerdictLive || j.Cause != p.Cause) {
+		if notifier, ok := readopt.(ledgerReconciledNotifier); ok {
+			notifier.NotifyLedgerReconciled(ctx, p.PaneID)
+		}
+	}
+}
+
+// sweepStaleRecordings runs the replacement age bound once after an entire
+// reconciliation pass has attempted every queued session.
+func sweepStaleRecordings(ctx context.Context, rec content.SessionReconciler, retention time.Duration, logger *slog.Logger) {
+	if ctx.Err() != nil {
+		return
+	}
+	// The replacement bound, and it runs every pass rather than only at
+	// startup: `dropDeadSessions` was the ONLY bound on session recordings,
+	// and the absent path restores it only for hosts that come back. This is
+	// the other half, for the ones that never do.
+	if swept, sweepErr := rec.SweepStale(ctx, retention); sweepErr != nil {
+		logger.Warn("the recordings of unreachable hosts could not be bounded by age", "error", sweepErr)
+	} else if swept > 0 {
+		logger.Info("recordings of sessions nobody could ask about were removed by age",
+			"sessions", swept, "age", retention.String())
+	}
+}
+
 // reconcileSessions is one pass: every session the store carried over gets
 // exactly one verdict, and then the age bound runs.
 //
@@ -214,133 +382,14 @@ func reconcileSessions(
 	// after a pending session's persisted generation has selected it. This
 	// ordering is the safety property: asking a helper about another
 	// generation's id space could turn its truthful absence into deletion.
-	answers := make([]map[string]struct{}, len(inventories))
-	failures := make([]error, len(inventories))
-	asked := make([]bool, len(inventories))
-
-	// judgeFrom turns ONE inventory's answer into ONE verdict, and it is the
-	// only place in this file that does. Two callers — an inventory this
-	// coordinator already held, and one a re-adoption brought into existence —
-	// and one rule for both, because "an error is unknown, an answer that names
-	// the session is live, an answer that does not is absent" is a single
-	// decision and two copies of it would be two decisions that agree until
-	// they do not (AD-8).
-	judgeFrom := func(j *content.SessionJudgement, sessionID string, live map[string]struct{}, err error) {
-		switch {
-		case err != nil:
-			j.Verdict = content.VerdictUnknown
-			j.Cause = causeFor(err)
-			j.Detail = err.Error()
-		default:
-			if _, isLive := live[sessionID]; isLive {
-				j.Verdict = content.VerdictLive
-			} else {
-				// The one path to absent: an inventory that owns this id
-				// space was asked, answered, and does not report it.
-				j.Verdict = content.VerdictAbsent
-			}
-		}
-	}
-
+	invs := newReconciliationInventories(inventories)
 	for _, p := range pending {
 		if ctx.Err() != nil {
 			return
 		}
-		if isSpawnClaim(p) {
-			// A CLAIM IS NOT A SESSION. It has no id space, so no inventory
-			// owns it, and `unknown` here would put "a command may still be
-			// running" in front of a person for a request nobody ever named.
-			// Its own pass above is where its fate is decided; a claim that
-			// could not be settled stays carried over and is asked about again.
-			continue
-		}
-		j := content.SessionJudgement{SessionID: p.SessionID}
-		owner := -1
-		matches := 0
-		for i, inv := range inventories {
-			if inventoryMatchesSession(inv, p) {
-				owner = i
-				matches++
-			}
-		}
-		switch {
-		case matches > 1:
-			// Multiple owners indicate duplicate registration. Choosing one
-			// would make a broken ownership map silently first-wins.
-			j.Verdict = content.VerdictUnknown
-			j.Cause = content.CauseAmbiguousInventory
-			j.Detail = "multiple inventories claim this session id space"
-		case matches == 1:
-			if !asked[owner] {
-				answers[owner], failures[owner] = inventories[owner].LiveSessions(ctx)
-				asked[owner] = true
-			}
-			judgeFrom(&j, p.SessionID, answers[owner], failures[owner])
-		case readopt == nil:
-			j.Verdict = content.VerdictUnknown
-			j.Cause = content.CauseNoInventory
-		default:
-			// NOBODY THIS COORDINATOR ALREADY HOLDS CAN JUDGE IT — which on a
-			// cold start is every carried-over session, because helper channels
-			// are opened by tabs and a process that has opened no tab has none.
-			// This is where the binding stops being only a fact and becomes a
-			// connection: the readopter dials the generation the binding names,
-			// asks it once, and takes the session back if it is there
-			// (nocx-k6p18.30).
-			//
-			// THE ANSWER IS NOT REUSED FOR THE NEXT SESSION, deliberately. Each
-			// carried-over session is offered to the readopter on its own, so
-			// two sessions on one host are two re-adoptions rather than one
-			// re-adoption and one session judged live and left behind. The cost
-			// is one helper channel per session, which is what OpenHosted
-			// already spends and for the same reason.
-			inv, readoptErr := readopt.Readopt(ctx, p)
-			switch {
-			case readoptErr != nil:
-				// A failure is never a verdict, here least of all: this is the
-				// branch a host that is simply switched off arrives on, and
-				// `absent` would delete the recording of a build that is merely
-				// out of reach.
-				j.Verdict = content.VerdictUnknown
-				j.Cause = causeFor(readoptErr)
-				j.Detail = readoptErr.Error()
-			case inv == nil || !inv.Owns(p.SessionID):
-				// No route was recorded, or what answered does not own this id
-				// space. Either way nobody may judge it, which is exactly the
-				// answer that stood before re-adoption existed.
-				j.Verdict = content.VerdictUnknown
-				j.Cause = content.CauseNoInventory
-			default:
-				live, liveErr := inv.LiveSessions(ctx)
-				judgeFrom(&j, p.SessionID, live, liveErr)
-			}
-		}
-		if applyErr := rec.Apply(ctx, j); applyErr != nil {
-			// The session stays pending and the next pass repeats it.
-			logger.Warn("a carried-over session could not be reconciled",
-				"session", p.SessionID, "verdict", string(j.Verdict), "error", applyErr)
-			continue
-		}
-		if p.PaneID != "" && (j.Verdict == content.VerdictAbsent || j.Verdict == content.VerdictLive) {
-			if notifier, ok := readopt.(ledgerReconciledNotifier); ok {
-				notifier.NotifyLedgerReconciled(ctx, p.PaneID)
-			}
-		}
+		reconcilePendingSession(ctx, rec, p, invs, readopt, logger)
 	}
-
-	if ctx.Err() != nil {
-		return
-	}
-	// The replacement bound, and it runs every pass rather than only at
-	// startup: `dropDeadSessions` was the ONLY bound on session recordings,
-	// and the absent path restores it only for hosts that come back. This is
-	// the other half, for the ones that never do.
-	if swept, sweepErr := rec.SweepStale(ctx, retention); sweepErr != nil {
-		logger.Warn("the recordings of unreachable hosts could not be bounded by age", "error", sweepErr)
-	} else if swept > 0 {
-		logger.Info("recordings of sessions nobody could ask about were removed by age",
-			"sessions", swept, "age", retention.String())
-	}
+	sweepStaleRecordings(ctx, rec, retention, logger)
 }
 
 // causeFor classifies why an inventory could not answer, into the closed
@@ -367,6 +416,8 @@ func causeFor(err error) content.UnreconciledCause {
 	switch {
 	case err == nil:
 		return content.CauseNotYetAsked
+	case isIncompatibleHelperError(err):
+		return content.CauseNoInventory
 	case errors.Is(err, errLocalEndpointUnreachable):
 		return content.CauseLocalEndpointUnreachable
 	case errors.Is(err, vault.ErrVaultSealed), errors.Is(err, vault.ErrVaultUninitialized),

@@ -448,5 +448,51 @@ if [ -z "$ts_reactivity" ]; then
   exit 1
 fi
 
-echo "OK — all 10 lint rules fired; kit identities verified; CSS colour + integrity + row-grammar + error-vocabulary + menu-icons + glyph-icons + page-root verified (11 integrity rules)"
+# ── Stop-outcome owner fixture check (nocx-6vgu1) ───────────────────────────
+stop_outcome_bad="${fixture_dir}/__gate_stop_outcome_bad.ts"
+stop_outcome_ok="${fixture_dir}/__gate_stop_outcome_ok.ts"
+cleanup_stop_outcome_fixtures() { rm -f "$stop_outcome_bad" "$stop_outcome_ok"; }
+trap cleanup_stop_outcome_fixtures EXIT INT TERM
+cat > "$stop_outcome_bad" <<'FIXTURE'
+interface BlockRecord { stopRequested: boolean }
+class GateStopCheck {
+  private _completedStatus(attempt: unknown, localFlag: boolean) {
+    return { attempt, localFlag }
+  }
+  private signalActiveCommand(): void {
+    const targetBlock = { status: 'running' }
+    this.markStopped(targetBlock)
+  }
+  private markStopped(block: { status: string }): void {
+    block.status = 'cancelled'
+  }
+}
+void GateStopCheck
+FIXTURE
+cat > "$stop_outcome_ok" <<'FIXTURE'
+class GateStopClean {
+  private _completedStatus(attempt: { exitCode?: number; signalDelivery?: string }) {
+    return attempt.exitCode === 0 ? 'success' : attempt.signalDelivery === 'delivered' ? 'cancelled' : 'failure'
+  }
+}
+void GateStopClean
+FIXTURE
+stop_outcome_check=$(node "${fixture_dir}/check-stop-outcome-owner.mjs" "$stop_outcome_bad" 2>/dev/null || true)
+stop_outcome_ok_rc=0
+node "${fixture_dir}/check-stop-outcome-owner.mjs" "$stop_outcome_ok" >/dev/null 2>&1 || stop_outcome_ok_rc=$?
+cleanup_stop_outcome_fixtures
+trap - EXIT INT TERM
+
+for rule in stop-requested-flag local-stop-block-outcome block-status-outside-owner completed-status-local-arg; do
+  if ! echo "$stop_outcome_check" | grep -q "\"rule\":\"${rule}\""; then
+    echo "STOP-OUTCOME OWNER GATE FAILED — rule '${rule}' did not fire on the fixture"
+    exit 1
+  fi
+done
+if [ "$stop_outcome_ok_rc" -ne 0 ]; then
+  echo "STOP-OUTCOME OWNER GATE FAILED — clean fixture was rejected"
+  exit 1
+fi
+
+echo "OK — all 10 lint rules fired; kit identities verified; CSS colour + integrity + row-grammar + error-vocabulary + menu-icons + glyph-icons + page-root + stop-outcome-owner verified (11 integrity rules)"
 exit 0

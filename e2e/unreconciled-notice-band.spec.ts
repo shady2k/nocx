@@ -249,8 +249,9 @@ test.describe('the third state sits in the pane as a band (nocx-xn63t.6.36)', ()
 
   test('the notice spans the pane and meets what is under it with no gap', async () => {
     // THE CEILING HAS TO BE ABOVE THE WAITS THIS TEST DECLARES (30 s for the
-    // running block, 90 s for the restored tab, 60 s for the notice, and the
-    // crash, the restart and the reload between them). The suite's 30 s ceiling
+    // running block, 90 s for the restored tab, 30 s for the connection overlay
+    // to close, 60 s for the notice, and the crash, the restart and the reload
+    // between them). The suite's 30 s ceiling
     // exists to cut off a test that hangs; this one spends that much on its
     // FIRST wait and then asks for 150 s more, so at 30 s Playwright cut it off
     // while it was still legitimately waiting. Measured in CI run 49147555686,
@@ -272,6 +273,15 @@ test.describe('the third state sits in the pane as a band (nocx-xn63t.6.36)', ()
     endpoint = await backend.start()
     await page.reload()
     await expect(page.locator(TAB)).toHaveCount(1, { timeout: 90_000 })
+
+    // ConnectionOverlay stays open in the top layer for its 1 s minimum display
+    // plus exit fade even after the tab and notice render behind it, while the
+    // closed <dialog> stays mounted without `open`. Wait for it to leave before
+    // measuring and taking screenshots.
+    const overlay = page.locator('dialog.ui-connection-overlay')
+    await expect(overlay).toHaveCount(1, { timeout: 30_000 })
+    await expect(overlay).not.toHaveAttribute('open', { timeout: 30_000 })
+    await expect(overlay).toBeHidden()
 
     // THE THIRD STATE IS UP, which is the state the whole spec is about: the
     // notice is drawn because a row's session could not be judged.
@@ -387,6 +397,9 @@ test.describe('the third state sits in the pane as a band (nocx-xn63t.6.36)', ()
       outsideMagenta: number
     }
     try {
+      await expect(overlay).toHaveCount(1)
+      await expect(overlay).not.toHaveAttribute('open')
+      await expect(overlay).toBeHidden()
       await waitTwoFrames()
       const before = await page.screenshot({ clip: probe.clip, animations: 'allow' })
       await page.evaluate(() => {

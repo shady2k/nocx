@@ -461,7 +461,10 @@ class GateStopCheck {
   }
   private signalActiveCommand(): void {
     const targetBlock = { status: 'running' }
-    targetBlock.status = 'cancelled'
+    this.markStopped(targetBlock)
+  }
+  private markStopped(block: { status: string }): void {
+    block.status = 'cancelled'
   }
 }
 void GateStopCheck
@@ -480,7 +483,7 @@ node "${fixture_dir}/check-stop-outcome-owner.mjs" "$stop_outcome_ok" >/dev/null
 cleanup_stop_outcome_fixtures
 trap - EXIT INT TERM
 
-for rule in stop-requested-flag local-stop-block-outcome completed-status-local-arg; do
+for rule in stop-requested-flag local-stop-block-outcome block-status-outside-owner completed-status-local-arg; do
   if ! echo "$stop_outcome_check" | grep -q "\"rule\":\"${rule}\""; then
     echo "STOP-OUTCOME OWNER GATE FAILED — rule '${rule}' did not fire on the fixture"
     exit 1

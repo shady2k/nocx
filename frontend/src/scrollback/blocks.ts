@@ -820,12 +820,11 @@ export interface BlockRecord {
    *  neither success nor failure, no exit code — the block the ssh command
    *  froze into when the remote session began. 'unknown' = the bound
    *  attempt was abandoned (ADR-0024 §5): frozen, never successful, no
-   *  reported exit code. 'cancelled' = the person stopped it (nocx-9bpeq.19)
-   *  — SIGINT's 130 and the escalation ladder's own 143/137 are otherwise
-   *  indistinguishable from the program's own failure, since the backend's
-   *  completion fact (contracts/lifecycle.changed.schema.json's `attempt`)
-   *  states only `exitCode`, never a cause. */
-  status: 'running' | 'success' | 'failure' | 'cancelled' | 'entered' | 'unknown'
+   *  reported exit code. 'cancelled' = the backend confirmed a Stop reached
+   *  this command (`attempt.signalDelivery === 'delivered'`, nocx-6vgu1).
+   *  Read-only outside BlockManager._logicalFreeze so no Stop handler or
+   *  helper can mutate a block's completion outcome directly. */
+  readonly status: 'running' | 'success' | 'failure' | 'cancelled' | 'entered' | 'unknown'
   /** The running signals a PARKED block suppressed, and which of them the
    *  person's keyboard was on — put back by `unparkBlock` (ALX-2804).
    *
@@ -4000,7 +3999,8 @@ export class BlockManager {
           : this._now() - rec.startedAt
         : blockMs
     rec.exitCode = exitCode
-    rec.status = status
+    // BlockManager._logicalFreeze is the sole writer of BlockRecord.status (nocx-6vgu1).
+    ;(rec as Omit<BlockRecord, 'status'> & { status: BlockRecord['status'] }).status = status
     rec.stopFailure = undefined
     rec.stopStatusElement = undefined
     // A PARKED BLOCK IS SETTLED BY THIS, and the signals it held must never

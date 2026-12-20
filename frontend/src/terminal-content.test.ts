@@ -24353,24 +24353,27 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
     {
       label: 'delivered',
       signalDelivery: 'delivered' as const,
+      terminationReason: 'user-killed',
       wantStatus: 'cancelled' as const,
       wantChip: 'Stopped',
     },
     {
       label: 'undelivered',
       signalDelivery: 'undelivered' as const,
+      terminationReason: 'completed',
       wantStatus: 'failure' as const,
       wantChip: 'Exit 130',
     },
     {
       label: 'absent',
       signalDelivery: undefined,
+      terminationReason: null,
       wantStatus: 'failure' as const,
       wantChip: 'Exit 130',
     },
   ])(
-    'Stop clicker, second tab and reconnect/replay agree on backend exit 130 when signalDelivery is $label (nocx-6vgu1)',
-    async ({ label, signalDelivery, wantStatus, wantChip }) => {
+    'Stop clicker, second tab, reattach replay and ledger restore agree on backend exit 130 when signalDelivery is $label (nocx-6vgu1)',
+    async ({ label, signalDelivery, terminationReason, wantStatus, wantChip }) => {
       const attemptId = `att-parity-${label}`
       const completionFact = {
         lane: 'lane-1',
@@ -24386,7 +24389,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
           fence: '8'.repeat(64),
         },
       }
-      const runPane = async (clickStop: boolean, replay: boolean) => {
+      const runLivePane = async (clickStop: boolean) => {
         const client = makeClient()
         const { view, ed, content, teardown } = await mountTerminal(
           makeClipboard(),
@@ -24423,10 +24426,6 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
             itemNamed(runningBlockMenu(content), 'stop')!.click()
             await waitForSessionQueue(content)
           }
-          if (replay) {
-            // Simulate reconnect/replay re-emitting the open and completed facts.
-            handler(openFact)
-          }
           handler(completionFact)
           blockClosedHandler(client)(attemptId)
           await vi.waitFor(() => expect(rec.el.classList.contains('cmd-block-running')).toBe(false))
@@ -24444,13 +24443,135 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
         }
       }
 
-      const clicker = await runPane(true, false)
-      const secondTab = await runPane(false, false)
-      const replayed = await runPane(false, true)
+      // Fresh pane that never submitted or clicked Stop, receiving the backend
+      // replay over lifecycle.changed on reattach (signalDelivery path).
+      const runReattachedPane = async () => {
+        const client = makeClient()
+        const { content, teardown } = await mountTerminal(
+          makeClipboard(),
+          { attachToDocument: true },
+          client,
+        )
+        const restore = stubScrolling()
+        try {
+          content.setVisible(true)
+          const handler = lifecycleHandler(client)
+          handler({
+            lane: 'lane-1',
+            lifecycle: 'running',
+            domain: 'd1',
+            epoch: 1,
+            ...(signalDelivery !== undefined ? { signalDelivery } : {}),
+            attempt: {
+              id: attemptId,
+              state: 'open',
+              origin: 'shell',
+              command: 'sleep 30',
+            },
+          })
+          const rec = scrollbackFor(content).blockManager.blockForAttempt(attemptId)!
+          expect(rec).not.toBeNull()
+          handler(completionFact)
+          blockClosedHandler(client)(attemptId)
+          await vi.waitFor(() => expect(rec.el.classList.contains('cmd-block-running')).toBe(false))
+          return {
+            status: rec.status,
+            outcome: rec.el.dataset.outcome,
+            chip: rec.el.querySelector(
+              ':scope > .cmd-header .cmd-header-right > .ui-meta:not([data-column])',
+            )?.textContent,
+          }
+        } finally {
+          restore()
+          teardown()
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        }
+      }
+
+      // Fresh pane restoring through the production restorePast() ->
+      // blocksForPane() (ledger.query terminationReason) -> restoredBlock() path.
+      const runRestoredPane = async () => {
+        const client = makeClient()
+        client.call.mockImplementation((method: string, params?: unknown) => {
+          if (method === 'ledger.query') {
+            const p = params as { paneId?: string }
+            return Promise.resolve({
+              entries: p.paneId
+                ? [
+                    {
+                      id: attemptId,
+                      seq: 1,
+                      environmentId: 'env',
+                      host: null,
+                      cwd: '/repo',
+                      kind: 'shell',
+                      source: 'user',
+                      intent: 'sleep 30',
+                      phase: 'closed',
+                      status: 'failure',
+                      terminationReason,
+                      submittedAt: 1,
+                      startedAt: 1,
+                      endedAt: 2,
+                      durationMs: 1200,
+                      exitCode: 130,
+                      maskedCount: 0,
+                      maskedKinds: [],
+                      redactions: [],
+                    },
+                  ]
+                : [],
+              scope: 'everywhere',
+              exhausted: true,
+              hasRows: true,
+              coverage: null,
+            })
+          }
+          if (method === 'ledger.get') {
+            return Promise.resolve({ entry: {}, edges: [], artifacts: [] })
+          }
+          return Promise.reject(new Error('no store wired (fake)'))
+        })
+        const { content, teardown } = await mountTerminal(
+          makeClipboard(),
+          { attachToDocument: true },
+          client,
+        )
+        const restore = stubScrolling()
+        try {
+          content.setVisible(true)
+          const inner = scrollbackFor(content).scrollbackInner
+          await vi.waitFor(() => {
+            expect(
+              inner.querySelector(`[data-restored="true"][data-entry-id="${attemptId}"]`),
+            ).not.toBeNull()
+          })
+          const el = inner.querySelector<HTMLElement>(
+            `[data-restored="true"][data-entry-id="${attemptId}"]`,
+          )!
+          return {
+            status: el.dataset.restoredStatus,
+            outcome: el.dataset.outcome,
+            chip: el.querySelector(
+              ':scope > .cmd-header .cmd-header-right > .ui-meta:not([data-column])',
+            )?.textContent,
+          }
+        } finally {
+          restore()
+          teardown()
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        }
+      }
+
+      const clicker = await runLivePane(true)
+      const secondTab = await runLivePane(false)
+      const reattached = await runReattachedPane()
+      const restored = await runRestoredPane()
       const expected = { status: wantStatus, outcome: wantStatus, chip: wantChip }
       expect(clicker).toEqual(expected)
       expect(secondTab).toEqual(expected)
-      expect(replayed).toEqual(expected)
+      expect(reattached).toEqual(expected)
+      expect(restored).toEqual(expected)
     },
   )
 })

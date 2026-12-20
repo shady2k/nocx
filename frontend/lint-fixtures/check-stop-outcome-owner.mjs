@@ -13,10 +13,19 @@
  *
  *   stop-requested-flag
  *       Any declaration, destructuring, read, or write of `stopRequested`.
+ *   block-status-outside-owner
+ *       Any mutation of a `.status` property (assignment, `Object.assign`, or
+ *       `Object.defineProperty`) outside the two storage owners:
+ *         - `src/scrollback/blocks.ts` inside `BlockManager._logicalFreeze`
+ *           (the sole owner of `BlockRecord.status`)
+ *         - `src/command-ledger.ts` inside `CommandLedger`
+ *           (the sole owner of `CommandRecord.status`)
  *   local-stop-block-outcome
- *       Assigning a block's `status` property or calling `freezeFromAttempt`
- *       inside `signalActiveCommand` or a `.then`/`.catch`/`.finally` callback
- *       attached to `sendSessionSignal(...)` or `*.signal(...)`.
+ *       Assigning a block's `status` property, mutating `status` via
+ *       `Object.assign`/`Object.defineProperty`, or calling `freezeFromAttempt`
+ *       inside `signalActiveCommand`, a `.then`/`.catch`/`.finally` callback
+ *       attached to `sendSessionSignal(...)` or `*.signal(...)`, or any
+ *       same-file helper function/method reachable from them.
  *   completed-status-local-arg
  *       `_completedStatus` declaring more than one parameter (it must derive
  *       the completed status solely from the backend `ExecutionAttempt`).
@@ -29,7 +38,7 @@
  *   node lint-fixtures/check-stop-outcome-owner.mjs <file...>  # scan named files
  */
 import { readFileSync, readdirSync } from 'node:fs'
-import { dirname, extname, join, relative, resolve } from 'node:path'
+import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse } from '@typescript-eslint/parser'
 
@@ -67,6 +76,21 @@ function staticKeyName(node, computed) {
   return null
 }
 
+function unwrapExpression(node) {
+  let cur = node
+  while (
+    cur &&
+    (cur.type === 'TSAsExpression' ||
+      cur.type === 'TSTypeAssertion' ||
+      cur.type === 'TSNonNullExpression' ||
+      cur.type === 'TSSatisfiesExpression' ||
+      cur.type === 'ChainExpression')
+  ) {
+    cur = cur.expression
+  }
+  return cur
+}
+
 function isStopSignalCall(node) {
   if (!node || node.type !== 'CallExpression') return false
   const callee = node.callee
@@ -99,8 +123,33 @@ function isSignalCallbackScope(node, parent) {
 }
 
 function isBlockStatusMember(node) {
-  if (!node || node.type !== 'MemberExpression') return false
-  return staticKeyName(node.property, node.computed) === 'status'
+  const target = unwrapExpression(node)
+  if (!target || target.type !== 'MemberExpression') return false
+  return staticKeyName(target.property, target.computed) === 'status'
+}
+
+function isStatusObjectMutation(node) {
+  if (!node || node.type !== 'CallExpression') return false
+  const callee = unwrapExpression(node.callee)
+  if (!callee || callee.type !== 'MemberExpression') return false
+  if (callee.object?.type !== 'Identifier' || callee.object.name !== 'Object') return false
+  const method = staticKeyName(callee.property, callee.computed)
+  if (method === 'assign') {
+    return node.arguments.slice(1).some((arg) => {
+      const expr = unwrapExpression(arg)
+      return (
+        expr?.type === 'ObjectExpression' &&
+        expr.properties.some(
+          (prop) => prop.type === 'Property' && staticKeyName(prop.key, prop.computed) === 'status',
+        )
+      )
+    })
+  }
+  if (method === 'defineProperty') {
+    const key = unwrapExpression(node.arguments[1])
+    return key?.type === 'Literal' && key.value === 'status'
+  }
+  return false
 }
 
 function isFreezeFromAttemptCall(node) {
@@ -113,6 +162,20 @@ function isFreezeFromAttemptCall(node) {
   return false
 }
 
+function sameFileCalleeName(node) {
+  if (!node || node.type !== 'CallExpression') return null
+  const callee = unwrapExpression(node.callee)
+  if (!callee) return null
+  if (callee.type === 'Identifier') return callee.name
+  if (callee.type === 'MemberExpression') {
+    const obj = unwrapExpression(callee.object)
+    if (obj?.type === 'ThisExpression') {
+      return staticKeyName(callee.property, callee.computed)
+    }
+  }
+  return null
+}
+
 function inObjectPattern(node, parent) {
   if (!parent) return false
   if (parent.type === 'Property' && parent.key === node) {
@@ -121,23 +184,99 @@ function inObjectPattern(node, parent) {
   return false
 }
 
+function isAllowedStatusOwner(relPath, enclosingClass, enclosingMethod) {
+  if (relPath === 'src/scrollback/blocks.ts') {
+    return enclosingClass === 'BlockManager' && enclosingMethod === '_logicalFreeze'
+  }
+  if (relPath === 'src/command-ledger.ts') {
+    return enclosingClass === 'CommandLedger' && enclosingMethod !== null
+  }
+  return false
+}
+
+function collectHelpers(ast) {
+  const helpers = new Map()
+  const add = (name, body) => {
+    if (!name || !body) return
+    let list = helpers.get(name)
+    if (!list) {
+      list = []
+      helpers.set(name, list)
+    }
+    list.push(body)
+  }
+  walk(ast, (node) => {
+    if (node.type === 'MethodDefinition' && node.value?.body) {
+      add(staticKeyName(node.key, node.computed), node.value.body)
+    } else if (
+      node.type === 'PropertyDefinition' &&
+      node.value &&
+      (node.value.type === 'ArrowFunctionExpression' || node.value.type === 'FunctionExpression')
+    ) {
+      add(staticKeyName(node.key, node.computed), node.value.body)
+    } else if (node.type === 'FunctionDeclaration' && node.id?.name && node.body) {
+      add(node.id.name, node.body)
+    } else if (
+      node.type === 'VariableDeclarator' &&
+      node.id?.type === 'Identifier' &&
+      node.init &&
+      (node.init.type === 'ArrowFunctionExpression' || node.init.type === 'FunctionExpression')
+    ) {
+      add(node.id.name, node.init.body)
+    }
+  })
+  return helpers
+}
+
+function walkWithScope(node, visit, parent = null, scope = { className: null, methodName: null }) {
+  if (!node || typeof node !== 'object') return
+  let nextScope = scope
+  if (node.type === 'ClassDeclaration' || node.type === 'ClassExpression') {
+    nextScope = { className: node.id?.name ?? null, methodName: null }
+  } else if (node.type === 'MethodDefinition' || node.type === 'PropertyDefinition') {
+    nextScope = {
+      className: scope.className,
+      methodName: staticKeyName(node.key, node.computed),
+    }
+  } else if (node.type === 'FunctionDeclaration') {
+    nextScope = {
+      className: scope.className,
+      methodName: node.id?.name ?? null,
+    }
+  }
+  visit(node, parent, nextScope)
+  for (const key of Object.keys(node)) {
+    if (key === 'parent' || key === 'tokens' || key === 'comments') continue
+    const child = node[key]
+    if (Array.isArray(child)) {
+      for (const c of child) {
+        if (c && typeof c.type === 'string') walkWithScope(c, visit, node, nextScope)
+      }
+    } else if (child && typeof child.type === 'string') {
+      walkWithScope(child, visit, node, nextScope)
+    }
+  }
+}
+
 /**
  * Scan one TypeScript/TSX source string and return all violations.
  */
 export function scanSource(file, source) {
+  const relPath = file.replaceAll('\\', '/')
   const violations = []
+  const reported = new Set()
   let ast
   try {
     ast = parse(source, {
       ecmaVersion: 'latest',
       sourceType: 'module',
-      ecmaFeatures: { jsx: file.endsWith('.tsx') },
+      ecmaFeatures: { jsx: relPath.endsWith('.tsx') },
       loc: true,
     })
   } catch (err) {
     return [
       {
-        file,
+        file: relPath,
         line: 1,
         rule: 'PARSE',
         detail: err instanceof Error ? err.message : String(err),
@@ -145,35 +284,68 @@ export function scanSource(file, source) {
     ]
   }
 
+  const helpers = collectHelpers(ast)
+
   const report = (node, rule, detail) => {
+    const line = node?.loc?.start?.line ?? 1
+    const key = `${rule}:${line}`
+    if (reported.has(key)) return
+    reported.add(key)
     violations.push({
-      file,
-      line: node?.loc?.start?.line ?? 1,
+      file: relPath,
+      line,
       rule,
       detail,
     })
   }
 
-  const checkStopHandlerBody = (bodyNode) => {
-    walk(bodyNode, (n) => {
-      if (n.type === 'AssignmentExpression' && isBlockStatusMember(n.left)) {
-        report(
-          n,
-          'local-stop-block-outcome',
-          'Stop handler assigns .status directly instead of rendering backend lifecycle facts',
-        )
-      }
-      if (isFreezeFromAttemptCall(n)) {
-        report(
-          n,
-          'local-stop-block-outcome',
-          'Stop handler calls freezeFromAttempt locally instead of waiting for backend completion',
-        )
-      }
-    })
+  const checkStopHandlerBody = (rootBody) => {
+    const queue = [{ body: rootBody, viaHelper: false }]
+    const visited = new Set([rootBody])
+    while (queue.length > 0) {
+      const { body, viaHelper } = queue.shift()
+      walk(body, (n) => {
+        if (n.type === 'AssignmentExpression' && isBlockStatusMember(n.left)) {
+          report(
+            n,
+            'local-stop-block-outcome',
+            viaHelper
+              ? 'Stop handler reaches a helper that assigns .status instead of rendering backend lifecycle facts'
+              : 'Stop handler assigns .status directly instead of rendering backend lifecycle facts',
+          )
+        }
+        if (isStatusObjectMutation(n)) {
+          report(
+            n,
+            'local-stop-block-outcome',
+            viaHelper
+              ? 'Stop handler reaches a helper that mutates status instead of rendering backend lifecycle facts'
+              : 'Stop handler mutates status directly instead of rendering backend lifecycle facts',
+          )
+        }
+        if (isFreezeFromAttemptCall(n)) {
+          report(
+            n,
+            'local-stop-block-outcome',
+            viaHelper
+              ? 'Stop handler reaches a helper that calls freezeFromAttempt locally instead of waiting for backend completion'
+              : 'Stop handler calls freezeFromAttempt locally instead of waiting for backend completion',
+          )
+        }
+        const callee = sameFileCalleeName(n)
+        if (!callee) return
+        const targets = helpers.get(callee)
+        if (!targets) return
+        for (const target of targets) {
+          if (visited.has(target)) continue
+          visited.add(target)
+          queue.push({ body: target, viaHelper: true })
+        }
+      })
+    }
   }
 
-  walk(ast, (node, parent) => {
+  walkWithScope(ast, (node, parent, scope) => {
     // 1. Any use, declaration, read, write, or destructuring of `stopRequested`.
     if (
       node.type === 'MemberExpression' &&
@@ -204,7 +376,20 @@ export function scanSource(file, source) {
       }
     }
 
-    // 2. `_completedStatus` must derive solely from the backend `attempt`.
+    // 2. Ownership boundary: `.status` may only be mutated in its storage owner.
+    if (
+      ((node.type === 'AssignmentExpression' && isBlockStatusMember(node.left)) ||
+        isStatusObjectMutation(node)) &&
+      !isAllowedStatusOwner(relPath, scope.className, scope.methodName)
+    ) {
+      report(
+        node,
+        'block-status-outside-owner',
+        'status may only be written inside BlockManager._logicalFreeze (or CommandLedger for CommandRecord)',
+      )
+    }
+
+    // 3. `_completedStatus` must derive solely from the backend `attempt`.
     if (
       node.type === 'MethodDefinition' &&
       staticKeyName(node.key, node.computed) === '_completedStatus' &&
@@ -227,7 +412,7 @@ export function scanSource(file, source) {
       )
     }
 
-    // 3. Local block outcome mutation inside Stop handler or signal callback.
+    // 4. Local block outcome mutation inside Stop handler, signal callback, or helper.
     if (
       node.type === 'MethodDefinition' &&
       staticKeyName(node.key, node.computed) === 'signalActiveCommand' &&
@@ -275,12 +460,18 @@ export function scanTree(dir, root = dir) {
   return violations
 }
 
+function cliRelPath(file) {
+  const abs = isAbsolute(file) ? file : resolve(file)
+  const rel = relative(FRONTEND_DIR, abs).replaceAll('\\', '/')
+  return rel.startsWith('..') ? file : rel
+}
+
 // ─── CLI entry point ──────────────────────────────────────────────────────
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const fileArgs = process.argv.slice(2).filter((a) => a.endsWith('.ts') || a.endsWith('.tsx'))
   const violations =
     fileArgs.length > 0
-      ? fileArgs.flatMap((file) => scanSource(file, readFileSync(file, 'utf8')))
+      ? fileArgs.flatMap((file) => scanSource(cliRelPath(file), readFileSync(file, 'utf8')))
       : scanTree(resolve(FRONTEND_DIR, 'src'), FRONTEND_DIR)
 
   for (const v of violations) {

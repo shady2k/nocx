@@ -51,6 +51,88 @@ describe('stop-outcome owner checker', () => {
     )
   })
 
+  it('trips when signalActiveCommand delegates .status mutation or freezeFromAttempt to a helper method', () => {
+    const helperAssign = `
+      class Pane {
+        signalActiveCommand(signal: string): void {
+          if (signal === 'stop' && targetBlock) this.markStopped(targetBlock)
+        }
+        private markStopped(block: { status: string }): void {
+          block.status = 'cancelled'
+        }
+      }
+    `
+    const hits = scanSource('src/terminal-content.ts', helperAssign).map((h) => h.rule)
+    expect(hits).toContain('local-stop-block-outcome')
+    expect(hits).toContain('block-status-outside-owner')
+
+    const transitiveFreeze = `
+      class Pane {
+        signalActiveCommand(): void {
+          void this.sendSessionSignal(session, 'stop').then(() => this.first())
+        }
+        private first(): void {
+          this.second()
+        }
+        private second(): void {
+          this.manager.freezeFromAttempt(attempt, 0)
+        }
+      }
+    `
+    expect(scanSource('src/terminal-content.ts', transitiveFreeze).map((h) => h.rule)).toContain(
+      'local-stop-block-outcome',
+    )
+  })
+
+  it('restricts .status mutations to the storage owners only', () => {
+    const objectAssign = `
+      export function mark(block: { status: string }): void {
+        Object.assign(block, { status: 'cancelled' })
+      }
+    `
+    expect(scanSource('src/terminal-content.ts', objectAssign).map((h) => h.rule)).toContain(
+      'block-status-outside-owner',
+    )
+
+    const defineProp = `
+      export function mark(block: { status: string }): void {
+        Object.defineProperty(block, 'status', { value: 'cancelled' })
+      }
+    `
+    expect(scanSource('src/terminal-content.ts', defineProp).map((h) => h.rule)).toContain(
+      'block-status-outside-owner',
+    )
+
+    const wrongMethodInBlocks = `
+      class BlockManager {
+        private markStopped(block: { status: string }): void {
+          ;(block as { status: string }).status = 'cancelled'
+        }
+      }
+    `
+    expect(scanSource('src/scrollback/blocks.ts', wrongMethodInBlocks).map((h) => h.rule)).toEqual([
+      'block-status-outside-owner',
+    ])
+
+    const ownerWriteInBlocks = `
+      class BlockManager {
+        private _logicalFreeze(rec: { status: string }, status: string): void {
+          ;(rec as { status: string }).status = status
+        }
+      }
+    `
+    expect(scanSource('src/scrollback/blocks.ts', ownerWriteInBlocks)).toEqual([])
+
+    const ownerWriteInLedger = `
+      class CommandLedger {
+        complete(rec: { status: string }): void {
+          rec.status = 'failure'
+        }
+      }
+    `
+    expect(scanSource('src/command-ledger.ts', ownerWriteInLedger)).toEqual([])
+  })
+
   it('trips when _completedStatus accepts a local flag besides the backend attempt', () => {
     const src = `
       class BlockManager {

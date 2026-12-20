@@ -56,6 +56,11 @@ type ptyWriteRecorder struct {
 	// the gate rather than racing for that window.
 	gate    chan struct{}
 	entered chan struct{}
+	// signalGate parks SignalProcessGroup (sig != 0) after the real signal
+	// succeeded, so a test can hold the Stop acknowledgement until after the
+	// completion verdict is latched and then release it before reattach.
+	signalGate    chan struct{}
+	signalEntered chan struct{}
 }
 
 // holdWrites parks every write from now on, and reports what is already
@@ -91,6 +96,39 @@ func (f *ptyWriteRecorder) gateSnapshot() (chan struct{}, chan struct{}) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.gate, f.entered
+}
+
+func (f *ptyWriteRecorder) holdSignalAcks() {
+	f.mu.Lock()
+	if f.signalGate == nil {
+		f.signalGate = make(chan struct{})
+	}
+	if f.signalEntered == nil {
+		f.signalEntered = make(chan struct{}, 16)
+	}
+	f.mu.Unlock()
+}
+
+func (f *ptyWriteRecorder) releaseSignalAcks() {
+	f.mu.Lock()
+	gate := f.signalGate
+	f.signalGate = nil
+	f.mu.Unlock()
+	if gate != nil {
+		close(gate)
+	}
+}
+
+func (f *ptyWriteRecorder) signalAcksEntered() <-chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.signalEntered
+}
+
+func (f *ptyWriteRecorder) signalGateSnapshot() (chan struct{}, chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.signalGate, f.signalEntered
 }
 
 func (f *ptyWriteRecorder) NewPTY(_ context.Context, cfg pty.Config) (pty.Pty, error) {
@@ -175,7 +213,20 @@ func (p *recordedPTY) SignalProcessGroup(pgid int, sig syscall.Signal) error {
 	if !ok {
 		return pty.ErrNoForeground
 	}
-	return sg.SignalProcessGroup(pgid, sig)
+	err := sg.SignalProcessGroup(pgid, sig)
+	if err == nil && sig != 0 {
+		gate, entered := p.recorder.signalGateSnapshot()
+		if entered != nil {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+		}
+		if gate != nil {
+			<-gate
+		}
+	}
+	return err
 }
 
 func (p *recordedPTY) SignalForeground(sig syscall.Signal) error {
@@ -1593,6 +1644,7 @@ func TestStopDelivery_LiveReplayAndLedgerAgree(t *testing.T) {
 		wantReason string
 	}{
 		{name: "delivered-stop", wantSignal: signalDeliveryDelivered, wantReason: string(content.TermUserKilled)},
+		{name: "late-ack-after-grace", wantSignal: signalDeliveryUndelivered, wantReason: string(content.TermCompleted)},
 		{name: "undelivered-held-stop", wantSignal: signalDeliveryUndelivered, wantReason: string(content.TermCompleted)},
 		{name: "no-stop", wantSignal: "", wantReason: string(content.TermCompleted)},
 	}
@@ -1626,6 +1678,53 @@ func TestStopDelivery_LiveReplayAndLedgerAgree(t *testing.T) {
 				msgs := stand.awaitMessages(t, "the completion fact and Stop reply",
 					stand.factAbout(t, stand.appAttemptID, lifecyclepub.AttemptCompleted), responseTo(7))
 				live = factParams(t, msgs[0])
+			case "late-ack-after-grace":
+				stand.establishWith(t, true)
+				marker := filepath.Join(t.TempDir(), "late-ack-ready")
+				if err := os.WriteFile(marker, []byte("LATE-ACK-READY\n"), 0o600); err != nil {
+					t.Fatalf("write readiness marker: %v", err)
+				}
+				command := "tail -f '" + marker + "'"
+				stand.submit(t, 5, command)
+				attempt = lifecycle.AttemptID(stand.appAttemptID)
+				submitCommand(t, stand.conn, stand.sid, command)
+				stand.ingest(t, lifecycleStartEvt(new(stand.shellIDFor(1)), command))
+				tapDataFor(t, stand.tap, stand.sid, "LATE-ACK-READY", 20*time.Second)
+
+				// Hold the Stop acknowledgement after the real signal succeeds,
+				// so completion latches undelivered at SignalGrace while the
+				// ack is still in flight.
+				stand.recorder.holdSignalAcks()
+				t.Cleanup(stand.recorder.releaseSignalAcks)
+				sendControl(t, stand.conn, "session.signal", map[string]any{"sessionId": stand.sid, "signal": "stop"}, 7)
+				select {
+				case <-stand.recorder.signalAcksEntered():
+				case <-time.After(20 * time.Second):
+					t.Fatal("timed out waiting for Stop signal syscall to pause before acknowledgement")
+				}
+				if delivered, _, inflight := stand.stopRecord(attempt); delivered || inflight != 1 {
+					t.Fatalf("before completion: delivered=%v inflight=%d, want false/1", delivered, inflight)
+				}
+				stand.ingest(t, lifecycleCompleteEvt(attempt, 130, lifecycleFence(0x24)))
+				live = factParams(t, stand.awaitMessages(t, "the completion fact while ack is held",
+					stand.factAbout(t, stand.appAttemptID, lifecyclepub.AttemptCompleted))[0])
+				if delivered, _, inflight := stand.stopRecord(attempt); delivered || inflight != 1 {
+					t.Fatalf("after completion before release: delivered=%v inflight=%d, want false/1", delivered, inflight)
+				}
+
+				// Release the delayed acknowledgement and wait for settleStopDelivery
+				// to run before reattaching; it must not flip the locked verdict.
+				stand.recorder.releaseSignalAcks()
+				stand.awaitMessages(t, "the delayed Stop reply", responseTo(7))
+				waittest.WaitForDetail(t, "the delayed Stop acknowledgement to finish settling",
+					func() string {
+						d, u, n := stand.stopRecord(attempt)
+						return fmt.Sprintf("delivered=%v undelivered=%v inflight=%d", d, u, n)
+					},
+					func() bool { _, _, inflight := stand.stopRecord(attempt); return inflight == 0 })
+				if delivered, _, _ := stand.stopRecord(attempt); delivered {
+					t.Fatal("late Stop acknowledgement flipped delivered=true after completion verdict locked undelivered")
+				}
 			case "undelivered-held-stop":
 				stand.establish(t)
 				stand.submit(t, 5, "sleep 30")

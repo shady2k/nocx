@@ -3426,11 +3426,19 @@ const vaultSealedPassBudget = 2 * readoptAttemptTimeout
 // owned is what lets the loop stop before vaultSealedRetryBudget elapses
 // rather than spending the whole budget after everything already succeeded.
 
+type stagePassOutcome struct {
+	staged    map[string]struct{}
+	permanent map[string]error
+	nonVault  map[string]error
+}
+
 // stagePendingReadoptHelpersForPass stages remote helpers for pending sessions
 // that are not already covered by a live inventory. Each remote session gets
 // its own per-session deadline bounded by a fair share of the remaining pass
 // budget, so one slow or unreachable host cannot starve subsequent sessions
-// (nocx-6ouza).
+// (nocx-6ouza). When onStaged is provided, each staged session is reconciled
+// immediately before the next lane opens so at most one unconsumed staged SSH
+// channel is held at a time (nocx-xzi2t).
 func stagePendingReadoptHelpersForPass(
 	ctx context.Context,
 	pass *readoptPass,
@@ -3438,10 +3446,15 @@ func stagePendingReadoptHelpersForPass(
 	inventories []sessionInventory,
 	attemptBound time.Duration,
 	logger *slog.Logger,
-) (map[string]struct{}, bool) {
-	staged := make(map[string]struct{}, len(pending))
+	onStaged func(content.PendingSession),
+) (stagePassOutcome, bool) {
+	outcome := stagePassOutcome{
+		staged:    make(map[string]struct{}, len(pending)),
+		permanent: make(map[string]error),
+		nonVault:  make(map[string]error),
+	}
 	if err := ctx.Err(); err != nil {
-		return staged, false
+		return outcome, false
 	}
 	remoteRemaining := 0
 	for _, p := range pending {
@@ -3451,7 +3464,7 @@ func stagePendingReadoptHelpersForPass(
 	}
 	for _, p := range pending {
 		if err := ctx.Err(); err != nil {
-			return staged, false
+			return outcome, false
 		}
 		if isLocalBinding(p) || hasMatchingInventory(inventories, p) {
 			continue
@@ -3464,21 +3477,37 @@ func stagePendingReadoptHelpersForPass(
 		}
 		stageCtx, cancelStage := pass.newStageAttemptCtx(ctx, perSession)
 		err := pass.stageReadopt(stageCtx, p)
+		stageErr := stageCtx.Err()
 		cancelStage()
 		remoteRemaining--
 		if err != nil {
-			log.From(ctx).Debug("could not stage helper for pending readopt", "session_id", p.SessionID, "error", err)
+			switch {
+			case isIncompatibleHelperError(err):
+				log.From(ctx).Warn("pending readopt helper generation is incompatible; stopping retries",
+					"session_id", p.SessionID, "generation", p.Generation, "host", p.Host, "error", err)
+				outcome.permanent[p.SessionID] = err
+			case stageErr == nil && !errors.Is(err, errIncompleteRemoteReadoptBinding) && causeFor(err) != content.CauseVaultSealed:
+				log.From(ctx).Debug("could not stage helper for pending readopt", "session_id", p.SessionID, "error", err)
+				outcome.nonVault[p.SessionID] = err
+			default:
+				log.From(ctx).Debug("could not stage helper for pending readopt", "session_id", p.SessionID, "error", err)
+			}
 			continue
 		}
-		staged[p.SessionID] = struct{}{}
+		outcome.staged[p.SessionID] = struct{}{}
+		if onStaged != nil {
+			onStaged(p)
+		}
 	}
-	return staged, ctx.Err() == nil
+	return outcome, ctx.Err() == nil
 }
 
 // retryVaultSealedPass is one production poll attempt: observe current
-// pending bindings, stage their remote helpers, then reconcile through those
-// exact registry-owned clients. Staged channels are discarded on every exit
-// unless Readopt adopted them into the normal host registry.
+// pending bindings, stage and reconcile each compatible remote helper one at a
+// time, and report any sessions that settled on a permanent incompatible-helper
+// error so the caller prunes them from vaultSealedIDs immediately. Staged
+// channels are discarded on every exit unless Readopt adopted them into the
+// normal host registry.
 func retryVaultSealedPass(
 	ctx context.Context,
 	rec content.SessionReconciler,
@@ -3487,10 +3516,10 @@ func retryVaultSealedPass(
 	pass *readoptPass,
 	retention time.Duration,
 	logger *slog.Logger,
-) bool {
+) (map[string]struct{}, bool) {
 	defer registry.discardAllReadoptHelpers()
 	if ctx.Err() != nil {
-		return false
+		return nil, false
 	}
 	passCtx, cancelPass := context.WithTimeout(ctx, vaultSealedPassBudget)
 	defer cancelPass()
@@ -3499,34 +3528,89 @@ func retryVaultSealedPass(
 	pending, err := filtered.Pending(passCtx)
 	if err != nil {
 		log.From(passCtx).Warn("could not list sessions for readopt helper staging", "error", err)
-		return ctx.Err() == nil
+		return nil, ctx.Err() == nil
 	}
 	if len(pending) == 0 {
-		return ctx.Err() == nil
+		return nil, ctx.Err() == nil
 	}
 	attemptBound := vaultSealedRetryAttempt
 	if pass != nil && pass.timeout > 0 {
 		attemptBound = pass.timeout
 	}
+	permanentPruned := make(map[string]struct{})
+	if pass != nil {
+		prevOnPermanent := pass.onPermanent
+		pass.onPermanent = func(sessionID string) {
+			permanentPruned[sessionID] = struct{}{}
+			if prevOnPermanent != nil {
+				prevOnPermanent(sessionID)
+			}
+		}
+		defer func() { pass.onPermanent = prevOnPermanent }()
+	}
 	inventories := registry.inventories()
-	staged, _ := stagePendingReadoptHelpersForPass(passCtx, pass, pending, inventories, attemptBound, logger)
+	reconcileOne := func(p content.PendingSession) {
+		reconcileSessions(passCtx, retryReconciler{rec, map[string]struct{}{p.SessionID: {}}}, inventories, pass, retention, logger)
+	}
+	stageOutcome, _ := stagePendingReadoptHelpersForPass(passCtx, pass, pending, inventories, attemptBound, logger, reconcileOne)
+
+	applyCtx := passCtx
+	if applyCtx.Err() != nil && ctx.Err() == nil {
+		applyCtx = ctx
+	}
+	for _, p := range pending {
+		if stageErr, ok := stageOutcome.permanent[p.SessionID]; ok {
+			j := content.SessionJudgement{
+				SessionID: p.SessionID,
+				Verdict:   content.VerdictUnknown,
+				Cause:     content.CauseNoInventory,
+				Detail:    stageErr.Error(),
+			}
+			if applyErr := rec.Apply(applyCtx, j); applyErr != nil {
+				log.From(applyCtx).Warn("an incompatible carried-over session could not be updated",
+					"session", p.SessionID, "error", applyErr)
+				continue
+			}
+			permanentPruned[p.SessionID] = struct{}{}
+			if p.PaneID != "" && p.Cause != content.CauseNoInventory {
+				pass.NotifyLedgerReconciled(applyCtx, p.PaneID)
+			}
+			continue
+		}
+		if stageErr, ok := stageOutcome.nonVault[p.SessionID]; ok {
+			cause := causeFor(stageErr)
+			j := content.SessionJudgement{
+				SessionID: p.SessionID,
+				Verdict:   content.VerdictUnknown,
+				Cause:     cause,
+				Detail:    stageErr.Error(),
+			}
+			if applyErr := rec.Apply(applyCtx, j); applyErr != nil {
+				log.From(applyCtx).Warn("a carried-over session could not be updated",
+					"session", p.SessionID, "error", applyErr)
+				continue
+			}
+			if p.PaneID != "" && p.Cause != cause {
+				pass.NotifyLedgerReconciled(applyCtx, p.PaneID)
+			}
+		}
+	}
 	if passCtx.Err() != nil {
 		// Distinguish parent app cancellation from this pass expiring its
 		// end-to-end budget (nocx-6ouza): only a cancelled parent context ends
 		// the retry loop.
-		return ctx.Err() == nil
+		return permanentPruned, ctx.Err() == nil
 	}
 	reconcileIDs := make(map[string]struct{}, len(pending))
 	for _, p := range pending {
-		if _, ok := staged[p.SessionID]; ok || isLocalBinding(p) || hasMatchingInventory(inventories, p) {
+		if isLocalBinding(p) || hasMatchingInventory(inventories, p) {
 			reconcileIDs[p.SessionID] = struct{}{}
 		}
 	}
-	if len(reconcileIDs) == 0 {
-		return ctx.Err() == nil
+	if len(reconcileIDs) > 0 {
+		reconcileSessions(passCtx, retryReconciler{rec, reconcileIDs}, inventories, pass, retention, logger)
 	}
-	reconcileSessions(passCtx, retryReconciler{rec, reconcileIDs}, inventories, pass, retention, logger)
-	return ctx.Err() == nil
+	return permanentPruned, ctx.Err() == nil
 }
 
 func (a *App) vaultSealedAttemptTimeout() time.Duration {
@@ -3538,10 +3622,19 @@ func (a *App) vaultSealedAttemptTimeout() time.Duration {
 
 // pruneResolvedVaultSealedIDs removes checked IDs from a.vaultSealedIDs only
 // when the store confirms they are no longer unresolved (absent/dropped from
-// Pending or confirmed live with SessionExists=true). It never prunes by
-// inventory.Owns, which describes id-space ownership rather than a confirmed
-// verdict for a specific session (nocx-6ouza).
-func (a *App) pruneResolvedVaultSealedIDs(ctx context.Context, checked map[string]struct{}) {
+// Pending or confirmed live with SessionExists=true), plus any IDs explicitly
+// confirmed permanently incompatible in this pass (nocx-6ouza, nocx-xzi2t). It
+// never prunes by inventory.Owns, which describes id-space ownership rather than
+// a confirmed verdict for a specific session.
+func (a *App) pruneResolvedVaultSealedIDs(ctx context.Context, checked, permanent map[string]struct{}) {
+	if len(permanent) > 0 {
+		a.vaultRetryMu.Lock()
+		for id := range permanent {
+			delete(a.vaultSealedIDs, id)
+			delete(a.vaultRetryQueued, id)
+		}
+		a.vaultRetryMu.Unlock()
+	}
 	if len(checked) == 0 || a.sessionReconciler == nil {
 		return
 	}
@@ -3747,13 +3840,13 @@ func (a *App) runVaultSealedReconcileWorker(ctx context.Context) {
 		}
 		pass := a.newVaultRetryPass(attemptTimeout)
 		passCtx, cancelPass := context.WithDeadline(ctx, passDeadline)
-		ok := retryVaultSealedPass(passCtx, a.sessionReconciler, targets, a.helperRegistry, pass,
+		permanent, ok := retryVaultSealedPass(passCtx, a.sessionReconciler, targets, a.helperRegistry, pass,
 			content.DefaultUnreconciledRetention, a.slogger)
 		cancelPass()
 		if !ok && ctx.Err() != nil {
 			continue
 		}
-		a.pruneResolvedVaultSealedIDs(ctx, targets)
+		a.pruneResolvedVaultSealedIDs(ctx, targets, permanent)
 
 		if isEventPass {
 			continue

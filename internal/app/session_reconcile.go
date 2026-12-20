@@ -175,6 +175,10 @@ type ledgerReconciledNotifier interface {
 	NotifyLedgerReconciled(ctx context.Context, paneID string)
 }
 
+type permanentUnreconciledObserver interface {
+	NotePermanentUnreconciled(sessionID string)
+}
+
 // reconcileSessions is one pass: every session the store carried over gets
 // exactly one verdict, and then the age bound runs.
 //
@@ -255,6 +259,7 @@ func reconcileSessions(
 			continue
 		}
 		j := content.SessionJudgement{SessionID: p.SessionID}
+		var incompatibleErr error
 		owner := -1
 		matches := 0
 		for i, inv := range inventories {
@@ -275,6 +280,7 @@ func reconcileSessions(
 				answers[owner], failures[owner] = inventories[owner].LiveSessions(ctx)
 				asked[owner] = true
 			}
+			incompatibleErr = failures[owner]
 			judgeFrom(&j, p.SessionID, answers[owner], failures[owner])
 		case readopt == nil:
 			j.Verdict = content.VerdictUnknown
@@ -301,6 +307,7 @@ func reconcileSessions(
 				// branch a host that is simply switched off arrives on, and
 				// `absent` would delete the recording of a build that is merely
 				// out of reach.
+				incompatibleErr = readoptErr
 				j.Verdict = content.VerdictUnknown
 				j.Cause = causeFor(readoptErr)
 				j.Detail = readoptErr.Error()
@@ -312,6 +319,7 @@ func reconcileSessions(
 				j.Cause = content.CauseNoInventory
 			default:
 				live, liveErr := inv.LiveSessions(ctx)
+				incompatibleErr = liveErr
 				judgeFrom(&j, p.SessionID, live, liveErr)
 			}
 		}
@@ -321,7 +329,12 @@ func reconcileSessions(
 				"session", p.SessionID, "verdict", string(j.Verdict), "error", applyErr)
 			continue
 		}
-		if p.PaneID != "" && (j.Verdict == content.VerdictAbsent || j.Verdict == content.VerdictLive) {
+		if j.Verdict == content.VerdictUnknown && isIncompatibleHelperError(incompatibleErr) {
+			if observer, ok := readopt.(permanentUnreconciledObserver); ok {
+				observer.NotePermanentUnreconciled(p.SessionID)
+			}
+		}
+		if p.PaneID != "" && (j.Verdict == content.VerdictAbsent || j.Verdict == content.VerdictLive || j.Cause != p.Cause) {
 			if notifier, ok := readopt.(ledgerReconciledNotifier); ok {
 				notifier.NotifyLedgerReconciled(ctx, p.PaneID)
 			}
@@ -367,6 +380,8 @@ func causeFor(err error) content.UnreconciledCause {
 	switch {
 	case err == nil:
 		return content.CauseNotYetAsked
+	case isIncompatibleHelperError(err):
+		return content.CauseNoInventory
 	case errors.Is(err, errLocalEndpointUnreachable):
 		return content.CauseLocalEndpointUnreachable
 	case errors.Is(err, vault.ErrVaultSealed), errors.Is(err, vault.ErrVaultUninitialized),

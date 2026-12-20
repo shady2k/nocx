@@ -451,7 +451,7 @@ func (h *sshOverHelper) openChannelFor(ctx context.Context, params proto.OpenCha
 	}
 	stream, err := local.OpenChannel(ctx, params)
 	if err != nil {
-		return nil, h.translate(params.Destination.Host, err)
+		return nil, h.translateChannel(params.Kind, params.Destination.Host, err)
 	}
 	return stream, nil
 }

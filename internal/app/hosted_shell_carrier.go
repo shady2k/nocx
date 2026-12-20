@@ -1694,7 +1694,7 @@ func (r *helperRegistry) stageReadoptHelper(ctx context.Context, f *hostedShellB
 		return err
 	}
 	if outcome.State != "" {
-		return errors.New(outcome.Message)
+		return openOutcomeError(outcome)
 	}
 	r.mu.Lock()
 	if r.lifecycleStopping != nil && r.lifecycleStopping.Load() {

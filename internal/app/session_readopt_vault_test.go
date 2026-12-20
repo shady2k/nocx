@@ -36,13 +36,17 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/shady2k/nocx/internal/content"
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
+	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
@@ -460,7 +464,7 @@ func TestReconcileSessions_APollOfShortAttemptsCatchesARawUnsealASuspendedOneMis
 	// stages remote helpers, reconciles, and discards any unconsumed stage.
 	lanesBeforePoll := provider.laneCount()
 	secondAttempt := &recordingReconciler{pending: pending}
-	if !retryVaultSealedPass(context.Background(), secondAttempt, map[string]struct{}{binding.SessionID: {}}, second.reg, pass, time.Hour, quietLogger(t)) {
+	if _, keepGoing := retryVaultSealedPass(context.Background(), secondAttempt, map[string]struct{}{binding.SessionID: {}}, second.reg, pass, time.Hour, quietLogger(t)); !keepGoing {
 		t.Fatal("production retry pass was canceled")
 	}
 	if got := provider.laneCount(); got != lanesBeforePoll+1 {
@@ -492,7 +496,7 @@ func TestCanceledReadoptReadinessDoesNotLeaveAStagedHelper(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	pending := []content.PendingSession{{SessionID: "session", Host: "host", ProfileID: "profile", Generation: "generation", HelperCommand: "/helper"}}
-	if _, ok := stagePendingReadoptHelpersForPass(ctx, pass, pending, nil, vaultSealedRetryAttempt, quietLogger(t)); ok {
+	if _, ok := stagePendingReadoptHelpersForPass(ctx, pass, pending, nil, vaultSealedRetryAttempt, quietLogger(t), nil); ok {
 		t.Fatal("canceled readiness staging reported success")
 	}
 	second.reg.mu.Lock()
@@ -603,7 +607,8 @@ func TestRetryVaultSealedPass_AttemptTimeoutDoesNotAbortLoopWhenParentAlive(t *t
 	attemptOne := &recordingReconciler{pending: []content.PendingSession{binding}}
 	attemptOneDone := make(chan bool, 1)
 	go func() {
-		attemptOneDone <- retryVaultSealedPass(context.Background(), attemptOne, ids, second.reg, pass, time.Hour, quietLogger(t))
+		_, keepGoing := retryVaultSealedPass(context.Background(), attemptOne, ids, second.reg, pass, time.Hour, quietLogger(t))
+		attemptOneDone <- keepGoing
 	}()
 	select {
 	case <-requester.raised:
@@ -627,7 +632,7 @@ func TestRetryVaultSealedPass_AttemptTimeoutDoesNotAbortLoopWhenParentAlive(t *t
 	pass.stageAttemptCtx = nil
 	pass.timeout = readoptAttemptTimeout
 	attemptTwo := &recordingReconciler{pending: []content.PendingSession{binding}}
-	if !retryVaultSealedPass(context.Background(), attemptTwo, ids, second.reg, pass, time.Hour, quietLogger(t)) {
+	if _, keepGoing := retryVaultSealedPass(context.Background(), attemptTwo, ids, second.reg, pass, time.Hour, quietLogger(t)); !keepGoing {
 		t.Fatal("retryVaultSealedPass returned false after vault unseal")
 	}
 	if len(attemptTwo.applied) != 1 || attemptTwo.applied[0].Verdict != content.VerdictLive {
@@ -738,7 +743,8 @@ func TestRetryVaultSealedPass_SlowSessionDoesNotStarveNextSession(t *testing.T) 
 	}
 	done := make(chan bool, 1)
 	go func() {
-		done <- retryVaultSealedPass(context.Background(), rec, ids, second.reg, pass, time.Hour, quietLogger(t))
+		_, keepGoing := retryVaultSealedPass(context.Background(), rec, ids, second.reg, pass, time.Hour, quietLogger(t))
+		done <- keepGoing
 	}()
 
 	select {
@@ -910,6 +916,13 @@ func (r *statefulPendingReconciler) Apply(_ context.Context, j content.SessionJu
 			}
 		}
 		r.pending = out
+	} else if j.Verdict == content.VerdictUnknown {
+		for i := range r.pending {
+			if r.pending[i].SessionID == j.SessionID {
+				r.pending[i].Cause = j.Cause
+				r.pending[i].Detail = j.Detail
+			}
+		}
 	}
 	return nil
 }
@@ -1107,10 +1120,10 @@ func TestVaultSealedReconcile_TriggersOnVaultUnsealAndLiveHostConnection(t *test
 		}
 		pass := a.newVaultRetryPass(readoptAttemptTimeout)
 		ids := map[string]struct{}{binding.SessionID: {}}
-		if !retryVaultSealedPass(context.Background(), rec, ids, second.reg, pass, time.Hour, quietLogger(t)) {
+		if _, keepGoing := retryVaultSealedPass(context.Background(), rec, ids, second.reg, pass, time.Hour, quietLogger(t)); !keepGoing {
 			t.Fatal("retryVaultSealedPass returned false")
 		}
-		a.pruneResolvedVaultSealedIDs(context.Background(), ids)
+		a.pruneResolvedVaultSealedIDs(context.Background(), ids, nil)
 
 		_, applied := rec.snapshot()
 		if len(applied) != 1 || applied[0].Verdict != content.VerdictUnknown || applied[0].Cause != content.CauseAmbiguousInventory {
@@ -1123,4 +1136,395 @@ func TestVaultSealedReconcile_TriggersOnVaultUnsealAndLiveHostConnection(t *test
 			t.Fatal("ambiguous inventory verdict falsely pruned session from vaultSealedIDs")
 		}
 	})
+}
+
+func canonicalHelperCmdForProtocol(protocol, hash string) string {
+	return fmt.Sprintf("/home/u/.nocx/helper/%s-linux-amd64-%s/nocx-helper", protocol, hash)
+}
+
+// TestVaultSealedReconcile_IncompatibleGenerationsStopRetryingAndClearBanner
+// pins nocx-xzi2t: pending CauseVaultSealed sessions belonging to incompatible
+// canonical helper generations (57 and 58) must never dial or launch those
+// binaries after Vault unlock, must move out of vaultSealed to an honest
+// permanent cause (noInventory), must publish ledger.reconciled so an open tab
+// updates its banner without reloading, and must be pruned from vaultSealedIDs
+// so later passes never retry them while a compatible session still reconciles.
+func TestVaultSealedReconcile_IncompatibleGenerationsStopRetryingAndClearBanner(t *testing.T) {
+	svc := sharedHelperService(t)
+	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
+	first := newCoordinator(t, provider)
+	liveBinding := openHostedFixture(t, first, "pane-gen-59")
+	liveBinding.Cause = content.CauseVaultSealed
+	first.quit()
+
+	v := freshlySetUpVaultForReadopt(t)
+	second := newCoordinator(t, provider)
+	adopter := &ledgerPublishingAdopter{}
+	t.Cleanup(adopter.endAdopted)
+
+	hash57 := "122bd08900000000000000000000000000000000000000000000000000000057"
+	hash58 := "6f1765d400000000000000000000000000000000000000000000000000000058"
+	binding57 := content.PendingSession{
+		SessionID:     string(session.NewID()),
+		Host:          "host.example",
+		Account:       "u",
+		ProfileID:     "profile-1",
+		Generation:    hash57,
+		HelperCommand: canonicalHelperCmdForProtocol("57", hash57),
+		PaneID:        "pane-gen-57",
+		Cause:         content.CauseVaultSealed,
+	}
+	binding58 := content.PendingSession{
+		SessionID:     string(session.NewID()),
+		Host:          "host.example",
+		Account:       "u",
+		ProfileID:     "profile-1",
+		Generation:    hash58,
+		HelperCommand: canonicalHelperCmdForProtocol("58", hash58),
+		PaneID:        "pane-gen-58",
+		Cause:         content.CauseVaultSealed,
+	}
+	rec := &statefulPendingReconciler{pending: []content.PendingSession{binding57, binding58, liveBinding}}
+	routes := routesFor(liveBinding)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := &App{
+		helperRegistry:    second.reg,
+		sessionReconciler: rec,
+		sessionRoutes:     routes,
+		vaultState:        v,
+		vaultRetryCtx:     ctx,
+		vaultRetryCancel:  cancel,
+		vaultRetryWake:    make(chan struct{}, 1),
+		vaultSealedIDs: map[string]struct{}{
+			binding57.SessionID:   {},
+			binding58.SessionID:   {},
+			liveBinding.SessionID: {},
+		},
+		vaultRetryAdopter: adopter,
+		slogger:           quietLogger(t),
+	}
+
+	lanesBefore := provider.laneCount()
+	a.triggerVaultSealedReconcile("")
+
+	waittest.WaitForTimeout(t, "incompatible generations settled and live session reconciled", 10*time.Second, func() bool {
+		pending, applied := rec.snapshot()
+		if len(applied) < 3 || len(pending) != 2 {
+			return false
+		}
+		for _, p := range pending {
+			if p.Cause == content.CauseVaultSealed {
+				return false
+			}
+		}
+		a.vaultRetryMu.Lock()
+		done := len(a.vaultSealedIDs) == 0 && !a.vaultRetryRunning
+		a.vaultRetryMu.Unlock()
+		return done && len(adopter.publishedPanes()) == 3
+	})
+
+	// Only the compatible session may have opened an SSH lane; 57 and 58 must
+	// have been rejected before dialing.
+	if got := provider.laneCount() - lanesBefore; got != 1 {
+		t.Fatalf("lanes opened = %d, want 1 (only compatible session)", got)
+	}
+	pending, applied := rec.snapshot()
+	byID := make(map[string]content.PendingSession, len(pending))
+	for _, p := range pending {
+		byID[p.SessionID] = p
+	}
+	for _, old := range []content.PendingSession{binding57, binding58} {
+		got, ok := byID[old.SessionID]
+		if !ok {
+			t.Fatalf("pending missing %s", old.SessionID)
+		}
+		if got.Cause != content.CauseNoInventory {
+			t.Fatalf("session %s cause = %q, want %q", old.SessionID, got.Cause, content.CauseNoInventory)
+		}
+		if got.Detail == "" {
+			t.Fatalf("session %s detail is empty", old.SessionID)
+		}
+	}
+	foundLive := false
+	for _, j := range applied {
+		if j.SessionID == liveBinding.SessionID && j.Verdict == content.VerdictLive {
+			foundLive = true
+		}
+	}
+	if !foundLive {
+		t.Fatalf("applied = %+v, want compatible session %s live", applied, liveBinding.SessionID)
+	}
+	panes := make(map[string]bool)
+	for _, p := range adopter.publishedPanes() {
+		panes[p] = true
+	}
+	for _, want := range []string{binding57.PaneID, binding58.PaneID, liveBinding.PaneID} {
+		if !panes[want] {
+			t.Fatalf("published panes = %v, missing %q", adopter.publishedPanes(), want)
+		}
+	}
+	a.vaultRetryMu.Lock()
+	remaining := len(a.vaultSealedIDs)
+	a.vaultRetryMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("vaultSealedIDs remaining = %d, want 0", remaining)
+	}
+
+	// Re-triggering reconciliation must not dial or re-apply 57/58.
+	appliedBefore := len(applied)
+	lanesBefore = provider.laneCount()
+	a.triggerVaultSealedReconcile("")
+	_, appliedAfter := rec.snapshot()
+	if len(appliedAfter) != appliedBefore {
+		t.Fatalf("second trigger applied %d entries, want %d", len(appliedAfter), appliedBefore)
+	}
+	if got := provider.laneCount() - lanesBefore; got != 0 {
+		t.Fatalf("second trigger opened %d lanes, want 0", got)
+	}
+}
+
+type exitStatusOnlyLaneProvider struct {
+	inner laneProvider
+}
+
+func (p *exitStatusOnlyLaneProvider) LaneConn(
+	ctx context.Context, host string, machine proto.Machine, generation proto.GenerationID,
+	opts ...ssh.ConnectOption,
+) (helperclient.HelperConn, ssh.DialTarget, error) {
+	conn, target, err := p.inner.LaneConn(ctx, host, machine, generation, opts...)
+	if err != nil {
+		return nil, target, err
+	}
+	return &exitStatusOnlyLaneConn{HelperConn: conn, neverLost: make(chan struct{})}, target, nil
+}
+
+// exitStatusOnlyLaneConn matches client.LaneConn.Done semantics: a remote
+// process exiting with a status (such as ExitVersionMismatch) is reported via
+// Wait rather than closing the transport-loss channel.
+type exitStatusOnlyLaneConn struct {
+	helperclient.HelperConn
+	neverLost chan struct{}
+}
+
+func (c *exitStatusOnlyLaneConn) Done() <-chan struct{} { return c.neverLost }
+
+// TestVaultSealedReconcile_HandshakeVersionMismatchPrunesWithoutRetry pins
+// nocx-xzi2t for non-canonical paths (or a binary lying about its directory):
+// after a single version-mismatch handshake, the lane is closed, the session
+// moves from vaultSealed to noInventory, ledger.reconciled is published, and it
+// is removed from vaultSealedIDs so no second attempt is made.
+func TestVaultSealedReconcile_HandshakeVersionMismatchPrunesWithoutRetry(t *testing.T) {
+	provider := &fakeLaneProvider{
+		owner: t.Name(),
+		peer: func(in io.Reader, _ io.Writer) int {
+			var buf [1024]byte
+			_, _ = in.Read(buf[:])
+			return host.ExitVersionMismatch
+		},
+	}
+	v := freshlySetUpVaultForReadopt(t)
+	second := newCoordinatorWithoutFar(t, provider)
+	second.reg.lanes = &exitStatusOnlyLaneProvider{inner: provider}
+	adopter := &ledgerPublishingAdopter{}
+	t.Cleanup(func() { provider.awaitClosedPeers(t) })
+
+	binding := content.PendingSession{
+		SessionID:     string(session.NewID()),
+		Host:          "host.example",
+		Account:       "u",
+		ProfileID:     "profile-1",
+		Generation:    syntheticArtifactHash,
+		HelperCommand: "/opt/nocx/helper",
+		PaneID:        "pane-handshake-mismatch",
+		Cause:         content.CauseVaultSealed,
+	}
+	rec := &statefulPendingReconciler{pending: []content.PendingSession{binding}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := &App{
+		helperRegistry:    second.reg,
+		sessionReconciler: rec,
+		sessionRoutes:     routesFor(binding),
+		vaultState:        v,
+		vaultRetryCtx:     ctx,
+		vaultRetryCancel:  cancel,
+		vaultRetryWake:    make(chan struct{}, 1),
+		vaultSealedIDs:    map[string]struct{}{binding.SessionID: {}},
+		vaultRetryAdopter: adopter,
+		slogger:           quietLogger(t),
+	}
+
+	a.triggerVaultSealedReconcile("")
+
+	waittest.WaitForTimeout(t, "handshake mismatch pruned and published", 10*time.Second, func() bool {
+		pending, _ := rec.snapshot()
+		a.vaultRetryMu.Lock()
+		done := len(a.vaultSealedIDs) == 0 && !a.vaultRetryRunning
+		a.vaultRetryMu.Unlock()
+		return done && len(pending) == 1 && pending[0].Cause == content.CauseNoInventory && len(adopter.publishedPanes()) == 1
+	})
+
+	if got := provider.laneCount(); got != 1 {
+		t.Fatalf("lanes opened = %d, want 1", got)
+	}
+	lane := provider.lane(0)
+	if got := lane.closeCount(); got != 1 {
+		t.Fatalf("lane Close count = %d, want 1", got)
+	}
+	select {
+	case <-lane.Done():
+	default:
+		t.Fatal(lane.leakLine())
+	}
+	a.vaultRetryMu.Lock()
+	_, stillTracked := a.vaultSealedIDs[binding.SessionID]
+	a.vaultRetryMu.Unlock()
+	if stillTracked {
+		t.Fatal("handshake mismatch session stayed in vaultSealedIDs")
+	}
+
+	a.triggerVaultSealedReconcile("")
+	if got := provider.laneCount(); got != 1 {
+		t.Fatalf("second trigger opened another lane: total = %d, want 1", got)
+	}
+}
+
+type concurrencyTrackingLaneProvider struct {
+	inner    laneProvider
+	openNow  atomic.Int32
+	peakOpen atomic.Int32
+}
+
+func (p *concurrencyTrackingLaneProvider) LaneConn(
+	ctx context.Context, host string, machine proto.Machine, generation proto.GenerationID,
+	opts ...ssh.ConnectOption,
+) (helperclient.HelperConn, ssh.DialTarget, error) {
+	conn, target, err := p.inner.LaneConn(ctx, host, machine, generation, opts...)
+	if err != nil {
+		return nil, target, err
+	}
+	cur := p.openNow.Add(1)
+	for {
+		prev := p.peakOpen.Load()
+		if cur <= prev || p.peakOpen.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	return &trackingCloseConn{HelperConn: conn, onClose: func() { p.openNow.Add(-1) }}, target, nil
+}
+
+type trackingCloseConn struct {
+	helperclient.HelperConn
+	once    sync.Once
+	onClose func()
+}
+
+func (c *trackingCloseConn) Close() error {
+	err := c.HelperConn.Close()
+	c.once.Do(c.onClose)
+	return err
+}
+
+// TestRetryVaultSealedPass_ReconcilesOneStagedLaneAtATime pins nocx-xzi2t:
+// multiple compatible pending sessions on the same host must never hold N
+// unconsumed staged SSH lanes open simultaneously.
+func TestRetryVaultSealedPass_ReconcilesOneStagedLaneAtATime(t *testing.T) {
+	svc := sharedHelperService(t)
+	base := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
+	tracking := &concurrencyTrackingLaneProvider{inner: base}
+	second := newCoordinator(t, base)
+	second.reg.lanes = tracking
+	t.Cleanup(func() { base.awaitClosedPeers(t) })
+
+	var pending []content.PendingSession
+	ids := make(map[string]struct{})
+	for i := range 3 {
+		b := content.PendingSession{
+			SessionID:     string(session.NewID()),
+			Host:          "host.example",
+			Account:       "u",
+			ProfileID:     "profile-1",
+			Generation:    syntheticArtifactHash,
+			HelperCommand: "/opt/nocx/helper",
+			PaneID:        fmt.Sprintf("pane-seq-%d", i),
+			Cause:         content.CauseVaultSealed,
+		}
+		pending = append(pending, b)
+		ids[b.SessionID] = struct{}{}
+	}
+	rec := &statefulPendingReconciler{pending: pending}
+	routes := &multiHostRoutes{
+		byProfile: map[string]struct {
+			host string
+			cfg  *ssh.ConnectConfig
+		}{
+			"profile-1": {host: "host.example", cfg: helperConnection("u")},
+		},
+	}
+	pass := &readoptPass{registry: second.reg, routes: routes, adopter: &stubAdopter{}, timeout: readoptAttemptTimeout}
+	if _, keepGoing := retryVaultSealedPass(context.Background(), rec, ids, second.reg, pass, time.Hour, quietLogger(t)); !keepGoing {
+		t.Fatal("retryVaultSealedPass returned false")
+	}
+	if got := tracking.peakOpen.Load(); got != 1 {
+		t.Fatalf("peak concurrent open readopt lanes = %d, want 1", got)
+	}
+	if got := tracking.openNow.Load(); got != 0 {
+		t.Fatalf("open readopt lanes after pass = %d, want 0", got)
+	}
+	leftPending, applied := rec.snapshot()
+	if len(leftPending) != 0 || len(applied) != 3 {
+		t.Fatalf("pending = %d applied = %d, want 0 and 3", len(leftPending), len(applied))
+	}
+}
+
+// TestVaultSealedReconcile_NonVaultStageFailureClearsFalseVaultSealedBanner
+// pins nocx-xzi2t: once Vault is unsealed and staging reaches a non-vault
+// error (such as connection refused), the session must not keep showing
+// vaultSealed to the user.
+func TestVaultSealedReconcile_NonVaultStageFailureClearsFalseVaultSealedBanner(t *testing.T) {
+	provider := &fakeLaneProvider{owner: t.Name(), laneErr: syscall.ECONNREFUSED}
+	v := freshlySetUpVaultForReadopt(t)
+	second := newCoordinator(t, provider)
+	adopter := &ledgerPublishingAdopter{}
+
+	binding := content.PendingSession{
+		SessionID:     string(session.NewID()),
+		Host:          "host.example",
+		Account:       "u",
+		ProfileID:     "profile-1",
+		Generation:    syntheticArtifactHash,
+		HelperCommand: "/opt/nocx/helper",
+		PaneID:        "pane-refused",
+		Cause:         content.CauseVaultSealed,
+	}
+	rec := &statefulPendingReconciler{pending: []content.PendingSession{binding}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := &App{
+		helperRegistry:    second.reg,
+		sessionReconciler: rec,
+		sessionRoutes:     routesFor(binding),
+		vaultState:        v,
+		vaultRetryCtx:     ctx,
+		vaultRetryCancel:  cancel,
+		vaultRetryWake:    make(chan struct{}, 1),
+		vaultSealedIDs:    map[string]struct{}{binding.SessionID: {}},
+		vaultRetryAdopter: adopter,
+		slogger:           quietLogger(t),
+	}
+
+	a.triggerVaultSealedReconcile("")
+
+	waittest.WaitForTimeout(t, "non-vault stage error replaces vaultSealed cause", 10*time.Second, func() bool {
+		pending, _ := rec.snapshot()
+		a.vaultRetryMu.Lock()
+		idle := !a.vaultRetryRunning
+		a.vaultRetryMu.Unlock()
+		return idle && len(pending) == 1 && pending[0].Cause == content.CauseConnectionRefused && len(adopter.publishedPanes()) == 1
+	})
+	if got := adopter.publishedPanes()[0]; got != binding.PaneID {
+		t.Fatalf("published pane = %q, want %q", got, binding.PaneID)
+	}
 }

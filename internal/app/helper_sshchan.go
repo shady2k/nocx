@@ -45,6 +45,7 @@ import (
 	"log/slog"
 	"net"
 	"path/filepath"
+	"strings"
 
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/endpoint"
@@ -353,7 +354,7 @@ func (h *sshOverHelper) openChannel(ctx context.Context, kind proto.ChannelKind,
 		AcceptOnTrust: false,
 	})
 	if err != nil {
-		return nil, h.translate(host, err)
+		return nil, h.translateChannel(kind, host, err)
 	}
 	return stream, nil
 }
@@ -477,6 +478,10 @@ func definitiveAuthRejection(err error) bool {
 // accept sheet, the mismatch warning and the transport's hostKeyInfoFromError
 // would all see an opaque helper failure where they used to see evidence.
 func (h *sshOverHelper) translate(host string, err error) error {
+	return h.translateChannel("", host, err)
+}
+
+func (h *sshOverHelper) translateChannel(kind proto.ChannelKind, host string, err error) error {
 	if hk := hostKeyErrorFromHelperRefusal(err); hk != err {
 		return hk
 	}
@@ -496,14 +501,24 @@ func (h *sshOverHelper) translate(host string, err error) error {
 		// sentence, which is preserved verbatim.
 		return fmt.Errorf("ssh: open a channel to %s: %s", host, refusal.Message)
 	case proto.ErrCodeChannelRefused:
-		// The installer receives the same refusal when the server rejects
-		// the session channel or its SFTP subsystem.
-		return fmt.Errorf("%w: %s", ssh.ErrFSSubsystemRefused, refusal.Message)
+		// Only an SFTP channel whose subsystem request failed maps to
+		// ErrFSSubsystemRefused. Exec lanes, forwards, and generic channel-open
+		// refusals (e.g. MaxSessions returning "open failed") keep the helper's
+		// ErrCodeChannelRefused without mislabelling them as SFTP refusals
+		// (nocx-xzi2t).
+		if kind == proto.ChannelSFTP && isSFTPSubsystemRefusal(refusal.Message) {
+			return fmt.Errorf("%w: %s", ssh.ErrFSSubsystemRefused, refusal.Message)
+		}
+		return fmt.Errorf("ssh: open a channel to %s: %w", host, err)
 	}
 	// Anything else keeps the helper's own sentence and its code, prefixed
 	// with what this process was doing: a caller reading the log should see
 	// the act that failed and the refusal that stopped it, in that order.
 	return fmt.Errorf("ssh: open a channel to %s: %w", host, err)
+}
+
+func isSFTPSubsystemRefusal(msg string) bool {
+	return strings.Contains(strings.ToLower(msg), "subsystem request failed")
 }
 
 // decodeHostKeyEvidence reads the structured half of a host-key refusal. A

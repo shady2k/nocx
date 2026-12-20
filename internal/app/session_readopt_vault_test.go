@@ -35,22 +35,27 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/shady2k/nocx/internal/content"
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
+	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/session"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/storage"
+	"github.com/shady2k/nocx/internal/transport"
 	"github.com/shady2k/nocx/internal/vault"
 	vaultfile "github.com/shady2k/nocx/internal/vault/file"
 	"github.com/shady2k/nocx/internal/waittest"
@@ -1142,25 +1147,204 @@ func canonicalHelperCmdForProtocol(protocol, hash string) string {
 	return fmt.Sprintf("/home/u/.nocx/helper/%s-linux-amd64-%s/nocx-helper", protocol, hash)
 }
 
+type vaultTestInertChannel struct {
+	done chan struct{}
+	once sync.Once
+}
+
+func newVaultTestInertChannel() *vaultTestInertChannel {
+	return &vaultTestInertChannel{done: make(chan struct{})}
+}
+
+func (c *vaultTestInertChannel) Read([]byte) (int, error) {
+	<-c.done
+	return 0, io.EOF
+}
+
+func (c *vaultTestInertChannel) Write(p []byte) (int, error) { return len(p), nil }
+
+func (c *vaultTestInertChannel) Close() error {
+	c.once.Do(func() { close(c.done) })
+	return nil
+}
+
+func (c *vaultTestInertChannel) Resize(context.Context, uint16, uint16, uint16, uint16) error {
+	return nil
+}
+
+func (c *vaultTestInertChannel) Done() <-chan struct{} { return c.done }
+
+type vaultTestStubOpener struct {
+	reg *session.Reg
+}
+
+func (o vaultTestStubOpener) OpenHosted(ctx context.Context, cfg session.Config, _ string) (transport.HostedSessionOpen, bool, error) {
+	sess, err := o.reg.Adopt(ctx, cfg, session.NewID(), newVaultTestInertChannel())
+	if err != nil {
+		return transport.HostedSessionOpen{}, true, err
+	}
+	account := ""
+	if cfg.Remote != nil {
+		account = cfg.Remote.User
+	}
+	return transport.HostedSessionOpen{
+		Session: sess,
+		Host:    cfg.Host,
+		Account: account,
+	}, true, nil
+}
+
+func seedVaultSealedCarriedOverStore(t *testing.T, bindings ...content.PendingSession) content.ContentDB {
+	t.Helper()
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "content.db")
+	first := openFaultPassStore(t, dbPath)
+	panes := make([]content.Pane, 0, len(bindings))
+	for _, b := range bindings {
+		panes = append(panes, content.Pane{
+			ID: b.PaneID, TabID: "tab-vault", Cwd: "/", Kind: content.PaneSSH, SizeShare: 1,
+		})
+	}
+	if _, err := first.Layout().CreateWorkspace(ctx,
+		content.Workspace{ID: "ws-vault", Name: "default"},
+		content.Tab{ID: "tab-vault", WorkspaceID: "ws-vault", Layout: content.LayoutRow},
+		panes[0],
+	); err != nil {
+		_ = first.Close()
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	for _, p := range panes[1:] {
+		if _, err := first.Layout().CreatePane(ctx, p); err != nil {
+			_ = first.Close()
+			t.Fatalf("CreatePane(%s): %v", p.ID, err)
+		}
+	}
+	led := first.Ledger()
+	if err := led.EnsureEnvironment(ctx, content.Environment{ID: "env-vault", Kind: content.EnvSSH, Endpoint: strPtr("host.example")}); err != nil {
+		_ = first.Close()
+		t.Fatalf("EnsureEnvironment: %v", err)
+	}
+	if _, err := led.RecordObservation(ctx, content.Observation{
+		EnvironmentID: "env-vault", Criticality: content.CriticalityRoutine, Payload: "{}",
+	}); err != nil {
+		_ = first.Close()
+		t.Fatalf("RecordObservation: %v", err)
+	}
+	for i, b := range bindings {
+		if err := led.CreateSession(ctx, content.Session{
+			ID: b.SessionID, WorkspaceID: "ws-vault",
+			Host: b.Host, Account: b.Account, Generation: b.Generation,
+			PaneID: b.PaneID, ProfileID: b.ProfileID,
+			HelperCommand: b.HelperCommand, Fingerprint: b.Fingerprint,
+		}); err != nil {
+			_ = first.Close()
+			t.Fatalf("CreateSession(%s): %v", b.SessionID, err)
+		}
+		entryID := fmt.Sprintf("0190d3a0-0000-7000-8000-%012d", i+1)
+		if _, err := led.Submit(ctx, content.SubmitEntry{
+			ID: entryID, Client: "test-client", EnvironmentID: "env-vault",
+			PaneID: strPtr(b.PaneID), SessionID: strPtr(b.SessionID),
+			Cwd: "/repo", Kind: content.EntryShell, Intent: "sleep 100",
+		}); err != nil {
+			_ = first.Close()
+			t.Fatalf("Submit(%s): %v", entryID, err)
+		}
+		if _, err := led.StartExecution(ctx, content.StartExecution{EntryID: entryID}); err != nil {
+			_ = first.Close()
+			t.Fatalf("StartExecution(%s): %v", entryID, err)
+		}
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close seeded store: %v", err)
+	}
+	db := openFaultPassStore(t, dbPath)
+	t.Cleanup(func() { _ = db.Close() })
+	rec := db.Reconcile()
+	for _, b := range bindings {
+		if err := rec.Apply(ctx, content.SessionJudgement{
+			SessionID: b.SessionID, Verdict: content.VerdictUnknown, Cause: content.CauseVaultSealed,
+		}); err != nil {
+			t.Fatalf("seed CauseVaultSealed for %s: %v", b.SessionID, err)
+		}
+	}
+	return db
+}
+
+func queryPaneUnreconciledWS(t *testing.T, conn *websocket.Conn, paneID string, id int) *string {
+	t.Helper()
+	resp := callAppWS(t, conn, "ledger.query", map[string]any{
+		"scope": "everywhere", "paneId": paneID, "limit": 10,
+	}, id)
+	if resp.Error != nil {
+		t.Fatalf("ledger.query(%s): %+v", paneID, resp.Error)
+	}
+	var page struct {
+		Entries []struct {
+			Unreconciled *string `json:"unreconciled"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(resp.Result, &page); err != nil {
+		t.Fatalf("decode ledger.query(%s): %v (raw %s)", paneID, err, resp.Result)
+	}
+	if len(page.Entries) != 1 {
+		t.Fatalf("ledger.query(%s) entries = %d, want 1 (raw %s)", paneID, len(page.Entries), resp.Result)
+	}
+	return page.Entries[0].Unreconciled
+}
+
+func awaitLedgerReconciledWS(t *testing.T, conn *websocket.Conn, wantPanes ...string) {
+	t.Helper()
+	remaining := make(map[string]bool, len(wantPanes))
+	for _, p := range wantPanes {
+		remaining[p] = true
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatalf("SetReadDeadline: %v", err)
+	}
+	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
+	for len(remaining) > 0 {
+		mt, raw, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("waiting for ledger.reconciled (remaining %v): %v", remaining, err)
+		}
+		if mt != websocket.TextMessage {
+			continue
+		}
+		var env struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &env); err != nil || env.Method != "ledger.reconciled" {
+			continue
+		}
+		var got struct {
+			PaneID string `json:"paneId"`
+		}
+		if err := json.Unmarshal(env.Params, &got); err != nil {
+			t.Fatalf("decode ledger.reconciled: %v (raw %s)", err, raw)
+		}
+		delete(remaining, got.PaneID)
+	}
+}
+
 // TestVaultSealedReconcile_IncompatibleGenerationsStopRetryingAndClearBanner
 // pins nocx-xzi2t: pending CauseVaultSealed sessions belonging to incompatible
 // canonical helper generations (57 and 58) must never dial or launch those
 // binaries after Vault unlock, must move out of vaultSealed to an honest
-// permanent cause (noInventory), must publish ledger.reconciled so an open tab
-// updates its banner without reloading, and must be pruned from vaultSealedIDs
-// so later passes never retry them while a compatible session still reconciles.
+// permanent cause (noInventory), must deliver ledger.reconciled and updated
+// ledger.query state to attached open panes over the real WebSocket, and must
+// be pruned from vaultSealedIDs so later passes never retry them while a
+// compatible session still reconciles.
 func TestVaultSealedReconcile_IncompatibleGenerationsStopRetryingAndClearBanner(t *testing.T) {
 	svc := sharedHelperService(t)
 	provider := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
 	first := newCoordinator(t, provider)
-	liveBinding := openHostedFixture(t, first, "pane-gen-59")
+	liveBinding := openHostedFixture(t, first, "0190d3a0-1c2b-7def-8abc-000000000059")
 	liveBinding.Cause = content.CauseVaultSealed
 	first.quit()
 
 	v := freshlySetUpVaultForReadopt(t)
 	second := newCoordinator(t, provider)
-	adopter := &ledgerPublishingAdopter{}
-	t.Cleanup(adopter.endAdopted)
 
 	hash57 := "122bd08900000000000000000000000000000000000000000000000000000057"
 	hash58 := "6f1765d400000000000000000000000000000000000000000000000000000058"
@@ -1171,7 +1355,7 @@ func TestVaultSealedReconcile_IncompatibleGenerationsStopRetryingAndClearBanner(
 		ProfileID:     "profile-1",
 		Generation:    hash57,
 		HelperCommand: canonicalHelperCmdForProtocol("57", hash57),
-		PaneID:        "pane-gen-57",
+		PaneID:        "0190d3a0-1c2b-7def-8abc-000000000057",
 		Cause:         content.CauseVaultSealed,
 	}
 	binding58 := content.PendingSession{
@@ -1181,15 +1365,43 @@ func TestVaultSealedReconcile_IncompatibleGenerationsStopRetryingAndClearBanner(
 		ProfileID:     "profile-1",
 		Generation:    hash58,
 		HelperCommand: canonicalHelperCmdForProtocol("58", hash58),
-		PaneID:        "pane-gen-58",
+		PaneID:        "0190d3a0-1c2b-7def-8abc-000000000058",
 		Cause:         content.CauseVaultSealed,
 	}
-	rec := &statefulPendingReconciler{pending: []content.PendingSession{binding57, binding58, liveBinding}}
-	routes := routesFor(liveBinding)
 
+	db := seedVaultSealedCarriedOverStore(t, binding57, binding58, liveBinding)
+	routes := routesFor(liveBinding)
+	ws := newSSHTestWSServer(
+		log.NewSlogAdapter(discardLogger(t)),
+		second.sess,
+		routes,
+		transport.WithContentDB(db),
+		transport.WithHelperSessionOpener(vaultTestStubOpener{reg: second.sess}),
+	)
+	if err := ws.Start(context.Background()); err != nil {
+		t.Fatalf("ws.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = ws.Stop(context.Background()) })
+
+	conn := dialTraceWSServer(t, ws)
+	for i, paneID := range []string{binding57.PaneID, binding58.PaneID, liveBinding.PaneID} {
+		resp := callAppWS(t, conn, "open", map[string]any{
+			"kind": "ssh", "profileId": "profile-1", "paneId": paneID, "cols": 80, "rows": 24,
+		}, i+1)
+		if resp.Error != nil {
+			t.Fatalf("open(%s): %+v", paneID, resp.Error)
+		}
+		if got := queryPaneUnreconciledWS(t, conn, paneID, i+10); got == nil || *got != string(content.CauseVaultSealed) {
+			t.Fatalf("before unseal ledger.query(%s) unreconciled = %v, want %q", paneID, got, content.CauseVaultSealed)
+		}
+	}
+
+	rec := db.Reconcile()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	v.Seal()
 	a := &App{
+		Transport:         ws,
 		helperRegistry:    second.reg,
 		sessionReconciler: rec,
 		sessionRoutes:     routes,
@@ -1202,35 +1414,59 @@ func TestVaultSealedReconcile_IncompatibleGenerationsStopRetryingAndClearBanner(
 			binding58.SessionID:   {},
 			liveBinding.SessionID: {},
 		},
-		vaultRetryAdopter: adopter,
-		slogger:           quietLogger(t),
+		slogger: quietLogger(t),
 	}
+	v.SetOnUnsealed(func() { a.triggerVaultSealedReconcile("") })
 
 	lanesBefore := provider.laneCount()
-	a.triggerVaultSealedReconcile("")
+	if err := v.Unseal(context.Background(), vault.UnsealRequest{Passphrase: "hunter2"}); err != nil {
+		t.Fatalf("Unseal: %v", err)
+	}
+
+	awaitLedgerReconciledWS(t, conn, binding57.PaneID, binding58.PaneID, liveBinding.PaneID)
 
 	waittest.WaitForTimeout(t, "incompatible generations settled and live session reconciled", 10*time.Second, func() bool {
-		pending, applied := rec.snapshot()
-		if len(applied) < 3 || len(pending) != 2 {
+		pending, err := rec.Pending(context.Background())
+		if err != nil {
 			return false
 		}
+		byID := make(map[string]content.PendingSession, len(pending))
 		for _, p := range pending {
-			if p.Cause == content.CauseVaultSealed {
-				return false
-			}
+			byID[p.SessionID] = p
 		}
+		p57, ok57 := byID[binding57.SessionID]
+		p58, ok58 := byID[binding58.SessionID]
+		pLive, okLive := byID[liveBinding.SessionID]
 		a.vaultRetryMu.Lock()
 		done := len(a.vaultSealedIDs) == 0 && !a.vaultRetryRunning
 		a.vaultRetryMu.Unlock()
-		return done && len(adopter.publishedPanes()) == 3
+		return done && ok57 && ok58 &&
+			p57.Cause == content.CauseNoInventory &&
+			p58.Cause == content.CauseNoInventory &&
+			(!okLive || pLive.SessionExists)
 	})
+
+	// Re-read the real ledger over the WebSocket after ledger.reconciled: the
+	// open tabs for 57/58 must see noInventory and the live tab must no longer
+	// report vaultSealed.
+	for i, old := range []content.PendingSession{binding57, binding58} {
+		if got := queryPaneUnreconciledWS(t, conn, old.PaneID, 20+i); got == nil || *got != string(content.CauseNoInventory) {
+			t.Fatalf("after unseal ledger.query(%s) unreconciled = %v, want %q", old.PaneID, got, content.CauseNoInventory)
+		}
+	}
+	if got := queryPaneUnreconciledWS(t, conn, liveBinding.PaneID, 22); got != nil && *got == string(content.CauseVaultSealed) {
+		t.Fatalf("after unseal ledger.query(%s) still reports %q", liveBinding.PaneID, *got)
+	}
 
 	// Only the compatible session may have opened an SSH lane; 57 and 58 must
 	// have been rejected before dialing.
 	if got := provider.laneCount() - lanesBefore; got != 1 {
 		t.Fatalf("lanes opened = %d, want 1 (only compatible session)", got)
 	}
-	pending, applied := rec.snapshot()
+	pending, err := rec.Pending(context.Background())
+	if err != nil {
+		t.Fatalf("Pending: %v", err)
+	}
 	byID := make(map[string]content.PendingSession, len(pending))
 	for _, p := range pending {
 		byID[p.SessionID] = p
@@ -1247,23 +1483,8 @@ func TestVaultSealedReconcile_IncompatibleGenerationsStopRetryingAndClearBanner(
 			t.Fatalf("session %s detail is empty", old.SessionID)
 		}
 	}
-	foundLive := false
-	for _, j := range applied {
-		if j.SessionID == liveBinding.SessionID && j.Verdict == content.VerdictLive {
-			foundLive = true
-		}
-	}
-	if !foundLive {
-		t.Fatalf("applied = %+v, want compatible session %s live", applied, liveBinding.SessionID)
-	}
-	panes := make(map[string]bool)
-	for _, p := range adopter.publishedPanes() {
-		panes[p] = true
-	}
-	for _, want := range []string{binding57.PaneID, binding58.PaneID, liveBinding.PaneID} {
-		if !panes[want] {
-			t.Fatalf("published panes = %v, missing %q", adopter.publishedPanes(), want)
-		}
+	if pLive, ok := byID[liveBinding.SessionID]; ok && !pLive.SessionExists {
+		t.Fatalf("live session %s was not confirmed existing: %+v", liveBinding.SessionID, pLive)
 	}
 	a.vaultRetryMu.Lock()
 	remaining := len(a.vaultSealedIDs)
@@ -1272,16 +1493,18 @@ func TestVaultSealedReconcile_IncompatibleGenerationsStopRetryingAndClearBanner(
 		t.Fatalf("vaultSealedIDs remaining = %d, want 0", remaining)
 	}
 
-	// Re-triggering reconciliation must not dial or re-apply 57/58.
-	appliedBefore := len(applied)
+	// Re-triggering reconciliation must not dial 57/58 or enqueue another pass.
 	lanesBefore = provider.laneCount()
 	a.triggerVaultSealedReconcile("")
-	_, appliedAfter := rec.snapshot()
-	if len(appliedAfter) != appliedBefore {
-		t.Fatalf("second trigger applied %d entries, want %d", len(appliedAfter), appliedBefore)
-	}
 	if got := provider.laneCount() - lanesBefore; got != 0 {
 		t.Fatalf("second trigger opened %d lanes, want 0", got)
+	}
+	a.vaultRetryMu.Lock()
+	running := a.vaultRetryRunning
+	queued := len(a.vaultRetryQueued)
+	a.vaultRetryMu.Unlock()
+	if running || queued != 0 {
+		t.Fatalf("second trigger unexpectedly started work: running=%v queued=%d", running, queued)
 	}
 }
 
@@ -1527,4 +1750,290 @@ func TestVaultSealedReconcile_NonVaultStageFailureClearsFalseVaultSealedBanner(t
 	if got := adopter.publishedPanes()[0]; got != binding.PaneID {
 		t.Fatalf("published pane = %q, want %q", got, binding.PaneID)
 	}
+}
+
+type sweepCountingPendingReconciler struct {
+	statefulPendingReconciler
+	now          time.Time
+	pendingCalls int
+	sweepCalls   int
+}
+
+func (r *sweepCountingPendingReconciler) Pending(ctx context.Context) ([]content.PendingSession, error) {
+	r.mu.Lock()
+	r.pendingCalls++
+	r.mu.Unlock()
+	return r.statefulPendingReconciler.Pending(ctx)
+}
+
+func (r *sweepCountingPendingReconciler) SweepStale(_ context.Context, age time.Duration) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sweepCalls++
+	cutoff := r.now.Add(-age)
+	kept := r.pending[:0]
+	swept := 0
+	for _, p := range r.pending {
+		if !p.Since.IsZero() && !p.Since.After(cutoff) {
+			swept++
+			continue
+		}
+		kept = append(kept, p)
+	}
+	r.pending = kept
+	return swept, nil
+}
+
+// TestRetryVaultSealedPass_SinglePassSweepsOnlyAfterAllPendingSessions pins
+// nocx-xzi2t review #1: one retry pass must snapshot Pending once, reconcile
+// compatible sessions sequentially one staged lane at a time, and run
+// SweepStale only once after the full queue finishes so an earlier session's
+// cleanup cannot drop a subsequent live session that also passed retention
+// while Vault was locked.
+func TestRetryVaultSealedPass_SinglePassSweepsOnlyAfterAllPendingSessions(t *testing.T) {
+	svc := sharedHelperService(t)
+	base := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
+	tracking := &concurrencyTrackingLaneProvider{inner: base}
+	first := newCoordinator(t, base)
+	b1 := openHostedFixture(t, first, "pane-stale-1")
+	b2 := openHostedFixture(t, first, "pane-stale-2")
+	first.quit()
+
+	now := time.Now()
+	staleSince := now.Add(-2 * time.Hour)
+	b1.Since, b1.Cause = staleSince, content.CauseVaultSealed
+	b2.Since, b2.Cause = staleSince, content.CauseVaultSealed
+
+	second := newCoordinator(t, base)
+	second.reg.lanes = tracking
+	t.Cleanup(func() { base.awaitClosedPeers(t) })
+
+	adopter := &stubAdopter{}
+	t.Cleanup(adopter.endAdopted)
+	rec := &sweepCountingPendingReconciler{
+		statefulPendingReconciler: statefulPendingReconciler{pending: []content.PendingSession{b1, b2}},
+		now:                       now,
+	}
+	ids := map[string]struct{}{b1.SessionID: {}, b2.SessionID: {}}
+	pass := &readoptPass{registry: second.reg, routes: routesFor(b1), adopter: adopter, timeout: readoptAttemptTimeout}
+
+	if _, keepGoing := retryVaultSealedPass(context.Background(), rec, ids, second.reg, pass, time.Hour, quietLogger(t)); !keepGoing {
+		t.Fatal("retryVaultSealedPass returned false")
+	}
+	if rec.pendingCalls != 1 {
+		t.Fatalf("Pending calls = %d, want 1", rec.pendingCalls)
+	}
+	if rec.sweepCalls != 1 {
+		t.Fatalf("SweepStale calls = %d, want 1", rec.sweepCalls)
+	}
+	if got := tracking.peakOpen.Load(); got != 2 {
+		t.Fatalf("peak concurrent open lanes for 2 live adopted sessions = %d, want 2", got)
+	}
+	second.reg.mu.Lock()
+	leftover := len(second.reg.pendingReadopts)
+	hosts := len(second.reg.hosts)
+	second.reg.mu.Unlock()
+	if leftover != 0 || hosts != 2 {
+		t.Fatalf("after pass pendingReadopts = %d hosts = %d, want 0 and 2", leftover, hosts)
+	}
+	adopter.endAdopted()
+	second.quit()
+	waittest.WaitForTimeout(t, "adopted live lanes close when ended", 5*time.Second, func() bool {
+		return tracking.openNow.Load() == 0
+	})
+	leftPending, applied := rec.snapshot()
+	if len(leftPending) != 0 || len(applied) != 2 {
+		t.Fatalf("pending = %d applied = %d, want 0 and 2", len(leftPending), len(applied))
+	}
+	for _, j := range applied {
+		if j.Verdict != content.VerdictLive {
+			t.Fatalf("session %s verdict = %q, want %q", j.SessionID, j.Verdict, content.VerdictLive)
+		}
+	}
+}
+
+type portStepRoutes struct {
+	mu      sync.Mutex
+	host    string
+	account string
+	calls   map[string]int
+	ports   []int
+}
+
+func (r *portStepRoutes) Resolve(profileID string) (string, *ssh.ConnectConfig, error) {
+	r.mu.Lock()
+	idx := r.calls[profileID]
+	r.calls[profileID] = idx + 1
+	r.mu.Unlock()
+	if idx >= len(r.ports) {
+		idx = len(r.ports) - 1
+	}
+	cfg := helperConnection(r.account)
+	cfg.Port = r.ports[idx]
+	return r.host, cfg, nil
+}
+
+// TestRetryVaultSealedPass_ReleasesStagedLaneOnEarlyReadoptExit pins nocx-xzi2t
+// review #2: a staged SSH lane must never stay open into the next session when
+// Readopt rejects or exits early before takeReadoptHelper, and a static route
+// port mismatch must be rejected before opening a lane at all.
+func TestRetryVaultSealedPass_ReleasesStagedLaneOnEarlyReadoptExit(t *testing.T) {
+	makePending := func(n int, panePrefix string) ([]content.PendingSession, map[string]struct{}) {
+		pending := make([]content.PendingSession, 0, n)
+		ids := make(map[string]struct{}, n)
+		for i := range n {
+			b := content.PendingSession{
+				SessionID:     string(session.NewID()),
+				Host:          "host.example",
+				Account:       "u",
+				ProfileID:     fmt.Sprintf("profile-%d", i),
+				Generation:    syntheticArtifactHash,
+				HelperCommand: "/opt/nocx/helper",
+				PaneID:        fmt.Sprintf("%s-%d", panePrefix, i),
+				Cause:         content.CauseVaultSealed,
+				Route:         &content.SessionRoute{Host: "host.example", User: "u", Port: 22},
+			}
+			pending = append(pending, b)
+			ids[b.SessionID] = struct{}{}
+		}
+		return pending, ids
+	}
+
+	t.Run("static port mismatch refuses before opening a lane", func(t *testing.T) {
+		svc := sharedHelperService(t)
+		base := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
+		tracking := &concurrencyTrackingLaneProvider{inner: base}
+		second := newCoordinator(t, base)
+		second.reg.lanes = tracking
+		t.Cleanup(func() { base.awaitClosedPeers(t) })
+
+		pending, ids := makePending(3, "pane-port-static")
+		rec := &statefulPendingReconciler{pending: pending}
+		routes := &portStepRoutes{host: "host.example", account: "u", calls: make(map[string]int), ports: []int{2222}}
+		pass := &readoptPass{registry: second.reg, routes: routes, adopter: &stubAdopter{}, timeout: readoptAttemptTimeout}
+
+		if _, keepGoing := retryVaultSealedPass(context.Background(), rec, ids, second.reg, pass, time.Hour, quietLogger(t)); !keepGoing {
+			t.Fatal("retryVaultSealedPass returned false")
+		}
+		if got := base.laneCount(); got != 0 {
+			t.Fatalf("lanes opened = %d, want 0", got)
+		}
+		if got := tracking.peakOpen.Load(); got != 0 {
+			t.Fatalf("peak concurrent open lanes = %d, want 0", got)
+		}
+		if got := tracking.openNow.Load(); got != 0 {
+			t.Fatalf("open lanes after pass = %d, want 0", got)
+		}
+		left, _ := rec.snapshot()
+		for _, p := range left {
+			if p.Cause == content.CauseVaultSealed {
+				t.Fatalf("session %s stayed vaultSealed after port mismatch", p.SessionID)
+			}
+		}
+	})
+
+	t.Run("port change between stage and readopt releases lane before next open", func(t *testing.T) {
+		svc := sharedHelperService(t)
+		base := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
+		tracking := &concurrencyTrackingLaneProvider{inner: base}
+		second := newCoordinator(t, base)
+		second.reg.lanes = tracking
+		t.Cleanup(func() { base.awaitClosedPeers(t) })
+
+		pending, ids := makePending(3, "pane-port-mutate")
+		rec := &statefulPendingReconciler{pending: pending}
+		routes := &portStepRoutes{host: "host.example", account: "u", calls: make(map[string]int), ports: []int{22, 2222}}
+		pass := &readoptPass{registry: second.reg, routes: routes, adopter: &stubAdopter{}, timeout: readoptAttemptTimeout}
+
+		if _, keepGoing := retryVaultSealedPass(context.Background(), rec, ids, second.reg, pass, time.Hour, quietLogger(t)); !keepGoing {
+			t.Fatal("retryVaultSealedPass returned false")
+		}
+		if got := base.laneCount(); got != 3 {
+			t.Fatalf("lanes opened = %d, want 3", got)
+		}
+		if got := tracking.peakOpen.Load(); got != 1 {
+			t.Fatalf("peak concurrent open lanes = %d, want 1", got)
+		}
+		if got := tracking.openNow.Load(); got != 0 {
+			t.Fatalf("open lanes after pass = %d, want 0", got)
+		}
+		second.reg.mu.Lock()
+		leftover := len(second.reg.pendingReadopts)
+		second.reg.mu.Unlock()
+		if leftover != 0 {
+			t.Fatalf("leftover pendingReadopts = %d, want 0", leftover)
+		}
+	})
+
+	t.Run("non-resumable remote session releases staged lane before next open", func(t *testing.T) {
+		svc := sharedHelperService(t)
+		base := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
+		tracking := &concurrencyTrackingLaneProvider{inner: base}
+		second := newCoordinator(t, base)
+		second.reg.lanes = tracking
+		t.Cleanup(func() { base.awaitClosedPeers(t) })
+
+		pending, ids := makePending(3, "pane-unused")
+		for i := range pending {
+			pending[i].PaneID = ""
+		}
+		rec := &statefulPendingReconciler{pending: pending}
+		routes := &portStepRoutes{host: "host.example", account: "u", calls: make(map[string]int), ports: []int{22}}
+		pass := &readoptPass{registry: second.reg, routes: routes, adopter: &stubAdopter{}, timeout: readoptAttemptTimeout}
+
+		if _, keepGoing := retryVaultSealedPass(context.Background(), rec, ids, second.reg, pass, time.Hour, quietLogger(t)); !keepGoing {
+			t.Fatal("retryVaultSealedPass returned false")
+		}
+		if got := base.laneCount(); got != 3 {
+			t.Fatalf("lanes opened = %d, want 3", got)
+		}
+		if got := tracking.peakOpen.Load(); got != 1 {
+			t.Fatalf("peak concurrent open lanes = %d, want 1", got)
+		}
+		if got := tracking.openNow.Load(); got != 0 {
+			t.Fatalf("open lanes after pass = %d, want 0", got)
+		}
+		second.reg.mu.Lock()
+		leftover := len(second.reg.pendingReadopts)
+		second.reg.mu.Unlock()
+		if leftover != 0 {
+			t.Fatalf("leftover pendingReadopts = %d, want 0", leftover)
+		}
+	})
+
+	t.Run("onStaged returning without taking helper still releases lane before next open", func(t *testing.T) {
+		svc := sharedHelperService(t)
+		base := &fakeLaneProvider{owner: t.Name(), peer: sharedHelperPeer(t, svc)}
+		tracking := &concurrencyTrackingLaneProvider{inner: base}
+		second := newCoordinator(t, base)
+		second.reg.lanes = tracking
+		t.Cleanup(func() { base.awaitClosedPeers(t) })
+
+		pending, _ := makePending(3, "pane-skip")
+		routes := &portStepRoutes{host: "host.example", account: "u", calls: make(map[string]int), ports: []int{22}}
+		pass := &readoptPass{registry: second.reg, routes: routes, adopter: &stubAdopter{}, timeout: readoptAttemptTimeout}
+
+		_, ok := stagePendingReadoptHelpersForPass(
+			context.Background(), pass, pending, nil, readoptAttemptTimeout, quietLogger(t),
+			func(content.PendingSession) {},
+		)
+		if !ok {
+			t.Fatal("stagePendingReadoptHelpersForPass returned false")
+		}
+		if got := base.laneCount(); got != 3 {
+			t.Fatalf("lanes opened = %d, want 3", got)
+		}
+		if got := tracking.peakOpen.Load(); got != 1 {
+			t.Fatalf("peak concurrent open lanes = %d, want 1", got)
+		}
+		if got := tracking.openNow.Load(); got != 0 {
+			t.Fatalf("open lanes after pass = %d, want 0", got)
+		}
+		second.reg.mu.Lock()
+		leftover := len(second.reg.pendingReadopts)
+		second.reg.mu.Unlock()
+		if leftover != 0 {
+			t.Fatalf("leftover pendingReadopts = %d, want 0", leftover)
+		}
+	})
 }

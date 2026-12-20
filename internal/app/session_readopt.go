@@ -356,6 +356,9 @@ func (rp *readoptPass) stageReadopt(ctx context.Context, p content.PendingSessio
 	if cfg == nil {
 		return errors.New("the connection this session was opened on resolved to nothing")
 	}
+	if err := checkRecordedRoute(p, host, cfg); err != nil {
+		return err
+	}
 	opts := session.SSHOptionsFromConfig(cfg)
 	if account := accountFromOptions(opts); host != p.Host || account != p.Account {
 		return fmt.Errorf("the saved connection no longer resolves to the host and account holding this session")
@@ -456,6 +459,12 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 	if rp == nil {
 		return nil, nil
 	}
+	if !isLocalBinding(p) && rp.registry != nil && p.SessionID != "" {
+		// Release any staged channel on every remote return path — including
+		// non-resumable rows, missing routes/adopter, admitHelper refusal, and
+		// route mismatches — before Readopt hands control back (nocx-xzi2t).
+		defer rp.registry.discardReadoptHelper(session.ID(p.SessionID))
+	}
 	if !resumable(p) {
 		// A LOCAL BINDING NOBODY SHOWED IS STILL A QUESTION (nocx-oalo1.8.7,
 		// correcting the gate .8.3.1 introduced). A row with a generation and
@@ -511,11 +520,6 @@ func (rp *readoptPass) Readopt(ctx context.Context, p content.PendingSession) (s
 		return nil, err
 	}
 	defer release()
-	defer func() {
-		if p.SessionID != "" {
-			rp.registry.discardReadoptHelper(session.ID(p.SessionID))
-		}
-	}()
 	// THE ROUTE IS REQUIRED IN FULL, and a partial one is refused rather than
 	// completed by inference. Deriving a host from a session id, or a
 	// generation from a host, is exactly what nocx-k6p18.15's ordering exists

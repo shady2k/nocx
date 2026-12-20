@@ -3496,7 +3496,15 @@ func stagePendingReadoptHelpersForPass(
 		}
 		outcome.staged[p.SessionID] = struct{}{}
 		if onStaged != nil {
-			onStaged(p)
+			func() {
+				if pass != nil && pass.registry != nil {
+					// Guarantee any staged channel that this attempt did not
+					// claim is closed before the next iteration opens another
+					// lane (nocx-xzi2t).
+					defer pass.registry.discardReadoptHelper(session.ID(p.SessionID))
+				}
+				onStaged(p)
+			}()
 		}
 	}
 	return outcome, ctx.Err() == nil
@@ -3549,8 +3557,14 @@ func retryVaultSealedPass(
 		defer func() { pass.onPermanent = prevOnPermanent }()
 	}
 	inventories := registry.inventories()
+	invs := newReconciliationInventories(inventories)
+	reconciledAny := false
 	reconcileOne := func(p content.PendingSession) {
-		reconcileSessions(passCtx, retryReconciler{rec, map[string]struct{}{p.SessionID: {}}}, inventories, pass, retention, logger)
+		if passCtx.Err() != nil {
+			return
+		}
+		reconciledAny = true
+		reconcilePendingSession(passCtx, rec, p, invs, pass, logger)
 	}
 	stageOutcome, _ := stagePendingReadoptHelpersForPass(passCtx, pass, pending, inventories, attemptBound, logger, reconcileOne)
 
@@ -3601,14 +3615,17 @@ func retryVaultSealedPass(
 		// the retry loop.
 		return permanentPruned, ctx.Err() == nil
 	}
-	reconcileIDs := make(map[string]struct{}, len(pending))
 	for _, p := range pending {
+		if passCtx.Err() != nil {
+			return permanentPruned, ctx.Err() == nil
+		}
 		if isLocalBinding(p) || hasMatchingInventory(inventories, p) {
-			reconcileIDs[p.SessionID] = struct{}{}
+			reconciledAny = true
+			reconcilePendingSession(passCtx, rec, p, invs, pass, logger)
 		}
 	}
-	if len(reconcileIDs) > 0 {
-		reconcileSessions(passCtx, retryReconciler{rec, reconcileIDs}, inventories, pass, retention, logger)
+	if reconciledAny {
+		sweepStaleRecordings(passCtx, rec, retention, logger)
 	}
 	return permanentPruned, ctx.Err() == nil
 }

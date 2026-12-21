@@ -191,6 +191,11 @@ type fixture struct {
 	// lane's byte-level cases, where what matters is that the frame protocol
 	// crosses unchanged.
 	execPeer func(in io.Reader, out io.Writer) int
+	// beforeExecReply runs once the exec request has arrived, before the
+	// fixture answers it: a test that wants the caller's withdrawal to reach
+	// the helper before the SSH server accepts the command gates the reply
+	// here, with no sleep.
+	beforeExecReply func()
 	// execRun runs the command FOR REAL, with the channel as its stdio: the
 	// lane's end-to-end case, which runs the shipped bridge binary instead of a
 	// scripted far side. When execShell is also set, execRun invokes
@@ -874,6 +879,7 @@ func (f *fixture) serveExec(ch gossh.Channel, req *gossh.Request) {
 	}
 	f.mu.Lock()
 	handler, peer, run, shell, loginShell := f.execHandler, f.execPeer, f.execRun, f.execShell, f.execLoginShell
+	beforeReply := f.beforeExecReply
 	env, noExit := append([]string(nil), f.execEnv...), f.noExit
 	f.execs = append(f.execs, m.Command)
 	f.mu.Unlock()
@@ -903,6 +909,9 @@ func (f *fixture) serveExec(ch gossh.Channel, req *gossh.Request) {
 		_, _ = ch.Stderr().Write([]byte(stderr))
 		status(exit)
 	case run, peer != nil:
+		if beforeReply != nil {
+			beforeReply()
+		}
 		reply(true)
 		code := 0
 		if run {

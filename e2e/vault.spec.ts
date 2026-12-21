@@ -9,11 +9,12 @@
  * page.context().addInitScript to override the Wails bindings with the new
  * launch's token (which is minted fresh per `crypto/rand`).
  *
- * Case 3 requires gnome-keyring via nix-shell; it is skipped when the
- * daemon is unavailable and the reason is marked in the test name.
+ * Case 3 uses an isolated Linux Secret Service and skips on hosts without
+ * its tools.
  */
 import { expect, type Page } from '@playwright/test'
-import { execSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { createInterface } from 'node:readline'
 import { generateKeyPairSync } from 'node:crypto'
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -34,8 +35,7 @@ import { observeControlPlane } from './control-plane'
 import { addSecretFromLock, pressLock } from './secret-field'
 import type { SSHProfile } from '../frontend/src/profiles'
 
-/** Lazily, not at module scope: the stand is started by globalSetup, which
- *  runs after Playwright has collected this file. */
+/** The stand is started by the worker fixture after test collection. */
 const serverBin = () => readStand().server
 
 // Two distinct ports so restart never conflicts with the first instance's
@@ -656,16 +656,6 @@ test.describe('Vault — recovery code unseal', () => {
 
 test.describe('Vault — a reachable keyring still asks for a passphrase', () => {
   test.use({ viewport: { width: 1280, height: 900 } })
-  // This test exercises the OS-keychain path, which requires a running
-  // gnome-keyring daemon. It is the most likely to rot silently (nocx-25k9)
-  // and must report "skipped" rather than pretending to pass.
-  //
-  // The CI recipe is:
-  //   eval "$(echo -n nocx-ci | gnome-keyring-daemon --daemonize --login)"
-  //   echo -n nocx-ci | gnome-keyring-daemon --unlock
-  //
-  // gnome-keyring is available via `nix-shell -p gnome-keyring dbus`.
-
   // This case INVERTED on 2026-08-29 and its build is the reason to keep it.
   // It used to assert that a machine with a working Secret Service was set up
   // with no sheet at all: `vault.setup({})` put the root key in the keystore
@@ -676,38 +666,76 @@ test.describe('Vault — a reachable keyring still asks for a passphrase', () =>
   test('vault setup asks for a passphrase even where gnome-keyring is reachable', async ({
     page,
   }) => {
-    // ── Check that gnome-keyring is reachable ───────────────────────────
-    let hasKeyring = false
-    try {
-      execSync('gnome-keyring-daemon --version 2>/dev/null', { stdio: 'pipe' })
-      execSync(
-        'dbus-send --session --dest=org.freedesktop.secrets --type=method_call --print-reply /org/freedesktop/secrets org.freedesktop.DBus.Peer.Ping 2>/dev/null',
-        { stdio: 'pipe' },
-      )
-      hasKeyring = true
-    } catch {
-      // gnome-keyring or dbus session not available
-    }
+    const missingTools = ['dbus-run-session', 'gnome-keyring-daemon', 'dbus-send'].filter(
+      (command) => spawnSync('sh', ['-c', 'command -v "$1"', 'sh', command]).status !== 0,
+    )
+    test.skip(
+      process.platform !== 'linux' || missingTools.length > 0,
+      'requires Linux Secret Service tools',
+    )
 
-    if (!hasKeyring) {
-      test.skip()
-      return
-    }
-
-    // ── Start the backend under the existing keyring session ────────────
-    //
-    // THE BUILD THAT DECLARES A LOGIN SESSION, and the only spec that asks
-    // for it. The keystore stance is a build property (design D10): the
-    // default server makes no claim to a login session, so it takes the file
-    // provider and never calls the OS store — which is why every other spec
-    // gets the passphrase path without setting anything. This case is ABOUT
-    // the OS key carrying the vault, so it needs the other build, and the
-    // skip above is what keeps it honest on a host with no Secret Service.
     const xdg = createXdgDirs()
     const backend = new VaultBackend(readStand().serverLoginSession, asDisposableRoot(xdg))
-
+    // HOME alone cannot isolate a Secret Service. Own the bus and the keyring
+    // in a child session, and give only the login-session build its address.
+    const runtimeDir = join(xdg.root, 'run')
+    mkdirSync(runtimeDir, { mode: 0o700 })
+    const serviceHome = join(xdg.root, 'keyring')
+    mkdirSync(serviceHome)
+    const service = spawn(
+      'dbus-run-session',
+      [
+        '--',
+        'bash',
+        '-eu',
+        '-c',
+        `
+      gnome-keyring-daemon --foreground --unlock --components=secrets \
+        < <(printf '%s' nocx-ci) >&2 &
+      keyring_pid=$!
+      trap 'kill "$keyring_pid" 2>/dev/null || true; wait "$keyring_pid" || true' EXIT
+      for ((attempt=0; attempt<50; attempt++)); do
+        if dbus-send --session --dest=org.freedesktop.DBus --print-reply --reply-timeout=250 \
+          /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.freedesktop.secrets \
+          | grep -q 'boolean true' && \
+          dbus-send --session --dest=org.freedesktop.secrets --type=method_call \
+          --print-reply --reply-timeout=250 /org/freedesktop/secrets org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1; then
+          printf '%s\n' "$DBUS_SESSION_BUS_ADDRESS"
+          read -r || true
+          exit 0
+        fi
+        kill -0 "$keyring_pid"
+        sleep 0.1
+      done
+      exit 1
+    `,
+      ],
+      {
+        env: {
+          PATH: process.env.PATH,
+          HOME: serviceHome,
+          XDG_RUNTIME_DIR: runtimeDir,
+          XDG_CONFIG_HOME: serviceHome,
+          XDG_DATA_HOME: serviceHome,
+          XDG_CACHE_HOME: serviceHome,
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    )
+    let serviceLog = ''
+    service.stderr.on('data', (chunk: Buffer) => {
+      serviceLog += chunk.toString()
+    })
+    const closed = new Promise<void>((resolve) => service.once('close', () => resolve()))
+    // The shell prints the address only after the real service answers.
+    const lines = createInterface({ input: service.stdout })
     try {
-      const ep = await backend.start()
+      const address = await new Promise<string>((resolve, reject) => {
+        service.once('error', reject)
+        lines.once('line', resolve)
+        void closed.then(() => reject(new Error(`Secret Service failed to start:\n${serviceLog}`)))
+      })
+      const ep = await backend.start({ DBUS_SESSION_BUS_ADDRESS: address })
       await bindEndpoint(page, ep)
 
       await page.goto('/')
@@ -789,7 +817,13 @@ test.describe('Vault — a reachable keyring still asks for a passphrase', () =>
         timeout: 3000,
       })
     } finally {
-      backend?.stop()
+      try {
+        backend.stop()
+      } finally {
+        lines.close()
+        service.stdin.end()
+        await closed
+      }
     }
   })
 })

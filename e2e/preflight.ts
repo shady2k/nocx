@@ -49,7 +49,7 @@ function refuseAHandStartedBackend(): void {
       'nocx e2e preflight: refusing to start with NOCX_WS_PORT set.',
       '',
       'Nothing in this suite reads it. The backend is cmd/nocx-server, started',
-      'by e2e/stand.ts from globalSetup; it binds loopback on a port the OS',
+      'by the worker fixture in e2e/harness.ts; it binds loopback on a port the OS',
       'picks and reports it over its discovery socket, so a port cannot be',
       'chosen from outside. If this variable is set, whatever you meant it to',
       'point at is not the process the specs are about to measure.',

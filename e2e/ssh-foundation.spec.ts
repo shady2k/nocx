@@ -12,7 +12,6 @@ import type { Browser, BrowserContext } from '@playwright/test'
 
 import type { SessionsLiveResult } from '../frontend/src/generated/sessions.live'
 
-import { BASE_URL } from './base-url'
 import {
   appReadyForInput,
   bindEndpoint,
@@ -1734,7 +1733,7 @@ async function createBackendPage(
   browser: Browser,
   ep: BackendEndpoint,
 ): Promise<{ context: BrowserContext; page: Page }> {
-  const context = await browser.newContext({ baseURL: BASE_URL })
+  const context = await browser.newContext({ baseURL: readStand().baseURL })
   try {
     const page = await context.newPage()
     await bindEndpoint(page, ep)

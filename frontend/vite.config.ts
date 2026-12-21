@@ -5,6 +5,7 @@ export default defineConfig({
   plugins: [solid()],
   root: '.',
   base: './',
+  cacheDir: process.env.NOCX_E2E_VITE_CACHE,
   build: {
     outDir: 'dist',
     // emptyOutDir wipes dist/ on every build, tracked files included — which is

@@ -16,7 +16,7 @@
  * themselves, and got it right on one path and wrong on the other. A known_hosts
  * written to the wrong home is a host key the backend never sees.
  *
- * So there is one stand and Playwright owns it. `npx playwright test` is the
+ * So Playwright owns the stand lifecycle. `npx playwright test` is the
  * whole command, on a developer's machine and in CI, and there is no second
  * entry point that can drift from it.
  *
@@ -41,17 +41,9 @@
  * A spec that is ABOUT the OS keystore asks for the OTHER build by name; see
  * `serverLoginSession`.
  *
- * # Why a manifest file rather than environment variables
- *
- * The backend mints its token at startup, and a child process cannot put a
- * value back into its parent's environment — so `webServer.env` cannot carry
- * something that does not exist until after the server starts. The stand
- * publishes what it made to `.e2e/stand.json` and the harness reads it there.
- * One authoritative answer, written once, instead of a port and a token
- * travelling separately through three processes.
- *
- * The file is also the account of a run that has finished: what home it used,
- * what port it held, which binary it built.
+ * Playwright builds the binaries once, then gives each worker its own
+ * backend, frontend and disposable home. Endpoint discovery and diagnostics
+ * stay in the process that owns the stand.
  *
  * # What it does NOT do
  *
@@ -61,7 +53,8 @@
  * about, and it needs the real window.go rather than a stub.
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { awaitCoordinator } from './coordinator.mjs'
@@ -123,10 +116,6 @@ async function openKeepalive(port: number, token: string): Promise<WebSocket> {
   return ws
 }
 
-/** Where the run publishes what it built. Under the repo, git-ignored, and
- *  deliberately not a mkdtemp: a finished run leaves it behind to be read. */
-export const MANIFEST = path.join(repoRoot, '.e2e', 'stand.json')
-
 export interface StandManifest {
   /** The backend's WebSocket port, as the backend reported it. */
   port: number
@@ -155,53 +144,22 @@ export interface StandManifest {
   serverLoginSession: string
 }
 
-/** Read what the stand published. Throws with the reason rather than a
- *  TypeError on undefined, because "the stand is not up" and "the stand is up
- *  and the port is wrong" are different failures and only one is the caller's
- *  fault. */
+let stand: StandManifest | undefined
+
 export function readStand(): StandManifest {
-  try {
-    return JSON.parse(readFileSync(MANIFEST, 'utf8')) as StandManifest
-  } catch (err) {
-    throw new Error(
-      [
-        `e2e stand: no usable manifest at ${MANIFEST} (${(err as Error).message}).`,
-        '',
-        'The stand is started by playwright.config.ts globalSetup, so this means',
-        'either the run did not start it or it failed on the way up. Its logs are',
-        'kept under test-results/stand/.',
-      ].join('\n'),
-    )
-  }
+  if (!stand) throw new Error('e2e stand: the worker fixture has not started')
+  return stand
 }
 
-/**
- * The shared stand's backend log so far, for a test that wants to say WHY it
- * failed (nocx-n14oo.11). Bounded the way VaultBackend.logTail is: the whole
- * run's log can be many megabytes by the time a late spec fails, and a
- * failure report is not the place to print all of it.
- *
- * READS THE FILE, not the `backendLog` variable. globalSetup — which calls
- * startStand() and owns that variable — runs in Playwright's ORCHESTRATOR
- * process; every spec file runs in its own WORKER process, a separate
- * process with its own copy of this module and its own `backendLog`,
- * permanently empty. The log file under test-results/stand/ is the one
- * channel both processes actually share, kept current by startStand's
- * output handlers appending to it as the backend writes rather than only at
- * teardown — so this is what a worker's failure report can actually read.
- *
- * Empty rather than throwing before the stand exists — a diagnostic that
- * cannot find its own inputs must say so quietly, not replace the test's own
- * failure with one about the machinery.
- */
+/** Read the bounded diagnostics for this worker, including on startup failure. */
 export function standBackendLogTail(maxChars = 20_000): string {
-  let content: string
+  if (!logDir) return ''
   try {
-    content = readFileSync(path.join(repoRoot, 'test-results', 'stand', 'backend.log'), 'utf8')
+    const content = readFileSync(path.join(logDir, 'backend.log'), 'utf8')
+    return content.length <= maxChars ? content : `…${content.slice(-maxChars)}`
   } catch {
     return ''
   }
-  return content.length <= maxChars ? content : `…${content.slice(-maxChars)}`
 }
 
 /**
@@ -236,20 +194,18 @@ function withoutHostShell(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 let backend: ChildProcess | null = null
 let vite: ChildProcess | null = null
 let logDir = ''
-// Module-scope, not local to startStand: a failing test's diagnostics
-// (e2e/failure-context.ts) reads this WHILE THE RUN IS STILL GOING, to
-// filter it by that test's own trace_id. It used to be a variable local to
-// startStand's closure, flushed to disk only at stopStand — readable only
-// after the whole run, which is one run too late for a test that failed in
-// the middle of it (nocx-n14oo.11).
-let backendLog = ''
-
-function waitFor(what: string, probe: () => boolean, proc: ChildProcess, log: () => string) {
-  return new Promise<void>((resolve, reject) => {
+function waitFor(
+  what: string,
+  probe: () => string | undefined,
+  proc: ChildProcess,
+  log: () => string,
+) {
+  return new Promise<string>((resolve, reject) => {
     const started = Date.now()
     const tick = () => {
-      if (probe()) return resolve()
-      if (proc.exitCode !== null) {
+      const value = probe()
+      if (value) return resolve(value)
+      if (proc.exitCode !== null || proc.signalCode !== null) {
         return reject(new Error(`e2e stand: ${what} exited before it was ready:\n${log()}`))
       }
       if (Date.now() - started > 120_000) {
@@ -261,35 +217,14 @@ function waitFor(what: string, probe: () => boolean, proc: ChildProcess, log: ()
   })
 }
 
-/** Bring the stand up and publish it. Idempotent per process. */
-export async function startStand(): Promise<StandManifest> {
-  const root = path.join(repoRoot, '.e2e')
-  logDir = path.join(repoRoot, 'test-results', 'stand')
-  mkdirSync(logDir, { recursive: true })
+const buildDir = path.join(repoRoot, '.e2e')
+const server = path.join(buildDir, 'nocx-server')
+const serverLoginSession = path.join(buildDir, 'nocx-server-login-session')
 
-  // A FRESH home every run. The home used to survive from one run to the next,
-  // so a spec's preconditions were whatever the last run happened to leave —
-  // an installed-facts document, a saved profile, a vault. That is half of
-  // nocx-8rda, and the half a run can fix for itself: a spec asserting "this
-  // machine has never done X" is only meaningful against a home where nothing
-  // has. What it does NOT fix is one spec's writes reaching the next spec
-  // WITHIN a run; that needs a home per test and a backend to match.
-  //
-  // The directory is still under the repo rather than a mkdtemp, so a failure
-  // can be inspected afterwards — it is removed on the way UP, not on the way
-  // down, which keeps the evidence of the run that just failed.
-  rmSync(path.join(root, 'home'), { recursive: true, force: true })
-
-  // The boundary, from the one module that owns it — not a second hand-copied
-  // list of variables to strip. It carries no keystore switch any more: the
-  // stance is the BUILD's (design D10), so a server compiled without
-  // `-tags nocx_login_session` has no OS keystore to reach and there is
-  // nothing here to forget (nocx-nhhr, nocx-o4hg).
-  const isolation = createHomeIsolation({
-    inheritedEnv: withoutHostShell(process.env),
-    root,
-  })
-
+/** Build the binaries once in globalSetup, before Playwright starts workers. */
+export function buildStand(): void {
+  mkdirSync(buildDir, { recursive: true })
+  rmSync(path.join(buildDir, 'workers'), { recursive: true, force: true })
   // The remote helper's artifacts, before anything that embeds them. The
   // deploy package pulls them in with //go:embed all:artifacts, so the server
   // must be compiled AFTER this or it carries an empty artifacts directory and
@@ -347,7 +282,6 @@ export async function startStand(): Promise<StandManifest> {
   // wherever they are first needed, for the reason `make helpers` is: a build
   // that happens in a spec is a build CI does not do until that spec runs, and
   // the failure then lands in whichever file drew the short straw.
-  const server = path.join(root, 'nocx-server')
   // `nocx_dev_bind` IS THE STAND'S OWN TAG (internal/transport/dev_bind_dev.go):
   // a build saying "something here may be told stand-only numbers". It gives
   // the stand the WS port variable and — for the one spec that needs it — a
@@ -359,26 +293,29 @@ export async function startStand(): Promise<StandManifest> {
     cwd: repoRoot,
     stdio: 'inherit',
   })
-  const serverLoginSession = path.join(root, 'nocx-server-login-session')
   execFileSync(
     'go',
     ['build', '-tags', 'nocx_login_session', '-o', serverLoginSession, './cmd/nocx-server'],
     { cwd: repoRoot, stdio: 'inherit' },
   )
+}
 
-  const webPort = Number(process.env.NOCX_WEB_PORT ?? 5173)
-  const baseURL = `http://127.0.0.1:${webPort}`
+/** Start the stand owned by this Playwright worker process. */
+export async function startStand(
+  workerIndex: number,
+  parallelIndex: number,
+  outputDir: string,
+): Promise<StandManifest> {
+  const root = path.join(buildDir, 'workers', String(workerIndex))
+  logDir = path.join(outputDir, 'stand', String(workerIndex))
+  mkdirSync(logDir, { recursive: true })
+  const isolation = createHomeIsolation({
+    inheritedEnv: withoutHostShell(process.env),
+    root,
+  })
+  const webPort = process.env.NOCX_WEB_PORT ? Number(process.env.NOCX_WEB_PORT) + parallelIndex : 0
 
-  backendLog = ''
-  // Truncated fresh, then appended to AS OUTPUT ARRIVES — not only at
-  // stopStand (nocx-n14oo.11). globalSetup runs in Playwright's own
-  // orchestrator process; every test file runs in a separate WORKER
-  // process, so a worker reading the `backendLog` module variable here
-  // would be reading its own process's copy, which startStand() never
-  // wrote a byte into. The file is the one channel the two processes
-  // actually share, so standBackendLogTail() below reads THIS file rather
-  // than the variable — the variable stays only for flush()'s vite.log
-  // sibling and for a possible future in-process reader.
+  let backendLog = ''
   const liveBackendLogPath = path.join(logDir, 'backend.log')
   writeFileSync(liveBackendLogPath, '')
   // NO ARGUMENTS AND NO ADDRESS. nocx-server binds loopback on a port the OS
@@ -400,7 +337,7 @@ export async function startStand(): Promise<StandManifest> {
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   const onBackendOutput = (b: Buffer): void => {
-    backendLog += b.toString()
+    backendLog = (backendLog + b.toString()).slice(-STAND_LOG_BYTES)
     try {
       // BOUNDED (nocx-atpw5.1.40): the run's debug log is the one log a whole
       // shard writes, and nothing reads more than its tail — the failure
@@ -414,31 +351,53 @@ export async function startStand(): Promise<StandManifest> {
   }
   backend.stdout?.on('data', onBackendOutput)
   backend.stderr?.on('data', onBackendOutput)
+  await once(backend, 'spawn')
 
   const endpoint = await awaitCoordinator({
     readLog: () => backendLog,
-    alive: () => backend !== null && backend.exitCode === null,
+    alive: () => backend !== null && backend.exitCode === null && backend.signalCode === null,
     what: 'nocx-server',
     timeoutMs: 120_000,
   })
   const { port, token } = endpoint
 
   let viteLog = ''
-  vite = spawn('npx', ['vite', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'], {
-    cwd: path.join(repoRoot, 'frontend'),
-    env: process.env,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  vite.stdout?.on('data', (b: Buffer) => (viteLog += b.toString()))
-  vite.stderr?.on('data', (b: Buffer) => (viteLog += b.toString()))
-  await waitFor(
-    'vite',
-    () => /ready in|Local:/i.test(viteLog),
-    vite,
-    () => viteLog,
+  vite = spawn(
+    process.execPath,
+    [
+      path.join(repoRoot, 'frontend', 'node_modules', 'vite', 'bin', 'vite.js'),
+      '--host',
+      '127.0.0.1',
+      '--port',
+      String(webPort),
+      '--strictPort',
+    ],
+    {
+      cwd: path.join(repoRoot, 'frontend'),
+      env: {
+        ...process.env,
+        FORCE_COLOR: '0',
+        NOCX_E2E_VITE_CACHE: path.join(root, 'vite-cache'),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
   )
+  const onViteOutput = (b: Buffer) => {
+    viteLog = (viteLog + b.toString()).slice(-STAND_LOG_BYTES)
+    try {
+      appendCapped(path.join(logDir, 'vite.log'), b, STAND_LOG_BYTES)
+    } catch {
+      // Keep the captured tail available for the startup error.
+    }
+  }
+  vite.stdout?.on('data', onViteOutput)
+  vite.stderr?.on('data', onViteOutput)
+  await once(vite, 'spawn')
+  const viteURL = () => viteLog.match(/Local:\s+(http:\/\/127\.0\.0\.1:\d+)/)?.[1]
+  const baseURL = await waitFor('vite', viteURL, vite, () => viteLog)
 
-  const manifest: StandManifest = {
+  keepalive = await openKeepalive(port, token)
+  stand = {
     port,
     token,
     home: isolation.isolatedHome,
@@ -446,40 +405,15 @@ export async function startStand(): Promise<StandManifest> {
     server,
     serverLoginSession,
   }
-  // Written through a temp name: a reader that catches the file half-written
-  // gets a parse error blamed on the stand rather than on itself.
-  const tmp = `${MANIFEST}.tmp`
-  writeFileSync(tmp, JSON.stringify(manifest, null, 2))
-  renameSync(tmp, MANIFEST)
-
-  // After the manifest, so a keepalive that is refused fails a stand that has
-  // already published what it built — the log and the port are readable while
-  // the failure is being read.
-  keepalive = await openKeepalive(port, token)
-
-  const flush = () => {
-    writeFileSync(path.join(logDir, 'backend.log'), backendLog)
-    writeFileSync(path.join(logDir, 'vite.log'), viteLog)
-  }
-  flush()
-  standFlush = flush
-
-  return manifest
+  return stand
 }
 
-let standFlush: (() => void) | null = null
-
-/** Take the stand down and keep its account. */
+/** Stop the processes before the next worker starts serving tests. */
 export async function stopStand(): Promise<void> {
-  standFlush?.()
   // Before the backend is signalled: closing it after would be a detach
   // reported by a transport that is already going away.
   keepalive?.close()
   keepalive = null
-  for (const proc of [vite, backend]) {
-    if (proc === null || proc.exitCode !== null) continue
-    proc.kill('SIGTERM')
-  }
   // Wait for them to actually go before anything removes the directory they
   // are writing into: on macOS the shell integration is still flushing into
   // $HOME as the process dies, and the race reports "Directory not empty".
@@ -487,16 +421,17 @@ export async function stopStand(): Promise<void> {
     [vite, backend].map(
       (proc) =>
         new Promise<void>((resolve) => {
-          if (proc === null || proc.exitCode !== null) return resolve()
+          if (!proc?.pid || proc.exitCode !== null || proc.signalCode !== null) return resolve()
           const hard = setTimeout(() => proc.kill('SIGKILL'), 10_000)
-          proc.on('exit', () => {
+          proc.once('exit', () => {
             clearTimeout(hard)
             resolve()
           })
+          proc.kill('SIGTERM')
         }),
     ),
   )
   vite = null
   backend = null
-  rmSync(MANIFEST, { force: true })
+  stand = undefined
 }

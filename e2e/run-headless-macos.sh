@@ -11,8 +11,8 @@
 #
 # WHAT IT NO LONGER DOES, and why. It used to build cmd/devharness, start it
 # behind a home boundary, start vite, and hand playwright a port and a token.
-# Every one of those belongs to the stand now (e2e/stand.ts, started from
-# playwright.config.ts's globalSetup), and doing them here started a SECOND
+# Every one of those belongs to Playwright now (e2e/stand.ts and the worker
+# fixture in e2e/harness.ts), and doing them here started a SECOND
 # backend beside the one the suite was actually driving. What is left is the
 # one thing this script uniquely does: watch the real home across the run.
 #

@@ -25,7 +25,7 @@
 #                                 (ci.yml restores and saves the directory)
 #
 # The backend's log is inside the disposable home, at
-# .e2e/home/.local/share/nocx-dev/nocx.log. Read it BEFORE the Playwright
+# .e2e/workers/<workerIndex>/home/.local/share/nocx-dev/nocx.log. Read it BEFORE the Playwright
 # output when a spec fails on a timeout: it named a fixture defect in one line
 # after the trace had spent thirteen minutes describing a hidden editor
 # (nocx-cbtc).
@@ -275,18 +275,8 @@ fi
 # ONE CONTAINER PER BROWSER, which is what ci-e2e does and what this script
 # did not.
 #
-# The stand is one nocx-server, one vite and one disposable home per RUN, and
-# playwright.config.ts pins `workers: 1` — so a single run carrying both
-# projects walks the whole suite in chromium and then walks it again in webkit
-# against the state the first walk left behind. `stand.ts` wipes `.e2e/home`
-# when it starts, so a second RUN is clean; a second PROJECT inside one run is
-# not.
-#
-# Measured 2026-08-31 (nocx-6wgcw), same image and machine, `main` at ac06a437:
-# mixed 460 passed / 12 failed, webkit alone 234 passed / 1 failed, and every
-# one of those twelve green when run by itself. That is the gap AGENTS.md
-# warns about — "its failure set is not CI's" — and it was this script's doing
-# rather than a fact about container WebKit.
+# Each Playwright worker owns its stand. Separate containers also keep the
+# browser projects on the same execution path as CI.
 #
 # PW_PROJECTS still selects a subset, and with one project named there is
 # exactly one run, so nothing about the single-browser path changes.

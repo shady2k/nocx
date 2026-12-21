@@ -80,7 +80,6 @@ import path from 'node:path'
 
 import { expect, type Browser, type Page } from '@playwright/test'
 
-import { BASE_URL } from './base-url'
 import {
   standalone as base,
   bindEndpoint,
@@ -312,7 +311,7 @@ async function screenReading(
 async function freshClient(browser: Browser, ep: BackendEndpoint): Promise<Page> {
   // baseURL explicitly: a context made by hand inherits nothing from the
   // config's `use`, so `goto('/')` would have no origin to resolve against.
-  const context = await browser.newContext({ baseURL: BASE_URL })
+  const context = await browser.newContext({ baseURL: readStand().baseURL })
   const page = await context.newPage()
   await bindEndpoint(page, ep)
   await page.goto('/')

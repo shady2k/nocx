@@ -7,7 +7,6 @@ import {
 } from '@playwright/test'
 
 import type { UpdateState } from '../frontend/bindings/github.com/shady2k/nocx/internal/update/models'
-import { BASE_URL } from './base-url'
 import {
   captureSnapshotsForTest,
   registerBackendForTest,
@@ -18,7 +17,7 @@ import { PER_TEST_LOG_BYTES, tailOf } from './log-tail.mts'
 import { HELPER_CRASH_HEADER, captureDiagnosticsDumps, helperDaemonPids } from './helper-dump.mts'
 import { reportStandingModals } from './modal-report'
 import { recordPaneConnections, shownIntegratedSession } from './pane-connections'
-import { readStand } from './stand'
+import { readStand, startStand, stopStand, type StandManifest } from './stand'
 import { traceIdForTest, traceparentForTest } from './trace-context.mts'
 
 export { expect } from '@playwright/test'
@@ -499,7 +498,27 @@ const failureContextFixture: [
   { auto: true },
 ]
 
-export const test = base.extend<{ failureContext: void }, { appReady: void }>({
+const withStand = base.extend<object, { stand: StandManifest }>({
+  stand: [
+    async ({ browserName }, use, { workerIndex, parallelIndex, project }) => {
+      let stand: StandManifest | undefined
+      try {
+        stand = await startStand(workerIndex, parallelIndex, project.outputDir)
+        console.log(
+          `e2e ${browserName} worker ${workerIndex}: ${stand.baseURL}, backend 127.0.0.1:${stand.port}, home ${stand.home}`,
+        )
+        await use(stand)
+      } finally {
+        await stopStand()
+        if (stand) await endDaemonsUnder(stand.home)
+      }
+    },
+    { scope: 'worker', auto: true, timeout: 300_000 },
+  ],
+  baseURL: async ({ stand }, use) => use(stand.baseURL),
+})
+
+export const test = withStand.extend<{ failureContext: void }, { appReady: void }>({
   // The app answers on its port before it can serve a session, and the suite
   // used to treat those as the same moment.
   //
@@ -525,10 +544,8 @@ export const test = base.extend<{ failureContext: void }, { appReady: void }>({
   // The startup stall itself is a product defect and is filed separately: a
   // terminal should not wait on a secret store to show a prompt.
   appReady: [
-    async ({ browser }, use) => {
-      // newPage() inherits nothing from `use`, so baseURL is passed
-      // explicitly — from the module the config reads, not a copy.
-      const context = await browser.newContext({ baseURL: BASE_URL })
+    async ({ browser, stand }, use) => {
+      const context = await browser.newContext({ baseURL: stand.baseURL })
       const page = await context.newPage()
       try {
         await injectWailsShim(page)
@@ -542,8 +559,8 @@ export const test = base.extend<{ failureContext: void }, { appReady: void }>({
         //
         // toHaveCount(1) held only while a fresh renderer always drew exactly
         // one tab. Since nocx-isoph.4 the strip is restored from the backend
-        // and the stand keeps one home for the whole run, so webkit's worker
-        // opens on whatever chromium's left behind — "Received: 2", 182 polls,
+        // and the old run-wide stand kept one home, so webkit's worker
+        // opened on whatever chromium left behind — "Received: 2", 182 polls,
         // ninety seconds, every webkit test failing at 0ms behind it.
         await baseExpect(page.locator('.nocx-tab').first()).toBeVisible({ timeout: 90_000 })
       } finally {
@@ -638,7 +655,7 @@ base.afterAll(() => {
   rootsCreatedByFile.clear()
 })
 
-export const standalone = base.extend<{ failureContext: void }>({
+export const standalone = withStand.extend<{ failureContext: void }>({
   failureContext: failureContextFixture,
 
   page: async ({ page }, use, info) => {
@@ -687,7 +704,7 @@ export async function snapshotWatchedClients(): Promise<void> {
  * workspace → tab → pane chain, and a renderer that goes away leaves the rows
  * where they are — which is the whole feature, and is what a renderer reload
  * brings back. The suite runs ONE stand for the entire run
- * (playwright.config.ts globalSetup), so without this every spec would inherit
+ * (the worker fixture), so without this every spec would inherit
  * the tabs the previous one opened, and the `toHaveCount(1)` every spec opens
  * with would fail in file order.
  *
@@ -2016,8 +2033,7 @@ export class VaultBackend {
  * daemon is DETACHED by design (D1) and nothing retires a generation yet
  * (D2 is unimplemented), so a spec that stopped only its own `nocx-server`
  * would leave a process holding a PTY under a home the run is finished
- * with. `stopStand` does not do this either: it signals vite and the
- * stand's backend and nothing else.
+ * with. The worker fixture uses the same cleanup after its stand stops.
  *
  * SIGTERM FIRST AND SIGKILL ONLY FOR WHAT IGNORED IT. A helper's SIGTERM path
  * is the one it ships with, `VaultBackend.stop` takes the same two steps for

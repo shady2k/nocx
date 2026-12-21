@@ -58,7 +58,6 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { BASE_URL } from './base-url'
 import {
   standalone as base,
   VaultBackend,
@@ -167,7 +166,7 @@ function lastMarker(text: string): number {
 async function freshClient(browser: Browser, ep: BackendEndpoint): Promise<Page> {
   // baseURL explicitly: a context made by hand inherits nothing from the
   // config's `use`, so `goto('/')` would have no origin to resolve against.
-  const context = await browser.newContext({ baseURL: BASE_URL })
+  const context = await browser.newContext({ baseURL: readStand().baseURL })
   const page = await context.newPage()
   await bindEndpoint(page, ep)
   await page.goto('/')

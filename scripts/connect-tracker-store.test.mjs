@@ -5,10 +5,13 @@ import {
   chmodSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -122,10 +125,10 @@ function fixture(t, { breakObjects = false, trackerRef = true } = {}) {
     'esac',
   ])
 
-  const run = (env = {}) => {
+  const run = (env = {}, cwd = checkout) => {
     rmSync(marker, { force: true })
-    const result = spawnSync('bash', [join(checkout, 'scripts/connect-tracker-store.sh')], {
-      cwd: checkout,
+    const result = spawnSync('bash', [join(cwd, 'scripts/connect-tracker-store.sh')], {
+      cwd,
       encoding: 'utf8',
       env: {
         ...process.env,
@@ -149,8 +152,9 @@ function fixture(t, { breakObjects = false, trackerRef = true } = {}) {
     input: checkout,
     encoding: 'utf8',
   }).trim()
-  const hooks = join(state, basename(checkout), 'hooks', checkoutKey)
-  return { dir, origin, checkout, state, store, hooks, run }
+  const hooksRoot = join(state, basename(checkout), 'hooks')
+  const hooks = join(hooksRoot, checkoutKey)
+  return { dir, origin, checkout, state, store, hooksRoot, hooks, run }
 }
 
 const HOOKS = ['pre-commit', 'pre-merge-commit', 'pre-push']
@@ -238,4 +242,199 @@ test('a publish that failed for any other reason is still a failed connect', (t)
   })
   assert.notEqual(result.status, 0, result.said)
   assert.match(result.said, /unreachable/)
+})
+
+function brokenSymlinksUnder(root) {
+  const broken = []
+  if (!existsSync(root)) return broken
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry)
+      const st = lstatSync(full)
+      if (st.isSymbolicLink()) {
+        if (!existsSync(full)) broken.push(full)
+      } else if (st.isDirectory()) {
+        walk(full)
+      }
+    }
+  }
+  walk(root)
+  return broken
+}
+
+test('removing a connected worktree leaves zero broken links and commits from the main checkout still run the gate', (t) => {
+  const f = fixture(t)
+  const wt = join(f.dir, 'ephemeral-wt')
+  git(f.checkout, 'worktree', 'add', '-q', '-b', 'tmp-branch', wt, 'HEAD')
+  cpSync(join(f.checkout, '.githooks'), join(wt, '.githooks'), { recursive: true })
+  mkdirSync(join(wt, 'scripts'), { recursive: true })
+  cpSync(join(f.checkout, 'scripts/tracker'), join(wt, 'scripts/tracker'), { recursive: true })
+  cpSync(
+    join(f.checkout, 'scripts/connect-tracker-store.sh'),
+    join(wt, 'scripts/connect-tracker-store.sh'),
+  )
+
+  const wtConnect = f.run({}, wt)
+  assert.equal(wtConnect.status, 0, wtConnect.said)
+  const wtHooksPath = git(wt, 'config', '--get', 'core.hooksPath').trim()
+  assert.ok(existsSync(wtHooksPath), 'worktree hooksPath should exist')
+  for (const hook of HOOKS) {
+    assert.equal(
+      lstatSync(join(wtHooksPath, hook)).isSymbolicLink(),
+      false,
+      `${hook} must not be a symlink to a disposable worktree`,
+    )
+  }
+
+  // Remove the worktree completely.
+  git(f.checkout, 'worktree', 'remove', '--force', wt)
+  rmSync(wt, { recursive: true, force: true })
+  assert.deepEqual(brokenSymlinksUnder(f.hooksRoot), [])
+
+  // Replace main checkout's pre-commit with a sentinel gate that rejects commits.
+  writeFileSync(
+    join(f.checkout, '.githooks/pre-commit'),
+    '#!/bin/sh\necho "sentinel-gate-ran" >&2\nexit 1\n',
+  )
+  chmodSync(join(f.checkout, '.githooks/pre-commit'), 0o755)
+
+  // Even if main checkout points at the removed worktree's hooks directory, the
+  // gate must still run rather than passing silently.
+  git(f.checkout, 'config', 'core.hooksPath', wtHooksPath)
+  writeFileSync(join(f.checkout, 'probe.txt'), 'hello\n')
+  git(f.checkout, 'add', 'probe.txt')
+  const commit = spawnSync('git', ['commit', '-m', 'probe commit'], {
+    cwd: f.checkout,
+    encoding: 'utf8',
+  })
+  assert.notEqual(commit.status, 0, 'commit must not bypass the gate silently')
+  assert.match(`${commit.stdout}${commit.stderr}`, /sentinel-gate-ran/)
+})
+
+test('a missing hook target fails loudly instead of passing silently', (t) => {
+  const f = fixture(t)
+  const res = f.run()
+  assert.equal(res.status, 0, res.said)
+
+  // Remove the checkout's pre-commit target.
+  rmSync(join(f.checkout, '.githooks/pre-commit'))
+  writeFileSync(join(f.checkout, 'probe.txt'), 'hello\n')
+  git(f.checkout, 'add', 'probe.txt')
+  const commit = spawnSync('git', ['commit', '-m', 'probe commit'], {
+    cwd: f.checkout,
+    encoding: 'utf8',
+  })
+  assert.notEqual(commit.status, 0, 'commit with missing hook target must fail loudly')
+  const out = `${commit.stdout}${commit.stderr}`
+  assert.match(out, /\.githooks\/pre-commit/)
+  assert.match(out, /make connect/)
+
+  // Also when invoked outside any git working tree after the fallback checkout is gone.
+  const outsideDir = mkdtempSync(join(tmpdir(), 'nocx-outside-'))
+  t.after(() => rmSync(outsideDir, { recursive: true, force: true }))
+  const outside = spawnSync(join(f.hooks, 'pre-commit'), [], {
+    cwd: outsideDir,
+    encoding: 'utf8',
+  })
+  assert.notEqual(
+    outside.status,
+    0,
+    'hook invoked outside a worktree with missing fallback must fail',
+  )
+  assert.match(`${outside.stdout}${outside.stderr}`, /\.githooks\/pre-commit/)
+})
+
+test('rerun repairs legacy and dangling symlinks across every directory under hooks root', (t) => {
+  const f = fixture(t)
+  // Seed legacy top-level dangling symlinks and multiple stale worktree dirs
+  // (both hash-named and non-hash-named), plus a custom non-managed hook.
+  mkdirSync(f.hooksRoot, { recursive: true })
+  for (const h of [...HOOKS, 'commit-msg']) {
+    symlinkSync(`/nonexistent/legacy-wt/.githooks/${h}`, join(f.hooksRoot, h))
+  }
+  const staleHashDir = join(f.hooksRoot, '01834f5e65d95099af6b04f656b6395294dd05e3')
+  const staleNamedDir = join(f.hooksRoot, 'alx-3891.NFgPGQ')
+  const customDir = join(f.hooksRoot, 'custom-hooks-dir')
+  for (const dir of [staleHashDir, staleNamedDir]) {
+    mkdirSync(dir, { recursive: true })
+    for (const h of [...HOOKS, 'commit-msg']) {
+      symlinkSync(`/nonexistent/removed-wt/.githooks/${h}`, join(dir, h))
+    }
+  }
+  mkdirSync(customDir, { recursive: true })
+  writeFileSync(join(customDir, 'pre-commit'), '#!/bin/sh\necho custom-hook\n')
+  chmodSync(join(customDir, 'pre-commit'), 0o755)
+
+  const res = f.run()
+  assert.equal(res.status, 0, res.said)
+
+  // Zero broken symlinks anywhere under hooksRoot.
+  assert.deepEqual(brokenSymlinksUnder(f.hooksRoot), [])
+
+  // core.hooksPath points to a live directory with executable hooks.
+  const hooksPath = git(f.checkout, 'config', '--get', 'core.hooksPath').trim()
+  assert.equal(hooksPath, f.hooks)
+  for (const dir of [f.hooksRoot, f.hooks, staleHashDir, staleNamedDir]) {
+    for (const h of HOOKS) {
+      const p = join(dir, h)
+      assert.ok(existsSync(p), `${p} should exist after repair`)
+      assert.equal(lstatSync(p).isSymbolicLink(), false, `${p} should be a wrapper, not a symlink`)
+    }
+    assert.equal(
+      existsSync(join(dir, 'commit-msg')),
+      false,
+      `retired commit-msg in ${dir} should be removed`,
+    )
+    assert.equal(
+      (() => {
+        try {
+          lstatSync(join(dir, 'commit-msg'))
+          return true
+        } catch {
+          return false
+        }
+      })(),
+      false,
+      `retired commit-msg symlink in ${dir} should not remain`,
+    )
+  }
+
+  // Custom non-managed hook in another directory must be preserved.
+  assert.equal(readFileSync(join(customDir, 'pre-commit'), 'utf8'), '#!/bin/sh\necho custom-hook\n')
+})
+
+test('connect is idempotent on managed wrappers and still refuses custom hooks in the active directory', (t) => {
+  const f = fixture(t)
+  assert.equal(f.run().status, 0)
+  // Second run must succeed cleanly over our own managed wrappers.
+  const second = f.run()
+  assert.equal(second.status, 0, second.said)
+
+  // A user-authored regular hook without our marker must still be refused.
+  writeFileSync(join(f.hooks, 'pre-commit'), '#!/bin/sh\necho hand-written\n')
+  chmodSync(join(f.hooks, 'pre-commit'), 0o755)
+  const third = f.run()
+  assert.notEqual(third.status, 0, 'connect must refuse to overwrite an unmanaged hook')
+  assert.match(third.said, /refusing to replace existing hook/)
+})
+
+test('pre-push wrapper forwards stdin ref updates untouched', (t) => {
+  const f = fixture(t)
+  assert.equal(f.run().status, 0)
+  const captured = join(f.dir, 'pre-push-stdin.txt')
+  writeFileSync(
+    join(f.checkout, '.githooks/pre-push'),
+    `#!/bin/sh\ncat > ${JSON.stringify(captured)}\n`,
+  )
+  chmodSync(join(f.checkout, '.githooks/pre-push'), 0o755)
+
+  const payload =
+    'refs/heads/main 1111111111111111111111111111111111111111 refs/heads/main 2222222222222222222222222222222222222222\n'
+  const res = spawnSync(join(f.hooks, 'pre-push'), ['origin', f.origin], {
+    cwd: f.checkout,
+    input: payload,
+    encoding: 'utf8',
+  })
+  assert.equal(res.status, 0, `${res.stdout}${res.stderr}`)
+  assert.equal(readFileSync(captured, 'utf8'), payload)
 })

@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -774,6 +775,117 @@ func TestNotificationsAreStillAddressedBySessionID(t *testing.T) {
 	for _, forbidden := range []string{"tabId", "tab_id", "tab", "paneId", "workspaceId"} {
 		if _, has := params[forbidden]; has {
 			t.Fatalf("the exit notification carries %q — every backend→renderer address is a sessionId (§4.4)", forbidden)
+		}
+	}
+}
+
+// TestTwoTabsCreatedInOneTurnKeepWireOrder reproduces nocx-e6kmg.26 over the
+// real WebSocket against a real encrypted content store: two back-to-back
+// tabs.create frames where the second names the first as afterTabId must
+// execute in wire arrival order, so the second tab lands immediately after
+// the first rather than falling through to the end of the strip when the
+// second goroutine beats the first to contentOrder.
+func TestTwoTabsCreatedInOneTurnKeepWireOrder(t *testing.T) {
+	ws, _ := newLayoutWSServer(t)
+	conn := connectWS(t, ws)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	uuidv7 := func(n int) string {
+		return fmt.Sprintf("0198f2b0-0000-7000-8000-%012d", n)
+	}
+
+	// Seed a workspace with five tabs (positions 0..4), matching
+	// e2e/tab-open-placement.spec.ts:112 where the third tab (index 2) is the anchor.
+	mustLayoutCall(t, conn, "workspaces.create", map[string]any{
+		"id": wsID1, "name": "work", "position": 0,
+		"firstTab":  firstTab(uuidv7(1)),
+		"firstPane": firstPane(uuidv7(101), "/tmp"),
+	}, 1)
+	for i := 2; i <= 5; i++ {
+		mustLayoutCall(t, conn, "tabs.create", map[string]any{
+			"id": uuidv7(i), "workspaceId": wsID1,
+			"afterTabId": uuidv7(i - 1),
+			"layout":     "row",
+			"firstPane":  firstPane(uuidv7(100+i), "/tmp"),
+		}, i)
+	}
+
+	anchor := uuidv7(3) // third tab (position 2)
+	nextID := 100
+	const rounds = 30
+	for r := 0; r < rounds; r++ {
+		tabA := uuidv7(1000 + r*2)
+		paneA := uuidv7(2000 + r*2)
+		tabB := uuidv7(1000 + r*2 + 1)
+		paneB := uuidv7(2000 + r*2 + 1)
+
+		idA := nextID
+		idB := nextID + 1
+		nextID += 2
+
+		// Send both creates back-to-back without awaiting the first answer —
+		// the exact wire shape of two Meta+t keydowns in one JS task.
+		reqA, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      idA,
+			"method":  "tabs.create",
+			"params": map[string]any{
+				"id": tabA, "workspaceId": wsID1,
+				"afterTabId": anchor,
+				"layout":     "row",
+				"firstPane":  firstPane(paneA, "/tmp"),
+			},
+		})
+		if err != nil {
+			t.Fatalf("marshal reqA: %v", err)
+		}
+		reqB, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      idB,
+			"method":  "tabs.create",
+			"params": map[string]any{
+				"id": tabB, "workspaceId": wsID1,
+				"afterTabId": tabA,
+				"layout":     "row",
+				"firstPane":  firstPane(paneB, "/tmp"),
+			},
+		})
+		if err != nil {
+			t.Fatalf("marshal reqB: %v", err)
+		}
+		if err := conn.WriteMessage(websocket.TextMessage, reqA); err != nil {
+			t.Fatalf("write reqA: %v", err)
+		}
+		if err := conn.WriteMessage(websocket.TextMessage, reqB); err != nil {
+			t.Fatalf("write reqB: %v", err)
+		}
+
+		resps := collectResponses(t, conn, []int{idA, idB}, 5*time.Second)
+		assertResponseOK(t, resps[idA], idA)
+		assertResponseOK(t, resps[idB], idB)
+
+		readID := nextID
+		nextID++
+		raw := mustLayoutCall(t, conn, "layout.read", nil, readID)
+		var snap struct {
+			Tabs []struct {
+				ID          string `json:"id"`
+				WorkspaceID string `json:"workspaceId"`
+				Position    int    `json:"position"`
+			} `json:"tabs"`
+		}
+		if err := json.Unmarshal(raw, &snap); err != nil {
+			t.Fatalf("decode layout.read: %v", err)
+		}
+		pos := make(map[string]int, len(snap.Tabs))
+		for _, tab := range snap.Tabs {
+			if tab.WorkspaceID == wsID1 {
+				pos[tab.ID] = tab.Position
+			}
+		}
+		if pos[tabA] != pos[anchor]+1 || pos[tabB] != pos[tabA]+1 {
+			t.Fatalf("round %d: expected tabA at %d and tabB at %d (immediately after anchor %d), got tabA=%d tabB=%d (total=%d)",
+				r, pos[anchor]+1, pos[anchor]+2, pos[anchor], pos[tabA], pos[tabB], len(pos))
 		}
 	}
 }

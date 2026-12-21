@@ -1307,6 +1307,16 @@ func (s *WSServer) layoutSpecs(contentSub control.Submission, contentGate contro
 		h := layoutHandlers{op: op, wired: wired, r: r, sessions: s}
 		return func(ctx context.Context, req jsonrpcRequest) { h.handleMethod(ctx, req) }
 	}
+	// Preserve WebSocket arrival order for pure-layout operations (nocx-e6kmg.26):
+	// two back-to-back tabs.create frames where the second names the first as
+	// afterTabId must enter the content store in wire order, rather than racing
+	// two AsyncSubmission goroutines to contentOrder. Close methods stay on
+	// contentSub because their post-delete session teardown runs outside the
+	// content gate and may round-trip a remote helper.
+	ordered := &inflightSubmission{
+		inflight: &s.inflight,
+		inner:    control.NewKeyedOrderedSubmission("layout-ops"),
+	}
 	specs := []struct {
 		op catalog.Method
 		// validate is nil for the ONE method that takes no params: the read.
@@ -1314,29 +1324,32 @@ func (s *WSServer) layoutSpecs(contentSub control.Submission, contentGate contro
 		// sends some is refused, so "layout.read takes nothing" is checked
 		// rather than merely intended.
 		validate func(json.RawMessage) string
+		// async keeps close methods off the layout-ops FIFO so remote helper
+		// teardown after the SQLite delete never stalls other layout requests.
+		async bool
 	}{
-		{catalog.OpLayoutRead, nil},
-		{catalog.OpWorkspacesCreate, validateWorkspaceCreateRaw},
-		{catalog.OpWorkspacesRename, validateWorkspaceRenameRaw},
-		{catalog.OpWorkspacesRecolour, validateWorkspaceRecolourRaw},
-		{catalog.OpWorkspacesReorder, validateWorkspaceReorderRaw},
-		{catalog.OpWorkspacesClose, validateLayoutCloseRaw},
-		{catalog.OpTabsCreate, validateTabCreateRaw},
-		{catalog.OpTabsRename, validateTabRenameRaw},
-		{catalog.OpTabsRecolour, validateTabRecolourRaw},
-		{catalog.OpTabsPin, validateTabPinRaw},
-		{catalog.OpTabsSetPanel, validateTabSetPanelRaw},
-		{catalog.OpTabsReorder, validateTabReorderRaw},
-		{catalog.OpTabsClose, validateLayoutCloseRaw},
-		{catalog.OpPanesCreate, validatePaneCreateRaw},
-		{catalog.OpPanesMove, validatePaneMoveRaw},
-		{catalog.OpPanesSetCwd, validatePaneCwdRaw},
+		{catalog.OpLayoutRead, nil, false},
+		{catalog.OpWorkspacesCreate, validateWorkspaceCreateRaw, false},
+		{catalog.OpWorkspacesRename, validateWorkspaceRenameRaw, false},
+		{catalog.OpWorkspacesRecolour, validateWorkspaceRecolourRaw, false},
+		{catalog.OpWorkspacesReorder, validateWorkspaceReorderRaw, false},
+		{catalog.OpWorkspacesClose, validateLayoutCloseRaw, true},
+		{catalog.OpTabsCreate, validateTabCreateRaw, false},
+		{catalog.OpTabsRename, validateTabRenameRaw, false},
+		{catalog.OpTabsRecolour, validateTabRecolourRaw, false},
+		{catalog.OpTabsPin, validateTabPinRaw, false},
+		{catalog.OpTabsSetPanel, validateTabSetPanelRaw, false},
+		{catalog.OpTabsReorder, validateTabReorderRaw, false},
+		{catalog.OpTabsClose, validateLayoutCloseRaw, true},
+		{catalog.OpPanesCreate, validatePaneCreateRaw, false},
+		{catalog.OpPanesMove, validatePaneMoveRaw, false},
+		{catalog.OpPanesSetCwd, validatePaneCwdRaw, false},
 		// panes.close is DeletePane's wire caller, and it takes the same
 		// close params as tabs.close and workspaces.close because it is the
 		// same act one rung down: removing the last pane takes its tab, that
 		// tab's workspace if it was the last, and mints the replacement if
 		// the application is left with nothing.
-		{catalog.OpPanesClose, validateLayoutCloseRaw},
+		{catalog.OpPanesClose, validateLayoutCloseRaw, true},
 	}
 	out := make([]methodSpec, 0, len(specs))
 	for _, spec := range specs {
@@ -1344,7 +1357,11 @@ func (s *WSServer) layoutSpecs(contentSub control.Submission, contentGate contro
 		if spec.validate != nil {
 			validator = params(spec.validate)
 		}
-		out = append(out, regResponder(contentSub, spec.op, validator, build))
+		sub := control.Submission(ordered)
+		if spec.async {
+			sub = contentSub
+		}
+		out = append(out, regResponder(sub, spec.op, validator, build))
 	}
 	return out
 }

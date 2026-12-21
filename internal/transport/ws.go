@@ -4353,12 +4353,14 @@ func (s *WSServer) handleControlFrame(ctx context.Context, wconn *wsConn, state 
 		Keys: orderKeys,
 		Turn: scope.Declaration().Turn.Duration(),
 	})
-	// The per-key FIFO still receives the first runtime key: submissions
-	// that order by key (session-ops) keep their own arrival order, and a
-	// method with no runtime key is unkeyed there.
+	// The per-key FIFO receives the first runtime key when the method carries
+	// one (session-ops, files-binding-ops), and otherwise the first static
+	// declaration key (such as collection:workspace-layout for layout-ops).
 	key := ""
 	if len(runtimeKeys) > 0 {
 		key = runtimeKeys[0]
+	} else if len(orderKeys) > 0 {
+		key = orderKeys[0]
 	}
 	// ONE FINISHER FOR BOTH ENDS OF A TASK (nocx-3an1s.2.17). A task that
 	// ran calls it from Run's defer; a task the start gate refused calls it

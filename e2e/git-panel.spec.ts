@@ -18,6 +18,7 @@
 // a value landing) and never for a duration. Post-mutation status arrives
 // immediately (design D12), so most waits resolve fast.
 import { appReadyForInput, test, expect, promptReady, resolveBackend } from './harness'
+import { readStand } from './stand'
 import { execFileSync, spawn } from 'node:child_process'
 import { appendFileSync, chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -608,11 +609,6 @@ test('a filter survives a view switch — the store outlives the panel (design �
 
 // ── The remote no-consent path (remote-helper design D8; §7) ──────────────
 
-/** The disposable home the backend was launched with (headless path exports
- *  it; the wails-dev path uses the config's fixed .e2e/home) — where the
- *  backend's ssh client reads known_hosts from. */
-const LOCAL_HOME = process.env.NOCX_E2E_HOME_DIR || path.resolve(__dirname, '..', '.e2e', 'home')
-
 interface SshFixture {
   proc: ChildProcess
   addr: string
@@ -675,7 +671,7 @@ function startSshd(): SshFixture {
  *  the fixture's host key. REPLACED, not appended: every fixture spawn mints
  *  fresh keys, and a stale line for a dead key makes the backend refuse. */
 function trustHostKey(fixture: SshFixture): void {
-  const sshDir = path.join(LOCAL_HOME, '.ssh')
+  const sshDir = path.join(readStand().home, '.ssh')
   mkdirSync(sshDir, { recursive: true, mode: 0o700 })
   writeFileSync(path.join(sshDir, 'known_hosts'), fixture.knownHosts + '\n')
 }

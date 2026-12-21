@@ -84,6 +84,7 @@ import {
   test,
   type Page,
 } from './harness'
+import { readStand } from './stand'
 import { dropFileOnActivePane } from './drop-gesture'
 import { killFarHelper } from './far-helper-faults'
 import { startFaultProxy, type FaultProxy } from './fault-proxy'
@@ -128,15 +129,11 @@ const RAW_SENTENCE = 'This host uses Raw integration, so the nocx helper is not 
 const LOST_SENTENCE = 'The nocx helper stopped on this connection.'
 const PAUSED_SENTENCE = 'The connection is paused, so the nocx helper is not reachable.'
 
-/** The disposable stand home the backend was launched with — where its ssh
- *  client reads known_hosts from. */
-const STAND_HOME = process.env.NOCX_E2E_HOME_DIR || path.resolve(__dirname, '..', '.e2e', 'home')
-
 /** The far host's key, trusted in the backend's home. REPLACED, never
  *  appended: every fixture spawn mints a fresh key, and a stale line for a
  *  dead one makes the backend refuse the connection. */
 function trustHostKey(knownHosts: string): void {
-  const sshDir = path.join(STAND_HOME, '.ssh')
+  const sshDir = path.join(readStand().home, '.ssh')
   mkdirSync(sshDir, { recursive: true, mode: 0o700 })
   writeFileSync(path.join(sshDir, 'known_hosts'), knownHosts + '\n')
 }
@@ -159,7 +156,7 @@ function trustHostKey(knownHosts: string): void {
  *  authenticate without a person and leave the spec's own ask waiting for a
  *  dialog that never comes. */
 function writeSSHConfigAlias(alias: string, port: number, user: string): () => void {
-  const sshDir = path.join(STAND_HOME, '.ssh')
+  const sshDir = path.join(readStand().home, '.ssh')
   mkdirSync(sshDir, { recursive: true, mode: 0o700 })
   const file = path.join(sshDir, 'config')
   const previous: Buffer | null = existsSync(file) ? readFileSync(file) : null

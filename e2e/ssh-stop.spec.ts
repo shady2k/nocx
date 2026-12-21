@@ -18,16 +18,14 @@ import {
   selectSavedSSHProfile,
   openHelperPaneAfterServing,
 } from './harness'
+import { readStand } from './stand'
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import path, { join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import { rpc } from './sshd-fixture'
 
 const TAB = '.nocx-tab'
-const LOCAL_HOME = process.env.NOCX_E2E_HOME_DIR || path.resolve(__dirname, '..', '.e2e', 'home')
-
 interface RemoteFixture {
   proc: ChildProcess
   addr: string
@@ -116,7 +114,7 @@ function startRemoteSshd(seedRoot: string): RemoteFixture {
  *  the fixture's host key. REPLACED, not appended: every fixture spawn mints
  *  fresh keys, and a stale line for a dead key makes the backend refuse. */
 function trustHostKey(fixture: RemoteFixture): void {
-  const sshDir = path.join(LOCAL_HOME, '.ssh')
+  const sshDir = path.join(readStand().home, '.ssh')
   mkdirSync(sshDir, { recursive: true, mode: 0o700 })
   writeFileSync(path.join(sshDir, 'known_hosts'), fixture.knownHosts + '\n')
 }
@@ -129,7 +127,7 @@ function trustHostKey(fixture: RemoteFixture): void {
 for (const method of ['Helper', 'Script'] as const) {
   test(`Stop ends a command running on an ssh host (${method})`, async ({ page }) => {
     test.setTimeout(180_000)
-    const seedRoot = mkdtempSync(join(process.env.NOCX_E2E_HOME_DIR ?? tmpdir(), 'nocx-stop-'))
+    const seedRoot = mkdtempSync(join(readStand().home, 'nocx-stop-'))
     const fixture = startRemoteSshd(seedRoot)
     try {
       await fixture._wait

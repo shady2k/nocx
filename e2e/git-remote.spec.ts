@@ -53,9 +53,9 @@ import {
   selectSavedSSHProfile,
   openHelperPaneAfterServing,
 } from './harness'
+import { readStand } from './stand'
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import path, { join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import { rpc } from './sshd-fixture'
@@ -73,11 +73,6 @@ const SUBJECT = '#git-commit-subject'
 const BODY = '#git-commit-body'
 const ROW = '.ui-collection-row'
 const TAB = '.nocx-tab'
-
-/** The disposable home the backend was launched with (headless path exports
- *  it; the wails-dev path uses the config's fixed .e2e/home) — where the
- *  backend's ssh client reads known_hosts from. */
-const LOCAL_HOME = process.env.NOCX_E2E_HOME_DIR || path.resolve(__dirname, '..', '.e2e', 'home')
 
 /** The multi-line message with quotes and non-ASCII (D8, stdin half). Typed
  *  into the panel; asserted byte for byte as HEAD's message.
@@ -178,7 +173,7 @@ function startRemoteSshd(seedRoot: string): RemoteFixture {
  *  the fixture's host key. REPLACED, not appended: every fixture spawn mints
  *  fresh keys, and a stale line for a dead key makes the backend refuse. */
 function trustHostKey(fixture: RemoteFixture): void {
-  const sshDir = path.join(LOCAL_HOME, '.ssh')
+  const sshDir = path.join(readStand().home, '.ssh')
   mkdirSync(sshDir, { recursive: true, mode: 0o700 })
   writeFileSync(path.join(sshDir, 'known_hosts'), fixture.knownHosts + '\n')
 }
@@ -224,9 +219,8 @@ test('a commit from the panel, on a remote host, through its own pre-commit hook
 }) => {
   test.setTimeout(180_000)
   // The spec owns the seed root for cleanup; the fixture seeds the repo at
-  // it. Under the isolated home when the headless path declares one, else
-  // the system tmp dir — the same choice git-fixture.ts makes.
-  const seedRoot = mkdtempSync(join(process.env.NOCX_E2E_HOME_DIR ?? tmpdir(), 'nocx-remote-'))
+  // it, inside this worker's disposable home.
+  const seedRoot = mkdtempSync(join(readStand().home, 'nocx-remote-'))
   const fixture = startRemoteSshd(seedRoot)
   let createdProfileId: string | null = null
   let wsPort: number | null = null

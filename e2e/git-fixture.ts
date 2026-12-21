@@ -6,13 +6,11 @@
 // (brief, and a hook-less machine default is exactly the kind of environment
 // dependency a green run hides).
 //
-// The fixture root lives under the isolated home when the suite declares one
-// (headless path), else under the system tmp dir (wails path) — the same
-// choice files.spec.ts makes, so a run never writes into a developer's tree.
+// Each repository lives inside the current worker's disposable home.
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { readStand } from './stand'
 
 export interface GitRepo {
   root: string
@@ -48,8 +46,7 @@ export interface CreateRepoOptions {
 
 /** A temp repo on branch `main` with one tracked, committed file. */
 export function createRepo(opts: CreateRepoOptions = {}): GitRepo {
-  const base = process.env.NOCX_E2E_HOME_DIR ?? tmpdir()
-  const root = mkdtempSync(join(base, 'nocx-git-e2e-'))
+  const root = mkdtempSync(join(readStand().home, 'nocx-git-e2e-'))
   git(root, 'init', '-b', 'main')
   git(root, 'config', 'user.email', 'e2e@nocx.local')
   git(root, 'config', 'user.name', 'nocx e2e')
@@ -64,8 +61,7 @@ export function createRepo(opts: CreateRepoOptions = {}): GitRepo {
  *  unstage-all test starts from (design D19: bare `git reset` is what works
  *  there, and this fixture is the case that dictated it). */
 export function createUnbornRepo(file = 'new.txt'): GitRepo {
-  const base = process.env.NOCX_E2E_HOME_DIR ?? tmpdir()
-  const root = mkdtempSync(join(base, 'nocx-git-e2e-'))
+  const root = mkdtempSync(join(readStand().home, 'nocx-git-e2e-'))
   git(root, 'init', '-b', 'main')
   git(root, 'config', 'user.email', 'e2e@nocx.local')
   git(root, 'config', 'user.name', 'nocx e2e')

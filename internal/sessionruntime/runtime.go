@@ -720,15 +720,40 @@ func (s *Session) readScreenStateLocked(clean []bool) ([]emulator.Row, emulator.
 	if err != nil {
 		return nil, emulator.Cursor{}, ScreenIdentity{At: s.inc}, emulator.Modes{}
 	}
+	// Departures predict a displacement, never equality. A scroll can also
+	// edit a moved row in the same write. Reuse the temporary read buffer
+	// only after every cell and both wrap flags match the immutable cache.
+	reader, canReuse := s.emulator.(frameRowReader)
+	shift := 0
+	cached := len(clean) == geom.Rows && len(s.frameRows.rows) == geom.Rows
+	if canReuse && cached && s.screenDepartedRows > s.frameRows.departed {
+		if delta := s.screenDepartedRows - s.frameRows.departed; delta < uint64(len(clean)) {
+			shift = int(delta) // #nosec G115 -- strictly less than the slice length
+		}
+	}
+	var scratch []emulator.Cell
 	rows := make([]emulator.Row, 0, geom.Rows)
 	for y := range geom.Rows {
-		if len(clean) == geom.Rows && clean[y] && len(s.frameRows.rows) == geom.Rows && s.frameRows.rows[y].wire != nil {
+		if cached && clean[y] && s.frameRows.rows[y].wire != nil {
 			rows = append(rows, s.frameRows.rows[y].row)
 			continue
 		}
-		row, rowErr := s.emulator.Row(y)
+		var row emulator.Row
+		var rowErr error
+		if shift > 0 {
+			row, rowErr = reader.RowInto(y, scratch)
+			scratch = nil
+		} else {
+			row, rowErr = s.emulator.Row(y)
+		}
 		if rowErr != nil {
 			return nil, emulator.Cursor{}, ScreenIdentity{At: s.inc}, emulator.Modes{}
+		}
+		if shift > 0 && y+shift < geom.Rows {
+			if prev := s.frameRows.rows[y+shift].row; sameFrameRow(prev, row) {
+				scratch = row.Cells
+				row = prev
+			}
 		}
 		rows = append(rows, row)
 	}
@@ -2521,6 +2546,10 @@ type frameChangeTracker interface {
 	DiscardFrameDamage()
 }
 
+type frameRowReader interface {
+	RowInto(y int, dst []emulator.Cell) (emulator.Row, error)
+}
+
 // publishNowLocked encodes the active screen at the current revision, hands it
 // to every attached consumer, and remembers it as the frame an attacher or a
 // resync is owed. The snapshot is taken HERE, at publication, under the lock the
@@ -2551,6 +2580,7 @@ func (s *Session) publishNowLocked() error {
 		sequence = 0
 	}
 	s.frameRows.damageSequence = sequence
+	s.frameRows.departed = s.screenDepartedRows
 	if errors.Is(err, ErrNoScreen) {
 		return nil
 	}

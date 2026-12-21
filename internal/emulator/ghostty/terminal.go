@@ -1469,6 +1469,12 @@ func (rt *rowTrack) Release() {
 }
 
 func (t *terminal) Row(y int) (emulator.Row, error) {
+	return t.RowInto(y, nil)
+}
+
+// RowInto overwrites caller-owned cells when they fit. Only the returned
+// row owns them after a successful read; no scratch escapes the terminal.
+func (t *terminal) RowInto(y int, dst []emulator.Cell) (emulator.Row, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.t == nil {
@@ -1477,7 +1483,7 @@ func (t *terminal) Row(y int) (emulator.Row, error) {
 	if y < 0 || y >= t.geom.Rows {
 		return emulator.Row{}, fmt.Errorf("ghostty: row %d of %d: %w", y, t.geom.Rows, emulator.ErrOutOfRange)
 	}
-	return t.rowAt(pointActive, y, rowReadPolicy{op: "row"})
+	return t.rowAt(pointActive, y, rowReadPolicy{op: "row", dst: dst})
 }
 
 func (t *terminal) Cell(x, y int) (emulator.Cell, error) {
@@ -1619,6 +1625,7 @@ func (t *terminal) historyRow(y int, scratch *rowScratch) (emulator.Row, error) 
 // Zero limits request complete clusters and rows. A bounded consumer retries
 // only when the required size fits its row budget.
 type rowReadPolicy struct {
+	dst             []emulator.Cell
 	batch           *rowScratch
 	op              string
 	maxClusterBytes int
@@ -1686,7 +1693,10 @@ func (t *terminal) rowAt(tag C.GhosttyPointTag, y int, policy rowReadPolicy) (em
 	// One Go-owned immutable string backs every cluster in this result. It
 	// cannot alias the scratch bytes or any storage a later terminal call edits.
 	text := string(graphemes[:int(used)])
-	out := make([]emulator.Cell, cols)
+	out := policy.dst
+	if len(out) != cols {
+		out = make([]emulator.Cell, cols)
+	}
 	for x := range cols {
 		f := &cells[x]
 		cell := emulator.Cell{

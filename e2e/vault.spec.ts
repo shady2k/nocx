@@ -40,12 +40,15 @@ import type { SSHProfile } from '../frontend/src/profiles'
 /** The stand is started by the worker fixture after test collection. */
 const serverBin = () => readStand().server
 
-async function bindVaultRestart(page: Page, currentEndpoint: () => BackendEndpoint): Promise<void> {
+async function bindVaultRestart(
+  page: Page,
+  currentEndpoint: () => BackendEndpoint | Promise<BackendEndpoint>,
+): Promise<void> {
   const traceparent = traceparentForTest(base.info().testId)
   await bindResolvableEndpoint(page, async () => ({
     ok: true,
     host: '127.0.0.1',
-    ...currentEndpoint(),
+    ...(await currentEndpoint()),
     kind: '',
     message: '',
     remedy: '',
@@ -123,10 +126,15 @@ test.describe('Vault — no keyring, full round trip', () => {
     page,
   }) => {
     // ── Phase 1: first backend ──────────────────────────────────────────
-    let endpoint = await backend.start()
-    await bindVaultRestart(page, () => endpoint)
-
-    await page.goto('/', { waitUntil: 'domcontentloaded' })
+    // Load the renderer while the backend starts. The shim waits for discovery
+    // before returning an endpoint to the renderer's first connection attempt.
+    let endpoint: BackendEndpoint | Promise<BackendEndpoint> = backend.start()
+    await Promise.all([
+      endpoint,
+      bindVaultRestart(page, () => endpoint).then(() =>
+        page.goto('/', { waitUntil: 'domcontentloaded' }),
+      ),
+    ])
     // Wait for the app to load and show the initial tab.
     await expect(page.locator('.nocx-tab-title').first()).not.toHaveText('', { timeout: 10_000 })
     await appReadyForInput(page)
@@ -546,10 +554,8 @@ test.describe('Vault — recovery code unseal', () => {
 
   test('unseals with recovery code after restart', async ({ page }) => {
     // ── Phase 1: first backend ──────────────────────────────────────────
-    let endpoint = await backend.start()
-    await bindVaultRestart(page, () => endpoint)
-
-    await page.goto('/')
+    let endpoint: BackendEndpoint | Promise<BackendEndpoint> = backend.start()
+    await Promise.all([endpoint, bindVaultRestart(page, () => endpoint).then(() => page.goto('/'))])
     await expect(page.locator('.nocx-tab-title').first()).not.toHaveText('', { timeout: 10_000 })
     await appReadyForInput(page)
 

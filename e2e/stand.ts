@@ -41,9 +41,9 @@
  * A spec that is ABOUT the OS keystore asks for the OTHER build by name; see
  * `serverLoginSession`.
  *
- * Playwright builds the binaries once, then gives each worker its own
- * backend, frontend and disposable home. Endpoint discovery and diagnostics
- * stay in the process that owns the stand.
+ * Playwright builds the binaries and renderer once per invocation. Workers
+ * serve the same renderer build from separate local origins and each owns
+ * its backend, disposable home, endpoint discovery and diagnostics.
  *
  * # What it does NOT do
  *
@@ -221,11 +221,20 @@ function waitFor(
 const buildDir = path.join(repoRoot, '.e2e')
 const server = path.join(buildDir, 'nocx-server')
 const serverLoginSession = path.join(buildDir, 'nocx-server-login-session')
+const frontendDir = path.join(repoRoot, 'frontend')
+const viteCLI = path.join(frontendDir, 'node_modules', 'vite', 'bin', 'vite.js')
+const rendererDir = path.join(buildDir, 'renderer')
 
-/** Build the binaries once in globalSetup, before Playwright starts workers. */
+/** Build the binaries and renderer before Playwright starts workers. */
 export function buildStand(): void {
   mkdirSync(buildDir, { recursive: true })
   rmSync(path.join(buildDir, 'workers'), { recursive: true, force: true })
+  // Compile the renderer once so parallel first navigations serve built
+  // modules. Use the test output directory to leave frontend/dist alone.
+  execFileSync(process.execPath, [viteCLI, 'build', '--outDir', rendererDir], {
+    cwd: frontendDir,
+    stdio: 'inherit',
+  })
   // The remote helper's artifacts, before anything that embeds them. The
   // deploy package pulls them in with //go:embed all:artifacts, so the server
   // must be compiled AFTER this or it carries an empty artifacts directory and
@@ -314,8 +323,8 @@ export async function startStand(
     inheritedEnv: withoutHostShell(process.env),
     root,
   })
-  // Vite treats port 0 as its default port. Let it bind and retry on
-  // occupied ports unless a developer explicitly requests a port range.
+  // Let Vite preview bind and retry on occupied ports unless a developer
+  // explicitly requests a port range.
   const portArgs = process.env.NOCX_WEB_PORT
     ? ['--port', String(Number(process.env.NOCX_WEB_PORT) + parallelIndex), '--strictPort']
     : []
@@ -369,18 +378,9 @@ export async function startStand(
   let viteLog = ''
   vite = spawn(
     process.execPath,
-    [
-      path.join(repoRoot, 'frontend', 'node_modules', 'vite', 'bin', 'vite.js'),
-      '--host',
-      '127.0.0.1',
-      ...portArgs,
-    ],
+    [viteCLI, 'preview', '--outDir', rendererDir, '--host', '127.0.0.1', ...portArgs],
     {
-      cwd: path.join(repoRoot, 'frontend'),
-      env: {
-        ...process.env,
-        NOCX_E2E_VITE_CACHE: path.join(root, 'vite-cache'),
-      },
+      cwd: frontendDir,
       stdio: ['ignore', 'pipe', 'pipe'],
     },
   )

@@ -517,9 +517,8 @@ const withStand = base.extend<object, { stand: StandManifest; rendererReady: voi
   ],
   baseURL: async ({ stand }, use) => use(stand.baseURL),
 
-  // Warm the renderer in both harness variants. A standalone spec still
-  // brings its own backend, but otherwise its first page pays for Vite's
-  // cold transforms inside the test's timeout.
+  // Verify the built renderer can open a session on this worker's stand
+  // before the harness hands a page to the first test.
   rendererReady: [
     async ({ browser, stand }, use) => {
       const context = await browser.newContext({ baseURL: stand.baseURL })

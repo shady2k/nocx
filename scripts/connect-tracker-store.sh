@@ -157,6 +157,18 @@ is_managed_wrapper() {
     [ -f "$1" ] && [ ! -L "$1" ] && grep -Fqx "$managed_hook_marker" "$1" 2>/dev/null
 }
 
+is_managed_symlink() {
+    local path=$1
+    local hook=$2
+    [ -L "$path" ] || return 1
+    local target
+    target=$(readlink "$path" 2>/dev/null || :)
+    case "$target" in
+        */.githooks/"$hook"|".githooks/$hook") return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 write_managed_hook() {
     local dir=$1
     local hook=$2
@@ -192,39 +204,31 @@ EOF
 remove_retired_commit_msg() {
     local dir=$1
     local link="$dir/commit-msg"
-    if [ -L "$link" ]; then
-        local target
-        target=$(readlink "$link" 2>/dev/null || :)
-        case "$target" in
-            */.githooks/commit-msg) rm -f "$link" ;;
-            *) [ -e "$link" ] || rm -f "$link" ;;
-        esac
+    if is_managed_symlink "$link" commit-msg; then
+        rm -f "$link"
     fi
 }
 
 for hook in pre-commit pre-merge-commit pre-push; do
-    if [ -e "$hooks/$hook" ] && [ ! -L "$hooks/$hook" ] && ! is_managed_wrapper "$hooks/$hook"; then
-        printf 'tracker connect: refusing to replace existing hook %s\n' "$hooks/$hook" >&2
+    path="$hooks/$hook"
+    if { [ -e "$path" ] || [ -L "$path" ]; } && ! is_managed_wrapper "$path" && ! is_managed_symlink "$path" "$hook"; then
+        printf 'tracker connect: refusing to replace existing hook %s\n' "$path" >&2
         exit 1
     fi
+done
+for hook in pre-commit pre-merge-commit pre-push; do
     write_managed_hook "$hooks" "$hook"
 done
 remove_retired_commit_msg "$hooks"
 
 # Repair the legacy top-level hooks folder and every sibling hook directory
-# under $hooks_root so no dangling or worktree-pinned symlinks remain.
+# under $hooks_root so no dangling or worktree-pinned nocx symlinks remain.
 for dir in "$hooks_root" "$hooks_root"/*; do
     [ -d "$dir" ] && [ ! -L "$dir" ] || continue
     [ "$dir" = "$hooks" ] && continue
     for hook in pre-commit pre-merge-commit pre-push; do
         path="$dir/$hook"
-        if [ -L "$path" ]; then
-            target=$(readlink "$path" 2>/dev/null || :)
-            case "$target" in
-                */.githooks/"$hook") write_managed_hook "$dir" "$hook" ;;
-                *) [ -e "$path" ] || write_managed_hook "$dir" "$hook" ;;
-            esac
-        elif is_managed_wrapper "$path"; then
+        if is_managed_symlink "$path" "$hook" || is_managed_wrapper "$path"; then
             write_managed_hook "$dir" "$hook"
         fi
     done

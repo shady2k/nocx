@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -416,6 +417,73 @@ test('connect is idempotent on managed wrappers and still refuses custom hooks i
   const third = f.run()
   assert.notEqual(third.status, 0, 'connect must refuse to overwrite an unmanaged hook')
   assert.match(third.said, /refusing to replace existing hook/)
+})
+
+test('connect refuses to overwrite user symlinks in the active directory and preserves them in sibling directories', (t) => {
+  const f = fixture(t)
+  mkdirSync(f.hooks, { recursive: true })
+
+  // Live user symlink in active directory must be refused and left intact.
+  const userScript = join(f.dir, 'user-pre-commit.sh')
+  writeFileSync(userScript, '#!/bin/sh\necho user-check\n')
+  chmodSync(userScript, 0o755)
+  symlinkSync(userScript, join(f.hooks, 'pre-commit'))
+  const liveRes = f.run()
+  assert.notEqual(liveRes.status, 0, 'connect must refuse to replace a live user symlink')
+  assert.match(liveRes.said, /refusing to replace existing hook/)
+  assert.equal(lstatSync(join(f.hooks, 'pre-commit')).isSymbolicLink(), true)
+  assert.equal(readlinkSync(join(f.hooks, 'pre-commit')), userScript)
+
+  // Temporarily broken user symlink in active directory must also be refused and left intact.
+  rmSync(join(f.hooks, 'pre-commit'))
+  const offlinePush = '/nonexistent/offline-mount/user-pre-push'
+  symlinkSync(offlinePush, join(f.hooks, 'pre-push'))
+  const brokenRes = f.run()
+  assert.notEqual(brokenRes.status, 0, 'connect must refuse to replace a broken user symlink')
+  assert.match(brokenRes.said, /refusing to replace existing hook/)
+  assert.equal(lstatSync(join(f.hooks, 'pre-push')).isSymbolicLink(), true)
+  assert.equal(readlinkSync(join(f.hooks, 'pre-push')), offlinePush)
+
+  // Clear the blocking user symlink; keep a broken user commit-msg symlink in active dir
+  // plus both live and temporarily broken user symlinks in a sibling dir.
+  rmSync(join(f.hooks, 'pre-push'))
+  const offlineActiveCommitMsg = '/nonexistent/offline-mount/active-commit-msg'
+  symlinkSync(offlineActiveCommitMsg, join(f.hooks, 'commit-msg'))
+
+  const siblingDir = join(f.hooksRoot, 'user-sibling-dir')
+  mkdirSync(siblingDir, { recursive: true })
+  const siblingTargets = {
+    'pre-commit': userScript,
+    'pre-merge-commit': '/nonexistent/offline-mount/user-pre-merge',
+    'pre-push': '/nonexistent/offline-mount/user-pre-push',
+    'commit-msg': '/nonexistent/offline-mount/user-commit-msg',
+  }
+  for (const [hook, target] of Object.entries(siblingTargets)) {
+    symlinkSync(target, join(siblingDir, hook))
+  }
+
+  // A legacy nocx symlink in the active directory must still migrate cleanly.
+  symlinkSync('/nonexistent/old-wt/.githooks/pre-commit', join(f.hooks, 'pre-commit'))
+
+  const okRes = f.run()
+  assert.equal(okRes.status, 0, okRes.said)
+  assert.equal(
+    lstatSync(join(f.hooks, 'pre-commit')).isSymbolicLink(),
+    false,
+    'legacy nocx symlink in active directory should migrate to a wrapper',
+  )
+  assert.equal(lstatSync(join(f.hooks, 'commit-msg')).isSymbolicLink(), true)
+  assert.equal(readlinkSync(join(f.hooks, 'commit-msg')), offlineActiveCommitMsg)
+
+  for (const [hook, target] of Object.entries(siblingTargets)) {
+    const p = join(siblingDir, hook)
+    assert.equal(
+      lstatSync(p).isSymbolicLink(),
+      true,
+      `user symlink ${hook} in sibling dir must not be replaced or deleted`,
+    )
+    assert.equal(readlinkSync(p), target)
+  }
 })
 
 test('pre-push wrapper forwards stdin ref updates untouched', (t) => {

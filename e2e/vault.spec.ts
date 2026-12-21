@@ -5,9 +5,8 @@
  * user walks — no mocked components, no unit-test stubs. Each case owns a
  * clean XDG directory so every run begins uninitialised.
  *
- * Cases 1 and 2 verify vault persistence across a backend restart, using
- * page.context().addInitScript to override the Wails bindings with the new
- * launch's token (which is minted fresh per `crypto/rand`).
+ * Cases 1 and 2 verify vault persistence across a backend restart. The
+ * Wails shim resolves the current launch's endpoint after each reload.
  *
  * Case 3 uses an isolated Linux Secret Service and skips on hosts without
  * its tools.
@@ -24,11 +23,14 @@ import {
   VaultBackend,
   appReadyForInput,
   bindEndpoint,
+  bindResolvableEndpoint,
   openControlPlane,
   settingsReady,
   setUpVaultThroughTheSheet,
+  type BackendEndpoint,
   type DisposableRoot,
 } from './harness'
+import { traceparentForTest } from './trace-context.mts'
 import { readStand } from './stand'
 import { startSshd, stopSshd, authenticatedConnectionsForUser } from './sshd-fixture'
 import { observeControlPlane } from './control-plane'
@@ -37,6 +39,19 @@ import type { SSHProfile } from '../frontend/src/profiles'
 
 /** The stand is started by the worker fixture after test collection. */
 const serverBin = () => readStand().server
+
+async function bindVaultRestart(page: Page, currentEndpoint: () => BackendEndpoint): Promise<void> {
+  const traceparent = traceparentForTest(base.info().testId)
+  await bindResolvableEndpoint(page, async () => ({
+    ok: true,
+    host: '127.0.0.1',
+    ...currentEndpoint(),
+    kind: '',
+    message: '',
+    remedy: '',
+    traceparent,
+  }))
+}
 
 // Two distinct ports so restart never conflicts with the first instance's
 // TIME_WAIT. Both are outside the ranges used by `wails dev` (34115), the
@@ -108,8 +123,8 @@ test.describe('Vault — no keyring, full round trip', () => {
     page,
   }) => {
     // ── Phase 1: first backend ──────────────────────────────────────────
-    const ep = await backend.start()
-    await bindEndpoint(page, ep)
+    let endpoint = await backend.start()
+    await bindVaultRestart(page, () => endpoint)
 
     await page.goto('/', { waitUntil: 'domcontentloaded' })
     // Wait for the app to load and show the initial tab.
@@ -235,8 +250,7 @@ test.describe('Vault — no keyring, full round trip', () => {
     })
 
     // ── Phase 3: restart backend ────────────────────────────────────────
-    const ep2 = await backend.restart()
-    await bindEndpoint(page, ep2)
+    endpoint = await backend.restart()
     await page.reload({ waitUntil: 'domcontentloaded' })
 
     // Wait for app to reinitialize.
@@ -532,8 +546,8 @@ test.describe('Vault — recovery code unseal', () => {
 
   test('unseals with recovery code after restart', async ({ page }) => {
     // ── Phase 1: first backend ──────────────────────────────────────────
-    const ep = await backend.start()
-    await bindEndpoint(page, ep)
+    let endpoint = await backend.start()
+    await bindVaultRestart(page, () => endpoint)
 
     await page.goto('/')
     await expect(page.locator('.nocx-tab-title').first()).not.toHaveText('', { timeout: 10_000 })
@@ -601,8 +615,7 @@ test.describe('Vault — recovery code unseal', () => {
     })
 
     // ── Phase 2: restart ────────────────────────────────────────────────
-    const ep2 = await backend.restart()
-    await bindEndpoint(page, ep2)
+    endpoint = await backend.restart()
     await page.reload()
 
     await expect(page.locator('.nocx-tab-title').first()).not.toHaveText('', { timeout: 10_000 })

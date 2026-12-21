@@ -25,13 +25,14 @@
 // the SERVER PROCESS's working directory — which, spawned from Playwright, is
 // the repo root. A tab's cwd is where a dropped file goes, so leaving that to
 // inheritance means uploading into the checkout. The caller states it.
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import path from 'node:path'
 
 import type { Page } from '@playwright/test'
+import { readStand } from './stand'
 
 export interface SshdFixture {
   proc: ChildProcess
@@ -230,21 +231,10 @@ function sftpArgs(slow: SlowSftp | undefined): string[] {
   return ['-sftp-slow-until', slow.until, '-sftp-upload-bps', String(slow.bytesPerSecond)]
 }
 
-/**
- * Build (once per process) and spawn the fixture; resolve when it is READY.
- *
- * The build output is keyed by pid so concurrent runs never write each other's
- * binary mid-exec, and reused within a run because the compile costs seconds.
- */
+/** Spawn the fixture built in global setup and resolve when it is ready. */
 export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Promise<SshdFixture> {
-  const bin = path.resolve(process.env.TMPDIR ?? '/tmp', `nocx-e2e-sshd-${process.pid}`)
-  if (!existsSync(bin)) {
-    execFileSync('go', ['build', '-o', bin, './cmd/e2e-sshd'], {
-      cwd: path.resolve(__dirname, '..'),
-    })
-  }
   const proc = spawn(
-    bin,
+    readStand().sshd,
     [
       ...(opts.args ?? []),
       ...(opts.portsTools === undefined ? [] : ['-ports-tools', opts.portsTools]),

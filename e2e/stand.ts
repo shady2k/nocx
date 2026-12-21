@@ -143,6 +143,8 @@ export interface StandManifest {
    * point, and is why nothing has to remember to switch it off.
    */
   serverLoginSession: string
+  /** The shared test SSH server binary built before workers start. */
+  sshd: string
 }
 
 let stand: StandManifest | undefined
@@ -221,6 +223,7 @@ function waitFor(
 const buildDir = path.join(repoRoot, '.e2e')
 const server = path.join(buildDir, 'nocx-server')
 const serverLoginSession = path.join(buildDir, 'nocx-server-login-session')
+const sshd = path.join(buildDir, 'e2e-sshd')
 const frontendDir = path.join(repoRoot, 'frontend')
 const viteCLI = path.join(frontendDir, 'node_modules', 'vite', 'bin', 'vite.js')
 const rendererDir = path.join(buildDir, 'renderer')
@@ -308,6 +311,10 @@ export function buildStand(): void {
     ['build', '-tags', 'nocx_login_session', '-o', serverLoginSession, './cmd/nocx-server'],
     { cwd: repoRoot, stdio: 'inherit' },
   )
+  execFileSync('go', ['build', '-o', sshd, './cmd/e2e-sshd'], {
+    cwd: repoRoot,
+    stdio: 'inherit',
+  })
 }
 
 /** Start the stand owned by this Playwright worker process. */
@@ -407,6 +414,7 @@ export async function startStand(
     baseURL,
     server,
     serverLoginSession,
+    sshd,
   }
   return stand
 }

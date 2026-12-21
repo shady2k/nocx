@@ -314,6 +314,7 @@ run_one() {
     -e NOCX_E2E_SHARD_FILES="${NOCX_E2E_SHARD_FILES:-}" \
     -e NOCX_E2E_SHARD="${NOCX_E2E_SHARD:-}" \
     -e NOCX_E2E_SHARD_TOTAL="${NOCX_E2E_SHARD_TOTAL:-}" \
+    -e NOCX_E2E_CHANGED_SPECS="${NOCX_E2E_CHANGED_SPECS:-}" \
     -e NOCX_E2E_HOST_UID="$(id -u)" \
     -e NOCX_E2E_HOST_GID="$(id -g)" \
     -w /work \

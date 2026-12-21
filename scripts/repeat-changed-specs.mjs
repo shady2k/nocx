@@ -4,10 +4,14 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { collectReport } from './refresh-e2e-shard-durations.mjs'
-import { DEFAULT_SHARD_COUNT, assertShardCount, assertShardNumber } from '../e2e/shard-files.mjs'
+import {
+  DEFAULT_SHARD_COUNT,
+  MAX_CHANGED_SPEC_REPEATS as MAX_REPEAT_EACH,
+  assertShardCount,
+  assertShardNumber,
+} from '../e2e/shard-files.mjs'
 
 export const REPEAT_BUDGET_SECONDS = 40 * 60
-export const MAX_REPEAT_EACH = 3
 
 export function planChangedSpecRepeats(files, report) {
   const durations = new Map()

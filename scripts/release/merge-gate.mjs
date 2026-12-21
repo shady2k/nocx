@@ -14,11 +14,13 @@
 //
 // Usage:
 //   node scripts/release/merge-gate.mjs --pr <n> [--repo owner/name]
-//   node scripts/release/merge-gate.mjs --merge --pr <n> [--method squash|merge|rebase] [--delete-branch]
-//   node scripts/release/merge-gate.mjs --audit --pr <n> [--repo owner/name]
+//   node scripts/release/merge-gate.mjs --merge --pr <n> --allowed-merger <login> [--method squash|merge|rebase] [--delete-branch]
+//   node scripts/release/merge-gate.mjs --audit --pr <n> [--repo owner/name] [--allowed-merger <login>]
 //   node scripts/release/merge-gate.mjs --fixture <path> [--audit] [--format json|text]
 //
 // Exit codes: 0 allow (and merged when --merge), 1 refuse, 2 usage or API error.
+// Note: client-side --allowed-merger checks cannot replace server-side GitHub
+// rulesets (Option 2 + Option 1) when an actor already holds write access to main.
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -26,17 +28,21 @@ import { fileURLToPath } from 'node:url'
 import { githubClient } from './promotion-github.mjs'
 
 export const DEFAULT_REQUIRED_CHECKS = Object.freeze(['changes', 'ci-pipeline'])
+const ALLOWED_MODES = new Set(['check', 'merge', 'audit'])
 const ALLOWED_METHODS = new Set(['squash', 'merge', 'rebase'])
 const ALLOWED_CHECK_CONCLUSIONS = new Set(['success', 'skipped', 'neutral'])
 const ALLOWED_WORKFLOW_CONCLUSIONS = new Set(['success', 'skipped', 'neutral'])
 const DECISIVE_REVIEW_STATES = new Set(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'])
+const PUSH_ACTIVITY_TYPES = new Set(['push', 'force_push', 'branch_creation'])
 
 const USAGE = `Usage: node scripts/release/merge-gate.mjs [options]
 
 Modes:
   --pr <number>            Check a live pull request before merging (default mode)
   --merge                  With --pr, run \`gh pr merge --match-head-commit <sha>\` only if allowed
-  --audit                  Verify an already-merged pull request (checks timestamps <= merged_at)
+                           and the authenticated GitHub viewer is independent and in --allowed-merger
+  --audit                  Verify an already-merged pull request (checks timestamps <= merged_at
+                           and merged_by independence)
   --fixture <path>         Evaluate a JSON fixture instead of calling GitHub (cannot use --merge)
 
 Options:
@@ -44,7 +50,9 @@ Options:
   --required <name>        Required check context that must conclude success (repeatable;
                            defaults to: ${DEFAULT_REQUIRED_CHECKS.join(', ')})
   --min-approvals <n>      Minimum distinct APPROVED reviewers on head SHA (default: 1)
-  --exclude-actor <login>  Additional actor forbidden from approving (repeatable)
+  --allowed-merger <login> Identity permitted to run --merge or appear as merged_by (repeatable;
+                           required for --merge; client-side guard only, not a ruleset substitute)
+  --exclude-actor <login>  Additional actor forbidden from approving or merging (repeatable)
   --method <mode>          Merge method for --merge: squash, merge, or rebase (default: squash)
   --delete-branch          Pass --delete-branch to \`gh pr merge\`
   --format <text|json>     Output format (default: text)
@@ -52,7 +60,7 @@ Options:
 
 Examples:
   node scripts/release/merge-gate.mjs --pr 1284 --repo shady2k/nocx
-  node scripts/release/merge-gate.mjs --merge --pr 1284 --method squash --delete-branch
+  node scripts/release/merge-gate.mjs --merge --pr 1284 --allowed-merger coordinator-bot[bot] --method squash --delete-branch
   node scripts/release/merge-gate.mjs --audit --pr 1061 --repo shady2k/nocx --format json
 `
 
@@ -95,15 +103,54 @@ function compareReviews(a, b) {
   return compareByIdThenTime(a, b, ['submitted_at'])
 }
 
-export function extractLastPushActor(timeline, headSha) {
-  if (!Array.isArray(timeline) || typeof headSha !== 'string' || !headSha) return ''
-  for (let i = timeline.length - 1; i >= 0; i--) {
-    const event = timeline[i]
-    if (event?.event !== 'head_ref_force_pushed') continue
-    const sha = event.commit_id || event.sha || ''
-    if (sha === headSha && typeof event.actor?.login === 'string') return event.actor.login.trim()
+function checkEvidenceTime(item, fields, mergedAt) {
+  let sawField = false
+  for (const field of fields) {
+    const raw = item?.[field]
+    if (typeof raw !== 'string' || !raw.trim()) continue
+    sawField = true
+    const parsed = parseTime(raw)
+    if (!Number.isFinite(parsed) || parsed > mergedAt) return { ok: false, raw }
   }
-  return ''
+  if (!sawField) return { ok: false, raw: 'missing' }
+  return { ok: true, raw: '' }
+}
+
+function comparePushCandidates(a, b) {
+  const aHasTime = Number.isFinite(a.time)
+  const bHasTime = Number.isFinite(b.time)
+  if (aHasTime && bHasTime && a.time !== b.time) return a.time - b.time
+  if (aHasTime !== bHasTime) return aHasTime ? 1 : -1
+  if (Number.isFinite(a.id) && Number.isFinite(b.id) && a.id !== b.id) return a.id - b.id
+  return 0
+}
+
+export function extractLastPushActor(timeline, headSha, activity = []) {
+  if (typeof headSha !== 'string' || !headSha) return ''
+  const candidates = []
+  if (Array.isArray(timeline)) {
+    for (const event of timeline) {
+      if (event?.event !== 'head_ref_force_pushed') continue
+      const sha = event.commit_id || event.sha || ''
+      const actor = typeof event.actor?.login === 'string' ? event.actor.login.trim() : ''
+      if (sha !== headSha || !actor) continue
+      candidates.push({ actor, time: parseTime(event.created_at), id: Number(event.id) })
+    }
+  }
+  if (Array.isArray(activity)) {
+    for (const entry of activity) {
+      if (!PUSH_ACTIVITY_TYPES.has(lower(entry?.activity_type))) continue
+      const sha = typeof entry?.after === 'string' ? entry.after.trim() : ''
+      const actor = typeof entry?.actor?.login === 'string' ? entry.actor.login.trim() : ''
+      if (sha !== headSha || !actor) continue
+      candidates.push({ actor, time: parseTime(entry.timestamp), id: Number(entry.id) })
+    }
+  }
+  let best = null
+  for (const candidate of candidates) {
+    if (!best || comparePushCandidates(best, candidate) <= 0) best = candidate
+  }
+  return best ? best.actor : ''
 }
 
 function validatePR(pr, mode, reasons) {
@@ -212,10 +259,20 @@ function evaluateChecks({
     'completed_at',
   ])
   const latestStatuses = new Map()
-  if (commitStatus != null) {
+  if (audit && commitStatus == null) {
+    reasons.push('missing commitStatus payload for audit')
+  } else if (commitStatus != null) {
     if (typeof commitStatus !== 'object' || !Array.isArray(commitStatus.statuses)) {
       reasons.push('invalid commitStatus payload')
     } else {
+      if (
+        Number.isFinite(commitStatus.total_count) &&
+        commitStatus.total_count > commitStatus.statuses.length
+      ) {
+        reasons.push(
+          `incomplete commitStatus payload (${commitStatus.statuses.length}/${commitStatus.total_count} statuses)`,
+        )
+      }
       for (const [key, value] of latestByKey(commitStatus.statuses, (s) => s?.context?.trim(), [
         'updated_at',
         'created_at',
@@ -260,36 +317,99 @@ function evaluateChecks({
 
   for (const [context, status] of latestStatuses) {
     const state = lower(status.state)
-    if (state !== 'success')
+    if (state !== 'success') {
       reasons.push(`commit status "${context}" is not success (state: ${state || 'missing'})`)
-  }
-
-  if (workflowRuns !== undefined) {
-    if (!Array.isArray(workflowRuns)) {
-      reasons.push('invalid workflowRuns list')
-      return
+      continue
     }
-    const prRuns = workflowRuns.filter((run) => !run?.event || lower(run.event) === 'pull_request')
-    if (prRuns.length === 0) {
-      reasons.push('no pull_request workflow run found for pull request head')
-      return
-    }
-    const latestRuns = latestByKey(
-      prRuns,
-      (run) => String(run?.workflow_id ?? run?.name ?? '').trim(),
-      ['created_at', 'updated_at'],
-    )
-    for (const [key, run] of latestRuns) {
-      const label = run.name || key
-      const status = lower(run.status)
-      const conclusion = lower(run.conclusion)
-      if (status !== 'completed') {
-        reasons.push(`workflow run "${label}" is not completed (status: ${status || 'missing'})`)
-      } else if (!ALLOWED_WORKFLOW_CONCLUSIONS.has(conclusion)) {
-        reasons.push(`workflow run "${label}" failed (conclusion: ${conclusion || 'null'})`)
+    if (audit && Number.isFinite(mergedAt)) {
+      const check = checkEvidenceTime(status, ['updated_at', 'created_at'], mergedAt)
+      if (!check.ok) {
+        reasons.push(
+          `commit status "${context}" was recorded after merge or has no timestamp (${check.raw})`,
+        )
       }
     }
   }
+
+  if (workflowRuns === undefined) {
+    if (audit) reasons.push('missing workflowRuns list for audit')
+    return
+  }
+  if (!Array.isArray(workflowRuns)) {
+    reasons.push('invalid workflowRuns list')
+    return
+  }
+  const prRuns = workflowRuns.filter((run) => !run?.event || lower(run.event) === 'pull_request')
+  if (prRuns.length === 0) {
+    reasons.push('no pull_request workflow run found for pull request head')
+    return
+  }
+  const latestRuns = latestByKey(
+    prRuns,
+    (run) => String(run?.workflow_id ?? run?.name ?? '').trim(),
+    ['created_at', 'updated_at'],
+  )
+  for (const [key, run] of latestRuns) {
+    const label = run.name || key
+    const status = lower(run.status)
+    const conclusion = lower(run.conclusion)
+    if (status !== 'completed') {
+      reasons.push(`workflow run "${label}" is not completed (status: ${status || 'missing'})`)
+    } else if (!ALLOWED_WORKFLOW_CONCLUSIONS.has(conclusion)) {
+      reasons.push(`workflow run "${label}" failed (conclusion: ${conclusion || 'null'})`)
+    } else if (audit && Number.isFinite(mergedAt)) {
+      const check = checkEvidenceTime(run, ['updated_at', 'completed_at'], mergedAt)
+      if (!check.ok) {
+        reasons.push(
+          `workflow run "${label}" completed after merge or has no timestamp (${check.raw})`,
+        )
+      }
+    }
+  }
+}
+
+function evaluateMergerAuthority({ mode, pr, mergerActor, allowedMergers, excluded, reasons }) {
+  const allowedList = Array.isArray(allowedMergers)
+    ? allowedMergers.map((login) => (typeof login === 'string' ? login.trim() : ''))
+    : null
+  if (!allowedList || allowedList.some((login) => !login)) {
+    reasons.push('invalid allowedMergers list')
+    return ''
+  }
+  const allowedSet = new Set(allowedList.map(lower))
+  if (mode === 'audit') {
+    const mergedBy = typeof pr?.merged_by?.login === 'string' ? pr.merged_by.login.trim() : ''
+    if (!mergedBy) {
+      reasons.push('missing pull request merged_by for audit')
+      return ''
+    }
+    if (excluded.has(lower(mergedBy))) {
+      reasons.push(`merged_by actor "${mergedBy}" is not independent (author/last pusher/excluded)`)
+    }
+    if (allowedSet.size > 0 && !allowedSet.has(lower(mergedBy))) {
+      reasons.push(
+        `merged_by actor "${mergedBy}" is not in allowed mergers (${allowedList.join(', ')})`,
+      )
+    }
+    return mergedBy
+  }
+  if (mode !== 'merge' && allowedSet.size === 0) return ''
+  const actor = typeof mergerActor === 'string' ? mergerActor.trim() : ''
+  if (!actor) {
+    reasons.push('cannot verify merger identity from GitHub viewer')
+    return ''
+  }
+  if (excluded.has(lower(actor))) {
+    reasons.push(`merger actor "${actor}" cannot merge its own PR (author/last pusher/excluded)`)
+  }
+  if (allowedSet.size === 0) {
+    reasons.push(
+      `no --allowed-merger identity configured for --merge (refusing to merge as ${actor})`,
+    )
+  } else if (!allowedSet.has(lower(actor))) {
+    reasons.push(`merger actor "${actor}" is not in allowed mergers (${allowedList.join(', ')})`)
+  }
+  return actor
 }
 
 export function evaluateMerge({
@@ -302,9 +422,12 @@ export function evaluateMerge({
   minApprovals = 1,
   lastPushActor = '',
   excludeActors = [],
+  mergerActor = '',
+  allowedMergers = [],
   mode = 'check',
 }) {
   const reasons = []
+  if (!ALLOWED_MODES.has(mode)) reasons.push(`invalid mode: ${String(mode)}`)
   const audit = mode === 'audit'
   if (!Number.isInteger(minApprovals) || minApprovals < 1)
     reasons.push(`invalid minApprovals: ${String(minApprovals)}`)
@@ -315,13 +438,27 @@ export function evaluateMerge({
     reasons.push('invalid requiredChecks list')
 
   const meta = validatePR(pr, mode, reasons)
+  const resolvedLastPushActor = typeof lastPushActor === 'string' ? lastPushActor.trim() : ''
+  if (!resolvedLastPushActor) {
+    reasons.push(
+      `last push actor for head ${meta?.headSha || '<missing>'} could not be verified from GitHub activity/timeline`,
+    )
+  }
   const excluded = new Set([
     lower(meta?.author),
-    lower(lastPushActor),
+    lower(resolvedLastPushActor),
     ...(Array.isArray(excludeActors) ? excludeActors.map(lower) : []),
   ])
   excluded.delete('')
 
+  const resolvedMergerActor = evaluateMergerAuthority({
+    mode,
+    pr,
+    mergerActor,
+    allowedMergers,
+    excluded,
+    reasons,
+  })
   const approvers = evaluateReviews({
     reviews,
     headSha: meta?.headSha ?? '',
@@ -347,6 +484,7 @@ export function evaluateMerge({
     pr: pr?.number ?? null,
     headSha: meta?.headSha ?? '',
     approvers,
+    mergerActor: resolvedMergerActor,
     requiredChecks: Array.isArray(requiredChecks) ? [...requiredChecks] : [],
     reasons,
   }
@@ -363,6 +501,11 @@ export function runMergeCommand({
   if (!ALLOWED_METHODS.has(method)) throw new Error(`unsupported merge method: ${method}`)
   if (!decision?.allow) return decision
   if (!decision.headSha) throw new Error('cannot merge without a verified headSha')
+  if (decision.mode !== 'merge' || !decision.mergerActor) {
+    throw new Error(
+      'runMergeCommand requires a merge-authorized decision (mode=merge with verified mergerActor)',
+    )
+  }
   const args = [
     'pr',
     'merge',
@@ -378,7 +521,13 @@ export function runMergeCommand({
   return decision
 }
 
-function fetchSnapshot(github, repo, prNumber) {
+function fetchViewerLogin(github) {
+  // REST GET /user returns 403 for GitHub App installation tokens, whereas GraphQL viewer works.
+  const payload = JSON.parse(github.gh(['api', 'graphql', '-f', 'query={ viewer { login } }']))
+  return typeof payload?.data?.viewer?.login === 'string' ? payload.data.viewer.login.trim() : ''
+}
+
+function fetchSnapshot(github, repo, prNumber, { resolveViewer = false } = {}) {
   const pr = github.api(`repos/${repo}/pulls/${prNumber}`)
   const headSha = pr?.head?.sha
   if (typeof headSha !== 'string' || !headSha.trim())
@@ -391,13 +540,26 @@ function fetchSnapshot(github, repo, prNumber) {
     'workflow_runs',
   )
   const timeline = github.pages(`repos/${repo}/issues/${prNumber}/timeline`)
+  let activity = []
+  const headRepo = typeof pr.head?.repo?.full_name === 'string' ? pr.head.repo.full_name.trim() : ''
+  const headRef = typeof pr.head?.ref === 'string' ? pr.head.ref.trim() : ''
+  if (headRepo && headRef) {
+    const encodedRef = headRef.split('/').map(encodeURIComponent).join('/')
+    const response = github.api(
+      `repos/${headRepo}/activity?ref=refs/heads/${encodedRef}&direction=desc&per_page=100`,
+    )
+    if (!Array.isArray(response))
+      throw new Error(`invalid GitHub activity list for ${headRepo}:${headRef}`)
+    activity = response
+  }
   return {
     pr,
     reviews,
     checkRuns,
     commitStatus,
     workflowRuns,
-    lastPushActor: extractLastPushActor(timeline, headSha),
+    lastPushActor: extractLastPushActor(timeline, headSha, activity),
+    mergerActor: resolveViewer ? fetchViewerLogin(github) : '',
   }
 }
 
@@ -410,6 +572,7 @@ function parseArgs(argv) {
     fixture: '',
     required: [],
     minApprovals: 1,
+    allowedMergers: [],
     excludeActors: [],
     method: 'squash',
     deleteBranch: false,
@@ -432,6 +595,7 @@ function parseArgs(argv) {
     else if (arg === '--fixture') opts.fixture = valueOf(i++, arg)
     else if (arg === '--required') opts.required.push(valueOf(i++, arg).trim())
     else if (arg === '--min-approvals') opts.minApprovals = Number(valueOf(i++, arg))
+    else if (arg === '--allowed-merger') opts.allowedMergers.push(valueOf(i++, arg).trim())
     else if (arg === '--exclude-actor') opts.excludeActors.push(valueOf(i++, arg).trim())
     else if (arg === '--method') opts.method = valueOf(i++, arg).trim()
     else if (arg === '--format') opts.format = valueOf(i++, arg).trim()
@@ -449,6 +613,8 @@ function parseArgs(argv) {
     throw new Error('pass --pr <positive integer> or --fixture <path>')
   if (opts.fixture && opts.pr !== null) throw new Error('--pr and --fixture cannot be combined')
   if (opts.required.some((name) => !name)) throw new Error('--required cannot be empty')
+  if (opts.allowedMergers.some((login) => !login))
+    throw new Error('--allowed-merger cannot be empty')
   return opts
 }
 
@@ -456,7 +622,10 @@ function formatDecision(decision, format) {
   if (format === 'json') return `${JSON.stringify(decision, null, 2)}\n`
   const head = decision.headSha ? decision.headSha.slice(0, 12) : '<missing>'
   const header = `merge-gate: ${decision.allow ? 'ALLOW' : 'REFUSE'} PR #${decision.pr ?? '?'} (${head}, mode=${decision.mode})`
-  if (decision.allow) return `${header}\n  approvers: ${decision.approvers.join(', ')}\n`
+  if (decision.allow) {
+    const mergerLine = decision.mergerActor ? `\n  merger: ${decision.mergerActor}` : ''
+    return `${header}\n  approvers: ${decision.approvers.join(', ')}${mergerLine}\n`
+  }
   return `${header}\n${decision.reasons.map((reason) => `  - ${reason}`).join('\n')}\n`
 }
 
@@ -473,6 +642,7 @@ export function main(argv = process.argv.slice(2)) {
     return 0
   }
 
+  const mode = opts.merge ? 'merge' : opts.mode
   let snapshot
   let repo = opts.repo
   let github
@@ -486,7 +656,8 @@ export function main(argv = process.argv.slice(2)) {
           .gh(['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'])
           .trim()
       if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) throw new Error(`invalid repository: ${repo}`)
-      snapshot = fetchSnapshot(github, repo, opts.pr)
+      const resolveViewer = mode === 'merge' || (mode === 'check' && opts.allowedMergers.length > 0)
+      snapshot = fetchSnapshot(github, repo, opts.pr, { resolveViewer })
     }
   } catch (error) {
     process.stderr.write(`merge-gate: ${error.message}\n`)
@@ -497,8 +668,9 @@ export function main(argv = process.argv.slice(2)) {
     ...snapshot,
     requiredChecks: opts.required.length > 0 ? opts.required : DEFAULT_REQUIRED_CHECKS,
     minApprovals: opts.minApprovals,
+    allowedMergers: opts.allowedMergers.length > 0 ? opts.allowedMergers : snapshot.allowedMergers,
     excludeActors: opts.excludeActors,
-    mode: opts.mode,
+    mode,
   })
 
   if (opts.merge && decision.allow) {

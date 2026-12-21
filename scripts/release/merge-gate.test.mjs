@@ -195,6 +195,17 @@ test('refuses self-approval by PR author, last push actor, or excluded actor (ca
     }),
   )
   assert.equal(byExclude.allow, false)
+
+  const unverifiedPusher = evaluateMerge(
+    greenInput({
+      lastPushActor: '',
+    }),
+  )
+  assert.equal(unverifiedPusher.allow, false)
+  assert.ok(
+    unverifiedPusher.reasons.some((r) => /last push actor/i.test(r)),
+    `unexpected reasons: ${unverifiedPusher.reasons.join('; ')}`,
+  )
 })
 
 test('refuses a dismissed approval', () => {
@@ -229,14 +240,133 @@ test('refuses draft PRs and non-clean mergeable_state values', () => {
   }
 })
 
-test('extracts lastPushActor from head_ref_force_pushed matching headSha only', () => {
+test('extracts lastPushActor from activity (push, force_push, branch_creation) and head_ref_force_pushed', () => {
   const timeline = [
-    { event: 'head_ref_force_pushed', commit_id: OLD_SHA, actor: { login: 'old-pusher' } },
+    {
+      event: 'head_ref_force_pushed',
+      commit_id: OLD_SHA,
+      actor: { login: 'old-pusher' },
+      created_at: '2026-12-21T07:40:00Z',
+    },
     { event: 'committed', sha: HEAD_SHA, author: { name: 'shady2k' } },
-    { event: 'head_ref_force_pushed', sha: HEAD_SHA, actor: { login: 'shady2k-dev-bot[bot]' } },
+    {
+      event: 'head_ref_force_pushed',
+      sha: HEAD_SHA,
+      actor: { login: 'shady2k-dev-bot[bot]' },
+      created_at: '2026-12-21T07:45:00Z',
+    },
   ]
   assert.equal(extractLastPushActor(timeline, HEAD_SHA), 'shady2k-dev-bot[bot]')
   assert.equal(extractLastPushActor(timeline, 'f'.repeat(40)), '')
+
+  const normalPushActivity = [
+    {
+      id: 1,
+      activity_type: 'branch_creation',
+      actor: { login: 'shady2k-dev-bot[bot]' },
+      after: OLD_SHA,
+      timestamp: '2026-12-21T07:40:00Z',
+    },
+    {
+      id: 2,
+      activity_type: 'push',
+      actor: { login: 'reviewer-bot[bot]' },
+      after: HEAD_SHA,
+      timestamp: '2026-12-21T07:48:00Z',
+    },
+    {
+      id: 3,
+      activity_type: 'branch_deletion',
+      actor: { login: 'cleanup-bot[bot]' },
+      after: '0'.repeat(40),
+      timestamp: '2026-12-21T08:10:00Z',
+    },
+  ]
+  const timelineWithoutForcePush = [
+    { event: 'committed', sha: HEAD_SHA, actor: null, created_at: null },
+  ]
+  const normalPusher = extractLastPushActor(timelineWithoutForcePush, HEAD_SHA, normalPushActivity)
+  assert.equal(normalPusher, 'reviewer-bot[bot]')
+
+  // Self-approval after a normal push (not a force-push) must be refused.
+  const selfAfterNormalPush = evaluateMerge(
+    greenInput({
+      lastPushActor: normalPusher,
+      reviews: [review({ user: { login: 'reviewer-bot[bot]' } })],
+    }),
+  )
+  assert.equal(selfAfterNormalPush.allow, false)
+  assert.ok(selfAfterNormalPush.reasons.some((r) => /not independent/i.test(r)))
+
+  // Branch creation matching headSha resolves the creator as lastPushActor.
+  assert.equal(extractLastPushActor([], OLD_SHA, normalPushActivity), 'shady2k-dev-bot[bot]')
+
+  // Newer force_push activity supersedes an older matching timeline event.
+  const laterActivity = [
+    {
+      id: 4,
+      activity_type: 'force_push',
+      actor: { login: 'later-pusher[bot]' },
+      after: HEAD_SHA,
+      timestamp: '2026-12-21T07:50:00Z',
+    },
+  ]
+  assert.equal(extractLastPushActor(timeline, HEAD_SHA, laterActivity), 'later-pusher[bot]')
+})
+
+test('merge mode enforces merger identity and allowlist independent of author and last pusher', () => {
+  const noAllowlist = evaluateMerge(
+    greenInput({
+      mode: 'merge',
+      mergerActor: 'coordinator-bot[bot]',
+      allowedMergers: [],
+    }),
+  )
+  assert.equal(noAllowlist.allow, false)
+  assert.ok(noAllowlist.reasons.some((r) => /allowed.?merger/i.test(r)))
+
+  const noIdentity = evaluateMerge(
+    greenInput({
+      mode: 'merge',
+      mergerActor: '',
+      allowedMergers: ['coordinator-bot[bot]'],
+    }),
+  )
+  assert.equal(noIdentity.allow, false)
+  assert.ok(noIdentity.reasons.some((r) => /merger identity/i.test(r)))
+
+  // Worker opens PR, receives independent approval and green CI, tries to merge as self.
+  const workerSelfMerge = evaluateMerge(
+    greenInput({
+      mode: 'merge',
+      mergerActor: 'shady2k-dev-bot[bot]',
+      allowedMergers: ['shady2k-dev-bot[bot]'],
+    }),
+  )
+  assert.equal(workerSelfMerge.allow, false)
+  assert.ok(
+    workerSelfMerge.reasons.some((r) => /merger actor.*cannot merge|not independent/i.test(r)),
+  )
+
+  const notAllowlisted = evaluateMerge(
+    greenInput({
+      mode: 'merge',
+      mergerActor: 'other-bot[bot]',
+      allowedMergers: ['coordinator-bot[bot]'],
+    }),
+  )
+  assert.equal(notAllowlisted.allow, false)
+  assert.ok(notAllowlisted.reasons.some((r) => /not in allowed mergers/i.test(r)))
+
+  const authorized = evaluateMerge(
+    greenInput({
+      mode: 'merge',
+      mergerActor: 'Coordinator-Bot[bot]',
+      allowedMergers: ['coordinator-bot[bot]'],
+    }),
+  )
+  assert.equal(authorized.allow, true)
+  assert.equal(authorized.mergerActor, 'Coordinator-Bot[bot]')
 })
 
 test('refuses PR #1061 shape with QUEUED/in_progress checks, missing checks, or failed checks', () => {
@@ -400,8 +530,38 @@ test('refuses non-success legacy commit statuses and incomplete pull_request wor
   assert.equal(noRuns.allow, false)
 })
 
-test('audit mode accepts properly reviewed green merged PRs and catches post-merge checks or reviews', () => {
+test('audit mode accepts properly reviewed green merged PRs and catches post-merge evidence', () => {
   const cleanMerged = evaluateMerge(
+    greenInput({
+      mode: 'audit',
+      pr: basePR({
+        state: 'closed',
+        merged: true,
+        mergeable_state: 'unknown',
+        merged_at: '2026-12-21T08:10:00Z',
+        merged_by: { login: 'coordinator-bot[bot]' },
+      }),
+      allowedMergers: ['coordinator-bot[bot]'],
+    }),
+  )
+  assert.equal(cleanMerged.allow, true)
+
+  const selfMerged = evaluateMerge(
+    greenInput({
+      mode: 'audit',
+      pr: basePR({
+        state: 'closed',
+        merged: true,
+        mergeable_state: 'unknown',
+        merged_at: '2026-12-21T08:10:00Z',
+        merged_by: { login: 'shady2k-dev-bot[bot]' },
+      }),
+    }),
+  )
+  assert.equal(selfMerged.allow, false)
+  assert.ok(selfMerged.reasons.some((r) => /merged_by/i.test(r)))
+
+  const missingMergedBy = evaluateMerge(
     greenInput({
       mode: 'audit',
       pr: basePR({
@@ -412,7 +572,8 @@ test('audit mode accepts properly reviewed green merged PRs and catches post-mer
       }),
     }),
   )
-  assert.equal(cleanMerged.allow, true)
+  assert.equal(missingMergedBy.allow, false)
+  assert.ok(missingMergedBy.reasons.some((r) => /merged_by/i.test(r)))
 
   const mergedTooEarly = evaluateMerge(
     greenInput({
@@ -422,6 +583,7 @@ test('audit mode accepts properly reviewed green merged PRs and catches post-mer
         merged: true,
         mergeable_state: 'unknown',
         merged_at: '2026-12-21T07:52:00Z',
+        merged_by: { login: 'coordinator-bot[bot]' },
       }),
       reviews: [review({ submitted_at: '2026-12-21T07:51:00Z' })],
     }),
@@ -437,12 +599,137 @@ test('audit mode accepts properly reviewed green merged PRs and catches post-mer
         merged: true,
         mergeable_state: 'unknown',
         merged_at: '2026-12-21T07:59:00Z',
+        merged_by: { login: 'coordinator-bot[bot]' },
       }),
       reviews: [review({ submitted_at: '2026-12-21T08:00:00Z' })],
     }),
   )
   assert.equal(approvedAfterMerge.allow, false)
   assert.ok(approvedAfterMerge.reasons.some((r) => /after merge|no approving review/i.test(r)))
+
+  const statusAfterMerge = evaluateMerge(
+    greenInput({
+      mode: 'audit',
+      pr: basePR({
+        state: 'closed',
+        merged: true,
+        mergeable_state: 'unknown',
+        merged_at: '2026-12-21T08:10:00Z',
+        merged_by: { login: 'coordinator-bot[bot]' },
+      }),
+      commitStatus: {
+        state: 'success',
+        total_count: 1,
+        statuses: [
+          { id: 1, context: 'ext/gate', state: 'success', updated_at: '2026-12-21T08:11:00Z' },
+        ],
+      },
+    }),
+  )
+  assert.equal(statusAfterMerge.allow, false)
+  assert.ok(statusAfterMerge.reasons.some((r) => /commit status.*ext\/gate.*after merge/i.test(r)))
+
+  const statusMissingTimestamp = evaluateMerge(
+    greenInput({
+      mode: 'audit',
+      pr: basePR({
+        state: 'closed',
+        merged: true,
+        mergeable_state: 'unknown',
+        merged_at: '2026-12-21T08:10:00Z',
+        merged_by: { login: 'coordinator-bot[bot]' },
+      }),
+      commitStatus: {
+        state: 'success',
+        total_count: 1,
+        statuses: [{ id: 1, context: 'ext/gate', state: 'success' }],
+      },
+    }),
+  )
+  assert.equal(statusMissingTimestamp.allow, false)
+  assert.ok(statusMissingTimestamp.reasons.some((r) => /commit status.*timestamp/i.test(r)))
+
+  const missingCommitStatus = evaluateMerge(
+    greenInput({
+      mode: 'audit',
+      pr: basePR({
+        state: 'closed',
+        merged: true,
+        mergeable_state: 'unknown',
+        merged_at: '2026-12-21T08:10:00Z',
+        merged_by: { login: 'coordinator-bot[bot]' },
+      }),
+      commitStatus: null,
+    }),
+  )
+  assert.equal(missingCommitStatus.allow, false)
+
+  const truncatedCommitStatus = evaluateMerge(
+    greenInput({
+      mode: 'audit',
+      pr: basePR({
+        state: 'closed',
+        merged: true,
+        mergeable_state: 'unknown',
+        merged_at: '2026-12-21T08:10:00Z',
+        merged_by: { login: 'coordinator-bot[bot]' },
+      }),
+      commitStatus: {
+        state: 'success',
+        total_count: 2,
+        statuses: [
+          { id: 1, context: 'ext/gate', state: 'success', updated_at: '2026-12-21T08:05:00Z' },
+        ],
+      },
+    }),
+  )
+  assert.equal(truncatedCommitStatus.allow, false)
+
+  const workflowAfterMerge = evaluateMerge(
+    greenInput({
+      mode: 'audit',
+      pr: basePR({
+        state: 'closed',
+        merged: true,
+        mergeable_state: 'unknown',
+        merged_at: '2026-12-21T08:10:00Z',
+        merged_by: { login: 'coordinator-bot[bot]' },
+      }),
+      workflowRuns: [workflowRun({ updated_at: '2026-12-21T08:12:00Z' })],
+    }),
+  )
+  assert.equal(workflowAfterMerge.allow, false)
+  assert.ok(workflowAfterMerge.reasons.some((r) => /workflow run.*after merge/i.test(r)))
+
+  const workflowMissingTimestamp = evaluateMerge(
+    greenInput({
+      mode: 'audit',
+      pr: basePR({
+        state: 'closed',
+        merged: true,
+        mergeable_state: 'unknown',
+        merged_at: '2026-12-21T08:10:00Z',
+        merged_by: { login: 'coordinator-bot[bot]' },
+      }),
+      workflowRuns: [workflowRun({ updated_at: '' })],
+    }),
+  )
+  assert.equal(workflowMissingTimestamp.allow, false)
+
+  const missingWorkflowRuns = evaluateMerge(
+    greenInput({
+      mode: 'audit',
+      pr: basePR({
+        state: 'closed',
+        merged: true,
+        mergeable_state: 'unknown',
+        merged_at: '2026-12-21T08:10:00Z',
+        merged_by: { login: 'coordinator-bot[bot]' },
+      }),
+      workflowRuns: undefined,
+    }),
+  )
+  assert.equal(missingWorkflowRuns.allow, false)
 })
 
 test('runMergeCommand refuses without invoking gh pr merge and pins --match-head-commit when allowed', () => {
@@ -457,10 +744,24 @@ test('runMergeCommand refuses without invoking gh pr merge and pins --match-head
     prNumber: 1300,
     method: 'squash',
     deleteBranch: true,
-    decision: evaluateMerge(greenInput({ reviews: [] })),
+    decision: evaluateMerge(greenInput({ mode: 'merge', reviews: [] })),
     gh: fakeGh,
   })
   assert.equal(denied.allow, false)
+  assert.equal(calls.length, 0)
+
+  assert.throws(
+    () =>
+      runMergeCommand({
+        repo: 'shady2k/nocx',
+        prNumber: 1300,
+        method: 'squash',
+        deleteBranch: true,
+        decision: evaluateMerge(greenInput()),
+        gh: fakeGh,
+      }),
+    /mode=merge|merger/i,
+  )
   assert.equal(calls.length, 0)
 
   const allowed = runMergeCommand({
@@ -468,7 +769,13 @@ test('runMergeCommand refuses without invoking gh pr merge and pins --match-head
     prNumber: 1300,
     method: 'squash',
     deleteBranch: true,
-    decision: evaluateMerge(greenInput()),
+    decision: evaluateMerge(
+      greenInput({
+        mode: 'merge',
+        mergerActor: 'coordinator-bot[bot]',
+        allowedMergers: ['coordinator-bot[bot]'],
+      }),
+    ),
     gh: fakeGh,
   })
   assert.equal(allowed.allow, true)
@@ -499,6 +806,7 @@ test('CLI exposes --help and reports exit codes 0 (allow), 1 (refuse), and 2 (us
   assert.match(help.stdout, /--merge/)
   assert.match(help.stdout, /--audit/)
   assert.match(help.stdout, /--match-head-commit/)
+  assert.match(help.stdout, /--allowed-merger/)
 
   const badArgs = spawnSync(process.execPath, [SCRIPT, '--min-approvals', '0', '--fixture', 'x'], {
     encoding: 'utf8',

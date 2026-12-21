@@ -26,9 +26,10 @@
 #   NOCX_E2E_BUILD_KEY=<key>     reuse stand builds within one CI job attempt;
 #                                 the checkout and image must be the same
 #
-# The backend's log is inside the disposable home, at
-# .e2e/workers/<workerIndex>/home/.local/share/nocx-dev/nocx.log. Read it BEFORE the Playwright
-# output when a spec fails on a timeout: it named a fixture defect in one line
+# On Linux the backend's log is under the checkout at
+# .e2e/workers/<workerIndex>/home/.local/share/nocx-dev/nocx.log.
+# Read it BEFORE the Playwright output when a spec fails on a timeout:
+# it named a fixture defect in one line
 # after the trace had spent thirteen minutes describing a hidden editor
 # (nocx-cbtc).
 #

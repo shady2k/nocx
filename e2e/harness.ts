@@ -501,16 +501,18 @@ const failureContextFixture: [
 const withStand = base.extend<object, { stand: StandManifest; rendererReady: void }>({
   stand: [
     async ({ browserName }, use, { workerIndex, parallelIndex, project }) => {
+      const shortRoot = process.platform === 'darwin' ? createShortWorkerRoot() : undefined
       let stand: StandManifest | undefined
       try {
-        stand = await startStand(workerIndex, parallelIndex, project.outputDir)
+        stand = await startStand(workerIndex, parallelIndex, project.outputDir, shortRoot)
         console.log(
           `e2e ${browserName} worker ${workerIndex}: ${stand.baseURL}, backend 127.0.0.1:${stand.port}, home ${stand.home}`,
         )
         await use(stand)
       } finally {
         await stopStand()
-        if (stand) await endDaemonsUnder(stand.home)
+        await endDaemonsUnder(stand?.home ?? (shortRoot ? join(shortRoot, 'home') : ''))
+        if (shortRoot) rmSync(shortRoot, { recursive: true, force: true })
       }
     },
     { scope: 'worker', auto: true, timeout: 300_000 },
@@ -964,7 +966,7 @@ import { existsSync, readFileSync, openSync, mkdirSync, rmSync, writeFileSync } 
 import { resolve, basename, join } from 'node:path'
 
 import { awaitCoordinator } from './coordinator.mjs'
-import { createHomeIsolation, type HomeIsolation } from './home-isolation'
+import { createHomeIsolation, createShortWorkerRoot, type HomeIsolation } from './home-isolation'
 
 /**
  * A disposable directory the caller owns and cleans up. The backend's whole

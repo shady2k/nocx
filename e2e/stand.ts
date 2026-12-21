@@ -339,8 +339,8 @@ export async function startStand(
   workerIndex: number,
   parallelIndex: number,
   outputDir: string,
+  root = path.join(buildDir, 'workers', String(workerIndex)),
 ): Promise<StandManifest> {
-  const root = path.join(buildDir, 'workers', String(workerIndex))
   logDir = path.join(outputDir, 'stand', String(workerIndex))
   mkdirSync(logDir, { recursive: true })
   const isolation = createHomeIsolation({

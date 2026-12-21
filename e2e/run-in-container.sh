@@ -23,6 +23,8 @@
 #                                 directory instead of from named volumes — the
 #                                 runner's case, where a volume dies with the job
 #                                 (ci.yml restores and saves the directory)
+#   NOCX_E2E_BUILD_KEY=<key>     reuse stand builds within one CI job attempt;
+#                                 the checkout and image must be the same
 #
 # The backend's log is inside the disposable home, at
 # .e2e/workers/<workerIndex>/home/.local/share/nocx-dev/nocx.log. Read it BEFORE the Playwright
@@ -315,6 +317,7 @@ run_one() {
     -e NOCX_E2E_SHARD="${NOCX_E2E_SHARD:-}" \
     -e NOCX_E2E_SHARD_TOTAL="${NOCX_E2E_SHARD_TOTAL:-}" \
     -e NOCX_E2E_CHANGED_SPECS="${NOCX_E2E_CHANGED_SPECS:-}" \
+    -e NOCX_E2E_BUILD_KEY="${NOCX_E2E_BUILD_KEY:-}" \
     -e NOCX_E2E_HOST_UID="$(id -u)" \
     -e NOCX_E2E_HOST_GID="$(id -g)" \
     -w /work \

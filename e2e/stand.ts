@@ -41,9 +41,9 @@
  * A spec that is ABOUT the OS keystore asks for the OTHER build by name; see
  * `serverLoginSession`.
  *
- * Playwright builds the binaries and renderer once per invocation. Workers
- * serve the same renderer build from separate local origins and each owns
- * its backend, disposable home, endpoint discovery and diagnostics.
+ * Playwright prepares the binaries and renderer before starting workers.
+ * Workers serve the same renderer build from separate local origins and each
+ * owns its backend, disposable home, endpoint discovery and diagnostics.
  *
  * # What it does NOT do
  *
@@ -54,7 +54,7 @@
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 
@@ -227,11 +227,28 @@ const sshd = path.join(buildDir, 'e2e-sshd')
 const frontendDir = path.join(repoRoot, 'frontend')
 const viteCLI = path.join(frontendDir, 'node_modules', 'vite', 'bin', 'vite.js')
 const rendererDir = path.join(buildDir, 'renderer')
+const buildStamp = path.join(buildDir, 'build-stamp')
 
 /** Build the binaries and renderer before Playwright starts workers. */
 export function buildStand(): void {
   mkdirSync(buildDir, { recursive: true })
   rmSync(path.join(buildDir, 'workers'), { recursive: true, force: true })
+  const serverTags = process.env.NOCX_E2E_SUDO_ACCOUNT ? 'release' : 'nocx_dev_bind'
+  // On CI the main shard and its repeat share one checkout and image. The
+  // workflow supplies a key scoped to that job attempt. Homes are always new.
+  const key = process.env.NOCX_E2E_BUILD_KEY
+  const stamp = key ? JSON.stringify([key, serverTags]) : ''
+  if (
+    stamp &&
+    [buildStamp, server, serverLoginSession, sshd, path.join(rendererDir, 'index.html')].every(
+      existsSync,
+    ) &&
+    readFileSync(buildStamp, 'utf8') === stamp
+  ) {
+    console.log('Reusing e2e build from this job')
+    return
+  }
+  rmSync(buildStamp, { force: true })
   // Compile the renderer once so parallel first navigations serve built
   // modules. Use the test output directory to leave frontend/dist alone.
   execFileSync(process.execPath, [viteCLI, 'build', '--outDir', rendererDir], {
@@ -301,7 +318,6 @@ export function buildStand(): void {
   // longer integration startup bound, scoped to sessions whose opening user is
   // the marker below. No release build reads either name.
   // The disposable sudo account exercises the shipped Linux build.
-  const serverTags = process.env.NOCX_E2E_SUDO_ACCOUNT ? 'release' : 'nocx_dev_bind'
   execFileSync('go', ['build', '-tags', serverTags, '-o', server, './cmd/nocx-server'], {
     cwd: repoRoot,
     stdio: 'inherit',
@@ -315,6 +331,7 @@ export function buildStand(): void {
     cwd: repoRoot,
     stdio: 'inherit',
   })
+  if (stamp) writeFileSync(buildStamp, stamp)
 }
 
 /** Start the stand owned by this Playwright worker process. */

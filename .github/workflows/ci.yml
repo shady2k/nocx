@@ -1393,6 +1393,8 @@ jobs:
     env:
       NOCX_TEST_LOG_DIR: /tmp/nocx-test-logs
       PW_WORKERS: '2'
+      # Reuse the stand build for changed-spec repeats on this job's checkout.
+      NOCX_E2E_BUILD_KEY: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-${{ matrix.project }}-${{ matrix.shard }}
       # Reserve memory for two browser/stand pairs on the 16 GiB runner.
       NOCX_E2E_MEM: 10g
     # ONE JOB PER BROWSER PER SHARD, and the split is about wall clock, not
@@ -1696,6 +1698,8 @@ jobs:
           # skipped them.
           PROJECT_TOTAL: 2
           SHARD_TOTAL: 2
+          # Balance Chromium by estimating the repeats that follow on each runner.
+          NOCX_E2E_CHANGED_SPECS: ${{ github.event_name == 'pull_request' && needs.changes.outputs.e2e_specs || '' }}
           PW_PROJECTS: ${{ matrix.project }}
           NOCX_E2E_IMAGE: nocx-e2e:local
           NOCX_E2E_CACHE_ROOT: ${{ runner.temp }}/nocx-e2e-cache

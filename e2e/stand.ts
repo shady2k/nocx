@@ -240,9 +240,15 @@ export function buildStand(): void {
   const stamp = key ? JSON.stringify([key, serverTags]) : ''
   if (
     stamp &&
-    [buildStamp, server, serverLoginSession, sshd, path.join(rendererDir, 'index.html')].every(
-      existsSync,
-    ) &&
+    [
+      buildStamp,
+      server,
+      serverLoginSession,
+      sshd,
+      path.join(rendererDir, 'index.html'),
+      path.join(rendererDir, 'e2e-probes.js'),
+      path.join(rendererDir, 'e2e-painter.html'),
+    ].every(existsSync) &&
     readFileSync(buildStamp, 'utf8') === stamp
   ) {
     console.log('Reusing e2e build from this job')
@@ -251,7 +257,7 @@ export function buildStand(): void {
   rmSync(buildStamp, { force: true })
   // Compile the renderer once so parallel first navigations serve built
   // modules. Use the test output directory to leave frontend/dist alone.
-  execFileSync(process.execPath, [viteCLI, 'build', '--outDir', rendererDir], {
+  execFileSync(process.execPath, [viteCLI, 'build', '--mode', 'e2e', '--outDir', rendererDir], {
     cwd: frontendDir,
     stdio: 'inherit',
   })

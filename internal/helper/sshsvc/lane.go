@@ -54,6 +54,7 @@ import (
 	"github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
 	"github.com/shady2k/nocx/internal/helper/sshconn"
+	"github.com/shady2k/nocx/internal/hostconn"
 	"github.com/shady2k/nocx/internal/remoteprobe"
 	gossh "golang.org/x/crypto/ssh"
 )
@@ -83,11 +84,15 @@ type laneEnd struct {
 	sess   *gossh.Session
 	stdin  io.WriteCloser
 	stdout io.Reader
+	lease  *hostconn.Lease
 }
 
 func (e *laneEnd) Read(p []byte) (int, error)  { return e.stdout.Read(p) }
 func (e *laneEnd) Write(p []byte) (int, error) { return e.stdin.Write(p) }
-func (e *laneEnd) Close() error                { return e.sess.Close() }
+func (e *laneEnd) Close() error {
+	e.lease.SetShellReady(false)
+	return e.sess.Close()
+}
 
 // exitStatus asks the far process how it ended. It is called once, after the
 // read loop has ended, which is the only moment it cannot block: x/crypto
@@ -203,6 +208,10 @@ func (s *Service) openLane(ctx context.Context, p proto.LaneParams) (proto.OpenC
 		// with the evidence, and anything else is a lost connection.
 		return proto.OpenChannelResult{}, classifyChannelError(err)
 	}
+	// The server accepted the exec request: this link now has a live exec
+	// channel, which is the shell-or-exec fact C9 and farhelper wait for.
+	end.lease = pool.lease
+	pool.lease.SetShellReady(true)
 
 	id, err := mintChannelID()
 	if err != nil {

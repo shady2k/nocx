@@ -61,7 +61,8 @@ const TOAST_MESSAGE = '.ui-toast__message'
 async function openGitPanelAt(page: Page, root: string, basename: string): Promise<void> {
   await page.goto('/')
   await promptReady(page)
-  await page.keyboard.type(`cd ${root}`)
+  // Insert the setup command as one edit before submitting it through the prompt.
+  await page.keyboard.insertText(`cd ${root}`)
   await page.keyboard.press('Enter')
   await expect(page.locator(TAB_TITLE).first()).toContainText(basename, { timeout: 20_000 })
   await page.locator(VIEW_GIT).click()

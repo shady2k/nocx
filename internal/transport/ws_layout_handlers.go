@@ -1129,57 +1129,100 @@ func (h layoutHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 		answerOperationRefusal(h.r, req, err)
 		return
 	}
+	submitTeardown := func(fn func(context.Context)) {
+		if h.teardownSub != nil {
+			// Derive from the connection context rather than the layout-ops
+			// task's context (which is cancelled as soon as handleMethod
+			// returns), preserving the ordering request and any deadline while
+			// keeping disconnect cancellation and inflight shutdown tracking.
+			base, ok := connectionContext(ctx)
+			if !ok {
+				base = ctx
+			}
+			if order, ok := control.OrderFrom(ctx); ok {
+				base = control.WithOrder(base, order)
+			}
+			deadline, hasDeadline := ctx.Deadline()
+			if rej := h.teardownSub.TrySubmit(base, control.Task{
+				Run: func(runCtx context.Context) {
+					if hasDeadline {
+						var cancel context.CancelFunc
+						runCtx, cancel = context.WithDeadline(runCtx, deadline)
+						defer cancel()
+					}
+					fn(runCtx)
+				},
+			}); rej == nil {
+				return
+			}
+		}
+		fn(ctx)
+	}
 	if deferredTabClose != nil {
-		admitPane := func(admitCtx context.Context, paneID string) error {
-			var admitErr error
-			runErr := h.op.Run(admitCtx, func(runCtx context.Context, svc capability.LayoutService) error {
-				if err := svc.CheckDeleteTab(runCtx, deferredTabClose.ID, deferredTabClose.replacement()); err != nil {
-					admitErr = err
+		// Soft-recovery teardown cancels readoption and may wait for remote
+		// helper close claims or concurrent layout mutations (such as
+		// panes.move) before DeleteTab runs. Offload the continuation off the
+		// layout-ops FIFO so subsequent layout requests never deadlock behind it.
+		submitTeardown(func(runCtx context.Context) {
+			admitPane := func(admitCtx context.Context, paneID string) error {
+				var admitErr error
+				runErr := h.op.Run(admitCtx, func(opCtx context.Context, svc capability.LayoutService) error {
+					if err := svc.CheckDeleteTab(opCtx, deferredTabClose.ID, deferredTabClose.replacement()); err != nil {
+						admitErr = err
+						return nil
+					}
+					affected, snapErr := panesOfTab(opCtx, svc, deferredTabClose.ID)
+					if snapErr != nil {
+						admitErr = snapErr
+						return nil
+					}
+					if _, ok := affected[paneID]; !ok {
+						admitErr = errPaneNoLongerInTab
+					}
 					return nil
+				})
+				if runErr != nil {
+					return runErr
 				}
-				affected, snapErr := panesOfTab(runCtx, svc, deferredTabClose.ID)
+				return admitErr
+			}
+			if err := h.sessions.closeTabSoftRecoveries(runCtx, deferredSoftPanes, admitPane); err != nil {
+				if capability.IsRefused(err) {
+					answerOperationRefusal(h.r, req, err)
+				} else {
+					h.answer(req, err, nil)
+				}
+				return
+			}
+			var deferredClosedPanes map[string]struct{}
+			var deferredClosedTabID string
+			err := h.op.Run(runCtx, func(opCtx context.Context, svc capability.LayoutService) error {
+				affected, snapErr := panesOfTab(opCtx, svc, deferredTabClose.ID)
 				if snapErr != nil {
-					admitErr = snapErr
+					h.answer(req, snapErr, nil)
 					return nil
 				}
-				if _, ok := affected[paneID]; !ok {
-					admitErr = errPaneNoLongerInTab
+				if err := svc.DeleteTab(opCtx, deferredTabClose.ID, deferredTabClose.replacement()); err != nil {
+					h.answer(req, err, nil)
+					return nil
 				}
+				deferredClosedPanes, deferredClosedTabID = affected, deferredTabClose.ID
 				return nil
 			})
-			if runErr != nil {
-				return runErr
-			}
-			return admitErr
-		}
-		if err := h.sessions.closeTabSoftRecoveries(ctx, deferredSoftPanes, admitPane); err != nil {
-			if capability.IsRefused(err) {
+			if err != nil {
 				answerOperationRefusal(h.r, req, err)
-			} else {
-				h.answer(req, err, nil)
+				return
 			}
-			return
-		}
-		err := h.op.Run(ctx, func(ctx context.Context, svc capability.LayoutService) error {
-			affected, snapErr := panesOfTab(ctx, svc, deferredTabClose.ID)
-			if snapErr != nil {
-				h.answer(req, snapErr, nil)
-				return nil
+			if deferredClosedTabID == "" {
+				return
 			}
-			if err := svc.DeleteTab(ctx, deferredTabClose.ID, deferredTabClose.replacement()); err != nil {
-				h.answer(req, err, nil)
-				return nil
+			var closeErr error
+			if len(deferredClosedPanes) > 0 && h.sessions != nil {
+				closeErr = h.sessions.closeSessionsForPanes(deferredClosedPanes)
 			}
-			closedPanes, closedTabID = affected, deferredTabClose.ID
-			return nil
+			h.answer(req, closeErr, func() any { return closedResponse{ID: deferredClosedTabID} })
 		})
-		if err != nil {
-			answerOperationRefusal(h.r, req, err)
-			return
-		}
-		if closedTabID == "" {
-			return
-		}
+		return
 	}
 	// Closer 1 of nocx-isjh4: a pane that just left the layout for good can
 	// never be reattached to again (its row survives for entries.pane_id, but
@@ -1193,20 +1236,12 @@ func (h layoutHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 		}
 		return
 	}
-	runTeardown := func() {
+	submitTeardown(func(context.Context) {
 		closeErr := h.sessions.closeSessionsForPanes(closedPanes)
 		if closedTabID != "" {
 			h.answer(req, closeErr, func() any { return closedResponse{ID: closedTabID} })
 		}
-	}
-	if h.teardownSub != nil {
-		if rej := h.teardownSub.TrySubmit(ctx, control.Task{
-			Run: func(context.Context) { runTeardown() },
-		}); rej == nil {
-			return
-		}
-	}
-	runTeardown()
+	})
 }
 
 // panesOfTab reads the open panes a tab currently holds, for a caller that

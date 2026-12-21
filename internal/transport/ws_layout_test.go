@@ -12,6 +12,7 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1248,4 +1249,112 @@ func TestLayoutCloseTeardownDoesNotBlockLayoutQueue(t *testing.T) {
 	unlockTeardown()
 	resps := collectResponses(t, conn, []int{400}, 5*time.Second)
 	assertResponseOK(t, resps[400], 400)
+}
+
+type blockingSoftRecoveryCloser struct {
+	softPaneID string
+	entered    chan struct{}
+	release    chan struct{}
+	once       sync.Once
+	mu         sync.Mutex
+	admitErr   error
+}
+
+func (b *blockingSoftRecoveryCloser) checkTabClose(paneIDs map[string]struct{}) ([]string, error) {
+	if _, ok := paneIDs[b.softPaneID]; ok {
+		return []string{b.softPaneID}, nil
+	}
+	return nil, nil
+}
+
+func (b *blockingSoftRecoveryCloser) closeTabSoftRecoveries(ctx context.Context, paneIDs []string, admit func(context.Context, string) error) error {
+	b.once.Do(func() { close(b.entered) })
+	<-b.release
+	if len(paneIDs) > 0 && admit != nil {
+		err := admit(ctx, paneIDs[0])
+		b.mu.Lock()
+		b.admitErr = err
+		b.mu.Unlock()
+		if err != nil && !errors.Is(err, errPaneNoLongerInTab) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *blockingSoftRecoveryCloser) closeSessionsForPanes(map[string]struct{}) error {
+	return nil
+}
+
+// TestLayoutDeferredTabCloseDoesNotBlockLayoutQueue proves that a deferred
+// tabs.close waiting in closeTabSoftRecoveries runs off the layout-ops FIFO:
+// a concurrent panes.move completes while soft recovery is unwinding, and
+// admitPane observes the moved pane as no longer belonging to the closing tab.
+func TestLayoutDeferredTabCloseDoesNotBlockLayoutQueue(t *testing.T) {
+	ws, _ := newLayoutWSServer(t)
+	closer := &blockingSoftRecoveryCloser{
+		softPaneID: paneID1,
+		entered:    make(chan struct{}),
+		release:    make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	unlockSoft := func() { releaseOnce.Do(func() { close(closer.release) }) }
+	t.Cleanup(unlockSoft)
+
+	installLayoutSpecsProbe(ws, nil, closer)
+
+	conn := connectWS(t, ws)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	mustLayoutCall(t, conn, "workspaces.create", map[string]any{
+		"id": wsID1, "name": "work", "position": 0,
+		"firstTab":  firstTab(tabID1),
+		"firstPane": firstPane(paneID1, "/tmp"),
+	}, 1)
+	mustLayoutCall(t, conn, "panes.create", map[string]any{
+		"id": paneID2, "tabId": tabID1, "cwd": "/tmp", "kind": "local", "sizeShare": 1,
+	}, 2)
+	mustLayoutCall(t, conn, "tabs.create", map[string]any{
+		"id": tabID2, "workspaceId": wsID1,
+		"afterTabId": tabID1,
+		"layout":     "row",
+		"firstPane":  firstPane(paneID3, "/tmp"),
+	}, 3)
+
+	// Start tabs.close(tabID1) and wait until closeTabSoftRecoveries is entered.
+	writeLayoutRequest(t, conn, 500, "tabs.close", map[string]any{"id": tabID1})
+	waitSignal(t, closer.entered, "tabs.close soft recovery teardown")
+
+	// While closeTabSoftRecoveries is waiting, panes.move must run without
+	// deadlocking behind tabs.close on layout-ops.
+	mustLayoutCall(t, conn, "panes.move", map[string]any{
+		"id": paneID1, "tabId": tabID2,
+	}, 501)
+
+	unlockSoft()
+	resps := collectResponses(t, conn, []int{500}, 5*time.Second)
+	assertResponseOK(t, resps[500], 500)
+
+	closer.mu.Lock()
+	admitErr := closer.admitErr
+	closer.mu.Unlock()
+	if !errors.Is(admitErr, errPaneNoLongerInTab) {
+		t.Fatalf("admitPane after concurrent panes.move = %v, want %v", admitErr, errPaneNoLongerInTab)
+	}
+
+	snap := readLayoutSnapshot(t, conn, 502)
+	for _, tab := range snap.Tabs {
+		if tab.ID == tabID1 {
+			t.Fatalf("tab %s remained open after deferred tabs.close", tabID1)
+		}
+	}
+	moved := false
+	for _, p := range snap.Panes {
+		if p.ID == paneID1 && p.TabID == tabID2 {
+			moved = true
+		}
+	}
+	if !moved {
+		t.Fatalf("pane %s was not preserved on %s after deferred tabs.close", paneID1, tabID2)
+	}
 }

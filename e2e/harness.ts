@@ -498,7 +498,7 @@ const failureContextFixture: [
   { auto: true },
 ]
 
-const withStand = base.extend<object, { stand: StandManifest }>({
+const withStand = base.extend<object, { stand: StandManifest; rendererReady: void }>({
   stand: [
     async ({ browserName }, use, { workerIndex, parallelIndex, project }) => {
       let stand: StandManifest | undefined
@@ -516,74 +516,30 @@ const withStand = base.extend<object, { stand: StandManifest }>({
     { scope: 'worker', auto: true, timeout: 300_000 },
   ],
   baseURL: async ({ stand }, use) => use(stand.baseURL),
-})
 
-export const test = withStand.extend<{ failureContext: void }, { appReady: void }>({
-  // The app answers on its port before it can serve a session, and the suite
-  // used to treat those as the same moment.
-  //
-  // playwright.config.ts waits for the `wails dev` URL, which the webview
-  // serves as soon as vite is up. The BACKEND is not up then: app.New probes
-  // the OS keystore synchronously (internal/app/app.go:275), and on a macOS
-  // runner with no unlocked login keychain that probe runs to its full timeout
-  // — five seconds in CI run 31085068686 — before the WebSocket exists. The
-  // renderer cannot open a tab without it.
-  //
-  // Every spec opens with expect(TAB).toHaveCount(1) on the default 5s
-  // expect timeout, so all of them raced that startup and most lost: 33 of 74
-  // failed on shard 1, each reporting "resolved to 0 elements" while the
-  // error-context snapshot taken moments later showed the tab present. It
-  // reads as a broken product and is a harness that started measuring too
-  // early.
-  //
-  // So readiness is waited for ONCE per worker, on its own page, with a budget
-  // sized for a cold start rather than for an assertion. Raising every spec's
-  // expect timeout would have worked too and would have made every genuine
-  // failure in the suite slower to report.
-  //
-  // The startup stall itself is a product defect and is filed separately: a
-  // terminal should not wait on a secret store to show a prompt.
-  appReady: [
+  // Warm the renderer in both harness variants. A standalone spec still
+  // brings its own backend, but otherwise its first page pays for Vite's
+  // cold transforms inside the test's timeout.
+  rendererReady: [
     async ({ browser, stand }, use) => {
       const context = await browser.newContext({ baseURL: stand.baseURL })
       const page = await context.newPage()
       try {
         await injectWailsShim(page)
         await page.goto('/')
-        // AT LEAST ONE, not exactly one. This is a readiness probe — the
-        // question it asks is "can the backend serve a session yet", and a tab
-        // is the observable proof. It is not an assertion about how many tabs
-        // there are, and it never could be from here: this fixture is
-        // worker-scoped, so it runs BEFORE the first test and therefore before
-        // the layout reset that establishes that precondition.
-        //
-        // toHaveCount(1) held only while a fresh renderer always drew exactly
-        // one tab. Since nocx-isoph.4 the strip is restored from the backend
-        // and the old run-wide stand kept one home, so webkit's worker
-        // opened on whatever chromium left behind — "Received: 2", 182 polls,
-        // ninety seconds, every webkit test failing at 0ms behind it.
+        // A visible terminal proves that the renderer can serve a session.
+        // A test's page fixture establishes its own layout after this probe.
         await baseExpect(page.locator('.nocx-tab').first()).toBeVisible({ timeout: 90_000 })
       } finally {
         await context.close()
       }
       await use()
     },
-    // THE FIXTURE NEEDS ITS OWN BUDGET, and this line is why. Without an
-    // explicit timeout Playwright caps a fixture's setup at the TEST timeout —
-    // so the 90 seconds asked for above were silently whatever `timeout:` in
-    // playwright.config.ts happened to be. That was invisible while the test
-    // ceiling was 60s and the cold start usually finished sooner; lowering the
-    // ceiling to 30s cut this fixture in half and every webkit test in the run
-    // failed at 0ms with "Fixture appReady timeout of 30000ms exceeded during
-    // setup" (2026-08-18).
-    //
-    // A test ceiling and a cold start are different measurements and must not
-    // share a number. The ceiling is short on purpose — nothing in this suite
-    // legitimately takes thirty seconds — while this runs ONCE per worker and
-    // is waiting on a process to boot.
     { scope: 'worker', auto: true, timeout: 120_000 },
   ],
+})
 
+export const test = withStand.extend<{ failureContext: void }>({
   failureContext: failureContextFixture,
 
   page: async ({ page }, use, info) => {

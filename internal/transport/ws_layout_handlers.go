@@ -903,10 +903,11 @@ type layoutSessionCloser interface {
 }
 
 type layoutHandlers struct {
-	op       capability.LayoutOperation
-	wired    bool
-	r        Responder
-	sessions layoutSessionCloser
+	op          capability.LayoutOperation
+	wired       bool
+	r           Responder
+	sessions    layoutSessionCloser
+	teardownSub control.Submission
 }
 
 func (h layoutHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
@@ -1183,15 +1184,29 @@ func (h layoutHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 	// Closer 1 of nocx-isjh4: a pane that just left the layout for good can
 	// never be reattached to again (its row survives for entries.pane_id, but
 	// nothing addresses it as open), so its session, if it still has one,
-	// ends here. Outside the content gate on purpose — see the comment on
-	// closedPanes above.
-	var closeErr error
-	if h.sessions != nil {
-		closeErr = h.sessions.closeSessionsForPanes(closedPanes)
+	// ends here. Outside the content gate AND outside the layout-ops FIFO on
+	// purpose: remote helper round-trips must never stall subsequent layout
+	// operations while every SQLite layout mutation stays wire-ordered.
+	if len(closedPanes) == 0 || h.sessions == nil {
+		if closedTabID != "" {
+			h.answer(req, nil, func() any { return closedResponse{ID: closedTabID} })
+		}
+		return
 	}
-	if closedTabID != "" {
-		h.answer(req, closeErr, func() any { return closedResponse{ID: closedTabID} })
+	runTeardown := func() {
+		closeErr := h.sessions.closeSessionsForPanes(closedPanes)
+		if closedTabID != "" {
+			h.answer(req, closeErr, func() any { return closedResponse{ID: closedTabID} })
+		}
 	}
+	if h.teardownSub != nil {
+		if rej := h.teardownSub.TrySubmit(ctx, control.Task{
+			Run: func(context.Context) { runTeardown() },
+		}); rej == nil {
+			return
+		}
+	}
+	runTeardown()
 }
 
 // panesOfTab reads the open panes a tab currently holds, for a caller that
@@ -1298,21 +1313,25 @@ func (s *WSServer) layoutReader() paneWorkspaces {
 // layout chain is three tables in content's schema v1, so it shares the
 // content domain's gate and queue with the ledger and history.*.
 func (s *WSServer) layoutSpecs(contentSub control.Submission, contentGate control.Admission) []methodSpec {
+	return s.layoutSpecsWith(contentSub, contentGate, s)
+}
+
+func (s *WSServer) layoutSpecsWith(contentSub control.Submission, contentGate control.Admission, sessions layoutSessionCloser) []methodSpec {
 	var op capability.LayoutOperation
 	if s.contentDB != nil {
 		op = capability.NewLayoutOperation(contentGate, s.contentDB)
 	}
 	wired := s.contentDB != nil
 	build := func(r Responder) handlerFunc {
-		h := layoutHandlers{op: op, wired: wired, r: r, sessions: s}
+		h := layoutHandlers{op: op, wired: wired, r: r, sessions: sessions, teardownSub: contentSub}
 		return func(ctx context.Context, req jsonrpcRequest) { h.handleMethod(ctx, req) }
 	}
-	// Preserve WebSocket arrival order for pure-layout operations (nocx-e6kmg.26):
+	// Preserve WebSocket arrival order for every layout operation (nocx-e6kmg.26):
 	// two back-to-back tabs.create frames where the second names the first as
-	// afterTabId must enter the content store in wire order, rather than racing
-	// two AsyncSubmission goroutines to contentOrder. Close methods stay on
-	// contentSub because their post-delete session teardown runs outside the
-	// content gate and may round-trip a remote helper.
+	// afterTabId, or a create followed by a close of the same anchor/pane, must
+	// enter the content store in wire order rather than racing across
+	// submissions. Post-delete session teardown is offloaded onto contentSub
+	// after h.op.Run returns so remote helper round-trips never stall this FIFO.
 	ordered := &inflightSubmission{
 		inflight: &s.inflight,
 		inner:    control.NewKeyedOrderedSubmission("layout-ops"),
@@ -1324,32 +1343,29 @@ func (s *WSServer) layoutSpecs(contentSub control.Submission, contentGate contro
 		// sends some is refused, so "layout.read takes nothing" is checked
 		// rather than merely intended.
 		validate func(json.RawMessage) string
-		// async keeps close methods off the layout-ops FIFO so remote helper
-		// teardown after the SQLite delete never stalls other layout requests.
-		async bool
 	}{
-		{catalog.OpLayoutRead, nil, false},
-		{catalog.OpWorkspacesCreate, validateWorkspaceCreateRaw, false},
-		{catalog.OpWorkspacesRename, validateWorkspaceRenameRaw, false},
-		{catalog.OpWorkspacesRecolour, validateWorkspaceRecolourRaw, false},
-		{catalog.OpWorkspacesReorder, validateWorkspaceReorderRaw, false},
-		{catalog.OpWorkspacesClose, validateLayoutCloseRaw, true},
-		{catalog.OpTabsCreate, validateTabCreateRaw, false},
-		{catalog.OpTabsRename, validateTabRenameRaw, false},
-		{catalog.OpTabsRecolour, validateTabRecolourRaw, false},
-		{catalog.OpTabsPin, validateTabPinRaw, false},
-		{catalog.OpTabsSetPanel, validateTabSetPanelRaw, false},
-		{catalog.OpTabsReorder, validateTabReorderRaw, false},
-		{catalog.OpTabsClose, validateLayoutCloseRaw, true},
-		{catalog.OpPanesCreate, validatePaneCreateRaw, false},
-		{catalog.OpPanesMove, validatePaneMoveRaw, false},
-		{catalog.OpPanesSetCwd, validatePaneCwdRaw, false},
+		{catalog.OpLayoutRead, nil},
+		{catalog.OpWorkspacesCreate, validateWorkspaceCreateRaw},
+		{catalog.OpWorkspacesRename, validateWorkspaceRenameRaw},
+		{catalog.OpWorkspacesRecolour, validateWorkspaceRecolourRaw},
+		{catalog.OpWorkspacesReorder, validateWorkspaceReorderRaw},
+		{catalog.OpWorkspacesClose, validateLayoutCloseRaw},
+		{catalog.OpTabsCreate, validateTabCreateRaw},
+		{catalog.OpTabsRename, validateTabRenameRaw},
+		{catalog.OpTabsRecolour, validateTabRecolourRaw},
+		{catalog.OpTabsPin, validateTabPinRaw},
+		{catalog.OpTabsSetPanel, validateTabSetPanelRaw},
+		{catalog.OpTabsReorder, validateTabReorderRaw},
+		{catalog.OpTabsClose, validateLayoutCloseRaw},
+		{catalog.OpPanesCreate, validatePaneCreateRaw},
+		{catalog.OpPanesMove, validatePaneMoveRaw},
+		{catalog.OpPanesSetCwd, validatePaneCwdRaw},
 		// panes.close is DeletePane's wire caller, and it takes the same
 		// close params as tabs.close and workspaces.close because it is the
 		// same act one rung down: removing the last pane takes its tab, that
 		// tab's workspace if it was the last, and mints the replacement if
 		// the application is left with nothing.
-		{catalog.OpPanesClose, validateLayoutCloseRaw, true},
+		{catalog.OpPanesClose, validateLayoutCloseRaw},
 	}
 	out := make([]methodSpec, 0, len(specs))
 	for _, spec := range specs {
@@ -1357,11 +1373,7 @@ func (s *WSServer) layoutSpecs(contentSub control.Submission, contentGate contro
 		if spec.validate != nil {
 			validator = params(spec.validate)
 		}
-		sub := control.Submission(ordered)
-		if spec.async {
-			sub = contentSub
-		}
-		out = append(out, regResponder(sub, spec.op, validator, build))
+		out = append(out, regResponder(ordered, spec.op, validator, build))
 	}
 	return out
 }

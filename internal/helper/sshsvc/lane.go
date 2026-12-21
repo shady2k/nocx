@@ -209,9 +209,12 @@ func (s *Service) openLane(ctx context.Context, p proto.LaneParams) (proto.OpenC
 		return proto.OpenChannelResult{}, classifyChannelError(err)
 	}
 	// The server accepted the exec request: this link now has a live exec
-	// channel, which is the shell-or-exec fact C9 and farhelper wait for.
+	// channel. Readiness is published from ResponseWritten only once the
+	// answer carrying the channel's id reaches the caller — a withdrawn open
+	// owns a channel nobody can name, and a readiness fact for it would let
+	// farhelper install on a lane no coordinator holds. The lease stays on the
+	// end so closing it clears whatever ResponseWritten later publishes.
 	end.lease = pool.lease
-	pool.lease.SetShellReady(true)
 
 	id, err := mintChannelID()
 	if err != nil {

@@ -6,29 +6,32 @@ package app
 //
 // After an app update the new build's helper content hash is absent on the far
 // host while an old helper is still serving a live shell; the coordinator
-// readopts that shell over an `ssh.lane` exec channel on this machine's helper
-// connection. No OpenShell runs on that link. The far-helper axis still has to
-// leave `starting` and install the new build (or reach an honest install
-// failure) — never wait forever for a plain shell that will not appear.
+// readopts that shell through `internal/app`'s readopt pass over an `ssh.lane`
+// exec channel on this machine's helper connection. No OpenShell runs on that
+// link. The far-helper axis still has to leave `starting` and install the new
+// build (or reach an honest install failure) — never wait forever for a plain
+// shell that will not appear.
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/farhelper"
 	helperclient "github.com/shady2k/nocx/internal/helper/client"
+	helperhost "github.com/shady2k/nocx/internal/helper/host"
 	"github.com/shady2k/nocx/internal/helper/proto"
-	"github.com/shady2k/nocx/internal/hostconn"
+	helpersession "github.com/shady2k/nocx/internal/helper/session"
 	"github.com/shady2k/nocx/internal/hostmode"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/panedriver"
-	"github.com/shady2k/nocx/internal/session"
-	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/waittest"
 	gossh "golang.org/x/crypto/ssh"
 )
@@ -73,7 +76,13 @@ func (s *laneInstallSeams) Dial(ctx context.Context, _ farhelper.Target, _ farhe
 	return c, err
 }
 
-func TestALaneWithoutAPlainShellSatisfiesC9ForANewContentHash(t *testing.T) {
+// TestAReadoptedRemoteSessionSatisfiesC9ForANewContentHash drives the shipped
+// readopt pass for a live session held by an OLD remote helper over an ssh
+// exec lane on this machine's helper. The new build being installed has a
+// different content hash, so the test also proves the restored pane is bound
+// to the connection that carried the lane: the old helper's session and the
+// new helper's content hash are not the same generation.
+func TestAReadoptedRemoteSessionSatisfiesC9ForANewContentHash(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		installErr error
@@ -82,48 +91,86 @@ func TestALaneWithoutAPlainShellSatisfiesC9ForANewContentHash(t *testing.T) {
 		{"failed install reaches an honest terminal state", errors.New("no space left on device")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
+			logger := discardLogger(t)
+			oldHash := fakeArtifacts{payload: []byte("old remote helper generation")}.hash()
+			if oldHash == syntheticArtifactHash {
+				t.Fatal("old and new helper content hashes coincide")
+			}
+
+			// The old remote helper: one session service with a live session,
+			// served on every exec lane the SSH host accepts for its generation.
+			spawner := &scriptedSpawner{}
+			oldSvc := helpersession.New(helpersession.Options{
+				Generation: proto.GenerationID(oldHash), Spawner: spawner, Log: logger,
+			})
+			t.Cleanup(oldSvc.Close)
+			spawnRaw, err := json.Marshal(proto.SpawnParams{Cwd: t.TempDir(), Cols: 80, Rows: 24})
+			if err != nil {
+				t.Fatal(err)
+			}
+			spawnedRaw, err := oldSvc.Call(ctx, proto.OpSpawn, spawnRaw)
+			if err != nil {
+				t.Fatalf("spawn the old remote helper's live session: %v", err)
+			}
+			spawned, ok := spawnedRaw.(proto.SpawnResult)
+			if !ok {
+				t.Fatalf("old remote spawn answered %T, want proto.SpawnResult", spawnedRaw)
+			}
+			if spawned.Entry.Session.Generation != proto.GenerationID(oldHash) {
+				t.Fatalf("old remote session generation = %s, want %s", spawned.Entry.Session.Generation, oldHash)
+			}
+
 			srv := startPasswordSSHServer(t)
-			var bridgeExecs atomic.Int32
+			var shellRequests atomic.Int32
 			srv.mu.Lock()
-			srv.onHelperExec = func(_ string, ch gossh.Channel, req *gossh.Request) bool {
+			srv.beforeShellReply = func() { shellRequests.Add(1) }
+			var bridgeExecs atomic.Int32
+			srv.onHelperExec = func(command string, ch gossh.Channel, req *gossh.Request) bool {
+				if !strings.Contains(command, oldHash) {
+					return false
+				}
 				bridgeExecs.Add(1)
 				if req.WantReply {
 					_ = req.Reply(true, nil)
 				}
-				// Hold the lane open while its caller keeps it, as a real
-				// bridge does.
+				h := helperhost.New(ch, ch, oldHash, "old-remote-helper", logger)
+				h.Register(oldSvc)
+				release := oldSvc.Bind(h)
 				go func() {
-					buf := make([]byte, 1024)
-					for {
-						if _, err := ch.Read(buf); err != nil {
-							return
-						}
-					}
+					defer release()
+					defer func() { _ = ch.Close() }()
+					_ = h.Serve(context.Background())
 				}()
 				return true
 			}
 			srv.mu.Unlock()
 
 			secrets := &askRecorder{value: openPasswordFixturePassword}
-			logger := discardLogger(t)
-			driver := panedriver.New("lane-c9", log.NewSlogAdapter(logger))
+			fingerprint := gossh.FingerprintSHA256(srv.hostSigner.PublicKey())
+			consents, _ := testConsentStoresFor(t, fingerprint)
+
+			provider := &fakeLaneProvider{owner: t.Name(), peer: helperPeerWithoutSession(t)}
+			second := newCoordinatorWithoutFar(t, provider)
+			driver := panedriver.New(string(second.sess.InstanceID()), log.NewSlogAdapter(logger))
+			snapshots := &helperAxisSnapshots{}
+			driver.SetPublisher(snapshots.add)
+			driver.SetRetryBackoff(func(int) time.Duration { return 0 })
 			connections := newFarHelperConnections()
-			events := make(chan proto.ConnectionStateEvent, 64)
-			stand := startFilesStandWith(t, srv, secrets, func(source string, ev proto.ConnectionStateEvent) {
-				helperConnectionEvents(driver, connections)(source, ev)
-				select {
-				case events <- ev:
-				default:
-				}
-			})
+			stand := startFilesStandWith(t, srv, secrets, helperConnectionEvents(driver, connections))
 			stand.opener.paneConns = driver
 			stand.opener.farConnections = connections
 			stand.opener.modes = stand.modes
 			recordFixtureMode(t, stand, srv, hostmode.Helper)
-			fingerprint := gossh.FingerprintSHA256(srv.hostSigner.PublicKey())
-			consents, _ := testConsentStoresFor(t, fingerprint)
+
+			over, ok := stand.routes.viaLocal.(*sshOverHelper)
+			if !ok {
+				t.Fatal("SSH stand is missing the helper's authenticated lane provider")
+			}
+			second.reg.lanes = over
+			second.reg.modes = stand.modes
+			second.reg.consent = consents
 
 			seams := &laneInstallSeams{
 				t: t,
@@ -136,109 +183,81 @@ func TestALaneWithoutAPlainShellSatisfiesC9ForANewContentHash(t *testing.T) {
 			}
 			far := farhelper.New(farhelper.Config{
 				Connections: connections, Modes: stand.modes, Consents: consents,
-				Probe: seams, Install: seams, Dial: seams, Log: farHelperTestLogger(t),
+				Probe: seams, Install: seams, Dial: seams, Log: log.NewSlogAdapter(logger),
 			})
 			t.Cleanup(far.Close)
+			driver.SetHelperSource(paneHelperAxis{reg: far})
 
 			cfg := paneConfig(srv, secrets, "pane-lane-c9")
-			target, err := stand.opener.resolveTarget(ctx, cfg.Host, session.SSHOptionsFromConfig(cfg.Remote)...)
-			if err != nil {
-				t.Fatal(err)
+			binding := content.PendingSession{
+				SessionID: spawned.Entry.Session.Session,
+				Host:      srv.addr, Account: filesFixtureUser,
+				Generation: oldHash,
+				PaneID:     cfg.PaneID, ProfileID: cfg.ProfileID,
+				HelperCommand: "/home/dev/.nocx/helper/nocx-helper",
+				Fingerprint:   fingerprint,
 			}
-			// The connection is dialled before any shell exists on it.
-			warm, err := stand.opener.holdConnection(ctx, target, "")
-			if err != nil {
-				t.Fatal(err)
+			adopter := &stubAdopter{}
+			pass := readoptFixture(t, second, &stubRoutes{host: srv.addr, cfg: cfg.Remote}, adopter)
+			pass.local = stand.opener
+
+			if inv, readoptErr := pass.Readopt(ctx, binding); readoptErr != nil || inv == nil {
+				t.Fatalf("readopt the live remote session: inventory=%v err=%v", inv, readoptErr)
 			}
-			t.Cleanup(func() { _ = warm.Close() })
-			if err := connections.Sync(ctx, stand.opener.client, nil); err != nil {
-				t.Fatal(err)
+			if adopted := adopter.adoptedIDs(); len(adopted) != 1 || string(adopted[0]) != binding.SessionID {
+				t.Fatalf("readopted = %v, want exactly [%s] (%v)", adopted, binding.SessionID, adopter.failure())
 			}
-			waittest.WaitForDetail(t, "the absent new content hash to be looked for before a shell exists", func() string {
-				return fmt.Sprintf("Find calls = %d", seams.findCalls.Load())
-			}, func() bool { return seams.findCalls.Load() >= 1 })
-			if got := seams.installCall.Load(); got != 0 {
-				t.Fatalf("install calls before a shell or exec channel = %d, want 0 (C9)", got)
+			if got := shellRequests.Load(); got != 0 {
+				t.Fatalf("readopt opened %d interactive shell channels, want none", got)
 			}
-			if status, ok := far.Axis(farConnectionID(t, connections)); !ok || status.State != farhelper.StateStarting {
-				t.Fatalf("axis before the lane = %+v (known=%v), want starting while no shell exists", status, ok)
+			if got := bridgeExecs.Load(); got != 1 {
+				t.Fatalf("old-helper bridge execs = %d, want the one readopt lane", got)
 			}
 
-			// The readopted remote-helper session rides an exec lane on this
-			// connection; no OpenShell is ever called on it.
-			lane, err := stand.opener.client.OpenLane(ctx, proto.LaneParams{
-				Destination: ssh.WireDestination(target),
-				Machine:     proto.Machine{Dir: "/home/dev/.nocx/helper"},
-				Generation:  proto.GenerationID(syntheticArtifactHash),
-			})
-			if err != nil {
-				t.Fatalf("open the lane the readopted remote session rides: %v", err)
+			wantState := panedriver.HelperServing
+			wantReason := ""
+			if tc.installErr != nil {
+				wantState = panedriver.HelperUnavailable
+				wantReason = string(farhelper.ReasonInstallFailed)
 			}
-			t.Cleanup(func() { _ = lane.Close() })
-
-			waittest.WaitForDetail(t, "the lane's exec channel to publish shellReady with no plain shell", func() string {
-				return "connection events did not report shellReady"
+			// THE RESTORED TAB'S OWN STATUS, not a side lookup: the pane the
+			// readopt pass bound must publish the far-helper axis leaving
+			// starting for serving (or the honest install-failed terminal
+			// state). If readopt bound the tab to another connection, the axis
+			// never reaches this pane and the wait fails.
+			waittest.WaitForDetail(t, "the restored pane's helper axis to leave starting", func() string {
+				return fmt.Sprintf("snapshots = %+v; install calls = %d, dial calls = %d",
+					snapshots.any(), seams.installCall.Load(), seams.dialCalls.Load())
 			}, func() bool {
-				for {
-					select {
-					case ev := <-events:
-						if ev.State == proto.ConnectionConnected && ev.ShellReady {
-							if ev.PlainShells != 0 {
-								t.Fatalf("shellReady came from %d plain shells, want the exec lane alone", ev.PlainShells)
-							}
-							return true
-						}
-					default:
-						return false
+				for _, snap := range snapshots.any() {
+					if snap.SessionID != binding.SessionID {
+						continue
+					}
+					if snap.Helper.State == wantState && snap.Helper.Reason == wantReason &&
+						snap.Transport.State == proto.ConnectionConnected {
+						return true
 					}
 				}
+				return false
 			})
+			connectionID, bound := driver.SessionConnectionID(binding.PaneID, binding.SessionID)
+			if !bound || connectionID == "" {
+				t.Fatalf("restored pane connection = %q (bound=%v), want the readopted lane's connection", connectionID, bound)
+			}
+			if axis, known := far.Axis(connectionID); !known || axis.State != farhelper.State(wantState) || string(axis.Reason) != wantReason {
+				t.Fatalf("far helper axis on %s = %+v (known=%v), want state %s reason %q", connectionID, axis, known, wantState, wantReason)
+			}
 
 			if tc.installErr == nil {
-				waittest.WaitForDetail(t, "the far helper axis to reach serving after the lane", func() string {
-					status, ok := far.Axis(farConnectionID(t, connections))
-					return fmt.Sprintf("axis = %+v (known=%v)", status, ok)
-				}, func() bool {
-					status, ok := far.Axis(farConnectionID(t, connections))
-					return ok && status.State == farhelper.StateServing
-				})
 				if got := seams.dialCalls.Load(); got != 1 {
 					t.Fatalf("dial calls = %d, want 1", got)
 				}
-			} else {
-				waittest.WaitForDetail(t, "the far helper axis to report install-failed after the lane", func() string {
-					status, ok := far.Axis(farConnectionID(t, connections))
-					return fmt.Sprintf("axis = %+v (known=%v)", status, ok)
-				}, func() bool {
-					status, ok := far.Axis(farConnectionID(t, connections))
-					return ok && status.State == farhelper.StateUnavailable &&
-						status.Reason == farhelper.ReasonInstallFailed && status.Action == farhelper.ActionNone
-				})
-				if got := seams.dialCalls.Load(); got != 0 {
-					t.Fatalf("dial calls after a failed install = %d, want 0", got)
-				}
+			} else if got := seams.dialCalls.Load(); got != 0 {
+				t.Fatalf("dial calls after a failed install = %d, want 0", got)
 			}
 			if got := seams.installCall.Load(); got != 1 {
 				t.Fatalf("install calls = %d, want exactly 1", got)
 			}
-			if got := bridgeExecs.Load(); got != 1 {
-				t.Fatalf("bridge exec requests = %d, want the one lane", got)
-			}
 		})
 	}
-}
-
-func farConnectionID(t *testing.T, connections *farHelperConnections) string {
-	t.Helper()
-	list := connections.List()
-	if len(list) != 1 {
-		t.Fatalf("far-helper connections = %+v, want one", list)
-	}
-	for _, c := range list {
-		if c.State == hostconn.Connected || c.State == hostconn.Stalled || c.State == hostconn.Reconnecting {
-			return c.ID
-		}
-	}
-	t.Fatalf("far-helper connections = %+v, want one live", list)
-	return ""
 }

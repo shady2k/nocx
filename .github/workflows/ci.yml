@@ -1392,12 +1392,13 @@ jobs:
     # dies with the job, and two matrix legs are two VMs.
     env:
       NOCX_TEST_LOG_DIR: /tmp/nocx-test-logs
+      PW_WORKERS: '2'
+      # Reserve memory for two browser/stand pairs on the 16 GiB runner.
+      NOCX_E2E_MEM: 10g
     # ONE JOB PER BROWSER PER SHARD, and the split is about wall clock, not
     # coverage: every project still runs and every test still runs, they run at
-    # the same time. The suite is one Playwright worker per job
-    # (playwright.config.ts explains why one: the default must assume the
-    # process is not alone on the machine), and one worker is what makes wall
-    # clock grow with the test count alone.
+    # the same time. Each shard runs two Playwright workers. Each worker
+    # owns its backend, Vite server and disposable home.
     #
     # WHY THIS GREW A SECOND AXIS (nocx-j247a). The per-browser split above was
     # measured at 21 minutes of test time in a 23-minute job. It is no longer:
@@ -1411,14 +1412,6 @@ jobs:
     # twelve slowest together 23% of it. The suite is ~300 tests at four to six
     # seconds each; deleting the two worst buys three minutes of thirty-seven.
     # Running them at once is the only lever with the size of the problem.
-    #
-    # SHARDING RATHER THAN RAISING THE WORKER COUNT, for the reason this job
-    # already gave for splitting by project. The stand is one nocx-server plus
-    # one vite per run, and specs share it: two workers would put two browsers
-    # on one backend, one profile store and one settings document, which is a
-    # different bug hunt. Two runners each bring up their own stand and cannot
-    # see each other at all — and a shard is another runner, so it inherits
-    # that isolation whole rather than needing its own argument.
     #
     # matrix.project selects the browser through PW_PROJECTS. For each browser,
     # e2e/shard-files.mjs reads the committed per-spec duration measurements and

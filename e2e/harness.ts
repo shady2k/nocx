@@ -1488,7 +1488,10 @@ export async function setUpVaultThroughTheSheet(page: Page, passphrase: string):
   await baseExpect(sheet).toBeVisible({ timeout: 10_000 })
 
   const passphraseField = page.locator('#vault-setup-passphrase')
-  const submit = page.getByRole('dialog').getByRole('button', { name: /Set Up/i })
+  const submit = page
+    .getByRole('dialog')
+    .getByRole('button', { name: /Set Up/i })
+    .and(page.locator(':enabled'))
   const recoveryCode = page.locator('.ui-vault-code-block-wrap .ui-code-block')
 
   await passphraseField.fill(passphrase)
@@ -1502,7 +1505,7 @@ export async function setUpVaultThroughTheSheet(page: Page, passphrase: string):
     // disables the button, and waiting for it there would spend the budget on
     // a press that is not owed. Nothing here is a duration; every attempt
     // ends on the sheet's own state and 15 s is the budget for the pair.
-    if (await passphraseField.isVisible()) {
+    if ((await passphraseField.isVisible()) && (await submit.isVisible())) {
       await submit.click({ timeout: 2_000 }).catch(() => undefined)
     }
     baseExpect(await recoveryCode.isVisible()).toBe(true)

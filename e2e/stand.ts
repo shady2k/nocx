@@ -56,6 +56,7 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { stripVTControlCharacters } from 'node:util'
 
 import { awaitCoordinator } from './coordinator.mjs'
 import { createHomeIsolation } from './home-isolation'
@@ -313,7 +314,11 @@ export async function startStand(
     inheritedEnv: withoutHostShell(process.env),
     root,
   })
-  const webPort = process.env.NOCX_WEB_PORT ? Number(process.env.NOCX_WEB_PORT) + parallelIndex : 0
+  // Vite treats port 0 as its default port. Let it bind and retry on
+  // occupied ports unless a developer explicitly requests a port range.
+  const portArgs = process.env.NOCX_WEB_PORT
+    ? ['--port', String(Number(process.env.NOCX_WEB_PORT) + parallelIndex), '--strictPort']
+    : []
 
   let backendLog = ''
   const liveBackendLogPath = path.join(logDir, 'backend.log')
@@ -368,15 +373,12 @@ export async function startStand(
       path.join(repoRoot, 'frontend', 'node_modules', 'vite', 'bin', 'vite.js'),
       '--host',
       '127.0.0.1',
-      '--port',
-      String(webPort),
-      '--strictPort',
+      ...portArgs,
     ],
     {
       cwd: path.join(repoRoot, 'frontend'),
       env: {
         ...process.env,
-        FORCE_COLOR: '0',
         NOCX_E2E_VITE_CACHE: path.join(root, 'vite-cache'),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -393,7 +395,8 @@ export async function startStand(
   vite.stdout?.on('data', onViteOutput)
   vite.stderr?.on('data', onViteOutput)
   await once(vite, 'spawn')
-  const viteURL = () => viteLog.match(/Local:\s+(http:\/\/127\.0\.0\.1:\d+)/)?.[1]
+  const viteURL = () =>
+    stripVTControlCharacters(viteLog).match(/Local:\s+(http:\/\/127\.0\.0\.1:\d+)/)?.[1]
   const baseURL = await waitFor('vite', viteURL, vite, () => viteLog)
 
   keepalive = await openKeepalive(port, token)

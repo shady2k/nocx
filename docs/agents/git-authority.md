@@ -158,3 +158,37 @@ tests` step runs the workflow and repository-tool tests on pull requests.
 The GitHub App token cannot push changes under `.github/workflows/`. Publishing
 a change there needs a credential with workflow write access and the
 `.github/CODEOWNERS` review.
+
+### Deterministic merge gate (`nocx-dc935`, `nocx-sasr4`)
+
+Measured 2026-12-21 via read-only GitHub API: `shady2k-dev-bot` lacks `Administration: Read`
+(HTTP 403 on `/branches/main/protection`, GraphQL `branchProtectionRules`, and
+`/actions/permissions`) and `Workflows` (`nocx-vh2hr.1.38`), while `allow_auto_merge` is `true`
+and `GET /repos/shady2k/nocx/branches/main` reports `protected: true` with
+`required_status_checks.enforcement_level: "off"`. Recent merged PRs (`#1277`–`#1284`) carry
+no `APPROVED` GitHub review event, PR `#1161` was merged by `shady2k-dev-bot[bot]` with no
+review event, and PR `#1061` was merged by `shady2k-dev-bot[bot]` (`auto_merge: null`) before
+`ci-pipeline`/`changes`/`ci-backlog` started (with `ci-e2e (webkit, 2)` later failing).
+
+Enforcing the merge rule requires **Option 2 (separate identities) paired with Option 1
+(`main` branch protection / ruleset)**: a single shared App identity cannot both open/push a
+PR and satisfy an independent `APPROVED` review event. Until the owner splits worker vs.
+reviewer/coordinator GitHub identities and confirms `main` protection (no bypass for the
+worker App, required approving review with `dismiss_stale_reviews` and
+`require_last_push_approval`, required status checks `changes` and `ci-pipeline` — note
+skipped matrix jobs report their bare job name rather than leg names on docs-only PRs),
+[`scripts/release/merge-gate.mjs`](../../scripts/release/merge-gate.mjs) provides the
+deterministic, non-LLM pre-merge and post-merge check:
+
+```bash
+node scripts/release/merge-gate.mjs --pr <n> --repo shady2k/nocx
+node scripts/release/merge-gate.mjs --merge --pr <n> --method squash --delete-branch
+node scripts/release/merge-gate.mjs --audit --pr <n> --repo shady2k/nocx --format json
+```
+
+It refuses draft PRs, non-`clean` `mergeable_state`, missing/stale/self/comment-only
+approvals, active `CHANGES_REQUESTED`, missing/queued/in-progress/failed checks (taking the
+latest run per name by ID), non-success commit statuses, and incomplete `pull_request`
+workflow runs. With `--merge`, it passes `--match-head-commit <sha>` to `gh pr merge`. It
+lives in `scripts/release/` so `ci-pipeline` executes `scripts/release/*.test.*` on every PR
+without modifying `.github/workflows/ci.yml`.

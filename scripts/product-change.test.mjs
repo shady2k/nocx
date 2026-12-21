@@ -42,6 +42,8 @@ test('release tooling is supporting but CI, stable release and app wiring stay p
     'scripts/agent-pr-branch.mjs',
     'scripts/systemd/nocx-nightly-guard.service',
     'scripts/systemd/nocx-nightly-guard.timer',
+    'scripts/release/merge-gate.mjs',
+    'scripts/release/merge-gate.test.mjs',
     'scripts/verify-built-artifact.py',
     'Casks/nocx.rb',
     'Casks/nocx@nightly.rb',

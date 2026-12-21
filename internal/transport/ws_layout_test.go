@@ -12,16 +12,21 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 
+	"github.com/shady2k/nocx/internal/capability"
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/log"
+	"github.com/shady2k/nocx/internal/transport/control"
 )
 
 // ── harness ──────────────────────────────────────────────────────────────
@@ -775,5 +780,581 @@ func TestNotificationsAreStillAddressedBySessionID(t *testing.T) {
 		if _, has := params[forbidden]; has {
 			t.Fatalf("the exit notification carries %q — every backend→renderer address is a sessionId (§4.4)", forbidden)
 		}
+	}
+}
+
+type layoutOpCtxKey struct{}
+
+type layoutOpInfo struct {
+	method string
+	id     string
+}
+
+type layoutAdmissionProbe struct {
+	control.Admission
+	beforeAcquire func(info layoutOpInfo)
+}
+
+func (p layoutAdmissionProbe) TryAcquire(ctx context.Context) (control.Permit, *control.Rejection) {
+	info, _ := ctx.Value(layoutOpCtxKey{}).(layoutOpInfo)
+	if p.beforeAcquire != nil {
+		p.beforeAcquire(info)
+	}
+	return p.Admission.TryAcquire(ctx)
+}
+
+func installLayoutSpecsProbe(ws *WSServer, beforeAcquire func(info layoutOpInfo), sessions layoutSessionCloser) {
+	contentOrder := control.NewComposite(
+		ws.storeGuard.SharedBarrier(capability.StoreContent),
+		ws.orders.content,
+	)
+	gate := contentOrder
+	if beforeAcquire != nil {
+		gate = layoutAdmissionProbe{Admission: contentOrder, beforeAcquire: beforeAcquire}
+	}
+	if sessions == nil {
+		sessions = ws
+	}
+	for _, spec := range ws.layoutSpecsWith(ws.work, gate, sessions) {
+		build := spec.build
+		spec.build = func(w *wsConn, state *connState, r Responder) handlerFunc {
+			handle := build(w, state, r)
+			return func(ctx context.Context, req jsonrpcRequest) {
+				var idParams struct {
+					ID string `json:"id"`
+				}
+				_ = json.Unmarshal(req.Params, &idParams)
+				ctx = context.WithValue(ctx, layoutOpCtxKey{}, layoutOpInfo{
+					method: req.Method,
+					id:     idParams.ID,
+				})
+				handle(ctx, req)
+			}
+		}
+		ws.methods[spec.method] = spec
+	}
+}
+
+func writeLayoutRequest(t *testing.T, conn *websocket.Conn, id int, method string, params any) {
+	t.Helper()
+	frame := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  method,
+	}
+	if params != nil {
+		frame["params"] = params
+	}
+	raw, err := json.Marshal(frame)
+	if err != nil {
+		t.Fatalf("marshal %s: %v", method, err)
+	}
+	if err := conn.WriteMessage(websocket.TextMessage, raw); err != nil {
+		t.Fatalf("write %s: %v", method, err)
+	}
+}
+
+// fenceReadLoop sends an independent non-layout request (app.about) and waits
+// for its response. Because the WebSocket read loop reads and submits frames
+// sequentially, receiving this answer proves every earlier frame written on
+// conn has already been read and submitted.
+func fenceReadLoop(t *testing.T, conn *websocket.Conn, id int) {
+	t.Helper()
+	writeLayoutRequest(t, conn, id, "app.about", nil)
+	resps := collectResponses(t, conn, []int{id}, 5*time.Second)
+	assertResponseOK(t, resps[id], id)
+}
+
+func waitSignal(t *testing.T, ch <-chan struct{}, desc string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+}
+
+func readLayoutSnapshot(t *testing.T, conn *websocket.Conn, id int) struct {
+	Tabs []struct {
+		ID          string `json:"id"`
+		WorkspaceID string `json:"workspaceId"`
+		Position    int    `json:"position"`
+	} `json:"tabs"`
+	Panes []struct {
+		ID    string `json:"id"`
+		TabID string `json:"tabId"`
+	} `json:"panes"`
+} {
+	t.Helper()
+	raw := mustLayoutCall(t, conn, "layout.read", nil, id)
+	var snap struct {
+		Tabs []struct {
+			ID          string `json:"id"`
+			WorkspaceID string `json:"workspaceId"`
+			Position    int    `json:"position"`
+		} `json:"tabs"`
+		Panes []struct {
+			ID    string `json:"id"`
+			TabID string `json:"tabId"`
+		} `json:"panes"`
+	}
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		t.Fatalf("decode layout.read: %v", err)
+	}
+	return snap
+}
+
+func seedFiveTabs(t *testing.T, conn *websocket.Conn) (uuidv7 func(int) string) {
+	t.Helper()
+	uuidv7 = func(n int) string {
+		return fmt.Sprintf("0198f2b0-0000-7000-8000-%012d", n)
+	}
+	mustLayoutCall(t, conn, "workspaces.create", map[string]any{
+		"id": wsID1, "name": "work", "position": 0,
+		"firstTab":  firstTab(uuidv7(1)),
+		"firstPane": firstPane(uuidv7(101), "/tmp"),
+	}, 1)
+	for i := 2; i <= 5; i++ {
+		mustLayoutCall(t, conn, "tabs.create", map[string]any{
+			"id": uuidv7(i), "workspaceId": wsID1,
+			"afterTabId": uuidv7(i - 1),
+			"layout":     "row",
+			"firstPane":  firstPane(uuidv7(100+i), "/tmp"),
+		}, i)
+	}
+	return uuidv7
+}
+
+// TestTwoTabsCreatedInOneTurnKeepWireOrder reproduces nocx-e6kmg.26
+// deterministically at the content admission boundary over the real WebSocket
+// against a real encrypted content store: holding tabA right before
+// contentOrder.TryAcquire while tabB (naming tabA as afterTabId) is submitted
+// must not allow tabB to overtake tabA, and the final positions must be 3,4
+// immediately after anchor 2 rather than 3,6.
+func TestTwoTabsCreatedInOneTurnKeepWireOrder(t *testing.T) {
+	ws, _ := newLayoutWSServer(t)
+	uuidv7 := func(n int) string {
+		return fmt.Sprintf("0198f2b0-0000-7000-8000-%012d", n)
+	}
+	tabA := uuidv7(1000)
+	paneA := uuidv7(2000)
+	tabB := uuidv7(1001)
+	paneB := uuidv7(2001)
+
+	tabAEntered := make(chan struct{})
+	releaseTabA := make(chan struct{})
+	tabBEntered := make(chan struct{}, 1)
+	var releaseOnce sync.Once
+	unlockTabA := func() { releaseOnce.Do(func() { close(releaseTabA) }) }
+	t.Cleanup(unlockTabA)
+
+	installLayoutSpecsProbe(ws, func(info layoutOpInfo) {
+		if info.method == "tabs.create" && info.id == tabA {
+			close(tabAEntered)
+			<-releaseTabA
+		}
+		if info.method == "tabs.create" && info.id == tabB {
+			select {
+			case tabBEntered <- struct{}{}:
+			default:
+			}
+		}
+	}, nil)
+
+	conn := connectWS(t, ws)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	seedFiveTabs(t, conn)
+	anchor := uuidv7(3) // third tab (position 2)
+
+	// Send tabA and hold it at the admission boundary before contentOrder.
+	writeLayoutRequest(t, conn, 100, "tabs.create", map[string]any{
+		"id": tabA, "workspaceId": wsID1,
+		"afterTabId": anchor,
+		"layout":     "row",
+		"firstPane":  firstPane(paneA, "/tmp"),
+	})
+	waitSignal(t, tabAEntered, "tabs.create(tabA) at admission boundary")
+
+	// While tabA is held before contentOrder, send tabB naming tabA as anchor
+	// and fence the WebSocket read loop so tabB is guaranteed submitted.
+	writeLayoutRequest(t, conn, 101, "tabs.create", map[string]any{
+		"id": tabB, "workspaceId": wsID1,
+		"afterTabId": tabA,
+		"layout":     "row",
+		"firstPane":  firstPane(paneB, "/tmp"),
+	})
+	fenceReadLoop(t, conn, 102)
+
+	var overtook bool
+	select {
+	case <-tabBEntered:
+		overtook = true
+	default:
+	}
+	unlockTabA()
+
+	resps := collectResponses(t, conn, []int{100, 101}, 5*time.Second)
+	assertResponseOK(t, resps[100], 100)
+	assertResponseOK(t, resps[101], 101)
+
+	snap := readLayoutSnapshot(t, conn, 103)
+	pos := make(map[string]int, len(snap.Tabs))
+	for _, tab := range snap.Tabs {
+		if tab.WorkspaceID == wsID1 {
+			pos[tab.ID] = tab.Position
+		}
+	}
+	if overtook {
+		t.Fatalf("tabs.create(tabB) overtook held tabs.create(tabA) at admission boundary (positions: tabA=%d tabB=%d)",
+			pos[tabA], pos[tabB])
+	}
+	if pos[tabA] != pos[anchor]+1 || pos[tabB] != pos[tabA]+1 {
+		t.Fatalf("expected tabA at %d and tabB at %d (immediately after anchor %d), got tabA=%d tabB=%d (total=%d)",
+			pos[anchor]+1, pos[anchor]+2, pos[anchor], pos[tabA], pos[tabB], len(pos))
+	}
+}
+
+// TestLayoutCloseKeepsWireOrderWithCreate proves that close methods share the
+// layout-ops FIFO with create methods: while an earlier layout request is held,
+// a later tabs.close(anchor) cannot overtake tabs.create(afterTabId=anchor) and
+// a later panes.close(P) cannot overtake panes.create(P).
+func TestLayoutCloseKeepsWireOrderWithCreate(t *testing.T) {
+	t.Run("tabs_create_after_then_close_anchor", func(t *testing.T) {
+		ws, _ := newLayoutWSServer(t)
+		uuidv7 := func(n int) string {
+			return fmt.Sprintf("0198f2b0-0000-7000-8000-%012d", n)
+		}
+		anchor := uuidv7(3) // third tab (position 2)
+		tabB := uuidv7(1100)
+		paneB := uuidv7(2100)
+
+		holdEntered := make(chan struct{})
+		releaseHold := make(chan struct{})
+		closeEntered := make(chan struct{}, 1)
+		var holdOnce, releaseOnce sync.Once
+		unlockHold := func() { releaseOnce.Do(func() { close(releaseHold) }) }
+		t.Cleanup(unlockHold)
+
+		installLayoutSpecsProbe(ws, func(info layoutOpInfo) {
+			if info.method == "layout.read" {
+				holdOnce.Do(func() {
+					close(holdEntered)
+					<-releaseHold
+				})
+			}
+			if info.method == "tabs.close" && info.id == anchor {
+				select {
+				case closeEntered <- struct{}{}:
+				default:
+				}
+			}
+		}, nil)
+
+		conn := connectWS(t, ws)
+		t.Cleanup(func() { _ = conn.Close() })
+		seedFiveTabs(t, conn)
+
+		// Hold an earlier layout request at the admission boundary.
+		writeLayoutRequest(t, conn, 200, "layout.read", nil)
+		waitSignal(t, holdEntered, "layout.read hold at admission boundary")
+
+		// Queue tabs.create(afterTabId=anchor) followed by tabs.close(anchor),
+		// then fence the read loop so both frames are submitted while hold is active.
+		writeLayoutRequest(t, conn, 201, "tabs.create", map[string]any{
+			"id": tabB, "workspaceId": wsID1,
+			"afterTabId": anchor,
+			"layout":     "row",
+			"firstPane":  firstPane(paneB, "/tmp"),
+		})
+		writeLayoutRequest(t, conn, 202, "tabs.close", map[string]any{"id": anchor})
+		fenceReadLoop(t, conn, 203)
+
+		var overtook bool
+		select {
+		case <-closeEntered:
+			overtook = true
+		default:
+		}
+		unlockHold()
+
+		resps := collectResponses(t, conn, []int{200, 201, 202}, 5*time.Second)
+		assertResponseOK(t, resps[200], 200)
+		assertResponseOK(t, resps[201], 201)
+		assertResponseOK(t, resps[202], 202)
+
+		snap := readLayoutSnapshot(t, conn, 204)
+		pos := make(map[string]int, len(snap.Tabs))
+		for _, tab := range snap.Tabs {
+			if tab.WorkspaceID == wsID1 {
+				pos[tab.ID] = tab.Position
+			}
+		}
+		if overtook {
+			t.Fatalf("tabs.close(anchor) overtook held layout-ops queue (tabB pos=%d)", pos[tabB])
+		}
+		if _, exists := pos[anchor]; exists {
+			t.Fatalf("anchor tab %s should be closed, still present at pos %d", anchor, pos[anchor])
+		}
+		// tabB was created at position 3 (after anchor at 2), then closing
+		// anchor shifted tabB to position 2 — NOT to the end of the strip (4).
+		if got, ok := pos[tabB]; !ok || got != 2 {
+			t.Fatalf("expected tabB at position 2 (anchor's former seat), got pos=%d present=%v (total=%d)",
+				got, ok, len(pos))
+		}
+	})
+
+	t.Run("panes_create_then_close_same_pane", func(t *testing.T) {
+		ws, _ := newLayoutWSServer(t)
+		paneP := paneID2
+
+		holdEntered := make(chan struct{})
+		releaseHold := make(chan struct{})
+		closeEntered := make(chan struct{}, 1)
+		var holdOnce, releaseOnce sync.Once
+		unlockHold := func() { releaseOnce.Do(func() { close(releaseHold) }) }
+		t.Cleanup(unlockHold)
+
+		installLayoutSpecsProbe(ws, func(info layoutOpInfo) {
+			if info.method == "layout.read" {
+				holdOnce.Do(func() {
+					close(holdEntered)
+					<-releaseHold
+				})
+			}
+			if info.method == "panes.close" && info.id == paneP {
+				select {
+				case closeEntered <- struct{}{}:
+				default:
+				}
+			}
+		}, nil)
+
+		conn := connectWS(t, ws)
+		t.Cleanup(func() { _ = conn.Close() })
+		mustLayoutCall(t, conn, "workspaces.create", map[string]any{
+			"id": wsID1, "name": "work", "position": 0,
+			"firstTab":  firstTab(tabID1),
+			"firstPane": firstPane(paneID1, "/tmp"),
+		}, 1)
+
+		writeLayoutRequest(t, conn, 300, "layout.read", nil)
+		waitSignal(t, holdEntered, "layout.read hold at admission boundary")
+
+		writeLayoutRequest(t, conn, 301, "panes.create", map[string]any{
+			"id": paneP, "tabId": tabID1, "cwd": "/tmp", "kind": "local", "sizeShare": 0.5,
+		})
+		writeLayoutRequest(t, conn, 302, "panes.close", map[string]any{"id": paneP})
+		fenceReadLoop(t, conn, 303)
+
+		var overtook bool
+		select {
+		case <-closeEntered:
+			overtook = true
+		default:
+		}
+		unlockHold()
+
+		resps := collectResponses(t, conn, []int{300, 301, 302}, 5*time.Second)
+		assertResponseOK(t, resps[300], 300)
+		assertResponseOK(t, resps[301], 301)
+		assertResponseOK(t, resps[302], 302)
+
+		snap := readLayoutSnapshot(t, conn, 304)
+		if overtook {
+			t.Fatalf("panes.close(%s) overtook held layout-ops queue", paneP)
+		}
+		for _, p := range snap.Panes {
+			if p.ID == paneP {
+				t.Fatalf("pane %s remained open after panes.create followed by panes.close", paneP)
+			}
+		}
+	})
+}
+
+type blockingLayoutSessionCloser struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingLayoutSessionCloser) checkTabClose(map[string]struct{}) ([]string, error) {
+	return nil, nil
+}
+
+func (b *blockingLayoutSessionCloser) closeTabSoftRecoveries(context.Context, []string, func(context.Context, string) error) error {
+	return nil
+}
+
+func (b *blockingLayoutSessionCloser) closeSessionsForPanes(paneIDs map[string]struct{}) error {
+	if len(paneIDs) == 0 {
+		return nil
+	}
+	b.once.Do(func() { close(b.entered) })
+	<-b.release
+	return nil
+}
+
+// TestLayoutCloseTeardownDoesNotBlockLayoutQueue proves that post-delete
+// session teardown (which may round-trip a remote helper) runs outside the
+// layout-ops FIFO: while tabs.close is blocked in closeSessionsForPanes,
+// subsequent layout.read and tabs.create requests complete immediately.
+func TestLayoutCloseTeardownDoesNotBlockLayoutQueue(t *testing.T) {
+	ws, _ := newLayoutWSServer(t)
+	closer := &blockingLayoutSessionCloser{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	unlockTeardown := func() { releaseOnce.Do(func() { close(closer.release) }) }
+	t.Cleanup(unlockTeardown)
+
+	installLayoutSpecsProbe(ws, nil, closer)
+
+	conn := connectWS(t, ws)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	mustLayoutCall(t, conn, "workspaces.create", map[string]any{
+		"id": wsID1, "name": "work", "position": 0,
+		"firstTab":  firstTab(tabID1),
+		"firstPane": firstPane(paneID1, "/tmp"),
+	}, 1)
+	mustLayoutCall(t, conn, "tabs.create", map[string]any{
+		"id": tabID2, "workspaceId": wsID1,
+		"afterTabId": tabID1,
+		"layout":     "row",
+		"firstPane":  firstPane(paneID2, "/tmp"),
+	}, 2)
+
+	// Start tabs.close(tabID1) and wait until SQLite delete finished and
+	// network teardown is blocked in closeSessionsForPanes.
+	writeLayoutRequest(t, conn, 400, "tabs.close", map[string]any{"id": tabID1})
+	waitSignal(t, closer.entered, "tabs.close session teardown")
+
+	// While teardown is blocked, layout.read and tabs.create must NOT stall.
+	snap := readLayoutSnapshot(t, conn, 401)
+	for _, tab := range snap.Tabs {
+		if tab.ID == tabID1 {
+			t.Fatalf("tab %s should already be removed from SQLite before teardown completes", tabID1)
+		}
+	}
+	mustLayoutCall(t, conn, "tabs.create", map[string]any{
+		"id": tabID3, "workspaceId": wsID1,
+		"afterTabId": tabID2,
+		"layout":     "row",
+		"firstPane":  firstPane(paneID3, "/tmp"),
+	}, 402)
+
+	// Now unblock teardown and verify tabs.close delivers its JSON-RPC answer.
+	unlockTeardown()
+	resps := collectResponses(t, conn, []int{400}, 5*time.Second)
+	assertResponseOK(t, resps[400], 400)
+}
+
+type blockingSoftRecoveryCloser struct {
+	softPaneID string
+	entered    chan struct{}
+	release    chan struct{}
+	once       sync.Once
+	mu         sync.Mutex
+	admitErr   error
+}
+
+func (b *blockingSoftRecoveryCloser) checkTabClose(paneIDs map[string]struct{}) ([]string, error) {
+	if _, ok := paneIDs[b.softPaneID]; ok {
+		return []string{b.softPaneID}, nil
+	}
+	return nil, nil
+}
+
+func (b *blockingSoftRecoveryCloser) closeTabSoftRecoveries(ctx context.Context, paneIDs []string, admit func(context.Context, string) error) error {
+	b.once.Do(func() { close(b.entered) })
+	<-b.release
+	if len(paneIDs) > 0 && admit != nil {
+		err := admit(ctx, paneIDs[0])
+		b.mu.Lock()
+		b.admitErr = err
+		b.mu.Unlock()
+		if err != nil && !errors.Is(err, errPaneNoLongerInTab) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *blockingSoftRecoveryCloser) closeSessionsForPanes(map[string]struct{}) error {
+	return nil
+}
+
+// TestLayoutDeferredTabCloseDoesNotBlockLayoutQueue proves that a deferred
+// tabs.close waiting in closeTabSoftRecoveries runs off the layout-ops FIFO:
+// a concurrent panes.move completes while soft recovery is unwinding, and
+// admitPane observes the moved pane as no longer belonging to the closing tab.
+func TestLayoutDeferredTabCloseDoesNotBlockLayoutQueue(t *testing.T) {
+	ws, _ := newLayoutWSServer(t)
+	closer := &blockingSoftRecoveryCloser{
+		softPaneID: paneID1,
+		entered:    make(chan struct{}),
+		release:    make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	unlockSoft := func() { releaseOnce.Do(func() { close(closer.release) }) }
+	t.Cleanup(unlockSoft)
+
+	installLayoutSpecsProbe(ws, nil, closer)
+
+	conn := connectWS(t, ws)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	mustLayoutCall(t, conn, "workspaces.create", map[string]any{
+		"id": wsID1, "name": "work", "position": 0,
+		"firstTab":  firstTab(tabID1),
+		"firstPane": firstPane(paneID1, "/tmp"),
+	}, 1)
+	mustLayoutCall(t, conn, "panes.create", map[string]any{
+		"id": paneID2, "tabId": tabID1, "cwd": "/tmp", "kind": "local", "sizeShare": 1,
+	}, 2)
+	mustLayoutCall(t, conn, "tabs.create", map[string]any{
+		"id": tabID2, "workspaceId": wsID1,
+		"afterTabId": tabID1,
+		"layout":     "row",
+		"firstPane":  firstPane(paneID3, "/tmp"),
+	}, 3)
+
+	// Start tabs.close(tabID1) and wait until closeTabSoftRecoveries is entered.
+	writeLayoutRequest(t, conn, 500, "tabs.close", map[string]any{"id": tabID1})
+	waitSignal(t, closer.entered, "tabs.close soft recovery teardown")
+
+	// While closeTabSoftRecoveries is waiting, panes.move must run without
+	// deadlocking behind tabs.close on layout-ops.
+	mustLayoutCall(t, conn, "panes.move", map[string]any{
+		"id": paneID1, "tabId": tabID2,
+	}, 501)
+
+	unlockSoft()
+	resps := collectResponses(t, conn, []int{500}, 5*time.Second)
+	assertResponseOK(t, resps[500], 500)
+
+	closer.mu.Lock()
+	admitErr := closer.admitErr
+	closer.mu.Unlock()
+	if !errors.Is(admitErr, errPaneNoLongerInTab) {
+		t.Fatalf("admitPane after concurrent panes.move = %v, want %v", admitErr, errPaneNoLongerInTab)
+	}
+
+	snap := readLayoutSnapshot(t, conn, 502)
+	for _, tab := range snap.Tabs {
+		if tab.ID == tabID1 {
+			t.Fatalf("tab %s remained open after deferred tabs.close", tabID1)
+		}
+	}
+	moved := false
+	for _, p := range snap.Panes {
+		if p.ID == paneID1 && p.TabID == tabID2 {
+			moved = true
+		}
+	}
+	if !moved {
+		t.Fatalf("pane %s was not preserved on %s after deferred tabs.close", paneID1, tabID2)
 	}
 }

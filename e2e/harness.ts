@@ -17,7 +17,7 @@ import { PER_TEST_LOG_BYTES, tailOf } from './log-tail.mts'
 import { HELPER_CRASH_HEADER, captureDiagnosticsDumps, helperDaemonPids } from './helper-dump.mts'
 import { reportStandingModals } from './modal-report'
 import { recordPaneConnections, shownIntegratedSession } from './pane-connections'
-import { readStand, startStand, stopStand, type StandManifest } from './stand'
+import { closeChild, readStand, startStand, stopStand, type StandManifest } from './stand'
 import { traceIdForTest, traceparentForTest } from './trace-context.mts'
 
 export { expect } from '@playwright/test'
@@ -1952,15 +1952,11 @@ export class VaultBackend {
   }
   /** Restart with a fresh token, on whatever port the OS gives the new one. */
   async restart(): Promise<BackendEndpoint> {
-    this.stop()
-    // Brief quiescent period so the OS releases the old listen socket AND the
-    // old daemon releases its single-daemon lock: a second nocx-server on one
-    // profile refuses to start (exit 3) rather than serving beside the first,
-    // so a restart overlapping its predecessor would fail outright instead of
-    // racing.
-    const { promise, resolve: wait } = Promise.withResolvers<void>()
-    setTimeout(wait, 500)
-    await promise
+    // Waiting synchronously on kill -0 can keep the child unreaped until
+    // the wait ends. Its exit event is the profile-lock handoff to start().
+    this.preserveLog()
+    await closeChild(this.proc, 2_000)
+    this.proc = null
     return this.start()
   }
 

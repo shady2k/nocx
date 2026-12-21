@@ -111,7 +111,7 @@ test.describe('Vault — no keyring, full round trip', () => {
     const ep = await backend.start()
     await bindEndpoint(page, ep)
 
-    await page.goto('/')
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
     // Wait for the app to load and show the initial tab.
     await expect(page.locator('.nocx-tab-title').first()).not.toHaveText('', { timeout: 10_000 })
     await appReadyForInput(page)
@@ -237,7 +237,7 @@ test.describe('Vault — no keyring, full round trip', () => {
     // ── Phase 3: restart backend ────────────────────────────────────────
     const ep2 = await backend.restart()
     await bindEndpoint(page, ep2)
-    await page.reload()
+    await page.reload({ waitUntil: 'domcontentloaded' })
 
     // Wait for app to reinitialize.
     await expect(page.locator('.nocx-tab-title').first()).not.toHaveText('', { timeout: 10_000 })

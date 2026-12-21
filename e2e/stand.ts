@@ -411,6 +411,20 @@ export async function startStand(
   return stand
 }
 
+/** Request shutdown and await actual exit, which releases the process's locks. */
+export async function closeChild(proc: ChildProcess | null, graceMs: number): Promise<void> {
+  if (!proc?.pid || proc.exitCode !== null || proc.signalCode !== null) return
+
+  const exited = once(proc, 'exit')
+  const hard = setTimeout(() => proc.kill('SIGKILL'), graceMs)
+  try {
+    proc.kill('SIGTERM')
+    await exited
+  } finally {
+    clearTimeout(hard)
+  }
+}
+
 /** Stop the processes before the next worker starts serving tests. */
 export async function stopStand(): Promise<void> {
   // Before the backend is signalled: closing it after would be a detach
@@ -420,20 +434,7 @@ export async function stopStand(): Promise<void> {
   // Wait for them to actually go before anything removes the directory they
   // are writing into: on macOS the shell integration is still flushing into
   // $HOME as the process dies, and the race reports "Directory not empty".
-  await Promise.all(
-    [vite, backend].map(
-      (proc) =>
-        new Promise<void>((resolve) => {
-          if (!proc?.pid || proc.exitCode !== null || proc.signalCode !== null) return resolve()
-          const hard = setTimeout(() => proc.kill('SIGKILL'), 10_000)
-          proc.once('exit', () => {
-            clearTimeout(hard)
-            resolve()
-          })
-          proc.kill('SIGTERM')
-        }),
-    ),
-  )
+  await Promise.all([closeChild(vite, 10_000), closeChild(backend, 10_000)])
   vite = null
   backend = null
   stand = undefined

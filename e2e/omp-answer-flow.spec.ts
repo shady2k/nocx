@@ -30,6 +30,9 @@ const TITLE = '.nocx-tab-title'
 const NAV = '.ui-grouped-nav__item[data-item="agent-installed"] button'
 const OMP_ROW = '[data-agent="omp"]'
 const APPROVAL_TITLE = 'This action needs your approval'
+/** The declared bound of `agentRecords.catalogue`, which includes the login
+ * shell and every connector's model subprocess. */
+const CATALOGUE_BOUND_MS = 35_000
 
 const nonce = Date.now().toString(36)
 const RUN_CMD = `echo omp-approved-${nonce}`
@@ -119,7 +122,7 @@ test.describe('real omp answers through Settings and asks before a tool runs (no
     await openAgentSection(page)
 
     const omp = page.locator(OMP_ROW)
-    await expect(omp).toContainText('Ready', { timeout: 30_000 })
+    await expect(omp).toContainText('Ready', { timeout: CATALOGUE_BOUND_MS })
     const answering = omp.getByRole('combobox', { name: 'Answering' })
     await expect(answering).toBeEnabled({ timeout: 20_000 })
     await answering.click()
@@ -130,7 +133,7 @@ test.describe('real omp answers through Settings and asks before a tool runs (no
     // Saving the model also selects the answering connector. Wait for the
     // backend-confirmed badge, not the field's optimistic display value.
     await expect(omp.locator('.ui-badge').filter({ hasText: /^Answering$/ })).toBeVisible({
-      timeout: 15_000,
+      timeout: CATALOGUE_BOUND_MS,
     })
 
     await page.locator(TITLE).first().click()

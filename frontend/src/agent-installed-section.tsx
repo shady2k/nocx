@@ -37,11 +37,12 @@
  * choice itself is the combobox inside the connector's own card, and its
  * options are the catalogue.
  */
-import { For, Show, createSignal, onMount } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js'
 import type { Agent } from './generated/agentRecords.detect'
 import type { AgentRecordsCatalogueResult } from './generated/agentRecords.catalogue'
 import type { AgentRecordsClient } from './agent-records-client'
 import type { AgentClient } from './agent'
+import { AgentReadiness } from './agent-readiness'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
 import { PageSection } from './ui/page-section'
@@ -161,12 +162,23 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
   const [error, setError] = createSignal('')
   const [answeringAgentId, setAnsweringAgentId] = createSignal<string | null>(null)
   const [savedModels, setSavedModels] = createSignal<Record<string, string | null>>({})
+  const readiness = createMemo(() => {
+    const client = props.agentClient
+    return client ? new AgentReadiness({ status: () => client.status() }) : null
+  })
+  createEffect(() => {
+    const store = readiness()
+    if (!store) return
+    onCleanup(store.subscribe((status) => setAnsweringAgentId(status?.answering.agentId ?? null)))
+  })
 
-  const readStatus = async (): Promise<void> => {
-    if (!props.agentClient) return
+  /** A status read issued before a role write is still in flight; the write's
+   *  read waits it out so the dispatcher cannot merge into the stale reply. */
+  const readStatus = async (afterPending = false): Promise<void> => {
+    const store = readiness()
+    if (!store) return
     try {
-      const status = await props.agentClient.status()
-      setAnsweringAgentId(status.answering.agentId)
+      await (afterPending ? store.refreshAfterPending() : store.refresh())
     } catch {
       // Leave the previous active indicator intact if status could not be read.
     }
@@ -194,7 +206,9 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
         role: 'answering',
         model: savedModels()[agentId] ?? null,
       })
-      await readStatus()
+      // A status read issued before the write is in flight; the dispatcher
+      // would merge the post-write read into it and keep the old pair.
+      await readStatus(true)
     } catch (err) {
       setError(`${t('roles.assign.failedHead', 'Could not assign the role:')} ${message(err)}`)
     } finally {
@@ -372,7 +386,7 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
                             }
                             onAssigned={(model) => {
                               setSavedModels((current) => ({ ...current, [agent.id]: model }))
-                              return readStatus()
+                              return readStatus(true)
                             }}
                           />
                         )}

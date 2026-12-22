@@ -203,19 +203,26 @@ async function startHost(
   // home that is not the checkout would leave every Git scenario looking at
   // an empty directory. The helper's own `.nocx` tree is excluded from git so
   // it cannot show up as a change.
-  const repo = createRepo({ root: createShortRemoteHome() })
-  writeFileSync(path.join(repo.root, '.git', 'info', 'exclude'), '.nocx/\n', { flag: 'a' })
-  const remoteHome = repo.root
-  const killDir = killable ? mkdtempSync(path.join(tmpdir(), 'nocx-ssh-panels-kill-')) : null
-  const fixture = await startSshd({
-    home: remoteHome,
-    cwd: repo.root,
-    ...(portsTools === undefined ? {} : { portsTools }),
-    ...(killDir === null
-      ? { args: extraArgs.length === 0 ? undefined : extraArgs }
-      : { args: ['-helper-kill-dir', killDir, '-shell', 'zsh', ...extraArgs] }),
-  })
-  return { fixture, remoteHome, repo, killDir }
+  const remoteHome = createShortRemoteHome()
+  let killDir: string | null = null
+  try {
+    const repo = createRepo({ root: remoteHome })
+    writeFileSync(path.join(repo.root, '.git', 'info', 'exclude'), '.nocx/\n', { flag: 'a' })
+    killDir = killable ? mkdtempSync(path.join(tmpdir(), 'nocx-ssh-panels-kill-')) : null
+    const fixture = await startSshd({
+      home: remoteHome,
+      cwd: repo.root,
+      ...(portsTools === undefined ? {} : { portsTools }),
+      ...(killDir === null
+        ? { args: extraArgs.length === 0 ? undefined : extraArgs }
+        : { args: ['-helper-kill-dir', killDir, '-shell', 'zsh', ...extraArgs] }),
+    })
+    return { fixture, remoteHome, repo, killDir }
+  } catch (error) {
+    rmSync(remoteHome, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    if (killDir !== null) rmSync(killDir, { recursive: true, force: true })
+    throw error
+  }
 }
 
 async function stopHost(host: Host): Promise<void> {
@@ -597,19 +604,21 @@ test('one port tool on one host: the saved tab and the hand-typed tab both list 
   // because a hand-typed tab carries no stored credential of its own — the
   // saved profile below is seeded the same way (no stored secret), so both tabs
   // meet the same ask against the same listener.
-  const repo = createRepo({ root: createShortRemoteHome() })
-  writeFileSync(path.join(repo.root, '.git', 'info', 'exclude'), '.nocx/\n', { flag: 'a' })
+  const remoteHome = createShortRemoteHome()
   const password = 'e2e-ports-parity-42'
-  const fixture = await startSshd({
-    home: repo.root,
-    cwd: repo.root,
-    portsTools: 'fake',
-    args: ['-password', password],
-  })
+  let fixture: SshdFixture | null = null
   const profileName = `e2e-ssh-panels-parity-${Date.now()}`
   let profileId: string | null = null
   let restoreSSHConfig: (() => void) | null = null
   try {
+    const repo = createRepo({ root: remoteHome })
+    writeFileSync(path.join(repo.root, '.git', 'info', 'exclude'), '.nocx/\n', { flag: 'a' })
+    fixture = await startSshd({
+      home: remoteHome,
+      cwd: repo.root,
+      portsTools: 'fake',
+      args: ['-password', password],
+    })
     trustHostKey(fixture.knownHosts)
     await page.goto('/')
     await appReadyForInput(page)
@@ -718,8 +727,8 @@ test('one port tool on one host: the saved tab and the hand-typed tab both list 
         // A cleanup that throws would replace the real failure with its own.
       }
     }
-    await stopSshd(fixture)
-    rmSync(repo.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    if (fixture !== null) await stopSshd(fixture)
+    rmSync(remoteHome, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
   }
 })
 

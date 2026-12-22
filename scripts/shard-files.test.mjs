@@ -171,6 +171,47 @@ test('planShards applies the repeat budget ceiling when changed specs exceed 800
   assert.equal(repeatCountForSeconds(2400.001), 0)
 })
 
+test('planShards never trades away available repeats for a smaller projected total', () => {
+  const files = ['e2e/c1.spec.ts', 'e2e/c2.spec.ts']
+  const caseCounts = Object.fromEntries(files.map((file) => [file, 1]))
+  const measured = {
+    seconds: { 'e2e/c1.spec.ts': 1200, 'e2e/c2.spec.ts': 1250 },
+    case_counts: caseCounts,
+  }
+  const plan = planShards('chromium', files, measured, caseCounts, 2, files)
+
+  assertCoverage(files, 2, plan.shards)
+  assert.deepEqual(
+    plan.shards.map((shard) => shard.files),
+    [['e2e/c1.spec.ts'], ['e2e/c2.spec.ts']],
+  )
+  assert.deepEqual(
+    plan.shards.map(({ seconds }) => repeatCountForSeconds(seconds)),
+    [2, 1],
+  )
+  assert.deepEqual(
+    plan.shards.map(({ seconds, repeatSeconds }) => seconds + repeatSeconds),
+    [3600, 2500],
+  )
+
+  const tied = planShards(
+    'chromium',
+    files,
+    { seconds: { 'e2e/c1.spec.ts': 800, 'e2e/c2.spec.ts': 800 }, case_counts: caseCounts },
+    caseCounts,
+    2,
+    files,
+  )
+  assert.deepEqual(
+    tied.shards.map((shard) => shard.files),
+    [['e2e/c1.spec.ts'], ['e2e/c2.spec.ts']],
+  )
+  assert.deepEqual(
+    tied.shards.map(({ seconds }) => repeatCountForSeconds(seconds)),
+    [3, 3],
+  )
+})
+
 test('four-shard assignment is deterministic, ties resolved by file name and lowest shard', () => {
   const files = ['e2e/z.spec.ts', 'e2e/a.spec.ts', 'e2e/m.spec.ts', 'e2e/b.spec.ts']
   const measured = {

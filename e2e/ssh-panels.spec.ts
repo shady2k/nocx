@@ -379,30 +379,49 @@ async function wire(
   },
 ): Promise<Wired> {
   const host = await startHost(opts.killable, opts.portsTools)
-  const proxy = opts.throughProxy
-    ? await startFaultProxy(host.fixture.host, host.fixture.port)
-    : null
-  const port = proxy === null ? host.fixture.port : proxy.port
-  trustHostKey(knownHostsFor(host.fixture, port))
+  let proxy: FaultProxy | null = null
+  let profileId: string | null = null
+  try {
+    proxy = opts.throughProxy ? await startFaultProxy(host.fixture.host, host.fixture.port) : null
+    const port = proxy === null ? host.fixture.port : proxy.port
+    trustHostKey(knownHostsFor(host.fixture, port))
 
-  await page.goto('/')
-  await appReadyForInput(page)
-  await expect(page.locator(TAB)).toHaveCount(1)
+    await page.goto('/')
+    await appReadyForInput(page)
+    await expect(page.locator(TAB)).toHaveCount(1)
 
-  const endpoint = await resolveBackend(page)
-  const profileName = `e2e-ssh-panels-${Date.now()}-${opts.mode}`
-  const created = await rpc<{ id: string }>(page, endpoint, 'profiles.create', {
-    type: 'ssh',
-    name: profileName,
-    options: {
-      host: '127.0.0.1',
-      port,
-      user: host.fixture.user,
-      keyPath: host.fixture.userKey,
-    },
-  })
-  await recordHostMethod(page, endpoint, hostKeyFingerprint(host.fixture.knownHosts), opts.mode)
-  return { host, profileId: created.id, profileName, port, proxy }
+    const endpoint = await resolveBackend(page)
+    const profileName = `e2e-ssh-panels-${Date.now()}-${opts.mode}`
+    const created = await rpc<{ id: string }>(page, endpoint, 'profiles.create', {
+      type: 'ssh',
+      name: profileName,
+      options: {
+        host: '127.0.0.1',
+        port,
+        user: host.fixture.user,
+        keyPath: host.fixture.userKey,
+      },
+    })
+    profileId = created.id
+    await recordHostMethod(page, endpoint, hostKeyFingerprint(host.fixture.knownHosts), opts.mode)
+    return { host, profileId: created.id, profileName, port, proxy }
+  } catch (error) {
+    if (profileId !== null) {
+      try {
+        const endpoint = await resolveBackend(page)
+        await rpc(page, endpoint, 'profiles.delete', { id: profileId })
+      } catch {
+        // Preserve the original setup failure.
+      }
+    }
+    if (proxy !== null) await proxy.close().catch(() => undefined)
+    try {
+      await stopHost(host)
+    } catch {
+      // Preserve the original setup failure.
+    }
+    throw error
+  }
 }
 
 async function unwire(page: Page, wired: Wired): Promise<void> {
@@ -632,6 +651,7 @@ test('one port tool on one host: the saved tab and the hand-typed tab both list 
   const profileName = `e2e-ssh-panels-parity-${Date.now()}`
   let profileId: string | null = null
   let restoreSSHConfig: (() => void) | null = null
+  let testFailed = false
   try {
     const repo = createRepo({ root: remoteHome })
     writeFileSync(path.join(repo.root, '.git', 'info', 'exclude'), '.nocx/\n', { flag: 'a' })
@@ -728,6 +748,9 @@ test('one port tool on one host: the saved tab and the hand-typed tab both list 
       timeout: 60_000,
     })
     await expect(page.locator('[data-testid="ports-forward"]')).toHaveCount(1)
+  } catch (error) {
+    testFailed = true
+    throw error
   } finally {
     // The backend's ssh config goes back FIRST: every later assertion in this
     // spec would otherwise run against an alias this run invented. Its own
@@ -754,6 +777,12 @@ test('one port tool on one host: the saved tab and the hand-typed tab both list 
         removeDirsIndependently([remoteHome], { maxRetries: 20, retryDelay: 100 })
       } catch {
         // Preserve the startup failure before READY.
+      }
+    } else if (testFailed) {
+      try {
+        await stopFixtureAndDirs(fixture, [remoteHome])
+      } catch {
+        // Preserve the primary test error; stopFixtureAndDirs already ran both cleanups.
       }
     } else {
       await stopFixtureAndDirs(fixture, [remoteHome])

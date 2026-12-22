@@ -10,13 +10,6 @@ const manifest = JSON.parse(readFileSync(join(here, 'shard-duration-seconds.json
 
 export const DEFAULT_SHARD_COUNT = 4
 export const MAX_CHANGED_SPEC_REPEATS = 3
-export const REPEAT_BUDGET_SECONDS = 40 * 60
-
-/** Match scripts/repeat-changed-specs.mjs when estimating repeat count for a shard. */
-export function repeatCountForSeconds(seconds) {
-  if (seconds === 0) return MAX_CHANGED_SPEC_REPEATS
-  return Math.min(MAX_CHANGED_SPEC_REPEATS, Math.floor(REPEAT_BUDGET_SECONDS / seconds))
-}
 
 export function assertShardCount(shardCount) {
   if (!Number.isInteger(shardCount) || shardCount < 1)
@@ -69,69 +62,30 @@ export function planShards(
       durations[file] = oldSeconds
     }
   }
-  // Chromium repeats run after the ordinary shard on the same runner, sharing
-  // the repeat script's measured budget so estimates match what will run.
-  // For changed specs, compare the net change in specs keeping at least one
-  // repeat, then the net change in total spec-repeat runs, before total time.
-  // Comparing only the candidate shard's next repeat count let a spec that
-  // drops a shard from 1 repeat to 0 tie with an already-over-budget shard and
-  // wipe out repeats earned by specs already assigned there.
+  // Chromium repeats run after the ordinary shard on the same runner. Plan
+  // against all three repeats while keeping ordinary duration and coverage
+  // separate. The repeat script still applies its measured budget.
   const repeatedFiles = new Set(project === 'chromium' ? changedSpecs : [])
-  const estimatedCost = (file) =>
-    durations[file] * (1 + (repeatedFiles.has(file) ? repeatCountForSeconds(durations[file]) : 0))
+  const costs = Object.fromEntries(
+    files.map((file) => [
+      file,
+      durations[file] * (repeatedFiles.has(file) ? 1 + MAX_CHANGED_SPEC_REPEATS : 1),
+    ]),
+  )
   const shards = Array.from({ length: shardCount }, () => ({
     files: [],
     seconds: 0,
     repeatSeconds: 0,
     cases: 0,
   }))
-  const changedSeconds = Array(shardCount).fill(0)
-  const changedCounts = Array(shardCount).fill(0)
-  const projected = (index, file) => {
-    const duration = durations[file]
-    const isRepeated = repeatedFiles.has(file)
-    const prevChanged = changedSeconds[index]
-    const prevCount = changedCounts[index]
-    const prevRepeats = repeatCountForSeconds(prevChanged)
-    const nextChanged = prevChanged + (isRepeated ? duration : 0)
-    const nextCount = prevCount + (isRepeated ? 1 : 0)
-    const nextRepeats = repeatCountForSeconds(nextChanged)
-    const prevRepeatedSpecs = prevRepeats > 0 ? prevCount : 0
-    const nextRepeatedSpecs = nextRepeats > 0 ? nextCount : 0
-    return {
-      deltaRepeatedSpecs: nextRepeatedSpecs - prevRepeatedSpecs,
-      deltaSpecRepeats: nextCount * nextRepeats - prevCount * prevRepeats,
-      total: shards[index].seconds + duration + nextChanged * nextRepeats,
-    }
-  }
-  for (const file of [...files].sort(
-    (a, b) => estimatedCost(b) - estimatedCost(a) || a.localeCompare(b),
-  )) {
-    const isRepeated = repeatedFiles.has(file)
-    let bestIndex = 0
-    let best = projected(0, file)
-    for (let index = 1; index < shardCount; index++) {
-      const candidate = projected(index, file)
-      const isBetter =
-        isRepeated && candidate.deltaRepeatedSpecs !== best.deltaRepeatedSpecs
-          ? candidate.deltaRepeatedSpecs > best.deltaRepeatedSpecs
-          : isRepeated && candidate.deltaSpecRepeats !== best.deltaSpecRepeats
-            ? candidate.deltaSpecRepeats > best.deltaSpecRepeats
-            : candidate.total < best.total
-      if (isBetter) {
-        bestIndex = index
-        best = candidate
-      }
-    }
-    const shard = shards[bestIndex]
+  const totalSeconds = (shard) => shard.seconds + shard.repeatSeconds
+  for (const file of [...files].sort((a, b) => costs[b] - costs[a] || a.localeCompare(b))) {
+    const shard = shards.reduce((lightest, candidate) =>
+      totalSeconds(candidate) < totalSeconds(lightest) ? candidate : lightest,
+    )
     shard.files.push(file)
     shard.seconds += durations[file]
-    if (isRepeated) {
-      changedSeconds[bestIndex] += durations[file]
-      changedCounts[bestIndex] += 1
-    }
-    shard.repeatSeconds =
-      changedSeconds[bestIndex] * repeatCountForSeconds(changedSeconds[bestIndex])
+    shard.repeatSeconds += costs[file] - durations[file]
     shard.cases += caseCounts[file] ?? 0
   }
   return { project, shards, durations, estimates }

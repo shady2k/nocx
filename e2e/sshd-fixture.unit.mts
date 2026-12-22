@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn as realSpawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
@@ -25,9 +25,20 @@ import ts from 'typescript'
 let currentStand = { sshd: '' }
 let rmSyncHook: typeof realRmSync | null = null
 const rmSyncWrapper: typeof realRmSync = (...args) => (rmSyncHook ?? realRmSync)(...args)
+let spawnHook: typeof realSpawn | null = null
+const spawnWrapper: typeof realSpawn = ((...args: Parameters<typeof realSpawn>) =>
+  (spawnHook ?? realSpawn)(...args)) as typeof realSpawn
+const realSetTimeout = globalThis.setTimeout
+const realClearTimeout = globalThis.clearTimeout
+let setTimeoutHook: typeof realSetTimeout | null = null
+let clearTimeoutHook: ((id: ReturnType<typeof realSetTimeout> | undefined) => void) | null = null
+globalThis.setTimeout = ((...args: Parameters<typeof realSetTimeout>) =>
+  (setTimeoutHook ?? realSetTimeout)(...args)) as typeof realSetTimeout
+globalThis.clearTimeout = ((id: ReturnType<typeof realSetTimeout> | undefined) =>
+  (clearTimeoutHook ?? realClearTimeout)(id)) as typeof realClearTimeout
 
 Object.assign(globalThis, {
-  spawn,
+  spawn: spawnWrapper,
   createHash,
   randomUUID,
   existsSync,
@@ -35,6 +46,7 @@ Object.assign(globalThis, {
   readFileSync,
   realpathSync,
   rmSync: rmSyncWrapper,
+  tmpdir,
   path,
   readStand: () => currentStand,
 })
@@ -53,10 +65,58 @@ const {
   stopSshd,
 } = await import(`data:text/javascript,${encodeURIComponent(compiled)}`)
 
-function makeFakeSshd(t: TestContext, scriptBody: string): { root: string; bin: string } {
+async function ensureStopped(proc: ChildProcess): Promise<void> {
+  if (proc.pid === undefined || proc.exitCode !== null || proc.signalCode !== null) return
+  const exited = new Promise<void>((resolve) => {
+    if (proc.exitCode !== null || proc.signalCode !== null) resolve()
+    else proc.once('exit', () => resolve())
+  })
+  const hard = realSetTimeout(() => {
+    if (proc.exitCode === null && proc.signalCode === null) {
+      try {
+        proc.kill('SIGKILL')
+      } catch {
+        // Already exited.
+      }
+    }
+  }, 2_000)
+  hard.unref?.()
+  try {
+    try {
+      proc.kill('SIGTERM')
+    } catch {
+      // Already exited.
+    }
+    await exited
+  } finally {
+    realClearTimeout(hard)
+  }
+}
+
+function makeFakeSshd(
+  t: TestContext,
+  scriptBody: string,
+  onSpawn?: (proc: ChildProcess, args: readonly string[]) => void,
+): { root: string; bin: string } {
   const root = mkdtempSync(path.join(tmpdir(), 'nocx-sshd-unit-'))
-  t.after(() => {
+  const children: ChildProcess[] = []
+  const prevSpawnHook = spawnHook
+  spawnHook = ((command: string, args?: readonly string[], options?: unknown) => {
+    const argv = args ?? []
+    const proc = realSpawn(command, argv, options as never)
+    // Register child shutdown when it is created, before any assertion can fail.
+    children.push(proc)
+    onSpawn?.(proc, argv)
+    return proc
+  }) as typeof realSpawn
+  t.after(async () => {
+    spawnHook = prevSpawnHook
     rmSyncHook = null
+    setTimeoutHook = null
+    clearTimeoutHook = null
+    for (const proc of children) {
+      await ensureStopped(proc)
+    }
     realRmSync(root, { recursive: true, force: true })
   })
   const bin = path.join(root, 'fake-sshd.mjs')
@@ -64,6 +124,95 @@ function makeFakeSshd(t: TestContext, scriptBody: string): { root: string; bin: 
   chmodSync(bin, 0o755)
   currentStand = { sshd: bin }
   return { root, bin }
+}
+
+function waitForChildMarker(proc: ChildProcess, marker: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let buffer = ''
+    const cleanup = () => {
+      proc.stdout?.off('data', onData)
+      proc.off('exit', onExit)
+      proc.off('error', onError)
+    }
+    const onData = (chunk: Buffer) => {
+      buffer += chunk.toString()
+      if (buffer.includes(marker)) {
+        cleanup()
+        resolve()
+      }
+    }
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      cleanup()
+      reject(new Error(`fake sshd exited before ${marker.trim()} (${code ?? signal})`))
+    }
+    const onError = (error: Error) => {
+      cleanup()
+      reject(error)
+    }
+    proc.stdout?.on('data', onData)
+    proc.once('exit', onExit)
+    proc.once('error', onError)
+  })
+}
+
+interface DeferredTimerState {
+  callback: () => void
+  ms: number
+  handle: ReturnType<typeof realSetTimeout> | null
+  cleared: boolean
+}
+
+function withDeferredReadyTimeout<T>(
+  t: TestContext,
+  expectedMs: number,
+  fn: () => T,
+): { result: T; arm: () => void } {
+  const sentinel = { __unitReadyTimer: true } as unknown as ReturnType<typeof realSetTimeout>
+  const stateBox: { value: DeferredTimerState | null } = { value: null }
+  setTimeoutHook = ((callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    if (stateBox.value === null) {
+      stateBox.value = {
+        callback: () => callback(...args),
+        ms: ms ?? 0,
+        handle: null,
+        cleared: false,
+      }
+      return sentinel
+    }
+    return realSetTimeout(callback, ms, ...args)
+  }) as typeof realSetTimeout
+  clearTimeoutHook = (id) => {
+    const state = stateBox.value
+    if (id === sentinel && state !== null) {
+      state.cleared = true
+      if (state.handle !== null) realClearTimeout(state.handle)
+      return
+    }
+    realClearTimeout(id)
+  }
+  t.after(() => {
+    setTimeoutHook = null
+    clearTimeoutHook = null
+    const handle = stateBox.value?.handle
+    if (handle !== null && handle !== undefined) realClearTimeout(handle)
+  })
+  let result: T
+  try {
+    result = fn()
+  } finally {
+    setTimeoutHook = null
+  }
+  assert.ok(stateBox.value !== null, 'startSshd did not schedule a READY timeout')
+  assert.equal(stateBox.value.ms, expectedMs)
+  const state = stateBox.value
+  return {
+    result,
+    arm: () => {
+      if (!state.cleared && state.handle === null) {
+        state.handle = realSetTimeout(state.callback, state.ms)
+      }
+    },
+  }
 }
 
 function isAlive(pid: number): boolean {
@@ -116,6 +265,7 @@ test('setting a host to raw writes the method against the host key', async () =>
 })
 
 test('startSshd stops the child and removes announced artifacts when READY times out', async (t) => {
+  let childArmed: Promise<void> | null = null
   const { root } = makeFakeSshd(
     t,
     `
@@ -133,18 +283,103 @@ process.on('SIGTERM', () => {
 })
 process.stdout.write('PORTSTOOLS=' + portsDir + '\\n')
 process.stdout.write('HOSTKEYCUE=' + cueFile + '\\n')
+process.stdout.write('CHILD_ARMED\\n')
 setInterval(() => {}, 1000)
 `,
+    (proc) => {
+      childArmed = waitForChildMarker(proc, 'CHILD_ARMED\n')
+    },
   )
-  await assert.rejects(
-    () => startSshd({ home: root, cwd: root, readyTimeoutMs: 150 }),
-    /e2e-sshd did not print READY/,
+  const { result: startPromise, arm } = withDeferredReadyTimeout(t, 150, () =>
+    startSshd({ home: root, cwd: root, readyTimeoutMs: 150 }),
   )
+  assert.ok(childArmed !== null)
+  await childArmed
+  arm()
+  await assert.rejects(() => startPromise, /e2e-sshd did not print READY/)
   const pid = Number(readFileSync(path.join(root, 'pid'), 'utf8'))
   assert.equal(readFileSync(path.join(root, 'sigterm'), 'utf8'), 'yes')
   assert.equal(isAlive(pid), false)
   assert.equal(existsSync(path.join(root, 'ports-tools')), false)
   assert.equal(existsSync(path.join(root, 'host-key-cue')), false)
+})
+
+test('startSshd drains buffered artifacts on shutdown and ignores a late READY', async (t) => {
+  let childArmed: Promise<void> | null = null
+  const { root } = makeFakeSshd(
+    t,
+    `
+import { mkdirSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+const base = process.env.HOME
+const portsDir = path.join(base, 'ports-tools')
+const cueFile = path.join(base, 'host-key-cue')
+mkdirSync(portsDir, { recursive: true })
+writeFileSync(cueFile, 'cue')
+process.on('SIGTERM', () => {
+  process.stdout.write(
+    [
+      'PORTSTOOLS=' + portsDir,
+      'HOSTKEYCUE=' + cueFile,
+      'ADDR=127.0.0.1:2222',
+      'USERKEY=/tmp/key',
+      'KNOWNHOSTS=known',
+      'READY',
+      '',
+    ].join('\\n'),
+    () => process.exit(0),
+  )
+})
+process.stdout.write('CHILD_ARMED\\n')
+setInterval(() => {}, 1000)
+`,
+    (proc) => {
+      childArmed = waitForChildMarker(proc, 'CHILD_ARMED\n')
+    },
+  )
+  const { result: startPromise, arm } = withDeferredReadyTimeout(t, 150, () =>
+    startSshd({ home: root, cwd: root, readyTimeoutMs: 150 }),
+  )
+  assert.ok(childArmed !== null)
+  await childArmed
+  arm()
+  await assert.rejects(() => startPromise, /e2e-sshd did not print READY/)
+  assert.equal(existsSync(path.join(root, 'ports-tools')), false)
+  assert.equal(existsSync(path.join(root, 'host-key-cue')), false)
+})
+
+test('startSshd removes the parent ports-tools root even when PORTSTOOLS= was never printed', async (t) => {
+  let childArmed: Promise<void> | null = null
+  let portsToolsRoot = ''
+  const { root } = makeFakeSshd(
+    t,
+    `
+import { mkdirSync } from 'node:fs'
+import path from 'node:path'
+const flagIndex = process.argv.indexOf('-ports-tools-root')
+const portsRoot = process.argv[flagIndex + 1]
+mkdirSync(path.join(portsRoot, 'unannounced'), { recursive: true })
+process.on('SIGTERM', () => process.exit(0))
+process.stdout.write('CHILD_ARMED\\n')
+setInterval(() => {}, 1000)
+`,
+    (proc, argv) => {
+      const flagIndex = argv.indexOf('-ports-tools-root')
+      assert.ok(flagIndex >= 0, 'startSshd must pass -ports-tools-root')
+      portsToolsRoot = argv[flagIndex + 1] ?? ''
+      assert.ok(portsToolsRoot !== '' && existsSync(portsToolsRoot))
+      childArmed = waitForChildMarker(proc, 'CHILD_ARMED\n')
+    },
+  )
+  const { result: startPromise, arm } = withDeferredReadyTimeout(t, 150, () =>
+    startSshd({ home: root, cwd: root, portsTools: 'fake', readyTimeoutMs: 150 }),
+  )
+  assert.ok(childArmed !== null)
+  await childArmed
+  assert.equal(existsSync(path.join(portsToolsRoot, 'unannounced')), true)
+  arm()
+  await assert.rejects(() => startPromise, /e2e-sshd did not print READY/)
+  assert.equal(existsSync(portsToolsRoot), false)
 })
 
 test('startSshd removes announced artifacts when the child exits before READY', async (t) => {

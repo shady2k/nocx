@@ -27,7 +27,15 @@
 // inheritance means uploading into the checkout. The caller states it.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { createConnection } from 'node:net'
 import path from 'node:path'
 
@@ -229,6 +237,12 @@ export interface SlowSftp {
 function sftpArgs(slow: SlowSftp | undefined): string[] {
   if (slow === undefined) return []
   return ['-sftp-slow-until', slow.until, '-sftp-upload-bps', String(slow.bytesPerSecond)]
+}
+
+/** Allocate a short isolated remote HOME under canonical /tmp so helper tool
+ *  sockets stay within the 103-byte Unix socket path bound on Linux and macOS. */
+export function createShortRemoteHome(): string {
+  return mkdtempSync(path.join(realpathSync.native('/tmp'), 'ncx-r-'))
 }
 
 /** Spawn the fixture built in global setup and resolve when it is ready. */

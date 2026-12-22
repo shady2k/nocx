@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { assertCoverage, planShards } from '../e2e/shard-files.mjs'
+import { assertCoverage, planShards, repeatCountForSeconds } from '../e2e/shard-files.mjs'
 import { buildDurationManifest, collectReport } from './refresh-e2e-shard-durations.mjs'
 
 const planner = fileURLToPath(new URL('../e2e/shard-files.mjs', import.meta.url))
@@ -138,6 +138,37 @@ test('Chromium balances changed-spec repeats without duplicating ordinary cases'
     planShards('webkit', files, measured, caseCounts, 2, changed),
     planShards('webkit', files, measured, caseCounts, 2),
   )
+})
+
+test('planShards applies the repeat budget ceiling when changed specs exceed 800s', () => {
+  const files = ['e2e/c1.spec.ts', 'e2e/c2.spec.ts', 'e2e/o1.spec.ts', 'e2e/o2.spec.ts']
+  const caseCounts = Object.fromEntries(files.map((file) => [file, 1]))
+  const measured = {
+    seconds: {
+      'e2e/c1.spec.ts': 900,
+      'e2e/c2.spec.ts': 750,
+      'e2e/o1.spec.ts': 590,
+      'e2e/o2.spec.ts': 580,
+    },
+    case_counts: caseCounts,
+  }
+  const plan = planShards('chromium', files, measured, caseCounts, 2, [
+    'e2e/c1.spec.ts',
+    'e2e/c2.spec.ts',
+  ])
+
+  assertCoverage(files, 4, plan.shards)
+  assert.deepEqual(
+    plan.shards.map(({ seconds, repeatSeconds }) => seconds + repeatSeconds),
+    [3580, 3290],
+  )
+  assert.equal(repeatCountForSeconds(0), 3)
+  assert.equal(repeatCountForSeconds(800), 3)
+  assert.equal(repeatCountForSeconds(800.001), 2)
+  assert.equal(repeatCountForSeconds(1200), 2)
+  assert.equal(repeatCountForSeconds(1200.001), 1)
+  assert.equal(repeatCountForSeconds(2400), 1)
+  assert.equal(repeatCountForSeconds(2400.001), 0)
 })
 
 test('four-shard assignment is deterministic, ties resolved by file name and lowest shard', () => {

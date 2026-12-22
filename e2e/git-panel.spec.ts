@@ -24,7 +24,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, writeFileSync } from 
 import path from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import type { Page } from './harness'
-import { createRepo, createUnbornRepo, cleanupRepo, git, gitAllow } from './git-fixture'
+import { createRepo, createUnbornRepo, cleanupRepo, git, gitAllow, shellQuote } from './git-fixture'
 import { rpc } from './sshd-fixture'
 
 // ── Selectors (read from frontend/src/git/git-panel.tsx — not invented) ──
@@ -62,7 +62,7 @@ async function openGitPanelAt(page: Page, root: string, basename: string): Promi
   await page.goto('/')
   await promptReady(page)
   // Insert the setup command as one edit before submitting it through the prompt.
-  await page.keyboard.insertText(`cd ${root}`)
+  await page.keyboard.insertText(`cd ${shellQuote(root)}`)
   await page.keyboard.press('Enter')
   await expect(page.locator(TAB_TITLE).first()).toContainText(basename, { timeout: 20_000 })
   await page.locator(VIEW_GIT).click()

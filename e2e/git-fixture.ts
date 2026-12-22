@@ -9,7 +9,7 @@
 // Each repository lives inside the current worker's disposable home.
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, basename as pathBasename } from 'node:path'
 import { readStand } from './stand'
 
 export interface GitRepo {
@@ -35,6 +35,11 @@ export function gitAllow(root: string, ...args: string[]): string {
   }
 }
 
+/** Single-quote a path for POSIX shells so spaces or quotes stay one argument. */
+export function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`
+}
+
 export interface CreateRepoOptions {
   /** The tracked file's name; default 'notes.md'. */
   file?: string
@@ -42,11 +47,13 @@ export interface CreateRepoOptions {
   initialContent?: string
   /** The initial commit's subject; default 'initial'. */
   initialSubject?: string
+  /** Existing empty directory to initialize instead of creating one under the worker home. */
+  root?: string
 }
 
 /** A temp repo on branch `main` with one tracked, committed file. */
 export function createRepo(opts: CreateRepoOptions = {}): GitRepo {
-  const root = mkdtempSync(join(readStand().home, 'nocx-git-e2e-'))
+  const root = opts.root ?? mkdtempSync(join(readStand().home, 'nocx-git-e2e-'))
   git(root, 'init', '-b', 'main')
   git(root, 'config', 'user.email', 'e2e@nocx.local')
   git(root, 'config', 'user.name', 'nocx e2e')
@@ -54,7 +61,7 @@ export function createRepo(opts: CreateRepoOptions = {}): GitRepo {
   writeFileSync(join(root, file), opts.initialContent ?? 'hello\n')
   git(root, 'add', '.')
   git(root, 'commit', '-m', opts.initialSubject ?? 'initial')
-  return { root, file, basename: root.split('/').pop() as string }
+  return { root, file, basename: pathBasename(root) }
 }
 
 /** A temp repo with NO commits and one staged file — the unborn branch the

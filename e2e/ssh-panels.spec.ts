@@ -90,6 +90,7 @@ import { killFarHelper } from './far-helper-faults'
 import { startFaultProxy, type FaultProxy } from './fault-proxy'
 import { createRepo, type GitRepo } from './git-fixture'
 import {
+  createShortRemoteHome,
   hostKeyFingerprint,
   portsExecs,
   recordHostMethod,
@@ -202,7 +203,7 @@ async function startHost(
   // home that is not the checkout would leave every Git scenario looking at
   // an empty directory. The helper's own `.nocx` tree is excluded from git so
   // it cannot show up as a change.
-  const repo = createRepo()
+  const repo = createRepo({ root: createShortRemoteHome() })
   writeFileSync(path.join(repo.root, '.git', 'info', 'exclude'), '.nocx/\n', { flag: 'a' })
   const remoteHome = repo.root
   const killDir = killable ? mkdtempSync(path.join(tmpdir(), 'nocx-ssh-panels-kill-')) : null
@@ -386,6 +387,45 @@ async function unwire(page: Page, wired: Wired): Promise<void> {
   await stopHost(wired.host)
 }
 
+const MAX_SOCKET_PATH_BYTES = 103
+
+/** Confirm the backend prepared a per-pane tool socket under remoteHome within
+ *  the Darwin/Linux sun_path bound. Reads the worker's backend log because
+ *  cmd/e2e-sshd rejects streamlocal-forward@openssh.com and the backend removes
+ *  the spawn-* directory immediately after that refusal. */
+async function expectToolSocketPrepared(remoteHome: string): Promise<void> {
+  const sampleSocket = path.join(remoteHome, '.nocx', 'run', `spawn-${'0'.repeat(32)}`, 'tool.sock')
+  expect(Buffer.byteLength(sampleSocket, 'utf8')).toBeLessThanOrEqual(MAX_SOCKET_PATH_BYTES)
+  const info = test.info()
+  const backendLog = path.join(
+    info.project.outputDir,
+    'stand',
+    String(info.workerIndex),
+    'backend.log',
+  )
+  const escapedHome = remoteHome.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const preparedLine = new RegExp(
+    `msg="far pane: tool socket prepared".*path=(${escapedHome}/\\.nocx/run/spawn-[0-9a-f]{32}/tool\\.sock)\\b`,
+  )
+  let socketPath = ''
+  await expect
+    .poll(
+      () => {
+        if (!existsSync(backendLog)) return false
+        const match = preparedLine.exec(readFileSync(backendLog, 'utf8'))
+        if (!match) return false
+        socketPath = match[1]
+        return true
+      },
+      {
+        timeout: 30_000,
+        message: `expected "far pane: tool socket prepared" for ${remoteHome} in ${backendLog}`,
+      },
+    )
+    .toBe(true)
+  expect(Buffer.byteLength(socketPath, 'utf8')).toBeLessThanOrEqual(MAX_SOCKET_PATH_BYTES)
+}
+
 /** The helper's installs on the far host: one directory per generation. */
 function helperGenerations(remoteHome: string): number {
   const root = path.join(remoteHome, '.nocx', 'helper')
@@ -492,6 +532,7 @@ test('a serving helper opens the repository and says nothing on the head', async
     await selectSavedSSHProfile(page, wired.profileName)
     await openHelperPaneAfterServing(page, wired.profileName)
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 30_000 })
+    await expectToolSocketPrepared(wired.host.remoteHome)
 
     await showSidebarView(page, 'git')
     await expect(page.locator(GIT_BRANCH)).toBeVisible({ timeout: 60_000 })
@@ -556,7 +597,7 @@ test('one port tool on one host: the saved tab and the hand-typed tab both list 
   // because a hand-typed tab carries no stored credential of its own — the
   // saved profile below is seeded the same way (no stored secret), so both tabs
   // meet the same ask against the same listener.
-  const repo = createRepo()
+  const repo = createRepo({ root: createShortRemoteHome() })
   writeFileSync(path.join(repo.root, '.git', 'info', 'exclude'), '.nocx/\n', { flag: 'a' })
   const password = 'e2e-ports-parity-42'
   const fixture = await startSshd({
@@ -590,6 +631,7 @@ test('one port tool on one host: the saved tab and the hand-typed tab both list 
     await answerPasswordAsk(page, password)
     await expect(page.locator(TAB)).toHaveCount(2, { timeout: 60_000 })
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 30_000 })
+    await expectToolSocketPrepared(repo.root)
     // The tab in front is the SAVED one, and what follows is what it shows.
     await expect(page.locator(TAB).nth(1)).toHaveAttribute('aria-selected', 'true')
 
@@ -736,6 +778,7 @@ test('a host with no port tool says so, while Git and Files keep working', async
     await selectSavedSSHProfile(page, wired.profileName)
     await openHelperPaneAfterServing(page, wired.profileName)
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 30_000 })
+    await expectToolSocketPrepared(wired.host.remoteHome)
 
     await showSidebarView(page, 'ports')
     await expect(page.getByText('Could not determine what is listening')).toBeVisible({
@@ -776,6 +819,7 @@ test('a cut pauses the axis, and the return opens the repository again with no p
   try {
     await selectSavedSSHProfile(page, wired.profileName)
     await openHelperPaneAfterServing(page, wired.profileName)
+    await expectToolSocketPrepared(wired.host.remoteHome)
     await showSidebarView(page, 'git')
     await expect(page.locator(GIT_BRANCH)).toBeVisible({ timeout: 60_000 })
 
@@ -1067,6 +1111,7 @@ test('a serving helper lets Files list, open, upload and download on the far hos
     await selectSavedSSHProfile(page, wired.profileName)
     await openHelperPaneAfterServing(page, wired.profileName)
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 30_000 })
+    await expectToolSocketPrepared(wired.host.remoteHome)
     await openFilesOnTab(page, wired.host.repo.root)
 
     // LIST: the repository's own tracked file is on screen, and a serving
@@ -1185,6 +1230,7 @@ test('a cut pauses the Files panel, and the return lists again with the opened f
     await openHelperPaneAfterServing(page, wired.profileName)
     // Verify the first Helper pane and the Files tree share a serving connection.
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 90_000 })
+    await expectToolSocketPrepared(wired.host.remoteHome)
     await openFilesOnTab(page, wired.host.repo.root)
 
     // A folder the person opened by hand: it is what must survive the pause.
@@ -1412,6 +1458,7 @@ test('a directory that cannot be read shows its refusal while the axis stays ser
     const broken = seedRemoteDir(wired.host, 'not-a-dir')
     await selectSavedSSHProfile(page, wired.profileName)
     await openHelperPaneAfterServing(page, wired.profileName)
+    await expectToolSocketPrepared(wired.host.remoteHome)
     await openFilesOnTab(page, wired.host.repo.root)
     const row = page.locator(`${FILES_ROW}[data-path="${broken}"]`).getByRole('treeitem')
     await expect(row).toHaveAttribute('data-disclosure', 'collapsed', { timeout: 30_000 })

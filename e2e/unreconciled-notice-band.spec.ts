@@ -39,7 +39,6 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { BASE_URL } from './base-url'
 import { watchPageForTest } from './failure-context'
 import {
   standalone as base,
@@ -213,7 +212,7 @@ test.describe('the third state sits in the pane as a band (nocx-xn63t.6.36)', ()
     backend = new VaultBackend(serverBin(), home)
     endpoint = await backend.start()
     context = await browser.newContext({
-      baseURL: BASE_URL,
+      baseURL: readStand().baseURL,
       viewport: { width: 1280, height: 800 },
     })
     page = await context.newPage()

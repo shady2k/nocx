@@ -35,7 +35,6 @@ import {
   VaultBackend,
   type BackendEndpoint,
 } from './harness'
-import { BASE_URL } from './base-url'
 import { readStand } from './stand'
 
 const serverBin = () => readStand().server
@@ -155,7 +154,7 @@ async function freshClient(
   viewport?: { width: number; height: number },
 ): Promise<Page> {
   const context = await browser.newContext({
-    baseURL: BASE_URL,
+    baseURL: readStand().baseURL,
     ...(viewport ? { viewport } : {}),
   })
   const page = await context.newPage()

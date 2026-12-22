@@ -119,6 +119,27 @@ test('duration-balanced shard plan still splits explicitly into two shards', () 
   )
 })
 
+test('Chromium balances changed-spec repeats without duplicating ordinary cases', () => {
+  const files = ['e2e/a.spec.ts', 'e2e/b.spec.ts', 'e2e/c.spec.ts', 'e2e/d.spec.ts']
+  const caseCounts = Object.fromEntries(files.map((file) => [file, 1]))
+  const measured = {
+    seconds: Object.fromEntries(files.map((file, i) => [file, 8 - i])),
+    case_counts: caseCounts,
+  }
+  const changed = [files[0], files[3], files[3], 'e2e/absent.spec.ts']
+  const plan = planShards('chromium', files, measured, caseCounts, 2, changed)
+
+  assertCoverage(files, 4, plan.shards)
+  assert.deepEqual(
+    plan.shards.map(({ seconds, repeatSeconds }) => seconds + repeatSeconds),
+    [32, 33],
+  )
+  assert.deepEqual(
+    planShards('webkit', files, measured, caseCounts, 2, changed),
+    planShards('webkit', files, measured, caseCounts, 2),
+  )
+})
+
 test('four-shard assignment is deterministic, ties resolved by file name and lowest shard', () => {
   const files = ['e2e/z.spec.ts', 'e2e/a.spec.ts', 'e2e/m.spec.ts', 'e2e/b.spec.ts']
   const measured = {

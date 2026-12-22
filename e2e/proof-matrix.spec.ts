@@ -992,16 +992,14 @@ test.describe('6. Page duties', () => {
 // jsdom resolves no var(), so meta.test.ts can only prove the rule names the
 // token. This proves the element a surface will actually mount computes to the
 // token's value, in a dark and a light theme, without remounting. The module is
-// imported from the vite server the stand runs — the same file the app bundles.
+// imported from the test entry built alongside the app.
 test.describe('Meta computed colour', () => {
   for (const theme of ['tokyo-night', 'light']) {
     test(`muted and danger compute to their tokens in ${theme}`, async ({ page }) => {
       const result = await page.evaluate(async (themeId) => {
         document.documentElement.setAttribute('data-theme', themeId)
-        // A URL the stand's vite serves, not a module this tsconfig resolves: held
-        // in a variable so the e2e typecheck does not try to find it on disk.
-        const metaUrl = '/src/ui/meta.ts'
-        const { createMeta } = (await import(metaUrl)) as typeof import('../frontend/src/ui/meta')
+        const probeUrl = '/e2e-probes.js'
+        const { createMeta } = (await import(probeUrl)) as typeof import('./browser-probes')
         const host = document.createElement('div')
         document.body.append(host)
         const muted = createMeta(['repos/nocx'])

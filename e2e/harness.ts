@@ -7,7 +7,6 @@ import {
 } from '@playwright/test'
 
 import type { UpdateState } from '../frontend/bindings/github.com/shady2k/nocx/internal/update/models'
-import { BASE_URL } from './base-url'
 import {
   captureSnapshotsForTest,
   registerBackendForTest,
@@ -18,7 +17,7 @@ import { PER_TEST_LOG_BYTES, tailOf } from './log-tail.mts'
 import { HELPER_CRASH_HEADER, captureDiagnosticsDumps, helperDaemonPids } from './helper-dump.mts'
 import { reportStandingModals } from './modal-report'
 import { recordPaneConnections, shownIntegratedSession } from './pane-connections'
-import { readStand } from './stand'
+import { closeChild, readStand, startStand, stopStand, type StandManifest } from './stand'
 import { traceIdForTest, traceparentForTest } from './trace-context.mts'
 
 export { expect } from '@playwright/test'
@@ -499,74 +498,49 @@ const failureContextFixture: [
   { auto: true },
 ]
 
-export const test = base.extend<{ failureContext: void }, { appReady: void }>({
-  // The app answers on its port before it can serve a session, and the suite
-  // used to treat those as the same moment.
-  //
-  // playwright.config.ts waits for the `wails dev` URL, which the webview
-  // serves as soon as vite is up. The BACKEND is not up then: app.New probes
-  // the OS keystore synchronously (internal/app/app.go:275), and on a macOS
-  // runner with no unlocked login keychain that probe runs to its full timeout
-  // — five seconds in CI run 31085068686 — before the WebSocket exists. The
-  // renderer cannot open a tab without it.
-  //
-  // Every spec opens with expect(TAB).toHaveCount(1) on the default 5s
-  // expect timeout, so all of them raced that startup and most lost: 33 of 74
-  // failed on shard 1, each reporting "resolved to 0 elements" while the
-  // error-context snapshot taken moments later showed the tab present. It
-  // reads as a broken product and is a harness that started measuring too
-  // early.
-  //
-  // So readiness is waited for ONCE per worker, on its own page, with a budget
-  // sized for a cold start rather than for an assertion. Raising every spec's
-  // expect timeout would have worked too and would have made every genuine
-  // failure in the suite slower to report.
-  //
-  // The startup stall itself is a product defect and is filed separately: a
-  // terminal should not wait on a secret store to show a prompt.
-  appReady: [
-    async ({ browser }, use) => {
-      // newPage() inherits nothing from `use`, so baseURL is passed
-      // explicitly — from the module the config reads, not a copy.
-      const context = await browser.newContext({ baseURL: BASE_URL })
+const withStand = base.extend<object, { stand: StandManifest; rendererReady: void }>({
+  stand: [
+    async ({ browserName }, use, { workerIndex, parallelIndex, project }) => {
+      const shortRoot = process.platform === 'darwin' ? createShortWorkerRoot() : undefined
+      let stand: StandManifest | undefined
+      try {
+        stand = await startStand(workerIndex, parallelIndex, project.outputDir, shortRoot)
+        console.log(
+          `e2e ${browserName} worker ${workerIndex}: ${stand.baseURL}, backend 127.0.0.1:${stand.port}, home ${stand.home}`,
+        )
+        await use(stand)
+      } finally {
+        await stopStand()
+        await endDaemonsUnder(stand?.home ?? (shortRoot ? join(shortRoot, 'home') : ''))
+        if (shortRoot) rmSync(shortRoot, { recursive: true, force: true })
+      }
+    },
+    { scope: 'worker', auto: true, timeout: 300_000 },
+  ],
+  baseURL: async ({ stand }, use) => use(stand.baseURL),
+
+  // Verify the built renderer can open a session on this worker's stand
+  // before the harness hands a page to the first test.
+  rendererReady: [
+    async ({ browser, stand }, use) => {
+      const context = await browser.newContext({ baseURL: stand.baseURL })
       const page = await context.newPage()
       try {
         await injectWailsShim(page)
         await page.goto('/')
-        // AT LEAST ONE, not exactly one. This is a readiness probe — the
-        // question it asks is "can the backend serve a session yet", and a tab
-        // is the observable proof. It is not an assertion about how many tabs
-        // there are, and it never could be from here: this fixture is
-        // worker-scoped, so it runs BEFORE the first test and therefore before
-        // the layout reset that establishes that precondition.
-        //
-        // toHaveCount(1) held only while a fresh renderer always drew exactly
-        // one tab. Since nocx-isoph.4 the strip is restored from the backend
-        // and the stand keeps one home for the whole run, so webkit's worker
-        // opens on whatever chromium's left behind — "Received: 2", 182 polls,
-        // ninety seconds, every webkit test failing at 0ms behind it.
+        // A visible terminal proves that the renderer can serve a session.
+        // A test's page fixture establishes its own layout after this probe.
         await baseExpect(page.locator('.nocx-tab').first()).toBeVisible({ timeout: 90_000 })
       } finally {
         await context.close()
       }
       await use()
     },
-    // THE FIXTURE NEEDS ITS OWN BUDGET, and this line is why. Without an
-    // explicit timeout Playwright caps a fixture's setup at the TEST timeout —
-    // so the 90 seconds asked for above were silently whatever `timeout:` in
-    // playwright.config.ts happened to be. That was invisible while the test
-    // ceiling was 60s and the cold start usually finished sooner; lowering the
-    // ceiling to 30s cut this fixture in half and every webkit test in the run
-    // failed at 0ms with "Fixture appReady timeout of 30000ms exceeded during
-    // setup" (2026-08-18).
-    //
-    // A test ceiling and a cold start are different measurements and must not
-    // share a number. The ceiling is short on purpose — nothing in this suite
-    // legitimately takes thirty seconds — while this runs ONCE per worker and
-    // is waiting on a process to boot.
     { scope: 'worker', auto: true, timeout: 120_000 },
   ],
+})
 
+export const test = withStand.extend<{ failureContext: void }>({
   failureContext: failureContextFixture,
 
   page: async ({ page }, use, info) => {
@@ -638,7 +612,7 @@ base.afterAll(() => {
   rootsCreatedByFile.clear()
 })
 
-export const standalone = base.extend<{ failureContext: void }>({
+export const standalone = withStand.extend<{ failureContext: void }>({
   failureContext: failureContextFixture,
 
   page: async ({ page }, use, info) => {
@@ -687,7 +661,7 @@ export async function snapshotWatchedClients(): Promise<void> {
  * workspace → tab → pane chain, and a renderer that goes away leaves the rows
  * where they are — which is the whole feature, and is what a renderer reload
  * brings back. The suite runs ONE stand for the entire run
- * (playwright.config.ts globalSetup), so without this every spec would inherit
+ * (the worker fixture), so without this every spec would inherit
  * the tabs the previous one opened, and the `toHaveCount(1)` every spec opens
  * with would fail in file order.
  *
@@ -992,7 +966,7 @@ import { existsSync, readFileSync, openSync, mkdirSync, rmSync, writeFileSync } 
 import { resolve, basename, join } from 'node:path'
 
 import { awaitCoordinator } from './coordinator.mjs'
-import { createHomeIsolation, type HomeIsolation } from './home-isolation'
+import { createHomeIsolation, createShortWorkerRoot, type HomeIsolation } from './home-isolation'
 
 /**
  * A disposable directory the caller owns and cleans up. The backend's whole
@@ -1515,7 +1489,10 @@ export async function setUpVaultThroughTheSheet(page: Page, passphrase: string):
   await baseExpect(sheet).toBeVisible({ timeout: 10_000 })
 
   const passphraseField = page.locator('#vault-setup-passphrase')
-  const submit = page.getByRole('dialog').getByRole('button', { name: /Set Up/i })
+  const submit = page
+    .getByRole('dialog')
+    .getByRole('button', { name: /Set Up/i })
+    .and(page.locator(':enabled'))
   const recoveryCode = page.locator('.ui-vault-code-block-wrap .ui-code-block')
 
   await passphraseField.fill(passphrase)
@@ -1529,7 +1506,7 @@ export async function setUpVaultThroughTheSheet(page: Page, passphrase: string):
     // disables the button, and waiting for it there would spend the budget on
     // a press that is not owed. Nothing here is a duration; every attempt
     // ends on the sheet's own state and 15 s is the budget for the pair.
-    if (await passphraseField.isVisible()) {
+    if ((await passphraseField.isVisible()) && (await submit.isVisible())) {
       await submit.click({ timeout: 2_000 }).catch(() => undefined)
     }
     baseExpect(await recoveryCode.isVisible()).toBe(true)
@@ -1979,15 +1956,11 @@ export class VaultBackend {
   }
   /** Restart with a fresh token, on whatever port the OS gives the new one. */
   async restart(): Promise<BackendEndpoint> {
-    this.stop()
-    // Brief quiescent period so the OS releases the old listen socket AND the
-    // old daemon releases its single-daemon lock: a second nocx-server on one
-    // profile refuses to start (exit 3) rather than serving beside the first,
-    // so a restart overlapping its predecessor would fail outright instead of
-    // racing.
-    const { promise, resolve: wait } = Promise.withResolvers<void>()
-    setTimeout(wait, 500)
-    await promise
+    // Waiting synchronously on kill -0 can keep the child unreaped until
+    // the wait ends. Its exit event is the profile-lock handoff to start().
+    this.preserveLog()
+    await closeChild(this.proc, 2_000)
+    this.proc = null
     return this.start()
   }
 
@@ -2016,8 +1989,7 @@ export class VaultBackend {
  * daemon is DETACHED by design (D1) and nothing retires a generation yet
  * (D2 is unimplemented), so a spec that stopped only its own `nocx-server`
  * would leave a process holding a PTY under a home the run is finished
- * with. `stopStand` does not do this either: it signals vite and the
- * stand's backend and nothing else.
+ * with. The worker fixture uses the same cleanup after its stand stops.
  *
  * SIGTERM FIRST AND SIGKILL ONLY FOR WHAT IGNORED IT. A helper's SIGTERM path
  * is the one it ships with, `VaultBackend.stop` takes the same two steps for

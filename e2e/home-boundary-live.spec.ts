@@ -1,10 +1,10 @@
-import { test, expect } from '@playwright/test'
+import { expect } from '@playwright/test'
 import { execSync } from 'node:child_process'
 import { existsSync, mkdtempSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { VaultBackend } from './harness'
+import { standalone as test, VaultBackend } from './harness'
 import { readStand } from './stand'
 import { assertResolvedIsolatedHome, createHomeIsolation } from './home-isolation'
 

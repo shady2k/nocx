@@ -20,32 +20,19 @@ test.describe('procedural suffix frame budget', () => {
     page,
   }, info) => {
     await page.setViewportSize({ width: 1100, height: 950 })
-    // Keep the Vite origin without starting the app or opening a PTY.
-    await page.route('**/__painter_probe', (route) =>
-      route.fulfill({
-        contentType: 'text/html',
-        body: '<!doctype html><html><head><link rel="stylesheet" href="/src/style.css"></head><body></body></html>',
-      }),
-    )
-    await page.goto('/__painter_probe')
+    // Load the renderer stylesheet without starting the app or opening a PTY.
+    await page.goto('/e2e-painter.html')
     const probe = await page.evaluateHandle(
       async ({ cols, rows, samples }) => {
-        const painterUrl = '/src/painter/painter.ts'
-        const fitUrl = '/src/scrollback/cell-fit.ts'
-        const fixtureUrl = '/src/painter/fixtures.ts'
-        const serializerUrl = '/src/scrollback/serializer.ts'
-        const { createCellPainter, metricOf } = (await import(
-          painterUrl
-        )) as typeof import('../frontend/src/painter/painter')
-        const { createCellFit } = (await import(
-          fitUrl
-        )) as typeof import('../frontend/src/scrollback/cell-fit')
-        const { frameOf, snapshotOf } = (await import(
-          fixtureUrl
-        )) as typeof import('../frontend/src/painter/fixtures')
-        const { DEFAULT_SNAPSHOT } = (await import(
-          serializerUrl
-        )) as typeof import('../frontend/src/scrollback/serializer')
+        const probeUrl = '/e2e-probes.js'
+        const {
+          createCellPainter,
+          metricOf,
+          createCellFit,
+          frameOf,
+          snapshotOf,
+          DEFAULT_SNAPSHOT,
+        } = (await import(probeUrl)) as typeof import('./browser-probes')
         await document.fonts.ready
         const host = document.createElement('div')
         host.id = 'painter-probe'

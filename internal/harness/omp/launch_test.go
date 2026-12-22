@@ -127,7 +127,7 @@ func TestSessionLaunchIsPrivateAndUsesShimPackage(t *testing.T) {
 			t.Fatalf("launch must not pass --no-extensions: %+v", launch.Argv)
 		}
 		joined := strings.Join(launch.Argv, " ")
-		if !strings.Contains(joined, "--session-dir "+filepath.Join(c.dataDir, "omp", "sessions")) ||
+		if !strings.Contains(joined, "--session-dir "+filepath.Join(c.dataDir, "omp", "sessions", wantUUID)) ||
 			!strings.Contains(joined, "--session-id "+wantUUID) ||
 			!strings.Contains(joined, "--config "+filepath.Join(filepath.Dir(launch.PromptPath), "config.yml")) ||
 			!strings.Contains(joined, "--only-mcp "+wantServer) ||
@@ -302,7 +302,7 @@ func TestStartRejectsUnrecordedNativeHistoryBeforeSpawn(t *testing.T) {
 			dataDir := t.TempDir()
 			convID := "unrecorded-conv"
 			uuid := conversationSessionID(convID)
-			sessionsDir := filepath.Join(dataDir, "omp", "sessions")
+			sessionsDir := filepath.Join(dataDir, "omp", "sessions", uuid)
 			if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -325,6 +325,26 @@ func TestStartRejectsUnrecordedNativeHistoryBeforeSpawn(t *testing.T) {
 			_ = launch.Cleanup()
 		})
 	}
+}
+
+func TestStartIgnoresOtherConversationsNativeHistory(t *testing.T) {
+	dataDir := t.TempDir()
+	convID := "unrelated-conv-target"
+	otherID := conversationSessionID("other-conv")
+	sessionsDir := filepath.Join(dataDir, "omp", "sessions", otherID)
+	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(sessionsDir, "2026-12-22T00-00-00-000Z_"+otherID+".jsonl")
+	if err := os.WriteFile(other, []byte("not valid json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := newTestConnector(t, dataDir, []string{"PATH=" + t.TempDir()})
+	launch, err := c.Start(context.Background(), harness.TurnSpec{ConversationID: convID, Dir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Start read another conversation's history: %v", err)
+	}
+	_ = launch.Cleanup()
 }
 
 func TestOrphanConfigSweepRemovesDeadOwnerOnly(t *testing.T) {

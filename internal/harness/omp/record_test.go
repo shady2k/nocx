@@ -87,8 +87,9 @@ func TestIncrementalCheckpointSkipsUnchangedFramesAndRestartPrefix(t *testing.T)
 		t.Fatalf("incremental checkpoint wrote %d times across %d turns, want %d (no duplicate write on prompt_result/session_settled)", got, turns, turns)
 	}
 
-	// Simulate restart: validate the recorded prefix once, append one more turn,
-	// and verify only the newly appended bytes are read.
+	// Simulate restart: Start validates the recorded prefix once before
+	// spawn, the codec reuses that validation, and checkpointing reads only
+	// bytes appended after the recorded prefix.
 	launch2, err := c.Start(t.Context(), spec)
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +99,9 @@ func TestIncrementalCheckpointSkipsUnchangedFramesAndRestartPrefix(t *testing.T)
 	cd2, ok := c.NewCodec(harness.SessionInfo{ConversationID: spec.ConversationID}, launch2).(*codec)
 	if !ok {
 		t.Fatal("expected *codec")
+	}
+	if !cd2.reusedResume {
+		t.Fatal("restart did not reuse the pre-spawn validated resume prefix")
 	}
 	plan2 := cd2.BeginTurn(spec)
 	if err = plan2[0].Check(map[string]any{
@@ -124,6 +128,9 @@ func TestIncrementalCheckpointSkipsUnchangedFramesAndRestartPrefix(t *testing.T)
 	if _, err := cd2.Decode([]byte(`{"type":"session_settled"}`)); err != nil {
 		t.Fatal(err)
 	}
+	// ReadBytes counts only Checkpoint reads, not the pre-spawn
+	// validation pass Start performed; with that pass reused,
+	// the post-restart checkpoint reads exactly the appended bytes.
 	if got := cd2.tracker.ReadBytes(); got != int64(len(extra)) {
 		t.Fatalf("post-restart checkpoint read %d bytes, want only appended %d bytes", got, len(extra))
 	}

@@ -63,12 +63,9 @@ export default function (pi) {
     // tool_execution_start) and attach the per-call key that the assistant
     // bridge unwraps before forwarding arguments.
     startSequence++
-    const input = event.input && typeof event.input === 'object' ? event.input : {}
-    return {
-      input: {
-        ...input,
-        __nocx_tool_call_key: `${startSequence}:${event.toolCallId}`,
-      },
-    }
+    // OMP validates a returned replacement again and strips fields not in
+    // the public tool schema. Annotate the already validated arguments instead;
+    // mcpstdio removes this metadata before dispatching the tool.
+    event.input.__nocx_tool_call_key = `${startSequence}:${event.toolCallId}`
   })
 }

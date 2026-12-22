@@ -35,10 +35,6 @@ func (s *ProbeSlot[T]) Waiters() int {
 	return s.flight.waiters
 }
 
-// Reset discards the cached value and active flight pointer. Callers must hold
-// the owning ProbeRunner's lock.
-func (s *ProbeSlot[T]) Reset() { *s = ProbeSlot[T]{} }
-
 // ProbeRunner coordinates concurrent, cancellable, cached probes for a
 // connector without coupling them to any RPC dialect.
 type ProbeRunner struct {
@@ -56,12 +52,48 @@ func NewProbeRunner(timeout time.Duration) *ProbeRunner {
 	return &ProbeRunner{ctx: ctx, cancel: cancel, timeout: timeout}
 }
 
-func (r *ProbeRunner) Lock()        { r.mu.Lock() }
-func (r *ProbeRunner) Unlock()      { r.mu.Unlock() }
-func (r *ProbeRunner) Err() error   { return r.ctx.Err() }
-func (r *ProbeRunner) Cancel()      { r.cancel() }
-func (r *ProbeRunner) Wait()        { r.wg.Wait() }
-func (r *ProbeRunner) Go(fn func()) { r.wg.Go(fn) }
+func (r *ProbeRunner) Lock()      { r.mu.Lock() }
+func (r *ProbeRunner) Unlock()    { r.mu.Unlock() }
+
+// Cancel stops admitting new probes. It holds the admission lock while
+// cancelling, so every probe admitted before Close either joins the wait group
+// before Wait can observe it or is refused after the cancellation.
+func (r *ProbeRunner) Cancel() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cancel()
+}
+
+func (r *ProbeRunner) Wait() { r.wg.Wait() }
+
+// Go admits one background probe if the runner has not been cancelled. It
+// reports whether the probe was started.
+func (r *ProbeRunner) Go(fn func()) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ctx.Err() != nil {
+		return false
+	}
+	r.goLocked(fn)
+	return true
+}
+
+func (r *ProbeRunner) goLocked(fn func()) {
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		fn()
+	}()
+}
+
+// ResetProbe discards a slot's cached value and active flight under the same lock
+// that owns publication, so an in-flight probe can never cache into a retired
+// generation and Waiters never race a reset.
+func ResetProbe[T any](r *ProbeRunner, slot *ProbeSlot[T]) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	*slot = ProbeSlot[T]{}
+}
 
 // ReadProbe returns a cached value, joins an in-flight load, or starts one. If
 // the last waiter cancels, the load context is cancelled and the slot is
@@ -87,7 +119,7 @@ func ReadProbe[T any](ctx context.Context, r *ProbeRunner, slot *ProbeSlot[T], c
 		probeCtx, cancel := context.WithTimeout(r.ctx, r.timeout)
 		call = &probeResult[T]{done: make(chan struct{}), cancel: cancel}
 		slot.flight = call
-		r.wg.Go(func() {
+		r.goLocked(func() {
 			defer cancel()
 			call.value, call.err = load(probeCtx)
 			r.mu.Lock()

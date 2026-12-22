@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"hash"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +14,37 @@ import (
 )
 
 type resumeMarker = harness.ResumeMarker
+
+type validatedResume struct {
+	marker resumeMarker
+	hash   hash.Hash
+	info   os.FileInfo
+}
+
+func (c *Connector) rememberValidatedResume(key string, resume *validatedResume) {
+	c.resumeMu.Lock()
+	defer c.resumeMu.Unlock()
+	if c.validatedResumes == nil {
+		c.validatedResumes = make(map[string]*validatedResume)
+	}
+	c.validatedResumes[key] = resume
+}
+
+func (c *Connector) takeValidatedResume(key string) *validatedResume {
+	c.resumeMu.Lock()
+	defer c.resumeMu.Unlock()
+	resume := c.validatedResumes[key]
+	delete(c.validatedResumes, key)
+	return resume
+}
+
+func (c *Connector) forgetValidatedResume(key string, resume *validatedResume) {
+	c.resumeMu.Lock()
+	defer c.resumeMu.Unlock()
+	if c.validatedResumes[key] == resume {
+		delete(c.validatedResumes, key)
+	}
+}
 
 func validateResumeMarker(m resumeMarker) (hash.Hash, os.FileInfo, error) {
 	return harness.ValidateResumePrefix(m)
@@ -34,27 +64,31 @@ func (c *codec) checkpoint() error {
 
 // checkUnrecordedNativeSession rejects starting omp when a native session file
 // for sessionUUID already holds messages or corruption without a resume marker.
+// omp's explicit --session-dir layout is flat: only this conversation's files
+// are opened, and unrelated conversation files are never traversed or read.
 func checkUnrecordedNativeSession(sessionsDir, sessionUUID string) error {
-	if _, err := os.Stat(sessionsDir); errors.Is(err, os.ErrNotExist) {
+	entries, err := os.ReadDir(sessionsDir)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
-	} else if err != nil {
+	}
+	if err != nil {
 		return err
 	}
 	exact := sessionUUID + ".jsonl"
 	suffix := "_" + sessionUUID + ".jsonl"
-	return filepath.WalkDir(sessionsDir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
+	for _, entry := range entries {
 		if entry.IsDir() {
-			return nil
+			continue
 		}
 		name := entry.Name()
 		if name != exact && !strings.HasSuffix(name, suffix) {
-			return nil
+			continue
 		}
-		return inspectUnrecordedSessionFile(path)
-	})
+		if err := inspectUnrecordedSessionFile(filepath.Join(sessionsDir, name)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func inspectUnrecordedSessionFile(path string) error {

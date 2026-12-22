@@ -40,6 +40,9 @@ type Connector struct {
 	probes      *harness.ProbeRunner
 	generation  *probeGeneration
 	warmStarted bool
+
+	resumeMu         sync.Mutex
+	validatedResumes map[string]*validatedResume
 }
 
 func (*Connector) Facts() harness.Facts {

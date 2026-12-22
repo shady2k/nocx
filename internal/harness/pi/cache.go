@@ -78,7 +78,7 @@ func (c *Connector) InvalidateModelAuth(chosen string) {
 	_ = chosen
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.generation.catalogue.Reset()
+	harness.ResetProbe(c.probes, &c.generation.catalogue)
 }
 
 func environmentSource(base harness.Base) func(context.Context) ([]string, string, error) {
@@ -254,11 +254,13 @@ func (s probeCatalogue) servesDefault() bool {
 func (c *Connector) Warm(chosen string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.warmStarted || c.probes.Err() != nil {
+	if c.warmStarted {
+		return
+	}
+	if !c.probes.Go(func() { _, _ = c.CheckModel(context.Background(), chosen) }) {
 		return
 	}
 	c.warmStarted = true
-	c.probes.Go(func() { _, _ = c.CheckModel(context.Background(), chosen) })
 }
 
 // TurnFailed invalidates the snapshot used by a failed launch or a provider

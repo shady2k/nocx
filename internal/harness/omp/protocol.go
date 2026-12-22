@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,18 +72,23 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 	serverName := conversationMCPServerName(spec.ConversationID)
 	serverPrefix := "mcp__" + serverName + "_"
 	model := spec.Model
-	sessions := filepath.Join(root, "sessions")
+	sessions := filepath.Join(root, "sessions", sessionUUID)
 	resume := filepath.Join(root, "resume", key+".json")
+	var prevalidated *validatedResume
 	if rawResume, readErr := os.ReadFile(resume); readErr == nil { //nolint:gosec // connector-owned conversation metadata
 		var expected resumeMarker
 		if err = json.Unmarshal(rawResume, &expected); err != nil {
 			return harness.Launch{}, fmt.Errorf("omp conversation session was lost: invalid resume record: %w", err)
 		}
 		// Validate before spawning omp: omp exits status 1 before get_state
-		// when its persisted session file is corrupted or truncated.
-		if _, _, err = validateResumeMarker(expected); err != nil {
-			return harness.Launch{}, fmt.Errorf("omp conversation session was lost: %w", err)
+		// when its persisted session file is corrupted or truncated. The
+		// resulting hash is handed to the codec so get_state reuses this one
+		// pass instead of reading the whole prefix a second time.
+		h, info, validateErr := validateResumeMarker(expected)
+		if validateErr != nil {
+			return harness.Launch{}, fmt.Errorf("omp conversation session was lost: %w", validateErr)
 		}
+		prevalidated = &validatedResume{marker: expected, hash: h, info: info}
 	} else if !errors.Is(readErr, os.ErrNotExist) {
 		return harness.Launch{}, fmt.Errorf("check omp's resume record: %w", readErr)
 	} else if err = checkUnrecordedNativeSession(sessions, sessionUUID); err != nil {
@@ -212,6 +218,9 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 		"OMP_DAEMON_DIR=" + filepath.Join(privateDir, "daemon"),
 	}
 	ready = true
+	if prevalidated != nil {
+		c.rememberValidatedResume(promptPath, prevalidated)
+	}
 	return harness.Launch{
 		PromptPath: promptPath,
 		Argv:       argv,
@@ -224,6 +233,9 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 			}
 			if err := os.RemoveAll(privateDir); err != nil {
 				errs = append(errs, err)
+			}
+			if prevalidated != nil {
+				c.forgetValidatedResume(promptPath, prevalidated)
 			}
 			return errors.Join(errs...)
 		},
@@ -249,6 +261,13 @@ func (c *Connector) NewCodec(info harness.SessionInfo, launch harness.Launch) ha
 	raw, err := os.ReadFile(codec.markerPath) //nolint:gosec // connector-owned conversation metadata
 	if err == nil {
 		codec.markerErr = json.Unmarshal(raw, &codec.expected)
+		if codec.markerErr == nil {
+			if resume := c.takeValidatedResume(launch.PromptPath); resume != nil && resume.marker == codec.expected {
+				codec.seededHash = resume.hash
+				codec.seededInfo = resume.info
+				codec.reusedResume = true
+			}
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		codec.markerErr = err
 	}
@@ -256,22 +275,25 @@ func (c *Connector) NewCodec(info harness.SessionInfo, launch harness.Launch) ha
 }
 
 type codec struct {
-	promptPath  string
-	shimDir     string
-	readyFile   string
-	serverName  string
-	prompt      string
-	promptID    string
-	hasTools    bool
-	model       string
-	outcome     harness.Outcome
-	decode      func([]byte) ([]harness.Event, error)
-	markerPath  string
-	markerErr   error
-	expected    resumeMarker
-	tracker     harness.ResumeTracker
-	validated   bool
-	sessionFile string
+	promptPath   string
+	shimDir      string
+	readyFile    string
+	serverName   string
+	prompt       string
+	promptID     string
+	hasTools     bool
+	model        string
+	outcome      harness.Outcome
+	decode       func([]byte) ([]harness.Event, error)
+	markerPath   string
+	markerErr    error
+	expected     resumeMarker
+	tracker      harness.ResumeTracker
+	validated    bool
+	reusedResume bool
+	seededHash   hash.Hash
+	seededInfo   os.FileInfo
+	sessionFile  string
 }
 
 func (*codec) Setup() []harness.Step { return nil }
@@ -335,9 +357,20 @@ func (c *codec) readState(payload any) error {
 			return errors.New("omp conversation session was lost: persisted history could not be resumed")
 		}
 		if !c.validated {
-			h, info, err := validateResumeMarker(c.expected)
-			if err != nil {
-				return fmt.Errorf("omp conversation session was lost: %w", err)
+			h, info := c.seededHash, c.seededInfo
+			c.seededHash, c.seededInfo = nil, nil
+			if h != nil && info != nil {
+				current, err := os.Stat(sessionFile)
+				if err != nil || !os.SameFile(info, current) || info.Size() != current.Size() || !info.ModTime().Equal(current.ModTime()) {
+					h = nil // The child or another process changed the file since validation.
+				}
+			}
+			if h == nil || info == nil {
+				var err error
+				h, info, err = validateResumeMarker(c.expected)
+				if err != nil {
+					return fmt.Errorf("omp conversation session was lost: %w", err)
+				}
 			}
 			c.tracker.Seed(c.expected, h, info)
 			c.validated = true

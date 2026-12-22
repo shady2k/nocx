@@ -171,8 +171,13 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
     }
   }
 
+  /** Whether this agent's stored model is known from a successful roles.list.
+   *  Before the read answers — or when it failed — sending `model: null` would
+   *  erase a saved selection the page has not seen yet. */
+  const knowsModel = (agentId: string) => savedModels()[agentId] !== undefined
+
   const selectAnswering = async (agentId: string): Promise<void> => {
-    if (!props.rolesClient) return
+    if (!props.rolesClient || !knowsModel(agentId)) return
     setSelecting(agentId)
     setError('')
     try {
@@ -319,7 +324,7 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
                               <Badge tone="info">
                                 {t('agents.installed.activeAnswering', 'Answering')}
                               </Badge>
-                            ) : (
+                            ) : knowsModel(agent.id) ? (
                               <Button
                                 size="sm"
                                 variant="default"
@@ -328,7 +333,7 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
                               >
                                 {t('agents.installed.useForAnswering', 'Use for answering')}
                               </Button>
-                            )
+                            ) : null
                           ) : null
                         }
                       />

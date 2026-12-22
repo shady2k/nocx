@@ -212,6 +212,132 @@ test('planShards never trades away available repeats for a smaller projected tot
   )
 })
 
+function summarizeChangedRepeats(shards, secondsByFile, changedFiles) {
+  const changed = new Set(changedFiles)
+  return shards.map((shard) => {
+    const shardChanged = shard.files.filter((file) => changed.has(file))
+    const changedSeconds = shardChanged.reduce((sum, file) => sum + secondsByFile[file], 0)
+    const repeats = repeatCountForSeconds(changedSeconds)
+    return {
+      changedSeconds,
+      repeats,
+      repeatedSpecs: repeats > 0 ? shardChanged.length : 0,
+      specRepeats: shardChanged.length * repeats,
+      repeatSeconds: changedSeconds * repeats,
+    }
+  })
+}
+
+test('planShards preserves final-plan repeats when one spec exceeds the repeat budget', () => {
+  const files = [
+    'e2e/c1.spec.ts',
+    'e2e/c2.spec.ts',
+    'e2e/c3.spec.ts',
+    'e2e/c4.spec.ts',
+    'e2e/c5.spec.ts',
+  ]
+  const caseCounts = Object.fromEntries(files.map((file) => [file, 1]))
+  const seconds = {
+    'e2e/c1.spec.ts': 2700,
+    'e2e/c2.spec.ts': 700,
+    'e2e/c3.spec.ts': 650,
+    'e2e/c4.spec.ts': 600,
+    'e2e/c5.spec.ts': 550,
+  }
+  const plan = planShards(
+    'chromium',
+    files,
+    { seconds, case_counts: caseCounts },
+    caseCounts,
+    2,
+    files,
+  )
+
+  assertCoverage(files, 5, plan.shards)
+  const summary = summarizeChangedRepeats(plan.shards, seconds, files)
+  assert.deepEqual(
+    plan.shards.map((shard) => shard.files),
+    [
+      ['e2e/c2.spec.ts', 'e2e/c3.spec.ts', 'e2e/c4.spec.ts'],
+      ['e2e/c1.spec.ts', 'e2e/c5.spec.ts'],
+    ],
+  )
+  assert.deepEqual(
+    summary.map((item) => item.repeats),
+    [1, 0],
+  )
+  assert.equal(
+    summary.reduce((sum, item) => sum + item.repeatedSpecs, 0),
+    3,
+  )
+  assert.equal(
+    summary.reduce((sum, item) => sum + item.specRepeats, 0),
+    3,
+  )
+  assert.deepEqual(
+    plan.shards.map((shard) => shard.repeatSeconds),
+    summary.map((item) => item.repeatSeconds),
+  )
+  assert.deepEqual(
+    plan.shards.map(({ seconds: shardSeconds, repeatSeconds }) => shardSeconds + repeatSeconds),
+    [3900, 3250],
+  )
+
+  const pairFiles = ['e2e/c1.spec.ts', 'e2e/c2.spec.ts']
+  const pairCases = { 'e2e/c1.spec.ts': 1, 'e2e/c2.spec.ts': 1 }
+  const pairSeconds = { 'e2e/c1.spec.ts': 2700, 'e2e/c2.spec.ts': 300 }
+  const pairPlan = planShards(
+    'chromium',
+    pairFiles,
+    { seconds: pairSeconds, case_counts: pairCases },
+    pairCases,
+    2,
+    pairFiles,
+  )
+  assertCoverage(pairFiles, 2, pairPlan.shards)
+  assert.deepEqual(
+    pairPlan.shards.map((shard) => shard.files),
+    [['e2e/c1.spec.ts'], ['e2e/c2.spec.ts']],
+  )
+  assert.deepEqual(
+    summarizeChangedRepeats(pairPlan.shards, pairSeconds, pairFiles).map((item) => item.repeats),
+    [0, 3],
+  )
+})
+
+test('planShards keeps the higher-repeat shard when an extra spec must zero one shard', () => {
+  const files = ['e2e/c1.spec.ts', 'e2e/c2.spec.ts', 'e2e/c3.spec.ts']
+  const caseCounts = Object.fromEntries(files.map((file) => [file, 1]))
+  const seconds = {
+    'e2e/c1.spec.ts': 1300,
+    'e2e/c2.spec.ts': 1300,
+    'e2e/c3.spec.ts': 1200,
+  }
+  const plan = planShards(
+    'chromium',
+    files,
+    { seconds, case_counts: caseCounts },
+    caseCounts,
+    2,
+    files,
+  )
+
+  assertCoverage(files, 3, plan.shards)
+  assert.deepEqual(
+    plan.shards.map((shard) => shard.files),
+    [['e2e/c3.spec.ts'], ['e2e/c1.spec.ts', 'e2e/c2.spec.ts']],
+  )
+  const summary = summarizeChangedRepeats(plan.shards, seconds, files)
+  assert.deepEqual(
+    summary.map((item) => item.repeats),
+    [2, 0],
+  )
+  assert.equal(
+    summary.reduce((sum, item) => sum + item.specRepeats, 0),
+    2,
+  )
+})
+
 test('four-shard assignment is deterministic, ties resolved by file name and lowest shard', () => {
   const files = ['e2e/z.spec.ts', 'e2e/a.spec.ts', 'e2e/m.spec.ts', 'e2e/b.spec.ts']
   const measured = {

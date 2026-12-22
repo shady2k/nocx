@@ -90,10 +90,12 @@ import { killFarHelper } from './far-helper-faults'
 import { startFaultProxy, type FaultProxy } from './fault-proxy'
 import { createRepo, type GitRepo } from './git-fixture'
 import {
+  cleanupAfterFailedStart,
   createShortRemoteHome,
   hostKeyFingerprint,
   portsExecs,
   recordHostMethod,
+  removeDirsIndependently,
   rpc,
   startSshd,
   stopSshd,
@@ -205,37 +207,57 @@ async function startHost(
   // it cannot show up as a change.
   const remoteHome = createShortRemoteHome()
   let killDir: string | null = null
-  try {
-    const repo = createRepo({ root: remoteHome })
-    writeFileSync(path.join(repo.root, '.git', 'info', 'exclude'), '.nocx/\n', { flag: 'a' })
-    killDir = killable ? mkdtempSync(path.join(tmpdir(), 'nocx-ssh-panels-kill-')) : null
-    const fixture = await startSshd({
-      home: remoteHome,
-      cwd: repo.root,
-      ...(portsTools === undefined ? {} : { portsTools }),
-      ...(killDir === null
-        ? { args: extraArgs.length === 0 ? undefined : extraArgs }
-        : { args: ['-helper-kill-dir', killDir, '-shell', 'zsh', ...extraArgs] }),
-    })
-    return { fixture, remoteHome, repo, killDir }
-  } catch (error) {
-    rmSync(remoteHome, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
-    if (killDir !== null) rmSync(killDir, { recursive: true, force: true })
-    throw error
-  }
+  return cleanupAfterFailedStart(
+    async () => {
+      const repo = createRepo({ root: remoteHome })
+      writeFileSync(path.join(repo.root, '.git', 'info', 'exclude'), '.nocx/\n', { flag: 'a' })
+      killDir = killable ? mkdtempSync(path.join(tmpdir(), 'nocx-ssh-panels-kill-')) : null
+      const fixture = await startSshd({
+        home: remoteHome,
+        cwd: repo.root,
+        ...(portsTools === undefined ? {} : { portsTools }),
+        ...(killDir === null
+          ? { args: extraArgs.length === 0 ? undefined : extraArgs }
+          : { args: ['-helper-kill-dir', killDir, '-shell', 'zsh', ...extraArgs] }),
+      })
+      return { fixture, remoteHome, repo, killDir }
+    },
+    () => [remoteHome, killDir],
+  )
 }
 
-async function stopHost(host: Host): Promise<void> {
+async function stopFixtureAndDirs(
+  fixture: SshdFixture,
+  dirs: readonly (string | null | undefined)[],
+): Promise<void> {
   // The kill AND the port-tool directory it created: a killed fixture runs no
   // deferred function, so the teardown a spec performs is the one that removes
   // what the fixture made (sshd-fixture.ts stopSshd).
-  await stopSshd(host.fixture)
+  let firstError: unknown
+  let failed = false
+  try {
+    await stopSshd(fixture)
+  } catch (error) {
+    firstError = error
+    failed = true
+  }
   // The far helper is this machine's process too: between the daemon's death
   // and the fixture's, one can still be writing its `.nocx` tree under the
   // home, which is the checkout. Retries are the difference between a cleanup
   // that reports the product and one that reports itself.
-  rmSync(host.repo.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
-  if (host.killDir !== null) rmSync(host.killDir, { recursive: true, force: true })
+  try {
+    removeDirsIndependently(dirs, { maxRetries: 20, retryDelay: 100 })
+  } catch (error) {
+    if (!failed) {
+      firstError = error
+      failed = true
+    }
+  }
+  if (failed) throw firstError
+}
+
+async function stopHost(host: Host): Promise<void> {
+  await stopFixtureAndDirs(host.fixture, [host.repo.root, host.killDir])
 }
 
 /** Answer the connection-password ask the fixture poses: the one password it
@@ -727,8 +749,15 @@ test('one port tool on one host: the saved tab and the hand-typed tab both list 
         // A cleanup that throws would replace the real failure with its own.
       }
     }
-    if (fixture !== null) await stopSshd(fixture)
-    rmSync(remoteHome, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    if (fixture === null) {
+      try {
+        removeDirsIndependently([remoteHome], { maxRetries: 20, retryDelay: 100 })
+      } catch {
+        // Preserve the startup failure before READY.
+      }
+    } else {
+      await stopFixtureAndDirs(fixture, [remoteHome])
+    }
   }
 })
 

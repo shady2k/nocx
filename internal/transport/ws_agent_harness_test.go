@@ -109,7 +109,7 @@ func TestAgentHarnessDisconnectClosesCompletedConversation(t *testing.T) {
 	_, logger := logtest.New(t)
 	server := NewWSServer(logger, nil, WithAgentHarness("test", backend))
 	state := newConnState()
-	state.agentConversations = map[string]struct{}{"pane": {}}
+	state.agentConversations = map[string]map[string]struct{}{"test": {"pane": {}}}
 	server.closeAgentConversations(t.Context(), state)
 	if id := <-backend.closed; id != "pane" {
 		t.Fatalf("closed: %q", id)

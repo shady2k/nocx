@@ -17,8 +17,8 @@ import (
 type probeGenerationKey struct{}
 
 type probeGeneration struct {
-	environment probe[probeEnvironment]
-	catalogue   probe[probeCatalogue]
+	environment harness.ProbeSlot[probeEnvironment]
+	catalogue   harness.ProbeSlot[probeCatalogue]
 }
 
 type probeEnvironment struct {
@@ -32,69 +32,8 @@ type probeCatalogue struct {
 	selected string
 }
 
-type probe[T any] struct {
-	cached *T
-	flight *probeResult[T]
-}
-
-type probeResult[T any] struct {
-	done    chan struct{}
-	value   T
-	err     error
-	cancel  context.CancelFunc
-	waiters int
-}
-
-func readProbe[T any](ctx context.Context, c *Connector, slot *probe[T], cacheable func(T) bool, load func(context.Context) (T, error)) (T, bool, error) {
-	var zero T
-	c.mu.Lock()
-	if err := ctx.Err(); err != nil {
-		c.mu.Unlock()
-		return zero, false, err
-	}
-	if err := c.probeContext.Err(); err != nil {
-		c.mu.Unlock()
-		return zero, false, err
-	}
-	if slot.cached != nil {
-		value := *slot.cached
-		c.mu.Unlock()
-		return value, true, nil
-	}
-	call := slot.flight
-	if call == nil {
-		probeCtx, cancel := context.WithTimeout(c.probeContext, readinessTimeout)
-		call = &probeResult[T]{done: make(chan struct{}), cancel: cancel}
-		slot.flight = call
-		c.probes.Go(func() {
-			defer cancel()
-			call.value, call.err = load(probeCtx)
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			if slot.flight == call {
-				if call.err == nil && probeCtx.Err() == nil && (cacheable == nil || cacheable(call.value)) {
-					slot.cached = &call.value
-				}
-				slot.flight = nil
-			}
-			close(call.done)
-		})
-	}
-	call.waiters++
-	c.mu.Unlock()
-	select {
-	case <-ctx.Done():
-		c.mu.Lock()
-		call.waiters--
-		if call.waiters == 0 && slot.flight == call {
-			slot.flight = nil
-			call.cancel()
-		}
-		c.mu.Unlock()
-		return zero, false, ctx.Err()
-	case <-call.done:
-		return call.value, false, call.err
-	}
+func readProbe[T any](ctx context.Context, c *Connector, slot *harness.ProbeSlot[T], cacheable func(T) bool, load func(context.Context) (T, error)) (T, bool, error) {
+	return harness.ReadProbe(ctx, c.probes, slot, cacheable, load)
 }
 
 func newProbeGeneration() *probeGeneration {
@@ -130,7 +69,7 @@ func (c *Connector) InvalidateModelAuth(chosen string) {
 	_ = chosen
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.generation.catalogue = probe[probeCatalogue]{}
+	c.generation.catalogue.Reset()
 }
 
 func environmentSource(base harness.Base) func(context.Context) ([]string, string, error) {
@@ -284,11 +223,11 @@ func (s probeCatalogue) servesDefault() bool {
 func (c *Connector) Warm(chosen string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.warmStarted || c.probeContext.Err() != nil {
+	if c.warmStarted || c.probes.Err() != nil {
 		return
 	}
 	c.warmStarted = true
-	c.probes.Go(func() { _, _ = c.CheckModel(c.probeContext, chosen) })
+	c.probes.Go(func() { _, _ = c.CheckModel(context.Background(), chosen) })
 }
 
 // TurnFailed invalidates the snapshot used by a failed launch or an

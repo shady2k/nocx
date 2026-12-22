@@ -114,12 +114,14 @@ func TestSessionLaunchIsPrivateAndUsesShimPackage(t *testing.T) {
 		var cfgData struct {
 			ServerPrefix string `json:"serverPrefix"`
 			PromptFile   string `json:"promptFile"`
+			ReadyFile    string `json:"readyFile"`
 		}
 		if err = json.Unmarshal(raw, &cfgData); err != nil {
 			t.Fatal(err)
 		}
-		if cfgData.ServerPrefix != "mcp__"+wantServer+"_" || cfgData.PromptFile != launch.PromptPath {
-			t.Fatalf("config: %+v", cfgData)
+		wantReady := filepath.Join(filepath.Dir(launch.PromptPath), "shim-ready.json")
+		if cfgData.ServerPrefix != "mcp__"+wantServer+"_" || cfgData.PromptFile != launch.PromptPath || cfgData.ReadyFile != wantReady {
+			t.Fatalf("config: %+v (want readyFile=%q)", cfgData, wantReady)
 		}
 		if slices.Contains(launch.Argv, "--no-extensions") {
 			t.Fatalf("launch must not pass --no-extensions: %+v", launch.Argv)
@@ -211,17 +213,117 @@ func TestCodecCancelSteerAndToolBoundaryChecks(t *testing.T) {
 		t.Fatalf("BeginTurn plan = %+v", plan)
 	}
 	server := conversationMCPServerName(spec.ConversationID)
-	allowed := map[string]any{"dumpTools": []any{map[string]any{"name": "mcp__" + server + "_probe"}}}
-	if err := plan[0].Check(allowed); err != nil {
-		t.Fatalf("allowed dumpTools rejected: %v", err)
+	prefix := "mcp__" + server + "_"
+	allowed := map[string]any{"dumpTools": []any{map[string]any{"name": prefix + "probe"}}}
+	readyFile := filepath.Join(filepath.Dir(launch.PromptPath), "shim-ready.json")
+	// Without the shim's positive readiness marker, even a clean dumpTools must fail.
+	if err := plan[0].Check(allowed); err == nil {
+		t.Fatal("missing shim readiness marker was accepted")
 	}
-	leaked := map[string]any{"dumpTools": []any{map[string]any{"name": "mcp__" + server + "_probe"}, map[string]any{"name": "probe_custom"}}}
+	// Missing dumpTools must fail even after the shim marker is written.
+	writeReady := func(srvPrefix string, tools []string) {
+		t.Helper()
+		raw, err := json.Marshal(struct {
+			ServerPrefix string   `json:"serverPrefix"`
+			Tools        []string `json:"tools"`
+		}{srvPrefix, tools})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(readyFile, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeReady("mcp__other_", []string{"mcp__other_probe"})
+	if err := plan[0].Check(allowed); err == nil {
+		t.Fatal("mismatched shim readiness prefix was accepted")
+	}
+	writeReady(prefix, []string{"probe_custom"})
+	if err := plan[0].Check(allowed); err == nil {
+		t.Fatal("foreign tool in shim readiness marker was accepted")
+	}
+	writeReady(prefix, []string{})
+	if err := plan[0].Check(allowed); err == nil {
+		t.Fatal("empty shim readiness marker with MCP bridge was accepted")
+	}
+	writeReady(prefix, []string{prefix + "probe"})
+	if err := plan[0].Check(map[string]any{}); err == nil {
+		t.Fatal("missing dumpTools was accepted")
+	}
+	if err := plan[0].Check(allowed); err != nil {
+		t.Fatalf("allowed dumpTools with confirmed shim rejected: %v", err)
+	}
+	leaked := map[string]any{"dumpTools": []any{map[string]any{"name": prefix + "probe"}, map[string]any{"name": "probe_custom"}}}
 	if err := plan[0].Check(leaked); err == nil {
 		t.Fatal("ambient tool in dumpTools was not rejected")
 	}
 	empty := map[string]any{"dumpTools": []any{}}
 	if err := plan[0].Check(empty); err == nil {
 		t.Fatal("empty dumpTools with configured MCP bridge was not rejected")
+	}
+	// Tool-less turns still require both dumpTools and shim readiness confirmation.
+	noToolsSpec := harness.TurnSpec{ConversationID: spec.ConversationID, Dir: t.TempDir()}
+	noToolsPlan := cd.BeginTurn(noToolsSpec)
+	writeReady(prefix, []string{})
+	if err := noToolsPlan[0].Check(map[string]any{}); err == nil {
+		t.Fatal("tool-less turn accepted missing dumpTools")
+	}
+	if err := os.Remove(readyFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := noToolsPlan[0].Check(map[string]any{"dumpTools": []any{}}); err == nil {
+		t.Fatal("tool-less turn accepted missing shim readiness marker")
+	}
+}
+
+func TestStartRejectsUnrecordedNativeHistoryBeforeSpawn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+		wantErr bool
+	}{
+		{
+			name:    "nonempty native history without marker",
+			content: `{"type":"session","id":"s"}` + "\n" + `{"type":"message","id":"m1","message":{"role":"user","content":"hi"}}` + "\n",
+			wantErr: true,
+		},
+		{
+			name:    "corrupt native session without marker",
+			content: "not valid json\n",
+			wantErr: true,
+		},
+		{
+			name:    "header only native file without messages",
+			content: `{"type":"session","id":"s"}` + "\n",
+			wantErr: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			convID := "unrecorded-conv"
+			uuid := conversationSessionID(convID)
+			sessionsDir := filepath.Join(dataDir, "omp", "sessions")
+			if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			native := filepath.Join(sessionsDir, "2026-12-22T00-00-00-000Z_"+uuid+".jsonl")
+			if err := os.WriteFile(native, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// Empty PATH proves rejection occurs strictly inside Start before spawning omp.
+			c := newTestConnector(t, dataDir, []string{"PATH=" + t.TempDir()})
+			launch, err := c.Start(context.Background(), harness.TurnSpec{ConversationID: convID, Dir: t.TempDir()})
+			if tc.wantErr {
+				if err == nil || !strings.Contains(strings.ToLower(err.Error()), "lost") {
+					t.Fatalf("Start = %+v, err=%v; want lost error before spawn", launch, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("header-only file rejected: %v", err)
+			}
+			_ = launch.Cleanup()
+		})
 	}
 }
 

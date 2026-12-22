@@ -2115,7 +2115,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'agents.installed.notInstalled': 'Не установлен',
   'agents.installed.installed': 'Установлен',
   'agents.installed.notConfigured': 'Не настроен',
-  'agents.installed.hint.notInstalled': 'Установите pi, чтобы использовать этого агента.',
+  'agents.installed.hint.notInstalled': 'Установите {agent}, чтобы использовать этого агента.',
+  'agents.installed.activeAnswering': 'Отвечает',
+  'agents.installed.useForAnswering': 'Использовать для ответов',
   'agents.installed.models': 'Модели, доступные этому агенту:',
   'agents.installed.modelsAvailable': {
     one: 'Доступна {count} модель',

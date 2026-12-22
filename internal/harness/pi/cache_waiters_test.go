@@ -6,12 +6,13 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/shady2k/nocx/internal/harness"
 	"github.com/shady2k/nocx/internal/waittest"
 )
 
 func TestProbeCancelledLastWaiterCannotOverwriteReplacement(t *testing.T) {
 	c := newTestConnector(t, t.TempDir(), nil)
-	var slot probe[int]
+	var slot harness.ProbeSlot[int]
 	entered := make(chan struct{})
 	cancelled := make(chan struct{})
 	release := make(chan struct{})
@@ -50,14 +51,14 @@ func TestProbeCancelledLastWaiterCannotOverwriteReplacement(t *testing.T) {
 	if err := c.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if slot.cached == nil || *slot.cached != 2 {
+	if slot.Cached() == nil || *slot.Cached() != 2 {
 		t.Fatal("old probe overwrote replacement")
 	}
 }
 
 func TestProbeOneOfTwoWaitersCancels(t *testing.T) {
 	c := newTestConnector(t, t.TempDir(), nil)
-	var slot probe[int]
+	var slot harness.ProbeSlot[int]
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	finish := sync.OnceFunc(func() { close(release) })
@@ -79,9 +80,9 @@ func TestProbeOneOfTwoWaitersCancels(t *testing.T) {
 	go func() { v, _, _ := readProbe(context.Background(), c, &slot, nil, load); second <- v }()
 	// Observe registration under the same mutex that protects the flight.
 	waittest.WaitFor(t, "both waiters join the probe", func() bool {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return slot.flight != nil && slot.flight.waiters == 2
+		c.probes.Lock()
+		defer c.probes.Unlock()
+		return slot.Waiters() == 2
 	})
 	cancel()
 	if err := <-first; !errors.Is(err, context.Canceled) {

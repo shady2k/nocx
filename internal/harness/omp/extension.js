@@ -1,5 +1,5 @@
 /* global process */
-import { readFileSync, unlinkSync } from 'node:fs'
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 
 export default function (pi) {
   const configPath = process.env.NOCX_OMP_SESSION_FILE
@@ -12,6 +12,7 @@ export default function (pi) {
   }
 
   const allowedPrefix = typeof session.serverPrefix === 'string' ? session.serverPrefix : ''
+  const readyFile = typeof session.readyFile === 'string' ? session.readyFile : ''
   let startSequence = 0
 
   async function restrictTools() {
@@ -23,6 +24,13 @@ export default function (pi) {
           typeof name === 'string' && allowedPrefix !== '' && name.startsWith(allowedPrefix),
       )
     await pi.setActiveTools(allowed)
+    if (readyFile !== '') {
+      const tempPath = `${readyFile}.tmp`
+      writeFileSync(tempPath, JSON.stringify({ serverPrefix: allowedPrefix, tools: allowed }), {
+        mode: 0o600,
+      })
+      renameSync(tempPath, readyFile)
+    }
   }
 
   pi.on('session_start', async () => {

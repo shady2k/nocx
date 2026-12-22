@@ -1936,7 +1936,7 @@ func New(opts ...Option) (*App, error) {
 	assistantAgent := pi.NewWithBase(paths.DataDir(), nil, harness.Base{Tools: assistantTools.newSession})
 	ompAgent := omp.NewWithBase(paths.DataDir(), nil, harness.Base{Tools: assistantTools.newSession})
 	tpOpts = append(tpOpts, transport.WithAgentCatalogue(harness.NewCatalogue(map[string]harness.Harness{"pi": assistantAgent, "omp": ompAgent})))
-	tpOpts = append(tpOpts, transport.WithAgentHarness("pi", assistantAgent))
+	tpOpts = append(tpOpts, transport.WithAgentHarnesses("pi", map[string]harness.Harness{"pi": assistantAgent, "omp": ompAgent}))
 	tpOpts = append(tpOpts, transport.WithRemoteLifecycle(remoteLifecycle))
 	tpOpts = append(tpOpts, transport.WithLifecyclePublisher(lifecyclePub))
 
@@ -3323,12 +3323,30 @@ func (a *App) Start(ctx context.Context) error {
 	if err := a.Transport.Start(ctx); err != nil {
 		return err
 	}
-	if a.assistantAgent != nil && a.assistantRoles != nil {
-		assignments, err := a.assistantRoles.LoadRoleAssignments()
+	if a.assistantRoles != nil {
+		selected, err := a.assistantRoles.LoadAnsweringAgent()
 		if err != nil {
-			a.Logger.Warn("could not read the answering agent's model choice", "error", err)
+			a.Logger.Warn("could not read the answering agent choice", "error", err)
 		} else {
-			a.assistantAgent.Warm(profile.AssignedModel(profile.RoleAnswering, "pi", assignments))
+			if selected == "" {
+				selected = "pi"
+			}
+			assignments, err := a.assistantRoles.LoadRoleAssignments()
+			if err != nil {
+				a.Logger.Warn("could not read the answering agent's model choice", "error", err)
+			} else {
+				model := profile.AssignedModel(profile.RoleAnswering, selected, assignments)
+				switch selected {
+				case "pi":
+					if a.assistantAgent != nil {
+						a.assistantAgent.Warm(model)
+					}
+				case "omp":
+					if a.ompAgent != nil {
+						a.ompAgent.Warm(model)
+					}
+				}
+			}
 		}
 	}
 

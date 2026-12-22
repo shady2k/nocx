@@ -1810,7 +1810,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'agents.installed.notInstalled': 'Not installed',
   'agents.installed.installed': 'Installed',
   'agents.installed.notConfigured': 'Not configured',
-  'agents.installed.hint.notInstalled': 'Install pi to use this agent.',
+  'agents.installed.hint.notInstalled': 'Install {agent} to use this agent.',
+  'agents.installed.activeAnswering': 'Answering',
+  'agents.installed.useForAnswering': 'Use for answering',
   'agents.installed.models': 'Models available to this agent:',
   'agents.installed.modelsAvailable': {
     one: '{count} model available',

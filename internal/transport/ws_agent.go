@@ -839,6 +839,7 @@ type agentHandlers struct {
 	client       assistant.Client
 	harness      agentharness.Harness
 	harnessID    string
+	harnesses    map[string]agentharness.Harness
 	askSub       control.Submission
 	// fetcher is the guarded direct-network seam for fetch.url.
 	fetcher apifetch.TextFetcher
@@ -1149,17 +1150,22 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 	// tools, which is the state before readScreen.
 	runGrant := h.grantFor(p.SessionID)
 
-	if h.harness == nil {
+	agentID, target, resolveErr := h.resolveAnsweringHarness(ctx)
+	if resolveErr != nil {
+		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: resolveErr.Error()})
+		return
+	}
+	if target == nil {
 		_ = h.r.TryError(req.ID, RPCError{Code: -32603, Message: "the answering agent is not available"})
 		return
 	}
-	chat, err := h.agentChat(ctx, chatAnchor(sid, sess.PaneID()))
+	chat, err := h.agentChatFor(ctx, agentID, chatAnchor(sid, sess.PaneID()))
 	if err != nil {
 		h.answerError(req, err)
 		return
 	}
 	conversation := chat.Conversation
-	model, pinned, err := h.answeringChoice(ctx, chat)
+	model, pinned, err := h.answeringChoiceFor(ctx, agentID, chat)
 	if err != nil {
 		h.answerError(req, err)
 		return
@@ -1168,7 +1174,7 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 	if pinned {
 		pinnedModel = model
 	}
-	facts := content.RunFacts{Mode: "explain", Harness: h.harnessID, ConversationID: conversation, Model: pinnedModel}
+	facts := content.RunFacts{Mode: "explain", Harness: agentID, ConversationID: conversation, Model: pinnedModel}
 	in.Facts = facts
 
 	// Record the turn before the harness starts so streamed events have a durable entry.
@@ -1222,6 +1228,8 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 		control:      runControl,
 		entryID:      askRes.EntryID,
 		conversation: conversation,
+		harness:      target,
+		harnessID:    agentID,
 		question:     in.Question,
 		model:        model,
 		pinnedModel:  pinnedModel,
@@ -1243,9 +1251,12 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 	}
 	h.state.mu.Lock()
 	if h.state.agentConversations == nil {
-		h.state.agentConversations = make(map[string]struct{})
+		h.state.agentConversations = make(map[string]map[string]struct{})
 	}
-	h.state.agentConversations[conversation] = struct{}{}
+	if h.state.agentConversations[agentID] == nil {
+		h.state.agentConversations[agentID] = make(map[string]struct{})
+	}
+	h.state.agentConversations[agentID][conversation] = struct{}{}
 	h.state.mu.Unlock()
 	h.pendingRunsMu.Lock()
 	h.pendingRuns[rc.runID] = rc
@@ -1267,6 +1278,20 @@ func (h agentHandlers) handleAsk(ctx context.Context, req jsonrpcRequest) {
 	}
 }
 
+func (rc askRunContext) activeHarness(h agentHandlers) agentharness.Harness {
+	if rc.harness != nil {
+		return rc.harness
+	}
+	return h.harness
+}
+
+func (rc askRunContext) activeHarnessID(h agentHandlers) string {
+	if rc.harnessID != "" {
+		return rc.harnessID
+	}
+	return h.harnessID
+}
+
 // askRunContext is the durable run identity and non-secret input handed to the
 // stream task. Secret material is resolved by that task and never persisted.
 type askRunContext struct {
@@ -1274,6 +1299,8 @@ type askRunContext struct {
 	control      *agentRunControl
 	entryID      string
 	conversation string
+	harness      agentharness.Harness
+	harnessID    string
 	question     string
 	model        string
 	pinnedModel  string
@@ -1398,8 +1425,8 @@ func (h agentHandlers) runAskStream(ctx context.Context, rc askRunContext, r Res
 		return
 	}
 
-	if h.harness != nil {
-		ready, err := h.checkAnsweringModel(ctx, rc.model)
+	if target := rc.activeHarness(h); target != nil {
+		ready, err := checkAnsweringModelFor(ctx, target, rc.model)
 		if ctx.Err() != nil {
 			streamErr = ctx.Err()
 			reason, sentence := classifyAskFailure(streamErr, rc.model)
@@ -1822,7 +1849,8 @@ func (h agentHandlers) askHarness(ctx context.Context, rc askRunContext, p assis
 	// of the emitter, and a turn that has already left releases the sender
 	// through deliveryCtx below rather than by dropping a frame silently.
 	settles := make(chan assistant.ToolSettled)
-	if h.harness == nil {
+	target := rc.activeHarness(h)
+	if target == nil {
 		return errors.New("the answering agent is not available")
 	}
 	var authority agentharness.TurnAuthority
@@ -1871,14 +1899,15 @@ func (h agentHandlers) askHarness(ctx context.Context, rc askRunContext, p assis
 	if conversation == "" {
 		conversation = string(rc.sessionID)
 	}
-	turn, err := h.harness.Run(ctx, agentharness.TurnSpec{
+	harnessID := rc.activeHarnessID(h)
+	turn, err := target.Run(ctx, agentharness.TurnSpec{
 		ConversationID: conversation,
 		ModelSelected: func(admissionCtx context.Context, model string) error {
 			if h.op == nil {
 				return nil
 			}
 			return h.op.Run(admissionCtx, func(ctx context.Context, svc capability.AgentService) error {
-				return svc.PinConversationModel(ctx, conversation, h.harnessID, model)
+				return svc.PinConversationModel(ctx, conversation, harnessID, model)
 			})
 		},
 		Text:         rc.question + assistant.TurnContext(rc.promptFacts),
@@ -2172,7 +2201,7 @@ func (h agentHandlers) handleSteer(ctx context.Context, req jsonrpcRequest) {
 	// this handler finds out by trying (ADR-anntnxdj decision 4). An agent that
 	// cannot steer still gets the person's answer to the question above; the
 	// message itself is kept and asked as the conversation's next question.
-	if h.harness != nil && h.harness.Facts().Steering == agentharness.QueuesNextQuestion {
+	if target := rc.activeHarness(h); target != nil && target.Facts().Steering == agentharness.QueuesNextQuestion {
 		h.log.Info("agent steer: the agent queues the message as the next question", "run", p.RunID)
 		_ = h.r.TryResult(req.ID, mustMarshal(agentSteerResponse{RunID: p.RunID, Outcome: steerNextQuestion}))
 		return
@@ -2881,7 +2910,7 @@ func (h agentHandlers) terminalize(ctx context.Context, rc askRunContext, state 
 	}
 	unarmedBounds := unarmedRunLeaseSentences(rc)
 	notices := h.runNotices(rc.runID)
-	if model == "" && rc.pinnedModel == "" && h.harness != nil && state == content.RunCompleted {
+	if model == "" && rc.pinnedModel == "" && rc.activeHarness(h) != nil && state == content.RunCompleted {
 		notices = append(notices, "the agent did not report which model answered; this conversation cannot promise to keep the same model")
 	}
 	notification := agentRunState{
@@ -3146,7 +3175,7 @@ func (s *WSServer) agentSpecs(contentSub control.Submission, contentGate control
 			op: agentOp, configOp: configOp,
 			noteOp: noteOp, snippetOp: snippetOp, agentTools: agentTools,
 			client: client, askSub: askSub,
-			harness: s.agentHarness, harnessID: s.agentHarnessID,
+			harness: s.agentHarness, harnessID: s.agentHarnessID, harnesses: s.agentHarnesses,
 			fetcher: s.agentFetcher, attemptLedger: attemptLedger, grantFor: s.runGrantFor,
 			requester: s, screenCapture: s, sessions: s, expansions: s, scripts: s, knownMaterial: s.agentKnownMaterial,
 			filesOpen: filesOpen, filesBind: filesBind, filesDomains: filesDomains,

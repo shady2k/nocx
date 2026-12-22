@@ -36,12 +36,10 @@ type Connector struct {
 	manager         *harness.SessionManager
 	readEnvironment func(context.Context) ([]string, string, error)
 
-	mu           sync.Mutex
-	probeContext context.Context
-	cancelProbes context.CancelFunc
-	probes       sync.WaitGroup
-	generation   *probeGeneration
-	warmStarted  bool
+	mu          sync.Mutex
+	probes      *harness.ProbeRunner
+	generation  *probeGeneration
+	warmStarted bool
 }
 
 func (*Connector) Facts() harness.Facts {
@@ -79,9 +77,7 @@ func (c *Connector) Run(ctx context.Context, spec harness.TurnSpec) (harness.Tur
 }
 
 func (c *Connector) Close(ctx context.Context) error {
-	c.mu.Lock()
-	c.cancelProbes()
-	c.mu.Unlock()
+	c.probes.Cancel()
 	err := c.manager.Close(ctx)
 	c.probes.Wait()
 	return err

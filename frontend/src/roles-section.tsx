@@ -28,6 +28,8 @@ export interface RolesSectionProps {
   client: RolesClient
   agentId: string
   models: readonly { id: string; name: string }[]
+  onModelLoaded?: (model: string | null) => void
+  onAssigned?: (model: string | null) => void
 }
 
 /** The role this version actually asks for. */
@@ -50,7 +52,9 @@ export function RolesSection(props: RolesSectionProps) {
     setBusy(true)
     setError('')
     try {
-      setRoles((await props.client.listRoles(props.agentId)).roles)
+      const listed = (await props.client.listRoles(props.agentId)).roles
+      setRoles(listed)
+      props.onModelLoaded?.(listed.find((row) => row.role === ANSWERING)?.model ?? null)
     } catch (err) {
       setError(String(err))
     } finally {
@@ -64,10 +68,13 @@ export function RolesSection(props: RolesSectionProps) {
     setBusy(true)
     setError('')
     try {
-      setRoles(
-        (await props.client.assignRole({ agentId: props.agentId, role, model: model || null }))
-          .roles,
-      )
+      const assigned = (
+        await props.client.assignRole({ agentId: props.agentId, role, model: model || null })
+      ).roles
+      setRoles(assigned)
+      if (role === ANSWERING) {
+        props.onAssigned?.(assigned.find((row) => row.role === ANSWERING)?.model ?? null)
+      }
     } catch (err) {
       setError(String(err))
       setRoles((current) => current.map((row) => ({ ...row })))

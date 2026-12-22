@@ -48,13 +48,11 @@ func normalizeToolName(serverName, name string) string {
 // NewWithBase allows composition to supply the session endpoint and bounds.
 func NewWithBase(dataDir string, env []string, base harness.Base) *Connector {
 	sweepOrphanConfigs(context.Background(), dataDir)
-	probeContext, cancelProbes := context.WithCancel(context.Background())
 	c := &Connector{
-		dataDir:      dataDir,
-		env:          append([]string(nil), env...),
-		probeContext: probeContext,
-		cancelProbes: cancelProbes,
-		generation:   newProbeGeneration(),
+		dataDir:    dataDir,
+		env:        append([]string(nil), env...),
+		probes:     harness.NewProbeRunner(readinessTimeout),
+		generation: newProbeGeneration(),
 	}
 	c.readEnvironment = environmentSource(base)
 	base.Environment = c.sessionEnvironment
@@ -73,6 +71,7 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 	serverName := conversationMCPServerName(spec.ConversationID)
 	serverPrefix := "mcp__" + serverName + "_"
 	model := spec.Model
+	sessions := filepath.Join(root, "sessions")
 	resume := filepath.Join(root, "resume", key+".json")
 	if rawResume, readErr := os.ReadFile(resume); readErr == nil { //nolint:gosec // connector-owned conversation metadata
 		var expected resumeMarker
@@ -81,11 +80,13 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 		}
 		// Validate before spawning omp: omp exits status 1 before get_state
 		// when its persisted session file is corrupted or truncated.
-		if err = expected.validate(); err != nil {
+		if _, _, err = validateResumeMarker(expected); err != nil {
 			return harness.Launch{}, fmt.Errorf("omp conversation session was lost: %w", err)
 		}
 	} else if !errors.Is(readErr, os.ErrNotExist) {
 		return harness.Launch{}, fmt.Errorf("check omp's resume record: %w", readErr)
+	} else if err = checkUnrecordedNativeSession(sessions, sessionUUID); err != nil {
+		return harness.Launch{}, fmt.Errorf("omp conversation session was lost: %w", err)
 	}
 	if model == "" {
 		_, statErr := os.Stat(resume)
@@ -105,7 +106,6 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 	}
 
 	dir := filepath.Join(root, "workspaces", key)
-	sessions := filepath.Join(root, "sessions")
 	configs := filepath.Join(root, "configs")
 	for _, path := range []string{dir, sessions, configs} {
 		if err = os.MkdirAll(path, 0o700); err != nil {
@@ -125,6 +125,7 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 		return harness.Launch{}, err
 	}
 	promptPath := filepath.Join(privateDir, "prompt.txt")
+	readyFile := filepath.Join(privateDir, "shim-ready.json")
 	ready := false
 	defer func() {
 		if !ready {
@@ -136,7 +137,8 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 	raw, err := json.Marshal(struct {
 		ServerPrefix string `json:"serverPrefix"`
 		PromptFile   string `json:"promptFile"`
-	}{serverPrefix, promptPath})
+		ReadyFile    string `json:"readyFile"`
+	}{serverPrefix, promptPath, readyFile})
 	if err != nil {
 		return harness.Launch{}, err
 	}
@@ -231,13 +233,17 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 func (c *Connector) NewCodec(info harness.SessionInfo, launch harness.Launch) harness.Codec {
 	key := fmt.Sprintf("%x", sha256.Sum256([]byte(info.ConversationID)))
 	shimDir := ""
+	readyFile := ""
 	if launch.PromptPath != "" {
-		shimDir = filepath.Join(filepath.Dir(launch.PromptPath), "shim")
+		privateDir := filepath.Dir(launch.PromptPath)
+		shimDir = filepath.Join(privateDir, "shim")
+		readyFile = filepath.Join(privateDir, "shim-ready.json")
 	}
 	codec := &codec{
 		markerPath: filepath.Join(c.dataDir, "omp", "resume", key+".json"),
 		promptPath: launch.PromptPath,
 		shimDir:    shimDir,
+		readyFile:  readyFile,
 		serverName: conversationMCPServerName(info.ConversationID),
 	}
 	raw, err := os.ReadFile(codec.markerPath) //nolint:gosec // connector-owned conversation metadata
@@ -249,15 +255,10 @@ func (c *Connector) NewCodec(info harness.SessionInfo, launch harness.Launch) ha
 	return codec
 }
 
-type resumeMarker struct {
-	SessionFile string `json:"sessionFile"`
-	Bytes       int64  `json:"bytes"`
-	SHA256      string `json:"sha256"`
-}
-
 type codec struct {
 	promptPath  string
 	shimDir     string
+	readyFile   string
 	serverName  string
 	prompt      string
 	promptID    string
@@ -268,6 +269,8 @@ type codec struct {
 	markerPath  string
 	markerErr   error
 	expected    resumeMarker
+	tracker     harness.ResumeTracker
+	validated   bool
 	sessionFile string
 }
 
@@ -331,8 +334,13 @@ func (c *codec) readState(payload any) error {
 		if sessionFile != c.expected.SessionFile {
 			return errors.New("omp conversation session was lost: persisted history could not be resumed")
 		}
-		if err := c.expected.validate(); err != nil {
-			return fmt.Errorf("omp conversation session was lost: %w", err)
+		if !c.validated {
+			h, info, err := validateResumeMarker(c.expected)
+			if err != nil {
+				return fmt.Errorf("omp conversation session was lost: %w", err)
+			}
+			c.tracker.Seed(c.expected, h, info)
+			c.validated = true
 		}
 	} else if count > 0 {
 		return errors.New("omp conversation session was lost: persisted history has no resume record")
@@ -352,11 +360,11 @@ func (c *codec) readState(payload any) error {
 func (c *codec) checkTools(payload any) error {
 	state, ok := payload.(map[string]any)
 	if !ok {
-		return nil
+		return errors.New("omp returned invalid state for tool boundary check")
 	}
 	rawTools, present := state["dumpTools"]
 	if !present {
-		return nil
+		return errors.New("omp did not report dumpTools; shim and MCP readiness are unconfirmed")
 	}
 	tools, ok := rawTools.([]any)
 	if !ok {
@@ -372,6 +380,30 @@ func (c *codec) checkTools(payload any) error {
 	}
 	if c.hasTools && len(tools) == 0 {
 		return errors.New("omp started without its nocx MCP tools")
+	}
+	if c.readyFile != "" {
+		rawReady, err := os.ReadFile(c.readyFile) //nolint:gosec // connector-owned private shim readiness marker
+		if err != nil {
+			return fmt.Errorf("omp shim readiness was not confirmed: %w", err)
+		}
+		var ready struct {
+			ServerPrefix string   `json:"serverPrefix"`
+			Tools        []string `json:"tools"`
+		}
+		if err := json.Unmarshal(rawReady, &ready); err != nil {
+			return fmt.Errorf("omp shim readiness marker is invalid: %w", err)
+		}
+		if ready.ServerPrefix != allowedPrefix {
+			return fmt.Errorf("omp shim readiness prefix %q does not match %q", ready.ServerPrefix, allowedPrefix)
+		}
+		for _, name := range ready.Tools {
+			if name == "" || !strings.HasPrefix(name, allowedPrefix) {
+				return fmt.Errorf("omp shim activated tool %q outside nocx's boundary", name)
+			}
+		}
+		if c.hasTools && len(ready.Tools) == 0 {
+			return errors.New("omp shim did not activate any nocx MCP tools")
+		}
 	}
 	return nil
 }
@@ -432,7 +464,10 @@ func (c *codec) Decode(line []byte) (harness.Decoded, error) {
 		c.decode = newDecoder(&c.outcome, c.serverName, c.shimDir, &c.promptID)
 	}
 	events, err := c.decode(line)
-	if err == nil && (wire.Type == "turn_end" || wire.Type == "prompt_result" || wire.Type == "session_settled") {
+	// Checkpoint only on turn_end and session_settled (never on prompt_result,
+	// which precedes session_settled without changing the JSONL file).
+	// ResumeTracker skips unchanged files with zero reads and zero writes.
+	if err == nil && (wire.Type == "turn_end" || wire.Type == "session_settled") {
 		err = c.checkpoint()
 	}
 	return harness.Decoded{Events: events, Outcome: &c.outcome}, err

@@ -47,6 +47,7 @@ import (
 	gitlocal "github.com/shady2k/nocx/internal/git/local"
 	"github.com/shady2k/nocx/internal/git/registry"
 	"github.com/shady2k/nocx/internal/harness"
+	"github.com/shady2k/nocx/internal/harness/omp"
 	"github.com/shady2k/nocx/internal/harness/pi"
 	"github.com/shady2k/nocx/internal/helper/consent"
 	"github.com/shady2k/nocx/internal/helper/deploy"
@@ -118,6 +119,7 @@ type App struct {
 	agentEnroller       *paneEnroller
 	assistantTools      *assistantToolBinding
 	assistantAgent      *pi.Connector
+	ompAgent            *omp.Connector
 	assistantRoles      profile.RoleRepository
 	// workerRestorations are classified once while New owns the persisted
 	// restart document, then relaunched from Start after the local helper has
@@ -1932,7 +1934,8 @@ func New(opts ...Option) (*App, error) {
 	tpOpts = append(tpOpts, transport.WithAgentDetection(agentdetect.New(agentdetect.LoginShell{})))
 	assistantTools := &assistantToolBinding{}
 	assistantAgent := pi.NewWithBase(paths.DataDir(), nil, harness.Base{Tools: assistantTools.newSession})
-	tpOpts = append(tpOpts, transport.WithAgentCatalogue(harness.NewCatalogue(map[string]harness.Harness{"pi": assistantAgent})))
+	ompAgent := omp.NewWithBase(paths.DataDir(), nil, harness.Base{Tools: assistantTools.newSession})
+	tpOpts = append(tpOpts, transport.WithAgentCatalogue(harness.NewCatalogue(map[string]harness.Harness{"pi": assistantAgent, "omp": ompAgent})))
 	tpOpts = append(tpOpts, transport.WithAgentHarness("pi", assistantAgent))
 	tpOpts = append(tpOpts, transport.WithRemoteLifecycle(remoteLifecycle))
 	tpOpts = append(tpOpts, transport.WithLifecyclePublisher(lifecyclePub))
@@ -2958,6 +2961,7 @@ func New(opts ...Option) (*App, error) {
 		ToolAuthorizer:          toolAuthorizer,
 		assistantTools:          assistantTools,
 		assistantAgent:          assistantAgent,
+		ompAgent:                ompAgent,
 		assistantRoles:          profileStore,
 		ToolSurfaceObserver:     toolSurface,
 		agentEnroller:           paneEnrol,
@@ -4026,6 +4030,11 @@ func (a *App) Shutdown(ctx context.Context) {
 	if a.assistantAgent != nil {
 		if err := a.assistantAgent.Close(ctx); err != nil {
 			a.Logger.Error("assistant shutdown error", "error", err)
+		}
+	}
+	if a.ompAgent != nil {
+		if err := a.ompAgent.Close(ctx); err != nil {
+			a.Logger.Error("omp assistant shutdown error", "error", err)
 		}
 	}
 	// After the transport, so no pane can still be opening. The daemon and

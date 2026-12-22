@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/shady2k/nocx/internal/harness"
 )
 
 func TestResumeRecordCrashBeforeRenamePreservesPrevious(t *testing.T) {
@@ -12,7 +14,7 @@ func TestResumeRecordCrashBeforeRenamePreservesPrevious(t *testing.T) {
 	if err := os.WriteFile(path, previous, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	temp, err := prepareResumeRecord(path, []byte(`{"sessionFile":"replacement"}`))
+	temp, err := harness.PrepareResumeRecord(path, []byte(`{"sessionFile":"replacement"}`))
 	if err != nil {
 		t.Fatal(err)
 	}

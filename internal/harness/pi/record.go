@@ -54,9 +54,3 @@ func (c *codec) checkpoint() error {
 	c.expected = marker
 	return nil
 }
-
-// prepareResumeRecord delegates to harness.PrepareResumeRecord so existing
-// crash-before-rename tests exercise the shared atomic writer.
-func prepareResumeRecord(path string, raw []byte) (string, error) {
-	return harness.PrepareResumeRecord(path, raw)
-}

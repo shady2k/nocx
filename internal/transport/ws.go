@@ -1601,14 +1601,6 @@ func WithAssistantClient(ac assistant.Client) WSServerOption {
 	return func(ws *WSServer) { ws.assistantClient = ac }
 }
 
-// WithAgentHarness supplies the conversation-session owner used by agent.ask.
-func WithAgentHarness(id string, h agentharness.Harness) WSServerOption {
-	return func(ws *WSServer) {
-		ws.agentHarnessID, ws.agentHarness = id, h
-		ws.agentHarnesses = map[string]agentharness.Harness{id: h}
-	}
-}
-
 // WithAgentHarnesses registers multiple answering connectors keyed by ID and
 // names defaultID as the fallback when no answering agent has been selected yet.
 func WithAgentHarnesses(defaultID string, harnesses map[string]agentharness.Harness) WSServerOption {

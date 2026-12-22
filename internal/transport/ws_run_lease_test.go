@@ -607,7 +607,7 @@ func newRunLeaseHarness(t *testing.T, leaseCfg RunLeaseConfig, extra ...WSServer
 		WithCredentialStore(newTestStore()), WithAgentKnownMaterial(noKnownMaterial{}),
 		WithContentDB(db),
 		WithAssistantClient(client),
-		WithAgentHarness("scripted", router),
+		withSingleAgentHarness("scripted", router),
 		WithAgentPolicy(autonomousPolicyStore(t)),
 		WithLifecyclePublisher(pub),
 		WithRunLease(leaseCfg),

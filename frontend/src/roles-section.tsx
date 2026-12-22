@@ -29,7 +29,9 @@ export interface RolesSectionProps {
   agentId: string
   models: readonly { id: string; name: string }[]
   onModelLoaded?: (model: string | null) => void
-  onAssigned?: (model: string | null) => void
+  onAssigned?: (model: string | null) => void | Promise<void>
+  onSavingChange?: (saving: boolean) => void
+  disabled?: boolean
 }
 
 /** The role this version actually asks for. */
@@ -65,7 +67,9 @@ export function RolesSection(props: RolesSectionProps) {
     void load()
   })
   const commit = async (role: string, model: string) => {
+    if (busy() || props.disabled) return
     setBusy(true)
+    props.onSavingChange?.(true)
     setError('')
     try {
       const assigned = (
@@ -73,12 +77,13 @@ export function RolesSection(props: RolesSectionProps) {
       ).roles
       setRoles(assigned)
       if (role === ANSWERING) {
-        props.onAssigned?.(assigned.find((row) => row.role === ANSWERING)?.model ?? null)
+        await props.onAssigned?.(assigned.find((row) => row.role === ANSWERING)?.model ?? null)
       }
     } catch (err) {
       setError(String(err))
       setRoles((current) => current.map((row) => ({ ...row })))
     } finally {
+      props.onSavingChange?.(false)
       setBusy(false)
     }
   }
@@ -144,7 +149,7 @@ export function RolesSection(props: RolesSectionProps) {
                 variant="bound"
                 value={row.model ?? ''}
                 suggestions={options()}
-                disabled={busy()}
+                disabled={busy() || props.disabled}
                 onInput={(model) => void commit(row.role, model)}
               />
               <Show when={removed()}>

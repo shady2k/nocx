@@ -20,7 +20,20 @@ import (
 	"github.com/shady2k/nocx/internal/waittest"
 )
 
-func TestRealOmpConformance(t *testing.T) { harnesstest.Run(t, realOmpDriver) }
+func TestRealOmpConformance(t *testing.T) {
+	// Stock OMP extracts roughly 157 MiB of versioned native assets on first
+	// use. Pay that cost once outside the shared turn deadlines, while keeping
+	// every scenario's HOME, configuration and conversations isolated.
+	natives := t.TempDir()
+	var warm sync.Once
+	var warmErr error
+	harnesstest.Run(t, func(t *testing.T, s harnesstest.DriverSetup) harnesstest.Fixture {
+		return realOmpDriver(t, s, natives, func(c *Connector) error {
+			warm.Do(func() { _, warmErr = c.Models(context.Background()) })
+			return warmErr
+		})
+	})
+}
 
 type ompHostConfig struct {
 	DataDir string
@@ -71,6 +84,7 @@ func installOmpObserver(t *testing.T, c *Connector, dir string) {
 		t.Fatal(err)
 	}
 	c.env = append(c.env, "NOCX_OMP_OBSERVATIONS="+dir)
+	c.InvalidateCatalogue()
 }
 
 func readOmpFile(t *testing.T, dir, name string) string {
@@ -133,7 +147,7 @@ func ompRequestPrompt(t *testing.T, fake *fakemodel.Server, dir string) harnesst
 	return p
 }
 
-func realOmpDriver(t *testing.T, s harnesstest.DriverSetup) harnesstest.Fixture {
+func realOmpDriver(t *testing.T, s harnesstest.DriverSetup, natives string, warm func(*Connector) error) harnesstest.Fixture {
 	t.Helper()
 	if s.HostConfig != "" {
 		var cfg ompHostConfig
@@ -168,7 +182,10 @@ func realOmpDriver(t *testing.T, s harnesstest.DriverSetup) harnesstest.Fixture 
 	fake := fakemodel.New(script...)
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
-	c := configuredOmpAtURL(t, server.URL)
+	c := configuredOmpAtURL(t, server.URL, "PI_NATIVES_DIR="+natives)
+	if err := warm(c); err != nil {
+		t.Fatalf("warm omp native cache: %v", err)
+	}
 	if s.Scenario == harnesstest.CancelTool {
 		gatePath := filepath.Join(s.Dir, "cancel-tool")
 		if err := syscall.Mkfifo(gatePath, 0o600); err != nil {

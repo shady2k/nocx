@@ -127,12 +127,11 @@ test.describe('real omp answers through Settings and asks before a tool runs (no
     await page.getByRole('option', { name: 'Disposable OMP model (nocx-e2e/e2e-model)' }).click()
     await expect(answering).toHaveValue('Disposable OMP model (nocx-e2e/e2e-model)')
 
-    // omp becomes the active answering connector through the same roles.assign
-    // control the Settings page exposes.
-    const useOmp = omp.getByRole('button', { name: 'Use for answering' })
-    await expect(useOmp).toBeVisible({ timeout: 15_000 })
-    await useOmp.click()
-    await expect(omp).toContainText('Answering', { timeout: 15_000 })
+    // Saving the model also selects the answering connector. Wait for the
+    // backend-confirmed badge, not the field's optimistic display value.
+    await expect(omp.locator('.ui-badge').filter({ hasText: /^Answering$/ })).toBeVisible({
+      timeout: 15_000,
+    })
 
     await page.locator(TITLE).first().click()
     await expect(page.locator(INPUT)).toBeVisible({ timeout: 10_000 })
@@ -140,6 +139,10 @@ test.describe('real omp answers through Settings and asks before a tool runs (no
     const base = fake.requests().length
     fake.setScript({
       chunks: ['I will check the shell through omp.'],
+      toolCalls: [{ name: 'no_such_tool', id: 'call_rejected', arguments: {} }],
+    })
+    fake.setScript({
+      chunks: ['I will retry with the available tool.'],
       toolCalls: (body) => {
         const request = JSON.parse(body) as {
           tools?: { function: { name: string } }[]
@@ -181,7 +184,9 @@ test.describe('real omp answers through Settings and asks before a tool runs (no
     await expect(prompt).toBeVisible({ timeout: 60_000 })
     await expect(prompt).toContainText(RUN_CMD)
     await expect(commandBlock(page, QUESTION)).toHaveCount(0)
-    expect(chatRequests(base).length).toBe(1)
+    const beforeApproval = chatRequests(base)
+    expect(beforeApproval).toHaveLength(2)
+    expect(toolResults(beforeApproval[1].body).join(' ')).toContain('no_such_tool')
 
     await prompt.getByRole('button', { name: 'Allow once' }).click()
     await expect(prompt).toHaveCount(0, { timeout: 15_000 })
@@ -202,7 +207,7 @@ test.describe('real omp answers through Settings and asks before a tool runs (no
     await expect(commandBlock(page, QUESTION)).toHaveCount(1)
 
     const requests = chatRequests(base)
-    expect(requests).toHaveLength(2)
+    expect(requests).toHaveLength(3)
     expect(JSON.parse(requests[0].body) as { model?: string }).toMatchObject({
       model: 'e2e-model',
     })

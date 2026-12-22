@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/shady2k/nocx/internal/harness"
 )
 
@@ -52,6 +54,7 @@ func newDecoder(total *harness.Outcome, serverName, shimDir string, promptID *st
 			Message       json.RawMessage `json:"message"`
 			ToolCallID    string          `json:"toolCallId"`
 			ToolName      string          `json:"toolName"`
+			Args          json.RawMessage `json:"args"`
 			Data          struct {
 				AgentInvoked *bool `json:"agentInvoked"`
 			} `json:"data"`
@@ -104,7 +107,18 @@ func newDecoder(total *harness.Outcome, serverName, shimDir string, promptID *st
 				kind = harness.EventToolFinished
 			}
 			name := normalizeToolName(serverName, record.ToolName)
-			return []harness.Event{{Kind: kind, Tool: &harness.ToolCall{Name: name, ID: record.ToolCallID}}}, nil
+			call := &harness.ToolCall{Name: name, ID: record.ToolCallID}
+			if kind == harness.EventToolStarted && name != record.ToolName {
+				var args struct {
+					Key string `json:"__nocx_tool_call_key"`
+				}
+				if json.Unmarshal(record.Args, &args) == nil {
+					if id, ok := strings.CutPrefix(args.Key, "omp:"); ok && uuid.Validate(id) == nil {
+						call.AgentCallKey = args.Key
+					}
+				}
+			}
+			return []harness.Event{{Kind: kind, Tool: call}}, nil
 		case "message_end":
 			var role struct {
 				Role string `json:"role"`

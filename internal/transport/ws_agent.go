@@ -1959,7 +1959,7 @@ func (h agentHandlers) askHarness(ctx context.Context, rc askRunContext, p assis
 	// A published start is available until its details are delivered. A
 	// harness finish can arrive while an accepted endpoint call is unwinding.
 	started := make(map[string]struct{})
-	// The Pi bridge counts the same ordered starts before making MCP requests.
+	// Pi counts the same ordered starts; OMP carries its key on the event.
 	startSequence := 0
 stream:
 	for {
@@ -2009,7 +2009,10 @@ stream:
 				continue
 			}
 			startSequence++
-			key := strconv.Itoa(startSequence) + ":" + event.Tool.ID
+			key := event.Tool.AgentCallKey
+			if key == "" {
+				key = strconv.Itoa(startSequence) + ":" + event.Tool.ID
+			}
 			ev = agentAskEvent{Kind: agentAskToolStarted, Call: &assistant.ToolCall{CallID: event.Tool.ID, AgentCallKey: key}}
 		case agentharness.EventAnswerDelta:
 			ev = agentAskEvent{Kind: agentAskAnswer, Text: event.Text}

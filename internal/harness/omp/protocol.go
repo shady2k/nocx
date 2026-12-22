@@ -94,20 +94,14 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 	} else if err = checkUnrecordedNativeSession(sessions, sessionUUID); err != nil {
 		return harness.Launch{}, fmt.Errorf("omp conversation session was lost: %w", err)
 	}
-	if model == "" {
-		_, statErr := os.Stat(resume)
-		switch {
-		case statErr == nil:
-			models, selected, probeErr := c.catalog(ctx)
-			if probeErr != nil {
-				return harness.Launch{}, fmt.Errorf("resolve omp's default for the resumed conversation: %w", probeErr)
-			}
-			model = catalogueDefault(models, selected)
-			if model == "" {
-				return harness.Launch{}, errors.New("omp has no default model available for the resumed conversation")
-			}
-		case !errors.Is(statErr, os.ErrNotExist):
-			return harness.Launch{}, fmt.Errorf("check omp's resume record: %w", statErr)
+	if model == "" && prevalidated != nil {
+		models, selected, probeErr := c.catalog(ctx)
+		if probeErr != nil {
+			return harness.Launch{}, fmt.Errorf("resolve omp's default for the resumed conversation: %w", probeErr)
+		}
+		model = catalogueDefault(models, selected)
+		if model == "" {
+			return harness.Launch{}, errors.New("omp has no default model available for the resumed conversation")
 		}
 	}
 

@@ -79,9 +79,9 @@ func configuredOmp(t *testing.T, responses ...fakemodel.Response) (*Connector, *
 	return configuredOmpAtURL(t, server.URL), fake
 }
 
-func configuredOmpAtURL(t *testing.T, url string) *Connector {
+func configuredOmpAtURL(t *testing.T, url string, overrides ...string) *Connector {
 	t.Helper()
-	env := isolatedOmpEnvironment(t)
+	env := append(isolatedOmpEnvironment(t), overrides...)
 	agentDir := ompAgentDir(env)
 	if err := os.MkdirAll(agentDir, 0o700); err != nil {
 		t.Fatal(err)

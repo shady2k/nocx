@@ -570,6 +570,104 @@ describe('connector catalogue in Settings', () => {
     )
   })
 
+  it('blocks a second answering write while the model save is pending', async () => {
+    const omp: Agent = {
+      id: 'omp',
+      displayName: 'omp',
+      found: true,
+      version: 'omp 19.7.0',
+      readiness: 'ready',
+    }
+    const { api, catalogue } = client({ agents: [PI, omp] })
+    catalogue.mockResolvedValue({
+      agents: [
+        {
+          id: 'pi',
+          readiness: { state: 'ready', message: '' },
+          models: [{ id: 'pi/alpha', name: 'Alpha' }],
+        },
+        {
+          id: 'omp',
+          readiness: { state: 'ready', message: '' },
+          models: [{ id: 'omp/beta', name: 'Beta' }],
+        },
+      ],
+    })
+    let activeAgent = 'pi'
+    const stored: Record<string, string | null> = { pi: 'pi/alpha', omp: null }
+    let finishSave!: () => void
+    const pending = new Promise<void>((resolve) => {
+      finishSave = resolve
+    })
+    const dispatcher = new Dispatcher(fixedEndpoint(9876))
+    const call = vi.spyOn(dispatcher, 'call').mockImplementation((method, params) => {
+      if (method === 'roles.list') {
+        const agentId = (params as { agentId: string }).agentId
+        return Promise.resolve({
+          agentId,
+          roles: [{ role: 'answering', model: stored[agentId] ?? null }],
+        })
+      }
+      if (method === 'roles.assign') {
+        const p = params as { agentId: string; model: string | null }
+        return pending.then(() => {
+          activeAgent = p.agentId
+          stored[p.agentId] = p.model
+          return { agentId: p.agentId, roles: [{ role: 'answering', model: p.model }] }
+        })
+      }
+      return Promise.resolve({
+        answering: {
+          ready: true,
+          reason: null,
+          agentId: activeAgent,
+          model: stored[activeAgent] ?? null,
+        },
+        message: null,
+      })
+    })
+    const agentApi = {
+      status: () => dispatcher.call('agent.status', {}),
+    } as unknown as import('./agent').AgentClient
+    const view = render(() => (
+      <AgentInstalledSection
+        client={api}
+        rolesClient={new RolesClient(dispatcher)}
+        agentClient={agentApi}
+      />
+    ))
+    const hasAnsweringBadge = (id: string) =>
+      Array.from(row(view.container, id).querySelectorAll('.ui-badge')).some(
+        (el) => el.textContent === 'Answering',
+      )
+    await waitFor(() => expect(hasAnsweringBadge('pi')).toBe(true))
+    const useOmp = await waitFor(() => {
+      const button = row(view.container, 'omp').querySelector('button')
+      expect(button?.textContent).toBe('Use for answering')
+      return button!
+    })
+    const field = row(view.container, 'omp').querySelector('input')!
+    fireEvent.focus(field)
+    fireEvent.click(await screen.findByRole('option', { name: 'Beta (omp/beta)' }))
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith('roles.assign', {
+        agentId: 'omp',
+        role: 'answering',
+        model: 'omp/beta',
+      }),
+    )
+    expect(useOmp.disabled).toBe(true)
+    fireEvent.click(useOmp)
+    expect(call.mock.calls.filter(([method]) => method === 'roles.assign')).toHaveLength(1)
+    finishSave()
+    await waitFor(() => expect(hasAnsweringBadge('omp')).toBe(true))
+    await waitFor(() =>
+      expect(row(view.container, 'pi').querySelector('button')?.textContent).toBe(
+        'Use for answering',
+      ),
+    )
+  })
+
   it('does not send model: null while omp’s roles.list is still pending', async () => {
     const omp: Agent = {
       id: 'omp',

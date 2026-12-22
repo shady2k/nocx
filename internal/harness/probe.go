@@ -52,8 +52,8 @@ func NewProbeRunner(timeout time.Duration) *ProbeRunner {
 	return &ProbeRunner{ctx: ctx, cancel: cancel, timeout: timeout}
 }
 
-func (r *ProbeRunner) Lock()      { r.mu.Lock() }
-func (r *ProbeRunner) Unlock()    { r.mu.Unlock() }
+func (r *ProbeRunner) Lock()   { r.mu.Lock() }
+func (r *ProbeRunner) Unlock() { r.mu.Unlock() }
 
 // Cancel stops admitting new probes. It holds the admission lock while
 // cancelling, so every probe admitted before Close either joins the wait group

@@ -126,9 +126,9 @@ func TestDecoderMapsStreamingAndNormalizesTools(t *testing.T) {
 		`{"type":"message_end","message":{"role":"user","content":"question"}}`,
 		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"answer"}}`,
 		`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"reason"}}`,
-		`{"type":"tool_execution_start","toolName":"mcp__nocx_abcd1234_probe","toolCallId":"call"}`,
+		`{"type":"tool_execution_start","toolName":"mcp__nocx_abcd1234_probe","toolCallId":"call","args":{"__nocx_tool_call_key":"omp:760c23e3-302e-453d-bc88-1f3e8e350d31"}}`,
 		`{"type":"tool_execution_end","toolName":"mcp__nocx_abcd1234_probe","toolCallId":"call"}`,
-		`{"type":"tool_execution_start","toolName":"other_tool","toolCallId":"other"}`,
+		`{"type":"tool_execution_start","toolName":"other_tool","toolCallId":"other","args":{"__nocx_tool_call_key":"omp:760c23e3-302e-453d-bc88-1f3e8e350d31"}}`,
 	}
 	var events []harness.Event
 	for _, line := range lines {
@@ -164,6 +164,9 @@ func TestDecoderMapsStreamingAndNormalizesTools(t *testing.T) {
 	}
 	if events[4].Tool.Name != "other_tool" {
 		t.Fatalf("non-nocx tool was unexpectedly rewritten: %+v", events[4].Tool)
+	}
+	if events[2].Tool.AgentCallKey != "omp:760c23e3-302e-453d-bc88-1f3e8e350d31" || events[3].Tool.AgentCallKey != "" || events[4].Tool.AgentCallKey != "" {
+		t.Fatalf("unexpected tool start/finish keys: %+v, %+v, %+v", events[2].Tool, events[3].Tool, events[4].Tool)
 	}
 }
 

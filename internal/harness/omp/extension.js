@@ -1,4 +1,5 @@
 /* global process */
+import { randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 
 export default function (pi) {
@@ -13,7 +14,6 @@ export default function (pi) {
 
   const allowedPrefix = typeof session.serverPrefix === 'string' ? session.serverPrefix : ''
   const readyFile = typeof session.readyFile === 'string' ? session.readyFile : ''
-  let startSequence = 0
 
   async function restrictTools() {
     const allowed = pi
@@ -38,7 +38,6 @@ export default function (pi) {
   })
 
   pi.on('before_agent_start', async (event) => {
-    startSequence = 0
     await restrictTools()
     const extra = readFileSync(session.promptFile, 'utf8')
     const base = Array.isArray(event.systemPrompt)
@@ -59,13 +58,11 @@ export default function (pi) {
     ) {
       return { block: true, reason: 'Only nocx tools are allowed' }
     }
-    // Count every allowed tool_call in order (omp emits tool_call before
-    // tool_execution_start) and attach the per-call key that the assistant
-    // bridge unwraps before forwarding arguments.
-    startSequence++
     // OMP validates a returned replacement again and strips fields not in
     // the public tool schema. Annotate the already validated arguments instead;
     // mcpstdio removes this metadata before dispatching the tool.
-    event.input.__nocx_tool_call_key = `${startSequence}:${event.toolCallId}`
+    // Stock OMP runs this hook in preparation, before publishing the start.
+    // Both the start's args and MCP dispatch carry this same per-call key.
+    event.input.__nocx_tool_call_key = `omp:${randomUUID()}`
   })
 }

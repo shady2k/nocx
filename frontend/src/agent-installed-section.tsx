@@ -157,6 +157,7 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
   /** True while a read is in flight, so Refresh cannot stack passes. */
   const [busy, setBusy] = createSignal(false)
   const [selecting, setSelecting] = createSignal('')
+  const [savingModels, setSavingModels] = createSignal<Record<string, boolean>>({})
   const [error, setError] = createSignal('')
   const [answeringAgentId, setAnsweringAgentId] = createSignal<string | null>(null)
   const [savedModels, setSavedModels] = createSignal<Record<string, string | null>>({})
@@ -177,7 +178,14 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
   const knowsModel = (agentId: string) => savedModels()[agentId] !== undefined
 
   const selectAnswering = async (agentId: string): Promise<void> => {
-    if (!props.rolesClient || !knowsModel(agentId)) return
+    if (
+      !props.rolesClient ||
+      busy() ||
+      selecting() !== '' ||
+      savingModels()[agentId] ||
+      !knowsModel(agentId)
+    )
+      return
     setSelecting(agentId)
     setError('')
     try {
@@ -328,7 +336,7 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
                               <Button
                                 size="sm"
                                 variant="default"
-                                disabled={busy() || selecting() !== ''}
+                                disabled={busy() || selecting() !== '' || savingModels()[agent.id]}
                                 onClick={() => void selectAnswering(agent.id)}
                               >
                                 {t('agents.installed.useForAnswering', 'Use for answering')}
@@ -358,9 +366,13 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
                             onModelLoaded={(model) =>
                               setSavedModels((current) => ({ ...current, [agent.id]: model }))
                             }
+                            disabled={selecting() === agent.id}
+                            onSavingChange={(saving) =>
+                              setSavingModels((current) => ({ ...current, [agent.id]: saving }))
+                            }
                             onAssigned={(model) => {
                               setSavedModels((current) => ({ ...current, [agent.id]: model }))
-                              void readStatus()
+                              return readStatus()
                             }}
                           />
                         )}

@@ -55,34 +55,44 @@ with `PI_AUTO_QA=0` in the environment. `--no-extensions` is not used, because i
 providers registered by installed extension packages; `PI_AUTO_QA=0` keeps Auto-QA's tool out of
 the surface.
 
-The connector's extension package carries `.mcp.json` with a **per-launch unique server name**
-(`nocx_<random>`), and `--only-mcp <unique>` admits only that server. A user's ambient
-`$PI_CODING_AGENT_DIR/mcp.json` server named `nocx` therefore cannot shadow or join the turn's
-MCP surface, while the user's keys, `models.json` providers and package-installed providers stay
-available. The extension entry file is `.js` or `.ts`; `index.mjs` is silently ignored by `omp`.
+The connector's extension package carries `.mcp.json` with a **deterministic per-conversation
+unique server name** (for example `nocx_<short-hash>`, derived from the same deterministic
+conversation UUID or namespace as `--session-id`), and `--only-mcp <unique>` admits only that
+server. Restarting the same conversation therefore keeps the byte-identical `body.tools` prefix
+for prompt caching (`ADR-4khgzeyp` §7, `ADR-anntnxdj` §8) and keeps past tool-call names in the
+resumed session history valid, while a user's ambient `$PI_CODING_AGENT_DIR/mcp.json` server named
+`nocx` still cannot shadow or join the turn's MCP surface and the user's keys, `models.json`
+providers and package-installed providers stay available. The extension entry file is `.js` or
+`.ts`; `index.mjs` is silently ignored by `omp`.
 
 ### Tool boundary inside the shim
 
 The `-e <nocx-shim>` extension enforces `ToolBoundary = NocxToolsOnly` itself:
 
 - on `session_start` and `before_agent_start`, call
-  `pi.setActiveTools(pi.getAllTools().map(t => t.name).filter(n => n.startsWith("mcp__<unique>_")))`;
+  `await pi.setActiveTools(pi.getAllTools().map(t => t.name).filter(n => n.startsWith("mcp__<unique>_")))`;
 - register a fail-closed `tool_call` hook that returns
   `{ block: true, reason: "Only nocx tools are allowed" }` for any `toolName` not starting with
   `mcp__<unique>_`.
 
 The shim also appends nocx's system prompt to the `string[]` `systemPrompt` and injects the
 per-call `__nocx_tool_call_key` on allowed MCP calls, as the `pi` extension does. Because MCP
-startup can race the first prompt by roughly 250 ms, the connector waits for the MCP server to be
-ready before sending the first prompt.
+startup can race the first prompt, the connector waits deterministically for MCP readiness by
+event or condition (until the session/shim reports the `mcp__<unique>_*` tools ready, bounded by
+the startup/context deadline) rather than with a fixed `sleep` or timing delay, before sending the
+first prompt.
 
 ### Tool naming stays inside the connector
 
-`omp` mints `mcp__<unique>_<tool>`. The connector localizes that name to nocx's
-`mcp__nocx__<tool>` contract at its own boundary: the model request and tool results keep the
-`omp`-minted name, and the connector maps it to the canonical nocx name for the authority
-pipeline and back. `internal/harness/pi` and `internal/workers/preamble.go` are unchanged; no
-other module learns about `omp`'s single-underscore form.
+`omp` mints `mcp__<unique>_<tool>` for the model request and RPC events, and strips the
+`mcp__<unique>_` prefix itself when issuing MCP `tools/call` requests to `nocx-helper mcp`
+(`internal/mcpstdio`), so the authority pipeline (`internal/toolendpoint`) receives the raw
+`<tool>` name directly without any MCP proxy in the connector. `internal/harness/omp` normalizes
+`mcp__<unique>_<tool>` → `mcp__nocx__<tool>` one way when decoding RPC events
+(`tool_execution_start`/`tool_execution_end`) into `harness.Event`, and uses `mcp__<unique>_`
+inside its own shim (`setActiveTools`, `tool_call`, `__nocx_tool_call_key`).
+`internal/harness/pi` and `internal/workers/preamble.go` are unchanged; no other module learns
+about `omp`'s single-underscore form.
 
 ### Conversation identity and turn terminal
 
@@ -94,9 +104,15 @@ first-turn model pinning.
 
 A turn's terminal is `prompt_result` correlated by command id, followed by `session_settled`:
 `completed` maps to the turn's end, `error` to failure, and `aborted` to cancellation. The
-connector does not wait for `agent_settled`. Cancellation uses `abort`; because `clear_queue` is
-unknown to `omp`, the connector implements dropped-steer handback and queue cleanup itself under
-the `harnesstest` scenarios rather than calling `clear_queue`.
+connector does not wait for `agent_settled`. Because `clear_queue` is unknown to `omp` and the
+connector holds no turn state (`ADR-4khgzeyp`), `internal/harness/omp` declares
+`Facts().Steering = harness.QueuesNextQuestion` and its codec's `SteerCommand` returns
+`ok = false`. Messages sent while a turn runs are queued on the `nocx` side as the
+conversation's next question with no message loss and no `clear_queue`, matching
+`harnesstest.Steering` and `ADR-anntnxdj` §4. Cancellation sends `abort`, settles on
+`prompt_result` (`aborted`) / `session_settled`, and ends the session per `ADR-4khgzeyp` §3.
+Supporting `harness.Steers` later requires a new ADR describing `harness.SteerRecovery`
+(`QueueClear()` + `DroppedSteers()`) backed by an `omp` queue command.
 
 ### Readiness and catalogue
 
@@ -114,13 +130,18 @@ read from the running session's `get_available_models`/`get_state`, as ADR-h2r2t
   - a forced call of the custom tool fails with an error and does not execute;
   - the package provider is visible in the catalogue.
 - **Ambient MCP isolation.** With a user `$PI_CODING_AGENT_DIR/mcp.json` server named `nocx`,
-  the turn's tools contain only the unique server's tools, and the user's keys and providers
-  remain available.
-- **Naming contract.** `mcp__<unique>_<tool>` is translated to `mcp__nocx__<tool>` only inside
-  `internal/harness/omp`; `pi` and `internal/workers/preamble.go` keep `mcp__nocx__<tool>`.
+  the turn's tools contain only the conversation's unique server tools (`mcp__<unique>_*`), and
+  the user's keys and providers remain available. Restarting the same conversation reuses the
+  same `<unique>` server name and keeps `body.tools` byte-identical.
+- **Naming contract.** `mcp__<unique>_<tool>` is normalized one way to `mcp__nocx__<tool>` only
+  when `internal/harness/omp` decodes RPC events (`tool_execution_start`/`tool_execution_end`)
+  into `harness.Event`, and `mcp__<unique>_` stays inside its shim; `omp` calls `nocx-helper mcp`
+  with raw `<tool>` directly, and `pi` and `internal/workers/preamble.go` keep
+  `mcp__nocx__<tool>`.
 - **Session and terminal.** The same `ConversationID` maps to the same lowercase UUID; a turn
-  settles on `prompt_result`/`session_settled` for success, error and abort; cancel and dropped
-  steers pass `harnesstest` without `clear_queue`.
+  settles on `prompt_result`/`session_settled` for success, error and abort; `Facts().Steering` is
+  `harness.QueuesNextQuestion` (`SteerCommand` returns `ok = false`), and cancel and steering pass
+  `harnesstest` without `clear_queue`.
 - **Readiness.** A broken ambient plugin's `stderr` warning does not fail readiness or catalogue,
   and a package-installed provider appears in the catalogue.
 
@@ -131,5 +152,6 @@ read from the running session's `get_available_models`/`get_state`, as ADR-h2r2t
 - The `pi / omp` row in ADR-anntnxdj no longer describes `omp`'s transport; this record is the
   binding description for `omp` under `v0-11`.
 - The connector carries a small amount of `omp`-specific translation (tool names, session UUID,
-  terminal frames, queue cleanup) that `pi` does not need. That is the cost of keeping the core
-  and the `pi` connector free of `omp`'s differences.
+  terminal frames) that `pi` does not need, and queues mid-turn messages on the `nocx` side
+  (`QueuesNextQuestion`) until `omp` exposes a queue-recovery command. That is the cost of
+  keeping the core and the `pi` connector free of `omp`'s differences.

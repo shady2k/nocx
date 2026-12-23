@@ -14,6 +14,7 @@ package transport
 // classification.
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -61,6 +62,45 @@ func sessionHost(t *testing.T, reg *session.Reg, sid string) string {
 	return sess.Host()
 }
 
+type blockedEndBanner struct {
+	started chan notify.Event
+	release chan struct{}
+}
+
+func (b *blockedEndBanner) Raise(_ context.Context, ev notify.Event) notify.Outcome {
+	b.started <- ev
+	<-b.release
+	return notify.Outcome{}
+}
+
+func TestSessionEndReachesPaneWhileBannerIsBlocked(t *testing.T) {
+	fake := newExitFakePTY()
+	banner := &blockedEndBanner{make(chan notify.Event, 1), make(chan struct{})}
+	ws, _ := newSessionEndedServer(t, fake, banner)
+	defer close(banner.release)
+	sid, conn := openExitSession(t, ws)
+	fake.recordWait(nil)
+	select {
+	case ev := <-banner.started:
+		if ev.SessionID != sid || ev.Kind != notify.KindSessionEnded {
+			t.Fatalf("unexpected banner: %+v", ev)
+		}
+	case <-time.After(wantWithin):
+		t.Fatal("missing session end banner")
+	}
+	if got := awaitExit(t, conn); got.SessionID != sid {
+		t.Fatalf("exit for %q, want %q", got.SessionID, sid)
+	}
+}
+
+func awaitSessionEndEvents(t *testing.T, raiser *fakeNotifyRaiser) []notify.Event {
+	t.Helper()
+	waittest.WaitForTimeout(t, "the session.ended raise", wantWithin, func() bool {
+		return len(raiser.captured()) > 0
+	})
+	return raiser.captured()
+}
+
 func TestSessionEndRaisesAnAttestedEvent(t *testing.T) {
 	fake := newExitFakePTY()
 	raiser := &fakeNotifyRaiser{}
@@ -69,9 +109,9 @@ func TestSessionEndRaisesAnAttestedEvent(t *testing.T) {
 	host := sessionHost(t, reg, sid)
 
 	fake.recordWait(realExitStatus(1))
-	awaitExit(t, conn) // the raise precedes the notification, so this orders the read
+	awaitExit(t, conn)
 
-	evs := raiser.captured()
+	evs := awaitSessionEndEvents(t, raiser)
 	if len(evs) != 1 {
 		t.Fatalf("raised %d events, want exactly 1", len(evs))
 	}
@@ -138,7 +178,7 @@ func TestSessionEndLevelAndTextFollowTheCause(t *testing.T) {
 			fake.recordWait(tc.wait)
 			awaitExit(t, conn)
 
-			evs := raiser.captured()
+			evs := awaitSessionEndEvents(t, raiser)
 			if len(evs) != 1 {
 				t.Fatalf("raised %d events, want exactly 1", len(evs))
 			}
@@ -465,7 +505,7 @@ func TestSessionEndTheUserDidNotAskForStillRaises(t *testing.T) {
 			fake.recordWait(tc.wait)
 			awaitExit(t, conn)
 
-			evs := raiser.captured()
+			evs := awaitSessionEndEvents(t, raiser)
 			if len(evs) != 1 {
 				t.Fatalf("raised %d events, want exactly 1", len(evs))
 			}

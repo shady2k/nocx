@@ -29182,6 +29182,44 @@ describe('the live region is the painter picture (nocx-zg3k3.2.5)', () => {
       teardown()
     }
   })
+
+  it('reports a live-grid click focus at the release, not at the press', async () => {
+    const client = makeClient()
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      tab.setActive(true)
+      const session = client._sessions[0]
+      const frame = screenFrame(1, ['pointer target'])
+      frame.state.mouseTracking = false
+      session.fireScreenFrame(frame)
+      const live = liveRegionOf(tab.pane)
+      await vi.waitFor(() => expect(live.textContent).toContain('pointer target'))
+      const surface = live.querySelector<HTMLElement>('.term-grid')!
+      surface.getBoundingClientRect = () =>
+        ({ left: 10, top: 20, right: 330, bottom: 84, width: 320, height: 64 }) as DOMRect
+      const pointer = (type: 'pointerdown' | 'pointerup', buttons: number): Event => {
+        const event = new Event(type, { bubbles: true, cancelable: true })
+        Object.defineProperties(event, {
+          button: { value: 0 },
+          buttons: { value: buttons },
+          clientX: { value: 26 },
+          clientY: { value: 44 },
+        })
+        return event
+      }
+      session.intent.mockClear()
+      surface.dispatchEvent(pointer('pointerdown', 1))
+      expect(session.intent).not.toHaveBeenCalled()
+      surface.dispatchEvent(pointer('pointerup', 0))
+      await vi.waitFor(() => expect(session.intent.mock.calls).toEqual([['focus', 'in']]))
+    } finally {
+      teardown()
+    }
+  })
 })
 
 describe('the grid is not re-measured around every command (nocx-2v80t.3.46)', () => {

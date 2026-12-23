@@ -1600,19 +1600,39 @@ export class TerminalContent extends BasePaneContent {
    *  its block and moves the layout, and the release then lands outside the
    *  scrollback with the selection intact. */
   private _selectionGestureInScrollback = false
+  /** Set while the live-grid press is focusing its intent element, so the
+   *  focus report is held until the release tells a click from a drag
+   *  (nocx-wia4w). */
+  private _gridPressFocusing = false
+  /** A live-grid press took keyboard focus and owes the session the focus
+   *  report only if the gesture ends as a click rather than a selection. */
+  private _gridPressFocusPending = false
   private readonly onSelectionPointerDown = (event: Event): void => {
     this._selectionGestureLive = true
+    this._gridPressFocusPending = false
     const target = event.target
     this._selectionGestureInScrollback =
       target instanceof Node && this.scrollback?.scrollbackArea.contains(target) === true
   }
-  private readonly onSelectionPointerUp = (): void => {
+  private readonly onSelectionPointerUp = (event: Event): void => {
+    const cancelled = event.type === 'pointercancel'
     if (!this._selectionGestureLive) return
     this._selectionGestureLive = false
     // The gesture is over and the range is final: ask the same handler the
     // selection events go through, so there is one place that decides.
     this.onSelectionChange()
     this.settleDeferredBounce()
+    if (!this._gridPressFocusPending) return
+    // Wait for the painter's own pointerup listener to settle the gesture:
+    // a press whose pointer left the drag slop was a selection, even when it
+    // was released back on the pressed cell. Only a click reports the focus
+    // change it made to the program.
+    queueMicrotask(() => {
+      if (!this._gridPressFocusPending) return
+      this._gridPressFocusPending = false
+      if (cancelled || this._selectionGesture?.draggedSincePress() === true) return
+      this.onSessionIntent({ kind: 'focus', payload: 'in' })
+    })
   }
   /** The copy waits for mouseup rather than pointerup, on the document
    *  rather than the scrollback: the painter's live-grid gesture
@@ -6074,7 +6094,12 @@ export class TerminalContent extends BasePaneContent {
     target.addEventListener('pointerdown', (e: PointerEvent) => {
       const live = this.scrollback?.mountTarget ?? null
       if (e.button === 0 && live !== null && e.target instanceof Node && live.contains(e.target)) {
-        this.takeKeyboardToGrid()
+        this._gridPressFocusing = true
+        try {
+          this.takeKeyboardToGrid()
+        } finally {
+          this._gridPressFocusing = false
+        }
       }
     })
     target.addEventListener('mousedown', (e: MouseEvent) => {
@@ -12019,6 +12044,15 @@ export class TerminalContent extends BasePaneContent {
    *  whatever the person does next arrives on its own and is delivered on its
    *  own. That was the point of the tail, and it is preserved by construction. */
   private onSessionIntent(intent: SessionIntent): boolean {
+    // A PRESS ON THE LIVE GRID THAT BECOMES A SELECTION REPORTS NO FOCUS
+    // (nocx-wia4w). The press takes the keyboard at once so a repaint cannot
+    // lose the next keystroke, but the focus intent to the program waits for
+    // the release: a drag selects locally and sends none, while a click emits
+    // the report it always did (onSelectionPointerUp).
+    if (this._gridPressFocusing && intent.kind === 'focus' && intent.payload === 'in') {
+      this._gridPressFocusPending = true
+      return true
+    }
     // The GRID's way in, and the one that must survive the refusal below: while
     // the shell is proving itself this function drops every keystroke, and a
     // Ctrl-C must still flush what the person typed ahead (see sendIntent for

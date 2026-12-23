@@ -6,8 +6,9 @@
 # "The job was not acquired by Runner of type hosted even after multiple
 # attempts", while every other job of the run passed. GitHub refuses a job
 # rerun while the run is still active, so this companion workflow triggers on
-# the completed CI run, reads that run's own jobs and annotations, and re-runs
-# only the jobs cancelled before their first step for a missing runner.
+# the completed CI run, checks it is still current for a pull request, reads
+# the run's own jobs and annotations, and re-runs only one job cancelled before
+# its first step for a missing runner (several such jobs are left for a person).
 #
 # It deliberately does not rerun a failed job, a job cancelled after a step
 # ran, a person's Cancel, or a run triggered by `workflow_call`. The trusted
@@ -38,7 +39,7 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Retry jobs GitHub cancelled before assigning a hosted runner
+      - name: Retry a job GitHub cancelled before assigning a hosted runner
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

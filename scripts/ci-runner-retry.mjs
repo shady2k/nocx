@@ -61,12 +61,33 @@ export const isRunnerShortage = (job, annotations) =>
   cancelledBeforeFirstStep(job) &&
   annotationsOf(annotations, job).some((message) => SHORTAGE_MESSAGE.test(message))
 
-export function retryPlan({ run = {}, jobs = [], annotations = {}, maxAttempts = MAX_ATTEMPTS }) {
+export function retryPlan({
+  run = {},
+  jobs = [],
+  annotations = {},
+  maxAttempts = MAX_ATTEMPTS,
+  newerRun = null,
+}) {
   const names = (list) => list.map((job) => job.name)
   if (!STANDALONE_EVENTS.has(run.event))
     return {
       action: 'none',
       reason: `a CI run triggered by ${run.event ?? 'an unknown event'} is not retried here`,
+    }
+
+  if (run.status !== 'completed')
+    return {
+      action: 'none',
+      reason: `the CI run is not completed (status: ${run.status ?? 'unknown'})`,
+    }
+
+  if (run.event === 'pull_request' && newerRun)
+    return {
+      action: 'none',
+      reason: newerRun.head_sha
+        ? `a newer pull_request run ${newerRun.id} for commit ${newerRun.head_sha} supersedes this run`
+        : (newerRun.reason ??
+          'whether a newer pull_request run supersedes this run could not be verified'),
     }
 
   const cancelled = jobs.filter((job) => job.conclusion === 'cancelled')
@@ -81,13 +102,14 @@ export function retryPlan({ run = {}, jobs = [], annotations = {}, maxAttempts =
       jobs: names(shortages),
     }
 
-  if (shortages.length === 0)
+  if (shortages.length > 1)
     return {
       action: 'none',
-      reason: 'no job was cancelled before its first step for a missing hosted runner',
+      reason: `${names(shortages).join(', ')} were all cancelled before their first step; only one cancelled job can be retried per run`,
+      jobs: names(shortages),
     }
 
-  const attempt = Number(run.run_attempt ?? 1)
+  const attempt = Number(run.run_attempt)
   if (!Number.isInteger(attempt) || attempt < 1)
     fail(`run_attempt is not a positive whole number: ${run.run_attempt}`)
   if (attempt >= maxAttempts)
@@ -125,6 +147,35 @@ const defaultApi = (path, { paginate = false } = {}) =>
 export const pageItems = (pages) => pages.flatMap((page) => (Array.isArray(page) ? page : []))
 export const pageJobs = (pages) => pages.flatMap((page) => page.jobs ?? [])
 
+const isNewerRun = (candidate, run) => {
+  const candidateId = Number(candidate.id)
+  const runId = Number(run.id)
+  if (Number.isFinite(candidateId) && Number.isFinite(runId) && candidateId !== runId)
+    return candidateId > runId
+  const candidateCreated = Date.parse(candidate.created_at)
+  const runCreated = Date.parse(run.created_at)
+  return Number.isFinite(candidateCreated) && Number.isFinite(runCreated)
+    ? candidateCreated > runCreated
+    : false
+}
+
+export const newerPullRequestRun = (run, workflowRuns) => {
+  if (run.event !== 'pull_request') return null
+  if (!Array.isArray(workflowRuns)) fail('the workflow runs response has no workflow_runs list')
+  if (!run.id || !run.head_sha || !run.head_repository?.id)
+    fail('the pull_request run record has no id, head_sha or head_repository.id')
+  return (
+    workflowRuns.find(
+      (candidate) =>
+        candidate &&
+        candidate.id !== run.id &&
+        candidate.head_sha !== run.head_sha &&
+        candidate.head_repository?.id === run.head_repository.id &&
+        isNewerRun(candidate, run),
+    ) ?? null
+  )
+}
+
 export function readRunRecord({ runId, repo, api = defaultApi }) {
   const run = api(`repos/${repo}/actions/runs/${runId}`)
   const jobs = pageJobs(
@@ -143,7 +194,31 @@ export function readRunRecord({ runId, repo, api = defaultApi }) {
       annotations[job.id] = []
     }
   }
-  return { run, jobs, annotations }
+
+  let newerRun = null
+  if (run.event === 'pull_request' && run.status === 'completed') {
+    try {
+      if (!run.workflow_id || !run.head_branch || !run.head_sha || !run.head_repository?.id)
+        fail(
+          'the pull_request run record has no workflow_id, head_branch, head_sha or head_repository.id',
+        )
+      const branch = encodeURIComponent(run.head_branch)
+      const response = api(
+        `repos/${repo}/actions/workflows/${run.workflow_id}/runs?branch=${branch}&event=pull_request&per_page=100`,
+      )
+      newerRun = newerPullRequestRun(run, response?.workflow_runs)
+    } catch (error) {
+      console.error(
+        `ci-runner-retry: cannot verify whether pull_request run ${runId} is current: ${error.message}`,
+      )
+      newerRun = {
+        id: null,
+        head_sha: null,
+        reason: 'whether a newer pull_request run supersedes this run could not be verified',
+      }
+    }
+  }
+  return { run, jobs, annotations, newerRun }
 }
 
 export function plan({ env = process.env, api = defaultApi } = {}) {
@@ -175,10 +250,11 @@ export function apply({
   const result = plan({ env, api })
   log(`ci-runner-retry: ${result.action}: ${result.reason}`)
   if (result.action === 'retry') {
-    for (const [index, jobId] of result.jobIds.entries()) {
-      rerun({ repo: env.GH_REPO, jobId })
-      log(`ci-runner-retry: re-running ${result.jobs[index]} (job ${jobId})`)
-    }
+    if (result.jobIds.length !== 1)
+      fail(`refusing to re-run ${result.jobIds.length} jobs in one completed run`)
+    const [jobId] = result.jobIds
+    rerun({ repo: env.GH_REPO, jobId })
+    log(`ci-runner-retry: re-running ${result.jobs[0]} (job ${jobId})`)
     return { ...result, exitCode: 0 }
   }
   return { ...result, exitCode: result.action === 'exhausted' ? 1 : 0 }

@@ -11,6 +11,7 @@ import {
   pageItems,
   pageJobs,
   plan,
+  newerPullRequestRun,
   readRunRecord,
   retryPlan,
 } from './ci-runner-retry.mjs'
@@ -33,7 +34,17 @@ const NOT_ACQUIRED =
   'The job was not acquired by Runner of type hosted even after multiple attempts'
 
 const run51313285336 = {
-  run: { id: 51313285336, event: 'pull_request', run_attempt: 1 },
+  run: {
+    id: 51313285336,
+    event: 'pull_request',
+    status: 'completed',
+    run_attempt: 1,
+    workflow_id: 777,
+    head_branch: 'alx-5044',
+    head_sha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    head_repository: { id: 42 },
+    created_at: '2026-12-23T10:00:00Z',
+  },
   jobs: [
     { id: 147500000001, name: 'changes', conclusion: 'success', steps: [{}] },
     { id: 147500000002, name: 'ci-pipeline', conclusion: 'success', steps: [{}] },
@@ -44,7 +55,17 @@ const run51313285336 = {
   annotations: { 147500000003: shortage(NOT_ACQUIRED) },
 }
 
-const pullRequest = { event: 'pull_request', run_attempt: 1 }
+const pullRequest = {
+  id: 51313285336,
+  event: 'pull_request',
+  status: 'completed',
+  run_attempt: 1,
+  workflow_id: 777,
+  head_branch: 'alx-5044',
+  head_sha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  head_repository: { id: 42 },
+  created_at: '2026-12-23T10:00:00Z',
+}
 
 test('a ci-mac job cancelled before its first step is retried once', () => {
   const result = retryPlan(run51313285336)
@@ -164,6 +185,90 @@ test('the shape is what decides, and the annotation is what separates a queue fr
   assert.equal(isRunnerShortage({ ...job, steps: [{}] }, { 7: shortage(NOT_ACQUIRED) }), false)
 })
 
+test('an unfinished run is not retried', () => {
+  const result = retryPlan({
+    ...run51313285336,
+    run: { ...run51313285336.run, status: 'in_progress' },
+  })
+  assert.equal(result.action, 'none')
+  assert.match(result.reason, /not completed \(status: in_progress\)/)
+})
+
+test('a pull_request run superseded by a newer commit is not retried', () => {
+  const newer = {
+    id: 51313285337,
+    event: 'pull_request',
+    status: 'in_progress',
+    workflow_id: 777,
+    head_branch: 'alx-5044',
+    head_sha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    head_repository: { id: 42 },
+    created_at: '2026-12-23T10:05:00Z',
+  }
+  const older = {
+    ...newer,
+    id: 51313285335,
+    head_sha: 'cccccccccccccccccccccccccccccccccccccccc',
+    created_at: '2026-12-23T09:55:00Z',
+  }
+  assert.equal(newerPullRequestRun(run51313285336.run, [older, run51313285336.run]), null)
+
+  const api = (path) => {
+    if (path.endsWith('/actions/runs/51313285336')) return run51313285336.run
+    if (path.includes('/jobs?'))
+      return [{ total_count: run51313285336.jobs.length, jobs: run51313285336.jobs }]
+    if (path.includes('/check-runs/')) return [shortage(NOT_ACQUIRED)]
+    if (path.includes('/actions/workflows/'))
+      return { workflow_runs: [newer, run51313285336.run, older] }
+    throw new Error(`unexpected path ${path}`)
+  }
+  const record = readRunRecord({ runId: 51313285336, repo: 'shady2k/nocx', api })
+  assert.equal(record.newerRun.id, newer.id)
+  const result = retryPlan(record)
+  assert.equal(result.action, 'none')
+  assert.match(result.reason, /newer pull_request run 51313285337/)
+})
+
+test('a pull_request run whose freshness cannot be read is not retried', () => {
+  const api = (path) => {
+    if (path.endsWith('/actions/runs/51313285336')) return run51313285336.run
+    if (path.includes('/jobs?')) return [{ jobs: run51313285336.jobs }]
+    if (path.includes('/check-runs/')) return [shortage(NOT_ACQUIRED)]
+    if (path.includes('/actions/workflows/')) throw new Error('503')
+    throw new Error(`unexpected path ${path}`)
+  }
+  const record = readRunRecord({ runId: 51313285336, repo: 'shady2k/nocx', api })
+  assert.equal(record.newerRun.id, null)
+  const result = retryPlan(record)
+  assert.equal(result.action, 'none')
+  assert.match(result.reason, /could not be verified/)
+})
+
+test('several zero-step cancellations are left for a person instead of re-running two jobs', () => {
+  const result = retryPlan({
+    run: pullRequest,
+    jobs: [
+      { id: 1, name: 'ci-mac', conclusion: 'cancelled', steps: [] },
+      { id: 2, name: 'ci-linux', conclusion: 'cancelled', steps: [] },
+    ],
+    annotations: { 1: shortage(NOT_ACQUIRED), 2: shortage(NOT_ACQUIRED) },
+  })
+  assert.equal(result.action, 'none')
+  assert.deepEqual(result.jobs, ['ci-mac', 'ci-linux'])
+  assert.match(result.reason, /only one cancelled job can be retried per run/)
+})
+
+test('an absent run_attempt fails closed instead of assuming attempt 1', () => {
+  assert.throws(
+    () =>
+      retryPlan({
+        ...run51313285336,
+        run: { ...run51313285336.run, run_attempt: undefined },
+      }),
+    /run_attempt is not a positive whole number/,
+  )
+})
+
 test('the run record reads annotations for zero-step cancelled jobs only, and fails closed', () => {
   const asked = []
   const api = (path, options) => {
@@ -172,6 +277,8 @@ test('the run record reads annotations for zero-step cancelled jobs only, and fa
       return [{ total_count: run51313285336.jobs.length, jobs: run51313285336.jobs }]
     if (path.includes('/check-runs/147500000003/annotations') && options?.paginate)
       return [shortage(NOT_ACQUIRED)]
+    if (path.includes('/actions/workflows/') && path.includes('/runs?'))
+      return { workflow_runs: [] }
     if (path.endsWith('/actions/runs/51313285336')) return run51313285336.run
     throw new Error(`unexpected path ${path}`)
   }
@@ -182,6 +289,7 @@ test('the run record reads annotations for zero-step cancelled jobs only, and fa
       'repos/shady2k/nocx/actions/runs/51313285336',
       'repos/shady2k/nocx/actions/runs/51313285336/jobs?per_page=100',
       'repos/shady2k/nocx/check-runs/147500000003/annotations',
+      'repos/shady2k/nocx/actions/workflows/777/runs?branch=alx-5044&event=pull_request&per_page=100',
     ],
   )
   assert.equal(retryPlan(record).action, 'retry')
@@ -193,6 +301,7 @@ test('the run record reads annotations for zero-step cancelled jobs only, and fa
     api: (path) => {
       if (path.endsWith('/actions/runs/51313285336')) return run51313285336.run
       if (path.includes('/jobs?')) return [{ jobs: run51313285336.jobs }]
+      if (path.includes('/actions/workflows/')) return { workflow_runs: [] }
       annotationCalls.push(path)
       throw new Error('403')
     },
@@ -225,6 +334,7 @@ test('plan reads the workflow environment and refuses unreadable settings', () =
   const api = (path) => {
     if (path.endsWith('/actions/runs/51313285336')) return run51313285336.run
     if (path.includes('/jobs?')) return [{ jobs: run51313285336.jobs }]
+    if (path.includes('/actions/workflows/')) return { workflow_runs: [] }
     return [shortage(NOT_ACQUIRED)]
   }
   const env = { RUN_ID: '51313285336', GH_REPO: 'shady2k/nocx' }
@@ -247,6 +357,7 @@ test('apply re-runs only the cancelled job ids it decided to retry', () => {
   const api = (path) => {
     if (path.endsWith('/actions/runs/51313285336')) return run51313285336.run
     if (path.includes('/jobs?')) return [{ jobs: run51313285336.jobs }]
+    if (path.includes('/actions/workflows/')) return { workflow_runs: [] }
     return [shortage(NOT_ACQUIRED)]
   }
   const result = apply({
@@ -268,6 +379,7 @@ test('apply stops without re-running when the retry budget is spent', () => {
     api: (path) => {
       if (path.endsWith('/actions/runs/51313285336')) return run51313285336.run
       if (path.includes('/jobs?')) return [{ jobs: run51313285336.jobs }]
+      if (path.includes('/actions/workflows/')) return { workflow_runs: [] }
       return [shortage(NOT_ACQUIRED)]
     },
     rerun: (request) => rerun.push(request),

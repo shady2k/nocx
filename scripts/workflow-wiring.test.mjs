@@ -554,6 +554,10 @@ test('a CI job cancelled before its first step is retried once from the complete
   assert.match(retry, /actions: write/, 're-running a cancelled job needs actions: write')
   assert.match(retry, /checks: read/, 'the cancellation reason is a check-run annotation')
   assert.match(retry, /contents: read/)
+  assert.match(retry, /persist-credentials: false/)
+  assert.match(retry, /if: \$\{\{ github\.event\.workflow_run\.event != 'workflow_call'/)
+  assert.match(retry, /github\.event\.workflow_run\.conclusion != 'success'/)
+  assert.match(retry, /github\.event\.workflow_run\.conclusion != 'skipped'/)
   assert.match(
     retry,
     /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/,

@@ -291,6 +291,7 @@ was left alone.
 | 1m94gcms | 2026-12-18 | [The upload picker returns the selection over discovery](1m94gcms-the-upload-picker-returns-the-selection-over-discovery.md) | Proposed (nocx-ktfvc) |
 | ggf1321h | 2026-12-19 | [The helper publishes crash reports on restart](ggf1321h-the-helper-publishes-crash-reports-on-restart.md) | Accepted (owner decision, ALX-4517; recorded in ALX-4632) |
 | bh7gzj3p | 2026-12-22 | [omp is its own connector, and a shim keeps only nocx's tools](bh7gzj3p-omp-is-its-own-connector-with-a-tool-filtering-shim.md) | Accepted (ALX-5239, `nocx-a62cl.7`; supersedes the `pi / omp` row and "omp is pi's connector with omp's launch" sentence of ADR-anntnxdj) |
+| nwttwtpr | 2026-12-23 | [A CI job cancelled before its first step is retried when no runner was assigned](nwttwtpr-a-ci-job-cancelled-before-its-first-step-is-retried-when-no-runner-was-assigned.md) | Accepted (ALX-5044, `nocx-cl16d`; extends ADR-cj0nt45h's runner-shortage rule to standalone CI; supersedes nothing) |
 
 ## Adding one
 

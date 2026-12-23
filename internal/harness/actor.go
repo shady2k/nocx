@@ -956,14 +956,21 @@ func (s *session) loop() {
 				// An admission selects the turn's model. Its first answer makes
 				// that choice durable before any answer text reaches the reader.
 				answers := ev.Kind == EventEnd || (ev.Kind == EventAnswerDelta && ev.Text != "")
-				if !cancelling && answers && pinnedModel == "" && current.selectedModel != "" {
-					if record := current.spec.ModelSelected; record != nil {
-						if err := record(context.WithoutCancel(current.ctx), current.selectedModel); err != nil {
-							fail(fmt.Sprint("record conversation model: ", err))
-							return
-						}
+				if !cancelling && answers && pinnedModel == "" {
+					selected := current.selectedModel
+					if selected == "" && decoded.Outcome != nil {
+						selected = decoded.Outcome.Model
 					}
-					pinnedModel = current.selectedModel
+					if selected != "" {
+						if record := current.spec.ModelSelected; record != nil {
+							if err := record(context.WithoutCancel(current.ctx), selected); err != nil {
+								fail(fmt.Sprint("record conversation model: ", err))
+								return
+							}
+						}
+						pinnedModel = selected
+						current.selectedModel = selected
+					}
 				}
 				if ev.Tool != nil {
 					switch ev.Kind {

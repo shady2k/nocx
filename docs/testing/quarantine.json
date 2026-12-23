@@ -172,6 +172,10 @@
     {
       "test": "go:TestSupersededHelpersRefuseSpawnsOnOpenConnections",
       "bead": "nocx-e0nei"
+    },
+    {
+      "test": "e2e:e2e/scroll-anchor-while-running.spec.ts › an inline program redrawing its region does not move a reader in history",
+      "bead": "nocx-esblq"
     }
   ]
 }

@@ -30921,15 +30921,33 @@ describe('a pane recovered by Retry takes the same gestures as any other', () =>
     return { ...mounted, client }
   }
 
-  it('takes the keyboard to the grid when the live grid is clicked', async () => {
+  it('takes the keyboard on the live-grid press even when the press is cancelled', async () => {
     const { content, teardown } = await mountFailedThenRecovered()
+    const other = document.createElement('button')
+    const scrollback = scrollbackFor(content)
+    // The painter's selection gesture cancels the live press to keep native
+    // selection off the grid. In WebKit that also suppresses the compatibility
+    // mousedown, and a repaint between press and release can lose the click;
+    // the press itself still has to hand the keyboard to the pane's input.
+    const cancelForSelection = (e: Event) => e.preventDefault()
     try {
-      const live = scrollbackFor(content).mountTarget
+      const live = scrollback.mountTarget
+      scrollback.scrollbackArea.addEventListener('pointerdown', cancelForSelection)
+      document.body.append(other)
+      other.focus()
+      expect(document.activeElement).toBe(other)
       live.dispatchEvent(
-        new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }),
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          buttons: 1,
+        }),
       )
       await vi.waitFor(() => expect(document.activeElement).toBe(intentElementOf(content)))
     } finally {
+      scrollback.scrollbackArea.removeEventListener('pointerdown', cancelForSelection)
+      other.remove()
       teardown()
     }
   })

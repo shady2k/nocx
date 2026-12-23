@@ -6056,23 +6056,31 @@ export class TerminalContent extends BasePaneContent {
     target.addEventListener('mouseup', (e) => {
       if (e.button === 1) e.preventDefault()
     })
+    // PRESSING THE LIVE GRID TAKES THE KEYBOARD TO THE INTENT ELEMENT
+    // (nocx-zg3k3.3.1). The pane listener focuses the input that emits key
+    // intent on the PRESS, not on mousedown or click: the painter's selection
+    // gesture cancels `pointerdown` on a live row, which suppresses the
+    // compatibility `mousedown` in WebKit, and a repaint between the press and
+    // its release (the resize an operations panel opening asks for) can
+    // replace the row under the pointer so the click is never dispatched. The
+    // press itself is not cancelled, so it is the one event that always
+    // arrives with the target still showing which surface was pressed.
+    //
+    // ONLY FOR THE LIVE GRID. A press on a frozen block belongs to the
+    // scrollback (selection, and the editor's paste rescue, which stands
+    // down when the focus is already inside the pane) — taking the keyboard
+    // there would put the caret in the grid and swallow the rescue's own
+    // handoff, which is what the block-paste test measures.
+    target.addEventListener('pointerdown', (e: PointerEvent) => {
+      const live = this.scrollback?.mountTarget ?? null
+      if (e.button === 0 && live !== null && e.target instanceof Node && live.contains(e.target)) {
+        this.takeKeyboardToGrid()
+      }
+    })
     target.addEventListener('mousedown', (e: MouseEvent) => {
       if (e.button === 1) {
         e.preventDefault()
         void doPaste()
-      }
-      // CLICKING THE LIVE GRID TAKES THE KEYBOARD TO THE INTENT ELEMENT
-      // (nocx-zg3k3.3.1). The pane listener handles the click after the
-      // target's pointer path and focuses the input that emits key intent.
-      //
-      // ONLY FOR THE LIVE GRID. A click on a frozen block belongs to the
-      // scrollback (selection, and the editor's paste rescue, which stands
-      // down when the focus is already inside the pane) — taking the keyboard
-      // there would put the caret in the grid and swallow the rescue's own
-      // handoff, which is what the block-paste test measures.
-      const live = this.scrollback?.mountTarget ?? null
-      if (e.button === 0 && live !== null && e.target instanceof Node && live.contains(e.target)) {
-        this.takeKeyboardToGrid()
       }
     })
 

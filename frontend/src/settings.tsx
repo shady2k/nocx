@@ -877,6 +877,7 @@ export function SettingsComponent(props: SettingsComponentProps) {
           <AgentInstalledSection
             client={props.agentRecordsClient!}
             rolesClient={props.rolesClient}
+            agentClient={props.agentClient}
           />
         </Show>
       ),

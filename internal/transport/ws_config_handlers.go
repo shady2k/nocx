@@ -2069,8 +2069,17 @@ func (s *WSServer) configSpecs(configGate, configVault control.Admission, config
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleMethod(ctx, req) }
 		}),
 		regResponder(configSub, catalog.OpRolesAssign, params(validateRoleAssignRaw), func(r Responder) handlerFunc {
-			invalidator, _ := s.agentHarness.(agentharness.ModelAuthInvalidator)
-			h := roleHandlers{op: configOp, wired: rolesWired, r: r, invalidateAuth: invalidator, answeringAgent: s.agentHarnessID}
+			h := roleHandlers{
+				op:             configOp,
+				wired:          rolesWired,
+				r:              r,
+				answeringAgent: s.agentHarnessID,
+				invalidateAuthFor: func(agentID, model string) {
+					if invalidator, ok := s.harnessByID(agentID).(agentharness.ModelAuthInvalidator); ok {
+						invalidator.InvalidateModelAuth(model)
+					}
+				},
+			}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleMethod(ctx, req) }
 		}),
 

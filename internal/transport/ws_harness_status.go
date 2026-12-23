@@ -68,21 +68,27 @@ func (h agentHandlers) handleHarnessStatus(ctx context.Context, req jsonrpcReque
 	}
 	result := harnessStatusResult{}
 	refuse := func(reason, message string) { result.Answering.Reason = &reason; result.Message = &message }
-	if h.harness == nil {
+	agentID, target, resolveErr := h.resolveAnsweringHarness(ctx)
+	if resolveErr != nil {
+		if agentID != "" {
+			result.Answering.AgentID = &agentID
+		}
+		refuse("unavailable", resolveErr.Error())
+	} else if target == nil {
 		refuse("unavailable", "Choose an available agent in Settings")
 	} else {
-		result.Answering.AgentID = &h.harnessID
-		chat, err := h.agentChat(ctx, conversation)
+		result.Answering.AgentID = &agentID
+		chat, err := h.agentChatFor(ctx, agentID, conversation)
 		var model string
 		if err == nil {
-			model, result.Answering.ChatActive, err = h.answeringChoice(ctx, chat)
+			model, result.Answering.ChatActive, err = h.answeringChoiceFor(ctx, agentID, chat)
 		}
 		if model != "" {
 			result.Answering.Model = &model
 		}
 		var ready agentharness.Readiness
 		if err == nil {
-			ready, err = h.checkAnsweringModel(ctx, model)
+			ready, err = checkAnsweringModelFor(ctx, target, model)
 		}
 		if err != nil {
 			reason := "unavailable"

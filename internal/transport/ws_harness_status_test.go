@@ -24,7 +24,7 @@ func (h *statusHarness) Models(context.Context) ([]agentharness.Model, error) { 
 
 func TestHarnessStatusUsesConversationPinBeforeUnavailableRole(t *testing.T) {
 	backend := newModelPinHarness(t, "pinned", "removed-choice")
-	h := newAskHarnessWithOpts(t, answerScript("unused"), WithAgentHarness("test", backend))
+	h := newAskHarnessWithOpts(t, answerScript("unused"), withSingleAgentHarness("test", backend))
 	sid := openSessionInAskPane(t, h.conn, 1)
 	ask := func(id string) {
 		t.Helper()
@@ -101,7 +101,7 @@ func TestHarnessStatus_OverTheWireConformsToContract(t *testing.T) {
 		t.Run(string(state), func(t *testing.T) {
 			_, logger := logtest.New(t)
 			backend := &statusHarness{readiness: agentharness.Readiness{State: state, Message: "Check agent settings"}}
-			ws := NewWSServer(logger, newRegWithStub(logger), WithAgentHarness("fixture", backend), WithProfileRepository(profile.NewJSONStore(filepath.Join(t.TempDir(), "profiles.json"))))
+			ws := NewWSServer(logger, newRegWithStub(logger), withSingleAgentHarness("fixture", backend), WithProfileRepository(profile.NewJSONStore(filepath.Join(t.TempDir(), "profiles.json"))))
 			if err := ws.Start(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -135,7 +135,7 @@ func TestHarnessStatusChosenAndRemovedModelOverTheWire(t *testing.T) {
 	}
 	backend := &statusHarness{readiness: agentharness.Readiness{State: agentharness.Ready}, models: []agentharness.Model{{ID: "chosen"}}}
 	_, logger := logtest.New(t)
-	ws := NewWSServer(logger, newRegWithStub(logger), WithAgentHarness("fixture", backend), WithProfileRepository(store))
+	ws := NewWSServer(logger, newRegWithStub(logger), withSingleAgentHarness("fixture", backend), WithProfileRepository(store))
 	if err := ws.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}

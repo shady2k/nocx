@@ -34,6 +34,14 @@ func GenerationOf(dir string) (string, error) {
 	return match[2], nil
 }
 
+// GenerationVersion returns the protocol version encoded in a canonical
+// generation directory name. It reuses installDirName via generationVersion so
+// callers deciding whether a stored helper generation can speak proto.Version
+// do not re-parse the layout themselves (nocx-xzi2t).
+func GenerationVersion(dir string) (int, error) {
+	return generationVersion(path.Base(dir))
+}
+
 func generationVersion(name string) (int, error) {
 	match := installDirName.FindStringSubmatch(name)
 	if match == nil {

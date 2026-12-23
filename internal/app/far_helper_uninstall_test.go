@@ -87,6 +87,77 @@ func TestUninstallGenerationChecksTheRecordedHelperWithoutFileInventory(t *testi
 	}
 }
 
+type fixedTargetResolver struct {
+	target ssh.DialTarget
+}
+
+func (r fixedTargetResolver) ResolveTarget(_ context.Context, _ string, _ ...ssh.ConnectOption) (ssh.DialTarget, error) {
+	return r.target, nil
+}
+
+func TestUninstallGenerationMatchesCanonicalIdentityForIPv6AndEmptyUser(t *testing.T) {
+	realResolver, err := ssh.NewReal(farHelperTestLogger(t), ssh.WithConfigResolver(ssh.NewSSHConfigResolver(
+		farHelperTestLogger(t), t.TempDir()+"/config", "",
+	)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name     string
+		resolver sshTargetResolver
+		route    transport.HelperUninstallRoute
+		identity string
+	}{
+		{
+			name:     "ipv6",
+			resolver: realResolver,
+			route: transport.HelperUninstallRoute{
+				Host: "2001:db8::1",
+				Options: []ssh.ConnectOption{
+					ssh.WithUser("pi"),
+					ssh.WithPort(2222),
+					ssh.WithCredentials(nil, credential.SecretID("fixture")),
+				},
+			},
+			identity: "pi@[2001:db8::1]:2222",
+		},
+		{
+			name:     "empty user",
+			resolver: fixedTargetResolver{target: ssh.DialTarget{DialEndpoint: ssh.DialEndpoint{Host: "db.example", Port: 22}}},
+			route: transport.HelperUninstallRoute{
+				Host: "db.example",
+				Options: []ssh.ConnectOption{
+					ssh.WithPort(22),
+					ssh.WithCredentials(nil, credential.SecretID("fixture")),
+				},
+			},
+			identity: "db.example:22",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			service := &inventoryOnlyFS{}
+			dial := dialThroughALane(t, t.Context(), logtest.Slog(t), service)
+			dial.over.resolve = tc.resolver
+			peer, err := dial.over.probeUninstallGeneration(t.Context(), "SHA256:test-host",
+				tc.route, consent.Install{
+					Identity: tc.identity, Path: "/helper", Hash: "far-generation",
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = peer.Close() })
+			if got := peer.BuildHash(); got != "far-generation" {
+				t.Errorf("checked generation = %q, want far-generation", got)
+			}
+			if got := service.asked.Load(); got != 0 {
+				t.Errorf("uninstall probe made %d file inventory requests", got)
+			}
+		})
+	}
+}
+
 func TestFarHelperDialKeepsProofThatNoHelperIsServing(t *testing.T) {
 	err := classifyFarHelperDial(helperclient.ErrHelperNotServing)
 	if !errors.Is(err, helperclient.ErrHelperNotServing) || !errors.Is(err, farhelper.ErrExecForbidden) {

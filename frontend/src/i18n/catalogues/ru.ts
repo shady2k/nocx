@@ -1096,6 +1096,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connections.group.fieldReadyTimeout': 'Тайм-аут готовности (мс)',
   'connections.group.fieldAgentForward': 'Проброс агента',
   'connections.group.fieldPortDiscovery': 'Определение порта',
+  'connections.group.impactUnavailable':
+    'Не удалось проверить затронутые подключения. Повторите попытку.',
   'connections.group.notSetInherit': '— Не задано (наследуется) —',
   'connections.group.inheritedHint':
     'Наследуется всеми подключениями этой группы и её подгруппами, если подключение не переопределяет значение.',
@@ -1232,6 +1234,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connections.auth.password': 'Пароль',
   'connections.auth.passwordSavesOnConnection':
     'Новый пароль сохраняется в подключении — здесь показана только привязка.',
+  'connections.auth.useGroup': 'Использовать данные группы',
+  'connections.auth.previewFailed':
+    'Не удалось загрузить настройки SSH. Выберите группу заново или снова откройте подключение.',
   'connections.auth.notSetInherit': '— Не задано (наследуется) —',
   'connections.auth.yourUsername': '— Имя пользователя этой машины —',
   'connections.auth.none': '— Нет —',
@@ -2110,7 +2115,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'agents.installed.notInstalled': 'Не установлен',
   'agents.installed.installed': 'Установлен',
   'agents.installed.notConfigured': 'Не настроен',
-  'agents.installed.hint.notInstalled': 'Установите pi, чтобы использовать этого агента.',
+  'agents.installed.hint.notInstalled': 'Установите {agent}, чтобы использовать этого агента.',
+  'agents.installed.activeAnswering': 'Отвечает',
+  'agents.installed.useForAnswering': 'Использовать для ответов',
   'agents.installed.models': 'Модели, доступные этому агенту:',
   'agents.installed.modelsAvailable': {
     one: 'Доступна {count} модель',
@@ -2642,6 +2649,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'rail.server.saveFailed':
     'Не удалось сохранить раскладку панели — после перезапуска она не восстановится',
   'serverPanel.terminal': 'К терминалу',
+  'serverPanel.retired':
+    'Соединение SSH завершено. Вернитесь в терминал и снова откройте «{module}» в меню «Сервер».',
   'machine.this': 'Эта машина',
   'serverPanel.status.marker': 'Состояние панели',
   'serverPanel.status.connecting': 'Подключение…',

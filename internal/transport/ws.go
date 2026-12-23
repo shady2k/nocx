@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -877,6 +878,7 @@ type WSServer struct {
 	agentTools     agenttools.Registry
 	agentHarness   agentharness.Harness
 	agentHarnessID string
+	agentHarnesses map[string]agentharness.Harness
 	// agentFetcher is the guarded direct-network capability for fetch.url.
 	// It is kept separate from the model client because the tool must use the
 	// same apifetch route/policy owner without exposing a remote pane route.
@@ -1599,9 +1601,24 @@ func WithAssistantClient(ac assistant.Client) WSServerOption {
 	return func(ws *WSServer) { ws.assistantClient = ac }
 }
 
-// WithAgentHarness supplies the conversation-session owner used by agent.ask.
-func WithAgentHarness(id string, h agentharness.Harness) WSServerOption {
-	return func(ws *WSServer) { ws.agentHarnessID, ws.agentHarness = id, h }
+// WithAgentHarnesses registers multiple answering connectors keyed by ID and
+// names defaultID as the fallback when no answering agent has been selected yet.
+func WithAgentHarnesses(defaultID string, harnesses map[string]agentharness.Harness) WSServerOption {
+	return func(ws *WSServer) {
+		ws.agentHarnessID = defaultID
+		ws.agentHarnesses = maps.Clone(harnesses)
+		ws.agentHarness = ws.agentHarnesses[defaultID]
+	}
+}
+
+func (s *WSServer) harnessByID(id string) agentharness.Harness {
+	if h, ok := s.agentHarnesses[id]; ok {
+		return h
+	}
+	if id == s.agentHarnessID {
+		return s.agentHarness
+	}
+	return nil
 }
 
 // WithAgentToolRegistry attaches the registry used by the assistant engine:
@@ -3331,7 +3348,7 @@ const maxRecentlyExitedSessions = 256
 // scope rides on it (the renderer's session-local command ids never cross
 // the wire).
 type connState struct {
-	agentConversations map[string]struct{}
+	agentConversations map[string]map[string]struct{}
 	mu                 sync.Mutex
 	sessions           map[session.ID]session.Session
 	// Oldest first. A natural exit stays here until eviction or this
@@ -4059,20 +4076,28 @@ func (s *WSServer) handleSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *WSServer) closeAgentConversations(parent context.Context, state *connState) {
 	ctx := context.WithoutCancel(parent)
-	closer, ok := s.agentHarness.(interface {
-		CloseConversation(context.Context, string) error
-	})
-	if !ok {
-		return
+	type closingTarget struct {
+		closer interface {
+			CloseConversation(context.Context, string) error
+		}
+		id string
 	}
 	state.mu.Lock()
-	ids := make([]string, 0, len(state.agentConversations))
-	for id := range state.agentConversations {
-		ids = append(ids, id)
+	var targets []closingTarget
+	for harnessID, conversations := range state.agentConversations {
+		closer, ok := s.harnessByID(harnessID).(interface {
+			CloseConversation(context.Context, string) error
+		})
+		if !ok {
+			continue
+		}
+		for id := range conversations {
+			targets = append(targets, closingTarget{closer: closer, id: id})
+		}
 	}
 	state.mu.Unlock()
-	for _, id := range ids {
-		s.closeAgentConversation(ctx, closer, id)
+	for _, target := range targets {
+		s.closeAgentConversation(ctx, target.closer, target.id)
 	}
 }
 
@@ -4353,12 +4378,14 @@ func (s *WSServer) handleControlFrame(ctx context.Context, wconn *wsConn, state 
 		Keys: orderKeys,
 		Turn: scope.Declaration().Turn.Duration(),
 	})
-	// The per-key FIFO still receives the first runtime key: submissions
-	// that order by key (session-ops) keep their own arrival order, and a
-	// method with no runtime key is unkeyed there.
+	// The per-key FIFO receives the first runtime key when the method carries
+	// one (session-ops, files-binding-ops), and otherwise the first static
+	// declaration key (such as collection:workspace-layout for layout-ops).
 	key := ""
 	if len(runtimeKeys) > 0 {
 		key = runtimeKeys[0]
+	} else if len(orderKeys) > 0 {
+		key = orderKeys[0]
 	}
 	// ONE FINISHER FOR BOTH ENDS OF A TASK (nocx-3an1s.2.17). A task that
 	// ran calls it from Run's defer; a task the start gate refused calls it
@@ -5138,6 +5165,8 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// (design §5.4, C16).
 	requested := rx.closeRequested.Swap(false)
 	shutdown := s.stopping()
+	superseded := s.supersededByNewerIncarnation(sess)
+	recovering := cause == session.ExitInterrupted && s.bridgeRecoveryPending(sess.ID())
 
 	wconn, state := rx.getSubscriber()
 	if state != nil {
@@ -5232,7 +5261,7 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// happen is the soft degrade AGENTS.md forbids the product to show — and
 	// it is the same verdict the exit notification below reads, from this one
 	// read, so the two halves of one end cannot part company.
-	if s.notifyRaiser != nil && !requested && !shutdown && !bridgeInterrupted {
+	if s.notifyRaiser != nil && !requested && !shutdown && !bridgeInterrupted && !superseded && !recovering {
 		level := notify.LevelWarning
 		body := ""
 		if cause == session.ExitExited {
@@ -5285,7 +5314,7 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// is refused there — which delivers the very same cause to the very
 	// same callback. So a session that is gone still reads as gone; one that
 	// was re-adopted is no longer slandered.
-	if shutdown || (bridgeInterrupted && !requested) {
+	if shutdown || superseded || recovering || (bridgeInterrupted && !requested) {
 		return
 	}
 

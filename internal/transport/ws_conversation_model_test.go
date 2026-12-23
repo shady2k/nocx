@@ -68,7 +68,7 @@ func (h *modelPinHarness) modelAt(i int) string {
 
 func TestConversationRolePinsActualDefaultOverTheWire(t *testing.T) {
 	backend := newModelPinHarness(t, "actual-model", "changed-role")
-	h := newAskHarnessWithOpts(t, answerScript("unused"), WithAgentHarness("test", backend))
+	h := newAskHarnessWithOpts(t, answerScript("unused"), withSingleAgentHarness("test", backend))
 	sid := openLocalSession(t, h.conn)
 	ask := func(id string) {
 		t.Helper()
@@ -102,7 +102,7 @@ func TestConversationRolePinsActualDefaultOverTheWire(t *testing.T) {
 
 func TestConversationRoleChosenAndRemovedModelOverTheWire(t *testing.T) {
 	backend := newModelPinHarness(t, "chosen")
-	h := newAskHarnessWithOpts(t, answerScript("unused"), WithAgentHarness("test", backend))
+	h := newAskHarnessWithOpts(t, answerScript("unused"), withSingleAgentHarness("test", backend))
 	sid := openLocalSession(t, h.conn)
 	raw := jsonrpcCall(t, h.conn, "roles.assign", map[string]any{"agentId": "test", "role": "answering", "model": "chosen"})
 	if isErrorResponse(t, raw) {
@@ -189,7 +189,7 @@ func TestAgentAskAcknowledgesBeforeReadiness_OverTheWireConformsToContract(t *te
 				Harness: newScriptedAgent(t, answerScript("must not answer")).harness,
 				entered: make(chan struct{}), unblock: make(chan struct{}), ready: ready,
 			}
-			h := newAskHarnessWithOpts(t, answerScript("unused"), WithAgentHarness("test", backend))
+			h := newAskHarnessWithOpts(t, answerScript("unused"), withSingleAgentHarness("test", backend))
 			sid := openLocalSession(t, h.conn)
 			params := map[string]any{
 				"askId": "held-readiness", "sessionId": sid, "question": "why?", "cwd": "/repo",
@@ -242,7 +242,7 @@ func (*modelReadyHarness) ReadinessForModel(_ context.Context, model string) age
 
 func TestConversationRoleChosenDoesNotRequireNativeDefault(t *testing.T) {
 	backend := &modelReadyHarness{modelPinHarness: newModelPinHarness(t, "chosen")}
-	h := newAskHarnessWithOpts(t, answerScript("unused"), WithAgentHarness("test", backend))
+	h := newAskHarnessWithOpts(t, answerScript("unused"), withSingleAgentHarness("test", backend))
 	raw := jsonrpcCall(t, h.conn, "roles.assign", map[string]any{"agentId": "test", "role": "answering", "model": "chosen"})
 	if isErrorResponse(t, raw) {
 		t.Fatalf("assign: %s", raw)
@@ -269,7 +269,7 @@ func TestConversationRoleMissingReportedModelIsVisible(t *testing.T) {
 
 func TestAgentNewChat_OverTheWireConformsToContract(t *testing.T) {
 	backend := newModelPinHarness(t, "actual-model", "another-model")
-	h := newAskHarnessWithOpts(t, answerScript("unused"), WithAgentHarness("test", backend))
+	h := newAskHarnessWithOpts(t, answerScript("unused"), withSingleAgentHarness("test", backend))
 	sid := openLocalSession(t, h.conn)
 	other := openLocalSession(t, h.conn)
 

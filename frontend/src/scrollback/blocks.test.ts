@@ -2190,18 +2190,15 @@ describe('BlockManager attempt projections (ADR-0024 §5, §7 — bead nocx-u7uh
     expect(rec.el.querySelectorAll('.cmd-header-unrecorded')).toHaveLength(0)
   })
 
-  it('a stop request turns a nonzero exit into cancelled, never failure (nocx-9bpeq.19)', () => {
-    // The backend's own completion fact states only exitCode (contracts/
-    // lifecycle.changed.schema.json's `attempt`), never a cause — SIGINT's
-    // 130 reads exactly like a program's own failure otherwise.
-    // `stopRequested` is set by terminal-content.ts's `signalActiveCommand`
-    // at the moment of the gesture; this test sets it directly to isolate
-    // freezeFromAttempt's OWN derivation from that wiring.
+  it('backend signalDelivery=delivered turns a nonzero exit into cancelled, with no local stop flag (nocx-6vgu1)', () => {
     const rec = manager.startBlock('sleep 30', '~', 0)
+    expect('stopRequested' in rec).toBe(false)
     manager.bindAttempt('att-1')
-    rec.stopRequested = true
     manager.blockClosed('att-1')
-    const frozen = manager.freezeFromAttempt(attempt({ exitCode: 130 }), 8)
+    const frozen = manager.freezeFromAttempt(
+      attempt({ exitCode: 130, signalDelivery: 'delivered' }),
+      8,
+    )
     expect(frozen).not.toBeNull()
     expect(frozen!.status).toBe('cancelled')
     expect(frozen!.exitCode).toBe(130)
@@ -2214,20 +2211,39 @@ describe('BlockManager attempt projections (ADR-0024 §5, §7 — bead nocx-u7uh
     ).toBe('Stopped')
   })
 
-  it('the SAME nonzero exit reads as failure when no stop was requested — the pairing case (nocx-9bpeq.19)', () => {
-    const rec = manager.startBlock('sleep 30', '~', 0)
+  it.each([
+    ['undelivered', 'undelivered'],
+    ['absent', undefined],
+  ] as const)(
+    'the SAME nonzero exit reads as failure when backend signalDelivery is %s (nocx-6vgu1)',
+    (_label, signalDelivery) => {
+      const rec = manager.startBlock('sleep 30', '~', 0)
+      expect('stopRequested' in rec).toBe(false)
+      manager.bindAttempt('att-1')
+      manager.blockClosed('att-1')
+      const frozen = manager.freezeFromAttempt(attempt({ exitCode: 130, signalDelivery }), 8)
+      expect(frozen).not.toBeNull()
+      expect(frozen!.status).toBe('failure')
+      expect(frozen!.el.dataset.outcome).toBe('failure')
+      expect(
+        frozen!.el.querySelector(
+          ':scope > .cmd-header .cmd-header-right > .ui-meta:not([data-column])',
+        )?.textContent,
+      ).toBe('Exit 130')
+    },
+  )
+
+  it('exit 0 stays success even when backend signalDelivery is delivered (nocx-6vgu1)', () => {
+    manager.startBlock('sleep 30', '~', 0)
     manager.bindAttempt('att-1')
-    expect(rec.stopRequested).toBe(false)
     manager.blockClosed('att-1')
-    const frozen = manager.freezeFromAttempt(attempt({ exitCode: 130 }), 8)
+    const frozen = manager.freezeFromAttempt(
+      attempt({ exitCode: 0, signalDelivery: 'delivered' }),
+      8,
+    )
     expect(frozen).not.toBeNull()
-    expect(frozen!.status).toBe('failure')
-    expect(frozen!.el.dataset.outcome).toBe('failure')
-    expect(
-      frozen!.el.querySelector(
-        ':scope > .cmd-header .cmd-header-right > .ui-meta:not([data-column])',
-      )?.textContent,
-    ).toBe('Exit 130')
+    expect(frozen!.status).toBe('success')
+    expect(frozen!.el.dataset.outcome).toBe('success')
   })
 
   it('freezeFromAttempt refuses a non-completed attempt — an open attempt cannot freeze a block', () => {
@@ -2257,19 +2273,14 @@ describe('BlockManager attempt projections (ADR-0024 §5, §7 — bead nocx-u7uh
     expect(rec.attemptId).toBe('att-1')
   })
 
-  it('abandonAttempt leaves an armed Stop unread — a command that never started cannot be labelled', () => {
-    // nocx-zas0d: a Stop accepted before the shell began the line keeps
-    // `stopRequested`, because the backend took the request and the completion
-    // it causes is SIGINT's 130 (terminal-content.test.ts's held case). This
-    // is the other end of that decision. When the attempt closes WITHOUT ever
-    // starting, the block freezes as `unknown`, draws no terminal chip at all
-    // and never reads the flag — so an armed Stop cannot turn a command that
-    // never ran into a "Stopped".
-    const rec = manager.startBlock('sleep 100', '~', 0)
+  it('abandonAttempt leaves backend signalDelivery unread — a command that never started cannot be labelled', () => {
+    manager.startBlock('sleep 100', '~', 0)
     manager.bindAttempt('att-1')
-    rec.stopRequested = true
     manager.blockClosed('att-1')
-    const frozen = manager.abandonAttempt(attempt({ state: 'unknown' }), 6)
+    const frozen = manager.abandonAttempt(
+      attempt({ state: 'unknown', signalDelivery: 'delivered' }),
+      6,
+    )
     expect(frozen).not.toBeNull()
     expect(frozen!.status).toBe('unknown')
     expect(frozen!.el.dataset.outcome).toBeUndefined()
@@ -4600,7 +4611,7 @@ describe('the header states an outcome only when it is news (nocx-9bpeq.6, nocx-
 
   it('a command the person stopped reads cancelled, dim, with no danger tint (nocx-9bpeq.19)', () => {
     // Built with status 'cancelled' directly — BlockManager.freezeFromAttempt
-    // is what derives it from `stopRequested` (see its own tests); this
+    // is what derives it from backend `attempt.signalDelivery` (see its own tests); this
     // isolates BLOCK_KIND_RULES.command's own reading of that status, spec
     // 2026-09-14 §3.1/§3.3: a cancelled command is something the person did,
     // never the danger tint a program's own failure gets.

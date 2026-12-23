@@ -47,6 +47,8 @@ import (
 	gitlocal "github.com/shady2k/nocx/internal/git/local"
 	"github.com/shady2k/nocx/internal/git/registry"
 	"github.com/shady2k/nocx/internal/harness"
+	"github.com/shady2k/nocx/internal/harness/claude"
+	"github.com/shady2k/nocx/internal/harness/omp"
 	"github.com/shady2k/nocx/internal/harness/pi"
 	"github.com/shady2k/nocx/internal/helper/consent"
 	"github.com/shady2k/nocx/internal/helper/deploy"
@@ -118,6 +120,8 @@ type App struct {
 	agentEnroller       *paneEnroller
 	assistantTools      *assistantToolBinding
 	assistantAgent      *pi.Connector
+	claudeAgent         *claude.Connector
+	ompAgent            *omp.Connector
 	assistantRoles      profile.RoleRepository
 	// workerRestorations are classified once while New owns the persisted
 	// restart document, then relaunched from Start after the local helper has
@@ -131,8 +135,27 @@ type App struct {
 	// vaultCloser releases the vault's background worker and seals it at
 	// shutdown. Held as a minimal interface rather than *vault.Vault so the
 	// composition root keeps depending on behaviour instead of a type.
-	vaultCloser       interface{ Close() }
-	toolSurfaceCloser interface{ Close() }
+	vaultCloser interface{ Close() }
+	vaultState  interface {
+		State() vault.State
+		SetOnUnsealed(func())
+	}
+	vaultRetryMu              sync.Mutex
+	vaultRetryCtx             context.Context
+	vaultRetryCancel          context.CancelFunc
+	vaultRetryWake            chan struct{}
+	vaultSealedIDs            map[string]struct{}
+	vaultRetryQueued          map[string]struct{}
+	vaultRetryRunning         bool
+	vaultRetryStartupActive   bool
+	vaultRetryStartupDeadline time.Time
+	// vaultRetryAdopter overrides a.Transport in unit tests driving App's
+	// triggered reconciliation without a full WebSocket server.
+	vaultRetryAdopter sessionAdopter
+	// vaultRetryStageAttemptCtx overrides per-session staging timeout
+	// derivation in unit tests so attempt expiry is deterministic.
+	vaultRetryStageAttemptCtx func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc)
+	toolSurfaceCloser         interface{ Close() }
 	// noteCloser closes the notes database on shutdown; nil when the store
 	// never opened.
 	noteCloser interface{ Close() error }
@@ -1913,8 +1936,10 @@ func New(opts ...Option) (*App, error) {
 	tpOpts = append(tpOpts, transport.WithAgentDetection(agentdetect.New(agentdetect.LoginShell{})))
 	assistantTools := &assistantToolBinding{}
 	assistantAgent := pi.NewWithBase(paths.DataDir(), nil, harness.Base{Tools: assistantTools.newSession})
-	tpOpts = append(tpOpts, transport.WithAgentCatalogue(harness.NewCatalogue(map[string]harness.Harness{"pi": assistantAgent})))
-	tpOpts = append(tpOpts, transport.WithAgentHarness("pi", assistantAgent))
+	claudeAgent := claude.NewWithBase(paths.DataDir(), nil, harness.Base{Tools: assistantTools.newSession})
+	ompAgent := omp.NewWithBase(paths.DataDir(), nil, harness.Base{Tools: assistantTools.newSession})
+	tpOpts = append(tpOpts, transport.WithAgentCatalogue(harness.NewCatalogue(map[string]harness.Harness{"pi": assistantAgent, "claude": claudeAgent, "omp": ompAgent})))
+	tpOpts = append(tpOpts, transport.WithAgentHarnesses("pi", map[string]harness.Harness{"pi": assistantAgent, "claude": claudeAgent, "omp": ompAgent}))
 	tpOpts = append(tpOpts, transport.WithRemoteLifecycle(remoteLifecycle))
 	tpOpts = append(tpOpts, transport.WithLifecyclePublisher(lifecyclePub))
 
@@ -2939,6 +2964,8 @@ func New(opts ...Option) (*App, error) {
 		ToolAuthorizer:          toolAuthorizer,
 		assistantTools:          assistantTools,
 		assistantAgent:          assistantAgent,
+		claudeAgent:             claudeAgent,
+		ompAgent:                ompAgent,
 		assistantRoles:          profileStore,
 		ToolSurfaceObserver:     toolSurface,
 		agentEnroller:           paneEnrol,
@@ -2949,6 +2976,7 @@ func New(opts ...Option) (*App, error) {
 		ShellIntegration:        shint,
 		Credentials:             v,
 		vaultCloser:             v,
+		vaultState:              v,
 		noteCloser:              noteCloser,
 		panelSource:             panelSource,
 		contentCloser:           contentDB,
@@ -3299,12 +3327,34 @@ func (a *App) Start(ctx context.Context) error {
 	if err := a.Transport.Start(ctx); err != nil {
 		return err
 	}
-	if a.assistantAgent != nil && a.assistantRoles != nil {
-		assignments, err := a.assistantRoles.LoadRoleAssignments()
+	if a.assistantRoles != nil {
+		selected, err := a.assistantRoles.LoadAnsweringAgent()
 		if err != nil {
-			a.Logger.Warn("could not read the answering agent's model choice", "error", err)
+			a.Logger.Warn("could not read the answering agent choice", "error", err)
 		} else {
-			a.assistantAgent.Warm(profile.AssignedModel(profile.RoleAnswering, "pi", assignments))
+			if selected == "" {
+				selected = "pi"
+			}
+			assignments, err := a.assistantRoles.LoadRoleAssignments()
+			if err != nil {
+				a.Logger.Warn("could not read the answering agent's model choice", "error", err)
+			} else {
+				model := profile.AssignedModel(profile.RoleAnswering, selected, assignments)
+				switch selected {
+				case "pi":
+					if a.assistantAgent != nil {
+						a.assistantAgent.Warm(model)
+					}
+				case "claude":
+					if a.claudeAgent != nil {
+						a.claudeAgent.Warm(model)
+					}
+				case "omp":
+					if a.ompAgent != nil {
+						a.ompAgent.Warm(model)
+					}
+				}
+			}
 		}
 	}
 
@@ -3317,8 +3367,26 @@ func (a *App) Start(ctx context.Context) error {
 	// unreachable host, a timeout) is unchanged by a client attaching, so it
 	// is left for the pass above. See retryVaultSealedSessions for why the
 	// retry itself is a poll and not one suspended attempt.
-	if ids := vaultSealedSessionIDs(ctx, a.sessionReconciler, a.slogger); len(ids) > 0 {
-		go a.retryVaultSealedSessions(ctx, ids)
+	retryCtx, retryCancel := context.WithCancel(ctx)
+	wake := make(chan struct{}, 1)
+	ids := vaultSealedSessionIDs(ctx, a.sessionReconciler, a.slogger)
+	a.vaultRetryMu.Lock()
+	a.vaultRetryCtx = retryCtx
+	a.vaultRetryCancel = retryCancel
+	a.vaultRetryWake = wake
+	a.vaultSealedIDs = make(map[string]struct{}, len(ids))
+	for id := range ids {
+		a.vaultSealedIDs[id] = struct{}{}
+	}
+	a.vaultRetryMu.Unlock()
+	if a.vaultState != nil {
+		a.vaultState.SetOnUnsealed(func() { a.triggerVaultSealedReconcile("") })
+	}
+	if a.helperRegistry != nil {
+		a.helperRegistry.onHostConnected = func(host, _ string) { a.triggerVaultSealedReconcile(host) }
+	}
+	if len(ids) > 0 {
+		a.startVaultSealedRetry(ids, vaultSealedRetryBudget)
 	}
 
 	// THE CHECKOUT SWEEP's first pass and cadence (nocx-xn63t.1.6), after
@@ -3345,6 +3413,11 @@ const vaultSealedRetryAttempt = time.Second
 // this bounds a PERSON reaching for their passphrase, which the coordinator
 // cannot hurry.
 const vaultSealedRetryBudget = 2 * time.Minute
+
+// vaultSealedPassBudget caps one end-to-end vault-sealed reconciliation pass
+// (staging + reconcileSessions) so a burst of unreachable hosts cannot run
+// unbounded past the pass deadline (nocx-6ouza).
+const vaultSealedPassBudget = 2 * readoptAttemptTimeout
 
 // retryVaultSealedSessions is App.Start's second pass, run once Transport.Start
 // has returned so a client CAN attach and answer — the first pass
@@ -3382,25 +3455,97 @@ const vaultSealedRetryBudget = 2 * time.Minute
 // for as long as it stays in retryReconciler's set, so removing it once
 // owned is what lets the loop stop before vaultSealedRetryBudget elapses
 // rather than spending the whole budget after everything already succeeded.
-func stagePendingReadoptHelpers(ctx context.Context, pass *readoptPass, pending []content.PendingSession, logger *slog.Logger) bool {
+
+type stagePassOutcome struct {
+	staged    map[string]struct{}
+	permanent map[string]error
+	nonVault  map[string]error
+}
+
+// stagePendingReadoptHelpersForPass stages remote helpers for pending sessions
+// that are not already covered by a live inventory. Each remote session gets
+// its own per-session deadline bounded by a fair share of the remaining pass
+// budget, so one slow or unreachable host cannot starve subsequent sessions
+// (nocx-6ouza). When onStaged is provided, each staged session is reconciled
+// immediately before the next lane opens so at most one unconsumed staged SSH
+// channel is held at a time (nocx-xzi2t).
+func stagePendingReadoptHelpersForPass(
+	ctx context.Context,
+	pass *readoptPass,
+	pending []content.PendingSession,
+	inventories []sessionInventory,
+	attemptBound time.Duration,
+	logger *slog.Logger,
+	onStaged func(content.PendingSession),
+) (stagePassOutcome, bool) {
+	outcome := stagePassOutcome{
+		staged:    make(map[string]struct{}, len(pending)),
+		permanent: make(map[string]error),
+		nonVault:  make(map[string]error),
+	}
+	if err := ctx.Err(); err != nil {
+		return outcome, false
+	}
+	remoteRemaining := 0
 	for _, p := range pending {
-		if err := ctx.Err(); err != nil {
-			return false
-		}
-		if isLocalBinding(p) {
-			continue
-		}
-		if err := pass.stageReadopt(ctx, p); err != nil {
-			log.From(ctx).Debug("could not stage helper for pending readopt", "session_id", p.SessionID, "error", err)
+		if !isLocalBinding(p) && !hasMatchingInventory(inventories, p) {
+			remoteRemaining++
 		}
 	}
-	return ctx.Err() == nil
+	for _, p := range pending {
+		if err := ctx.Err(); err != nil {
+			return outcome, false
+		}
+		if isLocalBinding(p) || hasMatchingInventory(inventories, p) {
+			continue
+		}
+		perSession := attemptBound
+		if deadline, ok := ctx.Deadline(); ok && remoteRemaining > 1 {
+			if share := time.Until(deadline) / time.Duration(remoteRemaining); share > 0 && share < perSession {
+				perSession = share
+			}
+		}
+		stageCtx, cancelStage := pass.newStageAttemptCtx(ctx, perSession)
+		err := pass.stageReadopt(stageCtx, p)
+		stageErr := stageCtx.Err()
+		cancelStage()
+		remoteRemaining--
+		if err != nil {
+			switch {
+			case isIncompatibleHelperError(err):
+				log.From(ctx).Warn("pending readopt helper generation is incompatible; stopping retries",
+					"session_id", p.SessionID, "generation", p.Generation, "host", p.Host, "error", err)
+				outcome.permanent[p.SessionID] = err
+			case stageErr == nil && !errors.Is(err, errIncompleteRemoteReadoptBinding) && causeFor(err) != content.CauseVaultSealed:
+				log.From(ctx).Debug("could not stage helper for pending readopt", "session_id", p.SessionID, "error", err)
+				outcome.nonVault[p.SessionID] = err
+			default:
+				log.From(ctx).Debug("could not stage helper for pending readopt", "session_id", p.SessionID, "error", err)
+			}
+			continue
+		}
+		outcome.staged[p.SessionID] = struct{}{}
+		if onStaged != nil {
+			func() {
+				if pass != nil && pass.registry != nil {
+					// Guarantee any staged channel that this attempt did not
+					// claim is closed before the next iteration opens another
+					// lane (nocx-xzi2t).
+					defer pass.registry.discardReadoptHelper(session.ID(p.SessionID))
+				}
+				onStaged(p)
+			}()
+		}
+	}
+	return outcome, ctx.Err() == nil
 }
 
 // retryVaultSealedPass is one production poll attempt: observe current
-// pending bindings, stage their remote helpers, then reconcile through those
-// exact registry-owned clients. Staged channels are discarded on every exit
-// unless Readopt adopted them into the normal host registry.
+// pending bindings, stage and reconcile each compatible remote helper one at a
+// time, and report any sessions that settled on a permanent incompatible-helper
+// error so the caller prunes them from vaultSealedIDs immediately. Staged
+// channels are discarded on every exit unless Readopt adopted them into the
+// normal host registry.
 func retryVaultSealedPass(
 	ctx context.Context,
 	rec content.SessionReconciler,
@@ -3409,52 +3554,376 @@ func retryVaultSealedPass(
 	pass *readoptPass,
 	retention time.Duration,
 	logger *slog.Logger,
-) bool {
+) (map[string]struct{}, bool) {
 	defer registry.discardAllReadoptHelpers()
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	passCtx, cancelPass := context.WithTimeout(ctx, vaultSealedPassBudget)
+	defer cancelPass()
+
 	filtered := retryReconciler{rec, ids}
-	pending, err := filtered.Pending(ctx)
+	pending, err := filtered.Pending(passCtx)
 	if err != nil {
-		log.From(ctx).Warn("could not list sessions for readopt helper staging", "error", err)
-		return ctx.Err() == nil
+		log.From(passCtx).Warn("could not list sessions for readopt helper staging", "error", err)
+		return nil, ctx.Err() == nil
 	}
-	stageCtx, cancelStage := context.WithTimeout(ctx, vaultSealedRetryAttempt)
-	staged := stagePendingReadoptHelpers(stageCtx, pass, pending, logger)
-	cancelStage()
-	if !staged {
-		return false
+	if len(pending) == 0 {
+		return nil, ctx.Err() == nil
 	}
-	reconcileSessions(ctx, filtered, registry.inventories(), pass, retention, logger)
-	return ctx.Err() == nil
+	attemptBound := vaultSealedRetryAttempt
+	if pass != nil && pass.timeout > 0 {
+		attemptBound = pass.timeout
+	}
+	permanentPruned := make(map[string]struct{})
+	if pass != nil {
+		prevOnPermanent := pass.onPermanent
+		pass.onPermanent = func(sessionID string) {
+			permanentPruned[sessionID] = struct{}{}
+			if prevOnPermanent != nil {
+				prevOnPermanent(sessionID)
+			}
+		}
+		defer func() { pass.onPermanent = prevOnPermanent }()
+	}
+	inventories := registry.inventories()
+	invs := newReconciliationInventories(inventories)
+	reconciledAny := false
+	reconcileOne := func(p content.PendingSession) {
+		if passCtx.Err() != nil {
+			return
+		}
+		reconciledAny = true
+		reconcilePendingSession(passCtx, rec, p, invs, pass, logger)
+	}
+	stageOutcome, _ := stagePendingReadoptHelpersForPass(passCtx, pass, pending, inventories, attemptBound, logger, reconcileOne)
+
+	applyCtx := passCtx
+	if applyCtx.Err() != nil && ctx.Err() == nil {
+		applyCtx = ctx
+	}
+	for _, p := range pending {
+		if stageErr, ok := stageOutcome.permanent[p.SessionID]; ok {
+			j := content.SessionJudgement{
+				SessionID: p.SessionID,
+				Verdict:   content.VerdictUnknown,
+				Cause:     content.CauseNoInventory,
+				Detail:    stageErr.Error(),
+			}
+			if applyErr := rec.Apply(applyCtx, j); applyErr != nil {
+				log.From(applyCtx).Warn("an incompatible carried-over session could not be updated",
+					"session", p.SessionID, "error", applyErr)
+				continue
+			}
+			permanentPruned[p.SessionID] = struct{}{}
+			if p.PaneID != "" && p.Cause != content.CauseNoInventory {
+				pass.NotifyLedgerReconciled(applyCtx, p.PaneID)
+			}
+			continue
+		}
+		if stageErr, ok := stageOutcome.nonVault[p.SessionID]; ok {
+			cause := causeFor(stageErr)
+			j := content.SessionJudgement{
+				SessionID: p.SessionID,
+				Verdict:   content.VerdictUnknown,
+				Cause:     cause,
+				Detail:    stageErr.Error(),
+			}
+			if applyErr := rec.Apply(applyCtx, j); applyErr != nil {
+				log.From(applyCtx).Warn("a carried-over session could not be updated",
+					"session", p.SessionID, "error", applyErr)
+				continue
+			}
+			if p.PaneID != "" && p.Cause != cause {
+				pass.NotifyLedgerReconciled(applyCtx, p.PaneID)
+			}
+		}
+	}
+	if passCtx.Err() != nil {
+		// Distinguish parent app cancellation from this pass expiring its
+		// end-to-end budget (nocx-6ouza): only a cancelled parent context ends
+		// the retry loop.
+		return permanentPruned, ctx.Err() == nil
+	}
+	for _, p := range pending {
+		if passCtx.Err() != nil {
+			return permanentPruned, ctx.Err() == nil
+		}
+		if isLocalBinding(p) || hasMatchingInventory(inventories, p) {
+			reconciledAny = true
+			reconcilePendingSession(passCtx, rec, p, invs, pass, logger)
+		}
+	}
+	if reconciledAny {
+		sweepStaleRecordings(passCtx, rec, retention, logger)
+	}
+	return permanentPruned, ctx.Err() == nil
 }
 
-func (a *App) retryVaultSealedSessions(ctx context.Context, ids map[string]struct{}) {
-	remaining := make(map[string]struct{}, len(ids))
-	for id := range ids {
-		remaining[id] = struct{}{}
+func (a *App) vaultSealedAttemptTimeout() time.Duration {
+	if a.vaultState != nil && a.vaultState.State() == vault.StateUnsealed {
+		return readoptAttemptTimeout
 	}
-	deadline := time.Now().Add(vaultSealedRetryBudget)
-	for len(remaining) > 0 && time.Now().Before(deadline) {
+	return vaultSealedRetryAttempt
+}
+
+// pruneResolvedVaultSealedIDs removes checked IDs from a.vaultSealedIDs only
+// when the store confirms they are no longer unresolved (absent/dropped from
+// Pending or confirmed live with SessionExists=true), plus any IDs explicitly
+// confirmed permanently incompatible in this pass (nocx-6ouza, nocx-xzi2t). It
+// never prunes by inventory.Owns, which describes id-space ownership rather than
+// a confirmed verdict for a specific session.
+func (a *App) pruneResolvedVaultSealedIDs(ctx context.Context, checked, permanent map[string]struct{}) {
+	if len(permanent) > 0 {
+		a.vaultRetryMu.Lock()
+		for id := range permanent {
+			delete(a.vaultSealedIDs, id)
+			delete(a.vaultRetryQueued, id)
+		}
+		a.vaultRetryMu.Unlock()
+	}
+	if len(checked) == 0 || a.sessionReconciler == nil {
+		return
+	}
+	pending, err := a.sessionReconciler.Pending(ctx)
+	if err != nil {
+		return
+	}
+	unresolved := make(map[string]struct{}, len(pending))
+	for _, p := range pending {
+		if !p.SessionExists {
+			unresolved[p.SessionID] = struct{}{}
+		}
+	}
+	a.vaultRetryMu.Lock()
+	for id := range checked {
+		if _, stillUnresolved := unresolved[id]; !stillUnresolved {
+			delete(a.vaultSealedIDs, id)
+		}
+	}
+	a.vaultRetryMu.Unlock()
+}
+
+func (a *App) newVaultRetryPass(timeout time.Duration) *readoptPass {
+	pass := &readoptPass{
+		registry: a.helperRegistry, routes: a.sessionRoutes, adopter: a.vaultRetryAdopter,
+		timeout: timeout, stageAttemptCtx: a.vaultRetryStageAttemptCtx,
+	}
+	if a.localHelper != nil {
+		pass.local = a.localHelper
+	}
+	if a.Transport != nil {
+		if pass.adopter == nil {
+			pass.adopter = a.Transport
+		}
+		pass.publishScreen = a.Transport.PublishScreenFrame
+		pass.publishEffect = a.Transport.PublishSessionEffect
+		pass.blockRows = a.Transport
+	}
+	return pass
+}
+
+// startVaultSealedRetry arms the startup polling budget and launches the single
+// vault-sealed reconciliation worker if it is not already running.
+func (a *App) startVaultSealedRetry(ids map[string]struct{}, budget time.Duration) {
+	if len(ids) == 0 {
+		return
+	}
+	a.vaultRetryMu.Lock()
+	ctx := a.vaultRetryCtx
+	if ctx == nil || ctx.Err() != nil {
+		a.vaultRetryMu.Unlock()
+		return
+	}
+	if a.vaultSealedIDs == nil {
+		a.vaultSealedIDs = make(map[string]struct{}, len(ids))
+	}
+	for id := range ids {
+		a.vaultSealedIDs[id] = struct{}{}
+	}
+	a.vaultRetryStartupActive = true
+	a.vaultRetryStartupDeadline = time.Now().Add(budget)
+	startWorker := !a.vaultRetryRunning
+	if startWorker {
+		a.vaultRetryRunning = true
+	}
+	a.vaultRetryMu.Unlock()
+	if startWorker {
+		go a.runVaultSealedReconcileWorker(ctx)
+	}
+}
+
+// triggerVaultSealedReconcile enqueues a bounded reconciliation pass for
+// matching pending CauseVaultSealed sessions once the vault unseals or a live
+// helper connection to a host is established (nocx-6ouza). All passes — both
+// the startup poll and event-triggered passes — run through one serialized
+// worker so registry.pendingReadopts has a single owner.
+func (a *App) triggerVaultSealedReconcile(host string) {
+	a.vaultRetryMu.Lock()
+	ctx := a.vaultRetryCtx
+	if ctx == nil || ctx.Err() != nil || a.sessionReconciler == nil || a.helperRegistry == nil {
+		a.vaultRetryMu.Unlock()
+		return
+	}
+	tracked := make(map[string]struct{}, len(a.vaultSealedIDs))
+	for id := range a.vaultSealedIDs {
+		tracked[id] = struct{}{}
+	}
+	a.vaultRetryMu.Unlock()
+
+	pending, err := a.sessionReconciler.Pending(ctx)
+	if err != nil {
+		return
+	}
+	targetIDs := make(map[string]struct{})
+	for _, p := range pending {
+		if host != "" && p.Host != host {
+			continue
+		}
+		_, wasTracked := tracked[p.SessionID]
+		if p.Cause == content.CauseVaultSealed || wasTracked {
+			targetIDs[p.SessionID] = struct{}{}
+		}
+	}
+	if len(targetIDs) == 0 {
+		return
+	}
+
+	a.vaultRetryMu.Lock()
+	if a.vaultRetryCtx == nil || a.vaultRetryCtx.Err() != nil {
+		a.vaultRetryMu.Unlock()
+		return
+	}
+	if a.vaultSealedIDs == nil {
+		a.vaultSealedIDs = make(map[string]struct{}, len(targetIDs))
+	}
+	if a.vaultRetryQueued == nil {
+		a.vaultRetryQueued = make(map[string]struct{}, len(targetIDs))
+	}
+	for id := range targetIDs {
+		a.vaultSealedIDs[id] = struct{}{}
+		a.vaultRetryQueued[id] = struct{}{}
+	}
+	wake := a.vaultRetryWake
+	startWorker := !a.vaultRetryRunning
+	if startWorker {
+		a.vaultRetryRunning = true
+	}
+	a.vaultRetryMu.Unlock()
+
+	if wake != nil {
 		select {
-		case <-ctx.Done():
-			return
+		case wake <- struct{}{}:
 		default:
 		}
-		pass := &readoptPass{
-			registry: a.helperRegistry, routes: a.sessionRoutes, adopter: a.Transport,
-			local: a.localHelper, timeout: vaultSealedRetryAttempt,
-			publishScreen: a.Transport.PublishScreenFrame,
-			publishEffect: a.Transport.PublishSessionEffect,
-			blockRows:     a.Transport,
-		}
-		if !retryVaultSealedPass(ctx, a.sessionReconciler, remaining, a.helperRegistry, pass,
-			content.DefaultUnreconciledRetention, a.slogger) {
+	}
+	if startWorker {
+		go a.runVaultSealedReconcileWorker(ctx)
+	}
+}
+
+// runVaultSealedReconcileWorker is the single serialized owner of all
+// vault-sealed reconciliation passes (startup polling and event-triggered
+// passes) and of helperRegistry.pendingReadopts.
+func (a *App) runVaultSealedReconcileWorker(ctx context.Context) {
+	exitedCleanly := false
+	defer func() {
+		if exitedCleanly {
 			return
 		}
-		for _, inv := range a.helperRegistry.inventories() {
-			for id := range remaining {
-				if inv.Owns(id) {
-					delete(remaining, id)
-				}
+		a.vaultRetryMu.Lock()
+		a.vaultRetryRunning = false
+		a.vaultRetryMu.Unlock()
+	}()
+
+	for {
+		a.vaultRetryMu.Lock()
+		if ctx.Err() != nil {
+			a.vaultRetryRunning = false
+			exitedCleanly = true
+			a.vaultRetryMu.Unlock()
+			return
+		}
+
+		var targets map[string]struct{}
+		var isEventPass bool
+		var passDeadline time.Time
+		now := time.Now()
+
+		if len(a.vaultRetryQueued) > 0 {
+			targets = a.vaultRetryQueued
+			a.vaultRetryQueued = nil
+			isEventPass = true
+			passDeadline = now.Add(vaultSealedPassBudget)
+		} else if a.vaultRetryStartupActive {
+			if len(a.vaultSealedIDs) == 0 || !now.Before(a.vaultRetryStartupDeadline) {
+				a.vaultRetryStartupActive = false
+				a.vaultRetryRunning = false
+				exitedCleanly = true
+				a.vaultRetryMu.Unlock()
+				return
+			}
+			targets = make(map[string]struct{}, len(a.vaultSealedIDs))
+			for id := range a.vaultSealedIDs {
+				targets[id] = struct{}{}
+			}
+			passDeadline = now.Add(vaultSealedPassBudget)
+			if a.vaultRetryStartupDeadline.Before(passDeadline) {
+				passDeadline = a.vaultRetryStartupDeadline
+			}
+		} else {
+			a.vaultRetryRunning = false
+			exitedCleanly = true
+			a.vaultRetryMu.Unlock()
+			return
+		}
+		wake := a.vaultRetryWake
+		a.vaultRetryMu.Unlock()
+
+		attemptStart := time.Now()
+		attemptTimeout := a.vaultSealedAttemptTimeout()
+		if isEventPass {
+			attemptTimeout = readoptAttemptTimeout
+		}
+		pass := a.newVaultRetryPass(attemptTimeout)
+		passCtx, cancelPass := context.WithDeadline(ctx, passDeadline)
+		permanent, ok := retryVaultSealedPass(passCtx, a.sessionReconciler, targets, a.helperRegistry, pass,
+			content.DefaultUnreconciledRetention, a.slogger)
+		cancelPass()
+		if !ok && ctx.Err() != nil {
+			continue
+		}
+		a.pruneResolvedVaultSealedIDs(ctx, targets, permanent)
+
+		if isEventPass {
+			continue
+		}
+
+		a.vaultRetryMu.Lock()
+		if len(a.vaultRetryQueued) > 0 {
+			a.vaultRetryMu.Unlock()
+			continue
+		}
+		if len(a.vaultSealedIDs) == 0 || !time.Now().Before(a.vaultRetryStartupDeadline) {
+			a.vaultRetryStartupActive = false
+			a.vaultRetryMu.Unlock()
+			continue
+		}
+		untilDeadline := time.Until(a.vaultRetryStartupDeadline)
+		a.vaultRetryMu.Unlock()
+
+		wait := vaultSealedRetryAttempt - time.Since(attemptStart)
+		if wait > untilDeadline {
+			wait = untilDeadline
+		}
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+			case <-wake:
+				timer.Stop()
+			case <-timer.C:
 			}
 		}
 	}
@@ -3561,6 +4030,12 @@ func (a *App) Shutdown(ctx context.Context) {
 	if a.lifecycleStopping != nil {
 		a.lifecycleStopping.Store(true)
 	}
+	a.vaultRetryMu.Lock()
+	cancelVaultRetry := a.vaultRetryCancel
+	a.vaultRetryMu.Unlock()
+	if cancelVaultRetry != nil {
+		cancelVaultRetry()
+	}
 	if a.helperRegistry != nil {
 		a.helperRegistry.discardAllReadoptHelpers()
 	}
@@ -3581,6 +4056,16 @@ func (a *App) Shutdown(ctx context.Context) {
 	if a.assistantAgent != nil {
 		if err := a.assistantAgent.Close(ctx); err != nil {
 			a.Logger.Error("assistant shutdown error", "error", err)
+		}
+	}
+	if a.claudeAgent != nil {
+		if err := a.claudeAgent.Close(ctx); err != nil {
+			a.Logger.Error("claude assistant shutdown error", "error", err)
+		}
+	}
+	if a.ompAgent != nil {
+		if err := a.ompAgent.Close(ctx); err != nil {
+			a.Logger.Error("omp assistant shutdown error", "error", err)
 		}
 	}
 	// After the transport, so no pane can still be opening. The daemon and

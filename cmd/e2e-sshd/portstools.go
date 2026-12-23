@@ -60,14 +60,20 @@ const portsFixturePort = "6768"
 // the session's PATH.
 var portsToolsDir string
 
-// installPortsTools writes the fixture binaries for one mode and returns the
-// directory it made. An unknown mode is an error naming the closed set.
-func installPortsTools(mode string) (string, error) {
+// installPortsTools writes the fixture binaries for one mode under root (or
+// os.TempDir() when root is empty) and returns the directory it made. An
+// unknown mode is an error naming the closed set.
+func installPortsTools(mode, root string) (string, error) {
 	names, ok := portsToolsModes[mode]
 	if !ok {
 		return "", fmt.Errorf("-ports-tools=%q: want fake or absent", mode)
 	}
-	dir, err := os.MkdirTemp("", "nocx-e2e-ports-tools-")
+	if root != "" {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			return "", fmt.Errorf("-ports-tools: root %s: %w", root, err)
+		}
+	}
+	dir, err := os.MkdirTemp(root, "nocx-e2e-ports-tools-")
 	if err != nil {
 		return "", fmt.Errorf("-ports-tools: %w", err)
 	}

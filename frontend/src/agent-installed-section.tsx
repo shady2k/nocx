@@ -37,10 +37,13 @@
  * choice itself is the combobox inside the connector's own card, and its
  * options are the catalogue.
  */
-import { For, Show, createSignal, onMount } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js'
 import type { Agent } from './generated/agentRecords.detect'
 import type { AgentRecordsCatalogueResult } from './generated/agentRecords.catalogue'
 import type { AgentRecordsClient } from './agent-records-client'
+import type { AgentClient } from './agent'
+import { AgentReadiness } from './agent-readiness'
+import { Badge } from './ui/badge'
 import { Button } from './ui/button'
 import { PageSection } from './ui/page-section'
 import { RecordRow } from './ui/record-row'
@@ -56,6 +59,7 @@ type ConnectorAgent = AgentRecordsCatalogueResult['agents'][number]
 export interface AgentInstalledSectionProps {
   client: AgentRecordsClient
   rolesClient?: RolesClient
+  agentClient?: AgentClient
 }
 
 /**
@@ -112,19 +116,24 @@ function connectorStatus(readiness: ConnectorAgent['readiness']): {
  * message instead, and its models are what the message says are missing.
  *
  * `not_installed` is the one state whose sentence the SURFACE owns. The
- * backend's message for it is one fixed sentence (`Install pi to use this
- * agent.`, internal/harness/pi), it rendered raw under `ru` beside a Russian
- * status dot, and the state — not the prose — is the fact the wire types
- * (ALX-3739). A `not_configured` message is a diagnosis naming what pi
- * actually answered (no provider, a model it does not offer, a check that
- * failed), so it stays the backend's sentence: the frontend cannot compose it
- * without inventing a second reading of the same state.
+ * backend's message for it is one fixed sentence (`Install <agent> to use this
+ * agent.`), it rendered raw under `ru` beside a Russian status dot, and the
+ * state — not the prose — is the fact the wire types (ALX-3739). The agent
+ * name is interpolated from the row so each connector asks for itself rather
+ * than hardcoding `pi`. A `not_configured` message is a diagnosis naming what
+ * the connector actually answered (no provider, a model it does not offer, a
+ * check that failed), so it stays the backend's sentence: the frontend cannot
+ * compose it without inventing a second reading of the same state.
  */
-function connectorDetail(agent: ConnectorAgent | undefined): string[] {
+function connectorDetail(agent: ConnectorAgent | undefined, agentName: string): string[] {
   if (agent === undefined) return []
   const lines =
     agent.readiness.state === 'not_installed'
-      ? [t('agents.installed.hint.notInstalled', 'Install pi to use this agent.')]
+      ? [
+          t('agents.installed.hint.notInstalled', 'Install {agent} to use this agent.', {
+            agent: agentName,
+          }),
+        ]
       : agent.readiness.message
         ? [agent.readiness.message]
         : []
@@ -148,7 +157,64 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
   const [loading, setLoading] = createSignal(true)
   /** True while a read is in flight, so Refresh cannot stack passes. */
   const [busy, setBusy] = createSignal(false)
+  const [selecting, setSelecting] = createSignal('')
+  const [savingModels, setSavingModels] = createSignal<Record<string, boolean>>({})
   const [error, setError] = createSignal('')
+  const [answeringAgentId, setAnsweringAgentId] = createSignal<string | null>(null)
+  const [savedModels, setSavedModels] = createSignal<Record<string, string | null>>({})
+  const readiness = createMemo(() => {
+    const client = props.agentClient
+    return client ? new AgentReadiness({ status: () => client.status() }) : null
+  })
+  createEffect(() => {
+    const store = readiness()
+    if (!store) return
+    onCleanup(store.subscribe((status) => setAnsweringAgentId(status?.answering.agentId ?? null)))
+  })
+
+  /** A status read issued before a role write is still in flight; the write's
+   *  read waits it out so the dispatcher cannot merge into the stale reply. */
+  const readStatus = async (afterPending = false): Promise<void> => {
+    const store = readiness()
+    if (!store) return
+    try {
+      await (afterPending ? store.refreshAfterPending() : store.refresh())
+    } catch {
+      // Leave the previous active indicator intact if status could not be read.
+    }
+  }
+
+  /** Whether this agent's stored model is known from a successful roles.list.
+   *  Before the read answers — or when it failed — sending `model: null` would
+   *  erase a saved selection the page has not seen yet. */
+  const knowsModel = (agentId: string) => savedModels()[agentId] !== undefined
+
+  const selectAnswering = async (agentId: string): Promise<void> => {
+    if (
+      !props.rolesClient ||
+      busy() ||
+      selecting() !== '' ||
+      savingModels()[agentId] ||
+      !knowsModel(agentId)
+    )
+      return
+    setSelecting(agentId)
+    setError('')
+    try {
+      await props.rolesClient.assignRole({
+        agentId,
+        role: 'answering',
+        model: savedModels()[agentId] ?? null,
+      })
+      // A status read issued before the write is in flight; the dispatcher
+      // would merge the post-write read into it and keep the old pair.
+      await readStatus(true)
+    } catch (err) {
+      setError(`${t('roles.assign.failedHead', 'Could not assign the role:')} ${message(err)}`)
+    } finally {
+      setSelecting('')
+    }
+  }
 
   const read = async (refresh: boolean): Promise<void> => {
     setBusy(true)
@@ -160,6 +226,7 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
       ])
       setAgents(detected.agents)
       setConnectors(catalogue.agents)
+      await readStatus()
     } catch (err) {
       setError(
         `${t('agents.installed.failedHead', 'Could not look for the agents:')} ${message(err)}`,
@@ -264,13 +331,33 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
                             ? connectorStatus(entry()!.readiness)
                             : readinessStatus(agent.readiness)
                         }
-                        detail={connectorDetail(entry())}
+                        detail={connectorDetail(entry(), agent.displayName)}
                         // The row is a record: nothing about it is clickable, and
-                        // the only control inside it is the model field. A hover
-                        // that lights the whole row advertises a click it cannot
-                        // deliver.
+                        // the only controls inside it are the answering choice
+                        // and the model field. A hover that lights the whole row
+                        // advertises a click it cannot deliver.
                         static
-                        actions={null}
+                        actions={
+                          props.agentClient &&
+                          props.rolesClient &&
+                          answeringAgentId() !== null &&
+                          offered() ? (
+                            answeringAgentId() === agent.id ? (
+                              <Badge tone="info">
+                                {t('agents.installed.activeAnswering', 'Answering')}
+                              </Badge>
+                            ) : knowsModel(agent.id) ? (
+                              <Button
+                                size="sm"
+                                variant="default"
+                                disabled={busy() || selecting() !== '' || savingModels()[agent.id]}
+                                onClick={() => void selectAnswering(agent.id)}
+                              >
+                                {t('agents.installed.useForAnswering', 'Use for answering')}
+                              </Button>
+                            ) : null
+                          ) : null
+                        }
                       />
                       {/* The ANSWERING choice lives in the connector's own card,
                       and only where the connector can actually offer models:
@@ -290,6 +377,17 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
                             client={props.rolesClient!}
                             agentId={agent.id}
                             models={models()}
+                            onModelLoaded={(model) =>
+                              setSavedModels((current) => ({ ...current, [agent.id]: model }))
+                            }
+                            disabled={selecting() === agent.id}
+                            onSavingChange={(saving) =>
+                              setSavingModels((current) => ({ ...current, [agent.id]: saving }))
+                            }
+                            onAssigned={(model) => {
+                              setSavedModels((current) => ({ ...current, [agent.id]: model }))
+                              return readStatus(true)
+                            }}
                           />
                         )}
                       </Show>

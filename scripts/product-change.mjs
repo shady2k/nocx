@@ -28,6 +28,8 @@ const pipelineFiles = new Set([
   'scripts/release/promotion-github.test.mjs',
   'scripts/release/nightly-schedule-guard.mjs',
   'scripts/release/nightly-schedule-guard.test.mjs',
+  'scripts/release/merge-gate.mjs',
+  'scripts/release/merge-gate.test.mjs',
   // The nightly guard's user units: the publication pipeline's own machinery,
   // which the repository ships beside the script it runs and no product
   // behaviour depends on (nocx-vh2hr.1.37).

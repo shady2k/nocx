@@ -508,3 +508,106 @@ func TestSessionEndedTitleNamesLocalAndRemoteEnds(t *testing.T) {
 		})
 	}
 }
+
+// TestSupersededOrRecoveringBridgeRaisesNoFalseSessionInterruptedNotification
+// pins nocx-6ouza: a remote session whose incarnation has already been
+// superseded by a re-adopted successor, or whose pane has a planned bridge
+// recovery in progress, must not emit a contradictory "Session on <host> was
+// interrupted" toast/notification; a real interruption still does.
+func TestSupersededOrRecoveringBridgeRaisesNoFalseSessionInterruptedNotification(t *testing.T) {
+	t.Run("superseded incarnation raises nothing", func(t *testing.T) {
+		raiser := &fakeNotifyRaiser{}
+		ws, reg := newSessionEndedServer(t, newExitFakePTY(), raiser)
+		sid := session.NewID()
+		cfg := session.Config{Kind: session.KindRemote, Host: "192.168.0.25", PaneID: "pane-superseded"}
+
+		oldCh := newExitEndableChannel()
+		oldSess, err := reg.Adopt(t.Context(), cfg, sid, oldCh)
+		if err != nil {
+			t.Fatalf("adopt old: %v", err)
+		}
+		oldRx := ws.getOrCreateRx(oldSess)
+		ws.pumpToRing(t.Context(), oldSess, oldRx.ring)
+		if err := reg.Close(sid); err != nil {
+			t.Fatalf("detach old: %v", err)
+		}
+		close(oldCh.done)
+		// Simulate rx already detached before monitorExit claims it while a
+		// re-adopted successor owns the same session ID in the registry.
+		ws.removeRx(sid)
+		newCh := newExitEndableChannel()
+		if _, err := reg.Adopt(t.Context(), cfg, sid, newCh); err != nil {
+			t.Fatalf("adopt successor: %v", err)
+		}
+
+		ws.monitorExit(oldRx, oldSess)
+
+		if evs := raiser.captured(); len(evs) != 0 {
+			t.Fatalf("superseded incarnation raised %d events, want 0: %+v", len(evs), evs)
+		}
+	})
+
+	t.Run("planned bridge recovery raises nothing", func(t *testing.T) {
+		raiser := &fakeNotifyRaiser{}
+		ws, reg := newSessionEndedServer(t, newExitFakePTY(), raiser)
+		sid := session.NewID()
+		cfg := session.Config{Kind: session.KindRemote, Host: "192.168.0.25", PaneID: "pane-recovering"}
+
+		ch := newExitEndableChannel()
+		sess, err := reg.Adopt(t.Context(), cfg, sid, ch)
+		if err != nil {
+			t.Fatalf("adopt: %v", err)
+		}
+		rx := ws.getOrCreateRx(sess)
+		ws.pumpToRing(t.Context(), sess, rx.ring)
+		ws.paneMu.Lock()
+		if ws.paneRecords == nil {
+			ws.paneRecords = make(map[string]*paneRecord)
+		}
+		ws.paneRecords[cfg.PaneID] = &paneRecord{
+			softRecovery: &plannedBridgeRecovery{
+				shell:    &PaneShellRef{PaneID: cfg.PaneID, Session: sid},
+				identity: sess.Identity(),
+			},
+		}
+		ws.paneMu.Unlock()
+
+		if err := reg.Close(sid); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+		close(ch.done)
+		ws.monitorExit(rx, sess)
+
+		if evs := raiser.captured(); len(evs) != 0 {
+			t.Fatalf("planned bridge recovery raised %d events, want 0: %+v", len(evs), evs)
+		}
+	})
+
+	t.Run("real remote interruption still raises", func(t *testing.T) {
+		raiser := &fakeNotifyRaiser{}
+		ws, reg := newSessionEndedServer(t, newExitFakePTY(), raiser)
+		sid := session.NewID()
+		cfg := session.Config{Kind: session.KindRemote, Host: "192.168.0.25", PaneID: "pane-real-loss"}
+
+		ch := newExitEndableChannel()
+		sess, err := reg.Adopt(t.Context(), cfg, sid, ch)
+		if err != nil {
+			t.Fatalf("adopt: %v", err)
+		}
+		rx := ws.getOrCreateRx(sess)
+		ws.pumpToRing(t.Context(), sess, rx.ring)
+		if err := reg.Close(sid); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+		close(ch.done)
+		ws.monitorExit(rx, sess)
+
+		evs := raiser.captured()
+		if len(evs) != 1 {
+			t.Fatalf("real remote interruption raised %d events, want 1", len(evs))
+		}
+		if want := "Session on 192.168.0.25 was interrupted"; evs[0].Title != want {
+			t.Fatalf("Title = %q, want %q", evs[0].Title, want)
+		}
+	})
+}

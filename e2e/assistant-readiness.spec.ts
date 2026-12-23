@@ -27,6 +27,9 @@ const INPUT = '.pane.active .nocx-editor-input'
 const CHIPS = '.pane.active [data-control^="model"]:visible'
 const AGENT_NAV = '.ui-grouped-nav__item[data-item="agent-installed"]'
 const MODEL_PANEL = 'Choose a model'
+/** The declared bound of `agentRecords.catalogue`, which includes the login
+ * shell and every connector's model subprocess. */
+const CATALOGUE_BOUND_MS = 35_000
 /** The pair the chip names while a model can still be chosen. */
 const AGENT_DEFAULT_CHIP = 'pi · Agent default'
 
@@ -52,6 +55,7 @@ async function agentSection(page: Page): Promise<void> {
   await expect(page.getByRole('list', { name: 'Agents on this computer' })).toHaveAttribute(
     'aria-busy',
     'false',
+    { timeout: CATALOGUE_BOUND_MS },
   )
 }
 
@@ -77,7 +81,9 @@ async function openAgentSectionFromChip(
   await expect(chips).toHaveAttribute('title', new RegExp(sentence))
   await chips.click()
   const panel = page.getByRole('dialog', { name: MODEL_PANEL })
-  await expect(panel.getByRole('status')).toHaveText('This agent offers no models yet')
+  await expect(panel.getByRole('status')).toHaveText('This agent offers no models yet', {
+    timeout: CATALOGUE_BOUND_MS,
+  })
   await panel.getByRole('button', { name: 'Assistant settings…' }).click()
 }
 
@@ -193,8 +199,11 @@ test.describe('the assistant reports its agent readiness', () => {
       await expect(panel.getByRole('option', { name: 'Agent default' })).toHaveAttribute(
         'aria-selected',
         'true',
+        { timeout: CATALOGUE_BOUND_MS },
       )
-      await expect(panel.getByRole('option', { name: 'Disposable E2E model' })).toBeVisible()
+      await expect(panel.getByRole('option', { name: 'Disposable E2E model' })).toBeVisible({
+        timeout: CATALOGUE_BOUND_MS,
+      })
       await panel.getByRole('button', { name: 'Assistant settings…' }).click()
       await agentSection(page)
       await expect(page.locator('[data-agent="pi"]')).toContainText('Ready')
@@ -245,14 +254,16 @@ test.describe('the assistant reports its agent readiness', () => {
       )
       await chips.click()
       const panel = page.getByRole('dialog', { name: MODEL_PANEL })
-      await expect(panel.getByRole('status')).toHaveText('This agent offers no models yet')
+      await expect(panel.getByRole('status')).toHaveText('This agent offers no models yet', {
+        timeout: CATALOGUE_BOUND_MS,
+      })
 
       // The person configures a provider in pi itself. That change lives in
       // pi's own directory, so the panel has to ASK pi again to see it.
       writePiModels(piAgentDir(root), fake.baseUrl())
       await panel.getByRole('button', { name: 'Refresh models' }).click()
       const offered = panel.getByRole('option', { name: 'Disposable E2E model' })
-      await expect(offered).toBeVisible()
+      await expect(offered).toBeVisible({ timeout: CATALOGUE_BOUND_MS })
       await offered.click()
 
       // Choosing a model pins it to this conversation, and the chip names it.

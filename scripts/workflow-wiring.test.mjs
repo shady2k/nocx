@@ -415,15 +415,15 @@ test('changed e2e repeats follow the ordinary run on every chromium leg outside 
   const workflow = readFileSync(join(WORKFLOWS, 'ci.yml'), 'utf8')
   const job = workflow.slice(workflow.indexOf('  ci-e2e:'))
   assert.match(job, /timeout-minutes: 90/)
-  assert.match(job, /shard: \[1, 2, 3, 4\]/)
-  assert.match(job, /PROJECT_TOTAL: 2\n\s+SHARD_TOTAL: 4/)
+  assert.match(job, /shard: \[1, 2\]/)
+  assert.match(job, /PROJECT_TOTAL: 2\n\s+SHARD_TOTAL: 2/)
   const repeatAt = job.indexOf('- name: Repeat the specs this pull request adds or changes')
   assert.ok(job.indexOf('scripts/ci-run-logged.sh "e2e-') > -1)
   assert.ok(repeatAt > job.indexOf('scripts/ci-run-logged.sh "e2e-'))
   const step = job.slice(repeatAt, job.indexOf('\n\n', repeatAt))
   assert.match(step, /matrix.project == 'chromium'/)
   assert.match(step, /SHARD_NUMBER: \$\{\{ matrix.shard \}\}/)
-  assert.match(step, /SHARD_TOTAL: 4/)
+  assert.match(step, /SHARD_TOTAL: 2/)
   assert.match(step, /REPEAT_SPECS: \$\{\{ needs.changes.outputs.e2e_specs \}\}/)
   assert.match(step, /run: node scripts\/repeat-changed-specs.mjs/)
   assert.doesNotMatch(step, /ci-run-logged|quarantine/)
@@ -533,6 +533,39 @@ test('a Nightly lost to a missing hosted runner re-dispatches instead of publish
   // The bound is data, not a comment: the dispatch carries its own depth.
   assert.match(text, /retry-depth:\n {8}description:.*\n {8}type: string\n {8}default: '0'/)
   assert.match(retry, /RETRY_DEPTH: \$\{\{ inputs\['retry-depth'\] \}\}/)
+})
+
+test('a CI job cancelled before its first step is retried once from the completed run', () => {
+  // nocx-cl16d: ci-mac on a congested macos-latest ended cancelled with
+  // steps: [] and no runner ever assigned, and nothing retried it. The
+  // decision itself is tested in scripts/ci-runner-retry.test.mjs; this asserts
+  // the companion workflow is wired to the completed run, can re-run a job,
+  // comes from the default branch rather than the triggering PR, and never
+  // asks GitHub to re-run all failed jobs.
+  const text = readFileSync(join(WORKFLOWS, 'ci-runner-retry.yml'), 'utf8')
+  const retry = jobBlocks(text)['retry-cancelled-before-start']
+  assert.ok(retry, 'ci-runner-retry.yml has no retry-cancelled-before-start job')
+  assert.match(text, /^name: CI runner retry$/m)
+  assert.match(
+    text,
+    /^on:\n {2}workflow_run:\n {4}workflows: \[CI\]\n {4}types: \[completed\]$/m,
+    'the retry must run when the CI run has completed',
+  )
+  assert.match(retry, /actions: write/, 're-running a cancelled job needs actions: write')
+  assert.match(retry, /checks: read/, 'the cancellation reason is a check-run annotation')
+  assert.match(retry, /contents: read/)
+  assert.match(retry, /persist-credentials: false/)
+  assert.match(retry, /if: \$\{\{ github\.event\.workflow_run\.event != 'workflow_call'/)
+  assert.match(retry, /github\.event\.workflow_run\.conclusion != 'success'/)
+  assert.match(retry, /github\.event\.workflow_run\.conclusion != 'skipped'/)
+  assert.match(
+    retry,
+    /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/,
+    'the retry must execute the default branch script, not untrusted PR code',
+  )
+  assert.match(retry, /RUN_ID: \$\{\{ github\.event\.workflow_run\.id \}\}/)
+  assert.match(retry, /node scripts\/ci-runner-retry\.mjs apply/)
+  assert.doesNotMatch(retry, /rerun-failed-jobs/, 'a failed test job must never be retried')
 })
 
 test('both build jobs embed the signed helper artifacts', () => {

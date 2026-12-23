@@ -771,6 +771,11 @@ interface BindIdentity {
  */
 class BindState {
   constructor(readonly generation: number) {}
+  /** A one-shot panel bridge cannot follow a shell across a transport loss;
+   *  each availability epoch of the bind owns its own AbortController so a
+   *  recovery on the same bind mints a fresh signal without reviving retired
+   *  frames. */
+  panels = new AbortController()
   /** `opening` until _finishBind says the bind produced (or gave up on) its
    *  session; only `live` may release held submissions. */
   phase: 'opening' | 'live' = 'opening'
@@ -2542,6 +2547,17 @@ export class TerminalContent extends BasePaneContent {
     // A usable connection is a new loss's beginning, so the one refusal line
     // is available again.
     const state = observation?.transport.state
+    const bridgeUnavailable = this._connectionCondition === 'lost' || state === 'reconnecting'
+    if (bridgeUnavailable) {
+      this._bind.panels.abort()
+    } else if (
+      !this._disposed &&
+      !this._sessionExited &&
+      (state === 'connected' || state === 'plain' || state === 'unknown') &&
+      this._bind.panels.signal.aborted
+    ) {
+      this._bind.panels = new AbortController()
+    }
     // `unknown` is a live shell whose transport nobody confirmed (nocx-btsii),
     // so it is as usable as the other two: the process exists and takes input.
     if (state === 'connected' || state === 'plain' || state === 'unknown')
@@ -3226,6 +3242,10 @@ export class TerminalContent extends BasePaneContent {
    *  surface's press to this pane's connection (ALX-1019). */
   get backendPaneId(): string {
     return this.pane.paneId
+  }
+
+  panelLifetime(): AbortSignal {
+    return this._bind.panels.signal
   }
 
   private _syncRemoteBridgeSession(): void {
@@ -6777,6 +6797,7 @@ export class TerminalContent extends BasePaneContent {
     // (AD-8), which is why the settle belongs here and not in the swap.
     this._settleDeferredShellSubmissions()
     if (this._target) this.hooks.onStepSourceRemoved?.([this._target])
+    this._bind.panels.abort()
     this._bind = new BindState(this._bind.generation + 1)
     // AND THE EDITOR'S OWN PER-SUBMIT STATE (review round 10, P2): a reference
     // resolution still pending from the lost session left `_submitInFlight`
@@ -7634,6 +7655,7 @@ export class TerminalContent extends BasePaneContent {
   }
 
   private _handleSessionExit(session: SessionHandle, exit: SessionExit): void {
+    this._bind.panels.abort()
     if ('restored' in exit && exit.restored) {
       this._restoreParkedLocal(exit.restored)
       return
@@ -9191,26 +9213,19 @@ export class TerminalContent extends BasePaneContent {
    *  "conventional by design" is expressed, and there is nothing here that
    *  needs to special-case it. */
   /** The Stop this pane was told was held will not reach its command
-   *  (nocx-zas0d, review findings 2 and 4 of 1e899f6a).
+   *  (nocx-zas0d, nocx-6vgu1).
    *
-   *  BOTH HALVES MATTER. The mark this pane took on the acceptance comes off,
-   *  so a command that runs to its own nonzero end is the program's own failure
-   *  again rather than a stop that never happened — and the person is told,
-   *  because a product that answers `held` and then says nothing is claiming a
-   *  stop is on its way when none is. The mark is dropped on the block the
-   *  notice NAMES (its attempt), never on whatever holds the running slot now:
-   *  a notice about a command that has been replaced must not relabel the
-   *  command that replaced it. */
+   *  The backend owns the block's completion outcome via `signalDelivery` on
+   *  `lifecycle.changed`, so this notification never flips an outcome flag; it
+   *  tells the person and keeps a warning refusal visible on the running block
+   *  the notice names (its attempt), never on whatever holds the running slot
+   *  now. */
   private _applySignalUndelivered(fact: SessionSignalUndelivered): void {
     // A delivered retry takes precedence over an earlier press's notice.
     if (this.lifecycle.attempt(fact.attempt)?.signalDelivery === 'delivered') return
     const notice = undeliveredNotice(fact)
-    const blocks = this.scrollback?.blockManager
     if (notice?.level === 'warning') {
-      blocks?.setStopDelivery(fact.attempt, 'undelivered', notice.message)
-    } else {
-      const block = blocks?.blockForAttempt(fact.attempt)
-      if (block) block.stopRequested = false
+      this.scrollback?.blockManager.setStopDelivery(fact.attempt, 'undelivered', notice.message)
     }
     if (notice) showToast(notice)
   }
@@ -11607,22 +11622,10 @@ export class TerminalContent extends BasePaneContent {
     // local guess that drops the gesture.
     const targetBlock = this.scrollback?.blockManager.runningBlock ?? null
     if (session === null || (targetBlock === null && !this.hasRunningCommand())) return
-    // Recorded EAGERLY, before the round trip (nocx-9bpeq.19): the backend
-    // states no "stopped by request" fact on a completed attempt —
-    // contracts/lifecycle.changed.schema.json's `attempt` carries only
-    // `exitCode`, `completedAt` and `fence`, never a cause — so this is the
-    // renderer's own evidence, and the completion notification for this
-    // exact attempt can reach the renderer before session.signal's own
-    // response does, over the same connection. Waiting for a confirmed
-    // `delivered` would still lose that race to a freeze that got there
-    // first; marking at the gesture itself cannot, since nothing async has
-    // happened yet. Reverted below if the outcome turns out not to be
-    // `delivered` — a stop that never reached anything must not mislabel
-    // whatever this block eventually, possibly much later, completes with.
-    if (signal === 'stop' && targetBlock) targetBlock.stopRequested = true
-    const revertStopRequested = (): void => {
-      if (signal === 'stop' && targetBlock) targetBlock.stopRequested = false
-    }
+    // The renderer only sends `session.signal` and renders what the backend
+    // answers (nocx-6vgu1): no local stop flag is recorded on the block, so
+    // the pane that clicked Stop, a second tab, and reconnect/replay all
+    // settle from the backend's `signalDelivery` on `lifecycle.changed`.
     void this.sendSessionSignal(session, signal).then(
       (result) => {
         // A SWITCH, AND EXHAUSTIVE ON PURPOSE. The outcome set is closed by
@@ -11642,25 +11645,9 @@ export class TerminalContent extends BasePaneContent {
             }
             return
           case 'held':
-            // ACCEPTED, NOT YET DELIVERED — and deliberately NOT reverted. The
-            // hold exists because an app attempt is open from submit, a round
-            // trip before its bytes reach the pty (ADR-0024 §5), and a byte
-            // written into that window is eaten by bash's own parser (upstream
-            // bash 5.2 resumes an accepted line at the index readline had
-            // reached: nocx-xn63t.6.11/.6.12). So the backend keeps the
-            // gesture until the shell authenticates the start. That alone
-            // cannot prove a safe signal target (nocx-qwbyz).
-            //
-            // `stopRequested` is the renderer's evidence that a person asked
-            // for this command to stop and the backend took the request
-            // (nocx-9bpeq.19); a held Stop is that request, and dropping it
-            // here would make the very completion this causes — SIGINT's 130 —
-            // read as the program's own failure. The never-started case cannot
-            // be mislabelled by keeping it: an attempt that closes before its
-            // start freezes the block through blocks.ts's `abandonAttempt`,
-            // whose status is `unknown`, which draws no terminal chip and
-            // never consults this flag. A command that finishes with exit 0 is
-            // `success` whatever the flag says.
+            // Accepted for the pending attempt, not yet delivered. The backend
+            // reports the final delivery verdict on `lifecycle.changed`
+            // (`signalDelivery`), and the block settles from that fact alone.
             level = 'info'
             message = t(
               'terminal.stop.armed',
@@ -11668,7 +11655,6 @@ export class TerminalContent extends BasePaneContent {
             )
             break
           case 'unsupported':
-            revertStopRequested()
             message =
               'This command is running on the remote host, which nocx cannot signal from here.'
             break
@@ -11677,17 +11663,14 @@ export class TerminalContent extends BasePaneContent {
             // not kill, Ctrl+C is precisely what the backend just sent, and
             // recommending the gesture that has already failed reads as the
             // app not knowing what it did.
-            revertStopRequested()
             message =
               'The command is still recorded as running and nocx could not stop it — the program shares the shell it was started from, so stopping it by force would take the shell too. Use the program’s own way out.'
             break
           case 'nothing-running':
-            revertStopRequested()
             message = 'Nothing is running in this pane any more, so there was nothing to stop.'
             break
           default: {
             const unreachable: never = result.outcome
-            revertStopRequested()
             log.warn('nocx: session.signal returned an outcome this build does not know', {
               outcome: String(unreachable),
             })
@@ -11697,7 +11680,6 @@ export class TerminalContent extends BasePaneContent {
         showToast({ level, message })
       },
       (err: unknown) => {
-        revertStopRequested()
         log.warn('nocx: session.signal failed', {
           message: err instanceof Error ? err.message : String(err),
         })
@@ -12694,6 +12676,7 @@ export class TerminalContent extends BasePaneContent {
     this.sudoCard?.cancel()
     if (this._target) this.hooks.onStepSourceRemoved?.([this._target])
     this._disposed = true
+    this._bind.panels.abort()
     this._typedSSHOpening?.abort()
     this._disposeEndsSession = reason === 'end-session'
     this._endOpeningStatement()

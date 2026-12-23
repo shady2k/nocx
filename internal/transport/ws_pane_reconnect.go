@@ -27,6 +27,8 @@ type PaneConnectionPolicy interface {
 
 // paneShellPolicy is the pane action owner's failure and reopen boundary.
 type paneShellPolicy interface {
+	// Finish receives the result once the transport releases the pane.
+	BeginShellRecovery(paneID string, generation uint64) func(success bool)
 	// retryable says the refusal is a WAIT rather than an answer (design
 	// §5.4, C16): nobody could be asked whether the shell is still there, so
 	// the automatic attempt loop keeps trying instead of leaving the pane to a
@@ -156,13 +158,15 @@ type (
 // plannedBridgeRecovery belongs to the pane binding and names the exact
 // session that lost its local bridge. All fields are guarded by paneMu.
 type plannedBridgeRecovery struct {
-	shell        *PaneShellRef
-	identity     session.Identity
-	adopted      session.Identity
-	cleaned      <-chan struct{}
-	attempt      chan struct{}
-	previous     *sessionRx
-	afterAttempt func()
+	shell         *PaneShellRef
+	identity      session.Identity
+	adopted       session.Identity
+	cleaned       <-chan struct{}
+	attempt       chan struct{}
+	cancelAttempt context.CancelFunc
+	stopRequested bool
+	previous      *sessionRx
+	afterAttempt  func()
 }
 
 type plainOpen struct {
@@ -313,6 +317,8 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	if recovery != nil {
 		softShell = recovery.shell
 		recovery.attempt = make(chan struct{})
+		recovery.cancelAttempt = nil
+		recovery.stopRequested = false
 	}
 	rec.busy = true
 	awaitingAttach := attachRecovery != nil
@@ -322,6 +328,12 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	}
 	attemptGeneration := expectedBinding
 	s.paneMu.Unlock()
+	// A soft press and an automatic recovery own the same guard. Give the
+	// driver a pending transport return only after rec.busy is cleared below.
+	if policy, ok := s.paneConnectionPolicy.(paneShellPolicy); ok {
+		finish := policy.BeginShellRecovery(paneID, expectedBinding)
+		defer func() { finish(resultErr == nil) }()
+	}
 	notifyFailure := false
 	// Release rec.busy BEFORE notifying policy.ShellFailed (LIFO order in two
 	// separate defers previously invoked ShellFailed while rec.busy was still
@@ -338,6 +350,8 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 		if recovery != nil {
 			close(recovery.attempt)
 			recovery.attempt = nil
+			recovery.cancelAttempt = nil
+			recovery.stopRequested = false
 			release = recovery.afterAttempt
 			recovery.afterAttempt = nil
 		}
@@ -447,6 +461,14 @@ func (s *WSServer) reconnectPane(ctx context.Context, paneID string, expectedBin
 	openCtx, cancel := context.WithCancel(rec.ctx)
 	stop := context.AfterFunc(ctx, cancel)
 	defer func() { stop(); cancel() }()
+	if recovery != nil {
+		s.paneMu.Lock()
+		recovery.cancelAttempt = cancel
+		if recovery.stopRequested {
+			cancel()
+		}
+		s.paneMu.Unlock()
+	}
 	bindCtx := context.WithValue(openCtx, paneBindingKey{}, func(generation uint64) {
 		attemptGeneration = generation
 	})

@@ -66,6 +66,31 @@ func TestAssistantBridgeForwardsCallIDOutsideToolArguments(t *testing.T) {
 	}
 }
 
+func TestAssistantBridgeLiftsClaudeToolUseIDFromCallMeta(t *testing.T) {
+	dispatch := &agentCallCapture{calls: make(chan assistant.ToolInvocation, 1)}
+	endpoint := startRealEndpoint(t, &turnSlotAuthorizer{}, dispatch)
+	server, err := New(Config{Socket: endpoint.SocketPath(), TurnToken: testBearer, Logger: discardLogger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver := startStdioServing(t, func(input io.Reader, output io.WriteCloser) error {
+		return server.Serve(context.Background(), input, output)
+	})
+	initialization(driver)
+	driver.send(2, "tools/call", `{"name":"alpha.screen","arguments":{"value":7},"_meta":{"claudecode/toolUseId":"toolu_01ABC","progressToken":2}}`)
+	if got := toolText(t, driver.nextID(2)); got != "{}" {
+		t.Fatalf("call result = %q", got)
+	}
+	call := <-dispatch.calls
+	if call.AgentCallKey != "toolu_01ABC" {
+		t.Fatalf("endpoint call key = %q, want claude tool use id", call.AgentCallKey)
+	}
+	var args map[string]int
+	if err := json.Unmarshal(call.RawParams, &args); err != nil || !maps.Equal(args, map[string]int{"value": 7}) {
+		t.Fatalf("endpoint arguments = %s, decode error = %v", call.RawParams, err)
+	}
+}
+
 type noKnownMaterial struct{}
 
 func (noKnownMaterial) FindKnown(context.Context, string) ([]assistant.KnownMatch, error) {

@@ -38,10 +38,6 @@
       "bead": "nocx-djbek"
     },
     {
-      "test": "e2e:e2e/nocxify-journey.spec.ts › a hand-typed ssh: frozen local block, remote blocks, integrated second connection, auth failure, rc files intact, one generation",
-      "bead": "nocx-oxa60"
-    },
-    {
       "test": "job:ci-mac#575",
       "bead": "nocx-1ebrs.66.1.29"
     },
@@ -115,11 +111,7 @@
     },
     {
       "test": "e2e:e2e/ssh-foundation.spec.ts › six tabs on a sealed vault ask once and sign in once (C4)",
-      "bead": "nocx-2dy8t"
-    },
-    {
-      "test": "go:TestChannelCloseEndsForegroundJobWithoutClosingConnection",
-      "bead": "nocx-yhkt0"
+      "bead": "nocx-q6-sealed-vault-quarantine-f84r7"
     },
     {
       "test": "e2e:e2e/restore-uncertain-adoption.spec.ts › a restore whose live inventory cannot be read (nocx-3an1s.1.5) › a session the backend proves absent still gets a fresh shell",
@@ -138,20 +130,12 @@
       "bead": "nocx-y5jx1.1"
     },
     {
-      "test": "e2e:e2e/auto-reconnect-readopt.spec.ts › keeps the live SSH process and its command through a helper update",
-      "bead": "nocx-82bfd"
-    },
-    {
       "test": "e2e:e2e/server-panel.spec.ts › Services keeps its host when switching tabs and leaves the terminal alive",
       "bead": "nocx-wfcb4"
     },
     {
       "test": "e2e:e2e/restore.spec.ts › the application opens on what you left (nocx-l21ib) › the tabs, and the output of what ran in them, come back",
       "bead": "nocx-89drz"
-    },
-    {
-      "test": "e2e:e2e/ssh-foundation.spec.ts › six tabs on one host sign in once, and a tab on another account signs in apart (Q6, C4)",
-      "bead": "nocx-2dy8t"
     },
     {
       "test": "e2e:e2e/ssh-legacy-integration.spec.ts › remote zsh retires an installer-era loader and completes its first command",
@@ -188,6 +172,10 @@
     {
       "test": "go:TestSupersededHelpersRefuseSpawnsOnOpenConnections",
       "bead": "nocx-e0nei"
+    },
+    {
+      "test": "e2e:e2e/scroll-anchor-while-running.spec.ts › an inline program redrawing its region does not move a reader in history",
+      "bead": "nocx-esblq"
     }
   ]
 }

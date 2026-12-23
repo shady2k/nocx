@@ -73,6 +73,7 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 			_ = os.Remove(path)
 		}
 	}
+	requestedModel := spec.Model
 	model := spec.Model
 	if model == "" && prevalidated != nil {
 		snapshot, probeErr := c.catalog(ctx)
@@ -107,11 +108,8 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 		dir = root
 	}
 	configs := filepath.Join(root, "configs")
-	sessions := filepath.Join(root, "sessions", sessionUUID)
-	for _, path := range []string{configs, sessions} {
-		if err = os.MkdirAll(path, 0o700); err != nil {
-			return harness.Launch{}, err
-		}
+	if err = os.MkdirAll(configs, 0o700); err != nil {
+		return harness.Launch{}, err
 	}
 	config, err := os.CreateTemp(configs, sessionConfigPattern())
 	if err != nil {
@@ -233,9 +231,11 @@ exit $?
 	ready = true
 	c.rememberLaunch(configPath, launchRecord{
 		meta: launchMeta{
-			SessionID: sessionUUID,
-			ConfigDir: configDir,
-			HasTools:  len(spec.Tools.Command) > 0,
+			SessionID:      sessionUUID,
+			ConfigDir:      configDir,
+			HasTools:       len(spec.Tools.Command) > 0,
+			Model:          model,
+			RequestedModel: requestedModel,
 		},
 		prevalidated: prevalidated,
 	})
@@ -258,12 +258,20 @@ func (c *Connector) NewCodec(info harness.SessionInfo, launch harness.Launch) ha
 			HasTools:  len(launch.Argv) > 0,
 		}}
 		record.meta.ConfigDir = claudeConfigDir(launch.Env)
+		for i := 0; i+1 < len(launch.Argv); i++ {
+			if launch.Argv[i] == "--model" {
+				record.meta.Model = launch.Argv[i+1]
+				break
+			}
+		}
 	}
 	codec := &codec{
-		markerPath: filepath.Join(c.dataDir, "claude", "resume", key+".json"),
-		configDir:  record.meta.ConfigDir,
-		sessionID:  record.meta.SessionID,
-		hasTools:   record.meta.HasTools,
+		markerPath:     filepath.Join(c.dataDir, "claude", "resume", key+".json"),
+		configDir:      record.meta.ConfigDir,
+		sessionID:      record.meta.SessionID,
+		hasTools:       record.meta.HasTools,
+		model:          record.meta.Model,
+		modelRequested: record.meta.RequestedModel,
 	}
 	if record.prevalidated != nil {
 		codec.expected = record.prevalidated.marker
@@ -284,15 +292,16 @@ func (c *Connector) NewCodec(info harness.SessionInfo, launch harness.Launch) ha
 }
 
 type codec struct {
-	markerPath string
-	configDir  string
-	sessionID  string
-	hasTools   bool
-	promptID   string
-	promptAck  bool
-	model      string
-	outcome    harness.Outcome
-	decode     *streamDecoder
+	markerPath     string
+	configDir      string
+	sessionID      string
+	hasTools       bool
+	promptID       string
+	promptAck      bool
+	model          string
+	modelRequested string
+	outcome        harness.Outcome
+	decode         *streamDecoder
 
 	markerErr    error
 	expected     harness.ResumeMarker
@@ -326,20 +335,25 @@ func (c *codec) BeginTurn(spec harness.TurnSpec) []harness.Step {
 	c.outcome = harness.Outcome{}
 	c.promptID = ""
 	c.promptAck = false
-	c.model = spec.Model
+	selectModel := spec.Model != "" && spec.Model != c.model &&
+		(c.modelRequested == "" || spec.Model != c.modelRequested)
+	decoderModel := spec.Model
+	if decoderModel == "" {
+		decoderModel = c.model
+	}
 	c.decode = &streamDecoder{
 		outcome:     &c.outcome,
 		hasTools:    c.hasTools,
 		promptID:    &c.promptID,
 		pinnedModel: spec.Model,
-		model:       spec.Model,
+		model:       decoderModel,
 		configDir:   c.configDir,
 		sessionID:   c.sessionID,
 		markerPath:  c.markerPath,
 		tracker:     &c.tracker,
 		checkpoint:  c.checkpoint,
 	}
-	return []harness.Step{
+	steps := []harness.Step{
 		{
 			Command: harness.Command{Name: "list_models"},
 			Barrier: true,
@@ -380,6 +394,7 @@ func (c *codec) BeginTurn(spec harness.TurnSpec) []harness.Step {
 						return fmt.Errorf("claude does not offer the selected model %q", spec.Model)
 					}
 					c.model = resolved
+					c.modelRequested = spec.Model
 					if c.decode != nil {
 						c.decode.pinnedModel = resolved
 						c.decode.model = resolved
@@ -389,11 +404,32 @@ func (c *codec) BeginTurn(spec harness.TurnSpec) []harness.Step {
 			},
 			Model: func() string { return c.model },
 		},
-		{
-			Command: harness.Command{Name: "prompt", Payload: map[string]any{"text": spec.Text}},
-			Prompt:  true,
-		},
 	}
+	if selectModel {
+		steps = append(steps, harness.Step{
+			Command: harness.Command{Name: "set_model", Payload: map[string]any{"model": spec.Model}},
+			Check: func(payload any) error {
+				fields, ok := payload.(map[string]any)
+				if !ok {
+					return errors.New("claude returned an invalid set_model response")
+				}
+				model, _ := fields["model"].(string)
+				if model == "" {
+					return errors.New("claude did not report the selected model")
+				}
+				if model != c.model {
+					return fmt.Errorf("claude selected model %q, want %q", model, c.model)
+				}
+				return nil
+			},
+			Model: func() string { return c.model },
+		})
+	}
+	steps = append(steps, harness.Step{
+		Command: harness.Command{Name: "prompt", Payload: map[string]any{"text": spec.Text}},
+		Prompt:  true,
+	})
+	return steps
 }
 
 func (c *codec) checkResume() error {
@@ -436,7 +472,10 @@ func (c *codec) checkResume() error {
 func (c *codec) checkpoint() error {
 	sessionFile := c.sessionFile
 	if sessionFile == "" && c.configDir != "" {
-		matches, _ := filepath.Glob(filepath.Join(c.configDir, "projects", "*", c.sessionID+".jsonl"))
+		matches, findErr := nativeSessionFiles(c.configDir, c.sessionID)
+		if findErr != nil {
+			return findErr
+		}
 		if len(matches) > 0 {
 			sessionFile = matches[len(matches)-1]
 			c.sessionFile = sessionFile
@@ -469,7 +508,7 @@ func (c *codec) Encode(id string, command harness.Command) ([]byte, error) {
 	var raw []byte
 	var err error
 	switch command.Name {
-	case "initialize", "list_models", "interrupt":
+	case "initialize", "list_models", "set_model", "interrupt":
 		request := map[string]any{"subtype": command.Name}
 		if payload, ok := command.Payload.(map[string]any); ok {
 			for key, value := range payload {

@@ -143,7 +143,7 @@ func (c *Connector) catalog(ctx context.Context) (probeSnapshot, error) {
 
 func (c *Connector) catalogSnapshot(ctx context.Context, gen *probeGeneration) (probeSnapshot, bool, error) {
 	return readProbe(ctx, c, &gen.catalogue, func(value probeSnapshot) bool {
-		return len(value.models) > 0
+		return value.loggedIn && value.servesDefault()
 	}, func(ctx context.Context) (probeSnapshot, error) {
 		setup, err := c.probeEnvironment(ctx, gen)
 		if err != nil {
@@ -192,6 +192,9 @@ func (c *Connector) observe(ctx context.Context, chosen string) (probeSnapshot, 
 		snapshot, _, err = c.catalogSnapshot(ctx, gen)
 	}
 	ready, checkErr := snapshotVerdict(snapshot, err, chosen)
+	if err == nil && chosen == "" && !snapshot.servesDefault() {
+		c.replaceGeneration(gen)
+	}
 	return snapshot, ready, checkErr
 }
 
@@ -222,6 +225,13 @@ func snapshotVerdict(snapshot probeSnapshot, err error, requested string) (harne
 
 func (s probeSnapshot) offers(model string) bool {
 	return slices.ContainsFunc(s.models, func(m claudeModel) bool { return m.offers(model) })
+}
+
+func (s probeSnapshot) servesDefault() bool {
+	if len(s.models) == 0 {
+		return false
+	}
+	return s.offers(s.defaultModel())
 }
 
 func (s probeSnapshot) defaultModel() string {

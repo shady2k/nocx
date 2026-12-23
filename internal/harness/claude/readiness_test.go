@@ -110,7 +110,6 @@ func TestReadinessAndCatalogueStatesAndCaching(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(state, "logged_in"), []byte("1"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c.InvalidateModelAuth("")
 	ready = c.Readiness(t.Context())
 	if ready.State != harness.Ready {
 		t.Fatalf("fake-key readiness = %+v", ready)
@@ -132,13 +131,13 @@ func TestReadinessAndCatalogueStatesAndCaching(t *testing.T) {
 		t.Fatalf("snapshot = %+v", snapshot)
 	}
 	if got := countLogLines(t, state, "catalogue"); got != 2 {
-		t.Fatalf("catalogue launches after invalidate = %d, want 2", got)
+		t.Fatalf("catalogue launches after login = %d, want 2", got)
 	}
 	if got := countLogLines(t, state, "auth"); got != 2 {
-		t.Fatalf("auth launches after invalidate = %d, want 2", got)
+		t.Fatalf("auth launches after login = %d, want 2", got)
 	}
 	if got := countLogLines(t, state, "version"); got != 1 {
-		t.Fatalf("version launches after auth invalidation = %d, want 1", got)
+		t.Fatalf("version launches after login = %d, want 1", got)
 	}
 	ready, checkErr := c.CheckModel(t.Context(), "sonnet")
 	if checkErr != nil || ready.State != harness.Ready {
@@ -157,6 +156,42 @@ func TestReadinessAndCatalogueStatesAndCaching(t *testing.T) {
 	}
 	if got := countLogLines(t, state, "catalogue"); got != 4 {
 		t.Fatalf("catalogue launches after catalogue invalidation = %d, want 4", got)
+	}
+}
+
+func TestClaudeConfigDirPrefersExplicitOverHomeOrder(t *testing.T) {
+	cases := []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{
+			name: "explicit after home",
+			env:  []string{"HOME=/home/person", "CLAUDE_CONFIG_DIR=/custom/config"},
+			want: "/custom/config",
+		},
+		{
+			name: "last non-empty explicit value",
+			env:  []string{"CLAUDE_CONFIG_DIR=/first", "HOME=/home/person", "CLAUDE_CONFIG_DIR=/last"},
+			want: "/last",
+		},
+		{
+			name: "last non-empty home",
+			env:  []string{"HOME=/home/first", "HOME=/home/second"},
+			want: "/home/second/.claude",
+		},
+		{
+			name: "empty explicit falls back to home",
+			env:  []string{"HOME=/home/person", "CLAUDE_CONFIG_DIR="},
+			want: "/home/person/.claude",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := claudeConfigDir(tc.env); got != tc.want {
+				t.Fatalf("claudeConfigDir(%v) = %q, want %q", tc.env, got, tc.want)
+			}
+		})
 	}
 }
 

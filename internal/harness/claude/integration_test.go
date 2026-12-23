@@ -22,9 +22,11 @@ import (
 
 type claudeSessionFixture struct {
 	connector *Connector
+	snapshot  probeSnapshot
 	model     string
 	root      string
 	dir       string
+	config    string
 	work      string
 	fake      *fakeAnthropic
 	unblock   func()
@@ -77,7 +79,7 @@ func newClaudeSessionFixture(t *testing.T, scenario harnesstest.Scenario, plant 
 	if model == "" {
 		t.Fatal("claude reported no default model")
 	}
-	return &claudeSessionFixture{connector: c, model: model, root: root, dir: dir, work: work, fake: fake, unblock: unblock}
+	return &claudeSessionFixture{connector: c, snapshot: snapshot, model: model, root: root, dir: dir, config: config, work: work, fake: fake, unblock: unblock}
 }
 
 func collectClaudeEvents(t *testing.T, events <-chan harness.Event) []harness.Event {
@@ -163,6 +165,130 @@ func TestRealClaudeSequentialTurnsShareOneProcessAndOneResult(t *testing.T) {
 	prompt := claudePrompt(t, f.fake, f.dir)
 	if prompt.Text != "followup" || !strings.Contains(prompt.History, "hello") || !strings.Contains(prompt.History, "first answer") || !strings.Contains(prompt.SystemPrompt, "system") {
 		t.Fatalf("second turn prompt = %+v", prompt)
+	}
+}
+
+func TestRealClaudeRetiresProcessAfterAuthRetryFailure(t *testing.T) {
+	f := newClaudeSessionFixture(t, harnesstest.History, nil)
+	f.fake.FailAuthNext(1)
+	ctx := context.Background()
+	first, err := f.connector.Run(ctx, harness.TurnSpec{
+		ConversationID: "auth-retry-conversation", Text: "first question", SystemPrompt: "system", Model: f.model, Dir: f.work,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstEvents := collectClaudeEvents(t, first.Events())
+	_, waitErr := first.Wait(ctx)
+	ends, failures := terminalCount(t, firstEvents)
+	if ends != 0 || failures != 1 {
+		t.Fatalf("authentication failure events = %+v", firstEvents)
+	}
+	if waitErr == nil || !strings.Contains(waitErr.Error(), "authentication failed") {
+		t.Fatalf("authentication failure Wait error = %v", waitErr)
+	}
+	firstPID := claudePID(t, f.dir)
+	waittest.WaitForTimeout(t, "agent exits after authentication failure", 5*time.Second, func() bool {
+		return syscall.Kill(firstPID, 0) == syscall.ESRCH
+	})
+	if err = os.Remove(filepath.Join(f.dir, "agent.pid")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+
+	second, err := f.connector.Run(ctx, harness.TurnSpec{
+		ConversationID: "auth-retry-conversation", Text: "second question", SystemPrompt: "system", Model: f.model, Dir: f.work,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondEvents := collectClaudeEvents(t, second.Events())
+	if _, err = second.Wait(ctx); err != nil {
+		t.Fatalf("second turn after authentication failure: %v", err)
+	}
+	ends, failures = terminalCount(t, secondEvents)
+	if ends != 1 || failures != 0 {
+		t.Fatalf("second turn events = %+v", secondEvents)
+	}
+	secondPID := claudePID(t, f.dir)
+	if secondPID == firstPID {
+		t.Fatalf("conversation reused authentication-failed process PID %d", firstPID)
+	}
+	if err = syscall.Kill(secondPID, 0); err != nil {
+		t.Fatalf("restarted agent %d is not alive: %v", secondPID, err)
+	}
+}
+
+func TestRealClaudeChangesModelAfterFailedFirstTurn(t *testing.T) {
+	f := newClaudeSessionFixture(t, harnesstest.History, nil)
+	other := ""
+	for _, model := range f.snapshot.models {
+		if id := model.id(); id != f.model {
+			other = id
+			break
+		}
+	}
+	if other == "" {
+		t.Fatal("claude catalogue has only one model")
+	}
+	f.fake.FailNext(100)
+	ctx := context.Background()
+	first, err := f.connector.Run(ctx, harness.TurnSpec{
+		ConversationID: "model-switch-conversation", Text: "first question", SystemPrompt: "system", Model: f.model, Dir: f.work,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstEvents := collectClaudeEvents(t, first.Events())
+	_, waitErr := first.Wait(ctx)
+	ends, failures := terminalCount(t, firstEvents)
+	if ends != 0 || failures != 1 || waitErr == nil {
+		t.Fatalf("first failed turn events = %+v, wait error = %v", firstEvents, waitErr)
+	}
+	firstPID := claudePID(t, f.dir)
+	if err = syscall.Kill(firstPID, 0); err != nil {
+		t.Fatalf("agent %d exited after failed turn: %v", firstPID, err)
+	}
+	f.fake.AllowRequests()
+
+	second, err := f.connector.Run(ctx, harness.TurnSpec{
+		ConversationID: "model-switch-conversation", Text: "second question", SystemPrompt: "system", Model: other, Dir: f.work,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondEvents := collectClaudeEvents(t, second.Events())
+	outcome, err := second.Wait(ctx)
+	if err != nil {
+		t.Fatalf("second turn with changed model: %v", err)
+	}
+	ends, failures = terminalCount(t, secondEvents)
+	if ends != 1 || failures != 0 || outcome.Model != other {
+		t.Fatalf("second turn events = %+v, outcome = %+v, want model %s", secondEvents, outcome, other)
+	}
+	secondPID := claudePID(t, f.dir)
+	if secondPID != firstPID {
+		t.Fatalf("model switch restarted the process: PID %d -> %d", firstPID, secondPID)
+	}
+	prompt := claudePrompt(t, f.fake, f.dir)
+	if prompt.Model != other || !strings.Contains(prompt.Text, "second question") || strings.Contains(prompt.Text, "first answer") {
+		t.Fatalf("second turn prompt = %+v, want model %s carrying the second question", prompt, other)
+	}
+	sawValidation := false
+	sawOtherPrompt := false
+	requests := f.fake.Requests()
+	for _, raw := range requests {
+		body := parseFakeRequest(raw)
+		if body.Model != other {
+			continue
+		}
+		if !body.Stream {
+			sawValidation = true
+			continue
+		}
+		sawOtherPrompt = true
+	}
+	if !sawValidation || !sawOtherPrompt {
+		t.Fatalf("provider requests = %d (validation=%v, other prompt=%v); want set_model validation and prompt for %s", len(requests), sawValidation, sawOtherPrompt, other)
 	}
 }
 
@@ -267,6 +393,17 @@ func TestRealClaudeIgnoresAmbientHooksMemoryAndMCPConfig(t *testing.T) {
 	prompt := claudePrompt(t, f.fake, f.dir)
 	if prompt.Dir != f.work || prompt.Text != "hello" || !strings.Contains(prompt.SystemPrompt, "nocx-system") {
 		t.Fatalf("prompt = %+v", prompt)
+	}
+	observedEnvironment := readClaudeFile(t, f.dir, "environment")
+	foundConfigDir := false
+	for _, line := range strings.Split(observedEnvironment, "\n") {
+		if line == "CLAUDE_CONFIG_DIR="+f.config {
+			foundConfigDir = true
+			break
+		}
+	}
+	if !foundConfigDir {
+		t.Fatalf("Claude process did not receive CLAUDE_CONFIG_DIR=%s in:\n%s", f.config, observedEnvironment)
 	}
 	for _, marker := range []string{"AMBIENT-CONFIG-MEMORY-MARKER", "AMBIENT-HOME-MEMORY-MARKER", "PROJECT-MEMORY-MARKER", "PROJECT-CLAUDE-MEMORY-MARKER"} {
 		if strings.Contains(prompt.SystemPrompt, marker) || strings.Contains(prompt.History, marker) {

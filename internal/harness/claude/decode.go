@@ -2,6 +2,7 @@ package claude
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -72,12 +73,9 @@ func (d *streamDecoder) initMaps() {
 	}
 }
 
-func (d *streamDecoder) failure(reason string) harness.Decoded {
+func (d *streamDecoder) protocolError(reason string) (harness.Decoded, error) {
 	d.terminal = true
-	return harness.Decoded{
-		Events:  []harness.Event{{Kind: harness.EventFailure, Failure: &harness.Failure{Reason: reason}}},
-		Outcome: d.outcome,
-	}
+	return harness.Decoded{}, errors.New(reason)
 }
 
 func (d *streamDecoder) decodeLine(line []byte) (harness.Decoded, error) {
@@ -137,14 +135,14 @@ func (d *streamDecoder) decodeLine(line []byte) (harness.Decoded, error) {
 		return harness.Decoded{Response: response, Outcome: outcome()}, nil
 	case "control_request":
 		if record.Request.Subtype == "can_use_tool" {
-			return d.failure("Claude Code requested permission outside nocx's tool boundary"), nil
+			return d.protocolError("Claude Code requested permission outside nocx's tool boundary")
 		}
 		return harness.Decoded{Outcome: outcome()}, nil
 	case "system":
 		switch record.Subtype {
 		case "init":
 			if err := d.checkInit(record.Model, record.Tools, record.MCPServers); err != nil {
-				return d.failure(err.Error()), nil
+				return d.protocolError(err.Error())
 			}
 		case "api_retry":
 			status := 0
@@ -152,7 +150,7 @@ func (d *streamDecoder) decodeLine(line []byte) (harness.Decoded, error) {
 				status = *record.ErrorStatus
 			}
 			if record.Error == "authentication_failed" || status == 401 {
-				return d.failure("Claude Code authentication failed (HTTP 401); sign in with claude auth login"), nil
+				return d.protocolError("Claude Code authentication failed (HTTP 401); sign in with claude auth login")
 			}
 		}
 		return harness.Decoded{Outcome: outcome()}, nil
@@ -345,15 +343,12 @@ func (d *streamDecoder) decodeResult(result string, isError bool, subtype, termi
 	if hasUsage {
 		d.outcome.Usage = &total
 	}
-	if d.checkpoint != nil {
+	if startupFailure == "" && d.checkpoint != nil {
 		if err := d.checkpoint(); err != nil {
 			return harness.Decoded{}, fmt.Errorf("checkpoint claude session: %w", err)
 		}
 	}
-	failed := isError || subtype != "success" || (terminal != "" && terminal != "completed" && terminal != "aborted_streaming" && terminal != "aborted_tools")
-	if terminal == "aborted_streaming" || terminal == "aborted_tools" {
-		failed = true
-	}
+	failed := isError || subtype != "success" || (terminal != "" && terminal != "completed")
 	if failed {
 		reason := d.failureReason(result, errors, startupFailure, terminal, subtype)
 		return harness.Decoded{

@@ -188,9 +188,8 @@ func TestDecoderRejectsBoundaryViolations(t *testing.T) {
 			d := newTestStreamDecoder()
 			d.hasTools = tc.tools
 			d.pinnedModel = tc.pin
-			events, _ := decodeAll(t, d, tc.init)
-			if len(events) != 1 || events[0].Kind != harness.EventFailure || !strings.Contains(events[0].Failure.Reason, tc.want) {
-				t.Fatalf("events = %+v, want failure containing %q", events, tc.want)
+			if _, err := d.decodeLine([]byte(tc.init)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("decode error = %v, want error containing %q", err, tc.want)
 			}
 		})
 	}
@@ -199,16 +198,14 @@ func TestDecoderRejectsBoundaryViolations(t *testing.T) {
 func TestDecoderRejectsPermissionRequestAndAuthRetry(t *testing.T) {
 	t.Run("permission request", func(t *testing.T) {
 		d := newTestStreamDecoder()
-		events, _ := decodeAll(t, d, `{"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"mcp__nocx__echo"}}`)
-		if len(events) != 1 || events[0].Kind != harness.EventFailure || !strings.Contains(events[0].Failure.Reason, "permission") {
-			t.Fatalf("events = %+v", events)
+		if _, err := d.decodeLine([]byte(`{"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"mcp__nocx__echo"}}`)); err == nil || !strings.Contains(err.Error(), "permission") {
+			t.Fatalf("decode error = %v, want permission rejection", err)
 		}
 	})
 	t.Run("auth retry fails before result", func(t *testing.T) {
 		d := newTestStreamDecoder()
-		events, _ := decodeAll(t, d, `{"type":"system","subtype":"api_retry","error":"authentication_failed","error_status":401,"attempt":1,"max_retries":10}`)
-		if len(events) != 1 || events[0].Kind != harness.EventFailure || !strings.Contains(events[0].Failure.Reason, "authentication failed") {
-			t.Fatalf("events = %+v", events)
+		if _, err := d.decodeLine([]byte(`{"type":"system","subtype":"api_retry","error":"authentication_failed","error_status":401,"attempt":1,"max_retries":10}`)); err == nil || !strings.Contains(err.Error(), "authentication failed") {
+			t.Fatalf("decode error = %v, want authentication failure", err)
 		}
 	})
 	t.Run("overloaded retry waits for result", func(t *testing.T) {
@@ -248,6 +245,15 @@ func TestDecoderPropagatesCheckpointFailure(t *testing.T) {
 	d.checkpoint = func() error { return errors.New("disk full") }
 	if _, err := d.decodeLine([]byte(`{"type":"result","subtype":"success","terminal_reason":"completed","result":"hello"}`)); err == nil || !strings.Contains(err.Error(), "checkpoint claude session: disk full") {
 		t.Fatalf("checkpoint error = %v", err)
+	}
+}
+
+func TestDecoderDoesNotCheckpointStartupFailure(t *testing.T) {
+	d := newTestStreamDecoder()
+	d.checkpoint = func() error { return errors.New("missing transcript") }
+	events, _ := decodeAll(t, d, `{"type":"result","subtype":"error_during_execution","is_error":true,"startup_failure_reason":"resume_target_not_found","errors":["No conversation found"]}`)
+	if len(events) != 1 || events[0].Failure == nil || !strings.Contains(events[0].Failure.Reason, "conversation session was lost") {
+		t.Fatalf("events = %+v", events)
 	}
 }
 

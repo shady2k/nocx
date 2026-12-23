@@ -36,13 +36,15 @@ type claudeHostConfig struct {
 }
 
 type fakeAnthropic struct {
-	mu       sync.Mutex
-	requests []json.RawMessage
-	changed  chan struct{}
-	gate     chan struct{}
-	scenario harnesstest.Scenario
-	toolName string
-	seq      int
+	mu           sync.Mutex
+	requests     []json.RawMessage
+	changed      chan struct{}
+	gate         chan struct{}
+	scenario     harnesstest.Scenario
+	toolName     string
+	seq          int
+	failNext     int
+	authFailNext int
 }
 
 func newFakeAnthropic(scenario harnesstest.Scenario, gate chan struct{}, toolName string) *fakeAnthropic {
@@ -63,6 +65,25 @@ func (f *fakeAnthropic) Requests() []json.RawMessage {
 	out := make([]json.RawMessage, len(f.requests))
 	copy(out, f.requests)
 	return out
+}
+
+func (f *fakeAnthropic) FailNext(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failNext += n
+}
+
+func (f *fakeAnthropic) FailAuthNext(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.authFailNext += n
+}
+
+func (f *fakeAnthropic) AllowRequests() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failNext = 0
+	f.authFailNext = 0
 }
 
 func (f *fakeAnthropic) WaitRequests(ctx context.Context, n int) error {
@@ -100,6 +121,7 @@ type fakeRequest struct {
 	Model    string          `json:"model"`
 	System   json.RawMessage `json:"system"`
 	Messages []fakeMessage   `json:"messages"`
+	Stream   bool            `json:"stream"`
 }
 
 func flatten(stringOrBlocks json.RawMessage) (string, bool) {
@@ -146,7 +168,25 @@ func (f *fakeAnthropic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := parseFakeRequest(raw)
-	if f.scenario == harnesstest.Failure {
+	f.mu.Lock()
+	fail := f.failNext > 0
+	if fail {
+		f.failNext--
+	}
+	authFail := false
+	if !fail && f.authFailNext > 0 {
+		authFail = true
+		f.authFailNext--
+	}
+	f.mu.Unlock()
+	if authFail {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`))
+		f.addRequest(raw)
+		return
+	}
+	if fail || f.scenario == harnesstest.Failure {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"the provider is down"}}`))
@@ -154,12 +194,6 @@ func (f *fakeAnthropic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.addRequest(raw)
-	hasToolResult := false
-	for _, message := range body.Messages {
-		if _, ok := flatten(message.Content); ok {
-			hasToolResult = true
-		}
-	}
 	model := body.Model
 	if model == "" {
 		model = "claude-opus-5-6"
@@ -168,6 +202,31 @@ func (f *fakeAnthropic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.seq++
 	seq := f.seq
 	f.mu.Unlock()
+	if !body.Stream {
+		payload, encodeErr := json.Marshal(map[string]any{
+			"id":            fmt.Sprintf("msg_fake_%d", seq),
+			"type":          "message",
+			"role":          "assistant",
+			"model":         model,
+			"content":       []map[string]any{{"type": "text", "text": "ok"}},
+			"stop_reason":   "end_turn",
+			"stop_sequence": nil,
+			"usage":         map[string]any{"input_tokens": 1, "output_tokens": 1},
+		})
+		if encodeErr != nil {
+			http.Error(w, encodeErr.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(payload)
+		return
+	}
+	hasToolResult := false
+	for _, message := range body.Messages {
+		if _, ok := flatten(message.Content); ok {
+			hasToolResult = true
+		}
+	}
 	stream := newAnthropicStream(w, r, fmt.Sprintf("msg_fake_%d", seq), model)
 	switch f.scenario {
 	case harnesstest.Ordered:

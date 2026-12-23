@@ -26,9 +26,11 @@ type validatedResume struct {
 }
 
 type launchMeta struct {
-	SessionID string `json:"sessionId"`
-	ConfigDir string `json:"configDir"`
-	HasTools  bool   `json:"hasTools"`
+	SessionID      string `json:"sessionId"`
+	ConfigDir      string `json:"configDir"`
+	HasTools       bool   `json:"hasTools"`
+	Model          string `json:"model,omitempty"`
+	RequestedModel string `json:"requestedModel,omitempty"`
 }
 
 type launchRecord struct {
@@ -70,21 +72,24 @@ func conversationSessionID(conversationID string) string {
 var claudeSessionNamespace = uuid.MustParse("1d6f86e0-8f0a-4f5f-9e05-35f1f0e9a6b1")
 
 func claudeConfigDir(env []string) string {
+	var configDir, home string
 	for _, entry := range env {
 		key, value, ok := strings.Cut(entry, "=")
-		if !ok {
+		if !ok || value == "" {
 			continue
 		}
 		switch key {
 		case "CLAUDE_CONFIG_DIR":
-			if value != "" {
-				return value
-			}
+			configDir = value
 		case "HOME":
-			if value != "" {
-				return filepath.Join(value, ".claude")
-			}
+			home = value
 		}
+	}
+	if configDir != "" {
+		return configDir
+	}
+	if home != "" {
+		return filepath.Join(home, ".claude")
 	}
 	return ""
 }
@@ -92,9 +97,37 @@ func claudeConfigDir(env []string) string {
 // Claude transcripts live under projects/<encoded-cwd>/<session-uuid>.jsonl.
 // A session UUID is unique within one config directory, so only this
 // conversation's files are considered.
+func nativeSessionFiles(configDir, sessionUUID string) ([]string, error) {
+	projects := filepath.Join(configDir, "projects")
+	entries, err := os.ReadDir(projects)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var matches []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		path := filepath.Join(projects, entry.Name(), sessionUUID+".jsonl")
+		info, statErr := os.Stat(path) //nolint:gosec // connector-owned native transcript path
+		if errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		if statErr != nil {
+			return nil, statErr
+		}
+		if info.Mode().IsRegular() {
+			matches = append(matches, path)
+		}
+	}
+	return matches, nil
+}
+
 func unrecordedNativeSession(configDir, sessionUUID string) ([]string, error) {
-	pattern := filepath.Join(configDir, "projects", "*", sessionUUID+".jsonl")
-	matches, err := filepath.Glob(pattern)
+	matches, err := nativeSessionFiles(configDir, sessionUUID)
 	if err != nil {
 		return nil, err
 	}

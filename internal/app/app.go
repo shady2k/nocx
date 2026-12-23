@@ -47,6 +47,7 @@ import (
 	gitlocal "github.com/shady2k/nocx/internal/git/local"
 	"github.com/shady2k/nocx/internal/git/registry"
 	"github.com/shady2k/nocx/internal/harness"
+	"github.com/shady2k/nocx/internal/harness/claude"
 	"github.com/shady2k/nocx/internal/harness/omp"
 	"github.com/shady2k/nocx/internal/harness/pi"
 	"github.com/shady2k/nocx/internal/helper/consent"
@@ -119,6 +120,7 @@ type App struct {
 	agentEnroller       *paneEnroller
 	assistantTools      *assistantToolBinding
 	assistantAgent      *pi.Connector
+	claudeAgent         *claude.Connector
 	ompAgent            *omp.Connector
 	assistantRoles      profile.RoleRepository
 	// workerRestorations are classified once while New owns the persisted
@@ -1934,9 +1936,10 @@ func New(opts ...Option) (*App, error) {
 	tpOpts = append(tpOpts, transport.WithAgentDetection(agentdetect.New(agentdetect.LoginShell{})))
 	assistantTools := &assistantToolBinding{}
 	assistantAgent := pi.NewWithBase(paths.DataDir(), nil, harness.Base{Tools: assistantTools.newSession})
+	claudeAgent := claude.NewWithBase(paths.DataDir(), nil, harness.Base{Tools: assistantTools.newSession})
 	ompAgent := omp.NewWithBase(paths.DataDir(), nil, harness.Base{Tools: assistantTools.newSession})
-	tpOpts = append(tpOpts, transport.WithAgentCatalogue(harness.NewCatalogue(map[string]harness.Harness{"pi": assistantAgent, "omp": ompAgent})))
-	tpOpts = append(tpOpts, transport.WithAgentHarnesses("pi", map[string]harness.Harness{"pi": assistantAgent, "omp": ompAgent}))
+	tpOpts = append(tpOpts, transport.WithAgentCatalogue(harness.NewCatalogue(map[string]harness.Harness{"pi": assistantAgent, "claude": claudeAgent, "omp": ompAgent})))
+	tpOpts = append(tpOpts, transport.WithAgentHarnesses("pi", map[string]harness.Harness{"pi": assistantAgent, "claude": claudeAgent, "omp": ompAgent}))
 	tpOpts = append(tpOpts, transport.WithRemoteLifecycle(remoteLifecycle))
 	tpOpts = append(tpOpts, transport.WithLifecyclePublisher(lifecyclePub))
 
@@ -2961,6 +2964,7 @@ func New(opts ...Option) (*App, error) {
 		ToolAuthorizer:          toolAuthorizer,
 		assistantTools:          assistantTools,
 		assistantAgent:          assistantAgent,
+		claudeAgent:             claudeAgent,
 		ompAgent:                ompAgent,
 		assistantRoles:          profileStore,
 		ToolSurfaceObserver:     toolSurface,
@@ -3340,6 +3344,10 @@ func (a *App) Start(ctx context.Context) error {
 				case "pi":
 					if a.assistantAgent != nil {
 						a.assistantAgent.Warm(model)
+					}
+				case "claude":
+					if a.claudeAgent != nil {
+						a.claudeAgent.Warm(model)
 					}
 				case "omp":
 					if a.ompAgent != nil {
@@ -4048,6 +4056,11 @@ func (a *App) Shutdown(ctx context.Context) {
 	if a.assistantAgent != nil {
 		if err := a.assistantAgent.Close(ctx); err != nil {
 			a.Logger.Error("assistant shutdown error", "error", err)
+		}
+	}
+	if a.claudeAgent != nil {
+		if err := a.claudeAgent.Close(ctx); err != nil {
+			a.Logger.Error("claude assistant shutdown error", "error", err)
 		}
 	}
 	if a.ompAgent != nil {

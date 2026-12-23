@@ -4,8 +4,9 @@
 // session actor. The connector launches it in an isolated private CODEX_HOME,
 // injects only nocx's bridge as an MCP server, keeps Codex's native prompt and
 // appends nocx's instructions once through developerInstructions, refuses every
-// server-initiated permission request, and steers or interrupts the active turn
-// through app-server's own protocol.
+// server-initiated permission request, and interrupts the active turn through
+// app-server's own protocol. A person's message sent while the turn runs is
+// queued for the next question rather than steered.
 package codex
 
 import (
@@ -37,9 +38,9 @@ func (*Connector) Facts() harness.Facts {
 		ToolBoundary:              harness.NocxToolsByInstruction,
 		ContinuesConversationByID: true,
 		ReportsAnsweringModel:     true,
-		// turn/steer with expectedTurnId injects a message into the active
-		// turn; app-server confirms the same turn id.
-		Steering: harness.Steers,
+		// A confirmed turn/steer cannot be proven used or discarded on cancel,
+		// so messages wait for the next question instead.
+		Steering: harness.QueuesNextQuestion,
 	}
 }
 

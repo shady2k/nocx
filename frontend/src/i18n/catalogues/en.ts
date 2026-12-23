@@ -1824,6 +1824,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'agents.installed.notReady': 'Not ready',
   'agents.installed.invalid': 'Not usable',
   'agents.installed.unknown': 'Could not tell',
+  'agents.installed.toolBoundary.byInstruction':
+    'Only tools reached through the nocx bridge follow nocx approval rules; this agent’s built-in tools and its own MCP servers are not governed by them.',
   'agents.calibrate.title': 'Calibrate an agent',
   'agents.cal.desc':
     'nocx asks you to drive your agent into one named state at a time and labels the screen with the state it asked for. The labelled set is what a detection rule is then checked against — a rule verified against a recording nobody produced on purpose proves nothing.',

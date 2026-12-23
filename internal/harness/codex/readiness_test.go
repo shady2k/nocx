@@ -144,6 +144,9 @@ func TestCodexCatalogueUsesFakeKeyWithoutProviderRequests(t *testing.T) {
 		link, linkErr := os.Readlink(filepath.Join(managed, "auth.json"))
 		t.Fatalf("readiness with fake key = %+v, want Ready (auth link %q err %v)", ready, link, linkErr)
 	}
+	if strings.Contains(ready.Message, "ready to answer") || !strings.Contains(ready.Message, "unconfirmed") {
+		t.Fatalf("readiness with a local fake key must not claim the right to run is confirmed: %+v", ready)
+	}
 	models, err := c.Models(context.Background())
 	if err != nil {
 		t.Fatalf("Models: %v", err)
@@ -162,5 +165,72 @@ func TestCodexCatalogueUsesFakeKeyWithoutProviderRequests(t *testing.T) {
 	}
 	if got := requests.Load(); got != 0 {
 		t.Fatalf("catalogue/readiness made %d provider requests, want 0", got)
+	}
+}
+
+func TestCodexCatalogueClearsStaleAuthAfterHomeChanges(t *testing.T) {
+	real := realCodexForTest(t)
+	root := codexTestRoot(t)
+	bin := filepath.Join(root, "bin")
+	obs := filepath.Join(root, "obs")
+	for _, dir := range []string{obs, bin} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCodexWrapper(t, real, bin)
+	var requests atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.Error(w, "readiness and catalogue must not call the provider", http.StatusInternalServerError)
+	}))
+	defer provider.Close()
+	homeA := filepath.Join(root, "home-a")
+	homeB := filepath.Join(root, "home-b")
+	dataDir := filepath.Join(root, "data")
+	managed := filepath.Join(dataDir, "codex", "home")
+	userConfigA := filepath.Join(homeA, ".codex")
+	for _, dir := range []string{userConfigA, filepath.Join(homeB, ".codex"), managed} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	authA := filepath.Join(userConfigA, "auth.json")
+	if err := os.WriteFile(authA, []byte(`{"auth_mode":"apikey","OPENAI_API_KEY":"sk-fake"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	currentHome := homeA
+	c := NewWithBase(dataDir, []string{
+		"PATH=" + bin + ":" + os.Getenv("PATH"),
+		"NOCX_CODEX_OBSERVATIONS=" + obs,
+	}, harness.Base{Environment: func(context.Context) ([]string, error) {
+		return []string{"HOME=" + currentHome, "PATH=/usr/bin:/bin"}, nil
+	}})
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
+	ready, err := c.CheckModel(context.Background(), "")
+	if err != nil {
+		t.Fatalf("CheckModel signed in: %v", err)
+	}
+	if ready.State != harness.Ready {
+		t.Fatalf("signed-in readiness = %+v, want Ready", ready)
+	}
+	authLink := filepath.Join(managed, "auth.json")
+	if target, linkErr := os.Readlink(authLink); linkErr != nil || target != authA {
+		t.Fatalf("auth link = %q err=%v, want %q", target, linkErr, authA)
+	}
+	currentHome = homeB
+	c.InvalidateCatalogue()
+	ready, err = c.CheckModel(context.Background(), "")
+	if err != nil {
+		t.Fatalf("CheckModel signed out: %v", err)
+	}
+	if ready.State != harness.NotConfigured || !strings.Contains(ready.Message, "Sign in to Codex") {
+		t.Fatalf("readiness after home without login = %+v, want NotConfigured sign-in guidance", ready)
+	}
+	if _, statErr := os.Lstat(authLink); !os.IsNotExist(statErr) {
+		t.Fatalf("stale auth link survived source change: lstat err = %v", statErr)
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("readiness made %d provider requests, want 0", got)
 	}
 }

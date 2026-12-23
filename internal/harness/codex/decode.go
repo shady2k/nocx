@@ -11,48 +11,6 @@ import (
 	"github.com/shady2k/nocx/internal/harness"
 )
 
-type codexEnvelope struct {
-	ID     json.RawMessage `json:"id"`
-	Method string          `json:"method"`
-	Params json.RawMessage `json:"params"`
-	Result json.RawMessage `json:"result"`
-	Error  json.RawMessage `json:"error"`
-}
-
-func rawIDString(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		return text
-	}
-	return strings.TrimSpace(string(raw))
-}
-
-func parseRPCError(raw json.RawMessage) string {
-	if len(raw) == 0 || string(raw) == "null" {
-		return ""
-	}
-	var message string
-	if json.Unmarshal(raw, &message) == nil && message != "" {
-		return message
-	}
-	var object struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-	}
-	if json.Unmarshal(raw, &object) == nil {
-		if object.Message != "" {
-			return object.Message
-		}
-		if object.Code != 0 {
-			return fmt.Sprintf("codex RPC error %d", object.Code)
-		}
-	}
-	return string(raw)
-}
-
 func refusalReply(id json.RawMessage, method string, params json.RawMessage) ([]byte, error) {
 	var result any
 	switch method {
@@ -74,15 +32,7 @@ func refusalReply(id json.RawMessage, method string, params json.RawMessage) ([]
 		return nil, fmt.Errorf("codex sent unexpected server request %q", method)
 	}
 	_ = params
-	reply, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"result":  result,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return append(reply, '\n'), nil
+	return rpcResult(id, result)
 }
 
 func (c *codec) Decode(line []byte) (harness.Decoded, error) {
@@ -91,49 +41,53 @@ func (c *codec) Decode(line []byte) (harness.Decoded, error) {
 	if len(line) == 0 {
 		return decoded, nil
 	}
-	var envelope codexEnvelope
-	if err := json.Unmarshal(line, &envelope); err != nil {
-		return decoded, fmt.Errorf("codex frame is not JSON: %w", err)
+	frame, err := parseRPCFrame(line)
+	if err != nil {
+		return decoded, fmt.Errorf("codex frame: %w", err)
 	}
-	if envelope.Method != "" {
-		if len(envelope.ID) > 0 && string(envelope.ID) != "null" {
-			reply, err := refusalReply(envelope.ID, envelope.Method, envelope.Params)
-			if err != nil {
-				return decoded, err
-			}
-			decoded.Replies = [][]byte{reply}
-			decoded.Outcome = &c.outcome
+	switch frame.Kind {
+	case rpcServerRequest:
+		reply, err := refusalReply(frame.ID, frame.Method, frame.Params)
+		if err != nil {
+			return decoded, err
+		}
+		decoded.Replies = [][]byte{reply}
+		decoded.Outcome = &c.outcome
+		return decoded, nil
+	case rpcNotification:
+		if c.terminal && frame.Method != "mcpServer/startupStatus/updated" {
 			return decoded, nil
 		}
-		if c.terminal && envelope.Method != "mcpServer/startupStatus/updated" {
-			return decoded, nil
-		}
-		events, err := c.decodeNotification(envelope.Method, envelope.Params)
+		events, err := c.decodeNotification(frame.Method, frame.Params)
 		if err != nil {
 			return decoded, err
 		}
 		decoded.Events = events
 		decoded.Outcome = &c.outcome
 		return decoded, nil
-	}
-	if message := parseRPCError(envelope.Error); message != "" {
-		if c.awaitingThread && c.resuming {
-			message = "codex conversation session was lost: " + message
-			c.awaitingThread = false
-			c.resuming = false
+	case rpcResponse:
+		if len(frame.Error) > 0 {
+			message := rpcErrorText(frame.Error)
+			if c.awaitingThread && c.resuming {
+				message = "codex conversation session was lost: " + message
+				c.awaitingThread = false
+				c.resuming = false
+			}
+			decoded.Response = &harness.Response{ID: frame.IDDisplay, Error: message}
+			return decoded, nil
 		}
-		decoded.Response = &harness.Response{ID: rawIDString(envelope.ID), Error: message}
+		var payload any
+		if !isJSONNull(frame.Result) {
+			if err := json.Unmarshal(frame.Result, &payload); err != nil {
+				return decoded, fmt.Errorf("codex result is not JSON: %w", err)
+			}
+		}
+		decoded.Response = &harness.Response{ID: frame.IDDisplay, Payload: payload}
+		decoded.Outcome = &c.outcome
 		return decoded, nil
+	default:
+		return decoded, errors.New("codex frame has an unsupported kind")
 	}
-	var payload any
-	if len(envelope.Result) > 0 && string(envelope.Result) != "null" {
-		if err := json.Unmarshal(envelope.Result, &payload); err != nil {
-			return decoded, fmt.Errorf("codex result is not JSON: %w", err)
-		}
-	}
-	decoded.Response = &harness.Response{ID: rawIDString(envelope.ID), Payload: payload}
-	decoded.Outcome = &c.outcome
-	return decoded, nil
 }
 
 func (c *codec) finishOpenTools() []harness.Event {
@@ -293,13 +247,29 @@ func (c *codec) decodeNotification(method string, raw json.RawMessage) ([]harnes
 		var params struct {
 			TurnID     string `json:"turnId"`
 			TokenUsage struct {
-				Last *tokenUsage `json:"last"`
+				Total *tokenUsage `json:"total"`
+				Last  *tokenUsage `json:"last"`
 			} `json:"tokenUsage"`
 		}
 		if json.Unmarshal(raw, &params) != nil || !c.turnMatches(params.TurnID) || params.TokenUsage.Last == nil {
 			return nil, nil
 		}
-		last := params.TokenUsage.Last
+		last := *params.TokenUsage.Last
+		// Codex app-server 0.180.0 repeats the previous turn's `last` snapshot
+		// (with the same cumulative `total`) when a model response carried no
+		// usage metric at all. A repeated cumulative sample therefore says
+		// nothing new about this turn; keep outcome.Usage nil rather than
+		// reporting the previous turn's spend again.
+		if c.usageTotal != nil && params.TokenUsage.Total != nil &&
+			*c.usageTotal == *params.TokenUsage.Total && c.usageLast != nil && *c.usageLast == last {
+			return nil, nil
+		}
+		if params.TokenUsage.Total != nil {
+			total := *params.TokenUsage.Total
+			c.usageTotal = &total
+		}
+		lastCopy := last
+		c.usageLast = &lastCopy
 		if c.outcome.Usage == nil {
 			c.outcome.Usage = &harness.Usage{}
 		}

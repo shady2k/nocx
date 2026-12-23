@@ -142,6 +142,14 @@ function connectorDetail(agent: ConnectorAgent | undefined, agentName: string): 
       tPlural('agents.installed.modelsAvailable', agent.models.length, '{count} models available'),
     )
   }
+  if (agent.toolBoundary === 'nocx_tools_by_instruction') {
+    lines.push(
+      t(
+        'agents.installed.toolBoundary.byInstruction',
+        'Only tools reached through the nocx bridge follow nocx approval rules; this agent’s built-in tools and its own MCP servers are not governed by them.',
+      ),
+    )
+  }
   return lines
 }
 

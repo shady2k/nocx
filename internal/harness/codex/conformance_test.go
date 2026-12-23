@@ -52,6 +52,7 @@ type scriptDelta struct {
 type scriptStep struct {
 	Deltas     []scriptDelta
 	Tool       bool
+	Exec       string
 	Usage      *scriptUsage
 	StatusCode int
 	Error      string
@@ -155,7 +156,7 @@ func (f *fakeResponses) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var output []any
-	if step.Tool {
+	if step.Tool || step.Exec != "" {
 		toolIndex := 0
 		if len(step.Deltas) > 0 {
 			var text strings.Builder
@@ -185,6 +186,9 @@ func (f *fakeResponses) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			toolIndex = 1
 		}
 		script := `const r = await tools.mcp__nocx__probe({note:"from-model"}); text(JSON.stringify(r));`
+		if step.Exec != "" {
+			script = step.Exec
+		}
 		item := map[string]any{"id": "ctc_1", "type": "custom_tool_call", "status": "completed", "call_id": "call_1", "name": "exec", "input": script}
 		if !emit("response.output_item.added", map[string]any{"output_index": toolIndex, "item": map[string]any{"id": "ctc_1", "type": "custom_tool_call", "status": "in_progress", "call_id": "call_1", "name": "exec", "input": ""}}) ||
 			!emit("response.custom_tool_call_input.delta", map[string]any{"item_id": "ctc_1", "output_index": toolIndex, "delta": script}) ||
@@ -713,4 +717,161 @@ func TestRealCodexResumeAfterProcessClose(t *testing.T) {
 	if !strings.Contains(string(requests[1]), "first answer") || !strings.Contains(string(requests[1]), "followup") {
 		t.Fatalf("resumed request lost conversation history: %.800s", requests[1])
 	}
+}
+
+func readonlyPatchScript() string {
+	patch := "*** Begin Patch\n*** Add File: readonly-usage-probe.txt\n+usage probe\n*** End Patch\n"
+	quoted, err := json.Marshal(patch)
+	if err != nil {
+		panic(err)
+	}
+	return fmt.Sprintf(`let patchResult;
+try { patchResult = "called: " + JSON.stringify(await tools.apply_patch(%s)); }
+catch (e) { patchResult = "error: " + String(e); }
+text(JSON.stringify({patchResult}));`, quoteForScript(quoted))
+}
+
+// quoteForScript turns the JSON string bytes into a JavaScript string literal;
+// JSON quoting is a subset of JavaScript string syntax.
+func quoteForScript(raw []byte) string { return string(raw) }
+
+func newRealCodexTestConnector(t *testing.T, steps ...scriptStep) (*Connector, *fakeResponses, string) {
+	t.Helper()
+	real := realCodexForTest(t)
+	root := codexTestRoot(t)
+	bindir := filepath.Join(root, "bin")
+	writeCodexWrapper(t, real, bindir)
+	fake := newFakeResponses(steps...)
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	home := filepath.Join(root, "home")
+	dataDir := filepath.Join(root, "data")
+	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "codex", "home"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".codex", "auth.json"), []byte(`{"auth_mode":"apikey","OPENAI_API_KEY":"sk-fake"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeCodexConfig(t, filepath.Join(dataDir, "codex", "home", "config.toml"), server.URL, "gpt-6.3-astra")
+	work := filepath.Join(root, "work")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := NewWithBase(dataDir, []string{
+		"PATH=" + bindir + ":" + os.Getenv("PATH"),
+		"HOME=" + home,
+		"OPENAI_API_KEY=sk-fake",
+		"NOCX_CODEX_OBSERVATIONS=" + root,
+	}, harness.Base{Environment: codexBaseEnvironment})
+	t.Cleanup(func() { _ = c.Close(context.Background()) })
+	return c, fake, work
+}
+
+func runCodexTurn(t *testing.T, c *Connector, work, conversation, text string) (harness.Outcome, []harness.Event) {
+	t.Helper()
+	turn, err := c.Run(context.Background(), harness.TurnSpec{
+		ConversationID: conversation, Text: text, Model: "gpt-6.3-astra", Dir: work,
+	})
+	if err != nil {
+		t.Fatalf("Run %q: %v", text, err)
+	}
+	events := make([]harness.Event, 0, 8)
+	for event := range turn.Events() {
+		events = append(events, event)
+	}
+	outcome, err := turn.Wait(context.Background())
+	if err != nil {
+		t.Fatalf("Wait %q: %v (events=%+v)", text, err, events)
+	}
+	return outcome, events
+}
+
+func assertCodexUsage(t *testing.T, stage string, got *harness.Usage, input, output, cacheRead int) {
+	t.Helper()
+	if got == nil {
+		t.Fatalf("%s: usage is missing, want input=%d output=%d cacheRead=%d", stage, input, output, cacheRead)
+	}
+	if got.InputTokens != input || got.OutputTokens != output || got.CacheReadTokens != cacheRead {
+		t.Fatalf("%s: usage = %+v, want input=%d output=%d cacheRead=%d", stage, got, input, output, cacheRead)
+	}
+}
+
+func TestRealCodexUsageAcrossCallsTurnsAndMissingMetric(t *testing.T) {
+	c, fake, work := newRealCodexTestConnector(t,
+		scriptStep{Exec: readonlyPatchScript(), Usage: &scriptUsage{InputTokens: 3, OutputTokens: 5, CacheReadTokens: 2}},
+		scriptStep{Deltas: []scriptDelta{{Text: "two calls done"}}, Usage: &scriptUsage{InputTokens: 7, OutputTokens: 11, CacheReadTokens: 4}},
+		scriptStep{Deltas: []scriptDelta{{Text: "next turn done"}}, Usage: &scriptUsage{InputTokens: 13, OutputTokens: 17, CacheReadTokens: 9}},
+		scriptStep{Deltas: []scriptDelta{{Text: "missing metric done"}}},
+		scriptStep{Deltas: []scriptDelta{{Text: "zero metric done"}}, Usage: &scriptUsage{}},
+	)
+	first, events := runCodexTurn(t, c, work, "usage-conversation", "make two model calls")
+	if first.Model != "gpt-6.3-astra" {
+		t.Fatalf("first turn model = %q, want confirmed canonical model", first.Model)
+	}
+	assertCodexUsage(t, "two calls in one turn", first.Usage, 10, 16, 6)
+	if requests := fake.Requests(); len(requests) != 2 {
+		t.Fatalf("after two-call turn provider requests = %d, want 2", len(requests))
+	}
+	if len(events) == 0 || events[len(events)-1].Kind != harness.EventEnd {
+		t.Fatalf("first turn events = %+v", events)
+	}
+
+	second, _ := runCodexTurn(t, c, work, "usage-conversation", "next turn")
+	assertCodexUsage(t, "next turn after two calls", second.Usage, 13, 17, 9)
+	if requests := fake.Requests(); len(requests) != 3 {
+		t.Fatalf("after second turn provider requests = %d, want 3", len(requests))
+	}
+
+	missing, _ := runCodexTurn(t, c, work, "usage-conversation", "response without metric")
+	if missing.Usage != nil {
+		t.Fatalf("missing metric materialized as %+v, want nil", missing.Usage)
+	}
+	zero, _ := runCodexTurn(t, c, work, "usage-conversation", "response with zero metric")
+	assertCodexUsage(t, "explicit zero metric", zero.Usage, 0, 0, 0)
+	if requests := fake.Requests(); len(requests) != 5 {
+		t.Fatalf("after five turns provider requests = %d, want 5", len(requests))
+	}
+}
+
+func TestRealCodexCancelPreservesConfirmedUsage(t *testing.T) {
+	gate := make(chan struct{})
+	t.Cleanup(func() { close(gate) })
+	c, fake, work := newRealCodexTestConnector(t,
+		scriptStep{Exec: readonlyPatchScript(), Usage: &scriptUsage{InputTokens: 3, OutputTokens: 5, CacheReadTokens: 2}},
+		scriptStep{Deltas: []scriptDelta{{Text: "partial", Gate: gate}}},
+	)
+	turn, err := c.Run(context.Background(), harness.TurnSpec{
+		ConversationID: "usage-cancel", Text: "make a tool call then a second call", Model: "gpt-6.3-astra", Dir: work,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err = fake.WaitRequests(ctx, 2); err != nil {
+		t.Fatalf("wait for second model call: %v", err)
+	}
+	if err = turn.Cancel(context.Background()); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	events := make([]harness.Event, 0, 4)
+	for event := range turn.Events() {
+		events = append(events, event)
+	}
+	outcome, waitErr := turn.Wait(context.Background())
+	if !errors.Is(waitErr, harness.ErrCancelled) {
+		t.Fatalf("Wait = %v, want ErrCancelled (events=%+v)", waitErr, events)
+	}
+	assertCodexUsage(t, "cancel after first confirmed model call", outcome.Usage, 3, 5, 2)
+	if len(events) == 0 {
+		t.Fatal("cancelled turn produced no terminal event")
+	}
+	terminal := events[len(events)-1]
+	if terminal.Kind != harness.EventFailure || terminal.Failure == nil || terminal.Failure.Reason != "cancelled" {
+		t.Fatalf("terminal event = %+v, want cancelled failure", terminal)
+	}
+	assertCodexUsage(t, "cancelled terminal event", terminal.Outcome.Usage, 3, 5, 2)
 }

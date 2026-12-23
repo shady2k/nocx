@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shady2k/nocx/internal/agentapproval"
@@ -258,11 +259,20 @@ func snapshotVerdict(snapshot probeSnapshot, err error, requested string) (harne
 		}
 		return ready, harness.ErrModelNotOffered
 	}
-	return harness.Readiness{State: harness.Ready, Message: "Codex is ready to answer."}, nil
+	return harness.Readiness{State: harness.Ready, Message: "Codex is installed and signed in locally, and its models were listed from the catalogue. The right to run a request is unconfirmed until a turn succeeds."}, nil
 }
 
 func (s probeSnapshot) offers(model string) bool {
 	return slices.ContainsFunc(s.models, func(m codexModel) bool { return m.offers(model) })
+}
+
+func (s probeSnapshot) resolveModel(identifier string) string {
+	for _, model := range s.models {
+		if model.offers(identifier) {
+			return model.id()
+		}
+	}
+	return ""
 }
 
 func (s probeSnapshot) servesDefault() bool {
@@ -317,23 +327,32 @@ func isAuthFailure(reason string) bool {
 }
 
 type boundedBuffer struct {
-	bytes.Buffer
+	mu    sync.Mutex
+	buf   bytes.Buffer
 	limit int
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.limit == 0 {
 		b.limit = 16 << 10
 	}
-	remaining := b.limit - b.Len()
+	remaining := b.limit - b.buf.Len()
 	if remaining > 0 {
 		if len(p) > remaining {
-			_, _ = b.Buffer.Write(p[:remaining])
+			_, _ = b.buf.Write(p[:remaining])
 		} else {
-			_, _ = b.Buffer.Write(p)
+			_, _ = b.buf.Write(p)
 		}
 	}
 	return len(p), nil
+}
+
+func (b *boundedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func probeVersion(ctx context.Context, setup probeEnvironment) error {
@@ -392,88 +411,21 @@ func querySnapshot(ctx context.Context, setup probeEnvironment) (probeSnapshot, 
 	}()
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 4096), 4<<20)
-	nextID := 0
-	writeRequest := func(method string, params any) (string, error) {
-		nextID++
-		id := fmt.Sprintf("nocx-probe-%d", nextID)
-		frame := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
-		if params != nil {
-			frame["params"] = params
+	peer := newRPCPeer(stdin, scanner)
+	readResult := func(method string, params any) (json.RawMessage, error) {
+		key, id, requestErr := peer.request(method, params)
+		if requestErr != nil {
+			return nil, requestErr
 		}
-		raw, marshalErr := json.Marshal(frame)
-		if marshalErr != nil {
-			return "", marshalErr
-		}
-		_, writeErr := stdin.Write(append(raw, '\n'))
-		return id, writeErr
+		return peer.waitResponse(key, id, stderr.String)
 	}
-	writeNotification := func(method string) error {
-		raw, marshalErr := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method})
-		if marshalErr != nil {
-			return marshalErr
-		}
-		_, writeErr := stdin.Write(append(raw, '\n'))
-		return writeErr
-	}
-	readResult := func(wantID string) (json.RawMessage, error) {
-		for scanner.Scan() {
-			line := bytes.TrimSpace(scanner.Bytes())
-			if len(line) == 0 {
-				continue
-			}
-			var envelope struct {
-				ID     json.RawMessage `json:"id"`
-				Method string          `json:"method"`
-				Result json.RawMessage `json:"result"`
-				Error  *struct {
-					Message string `json:"message"`
-				} `json:"error"`
-			}
-			if err = json.Unmarshal(line, &envelope); err != nil {
-				return nil, err
-			}
-			if envelope.Method != "" {
-				if len(envelope.ID) > 0 && string(envelope.ID) != "null" {
-					refusal, _ := json.Marshal(map[string]any{
-						"jsonrpc": "2.0", "id": envelope.ID,
-						"error": map[string]any{"code": -32601, "message": "nocx readiness refuses server requests"},
-					})
-					_, _ = stdin.Write(append(refusal, '\n'))
-				}
-				continue
-			}
-			id := strings.Trim(string(envelope.ID), "\"")
-			if id != wantID {
-				continue
-			}
-			if envelope.Error != nil {
-				return nil, fmt.Errorf("codex %s failed: %s", wantID, envelope.Error.Message)
-			}
-			return envelope.Result, nil
-		}
-		if err = scanner.Err(); err != nil {
-			return nil, err
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("codex app-server ended before answering %s: %.300s", wantID, stderr.String())
-	}
-	id, err := writeRequest("initialize", map[string]any{"clientInfo": map[string]any{"name": "nocx", "version": "0.11.0"}})
-	if err != nil {
+	if _, err = readResult("initialize", map[string]any{"clientInfo": map[string]any{"name": "nocx", "version": "0.11.0"}}); err != nil {
 		return probeSnapshot{}, err
 	}
-	if _, err = readResult(id); err != nil {
+	if err = peer.notify("initialized"); err != nil {
 		return probeSnapshot{}, err
 	}
-	if err = writeNotification("initialized"); err != nil {
-		return probeSnapshot{}, err
-	}
-	id, err = writeRequest("account/read", map[string]any{"refreshToken": false})
-	if err != nil {
-		return probeSnapshot{}, err
-	}
-	accountRaw, err := readResult(id)
+	accountRaw, err := readResult("account/read", map[string]any{"refreshToken": false})
 	if err != nil {
 		return probeSnapshot{}, err
 	}
@@ -491,11 +443,7 @@ func querySnapshot(ctx context.Context, setup probeEnvironment) (probeSnapshot, 
 		if cursor != nil {
 			params["cursor"] = cursor
 		}
-		id, err = writeRequest("model/list", params)
-		if err != nil {
-			return probeSnapshot{}, err
-		}
-		listRaw, listErr := readResult(id)
+		listRaw, listErr := readResult("model/list", params)
 		if listErr != nil {
 			return probeSnapshot{}, listErr
 		}

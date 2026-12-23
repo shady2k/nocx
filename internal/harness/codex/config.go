@@ -72,28 +72,34 @@ func (c *Connector) prepareManagedHome(env []string) (string, error) {
 			target = candidate
 		}
 	}
-	if target != "" {
-		if current, readErr := os.Readlink(authLink); readErr == nil {
-			if current != target {
-				if removeErr := os.Remove(authLink); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-					return "", removeErr
-				}
-			} else {
-				return managed, nil
-			}
-		} else if _, statErr := os.Lstat(authLink); statErr == nil {
-			// A managed regular file is left alone; we never create one.
+	current, readErr := os.Readlink(authLink)
+	isLink := readErr == nil
+	if !isLink {
+		if _, statErr := os.Lstat(authLink); statErr == nil {
+			// A managed regular file is left alone; we never create or remove one.
 			return managed, nil
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return "", statErr
 		}
-		if linkErr := os.Symlink(target, authLink); linkErr != nil {
-			return "", linkErr
+	}
+	if target == "" {
+		if isLink {
+			if removeErr := os.Remove(authLink); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+				return "", removeErr
+			}
 		}
 		return managed, nil
 	}
-	if current, readErr := os.Readlink(authLink); readErr == nil {
-		if _, statErr := os.Stat(current); errors.Is(statErr, os.ErrNotExist) {
-			_ = os.Remove(authLink)
+	if isLink {
+		if current == target {
+			return managed, nil
 		}
+		if removeErr := os.Remove(authLink); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			return "", removeErr
+		}
+	}
+	if linkErr := os.Symlink(target, authLink); linkErr != nil {
+		return "", linkErr
 	}
 	return managed, nil
 }

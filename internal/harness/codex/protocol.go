@@ -19,7 +19,6 @@ type launchMeta struct {
 	WrapperPath    string `json:"wrapperPath,omitempty"`
 	HasTools       bool   `json:"hasTools"`
 	Model          string `json:"model,omitempty"`
-	RequestedModel string `json:"requestedModel,omitempty"`
 	ResumeThreadID string `json:"resumeThreadId,omitempty"`
 	ResumePath     string `json:"resumePath"`
 	RunnerPath     string `json:"runnerPath"`
@@ -149,12 +148,7 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 		if probeErr != nil {
 			return harness.Launch{}, fmt.Errorf("validate codex's model: %w", probeErr)
 		}
-		for _, candidate := range snapshot.models {
-			if candidate.offers(requestedModel) {
-				model = candidate.id()
-				break
-			}
-		}
+		model = snapshot.resolveModel(requestedModel)
 		if model == "" {
 			return harness.Launch{}, fmt.Errorf("%w: %s", harness.ErrModelNotOffered, requestedModel)
 		}
@@ -198,14 +192,13 @@ func (c *Connector) Start(ctx context.Context, spec harness.TurnSpec) (harness.L
 		}
 	}
 	meta := launchMeta{
-		Workspace:      workspace,
-		ManagedHome:    setup.managed,
-		WrapperPath:    wrapperPath,
-		HasTools:       len(spec.Tools.Command) > 0,
-		Model:          model,
-		RequestedModel: requestedModel,
-		ResumePath:     resumePath,
-		RunnerPath:     runnerPath,
+		Workspace:   workspace,
+		ManagedHome: setup.managed,
+		WrapperPath: wrapperPath,
+		HasTools:    len(spec.Tools.Command) > 0,
+		Model:       model,
+		ResumePath:  resumePath,
+		RunnerPath:  runnerPath,
 	}
 	if hasResume {
 		meta.ResumeThreadID = resume.ThreadID
@@ -265,13 +258,11 @@ func (c *Connector) NewCodec(info harness.SessionInfo, launch harness.Launch) ha
 		wrapperPath:    meta.WrapperPath,
 		hasTools:       meta.HasTools,
 		model:          meta.Model,
-		modelRequested: meta.RequestedModel,
 		resumeThreadID: meta.ResumeThreadID,
 		resumePath:     meta.ResumePath,
 		openTools:      make(map[string]string),
 		deltaSeen:      make(map[string]bool),
 	}
-	codec.outcome.Model = codec.model
 	return codec
 }
 
@@ -297,7 +288,6 @@ type codec struct {
 	wrapperPath    string
 	hasTools       bool
 	model          string
-	modelRequested string
 	resumeThreadID string
 	resumePath     string
 
@@ -314,6 +304,8 @@ type codec struct {
 	mcpStartupError string
 	lastError       string
 	outcome         harness.Outcome
+	usageTotal      *tokenUsage
+	usageLast       *tokenUsage
 	openTools       map[string]string
 	deltaSeen       map[string]bool
 }
@@ -354,6 +346,7 @@ func (c *codec) Setup() []harness.Step {
 					return err
 				}
 				var response struct {
+					Model  string `json:"model"`
 					Thread struct {
 						ID    string `json:"id"`
 						Model string `json:"model"`
@@ -365,33 +358,29 @@ func (c *codec) Setup() []harness.Step {
 				}
 				thread := response.Thread
 				if thread.ID == "" {
-					var fallback struct {
-						ID    string `json:"id"`
-						Model string `json:"model"`
-						Path  string `json:"path"`
-					}
-					if json.Unmarshal(raw, &fallback) == nil && fallback.ID != "" {
-						thread.ID, thread.Model, thread.Path = fallback.ID, fallback.Model, fallback.Path
-					}
-				}
-				if thread.ID == "" {
 					return errors.New("codex returned no thread id")
 				}
 				if c.resuming && c.resumeThreadID != "" && thread.ID != c.resumeThreadID {
 					return fmt.Errorf("codex resumed thread %q instead of %q", thread.ID, c.resumeThreadID)
 				}
+				confirmedModel := response.Model
+				if thread.Model != "" {
+					if confirmedModel != "" && confirmedModel != thread.Model {
+						return fmt.Errorf("codex thread setup reported model %q and thread model %q", confirmedModel, thread.Model)
+					}
+					confirmedModel = thread.Model
+				}
+				if confirmedModel == "" {
+					return errors.New("codex returned no answering model")
+				}
+				if c.model != "" && confirmedModel != c.model {
+					return fmt.Errorf("codex opened model %q, want %q", confirmedModel, c.model)
+				}
 				c.threadID = thread.ID
 				c.threadResolved = true
 				c.resuming = false
 				c.awaitingThread = false
-				if c.modelRequested != "" && thread.Model != "" && thread.Model != c.modelRequested {
-					return fmt.Errorf("codex opened model %q, want %q", thread.Model, c.modelRequested)
-				}
-				if thread.Model != "" {
-					c.model = thread.Model
-				} else if c.model == "" {
-					c.model = c.modelRequested
-				}
+				c.model = confirmedModel
 				c.outcome.Model = c.model
 				if err = writeResumeRecord(c.resumePath, resumeRecord{ThreadID: thread.ID, Path: thread.Path}); err != nil {
 					return fmt.Errorf("record codex thread: %w", err)
@@ -406,9 +395,6 @@ func (c *codec) Setup() []harness.Step {
 func (c *codec) BeginTurn(spec harness.TurnSpec) []harness.Step {
 	c.promptText = spec.Text
 	c.systemPrompt = spec.SystemPrompt
-	if spec.Model != "" {
-		c.modelRequested = spec.Model
-	}
 	c.promptSent = false
 	c.currentTurnID = ""
 	c.terminal = false
@@ -474,20 +460,11 @@ func (c *codec) CancelSequence() []harness.Command {
 	return []harness.Command{{Name: "interrupt"}}
 }
 
-func (c *codec) SteerCommand(text string) (harness.Command, bool) {
-	return harness.Command{Name: "steer", Payload: text}, true
-}
-
-func codexRequest(id, method string, params any) ([]byte, error) {
-	frame := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
-	if params != nil {
-		frame["params"] = params
-	}
-	raw, err := json.Marshal(frame)
-	if err != nil {
-		return nil, err
-	}
-	return append(raw, '\n'), nil
+// SteerCommand reports false: app-server accepts turn/steer only for an input
+// it still owns, and a later cancel cannot tell whether a confirmed message
+// was used or discarded, so this slice queues the next question instead.
+func (*codec) SteerCommand(string) (harness.Command, bool) {
+	return harness.Command{}, false
 }
 
 func (c *codec) threadConfig() map[string]any {
@@ -513,7 +490,7 @@ func (c *codec) threadConfig() map[string]any {
 func (c *codec) Encode(id string, command harness.Command) ([]byte, error) {
 	switch command.Name {
 	case "initialize":
-		return codexRequest(id, "initialize", map[string]any{
+		return rpcRequest(id, "initialize", map[string]any{
 			"clientInfo": map[string]any{"name": "nocx", "version": "0.11.0"},
 		})
 	case "thread":
@@ -534,11 +511,11 @@ func (c *codec) Encode(id string, command harness.Command) ([]byte, error) {
 				params["developerInstructions"] = c.systemPrompt
 			}
 		}
-		if c.modelRequested != "" {
-			params["model"] = c.modelRequested
+		if c.model != "" {
+			params["model"] = c.model
 		}
 		c.awaitingThread = true
-		frame, err := codexRequest(id, method, params)
+		frame, err := rpcRequest(id, method, params)
 		if err != nil {
 			return nil, err
 		}
@@ -548,7 +525,7 @@ func (c *codec) Encode(id string, command harness.Command) ([]byte, error) {
 		}
 		return frame, nil
 	case "barrier":
-		return codexRequest(id, "thread/read", map[string]any{
+		return rpcRequest(id, "thread/read", map[string]any{
 			"threadId":     c.threadID,
 			"includeTurns": false,
 		})
@@ -566,22 +543,12 @@ func (c *codec) Encode(id string, command harness.Command) ([]byte, error) {
 		if c.model != "" {
 			params["model"] = c.model
 		}
-		return codexRequest(id, "turn/start", params)
-	case "steer":
-		text, _ := command.Payload.(string)
-		if c.threadID == "" || c.currentTurnID == "" {
-			return nil, errors.New("codex has no active turn to steer")
-		}
-		return codexRequest(id, "turn/steer", map[string]any{
-			"threadId":       c.threadID,
-			"expectedTurnId": c.currentTurnID,
-			"input":          []map[string]any{{"type": "text", "text": text}},
-		})
+		return rpcRequest(id, "turn/start", params)
 	case "interrupt":
 		if c.threadID == "" || c.currentTurnID == "" {
 			return nil, errors.New("codex has no active turn to interrupt")
 		}
-		return codexRequest(id, "turn/interrupt", map[string]any{
+		return rpcRequest(id, "turn/interrupt", map[string]any{
 			"threadId": c.threadID,
 			"turnId":   c.currentTurnID,
 		})

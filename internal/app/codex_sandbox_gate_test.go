@@ -1,10 +1,10 @@
 // TestCodexSandboxGate proves the pre-connection Codex sandbox gate against
 // the real codex-cli 0.180.0 binary, the real nocx-helper mcp bridge, and a
-// local fake Responses API. It runs only on Linux inside a privileged
-// container where unprivileged user namespaces work:
+// local fake Responses API. It runs automatically on Linux whenever those
+// prerequisites are on PATH, including inside a privileged container where
+// unprivileged user namespaces work:
 //
 //	docker run --rm --privileged --network none ... \
-//	  -e NOCX_CODEX_SANDBOX_GATE=1 \
 //	  go test ./internal/app -run TestCodexSandboxGate -v
 package app
 
@@ -307,6 +307,10 @@ func gateDriveTurn(t *testing.T, turn harness.Turn, person *gateCodexPerson, act
 					t.Fatalf("cancel turn: %v", err)
 				}
 				asked = nil
+			case "timeout":
+				// Leave the approval unanswered; the caller's context deadline
+				// must terminate the turn and publish the cancelled failure.
+				asked = nil
 			default:
 				t.Fatalf("unexpected approval request %+v", req)
 			}
@@ -410,6 +414,38 @@ func gateCheckNoCodexProcess(t *testing.T, managedHome string) {
 	}
 }
 
+func gateWaitFor(t *testing.T, what string, timeout time.Duration, ready func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !ready() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func gateProcessUsesCwd(dir string) bool {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if len(name) == 0 || strings.Trim(name, "0123456789") != "" {
+			continue
+		}
+		target, readErr := os.Readlink(filepath.Join("/proc", name, "cwd"))
+		if readErr == nil && target == dir {
+			return true
+		}
+	}
+	return false
+}
+
 func mustJSONString(t *testing.T, value string) string {
 	t.Helper()
 	raw, err := json.Marshal(value)
@@ -423,12 +459,9 @@ func TestCodexSandboxGate(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the privileged Linux sandbox gate runs only on Linux")
 	}
-	if os.Getenv("NOCX_CODEX_SANDBOX_GATE") != "1" {
-		t.Skip("set NOCX_CODEX_SANDBOX_GATE=1 inside the privileged container")
-	}
 	codexPath, err := exec.LookPath("codex")
 	if err != nil {
-		t.Fatalf("codex not on PATH: %v", err)
+		t.Skip("real codex-cli is not on PATH, so the sandbox gate cannot run")
 	}
 	versionOut, err := exec.Command(codexPath, "--version").CombinedOutput()
 	if err != nil {
@@ -439,7 +472,7 @@ func TestCodexSandboxGate(t *testing.T) {
 	}
 	helperPath, err := exec.LookPath("nocx-helper")
 	if err != nil {
-		t.Fatalf("real nocx-helper not on PATH: %v", err)
+		t.Skip("real nocx-helper is not on PATH, so the sandbox gate cannot run")
 	}
 	t.Logf("GATE environment: codex=%s version=%q helper=%s", codexPath, strings.TrimSpace(string(versionOut)), helperPath)
 
@@ -447,6 +480,7 @@ func TestCodexSandboxGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	home := filepath.Join(root, "home")
 	dataDir := filepath.Join(root, "data")
 	managedHome := filepath.Join(dataDir, "codex", "home")
@@ -676,8 +710,12 @@ text(JSON.stringify({patchResult}));`, mustJSONString(t, patchInput))
 	}
 	patchProbe := gateExtractScriptJSON(t, patchReqs[1])
 	t.Logf("GATE native patch result: %v", patchProbe["patchResult"])
-	if patchResult, _ := patchProbe["patchResult"].(string); patchResult == "" {
-		t.Fatalf("native apply_patch produced no result: %v", patchProbe)
+	patchResult, _ := patchProbe["patchResult"].(string)
+	// The concrete denial must come from the read-only sandbox itself, not from
+	// an argument error thrown before the patch tool reached the sandbox.
+	lowerPatch := strings.ToLower(patchResult)
+	if !strings.Contains(lowerPatch, "read-only sandbox") || !strings.Contains(lowerPatch, "rejected") {
+		t.Fatalf("native apply_patch result did not state the concrete read-only sandbox denial: %s", patchResult)
 	}
 
 	// Phase 3: one MCP write asks once and only executes after approval.
@@ -784,7 +822,10 @@ text(JSON.stringify({patchResult}));`, mustJSONString(t, patchInput))
 	}
 	t.Logf("GATE refusal evidence: one ask declined, file absent, model received REFUSED")
 
-	// Phase 5: cancel while an approval is pending cleans up without effect.
+	// Phase 5: cancel while an approval is pending cleans up automatically,
+	// before any explicit CloseConversation.
+	cancelConv := "gate-cancel"
+	cancelWorkspace := filepath.Join(dataDir, "codex", "workspaces", fmt.Sprintf("%x", sha256.Sum256([]byte(cancelConv))))
 	cancelTarget := filepath.Join(gateDir, "cancelled-write.txt")
 	fake.SetSteps(
 		gateCodexStep{Exec: gateScriptCreate(t, cancelTarget, "cancelled-content-marker")},
@@ -793,7 +834,7 @@ text(JSON.stringify({patchResult}));`, mustJSONString(t, patchInput))
 	person5 := newGateCodexPerson(assistant.NewApprovalStore())
 	tools5 := gateCodexAuthority(t, stand, gateDir, "gate-cancel-run", person5)
 	turn5, err := connector.Run(context.Background(), harness.TurnSpec{
-		ConversationID: "gate-cancel",
+		ConversationID: cancelConv,
 		Text:           "Write a file and cancel while it waits for approval.",
 		Model:          "gpt-6.3-astra",
 		Authority:      tools5,
@@ -801,6 +842,10 @@ text(JSON.stringify({patchResult}));`, mustJSONString(t, patchInput))
 	if err != nil {
 		t.Fatalf("Run cancel turn: %v", err)
 	}
+	gateWaitFor(t, "cancel session launch file", 10*time.Second, func() bool {
+		files, _ := filepath.Glob(filepath.Join(dataDir, "codex", "configs", "session-*.json"))
+		return len(files) == 5
+	})
 	res5 := gateDriveTurn(t, turn5, person5, "cancel")
 	if !errors.Is(res5.wait, harness.ErrCancelled) {
 		t.Fatalf("cancel turn wait = %v, want ErrCancelled (events=%+v)", res5.wait, res5.events)
@@ -811,20 +856,66 @@ text(JSON.stringify({patchResult}));`, mustJSONString(t, patchInput))
 	if len(person5.Asked()) != 1 {
 		t.Fatalf("cancel asks = %d, want 1", len(person5.Asked()))
 	}
-	if closeErr := connector.CloseConversation(context.Background(), "gate-cancel"); closeErr != nil {
-		t.Fatalf("CloseConversation gate-cancel: %v", closeErr)
-	}
-	configsLeft, err := filepath.Glob(filepath.Join(dataDir, "codex", "configs", "session-*.json"))
+	// The session was never explicitly closed: the cancelled turn itself must
+	// remove its launch files and stop its codex process.
+	gateWaitFor(t, "cancelled session launch cleanup without CloseConversation", 10*time.Second, func() bool {
+		files, _ := filepath.Glob(filepath.Join(dataDir, "codex", "configs", "session-*.json"))
+		return len(files) == 4
+	})
+	gateWaitFor(t, "cancelled session codex process exits without CloseConversation", 10*time.Second, func() bool {
+		return !gateProcessUsesCwd(cancelWorkspace)
+	})
+	t.Logf("GATE cancel evidence: ErrCancelled, target absent, launch file and codex process cleaned without CloseConversation (4 other open sessions left)")
+
+	// Phase 6: a turn whose context times out while approval waits also cancels
+	// and cleans up its launch and process without explicit CloseConversation.
+	timeoutConv := "gate-timeout"
+	timeoutWorkspace := filepath.Join(dataDir, "codex", "workspaces", fmt.Sprintf("%x", sha256.Sum256([]byte(timeoutConv))))
+	timeoutTarget := filepath.Join(gateDir, "timed-out-write.txt")
+	fake.SetSteps(
+		gateCodexStep{Exec: gateScriptCreate(t, timeoutTarget, "timed-out-content-marker")},
+		gateCodexStep{Text: "should never run after timeout"},
+	)
+	person6 := newGateCodexPerson(assistant.NewApprovalStore())
+	tools6 := gateCodexAuthority(t, stand, gateDir, "gate-timeout-run", person6)
+	timeoutCtx, cancelTimeout := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancelTimeout()
+	turn6, err := connector.Run(timeoutCtx, harness.TurnSpec{
+		ConversationID: timeoutConv,
+		Text:           "Write a file and let the turn context time out while approval waits.",
+		Model:          "gpt-6.3-astra",
+		Authority:      tools6,
+	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Run timeout turn: %v", err)
 	}
-	if len(configsLeft) != 4 {
-		t.Fatalf("after closing only gate-cancel, want 4 other open sessions' launch files, got %d: %v", len(configsLeft), configsLeft)
+	gateWaitFor(t, "timeout session launch file", 10*time.Second, func() bool {
+		files, _ := filepath.Glob(filepath.Join(dataDir, "codex", "configs", "session-*.json"))
+		return len(files) == 5
+	})
+	res6 := gateDriveTurn(t, turn6, person6, "timeout")
+	if !errors.Is(res6.wait, harness.ErrCancelled) {
+		t.Fatalf("timeout turn wait = %v, want ErrCancelled (events=%+v)", res6.wait, res6.events)
 	}
+	if _, statErr := os.Stat(timeoutTarget); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("timed-out write created %s (stat err=%v)", timeoutTarget, statErr)
+	}
+	if len(person6.Asked()) != 1 {
+		t.Fatalf("timeout asks = %d, want 1", len(person6.Asked()))
+	}
+	gateWaitFor(t, "timed-out session launch cleanup without CloseConversation", 10*time.Second, func() bool {
+		files, _ := filepath.Glob(filepath.Join(dataDir, "codex", "configs", "session-*.json"))
+		return len(files) == 4
+	})
+	gateWaitFor(t, "timed-out session codex process exits without CloseConversation", 10*time.Second, func() bool {
+		return !gateProcessUsesCwd(timeoutWorkspace)
+	})
+	t.Logf("GATE timeout evidence: context deadline -> ErrCancelled, target absent, launch file and codex process cleaned without CloseConversation")
+
 	if closeErr := connector.Close(context.Background()); closeErr != nil {
 		t.Fatalf("Close connector: %v", closeErr)
 	}
-	configsLeft, err = filepath.Glob(filepath.Join(dataDir, "codex", "configs", "session-*.json"))
+	configsLeft, err := filepath.Glob(filepath.Join(dataDir, "codex", "configs", "session-*.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -832,5 +923,5 @@ text(JSON.stringify({patchResult}));`, mustJSONString(t, patchInput))
 		t.Fatalf("close left private launch files behind: %v", configsLeft)
 	}
 	gateCheckNoCodexProcess(t, managedHome)
-	t.Logf("GATE cancel evidence: ErrCancelled, target absent, gate-cancel launch file cleaned (4 other open sessions left), connector Close removed all launch files and no orphan codex process")
+	t.Logf("GATE teardown evidence: connector Close removed the remaining launch files and left no orphan codex process")
 }

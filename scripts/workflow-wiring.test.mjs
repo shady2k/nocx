@@ -535,6 +535,39 @@ test('a Nightly lost to a missing hosted runner re-dispatches instead of publish
   assert.match(retry, /RETRY_DEPTH: \$\{\{ inputs\['retry-depth'\] \}\}/)
 })
 
+test('a CI job cancelled before its first step is retried once from the completed run', () => {
+  // nocx-cl16d: ci-mac on a congested macos-latest ended cancelled with
+  // steps: [] and no runner ever assigned, and nothing retried it. The
+  // decision itself is tested in scripts/ci-runner-retry.test.mjs; this asserts
+  // the companion workflow is wired to the completed run, can re-run a job,
+  // comes from the default branch rather than the triggering PR, and never
+  // asks GitHub to re-run all failed jobs.
+  const text = readFileSync(join(WORKFLOWS, 'ci-runner-retry.yml'), 'utf8')
+  const retry = jobBlocks(text)['retry-cancelled-before-start']
+  assert.ok(retry, 'ci-runner-retry.yml has no retry-cancelled-before-start job')
+  assert.match(text, /^name: CI runner retry$/m)
+  assert.match(
+    text,
+    /^on:\n {2}workflow_run:\n {4}workflows: \[CI\]\n {4}types: \[completed\]$/m,
+    'the retry must run when the CI run has completed',
+  )
+  assert.match(retry, /actions: write/, 're-running a cancelled job needs actions: write')
+  assert.match(retry, /checks: read/, 'the cancellation reason is a check-run annotation')
+  assert.match(retry, /contents: read/)
+  assert.match(retry, /persist-credentials: false/)
+  assert.match(retry, /if: \$\{\{ github\.event\.workflow_run\.event != 'workflow_call'/)
+  assert.match(retry, /github\.event\.workflow_run\.conclusion != 'success'/)
+  assert.match(retry, /github\.event\.workflow_run\.conclusion != 'skipped'/)
+  assert.match(
+    retry,
+    /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/,
+    'the retry must execute the default branch script, not untrusted PR code',
+  )
+  assert.match(retry, /RUN_ID: \$\{\{ github\.event\.workflow_run\.id \}\}/)
+  assert.match(retry, /node scripts\/ci-runner-retry\.mjs apply/)
+  assert.doesNotMatch(retry, /rerun-failed-jobs/, 'a failed test job must never be retried')
+})
+
 test('both build jobs embed the signed helper artifacts', () => {
   const jobs = jobBlocks(releaseBuild())
   for (const name of ['build-macos', 'build-linux']) {

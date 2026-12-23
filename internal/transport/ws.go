@@ -5066,6 +5066,14 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	// restored local shell) and release both pane locks first. Keep delivery
 	// on this monitor even when there is no subscriber left to notify.
 	var ended *notify.Event
+	// Background, deliberately. Owner: monitorExit, which is this session's
+	// own teardown goroutine and runs exactly once per session.
+	// Closing event: the return of Admit, which records into the feed and
+	// hands the event to the policy synchronously — delivery past the
+	// debounce window is the policy's to own, not this call's. Tying it to a
+	// connection's context instead would cancel the record of a session that
+	// ended precisely because nothing was attached, which is the one case the
+	// feed exists for.
 	defer func() {
 		if ended != nil {
 			s.notifyRaiser.Raise(context.Background(), *ended)
@@ -5283,15 +5291,6 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 		}
 		// At is deliberately not stamped: ingress is the first nocx-owned
 		// stage and stamps it once (internal/notify/ingress.go).
-		//
-		// Background, deliberately. Owner: monitorExit, which is this
-		// session's own teardown goroutine and runs exactly once per
-		// session. Closing event: the return of Admit, which records into
-		// the feed and hands the event to the policy synchronously —
-		// delivery past the debounce window is the policy's to own, not
-		// this call's. Tying it to a connection's context instead would
-		// cancel the record of a session that ended precisely because
-		// nothing was attached, which is the one case the feed exists for.
 		ended = &notify.Event{
 			SessionID: string(sess.ID()),
 			Title:     sessionEndedTitle(sess.Host(), cause),

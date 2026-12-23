@@ -118,6 +118,10 @@ type Decoded struct {
 	Outcome  *Outcome
 	Events   []Event
 	Response *Response
+	// Replies are raw protocol frames the codec sends back to the agent, such
+	// as a refusal to an unexpected server-initiated request. The actor writes
+	// them through the same single write point as every other frame.
+	Replies [][]byte
 }
 type Launch struct {
 	// PromptPath names the private system-prompt file owned by this launch.

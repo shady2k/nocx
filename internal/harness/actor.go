@@ -506,6 +506,7 @@ func (s *session) loop() {
 	var frame []byte
 	var frameWritten int
 	var frameStep Step
+	var controlReplies [][]byte
 	var delivery []Event
 	var deadline time.Time
 	var stopStart context.CancelFunc
@@ -560,6 +561,7 @@ func (s *session) loop() {
 		pending = nil
 		plan = nil
 		cancelCommands = nil
+		controlReplies = nil
 		go func() {
 			ctx, cancel := context.WithDeadline(context.Background(), cleanupDeadline)
 			defer cancel()
@@ -857,6 +859,9 @@ func (s *session) loop() {
 			if err != nil {
 				fail(fmt.Sprint("agent protocol: ", err))
 				return
+			}
+			for _, reply := range decoded.Replies {
+				controlReplies = append(controlReplies, bytes.Clone(reply))
 			}
 			if decoded.Response != nil && len(decoded.Events) > 0 {
 				fail("agent response envelope also carried turn events")
@@ -1307,6 +1312,12 @@ func (s *session) loop() {
 			// command it asks the agent is the queue answer above.
 			if process == nil || current == nil || (terminal != nil && !recovering) || !exitBy.IsZero() {
 				continue
+			}
+			if len(frame) == 0 && len(controlReplies) > 0 {
+				frame = controlReplies[0]
+				controlReplies = controlReplies[1:]
+				frameWritten = 0
+				frameStep = Step{}
 			}
 			if len(frame) == 0 {
 				var step Step

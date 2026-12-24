@@ -42,9 +42,13 @@
               },
               "required": ["id", "name"]
             }
+          },
+          "toolBoundary": {
+            "type": "string",
+            "enum": ["nocx_tools_only", "nocx_tools_by_instruction"]
           }
         },
-        "required": ["id", "readiness", "models"]
+        "required": ["id", "readiness", "models", "toolBoundary"]
       }
     }
   },

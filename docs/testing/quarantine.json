@@ -178,8 +178,16 @@
       "bead": "nocx-esblq"
     },
     {
+      "test": "e2e:e2e/ssh-panels.spec.ts › a helper killed with the transport up offers Refresh on the Files card, and Refresh restores the panel",
+      "bead": "nocx-h5h3o"
+    },
+    {
       "test": "e2e:e2e/ssh-foundation.spec.ts › a wake rereads healthy and silent SSH tabs (Q4)",
       "bead": "nocx-660zq"
+    },
+    {
+      "test": "e2e:e2e/ssh-foundation.spec.ts › six tabs on one host sign in once, and a tab on another account signs in apart (Q6, C4)",
+      "bead": "nocx-h91p5"
     }
   ]
 }

@@ -442,6 +442,44 @@ describe('connector catalogue in Settings', () => {
     },
   )
 
+  it.each([
+    [
+      'en',
+      'Only tools reached through the nocx bridge follow nocx approval rules; this agent’s built-in tools and its own MCP servers are not governed by them.',
+    ],
+    [
+      'ru',
+      'Правилам подтверждения nocx следуют только инструменты, полученные через мост nocx; встроенные инструменты этого агента и его собственные MCP-серверы им не подчиняются.',
+    ],
+  ] as const)(
+    'states the tool boundary in Settings when a connector keeps built-in tools in %s',
+    async (locale, warning) => {
+      setActiveLocale(locale)
+      const { api, catalogue } = client({
+        agents: [PI, { ...PI, id: 'codex', displayName: 'Codex', readiness: 'installed' }],
+      })
+      catalogue.mockResolvedValue({
+        agents: [
+          {
+            id: 'pi',
+            readiness: { state: 'ready', message: '' },
+            models: [{ id: 'pi/alpha', name: 'Alpha' }],
+            toolBoundary: 'nocx_tools_only',
+          },
+          {
+            id: 'codex',
+            readiness: { state: 'ready', message: '' },
+            models: [{ id: 'codex/astra', name: 'Astra' }],
+            toolBoundary: 'nocx_tools_by_instruction',
+          },
+        ],
+      })
+      const view = render(() => <AgentInstalledSection client={api} />)
+      await waitFor(() => expect(row(view.container, 'codex').textContent).toContain(warning))
+      expect(row(view.container, 'pi').textContent).not.toContain(warning)
+    },
+  )
+
   /**
    * `not_installed` is a typed state, and the row words it itself: the
    * backend's one fixed sentence for it rendered raw beside a Russian status

@@ -837,11 +837,13 @@ describe('the echoed command line leaves the live region too (nocx-w1n4)', () =>
     expect(controller.terminalLiveViewport.style.height).toBe('32px')
     expect(controller.terminalLiveInner.style.transform).toBe('translateY(-16px)')
 
-    // A measurement no taller than the translated echo must clear, rather
-    // than retain, stale flow space from a previous chunk.
+    // A measurement no taller than the translated echo mid-redraw must not
+    // collapse the running box: the high-water mark holds it until a command
+    // boundary or a column reflow, and the shift never goes negative.
     controller.setLiveHeight(8)
-    expect(controller.terminalLiveContainer.style.height).toBe('0px')
-    expect(controller.terminalLiveViewport.style.height).toBe('0px')
+    expect(controller.terminalLiveContainer.style.height).toBe('32px')
+    expect(controller.terminalLiveViewport.style.height).toBe('32px')
+    expect(controller.terminalLiveInner.style.transform).toBe('translateY(-16px)')
 
     // A backend frame can move the base row past the anchor: its new offset is
     // zero, so the ECHO no longer needs hiding. The grid is still shifted here
@@ -858,13 +860,15 @@ describe('the echoed command line leaves the live region too (nocx-w1n4)', () =>
     expect(controller.terminalLiveViewport.style.height).toBe('320px')
     expect(controller.terminalLiveContainer.style.height).toBe('320px')
 
-    // A later matching accepted frame may place the anchor back in view.
+    // A later matching accepted frame may place the anchor back in view;
+    // the running high-water mark still holds the taller box the command
+    // already reached.
     record.outputAnchorOffset = 1
     controller.outputAnchorChanged()
     controller.setLiveHeight(3 * 16)
     expect(controller.terminalLiveInner.style.transform).toBe('translateY(-16px)')
-    expect(controller.terminalLiveViewport.style.height).toBe('32px')
-    expect(controller.terminalLiveContainer.style.height).toBe('32px')
+    expect(controller.terminalLiveViewport.style.height).toBe('320px')
+    expect(controller.terminalLiveContainer.style.height).toBe('320px')
 
     // The freeze paints the verdict and the live region STAYS UP — the
     // whole terminal is the session's surface now, and nothing clears it
@@ -1179,15 +1183,15 @@ describe('a delivery sizes the box from what was painted (owner, 2026-11-08)', (
       controller.setLiveHeight(content.px, true)
       expect(controller.terminalLiveContainer.style.height).toBe('48px')
 
-      // The delivery: the model has moved on (two rows of text, say), but no
+      // The delivery: the model has moved on (four rows of text, say), but no
       // frame has painted them.
-      content.px = 2 * 16
+      content.px = 4 * 16
       controller.settleAround(() => {})
       expect(controller.terminalLiveContainer.style.height).toBe('48px')
 
       // The paint that does show them takes the measurement.
       controller.setLiveHeight(content.px, true)
-      expect(controller.terminalLiveContainer.style.height).toBe('32px')
+      expect(controller.terminalLiveContainer.style.height).toBe('64px')
     } finally {
       controller.blockManager.clearAll()
       controller.scrollbackArea.remove()
@@ -1211,9 +1215,9 @@ describe('a delivery sizes the box from what was painted (owner, 2026-11-08)', (
       controller.setLiveHeight(content.px, true)
       expect(controller.terminalLiveContainer.style.height).toBe('48px')
 
-      // The per-paint resize pass: the model has a frame two rows on, and no
+      // The per-paint resize pass: the model has a frame four rows on, and no
       // paint has drawn it.
-      content.px = 2 * 16
+      content.px = 4 * 16
       controller.setLiveHeight(content.px)
       // A pass that did not paint re-applies the painted height.
       expect(controller.terminalLiveContainer.style.height).toBe('48px')
@@ -1225,7 +1229,7 @@ describe('a delivery sizes the box from what was painted (owner, 2026-11-08)', (
 
       // The paint that shows the newer frame is the one that moves the box.
       controller.setLiveHeight(content.px, true)
-      expect(controller.terminalLiveContainer.style.height).toBe('32px')
+      expect(controller.terminalLiveContainer.style.height).toBe('64px')
     } finally {
       controller.blockManager.clearAll()
       controller.scrollbackArea.remove()
@@ -1274,7 +1278,7 @@ describe('a delivery sizes the box from what was painted (owner, 2026-11-08)', (
       try {
         controller.setLiveHeight(content.px, true)
         expect(controller.terminalLiveContainer.style.height).toBe('48px')
-        content.px = 2 * 16
+        content.px = 4 * 16
         BoxObserver.latest!.deliver()
         expect(controller.terminalLiveContainer.style.height).toBe('48px')
       } finally {
@@ -1521,6 +1525,140 @@ describe('the running live region follows its written rows', () => {
     expect(controller.terminalLiveContainer.style.height).toBe('')
     expect(controller.terminalLiveViewport.style.height).toBe('')
     expect(controller.mode).toBe('running')
+  })
+
+  it('holds the running box across a mid-redraw clear and never shifts a row down', () => {
+    const renderer = makeRenderer()
+    const pane = document.createElement('div')
+    const controller = new ScrollbackController({
+      pane,
+      liveContentHeight: () => renderer.liveContentHeight(),
+      cellMetrics: () => ({ cellWidth: 8, cellHeight: 16 }),
+      snapshotStore: new CommandSnapshotStore(),
+    })
+    document.body.appendChild(controller.scrollbackArea)
+    Object.defineProperty(controller.scrollbackArea, 'clientHeight', {
+      value: 360,
+      configurable: true,
+    })
+    Object.defineProperty(controller.scrollbackArea, 'scrollHeight', {
+      value: 1000,
+      configurable: true,
+    })
+    const scrollTo = vi.fn()
+    controller.scrollbackArea.scrollTo = scrollTo
+    try {
+      controller.beginBlock('hfdownloader', '~', 0)
+      const record = controller.blockManager.runningBlock!
+      record.outputAnchorOffset = 1
+      controller.outputAnchorChanged()
+      // Full table: 24 rows = 384px, capped at a 20-row box.
+      controller.setLiveHeight(24 * 16, true)
+      expect(controller.terminalLiveContainer.style.height).toBe('320px')
+      expect(controller.terminalLiveInner.style.transform).toBe('translateY(-64px)')
+      scrollTo.mockClear()
+
+      // CSI J clears the lower rows before the table is redrawn: one frame
+      // measures only three rows above the echo.
+      controller.setLiveHeight(3 * 16, true)
+      expect(controller.terminalLiveContainer.style.height).toBe('320px')
+      expect(controller.terminalLiveViewport.style.height).toBe('320px')
+      // The echo shift pins the top output row; a negative difference would
+      // move every row down instead.
+      expect(controller.terminalLiveInner.style.transform).toBe('translateY(-16px)')
+      expect(scrollTo).not.toHaveBeenCalled()
+
+      // A column reflow is a legitimate width change: the next paint may
+      // shrink the box again (three rows less the echoed one = 32px).
+      controller.reflowed()
+      controller.setLiveHeight(3 * 16, true)
+      expect(controller.terminalLiveContainer.style.height).toBe('32px')
+      expect(controller.terminalLiveInner.style.transform).toBe('translateY(-16px)')
+    } finally {
+      controller.blockManager.clearAll()
+      controller.scrollbackArea.remove()
+    }
+  })
+
+  it('freeze drops the running high-water mark and uses the frozen real height', () => {
+    const renderer = makeRenderer()
+    const pane = document.createElement('div')
+    const controller = new ScrollbackController({
+      pane,
+      liveContentHeight: () => renderer.liveContentHeight(),
+      cellMetrics: () => ({ cellWidth: 8, cellHeight: 16 }),
+      snapshotStore: new CommandSnapshotStore(),
+    })
+    document.body.appendChild(controller.scrollbackArea)
+    Object.defineProperty(controller.scrollbackArea, 'clientHeight', {
+      value: 360,
+      configurable: true,
+    })
+    Object.defineProperty(controller.scrollbackArea, 'scrollHeight', {
+      value: 1000,
+      configurable: true,
+    })
+    controller.scrollbackArea.scrollTo = vi.fn()
+    try {
+      controller.beginBlock('hfdownloader', '~', 0)
+      controller.setLiveHeight(24 * 16, true)
+      expect(controller.terminalLiveContainer.style.height).toBe('320px')
+      // A mid-redraw frame keeps the tall box while running.
+      controller.setLiveHeight(3 * 16, true)
+      expect(controller.terminalLiveContainer.style.height).toBe('320px')
+
+      expect(controller.enterBlock(3)).toBe(true)
+      // The frozen block takes the last painted (real) height again.
+      expect(controller.terminalLiveContainer.style.height).toBe('48px')
+    } finally {
+      controller.blockManager.clearAll()
+      controller.scrollbackArea.remove()
+    }
+  })
+
+  it('resets the high-water mark at new block, idle and fullscreen boundaries', () => {
+    const renderer = makeRenderer()
+    const pane = document.createElement('div')
+    const controller = new ScrollbackController({
+      pane,
+      liveContentHeight: () => renderer.liveContentHeight(),
+      cellMetrics: () => ({ cellWidth: 8, cellHeight: 16 }),
+      snapshotStore: new CommandSnapshotStore(),
+    })
+    Object.defineProperty(controller.scrollbackArea, 'clientHeight', {
+      value: 360,
+      configurable: true,
+    })
+    const maxContent = (): number =>
+      (controller as unknown as { _runningMaxContentPx: number })._runningMaxContentPx
+
+    controller.beginBlock('one', '~', 0)
+    controller.setLiveHeight(24 * 16, true)
+    expect(controller.terminalLiveContainer.style.height).toBe('320px')
+    expect(maxContent()).toBeGreaterThan(0)
+
+    // A new block starts with a fresh mark, even while the previous one is
+    // still the running seat: a mid-redraw frame let the last painted height
+    // fall to three rows, and the new block takes that, not the old 320px.
+    controller.setLiveHeight(3 * 16, true)
+    expect(controller.terminalLiveContainer.style.height).toBe('320px')
+    controller.beginBlock('two', '~', 0)
+    expect(controller.terminalLiveContainer.style.height).toBe('48px')
+    expect(maxContent()).toBe(0)
+
+    controller.setLiveHeight(24 * 16, true)
+    controller.setIdle()
+    expect(maxContent()).toBe(0)
+
+    controller.setRunning()
+    controller.beginBlock('three', '~', 0)
+    controller.setLiveHeight(24 * 16, true)
+    expect(maxContent()).toBeGreaterThan(0)
+    controller.enterFullscreen()
+    expect(maxContent()).toBe(0)
+    controller.exitFullscreen()
+    expect(maxContent()).toBe(0)
+    controller.blockManager.clearAll()
   })
 
   it('keeps the waiting fallback for a command that has printed nothing yet', () => {

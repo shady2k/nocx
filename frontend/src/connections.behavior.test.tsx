@@ -4140,6 +4140,16 @@ describe('the host integration method', () => {
 
     setActiveLocale('ru')
     expect(methodField(container).select.selectedOptions[0].text).toBe(RU_AUTO_LABEL)
+    const options = methodField(container).select.options
+    for (const [value, name] of Object.entries({
+      raw: 'Raw',
+      script: 'Скрипты',
+      helper: 'Хелпер',
+    })) {
+      expect(Array.from(options).find((option) => option.value === value)?.text).toMatch(
+        new RegExp(`^${name} — `),
+      )
+    }
     expect(hintTexts(container)).toContain(RU_AUTO_HINT)
   })
 

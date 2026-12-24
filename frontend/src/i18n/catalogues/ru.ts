@@ -605,9 +605,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'hostKey.agent.saving': 'Сохранение…',
   'hostKey.agent.allowed.aria': 'Что будет разрешено',
   'hostKey.method.aria': 'Способ интеграции',
-  'hostKey.method.raw.label': 'Без интеграции',
-  'hostKey.method.script.label': 'Скрипт',
-  'hostKey.method.helper.label': 'Помощник',
+  'hostKey.method.raw.label': 'Raw',
+  'hostKey.method.script.label': 'Скрипты',
+  'hostKey.method.helper.label': 'Хелпер',
   'hostKey.fingerprint.label': 'Отпечаток',
   'hostKey.fingerprint.offered': 'Предложенный отпечаток',
   'tabs.menu.rename': 'Переименовать…',
@@ -689,7 +689,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'hostKey.firstTime.body':
     'nocx впервые видит этот хост. Если вы доверяете этой машине, примите её ключ — он будет сохранён в ~/.ssh/known_hosts.',
   'hostKey.method.helper.title':
-    'Развернуть помощник nocx — панель Git и всё, что требует больше, чем оболочка.',
+    'Установить хелпер nocx для работы с Git, файлами и портами на этой машине.',
   'hostKey.method.raw.title': 'Без интеграции — простой терминал, на хост ничего не записывается.',
   'hostKey.method.script.title':
     'Скрипты оболочки, которые поставляет nocx: блоки команд, автодополнение, без скомпилированного файла.',
@@ -931,9 +931,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connections.toasts.saved': 'Сохранено:',
   'connections.toasts.saveFailedHead': 'Не удалось сохранить подключение:',
   'connections.helperAsk.lead':
-    'Выберите, как nocx интегрируется с этой машиной. Метод сохраняется для машины — так открываются все вкладки к ней, из любого сохранённого подключения и из набранного ssh, — и разрешение на развёртывание хелпера nocx здесь запоминается вместе с ним, поэтому вопрос задаётся один раз.',
+    'Выберите способ интеграции для этой машины. nocx запомнит выбор для всех новых вкладок, открытых через сохранённые подключения или команду ssh.',
   'connections.helperAsk.consent':
-    'Выбор «Хелпер» также разрешает nocx развернуть здесь свой бинарный файл; Raw и «Скрипты» этого не делают.',
+    'Выбор «Хелпер» также разрешает nocx установить здесь свой бинарный файл. Raw открывает обычный терминал, а «Скрипты» добавляют блоки команд без установки хелпера.',
   'connections.helperAsk.changeLater': 'Передумать можно позже в настройках подключения.',
   'connections.helperAsk.changeLaterTyped':
     'Чтобы изменить это позже, сохраните подключение к этой машине и откройте его настройки.',
@@ -1221,9 +1221,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'Пробросов нет — добавьте один, чтобы открывать его автоматически при подключении.',
   'connections.forward.removeHead': 'Удалить проброс',
   'connections.mode.hostAuto': 'Авто — nocx выбирает при подключении',
-  'connections.mode.desiredScript': 'Скрипты — только скрипты, никогда хелпер',
+  'connections.mode.desiredScript': 'Скрипты — блоки команд без хелпера',
   'connections.mode.desiredRaw': 'Raw — без интеграции',
-  'connections.mode.desiredHelper': 'Хелпер — развернуть бинарный файл nocx',
+  'connections.mode.desiredHelper': 'Хелпер — установка с разрешения',
   // ── Connections auth editor + password prompt ───────────────────────────
   // (frontend/src/authentication-editor.tsx, frontend/src/connection-password-prompt.tsx)
   'connections.auth.inherit': 'Унаследовать',

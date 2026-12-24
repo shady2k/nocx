@@ -7933,6 +7933,7 @@ export class TerminalContent extends BasePaneContent {
     if (snapshot.geometry.cols !== this._paintedCols) {
       this._paintedCols = snapshot.geometry.cols
       this._liveHistory?.reflowed()
+      this.scrollback?.reflowed()
     }
     // OUTPUT THAT LANDS ON THE SELECTED CELLS ENDS THE SELECTION
     // (nocx-1ebrs.19): the highlight must describe the text under it, and the

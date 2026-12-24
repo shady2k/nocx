@@ -124,6 +124,9 @@ function withoutPiOnLoginPath(root: string): void {
 
 test.describe('the assistant reports its agent readiness', () => {
   test.use({ viewport: { width: 1280, height: 900 } })
+  // The declared catalogue bound can be reached twice (the chip and Settings'
+  // fresh read on mount), which the global 30 s test timeout cannot fit.
+  test.setTimeout(120_000)
 
   for (const state of ['not installed', 'not configured'] as const) {
     test(`${state}: the chip leads to the agent section`, async ({ page }) => {

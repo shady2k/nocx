@@ -176,6 +176,10 @@
     {
       "test": "e2e:e2e/scroll-anchor-while-running.spec.ts › an inline program redrawing its region does not move a reader in history",
       "bead": "nocx-esblq"
+    },
+    {
+      "test": "e2e:e2e/ssh-panels.spec.ts › a helper killed with the transport up offers Refresh on the Files card, and Refresh restores the panel",
+      "bead": "nocx-h5h3o"
     }
   ]
 }

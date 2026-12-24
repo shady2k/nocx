@@ -176,6 +176,10 @@
     {
       "test": "e2e:e2e/scroll-anchor-while-running.spec.ts › an inline program redrawing its region does not move a reader in history",
       "bead": "nocx-esblq"
+    },
+    {
+      "test": "e2e:e2e/ssh-foundation.spec.ts › a wake rereads healthy and silent SSH tabs (Q4)",
+      "bead": "nocx-660zq"
     }
   ]
 }

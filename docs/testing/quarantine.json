@@ -180,6 +180,10 @@
     {
       "test": "e2e:e2e/ssh-panels.spec.ts › a helper killed with the transport up offers Refresh on the Files card, and Refresh restores the panel",
       "bead": "nocx-h5h3o"
+    },
+    {
+      "test": "e2e:e2e/ssh-foundation.spec.ts › a wake rereads healthy and silent SSH tabs (Q4)",
+      "bead": "nocx-660zq"
     }
   ]
 }

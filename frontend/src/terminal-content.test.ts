@@ -29182,6 +29182,44 @@ describe('the live region is the painter picture (nocx-zg3k3.2.5)', () => {
       teardown()
     }
   })
+
+  it('reports a live-grid click focus at the release, not at the press', async () => {
+    const client = makeClient()
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      tab.setActive(true)
+      const session = client._sessions[0]
+      const frame = screenFrame(1, ['pointer target'])
+      frame.state.mouseTracking = false
+      session.fireScreenFrame(frame)
+      const live = liveRegionOf(tab.pane)
+      await vi.waitFor(() => expect(live.textContent).toContain('pointer target'))
+      const surface = live.querySelector<HTMLElement>('.term-grid')!
+      surface.getBoundingClientRect = () =>
+        ({ left: 10, top: 20, right: 330, bottom: 84, width: 320, height: 64 }) as DOMRect
+      const pointer = (type: 'pointerdown' | 'pointerup', buttons: number): Event => {
+        const event = new Event(type, { bubbles: true, cancelable: true })
+        Object.defineProperties(event, {
+          button: { value: 0 },
+          buttons: { value: buttons },
+          clientX: { value: 26 },
+          clientY: { value: 44 },
+        })
+        return event
+      }
+      session.intent.mockClear()
+      surface.dispatchEvent(pointer('pointerdown', 1))
+      expect(session.intent).not.toHaveBeenCalled()
+      surface.dispatchEvent(pointer('pointerup', 0))
+      await vi.waitFor(() => expect(session.intent.mock.calls).toEqual([['focus', 'in']]))
+    } finally {
+      teardown()
+    }
+  })
 })
 
 describe('the grid is not re-measured around every command (nocx-2v80t.3.46)', () => {
@@ -30921,15 +30959,33 @@ describe('a pane recovered by Retry takes the same gestures as any other', () =>
     return { ...mounted, client }
   }
 
-  it('takes the keyboard to the grid when the live grid is clicked', async () => {
+  it('takes the keyboard on the live-grid press even when the press is cancelled', async () => {
     const { content, teardown } = await mountFailedThenRecovered()
+    const other = document.createElement('button')
+    const scrollback = scrollbackFor(content)
+    // The painter's selection gesture cancels the live press to keep native
+    // selection off the grid. In WebKit that also suppresses the compatibility
+    // mousedown, and a repaint between press and release can lose the click;
+    // the press itself still has to hand the keyboard to the pane's input.
+    const cancelForSelection = (e: Event) => e.preventDefault()
     try {
-      const live = scrollbackFor(content).mountTarget
+      const live = scrollback.mountTarget
+      scrollback.scrollbackArea.addEventListener('pointerdown', cancelForSelection)
+      document.body.append(other)
+      other.focus()
+      expect(document.activeElement).toBe(other)
       live.dispatchEvent(
-        new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }),
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          buttons: 1,
+        }),
       )
       await vi.waitFor(() => expect(document.activeElement).toBe(intentElementOf(content)))
     } finally {
+      scrollback.scrollbackArea.removeEventListener('pointerdown', cancelForSelection)
+      other.remove()
       teardown()
     }
   })

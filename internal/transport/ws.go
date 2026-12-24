@@ -5062,6 +5062,24 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 	hold := s.waitSessionEnd(sess.ID())
 	s.ringsMu.Unlock()
 
+	// Delivery can wait for a desktop banner. Queue exit (including the
+	// restored local shell) and release both pane locks first. Keep delivery
+	// on this monitor even when there is no subscriber left to notify.
+	var ended *notify.Event
+	// Background, deliberately. Owner: monitorExit, which is this session's
+	// own teardown goroutine and runs exactly once per session.
+	// Closing event: the return of Admit, which records into the feed and
+	// hands the event to the policy synchronously — delivery past the
+	// debounce window is the policy's to own, not this call's. Tying it to a
+	// connection's context instead would cancel the record of a session that
+	// ended precisely because nothing was attached, which is the one case the
+	// feed exists for.
+	defer func() {
+		if ended != nil {
+			s.notifyRaiser.Raise(context.Background(), *ended)
+		}
+	}()
+
 	parking := rx.parking.Load()
 	if parking != nil {
 		parking.teardown.Lock()
@@ -5273,16 +5291,7 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 		}
 		// At is deliberately not stamped: ingress is the first nocx-owned
 		// stage and stamps it once (internal/notify/ingress.go).
-		//
-		// Background, deliberately. Owner: monitorExit, which is this
-		// session's own teardown goroutine and runs exactly once per
-		// session. Closing event: the return of Admit, which records into
-		// the feed and hands the event to the policy synchronously —
-		// delivery past the debounce window is the policy's to own, not
-		// this call's. Tying it to a connection's context instead would
-		// cancel the record of a session that ended precisely because
-		// nothing was attached, which is the one case the feed exists for.
-		s.notifyRaiser.Raise(context.Background(), notify.Event{
+		ended = &notify.Event{
 			SessionID: string(sess.ID()),
 			Title:     sessionEndedTitle(sess.Host(), cause),
 			Body:      body,
@@ -5294,7 +5303,7 @@ func (s *WSServer) monitorExit(rx *sessionRx, sess session.Session) {
 				Host:    sess.Host(),
 				Session: string(sess.ID()),
 			},
-		})
+		}
 	}
 
 	// THE SAME SHUTDOWN VERDICT, on the wire (nocx-xn63t.6.33). The exit

@@ -811,9 +811,10 @@ export class ScrollbackController {
     if (painted) {
       echoShift = this._echoShiftPx()
       this._paintedEchoShiftPx = echoShift
-    } else if (this._lastLiveHeightPx === null) {
-      // Nothing has been painted yet: the mode-entry passes have no rows to
-      // protect, and the anchor is the only answer there is.
+    } else if (this._lastLiveHeightPx === null || this._blockManager.runningBlock === null) {
+      // Nothing has been painted yet, or the block just froze (its echo shift
+      // is zero with no running block): the mode-entry and freeze passes have
+      // no rows to protect, and the anchor is the only answer there is.
       echoShift = this._echoShiftPx()
     } else {
       echoShift = this._paintedEchoShiftPx
@@ -847,11 +848,16 @@ export class ScrollbackController {
       Math.max(actualContent, this._runningMaxContentPx),
       Math.max(0, max - pad),
     )
-    // A mode entry before the output anchor measures the previous command's
-    // rows too; only a painted frame or an anchored running block describes
-    // this command's own content.
-    const anchored = this._blockManager.runningBlock?.outputAnchorOffset !== undefined
-    if (painted || anchored) {
+    // Only a PAINTED frame with a usable anchor describes this command's own
+    // rows. Before the start anchor qualifies (or the first output anchor
+    // arrives), a freshly painted frame still shows the previous command's
+    // full screen: seeding the mark from it held a 612px box across the next
+    // command's redraw. And a non-painted pass mixes the last painted height
+    // with a shift the grid has not drawn, so it can seed a false height too.
+    const rec = this._blockManager.runningBlock
+    const anchored =
+      rec != null && (rec.outputAnchorOffset !== undefined || rec.startOffset !== undefined)
+    if (painted && anchored) {
       this._runningMaxContentPx = Math.max(this._runningMaxContentPx, actualContent)
     }
     // ONE ARITHMETIC FOR THE BOX AND THE GRID (owner, 2026-11-08: "a row never
@@ -1822,9 +1828,11 @@ export class ScrollbackController {
     // command actually in flight had nobody watching it.
     const stillRunning = this._blockManager.runningBlock
     if (stillRunning) windowPet()?.attendTo(stillRunning.author)
-    // The command is frozen: the live box must take the frozen block's real
-    // height again, not the running high-water mark.
-    this._runningMaxContentPx = 0
+    // The command is frozen: with no command left running the live box must
+    // take the frozen block's real height again, not the running high-water
+    // mark. A freeze can land after the next command started, and that
+    // command still owns its own mark.
+    if (!stillRunning) this._runningMaxContentPx = 0
     // The echo shift belonged to the block that just froze; with the
     // running slot empty it computes to zero, and this is the moment it is
     // released. Inside the mutate: the transform is part of the frame the

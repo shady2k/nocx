@@ -832,7 +832,7 @@ describe('the echoed command line leaves the live region too (nocx-w1n4)', () =>
 
     // Output arrives: the flow box and clip reserve only the two shown rows;
     // the translated echo row occupies neither visible space nor layout.
-    controller.setLiveHeight(3 * 16)
+    controller.setLiveHeight(3 * 16, true)
     expect(controller.terminalLiveContainer.style.height).toBe('32px')
     expect(controller.terminalLiveViewport.style.height).toBe('32px')
     expect(controller.terminalLiveInner.style.transform).toBe('translateY(-16px)')
@@ -854,7 +854,7 @@ describe('the echoed command line leaves the live region too (nocx-w1n4)', () =>
     // line in exactly that frame.
     record.outputAnchorOffset = 0
     controller.outputAnchorChanged()
-    controller.setLiveHeight(24 * 16)
+    controller.setLiveHeight(24 * 16, true)
     expect(controller.terminalLiveInner.style.transform).toBe('translateY(-64px)')
     // Both the content clip and flow box clamp to the live-region cap.
     expect(controller.terminalLiveViewport.style.height).toBe('320px')
@@ -865,7 +865,7 @@ describe('the echoed command line leaves the live region too (nocx-w1n4)', () =>
     // already reached.
     record.outputAnchorOffset = 1
     controller.outputAnchorChanged()
-    controller.setLiveHeight(3 * 16)
+    controller.setLiveHeight(3 * 16, true)
     expect(controller.terminalLiveInner.style.transform).toBe('translateY(-16px)')
     expect(controller.terminalLiveViewport.style.height).toBe('320px')
     expect(controller.terminalLiveContainer.style.height).toBe('320px')
@@ -1580,6 +1580,54 @@ describe('the running live region follows its written rows', () => {
     }
   })
 
+  it('does not seed the running high-water mark from rows no anchor places', () => {
+    const renderer = makeRenderer()
+    const pane = document.createElement('div')
+    const controller = new ScrollbackController({
+      pane,
+      liveContentHeight: () => renderer.liveContentHeight(),
+      cellMetrics: () => ({ cellWidth: 8, cellHeight: 16 }),
+      snapshotStore: new CommandSnapshotStore(),
+    })
+    document.body.appendChild(controller.scrollbackArea)
+    Object.defineProperty(controller.scrollbackArea, 'clientHeight', {
+      value: 360,
+      configurable: true,
+    })
+    controller.scrollbackArea.scrollTo = vi.fn()
+    const maxContent = (): number =>
+      (controller as unknown as { _runningMaxContentPx: number })._runningMaxContentPx
+    try {
+      controller.beginBlock('next', '~', 0)
+      const record = controller.blockManager.runningBlock!
+      // The first painted frame of the new command still shows the previous
+      // command's whole screen, and no anchor qualifies its rows yet.
+      controller.setLiveHeight(10 * 16, true)
+      expect(controller.terminalLiveContainer.style.height).toBe('160px')
+      expect(maxContent()).toBe(0)
+
+      // Once the start anchor places the block on the bottom row, only the
+      // echo row is the command's own content and the mark may start there.
+      record.startOffset = 9
+      controller.setLiveHeight(10 * 16, true)
+      expect(controller.terminalLiveContainer.style.height).toBe('16px')
+      expect(maxContent()).toBe(16)
+
+      // An anchor landing without a paint must not reintroduce a stale height.
+      record.outputAnchorOffset = 0
+      controller.outputAnchorChanged()
+      expect(maxContent()).toBe(16)
+
+      // A mid-redraw clear now holds the 16px box instead of collapsing it.
+      controller.setLiveHeight(8, true)
+      expect(controller.terminalLiveContainer.style.height).toBe('16px')
+      expect(controller.terminalLiveInner.style.transform).toBe('')
+    } finally {
+      controller.blockManager.clearAll()
+      controller.scrollbackArea.remove()
+    }
+  })
+
   it('freeze drops the running high-water mark and uses the frozen real height', () => {
     const renderer = makeRenderer()
     const pane = document.createElement('div')
@@ -1601,15 +1649,36 @@ describe('the running live region follows its written rows', () => {
     controller.scrollbackArea.scrollTo = vi.fn()
     try {
       controller.beginBlock('hfdownloader', '~', 0)
+      controller.blockManager.runningBlock!.outputAnchorOffset = 0
       controller.setLiveHeight(24 * 16, true)
       expect(controller.terminalLiveContainer.style.height).toBe('320px')
       // A mid-redraw frame keeps the tall box while running.
       controller.setLiveHeight(3 * 16, true)
       expect(controller.terminalLiveContainer.style.height).toBe('320px')
 
+      const previous = controller.blockManager.runningBlock!
       expect(controller.enterBlock(3)).toBe(true)
       // The frozen block takes the last painted (real) height again.
       expect(controller.terminalLiveContainer.style.height).toBe('48px')
+
+      // A freeze of the previous command that lands after the next one
+      // started must not drop the new command's own high-water mark.
+      controller.beginBlock('next', '~', 0)
+      const next = controller.blockManager.runningBlock!
+      next.startOffset = 0
+      controller.setLiveHeight(10 * 16, true)
+      const mark = (controller as unknown as { _runningMaxContentPx: number })._runningMaxContentPx
+      expect(mark).toBe(160)
+      ;(
+        controller as unknown as {
+          _finishFreeze(rec: typeof previous, followIntent?: boolean): void
+        }
+      )._finishFreeze(previous, true)
+      expect((controller as unknown as { _runningMaxContentPx: number })._runningMaxContentPx).toBe(
+        160,
+      )
+      controller.setLiveHeight(8, true)
+      expect(controller.terminalLiveContainer.style.height).toBe('160px')
     } finally {
       controller.blockManager.clearAll()
       controller.scrollbackArea.remove()
@@ -1633,6 +1702,7 @@ describe('the running live region follows its written rows', () => {
       (controller as unknown as { _runningMaxContentPx: number })._runningMaxContentPx
 
     controller.beginBlock('one', '~', 0)
+    controller.blockManager.runningBlock!.outputAnchorOffset = 0
     controller.setLiveHeight(24 * 16, true)
     expect(controller.terminalLiveContainer.style.height).toBe('320px')
     expect(maxContent()).toBeGreaterThan(0)
@@ -1652,6 +1722,7 @@ describe('the running live region follows its written rows', () => {
 
     controller.setRunning()
     controller.beginBlock('three', '~', 0)
+    controller.blockManager.runningBlock!.outputAnchorOffset = 0
     controller.setLiveHeight(24 * 16, true)
     expect(maxContent()).toBeGreaterThan(0)
     controller.enterFullscreen()

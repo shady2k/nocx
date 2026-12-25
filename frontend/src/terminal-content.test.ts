@@ -25113,6 +25113,130 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
     return answer!
   }
 
+  it('keeps one ask block when the initial ledger page includes a live turn (nocx-q2kwj)', async () => {
+    const turnId = 'entry-live-ask'
+    const question = 'what did the live turn ask?'
+    const row = (over: Record<string, unknown>) => ({
+      id: 'e-1',
+      seq: 1,
+      environmentId: 'env',
+      host: null,
+      cwd: '/repo',
+      kind: 'shell',
+      intent: 'make test',
+      phase: 'closed',
+      status: 'success',
+      submittedAt: 1,
+      startedAt: 1,
+      endedAt: 2,
+      durationMs: 1200,
+      exitCode: 0,
+      maskedCount: 0,
+      maskedKinds: [],
+      redactions: [],
+      ...over,
+    })
+    const older = row({ id: 'e-older', seq: 1, intent: 'echo older' })
+    const liveTurn = row({
+      id: turnId,
+      seq: 2,
+      kind: 'ask',
+      intent: question,
+      status: 'running',
+      phase: 'open',
+    })
+    const client = makeClient()
+    let releaseQuery!: () => void
+    const queryReady = new Promise<void>((resolve) => {
+      releaseQuery = resolve
+    })
+    client.call.mockImplementation((method: string, params?: unknown) => {
+      if (method === 'ledger.query') {
+        const p = params as { paneId?: string }
+        return queryReady.then(() => ({
+          entries: p.paneId ? [liveTurn, older] : [],
+          scope: 'everywhere',
+          exhausted: true,
+          hasRows: true,
+          coverage: null,
+        }))
+      }
+      if (method === 'ledger.get') {
+        const id = (params as { id?: string }).id
+        if (id === turnId) {
+          return Promise.resolve({
+            entry: { kind: 'ask' },
+            edges: [],
+            artifacts: [],
+            caused: [],
+            proseEvicted: false,
+          })
+        }
+        return Promise.resolve({
+          entry: {},
+          edges: [],
+          artifacts: [{ id: 'art-older', mediaType: 'application/vt' }],
+          caused: [],
+          proseEvicted: false,
+        })
+      }
+      if (method === 'ledger.artifact') {
+        return Promise.resolve({
+          id: 'art-older',
+          mediaType: 'application/vt',
+          body: 'older',
+          truncated: null,
+          byteLen: 5,
+        })
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    client.dispatcher.call.mockImplementation((method: string) => {
+      if (method === 'agent.ask') {
+        return Promise.resolve({ runId: 42, entryId: turnId, model: 'test-model' })
+      }
+      return Promise.resolve({
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
+      })
+    })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      expect(client.call).toHaveBeenCalledWith(
+        'ledger.query',
+        expect.objectContaining({ paneId: content.backendPaneId }),
+      )
+      startCommand(client)
+      await summon(content)
+      const live = await submitQuestion(content, client, question)
+      expect(live.dataset.entryId).toBe(turnId)
+      const delta = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runDelta',
+      )?.[1] as ((params: unknown) => void) | undefined
+      delta?.({ runId: 42, entryId: turnId, text: 'the live prose' })
+      expect(live.textContent).toContain('the live prose')
+      releaseQuery()
+
+      const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
+      // The older command proves the delayed restore finished mounting.
+      await vi.waitFor(() =>
+        expect(pane.querySelector('.cmd-block[data-entry-id="e-older"]')).not.toBeNull(),
+      )
+      const selector = `.cmd-block[data-block-kind="ask"][data-entry-id="${turnId}"]`
+      expect(pane.querySelectorAll(selector)).toHaveLength(1)
+      expect(pane.querySelector(selector)).toBe(live)
+      expect(live.dataset.restored).toBeUndefined()
+      expect(live.textContent).toContain('the live prose')
+    } finally {
+      releaseQuery()
+      teardown()
+    }
+  })
+
   it('streams readable prose in the summoned overlay', async () => {
     const client = makeClient()
     client.dispatcher.call.mockImplementation((method: string) => {

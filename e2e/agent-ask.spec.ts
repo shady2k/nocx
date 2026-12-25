@@ -273,10 +273,48 @@ async function askFromPrompt(page: Page, question: string): Promise<void> {
   await page.keyboard.press('Enter')
 }
 
-/** The answer block for one question: the .cmd-block whose header IS the
- *  question and whose output is the agent's answer body. */
+/** Every block that MENTIONS a question, wherever it appears. Used to assert
+ *  that a steered message opened no turn of its own; it does NOT prove a
+ *  block's header is that question. */
 function answerBlockOf(page: Page, question: string): Locator {
   return page.locator('.cmd-block').filter({ hasText: question })
+}
+
+/** The one ask block the server minted for a question, addressed by the entry
+ *  id its agent.ask response carried — not by text, which a duplicate or a
+ *  steered message could also contain (nocx-djbek). */
+function askBlockOfEntry(page: Page, entryId: string): Locator {
+  return page.locator(`.cmd-block[data-block-kind="ask"][data-entry-id="${entryId}"]`)
+}
+
+/** Every `agent.ask` result entry id this page received, in call order. The
+ *  listener must be installed before the first call. */
+function recordAskEntries(page: Page): string[] {
+  const entries: string[] = []
+  page.on('websocket', (ws) => {
+    const asked = new Set<number>()
+    ws.on('framesent', (e) => {
+      const payload = e.payload
+      if (typeof payload !== 'string' || !payload.includes('"method":"agent.ask"')) return
+      const parsed = JSON.parse(payload) as { id?: unknown; method?: unknown }
+      if (parsed.method === 'agent.ask' && typeof parsed.id === 'number') asked.add(parsed.id)
+    })
+    ws.on('framereceived', (e) => {
+      const payload = e.payload
+      if (typeof payload !== 'string' || !payload.includes('"entryId"')) return
+      let parsed: { id?: unknown; result?: { entryId?: unknown; runId?: unknown } }
+      try {
+        parsed = JSON.parse(payload) as typeof parsed
+      } catch {
+        return
+      }
+      if (typeof parsed.id !== 'number' || !asked.has(parsed.id)) return
+      asked.delete(parsed.id)
+      const entryId = parsed.result?.entryId
+      if (typeof entryId === 'string' && entryId !== '') entries.push(entryId)
+    })
+  })
+  return entries
 }
 
 /** Derive the scripted answer only from non-system, non-user messages. The
@@ -439,6 +477,7 @@ test.describe('agent ask about a frozen block (nocx-x8s2.2)', () => {
   test('a message typed while the first answer streams steers it, in the same block', async ({
     page,
   }) => {
+    const askEntries = recordAskEntries(page)
     await openApp(page)
     // Set this journey's read permission independently of the other tests.
     await ensureAskingPrerequisites(page)
@@ -476,7 +515,10 @@ test.describe('agent ask about a frozen block (nocx-x8s2.2)', () => {
     const reqs1 = await fake.waitForRequests(base + 1)
     const req1 = reqs1[base]
     await expect.poll(() => fake.requests()[base]?.state).toBe('streaming')
-    const blockQ1 = answerBlockOf(page, q1)
+    await expect.poll(() => askEntries.length).toBe(1)
+    const blockQ1 = askBlockOfEntry(page, askEntries[0])
+    await expect(blockQ1).toHaveCount(1)
+    await expect(blockQ1.locator('.cmd-header-text')).toHaveText(q1)
     await expect(blockQ1.locator('.cmd-output[data-answer-body]')).toContainText('Answer one: ', {
       timeout: 15_000,
     })
@@ -538,8 +580,10 @@ test.describe('agent ask about a frozen block (nocx-x8s2.2)', () => {
     expect(terminalContext(req3.body)).toContain(q3)
     expect(terminalContext(req3.body)).toContain(markerB)
     expect(terminalContext(req3.body)).not.toContain(markerA)
-    const blockQ3 = answerBlockOf(page, q3)
+    await expect.poll(() => askEntries.length).toBe(2)
+    const blockQ3 = askBlockOfEntry(page, askEntries[1])
     await expect(blockQ3).toHaveCount(1)
+    await expect(blockQ3.locator('.cmd-header-text')).toHaveText(q3)
     await expect(blockQ3).toHaveAttribute('data-outcome', 'success', { timeout: 15_000 })
     await expect(blockQ3.locator('.cmd-output[data-answer-body]')).toContainText(answerC)
     await expect(blockQ1).not.toContainText(answerC)

@@ -8901,7 +8901,10 @@ export class TerminalContent extends BasePaneContent {
     // goes and a block cannot be placed while the page is still arriving.
     const bodies = new Map<string, Awaited<ReturnType<typeof restoredBody>>>()
     for (const b of blocks) {
-      if (manager.blockForAttempt(b.entryId) !== null) continue
+      // A block already mounted in this pane — a live attempt or an ask turn
+      // sitting in the scrollback or the summoned overlay — keeps ownership
+      // of its entry through the restore (nocx-57z6q, nocx-q2kwj).
+      if (this._blockElement(b.entryId, manager.blockForAttempt(b.entryId)) !== null) continue
       // What the entry HAS decides what it is: a terminal body is a
       // command, a text-only body is an assistant turn (nocx-4em1z). One
       // read answers both — the fetch already had to ask for the artifact
@@ -8924,9 +8927,11 @@ export class TerminalContent extends BasePaneContent {
     // placement and the live block keeps ownership through the mount.
     const past = blocks.filter((block) => {
       const live = manager.blockForAttempt(block.entryId)
-      if (live === null) return bodies.has(block.entryId)
-      void this._ensureBlockRows(block.entryId, live)
-      return false
+      if (this._blockElement(block.entryId, live) !== null) {
+        if (live !== null) void this._ensureBlockRows(block.entryId, live)
+        return false
+      }
+      return bodies.has(block.entryId)
     })
     // The arrangement is the LEDGER's (nocx-h1l4o): a turn is followed by
     // the blocks it caused, in the causal order it assigned. A missing,
@@ -14099,9 +14104,10 @@ export class TerminalContent extends BasePaneContent {
     // Register a block that arrived without its creation door telling us —
     // a restored element nested under a turn, a record whose element was
     // replaced by a freeze. The walk is the repair, never the normal lookup.
-    for (const el of sb.scrollbackInner.querySelectorAll<HTMLElement>(
-      '.cmd-block[data-entry-id]',
-    )) {
+    // It covers the whole pane so a live ask seated in the summoned overlay
+    // is the same block the restore would otherwise draw a second time.
+    const root = this._paneTarget ?? sb.scrollbackInner
+    for (const el of root.querySelectorAll<HTMLElement>('.cmd-block[data-entry-id]')) {
       if (el.dataset.entryId === entryId) {
         this._blockIndex.set(entryId, { element: el })
         return el

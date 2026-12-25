@@ -87,6 +87,9 @@ export interface SuggestBatch {
   /** Why this provider contributed nothing, when it has a specific reason
    *  to name. Absent = the generic "no matches". */
   readonly emptyReason?: EmptyReason | null
+  /** True when the set is incomplete (the wire cut it, or a cap did): an
+   *  explicit Tab may show the list, but never auto-apply against it. */
+  readonly truncated?: boolean
 }
 
 /** Everything a provider needs to answer one query. */
@@ -136,7 +139,9 @@ export function commandProvider(store: CommandSnapshotStore): SuggestionProvider
       // shell.commandNames — so "no candidates" has five different causes and
       // exactly one of them is "wait a moment". Reporting the wrong one is
       // the defect this replaces.
-      const names = store.matching(q).slice(0, MAX_PROVIDER_CANDIDATES)
+      const allNames = store.matching(q)
+      const names = allNames.slice(0, MAX_PROVIDER_CANDIDATES)
+      const truncated = store.commandNamesTruncated || allNames.length > names.length
       if (names.length === 0) {
         return {
           candidates: [],
@@ -146,9 +151,11 @@ export function commandProvider(store: CommandSnapshotStore): SuggestionProvider
             ageMs: store.commandNamesAgeMs,
             reason: store.commandNamesReason,
           },
+          ...(truncated ? { truncated: true } : {}),
         }
       }
       return {
+        truncated,
         candidates: names.map((name): Candidate => ({
           id: `cmd:${name}`,
           targetId: 'shell',
@@ -231,9 +238,14 @@ export function historyProvider(opts: {
       if (signal.aborted) return { candidates: [] }
       const seen = new Set<string>()
       const out: Candidate[] = []
+      let capped = false
       for (const e of result.entries) {
         // Newest first on the wire; keep the first (newest) of a duplicate.
         if (!e.command.startsWith(line) || seen.has(e.command)) continue
+        if (out.length >= cap) {
+          capped = true
+          break
+        }
         seen.add(e.command)
         out.push({
           id: `hist:${e.command}`,
@@ -251,7 +263,6 @@ export function historyProvider(opts: {
           environment: { cwd: e.cwd, host: e.host, confidence: 'asserted' },
           eligibleForGhostText: true,
         })
-        if (out.length >= cap) break
       }
       // A history row whose trailing token is a path that no longer exists
       // is demoted — never dropped — so it ranks last (the owner's "I
@@ -279,7 +290,10 @@ export function historyProvider(opts: {
           if (missing) c.stalePath = true
         }
       }
-      return { candidates: out }
+      return {
+        candidates: out,
+        ...(capped || result.exhausted === false ? { truncated: true } : {}),
+      }
     },
   }
 }
@@ -392,6 +406,7 @@ export function fsProvider(opts: {
         return { candidates: [] }
       }
       return {
+        truncated: rows.length > MAX_PROVIDER_CANDIDATES,
         candidates: rows.slice(0, MAX_PROVIDER_CANDIDATES).map((e): Candidate => {
           // Report 3 — the display shows the LAST SEGMENT only: the typed
           // prefix is already in the line, and repeating it in every row is
@@ -499,6 +514,7 @@ export function shellCompleteProvider(opts: {
       )
       if (signal.aborted) return { candidates: [] }
 
+      const truncated = result.truncated || result.entries.length > MAX_PROVIDER_CANDIDATES
       if (result.entries.length === 0) {
         // The adapter named a specific reason — surface it rather than
         // the generic "no matches".
@@ -507,13 +523,16 @@ export function shellCompleteProvider(opts: {
           // a completion the renderer superseded (rpc.cancel, nocx-7jujk),
           // and "cancelled" is the answer to a question nobody is still
           // asking. Anything else is named honestly.
-          if (result.reason === 'cancelled') return { candidates: [] }
+          if (result.reason === 'cancelled') {
+            return { candidates: [], ...(truncated ? { truncated: true } : {}) }
+          }
           return {
             candidates: [],
             emptyReason: {
               kind: 'completion-unavailable',
               reason: result.reason,
             },
+            ...(truncated ? { truncated: true } : {}),
           }
         }
         if (ctx.isLocal) {
@@ -523,6 +542,7 @@ export function shellCompleteProvider(opts: {
             return {
               candidates: [],
               emptyReason: { kind: 'dirs-only-empty', dir: listedDirName(ctx) },
+              ...(truncated ? { truncated: true } : {}),
             }
           }
           // Only a token that names a directory being entered (ending in
@@ -533,10 +553,11 @@ export function shellCompleteProvider(opts: {
             return {
               candidates: [],
               emptyReason: { kind: 'empty-dir', dir: listedDirName(ctx) },
+              ...(truncated ? { truncated: true } : {}),
             }
           }
         }
-        return { candidates: [] }
+        return { candidates: [], ...(truncated ? { truncated: true } : {}) }
       }
 
       // The part of the token the user has already typed up to the last
@@ -559,12 +580,14 @@ export function shellCompleteProvider(opts: {
           return {
             candidates: [],
             emptyReason: { kind: 'dirs-only-empty', dir: listedDirName(ctx) },
+            ...(truncated ? { truncated: true } : {}),
           }
         }
-        return { candidates: [] }
+        return { candidates: [], ...(truncated ? { truncated: true } : {}) }
       }
 
       return {
+        truncated,
         candidates: entries.slice(0, MAX_PROVIDER_CANDIDATES).map((e): Candidate => {
           const display = e.isDir ? e.name + '/' : e.name
           const matchTo = Math.min(segPrefix.length, e.name.length)

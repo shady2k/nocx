@@ -16,6 +16,7 @@ import {
   QUERY_DEBOUNCE_MS,
   LATENCY_BUDGET_MS,
   type CompletionEditor,
+  type CompletionEnv,
 } from './controller'
 import { CommandEditor } from '../editor'
 import { CompletionDropdown } from '../ui/completion-dropdown'
@@ -81,7 +82,7 @@ const deferred = (): Deferred => {
 const manualProvider = (
   id: string,
   applicable: boolean,
-): { provider: SuggestionProvider; next: () => Deferred } => {
+): { provider: SuggestionProvider; next: () => Deferred; pending: () => number } => {
   const queue: Deferred[] = []
   const provider: SuggestionProvider = {
     id,
@@ -93,7 +94,7 @@ const manualProvider = (
       return d.promise.then((candidates) => ({ candidates }))
     },
   }
-  return { provider, next: () => queue.shift()! }
+  return { provider, next: () => queue.shift()!, pending: () => queue.length }
 }
 
 /** A provider that answers instantly. `emptyReason` lets a test make the
@@ -144,6 +145,7 @@ const rig = (opts: {
   recallIsOpen?: () => boolean
   editorDoc?: string
   acceptSnippet?: (snippetId: string) => void
+  env?: () => CompletionEnv
 }): Rig => {
   const editor = new FakeEditor(opts.editorDoc ?? 'git sta')
   const container = document.createElement('div')
@@ -156,7 +158,7 @@ const rig = (opts: {
   const controller = new CompletionController({
     providers: opts.providers,
     dropdown,
-    env: () => ({ isLocal: true, cwd: '/repo', host: '' }),
+    env: opts.env ?? (() => ({ isLocal: true, cwd: '/repo', host: '' })),
     recallIsOpen: opts.recallIsOpen,
     latencyBudgetMs: opts.latencyBudgetMs,
     queryDebounceMs: opts.queryDebounceMs ?? 0,
@@ -751,6 +753,403 @@ describe('streaming and selection', () => {
   })
 })
 
+// ── Tab: unique, shared prefix, in-flight intent ─────────────────────────
+
+describe('Tab completion: one candidate, shared prefix, in-flight intent', () => {
+  const completion = (
+    id: string,
+    insertText: string,
+    from: number,
+    to: number,
+    over: Partial<Candidate> = {},
+  ): Candidate =>
+    cand({
+      id,
+      displayText: insertText,
+      insertText,
+      replacement: { from, to },
+      matchRanges: [{ from: 0, to: insertText.length }],
+      source: 'command',
+      ...over,
+    })
+
+  it('a single candidate: the first Tab applies it in full without opening the list', async () => {
+    const { editor, dropdown, controller } = rig({
+      providers: [instantProvider('cmd', () => [completion('one', 'foo', 0, 2)])],
+      editorDoc: 'fo',
+    })
+    controller.open()
+    await flush()
+    expect(editor.applied).toEqual([{ from: 0, to: 2, text: 'foo' }])
+    expect(editor.doc).toBe('foo')
+    expect(dropdown.isOpen).toBe(false)
+  })
+
+  it('several candidates: first Tab appends only the shared prefix; second opens the list and Tab cycles', async () => {
+    const { editor, dropdown, controller } = rig({
+      providers: [
+        instantProvider('cmd', () => [
+          completion('a', 'foo.tmp', 0, 1),
+          completion('b', 'fob.tmp', 0, 1),
+        ]),
+      ],
+      editorDoc: 'f',
+    })
+    controller.open()
+    await flush()
+    expect(editor.applied).toEqual([{ from: 0, to: 1, text: 'fo' }])
+    expect(editor.doc).toBe('fo')
+    expect(dropdown.isOpen).toBe(false)
+
+    controller.open() // second Tab on the same input opens the list
+    await flush()
+    expect(dropdown.isOpen).toBe(true)
+    expect(dropdown.root.querySelectorAll('.ui-floating-panel__row')).toHaveLength(2)
+    const before = selectedRow(dropdown)?.textContent
+    expect(controller.handleKey(key('Tab'))).toBe(true)
+    expect(dropdown.isOpen).toBe(true)
+    expect(selectedRow(dropdown)?.textContent).not.toBe(before)
+    // Opening the list never applies a second auto action.
+    expect(editor.applied).toEqual([{ from: 0, to: 1, text: 'fo' }])
+  })
+
+  it('a shared prefix never applies trailing-space formatting', async () => {
+    const { editor, dropdown, controller } = rig({
+      providers: [
+        instantProvider('cmd', () => [
+          completion('a', 'foo ', 0, 1),
+          completion('b', 'foo  ', 0, 1),
+        ]),
+      ],
+      editorDoc: 'f',
+    })
+    controller.open()
+    await flush()
+    expect(editor.applied).toEqual([{ from: 0, to: 1, text: 'foo' }])
+    expect(editor.doc).toBe('foo')
+    expect(dropdown.isOpen).toBe(false)
+  })
+
+  it('no shared continuation: Tab opens the list immediately and inserts nothing', async () => {
+    const { editor, dropdown, controller } = rig({
+      providers: [
+        instantProvider('cmd', () => [completion('a', 'foo', 0, 1), completion('b', 'far', 0, 1)]),
+      ],
+      editorDoc: 'f',
+    })
+    controller.open()
+    await flush()
+    expect(editor.applied).toEqual([])
+    expect(editor.doc).toBe('f')
+    expect(dropdown.isOpen).toBe(true)
+  })
+
+  it('candidates with incompatible replacement ranges: Tab opens the list', async () => {
+    const { editor, dropdown, controller } = rig({
+      providers: [
+        instantProvider('cmd', () => [completion('a', 'foo', 0, 1), completion('b', 'fob', 0, 2)]),
+      ],
+      editorDoc: 'f',
+    })
+    controller.open()
+    await flush()
+    expect(editor.applied).toEqual([])
+    expect(dropdown.isOpen).toBe(true)
+  })
+
+  it('ambiguous quotes or escaping: Tab falls back to the explicit list', async () => {
+    const quoted = rig({
+      providers: [
+        instantProvider('cmd', () => [completion('a', 'foo', 6, 7), completion('b', 'fob', 6, 7)]),
+      ],
+      editorDoc: 'echo "f',
+    })
+    quoted.controller.open()
+    await flush()
+    expect(quoted.editor.applied).toEqual([])
+    expect(quoted.dropdown.isOpen).toBe(true)
+
+    const quoteInTail = rig({
+      providers: [
+        instantProvider('cmd', () => [
+          completion('a', 'foo"bar', 5, 6),
+          completion('b', 'foo"baz', 5, 6),
+        ]),
+      ],
+      editorDoc: 'echo f',
+    })
+    quoteInTail.controller.open()
+    await flush()
+    expect(quoteInTail.editor.applied).toEqual([])
+    expect(quoteInTail.dropdown.isOpen).toBe(true)
+
+    const escapeInTail = rig({
+      providers: [
+        instantProvider('cmd', () => [
+          completion('a', 'foo\\ bar', 5, 6),
+          completion('b', 'foo\\ baz', 5, 6),
+        ]),
+      ],
+      editorDoc: 'echo f',
+    })
+    escapeInTail.controller.open()
+    await flush()
+    expect(escapeInTail.editor.applied).toEqual([])
+    expect(escapeInTail.dropdown.isOpen).toBe(true)
+  })
+
+  it('Unicode shared prefixes are inserted whole, never splitting a surrogate pair', async () => {
+    const { editor, dropdown, controller } = rig({
+      providers: [
+        instantProvider('cmd', () => [
+          completion('a', 'a😀x', 5, 6),
+          completion('b', 'a😀y', 5, 6),
+        ]),
+      ],
+      editorDoc: 'echo a',
+    })
+    controller.open()
+    await flush()
+    expect(editor.applied).toEqual([{ from: 5, to: 6, text: 'a😀' }])
+    expect(editor.doc).toBe('echo a😀')
+    expect(dropdown.isOpen).toBe(false)
+  })
+
+  it('a truncated result never drives an auto action — the list is shown instead', async () => {
+    const truncated = (candidates: Candidate[]): SuggestionProvider => ({
+      id: 'cmd',
+      targetId: 'shell',
+      applicable: () => true,
+      suggest: () => Promise.resolve({ candidates, truncated: true }),
+    })
+    const single = rig({
+      providers: [truncated([completion('one', 'foo', 0, 2)])],
+      editorDoc: 'fo',
+    })
+    single.controller.open()
+    await flush()
+    expect(single.editor.applied).toEqual([])
+    expect(single.editor.doc).toBe('fo')
+    expect(single.dropdown.isOpen).toBe(true)
+
+    const shared = rig({
+      providers: [truncated([completion('a', 'foo.tmp', 0, 1), completion('b', 'fob.tmp', 0, 1)])],
+      editorDoc: 'f',
+    })
+    shared.controller.open()
+    await flush()
+    expect(shared.editor.applied).toEqual([])
+    expect(shared.editor.doc).toBe('f')
+    expect(shared.dropdown.isOpen).toBe(true)
+  })
+
+  it('snippets never participate in partial common-prefix insertion', async () => {
+    const accepted: string[] = []
+    const { editor, dropdown, controller } = rig({
+      providers: [
+        instantProvider('cmd', () => [
+          completion('cmd:deployx', 'deployx', 0, 2),
+          completion('cmd:deployz', 'deployz', 0, 2),
+        ]),
+        {
+          id: 'snippet',
+          targetId: 'shell',
+          applicable: () => true,
+          suggest: () => ({
+            candidates: [
+              cand({
+                id: 'snippet:a',
+                providerId: 'snippet',
+                source: 'snippet',
+                snippetId: 'a',
+                displayText: 'deploy',
+                insertText: 'deploy',
+                replacement: { from: 0, to: 2 },
+                matchRanges: [],
+                eligibleForGhostText: false,
+              }),
+            ],
+          }),
+        },
+      ],
+      editorDoc: 'de',
+      acceptSnippet: (id) => accepted.push(id),
+    })
+    controller.open()
+    await flush()
+    expect(editor.applied).toEqual([])
+    expect(accepted).toEqual([])
+    expect(dropdown.isOpen).toBe(true)
+  })
+
+  it('one Tab intent waits for the complete set; a second Tab neither requeries nor inserts early', async () => {
+    const a = manualProvider('a', true)
+    const b = manualProvider('b', true)
+    const { editor, controller } = rig({
+      providers: [a.provider, b.provider],
+      editorDoc: 'fo',
+    })
+    controller.open()
+    const aBatch = a.next()
+    const bBatch = b.next()
+    expect(a.pending()).toBe(0)
+    expect(b.pending()).toBe(0)
+
+    controller.open() // second Tab on the same revision
+    expect(a.pending()).toBe(0)
+    expect(b.pending()).toBe(0)
+    expect(editor.applied).toEqual([])
+
+    // First batch arrives with a single completion while the second provider
+    // is still in flight: the incomplete set must not insert.
+    aBatch.resolve([completion('one', 'foo', 0, 2)])
+    await flush()
+    expect(editor.applied).toEqual([])
+    expect(editor.doc).toBe('fo')
+
+    // The last batch is empty; now the set is complete and the unique match
+    // applies once.
+    bBatch.resolve([])
+    await flush()
+    expect(editor.applied).toEqual([{ from: 0, to: 2, text: 'foo' }])
+    expect(editor.doc).toBe('foo')
+  })
+
+  it('Escape withdraws a pending Tab and its late response is ignored', async () => {
+    const p = manualProvider('a', true)
+    const { editor, dropdown, controller } = rig({
+      providers: [p.provider],
+      editorDoc: 'fo',
+    })
+    controller.open()
+    const d = p.next()
+    const e = key('Escape')
+    expect(controller.handleKey(e)).toBe(true)
+    expect(e.defaultPrevented).toBe(true)
+    d.resolve([completion('one', 'foo', 0, 2)])
+    await flush()
+    expect(editor.applied).toEqual([])
+    expect(editor.doc).toBe('fo')
+    expect(dropdown.isOpen).toBe(false)
+
+    // The next Tab is a fresh intent and starts a fresh query.
+    controller.open()
+    expect(p.pending()).toBe(1)
+    p.next().resolve([])
+    await flush()
+    expect(emptyRow(dropdown)).not.toBeNull()
+  })
+
+  it('typing resets a pending Tab and its late response is ignored', async () => {
+    const p = manualProvider('a', true)
+    const { editor, dropdown, controller } = rig({
+      providers: [p.provider],
+      editorDoc: 'fo',
+    })
+    controller.open()
+    const old = p.next()
+    editor.type('x')
+    controller.onDocChanged()
+    const fresh = p.next()
+    old.resolve([completion('one', 'foo', 0, 2)])
+    await flush()
+    expect(editor.applied).toEqual([])
+    expect(editor.doc).toBe('fox')
+    expect(dropdown.isOpen).toBe(false)
+    fresh.resolve([])
+    await flush()
+    expect(dropdown.isOpen).toBe(false)
+  })
+
+  it('a caret move resets a pending Tab and its late response is ignored', async () => {
+    const p = manualProvider('a', true)
+    const { editor, dropdown, controller } = rig({
+      providers: [p.provider],
+      editorDoc: 'fo',
+    })
+    controller.open()
+    const d = p.next()
+    editor.caret = 1
+    d.resolve([completion('one', 'foo', 0, 2)])
+    await flush()
+    expect(editor.applied).toEqual([])
+    expect(dropdown.isOpen).toBe(false)
+  })
+
+  it('losing the session context resets a pending Tab and its late response is ignored', async () => {
+    const p = manualProvider('a', true)
+    const env: { isLocal: boolean; cwd: string; host: string } = {
+      isLocal: true,
+      cwd: '/repo',
+      host: '',
+    }
+    const { editor, dropdown, controller } = rig({
+      providers: [p.provider],
+      editorDoc: 'fo',
+      env: () => ({ ...env }),
+    })
+    controller.open()
+    const d = p.next()
+    env.cwd = '/other'
+    d.resolve([completion('one', 'foo', 0, 2)])
+    await flush()
+    expect(editor.applied).toEqual([])
+    expect(dropdown.isOpen).toBe(false)
+  })
+
+  it('moving the selection in the real editor dismisses a pending Tab', async () => {
+    const p = manualProvider('a', true)
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const dropdown = new CompletionDropdown({
+      onHover: () => {},
+      onPick: () => {},
+      labels: completionDropdownLabels(),
+    })
+    const controller = new CompletionController({
+      providers: [p.provider],
+      dropdown,
+      env: () => ({ isLocal: true, cwd: '/repo', host: '' }),
+      queryDebounceMs: 0,
+      now: () => 1_750_000_000_000,
+    })
+    const ed = new CommandEditor({ submit: vi.fn(), cancel: vi.fn() }, controller.extensions())
+    ed.mount(container)
+    controller.attach(ed, container)
+    ed.show()
+    ed.insertText('fo')
+    controller.open()
+    const d = p.next()
+    const view = viewOf(ed)
+    view.dispatch({ selection: { anchor: 1 } })
+    await flush()
+    d.resolve([completion('one', 'foo', 0, 2)])
+    await flush()
+    expect(ed.getDoc()).toBe('fo')
+    expect(dropdown.isOpen).toBe(false)
+  })
+
+  it('zero candidates settles the Tab as the existing empty state; a later Tab queries again', async () => {
+    const p = manualProvider('a', true)
+    const { editor, dropdown, controller } = rig({
+      providers: [p.provider],
+      editorDoc: 'zzz',
+    })
+    controller.open()
+    p.next().resolve([])
+    await flush()
+    expect(emptyRow(dropdown)).not.toBeNull()
+    expect(emptyRow(dropdown)?.textContent).toContain('No matches')
+
+    controller.open()
+    expect(p.pending()).toBe(1)
+    p.next().resolve([completion('one', 'zzzzy', 0, 3)])
+    await flush()
+    expect(editor.doc).toBe('zzzzy')
+    expect(dropdown.isOpen).toBe(false)
+  })
+})
+
 // ── keyboard ─────────────────────────────────────────────────────────────
 
 describe('keyboard', () => {
@@ -889,11 +1288,21 @@ describe('keyboard', () => {
     expect(selectedRow(dropdown)).not.toBeNull()
   })
 
-  it('report 1: with a single candidate Tab stays put — the panel stays open', async () => {
+  it('report 1: a single candidate applies on the first Tab — no one-row panel stays open', async () => {
     const { editor, dropdown, controller } = rig({
       providers: [
         instantProvider('command', (ctx) =>
-          ctx.doc.trim() === '' ? [] : [cand({ id: 'cmd:cd', source: 'command' })],
+          ctx.doc.trim() === ''
+            ? []
+            : [
+                cand({
+                  id: 'cmd:cd',
+                  displayText: 'cd',
+                  insertText: 'cd',
+                  replacement: { from: 0, to: ctx.doc.length },
+                  source: 'command',
+                }),
+              ],
         ),
         instantProvider('history', () => []),
       ],
@@ -901,19 +1310,13 @@ describe('keyboard', () => {
     })
     editor.type('c')
     controller.onDocChanged()
-    editor.type('d')
-    controller.onDocChanged()
     await flush()
 
     controller.open()
     await flush()
-    expect(dropdown.isOpen).toBe(true)
-    expect(dropdown.root.querySelectorAll('.ui-floating-panel__row')).toHaveLength(1)
-
-    expect(controller.handleKey(key('Tab'))).toBe(true)
-    await flush()
-    expect(dropdown.isOpen).toBe(true)
-    expect(selectedRow(dropdown)?.textContent).toContain('cd')
+    expect(editor.applied).toEqual([{ from: 0, to: 1, text: 'cd' }])
+    expect(editor.doc).toBe('cd')
+    expect(dropdown.isOpen).toBe(false)
   })
   it('the first Tab SETTLES on the ghosted candidate — a history-first batch must not steal the selection', async () => {
     // The reported case: `cd ` shows the ghost `Downloads/`; the user presses

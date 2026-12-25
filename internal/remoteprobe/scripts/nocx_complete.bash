@@ -201,7 +201,9 @@ if [[ $is_cmd_pos -eq 0 ]] && [[ -n "$CMD" ]]; then
       COMP_CWORD=$((${#COMP_WORDS[@]} - 1))
       local_prev=""
       if [[ $COMP_CWORD -gt 0 ]]; then local_prev="${COMP_WORDS[$((COMP_CWORD-1))]}"; fi
-      "$comp_func" "$WORD" "$local_prev" "$LINE" 2>/dev/null || true
+      # The bash completion function contract is $1=command, $2=current word,
+      # $3=previous word; the rest comes from COMP_* (set above).
+      "$comp_func" "$CMD" "$WORD" "$local_prev" 2>/dev/null || true
       if [[ ${#COMPREPLY[@]} -gt 0 ]]; then
         for entry in "${COMPREPLY[@]}"; do
           [[ -z "$entry" ]] && continue

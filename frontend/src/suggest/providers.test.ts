@@ -1156,13 +1156,19 @@ describe('shellCompleteProvider — local sessions', () => {
     expect(cat.candidates.map((c) => c.displayText)).toEqual(['adir/', 'afile', 'visible'])
   })
 
-  it('names an empty directory and a dirs-only command with no subdirectories locally', async () => {
+  it('names an empty directory only when entering one, and dirs-only commands with no subdirectories', async () => {
     const empty = shellCompleteProvider({
       complete: () => Promise.resolve({ entries: [], truncated: false }),
       sessionId: () => 'sess-local',
     })
+    const checkout = await empty.suggest(local('git checkout ', ''), new AbortController().signal)
+    expect(checkout.emptyReason).toBeUndefined()
+    const echo = await empty.suggest(local('echo ', ''), new AbortController().signal)
+    expect(echo.emptyReason).toBeUndefined()
     const cat = await empty.suggest(local('cat ', ''), new AbortController().signal)
-    expect(cat.emptyReason).toEqual({ kind: 'empty-dir', dir: '' })
+    expect(cat.emptyReason).toBeUndefined()
+    const intoEmpty = await empty.suggest(local('ls empty/', 'empty/'), new AbortController().signal)
+    expect(intoEmpty.emptyReason).toEqual({ kind: 'empty-dir', dir: 'empty' })
     const cd = await empty.suggest(local('cd ', ''), new AbortController().signal)
     expect(cd.emptyReason).toEqual({ kind: 'dirs-only-empty', dir: '' })
   })

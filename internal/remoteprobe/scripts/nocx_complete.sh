@@ -13,12 +13,27 @@ pos="${3:-0}"
 limit="${4:-50}"
 hint="${6:-}"
 
-# Inner shells must not read user startup hooks through the environment
-# (bash reads BASH_ENV even with --norc; POSIX sh reads ENV). Empty values
-# are ignored by both.
-BASH_ENV=
-ENV=
-export BASH_ENV ENV
+# A completion tier never inherits the user's environment: clean_env launches
+# it with `env -i` and an explicit allowlist, so startup hooks (BASH_ENV, ENV,
+# ZDOTDIR, FPATH), shell-control variables (IFS, CDPATH, GLOBIGNORE) and
+# exported bash functions (BASH_FUNC_*) cannot turn the fixed probe into the
+# user's shell even on an SSH account with arbitrary exported variables.
+clean_env() {
+  _bin="$1"
+  shift
+  exec env -i \
+    "PATH=${PATH:-/usr/local/bin:/usr/bin:/bin}" \
+    "HOME=${HOME:-/tmp}" \
+    "USER=${USER:-}" \
+    "LOGNAME=${LOGNAME:-}" \
+    "SHELL=${SHELL:-/bin/sh}" \
+    "TMPDIR=${TMPDIR:-/tmp}" \
+    "TERM=${TERM:-dumb}" \
+    "LANG=${LANG:-}" \
+    "LC_ALL=${LC_ALL:-}" \
+    "LC_CTYPE=${LC_CTYPE:-}" \
+    "$_bin" "$@"
+}
 
 print_empty() {
   printf 'NONCE:%s:START\n' "$nonce"
@@ -68,7 +83,7 @@ if [ "$shell" = zsh ]; then
   zbin=$(command -v zsh 2>/dev/null || true)
   if [ -n "$zbin" ]; then
     zsh_script=$(cat_zsh)
-    exec "$zbin" -f -c "$zsh_script" nocx "$cwd" "$line" "$pos" "$limit" "$nonce"
+    clean_env "$zbin" -f -c "$zsh_script" nocx "$cwd" "$line" "$pos" "$limit" "$nonce"
   fi
 fi
 
@@ -76,14 +91,14 @@ if [ "$shell" = fish ]; then
   fbin=$(command -v fish 2>/dev/null || true)
   if [ -n "$fbin" ]; then
     fish_script=$(cat_fish)
-    exec "$fbin" --no-config -c "$fish_script" "$cwd" "$line" "$pos" "$limit" "$nonce"
+    clean_env "$fbin" --no-config -c "$fish_script" "$cwd" "$line" "$pos" "$limit" "$nonce"
   fi
 fi
 
 bbin=$(command -v bash 2>/dev/null || true)
 if [ -n "$bbin" ]; then
   bash_script=$(cat_bash)
-  exec "$bbin" --noprofile --norc -c "$bash_script" nocx "$cwd" "$line" "$pos" "$limit" "$nonce"
+  clean_env "$bbin" --noprofile --norc -c "$bash_script" nocx "$cwd" "$line" "$pos" "$limit" "$nonce"
 fi
 
 print_empty

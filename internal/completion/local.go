@@ -19,6 +19,11 @@ import (
 // outlive the answer the user already replaced.
 const localCompletionDeadline = 2 * time.Second
 
+// maxConcurrentLocalProbes bounds the native completion shell processes that
+// may run at once. It mirrors the remote slot bound: a keystroke burst or a
+// slow completion function must not spawn an unbounded number of shells.
+const maxConcurrentLocalProbes = 2
+
 // LocalCompleter resolves completion locally, against the backend's own
 // filesystem and — when the target session's shell is known — through a
 // separate native shell outside the interactive PTY. It is the local
@@ -29,12 +34,14 @@ type LocalCompleter struct {
 	runJob       func(context.Context, proc.Job) (proc.Output, error)
 	generateRand func() (string, error)
 	supervisor   proc.Supervisor
+	slots        chan struct{}
 }
 
 func NewLocal() *LocalCompleter {
 	return &LocalCompleter{
 		lookupShell:  exec.LookPath,
 		generateRand: defaultGenerateRand,
+		slots:        make(chan struct{}, maxConcurrentLocalProbes),
 	}
 }
 
@@ -47,7 +54,7 @@ func NewLocal() *LocalCompleter {
 // is still a terminal.
 func (c *LocalCompleter) Complete(ctx context.Context, req Request) (*Response, error) {
 	if ctx.Err() != nil {
-		return emptyResponse("cancelled"), nil
+		return emptyResponse(localContextReason(ctx.Err())), nil
 	}
 
 	if family := shellFamily(req.Shell); family != "" {
@@ -60,7 +67,7 @@ func (c *LocalCompleter) Complete(ctx context.Context, req Request) (*Response, 
 
 func (c *LocalCompleter) completeLegacy(ctx context.Context, req Request) (*Response, error) {
 	if ctx.Err() != nil {
-		return emptyResponse("cancelled"), nil
+		return emptyResponse(localContextReason(ctx.Err())), nil
 	}
 
 	text := tokenAt(req.Line, req.Pos)
@@ -88,6 +95,14 @@ func (c *LocalCompleter) completeNative(ctx context.Context, req Request, family
 	shPath, err := lookup("sh")
 	if err != nil {
 		return nil, false
+	}
+	if c.slots != nil {
+		select {
+		case c.slots <- struct{}{}:
+			defer func() { <-c.slots }()
+		case <-ctx.Done():
+			return emptyResponse(localContextReason(ctx.Err())), true
+		}
 	}
 	nonceFn := c.generateRand
 	if nonceFn == nil {
@@ -212,6 +227,15 @@ func isTokenBoundary(b byte) bool {
 
 func emptyResponse(reason string) *Response {
 	return &Response{Candidates: []Candidate{}, Reason: reason}
+}
+
+// localContextReason names a done context on the completion response: a
+// deadline is a timeout, anything else is a withdrawal.
+func localContextReason(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timed out"
+	}
+	return "cancelled"
 }
 
 // ── local path completion (mirrors ws_fs_complete.go) ────────────────────

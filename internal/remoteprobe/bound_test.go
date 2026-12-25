@@ -34,7 +34,7 @@ func TestEveryProbeCommandFitsTheBound(t *testing.T) {
 		// what the bound is applied to.
 		"command-names.probe": 832,
 		"command-names.scan":  477,
-		"completion":          18012,
+		"completion":          18724,
 	}
 
 	cases := []struct {

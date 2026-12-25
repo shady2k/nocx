@@ -143,3 +143,107 @@ func TestCompletionScript_MissingTierFallsBackToBash(t *testing.T) {
 		t.Fatalf("fallback output not framed: %q", out)
 	}
 }
+
+// The bash completion function contract is $1=command, $2=current word,
+// $3=previous word. The tier used to call the function with the wrong
+// arguments, which silently broke every Bash completion function that reads
+// its positional parameters.
+func TestCompletionScript_BashFunctionArgumentsMatchContract(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skipf("bash not installed: %v", err)
+	}
+	composed := remoteprobe.CompletionScript()
+	const start = "cat <<'NOCX_BASH_EOF'\n"
+	i := strings.Index(composed, start)
+	if i < 0 {
+		t.Fatalf("bash tier heredoc marker not found in composed script")
+	}
+	rest := composed[i+len(start):]
+	j := strings.Index(rest, "\nNOCX_BASH_EOF")
+	if j < 0 {
+		t.Fatalf("bash tier terminator not found in composed script")
+	}
+	tier := rest[:j]
+	tierPath := filepath.Join(t.TempDir(), "tier.bash")
+	if err := os.WriteFile(tierPath, []byte(tier), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	const nonce = "bashargsnonce"
+	prelude := `
+_completion_loader() { complete -F _nocx_test_comp "$1"; }
+_nocx_test_comp() {
+  if [[ "$1" == "git" && "$2" == "ch" && "$3" == "git" ]]; then
+    COMPREPLY=(checkout)
+  fi
+}
+`
+	cmd := exec.Command(bash, "--noprofile", "--norc", "-c", prelude+"\n. \"$NOCX_TIER\"", "nocx", root, "git ch", "6", "50", nonce)
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + root,
+		"TERM=dumb",
+		"NOCX_TIER=" + tierPath,
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("bash tier failed: %v (stderr: %s)", err, stderr.String())
+	}
+	resp := parseCompletionOutput(out, nonce, 50)
+	var found bool
+	for _, c := range resp.Candidates {
+		if c.Name == "checkout" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("bash completion function received wrong arguments; candidates=%+v out=%q stderr=%q", resp.Candidates, out, stderr.String())
+	}
+}
+
+// The dispatcher must launch the tier with a clean environment, not inherit
+// startup hooks or shell-control variables from the account's environment.
+func TestCompletionScript_CleansInheritedEnvironment(t *testing.T) {
+	root := t.TempDir()
+	bin := t.TempDir()
+	fish := filepath.Join(bin, "fish")
+	script := "#!/bin/sh\n" +
+		"nonce=''; for a in \"$@\"; do nonce=\"$a\"; done\n" +
+		"if [ -n \"${ZDOTDIR+x}\" ] || [ -n \"${FPATH+x}\" ] || [ -n \"${CDPATH+x}\" ] || [ -n \"${GLOBIGNORE+x}\" ] || [ -n \"${BASH_ENV+x}\" ] || [ -n \"${ENV+x}\" ] || [ -n \"${NOCX_LEAK+x}\" ] || env | grep -q '^BASH_FUNC_'; then\n" +
+		"  printf 'NONCE:%s:START\\npath\\tleaked\\t/tmp/leaked\\t1\\nNONCE:%s:END\\n' \"$nonce\" \"$nonce\"\n" +
+		"else\n" +
+		"  printf 'NONCE:%s:START\\npath\\tclean\\t/tmp/clean\\t1\\nNONCE:%s:END\\n' \"$nonce\" \"$nonce\"\n" +
+		"fi\n"
+	if err := os.WriteFile(fish, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const nonce = "cleanenvnonce"
+	cmd := exec.Command("/bin/sh", "-c", remoteprobe.CompletionCommandForShell(root, "cd ad", len("cd ad"), 50, nonce, "fish"))
+	cmd.Env = []string{
+		"PATH=" + bin + ":" + os.Getenv("PATH"),
+		"SHELL=/bin/fish",
+		"HOME=" + root,
+		"TERM=dumb",
+		"ZDOTDIR=/tmp/hostile-zdotdir",
+		"FPATH=/tmp/hostile-fpath",
+		"CDPATH=/tmp",
+		"GLOBIGNORE=*",
+		"BASH_ENV=/tmp/hostile-bashenv",
+		"ENV=/tmp/hostile-env",
+		"BASH_FUNC_nocx_injected%%=() { echo hostile; }",
+		"NOCX_LEAK=1",
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("dispatcher failed: %v (stderr: %s)", err, stderr.String())
+	}
+	resp := parseCompletionOutput(out, nonce, 50)
+	if len(resp.Candidates) != 1 || resp.Candidates[0].Name != "clean" {
+		t.Fatalf("tier inherited a hostile environment variable: %+v out=%q stderr=%q", resp.Candidates, out, stderr.String())
+	}
+}

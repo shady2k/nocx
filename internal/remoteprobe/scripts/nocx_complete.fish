@@ -42,7 +42,7 @@ printf 'NONCE:%s:START\n' "$nonce"
 
 set -l n 0
 set -l seen
-for raw in (complete -C $pfx 2>/dev/null)
+for raw in (complete -C -- $pfx 2>/dev/null)
     if test $n -ge $limit
         break
     end

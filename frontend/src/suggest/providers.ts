@@ -525,7 +525,11 @@ export function shellCompleteProvider(opts: {
               emptyReason: { kind: 'dirs-only-empty', dir: listedDirName(ctx) },
             }
           }
-          if (typedPrefix === '') {
+          // Only a token that names a directory being entered (ending in
+          // `/`) says "empty directory". For a non-dirs-only command with a
+          // bare empty argument (`git checkout `, `echo `) the shell answer
+          // being empty says nothing about a directory listing.
+          if (typedPrefix === '' && t.endsWith('/')) {
             return {
               candidates: [],
               emptyReason: { kind: 'empty-dir', dir: listedDirName(ctx) },

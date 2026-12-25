@@ -151,6 +151,20 @@ async function setReconnectPolicy(page: Page, value: 'ask' | 'auto' | 'never'): 
   await expect(page.locator(RECONNECT_SETTING)).toBeVisible({ timeout: 10_000 })
   await page.selectOption(RECONNECT_SETTING, value)
   await expect(page.locator(RECONNECT_SETTING)).toHaveValue(value)
+  // The native select changes before Settings finishes saving. The backend
+  // chooses whether to redial, so check its policy before opening the shell.
+  const endpoint = await resolveBackend(page)
+  await expect
+    .poll(async () => {
+      const snapshot = await rpc<{ values: Record<string, unknown> }>(
+        page,
+        endpoint,
+        'settings.getSnapshot',
+        {},
+      )
+      return snapshot.values['ssh.reconnect']
+    })
+    .toBe(value)
   await page.keyboard.press('Escape')
 }
 
@@ -383,13 +397,16 @@ test('a connection that is cut is offered a way back, and the reconnect keeps th
     // The loud death: every socket is destroyed, so the transport ends, the
     // session's channel ends with it, and nothing here is an inference the
     // prober has to make.
+    const openedBeforeLoss = opened.length
     w.proxy.cut()
 
     // The head offers recovery, and the corner indicator is reserved for
     // live sessions with degraded reachability. The divider appears once
     // the replacement session binds.
     await expect(recoveryButton(page)).toBeVisible({ timeout: 60_000 })
-    await expect(page.locator(HEAD)).toHaveAttribute('data-state', /^(failed|ended|reconnecting)$/)
+    // Auto also offers a button while redialing. Ask rests at the lost link
+    // until the person acts, so a transient automatic retry cannot qualify.
+    await expect(page.locator(HEAD)).toHaveAttribute('data-state', 'ended')
     await expect(page.locator(INDICATOR)).toHaveCount(0)
     await expect(page.locator(BOUNDARY)).toHaveCount(0)
 
@@ -407,19 +424,17 @@ test('a connection that is cut is offered a way back, and the reconnect keeps th
       'Connection lost',
     )
 
-    // The head says what a reconnect actually is. This is the product's
-    // promise and it is deliberately not a resurrection: a NEW shell, and
-    // whatever the old one was running may still be going on the host.
-    await expect(page.locator(HEAD)).toContainText(/Waiting for the server|Failed|Connection ended/)
+    await expect(page.locator(HEAD)).toContainText('Connection ended · the connection was lost')
 
     // The network is whole again — the relay is still listening, and only the
     // sockets it carried were destroyed. Without a working relay the reconnect
     // would dial a deaf proxy, which is a different test.
     w.proxy.pass()
     const sentBeforeReconnect = sent.length
+    expect(opened).toHaveLength(openedBeforeLoss)
 
     await recoveryButton(page).click()
-    await expect.poll(() => opened.length).toBeGreaterThan(0)
+    await expect.poll(() => opened.length).toBeGreaterThan(openedBeforeLoss)
     const replacement = opened.at(-1)!
     expect(replacement.generation).toBeGreaterThan(0)
     expect(replacement.open.integrationMode).toBe('script')

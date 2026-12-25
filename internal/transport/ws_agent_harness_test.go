@@ -21,6 +21,12 @@ import (
 	"github.com/shady2k/nocx/internal/waittest"
 )
 
+// withSingleAgentHarness is the single-connector form of WithAgentHarnesses
+// used by tests that only ever wire one answering connector.
+func withSingleAgentHarness(id string, h agentharness.Harness) WSServerOption {
+	return WithAgentHarnesses(id, map[string]agentharness.Harness{id: h})
+}
+
 func answeringScript() protocol.Script {
 	return protocol.Script{Steps: []protocol.Step{{Kind: protocol.StepReasoning, Text: "thinking"}, {Kind: protocol.StepAnswer, Text: "answer"}, {Kind: protocol.StepEnd, Model: "actual-model"}}}
 }
@@ -107,9 +113,9 @@ func (h *closingHarness) CloseConversation(ctx context.Context, id string) error
 func TestAgentHarnessDisconnectClosesCompletedConversation(t *testing.T) {
 	backend := &closingHarness{Harness: newScriptedAgent(t, answeringScript()).harness, closed: make(chan string, 1)}
 	_, logger := logtest.New(t)
-	server := NewWSServer(logger, nil, WithAgentHarness("test", backend))
+	server := NewWSServer(logger, nil, withSingleAgentHarness("test", backend))
 	state := newConnState()
-	state.agentConversations = map[string]struct{}{"pane": {}}
+	state.agentConversations = map[string]map[string]struct{}{"test": {"pane": {}}}
 	server.closeAgentConversations(t.Context(), state)
 	if id := <-backend.closed; id != "pane" {
 		t.Fatalf("closed: %q", id)
@@ -140,7 +146,7 @@ func TestAgentHarnessKeepsPaneFactsOutOfStandingPrompt(t *testing.T) {
 
 func TestAgentHarnessSocketCloseEndsIdleConversation(t *testing.T) {
 	backend := &closingHarness{Harness: newScriptedAgent(t, answeringScript()).harness, closed: make(chan string, 1)}
-	h := newAskHarnessWithOpts(t, answeringScript(), WithAgentHarness("test", backend))
+	h := newAskHarnessWithOpts(t, answeringScript(), withSingleAgentHarness("test", backend))
 	sid := openLocalSession(t, h.conn)
 	res, rpcErr := askOverWire(t, h.conn, map[string]any{"askId": "harness-ask", "sessionId": sid, "question": "why?", "cwd": "/repo", "attachedContent": []any{}}, 2)
 	if rpcErr != nil {
@@ -164,7 +170,7 @@ func TestAgentHarnessSocketCloseEndsLiveConversation(t *testing.T) {
 	script := protocol.Script{Steps: []protocol.Step{{Kind: protocol.StepAnswer, Text: "partial"}, {Kind: protocol.StepHang}}}
 	agent := newScriptedAgent(t, script)
 	backend := &closingHarness{Harness: agent.harness, closed: make(chan string, 1)}
-	h := newAskHarnessWithOpts(t, script, WithAgentHarness("test", backend))
+	h := newAskHarnessWithOpts(t, script, withSingleAgentHarness("test", backend))
 	sid := openLocalSession(t, h.conn)
 	res, rpcErr := askOverWire(t, h.conn, map[string]any{"askId": "live-harness-ask", "sessionId": sid, "question": "why?", "cwd": "/repo", "attachedContent": []any{}}, 2)
 	if rpcErr != nil {
@@ -245,7 +251,7 @@ func assertActorTerminalWinsStop(t *testing.T, terminal protocol.Step, want cont
 	t.Helper()
 	script := protocol.Script{Steps: []protocol.Step{terminal}}
 	backend := &settledHarness{Harness: newScriptedAgent(t, script).harness, waiting: make(chan struct{})}
-	h := newAskHarnessWithOpts(t, script, WithAgentHarness("test", backend))
+	h := newAskHarnessWithOpts(t, script, withSingleAgentHarness("test", backend))
 	sid := openLocalSession(t, h.conn)
 	res, rpcErr := askOverWire(t, h.conn, map[string]any{"askId": "terminal-before-stop", "sessionId": sid, "question": "why?", "cwd": "/repo", "attachedContent": []any{}}, 1)
 	if rpcErr != nil {
@@ -275,7 +281,7 @@ func assertActorTerminalWinsStop(t *testing.T, terminal protocol.Step, want cont
 
 func TestAgentHarnessSerializesToolAndAnswerDelivery(t *testing.T) {
 	backend := &concurrentDeliveryHarness{}
-	h := newAskHarnessVault(t, answeringScript(), WithAgentHarness("test", backend), WithAgentPolicy(autonomousPolicyStore(t)))
+	h := newAskHarnessVault(t, answeringScript(), withSingleAgentHarness("test", backend), WithAgentPolicy(autonomousPolicyStore(t)))
 	handler := h.ws.agentTerminalizer(nil)
 	grant := h.ws.runGrantFor("test")
 	var active, maximum, toolCalls atomic.Int32
@@ -389,7 +395,7 @@ func TestAgentHarnessPlacesDelayedToolAtStreamBoundary(t *testing.T) {
 		{Kind: protocol.StepAnswer, Text: "after"},
 		{Kind: protocol.StepEnd, Model: "actual"},
 	}})
-	h := newAskHarnessVault(t, answeringScript(), WithAgentHarness("test", backend.harness), WithAgentPolicy(autonomousPolicyStore(t)))
+	h := newAskHarnessVault(t, answeringScript(), withSingleAgentHarness("test", backend.harness), WithAgentPolicy(autonomousPolicyStore(t)))
 	// The run reads a real file, so its tools act through the pane's binding:
 	// this asks the server for a real pane and names the file route through
 	// the handler's own builder, so the fixture composes nothing itself.

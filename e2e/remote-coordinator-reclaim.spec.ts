@@ -99,7 +99,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 
-import { BASE_URL } from './base-url'
 import {
   standalone as base,
   bindEndpoint,
@@ -187,7 +186,7 @@ async function freshClient(
 ): Promise<Page> {
   // baseURL explicitly: a context made by hand inherits nothing from the
   // config's `use`, so `goto('/')` would have no origin to resolve against.
-  const context = await browser.newContext({ baseURL: BASE_URL })
+  const context = await browser.newContext({ baseURL: readStand().baseURL })
   const page = await context.newPage()
   if (onServerFrame) {
     page.on('websocket', (socket) => {

@@ -32,7 +32,7 @@ import {
   type DisposableRoot,
 } from './harness'
 import { readStand } from './stand'
-import { createRepo, cleanupRepo, type GitRepo } from './git-fixture'
+import { createRepo, cleanupRepo, shellQuote, type GitRepo } from './git-fixture'
 
 /** Lazily, not at module scope: the stand is started by globalSetup, which
  *  runs after Playwright has collected this file. The path was hard-coded to
@@ -91,7 +91,7 @@ async function dragHandle(page: import('@playwright/test').Page, dx: number): Pr
 /** Park the shell in the repo and open the Git view. */
 async function openGitPanel(page: import('@playwright/test').Page, repo: GitRepo): Promise<void> {
   await promptReady(page)
-  await page.keyboard.type(`cd ${repo.root}`)
+  await page.keyboard.type(`cd ${shellQuote(repo.root)}`)
   await page.keyboard.press('Enter')
   await expect(page.locator(TAB_TITLE).first()).toContainText(repo.basename, { timeout: 20_000 })
   await page.locator(VIEW_GIT).click()

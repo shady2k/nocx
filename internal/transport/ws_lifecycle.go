@@ -311,6 +311,11 @@ func (s *WSServer) beginSessionIntent(sid session.ID, kind lifecycle.InputKind) 
 // that lands wins at once; if the bound expires with one still out, the answer
 // is undelivered — the residual one-syscall window the write-time condition
 // admits, and the direction that never paints a stop that did not happen.
+//
+// Once a terminal verdict is chosen for a non-open attempt it is latched on
+// rec.finalVerdict so the ledger write, notification, live lifecycle.changed,
+// and ReplayLane all emit the exact same verdict even if a late
+// acknowledgement arrives afterwards (nocx-6vgu1).
 func (s *WSServer) signalDeliveryFor(f lifecyclepub.Fact) string {
 	if f.Attempt == nil {
 		return ""
@@ -327,6 +332,21 @@ func (s *WSServer) signalDeliveryFor(f lifecyclepub.Fact) string {
 		s.stopStateMu.Unlock()
 		return v
 	}
+	if rec.finalVerdict != "" {
+		v := rec.finalVerdict
+		s.stopStateMu.Unlock()
+		return v
+	}
+	if rec.delivered {
+		v := rec.lockFinalVerdict(signalDeliveryDelivered)
+		s.stopStateMu.Unlock()
+		return v
+	}
+	if rec.inflight == 0 || rec.dropped {
+		v := rec.lockFinalVerdict(signalDeliveryUndelivered)
+		s.stopStateMu.Unlock()
+		return v
+	}
 	s.stopStateMu.Unlock()
 	bound := s.effectiveRunLease().SignalGrace
 	if bound <= 0 {
@@ -336,24 +356,38 @@ func (s *WSServer) signalDeliveryFor(f lifecyclepub.Fact) string {
 	defer timer.Stop()
 	for {
 		s.stopStateMu.Lock()
-		delivered, settled, changed := rec.delivered, rec.inflight == 0 || rec.dropped, rec.changed
-		s.stopStateMu.Unlock()
 		switch {
-		case delivered:
-			return signalDeliveryDelivered
-		case settled:
-			return signalDeliveryUndelivered
+		case rec.finalVerdict != "":
+			v := rec.finalVerdict
+			s.stopStateMu.Unlock()
+			return v
+		case rec.delivered:
+			v := rec.lockFinalVerdict(signalDeliveryDelivered)
+			s.stopStateMu.Unlock()
+			return v
+		case rec.inflight == 0 || rec.dropped:
+			v := rec.lockFinalVerdict(signalDeliveryUndelivered)
+			s.stopStateMu.Unlock()
+			return v
 		}
+		changed := rec.changed
+		s.stopStateMu.Unlock()
 		select {
 		case <-changed:
 		case <-timer.C:
 			s.stopStateMu.Lock()
-			delivered = rec.delivered
-			s.stopStateMu.Unlock()
-			if delivered {
-				return signalDeliveryDelivered
+			if rec.finalVerdict != "" {
+				v := rec.finalVerdict
+				s.stopStateMu.Unlock()
+				return v
 			}
-			return signalDeliveryUndelivered
+			verdict := signalDeliveryUndelivered
+			if rec.delivered {
+				verdict = signalDeliveryDelivered
+			}
+			v := rec.lockFinalVerdict(verdict)
+			s.stopStateMu.Unlock()
+			return v
 		}
 	}
 }

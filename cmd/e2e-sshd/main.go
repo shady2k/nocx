@@ -262,6 +262,7 @@ func run() error {
 	signInDelay := flag.Duration("sign-in-delay", 0, "hold every real userauth answer this long (a Go duration such as 2s): a host that lets a person in late")
 	helperKillDir := flag.String("helper-kill-dir", "", "watch <dir>/cue for the far helper's kill cue, announcing HELPERKILL=<dir>/cue: each new content SIGKILLs the helper daemon installed under this account's home and answers on stdout; empty disables the switch, and the directory is the caller's to remove")
 	portsTools := flag.String("ports-tools", "", "put port-probe fixtures in front of the session's PATH: `fake` is an ss that prints one fixed listener, `absent` is ss/netstat/lsof/sockstat exiting 127 with \"not found\" — a host with no port tool at all. Announced as PORTSTOOLS=<dir>, whose `calls` file records every invocation (portstools.go)")
+	portsToolsRoot := flag.String("ports-tools-root", "", "parent directory for the -ports-tools fixture directory; empty uses os.TempDir()")
 	hostKeyCue := flag.String("host-key-cue", "", "watch <dir>/cue for a rotation cue, announcing HOSTKEYCUE=<path>: each new content makes the NEXT connection present a different host key, the shape of a host whose key was replaced under a client that still trusts the old one; KNOWNHOSTS= keeps naming the original key. Answers HOSTKEYROTATED=<n> cue=<cue>, or HOSTKEYROTATEFAILED=<msg> cue=<cue>. Empty disables the switch, and the directory is the caller's to remove")
 	refusePTY := flag.Bool("refuse-pty", false, "reject PTY requests while allowing authentication and ordinary exec channels")
 	maxSessions := flag.Int("max-sessions", 0, "refuse the session channel beyond this many open at once on one connection, the way sshd's MaxSessions does, and free the slot when a channel closes: the client sees a channel refused as administratively prohibited (0 disables)")
@@ -415,7 +416,7 @@ func run() error {
 	// one — a fixture ended with a signal runs no defer — so the caller's
 	// teardown removes it too (portstools.go, e2e/sshd-fixture.ts stopSshd).
 	if *portsTools != "" {
-		dir, err := installPortsTools(*portsTools)
+		dir, err := installPortsTools(*portsTools, *portsToolsRoot)
 		if err != nil {
 			return err
 		}

@@ -10,11 +10,12 @@ import (
 )
 
 type roleHandlers struct {
-	op             capability.ConfigOperation
-	invalidateAuth agentharness.ModelAuthInvalidator
-	answeringAgent string
-	wired          bool
-	r              Responder
+	op                capability.ConfigOperation
+	invalidateAuth    agentharness.ModelAuthInvalidator
+	invalidateAuthFor func(agentID, model string)
+	answeringAgent    string
+	wired             bool
+	r                 Responder
 }
 
 func (h roleHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
@@ -41,8 +42,12 @@ func (h roleHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 				_ = h.r.TryError(req.ID, rpcErrorFor(-32603, "", err))
 				return nil
 			}
-			if h.invalidateAuth != nil && a.Role == profile.RoleAnswering && a.AgentID == h.answeringAgent {
-				h.invalidateAuth.InvalidateModelAuth(a.Model)
+			if a.Role == profile.RoleAnswering {
+				if h.invalidateAuthFor != nil {
+					h.invalidateAuthFor(a.AgentID, a.Model)
+				} else if h.invalidateAuth != nil && a.AgentID == h.answeringAgent {
+					h.invalidateAuth.InvalidateModelAuth(a.Model)
+				}
 			}
 		}
 		assignments, err := svc.ListRoleAssignments()

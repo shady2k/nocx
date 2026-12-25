@@ -53,12 +53,11 @@ import {
   selectSavedSSHProfile,
   openHelperPaneAfterServing,
 } from './harness'
-import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readStand } from './stand'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import path, { join } from 'node:path'
-import type { ChildProcess } from 'node:child_process'
-import { rpc } from './sshd-fixture'
+import { createShortRemoteHome, rpc, startSshd, stopSshd, type SshdFixture } from './sshd-fixture'
 
 // ── Selectors (read from frontend/src/git/git-panel.tsx — not invented) ──
 
@@ -74,11 +73,6 @@ const BODY = '#git-commit-body'
 const ROW = '.ui-collection-row'
 const TAB = '.nocx-tab'
 
-/** The disposable home the backend was launched with (headless path exports
- *  it; the wails-dev path uses the config's fixed .e2e/home) — where the
- *  backend's ssh client reads known_hosts from. */
-const LOCAL_HOME = process.env.NOCX_E2E_HOME_DIR || path.resolve(__dirname, '..', '.e2e', 'home')
-
 /** The multi-line message with quotes and non-ASCII (D8, stdin half). Typed
  *  into the panel; asserted byte for byte as HEAD's message.
  *
@@ -90,97 +84,18 @@ const MESSAGE_SUBJECT = `add the "quoted" file — it's hostile ✓`
 const MESSAGE_BODY = `A body line with 'quotes' and "escapes".\nNon-ASCII: naïve résumé ✓`
 const MESSAGE = `${MESSAGE_SUBJECT}\n\n${MESSAGE_BODY}\n\n`
 
-interface RemoteFixture {
-  proc: ChildProcess
-  addr: string
-  userKey: string
-  knownHosts: string
-  /** The seeded repository's absolute path on the remote host. */
-  repo: string
-  /** The absolute path the remote pre-commit hook writes its marker to. */
-  marker: string
-  /** The hostile file's name, repo-relative: a space, a quote, a leading
-   *  dash and a newline. */
-  hostile: string
-  _wait: Promise<void>
-}
-
-/** Build (once per run) and spawn the fixture with a seeded repository; read
- *  its handshake. The repo is created by the fixture AT seedRoot — the spec
- *  owns the directory for cleanup, the fixture owns what goes in it. */
-function startRemoteSshd(seedRoot: string): RemoteFixture {
-  const bin = path.resolve(
-    process.env.TMPDIR ?? '/tmp',
-    `nocx-e2e-sshd-${process.pid}-${Date.now()}`,
-  )
-  if (!existsSync(bin)) {
-    execFileSync('go', ['build', '-o', bin, './cmd/e2e-sshd'], {
-      cwd: path.resolve(__dirname, '..'),
-    })
-  }
-  const proc = spawn(bin, ['-repo', seedRoot], { stdio: ['ignore', 'pipe', 'inherit'] })
-  const lines: string[] = []
-  let addr = ''
-  let userKey = ''
-  let knownHosts = ''
-  let repo = ''
-  let marker = ''
-  let hostile = ''
-  const deadline = Date.now() + 15_000
-  const reader = new Promise<void>((resolve, reject) => {
-    proc.stdout?.on('data', (chunk: Buffer) => {
-      for (const line of chunk.toString().split('\n')) {
-        const trimmed = line.trim()
-        if (!trimmed) continue
-        lines.push(trimmed)
-        if (trimmed.startsWith('ADDR=')) addr = trimmed.slice(5)
-        if (trimmed.startsWith('USERKEY=')) userKey = trimmed.slice(8)
-        if (trimmed.startsWith('KNOWNHOSTS=')) knownHosts = trimmed.slice(11)
-        if (trimmed.startsWith('REPO=')) repo = trimmed.slice(5)
-        if (trimmed.startsWith('MARKER=')) marker = trimmed.slice(7)
-        if (trimmed.startsWith('HOSTILE_B64=')) {
-          hostile = Buffer.from(trimmed.slice(12), 'base64').toString('utf8')
-        }
-        if (trimmed === 'READY') resolve()
-      }
-      if (Date.now() > deadline)
-        reject(new Error(`e2e-sshd did not print READY: ${lines.join('|')}`))
-    })
-    proc.on('exit', (code) =>
-      reject(new Error(`e2e-sshd exited early (${code}): ${lines.join('|')}`)),
-    )
-  })
-  return {
-    proc,
-    get addr() {
-      return addr
-    },
-    get userKey() {
-      return userKey
-    },
-    get knownHosts() {
-      return knownHosts
-    },
-    get repo() {
-      return repo
-    },
-    get marker() {
-      return marker
-    },
-    get hostile() {
-      return hostile
-    },
-    _wait: reader,
-  }
+function handshakeValue(fixture: SshdFixture, prefix: string): string {
+  const line = fixture.lines().find((entry) => entry.startsWith(prefix))
+  return line ? line.slice(prefix.length) : ''
 }
 
 /** Seed the isolated home's known_hosts so the backend's ssh client accepts
  *  the fixture's host key. REPLACED, not appended: every fixture spawn mints
  *  fresh keys, and a stale line for a dead key makes the backend refuse. */
-function trustHostKey(fixture: RemoteFixture): void {
-  const sshDir = path.join(LOCAL_HOME, '.ssh')
+function trustHostKey(knownHosts: string): void {
+  const sshDir = path.join(readStand().home, '.ssh')
   mkdirSync(sshDir, { recursive: true, mode: 0o700 })
-  writeFileSync(path.join(sshDir, 'known_hosts'), fixture.knownHosts + '\n')
+  writeFileSync(path.join(sshDir, 'known_hosts'), knownHosts + '\n')
 }
 
 /** One bounded command ON THE REMOTE HOST, through the fixture's own SSH
@@ -188,7 +103,7 @@ function trustHostKey(fixture: RemoteFixture): void {
  *  the staged set and HEAD's message are facts of the machine that owns the
  *  repository, and a local existsSync or a local git invocation would prove
  *  none of them. */
-function sshExec(fixture: RemoteFixture, command: string): string {
+function sshExec(fixture: SshdFixture, command: string): string {
   return execFileSync(
     'ssh',
     [
@@ -201,8 +116,8 @@ function sshExec(fixture: RemoteFixture, command: string): string {
       '-o',
       'NumberOfPasswordPrompts=1',
       '-p',
-      fixture.addr.split(':')[1],
-      'e2e@127.0.0.1',
+      String(fixture.port),
+      `${fixture.user}@${fixture.host}`,
       command,
     ],
     { encoding: 'utf8' },
@@ -210,7 +125,7 @@ function sshExec(fixture: RemoteFixture, command: string): string {
 }
 
 /** Whether a file exists on the remote host, via `test -f` over SSH. */
-function remoteFileExists(fixture: RemoteFixture, p: string): boolean {
+function remoteFileExists(fixture: SshdFixture, p: string): boolean {
   try {
     sshExec(fixture, `test -f '${p}'`)
     return true
@@ -223,19 +138,28 @@ test('a commit from the panel, on a remote host, through its own pre-commit hook
   page,
 }) => {
   test.setTimeout(180_000)
-  // The spec owns the seed root for cleanup; the fixture seeds the repo at
-  // it. Under the isolated home when the headless path declares one, else
-  // the system tmp dir — the same choice git-fixture.ts makes.
-  const seedRoot = mkdtempSync(join(process.env.NOCX_E2E_HOME_DIR ?? tmpdir(), 'nocx-remote-'))
-  const fixture = startRemoteSshd(seedRoot)
+  // The spec owns both the seeded repo and the short isolated remote HOME for
+  // cleanup so concurrent workers never share the helper install directory.
+  const remoteHome = createShortRemoteHome()
+  const seedRoot = mkdtempSync(join(readStand().home, 'nocx-remote-'))
+  let fixture: SshdFixture | null = null
+  let marker = ''
   let createdProfileId: string | null = null
   let wsPort: number | null = null
   let wsToken: string | null = null
   try {
-    await fixture._wait
-    expect(fixture.repo).not.toBe('')
-    expect(fixture.hostile).not.toBe('')
-    trustHostKey(fixture)
+    fixture = await startSshd({
+      home: remoteHome,
+      cwd: seedRoot,
+      args: ['-repo', seedRoot],
+    })
+    const repo = handshakeValue(fixture, 'REPO=')
+    marker = handshakeValue(fixture, 'MARKER=')
+    const hostileB64 = handshakeValue(fixture, 'HOSTILE_B64=')
+    const hostile = hostileB64 ? Buffer.from(hostileB64, 'base64').toString('utf8') : ''
+    expect(repo).not.toBe('')
+    expect(hostile).not.toBe('')
+    trustHostKey(fixture.knownHosts)
 
     await page.goto('/')
     await expect(page.locator(TAB)).toHaveCount(1)
@@ -254,9 +178,9 @@ test('a commit from the panel, on a remote host, through its own pre-commit hook
       type: 'ssh',
       name: profileName,
       options: {
-        host: fixture.addr.split(':')[0],
-        port: Number(fixture.addr.split(':')[1]),
-        user: 'e2e',
+        host: fixture.host,
+        port: fixture.port,
+        user: fixture.user,
         keyPath: fixture.userKey,
         // No method record for this host: its record says nothing, so Auto
         // (ADR-0033), which is what makes this connect raise the
@@ -304,7 +228,7 @@ test('a commit from the panel, on a remote host, through its own pre-commit hook
     ).toHaveCount(0, {
       timeout: 30_000,
     })
-    await page.keyboard.type(`cd '${fixture.repo}'`)
+    await page.keyboard.type(`cd '${repo}'`)
     await page.keyboard.press('Enter')
 
     // Wait on the OBSERVABLE proof that the cwd landed, never on a
@@ -317,7 +241,7 @@ test('a commit from the panel, on a remote host, through its own pre-commit hook
     // over the cwd label, so the title would never move.
     await expect(
       page.locator('.pane.active .nocx-editor-context .ui-prompt-context'),
-    ).toContainText(path.basename(fixture.repo), { timeout: 30_000 })
+    ).toContainText(path.basename(repo), { timeout: 30_000 })
 
     // The git panel answers for THAT tab. Consent was already granted at
     // connect (ADR-0068: the git panel never asks) — the helper installed
@@ -346,14 +270,14 @@ test('a commit from the panel, on a remote host, through its own pre-commit hook
     // The remote index holds EXACTLY that one path, byte for byte — the D8
     // argv test over the wire. `git diff --cached --name-only -z` is NUL
     // terminated, so the expected value is the hostile name plus a NUL.
-    const staged = sshExec(fixture, `git -C '${fixture.repo}' diff --cached --name-only -z`)
-    expect(staged).toBe(`${fixture.hostile}\0`)
+    const staged = sshExec(fixture, `git -C '${repo}' diff --cached --name-only -z`)
+    expect(staged).toBe(`${hostile}\0`)
 
     // No marker yet: the hook has not run. Absent BEFORE the commit is what
     // makes the after-commit assertion able to go red — a marker satisfied
     // by a stale file from an earlier run would pass a test that proves
     // nothing.
-    expect(remoteFileExists(fixture, fixture.marker)).toBe(false)
+    expect(remoteFileExists(fixture, marker)).toBe(false)
 
     // The multi-line message with quotes and non-ASCII (D8, stdin half).
     await page.locator(SUBJECT).fill(MESSAGE_SUBJECT)
@@ -375,8 +299,9 @@ test('a commit from the panel, on a remote host, through its own pre-commit hook
     //
     // So the poll waits on the state the assertion is about. It is still a
     // state and not a duration, which is the rule that matters.
+    const activeFixture = fixture
     await expect
-      .poll(() => sshExec(fixture, `git -C '${fixture.repo}' log -1 --format=%B`), {
+      .poll(() => sshExec(activeFixture, `git -C '${repo}' log -1 --format=%B`), {
         message: 'the commit never reached HEAD on the remote host',
       })
       .toBe(MESSAGE)
@@ -385,14 +310,14 @@ test('a commit from the panel, on a remote host, through its own pre-commit hook
     // the REMOTE machine, through that repository's own hook. Asserted absent
     // before the commit and present after, it still cannot be satisfied by a
     // stale file — it has simply stopped being the thing that says "done".
-    expect(remoteFileExists(fixture, fixture.marker)).toBe(true)
+    expect(remoteFileExists(activeFixture, marker)).toBe(true)
 
     // The commit touched exactly that one path.
     const committed = sshExec(
-      fixture,
-      `git -C '${fixture.repo}' diff-tree --no-commit-id --name-only -r -z HEAD`,
+      activeFixture,
+      `git -C '${repo}' diff-tree --no-commit-id --name-only -r -z HEAD`,
     )
-    expect(committed).toBe(`${fixture.hostile}\0`)
+    expect(committed).toBe(`${hostile}\0`)
 
     // The returned status is fresh and complete: the commit response
     // carried the post-commit status (applied under the store's rule 1), so
@@ -410,7 +335,13 @@ test('a commit from the panel, on a remote host, through its own pre-commit hook
         id: createdProfileId,
       }).catch(() => undefined)
     }
-    fixture.proc.kill('SIGKILL')
-    rmSync(seedRoot, { recursive: true, force: true })
+    if (fixture !== null) {
+      await stopSshd(fixture)
+    }
+    if (marker) {
+      rmSync(path.dirname(marker), { recursive: true, force: true })
+    }
+    rmSync(seedRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    rmSync(remoteHome, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
   }
 })

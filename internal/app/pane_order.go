@@ -260,6 +260,7 @@ func (c *paneOrderCarrier) Show(candidate panedriver.Candidate) error {
 	if shown == "" {
 		c.driver.AdoptSession(c.cfg.PaneID, c.connectionID,
 			sid, string(shell.res.Session.Identity().InstanceID), c.generation)
+		shell.end()
 		return nil
 	}
 	if shown == sid {
@@ -289,16 +290,24 @@ func (c *paneOrderCarrier) Show(candidate panedriver.Candidate) error {
 			return fmt.Errorf("open order: the pane %s is no longer bound to this open", c.cfg.PaneID)
 		}
 		emit()
+		shell.end()
 		return nil
 	}
-	res := shell.res
-	res.IntegrationProved = proven
+	var hosted transport.HostedSessionOpen
+	if shell.hosted != nil {
+		hosted = shell.hostedResult()
+	} else {
+		res := shell.res
+		res.IntegrationProved = proven
+		hosted = c.opener.localSwappedShell(c.cfg, res)
+	}
 	if err := c.opener.swapPaneShell(c.context(), c.cfg, session.ID(shown),
 		c.connectionID, c.generation, c.commitSwap(shell, session.ID(shown), session.ID(sid)),
-		c.swapStore(), c.reveal(sid), res); err != nil {
+		c.swapStore(), c.reveal(sid), hosted); err != nil {
 		return fmt.Errorf("open order: hand the proved shell on pane %s to the transport: %w",
 			c.cfg.PaneID, err)
 	}
+	shell.end()
 	return nil
 }
 
@@ -604,9 +613,11 @@ func (s *orderedShell) Typed() bool            { return s.typed.Load() }
 func (s *orderedShell) proved() {
 	s.proveOnce.Do(func() {
 		s.stateMu.Lock()
-		s.provedF = true
-		s.stateMu.Unlock()
-		close(s.ready)
+		defer s.stateMu.Unlock()
+		if !s.retired {
+			s.provedF = true
+			close(s.ready)
+		}
 	})
 }
 
@@ -646,23 +657,28 @@ func (s *orderedShell) end() {
 	s.endOnce.Do(func() { close(s.ended) })
 }
 
-// watchSession answers "the shell ended before it proved itself". A plain
-// candidate is never watched: it is shown, and its end is the person's shell
-// exiting rather than the race's answer.
+// hostedResult carries the far helper's own lane, attachment and recovery
+// metadata into either its first publication or a later pane swap.
+func (s *orderedShell) hostedResult() transport.HostedSessionOpen {
+	opened := *s.hosted
+	if s.proven && !opened.ConventionalInput {
+		opened.IntegrationStatus = transport.IntegrationIntegrated
+		if opened.IntegrationShell == "" {
+			opened.IntegrationShell = "unknown"
+		}
+	}
+	return opened
+}
+
+// watchSession reports a process exit until the order closes or shows it.
+// A proved shell can still exit while waiting for Switch to blocks.
 func (s *orderedShell) watchSession() {
 	select {
 	case <-s.ended:
-	case <-s.ready:
 	case <-s.res.Session.Done():
 		select {
+		case <-s.ended:
 		case <-s.ready:
-			// THE READY CANDIDATE'S OWN END IS NOT DROPPED. A shell that
-			// proved itself and exited before the person asked for it is not
-			// "ready" for anybody, and the order reports that on the same
-			// channel it reports every other candidate failure. failedWith
-			// deliberately drops a failure after the proof because that is the
-			// SHOWN shell's integration loss; this is the hidden shell's end,
-			// and it has no other reporter.
 			s.reportAfterReady(errors.New("the proved shell ended before it was shown"))
 		default:
 			s.failedWith(errors.New("the shell ended before its integration proved itself"))

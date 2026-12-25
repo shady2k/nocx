@@ -168,6 +168,44 @@ func applyFrame(db content.ContentDB, sid string, offset uint64, pub *lifecyclep
 	return ingestErr, frameErr
 }
 
+func TestParentActivationSealsRemoteExitBeforeChildGoodbye(t *testing.T) {
+	e, pub, lane, h, sid, db := newLifecycleLedgerEnv(t, true)
+	zero := uint64(0)
+	if err := db.Ledger().CreateSession(t.Context(), content.Session{
+		ID: sid, WorkspaceID: "ws-lifecycle", LifecycleApplied: &zero,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.ws.AttachBlockRows(session.ID(sid))
+	if err := pub.BindTransport("T2", noopPort{}); err != nil {
+		t.Fatal(err)
+	}
+	child, err := pub.RequestDomain(lane, &h.Domain, "T2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustLifecycleIngest(t, pub, "T", lifecycleEnv(lane, h, 2, lifecycle.Event{
+		Kind: lifecycle.KindDomainSuspended, DomainSuspended: &lifecycle.DomainSuspendedEvent{},
+	}))
+	mustLifecycleIngest(t, pub, "T2", lifecycleEnv(lane, child, 1, lifecycleHelloEvt()))
+	ackEstablishmentFrom(t, pub, lane, child, e.conn)
+	exit := decodeSubmitAttemptResult(t, jsonrpcCallWithID(t, e.conn, "lifecycle.submitAttempt",
+		lifecycleSubmitParams(string(child.Domain), "exit"), 41))
+	mustLifecycleIngest(t, pub, "T2", lifecycleEnv(lane, child, 2, lifecycleStartEvt(nil, "exit")))
+	activate := lifecycleEnv(lane, h, 3, lifecycle.Event{
+		Kind: lifecycle.KindDomainActivated, DomainActivated: &lifecycle.DomainActivatedEvent{},
+	})
+	if ierr, ferr := applyFrame(db, sid, 100, pub, "T", activate); ierr != nil || ferr != nil {
+		t.Fatalf("parent activation: ingest %v, frame %v", ierr, ferr)
+	}
+	if closed := awaitBlockClosed(t, e); closed.EntryID != exit.ID || !closed.Kept {
+		t.Fatalf("block.closed = %+v, want remote exit %q kept", closed, exit.ID)
+	}
+	if art := blockArtifact(t, db, exit.ID); art.State != content.ArtifactSealed {
+		t.Fatalf("remote exit artifact = %q, want sealed", art.State)
+	}
+}
+
 func TestAWriteThatFailsOnceLeavesTheBlockAsIfItHadNotAndItSealsNormally(t *testing.T) {
 	holds := &holdSwitch{}
 	db := newSwitchedLedgerStoreAt(t, filepath.Join(t.TempDir(), "content.db"), holds)

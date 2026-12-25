@@ -161,7 +161,7 @@ func newAskHarnessWith(t *testing.T, script protocol.Script, queueing, withVault
 	opts := []WSServerOption{
 		WithProfileRepository(ps), WithGroupRepository(ps),
 		WithContentDB(db),
-		WithAgentHarness("fixture", agent.harness),
+		withSingleAgentHarness("fixture", agent.harness),
 		WithAssistantClient(kernel),
 		// The file tools act through a binding acquired from the SAME
 		// registry and factory the Files panel uses (nocx-a62cl.11.1), so a

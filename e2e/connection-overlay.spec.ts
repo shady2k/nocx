@@ -44,7 +44,6 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { BASE_URL } from './base-url'
 import {
   standalone as base,
   VaultBackend,
@@ -102,7 +101,7 @@ async function freshClient(
   resolver: Resolver,
   update?: Parameters<typeof bindResolvableEndpoint>[2],
 ): Promise<Page> {
-  const context = await browser.newContext({ baseURL: BASE_URL })
+  const context = await browser.newContext({ baseURL: readStand().baseURL })
   const page = await context.newPage()
   await bindResolvableEndpoint(page, resolver, update)
   await page.goto('/')

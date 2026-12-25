@@ -44,12 +44,18 @@
       "type": "boolean"
     },
     "options": {
+      "$ref": "#/$defs/sshOptions",
+      "required": ["host"],
+      "properties": { "host": { "minLength": 1 } }
+    }
+  },
+  "$defs": {
+    "sshOptions": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "host": {
-          "type": "string",
-          "minLength": 1
+          "type": "string"
         },
         "port": {
           "type": "integer",
@@ -126,7 +132,7 @@
           "type": "string"
         }
       },
-      "required": ["host"]
+      "required": []
     }
   }
 }

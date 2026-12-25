@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import solid from 'vite-plugin-solid'
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [solid()],
   root: '.',
   base: './',
@@ -16,8 +16,22 @@ export default defineConfig({
     // file is load-bearing, not a stray. Keeping emptyOutDir on is deliberate:
     // turning it off would leave stale hashed assets in dist forever.
     emptyOutDir: true,
+    ...(mode === 'e2e' && {
+      rollupOptions: {
+        input: {
+          app: 'index.html',
+          painter: 'e2e-painter.html',
+          'e2e-probes': '../e2e/browser-probes.ts',
+        },
+        preserveEntrySignatures: 'strict',
+        output: {
+          entryFileNames: (chunk) =>
+            chunk.name === 'e2e-probes' ? 'e2e-probes.js' : 'assets/[name]-[hash].js',
+        },
+      },
+    }),
   },
   server: {
     port: 5173,
   },
-})
+}))

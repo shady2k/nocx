@@ -20,8 +20,7 @@ var extension []byte
 // NewWithBase allows composition to supply the session endpoint and bounds.
 func NewWithBase(dataDir string, env []string, base harness.Base) *Connector {
 	sweepOrphanConfigs(context.Background(), dataDir)
-	probeContext, cancelProbes := context.WithCancel(context.Background())
-	c := &Connector{dataDir: dataDir, env: append([]string(nil), env...), probeContext: probeContext, cancelProbes: cancelProbes, generation: newProbeGeneration()}
+	c := &Connector{dataDir: dataDir, env: append([]string(nil), env...), probes: harness.NewProbeRunner(readinessTimeout), generation: newProbeGeneration()}
 	c.readEnvironment = environmentSource(base)
 	base.Environment = c.sessionEnvironment
 	c.manager = harness.NewSessionManager(base, c)
@@ -158,12 +157,6 @@ func (c *Connector) NewCodec(info harness.SessionInfo, launch harness.Launch) ha
 	return codec
 }
 
-type resumeMarker struct {
-	SessionFile string `json:"sessionFile"`
-	Bytes       int64  `json:"bytes"`
-	SHA256      string `json:"sha256"`
-}
-
 type codec struct {
 	promptPath  string
 	prompt      string
@@ -227,7 +220,7 @@ func (c *codec) readState(payload any) error {
 		if sessionFile != c.expected.SessionFile {
 			return errors.New("pi conversation session was lost: persisted history could not be resumed")
 		}
-		if err := c.expected.validate(); err != nil {
+		if err := validateResumeMarker(c.expected); err != nil {
 			return fmt.Errorf("pi conversation session was lost: %w", err)
 		}
 	} else if count > 0 {

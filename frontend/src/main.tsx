@@ -2067,7 +2067,7 @@ function main(): void {
         target.kind,
         moduleId,
         target.ordinal,
-        () => tm.returnToSession(target.sessionId),
+        () => tm.returnToPanelTerminal(target.paneId),
         () =>
           dispatcher.call<ServerpanelBootstrap>('serverpanel.bootstrap', {
             sessionId: target.sessionId,
@@ -2118,6 +2118,9 @@ function main(): void {
             return saved
           },
         },
+        target.kind === 'ssh'
+          ? (tm.terminalContentForSession(target.sessionId)?.panelLifetime() ?? AbortSignal.abort())
+          : undefined,
       ),
       {
         surfaceType: SURFACE_SERVER_PANEL,

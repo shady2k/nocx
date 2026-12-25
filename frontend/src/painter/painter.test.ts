@@ -222,6 +222,27 @@ describe('the cursor overlay', () => {
   const cols = (n: number): CellSpec[][] =>
     Array.from({ length: 3 }, () => Array.from({ length: n }, () => ['', 1, false] as CellSpec))
 
+  it('moves the IME caret without replacing the selection when only the cursor moves', () => {
+    const surface = document.createElement('div')
+    const onCaretPlaced = vi.fn()
+    const painter = createCellPainter({ surface, palette: () => DEFAULT_SNAPSHOT, onCaretPlaced })
+    const view = (x: number, width: number) =>
+      snapshotOf(
+        frameOf(x + 1, cols(4), { x, y: 1, visible: true }, { ...GEOMETRY, cellWidthPx: width }),
+      )
+    painter.apply(view(0, 8))
+    painter.setSelection({ anchor: { row: 0, offset: 1 }, focus: { row: 0, offset: 3 } })
+    const selection = surface.querySelector('.term-grid-selection')
+    expect(selection).not.toBeNull()
+    painter.apply(view(1, 8))
+    expect(onCaretPlaced).toHaveBeenLastCalledWith({ left: 8, top: 20, height: 20 })
+    expect(surface.querySelector('.term-grid-selection')).toBe(selection)
+    expect(surface.querySelector('.term-grid-row')?.getAttribute('aria-selected')).toBe('true')
+    painter.apply(view(2, 10))
+    expect(surface.querySelector<HTMLElement>('.term-grid-selection')?.style.width).toBe('20px')
+    painter.dispose()
+  })
+
   // nocx-q9od5: the overlay exists from the painter's construction, and a
   // painter with no frame yet used to draw it as a 2x2 box at the surface's
   // own origin — the pane's top-left corner — because an absolutely

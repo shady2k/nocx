@@ -42,6 +42,32 @@ type footprintFailWrite struct{ storage.DocumentStore }
 
 func (footprintFailWrite) Write(string, any) error { return os.ErrPermission }
 
+func TestFarHelperFootprintMatchesSavedProfile(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dest proto.SSHDestination
+		want string
+	}{
+		{"IPv6", proto.SSHDestination{User: "pi", Host: "2001:db8::1", Port: 2222}, "pi@[2001:db8::1]:2222"},
+		{"empty username", proto.SSHDestination{Host: "db.example", Port: 22}, "db.example:22"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := consent.NewInstallStore(log.NewSlogAdapter(discardLogger(t)), storage.NewDocumentStore(t.TempDir()), "installs.json")
+			installer := &farHelperInstall{
+				local: &localHelperOpener{}, over: &footprintInstallChannel{conn: newFakeInstallConn("/home/remote")},
+				source: stubArtifacts(t), installs: store,
+			}
+			target := farhelper.Target{HostKeyFingerprint: "SHA256:trusted", Destination: tc.dest}
+			if _, err := installer.Install(t.Context(), target, farhelper.Platform{GOOS: "linux", GOARCH: "amd64"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if rows := store.All(); len(rows) != 1 || rows[0].Identity != tc.want {
+				t.Fatalf("footprints = %+v, want one for %q", rows, tc.want)
+			}
+		})
+	}
+}
+
 func TestFarHelperFootprint(t *testing.T) {
 	for _, operation := range []string{"Install", "Find"} {
 		for _, outcome := range []string{"success", "missing", "channel failure", "home failure", "deploy failure", "prune failure", "record failure"} {

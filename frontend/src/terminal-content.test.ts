@@ -23769,6 +23769,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
         lifecycle: 'running',
         domain: 'd1',
         epoch: 1,
+        signalDelivery: 'delivered',
         attempt: {
           id: 'att-stop-19',
           state: 'completed',
@@ -23795,7 +23796,7 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
     }
   })
 
-  it('a Stop accepted before the command started is armed, and its 130 still reads as stopped', async () => {
+  it('a held Stop is only pending until the backend reports signalDelivery on completion (nocx-6vgu1)', async () => {
     const client = makeClient()
     const { view, ed, content, teardown } = await mountTerminal(
       makeClipboard(),
@@ -23843,11 +23844,11 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       expect(toast?.message).toContain('Stop is pending')
       expect(toast?.message).not.toContain('will land')
       expect(toast?.message).not.toContain('Nothing is running')
-      // The acceptance is kept, because the byte IS coming: reverting it
-      // would make the completion below — SIGINT's 130 — read as the
-      // program's own failure.
-      expect(rec.stopRequested).toBe(true)
+      // Clicking Stop never sets a local outcome flag on the block (nocx-6vgu1).
+      expect('stopRequested' in rec).toBe(false)
 
+      // Completion without backend signalDelivery=delivered settles as failure,
+      // even though this tab clicked Stop and received `held`.
       handler({
         lane: 'lane-1',
         lifecycle: 'running',
@@ -23862,14 +23863,14 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
         },
       })
       blockClosedHandler(client)('att-held-19')
-      expect(rec.status).toBe('cancelled')
+      expect(rec.status).toBe('failure')
 
       await vi.waitFor(() => expect(rec.el.classList.contains('cmd-block-running')).toBe(false))
-      expect(rec.el.dataset.outcome).toBe('cancelled')
+      expect(rec.el.dataset.outcome).toBe('failure')
       expect(
         rec.el.querySelector(':scope > .cmd-header .cmd-header-right > .ui-meta:not([data-column])')
           ?.textContent,
-      ).toBe('Stopped')
+      ).toBe('Exit 130')
     } finally {
       restore()
       teardown()
@@ -23911,20 +23912,18 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       vi.mocked(showToast).mockClear()
       itemNamed(runningBlockMenu(content), 'stop')!.click()
       await vi.waitFor(() => expect(showToast).toHaveBeenCalled())
-      expect(rec.stopRequested).toBe(true)
+      expect('stopRequested' in rec).toBe(false)
 
       // The obligation ends without a write: the attempt is gone before the
-      // byte could be put in (nocx-zas0d, review finding 2). The acceptance is
-      // therefore NOT evidence of a stop, and the pane must stop treating it as
-      // one — this is the reviewer's case: a nonzero completion arriving after
-      // a stop that never landed.
+      // byte could be put in (nocx-zas0d, nocx-6vgu1). The block stays the
+      // backend's own outcome.
       signalUndeliveredHandler(client)({
         sessionId: sessionOf(content).sessionId,
         signal: 'stop',
         attempt: 'att-undelivered-19',
         reason: 'attempt-closed',
       })
-      expect(rec.stopRequested).toBe(false)
+      expect(rec.el.textContent).not.toContain('Stop failed')
 
       handler({
         lane: 'lane-1',
@@ -24009,19 +24008,18 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
           attempt: 'att-someone-else',
           reason: 'write-refused',
         })
-        expect(rec.stopRequested).toBe(true)
+        expect('stopRequested' in rec).toBe(false)
         expect(showToast).toHaveBeenCalledTimes(1)
         expect(rec.el.textContent).not.toContain('Stop failed')
 
-        // The block's own notice: the mark comes off and the person is told the
-        // command may still be running, with what to do about it.
+        // The block's own notice: the warning label appears and the person is
+        // told the command may still be running, with what to do about it.
         signalUndeliveredHandler(client)({
           sessionId: sessionOf(content).sessionId,
           signal: 'stop',
           attempt: 'att-refused-19',
           reason,
         })
-        expect(rec.stopRequested).toBe(false)
         const calls = vi.mocked(showToast).mock.calls
         const toast = calls[calls.length - 1]?.[0]
         expect(toast).toMatchObject({ level: 'warning' })
@@ -24082,15 +24080,15 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       })
       const rec = scrollbackFor(content).blockManager.runningBlock!
       sessionOf(content).signal.mockResolvedValue({ signal: 'stop', outcome: 'held' })
+      vi.mocked(showToast).mockClear()
       itemNamed(runningBlockMenu(content), 'stop')!.click()
-      await vi.waitFor(() => expect(rec.stopRequested).toBe(true))
+      await vi.waitFor(() => expect(showToast).toHaveBeenCalled())
+      expect('stopRequested' in rec).toBe(false)
 
       // NO session.signalUndelivered IS EVER DELIVERED — a dropped frame, or a
       // reconnect that replayed the fact instead. The completion fact carries
       // the backend's own settlement, and THAT is what the block settles by
-      // (nocx-zas0d, review of 6830b43d, major 2): an outcome that only a
-      // notification could carry would leave this command painted as one the
-      // person stopped.
+      // (nocx-zas0d, nocx-6vgu1).
       handler({
         lane: 'lane-1',
         lifecycle: 'running',
@@ -24100,7 +24098,6 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
         attempt: { id: 'att-state-19', state: 'open' },
       })
       expect(rec.el.querySelector('.cmd-header-right')?.textContent).toContain('Stop failed')
-      expect(rec.stopRequested).toBe(false)
       handler({
         lane: 'lane-1',
         lifecycle: 'running',
@@ -24158,8 +24155,10 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       })
       const rec = scrollbackFor(content).blockManager.runningBlock!
       sessionOf(content).signal.mockResolvedValue({ signal: 'stop', outcome: 'held' })
+      vi.mocked(showToast).mockClear()
       itemNamed(runningBlockMenu(content), 'stop')!.click()
-      await vi.waitFor(() => expect(rec.stopRequested).toBe(true))
+      await vi.waitFor(() => expect(showToast).toHaveBeenCalled())
+      expect('stopRequested' in rec).toBe(false)
 
       const open = {
         lane: 'lane-1',
@@ -24186,7 +24185,6 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
         reason: 'target-unavailable',
       })
       expect(rec.el.textContent).not.toContain('Stop failed')
-      expect(rec.stopRequested).toBe(true)
       handler({
         ...open,
         signalDelivery: 'delivered',
@@ -24236,8 +24234,9 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       handler({ lane: 'lane-1', lifecycle: 'running', domain: 'd1', epoch: 1, attempt: open })
       const rec = scrollbackFor(content).blockManager.runningBlock!
       sessionOf(content).signal.mockResolvedValue({ signal: 'stop', outcome: 'held' })
+      vi.mocked(showToast).mockClear()
       itemNamed(runningBlockMenu(content), 'stop')!.click()
-      await vi.waitFor(() => expect(rec.stopRequested).toBe(true))
+      await vi.waitFor(() => expect(showToast).toHaveBeenCalled())
 
       // The held Stop FAILED, and the notice was dropped: what reaches the pane
       // is the open attempt's fact, re-published with its record (item 4).
@@ -24349,6 +24348,232 @@ describe('asking about, and stopping, a running command (nocx-92gfl, nocx-23rph)
       teardown()
     }
   })
+
+  it.each([
+    {
+      label: 'delivered',
+      signalDelivery: 'delivered' as const,
+      terminationReason: 'user-killed',
+      wantStatus: 'cancelled' as const,
+      wantChip: 'Stopped',
+    },
+    {
+      label: 'undelivered',
+      signalDelivery: 'undelivered' as const,
+      terminationReason: 'completed',
+      wantStatus: 'failure' as const,
+      wantChip: 'Exit 130',
+    },
+    {
+      label: 'absent',
+      signalDelivery: undefined,
+      terminationReason: null,
+      wantStatus: 'failure' as const,
+      wantChip: 'Exit 130',
+    },
+  ])(
+    'Stop clicker, second tab, reattach replay and ledger restore agree on backend exit 130 when signalDelivery is $label (nocx-6vgu1)',
+    async ({ label, signalDelivery, terminationReason, wantStatus, wantChip }) => {
+      const attemptId = `att-parity-${label}`
+      const completionFact = {
+        lane: 'lane-1',
+        lifecycle: 'running' as const,
+        domain: 'd1',
+        epoch: 1,
+        ...(signalDelivery !== undefined ? { signalDelivery } : {}),
+        attempt: {
+          id: attemptId,
+          state: 'completed' as const,
+          exitCode: 130,
+          completedAt: '2026-09-15T00:00:00Z',
+          fence: '8'.repeat(64),
+        },
+      }
+      const runLivePane = async (clickStop: boolean) => {
+        const client = makeClient()
+        const { view, ed, content, teardown } = await mountTerminal(
+          makeClipboard(),
+          { attachToDocument: true },
+          client,
+        )
+        const restore = stubScrolling()
+        try {
+          content.setVisible(true)
+          const handler = lifecycleHandler(client)
+          handler({ lane: 'lane-1', lifecycle: 'prompt_ready', domain: 'd1', epoch: 1 })
+          ed.insertText('sleep 30')
+          view.contentDOM.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+          )
+          const openFact = {
+            lane: 'lane-1',
+            lifecycle: 'running' as const,
+            domain: 'd1',
+            epoch: 1,
+            attempt: {
+              id: attemptId,
+              state: 'open' as const,
+              origin: 'app' as const,
+              submitId: submitToken(client),
+              command: 'sleep 30',
+            },
+          }
+          handler(openFact)
+          const rec = scrollbackFor(content).blockManager.runningBlock!
+          if (clickStop) {
+            // Keep session.signal unresolved (or held) so only backend facts can settle.
+            sessionOf(content).signal.mockResolvedValue({ signal: 'stop', outcome: 'held' })
+            itemNamed(runningBlockMenu(content), 'stop')!.click()
+            await waitForSessionQueue(content)
+          }
+          handler(completionFact)
+          blockClosedHandler(client)(attemptId)
+          await vi.waitFor(() => expect(rec.el.classList.contains('cmd-block-running')).toBe(false))
+          return {
+            status: rec.status,
+            outcome: rec.el.dataset.outcome,
+            chip: rec.el.querySelector(
+              ':scope > .cmd-header .cmd-header-right > .ui-meta:not([data-column])',
+            )?.textContent,
+          }
+        } finally {
+          restore()
+          teardown()
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        }
+      }
+
+      // Fresh pane that never submitted or clicked Stop, receiving the backend
+      // replay over lifecycle.changed on reattach (signalDelivery path).
+      const runReattachedPane = async () => {
+        const client = makeClient()
+        const { content, teardown } = await mountTerminal(
+          makeClipboard(),
+          { attachToDocument: true },
+          client,
+        )
+        const restore = stubScrolling()
+        try {
+          content.setVisible(true)
+          const handler = lifecycleHandler(client)
+          handler({
+            lane: 'lane-1',
+            lifecycle: 'running',
+            domain: 'd1',
+            epoch: 1,
+            ...(signalDelivery !== undefined ? { signalDelivery } : {}),
+            attempt: {
+              id: attemptId,
+              state: 'open',
+              origin: 'shell',
+              command: 'sleep 30',
+            },
+          })
+          const rec = scrollbackFor(content).blockManager.blockForAttempt(attemptId)!
+          expect(rec).not.toBeNull()
+          handler(completionFact)
+          blockClosedHandler(client)(attemptId)
+          await vi.waitFor(() => expect(rec.el.classList.contains('cmd-block-running')).toBe(false))
+          return {
+            status: rec.status,
+            outcome: rec.el.dataset.outcome,
+            chip: rec.el.querySelector(
+              ':scope > .cmd-header .cmd-header-right > .ui-meta:not([data-column])',
+            )?.textContent,
+          }
+        } finally {
+          restore()
+          teardown()
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        }
+      }
+
+      // Fresh pane restoring through the production restorePast() ->
+      // blocksForPane() (ledger.query terminationReason) -> restoredBlock() path.
+      const runRestoredPane = async () => {
+        const client = makeClient()
+        client.call.mockImplementation((method: string, params?: unknown) => {
+          if (method === 'ledger.query') {
+            const p = params as { paneId?: string }
+            return Promise.resolve({
+              entries: p.paneId
+                ? [
+                    {
+                      id: attemptId,
+                      seq: 1,
+                      environmentId: 'env',
+                      host: null,
+                      cwd: '/repo',
+                      kind: 'shell',
+                      source: 'user',
+                      intent: 'sleep 30',
+                      phase: 'closed',
+                      status: 'failure',
+                      terminationReason,
+                      submittedAt: 1,
+                      startedAt: 1,
+                      endedAt: 2,
+                      durationMs: 1200,
+                      exitCode: 130,
+                      maskedCount: 0,
+                      maskedKinds: [],
+                      redactions: [],
+                    },
+                  ]
+                : [],
+              scope: 'everywhere',
+              exhausted: true,
+              hasRows: true,
+              coverage: null,
+            })
+          }
+          if (method === 'ledger.get') {
+            return Promise.resolve({ entry: {}, edges: [], artifacts: [] })
+          }
+          return Promise.reject(new Error('no store wired (fake)'))
+        })
+        const { content, teardown } = await mountTerminal(
+          makeClipboard(),
+          { attachToDocument: true },
+          client,
+        )
+        const restore = stubScrolling()
+        try {
+          content.setVisible(true)
+          const inner = scrollbackFor(content).scrollbackInner
+          await vi.waitFor(() => {
+            expect(
+              inner.querySelector(`[data-restored="true"][data-entry-id="${attemptId}"]`),
+            ).not.toBeNull()
+          })
+          const el = inner.querySelector<HTMLElement>(
+            `[data-restored="true"][data-entry-id="${attemptId}"]`,
+          )!
+          return {
+            status: el.dataset.restoredStatus,
+            outcome: el.dataset.outcome,
+            chip: el.querySelector(
+              ':scope > .cmd-header .cmd-header-right > .ui-meta:not([data-column])',
+            )?.textContent,
+          }
+        } finally {
+          restore()
+          teardown()
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        }
+      }
+
+      const clicker = await runLivePane(true)
+      const secondTab = await runLivePane(false)
+      const reattached = await runReattachedPane()
+      const restored = await runRestoredPane()
+      const expected = { status: wantStatus, outcome: wantStatus, chip: wantChip }
+      expect(clicker).toEqual(expected)
+      expect(secondTab).toEqual(expected)
+      expect(reattached).toEqual(expected)
+      expect(restored).toEqual(expected)
+    },
+  )
 })
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -24887,6 +25112,130 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
     expect(answer).toBeDefined()
     return answer!
   }
+
+  it('keeps one ask block when the initial ledger page includes a live turn (nocx-q2kwj)', async () => {
+    const turnId = 'entry-live-ask'
+    const question = 'what did the live turn ask?'
+    const row = (over: Record<string, unknown>) => ({
+      id: 'e-1',
+      seq: 1,
+      environmentId: 'env',
+      host: null,
+      cwd: '/repo',
+      kind: 'shell',
+      intent: 'make test',
+      phase: 'closed',
+      status: 'success',
+      submittedAt: 1,
+      startedAt: 1,
+      endedAt: 2,
+      durationMs: 1200,
+      exitCode: 0,
+      maskedCount: 0,
+      maskedKinds: [],
+      redactions: [],
+      ...over,
+    })
+    const older = row({ id: 'e-older', seq: 1, intent: 'echo older' })
+    const liveTurn = row({
+      id: turnId,
+      seq: 2,
+      kind: 'ask',
+      intent: question,
+      status: 'running',
+      phase: 'open',
+    })
+    const client = makeClient()
+    let releaseQuery!: () => void
+    const queryReady = new Promise<void>((resolve) => {
+      releaseQuery = resolve
+    })
+    client.call.mockImplementation((method: string, params?: unknown) => {
+      if (method === 'ledger.query') {
+        const p = params as { paneId?: string }
+        return queryReady.then(() => ({
+          entries: p.paneId ? [liveTurn, older] : [],
+          scope: 'everywhere',
+          exhausted: true,
+          hasRows: true,
+          coverage: null,
+        }))
+      }
+      if (method === 'ledger.get') {
+        const id = (params as { id?: string }).id
+        if (id === turnId) {
+          return Promise.resolve({
+            entry: { kind: 'ask' },
+            edges: [],
+            artifacts: [],
+            caused: [],
+            proseEvicted: false,
+          })
+        }
+        return Promise.resolve({
+          entry: {},
+          edges: [],
+          artifacts: [{ id: 'art-older', mediaType: 'application/vt' }],
+          caused: [],
+          proseEvicted: false,
+        })
+      }
+      if (method === 'ledger.artifact') {
+        return Promise.resolve({
+          id: 'art-older',
+          mediaType: 'application/vt',
+          body: 'older',
+          truncated: null,
+          byteLen: 5,
+        })
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+    client.dispatcher.call.mockImplementation((method: string) => {
+      if (method === 'agent.ask') {
+        return Promise.resolve({ runId: 42, entryId: turnId, model: 'test-model' })
+      }
+      return Promise.resolve({
+        answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
+      })
+    })
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      expect(client.call).toHaveBeenCalledWith(
+        'ledger.query',
+        expect.objectContaining({ paneId: content.backendPaneId }),
+      )
+      startCommand(client)
+      await summon(content)
+      const live = await submitQuestion(content, client, question)
+      expect(live.dataset.entryId).toBe(turnId)
+      const delta = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'agent.runDelta',
+      )?.[1] as ((params: unknown) => void) | undefined
+      delta?.({ runId: 42, entryId: turnId, text: 'the live prose' })
+      expect(live.textContent).toContain('the live prose')
+      releaseQuery()
+
+      const pane = (content as unknown as { _paneTarget: HTMLElement })._paneTarget
+      // The older command proves the delayed restore finished mounting.
+      await vi.waitFor(() =>
+        expect(pane.querySelector('.cmd-block[data-entry-id="e-older"]')).not.toBeNull(),
+      )
+      const selector = `.cmd-block[data-block-kind="ask"][data-entry-id="${turnId}"]`
+      expect(pane.querySelectorAll(selector)).toHaveLength(1)
+      expect(pane.querySelector(selector)).toBe(live)
+      expect(live.dataset.restored).toBeUndefined()
+      expect(live.textContent).toContain('the live prose')
+    } finally {
+      releaseQuery()
+      teardown()
+    }
+  })
 
   it('streams readable prose in the summoned overlay', async () => {
     const client = makeClient()
@@ -28957,6 +29306,44 @@ describe('the live region is the painter picture (nocx-zg3k3.2.5)', () => {
       teardown()
     }
   })
+
+  it('reports a live-grid click focus at the release, not at the press', async () => {
+    const client = makeClient()
+    const { tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
+    try {
+      tab.setActive(true)
+      const session = client._sessions[0]
+      const frame = screenFrame(1, ['pointer target'])
+      frame.state.mouseTracking = false
+      session.fireScreenFrame(frame)
+      const live = liveRegionOf(tab.pane)
+      await vi.waitFor(() => expect(live.textContent).toContain('pointer target'))
+      const surface = live.querySelector<HTMLElement>('.term-grid')!
+      surface.getBoundingClientRect = () =>
+        ({ left: 10, top: 20, right: 330, bottom: 84, width: 320, height: 64 }) as DOMRect
+      const pointer = (type: 'pointerdown' | 'pointerup', buttons: number): Event => {
+        const event = new Event(type, { bubbles: true, cancelable: true })
+        Object.defineProperties(event, {
+          button: { value: 0 },
+          buttons: { value: buttons },
+          clientX: { value: 26 },
+          clientY: { value: 44 },
+        })
+        return event
+      }
+      session.intent.mockClear()
+      surface.dispatchEvent(pointer('pointerdown', 1))
+      expect(session.intent).not.toHaveBeenCalled()
+      surface.dispatchEvent(pointer('pointerup', 0))
+      await vi.waitFor(() => expect(session.intent.mock.calls).toEqual([['focus', 'in']]))
+    } finally {
+      teardown()
+    }
+  })
 })
 
 describe('the grid is not re-measured around every command (nocx-2v80t.3.46)', () => {
@@ -30696,15 +31083,33 @@ describe('a pane recovered by Retry takes the same gestures as any other', () =>
     return { ...mounted, client }
   }
 
-  it('takes the keyboard to the grid when the live grid is clicked', async () => {
+  it('takes the keyboard on the live-grid press even when the press is cancelled', async () => {
     const { content, teardown } = await mountFailedThenRecovered()
+    const other = document.createElement('button')
+    const scrollback = scrollbackFor(content)
+    // The painter's selection gesture cancels the live press to keep native
+    // selection off the grid. In WebKit that also suppresses the compatibility
+    // mousedown, and a repaint between press and release can lose the click;
+    // the press itself still has to hand the keyboard to the pane's input.
+    const cancelForSelection = (e: Event) => e.preventDefault()
     try {
-      const live = scrollbackFor(content).mountTarget
+      const live = scrollback.mountTarget
+      scrollback.scrollbackArea.addEventListener('pointerdown', cancelForSelection)
+      document.body.append(other)
+      other.focus()
+      expect(document.activeElement).toBe(other)
       live.dispatchEvent(
-        new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }),
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          buttons: 1,
+        }),
       )
       await vi.waitFor(() => expect(document.activeElement).toBe(intentElementOf(content)))
     } finally {
+      scrollback.scrollbackArea.removeEventListener('pointerdown', cancelForSelection)
+      other.remove()
       teardown()
     }
   })
@@ -31513,6 +31918,94 @@ describe('the sudo password card owns its input', () => {
 
       content.dispose()
       expect(send).toHaveBeenCalledExactlyOnceWith({ requestId: 'sudo-request', outcome: 'cancel' })
+    } finally {
+      teardown()
+    }
+  })
+})
+
+describe('an open tab updates its unreconciled banner on ledger.reconciled (nocx-xzi2t)', () => {
+  it('changes vault-locked text to the updated cause and removes the banner when reconciled', async () => {
+    let unreconciled: 'vaultSealed' | 'noInventory' | null = 'vaultSealed'
+    let ledgerReads = 0
+    const client = makeClient()
+    client.call.mockImplementation((method: string, params?: unknown) => {
+      if (method === 'ledger.query') {
+        ledgerReads += 1
+        const p = params as { paneId?: string }
+        const status = unreconciled === null ? 'completed' : 'unreconciled'
+        return Promise.resolve({
+          entries: p.paneId
+            ? [
+                {
+                  id: 'e-vault-locked',
+                  seq: 1,
+                  environmentId: 'env',
+                  host: 'host.example',
+                  cwd: '/repo',
+                  kind: 'shell',
+                  source: 'user',
+                  intent: 'sleep 100',
+                  status,
+                  unreconciled,
+                  startedAt: 1000,
+                  durationMs: unreconciled === null ? 500 : null,
+                  exitCode: unreconciled === null ? 0 : null,
+                  terminationReason: unreconciled === null ? 'exited' : null,
+                },
+              ]
+            : [],
+          scope: 'everywhere',
+          exhausted: true,
+          hasRows: true,
+          coverage: null,
+        })
+      }
+      if (method === 'ledger.get') {
+        return Promise.resolve({ entry: {}, edges: [], artifacts: [] })
+      }
+      return Promise.reject(new Error('no store wired (fake)'))
+    })
+
+    const anchored = anchoredPane()
+    const { content, tab, teardown } = await mountTerminal(
+      makeClipboard(),
+      { pane: anchored },
+      client,
+    )
+    try {
+      content.setVisible(true)
+      await vi.waitFor(() => {
+        const notice = tab.pane.querySelector('.nocx-unreconciled-notice')
+        expect(notice?.textContent ?? '').toContain('the vault is locked')
+      })
+
+      const notify = client.dispatcher.subscribe.mock.calls.find(
+        ([method]) => method === 'ledger.reconciled',
+      )?.[1] as ((params: unknown) => void) | undefined
+      expect(notify).toBeDefined()
+
+      const readsBeforeOtherPane = ledgerReads
+      notify!({ paneId: 'other-pane' })
+      await Promise.resolve()
+      expect(ledgerReads).toBe(readsBeforeOtherPane)
+      expect(tab.pane.querySelector('.nocx-unreconciled-notice')?.textContent ?? '').toContain(
+        'the vault is locked',
+      )
+
+      unreconciled = 'noInventory'
+      notify!({ paneId: anchored.paneId })
+      await vi.waitFor(() => {
+        const text = tab.pane.querySelector('.nocx-unreconciled-notice')?.textContent ?? ''
+        expect(text).not.toContain('the vault is locked')
+        expect(text).toContain('nothing on this host can be asked')
+      })
+
+      unreconciled = null
+      notify!({ paneId: anchored.paneId })
+      await vi.waitFor(() => {
+        expect(tab.pane.querySelector('.nocx-unreconciled-notice')).toBeNull()
+      })
     } finally {
       teardown()
     }

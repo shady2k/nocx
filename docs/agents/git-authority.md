@@ -158,3 +158,97 @@ tests` step runs the workflow and repository-tool tests on pull requests.
 The GitHub App token cannot push changes under `.github/workflows/`. Publishing
 a change there needs a credential with workflow write access and the
 `.github/CODEOWNERS` review.
+
+### Deterministic merge gate (`nocx-dc935`, `nocx-sasr4`)
+
+Measured 2026-12-21 via read-only GitHub API: `shady2k-dev-bot` lacks `Administration: Read`
+(HTTP 403 on `/branches/main/protection`, GraphQL `branchProtectionRules`, and
+`/actions/permissions`) and `Workflows` (`nocx-vh2hr.1.38`), while `allow_auto_merge` is `true`
+and `GET /repos/shady2k/nocx/branches/main` reports `protected: true` with
+`required_status_checks.enforcement_level: "off"`. Recent merged PRs (`#1277`–`#1284`) carry
+no `APPROVED` GitHub review event, PR `#1161` was merged by `shady2k-dev-bot[bot]` with no
+review event, and PR `#1061` was merged by `shady2k-dev-bot[bot]` (`auto_merge: null`) before
+`ci-pipeline`/`changes`/`ci-backlog` started (with `ci-e2e (webkit, 2)` later failing).
+
+Enforcing the merge rule requires **Option 2 (separate identities) paired with Option 1
+(`main` rulesets)**: a single shared App identity cannot both open/push a PR and satisfy an
+independent `APPROVED` review event, and `shady2k/nocx` is owned by a personal `User` account
+(`owner_type: "User"`, `visibility: "public"`). On personal repositories classic branch
+protection does not offer "Restrict who can push to matching branches" (organization-only per
+GitHub Docs), whereas repository rulesets support `Restrict updates` with a GitHub App bypass
+list on public personal repositories. Configure two layered active rulesets on `refs/heads/main`
+(or move the repository to an organization to use classic branch restrictions):
+
+1. **Ruleset `main-quality` (no bypass actors):** require a pull request with at least one
+   `APPROVED` review event, `Dismiss stale pull request approvals`, `Require approval of the
+most recent reviewable push`, block force pushes, restrict deletions, and require a single
+   aggregating status check `ci-gate` (below).
+2. **Ruleset `main-merger-only` (bypass list: coordinator GitHub App / owner only, never
+   `shady2k-dev-bot`):** enable `Restrict updates` so the worker App keeps write access to
+   feature branches and Draft PRs while only the coordinator identity can update `main`.
+   Because rulesets aggregate (most restrictive rule wins), confirm in the UI that the
+   coordinator bypass mode on `main-merger-only` still enforces `main-quality` (review +
+   `ci-gate`).
+
+**Do not use `changes` and `ci-pipeline` alone as server-side required checks.** In
+[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml), those two jobs finish while
+`ci-mac`, `ci-backend`, `ci-linux`, `ci-frontend`, and `ci-e2e` (e.g. WebKit legs) can still
+be queued or running, leaving the `#1061` bypass open. Because `shady2k-dev-bot` lacks
+`Workflows` permission (`nocx-vh2hr.1.38`), the owner or a workflow-capable credential must
+add a final aggregator job before locking server-side status checks:
+
+```yaml
+ci-gate:
+  if: always()
+  needs: [changes, ci-pipeline, ci-mac, ci-backend, ci-linux, ci-frontend, ci-e2e]
+  runs-on: ubuntu-24.04
+  env:
+    PRODUCT: ${{ needs.changes.outputs.product }}
+    RES_CHANGES: ${{ needs.changes.result }}
+    RES_PIPELINE: ${{ needs.ci-pipeline.result }}
+    RES_MAC: ${{ needs.ci-mac.result }}
+    RES_BACKEND: ${{ needs.ci-backend.result }}
+    RES_LINUX: ${{ needs.ci-linux.result }}
+    RES_FRONTEND: ${{ needs.ci-frontend.result }}
+    RES_E2E: ${{ needs.ci-e2e.result }}
+  steps:
+    - name: Verify every required CI job succeeded
+      run: |
+        set -eu
+        [ "$RES_CHANGES" = "success" ] && [ "$RES_PIPELINE" = "success" ]
+        for res in "$RES_MAC" "$RES_BACKEND" "$RES_LINUX" "$RES_FRONTEND" "$RES_E2E"; do
+          if [ "$PRODUCT" = "true" ]; then
+            [ "$res" = "success" ]
+          else
+            case "$res" in success|skipped) ;; *) exit 1 ;; esac
+          fi
+        done
+```
+
+Require `ci-gate` in `main-quality`: on docs/tooling-only PRs intentional `skipped` product
+jobs pass, while on product PRs every product job (including drafts, where they skip) must
+succeed before `main` can merge.
+
+Until the owner applies those settings,
+[`scripts/release/merge-gate.mjs`](../../scripts/release/merge-gate.mjs) provides the
+deterministic, non-LLM pre-merge and post-merge check (client-side guard only — not a
+substitute for the rulesets above):
+
+```bash
+node scripts/release/merge-gate.mjs --pr <n> --repo shady2k/nocx
+node scripts/release/merge-gate.mjs --merge --pr <n> --allowed-merger <coordinator-login> --method squash --delete-branch
+node scripts/release/merge-gate.mjs --audit --pr <n> --repo shady2k/nocx --format json
+```
+
+It refuses draft PRs, non-`clean` `mergeable_state`, unverified `lastPushActor` (resolved from
+GitHub branch activity for `push`/`force_push`/`branch_creation` and timeline
+`head_ref_force_pushed`), missing/stale/self/comment-only approvals, active
+`CHANGES_REQUESTED`, missing/queued/in-progress/failed checks across all check runs (latest
+run per name by ID), non-success commit statuses, and incomplete `pull_request` workflow runs.
+With `--merge`, it resolves the caller via GraphQL `viewer { login }` (works for GitHub App
+installation tokens where REST `GET /user` returns 403), requires explicit `--allowed-merger`
+independent of PR author and last pusher, and passes `--match-head-commit <sha>` to
+`gh pr merge`. With `--audit`, it also requires `merged_by` independence and timestamps
+`<= merged_at` for reviews, check runs, legacy commit statuses (refusing missing/truncated
+payloads), and `pull_request` workflow runs. It lives in `scripts/release/` so `ci-pipeline`
+executes `scripts/release/*.test.*` on every PR without modifying `.github/workflows/ci.yml`.

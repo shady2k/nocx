@@ -18,12 +18,13 @@
 // a value landing) and never for a duration. Post-mutation status arrives
 // immediately (design D12), so most waits resolve fast.
 import { appReadyForInput, test, expect, promptReady, resolveBackend } from './harness'
+import { readStand } from './stand'
 import { execFileSync, spawn } from 'node:child_process'
 import { appendFileSync, chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import type { Page } from './harness'
-import { createRepo, createUnbornRepo, cleanupRepo, git, gitAllow } from './git-fixture'
+import { createRepo, createUnbornRepo, cleanupRepo, git, gitAllow, shellQuote } from './git-fixture'
 import { rpc } from './sshd-fixture'
 
 // ── Selectors (read from frontend/src/git/git-panel.tsx — not invented) ──
@@ -60,7 +61,8 @@ const TOAST_MESSAGE = '.ui-toast__message'
 async function openGitPanelAt(page: Page, root: string, basename: string): Promise<void> {
   await page.goto('/')
   await promptReady(page)
-  await page.keyboard.type(`cd ${root}`)
+  // Insert the setup command as one edit before submitting it through the prompt.
+  await page.keyboard.insertText(`cd ${shellQuote(root)}`)
   await page.keyboard.press('Enter')
   await expect(page.locator(TAB_TITLE).first()).toContainText(basename, { timeout: 20_000 })
   await page.locator(VIEW_GIT).click()
@@ -608,11 +610,6 @@ test('a filter survives a view switch — the store outlives the panel (design �
 
 // ── The remote no-consent path (remote-helper design D8; §7) ──────────────
 
-/** The disposable home the backend was launched with (headless path exports
- *  it; the wails-dev path uses the config's fixed .e2e/home) — where the
- *  backend's ssh client reads known_hosts from. */
-const LOCAL_HOME = process.env.NOCX_E2E_HOME_DIR || path.resolve(__dirname, '..', '.e2e', 'home')
-
 interface SshFixture {
   proc: ChildProcess
   addr: string
@@ -675,7 +672,7 @@ function startSshd(): SshFixture {
  *  the fixture's host key. REPLACED, not appended: every fixture spawn mints
  *  fresh keys, and a stale line for a dead key makes the backend refuse. */
 function trustHostKey(fixture: SshFixture): void {
-  const sshDir = path.join(LOCAL_HOME, '.ssh')
+  const sshDir = path.join(readStand().home, '.ssh')
   mkdirSync(sshDir, { recursive: true, mode: 0o700 })
   writeFileSync(path.join(sshDir, 'known_hosts'), fixture.knownHosts + '\n')
 }

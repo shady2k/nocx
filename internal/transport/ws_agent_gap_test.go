@@ -674,7 +674,7 @@ func TestAgentAsk_TwoConcurrentStreamsInterleaveWithoutCorrupting(t *testing.T) 
 	agentB := newScriptedAgent(t, scriptB)
 	const secondPane = "0193b41a-8000-7000-8000-000000000002"
 	router := &conversationHarness{Harness: agentA.harness, second: agentB.harness, conversation: secondPane}
-	h := newAskHarnessWithOpts(t, scriptA, WithAgentHarness("scripted", router))
+	h := newAskHarnessWithOpts(t, scriptA, withSingleAgentHarness("scripted", router))
 	if _, err := h.db.Layout().CreateWorkspace(t.Context(),
 		content.Workspace{ID: "ws-concurrent-b", Name: "concurrent b"},
 		content.Tab{ID: "tab-concurrent-b", WorkspaceID: "ws-concurrent-b", Position: 0, Layout: content.LayoutRow},

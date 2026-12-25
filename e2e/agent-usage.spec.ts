@@ -185,17 +185,15 @@ for (const width of [1440, 640]) {
       const sprite = page.locator('.pet-sprite')
       await expect(sprite).toBeVisible()
       const sill = await page.evaluate(async ({ left, right, top, bottom }) => {
-        const windowModule = '/src/pets/window-pet.ts'
-        const petModule = '/src/pets/pet.ts'
-        const { windowPet } = await import(windowModule)
-        const { newPet } = await import(petModule)
-        const pet = windowPet()
+        const probeUrl = '/e2e-probes.js'
+        const { windowPet, newPet } = (await import(probeUrl)) as typeof import('./browser-probes')
+        const pet = windowPet()!
         const host = document.querySelector('#app')!.getBoundingClientRect()
         const editor = document.querySelector('.pane.active .nocx-editor')!
         const y = editor.getBoundingClientRect().top - 8
-        const inBand = top >= y - pet._height && bottom <= y
-        pet._measure()
-        pet._pet = newPet((left + right) / 2 - host.left, y - host.top - 1)
+        const inBand = top >= y - pet['_height'] && bottom <= y
+        pet['_measure']()
+        pet['_pet'] = newPet((left + right) / 2 - host.left, y - host.top - 1)
         return { y, inBand }
       }, glyph)
       expect(sill.inBand).toBe(true)

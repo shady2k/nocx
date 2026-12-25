@@ -90,13 +90,13 @@ case "$common" in /*) ;; *) common="$repo/$common" ;; esac
 main_checkout=$(cd "$(dirname "$common")" && pwd -P)
 machine_key=$(basename "$main_checkout")
 state_base=${XDG_STATE_HOME:-"$HOME/.local/state"}
-# A hooks folder is shared by every worktree of a repository when its path is
-# keyed only by the machine. Symlinking one checkout's project hooks there makes
-# another worktree execute the first checkout's hooks, and removing that
-# checkout leaves dangling links Git silently skips. Key the folder by the
-# checkout path as well, using git's own hash so no extra tool is needed.
+hooks_root="$state_base/$machine_key/hooks"
+# Key the hooks folder by the checkout path as well, using git's own hash so no
+# extra tool is needed, and install regular executable wrappers (never symlinks
+# into disposable worktrees) so removing a worktree never leaves dangling hooks
+# that Git silently skips.
 checkout_key=$(printf '%s' "$repo" | git hash-object --stdin)
-hooks="$state_base/$machine_key/hooks/$checkout_key"
+hooks="$hooks_root/$checkout_key"
 mkdir -p "$hooks"
 git config extensions.worktreeConfig true
 git config --worktree core.hooksPath "$hooks"
@@ -143,17 +143,97 @@ install -m 0644 "$policy" "$store/.beads/policy.yaml"
 
 # ---- 3. hooks and a readable tracker, before anything is published ---------
 # tracker-sync owns the post-* hooks; the project still owns these local gates.
+# Install regular executable wrappers (never symlinks to disposable worktrees)
+# so Git cannot silently skip a hook when a worktree disappears, and repair
+# legacy or dangling hook symlinks across every directory under hooks_root.
+managed_hook_marker='# nocx-managed-hook: scripts/connect-tracker-store.sh'
+
+sh_quote() {
+    local q=${1//\'/\'\\\'\'}
+    printf "'%s'" "$q"
+}
+
+is_managed_wrapper() {
+    [ -f "$1" ] && [ ! -L "$1" ] && grep -Fqx "$managed_hook_marker" "$1" 2>/dev/null
+}
+
+is_managed_symlink() {
+    local path=$1
+    local hook=$2
+    [ -L "$path" ] || return 1
+    local target
+    target=$(readlink "$path" 2>/dev/null || :)
+    case "$target" in
+        */.githooks/"$hook"|".githooks/$hook") return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+write_managed_hook() {
+    local dir=$1
+    local hook=$2
+    local fallback_q tmp
+    fallback_q=$(sh_quote "$main_checkout")
+    tmp="$dir/.$hook.tmp.$$"
+    cat > "$tmp" <<EOF
+#!/bin/sh
+$managed_hook_marker
+set -eu
+hook='$hook'
+fallback_root=$fallback_q
+checkout_root="\$(git rev-parse --show-toplevel </dev/null 2>/dev/null || :)"
+if [ -n "\$checkout_root" ]; then
+    target="\$checkout_root/.githooks/\$hook"
+else
+    target="\$fallback_root/.githooks/\$hook"
+fi
+if [ -x "\$target" ]; then
+    exec "\$target" "\$@"
+fi
+if [ -e "\$target" ]; then
+    printf '%s: hook target %s is not executable; run make connect to repair\\n' "\$hook" "\$target" >&2
+    exit 1
+fi
+printf '%s: hook target %s is missing (dangling hook); run make connect from a live checkout to repair\\n' "\$hook" "\$target" >&2
+exit 1
+EOF
+    chmod 0755 "$tmp"
+    mv -f "$tmp" "$dir/$hook"
+}
+
+remove_retired_commit_msg() {
+    local dir=$1
+    local link="$dir/commit-msg"
+    if is_managed_symlink "$link" commit-msg; then
+        rm -f "$link"
+    fi
+}
+
 for hook in pre-commit pre-merge-commit pre-push; do
-    if [ -e "$hooks/$hook" ] && [ ! -L "$hooks/$hook" ]; then
-        printf 'tracker connect: refusing to replace existing hook %s\n' "$hooks/$hook" >&2
+    path="$hooks/$hook"
+    if { [ -e "$path" ] || [ -L "$path" ]; } && ! is_managed_wrapper "$path" && ! is_managed_symlink "$path" "$hook"; then
+        printf 'tracker connect: refusing to replace existing hook %s\n' "$path" >&2
         exit 1
     fi
-    ln -sfn "$repo/.githooks/$hook" "$hooks/$hook"
 done
-if [ -L "$hooks/commit-msg" ] &&
-    [ "$(readlink "$hooks/commit-msg")" = "$repo/.githooks/commit-msg" ]; then
-    rm "$hooks/commit-msg"
-fi
+for hook in pre-commit pre-merge-commit pre-push; do
+    write_managed_hook "$hooks" "$hook"
+done
+remove_retired_commit_msg "$hooks"
+
+# Repair the legacy top-level hooks folder and every sibling hook directory
+# under $hooks_root so no dangling or worktree-pinned nocx symlinks remain.
+for dir in "$hooks_root" "$hooks_root"/*; do
+    [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+    [ "$dir" = "$hooks" ] && continue
+    for hook in pre-commit pre-merge-commit pre-push; do
+        path="$dir/$hook"
+        if is_managed_symlink "$path" "$hook" || is_managed_wrapper "$path"; then
+            write_managed_hook "$dir" "$hook"
+        fi
+    done
+    remove_retired_commit_msg "$dir"
+done
 
 # The mechanism installs its own post-commit/post-merge/post-checkout hooks in
 # the same folder, and it does so after the push it could not make.

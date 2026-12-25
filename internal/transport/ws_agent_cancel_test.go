@@ -673,7 +673,7 @@ func TestAgentCancel_StopsACallBlockedInItsExecutor(t *testing.T) {
 	}
 	router := &runLeaseActor{}
 	h := newAskHarnessWithOpts(t, script,
-		WithAgentHarness("fixture", router), WithAgentPolicy(autonomousPolicyStore(t)), WithAgentFetcher(fetcher))
+		withSingleAgentHarness("fixture", router), WithAgentPolicy(autonomousPolicyStore(t)), WithAgentFetcher(fetcher))
 	router.Harness = h.agent.harness
 
 	sid := openLocalSession(t, h.conn)

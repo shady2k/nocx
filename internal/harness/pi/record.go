@@ -6,30 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
+
+	"github.com/shady2k/nocx/internal/harness"
 )
+
+type resumeMarker = harness.ResumeMarker
 
 // validate permits an append after a crash, but never a replacement or rollback
 // of the prefix already acknowledged by nocx.
-func (m resumeMarker) validate() error {
-	if m.Bytes <= 0 || m.SHA256 == "" {
-		return errors.New("invalid native session checkpoint")
-	}
-	file, err := os.Open(m.SessionFile) //nolint:gosec // pi's native session path from its RPC state
-	if err != nil {
-		return err
-	}
-	defer func() { _ = file.Close() }()
-	hash := sha256.New()
-	if _, err := io.CopyN(hash, file, m.Bytes); err != nil {
-		return err
-	}
-	if fmt.Sprintf("%x", hash.Sum(nil)) != m.SHA256 {
-		return errors.New("native session checkpoint differs")
-	}
-	return nil
+func validateResumeMarker(m resumeMarker) error {
+	_, _, err := harness.ValidateResumePrefix(m)
+	return err
 }
 
 func (c *codec) checkpoint() error {
@@ -60,38 +48,9 @@ func (c *codec) checkpoint() error {
 		return nil
 	}
 	marker := resumeMarker{SessionFile: c.sessionFile, Bytes: int64(len(raw)), SHA256: fmt.Sprintf("%x", sha256.Sum256(raw))}
-	encoded, err := json.Marshal(marker)
-	if err != nil {
-		return err
-	}
-	temp, err := prepareResumeRecord(c.markerPath, encoded)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(temp) }()
-	if err := os.Rename(temp, c.markerPath); err != nil {
+	if err := harness.WriteResumeRecord(c.markerPath, marker); err != nil {
 		return err
 	}
 	c.expected = marker
 	return nil
-}
-
-// prepareResumeRecord leaves the old record untouched until the caller commits
-// the closed, synced sibling with rename. A crash leaves only a private orphan.
-func prepareResumeRecord(path string, raw []byte) (string, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", err
-	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".resume-*.json")
-	if err != nil {
-		return "", err
-	}
-	name := file.Name()
-	_, writeErr := file.Write(raw)
-	syncErr := file.Sync()
-	if err := errors.Join(writeErr, syncErr, file.Close()); err != nil {
-		_ = os.Remove(name)
-		return "", err
-	}
-	return name, nil
 }

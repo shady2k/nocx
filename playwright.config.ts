@@ -1,7 +1,5 @@
 import { defineConfig, type Project } from '@playwright/test'
 
-import { BASE_URL } from './e2e/base-url'
-
 // e2e drives the whole app, not the frontend alone: the stand this config
 // starts is cmd/nocx-server — the real Go backend on a real PTY, the real
 // transport — with vite serving the real renderer. That is the only place
@@ -19,9 +17,6 @@ import { BASE_URL } from './e2e/base-url'
 // serves and the real window.go it injects — is its own subject, and it has
 // its own project rather than being the platform every spec pays for.
 //
-// Ports and URLs live in e2e/base-url.ts: the harness needs the same answer for
-// the worker-scoped readiness page it opens itself, and a second copy here
-// would agree until someone changed one of them.
 
 // Both browsers stay declared. WebKit is not redundant coverage: nocx-q18's
 // glyph corruption reproduces in WKWebView and not in Chromium, and WebKit is
@@ -94,11 +89,8 @@ export default defineConfig({
   // can throttle. That is handled outside the repo by capping dump size. What
   // this guard buys is refusing to begin a run on a filesystem that is already
   // too full to survive one.
-  // The stand — cmd/nocx-server plus vite — is brought up here and taken down
-  // in globalTeardown, so `npx playwright test` is the whole command on a
-  // developer's machine and in CI. preflight's disk floor runs first.
+  // Build once before workers start their own stands.
   globalSetup: './e2e/global-setup.ts',
-  globalTeardown: './e2e/global-teardown.ts',
 
   // One worker by default, because the default must assume this process is NOT
   // alone on the machine. With one worker per run, total browsers equals the
@@ -117,7 +109,6 @@ export default defineConfig({
   preserveOutput: 'failures-only',
 
   use: {
-    baseURL: BASE_URL,
     // THE TRACE IS RECORDED FOR EVERY TEST AND KEPT ONLY FOR FAILURES, and
     // what dominates its size is the screencast: measured here, one spec (10
     // cases, 3 minutes) peaked at 56 MB of trace with screenshots and 31 MB

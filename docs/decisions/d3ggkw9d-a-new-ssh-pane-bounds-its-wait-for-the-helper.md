@@ -1,7 +1,7 @@
 # ADR-d3ggkw9d — A new SSH pane bounds its wait for the helper
 
 - Date: 2026-12-18
-- Status: Accepted in ALX-4574
+- Status: Superseded by [ADR-1r60y0bm](1r60y0bm-a-helper-candidate-can-outlive-the-first-ssh-prompt.md)
 - Work: `nocx-gsp32` (ALX-4575)
 - Supersedes [ADR-kb39ezpx](kb39ezpx-the-selected-ssh-mode-chooses-the-shell-owner.md).
 - Applies AD-4, AD-6 and AD-7 and restores the shell-first order of [ADR-akhhb098](akhhb098-an-ssh-connection-has-one-owner-and-the-shell-comes-first.md).

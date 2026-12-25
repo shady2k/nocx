@@ -86,7 +86,7 @@ func TestAgentHarnessCorrelatesReorderedCallsAcrossFinish(t *testing.T) {
 	fetcher := transportFetchTextFetcher{result: apifetch.TextDocument{
 		URL: "https://example.test/page", ContentType: "text/html", Text: "hello from the page",
 	}}
-	h := newAskHarnessVault(t, answeringScript(), WithAgentHarness("test", backend), WithAgentPolicy(autonomousPolicyStore(t)))
+	h := newAskHarnessVault(t, answeringScript(), withSingleAgentHarness("test", backend), WithAgentPolicy(autonomousPolicyStore(t)))
 	grant := h.ws.runGrantFor("test")
 	var details []string
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

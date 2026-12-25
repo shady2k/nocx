@@ -68,9 +68,10 @@ func TestEveryNamedProbeRunsItsOwnFixedCommandOverTheWire(t *testing.T) {
 		seen[cmd]++
 		mu.Unlock()
 		switch {
-		// The completion script itself mentions $HOME, so the framing markers
-		// are what identify its command and the fixed word is checked last.
-		case strings.Contains(cmd, "NOCXEOF_"):
+		// The completion script is single-quoted and piped to `sh -s --`, so
+		// a marker inside the script identifies its command and the fixed
+		// carrier prefix is checked last.
+		case strings.Contains(cmd, "NOCX_BASH_EOF"):
 			return "NONCE:n1:START\npath\tfile.txt\t/tmp/file.txt\t0\nNONCE:n1:END\n", "", 0, false
 		case strings.Contains(cmd, "NOCX_CN"):
 			return "NOCX_CN n2 BEGIN\nN ls\nNOCX_CN n2 END\n", "", 0, false
@@ -131,7 +132,7 @@ func TestEveryNamedProbeRunsItsOwnFixedCommandOverTheWire(t *testing.T) {
 			t.Errorf("the %s probe's own command never reached the host; ran: %q", what, ran)
 		}
 	}
-	if !strings.Contains(ran[2], "NOCXEOF_") || !strings.HasPrefix(ran[2], "bash -s -- '/etc' 'ls pas' 6 20 ") {
+	if !strings.HasPrefix(ran[2], "printf %s ") || !strings.Contains(ran[2], "| sh -s -- '/etc' 'ls pas' 6 20 ") {
 		t.Errorf("the completion command was not the composed one: %q", ran[2])
 	}
 	if !strings.HasPrefix(ran[3], "sh -s n2") {

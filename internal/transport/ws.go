@@ -1297,6 +1297,10 @@ type WSServer struct {
 	// SESSION's launch started and how far it got.
 	integrationMu sync.Mutex
 	integrations  map[session.ID]*integrationStatus
+	// sessionShells records the shell a session was actually launched with,
+	// for callers outside the integration axis (shell.complete needs it even
+	// for a session with no integration status). Guarded by integrationMu.
+	sessionShells map[session.ID]string
 	// integrationWaiters holds, per session, the callers blocked in
 	// AwaitIntegration until that session's axis leaves `starting`
 	// (nocx-ui8q6.4, ws_integration.go). Guarded by integrationMu, the same

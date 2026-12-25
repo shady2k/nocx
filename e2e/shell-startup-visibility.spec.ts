@@ -1,62 +1,13 @@
-import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import { appReadyForInput, test, expect, openControlPlane, resolveBackend } from './harness'
 import { readStand } from './stand'
-import { hostKeyFingerprint, recordHostMethod } from './sshd-fixture'
+import { hostKeyFingerprint, recordHostMethod, startSshd, stopSshd } from './sshd-fixture'
 
 const CHECKING = 'Checking this shell…'
 const COMMAND = 'sleep 20'
-
-interface Fixture {
-  proc: ChildProcess
-  addr: string
-  userKey: string
-  knownHosts: string
-  ready: Promise<void>
-}
-
-function startSshd(remoteHome: string): Fixture {
-  const bin = join(tmpdir(), `nocx-startup-sshd-${process.pid}-${Date.now()}`)
-  execFileSync('go', ['build', '-o', bin, './cmd/e2e-sshd'], { cwd: join(__dirname, '..') })
-  const proc = spawn(bin, [], {
-    stdio: ['ignore', 'pipe', 'inherit'],
-    env: { ...process.env, HOME: remoteHome, ZDOTDIR: remoteHome },
-  })
-  let addr = ''
-  let userKey = ''
-  let knownHosts = ''
-  const lines: string[] = []
-  const ready = new Promise<void>((resolve, reject) => {
-    proc.stdout?.on('data', (chunk: Buffer) => {
-      for (const line of chunk.toString().split('\n')) {
-        const value = line.trim()
-        if (!value) continue
-        lines.push(value)
-        if (value.startsWith('ADDR=')) addr = value.slice(5)
-        if (value.startsWith('USERKEY=')) userKey = value.slice(8)
-        if (value.startsWith('KNOWNHOSTS=')) knownHosts = value.slice(11)
-        if (value === 'READY') resolve()
-      }
-    })
-    proc.on('exit', (code) => reject(new Error(`e2e-sshd exited (${code}): ${lines.join('|')}`)))
-  })
-  return {
-    proc,
-    get addr() {
-      return addr
-    },
-    get userKey() {
-      return userKey
-    },
-    get knownHosts() {
-      return knownHosts
-    },
-    ready,
-  }
-}
 
 // This is a user's first action in a new remote pane. Submit through the real
 // composer while startup is still being checked; waiting for readiness first
@@ -68,12 +19,11 @@ test('a command submitted during shell startup has a visible running block', asy
     join(remoteHome, '.bashrc'),
     'while [ ! -e "$HOME/.startup-release" ]; do sleep 0.05; done\n',
   )
-  const fixture = startSshd(remoteHome)
+  const fixture = await startSshd({ home: remoteHome, cwd: remoteHome })
   let profileId: string | null = null
   const profileName = `startup-visibility-${Date.now()}`
   try {
-    await fixture.ready
-    expect(fixture.addr).not.toBe('')
+    expect(fixture.host).not.toBe('')
 
     await page.goto('/')
     await appReadyForInput(page)
@@ -88,9 +38,9 @@ test('a command submitted during shell startup has a visible running block', asy
         type: 'ssh',
         name: profileName,
         options: {
-          host: fixture.addr.split(':')[0],
-          port: Number(fixture.addr.split(':')[1]),
-          user: 'e2e',
+          host: fixture.host,
+          port: fixture.port,
+          user: fixture.user,
           keyPath: fixture.userKey,
         },
       })) as { id: string }
@@ -166,12 +116,15 @@ test('a command submitted during shell startup has a visible running block', asy
         // Preserve the test's failure; cleanup is best-effort.
       }
     }
-    fixture.proc.kill('SIGKILL')
-    // Best effort, like every other cleanup here: the remote shell is a setsid
-    // child of the sshd, not killed with it, and as the closed pty hangs it up
-    // it can still be writing into this home — CI saw ENOTEMPTY replace a
-    // passing result. A leftover temp dir is harmless; a cleanup that throws
-    // reports a failure the test never had.
+    // The shared fixture stops the sshd and reaps every shell it started, so
+    // the home is quiet before it is removed (nocx-y5jx1.1). Cleanup stays
+    // best-effort: a leftover temp dir must not report a failure the test
+    // never had.
+    try {
+      await stopSshd(fixture)
+    } catch {
+      // Preserve the test's own result; the container's tmp takes the rest.
+    }
     try {
       rmSync(remoteHome, { recursive: true, force: true })
     } catch {

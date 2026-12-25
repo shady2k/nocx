@@ -75,8 +75,8 @@ export type EmptyReason =
    *  rebuilt: hosts cannot be offered, and naming WHY beats the generic
    *  "no matches" (an empty list would read as "you have no hosts"). */
   | { kind: 'hosts-unavailable'; reason: string; detail: string }
-  /** The remote shell completion adapter could not answer. Its reason is
-   *  not an SSH-config failure: completion may fail for any remote shell. */
+  /** The shell completion adapter could not answer. Its reason is not an
+   *  SSH-config failure: completion may fail for any native or remote shell. */
   | { kind: 'completion-unavailable'; reason: string }
 
 /** What one provider answers to one query: candidates plus — when it
@@ -446,19 +446,28 @@ export function fsProvider(opts: {
   }
 }
 
-// ── shell: the remote completion adapter (nocx-w7h.15) ────────────────────
+// ── shell: the native completion adapter (nocx-w7h.15) ────────────────────
 //
-// The adapter asks the remote shell's own completion machinery — compgen for
-// paths and commands, bash completion functions for command-specific answers
-// like `git checkout`. This is what makes the mechanism worth building:
-// paths alone could have been faked. The candidate's source names the
-// adapter so the UI can distinguish an adapter answer from a local guess.
+// The adapter asks the session's own shell completion machinery — bash,
+// zsh or fish — for paths, command names and command-specific answers like
+// `git checkout`. It answers the same contract on a local session and on an
+// SSH session, so a local tab gets the shell's own completions instead of a
+// filesystem-only guess. The candidate's source names where the answer came
+// from.
 //
-// Applicable only on a remote session — on a local session the fs provider
-// answers identically from the backend's own filesystem. The adapter REPLACES
-// the DIRECTORIES_ONLY table: the shell's compgen -d / compgen -f already
-// answer the right kind, so the table is not consulted and must not be
-// re-added.
+// The adapter replaces the DIRECTORIES_ONLY table for a working native
+// shell, but the local backend's missing-shell fallback (and a completion
+// function that still offers paths for `cd`) is filtered here, so a file is
+// never offered under a dirs-only command. On a local session the fs
+// provider stays registered as the fallback and the path candidate ids
+// match so the two answers dedup to one row.
+/** The caret offset in UTF-8 bytes — the unit shell.complete's pos field
+ *  and the shell completion scripts use. */
+function utf8ByteOffset(text: string, index: number): number {
+  const clamped = Math.max(0, Math.min(text.length, index))
+  return new TextEncoder().encode(text.slice(0, clamped)).length
+}
+
 export function shellCompleteProvider(opts: {
   complete: (
     params: {
@@ -476,21 +485,23 @@ export function shellCompleteProvider(opts: {
     id: 'shell',
     targetId: 'shell',
     applicable: (ctx) => {
-      // The adapter is active on remote sessions only — on a local
-      // session the fs provider answers identically.
-      if (ctx.isLocal) return false
-      // Also active in command position for a bare word: the shell's
-      // compgen -c answers command names on the remote host.
-      if (ctx.position === 'command') return true
-      // In argument position: always active — the shell answers paths
-      // and command-specific completions.
-      return true
+      // Active on local and remote sessions alike; the backend decides
+      // whether the target shell has a native tier and keeps the filesystem
+      // fallback when it does not.
+      // Active in command position for a bare word (command names) and in
+      // argument position (paths and command-specific completions).
+      return ctx.position === 'command' || ctx.position === 'argument'
     },
     async suggest(ctx, signal) {
       const sid = opts.sessionId()
       if (!sid) return { candidates: [] }
 
-      const pos = ctx.token.to // caret position
+      // The wire contract measures the caret in UTF-8 bytes; the editor
+      // measures it in UTF-16 code units. Convert before sending so a line
+      // with Cyrillic or any non-ASCII prefix lands the caret on the right
+      // word on the shell side.
+      const pos = utf8ByteOffset(ctx.doc, ctx.token.to)
+      const directoriesOnly = DIRECTORIES_ONLY[commandWord(ctx)] === true
 
       const result = await opts.complete(
         {
@@ -524,6 +535,28 @@ export function shellCompleteProvider(opts: {
             ...(truncated ? { truncated: true } : {}),
           }
         }
+        if (ctx.isLocal) {
+          const t = ctx.token.text
+          const typedPrefix = t.slice(t.lastIndexOf('/') + 1)
+          if (directoriesOnly) {
+            return {
+              candidates: [],
+              emptyReason: { kind: 'dirs-only-empty', dir: listedDirName(ctx) },
+              ...(truncated ? { truncated: true } : {}),
+            }
+          }
+          // Only a token that names a directory being entered (ending in
+          // `/`) says "empty directory". For a non-dirs-only command with a
+          // bare empty argument (`git checkout `, `echo `) the shell answer
+          // being empty says nothing about a directory listing.
+          if (typedPrefix === '' && t.endsWith('/')) {
+            return {
+              candidates: [],
+              emptyReason: { kind: 'empty-dir', dir: listedDirName(ctx) },
+              ...(truncated ? { truncated: true } : {}),
+            }
+          }
+        }
         return { candidates: [], ...(truncated ? { truncated: true } : {}) }
       }
 
@@ -532,15 +565,39 @@ export function shellCompleteProvider(opts: {
       const t = ctx.token.text
       const lastSlash = t.lastIndexOf('/')
       const tokenPrefix = t.slice(0, lastSlash + 1)
+      const segPrefix = t.slice(lastSlash + 1)
+      const entries = result.entries.filter((e) => {
+        if (e.source !== 'path') return true
+        if (directoriesOnly && !e.isDir) return false
+        // Hidden entries are offered only when the typed segment asks for
+        // one, matching the local fs provider. Native bash compgen lists
+        // dotfiles for an empty word; the user's `cd ` should not.
+        if (ctx.isLocal && e.name.startsWith('.') && !segPrefix.startsWith('.')) return false
+        return true
+      })
+      if (entries.length === 0) {
+        if (ctx.isLocal && directoriesOnly) {
+          return {
+            candidates: [],
+            emptyReason: { kind: 'dirs-only-empty', dir: listedDirName(ctx) },
+            ...(truncated ? { truncated: true } : {}),
+          }
+        }
+        return { candidates: [], ...(truncated ? { truncated: true } : {}) }
+      }
 
       return {
         truncated,
-        candidates: result.entries.slice(0, MAX_PROVIDER_CANDIDATES).map((e): Candidate => {
+        candidates: entries.slice(0, MAX_PROVIDER_CANDIDATES).map((e): Candidate => {
           const display = e.isDir ? e.name + '/' : e.name
-          const segPrefix = t.slice(lastSlash + 1)
           const matchTo = Math.min(segPrefix.length, e.name.length)
           return {
-            id: `${e.source}:${e.path ?? e.name}`,
+            // Local path rows share the fs provider's id: the same file
+            // answered by both providers is one row, not two.
+            id:
+              ctx.isLocal && e.source === 'path' && e.path
+                ? `fs:${e.path}`
+                : `${e.source}:${e.path ?? e.name}`,
             targetId: 'shell',
             providerId: 'shell',
             displayText: display,
@@ -548,7 +605,7 @@ export function shellCompleteProvider(opts: {
             replacement: { from: ctx.token.from, to: ctx.token.to },
             matchRanges: matchTo > 0 ? [{ from: 0, to: matchTo }] : [],
             source: e.source,
-            kind: e.isDir ? 'directory' : undefined,
+            kind: e.isDir ? 'directory' : e.source === 'path' ? 'file' : undefined,
             environment: { cwd: ctx.cwd, host: ctx.host, confidence: 'asserted' },
             eligibleForGhostText: true,
           }
@@ -571,8 +628,9 @@ export function createShellProviders(opts: {
   store: CommandSnapshotStore
   queryHistory: (cwd: string, host: string, signal: AbortSignal) => Promise<HistoryQuery>
   completeFs: (text: string, cwd: string, signal: AbortSignal) => Promise<FsComplete>
-  /** The shell.complete seam — the remote completion adapter (nocx-w7h.15).
-   *  Absent when no adapter is wired (tests, raw contexts). */
+  /** The shell.complete seam — the shell completion adapter (nocx-w7h.15),
+   *  for local and remote sessions alike. Absent when no adapter is wired
+   *  (tests, raw contexts). */
   completeShell?: (
     params: {
       sessionId: string
@@ -599,11 +657,12 @@ export function createShellProviders(opts: {
     // below them: a saved phrase never takes an executable's row (§10.2).
     ...(opts.snippets ? [snippetProvider(opts.snippets)] : []),
     ...(opts.profileClient ? [hostProvider({ profileClient: opts.profileClient })] : []),
-    // The adapter (nocx-w7h.15) answers remote paths and command-specific
-    // completions — registered ABOVE fsProvider so it outranks the local
-    // path provider on remote sessions (its applicability gate ensures it
-    // is only consulted there). The stale-path check in historyProvider
-    // is skipped on remote sessions (ctx.isLocal gate), so no double-call.
+    // The adapter (nocx-w7h.15) answers paths and command-specific
+    // completions locally and remotely — registered ABOVE fsProvider so the
+    // shell's answer leads; on a local session path rows share ids with the
+    // fs fallback and merge to one row. The stale-path check in
+    // historyProvider stays local-only (ctx.isLocal gate) — a remote path
+    // cannot be checked against the local filesystem.
     ...(opts.completeShell && opts.sessionId
       ? [shellCompleteProvider({ complete: opts.completeShell, sessionId: opts.sessionId })]
       : []),

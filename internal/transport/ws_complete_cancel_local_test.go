@@ -30,7 +30,7 @@ func TestRPCCancel_WithdrawsLocalNativeCompletionAndLeavesNoProcess(t *testing.T
 		"sleep 30 &\n" +
 		"echo $! > '" + childFile + "'\n" +
 		"wait\n"
-	if err := os.WriteFile(filepath.Join(bin, "bash"), []byte(fake), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "bash"), []byte(fake), 0o700); err != nil { //nolint:gosec // executable fixture
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))

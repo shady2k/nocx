@@ -1167,7 +1167,10 @@ describe('shellCompleteProvider — local sessions', () => {
     expect(echo.emptyReason).toBeUndefined()
     const cat = await empty.suggest(local('cat ', ''), new AbortController().signal)
     expect(cat.emptyReason).toBeUndefined()
-    const intoEmpty = await empty.suggest(local('ls empty/', 'empty/'), new AbortController().signal)
+    const intoEmpty = await empty.suggest(
+      local('ls empty/', 'empty/'),
+      new AbortController().signal,
+    )
     expect(intoEmpty.emptyReason).toEqual({ kind: 'empty-dir', dir: 'empty' })
     const cd = await empty.suggest(local('cd ', ''), new AbortController().signal)
     expect(cd.emptyReason).toEqual({ kind: 'dirs-only-empty', dir: '' })

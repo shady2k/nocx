@@ -45,7 +45,7 @@ func TestRemoteScript_DetectsEveryLoginShell(t *testing.T) {
 	for _, shell := range []string{"bash", "zsh", "fish"} {
 		t.Run(shell, func(t *testing.T) {
 			root := t.TempDir()
-			if err := os.Mkdir(filepath.Join(root, "adir"), 0o755); err != nil {
+			if err := os.Mkdir(filepath.Join(root, "adir"), 0o750); err != nil {
 				t.Fatal(err)
 			}
 			got := runScriptUnder(t, shell, root, "cd ad", len("cd ad"))
@@ -79,12 +79,12 @@ func TestCompletionScript_ShellHintBeatsInheritedShell(t *testing.T) {
 		"printf 'NONCE:%s:START\\n' \"$nonce\"\n" +
 		"printf 'path\\tadir\\t%s/adir\\t1\\n' \"$cwd\"\n" +
 		"printf 'NONCE:%s:END\\n' \"$nonce\"\n"
-	if err := os.WriteFile(fish, []byte(script), 0o755); err != nil {
+	if err := os.WriteFile(fish, []byte(script), 0o700); err != nil { //nolint:gosec // executable fixture
 		t.Fatal(err)
 	}
 	// If the dispatcher falls through to bash, this marker makes the test say so.
 	bash := filepath.Join(bin, "bash")
-	if err := os.WriteFile(bash, []byte("#!/bin/sh\nexit 9\n"), 0o755); err != nil {
+	if err := os.WriteFile(bash, []byte("#!/bin/sh\nexit 9\n"), 0o700); err != nil { //nolint:gosec // executable fixture
 		t.Fatal(err)
 	}
 	const nonce = "hintnonce"
@@ -115,12 +115,12 @@ func TestCompletionScript_MissingTierFallsBackToBash(t *testing.T) {
 		t.Skipf("bash not installed: %v", err)
 	}
 	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "adir"), 0o755); err != nil {
+	if err = os.Mkdir(filepath.Join(root, "adir"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
 	link := filepath.Join(bin, "bash")
-	if err := os.Symlink(shell, link); err != nil {
+	if err = os.Symlink(shell, link); err != nil {
 		t.Fatal(err)
 	}
 	const nonce = "fallbacknonce"
@@ -166,7 +166,7 @@ func TestCompletionScript_BashFunctionArgumentsMatchContract(t *testing.T) {
 	}
 	tier := rest[:j]
 	tierPath := filepath.Join(t.TempDir(), "tier.bash")
-	if err := os.WriteFile(tierPath, []byte(tier), 0o600); err != nil {
+	if err = os.WriteFile(tierPath, []byte(tier), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
@@ -217,7 +217,7 @@ func TestCompletionScript_CleansInheritedEnvironment(t *testing.T) {
 		"else\n" +
 		"  printf 'NONCE:%s:START\\npath\\tclean\\t/tmp/clean\\t1\\nNONCE:%s:END\\n' \"$nonce\" \"$nonce\"\n" +
 		"fi\n"
-	if err := os.WriteFile(fish, []byte(script), 0o755); err != nil {
+	if err := os.WriteFile(fish, []byte(script), 0o700); err != nil { //nolint:gosec // executable fixture
 		t.Fatal(err)
 	}
 	const nonce = "cleanenvnonce"

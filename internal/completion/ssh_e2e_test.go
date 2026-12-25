@@ -144,7 +144,7 @@ func TestSSHCompleter_E2E_EveryLoginShell(t *testing.T) {
 				t.Skipf("%s not installed: %v", shell, err)
 			}
 			root := t.TempDir()
-			if err := os.Mkdir(filepath.Join(root, "adir"), 0o755); err != nil {
+			if err := os.Mkdir(filepath.Join(root, "adir"), 0o750); err != nil {
 				t.Fatal(err)
 			}
 			srv := startCompletionSSHServerWithShell(t, shell)

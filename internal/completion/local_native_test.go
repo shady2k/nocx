@@ -27,10 +27,10 @@ func requireLocalShell(t *testing.T, family string) {
 func nativeFixture(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "adir"), 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "adir"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "alpha.txt"), []byte("x"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "alpha.txt"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -170,7 +170,7 @@ func TestLocalCompleter_TimeoutAndCancellationKillTheGroup(t *testing.T) {
 				"sleep 30 &\n" +
 				"echo $! > " + shellQuoteForTest(childFile) + "\n" +
 				"wait\n"
-			if err := os.WriteFile(filepath.Join(bin, "bash"), []byte(fake), 0o755); err != nil {
+			if err := os.WriteFile(filepath.Join(bin, "bash"), []byte(fake), 0o700); err != nil { //nolint:gosec // executable fixture
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))

@@ -18,7 +18,7 @@
  * not through a value it kept in memory.
  */
 import { expect } from '@playwright/test'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -26,7 +26,7 @@ import {
   appReadyForInput,
   VaultBackend,
   bindEndpoint,
-  documentDir,
+  persistedActiveTab,
   openControlPlane,
   promptReady,
   type DisposableRoot,
@@ -189,7 +189,6 @@ test.describe('each tab remembers its own right-hand panel (nocx-ouru5.1.18)', (
       const paneId = await secondPane.getAttribute('data-pane-wire-id')
       // uistate.get reads the in-memory mirror. The restart fixture can
       // terminate the server before its debounced write reaches disk.
-      const uiStatePath = join(documentDir(backend.isolatedHome), 'uistate.json')
       await expect
         .poll(async () => {
           const layout = (await wire.call('layout.read', {})) as {
@@ -197,14 +196,8 @@ test.describe('each tab remembers its own right-hand panel (nocx-ouru5.1.18)', (
             panes: Array<{ id: string; tabId: string }>
           }
           const active = layout.panes.find((pane) => pane.id === paneId)
-          let saved: { activeTab?: string }
-          try {
-            saved = JSON.parse(readFileSync(uiStatePath, 'utf8'))
-          } catch {
-            return false
-          }
           return (
-            saved.activeTab === paneId &&
+            persistedActiveTab(backend) === paneId &&
             layout.tabs.length === 2 &&
             layout.tabs.some(
               (tab) => tab.id === active?.tabId && tab.panelView === '' && tab.panelCollapsed,

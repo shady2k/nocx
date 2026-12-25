@@ -80,7 +80,6 @@ import path from 'node:path'
 
 import { expect, type Browser, type Page } from '@playwright/test'
 
-import { BASE_URL } from './base-url'
 import {
   standalone as base,
   bindEndpoint,
@@ -312,7 +311,7 @@ async function screenReading(
 async function freshClient(browser: Browser, ep: BackendEndpoint): Promise<Page> {
   // baseURL explicitly: a context made by hand inherits nothing from the
   // config's `use`, so `goto('/')` would have no origin to resolve against.
-  const context = await browser.newContext({ baseURL: BASE_URL })
+  const context = await browser.newContext({ baseURL: readStand().baseURL })
   const page = await context.newPage()
   await bindEndpoint(page, ep)
   await page.goto('/')
@@ -544,8 +543,7 @@ test.describe('one ssh connection per host, answered unwatched, surviving the co
           { timeout: 180_000, message: 'the profile never opened a pane of its own' },
         )
         .toBe(true)
-      const firstSSHSessionId = await activePane.getAttribute('data-session-id')
-      expect(firstSSHSessionId).not.toBeNull()
+      await expect(activePane).toHaveAttribute('data-session-id', /.+/)
 
       // WHAT OPENED THIS PANE is structural rather than a second RPC: an ssh
       // pane exists ONLY because a helper claimed the destination
@@ -606,14 +604,19 @@ test.describe('one ssh connection per host, answered unwatched, surviving the co
         'serving',
       )
       await openSavedProfile(first, PROFILE_NAME)
-      await expect
-        .poll(async () => {
-          const id = await activePane.getAttribute('data-session-id')
-          return id && id !== firstSSHSessionId ? id : ''
-        })
-        .not.toBe('')
-      const paneSessionId = await activePane.getAttribute('data-session-id')
-      const remoteTabId = await selectedTab.getAttribute('data-pane-id')
+      const targetTab = first.locator(
+        `[role="tab"][aria-selected="true"][data-pane-id]:not([data-pane-id="${warmupPaneId}"])`,
+      )
+      await expect(targetTab).toBeVisible()
+      const remoteTabId = await targetTab.getAttribute('data-pane-id')
+      if (!remoteTabId) throw new Error('the target SSH tab has no pane ID')
+      const targetPane = first.locator(`.pane.active[id="pane-${remoteTabId}"]`)
+      await expect(targetPane.getByTestId('connection-head')).toHaveAttribute(
+        'data-attempt',
+        'integrated:none',
+      )
+      await expect(targetPane).toHaveAttribute('data-session-id', /.+/)
+      const paneSessionId = await targetPane.getAttribute('data-session-id')
       const warmupTab = first.locator(`[role="tab"][data-pane-id="${warmupPaneId}"]`)
       await warmupTab.hover()
       await warmupTab.getByRole('button', { name: 'Close tab' }).click()

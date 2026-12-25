@@ -533,6 +533,7 @@ test('a hand-typed ssh: frozen local block, remote blocks, integrated second con
       .filter({ has: page.locator('.cmd-header-text[title="exit"]') })
     const exitBlock = exitBlocks.first()
     await expect(exitBlock).toBeVisible({ timeout: 30_000 })
+    await expect(exitBlock).not.toHaveClass(/\bcmd-block-running\b/)
     await expect(exitBlock).not.toHaveAttribute('data-outcome')
     await expect(editor).toBeVisible({ timeout: 20_000 })
     await expect(editor).toBeFocused({ timeout: 10_000 })

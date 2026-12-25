@@ -283,6 +283,9 @@ func (r *paneShellReattacher) CapturePaneShellEnd(ref transport.PaneShellRef) tr
 		}
 	}
 	return transport.PaneShellEnd{
+		// Only the independent serving lane survives a planned bridge reset.
+		// The original instance is set before the carrier enters the registry.
+		ControlAvailable: existingShellConnection(control, carrier.shellInstance) != nil,
 		End: func(ctx context.Context) error {
 			release, err := r.registry.admitHelper(carrier.f.fp)
 			if err != nil {

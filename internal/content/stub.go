@@ -597,6 +597,11 @@ func (s *layoutStub) DeleteTab(_ context.Context, id string, next Replacement) e
 	return ErrNotImplemented
 }
 
+func (s *layoutStub) CheckDeleteTab(_ context.Context, id string, next Replacement) error {
+	s.log.Info("content stub: LayoutRepository.CheckDeleteTab", "id", id, "replacement_tab", next.TabID)
+	return ErrNotImplemented
+}
+
 func (s *layoutStub) CreatePane(_ context.Context, pane Pane) (Created[Pane], error) {
 	s.log.Info("content stub: LayoutRepository.CreatePane", "id", pane.ID, "tab", pane.TabID)
 	return Created[Pane]{}, ErrNotImplemented

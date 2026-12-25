@@ -35,6 +35,10 @@ const (
 	ParentIdle   Scenario = "parent-idle"
 	ParentStream Scenario = "parent-stream"
 	ParentTool   Scenario = "parent-tool"
+
+	// scenarioTurnTimeout bounds a single real-connector turn across all
+	// conformance scenarios (distinct from suite.go's 5s fakeagent ceiling).
+	scenarioTurnTimeout = 10 * time.Second
 )
 
 // assertSteeringStatement holds the connector to the fact it states: a
@@ -119,7 +123,7 @@ func Run(t *testing.T, driver Driver) {
 		f := driver(t, setup)
 		turn := sharedStart(t, f, setup)
 		if setup.Scenario == ParentStream {
-			first := nextEvent(t, turn.Events(), 10*time.Second)
+			first := nextEvent(t, turn.Events(), scenarioTurnTimeout)
 			if first.Kind != harness.EventAnswerDelta || first.Text != "Hel" {
 				t.Fatalf("parent stream first delta: %+v", first)
 			}
@@ -160,7 +164,7 @@ func Run(t *testing.T, driver Driver) {
 			turn := sharedStart(t, f, setup)
 			var events []harness.Event
 			if scenario == Ordered || scenario == CancelStream || scenario == Steering {
-				first := nextEvent(t, turn.Events(), 10*time.Second)
+				first := nextEvent(t, turn.Events(), scenarioTurnTimeout)
 				if first.Kind != harness.EventAnswerDelta || first.Text != "Hel" {
 					t.Fatalf("first streamed delta = %+v", first)
 				}
@@ -175,7 +179,7 @@ func Run(t *testing.T, driver Driver) {
 			}
 			if scenario == CancelStream || scenario == CancelTool {
 				if scenario == CancelTool {
-					first := nextEvent(t, turn.Events(), 10*time.Second)
+					first := nextEvent(t, turn.Events(), scenarioTurnTimeout)
 					if first.Kind != harness.EventToolStarted {
 						t.Fatalf("first tool event = %+v", first)
 					}
@@ -186,7 +190,7 @@ func Run(t *testing.T, driver Driver) {
 					t.Fatal(cancelErr)
 				}
 			}
-			events = append(events, collectWithin(t, turn.Events(), 10*time.Second)...)
+			events = append(events, collectWithin(t, turn.Events(), scenarioTurnTimeout)...)
 			if len(events) == 0 {
 				t.Fatal("no events")
 			}
@@ -316,7 +320,7 @@ func Run(t *testing.T, driver Driver) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			events := collect(t, turn)
+			events := collectWithin(t, turn.Events(), scenarioTurnTimeout)
 			outcome, err := turn.Wait(context.Background())
 			if err != nil {
 				t.Fatal(err)
@@ -351,7 +355,7 @@ func Run(t *testing.T, driver Driver) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			events := collect(t, turn)
+			events := collectWithin(t, turn.Events(), scenarioTurnTimeout)
 			if len(events) == 0 || events[len(events)-1].Kind != harness.EventEnd {
 				t.Fatalf("history turn events: %+v", events)
 			}

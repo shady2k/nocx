@@ -6,13 +6,19 @@
  * disposable sudo policy nor a password fixture and must never prompt for a
  * developer credential.
  */
-import { expect, test, type Page } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { FakeOpenAI } from './fake-openai'
-import { appReadyForInput, bindEndpoint, ensureAssistantVault, VaultBackend } from './harness'
+import {
+  standalone as test,
+  appReadyForInput,
+  bindEndpoint,
+  ensureAssistantVault,
+  VaultBackend,
+} from './harness'
 import { configurePiHome } from './pi-home'
 import { readStand } from './stand'
 import { rpc } from './sshd-fixture'

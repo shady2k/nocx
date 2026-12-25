@@ -296,7 +296,12 @@ function recordAskEntries(page: Page): string[] {
     ws.on('framesent', (e) => {
       const payload = e.payload
       if (typeof payload !== 'string' || !payload.includes('"method":"agent.ask"')) return
-      const parsed = JSON.parse(payload) as { id?: unknown; method?: unknown }
+      let parsed: { id?: unknown; method?: unknown }
+      try {
+        parsed = JSON.parse(payload) as typeof parsed
+      } catch {
+        return
+      }
       if (parsed.method === 'agent.ask' && typeof parsed.id === 'number') asked.add(parsed.id)
     })
     ws.on('framereceived', (e) => {

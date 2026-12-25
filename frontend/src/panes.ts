@@ -3339,7 +3339,16 @@ export class PaneManager {
     // swallowed — this is a fact the app writes without being asked, nothing
     // on screen promises it succeeded, and a failed write costs the next
     // launch its tab and never this activation.
-    void this.uiState.save({ activeTab: pane.wireId }).catch(() => {})
+    //
+    // Only a pane in the durable chain can be remembered: `activeTab` is one
+    // durable pane id (ADR-0048), while Settings and the file viewer are view
+    // panes with no row (`tabIdOfPane` answers undefined). Recording one of
+    // their transient ids would make the next launch look for a pane that is
+    // not there and fall back to the first tab instead of the tab left in
+    // front.
+    if (this.tabIdOfPane(pane)) {
+      void this.uiState.save({ activeTab: pane.wireId }).catch(() => {})
+    }
 
     log.info('nocx: pane.setActive(true) called', {
       paneClasses: pane.pane.className,

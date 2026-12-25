@@ -624,6 +624,51 @@ describe('the window reopens on the tab that was in front', () => {
     expect(activeTabIndex(second.bar)).toBe(1)
   })
 
+  it('does not let a transient view pane replace the durable tab that was in front', async () => {
+    const backend = await seededBackend({ decorate: false })
+    const ui = makeUIStateBackend()
+
+    const { manager } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      ui.newClient(),
+    )
+    manager.activateByIndex(1)
+    await vi.waitFor(() => {
+      expect(ui.stored().activeTab).toBe('pane-b')
+    })
+
+    // Settings (or the file viewer) is a view pane: it has no row in the
+    // durable chain and no boot restores it (ADR-0048: activeTab is one
+    // durable pane id). Opening it must not lose the tab the person left.
+    manager.openPane(new ViewContent(), {
+      surfaceType: 'nocx.settings' as ContentDescriptor['surfaceType'],
+      singletonKey: null,
+      restoreDescriptor: null,
+      supportsAttention: false,
+      defaultTitle: 'Settings',
+    })
+    await vi.waitFor(() => {
+      expect(manager.activeSurfaceType()).toBe('nocx.settings')
+    })
+    expect(ui.stored().activeTab).toBe('pane-b')
+
+    // And the next launch opens on that durable tab, not on the view pane's
+    // un-restorable id (which would fall back to the first tab).
+    const { bar } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      ui.newClient(),
+    )
+    expect(activeTabIndex(bar)).toBe(1)
+  })
+
   it('opens the first tab when the remembered pane is gone, and does not throw', async () => {
     // The tab SET is not restored yet (nocx-l21ib), so a remembered pane can
     // legitimately have gone. The window still has to open on something.

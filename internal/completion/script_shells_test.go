@@ -153,7 +153,7 @@ func TestCompletionScript_BashFunctionArgumentsMatchContract(t *testing.T) {
 	if err != nil {
 		t.Skipf("bash not installed: %v", err)
 	}
-	composed := remoteprobe.CompletionScript()
+	composed := shippedScript()
 	const start = "cat <<'NOCX_BASH_EOF'\n"
 	i := strings.Index(composed, start)
 	if i < 0 {

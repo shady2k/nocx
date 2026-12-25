@@ -195,11 +195,6 @@ func buildCompletionScript() string {
 	return s
 }
 
-// CompletionScript returns the fixed dispatcher script with the native tiers.
-// It is exported for the portability checks that inspect the bytes a host
-// receives; production code composes it through CompletionCommand.
-func CompletionScript() string { return completionScript }
-
 // CompletionCommand composes the completion probe's command.
 //
 // cwd and line are the user's, and they are the reason this command is composed

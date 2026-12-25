@@ -381,6 +381,7 @@ type helperRegistry struct {
 	// refused as a lane nobody owns. It is the same closure the local opener
 	// and the remote lifecycle provider are handed.
 	registerLane    func(lane lifecycle.LaneID, sid string)
+	onHostConnected func(host, account string)
 	mu              sync.Mutex
 	hosts           map[session.ID]*hostedShellCarrier
 	pendingReadopts map[session.ID]*hostedShellCarrier
@@ -828,7 +829,7 @@ func (r *helperRegistry) openHoldingLease(ctx context.Context, cfg session.Confi
 			return transport.HostedSessionOpen{}, hold, true, farShellRefusal(&farhelper.Unavailable{Reason: farhelper.ReasonConnection})
 		}
 		if binding.local != nil {
-			opened, err := r.openFarOrder(ctx, cfg, claim, opts, fingerprint, binding)
+			opened, err := r.openFarOrder(ctx, cfg, claim, opts, fingerprint, binding, nil)
 			return opened, hold, true, err
 		}
 		opened, selected, err := r.openFarCandidate(ctx, cfg, claim, opts, fingerprint, binding, nil)
@@ -859,14 +860,19 @@ func (r *helperRegistry) openHoldingLease(ctx context.Context, cfg session.Confi
 				// helper mode only after a recorded denial.
 				reason = farhelper.ReasonConsentDenied
 			}
-			return transport.HostedSessionOpen{}, hold, true, farShellRefusal(&farhelper.Unavailable{Reason: reason})
+			unavailable := &farhelper.Unavailable{Reason: reason}
+			if binding.local != nil && fingerprint != "" {
+				opened, err := r.openFarOrder(ctx, cfg, claim, opts, fingerprint, binding, unavailable)
+				return opened, hold, true, err
+			}
+			return transport.HostedSessionOpen{}, hold, true, farShellRefusal(unavailable)
 		}
 		return transport.HostedSessionOpen{}, hold, false, nil
 	}
 }
 
 // openFarOrder uses the existing pane order for readiness and publication.
-func (r *helperRegistry) openFarOrder(ctx context.Context, cfg session.Config, claim string, opts []ssh.ConnectOption, fingerprint string, binding sshPaneBinding) (transport.HostedSessionOpen, error) {
+func (r *helperRegistry) openFarOrder(ctx context.Context, cfg session.Config, claim string, opts []ssh.ConnectOption, fingerprint string, binding sshPaneBinding, unavailable *farhelper.Unavailable) (transport.HostedSessionOpen, error) {
 	local := binding.local
 	driver, clock, pause := local.orderParts()
 	target, err := sshTargetFor(ctx, local.resolveTarget, cfg.Host, opts...)
@@ -877,6 +883,9 @@ func (r *helperRegistry) openFarOrder(ctx context.Context, cfg session.Config, c
 		opener: local, driver: driver, cfg: cfg, ctx: context.WithoutCancel(ctx),
 		binder: local.binder, connectionID: binding.connectionID, generation: binding.generation,
 		integratedOpen: func(ctx context.Context, shell *orderedShell) (transport.HostedSessionOpen, error) {
+			if unavailable != nil {
+				return transport.HostedSessionOpen{}, unavailable
+			}
 			hidden := cfg
 			hidden.Hidden = true
 			opened, _, openErr := r.openFarCandidate(ctx, hidden, claim, opts, fingerprint, binding, shell)
@@ -893,22 +902,22 @@ func (r *helperRegistry) openFarOrder(ctx context.Context, cfg session.Config, c
 			return local.farOrderPlainCandidate(ctx, plain, binding.client, target, binding.helperGeneration, claim)
 		},
 	}
-	shown, err := driver.StartFixedOrder(ctx, cfg.PaneID, carrier, clock, pause)
+	shown, err := driver.StartOrder(ctx, cfg.PaneID, carrier, clock, pause)
 	if err != nil {
 		return transport.HostedSessionOpen{}, err
+	}
+	if shown.Channel == panedriver.ShownPlain {
+		if err := carrier.Show(shown.Shell); err != nil {
+			driver.EndOrderAt(cfg.PaneID, binding.generation)
+			return transport.HostedSessionOpen{}, errors.Join(err, carrier.Close(ctx, shown.Shell))
+		}
 	}
 	result := carrier.result(shown)
 	shell, ok := shown.Shell.(*orderedShell)
 	if !ok || shell.hosted == nil {
 		return transport.HostedSessionOpen{}, errors.New("the chosen SSH shell has no open result")
 	}
-	opened := *shell.hosted
-	if result.IntegrationProved && !cfg.ShellInput {
-		opened.IntegrationStatus = transport.IntegrationIntegrated
-		if opened.IntegrationShell == "" {
-			opened.IntegrationShell = "unknown"
-		}
-	}
+	opened := shell.hostedResult()
 	opened.AcceptFirst = result.AcceptFirst
 	opened.BindingGeneration = binding.generation
 	return opened, nil
@@ -1356,7 +1365,11 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 	}
 	r.mu.Lock()
 	r.hosts[sid] = h
+	onConnected := r.onHostConnected
 	r.mu.Unlock()
+	if onConnected != nil {
+		onConnected(cfg.Host, f.account)
+	}
 	// THE REGISTRY IS THE OWNER FROM HERE, and the open's own defer above stands
 	// down: closing the channel now is the stand's end, the helper's retire or
 	// the session's own end — the three things that already close every entry
@@ -1681,7 +1694,7 @@ func (r *helperRegistry) stageReadoptHelper(ctx context.Context, f *hostedShellB
 		return err
 	}
 	if outcome.State != "" {
-		return errors.New(outcome.Message)
+		return openOutcomeError(outcome)
 	}
 	r.mu.Lock()
 	if r.lifecycleStopping != nil && r.lifecycleStopping.Load() {

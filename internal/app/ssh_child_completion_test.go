@@ -2,8 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 
+	helperclient "github.com/shady2k/nocx/internal/helper/client"
 	"github.com/shady2k/nocx/internal/lifecycle"
 	"github.com/shady2k/nocx/internal/lifecyclepub"
 )
@@ -38,10 +41,11 @@ func (r *recordingLaneObserver) Accept(_ context.Context, ingest func() error, c
 // to a transport of its OWN driven through sshChildKernel — the shape
 // buildSSHChildBootstrap gives an ssh child's lifecycle listener.
 type sshChildStand struct {
-	pub   *lifecyclepub.Publisher
-	child lifecycle.DomainHandle
-	lane  lifecycle.LaneID
-	k     interface {
+	pub    *lifecyclepub.Publisher
+	parent lifecycle.DomainHandle
+	child  lifecycle.DomainHandle
+	lane   lifecycle.LaneID
+	k      interface {
 		Ingest(context.Context, lifecycle.TransportID, lifecycle.Envelope) error
 	}
 }
@@ -81,11 +85,95 @@ func newSSHChildStand(t *testing.T, observers *environmentEntryRegistry) *sshChi
 	if err != nil {
 		t.Fatalf("request the child domain: %v", err)
 	}
-	st := &sshChildStand{pub: pub, child: child, lane: lane, k: k}
+	st := &sshChildStand{pub: pub, parent: parent, child: child, lane: lane, k: k}
 	if err = k.Ingest(context.Background(), sshChildTransport, st.env(1, lifecycle.Event{Kind: lifecycle.KindHello, Hello: &lifecycle.Hello{Shell: "/bin/fake"}})); err != nil {
 		t.Fatalf("child hello: %v", err)
 	}
 	return st
+}
+
+// Like CompletionDownlink, the pane and the SSH listener share one acceptance
+// lock. TryLock lets the test detect a cycle without leaving either side stuck.
+type exitObserver struct {
+	recordingLaneObserver
+	accept sync.Mutex
+}
+
+func (o *exitObserver) Accept(ctx context.Context, ingest func() error, c *lifecycle.Complete) error {
+	if !o.accept.TryLock() {
+		return errors.New("queued SSH goodbye holds the pane's completion lock")
+	}
+	defer o.accept.Unlock()
+	return o.recordingLaneObserver.Accept(ctx, ingest, c)
+}
+
+func TestSSHChildGoodbyeLetsEarlierParentActivationEndExit(t *testing.T) {
+	observers := newEnvironmentEntryRegistry()
+	obs := &exitObserver{}
+	observers.register(t.Context(), "lane-ssh-child", obs)
+	st := newSSHChildStand(t, observers)
+	exit, err := st.pub.SubmitAttempt(st.child.Domain, "exit", "/", "", "submit-exit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.k.Ingest(t.Context(), sshChildTransport, st.env(2, lifecycle.Event{
+		Kind: lifecycle.KindStart, Start: &lifecycle.Start{AttemptID: &exit.ID, Command: "exit"},
+	})); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both frames arrive while the lane is busy projecting Start. Run the
+	// queued activation first, exactly as the server's FIFO must.
+	queue := make(chan func(), 2)
+	st.pub.SetLaneSubmission(func(ctx context.Context, _ lifecycle.LaneID, run func(context.Context)) error {
+		queue <- func() { run(ctx) }
+		return nil
+	})
+	activated := make(chan error, 1)
+	pane := helperclient.NewCompletionObservingKernel(st.pub, obs)
+	go func() {
+		activated <- st.pub.OrderLifecycleFrame(t.Context(), st.lane, func(ctx context.Context) error {
+			return pane.Ingest(ctx, "t-pane", lifecycle.Envelope{
+				Version: lifecycle.ProtocolVersion, Lane: st.lane, Domain: st.parent.Domain,
+				Epoch: st.parent.Epoch, Sequence: 3, Capability: st.parent.Capability,
+				Event: lifecycle.Event{Kind: lifecycle.KindDomainActivated, DomainActivated: &lifecycle.DomainActivatedEvent{}},
+			})
+		})
+	}()
+	parentTurn := <-queue
+	closed := make(chan error, 1)
+	go func() {
+		closed <- st.k.Ingest(t.Context(), sshChildTransport, st.env(3, lifecycle.Event{
+			Kind: lifecycle.KindDomainClosed, DomainClosed: &lifecycle.DomainClosedEvent{},
+		}))
+	}()
+	childTurn := <-queue
+	parentTurn()
+	childTurn()
+	closeErr := <-closed
+	if err := <-activated; err != nil {
+		t.Fatalf("parent activation blocked by queued SSH goodbye: %v", err)
+	}
+	if !errors.Is(closeErr, lifecycle.ErrDomainNotLive) {
+		t.Fatalf("late goodbye after the parent revoked the child: %v, want domain not live", closeErr)
+	}
+	if att, ok := st.pub.Attempt(exit.ID); !ok || att.State != lifecycle.AttemptUnknown {
+		t.Fatalf("exit after parent activation = %+v, want unknown", att)
+	}
+}
+
+func TestSSHChildCannotQueueWorkOnAnotherLane(t *testing.T) {
+	observers := newEnvironmentEntryRegistry()
+	observers.register(t.Context(), "lane-ssh-child", &recordingLaneObserver{})
+	st := newSSHChildStand(t, observers)
+	st.pub.SetLaneSubmission(func(context.Context, lifecycle.LaneID, func(context.Context)) error {
+		return errors.New("wrong-lane frame reached the queue")
+	})
+	env := st.env(2, lifecycle.Event{Kind: lifecycle.KindDomainClosed, DomainClosed: &lifecycle.DomainClosedEvent{}})
+	env.Lane = "other-pane"
+	if err := st.k.Ingest(t.Context(), sshChildTransport, env); !errors.Is(err, lifecycle.ErrWrongLane) {
+		t.Fatalf("wrong lane: %v", err)
+	}
 }
 
 func (st *sshChildStand) env(seq uint64, evt lifecycle.Event) lifecycle.Envelope {

@@ -506,6 +506,7 @@ func (s *session) loop() {
 	var frame []byte
 	var frameWritten int
 	var frameStep Step
+	var controlReplies [][]byte
 	var delivery []Event
 	var deadline time.Time
 	var stopStart context.CancelFunc
@@ -560,6 +561,7 @@ func (s *session) loop() {
 		pending = nil
 		plan = nil
 		cancelCommands = nil
+		controlReplies = nil
 		go func() {
 			ctx, cancel := context.WithDeadline(context.Background(), cleanupDeadline)
 			defer cancel()
@@ -858,6 +860,9 @@ func (s *session) loop() {
 				fail(fmt.Sprint("agent protocol: ", err))
 				return
 			}
+			for _, reply := range decoded.Replies {
+				controlReplies = append(controlReplies, bytes.Clone(reply))
+			}
 			if decoded.Response != nil && len(decoded.Events) > 0 {
 				fail("agent response envelope also carried turn events")
 				return
@@ -956,14 +961,21 @@ func (s *session) loop() {
 				// An admission selects the turn's model. Its first answer makes
 				// that choice durable before any answer text reaches the reader.
 				answers := ev.Kind == EventEnd || (ev.Kind == EventAnswerDelta && ev.Text != "")
-				if !cancelling && answers && pinnedModel == "" && current.selectedModel != "" {
-					if record := current.spec.ModelSelected; record != nil {
-						if err := record(context.WithoutCancel(current.ctx), current.selectedModel); err != nil {
-							fail(fmt.Sprint("record conversation model: ", err))
-							return
-						}
+				if !cancelling && answers && pinnedModel == "" {
+					selected := current.selectedModel
+					if selected == "" && decoded.Outcome != nil {
+						selected = decoded.Outcome.Model
 					}
-					pinnedModel = current.selectedModel
+					if selected != "" {
+						if record := current.spec.ModelSelected; record != nil {
+							if err := record(context.WithoutCancel(current.ctx), selected); err != nil {
+								fail(fmt.Sprint("record conversation model: ", err))
+								return
+							}
+						}
+						pinnedModel = selected
+						current.selectedModel = selected
+					}
 				}
 				if ev.Tool != nil {
 					switch ev.Kind {
@@ -1300,6 +1312,12 @@ func (s *session) loop() {
 			// command it asks the agent is the queue answer above.
 			if process == nil || current == nil || (terminal != nil && !recovering) || !exitBy.IsZero() {
 				continue
+			}
+			if len(frame) == 0 && len(controlReplies) > 0 {
+				frame = controlReplies[0]
+				controlReplies = controlReplies[1:]
+				frameWritten = 0
+				frameStep = Step{}
 			}
 			if len(frame) == 0 {
 				var step Step

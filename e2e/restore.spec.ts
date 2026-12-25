@@ -345,6 +345,24 @@ test.describe('the application opens on what you left (nocx-l21ib)', () => {
     await expect(toggle).toBeVisible({ timeout: 10_000 })
     await toggle.uncheck()
     await expect(toggle).not.toBeChecked()
+    // The control shows where the finger left it while `settings.set` is still
+    // in flight. Restarting the coordinator before its acknowledgement kills
+    // the write with it, so the next start still sees `restore.onStartup`
+    // true and restores the two tabs instead of starting clean.
+    await expect
+      .poll(
+        async () => {
+          const snapshot = (await rpc(
+            page,
+            restoreBackend.endpoint,
+            'settings.getSnapshot',
+            {},
+          )) as { values: Record<string, unknown> }
+          return snapshot.values['restore.onStartup']
+        },
+        { timeout: 10_000, message: 'the restore setting was not persisted before the restart' },
+      )
+      .toBe(false)
     await page.keyboard.press('Meta+w')
 
     await page.goto('about:blank')

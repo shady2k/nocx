@@ -202,7 +202,7 @@ export type SaveRoute =
 export function decideSaveRoute(profile: SSHProfile, dirty: ReadonlySet<string>): SaveRoute {
   if (dirty.size === 0) return { kind: 'noop' }
 
-  const nonPatchable: Record<string, true> = { name: true, host: true, group: true }
+  const nonPatchable: Record<string, true> = { name: true, host: true, group: true, keyPath: true }
   const hasNonPatchable = [...dirty].some((f) => nonPatchable[f])
 
   if (hasNonPatchable) {
@@ -531,6 +531,9 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     pendingMints: Set<Promise<SecretEntry | undefined>>
     settlePasswordAsk?: (entry: SecretEntry | undefined) => void
     hostModeRequest: number
+    preview?: { ready: boolean; completion: Promise<boolean> }
+    moveImpact?: Promise<GroupImpactResponse>
+    keyModePicked?: boolean
     /** Successful creates in this Add more series, including replies newer than the list. */
     confirmedCopies?: readonly SSHProfile[]
     /** The CREATE this opening is running, or undefined when none is. A second
@@ -1205,6 +1208,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
   }
 
   function closeGroupEditor() {
+    setGroupPasswordDraft('')
     setGroupDialogOpen(false)
     setEditingGroup(null)
     setGroupDraft(null)
@@ -1223,13 +1227,13 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     setGroupImpactBusy(true)
     try {
       const result = await props.client.groupImpact({ group: draft })
-      setGroupImpact(result)
+      if (groupDraft() === draft) setGroupImpact(result)
     } catch (err) {
       const message = (err as Error).message
       log.error('Failed to compute group impact', { message })
-      setGroupImpact(null)
+      if (groupDraft() === draft) setGroupImpact(null)
     } finally {
-      setGroupImpactBusy(false)
+      if (groupDraft() === draft) setGroupImpactBusy(false)
     }
   }
 
@@ -1242,8 +1246,44 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     if (!(await groupGate())) return
     setGroupApplyBusy(true)
     try {
-      // Key material save (publicKey paste mode in group defaults)
       const defaults = draft.defaults ?? {}
+      const password = groupPasswordDraft()
+      if (
+        draft.id &&
+        !(defaults.auth === 'password' && password) &&
+        defaults.passwordSecret &&
+        defaults.passwordSecret !== editingGroup()?.defaults?.passwordSecret
+      ) {
+        if (!groupImpact() || groupImpactBusy()) await computeGroupImpact(draft)
+        if (groupDraft() !== draft) return
+        if (!groupImpact())
+          throw new Error(
+            t(
+              'connections.group.impactUnavailable',
+              'Could not check affected connections. Try again.',
+            ),
+          )
+        if (groupImpact()?.dangerous && !dangerConfirmed()) return
+      }
+      if (defaults.auth === 'password' && password) {
+        let row: string | undefined
+        const store = async () => {
+          row = (await props.client.savePassword(password, secretNameFor('password', draft.name)))
+            .row
+        }
+        if (props.vaultController)
+          await props.vaultController.saveSecretWithVault(store, 'save this password')
+        else await store()
+        if (!row || groupDraft() !== draft || groupPasswordDraft() !== password) return
+        setGroupPasswordDraft('')
+        const bound = { ...draft, defaults: { ...defaults, passwordSecret: row } }
+        setGroupDraft(bound)
+        void loadSecretRows()
+        // Recheck affected connections with the new binding before applying.
+        setGroupImpact(null)
+        return await saveGroup()
+      }
+      // Key material save (publicKey paste mode in group defaults)
       if (defaults.auth === 'publicKey' && suppliesMaterial(groupKeyMode()) && groupKeyText()) {
         const generatedName = secretNameFor('private-key', draft.name)
         const saveKeymat = () => props.client.saveKeyMaterial(groupKeyText(), generatedName)
@@ -1312,6 +1352,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
         message: `${t('connections.toasts.savedGroup', 'Saved group')} "${draft.name}"`,
       })
     } catch (err) {
+      if (err instanceof VaultOperationCancelledError) return
       if (
         err instanceof RpcError &&
         typeof err.data === 'object' &&
@@ -1673,12 +1714,6 @@ export function ConnectionsView(props: ConnectionsViewProps) {
             onAuthChange={(value) => setGroupDefaultsField('auth', value)}
             passwordEntries={passwordEntries()}
             vaultState={vaultState()}
-            // The SHARED source, unmodified. A group default has no
-            // mint-and-bind of its own — it never had one — so a store row
-            // here takes the composition root's fallback: the Secrets page,
-            // with the name and the value already filled in (nocx-3o0ed.6).
-            // Adding a second binding path for a surface that has never asked
-            // for one is the "two answers to one question" this epic unwinds.
             passwordSource={passwordListSource()}
             passwordDraft={groupPasswordDraft()}
             onPasswordDraftChange={setGroupPasswordDraft}
@@ -2067,8 +2102,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
       options: {
         host: parsed.options.host,
         port: parsed.options.port ?? 22,
-        user: parsed.options.user ?? '',
-        auth: '',
+        user: parsed.options.user,
       },
     }
 
@@ -2106,6 +2140,8 @@ export function ConnectionsView(props: ConnectionsViewProps) {
 
   function openEditDialog(profile: SSHProfile, confirmedCopies?: readonly SSHProfile[]) {
     const owner = beginOpening(confirmedCopies)
+    setResolvedDraft(undefined)
+    setClearedCredentialInputs(new Set<CredentialInput>())
     ensureSshAliases()
     setProfileSection('general')
     setEditing(profile)
@@ -2115,9 +2151,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     // Open on the key source the connection actually uses: the bound secret,
     // the path, or the default. A saved connection must show what it
     // authenticates with, not the first segment (b5bu).
-    setProfileKeyMode(
-      profile.options.keySecret ? 'secret' : profile.options.keyPath ? 'path' : DEFAULT_KEY_MODE,
-    )
+    showCredentialKeyMode(profile)
     setProfileKeyText('')
     setProfileKeyFingerprint(undefined)
     setProfileKeyTextError(undefined)
@@ -2389,24 +2423,96 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     return findConnectionCollisions(draft, [...listed, ...(confirmed ?? [])], sshAliases())
   })
 
-  /**
-   * THE owner of "what value does this field resolve to while the editor is
-   * open". The inputs paint it and validation reads it, so a fallback the
-   * field invents cannot disagree with a validator that never saw it
-   * (nocx-a88r: the port input painted 22 while the validator rejected the
-   * empty draft). Draft edits win while dirty; an explicit stored value wins
-   * over the inherited one; the effective cascade (group/global/hardcoded
-   * default) answers only the fields this profile omits.
-   */
+  const credentialFields = [
+    'user',
+    'auth',
+    'passwordSecret',
+    'keyPath',
+    'keySecret',
+    'keyPassphraseSecret',
+  ] as const
+
+  const [resolvedDraft, setResolvedDraft] = createSignal<Record<string, unknown>>()
+  type CredentialInput = 'user' | 'keyPath'
+  const [clearedCredentialInputs, setClearedCredentialInputs] = createSignal(
+    new Set<CredentialInput>(),
+  )
+
+  const draftCredentials = createMemo(
+    (previous?: {
+      owner: EditorOpening
+      group: string
+      options: Partial<SSHProfile['options']>
+    }) => {
+      const draft = editing()
+      const owner = opening
+      if (!draft || !owner) return undefined
+      const group = draft.group ?? ''
+      const options = Object.fromEntries(credentialFields.map((key) => [key, draft.options[key]]))
+      if (
+        previous?.owner === owner &&
+        previous.group === group &&
+        credentialFields.every((key) => previous.options[key] === options[key])
+      )
+        return previous
+      return { owner, group, options }
+    },
+  )
+
+  createEffect(() => {
+    const draft = draftCredentials()
+    if (!draft) return
+    const { owner } = draft
+    // Keep the last preview on screen while the current request is pending.
+    // Clearing it would unmount the authentication controls mid-edit.
+    const preview: NonNullable<EditorOpening['preview']> = {
+      ready: false,
+      completion: props.client
+        .previewDraft(draft.group, draft.options)
+        .then((values) => {
+          if (owner !== opening || owner.preview !== preview) return false
+          setResolvedDraft(values)
+          if (!owner.keyModePicked && !untrack(profileKeyText)) {
+            showCredentialKeyMode(untrack(editing)!)
+          }
+          preview.ready = true
+          return true
+        })
+        .catch((err: unknown) => {
+          if (owner === opening && owner.preview === preview) {
+            log.error('Failed to resolve SSH defaults', { message: (err as Error).message })
+            showToast({
+              level: 'danger',
+              message: t(
+                'connections.auth.previewFailed',
+                'Could not load SSH defaults. Select the group again or reopen the connection.',
+              ),
+            })
+          }
+          return false
+        }),
+    }
+    owner.preview = preview
+  })
+
+  function showCredentialKeyMode(profile: SSHProfile) {
+    const key =
+      profile.options.keySecret || profile.options.keyPath ? profile.options : resolvedDraft()
+    setProfileKeyMode(key?.keySecret ? 'secret' : key?.keyPath ? 'path' : DEFAULT_KEY_MODE)
+  }
+
+  /** Both inputs and validators read the same effective value (nocx-a88r). */
   function fieldValue(key: string): unknown {
     const draft = editing()
     if (!draft) return undefined
     const dirty = dirtyFields()
-    if (dirty.has(key)) {
-      return (draft.options as unknown as Record<string, unknown>)[key]
-    }
     const own = (draft.options as unknown as Record<string, unknown>)[key]
+    if (key === 'passwordSecret' && profilePasswordValue()) return undefined
     if (own !== undefined && own !== null) return own
+    if (credentialFields.some((field) => field === key)) return resolvedDraft()?.[key]
+    if (dirty.has(key)) return undefined
+    const resolved = resolvedDraft()?.[key]
+    if (resolved !== undefined) return resolved
     const eff = effectiveData()[draft.id]?.fields[key]
     if (eff !== undefined) return eff.value
     return undefined
@@ -2488,9 +2594,8 @@ export function ConnectionsView(props: ConnectionsViewProps) {
       // at connect time. The key may come from a stored secret, a path, or
       // pasted material — whichever it is, a missing key blocks save.
       key: () => {
-        const p = formProfile()
-        if (!p || p.options.auth !== 'publicKey') return undefined
-        if (p.options.keySecret || p.options.keyPath) return undefined
+        if (fieldText('auth') !== 'publicKey') return undefined
+        if (fieldValue('keySecret') || fieldValue('keyPath')) return undefined
         if (suppliesMaterial(profileKeyMode()) && profileKeyText()) return undefined
         return 'Choose a private key: a file, a path, pasted material, or a stored secret'
       },
@@ -2565,6 +2670,16 @@ export function ConnectionsView(props: ConnectionsViewProps) {
   // ── Save / delete / connect ────────────────────────────────────────────
 
   async function saveProfile(owner: EditorOpening, profile: SSHProfile): Promise<void> {
+    const preview = owner.preview
+    if (
+      !preview ||
+      (!preview.ready &&
+        (!(await preview.completion) ||
+          owner !== opening ||
+          preview !== owner.preview ||
+          editing() !== profile))
+    )
+      return
     // All editor inputs belong to the press of Save, not its continuation.
     const isNew = !profile.id || !profiles().some((x) => x.id === profile.id)
     if (!isNew) return saveProfileOnce(owner, profile, false)
@@ -2620,7 +2735,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
     }
 
     // Key material save (publicKey paste/upload mode)
-    if (profile.options.auth === 'publicKey' && suppliesMaterial(keyMode) && keyText) {
+    if (auth === 'publicKey' && suppliesMaterial(keyMode) && keyText) {
       const generatedName = generatedSecretName(
         'private-key',
         profile.options.user,
@@ -2767,6 +2882,9 @@ export function ConnectionsView(props: ConnectionsViewProps) {
       return
     }
 
+    // Switching key input modes can clear an already absent path. Only a
+    // real path change needs the full update (keyPath has no patch route).
+    if (profile.options.keyPath === origProfile?.options.keyPath) dirty.delete('keyPath')
     const route = decideSaveRoute(profile, dirty)
 
     switch (route.kind) {
@@ -2825,22 +2943,29 @@ export function ConnectionsView(props: ConnectionsViewProps) {
 
       case 'patch':
         try {
-          const eff = await (route.patchSet &&
-          Object.keys(route.patchSet).some((k) =>
+          // JSON drops undefined values. Send explicit unsets to remove
+          // stored overrides, including a legacy empty login or Auto method.
+          const unset = Object.keys(route.patchSet).filter(
+            (key) => route.patchSet[key] === undefined,
+          )
+          const set = Object.fromEntries(
+            Object.entries(route.patchSet).filter(([, value]) => value !== undefined),
+          )
+          const params = { id: profile.id, set, ...(unset.length ? { unset } : {}) }
+          const eff = await (Object.keys(set).some((k) =>
             ['options.passwordSecret', 'options.keySecret', 'options.keyPassphraseSecret'].includes(
               k,
             ),
-          ) &&
-          props.vaultController
+          ) && props.vaultController
             ? (async () => {
                 let out: EffectiveProfileDTO
                 const client = props.client
                 await props.vaultController!.saveSecretWithVault(async () => {
-                  out = await client.patchProfile({ id: profile.id, set: route.patchSet })
+                  out = await client.patchProfile(params)
                 }, 'use a saved secret')
                 return out!
               })()
-            : props.client.patchProfile({ id: profile.id, set: route.patchSet }))
+            : props.client.patchProfile(params))
           setEffectiveData((prev) => ({ ...prev, [profile.id]: eff }))
           const methodResult = await saveHostMode(owner, profile, hostMethod)
 
@@ -2870,12 +2995,15 @@ export function ConnectionsView(props: ConnectionsViewProps) {
   async function computeMoveImpact(owner: EditorOpening, profileId: string, targetGroupId: string) {
     whileOpen(owner, () => setProfileMoveImpact(null))
     try {
-      const result = await props.client.moveImpact({ profileIds: [profileId], targetGroupId })
-      whileOpen(owner, () => setProfileMoveImpact(result))
+      const request = props.client.moveImpact({ profileIds: [profileId], targetGroupId })
+      owner.moveImpact = request
+      const result = await request
+      whileOpen(owner, () => {
+        if (owner.moveImpact === request) setProfileMoveImpact(result)
+      })
     } catch (err) {
       const message = (err as Error).message
       log.error('Failed to compute move impact', { message })
-      whileOpen(owner, () => setProfileMoveImpact(null))
     }
   }
 
@@ -3246,9 +3374,35 @@ export function ConnectionsView(props: ConnectionsViewProps) {
       })
     }
 
-    const keyPathValue = () => fvStr('keyPath')
+    // Clearing either text box is a local editing choice. The draft omits the
+    // override, so the server can still resolve the inherited value for Save.
+    const credentialInputValue = (key: CredentialInput) =>
+      clearedCredentialInputs().has(key) ? '' : fvStr(key)
+    function setCredentialInput(key: CredentialInput, value: string | undefined) {
+      setClearedCredentialInputs((previous) => {
+        const next = new Set(previous)
+        if (value === undefined) next.add(key)
+        else next.delete(key)
+        return next
+      })
+      setOption(key, value)
+    }
+    const keyPathValue = () => credentialInputValue('keyPath')
+    function useGroupCredentials() {
+      if (opening) opening.keyModePicked = false
+      setClearedCredentialInputs(new Set<CredentialInput>())
+      for (const field of credentialFields) {
+        if (profile().options[field] !== undefined) setOption(field, undefined)
+      }
+      setProfilePasswordValue('')
+      setProfileKeyText('')
+      setProfileKeyFingerprint(undefined)
+      setProfileKeyTextError(undefined)
+      showCredentialKeyMode(profile())
+    }
     function handleKeyPathChange(v: string | undefined) {
-      setOption('keyPath', v || undefined)
+      if (opening) opening.keyModePicked = true
+      setCredentialInput('keyPath', v || undefined)
       // A path and a bound key secret are mutually exclusive (ADR-0017).
       setOption('keySecret', undefined)
     }
@@ -3447,8 +3601,15 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                 <Stack>
                   <AuthenticationEditor
                     id="profile-auth"
-                    username={fvStr('user')}
-                    onUsernameChange={(value) => setOption('user', value)}
+                    authSuffix={
+                      <Show when={profile().group}>
+                        <Button variant="default" onClick={useGroupCredentials}>
+                          {t('connections.auth.useGroup', 'Use group credentials')}
+                        </Button>
+                      </Show>
+                    }
+                    username={credentialInputValue('user')}
+                    onUsernameChange={(value) => setCredentialInput('user', value)}
                     auth={fvStr('auth') as AuthMode}
                     onAuthChange={(value) => setOption('auth', value)}
                     passwordEntries={passwordEntries()}
@@ -3481,6 +3642,7 @@ export function ConnectionsView(props: ConnectionsViewProps) {
                           id="profile-key"
                           mode={profileKeyMode()}
                           onModeChange={(value) => {
+                            if (opening) opening.keyModePicked = true
                             const prev = profileKeyMode()
                             if (value === 'material') {
                               handleKeyPathChange(undefined)

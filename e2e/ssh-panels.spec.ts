@@ -84,14 +84,18 @@ import {
   test,
   type Page,
 } from './harness'
+import { readStand } from './stand'
 import { dropFileOnActivePane } from './drop-gesture'
 import { killFarHelper } from './far-helper-faults'
 import { startFaultProxy, type FaultProxy } from './fault-proxy'
 import { createRepo, type GitRepo } from './git-fixture'
 import {
+  cleanupAfterFailedStart,
+  createShortRemoteHome,
   hostKeyFingerprint,
   portsExecs,
   recordHostMethod,
+  removeDirsIndependently,
   rpc,
   startSshd,
   stopSshd,
@@ -128,15 +132,11 @@ const RAW_SENTENCE = 'This host uses Raw integration, so the nocx helper is not 
 const LOST_SENTENCE = 'The nocx helper stopped on this connection.'
 const PAUSED_SENTENCE = 'The connection is paused, so the nocx helper is not reachable.'
 
-/** The disposable stand home the backend was launched with — where its ssh
- *  client reads known_hosts from. */
-const STAND_HOME = process.env.NOCX_E2E_HOME_DIR || path.resolve(__dirname, '..', '.e2e', 'home')
-
 /** The far host's key, trusted in the backend's home. REPLACED, never
  *  appended: every fixture spawn mints a fresh key, and a stale line for a
  *  dead one makes the backend refuse the connection. */
 function trustHostKey(knownHosts: string): void {
-  const sshDir = path.join(STAND_HOME, '.ssh')
+  const sshDir = path.join(readStand().home, '.ssh')
   mkdirSync(sshDir, { recursive: true, mode: 0o700 })
   writeFileSync(path.join(sshDir, 'known_hosts'), knownHosts + '\n')
 }
@@ -159,7 +159,7 @@ function trustHostKey(knownHosts: string): void {
  *  authenticate without a person and leave the spec's own ask waiting for a
  *  dialog that never comes. */
 function writeSSHConfigAlias(alias: string, port: number, user: string): () => void {
-  const sshDir = path.join(STAND_HOME, '.ssh')
+  const sshDir = path.join(readStand().home, '.ssh')
   mkdirSync(sshDir, { recursive: true, mode: 0o700 })
   const file = path.join(sshDir, 'config')
   const previous: Buffer | null = existsSync(file) ? readFileSync(file) : null
@@ -205,32 +205,59 @@ async function startHost(
   // home that is not the checkout would leave every Git scenario looking at
   // an empty directory. The helper's own `.nocx` tree is excluded from git so
   // it cannot show up as a change.
-  const repo = createRepo()
-  writeFileSync(path.join(repo.root, '.git', 'info', 'exclude'), '.nocx/\n', { flag: 'a' })
-  const remoteHome = repo.root
-  const killDir = killable ? mkdtempSync(path.join(tmpdir(), 'nocx-ssh-panels-kill-')) : null
-  const fixture = await startSshd({
-    home: remoteHome,
-    cwd: repo.root,
-    ...(portsTools === undefined ? {} : { portsTools }),
-    ...(killDir === null
-      ? { args: extraArgs.length === 0 ? undefined : extraArgs }
-      : { args: ['-helper-kill-dir', killDir, '-shell', 'zsh', ...extraArgs] }),
-  })
-  return { fixture, remoteHome, repo, killDir }
+  const remoteHome = createShortRemoteHome()
+  let killDir: string | null = null
+  return cleanupAfterFailedStart(
+    async () => {
+      const repo = createRepo({ root: remoteHome })
+      writeFileSync(path.join(repo.root, '.git', 'info', 'exclude'), '.nocx/\n', { flag: 'a' })
+      killDir = killable ? mkdtempSync(path.join(tmpdir(), 'nocx-ssh-panels-kill-')) : null
+      const fixture = await startSshd({
+        home: remoteHome,
+        cwd: repo.root,
+        ...(portsTools === undefined ? {} : { portsTools }),
+        ...(killDir === null
+          ? { args: extraArgs.length === 0 ? undefined : extraArgs }
+          : { args: ['-helper-kill-dir', killDir, '-shell', 'zsh', ...extraArgs] }),
+      })
+      return { fixture, remoteHome, repo, killDir }
+    },
+    () => [remoteHome, killDir],
+  )
 }
 
-async function stopHost(host: Host): Promise<void> {
+async function stopFixtureAndDirs(
+  fixture: SshdFixture,
+  dirs: readonly (string | null | undefined)[],
+): Promise<void> {
   // The kill AND the port-tool directory it created: a killed fixture runs no
   // deferred function, so the teardown a spec performs is the one that removes
   // what the fixture made (sshd-fixture.ts stopSshd).
-  await stopSshd(host.fixture)
+  let firstError: unknown
+  let failed = false
+  try {
+    await stopSshd(fixture)
+  } catch (error) {
+    firstError = error
+    failed = true
+  }
   // The far helper is this machine's process too: between the daemon's death
   // and the fixture's, one can still be writing its `.nocx` tree under the
   // home, which is the checkout. Retries are the difference between a cleanup
   // that reports the product and one that reports itself.
-  rmSync(host.repo.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
-  if (host.killDir !== null) rmSync(host.killDir, { recursive: true, force: true })
+  try {
+    removeDirsIndependently(dirs, { maxRetries: 20, retryDelay: 100 })
+  } catch (error) {
+    if (!failed) {
+      firstError = error
+      failed = true
+    }
+  }
+  if (failed) throw firstError
+}
+
+async function stopHost(host: Host): Promise<void> {
+  await stopFixtureAndDirs(host.fixture, [host.repo.root, host.killDir])
 }
 
 /** Answer the connection-password ask the fixture poses: the one password it
@@ -352,30 +379,49 @@ async function wire(
   },
 ): Promise<Wired> {
   const host = await startHost(opts.killable, opts.portsTools)
-  const proxy = opts.throughProxy
-    ? await startFaultProxy(host.fixture.host, host.fixture.port)
-    : null
-  const port = proxy === null ? host.fixture.port : proxy.port
-  trustHostKey(knownHostsFor(host.fixture, port))
+  let proxy: FaultProxy | null = null
+  let profileId: string | null = null
+  try {
+    proxy = opts.throughProxy ? await startFaultProxy(host.fixture.host, host.fixture.port) : null
+    const port = proxy === null ? host.fixture.port : proxy.port
+    trustHostKey(knownHostsFor(host.fixture, port))
 
-  await page.goto('/')
-  await appReadyForInput(page)
-  await expect(page.locator(TAB)).toHaveCount(1)
+    await page.goto('/')
+    await appReadyForInput(page)
+    await expect(page.locator(TAB)).toHaveCount(1)
 
-  const endpoint = await resolveBackend(page)
-  const profileName = `e2e-ssh-panels-${Date.now()}-${opts.mode}`
-  const created = await rpc<{ id: string }>(page, endpoint, 'profiles.create', {
-    type: 'ssh',
-    name: profileName,
-    options: {
-      host: '127.0.0.1',
-      port,
-      user: host.fixture.user,
-      keyPath: host.fixture.userKey,
-    },
-  })
-  await recordHostMethod(page, endpoint, hostKeyFingerprint(host.fixture.knownHosts), opts.mode)
-  return { host, profileId: created.id, profileName, port, proxy }
+    const endpoint = await resolveBackend(page)
+    const profileName = `e2e-ssh-panels-${Date.now()}-${opts.mode}`
+    const created = await rpc<{ id: string }>(page, endpoint, 'profiles.create', {
+      type: 'ssh',
+      name: profileName,
+      options: {
+        host: '127.0.0.1',
+        port,
+        user: host.fixture.user,
+        keyPath: host.fixture.userKey,
+      },
+    })
+    profileId = created.id
+    await recordHostMethod(page, endpoint, hostKeyFingerprint(host.fixture.knownHosts), opts.mode)
+    return { host, profileId: created.id, profileName, port, proxy }
+  } catch (error) {
+    if (profileId !== null) {
+      try {
+        const endpoint = await resolveBackend(page)
+        await rpc(page, endpoint, 'profiles.delete', { id: profileId })
+      } catch {
+        // Preserve the original setup failure.
+      }
+    }
+    if (proxy !== null) await proxy.close().catch(() => undefined)
+    try {
+      await stopHost(host)
+    } catch {
+      // Preserve the original setup failure.
+    }
+    throw error
+  }
 }
 
 async function unwire(page: Page, wired: Wired): Promise<void> {
@@ -387,6 +433,45 @@ async function unwire(page: Page, wired: Wired): Promise<void> {
   }
   if (wired.proxy !== null) await wired.proxy.close().catch(() => undefined)
   await stopHost(wired.host)
+}
+
+const MAX_SOCKET_PATH_BYTES = 103
+
+/** Confirm the backend prepared a per-pane tool socket under remoteHome within
+ *  the Darwin/Linux sun_path bound. Reads the worker's backend log because
+ *  cmd/e2e-sshd rejects streamlocal-forward@openssh.com and the backend removes
+ *  the spawn-* directory immediately after that refusal. */
+async function expectToolSocketPrepared(remoteHome: string): Promise<void> {
+  const sampleSocket = path.join(remoteHome, '.nocx', 'run', `spawn-${'0'.repeat(32)}`, 'tool.sock')
+  expect(Buffer.byteLength(sampleSocket, 'utf8')).toBeLessThanOrEqual(MAX_SOCKET_PATH_BYTES)
+  const info = test.info()
+  const backendLog = path.join(
+    info.project.outputDir,
+    'stand',
+    String(info.workerIndex),
+    'backend.log',
+  )
+  const escapedHome = remoteHome.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const preparedLine = new RegExp(
+    `msg="far pane: tool socket prepared".*path=(${escapedHome}/\\.nocx/run/spawn-[0-9a-f]{32}/tool\\.sock)\\b`,
+  )
+  let socketPath = ''
+  await expect
+    .poll(
+      () => {
+        if (!existsSync(backendLog)) return false
+        const match = preparedLine.exec(readFileSync(backendLog, 'utf8'))
+        if (!match) return false
+        socketPath = match[1]
+        return true
+      },
+      {
+        timeout: 30_000,
+        message: `expected "far pane: tool socket prepared" for ${remoteHome} in ${backendLog}`,
+      },
+    )
+    .toBe(true)
+  expect(Buffer.byteLength(socketPath, 'utf8')).toBeLessThanOrEqual(MAX_SOCKET_PATH_BYTES)
 }
 
 /** The helper's installs on the far host: one directory per generation. */
@@ -495,6 +580,7 @@ test('a serving helper opens the repository and says nothing on the head', async
     await selectSavedSSHProfile(page, wired.profileName)
     await openHelperPaneAfterServing(page, wired.profileName)
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 30_000 })
+    await expectToolSocketPrepared(wired.host.remoteHome)
 
     await showSidebarView(page, 'git')
     await expect(page.locator(GIT_BRANCH)).toBeVisible({ timeout: 60_000 })
@@ -559,19 +645,22 @@ test('one port tool on one host: the saved tab and the hand-typed tab both list 
   // because a hand-typed tab carries no stored credential of its own — the
   // saved profile below is seeded the same way (no stored secret), so both tabs
   // meet the same ask against the same listener.
-  const repo = createRepo()
-  writeFileSync(path.join(repo.root, '.git', 'info', 'exclude'), '.nocx/\n', { flag: 'a' })
+  const remoteHome = createShortRemoteHome()
   const password = 'e2e-ports-parity-42'
-  const fixture = await startSshd({
-    home: repo.root,
-    cwd: repo.root,
-    portsTools: 'fake',
-    args: ['-password', password],
-  })
+  let fixture: SshdFixture | null = null
   const profileName = `e2e-ssh-panels-parity-${Date.now()}`
   let profileId: string | null = null
   let restoreSSHConfig: (() => void) | null = null
+  let testFailed = false
   try {
+    const repo = createRepo({ root: remoteHome })
+    writeFileSync(path.join(repo.root, '.git', 'info', 'exclude'), '.nocx/\n', { flag: 'a' })
+    fixture = await startSshd({
+      home: remoteHome,
+      cwd: repo.root,
+      portsTools: 'fake',
+      args: ['-password', password],
+    })
     trustHostKey(fixture.knownHosts)
     await page.goto('/')
     await appReadyForInput(page)
@@ -593,6 +682,7 @@ test('one port tool on one host: the saved tab and the hand-typed tab both list 
     await answerPasswordAsk(page, password)
     await expect(page.locator(TAB)).toHaveCount(2, { timeout: 60_000 })
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 30_000 })
+    await expectToolSocketPrepared(repo.root)
     // The tab in front is the SAVED one, and what follows is what it shows.
     await expect(page.locator(TAB).nth(1)).toHaveAttribute('aria-selected', 'true')
 
@@ -658,6 +748,9 @@ test('one port tool on one host: the saved tab and the hand-typed tab both list 
       timeout: 60_000,
     })
     await expect(page.locator('[data-testid="ports-forward"]')).toHaveCount(1)
+  } catch (error) {
+    testFailed = true
+    throw error
   } finally {
     // The backend's ssh config goes back FIRST: every later assertion in this
     // spec would otherwise run against an alias this run invented. Its own
@@ -679,8 +772,21 @@ test('one port tool on one host: the saved tab and the hand-typed tab both list 
         // A cleanup that throws would replace the real failure with its own.
       }
     }
-    await stopSshd(fixture)
-    rmSync(repo.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    if (fixture === null) {
+      try {
+        removeDirsIndependently([remoteHome], { maxRetries: 20, retryDelay: 100 })
+      } catch {
+        // Preserve the startup failure before READY.
+      }
+    } else if (testFailed) {
+      try {
+        await stopFixtureAndDirs(fixture, [remoteHome])
+      } catch {
+        // Preserve the primary test error; stopFixtureAndDirs already ran both cleanups.
+      }
+    } else {
+      await stopFixtureAndDirs(fixture, [remoteHome])
+    }
   }
 })
 
@@ -739,6 +845,7 @@ test('a host with no port tool says so, while Git and Files keep working', async
     await selectSavedSSHProfile(page, wired.profileName)
     await openHelperPaneAfterServing(page, wired.profileName)
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 30_000 })
+    await expectToolSocketPrepared(wired.host.remoteHome)
 
     await showSidebarView(page, 'ports')
     await expect(page.getByText('Could not determine what is listening')).toBeVisible({
@@ -779,6 +886,7 @@ test('a cut pauses the axis, and the return opens the repository again with no p
   try {
     await selectSavedSSHProfile(page, wired.profileName)
     await openHelperPaneAfterServing(page, wired.profileName)
+    await expectToolSocketPrepared(wired.host.remoteHome)
     await showSidebarView(page, 'git')
     await expect(page.locator(GIT_BRANCH)).toBeVisible({ timeout: 60_000 })
 
@@ -1070,6 +1178,7 @@ test('a serving helper lets Files list, open, upload and download on the far hos
     await selectSavedSSHProfile(page, wired.profileName)
     await openHelperPaneAfterServing(page, wired.profileName)
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 30_000 })
+    await expectToolSocketPrepared(wired.host.remoteHome)
     await openFilesOnTab(page, wired.host.repo.root)
 
     // LIST: the repository's own tracked file is on screen, and a serving
@@ -1188,6 +1297,7 @@ test('a cut pauses the Files panel, and the return lists again with the opened f
     await openHelperPaneAfterServing(page, wired.profileName)
     // Verify the first Helper pane and the Files tree share a serving connection.
     await expect(page.locator(HEAD)).toHaveAttribute('data-helper', 'serving', { timeout: 90_000 })
+    await expectToolSocketPrepared(wired.host.remoteHome)
     await openFilesOnTab(page, wired.host.repo.root)
 
     // A folder the person opened by hand: it is what must survive the pause.
@@ -1415,6 +1525,7 @@ test('a directory that cannot be read shows its refusal while the axis stays ser
     const broken = seedRemoteDir(wired.host, 'not-a-dir')
     await selectSavedSSHProfile(page, wired.profileName)
     await openHelperPaneAfterServing(page, wired.profileName)
+    await expectToolSocketPrepared(wired.host.remoteHome)
     await openFilesOnTab(page, wired.host.repo.root)
     const row = page.locator(`${FILES_ROW}[data-path="${broken}"]`).getByRole('treeitem')
     await expect(row).toHaveAttribute('data-disclosure', 'collapsed', { timeout: 30_000 })

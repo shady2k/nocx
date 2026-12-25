@@ -160,6 +160,43 @@ func footprintStatusHarness(t *testing.T, facts *ssh.InstalledFactStore, profs [
 	return ws, resolver
 }
 
+func TestFootprintStatus_HelperRemovableProfile(t *testing.T) {
+	for _, tc := range []struct {
+		identity string
+		cfg      ssh.HostConfig
+	}{
+		{"pi@[2001:db8::1]:2222", ssh.HostConfig{User: "pi", HostName: "2001:db8::1", Port: 2222}},
+		{"db.example:22", ssh.HostConfig{HostName: "db.example", Port: 22}},
+	} {
+		t.Run(tc.identity, func(t *testing.T) {
+			installs := consent.NewInstallStore(log.NewSlogAdapter(nil), storage.NewDocumentStore(t.TempDir()), "helper-installs.json")
+			if err := installs.Record(consent.Install{Identity: tc.identity, Fingerprint: "SHA256:trusted", Path: "/home/remote/.nocx/helper/1"}); err != nil {
+				t.Fatal(err)
+			}
+			profiles := []profile.SSHProfile{{Base: profile.Base{ID: "p_01"}, Options: profile.StoredSSHProfileOptions{Host: tc.cfg.HostName}}}
+			resolver := newLauncherTestResolver()
+			resolver.add(tc.cfg.HostName, tc.cfg)
+			ws, _ := footprintStatusHarness(t, nil, profiles,
+				WithSSHConfigResolver(resolver, "/nonexistent/config"),
+				WithProfileResolver(&fixedProfileResolver{host: tc.cfg.HostName, cfg: &ssh.ConnectConfig{User: tc.cfg.User, Port: tc.cfg.Port}}),
+				WithHelperInstallStore(installs), WithHostKeyIndex(&fakeHostKeyIndex{fingerprints: []string{"SHA256:trusted"}}))
+			conn := connectWS(t, ws)
+			defer func() { _ = conn.Close() }()
+			resp := vaultCall(t, conn, "shell.footprint.status", map[string]any{}, 1)
+			if resp.Error != nil {
+				t.Fatal(resp.Error)
+			}
+			var got shellFootprintStatusResult
+			if err := json.Unmarshal(resp.Result, &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Helpers) != 1 || got.Helpers[0].RemovableProfileID == nil || *got.Helpers[0].RemovableProfileID != "p_01" {
+				t.Fatalf("want removable profile p_01, got %s", resp.Result)
+			}
+		})
+	}
+}
+
 func TestFootprintStatus_OnlyOffersRemovalForMatchingHelperHostKey(t *testing.T) {
 	installs := consent.NewInstallStore(log.NewSlogAdapter(nil), storage.NewDocumentStore(t.TempDir()), "helper-installs.json")
 	for _, fingerprint := range []string{"SHA256:old", "SHA256:trusted"} {

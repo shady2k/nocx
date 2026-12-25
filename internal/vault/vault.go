@@ -110,6 +110,9 @@ type Vault struct {
 	// of the coalescing seam: every caller that finds it non-nil joins the
 	// ask instead of raising a second (unlock.go).
 	unlockPending *unlockPrompt
+	// onUnsealed is invoked outside v.mu after Unseal commits the unsealed
+	// state (nocx-6ouza).
+	onUnsealed func()
 	// beforeResolve runs immediately before an unlock prompt's answer is
 	// handed to its waiters. It is the one instant at which "no waiter is
 	// ever released while this prompt is still the pending one" can be
@@ -635,6 +638,7 @@ func (v *Vault) Unseal(ctx context.Context, req UnsealRequest) error {
 	// the state and releases every joined waiter with nil rather than with a
 	// cancelled context (unlock.go, nocx-1ebrs.7).
 	retireAsk := v.retireUnlockAskLocked()
+	onUnsealed := v.onUnsealed
 	v.mu.Unlock()
 
 	if retireAsk != nil {
@@ -644,7 +648,19 @@ func (v *Vault) Unseal(ctx context.Context, req UnsealRequest) error {
 	v.wakeAutoSeal()
 	v.logger.Info("vault unsealed", "duration", time.Since(t0))
 	v.recoverPendingImport(ctx)
+	if onUnsealed != nil {
+		onUnsealed()
+	}
 	return nil
+}
+
+// SetOnUnsealed registers a callback invoked after Unseal commits the unsealed
+// state. The callback runs outside the vault mutex so it may read Vault state
+// or kick off background reconciliation without deadlocking (nocx-6ouza).
+func (v *Vault) SetOnUnsealed(fn func()) {
+	v.mu.Lock()
+	v.onUnsealed = fn
+	v.mu.Unlock()
 }
 
 func (v *Vault) unsealWithPassphrase(pass string) ([]byte, error) {

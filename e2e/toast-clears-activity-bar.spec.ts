@@ -23,7 +23,7 @@
  * the window, so a vertical overlap is expected and says nothing.
  */
 import { appReadyForInput, test, expect, promptReady } from './harness'
-import { createRepo, cleanupRepo } from './git-fixture'
+import { createRepo, cleanupRepo, shellQuote } from './git-fixture'
 
 const TAB_TITLE = '.nocx-tab-title'
 const VIEW_GIT = 'button[data-view="git"]'
@@ -50,7 +50,7 @@ test('a toast does not cover the activity bar (nocx-nbxm6)', async ({ page }) =>
 
     // Park the shell in the repo — OSC 7 makes the cwd verified, and the tab
     // title is the frontend's own word that it processed it.
-    await page.keyboard.type(`cd ${repo.root}`)
+    await page.keyboard.type(`cd ${shellQuote(repo.root)}`)
     await page.keyboard.press('Enter')
     await expect(page.locator(TAB_TITLE).first()).toContainText(repo.basename, { timeout: 20_000 })
 

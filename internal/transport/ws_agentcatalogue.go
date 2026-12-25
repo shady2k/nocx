@@ -25,9 +25,10 @@ type agentModelDTO struct {
 	Name string `json:"name"`
 }
 type agentCatalogueRow struct {
-	ID        string            `json:"id"`
-	Readiness agentReadinessDTO `json:"readiness"`
-	Models    []agentModelDTO   `json:"models"`
+	ID           string                    `json:"id"`
+	Readiness    agentReadinessDTO         `json:"readiness"`
+	Models       []agentModelDTO           `json:"models"`
+	ToolBoundary agentharness.ToolBoundary `json:"toolBoundary"`
 }
 type agentRecordsCatalogueResult struct {
 	Agents []agentCatalogueRow `json:"agents"`
@@ -64,7 +65,7 @@ func (s *WSServer) agentCatalogueSpecs() []methodSpec {
 				for _, model := range agent.Models {
 					models = append(models, agentModelDTO{ID: model.ID, Name: model.Name})
 				}
-				rows = append(rows, agentCatalogueRow{ID: agent.ID, Readiness: agentReadinessDTO{State: agent.Readiness.State, Message: agent.Readiness.Message}, Models: models})
+				rows = append(rows, agentCatalogueRow{ID: agent.ID, Readiness: agentReadinessDTO{State: agent.Readiness.State, Message: agent.Readiness.Message}, Models: models, ToolBoundary: agent.ToolBoundary})
 			}
 			_ = r.TryResult(req.ID, mustMarshal(agentRecordsCatalogueResult{Agents: rows}))
 		}

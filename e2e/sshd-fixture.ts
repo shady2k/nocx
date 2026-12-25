@@ -25,13 +25,23 @@
 // the SERVER PROCESS's working directory — which, spawned from Playwright, is
 // the repo root. A tab's cwd is where a dropped file goes, so leaving that to
 // inheritance means uploading into the checkout. The caller states it.
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { createConnection } from 'node:net'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import type { Page } from '@playwright/test'
+import { readStand } from './stand'
 
 export interface SshdFixture {
   proc: ChildProcess
@@ -96,6 +106,8 @@ export interface SshdFixture {
    * something this side of the wire can otherwise observe.
    */
   portsTools: string
+  /** Parent temp root created before spawn when portsTools is enabled. */
+  portsToolsRoot?: string
   /**
    * Every machine-readable line the server has printed so far, in arrival
    * order — the handshake lines above and everything after READY.
@@ -140,6 +152,8 @@ export interface StartSshdOptions {
   pathPrefix?: string
   /** Extra flags, e.g. `['-password', 'secret']`. */
   args?: string[]
+  /** Override the default 30 s wait for READY (used by unit tests). */
+  readyTimeoutMs?: number
 }
 
 /**
@@ -186,25 +200,111 @@ export function portsExecs(fixture: SshdFixture): string[] {
  * server's defer still covers an orderly exit; this covers the teardown a spec
  * actually performs, and both are idempotent.
  */
-export async function stopSshd(fixture: SshdFixture): Promise<void> {
-  const { proc } = fixture
-  if (proc.exitCode === null && proc.signalCode === null) {
-    const exited = new Promise<void>((resolve) => {
-      if (proc.exitCode !== null || proc.signalCode !== null) resolve()
-      else proc.once('exit', () => resolve())
-    })
-    const hard = setTimeout(() => proc.kill('SIGKILL'), SHUTDOWN_GRACE_MS)
+export interface CleanupOptions {
+  maxRetries?: number
+  retryDelay?: number
+}
+
+/** Remove directories independently, throwing the first error encountered. */
+export function removeDirsIndependently(
+  dirs: readonly (string | null | undefined)[],
+  opts: CleanupOptions = {},
+): void {
+  let firstError: unknown
+  let failed = false
+  for (const dir of dirs) {
+    if (!dir) continue
+    try {
+      rmSync(dir, {
+        recursive: true,
+        force: true,
+        ...(opts.maxRetries === undefined ? {} : { maxRetries: opts.maxRetries }),
+        ...(opts.retryDelay === undefined ? {} : { retryDelay: opts.retryDelay }),
+      })
+    } catch (error) {
+      if (!failed) {
+        firstError = error
+        failed = true
+      }
+    }
+  }
+  if (failed) throw firstError
+}
+
+/** Run startup logic and, if it fails, remove every allocated directory
+ *  independently without letting a cleanup failure mask the startup error. */
+export async function cleanupAfterFailedStart<T>(
+  fn: () => Promise<T>,
+  dirs: () => readonly (string | null | undefined)[],
+): Promise<T> {
+  try {
+    return await fn()
+  } catch (error) {
+    try {
+      removeDirsIndependently(dirs(), { maxRetries: 20, retryDelay: 100 })
+    } catch {
+      // Preserve the original startup failure; every removal was attempted independently.
+    }
+    throw error
+  }
+}
+
+async function stopProcess(proc: ChildProcess): Promise<void> {
+  if (proc.pid === undefined || proc.exitCode !== null || proc.signalCode !== null) return
+  const exited = new Promise<void>((resolve) => {
+    if (proc.exitCode !== null || proc.signalCode !== null) resolve()
+    else proc.once('exit', () => resolve())
+  })
+  const hard = setTimeout(() => {
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL')
+  }, SHUTDOWN_GRACE_MS)
+  hard.unref?.()
+  try {
     proc.kill('SIGTERM')
     await exited
+  } finally {
     clearTimeout(hard)
   }
-  if (fixture.portsTools !== '') {
-    rmSync(fixture.portsTools, { recursive: true, force: true })
+}
+
+function removeFixtureArtifacts(portsTools: string, hostKeyCue: string, portsToolsRoot = ''): void {
+  let firstError: unknown
+  let failed = false
+  const attempt = (fn: () => void): void => {
+    try {
+      fn()
+    } catch (error) {
+      if (!failed) {
+        firstError = error
+        failed = true
+      }
+    }
   }
-  if (fixture.hostKeyCue !== '') {
-    // Only delete the fixture's own cue file; the caller owns the parent directory.
-    rmSync(fixture.hostKeyCue, { force: true })
+  if (portsTools !== '') attempt(() => rmSync(portsTools, { recursive: true, force: true }))
+  // Only delete the fixture's own cue file; the caller owns the parent directory.
+  if (hostKeyCue !== '') attempt(() => rmSync(hostKeyCue, { force: true }))
+  if (portsToolsRoot !== '') attempt(() => rmSync(portsToolsRoot, { recursive: true, force: true }))
+  if (failed) throw firstError
+}
+
+export async function stopSshd(fixture: SshdFixture): Promise<void> {
+  let firstError: unknown
+  let failed = false
+  try {
+    await stopProcess(fixture.proc)
+  } catch (error) {
+    firstError = error
+    failed = true
   }
+  try {
+    removeFixtureArtifacts(fixture.portsTools, fixture.hostKeyCue, fixture.portsToolsRoot)
+  } catch (error) {
+    if (!failed) {
+      firstError = error
+      failed = true
+    }
+  }
+  if (failed) throw firstError
 }
 
 /**
@@ -230,42 +330,55 @@ function sftpArgs(slow: SlowSftp | undefined): string[] {
   return ['-sftp-slow-until', slow.until, '-sftp-upload-bps', String(slow.bytesPerSecond)]
 }
 
-/**
- * Build (once per process) and spawn the fixture; resolve when it is READY.
- *
- * The build output is keyed by pid so concurrent runs never write each other's
- * binary mid-exec, and reused within a run because the compile costs seconds.
- */
+/** Allocate a short isolated remote HOME under canonical /tmp so helper tool
+ *  sockets stay within the 103-byte Unix socket path bound on Linux and macOS. */
+export function createShortRemoteHome(): string {
+  return mkdtempSync(path.join(realpathSync.native('/tmp'), 'ncx-r-'))
+}
+
+/** Spawn the fixture built in global setup and resolve when it is ready. */
 export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Promise<SshdFixture> {
-  const bin = path.resolve(process.env.TMPDIR ?? '/tmp', `nocx-e2e-sshd-${process.pid}`)
-  if (!existsSync(bin)) {
-    execFileSync('go', ['build', '-o', bin, './cmd/e2e-sshd'], {
-      cwd: path.resolve(__dirname, '..'),
-    })
-  }
-  const proc = spawn(
-    bin,
-    [
-      ...(opts.args ?? []),
-      ...(opts.portsTools === undefined ? [] : ['-ports-tools', opts.portsTools]),
-      ...sftpArgs(opts.slowSftp),
-    ],
-    {
-      stdio: ['ignore', 'pipe', 'inherit'],
-      cwd: opts.cwd,
-      env: {
-        ...process.env,
-        ...(opts.pathPrefix === undefined
-          ? {}
-          : { PATH: [opts.pathPrefix, process.env.PATH].join(path.delimiter) }),
-        HOME: opts.home,
-        ZDOTDIR: opts.home,
-        XDG_CONFIG_HOME: path.join(opts.home, '.config'),
-        XDG_DATA_HOME: path.join(opts.home, '.local', 'share'),
-        XDG_CACHE_HOME: path.join(opts.home, '.cache'),
+  // Allocate the parent directory for -ports-tools before spawn so timeout or
+  // SIGTERM between os.MkdirTemp and PORTSTOOLS= cannot orphan it in TMPDIR.
+  const portsToolsRoot =
+    opts.portsTools === undefined ? '' : mkdtempSync(path.join(tmpdir(), 'nocx-e2e-ports-tools-'))
+  let proc: ChildProcess
+  try {
+    proc = spawn(
+      readStand().sshd,
+      [
+        ...(opts.args ?? []),
+        ...(opts.portsTools === undefined
+          ? []
+          : ['-ports-tools', opts.portsTools, '-ports-tools-root', portsToolsRoot]),
+        ...sftpArgs(opts.slowSftp),
+      ],
+      {
+        stdio: ['ignore', 'pipe', 'inherit'],
+        cwd: opts.cwd,
+        env: {
+          ...process.env,
+          ...(opts.pathPrefix === undefined
+            ? {}
+            : { PATH: [opts.pathPrefix, process.env.PATH].join(path.delimiter) }),
+          HOME: opts.home,
+          ZDOTDIR: opts.home,
+          XDG_CONFIG_HOME: path.join(opts.home, '.config'),
+          XDG_DATA_HOME: path.join(opts.home, '.local', 'share'),
+          XDG_CACHE_HOME: path.join(opts.home, '.cache'),
+        },
       },
-    },
-  )
+    )
+  } catch (error) {
+    if (portsToolsRoot !== '') {
+      try {
+        rmSync(portsToolsRoot, { recursive: true, force: true })
+      } catch {
+        // Preserve the synchronous spawn failure.
+      }
+    }
+    throw error
+  }
 
   const { promise, resolve, reject } = Promise.withResolvers<SshdFixture>()
   let addr = ''
@@ -279,10 +392,60 @@ export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Pro
   // A line can split across pipe chunks; hold the partial tail so READY is
   // never missed (the same hazard nocxify-journey.spec.ts records).
   let remainder = ''
-  const timer = setTimeout(
-    () => reject(new Error(`e2e-sshd did not print READY: ${lines.join('|')}`)),
-    30_000,
-  )
+  let settled = false
+  const stdoutClosed =
+    !proc.stdout || proc.stdout.destroyed || proc.stdout.readableEnded
+      ? Promise.resolve()
+      : new Promise<void>((resolveStdout) => {
+          const done = () => {
+            proc.stdout?.off('end', done)
+            proc.stdout?.off('close', done)
+            proc.stdout?.off('error', done)
+            resolveStdout()
+          }
+          proc.stdout?.once('end', done)
+          proc.stdout?.once('close', done)
+          proc.stdout?.once('error', done)
+        })
+  const waitForStdoutDrain = async (): Promise<void> => {
+    if (proc.pid === undefined) return
+    let drainTimer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        stdoutClosed,
+        new Promise<void>((resolveDrain) => {
+          drainTimer = setTimeout(resolveDrain, SHUTDOWN_GRACE_MS)
+          drainTimer.unref?.()
+        }),
+      ])
+    } finally {
+      if (drainTimer !== undefined) clearTimeout(drainTimer)
+    }
+  }
+  const failStart = async (buildError: () => Error): Promise<void> => {
+    if (settled) return
+    settled = true
+    clearTimeout(timer)
+    try {
+      await stopProcess(proc)
+    } catch {
+      // Preserve the startup failure as the rejection reason.
+    }
+    try {
+      await waitForStdoutDrain()
+    } catch {
+      // Preserve the startup failure as the rejection reason.
+    }
+    try {
+      removeFixtureArtifacts(portsTools, hostKeyCue, portsToolsRoot)
+    } catch {
+      // Preserve the startup failure as the rejection reason.
+    }
+    reject(buildError())
+  }
+  const timer = setTimeout(() => {
+    void failStart(() => new Error(`e2e-sshd did not print READY: ${lines.join('|')}`))
+  }, opts.readyTimeoutMs ?? 30_000)
   proc.stdout?.on('data', (chunk: Buffer) => {
     remainder += chunk.toString()
     const parts = remainder.split('\n')
@@ -298,7 +461,8 @@ export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Pro
       if (trimmed.startsWith('HELPERKILL=')) helperKillFile = trimmed.slice(11)
       if (trimmed.startsWith('PORTSTOOLS=')) portsTools = trimmed.slice(11)
       if (trimmed.startsWith('HOSTKEYCUE=')) hostKeyCue = trimmed.slice(11)
-      if (trimmed === 'READY' && addr && userKey && knownHosts) {
+      if (trimmed === 'READY' && addr && userKey && knownHosts && !settled) {
+        settled = true
         clearTimeout(timer)
         const [host, port] = addr.split(':')
         resolve({
@@ -313,15 +477,18 @@ export function startSshd(opts: StartSshdOptions & { slowSftp?: SlowSftp }): Pro
           knownHosts,
           helperKillFile,
           portsTools,
+          portsToolsRoot: portsToolsRoot === '' ? undefined : portsToolsRoot,
           hostKeyCue,
           lines: () => lines,
         })
       }
     }
   })
+  proc.once('error', (error) => {
+    void failStart(() => new Error(`e2e-sshd failed to start: ${error.message}`))
+  })
   proc.on('exit', (code) => {
-    clearTimeout(timer)
-    reject(new Error(`e2e-sshd exited early (${code}): ${lines.join('|')}`))
+    void failStart(() => new Error(`e2e-sshd exited early (${code}): ${lines.join('|')}`))
   })
   return promise
 }

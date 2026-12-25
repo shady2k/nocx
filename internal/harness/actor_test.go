@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -1091,5 +1092,60 @@ func TestActorFailureKeepsCompletedUsage(t *testing.T) {
 	}
 	if got.Model != "test" || terminal.Outcome.Usage != got.Usage {
 		t.Fatalf("terminal and Wait differ: %+v, %+v", terminal.Outcome, got)
+	}
+}
+
+type replyProtocol struct {
+	shellProtocol
+	path string
+}
+
+func (p replyProtocol) Start(context.Context, TurnSpec) (Launch, error) {
+	script := `while read -r id name; do
+case "$name" in
+barrier) echo "response $id";;
+prompt)
+  echo request
+  read -r reply
+  printf '%s' "$reply" > ` + strconv.Quote(p.path) + `
+  echo end
+  break;;
+esac
+done`
+	return Launch{Argv: []string{"/bin/sh", "-c", script}}, nil
+}
+
+func (p replyProtocol) NewCodec(SessionInfo, Launch) Codec { return p }
+
+func (replyProtocol) Decode(line []byte) (Decoded, error) {
+	switch strings.TrimSpace(string(line)) {
+	case "request":
+		return Decoded{Replies: [][]byte{[]byte("{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"decision\":\"cancel\"}}\n")}}, nil
+	case "end":
+		return Decoded{Events: []Event{{Kind: EventEnd, Outcome: &Outcome{Model: "test"}}}}, nil
+	default:
+		return shellProtocol{}.Decode(line)
+	}
+}
+
+func TestDecodedRepliesReachTheAgentThroughTheSingleWritePoint(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "reply.txt")
+	m := NewSessionManager(Base{}, replyProtocol{path: path})
+	defer func() { _ = m.Close(ctx) }()
+	turn, err := m.Run(ctx, TurnSpec{ConversationID: "reply"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, waitErr := turn.Wait(ctx); waitErr != nil {
+		t.Fatalf("Wait: %v", waitErr)
+	}
+	raw, err := os.ReadFile(path) //nolint:gosec // test-owned file in t.TempDir
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(raw), `{"jsonrpc":"2.0","id":7,"result":{"decision":"cancel"}}`; got != want {
+		t.Fatalf("agent received reply %q, want %q", got, want)
 	}
 }

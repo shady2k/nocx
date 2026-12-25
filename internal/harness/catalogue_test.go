@@ -14,7 +14,7 @@ type catalogueConnector struct {
 	models    func(context.Context) ([]Model, error)
 }
 
-func (c *catalogueConnector) Facts() Facts                                { return Facts{} }
+func (c *catalogueConnector) Facts() Facts                                { return Facts{ToolBoundary: NocxToolsOnly} }
 func (c *catalogueConnector) Run(context.Context, TurnSpec) (Turn, error) { panic("unused") }
 func (c *catalogueConnector) Readiness(ctx context.Context) Readiness     { return c.readiness(ctx) }
 func (c *catalogueConnector) Models(ctx context.Context) ([]Model, error) { return c.models(ctx) }
@@ -45,10 +45,10 @@ func TestCatalogueReadinessAndOptionalModels(t *testing.T) {
 	}
 	offered := []Model{{ID: "model", Name: "Model"}}
 	want := []AgentCatalogue{
-		{ID: "not_configured", Readiness: Readiness{State: NotConfigured, Message: "not_configured"}, Models: offered},
-		{ID: "not_installed", Readiness: Readiness{State: NotInstalled, Message: "not_installed"}},
-		{ID: "ready", Readiness: Readiness{State: Ready, Message: "ready"}, Models: offered},
-		{ID: "without", Readiness: Readiness{State: Ready}},
+		{ID: "not_configured", Readiness: Readiness{State: NotConfigured, Message: "not_configured"}, Models: offered, ToolBoundary: NocxToolsOnly},
+		{ID: "not_installed", Readiness: Readiness{State: NotInstalled, Message: "not_installed"}, ToolBoundary: NocxToolsOnly},
+		{ID: "ready", Readiness: Readiness{State: Ready, Message: "ready"}, Models: offered, ToolBoundary: NocxToolsOnly},
+		{ID: "without", Readiness: Readiness{State: Ready}, ToolBoundary: NocxToolsOnly},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %#v, want %#v", got, want)
@@ -261,6 +261,8 @@ type snapshotConnector struct {
 	answer    CatalogueSnapshot
 }
 
+func (*snapshotConnector) Facts() Facts { return Facts{ToolBoundary: NocxToolsOnly} }
+
 func (c *snapshotConnector) Snapshot(context.Context) CatalogueSnapshot {
 	c.snapshots.Add(1)
 	return c.answer
@@ -283,7 +285,7 @@ func TestCatalogueRowComesFromOneObservation(t *testing.T) {
 	if connector.snapshots.Load() != 1 {
 		t.Fatalf("%d observations, want one", connector.snapshots.Load())
 	}
-	want := []AgentCatalogue{{ID: "agent", Readiness: answer.Readiness, Models: answer.Models}}
+	want := []AgentCatalogue{{ID: "agent", Readiness: answer.Readiness, Models: answer.Models, ToolBoundary: NocxToolsOnly}}
 	if !reflect.DeepEqual(rows, want) {
 		t.Fatalf("got %#v, want %#v", rows, want)
 	}

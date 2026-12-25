@@ -85,6 +85,7 @@ import {
   bindEndpoint,
   clickIntoEditor,
   openControlPlane,
+  persistedActiveTab,
   promptReady,
   settingsReady,
   showSidebarView,
@@ -611,6 +612,8 @@ test.describe('one ssh connection per host, answered unwatched, surviving the co
       const remoteTabId = await targetTab.getAttribute('data-pane-id')
       if (!remoteTabId) throw new Error('the target SSH tab has no pane ID')
       const targetPane = first.locator(`.pane.active[id="pane-${remoteTabId}"]`)
+      const remoteWireId = await targetPane.getAttribute('data-pane-wire-id')
+      if (!remoteWireId) throw new Error('the target SSH pane has no wire ID')
       await expect(targetPane.getByTestId('connection-head')).toHaveAttribute(
         'data-attempt',
         'integrated:none',
@@ -702,6 +705,14 @@ test.describe('one ssh connection per host, answered unwatched, surviving the co
         (session) => session.sessionId === paneSessionId,
       )!
 
+      // The tab in front is written to UI state with a 500ms debounce. Closing
+      // the browser context cancels a pending write and the backend is then
+      // stopped by signal, so wait for the document to name this pane while
+      // the client that owns the write is still attached. Otherwise the next
+      // launch remembers Settings (a view pane) or an earlier durable tab and
+      // opens on the starter shell instead of the SSH pane.
+      await expect.poll(() => persistedActiveTab(backend), { timeout: 30_000 }).toBe(remoteWireId)
+
       // ── the window closes, and the coordinator says so ──────────────────
       const sessionSize = (await screenReading(first)).reported
       expect(sessionSize).not.toBeNull()
@@ -790,6 +801,20 @@ test.describe('one ssh connection per host, answered unwatched, surviving the co
       // ── the pane is back, and it still takes input ───────────────────────
       const returned = await freshClient(browser, endpoint)
       watchClient(returned, 'ssh-happy-returned')
+      // Select the restored SSH tab explicitly: this spec is about the helper
+      // session surviving the coordinator, not about where boot lands; the
+      // browser context above may still have closed before an unrelated
+      // selection write settled when the backend was replaced. The tab's
+      // numeric `data-pane-id` is minted per renderer, so find the restored
+      // pane by durable wire id and follow its tab's `aria-controls`.
+      const restoredPane = returned.locator(`.pane[data-pane-wire-id="${remoteWireId}"]`)
+      await expect(restoredPane).toHaveCount(1, { timeout: 180_000 })
+      const restoredPaneDomId = await restoredPane.getAttribute('id')
+      if (!restoredPaneDomId) throw new Error('the restored SSH pane has no DOM id')
+      const restoredTab = returned.locator(`[role="tab"][aria-controls="${restoredPaneDomId}"]`)
+      await expect(restoredTab).toBeVisible({ timeout: 30_000 })
+      await restoredTab.click()
+      await expect(restoredTab).toHaveAttribute('aria-selected', 'true')
       const pane = returned.locator(`.pane[data-session-id="${paneSessionId}"]`)
       await expect(pane).toBeVisible({ timeout: 180_000 })
       await promptReady(returned)

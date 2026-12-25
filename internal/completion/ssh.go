@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"path"
 	"strings"
 	"time"
 
@@ -216,6 +217,12 @@ func parseCompletionOutput(stdout []byte, nonce string, limit int) *Response {
 		c := Candidate{Name: name, Source: source}
 		if source == "path" && len(parts) >= 4 {
 			c.Path = parts[2]
+			if c.Path != "" {
+				// POSIX hosts on both tiers: canonicalize `PWD/./name`
+				// so it matches the fs provider's path and the renderer
+				// dedups the two local answers into one row.
+				c.Path = path.Clean(c.Path)
+			}
 			c.IsDir = parts[3] == "1"
 		}
 		candidates = append(candidates, c)

@@ -21,7 +21,12 @@ import {
 import { CommandEditor } from '../editor'
 import { CompletionDropdown } from '../ui/completion-dropdown'
 import type { Candidate } from './candidate'
-import type { SuggestionProvider, SuggestContext, EmptyReason } from './providers'
+import {
+  historyProvider,
+  type SuggestionProvider,
+  type SuggestContext,
+  type EmptyReason,
+} from './providers'
 import { setDecisionTracing } from '../log'
 import { completionDropdownLabels } from '../i18n/kit-labels'
 
@@ -941,6 +946,62 @@ describe('Tab completion: one candidate, shared prefix, in-flight intent', () =>
     expect(shared.editor.applied).toEqual([])
     expect(shared.editor.doc).toBe('f')
     expect(shared.dropdown.isOpen).toBe(true)
+  })
+
+  const truncatedHistory = () =>
+    historyProvider({
+      query: () =>
+        Promise.resolve({
+          entries: [
+            {
+              id: 'h1',
+              command: 'git checkout main',
+              cwd: '/repo',
+              host: '',
+              status: 'success' as const,
+              endedAt: null,
+              maskedCount: 0,
+              maskedKinds: [],
+            },
+          ],
+          scope: 'directory' as const,
+          exhausted: false,
+          source: 'store' as const,
+          coverage: null,
+        }),
+    })
+
+  it('a truncated history batch never blocks a unique token completion', async () => {
+    const { editor, dropdown, controller } = rig({
+      providers: [
+        truncatedHistory(),
+        instantProvider('command', () => [completion('cmd:checkout', 'checkout', 4, 5)]),
+      ],
+      editorDoc: 'git c',
+    })
+    controller.open()
+    await flush()
+    expect(editor.applied).toEqual([{ from: 4, to: 5, text: 'checkout' }])
+    expect(editor.doc).toBe('git checkout')
+    expect(dropdown.isOpen).toBe(false)
+  })
+
+  it('a truncated history batch and its different range never block a shared token prefix', async () => {
+    const { editor, dropdown, controller } = rig({
+      providers: [
+        truncatedHistory(),
+        instantProvider('command', () => [
+          completion('cmd:checkout', 'checkout', 4, 5),
+          completion('cmd:cherry-pick', 'cherry-pick', 4, 5),
+        ]),
+      ],
+      editorDoc: 'git c',
+    })
+    controller.open()
+    await flush()
+    expect(editor.applied).toEqual([{ from: 4, to: 5, text: 'che' }])
+    expect(editor.doc).toBe('git che')
+    expect(dropdown.isOpen).toBe(false)
   })
 
   it('snippets never participate in partial common-prefix insertion', async () => {

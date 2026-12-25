@@ -459,9 +459,11 @@ export class CompletionController {
    *  more (a whole-line history row) is a different action, and the two are
    *  counted separately when deciding whether the completion is unique. */
   private queryTokenRange: { from: number; to: number } | null = null
-  /** Whether any delivered batch for the current query reported a truncated
-   *  capture. A partial candidate list may hide the real answer, so Tab must
-   *  not auto-apply from it — the explicit list is shown instead. */
+  /** Whether any delivered token-completion batch for the current query
+   *  reported a truncated capture. A partial candidate list may hide the real
+   *  answer, so Tab must not auto-apply from it — the explicit list is shown
+   *  instead. History rows are whole-line and never auto-applied; their cap
+   *  must not disable token completion. */
   private queryTruncated = false
   /** The one explicit Tab waiting for the current revision's complete answer.
    *  Reset by Escape, typing, caret movement and context loss. */
@@ -900,16 +902,21 @@ export class CompletionController {
     }
     for (const provider of applicable) {
       Promise.resolve(provider.suggest(ctx, ac.signal))
-        .then((batch) => this.onBatch(gen, batch, position))
+        .then((batch) => this.onBatch(gen, batch, position, provider.id))
         .catch(() => {
           // One provider's error does not kill the others; an errored
           // provider counts as delivered and contributes no reason.
-          this.onBatch(gen, { candidates: [] }, position)
+          this.onBatch(gen, { candidates: [] }, position, provider.id)
         })
     }
   }
 
-  private onBatch(gen: number, batch: SuggestBatch, position: 'command' | 'argument'): void {
+  private onBatch(
+    gen: number,
+    batch: SuggestBatch,
+    position: 'command' | 'argument',
+    providerId: string,
+  ): void {
     if (gen !== this.generation) return // a provider may not deliver after abort
     if (this.tabIntent !== null && !this.snapshotHolds(this.tabIntent)) {
       // The document, caret or session context moved under the pending Tab:
@@ -921,7 +928,13 @@ export class CompletionController {
       this.dismiss()
       return
     }
-    if (batch.truncated) this.queryTruncated = true
+    // Only providers whose candidates can COMPLETE THE TOKEN may veto an auto
+    // action by reporting truncation. Whole-line history rows and snippet
+    // titles are never auto-applied; their caps must not turn off completion
+    // for the command, path or remote-shell providers.
+    if (batch.truncated && providerId !== 'history' && providerId !== 'snippet') {
+      this.queryTruncated = true
+    }
     // A typing query that outran its budget has already settled as "no panel",
     // and nothing here may reopen one under the fingers. That is the whole of
     // what the budget decides: the GHOST is not a panel. It is the quiet
@@ -1109,16 +1122,17 @@ export class CompletionController {
     if (this.queryDoc !== editor.getDoc()) return false
     const sel = editor.getSelection()
     if (sel.from !== sel.to || sel.from !== range.to) return false
-    if (this.queryCandidates.length < 2) return false
-    for (const c of this.queryCandidates) {
+    // Whole-line history rows replace a different span and are never part of
+    // a token completion; only snippets still veto a partial insertion by
+    // design (their title is not the phrase).
+    const tokenCandidates = this.queryCandidates.filter((c) => c.source !== 'history')
+    if (tokenCandidates.length < 2) return false
+    for (const c of tokenCandidates) {
       if (c.source === 'snippet') return false
       if (c.replacement.from !== range.from || c.replacement.to !== range.to) return false
     }
     const typed = this.queryDoc.slice(range.from, range.to)
-    const prefix = commonPrefixOf(this.queryCandidates.map((c) => c.insertText)).replace(
-      /\s+$/u,
-      '',
-    )
+    const prefix = commonPrefixOf(tokenCandidates.map((c) => c.insertText)).replace(/\s+$/u, '')
     if (!safePartialPrefix(this.queryDoc, range, typed, prefix)) return false
     this.tabIntent = null
     this.dismiss()

@@ -50,13 +50,7 @@ var bash4Only = []struct {
 // it), and reading it from the composed command is what keeps this check
 // pointed at the bytes a host would actually receive.
 func shippedScript() string {
-	cmd := remoteprobe.CompletionCommand("/tmp", "ls ", 3, 50, "portability")
-	lines := strings.Split(cmd, "\n")
-	// The command is header, script, delimiter: drop the first and last lines.
-	if len(lines) > 2 {
-		lines = lines[1 : len(lines)-1]
-	}
-	return strings.Join(lines, "\n")
+	return remoteprobe.CompletionScript()
 }
 
 // scriptCode is the script with comment lines removed. The comments explain

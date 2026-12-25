@@ -18,7 +18,7 @@
  * is the second one, and the first is what a naive boot would choose.
  */
 import { expect } from '@playwright/test'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -26,7 +26,7 @@ import {
   appReadyForInput,
   VaultBackend,
   bindEndpoint,
-  documentDir,
+  persistedActiveTab,
   promptReady,
   type DisposableRoot,
 } from './harness'
@@ -40,20 +40,6 @@ const TAB = '.nocx-tab'
 const NEW_TAB = '[aria-label="New tab"]'
 
 const test = base
-
-/** The persisted active tab in the backend's uistate.json — the durable
- *  seam. It is a UI-state document and not a setting (ADR-0048): which tab
- *  was in front is not a decision anybody made. */
-function persistedActiveTab(backend: VaultBackend): unknown {
-  try {
-    const doc = JSON.parse(
-      readFileSync(join(documentDir(backend.isolatedHome), 'uistate.json'), 'utf8'),
-    ) as { activeTab?: unknown }
-    return doc.activeTab
-  } catch {
-    return undefined
-  }
-}
 
 test.describe('the window reopens on the tab you left (nocx-mqie.5)', () => {
   let home: DisposableRoot

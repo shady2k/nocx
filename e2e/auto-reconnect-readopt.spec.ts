@@ -21,11 +21,12 @@ import {
   bindResolvableEndpoint,
   openControlPlane,
   promptReady,
-  snapshotWatchedClients,
+  persistedActiveTab,
   type BackendEndpoint,
   type DisposableRoot,
 } from './harness'
 import { readStand } from './stand'
+import { traceparentForTest } from './trace-context.mts'
 
 const serverBin = () => readStand().server
 /**
@@ -316,23 +317,55 @@ function buildPreviousCoordinator(root: string, bindRefusal: string): string {
   return server
 }
 
-test('keeps the live SSH process and its command through a helper update', async ({ page }) => {
-  test.setTimeout(240_000)
-  const root = mkdtempSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'nocx-update-'))
-  const home: DisposableRoot = { root }
-  let previous: VaultBackend | undefined
-  let replacement: VaultBackend | undefined
-  let fixture: SshdFixture | undefined
-  let isolatedHome = ''
-  try {
-    const bindRefusal = join(root, 'refuse-old-helper-bind')
-    previous = new VaultBackend(buildPreviousCoordinator(root, bindRefusal), home)
-    replacement = new VaultBackend(serverBin(), home)
-    let endpoint = await previous.start()
-    isolatedHome = previous.isolatedHome
-    const remoteHome = join(root, 'ssh')
-    mkdirSync(remoteHome)
-    fixture = await startSshd({ home: remoteHome, cwd: remoteHome })
+// Set up before the page fixture so its modal report and snapshot run while
+// the replacement is still serving. Stopping it raises Connection status.
+interface HelperUpdate {
+  previous: VaultBackend
+  replacement: VaultBackend
+  bindRefusal: string
+  endpoint: BackendEndpoint
+  fixture: SshdFixture
+}
+
+const updateTest = test.extend<{ update: HelperUpdate }>({
+  update: [
+    // eslint-disable-next-line no-empty-pattern
+    async ({}, use, info) => {
+      info.setTimeout(240_000)
+      const root = mkdtempSync(
+        join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'nocx-update-'),
+      )
+      const home: DisposableRoot = { root }
+      const bindRefusal = join(root, 'refuse-old-helper-bind')
+      const previous = new VaultBackend(buildPreviousCoordinator(root, bindRefusal), home)
+      const replacement = new VaultBackend(serverBin(), home)
+      let isolatedHome = ''
+      let fixture: SshdFixture | undefined
+      try {
+        const endpoint = await previous.start()
+        isolatedHome = previous.isolatedHome
+        const remoteHome = join(root, 'ssh')
+        mkdirSync(remoteHome)
+        fixture = await startSshd({ home: remoteHome, cwd: remoteHome })
+        await use({ previous, replacement, bindRefusal, endpoint, fixture })
+      } finally {
+        replacement.stop()
+        previous.stop({ preserveLogs: false })
+        await endDaemonsUnder(isolatedHome)
+        if (fixture) await stopSshd(fixture)
+      }
+    },
+    { auto: true },
+  ],
+})
+
+updateTest(
+  'keeps the live SSH process and its command through a helper update',
+  async ({ page, update }, info) => {
+    const { previous, replacement, fixture, bindRefusal } = update
+    const traceparent = traceparentForTest(info.testId)
+    let endpoint = update.endpoint
+    const isolatedHome = previous.isolatedHome
     const sshDir = join(isolatedHome, '.ssh')
     mkdirSync(sshDir, { recursive: true, mode: 0o700 })
     writeFileSync(join(sshDir, 'known_hosts'), fixture.knownHosts + '\n')
@@ -341,6 +374,7 @@ test('keeps the live SSH process and its command through a helper update', async
       ok: true,
       host: '127.0.0.1',
       ...endpoint,
+      traceparent,
       kind: '',
       message: '',
       remedy: '',
@@ -408,12 +442,16 @@ test('keeps the live SSH process and its command through a helper update', async
     const openRecord = { status: expect.stringMatching(/^(pending|running)$/), unreconciled: null }
     await expect.poll(commandRecord).toMatchObject(openRecord)
 
+    // SIGKILL skips the debounced UI-state flush. A live ticker and an open
+    // ledger record say nothing about which tab the replacement will show.
+    await expect.poll(() => persistedActiveTab(previous)).toBe(paneId)
     await previous.crash()
     writeFileSync(bindRefusal, '')
     endpoint = await replacement.start()
     await page.reload()
     const reconnect = head.getByRole('button', { name: 'Reconnect', exact: true })
     await expect(reconnect).toBeVisible({ timeout: 45_000 })
+    await expect(restored).toHaveClass(/\bactive\b/)
     await expect(restored).toContainText(/could not restore the SSH connection/)
     await expect.poll(async () => (await ticks()).tick).toBeGreaterThan(before.tick)
     const beforePress = await ticks()
@@ -445,11 +483,5 @@ test('keeps the live SSH process and its command through a helper update', async
     await expect.poll(async () => (await ticks()).tick).toBeGreaterThan(afterSwitch.tick)
     expect((await ticks()).pid).toBe(before.pid)
     await expect(restored.locator('.nocx-unreconciled-notice')).toHaveCount(0)
-  } finally {
-    await snapshotWatchedClients()
-    replacement?.stop()
-    previous?.stop({ preserveLogs: false })
-    await endDaemonsUnder(isolatedHome)
-    if (fixture) await stopSshd(fixture)
-  }
-})
+  },
+)

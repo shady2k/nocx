@@ -118,4 +118,19 @@ RUN set -eux; \
 # The connector's real CLI, pinned for reproducible Settings/model checks.
 RUN npm install --global @earendil-works/pi-coding-agent@1.5.2
 
+# The omp connector's real stock CLI, pinned to the upstream 19.7.0 release
+# asset and checksum verified in the image build.
+ARG OMP_VERSION=19.7.0
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      amd64) omp_asset=omp-linux-x64;  omp_sha=105989583211dddb13a9c56c0e671f380e33f15ab7f7e4a04250e7eaa441a216 ;; \
+      arm64) omp_asset=omp-linux-arm64; omp_sha=00f305e4c1f233ff96893ed0c2483a00caa2b73277da087e3d6284c4c9372435 ;; \
+      *) echo "unsupported arch $arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}/${omp_asset}" -o /usr/local/bin/omp; \
+    echo "${omp_sha}  /usr/local/bin/omp" | sha256sum -c -; \
+    chmod 0755 /usr/local/bin/omp; \
+    omp --version
+
 WORKDIR /work

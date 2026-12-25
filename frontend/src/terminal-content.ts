@@ -771,6 +771,11 @@ interface BindIdentity {
  */
 class BindState {
   constructor(readonly generation: number) {}
+  /** A one-shot panel bridge cannot follow a shell across a transport loss;
+   *  each availability epoch of the bind owns its own AbortController so a
+   *  recovery on the same bind mints a fresh signal without reviving retired
+   *  frames. */
+  panels = new AbortController()
   /** `opening` until _finishBind says the bind produced (or gave up on) its
    *  session; only `live` may release held submissions. */
   phase: 'opening' | 'live' = 'opening'
@@ -1595,19 +1600,39 @@ export class TerminalContent extends BasePaneContent {
    *  its block and moves the layout, and the release then lands outside the
    *  scrollback with the selection intact. */
   private _selectionGestureInScrollback = false
+  /** Set while the live-grid press is focusing its intent element, so the
+   *  focus report is held until the release tells a click from a drag
+   *  (nocx-wia4w). */
+  private _gridPressFocusing = false
+  /** A live-grid press took keyboard focus and owes the session the focus
+   *  report only if the gesture ends as a click rather than a selection. */
+  private _gridPressFocusPending = false
   private readonly onSelectionPointerDown = (event: Event): void => {
     this._selectionGestureLive = true
+    this._gridPressFocusPending = false
     const target = event.target
     this._selectionGestureInScrollback =
       target instanceof Node && this.scrollback?.scrollbackArea.contains(target) === true
   }
-  private readonly onSelectionPointerUp = (): void => {
+  private readonly onSelectionPointerUp = (event: Event): void => {
+    const cancelled = event.type === 'pointercancel'
     if (!this._selectionGestureLive) return
     this._selectionGestureLive = false
     // The gesture is over and the range is final: ask the same handler the
     // selection events go through, so there is one place that decides.
     this.onSelectionChange()
     this.settleDeferredBounce()
+    if (!this._gridPressFocusPending) return
+    // Wait for the painter's own pointerup listener to settle the gesture:
+    // a press whose pointer left the drag slop was a selection, even when it
+    // was released back on the pressed cell. Only a click reports the focus
+    // change it made to the program.
+    queueMicrotask(() => {
+      if (!this._gridPressFocusPending) return
+      this._gridPressFocusPending = false
+      if (cancelled || this._selectionGesture?.draggedSincePress() === true) return
+      this.onSessionIntent({ kind: 'focus', payload: 'in' })
+    })
   }
   /** The copy waits for mouseup rather than pointerup, on the document
    *  rather than the scrollback: the painter's live-grid gesture
@@ -2542,6 +2567,17 @@ export class TerminalContent extends BasePaneContent {
     // A usable connection is a new loss's beginning, so the one refusal line
     // is available again.
     const state = observation?.transport.state
+    const bridgeUnavailable = this._connectionCondition === 'lost' || state === 'reconnecting'
+    if (bridgeUnavailable) {
+      this._bind.panels.abort()
+    } else if (
+      !this._disposed &&
+      !this._sessionExited &&
+      (state === 'connected' || state === 'plain' || state === 'unknown') &&
+      this._bind.panels.signal.aborted
+    ) {
+      this._bind.panels = new AbortController()
+    }
     // `unknown` is a live shell whose transport nobody confirmed (nocx-btsii),
     // so it is as usable as the other two: the process exists and takes input.
     if (state === 'connected' || state === 'plain' || state === 'unknown')
@@ -3226,6 +3262,10 @@ export class TerminalContent extends BasePaneContent {
    *  surface's press to this pane's connection (ALX-1019). */
   get backendPaneId(): string {
     return this.pane.paneId
+  }
+
+  panelLifetime(): AbortSignal {
+    return this._bind.panels.signal
   }
 
   private _syncRemoteBridgeSession(): void {
@@ -6036,23 +6076,36 @@ export class TerminalContent extends BasePaneContent {
     target.addEventListener('mouseup', (e) => {
       if (e.button === 1) e.preventDefault()
     })
+    // PRESSING THE LIVE GRID TAKES THE KEYBOARD TO THE INTENT ELEMENT
+    // (nocx-zg3k3.3.1). The pane listener focuses the input that emits key
+    // intent on the PRESS, not on mousedown or click: the painter's selection
+    // gesture cancels `pointerdown` on a live row, which suppresses the
+    // compatibility `mousedown` in WebKit, and a repaint between the press and
+    // its release (the resize an operations panel opening asks for) can
+    // replace the row under the pointer so the click is never dispatched. The
+    // press itself is not cancelled, so it is the one event that always
+    // arrives with the target still showing which surface was pressed.
+    //
+    // ONLY FOR THE LIVE GRID. A press on a frozen block belongs to the
+    // scrollback (selection, and the editor's paste rescue, which stands
+    // down when the focus is already inside the pane) — taking the keyboard
+    // there would put the caret in the grid and swallow the rescue's own
+    // handoff, which is what the block-paste test measures.
+    target.addEventListener('pointerdown', (e: PointerEvent) => {
+      const live = this.scrollback?.mountTarget ?? null
+      if (e.button === 0 && live !== null && e.target instanceof Node && live.contains(e.target)) {
+        this._gridPressFocusing = true
+        try {
+          this.takeKeyboardToGrid()
+        } finally {
+          this._gridPressFocusing = false
+        }
+      }
+    })
     target.addEventListener('mousedown', (e: MouseEvent) => {
       if (e.button === 1) {
         e.preventDefault()
         void doPaste()
-      }
-      // CLICKING THE LIVE GRID TAKES THE KEYBOARD TO THE INTENT ELEMENT
-      // (nocx-zg3k3.3.1). The pane listener handles the click after the
-      // target's pointer path and focuses the input that emits key intent.
-      //
-      // ONLY FOR THE LIVE GRID. A click on a frozen block belongs to the
-      // scrollback (selection, and the editor's paste rescue, which stands
-      // down when the focus is already inside the pane) — taking the keyboard
-      // there would put the caret in the grid and swallow the rescue's own
-      // handoff, which is what the block-paste test measures.
-      const live = this.scrollback?.mountTarget ?? null
-      if (e.button === 0 && live !== null && e.target instanceof Node && live.contains(e.target)) {
-        this.takeKeyboardToGrid()
       }
     })
 
@@ -6777,6 +6830,7 @@ export class TerminalContent extends BasePaneContent {
     // (AD-8), which is why the settle belongs here and not in the swap.
     this._settleDeferredShellSubmissions()
     if (this._target) this.hooks.onStepSourceRemoved?.([this._target])
+    this._bind.panels.abort()
     this._bind = new BindState(this._bind.generation + 1)
     // AND THE EDITOR'S OWN PER-SUBMIT STATE (review round 10, P2): a reference
     // resolution still pending from the lost session left `_submitInFlight`
@@ -7634,6 +7688,7 @@ export class TerminalContent extends BasePaneContent {
   }
 
   private _handleSessionExit(session: SessionHandle, exit: SessionExit): void {
+    this._bind.panels.abort()
     if ('restored' in exit && exit.restored) {
       this._restoreParkedLocal(exit.restored)
       return
@@ -7878,6 +7933,7 @@ export class TerminalContent extends BasePaneContent {
     if (snapshot.geometry.cols !== this._paintedCols) {
       this._paintedCols = snapshot.geometry.cols
       this._liveHistory?.reflowed()
+      this.scrollback?.reflowed()
     }
     // OUTPUT THAT LANDS ON THE SELECTED CELLS ENDS THE SELECTION
     // (nocx-1ebrs.19): the highlight must describe the text under it, and the
@@ -8843,9 +8899,19 @@ export class TerminalContent extends BasePaneContent {
     // body already cost (restore-client restoredBody). Both are needed
     // before anything is drawn, because the relation decides WHERE a block
     // goes and a block cannot be placed while the page is still arriving.
+    // One DOM scan for the whole page: a block already mounted in this pane —
+    // a live attempt or an ask turn sitting in the scrollback or the summoned
+    // overlay — keeps ownership of its entry through the restore
+    // (nocx-57z6q, nocx-q2kwj). Membership is then O(1) per entry.
+    const mounted = new Set<string>()
+    const mountedRoot = this._paneTarget ?? this.scrollback.scrollbackInner
+    for (const el of mountedRoot.querySelectorAll<HTMLElement>('.cmd-block[data-entry-id]')) {
+      const entryId = el.dataset.entryId
+      if (entryId !== undefined) mounted.add(entryId)
+    }
     const bodies = new Map<string, Awaited<ReturnType<typeof restoredBody>>>()
     for (const b of blocks) {
-      if (manager.blockForAttempt(b.entryId) !== null) continue
+      if (mounted.has(b.entryId) || manager.blockForAttempt(b.entryId) !== null) continue
       // What the entry HAS decides what it is: a terminal body is a
       // command, a text-only body is an assistant turn (nocx-4em1z). One
       // read answers both — the fetch already had to ask for the artifact
@@ -8868,9 +8934,11 @@ export class TerminalContent extends BasePaneContent {
     // placement and the live block keeps ownership through the mount.
     const past = blocks.filter((block) => {
       const live = manager.blockForAttempt(block.entryId)
-      if (live === null) return bodies.has(block.entryId)
-      void this._ensureBlockRows(block.entryId, live)
-      return false
+      if (live !== null || mounted.has(block.entryId)) {
+        if (live !== null) void this._ensureBlockRows(block.entryId, live)
+        return false
+      }
+      return bodies.has(block.entryId)
     })
     // The arrangement is the LEDGER's (nocx-h1l4o): a turn is followed by
     // the blocks it caused, in the causal order it assigned. A missing,
@@ -9191,26 +9259,19 @@ export class TerminalContent extends BasePaneContent {
    *  "conventional by design" is expressed, and there is nothing here that
    *  needs to special-case it. */
   /** The Stop this pane was told was held will not reach its command
-   *  (nocx-zas0d, review findings 2 and 4 of 1e899f6a).
+   *  (nocx-zas0d, nocx-6vgu1).
    *
-   *  BOTH HALVES MATTER. The mark this pane took on the acceptance comes off,
-   *  so a command that runs to its own nonzero end is the program's own failure
-   *  again rather than a stop that never happened — and the person is told,
-   *  because a product that answers `held` and then says nothing is claiming a
-   *  stop is on its way when none is. The mark is dropped on the block the
-   *  notice NAMES (its attempt), never on whatever holds the running slot now:
-   *  a notice about a command that has been replaced must not relabel the
-   *  command that replaced it. */
+   *  The backend owns the block's completion outcome via `signalDelivery` on
+   *  `lifecycle.changed`, so this notification never flips an outcome flag; it
+   *  tells the person and keeps a warning refusal visible on the running block
+   *  the notice names (its attempt), never on whatever holds the running slot
+   *  now. */
   private _applySignalUndelivered(fact: SessionSignalUndelivered): void {
     // A delivered retry takes precedence over an earlier press's notice.
     if (this.lifecycle.attempt(fact.attempt)?.signalDelivery === 'delivered') return
     const notice = undeliveredNotice(fact)
-    const blocks = this.scrollback?.blockManager
     if (notice?.level === 'warning') {
-      blocks?.setStopDelivery(fact.attempt, 'undelivered', notice.message)
-    } else {
-      const block = blocks?.blockForAttempt(fact.attempt)
-      if (block) block.stopRequested = false
+      this.scrollback?.blockManager.setStopDelivery(fact.attempt, 'undelivered', notice.message)
     }
     if (notice) showToast(notice)
   }
@@ -11607,22 +11668,10 @@ export class TerminalContent extends BasePaneContent {
     // local guess that drops the gesture.
     const targetBlock = this.scrollback?.blockManager.runningBlock ?? null
     if (session === null || (targetBlock === null && !this.hasRunningCommand())) return
-    // Recorded EAGERLY, before the round trip (nocx-9bpeq.19): the backend
-    // states no "stopped by request" fact on a completed attempt —
-    // contracts/lifecycle.changed.schema.json's `attempt` carries only
-    // `exitCode`, `completedAt` and `fence`, never a cause — so this is the
-    // renderer's own evidence, and the completion notification for this
-    // exact attempt can reach the renderer before session.signal's own
-    // response does, over the same connection. Waiting for a confirmed
-    // `delivered` would still lose that race to a freeze that got there
-    // first; marking at the gesture itself cannot, since nothing async has
-    // happened yet. Reverted below if the outcome turns out not to be
-    // `delivered` — a stop that never reached anything must not mislabel
-    // whatever this block eventually, possibly much later, completes with.
-    if (signal === 'stop' && targetBlock) targetBlock.stopRequested = true
-    const revertStopRequested = (): void => {
-      if (signal === 'stop' && targetBlock) targetBlock.stopRequested = false
-    }
+    // The renderer only sends `session.signal` and renders what the backend
+    // answers (nocx-6vgu1): no local stop flag is recorded on the block, so
+    // the pane that clicked Stop, a second tab, and reconnect/replay all
+    // settle from the backend's `signalDelivery` on `lifecycle.changed`.
     void this.sendSessionSignal(session, signal).then(
       (result) => {
         // A SWITCH, AND EXHAUSTIVE ON PURPOSE. The outcome set is closed by
@@ -11642,25 +11691,9 @@ export class TerminalContent extends BasePaneContent {
             }
             return
           case 'held':
-            // ACCEPTED, NOT YET DELIVERED — and deliberately NOT reverted. The
-            // hold exists because an app attempt is open from submit, a round
-            // trip before its bytes reach the pty (ADR-0024 §5), and a byte
-            // written into that window is eaten by bash's own parser (upstream
-            // bash 5.2 resumes an accepted line at the index readline had
-            // reached: nocx-xn63t.6.11/.6.12). So the backend keeps the
-            // gesture until the shell authenticates the start. That alone
-            // cannot prove a safe signal target (nocx-qwbyz).
-            //
-            // `stopRequested` is the renderer's evidence that a person asked
-            // for this command to stop and the backend took the request
-            // (nocx-9bpeq.19); a held Stop is that request, and dropping it
-            // here would make the very completion this causes — SIGINT's 130 —
-            // read as the program's own failure. The never-started case cannot
-            // be mislabelled by keeping it: an attempt that closes before its
-            // start freezes the block through blocks.ts's `abandonAttempt`,
-            // whose status is `unknown`, which draws no terminal chip and
-            // never consults this flag. A command that finishes with exit 0 is
-            // `success` whatever the flag says.
+            // Accepted for the pending attempt, not yet delivered. The backend
+            // reports the final delivery verdict on `lifecycle.changed`
+            // (`signalDelivery`), and the block settles from that fact alone.
             level = 'info'
             message = t(
               'terminal.stop.armed',
@@ -11668,7 +11701,6 @@ export class TerminalContent extends BasePaneContent {
             )
             break
           case 'unsupported':
-            revertStopRequested()
             message =
               'This command is running on the remote host, which nocx cannot signal from here.'
             break
@@ -11677,17 +11709,14 @@ export class TerminalContent extends BasePaneContent {
             // not kill, Ctrl+C is precisely what the backend just sent, and
             // recommending the gesture that has already failed reads as the
             // app not knowing what it did.
-            revertStopRequested()
             message =
               'The command is still recorded as running and nocx could not stop it — the program shares the shell it was started from, so stopping it by force would take the shell too. Use the program’s own way out.'
             break
           case 'nothing-running':
-            revertStopRequested()
             message = 'Nothing is running in this pane any more, so there was nothing to stop.'
             break
           default: {
             const unreachable: never = result.outcome
-            revertStopRequested()
             log.warn('nocx: session.signal returned an outcome this build does not know', {
               outcome: String(unreachable),
             })
@@ -11697,7 +11726,6 @@ export class TerminalContent extends BasePaneContent {
         showToast({ level, message })
       },
       (err: unknown) => {
-        revertStopRequested()
         log.warn('nocx: session.signal failed', {
           message: err instanceof Error ? err.message : String(err),
         })
@@ -12029,6 +12057,15 @@ export class TerminalContent extends BasePaneContent {
    *  whatever the person does next arrives on its own and is delivered on its
    *  own. That was the point of the tail, and it is preserved by construction. */
   private onSessionIntent(intent: SessionIntent): boolean {
+    // A PRESS ON THE LIVE GRID THAT BECOMES A SELECTION REPORTS NO FOCUS
+    // (nocx-wia4w). The press takes the keyboard at once so a repaint cannot
+    // lose the next keystroke, but the focus intent to the program waits for
+    // the release: a drag selects locally and sends none, while a click emits
+    // the report it always did (onSelectionPointerUp).
+    if (this._gridPressFocusing && intent.kind === 'focus' && intent.payload === 'in') {
+      this._gridPressFocusPending = true
+      return true
+    }
     // The GRID's way in, and the one that must survive the refusal below: while
     // the shell is proving itself this function drops every keystroke, and a
     // Ctrl-C must still flush what the person typed ahead (see sendIntent for
@@ -12694,6 +12731,7 @@ export class TerminalContent extends BasePaneContent {
     this.sudoCard?.cancel()
     if (this._target) this.hooks.onStepSourceRemoved?.([this._target])
     this._disposed = true
+    this._bind.panels.abort()
     this._typedSSHOpening?.abort()
     this._disposeEndsSession = reason === 'end-session'
     this._endOpeningStatement()
@@ -14073,9 +14111,10 @@ export class TerminalContent extends BasePaneContent {
     // Register a block that arrived without its creation door telling us —
     // a restored element nested under a turn, a record whose element was
     // replaced by a freeze. The walk is the repair, never the normal lookup.
-    for (const el of sb.scrollbackInner.querySelectorAll<HTMLElement>(
-      '.cmd-block[data-entry-id]',
-    )) {
+    // It covers the whole pane so a live ask seated in the summoned overlay
+    // is the same block the restore would otherwise draw a second time.
+    const root = this._paneTarget ?? sb.scrollbackInner
+    for (const el of root.querySelectorAll<HTMLElement>('.cmd-block[data-entry-id]')) {
       if (el.dataset.entryId === entryId) {
         this._blockIndex.set(entryId, { element: el })
         return el

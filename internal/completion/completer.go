@@ -1,8 +1,8 @@
 // Package completion provides the completion source interface and
-// implementations: local filesystem (the existing fs.complete logic) and
-// SSH remote (a second shell that answers what only a shell knows — paths
-// from the remote filesystem, command-specific completions from bash
-// completion functions).
+// implementations: local completion (the target shell's own native bash, zsh
+// or fish completion machinery with a filesystem fallback) and SSH remote
+// completion (the same dispatcher over a separate probe channel). Both answer
+// paths, command names and command-specific completions through one contract.
 //
 // Design: nocx-w7h.15 — the completion adapter.
 package completion
@@ -31,6 +31,11 @@ type Request struct {
 	// Limit caps the number of candidates returned. The completer may return
 	// fewer; the caller clamps to a reasonable range.
 	Limit int
+
+	// Shell is the target session's actual shell (for example "bash", "zsh"
+	// or "fish", possibly a path). It is the session's own shell, never the
+	// coordinator's $SHELL. Empty keeps the filesystem-only fallback.
+	Shell string
 }
 
 // Candidate is one row of the completion result.
@@ -46,8 +51,8 @@ type Candidate struct {
 
 	// Source names where the answer came from. The UI distinguishes an
 	// adapter answer from a local guess; the source is what lets it.
-	// "path" means compgen -f / compgen -d; "function" means a completion
-	// function answered; "command" means compgen -c.
+	// "path" means a filesystem path; "function" means a shell completion
+	// function answered; "command" means a command name was offered.
 	Source string `json:"source"`
 
 	// IsDir is true when the candidate is a directory. The renderer appends

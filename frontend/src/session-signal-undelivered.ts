@@ -9,11 +9,11 @@
  * tell if the delivery then fails, or finds the command already gone. So the
  * backend says it here instead, once, when the obligation ends without a write.
  *
- * TWO FACTS, ONE NOTIFICATION, and the renderer needs both: the mark this pane
- * took on the acceptance (`BlockRecord.stopRequested`, which is what turns a
- * nonzero exit into "Stopped") comes off, and the person is told. Keeping the
- * mark would mean a command that ran to its own end and failed was painted as
- * one the person stopped.
+ * The backend owns the block's completion outcome through `signalDelivery` on
+ * `lifecycle.changed` (nocx-6vgu1). This notification carries the human-facing
+ * reason why a held Stop did not land, so the pane can show a warning toast and
+ * keep a refusal label on the still-running block without storing a local stop
+ * flag.
  */
 
 import type { Dispatcher } from './dispatcher'

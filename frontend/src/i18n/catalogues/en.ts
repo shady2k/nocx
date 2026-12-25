@@ -792,6 +792,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connections.group.fieldReadyTimeout': 'Ready timeout (ms)',
   'connections.group.fieldAgentForward': 'Agent forward',
   'connections.group.fieldPortDiscovery': 'Port discovery',
+  'connections.group.impactUnavailable': 'Could not check affected connections. Try again.',
   'connections.group.notSetInherit': '— Not set (inherit) —',
   'connections.group.inheritedHint':
     'Inherited by every connection in this group and its subgroups, unless the connection overrides it.',
@@ -925,6 +926,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'connections.auth.password': 'Password',
   'connections.auth.passwordSavesOnConnection':
     'A new password is saved on the connection — this value only shows the binding.',
+  'connections.auth.useGroup': 'Use group credentials',
+  'connections.auth.previewFailed':
+    'Could not load SSH defaults. Select the group again or reopen the connection.',
   'connections.auth.notSetInherit': '— Not set (inherit) —',
   'connections.auth.yourUsername': '— Your local username —',
   'connections.auth.none': '— None —',
@@ -1806,7 +1810,9 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'agents.installed.notInstalled': 'Not installed',
   'agents.installed.installed': 'Installed',
   'agents.installed.notConfigured': 'Not configured',
-  'agents.installed.hint.notInstalled': 'Install pi to use this agent.',
+  'agents.installed.hint.notInstalled': 'Install {agent} to use this agent.',
+  'agents.installed.activeAnswering': 'Answering',
+  'agents.installed.useForAnswering': 'Use for answering',
   'agents.installed.models': 'Models available to this agent:',
   'agents.installed.modelsAvailable': {
     one: '{count} model available',
@@ -1818,6 +1824,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'agents.installed.notReady': 'Not ready',
   'agents.installed.invalid': 'Not usable',
   'agents.installed.unknown': 'Could not tell',
+  'agents.installed.toolBoundary.byInstruction':
+    'Only tools reached through the nocx bridge follow nocx approval rules; this agent’s built-in tools and its own MCP servers are not governed by them.',
   'agents.calibrate.title': 'Calibrate an agent',
   'agents.cal.desc':
     'nocx asks you to drive your agent into one named state at a time and labels the screen with the state it asked for. The labelled set is what a detection rule is then checked against — a rule verified against a recording nobody produced on purpose proves nothing.',
@@ -2226,6 +2234,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'rail.server.saveFailed': 'Could not save the rail arrangement — it will not survive a restart',
   'machine.this': 'This machine',
   'serverPanel.terminal': 'To terminal',
+  'serverPanel.retired':
+    'The SSH connection ended. Return to the terminal and reopen {module} from Server.',
   'serverPanel.status.marker': 'Panel state',
   'serverPanel.status.connecting': 'Connecting…',
   'serverPanel.status.connected': 'Connected · via nocx',

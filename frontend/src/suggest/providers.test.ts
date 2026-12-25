@@ -968,7 +968,7 @@ describe('createShellProviders and the snippet library (nocx-nlhe)', () => {
   })
 })
 
-// ── the remote shell adapter: what a pick actually inserts ────────────────
+// ── the shell adapter: what a pick actually inserts ───────────────────────
 //
 // The adapter had no test of its own, and that is how `cd repos/t` shipped
 // completing to `cd repos/repos/tabby/` (nocx-yqoy5): the row's insert text is
@@ -1072,5 +1072,104 @@ describe('shellCompleteProvider — the line a pick produces', () => {
       kind: 'completion-unavailable',
       reason: 'remote failed',
     })
+  })
+})
+
+// ── local shell completion: one contract for local and SSH ────────────────
+describe('shellCompleteProvider — local sessions', () => {
+  const local = (doc: string, text: string) =>
+    ctx({
+      isLocal: true,
+      doc,
+      token: { text, from: doc.length - text.length, to: doc.length },
+      position: 'argument',
+      cwd: '/repo',
+      host: '',
+    })
+
+  it('applies locally in argument position (and command position for bare words)', () => {
+    const provider = shellCompleteProvider({
+      complete: () => Promise.resolve({ entries: [], truncated: false }),
+      sessionId: () => 'sess-local',
+    })
+    expect(provider.applicable(local('cd ', ''))).toBe(true)
+    expect(
+      provider.applicable(
+        ctx({
+          isLocal: true,
+          position: 'command',
+          doc: 'gi',
+          token: { text: 'gi', from: 0, to: 2 },
+        }),
+      ),
+    ).toBe(true)
+  })
+
+  it('measures the caret in UTF-8 bytes while sending the whole line', async () => {
+    let sent: { line: string; pos: number; cwd: string; sessionId: string } | undefined
+    const provider = shellCompleteProvider({
+      complete: (params) => {
+        sent = params
+        return Promise.resolve({ entries: [], truncated: false })
+      },
+      sessionId: () => 'sess-local',
+    })
+    const c = local('git checkout ма', 'ма')
+    await provider.suggest(c, new AbortController().signal)
+    expect(sent?.line).toBe('git checkout ма')
+    expect(sent?.pos).toBe('git checkout '.length + 'ма'.length * 2)
+    expect(sent?.cwd).toBe('/repo')
+    expect(sent?.sessionId).toBe('sess-local')
+  })
+
+  it('gives local path rows the fs provider id so both answers merge to one row', async () => {
+    const provider = shellCompleteProvider({
+      complete: () =>
+        Promise.resolve({
+          entries: [{ name: 'tabby', path: '/repo/tabby', source: 'path', isDir: true }],
+          truncated: false,
+        }),
+      sessionId: () => 'sess-local',
+    })
+    const got = await provider.suggest(local('cd tab', 'tab'), new AbortController().signal)
+    expect(got.candidates).toHaveLength(1)
+    expect(got.candidates[0].id).toBe('fs:/repo/tabby')
+  })
+
+  it('filters files under a dirs-only command and hidden dotfiles unless typed', async () => {
+    const provider = shellCompleteProvider({
+      complete: () =>
+        Promise.resolve({
+          entries: [
+            { name: 'adir', path: '/repo/adir', source: 'path', isDir: true },
+            { name: 'afile', path: '/repo/afile', source: 'path', isDir: false },
+            { name: '.secret', path: '/repo/.secret', source: 'path', isDir: false },
+            { name: 'visible', path: '/repo/visible', source: 'path', isDir: false },
+          ],
+          truncated: false,
+        }),
+      sessionId: () => 'sess-local',
+    })
+    const cd = await provider.suggest(local('cd ', ''), new AbortController().signal)
+    expect(cd.candidates.map((c) => c.displayText)).toEqual(['adir/'])
+    const cat = await provider.suggest(local('cat ', ''), new AbortController().signal)
+    expect(cat.candidates.map((c) => c.displayText)).toEqual(['adir/', 'afile', 'visible'])
+  })
+
+  it('names an empty directory only when entering one, and dirs-only commands with no subdirectories', async () => {
+    const empty = shellCompleteProvider({
+      complete: () => Promise.resolve({ entries: [], truncated: false }),
+      sessionId: () => 'sess-local',
+    })
+    const checkout = await empty.suggest(local('git checkout ', ''), new AbortController().signal)
+    expect(checkout.emptyReason).toBeUndefined()
+    const echo = await empty.suggest(local('echo ', ''), new AbortController().signal)
+    expect(echo.emptyReason).toBeUndefined()
+    const cat = await empty.suggest(local('cat ', ''), new AbortController().signal)
+    expect(cat.emptyReason).toBeUndefined()
+    const intoEmpty = await empty.suggest(local('ls empty/', 'empty/'), new AbortController().signal)
+    expect(intoEmpty.emptyReason).toEqual({ kind: 'empty-dir', dir: 'empty' })
+    const cd = await empty.suggest(local('cd ', ''), new AbortController().signal)
+    expect(cd.emptyReason).toEqual({ kind: 'dirs-only-empty', dir: '' })
   })
 })

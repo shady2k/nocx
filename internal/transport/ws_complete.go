@@ -67,12 +67,17 @@ func (h sessionShellHandlers) handleComplete(ctx context.Context, req jsonrpcReq
 		return
 	}
 	err = op.Run(ctx, func(ctx context.Context, target capability.SessionTarget) error {
+		var shell string
+		if h.shellFor != nil {
+			shell = h.shellFor(session.ID(params.SessionID))
+		}
 		compReq := completion.Request{
 			Host:  target.Host,
 			Cwd:   params.Cwd,
 			Line:  params.Line,
 			Pos:   params.Pos,
 			Limit: params.limit(),
+			Shell: shell,
 		}
 
 		var compResp *completion.Response

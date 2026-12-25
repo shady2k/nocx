@@ -81,8 +81,8 @@ export interface ExecutionAttempt {
    *  to report (nocx-zas0d). `delivered` means an interrupt reached the
    *  command, by any path, and it outranks any earlier failure; `undelivered`
    *  means a Stop failed and none landed. The LATEST published value wins.
-   *  Absent when no Stop was made for this attempt — the ordinary case, and
-   *  the one where the pane's own gesture is all the evidence there is.
+   *  Absent when no Stop was made for this attempt — in which case a nonzero
+   *  exit settles as failure, never from a local gesture (nocx-6vgu1).
    *
    *  IT RIDES THE FACT AND NOT A NOTIFICATION because it has to survive a
    *  dropped frame and a reconnect: a block that painted a command "Stopped"

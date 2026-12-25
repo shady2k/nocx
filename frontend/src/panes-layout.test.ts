@@ -624,6 +624,51 @@ describe('the window reopens on the tab that was in front', () => {
     expect(activeTabIndex(second.bar)).toBe(1)
   })
 
+  it('does not let a transient view pane replace the durable tab that was in front', async () => {
+    const backend = await seededBackend({ decorate: false })
+    const ui = makeUIStateBackend()
+
+    const { manager } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      ui.newClient(),
+    )
+    manager.activateByIndex(1)
+    await vi.waitFor(() => {
+      expect(ui.stored().activeTab).toBe('pane-b')
+    })
+
+    // Settings (or the file viewer) is a view pane: it has no row in the
+    // durable chain and no boot restores it (ADR-0048: activeTab is one
+    // durable pane id). Opening it must not lose the tab the person left.
+    manager.openPane(new ViewContent(), {
+      surfaceType: 'nocx.settings' as ContentDescriptor['surfaceType'],
+      singletonKey: null,
+      restoreDescriptor: null,
+      supportsAttention: false,
+      defaultTitle: 'Settings',
+    })
+    await vi.waitFor(() => {
+      expect(manager.activeSurfaceType()).toBe('nocx.settings')
+    })
+    expect(ui.stored().activeTab).toBe('pane-b')
+
+    // And the next launch opens on that durable tab, not on the view pane's
+    // un-restorable id (which would fall back to the first tab).
+    const { bar } = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      ui.newClient(),
+    )
+    expect(activeTabIndex(bar)).toBe(1)
+  })
+
   it('opens the first tab when the remembered pane is gone, and does not throw', async () => {
     // The tab SET is not restored yet (nocx-l21ib), so a remembered pane can
     // legitimately have gone. The window still has to open on something.
@@ -641,6 +686,191 @@ describe('the window reopens on the tab that was in front', () => {
 
     expect(stripTabs(bar)).toHaveLength(2)
     expect(activeTabIndex(bar)).toBe(0)
+  })
+
+  it('focuses the restored active pane input after its async mount finishes (nocx-8hpdi)', async () => {
+    const backend = await seededBackend({ decorate: false })
+    const ui = makeUIStateBackend({ activeTab: 'pane-b' })
+
+    const restored = await mountPaneManager(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      ui.newClient(),
+    )
+
+    expect(activeTabIndex(restored.bar)).toBe(1)
+    const input = restored.panes.querySelector<HTMLTextAreaElement>(
+      '.pane.active .ui-terminal-input',
+    )
+    expect(input).not.toBeNull()
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('does not block initialPaneReady on a slow restored SSH pane, and focuses it once mounted (nocx-8hpdi)', async () => {
+    const backend = await backendWithAnSSHRow()
+    const ui = makeUIStateBackend({ activeTab: 'pane-ssh' })
+
+    const client = makeClient()
+    const defaultOpen = client.openSSHSession.getMockImplementation()
+    let releaseOpen!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseOpen = resolve
+    })
+    client.openSSHSession.mockImplementation(async (...args) => {
+      await gate
+      return defaultOpen!(...args)
+    })
+
+    const restored = await mountPaneManager(
+      client,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      ui.newClient(),
+      [savedProfile()],
+    )
+
+    // initialPaneReady already resolved inside mountPaneManager without
+    // waiting on the remote SSH open.
+    expect(activeTabIndex(restored.bar)).toBe(0)
+    await vi.waitFor(() => {
+      expect(client.openSSHSession).toHaveBeenCalledTimes(1)
+    })
+
+    // Once the SSH open settles while the pane is still active, focus lands on
+    // its terminal input.
+    releaseOpen()
+    await vi.waitFor(() => {
+      const input = restored.panes.querySelector<HTMLTextAreaElement>(
+        '.pane.active .ui-terminal-input',
+      )
+      expect(input).not.toBeNull()
+      expect(document.activeElement).toBe(input)
+    })
+  })
+
+  it('does not steal focus from an external input when a slow restored SSH pane finishes mounting (nocx-8hpdi)', async () => {
+    const backend = await backendWithAnSSHRow()
+    const ui = makeUIStateBackend({ activeTab: 'pane-ssh' })
+
+    const client = makeClient()
+    const defaultOpen = client.openSSHSession.getMockImplementation()
+    let releaseOpen!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseOpen = resolve
+    })
+    client.openSSHSession.mockImplementation(async (...args) => {
+      await gate
+      return defaultOpen!(...args)
+    })
+
+    const restored = await mountPaneManager(
+      client,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      ui.newClient(),
+      [savedProfile()],
+    )
+
+    expect(activeTabIndex(restored.bar)).toBe(0)
+    await vi.waitFor(() => {
+      expect(client.openSSHSession).toHaveBeenCalledTimes(1)
+    })
+
+    const onActivePaneChange = vi.fn()
+    restored.manager.onActivePaneChange = onActivePaneChange
+
+    // After initialPaneReady, the user focuses a field outside the terminal
+    // (such as the tab filter) while the SSH session is still opening.
+    const externalInput = document.createElement('input')
+    externalInput.type = 'text'
+    document.body.appendChild(externalInput)
+    try {
+      externalInput.focus()
+      expect(document.activeElement).toBe(externalInput)
+
+      releaseOpen()
+      await vi.waitFor(() => {
+        expect(
+          restored.panes.querySelector<HTMLTextAreaElement>('.pane.active .ui-terminal-input'),
+        ).not.toBeNull()
+        expect(onActivePaneChange).toHaveBeenCalled()
+      })
+      await drainsMicrotasks()
+      expect(activeTabIndex(restored.bar)).toBe(0)
+      expect(document.activeElement).toBe(externalInput)
+    } finally {
+      externalInput.remove()
+    }
+  })
+
+  it('keeps focus on a local tab switched to while a restored SSH pane is still opening (nocx-8hpdi)', async () => {
+    const backend = await backendWithAnSSHRow()
+    await backend.createTab({
+      id: 'tab-local',
+      workspaceId: 'workspace:default',
+      firstPane: {
+        id: 'pane-local',
+        cwd: '/tmp',
+        kind: 'local',
+        endpoint: null,
+        ...noRoute,
+        sizeShare: 1,
+      },
+    })
+    const ui = makeUIStateBackend({ activeTab: 'pane-ssh' })
+
+    const client = makeClient()
+    const defaultOpen = client.openSSHSession.getMockImplementation()
+    let releaseOpen!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseOpen = resolve
+    })
+    client.openSSHSession.mockImplementation(async (...args) => {
+      await gate
+      return defaultOpen!(...args)
+    })
+
+    const restored = await mountPaneManager(
+      client,
+      undefined,
+      undefined,
+      undefined,
+      { store: makeLayoutStore(backend).store, backend },
+      ui.newClient(),
+      [savedProfile()],
+    )
+
+    expect(activeTabIndex(restored.bar)).toBe(0)
+    await vi.waitFor(() => {
+      expect(client.openSSHSession).toHaveBeenCalledTimes(1)
+    })
+
+    // Switch to the local tab before the slow SSH open resolves.
+    restored.manager.activateByIndex(1)
+    let localInput: HTMLTextAreaElement | null = null
+    await vi.waitFor(() => {
+      expect(activeTabIndex(restored.bar)).toBe(1)
+      localInput = restored.panes.querySelector<HTMLTextAreaElement>(
+        '.pane.active .ui-terminal-input',
+      )
+      expect(localInput).not.toBeNull()
+      expect(document.activeElement).toBe(localInput)
+    })
+
+    releaseOpen()
+    await vi.waitFor(() => {
+      expect(restored.panes.querySelectorAll('.ui-terminal-input')).toHaveLength(2)
+    })
+    await drainsMicrotasks()
+    expect(activeTabIndex(restored.bar)).toBe(1)
+    expect(document.activeElement).toBe(localInput)
   })
 })
 

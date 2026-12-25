@@ -157,6 +157,10 @@ func TestLiveSSHConnectionMatrixSavedAddressUsesAliasAgent(t *testing.T) {
 	sshd := startLiveSshd(t, false, func(cfg *liveSshdConfig) {
 		cfg.clientKeyFile = true
 		cfg.additionalAuthorizedKeys = agentKeys
+		// This probe reads the PTY directly. Fish can consume the command
+		// while waiting for terminal replies that io.Copy cannot send.
+		// Keep the command on stdin and let the fixture run it through sh.
+		cfg.extraConfig = "ForceCommand /bin/sh -s"
 	})
 	knownHosts := knownHostsIn(t, home)
 	recordHostKey(t, knownHosts, sshd.addr, sshd.hostKey)

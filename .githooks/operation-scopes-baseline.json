@@ -25,7 +25,7 @@
   },
   {
     "file": "internal/transport/ws.go",
-    "text": "s.notifyRaiser.Raise(context.Background(), notify.Event{",
+    "text": "s.notifyRaiser.Raise(context.Background(), *ended)",
     "kind": "unscoped-context",
     "reason": "the replay/notify path reports an event that outlives the frame which caused it; its owner is the connection or the notify router"
   },

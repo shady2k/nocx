@@ -174,23 +174,57 @@ func CommandNamesCommand(phase CommandNamesPhase, nonce string) (string, bool) {
 }
 
 //go:embed scripts/nocx_complete.bash
-var completionScript string
+var completionBashScript string
+
+//go:embed scripts/nocx_complete.zsh
+var completionZshScript string
+
+//go:embed scripts/nocx_complete.fish
+var completionFishScript string
+
+//go:embed scripts/nocx_complete.sh
+var completionDispatchTemplate string
+
+var completionScript = buildCompletionScript()
+
+func buildCompletionScript() string {
+	s := completionDispatchTemplate
+	s = strings.Replace(s, "@@NOCX_BASH_SCRIPT@@", strings.TrimSuffix(completionBashScript, "\n"), 1)
+	s = strings.Replace(s, "@@NOCX_ZSH_SCRIPT@@", strings.TrimSuffix(completionZshScript, "\n"), 1)
+	s = strings.Replace(s, "@@NOCX_FISH_SCRIPT@@", strings.TrimSuffix(completionFishScript, "\n"), 1)
+	return s
+}
+
+// CompletionScript returns the fixed dispatcher script with the native tiers.
+// It is exported for the portability checks that inspect the bytes a host
+// receives; production code composes it through CompletionCommand.
+func CompletionScript() string { return completionScript }
 
 // CompletionCommand composes the completion probe's command.
 //
 // cwd and line are the user's, and they are the reason this command is composed
 // from a fixed script rather than trusted: both arrive as QUOTED ARGUMENTS to
 // the script, which is a data question, and neither can become shell syntax.
-// The heredoc delimiter carries the nonce for the same reason the enumeration's
-// does — no temp file on the far side, no printf escaping, and a body delivered
-// verbatim.
+//
+// The script is delivered through `printf %s '<script>' | sh -s -- <args>`,
+// NOT a heredoc: the far side's login shell parses this command, and fish
+// rejects `<<` in a `-c` command ("Expected a string, but found a redirection").
+// Piping a single-quoted script to POSIX sh was verified under bash, zsh and
+// fish and keeps the arguments in the same position for every login shell.
 func CompletionCommand(cwd, line string, pos, limit int, nonce string) string {
-	return heredoc(
-		fmt.Sprintf("bash -s -- %s %s %d %d %s",
-			ShellQuote(cwd), ShellQuote(line), pos, limit, ShellQuote(nonce)),
-		"NOCXEOF_"+nonce,
-		completionScript,
-	)
+	return CompletionCommandForShell(cwd, line, pos, limit, nonce, "")
+}
+
+// CompletionCommandForShell composes the completion probe with an optional
+// shell hint ("bash", "zsh" or "fish") for the local tier, whose target shell
+// is known without guessing from the process tree.
+func CompletionCommandForShell(cwd, line string, pos, limit int, nonce, shellHint string) string {
+	args := fmt.Sprintf("sh -s -- %s %s %d %d %s",
+		ShellQuote(cwd), ShellQuote(line), pos, limit, ShellQuote(nonce))
+	if shellHint != "" {
+		args += " " + ShellQuote(shellHint)
+	}
+	return "printf %s " + ShellQuote(completionScript) + " | " + args
 }
 
 // InflateCommand composes the one command that decompresses a file on the far

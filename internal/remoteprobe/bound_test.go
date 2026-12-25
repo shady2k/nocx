@@ -34,7 +34,7 @@ func TestEveryProbeCommandFitsTheBound(t *testing.T) {
 		// what the bound is applied to.
 		"command-names.probe": 832,
 		"command-names.scan":  477,
-		"completion":          6309,
+		"completion":          18012,
 	}
 
 	cases := []struct {
@@ -82,7 +82,7 @@ func TestEveryProbeCommandFitsTheBound(t *testing.T) {
 // ssh.MaxRemoteCommandLen is the LAUNCHER CARRIER's bound — one number in three
 // packages, kept equal by internal/app's TestTheBoundOnARemoteCommandIsOneNumber
 // — and it is deliberately small because a carrier is payload-free. The
-// completion probe is a fixed 6 KiB script plus quoted arguments, so a probe
+// completion probe is a fixed multi-tier script plus quoted arguments, so a probe
 // held to the carrier's number cannot run AT ALL: that was the state of SSH
 // completion until this task moved the commands, where the command was composed,
 // handed to the transport, and refused at 1024 bytes with the cause a constant
@@ -98,7 +98,7 @@ func TestTheCompletionProbeDoesNotFitTheCarrierBound(t *testing.T) {
 			"for this to be true, decide again which bound the probes are held to rather than deleting this test",
 			len(cmd), ssh.MaxRemoteCommandLen)
 	}
-	if !strings.Contains(cmd, "NOCXEOF_") {
-		t.Fatal("the completion command no longer carries its heredoc delimiter")
+	if !strings.Contains(cmd, "printf %s ") || !strings.Contains(cmd, "| sh -s -- ") {
+		t.Fatal("the completion command no longer carries the portable single-quoted pipe carrier")
 	}
 }

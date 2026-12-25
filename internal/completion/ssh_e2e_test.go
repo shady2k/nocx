@@ -134,6 +134,48 @@ func TestSSHCompleter_E2E_GitCompletion(t *testing.T) {
 	}
 }
 
+// TestSSHCompleter_E2E_EveryLoginShell runs the real SSH completer against a
+// server whose account shell is bash, zsh or fish: the dispatcher detects the
+// far shell from the process tree and answers with the same contract.
+func TestSSHCompleter_E2E_EveryLoginShell(t *testing.T) {
+	for _, shell := range []string{"bash", "zsh", "fish"} {
+		t.Run(shell, func(t *testing.T) {
+			if _, err := exec.LookPath(shell); err != nil {
+				t.Skipf("%s not installed: %v", shell, err)
+			}
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, "adir"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			srv := startCompletionSSHServerWithShell(t, shell)
+			client := srv.gosshClient(t)
+			defer func() { _ = client.Close() }()
+			c := NewSSH(func(ctx context.Context, host string) (ProbeConn, error) {
+				return &gosshExecConn{client: client}, nil
+			})
+			resp, err := c.Complete(context.Background(), Request{
+				Host: srv.addr,
+				Cwd:  root,
+				Line: "cd ad",
+				Pos:  len("cd ad"),
+			})
+			if err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
+			var found bool
+			for _, cand := range resp.Candidates {
+				if cand.Name == "adir" && cand.Source == "path" && cand.IsDir &&
+					cand.Path == filepath.Join(root, "adir") {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("%s SSH completion did not return adir: %+v", shell, resp.Candidates)
+			}
+		})
+	}
+}
+
 // ── helpers ──────────────────────────────────────────────────────────────
 
 func namesOf(cs []Candidate) []string {
@@ -156,9 +198,14 @@ type completionSSHServer struct {
 	userKey  gossh.Signer
 	addr     string
 	listener net.Listener
+	shell    string
 }
 
 func startCompletionSSHServer(t *testing.T) *completionSSHServer {
+	return startCompletionSSHServerWithShell(t, "bash")
+}
+
+func startCompletionSSHServerWithShell(t *testing.T, shell string) *completionSSHServer {
 	t.Helper()
 	hostKey := generateEd25519Signer(t)
 	userKey := generateEd25519Signer(t)
@@ -182,6 +229,7 @@ func startCompletionSSHServer(t *testing.T) *completionSSHServer {
 		userKey:  userKey,
 		addr:     ln.Addr().String(),
 		listener: ln,
+		shell:    shell,
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	go srv.acceptLoop(config)
@@ -231,7 +279,7 @@ func (s *completionSSHServer) handleSession(ch gossh.Channel, reqs <-chan *gossh
 				continue
 			}
 			_ = req.Reply(true, nil)
-			stdout, stderr, exit := runRemoteCompletion(m.Command)
+			stdout, stderr, exit := runRemoteCompletion(s.shell, m.Command)
 			_, _ = ch.Write(stdout)
 			_, _ = ch.Stderr().Write(stderr)
 			//nolint:gosec // SSH exit statuses are 0-255
@@ -243,15 +291,15 @@ func (s *completionSSHServer) handleSession(ch gossh.Channel, reqs <-chan *gossh
 	}
 }
 
-// runRemoteCompletion executes the completion script command in bash.
-// The command from remoteprobe.CompletionCommand is:
+// runRemoteCompletion executes the completion command under the chosen
+// account login shell, as an SSH exec channel does. The command from
+// remoteprobe.CompletionCommand is a printf pipeline into POSIX sh:
 //
-//	bash -s -- '<cwd>' '<line>' <pos> <limit> '<nonce>' << 'NOCXEOF_<nonce>'
-//	<script>
-//	NOCXEOF_<nonce>
-func runRemoteCompletion(cmd string) (stdout, stderr []byte, exit int) {
-	// Run the command in bash. The heredoc delivers the script via stdin.
-	c := exec.Command("bash", "-c", cmd)
+//	printf %s '<script>' | sh -s -- '<cwd>' '<line>' <pos> <limit> '<nonce>'
+func runRemoteCompletion(shell, cmd string) (stdout, stderr []byte, exit int) {
+	// #nosec G204 -- the interpreter is the test's chosen shell and the command
+	// is the product's own composed probe.
+	c := exec.Command(shell, "-c", cmd)
 	var outBuf, errBuf bytes.Buffer
 	c.Stdout = &outBuf
 	c.Stderr = &errBuf

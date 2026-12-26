@@ -125,6 +125,7 @@ test('the removed completion setting is absent, old profiles launch in nocx mode
     await expect(editor(page)).toBeHidden()
     await expect(pane(page).locator('.ui-terminal-input')).toBeFocused()
     await page.keyboard.type("printf '%s_%s_%s\\n' NATIVE ESCAPE OK")
+    await expect(grid(page)).not.toContainText('NATIVE_ESCAPE_OK')
     await page.keyboard.press('Enter')
     await expect(grid(page)).toContainText('NATIVE_ESCAPE_OK')
 

@@ -31,7 +31,6 @@ import (
 	"github.com/shady2k/nocx/internal/log/logtest"
 	"github.com/shady2k/nocx/internal/panedriver"
 	"github.com/shady2k/nocx/internal/session"
-	"github.com/shady2k/nocx/internal/settings"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/waittest"
 )
@@ -322,13 +321,9 @@ func assertPaneOpenedContract(t *testing.T, raw json.RawMessage) {
 }
 
 func TestReconnectPaneTakesTheSameShellBackWithoutASecondOne(t *testing.T) {
-	config := completionSettings(t, "nocx")
-	env := newReattachEnv(t, WithSettingsRegistry(config))
+	env := newReattachEnv(t)
 	sess := env.openPane(t)
 	before := sess.ID()
-	if err := config.SetSelect(settings.TerminalCompletionMode, "shell"); err != nil {
-		t.Fatal(err)
-	}
 	env.drop(t, before)
 	env.double.set(answerTaken)
 
@@ -373,21 +368,14 @@ func TestReconnectPaneTakesTheSameShellBackWithoutASecondOne(t *testing.T) {
 		t.Fatalf("pane.opened names %q, want the same shell %q", fact.Open.SessionID, before)
 	}
 	if !fact.Open.AwaitsIntegration {
-		t.Fatal("a reattached integrated SSH shell was treated as conventional after the setting changed")
+		t.Fatal("a reattached integrated SSH shell was treated as conventional")
 	}
 }
 
-func TestReconnectShellModeKeepsConventionalInputAfterPreferenceChanges(t *testing.T) {
-	config := completionSettings(t, "shell")
-	env := newReattachEnv(t, WithSettingsRegistry(config))
+func TestReconnectKeepsConventionalInput(t *testing.T) {
+	env := newReattachEnv(t)
 	env.double.conventionalInput = true
 	before := env.openPane(t).ID()
-	if env.ws.sessionAwaitsIntegration(before) {
-		t.Fatal("Shell mode is waiting for integration on the first open")
-	}
-	if err := config.SetSelect(settings.TerminalCompletionMode, "nocx"); err != nil {
-		t.Fatal(err)
-	}
 	env.drop(t, before)
 	env.double.set(answerTaken)
 	if err := env.ws.ReconnectPane(t.Context(), reattachPane, env.binding); err != nil {

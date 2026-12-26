@@ -23,6 +23,7 @@ package app
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,8 +42,10 @@ import (
 	"github.com/shady2k/nocx/internal/helper/proto"
 	helpersession "github.com/shady2k/nocx/internal/helper/session"
 	"github.com/shady2k/nocx/internal/hostmode"
+	"github.com/shady2k/nocx/internal/lifecycle"
+	"github.com/shady2k/nocx/internal/lifecyclecodec"
+	"github.com/shady2k/nocx/internal/lifecyclepub"
 	"github.com/shady2k/nocx/internal/session"
-	"github.com/shady2k/nocx/internal/settings"
 	"github.com/shady2k/nocx/internal/ssh"
 	"github.com/shady2k/nocx/internal/storage/storagetest"
 	"github.com/shady2k/nocx/internal/transport"
@@ -169,6 +172,65 @@ func (s *gateService) Call(ctx context.Context, op string, params json.RawMessag
 	return result, err
 }
 
+// autoLifecycleSpawner makes the far helper's integrated candidate prove
+// itself the way a real shell does: every spawned process with a lifecycle
+// launch immediately reports hello and prompt_ready on its shell end. The
+// reconnect and cleanup rows below therefore exercise the product's default
+// nocx completion path instead of forcing the removed shell preference.
+type autoLifecycleSpawner struct {
+	*scriptedSpawner
+}
+
+func (s *autoLifecycleSpawner) Spawn(req helpersession.SpawnRequest) (helpersession.Process, error) {
+	proc, err := s.scriptedSpawner.Spawn(req)
+	if err != nil || req.Lifecycle == nil {
+		return proc, err
+	}
+	helperEnd, shellEnd := net.Pipe()
+	go func() {
+		defer func() { _ = shellEnd.Close() }()
+		go func() { _, _ = io.Copy(io.Discard, shellEnd) }()
+		launch := *req.Lifecycle
+		var capabilityValue lifecycle.Capability
+		decoded, derr := hex.DecodeString(launch.Capability)
+		if derr != nil || len(decoded) != len(capabilityValue) {
+			return
+		}
+		copy(capabilityValue[:], decoded)
+		for seq, evt := range []lifecycle.Event{
+			{Kind: lifecycle.KindHello, Hello: &lifecycle.Hello{Shell: "bash"}},
+			{Kind: lifecycle.KindPromptReady, PromptReady: &lifecycle.PromptReady{}},
+		} {
+			if _, werr := lifecyclecodec.Encode(shellEnd, lifecycle.Envelope{
+				Version:    lifecycle.ProtocolVersion,
+				Lane:       lifecycle.LaneID(launch.Lane),
+				Domain:     lifecycle.DomainID(launch.Domain),
+				Epoch:      launch.Epoch,
+				Sequence:   uint64(seq + 1),
+				Capability: capabilityValue,
+				Event:      evt,
+			}); werr != nil {
+				return
+			}
+		}
+	}()
+	return &autoLifecycleProcess{Process: proc, carrier: helperEnd, shell: shellEnd}, nil
+}
+
+type autoLifecycleProcess struct {
+	helpersession.Process
+	carrier net.Conn
+	shell   net.Conn
+}
+
+func (p *autoLifecycleProcess) Lifecycle() io.ReadWriteCloser { return p.carrier }
+
+func (p *autoLifecycleProcess) Close() error {
+	_ = p.shell.Close()
+	_ = p.carrier.Close()
+	return p.Process.Close()
+}
+
 // farHelperConnection is the connection id this stand's scripted ssh service
 // answers every bind with. It is also the id a served far helper has to name:
 // a cold open rides the connection its pane bound (C9), so the fixture's
@@ -282,13 +344,18 @@ func newHelperOpenStand(t *testing.T, host string, remote bool, farMode hostmode
 	// resolve against. The helper here is in-process, so nothing forks a
 	// shell, but the App still owns per-user files.
 	storagetest.IsolateWithHome(t)
+	farLifecycle := &autoLifecycleSpawner{scriptedSpawner: &scriptedSpawner{}}
 	stand := &helperOpenStand{
 		t: t, host: host, remote: remote, farMode: farMode,
-		localSpawner: &scriptedSpawner{}, farSpawner: &scriptedSpawner{},
+		localSpawner: &scriptedSpawner{}, farSpawner: farLifecycle.scriptedSpawner,
 		localGate: newHelperGate(), farGate: newHelperGate(),
 	}
 
-	makeHelper := func(spawner *scriptedSpawner, gate *helperGate) (*helpersession.Service, *helperclient.Client) {
+	makeHelper := func(spawner interface {
+		helpersession.Spawner
+		helpersession.SSHSpawner
+	}, gate *helperGate,
+	) (*helpersession.Service, *helperclient.Client) {
 		base := helpersession.New(helpersession.Options{
 			Generation: proto.GenerationID(syntheticArtifactHash),
 			Spawner:    spawner,
@@ -303,7 +370,7 @@ func newHelperOpenStand(t *testing.T, host string, remote bool, farMode hostmode
 
 	var localClient *helperclient.Client
 	stand.localSvc, localClient = makeHelper(stand.localSpawner, stand.localGate)
-	stand.farSvc, _ = makeHelper(stand.farSpawner, stand.farGate)
+	stand.farSvc, _ = makeHelper(farLifecycle, stand.farGate)
 
 	// The probe is a SEPARATE helper connection to the service that owns the
 	// open: it is the question "what does the helper hold", asked by somebody
@@ -379,7 +446,7 @@ func installTestFarHelper(t *testing.T, a *App, svc *helpersession.Service, gate
 	a.helperRegistry.consent = store
 	a.helperRegistry.modes = modes
 	a.helperRegistry.tools = nil
-	a.helperRegistry.lifecycle = nil
+	a.helperRegistry.lifecycle = lifecyclepub.New(lifecycle.New(lifecycle.Options{}))
 	if served {
 		// The route the OPEN consults is replaced for this stand: its decisions
 		// run against the scripted seams, and its serving lease is the one the
@@ -854,13 +921,6 @@ func TestAnUnacceptedReconnectKeepsTheShellItTookBack(t *testing.T) {
 			farMode := hostmode.Helper
 			stand := newHelperOpenStand(t, host, true, farMode)
 			conn, paneID := seedPane(t, stand.app)
-			// The spawner is a conventional shell under this reconnect test.
-			set := callAppWS(t, conn, "settings.set", map[string]any{
-				"key": settings.TerminalCompletionMode.Key(), "value": settings.CompletionModeShell,
-			}, 6)
-			if set.Error != nil {
-				t.Fatalf("select shell completion: %+v", set.Error)
-			}
 			generation := openOverWS(t, conn, stand.openSpec(paneID), 7)
 			before := stand.spawner().spawnedSessionIDs()
 			if len(before) != 1 {
@@ -939,13 +999,6 @@ func TestAnUnacceptedReconnectLeavesNoLiveHelperSessionAfterShutdown(t *testing.
 			}
 			stand := newHelperOpenStand(t, host, true, farMode)
 			conn, paneID := seedPane(t, stand.app)
-			// The spawner is a conventional shell under this reconnect test.
-			set := callAppWS(t, conn, "settings.set", map[string]any{
-				"key": settings.TerminalCompletionMode.Key(), "value": settings.CompletionModeShell,
-			}, 6)
-			if set.Error != nil {
-				t.Fatalf("select shell completion: %+v", set.Error)
-			}
 			generation := openOverWS(t, conn, stand.openSpec(paneID), 7)
 			first := stand.spawner().spawnedSessionIDs()
 			if len(first) != 1 {

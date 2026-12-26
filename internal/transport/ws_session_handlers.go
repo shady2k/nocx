@@ -573,7 +573,6 @@ func (h openHandlers) openInto(ctx context.Context, wconn *wsConn, state *connSt
 		Shell:        params.Shell,
 		Cwd:          params.Cwd,
 		TypedOptions: params.TypedOptions,
-		interactive:  true,
 	}
 	if plain, ok := ctx.Value(panePlainOpenKey{}).(plainOpen); ok {
 		spec.OpenPlain = true
@@ -1755,7 +1754,6 @@ func (s *WSServer) sessionSpecs(sessionGate, configGate control.Admission) []met
 		launcher: s.remoteLauncher, installer: s.remoteInstaller,
 		lifecycle: s.remoteLifecycle, panes: s.layoutReader(),
 		ledger: sessionLedger, helper: s.helperSessionOpener,
-		settings:      s.settings,
 		reattacher:    s.paneShellReattacher,
 		laneRegistrar: laneRegistrar,
 		paneOpened:    s.paneOpenedNote,

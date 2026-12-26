@@ -591,6 +591,59 @@ func TestNew_IgnoresRemovedSettingInPersistedDocument(t *testing.T) {
 	}
 }
 
+// The removed command-completion preference stays in an older profile as a
+// dead key: loading ignores it, changing another setting persists, and a fresh
+// registry reads the changed setting without resurrecting or migrating the key.
+func TestRemovedTerminalCompletionModeIsIgnoredAcrossChangeAndRestart(t *testing.T) {
+	doc := &fakeDoc{data: map[string][]byte{
+		"settings.json": []byte(`{
+			"schemaVersion": 1,
+			"values": {
+				"terminal.completionMode": "shell",
+				"history.enabled": true
+			},
+			"secretRefs": {}
+		}`),
+	}}
+
+	first := settings.New(doc, &fakeSecretStore{})
+	snap, err := first.GetSnapshot()
+	if err != nil {
+		t.Fatalf("GetSnapshot after loading stale completion mode: %v", err)
+	}
+	if _, ok := snap.Values["terminal.completionMode"]; ok {
+		t.Fatal("removed terminal.completionMode was loaded as a setting")
+	}
+	if got := snap.Values["history.enabled"]; got != true {
+		t.Fatalf("declared setting failed to load beside stale completion mode: got %v", got)
+	}
+	if err = first.SetBool(settings.HistoryEnabled, false); err != nil {
+		t.Fatalf("SetBool after loading stale completion mode: %v", err)
+	}
+	var raw struct {
+		Values map[string]json.RawMessage `json:"values"`
+	}
+	var ok bool
+	if ok, err = doc.Read("settings.json", &raw); err != nil || !ok {
+		t.Fatalf("reading persisted settings after change: ok=%v err=%v", ok, err)
+	}
+	if _, exists := raw.Values["terminal.completionMode"]; exists {
+		t.Fatal("removed terminal.completionMode was carried into the rewritten settings document")
+	}
+
+	restarted := settings.New(doc, &fakeSecretStore{})
+	snap, err = restarted.GetSnapshot()
+	if err != nil {
+		t.Fatalf("GetSnapshot after restart: %v", err)
+	}
+	if _, ok := snap.Values["terminal.completionMode"]; ok {
+		t.Fatal("removed terminal.completionMode came back after restart")
+	}
+	if got := snap.Values["history.enabled"]; got != false {
+		t.Fatalf("changed setting after restart = %v, want false", got)
+	}
+}
+
 // ── Schema version ─────────────────────────────────────────────────────
 
 func TestSchemaVersion(t *testing.T) {

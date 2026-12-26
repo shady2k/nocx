@@ -6142,7 +6142,8 @@ export class TerminalContent extends BasePaneContent {
 
     // ── Native-mode escape (Ctrl/Cmd+Shift+.) ─────────────────────────
     target.addEventListener('keydown', (e: KeyboardEvent) => {
-      if (e.key === '.' && (e.metaKey || e.ctrlKey) && e.shiftKey) {
+      const period = e.code === 'Period' || e.key === '.' || e.key === '>'
+      if (period && (e.metaKey || e.ctrlKey) && e.shiftKey) {
         e.preventDefault()
         e.stopPropagation()
         this.enterNativeMode()

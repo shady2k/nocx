@@ -135,13 +135,15 @@ test.describe('each tab remembers its own right-hand panel (nocx-ouru5.1.18)', (
     await expect(page.locator(SIDEBAR)).toHaveClass(/collapsed/)
     const activeWire = await openControlPlane(ep1.port, ep1.token)
     try {
+      // uistate.get reads the in-memory mirror. The restart fixture can
+      // terminate the server before its debounced write reaches disk.
       await expect
         .poll(async () => {
           const layout = (await activeWire.call('layout.read', {})) as {
             panes: Array<{ id: string }>
           }
-          const state = (await activeWire.call('uistate.get', {})) as { activeTab: string }
-          return state.activeTab === layout.panes[0]?.id
+          const firstPaneId = layout.panes[0]?.id
+          return firstPaneId !== undefined && persistedActiveTab(backend) === firstPaneId
         })
         .toBe(true)
     } finally {

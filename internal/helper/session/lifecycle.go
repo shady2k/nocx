@@ -173,7 +173,10 @@ func (l *daemonLifecycle) admit() (func(), error) {
 		return func() {}, nil
 	}
 	l.mu.Lock()
-	if l.draining || l.closingAdmissions {
+	// A live SSH resource keeps the daemon serving after its last local PTY
+	// closes. A new spawn may use that daemon, but only while its generation
+	// still owns admission (checked separately by admitSpawn).
+	if l.draining || (l.closingAdmissions && l.sshHolds == 0) {
 		l.mu.Unlock()
 		return nil, ErrDraining
 	}

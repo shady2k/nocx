@@ -10,6 +10,7 @@ import { CompletionDropdown } from './completion-dropdown'
 import { MAX_PANEL_WIDTH_PX, MIN_PANEL_WIDTH_PX } from './floating-panel'
 import type { Candidate } from '../suggest/candidate'
 import { completionDropdownLabels } from '../i18n/kit-labels'
+import { setActiveLocale } from '../i18n/locale-model'
 
 const cand = (over: Partial<Candidate>): Candidate => ({
   id: 'c1',
@@ -290,5 +291,33 @@ describe('CompletionDropdown', () => {
     dd.hide()
     expect(dd.isOpen).toBe(false)
     expect(dd.root.querySelectorAll('.ui-floating-panel__row')).toHaveLength(0)
+  })
+
+  it('localizes kind badges, history group caption, and footer hints in Russian', () => {
+    setActiveLocale('ru')
+    try {
+      const { dd } = mount()
+      dd.show(
+        [
+          cand({ id: 'd', source: 'path', kind: 'directory', displayText: 'docs/' }),
+          cand({ id: 'f', source: 'path', kind: 'file', displayText: 'README.md' }),
+          cand({ id: 'h', source: 'history', displayText: 'git status' }),
+        ],
+        0,
+      )
+      const kinds = Array.from(dd.root.querySelectorAll('.ui-floating-panel__kind')).map(
+        (el) => el.textContent,
+      )
+      expect(kinds).toEqual(['Папка', 'Файл'])
+      expect(dd.root.querySelector('.ui-floating-panel__group')?.textContent).toBe('История')
+      const footer = dd.root.querySelector('.ui-floating-panel__footer')?.textContent ?? ''
+      expect(footer).toContain('↵ вставить')
+      expect(footer).toContain('tab ↹ переключать')
+      expect(footer).toContain('↑ ↓ навигация')
+      expect(footer).toContain('→ принять и продолжить')
+      expect(footer).toContain('esc закрыть')
+    } finally {
+      setActiveLocale('en')
+    }
   })
 })

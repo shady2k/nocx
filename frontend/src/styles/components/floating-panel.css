@@ -25,8 +25,8 @@
      from one measurement per rendered list; these are the fallbacks before
      (and beyond) that. */
   width: max-content;
-  max-width: min(90vw, 640px);
-  min-width: 320px; /* the completion floor; recall's is below */
+  max-width: min(90vw, 640px, 100%);
+  min-width: min(320px, 100%); /* the completion floor; recall's is below */
   background: var(--color-surface-raised);
   /* A real edge, or the panel reads as a region of the terminal: the
      hairline divider border was nearly the same colour as the surface, so

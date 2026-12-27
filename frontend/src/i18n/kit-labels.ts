@@ -76,7 +76,8 @@ export const connectionOverlayLabels = (): ConnectionOverlayLabels => ({
 })
 
 /** The words the completion dropdown draws (ui/completion-dropdown.ts): its
- *  listbox name, and each row's source badge. */
+ *  listbox name, source badges, path kind badges, history group caption, and
+ *  footer key hints. */
 export const completionDropdownLabels = (): CompletionDropdownLabels => ({
   listbox: t('ui.completion.listbox', 'completions'),
   source: (source) => {
@@ -99,6 +100,24 @@ export const completionDropdownLabels = (): CompletionDropdownLabels => ({
         return undefined
     }
   },
+  kind: (kind) => {
+    switch (kind) {
+      case 'directory':
+        return t('ui.completion.kind.directory', 'Directory')
+      case 'file':
+        return t('ui.completion.kind.file', 'File')
+      default:
+        return undefined
+    }
+  },
+  groupHistory: t('ui.completion.group.history', 'History'),
+  footerHints: [
+    t('ui.completion.hint.insert', '↵ to insert'),
+    t('ui.completion.hint.cycle', 'tab ↹ to cycle'),
+    t('ui.completion.hint.navigate', '↑ ↓ to navigate'),
+    t('ui.completion.hint.acceptContinue', '→ to accept and continue'),
+    t('ui.completion.hint.dismiss', 'esc to dismiss'),
+  ],
 })
 
 /** The words the secret picker draws (ui/secret-picker.ts). */

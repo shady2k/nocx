@@ -384,7 +384,9 @@ export class FloatingPanel {
     const cap =
       this.variant === 'model'
         ? Math.min(MIN_PANEL_WIDTH_PX.model, parentWidth, window.innerWidth * 0.9)
-        : Math.min(MAX_PANEL_WIDTH_PX, window.innerWidth * 0.9)
+        : this.anchor !== undefined
+          ? Math.min(MAX_PANEL_WIDTH_PX, window.innerWidth * 0.9)
+          : Math.min(MAX_PANEL_WIDTH_PX, parentWidth, window.innerWidth * 0.9)
     // One measurement per rendered list: the width is stable for the life
     // of one open list (the owner's "every Tab press makes the window
     // narrower"). A selection change re-renders the same rows and must not

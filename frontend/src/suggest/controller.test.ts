@@ -29,6 +29,7 @@ import {
 } from './providers'
 import { setDecisionTracing } from '../log'
 import { completionDropdownLabels } from '../i18n/kit-labels'
+import { setActiveLocale } from '../i18n/locale-model'
 
 /** The editor's internal CM6 view — reached only to seed selections and to
  *  read rendered decorations (the ghost span), the way editor.test.ts does. */
@@ -251,6 +252,63 @@ describe('opening', () => {
     await flush()
     expect(emptyRow(dropdown)?.textContent).toContain('Shell completion unavailable: remote failed')
     expect(emptyRow(dropdown)?.textContent).not.toContain('SSH config')
+  })
+
+  it('localizes empty-state and failure messages in Russian', async () => {
+    setActiveLocale('ru')
+    try {
+      const noMatch = rig({ providers: [] })
+      noMatch.controller.open()
+      await flush()
+      expect(emptyRow(noMatch.dropdown)?.textContent).toContain('Совпадений нет')
+
+      const unavailable = rig({
+        providers: [
+          emptyProvider('shell', {
+            kind: 'completion-unavailable',
+            reason: 'remote failed',
+          }),
+        ],
+      })
+      unavailable.controller.open()
+      await flush()
+      expect(emptyRow(unavailable.dropdown)?.textContent).toContain(
+        'Автодополнение оболочки недоступно: remote failed',
+      )
+
+      const ssh = rig({
+        providers: [
+          emptyProvider('host', {
+            kind: 'hosts-unavailable',
+            reason: 'permission denied',
+            detail: '~/.ssh/config',
+          }),
+        ],
+      })
+      ssh.controller.open()
+      await flush()
+      expect(emptyRow(ssh.dropdown)?.textContent).toContain(
+        'Конфигурация SSH: permission denied — ~/.ssh/config',
+      )
+
+      const cmdStale = rig({
+        providers: [
+          emptyProvider('cmd', {
+            kind: 'command-names',
+            state: 'stale',
+            ageMs: 120_000,
+            reason: '',
+          }),
+        ],
+      })
+      cmdStale.controller.open()
+      await flush()
+      expect(emptyRow(cmdStale.dropdown)?.textContent).toContain(
+        'Список команд может быть устаревшим — последнее сканирование 2 мин назад',
+      )
+    } finally {
+      setActiveLocale('en')
+    }
   })
 
   it('a pending command snapshot is named, not hidden', async () => {

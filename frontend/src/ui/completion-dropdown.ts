@@ -44,6 +44,12 @@ export interface CompletionDropdownLabels {
   listbox: string
   /** The word a row's source badge says, by source id. */
   source: (source: string) => string | undefined
+  /** The type word for a path row (`Directory` / `File`), by kind id. */
+  kind: (kind: string) => string | undefined
+  /** The group caption above history rows in a mixed list. */
+  groupHistory: string
+  /** The key hints the footer carries for a selectable list. */
+  footerHints: readonly string[]
 }
 
 export interface CompletionDropdownCallbacks {
@@ -54,32 +60,6 @@ export interface CompletionDropdownCallbacks {
   /** The dropdown's words, built by the caller (kit-labels.ts). */
   labels: CompletionDropdownLabels
 }
-
-/** The type word for a path row — `Directory` / `File` (the owner's ask:
- *  "how do I tell a file from a folder"). A kit badge, never a repaint. */
-const KIND_LABEL: Record<string, string> = {
-  directory: 'Directory',
-  file: 'File',
-}
-
-/** The group caption above the history rows in a mixed list — one
- *  vocabulary with the source badge: the badge names each row, the caption
- *  names the section. */
-const GROUP_LABEL = 'History'
-
-/** The key hints the footer carries for a selectable list.
- *
- *  Two keys take the selected row and they do NOT do the same thing, which
- *  is why they are named apart: Enter takes it and stops, Right takes it and
- *  keeps going — a directory taken with Right shows what is inside it, so a
- *  path is walked with one key. They were one call behind two words once. */
-const FOOTER_HINTS = [
-  '↵ to insert',
-  'tab ↹ to cycle',
-  '↑ ↓ to navigate',
-  '→ to accept and continue',
-  'esc to dismiss',
-] as const
 
 export class CompletionDropdown {
   readonly root: HTMLElement
@@ -127,7 +107,7 @@ export class CompletionDropdown {
       rows: rows.map((r) => this.toPanelRow(r, mixed)),
       selectedIndex,
       anchorLeft,
-      footer: FOOTER_HINTS,
+      footer: this.labels.footerHints,
     })
   }
 
@@ -156,7 +136,7 @@ export class CompletionDropdown {
       const kind = document.createElement('span')
       kind.className = 'ui-badge ui-floating-panel__kind'
       kind.dataset.tone = 'neutral'
-      kind.textContent = KIND_LABEL[r.kind] ?? r.kind
+      kind.textContent = this.labels.kind(r.kind) ?? r.kind
       actions.push(kind)
     }
     const badge = document.createElement('span')
@@ -170,7 +150,7 @@ export class CompletionDropdown {
       matchRanges: r.matchRanges,
       description: r.description,
       actions,
-      group: mixed && r.source === 'history' ? GROUP_LABEL : undefined,
+      group: mixed && r.source === 'history' ? this.labels.groupHistory : undefined,
     }
   }
 }

@@ -222,6 +222,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'ui.completion.source.host': 'хост',
   'ui.completion.source.snippet': 'сниппет',
   'ui.completion.source.function': 'функция',
+  'ui.completion.source.spec': 'справка',
   'ui.watch.polling': 'Опрос',
   'ui.rowList.remove': 'Удалить',
   'ui.dialog.closeAria': 'Закрыть диалог',

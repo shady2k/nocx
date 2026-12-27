@@ -35,6 +35,8 @@ export interface CompletionRow {
    *  (`Directory` / `File`), the answer to "how do I tell a file from a
    *  folder". Absent rows render no kind badge. */
   readonly kind?: 'directory' | 'file'
+  /** Optional short static description — displayed, never inserted. */
+  readonly description?: string
 }
 
 export interface CompletionDropdownLabels {
@@ -150,6 +152,12 @@ export class CompletionDropdown {
 
   private toPanelRow(r: CompletionRow, mixed: boolean): FloatingPanelRow {
     const actions: Node[] = []
+    if (r.description) {
+      const desc = document.createElement('span')
+      desc.className = 'ui-floating-panel__desc'
+      desc.textContent = r.description
+      actions.push(desc)
+    }
     if (r.kind) {
       const kind = document.createElement('span')
       kind.className = 'ui-badge ui-floating-panel__kind'

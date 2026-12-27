@@ -19,6 +19,7 @@ import type { Candidate } from './candidate'
 import type { CompletionToken, TokenPosition } from './token'
 import { looksLikePath } from './token'
 import { hostProvider } from './host-provider'
+import { figProvider } from './fig-provider'
 import { snippetProvider, type SnippetProviderDeps } from '../snippets/snippet-provider'
 import type { ProfileClient } from '../profiles'
 
@@ -666,6 +667,9 @@ export function createShellProviders(opts: {
     ...(opts.completeShell && opts.sessionId
       ? [shellCompleteProvider({ complete: opts.completeShell, sessionId: opts.sessionId })]
       : []),
+    // Static Fig subset (ALX-5537): lazily loaded local JSON, enriches live
+    // answers with missing descriptions and fills missing static flags.
+    figProvider(),
     // The fs.complete seam travels to history too: the stale-path demotion
     // (a history row whose trailing token no longer exists ranks last)
     // uses the same backend call the path provider makes.

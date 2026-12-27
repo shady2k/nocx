@@ -466,6 +466,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'ui.completion.source.host': 'host',
   'ui.completion.source.snippet': 'snippet',
   'ui.completion.source.function': 'function',
+  'ui.completion.source.spec': 'spec',
   'ui.watch.polling': 'Polling',
   'ui.rowList.remove': 'Remove',
   'ui.dialog.closeAria': 'Close dialog',

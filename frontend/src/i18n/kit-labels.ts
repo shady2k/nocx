@@ -93,6 +93,8 @@ export const completionDropdownLabels = (): CompletionDropdownLabels => ({
         return t('ui.completion.source.snippet', 'snippet')
       case 'function':
         return t('ui.completion.source.function', 'function')
+      case 'spec':
+        return t('ui.completion.source.spec', 'spec')
       default:
         return undefined
     }

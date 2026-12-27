@@ -311,6 +311,15 @@
   font-size: var(--font-size-xs);
 }
 
+.ui-floating-panel__desc {
+  color: var(--color-text-dim);
+  font-size: var(--font-size-xs);
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ui-floating-panel[data-variant='model'] {
   min-width: 0;
 }

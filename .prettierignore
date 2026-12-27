@@ -19,6 +19,10 @@ frontend/storybook-static/
 contracts/openrpc.json
 contracts/operations.json
 
+# Generated static Fig completion subset (minified for compressed-size budget).
+# Validated by `npm run fig:check`.
+frontend/src/suggest/fig-specs.json
+
 # Vendored verbatim from Davish. The bridge contract tests check its digest.
 contracts/serverpanel/bridge.schema.json
 

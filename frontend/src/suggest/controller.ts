@@ -1235,6 +1235,7 @@ export class CompletionController {
           matchRanges: c.matchRanges,
           source: c.source,
           kind: c.kind,
+          description: c.description,
         })),
         s.selectedIndex,
         this.caretAnchor(),

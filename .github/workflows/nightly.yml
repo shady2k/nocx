@@ -2,7 +2,11 @@
 name: Nightly
 on:
   schedule:
-    - cron: '17 3 * * *'
+    # Four windows a day (every 6h). When a nightly is already published,
+    # `prepare` exits cleanly on ubuntu-latest with moved: false; when a
+    # morning window loses macos-15 to queue shortage, a later window retries
+    # without waiting 24 hours.
+    - cron: '17 3,9,15,21 * * *'
   workflow_dispatch:
     inputs:
       dry-run:

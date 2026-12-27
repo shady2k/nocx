@@ -311,14 +311,18 @@
   font-size: var(--font-size-xs);
 }
 
-/* Secondary description column sits between __info (flex-shrink: 1) and
-   __actions (flex: 0 0 auto). The high shrink factor lets the description
-   yield with ellipsis first on narrow viewports so flag names and badges
-   remain legible. */
+/* Secondary description column sits between __info and __actions
+   (flex: 0 0 auto). Keep __info non-shrinking when a description is present:
+   even a subpixel flex-shrink loss on __info triggers text-overflow: ellipsis
+   and hides characters of short flags on narrow viewports. */
+.ui-floating-panel__row:has(.ui-floating-panel__desc) .ui-collection-row__info {
+  flex: 1 0 auto;
+}
+
 .ui-floating-panel__desc {
   color: var(--color-text-dim);
   font-size: var(--font-size-xs);
-  flex: 0 100 auto;
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 28ch;
   overflow: hidden;

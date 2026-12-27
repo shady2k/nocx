@@ -41,7 +41,10 @@ function defaultLoadCorpus(): Promise<FigSpecCorpus | null> {
   if (!cachedCorpusPromise) {
     cachedCorpusPromise = import('./fig-specs.json')
       .then((mod) => (mod.default ?? mod) as FigSpecCorpus)
-      .catch(() => null)
+      .catch(() => {
+        cachedCorpusPromise = null
+        return null
+      })
   }
   return cachedCorpusPromise
 }

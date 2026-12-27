@@ -152,12 +152,6 @@ export class CompletionDropdown {
 
   private toPanelRow(r: CompletionRow, mixed: boolean): FloatingPanelRow {
     const actions: Node[] = []
-    if (r.description) {
-      const desc = document.createElement('span')
-      desc.className = 'ui-floating-panel__desc'
-      desc.textContent = r.description
-      actions.push(desc)
-    }
     if (r.kind) {
       const kind = document.createElement('span')
       kind.className = 'ui-badge ui-floating-panel__kind'
@@ -174,6 +168,7 @@ export class CompletionDropdown {
       id: r.id,
       displayText: r.displayText,
       matchRanges: r.matchRanges,
+      description: r.description,
       actions,
       group: mixed && r.source === 'history' ? GROUP_LABEL : undefined,
     }

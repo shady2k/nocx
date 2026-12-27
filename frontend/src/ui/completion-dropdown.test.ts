@@ -259,6 +259,31 @@ describe('CompletionDropdown', () => {
     expect(dd.root.style.left).toBe('')
   })
 
+  it('renders description between info and actions with a title attribute so badges never shrink', () => {
+    const { dd } = mount()
+    dd.show(
+      [
+        cand({
+          id: 'flag',
+          source: 'spec',
+          displayText: '--allow-empty-message',
+          description: 'Allow creating a commit with an empty commit message',
+        }),
+      ],
+      0,
+    )
+    const row = dd.root.querySelector('.ui-floating-panel__row')
+    const info = row?.querySelector('.ui-collection-row__info')
+    const desc = row?.querySelector('.ui-floating-panel__desc') as HTMLElement | null
+    const actions = row?.querySelector('.ui-collection-row__actions')
+    expect(desc).not.toBeNull()
+    expect(desc?.parentElement).toBe(row)
+    expect(actions?.contains(desc)).toBe(false)
+    expect(info?.nextElementSibling).toBe(desc)
+    expect(desc?.nextElementSibling).toBe(actions)
+    expect(desc?.title).toBe('Allow creating a commit with an empty commit message')
+  })
+
   it('hide clears the empty row too', () => {
     const { dd } = mount()
     dd.showEmpty('No matches')

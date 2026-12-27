@@ -86,6 +86,10 @@ export interface FloatingPanelRow {
   readonly displayText: string
   /** The substrings of displayText to highlight as the match. */
   readonly matchRanges: ReadonlyArray<{ from: number; to: number }>
+  /** Optional short secondary description — rendered as a shrinkable column
+   *  between the display text and the non-shrinking actions badges, never
+   *  inserted. */
+  readonly description?: string
   /** Right-aligned evidence column (kind/source badges, relative
    *  timestamps) — built by the variant, placed by the primitive. */
   readonly actions?: ReadonlyArray<Node>
@@ -308,7 +312,10 @@ export class FloatingPanel {
     // same list must never re-measure (the width is stable for the life of
     // one open list).
     this.rowsSignature = rows
-      .map((r) => `${r.id}\u0000${r.displayText}\u0000${r.group ?? ''}\u0000${this.actionsText(r)}`)
+      .map(
+        (r) =>
+          `${r.id}\u0000${r.displayText}\u0000${r.description ?? ''}\u0000${r.group ?? ''}\u0000${this.actionsText(r)}`,
+      )
       .join('\u0001')
     this.enterLayer()
     this.applyGeometry(opts.anchorLeft)
@@ -377,7 +384,9 @@ export class FloatingPanel {
     const cap =
       this.variant === 'model'
         ? Math.min(MIN_PANEL_WIDTH_PX.model, parentWidth, window.innerWidth * 0.9)
-        : Math.min(MAX_PANEL_WIDTH_PX, window.innerWidth * 0.9)
+        : this.anchor !== undefined
+          ? Math.min(MAX_PANEL_WIDTH_PX, window.innerWidth * 0.9)
+          : Math.min(MAX_PANEL_WIDTH_PX, parentWidth, window.innerWidth * 0.9)
     // One measurement per rendered list: the width is stable for the life
     // of one open list (the owner's "every Tab press makes the window
     // narrower"). A selection change re-renders the same rows and must not
@@ -525,6 +534,14 @@ export class FloatingPanel {
     info.className = 'ui-collection-row__info'
     info.appendChild(this.renderDisplay(r))
     rowEl.appendChild(info)
+
+    if (r.description) {
+      const desc = document.createElement('span')
+      desc.className = 'ui-floating-panel__desc'
+      desc.textContent = r.description
+      desc.title = r.description
+      rowEl.appendChild(desc)
+    }
 
     if (r.actions && r.actions.length > 0) {
       const actions = document.createElement('div')

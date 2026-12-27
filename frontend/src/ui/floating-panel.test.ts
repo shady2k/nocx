@@ -627,4 +627,34 @@ describe('FloatingPanel anchored to a field (nocx-vzdna)', () => {
     expect(panel.root.style.position).toBe('')
     expect(panel.root.dataset.anchor).toBeUndefined()
   })
+
+  it('caps an editor-mounted completion panel to its parent width on narrow viewports', () => {
+    const container = document.createElement('div')
+    Object.defineProperty(container, 'clientWidth', { configurable: true, value: 336 })
+    document.body.appendChild(container)
+    const panel = new FloatingPanel({
+      variant: 'completion',
+      role: 'listbox',
+      ariaLabel: 'completions',
+      callbacks: { onHover: vi.fn(), onPick: vi.fn() },
+    })
+    panel.mount(container)
+    const prevWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    try {
+      withGeometry(420, 336, () => {
+        panel.show({
+          rows: [row({ id: 'a', displayText: '--allow-empty-message' })],
+          selectedIndex: 0,
+          anchorLeft: 120,
+        })
+      })
+      expect(panel.root.style.width).toBe('336px')
+      expect(panel.root.style.left).toBe('0px')
+    } finally {
+      panel.destroy()
+      container.remove()
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth })
+    }
+  })
 })

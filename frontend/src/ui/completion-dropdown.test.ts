@@ -10,6 +10,7 @@ import { CompletionDropdown } from './completion-dropdown'
 import { MAX_PANEL_WIDTH_PX, MIN_PANEL_WIDTH_PX } from './floating-panel'
 import type { Candidate } from '../suggest/candidate'
 import { completionDropdownLabels } from '../i18n/kit-labels'
+import { setActiveLocale } from '../i18n/locale-model'
 
 const cand = (over: Partial<Candidate>): Candidate => ({
   id: 'c1',
@@ -259,11 +260,64 @@ describe('CompletionDropdown', () => {
     expect(dd.root.style.left).toBe('')
   })
 
+  it('renders description between info and actions with a title attribute so badges never shrink', () => {
+    const { dd } = mount()
+    dd.show(
+      [
+        cand({
+          id: 'flag',
+          source: 'spec',
+          displayText: '--allow-empty-message',
+          description: 'Allow creating a commit with an empty commit message',
+        }),
+      ],
+      0,
+    )
+    const row = dd.root.querySelector('.ui-floating-panel__row')
+    const info = row?.querySelector('.ui-collection-row__info')
+    const desc = row?.querySelector('.ui-floating-panel__desc') as HTMLElement | null
+    const actions = row?.querySelector('.ui-collection-row__actions')
+    expect(desc).not.toBeNull()
+    expect(desc?.parentElement).toBe(row)
+    expect(actions?.contains(desc)).toBe(false)
+    expect(info?.nextElementSibling).toBe(desc)
+    expect(desc?.nextElementSibling).toBe(actions)
+    expect(desc?.title).toBe('Allow creating a commit with an empty commit message')
+  })
+
   it('hide clears the empty row too', () => {
     const { dd } = mount()
     dd.showEmpty('No matches')
     dd.hide()
     expect(dd.isOpen).toBe(false)
     expect(dd.root.querySelectorAll('.ui-floating-panel__row')).toHaveLength(0)
+  })
+
+  it('localizes kind badges, history group caption, and footer hints in Russian', () => {
+    setActiveLocale('ru')
+    try {
+      const { dd } = mount()
+      dd.show(
+        [
+          cand({ id: 'd', source: 'path', kind: 'directory', displayText: 'docs/' }),
+          cand({ id: 'f', source: 'path', kind: 'file', displayText: 'README.md' }),
+          cand({ id: 'h', source: 'history', displayText: 'git status' }),
+        ],
+        0,
+      )
+      const kinds = Array.from(dd.root.querySelectorAll('.ui-floating-panel__kind')).map(
+        (el) => el.textContent,
+      )
+      expect(kinds).toEqual(['Папка', 'Файл'])
+      expect(dd.root.querySelector('.ui-floating-panel__group')?.textContent).toBe('История')
+      const footer = dd.root.querySelector('.ui-floating-panel__footer')?.textContent ?? ''
+      expect(footer).toContain('↵ вставить')
+      expect(footer).toContain('tab ↹ переключать')
+      expect(footer).toContain('↑ ↓ навигация')
+      expect(footer).toContain('→ принять и продолжить')
+      expect(footer).toContain('esc закрыть')
+    } finally {
+      setActiveLocale('en')
+    }
   })
 })

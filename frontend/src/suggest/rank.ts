@@ -123,6 +123,7 @@ const PROVIDER_PRIOR: Record<string, number> = {
   history: 1,
   snippet: 0.5,
   fs: 0,
+  fig: 0,
   host: 3,
 }
 
@@ -146,7 +147,8 @@ export function rankCandidates(candidates: Candidate[], ctx: RankContext): Candi
     const exact = c.insertText === ctx.query
     const quality = exact ? QUALITY_EXACT : QUALITY_PREFIX
     const argumentRung =
-      ctx.position === 'argument' && (c.source === 'path' || c.source === 'host')
+      ctx.position === 'argument' &&
+      (c.source === 'path' || c.source === 'host' || c.source === 'spec')
         ? ARGUMENT_TOKEN_RUNG
         : 0
     // A directory path candidate outranks a file one (the tree-descending

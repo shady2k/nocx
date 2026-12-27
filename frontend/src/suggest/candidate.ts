@@ -7,7 +7,8 @@
 // provider breaks.
 
 /** Which kind of surface produced the candidate. */
-export type CandidateSource = 'command' | 'history' | 'path' | 'host' | 'snippet' | 'function'
+export type CandidateSource =
+  'command' | 'history' | 'path' | 'host' | 'snippet' | 'function' | 'spec'
 
 /** Which rung of the recall ladder (§10.6) the candidate came from. */
 export type CandidateScope = 'directory' | 'host' | 'everywhere'
@@ -88,6 +89,8 @@ export interface Candidate {
    * every other source.
    */
   snippetId?: string
+  /** Short static description displayed beside the candidate (never inserted). */
+  readonly description?: string
   /** Sensitivity, expressed in the type: false candidates never become ghost
    *  text and never accept via Right/End (design §8.7, §9). */
   readonly eligibleForGhostText: boolean

@@ -54,6 +54,7 @@ import type { SuggestionProvider, SuggestContext, SuggestBatch, EmptyReason } fr
 import type { CommandNamesState } from '../command-snapshot'
 import type { CompletionDropdown } from '../ui/completion-dropdown'
 import { logDecision, isDecisionTracing } from '../log'
+import { t } from '../i18n/locale-model'
 
 /** How long the dropdown waits for a first result before giving up on
  *  opening for that query (a slow provider is never waited for). */
@@ -411,29 +412,43 @@ function commandNamesMessage(reason: {
 }): string {
   switch (reason.state) {
     case 'ready':
-      return 'No command names match'
+      return t('ui.completion.empty.commandNames.ready', 'No command names match')
     case 'stale':
-      return `Command names may be out of date — last scanned ${formatAge(reason.ageMs)} ago`
+      return t(
+        'ui.completion.empty.commandNames.stale',
+        'Command names may be out of date — last scanned {age} ago',
+        { age: formatAge(reason.ageMs) },
+      )
     case 'timed-out':
-      return 'Command names timed out — the scan on this host did not finish in time'
+      return t(
+        'ui.completion.empty.commandNames.timedOut',
+        'Command names timed out — the scan on this host did not finish in time',
+      )
     case 'failed':
       return reason.reason === ''
-        ? 'Command names could not be listed on this host'
-        : `Command names could not be listed — ${reason.reason}`
+        ? t(
+            'ui.completion.empty.commandNames.failed',
+            'Command names could not be listed on this host',
+          )
+        : t(
+            'ui.completion.empty.commandNames.failedReason',
+            'Command names could not be listed — {reason}',
+            { reason: reason.reason },
+          )
     case 'running':
     default:
-      return 'Command names are still loading'
+      return t('ui.completion.empty.commandNames.running', 'Command names are still loading')
   }
 }
 
 /** Whole units, because a stale age is read, not measured. */
 function formatAge(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000))
-  if (seconds < 60) return `${seconds}s`
+  if (seconds < 60) return t('ui.completion.age.seconds', '{count}s', { count: seconds })
   const minutes = Math.round(seconds / 60)
-  if (minutes < 60) return `${minutes} min`
+  if (minutes < 60) return t('ui.completion.age.minutes', '{count} min', { count: minutes })
   const hours = Math.round(minutes / 60)
-  return `${hours} h`
+  return t('ui.completion.age.hours', '{count} h', { count: hours })
 }
 
 export class CompletionController {
@@ -1186,25 +1201,34 @@ export class CompletionController {
     switch (this.bestReason?.kind) {
       case 'dirs-only-empty':
         return this.bestReason.dir === ''
-          ? 'No subdirectories in this folder'
-          : `No subdirectories in ${this.bestReason.dir}`
+          ? t('ui.completion.empty.noSubdirsHere', 'No subdirectories in this folder')
+          : t('ui.completion.empty.noSubdirsIn', 'No subdirectories in {dir}', {
+              dir: this.bestReason.dir,
+            })
       case 'empty-dir':
         return this.bestReason.dir === ''
-          ? 'This folder is empty'
-          : `${this.bestReason.dir} is empty`
+          ? t('ui.completion.empty.folderEmpty', 'This folder is empty')
+          : t('ui.completion.empty.dirEmpty', '{dir} is empty', { dir: this.bestReason.dir })
       case 'command-names':
         return commandNamesMessage(this.bestReason)
       case 'completion-unavailable':
-        return `Shell completion unavailable: ${this.bestReason.reason}`
+        return t('ui.completion.empty.shellUnavailable', 'Shell completion unavailable: {reason}', {
+          reason: this.bestReason.reason,
+        })
       case 'hosts-unavailable':
         // The quick-connect vocabulary for the degraded `ssh -G` resolver —
         // the condition, never silence. The detail names the failure the
         // reason code abbreviates.
         return this.bestReason.detail === ''
-          ? `SSH config: ${this.bestReason.reason}`
-          : `SSH config: ${this.bestReason.reason} — ${this.bestReason.detail}`
+          ? t('ui.completion.empty.sshConfig', 'SSH config: {reason}', {
+              reason: this.bestReason.reason,
+            })
+          : t('ui.completion.empty.sshConfigDetail', 'SSH config: {reason} — {detail}', {
+              reason: this.bestReason.reason,
+              detail: this.bestReason.detail,
+            })
       default:
-        return 'No matches'
+        return t('ui.completion.empty.noMatches', 'No matches')
     }
   }
 
@@ -1235,6 +1259,7 @@ export class CompletionController {
           matchRanges: c.matchRanges,
           source: c.source,
           kind: c.kind,
+          description: c.description,
         })),
         s.selectedIndex,
         this.caretAnchor(),

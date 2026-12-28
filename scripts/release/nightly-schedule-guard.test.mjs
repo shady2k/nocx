@@ -64,25 +64,30 @@ const slot = readSlot(workflow)
 const at = (iso) => new Date(iso)
 
 test('the slot is the workflow cron, not a number copied beside it', () => {
-  // The proof the guard watches the instant the schedule names: 03:17Z, the
-  // cron `17 3 * * *` in the file it dispatches.
+  // The proof the guard watches the first instant the schedule names: 03:17Z,
+  // from `17 3,9,15,21 * * *` in the file it dispatches.
   assert.equal(slot.hour, 3)
+  assert.deepEqual(slot.hours, [3, 9, 15, 21])
   assert.equal(slot.minute, 17)
-  assert.equal(slot.cron, '17 3 * * *')
+  assert.equal(slot.cron, '17 3,9,15,21 * * *')
 })
 
 test('a cron this guard cannot name fails rather than watching nothing', () => {
-  const step = workflow.replace("- cron: '17 3 * * *'", "- cron: '*/30 * * * *'")
+  const step = workflow.replace("- cron: '17 3,9,15,21 * * *'", "- cron: '*/30 * * * *'")
   assert.throws(() => readSlot(step), /not a fixed daily instant/)
   const two = workflow.replace(
-    "- cron: '17 3 * * *'",
+    "- cron: '17 3,9,15,21 * * *'",
     "- cron: '17 3 * * *'\n    - cron: '17 15 * * *'",
   )
   assert.throws(() => readSlot(two), /carries 2 cron schedules/)
-  const missing = workflow.replace("- cron: '17 3 * * *'", '')
+  const missing = workflow.replace("- cron: '17 3,9,15,21 * * *'", '')
   assert.throws(() => readSlot(missing), /carries 0 cron schedules/)
-  const weekly = workflow.replace("- cron: '17 3 * * *'", "- cron: '17 3 * * 1'")
+  const weekly = workflow.replace("- cron: '17 3,9,15,21 * * *'", "- cron: '17 3 * * 1'")
   assert.throws(() => readSlot(weekly), /not a fixed daily instant/)
+  const badHour = workflow.replace("- cron: '17 3,9,15,21 * * *'", "- cron: '17 3,24 * * *'")
+  assert.throws(() => readSlot(badHour), /not a valid instant of the day/)
+  const emptyHour = workflow.replace("- cron: '17 3,9,15,21 * * *'", "- cron: '17 3,,9 * * *'")
+  assert.throws(() => readSlot(emptyHour), /not a fixed daily instant/)
 })
 
 test('the slot is the UTC instant of the cron on the day of the clock', () => {
@@ -354,7 +359,10 @@ test('the guard refuses a clock and a workflow it cannot read', () => {
   assert.equal(badNow.status, 1)
   assert.match(badNow.stderr, /--now is not an instant/)
   const stepWorkflow = join(dir, 'nightly.yml')
-  writeFileSync(stepWorkflow, workflow.replace("- cron: '17 3 * * *'", "- cron: '*/10 * * * *'"))
+  writeFileSync(
+    stepWorkflow,
+    workflow.replace("- cron: '17 3,9,15,21 * * *'", "- cron: '*/10 * * * *'"),
+  )
   const badCron = guard(['--runs-file', runs], {
     NOCX_GUARD_STATE_DIR: join(dir, 'state'),
     NOCX_GUARD_WORKFLOW: stepWorkflow,

@@ -35,7 +35,7 @@ test('Darwin publication checks the packaged server and staged deploy files', ()
   const workflow = readFileSync(join(WORKFLOWS, 'release-build.yml'), 'utf8')
   assert.match(
     workflow,
-    /name: Stage the signed helper binaries for publication[\s\S]*?verify-deploy darwin-helper-provenance\.json dist "\$VERSION"[\s\S]*?name: helper-binaries\n\s+path: dist\/nocx-helper-/,
+    /name: Stage the signed helper binaries for publication[\s\S]*?verify-deploy darwin-helper-provenance\.json helper-dist "\$VERSION"[\s\S]*?name: helper-binaries\n\s+path: helper-dist\/nocx-helper-/,
   )
   assert.match(
     workflow,
@@ -464,22 +464,37 @@ function jobBlocks(text) {
 
 test('the published helper binaries are staged by the job that signs them', () => {
   const jobs = jobBlocks(releaseBuild())
+  assert.equal(
+    jobs['sign-darwin-helpers'],
+    undefined,
+    'sign-darwin-helpers must stay merged into build-macos so pre-publish acquires macos-15 once',
+  )
   const uploads = /- uses: actions\/upload-artifact@v\d+\n {8}with:\n {10}name: helper-binaries\n/
   const staging = Object.entries(jobs).filter(([, body]) => uploads.test(body))
   assert.deepEqual(
     staging.map(([name]) => name),
-    ['sign-darwin-helpers'],
+    ['build-macos'],
     'helper-binaries must come from the job that signs: an unsigned darwin helper reaching publish is the defect ALX-2936 records',
   )
   assert.match(
-    jobs['sign-darwin-helpers'],
+    jobs['build-macos'],
+    /if: \$\{\{ !inputs\.linux-only \}\}/,
+    'build-macos must skip on linux-only so no macos-15 runner is requested',
+  )
+  assert.match(
+    jobs['build-macos'],
     /run: node scripts\/darwin-helper-reuse\.mjs/,
     'the job that publishes the helpers no longer signs them',
+  )
+  assert.match(
+    jobs['build-macos'],
+    /name: helper-binaries\n {10}path: helper-dist\/nocx-helper-\*/,
+    'helper-binaries must be staged outside dist/ so macos-universal does not duplicate them',
   )
 })
 
 test('the signing job signs both helper directories, not only the local one', () => {
-  const job = jobBlocks(releaseBuild())['sign-darwin-helpers']
+  const job = jobBlocks(releaseBuild())['build-macos']
   const script = readFileSync(join(ROOT, 'scripts/darwin-helper-reuse.mjs'), 'utf8')
   assert.match(script, /const variants = \['deploy', 'local'\]/)
   assert.match(script, /'helper-local-hashes\.txt' : 'helper-hashes\.txt'/)
@@ -570,22 +585,96 @@ test('a CI job cancelled before its first step is retried once from the complete
 
 test('both build jobs embed the signed helper artifacts', () => {
   const jobs = jobBlocks(releaseBuild())
-  for (const name of ['build-macos', 'build-linux']) {
-    assert.match(
-      jobs[name],
-      /name: helper-artifacts-signed/,
-      `${name} does not embed the signed deployable helpers`,
-    )
-    assert.doesNotMatch(
-      jobs[name],
-      /name: helper-artifacts\n/,
-      `${name} still downloads the unsigned deployable helpers`,
-    )
-  }
+  const macos = jobs['build-macos']
+  assert.match(
+    macos,
+    /node scripts\/darwin-helper-reuse\.mjs/,
+    'build-macos does not sign the darwin helpers before building',
+  )
+  assert.ok(
+    macos.indexOf('node scripts/darwin-helper-reuse.mjs') <
+      macos.indexOf('- name: Build universal bundle'),
+    'build-macos must sign the helpers before building the bundle that embeds them',
+  )
+  assert.match(
+    macos,
+    /name: helper-artifacts-signed/,
+    'build-macos does not upload the signed deployable helpers',
+  )
+  assert.match(
+    macos,
+    /name: helper-local-artifacts-signed/,
+    'build-macos does not upload the signed local helpers',
+  )
+  const linux = jobs['build-linux']
+  assert.match(
+    linux,
+    /needs: \[validate, helpers, build-macos\]/,
+    'build-linux must wait for build-macos on full builds',
+  )
+  assert.match(
+    linux,
+    /if: \$\{\{ !inputs\.linux-only \}\}\n\s+uses: actions\/download-artifact@v\d+\n\s+with:\n\s+name: helper-artifacts-signed/,
+    'build-linux does not download the signed deployable helpers on full builds',
+  )
+  assert.match(
+    linux,
+    /if: \$\{\{ inputs\.linux-only \}\}\n\s+uses: actions\/download-artifact@v\d+\n\s+with:\n\s+name: helper-artifacts\n/,
+    'build-linux must download unsigned deployable helpers only when linux-only is true',
+  )
+  assert.match(
+    linux,
+    /if: \$\{\{ !inputs\.linux-only \}\}\n\s+uses: actions\/download-artifact@v\d+\n\s+with:\n\s+name: helper-local-artifacts-signed/,
+    'build-linux does not download the signed local helpers on full builds',
+  )
+  assert.match(
+    linux,
+    /if: \$\{\{ inputs\.linux-only \}\}\n\s+uses: actions\/download-artifact@v\d+\n\s+with:\n\s+name: helper-local-artifacts\n/,
+    'build-linux must download unsigned local helpers only when linux-only is true',
+  )
+  assert.match(
+    jobs['sign'],
+    /if: \$\{\{ !inputs\.linux-only \}\}/,
+    'sign must remain skipped on linux-only runs',
+  )
+  assert.match(
+    jobs['sign'],
+    /needs: \[validate, helpers, build-macos, build-linux\]/,
+    'sign must wait on validate, helpers, build-macos, and build-linux',
+  )
   assert.match(
     jobs['sign'],
     /hashes\/signed\/helper\$\{sfx\}-hashes-signed\.txt/,
     'sign compares the embedded helpers against something other than the signed hashes',
+  )
+})
+
+test('build-macos builds the frontend before importing the signing identity', () => {
+  const macos = jobBlocks(releaseBuild())['build-macos']
+  const setupNode = macos.indexOf('- uses: actions/setup-node@v7')
+  const buildFrontend = macos.indexOf('- name: Build frontend')
+  const importKey = macos.indexOf('- uses: ./.github/actions/macos-signing-identity')
+  const signHelpers = macos.indexOf('node scripts/darwin-helper-reuse.mjs')
+  const buildBundle = macos.indexOf('- name: Build universal bundle')
+
+  assert.ok(setupNode > -1, 'build-macos no longer sets up Node')
+  assert.ok(buildFrontend > -1, 'build-macos no longer builds the frontend')
+  assert.ok(importKey > -1, 'build-macos no longer imports the signing identity')
+  assert.ok(signHelpers > -1, 'build-macos no longer signs the darwin helpers')
+  assert.ok(buildBundle > -1, 'build-macos no longer builds the universal bundle')
+  assert.equal(
+    buildFrontend,
+    macos.lastIndexOf('- name: Build frontend'),
+    'build-macos must build the frontend once',
+  )
+  assert.ok(setupNode < buildFrontend, 'build-macos must set up Node before building the frontend')
+  assert.ok(
+    buildFrontend < importKey,
+    'build-macos must build the frontend before importing the Developer ID key so npm lifecycle scripts cannot access codesign',
+  )
+  assert.ok(
+    importKey < signHelpers && signHelpers < buildBundle,
+    'build-macos must import the Developer ID key and sign the helpers before building the bundle',
   )
 })
 

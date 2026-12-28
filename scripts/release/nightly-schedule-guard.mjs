@@ -92,14 +92,15 @@ export function readSlot(workflow) {
     throw new Error(
       `the nightly cron "${cron}" is not a fixed daily instant; the guard cannot name the slot it watches`,
     )
-  if (!/^\d{1,2}$/.test(minute) || !/^\d{1,2}$/.test(hour))
+  if (!/^\d{1,2}$/.test(minute) || !/^\d{1,2}(?:,\d{1,2})*$/.test(hour))
     throw new Error(
       `the nightly cron "${cron}" is not a fixed daily instant; the guard cannot name the slot it watches`,
     )
-  const slot = { hour: Number(hour), minute: Number(minute), cron }
-  if (slot.hour > 23 || slot.minute > 59)
+  const hours = hour.split(',').map(Number)
+  if (hours.some((h) => h > 23) || Number(minute) > 59)
     throw new Error(`the nightly cron "${cron}" is not a valid instant of the day`)
-  return slot
+  const sortedHours = [...new Set(hours)].sort((a, b) => a - b)
+  return { hour: sortedHours[0], hours: sortedHours, minute: Number(minute), cron }
 }
 
 // The day's slot in UTC, at the instant the cron names.

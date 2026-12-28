@@ -2679,13 +2679,8 @@ func (s *Service) ResponseWritten(_ context.Context, op string, result any, deli
 			s.lifecycle.fireDrained(true)
 		}
 	case proto.OpSpawn, proto.OpSpawnSSH:
-		// THE ANSWER CARRIED THIS SESSION'S ONLY NAME (nocx-ouru5.1.5). If its
-		// caller had already withdrawn when the frame was written, the name
-		// reached nobody and the session can never be closed by anybody else;
-		// releaseUnheardSpawn ends it, unless a retry was handed it first.
-		if !delivery.Withdrawn {
-			return
-		}
+		// Account for every answer, including deliveries that transfer
+		// ownership and protect the session from another answer's withdrawal.
 		if spawned, ok := result.(proto.SpawnResult); ok {
 			s.noteSpawnAnswer(spawned.Entry.Session, delivery)
 		}

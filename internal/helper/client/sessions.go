@@ -621,9 +621,11 @@ type inbound struct {
 }
 
 // Spawn creates a helper-owned shell and returns its inventory entry.
+// A successful answer can race cancellation. The caller receives its ID so
+// it can roll back a fresh shell when the open no longer has authority.
 func (c *Client) Spawn(ctx context.Context, params proto.SpawnParams) (SessionEntry, error) {
 	var result proto.SpawnResult
-	if err := c.Call(ctx, proto.ServiceSession, proto.OpSpawn, params, &result); err != nil {
+	if err := c.call(ctx, proto.ServiceSession, proto.OpSpawn, params, &result, c.awaitSpawnCancellation); err != nil {
 		return SessionEntry{}, err
 	}
 	entry := mapSessionEntry(result.Entry)
@@ -634,7 +636,8 @@ func (c *Client) Spawn(ctx context.Context, params proto.SpawnParams) (SessionEn
 // SpawnSSH opens a session whose process is a shell channel on a FAR host —
 // a remote pane (nocx-50w7p.4). The helper dials through its own ssh client
 // and answers with the same inventory entry every other session answers with,
-// whose RemoteLaunch is populated instead of Launch.
+// whose RemoteLaunch is populated instead of Launch. Cancellation settles
+// the same way as Spawn.
 //
 // It returns the helper's refusal unchanged, and those refusals are the
 // caller's to switch on: `no_ssh_client` (this machine's helper was built
@@ -648,7 +651,7 @@ func (c *Client) Spawn(ctx context.Context, params proto.SpawnParams) (SessionEn
 // person looking at the host rather than at their own request.
 func (c *Client) SpawnSSH(ctx context.Context, params proto.SSHSpawnParams) (SessionEntry, error) {
 	var result proto.SpawnResult
-	if err := c.Call(ctx, proto.ServiceSession, proto.OpSpawnSSH, params, &result); err != nil {
+	if err := c.call(ctx, proto.ServiceSession, proto.OpSpawnSSH, params, &result, c.awaitSpawnCancellation); err != nil {
 		return SessionEntry{}, err
 	}
 	entry := mapSessionEntry(result.Entry)

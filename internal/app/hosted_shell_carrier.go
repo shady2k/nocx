@@ -432,10 +432,10 @@ const farToolTeardownTimeout = 10 * time.Second
 // stage 8), and the bound stays because an open that never answers is still a
 // call that never settles.
 //
-// A timed-out spawn may still have forked a shell on the far host; the client
-// is closed with the failure, the helper keeps that session (D1) and the
-// unclaimed-session sweep retires it. The pane gets an error rather than a
-// cursor, which is the trade this bound makes.
+// On cancellation the spawn client gives the helper a bounded interval to
+// settle the answer. A late successful answer lets the open roll back the
+// shell before closing the lane. If the helper cannot answer, the durable
+// claim and the unclaimed-session sweep still cover the uncertain outcome.
 //
 // A var, not a const: the silent-helper test shrinks it rather than waiting
 // out the production budget.
@@ -1231,7 +1231,16 @@ func (r *helperRegistry) openFarHelper(ctx context.Context, cfg session.Config, 
 		// (nocx-50w7p.16).
 		AgentToolToken: toolToken,
 	})
+	// A successful reply can arrive during cancellation settlement. Its ID
+	// belongs to rollback if the spawn budget or the pane lifetime has ended.
+	spawnErr := spawnCtx.Err()
 	cancelSpawn()
+	if err == nil && spawnErr != nil {
+		if !entry.Reused {
+			r.rollbackUnacceptedShell(ctx, c, entry.HostSessionID, cfg.Host)
+		}
+		err = spawnErr
+	}
 	if err != nil {
 		endSpawn(err)
 		endLifecycleLeg(spawnRollback)

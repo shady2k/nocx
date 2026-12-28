@@ -618,3 +618,111 @@ func TestCallSendsCancelOnContextCancellation(t *testing.T) {
 		t.Fatal("the request context on the host was never cancelled — no cancel frame arrived")
 	}
 }
+
+// spawnReplyGate holds a response after the host has started writing it.
+// Cancellation sent at this point cannot withdraw the host's answer.
+type spawnReplyGate struct {
+	io.Writer
+	writing chan struct{}
+	release chan struct{}
+}
+
+func (g spawnReplyGate) Write(p []byte) (int, error) {
+	if len(p) != 0 && p[0] == byte(proto.TypeResponse) {
+		close(g.writing)
+		<-g.release
+	}
+	return g.Writer.Write(p)
+}
+
+type spawnReplyService struct{ op string }
+
+func (s spawnReplyService) Name() string  { return proto.ServiceSession }
+func (s spawnReplyService) Ops() []string { return []string{s.op} }
+func (s spawnReplyService) ParamsSchema(string) *host.Schema {
+	if s.op == proto.OpSpawnSSH {
+		return host.SchemaFor(proto.SSHSpawnParams{})
+	}
+	return host.SchemaFor(proto.SpawnParams{})
+}
+
+func (s spawnReplyService) Call(context.Context, string, json.RawMessage) (any, error) {
+	return proto.SpawnResult{Entry: proto.SessionEntry{
+		Session: proto.HostSessionID{Session: "late-shell", Generation: "owner"},
+	}}, nil
+}
+
+type cancelWatchingWriter struct {
+	io.WriteCloser
+	cancelled chan struct{}
+}
+
+func (w cancelWatchingWriter) Write(p []byte) (int, error) {
+	n, err := w.WriteCloser.Write(p)
+	if len(p) != 0 && p[0] == byte(proto.TypeCancel) {
+		close(w.cancelled)
+	}
+	return n, err
+}
+
+func TestSpawnReturnsAnAnswerAlreadyOnItsWayWhenCancelled(t *testing.T) {
+	for _, op := range []string{proto.OpSpawn, proto.OpSpawnSSH} {
+		t.Run(op, func(t *testing.T) {
+			writing, release := make(chan struct{}), make(chan struct{})
+			var unblock sync.Once
+			releaseReply := func() { unblock.Do(func() { close(release) }) }
+			defer releaseReply()
+			peer := hostPeer("testhash", spawnReplyService{op: op})
+			conn := newFakeConn(func(in io.Reader, out io.Writer) int {
+				return peer(in, spawnReplyGate{Writer: out, writing: writing, release: release})
+			})
+			cancelled := make(chan struct{})
+			conn.stdin = cancelWatchingWriter{WriteCloser: conn.stdin, cancelled: cancelled}
+			ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+			defer stop()
+			c, err := client.Dial(ctx, client.Config{Exec: conn, ExpectHash: "testhash", SentinelTTL: time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = c.Close() })
+
+			spawnCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			type outcome struct {
+				entry client.SessionEntry
+				err   error
+			}
+			answer := make(chan outcome, 1)
+			go func() {
+				var entry client.SessionEntry
+				var err error
+				if op == proto.OpSpawnSSH {
+					entry, err = c.SpawnSSH(spawnCtx, proto.SSHSpawnParams{})
+				} else {
+					entry, err = c.Spawn(spawnCtx, proto.SpawnParams{})
+				}
+				answer <- outcome{entry, err}
+			}()
+			select {
+			case <-writing:
+			case <-ctx.Done():
+				t.Fatal("helper never started writing the spawn answer")
+			}
+			cancel()
+			select {
+			case <-cancelled:
+			case <-ctx.Done():
+				t.Fatal("client never sent cancellation")
+			}
+			releaseReply()
+			select {
+			case got := <-answer:
+				if got.err != nil || got.entry.HostSessionID.Session != "late-shell" {
+					t.Fatalf("caller lost the session needed for rollback: %+v, %v", got.entry, got.err)
+				}
+			case <-ctx.Done():
+				t.Fatal("spawn did not settle")
+			}
+		})
+	}
+}

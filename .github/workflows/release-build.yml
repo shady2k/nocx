@@ -336,6 +336,12 @@ jobs:
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
+      # Build the frontend BEFORE importing the Developer ID signing identity so
+      # npm lifecycle scripts never run with an unlocked keychain on this runner.
+      - name: Build frontend
+        run: npm ci && npm run build
+        working-directory: frontend
+
       # The code-signing identity: imported once for both the Darwin helpers
       # and the universal app bundle (nocx-vh2hr.1.7). The guard that refuses an
       # empty secret is in the action, so nothing can drift into an ad-hoc
@@ -537,10 +543,6 @@ jobs:
             -macfilename build/darwin/icons.icns \
             -windowsfilename ""
           test -s build/darwin/icons.icns
-
-      - name: Build frontend
-        run: npm ci && npm run build
-        working-directory: frontend
 
       # The gate, expressed as a test rather than as a file listing: a
       # build that embedded nothing answers ErrArtifactsNotBuilt for every

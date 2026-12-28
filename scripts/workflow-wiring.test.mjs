@@ -649,6 +649,35 @@ test('both build jobs embed the signed helper artifacts', () => {
   )
 })
 
+test('build-macos builds the frontend before importing the signing identity', () => {
+  const macos = jobBlocks(releaseBuild())['build-macos']
+  const setupNode = macos.indexOf('- uses: actions/setup-node@v7')
+  const buildFrontend = macos.indexOf('- name: Build frontend')
+  const importKey = macos.indexOf('- uses: ./.github/actions/macos-signing-identity')
+  const signHelpers = macos.indexOf('node scripts/darwin-helper-reuse.mjs')
+  const buildBundle = macos.indexOf('- name: Build universal bundle')
+
+  assert.ok(setupNode > -1, 'build-macos no longer sets up Node')
+  assert.ok(buildFrontend > -1, 'build-macos no longer builds the frontend')
+  assert.ok(importKey > -1, 'build-macos no longer imports the signing identity')
+  assert.ok(signHelpers > -1, 'build-macos no longer signs the darwin helpers')
+  assert.ok(buildBundle > -1, 'build-macos no longer builds the universal bundle')
+  assert.equal(
+    buildFrontend,
+    macos.lastIndexOf('- name: Build frontend'),
+    'build-macos must build the frontend once',
+  )
+  assert.ok(setupNode < buildFrontend, 'build-macos must set up Node before building the frontend')
+  assert.ok(
+    buildFrontend < importKey,
+    'build-macos must build the frontend before importing the Developer ID key so npm lifecycle scripts cannot access codesign',
+  )
+  assert.ok(
+    importKey < signHelpers && signHelpers < buildBundle,
+    'build-macos must import the Developer ID key and sign the helpers before building the bundle',
+  )
+})
+
 test('the helper build carries no per-commit VCS stamp', () => {
   const makefile = readFileSync(join(ROOT, 'Makefile'), 'utf8')
   const definition = makefile.slice(makefile.indexOf('define build_helper_artifacts'))

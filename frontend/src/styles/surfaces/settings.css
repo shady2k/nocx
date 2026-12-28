@@ -112,18 +112,10 @@
    own top padding — 8 + 16 + 12 left the heading floating well clear of the control
    it names. The flex gap alone owns it now. */
 .ui-settings .ui-page-section {
-  gap: var(--space-2);
-}
+  /* Preserve the intro-to-controls spacing despite the tighter section gap. */
+  --page-section-description-offset: var(--space-4);
 
-/* ...and the section's description has to make that gap back. The kit pulls
-   the description UP to its heading with a negative margin sized against the
-   kit's own gap (16px), so under this surface's halved one the pull cancels
-   the gap exactly: the sentence rendered flush against the heading's rule,
-   with no air at all, while the same sentence under a collapsible Section a
-   few rows down had 24px. Placement, not paint — and the surface that halved
-   the gap is the one that owes the correction. */
-.ui-settings .ui-page-section__desc {
-  margin-block-start: var(--space-4);
+  gap: var(--space-2);
 }
 
 .ui-settings section {

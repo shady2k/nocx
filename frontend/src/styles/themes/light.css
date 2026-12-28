@@ -23,12 +23,12 @@
   /* A filled control resting ON the terminal-chrome card — the composer's
      Run segment and submit button: one step from the card toward the text,
      so it reads as a control in every theme, dark or light. */
-  --color-control-fill: #d4d5da;
+  --color-control-fill: #e2e5ec;
   --color-surface-sunken: #e4e7ec;
   --color-tab-active: #ffffff;
   --color-surface: #ffffff;
   --color-surface-hover: #f0f0f0;
-  --color-surface-raised: #f3f4f7;
+  --color-surface-raised: #f0f2f6;
   --color-text: #1a1a1a;
   --color-text-muted: #4b5160;
   /* Two channels darker than the #5a6170 it was. Dim text on --color-chrome
@@ -37,7 +37,7 @@
      4.57:1, which is the same margin tokyo-night already had at its own tightest
      pair (nocx-7o42). */
   --color-text-dim: #585f6e;
-  --color-border: #7c8593;
+  --color-border: #737987;
   /* Hairline between regions — rail, tab bar, panel edges. Split from
      --color-border because the two answer different questions: a control
      outline has to be findable (WCAG 1.4.11, 3:1 against the canvas), a
@@ -47,7 +47,7 @@
   --color-accent: #2563eb;
 
   /* ── Additional semantic colours (§2.2) ──────────────────────────── */
-  --color-success: #16a34a;
+  --color-success: #157339;
   --color-warning: #96560a;
   --color-danger: #c81e1e;
   --color-danger-surface: #fdf6f6;

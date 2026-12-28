@@ -233,6 +233,13 @@ describe('theme catalogue', () => {
     expect(contrastRatio(t.get('--color-accent')!, canvas)).toBeGreaterThanOrEqual(AA_NON_TEXT)
   })
 
+  it('keeps the Light mode segment border distinct from the composer', () => {
+    const light = tokensById.get('light')!
+    expect(
+      contrastRatio(light.get('--color-border')!, light.get('--color-terminal-chrome')!),
+    ).toBeGreaterThanOrEqual(AA_NON_TEXT)
+  })
+
   it.each(themeIds)('%s sets its chrome apart from the terminal ground', (id) => {
     const t = tokensById.get(id)!
     const d = deltaL(t.get('--color-chrome')!, t.get(GROUND)!)

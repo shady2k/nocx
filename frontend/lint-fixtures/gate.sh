@@ -171,8 +171,8 @@ fi
 # surface's own class — must stay silent, because placement is the one thing a parent
 # has no other way to express and a rule that reported it would be turned off.
 integrity_kit_hits=$(echo "$integrity_check" | grep -c '"rule":"surface-paints-kit"' || true)
-if [ "$integrity_kit_hits" -ne 3 ]; then
-  echo "CSS INTEGRITY GATE FAILED — expected exactly 3 surface-paints-kit hits (tier A + tier B + a vanilla-emitted identity), got ${integrity_kit_hits}"
+if [ "$integrity_kit_hits" -ne 4 ]; then
+  echo "CSS INTEGRITY GATE FAILED — expected exactly 4 surface-paints-kit hits (tier A + tier B + a vanilla-emitted identity + hover repaint), got ${integrity_kit_hits}"
   exit 1
 fi
 
@@ -201,8 +201,8 @@ fi
 # spacing on the component. The .fixture-own-group with gap+margin on a surface class
 # (not a kit identity) must stay silent.
 integrity_spacing_hits=$(echo "$integrity_check" | grep -c '"rule":"surface-spacing-kit"' || true)
-if [ "$integrity_spacing_hits" -ne 1 ]; then
-  echo "CSS INTEGRITY GATE FAILED — expected exactly 1 surface-spacing-kit hit (gap + margin-bottom on .fixture-widget), got ${integrity_spacing_hits}"
+if [ "$integrity_spacing_hits" -ne 2 ]; then
+  echo "CSS INTEGRITY GATE FAILED — expected exactly 2 surface-spacing-kit hits (fixture margin + hover logical margin), got ${integrity_spacing_hits}"
   exit 1
 fi
 

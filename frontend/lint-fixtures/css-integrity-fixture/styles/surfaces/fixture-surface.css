@@ -92,3 +92,14 @@
 .fixture-host > .fixture-vanilla {
   color: red;
 }
+
+/* O1: logical rhythm and visual effects are kit-owned; width is placement. */
+.fixture-host > .fixture-widget:hover {
+  margin-block: 0;
+  opacity: 0.8;
+  width: 100%;
+}
+
+.fixture-fallback-type {
+  font-size: var(--fixture-font-size, 14px);
+}

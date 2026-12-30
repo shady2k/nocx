@@ -41,6 +41,15 @@ describe('C4b shell components (nocx-zdme4.3)', () => {
 
     expect(view.container.querySelectorAll('#catalog-sidebar')).toHaveLength(0)
     expect(view.getByText('2 hosts')).toBeTruthy()
+    const single = render(() => (
+      <CatalogSidebar
+        layout={layout}
+        profiles={() => [profiles[0]]}
+        onOpenProfile={onOpenProfile}
+        onManageConnections={onManageConnections}
+      />
+    ))
+    expect(single.getByText('1 host')).toBeTruthy()
     expect(view.getByLabelText('SSH')).toBeTruthy()
     expect(view.getByLabelText('Favorites')).toBeTruthy()
     expect(view.queryByText('Sessions')).toBeNull()
@@ -73,6 +82,7 @@ describe('C4b shell components (nocx-zdme4.3)', () => {
     expect(statusGroup?.textContent).toContain('Git: main · 3')
     expect(statusGroup?.textContent).toContain('2 Ports')
     expect(divider).toBeTruthy()
+    expect(statusGroup?.querySelector('button')?.getAttribute('aria-selected')).toBe('true')
     expect(toolsGroup?.textContent).toContain('Files')
     expect(toolsGroup?.textContent).toContain('Vault')
     expect(toolsGroup?.textContent).toContain('API')

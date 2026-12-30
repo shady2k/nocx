@@ -54,8 +54,8 @@ export function ShellContextBar(props: ShellContextBarProps) {
         <Button
           variant="chip"
           size="sm"
+          selected={isGitActive()}
           aria-pressed={isGitActive()}
-          data-active={isGitActive() ? 'true' : undefined}
           onClick={() => props.onToggleInspector('git')}
         >
           <GitBranchIcon />
@@ -64,8 +64,8 @@ export function ShellContextBar(props: ShellContextBarProps) {
         <Button
           variant="chip"
           size="sm"
+          selected={isPortsActive()}
           aria-pressed={isPortsActive()}
-          data-active={isPortsActive() ? 'true' : undefined}
           onClick={() => props.onToggleInspector('ports')}
         >
           <PlugIcon />
@@ -79,8 +79,8 @@ export function ShellContextBar(props: ShellContextBarProps) {
         <Button
           variant="ghost"
           size="sm"
+          selected={isFilesActive()}
           aria-pressed={isFilesActive()}
-          data-active={isFilesActive() ? 'true' : undefined}
           onClick={() => props.onToggleInspector('files')}
         >
           <FolderIcon />

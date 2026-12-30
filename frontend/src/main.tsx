@@ -284,7 +284,10 @@ function main(): void {
   const [activeInspectorView, setActiveInspectorView] = createSignal<string | null>(null)
   const [inspectorOpen, setInspectorOpen] = createSignal(false)
   const [contextBarVisible, setContextBarVisible] = createSignal(true)
-  const [activePortsCount, setActivePortsCount] = createSignal<number | null>(null)
+  const [activePortsCount, setActivePortsCount] = createSignal<{
+    paneId: string
+    count: number
+  } | null>(null)
   let lastSurfaceWasSettings = false
   let refreshCatalogProfiles: () => void = () => {}
   const syncShellState = (): void => {
@@ -777,6 +780,11 @@ function main(): void {
     onOpenSettings: () => {
       openSettingsPane()
     },
+    updateIndicator: {
+      available: () => updateController.state().kind !== 'hidden',
+      title: () => t('app.update.available', 'Update available'),
+      onActivate: () => updateController.showOffer(),
+    },
   })
 
   // The layout chain, which the backend owns and the renderer renders
@@ -985,18 +993,27 @@ function main(): void {
   // tab shows this machine's listeners, and a tab with no ports scope
   // shows the no-connection state (nocx-wzc4.8).
   const rawPortsServices = createPortsPanelServices(dispatcher)
+  const recordPortsCount = (
+    paneId: string,
+    res: Awaited<ReturnType<typeof rawPortsServices.status>>,
+  ) => {
+    const st = res.discovery.state
+    if (st === 'available' || st === 'available-limited') {
+      setActivePortsCount({ paneId, count: res.discovery.listeners.length })
+    } else {
+      setActivePortsCount((prev) => (prev?.paneId === paneId ? null : prev))
+    }
+  }
   const portsServices = {
     ...rawPortsServices,
+    async status(paneId: string) {
+      const res = await rawPortsServices.status(paneId)
+      recordPortsCount(paneId, res)
+      return res
+    },
     async sample(paneId: string) {
       const res = await rawPortsServices.sample(paneId)
-      if (paneId === portsTargetId()) {
-        const st = res.discovery.state
-        if (st === 'available' || st === 'available-limited') {
-          setActivePortsCount(res.discovery.listeners.length)
-        } else {
-          setActivePortsCount(null)
-        }
-      }
+      recordPortsCount(paneId, res)
       return res
     },
   }
@@ -1894,6 +1911,12 @@ function main(): void {
   })
 
   const gitContextLabel = (): string | null => {
+    const origin = activeOrigin()
+    const storeOrigin = gitStore.origin()
+    if (!origin || !storeOrigin) return null
+    if (origin.sessionId !== storeOrigin.sessionId || origin.kind !== storeOrigin.kind) {
+      return null
+    }
     const st = gitStore.status()
     if (!st) return null
     const branch = st.detached ? 'HEAD' : st.branch || 'HEAD'
@@ -1902,22 +1925,15 @@ function main(): void {
     return count > 0 ? `${base}: ${branch} · ${count}` : `${base}: ${branch}`
   }
 
-  const refreshActivePortsCount = (): void => {
-    const pid = portsTargetId()
-    if (pid === null || portsHelperGate(pid, activeOrigin()) !== null) {
-      setActivePortsCount(null)
-      return
-    }
-    void portsServices.sample(pid).catch(() => {
-      setActivePortsCount(null)
-    })
-  }
-
   mountShellContextBar(contextBarHost, {
     visible: () => contextBarVisible(),
     activeInspectorView: () => activeInspectorView(),
     gitLabel: gitContextLabel,
-    portsCount: () => activePortsCount(),
+    portsCount: () => {
+      const pid = portsTargetId()
+      const rec = activePortsCount()
+      return pid !== null && rec?.paneId === pid ? rec.count : null
+    },
     onToggleInspector: (viewId) => {
       sidebar?.toggleView(viewId)
     },
@@ -1941,14 +1957,11 @@ function main(): void {
         // Keep prior list on transient disconnect.
       })
   }
-  refreshCatalogProfiles()
-  /* eslint-disable-next-line solid/reactivity -- imperative pane change event handler */
   tm.onPanesChanged(() => {
     const isSettings = tm.activeSurfaceType() === SURFACE_SETTINGS
     if (lastSurfaceWasSettings && !isSettings) refreshCatalogProfiles()
     lastSurfaceWasSettings = isSettings
     syncShellState()
-    if (!isSettings) refreshActivePortsCount()
   })
 
   applyActiveTabPanel = () => {
@@ -2901,6 +2914,7 @@ function main(): void {
       if (generation !== connectionGeneration || !dispatcher.connected) return
       observer.setRevision(initialSettingsRevision)
       if (!sidebar) mountConnectedSidebar()
+      refreshCatalogProfiles()
       try {
         if (!initialPaneStarted) {
           initialPaneStarted = true

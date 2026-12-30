@@ -14,6 +14,7 @@ import { ResizeHandle } from './ui/resize-handle'
 import { WorkspaceChip } from './workspace-chip'
 import type { WorkspaceMenuRow } from './workspace-menu'
 import {
+  ArrowDownIcon,
   ChevronDownIcon,
   CloseIcon,
   CopyIcon,
@@ -261,6 +262,11 @@ export interface ShellStripControls {
   readonly rightOpen: () => boolean
   readonly onToggleRight: () => void
   readonly onOpenSettings?: () => void
+  readonly updateIndicator?: {
+    readonly available: () => boolean
+    readonly title: () => string
+    readonly onActivate: () => void
+  }
 }
 
 export interface TabStrip {
@@ -1341,6 +1347,21 @@ abstract class TabStripBase implements TabStrip {
             <Show when={this.shellControls()}>
               {(ctrl) => (
                 <div class="tabstrip-trail">
+                  <Show when={ctrl().updateIndicator?.available()}>
+                    <IconButton
+                      ariaLabel={
+                        ctrl().updateIndicator?.title() ??
+                        t('app.update.available', 'Update available')
+                      }
+                      title={
+                        ctrl().updateIndicator?.title() ??
+                        t('app.update.available', 'Update available')
+                      }
+                      onClick={() => ctrl().updateIndicator?.onActivate()}
+                    >
+                      <ArrowDownIcon />
+                    </IconButton>
+                  </Show>
                   <Show when={ctrl().onOpenSettings}>
                     {(openSettings) => (
                       <IconButton

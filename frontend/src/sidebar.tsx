@@ -937,10 +937,7 @@ export function mountSidebar(
     const minimum = (resize?.width ?? panel.offsetWidth) + bar.offsetWidth + SIDEBAR_WIDTH_MIN
     panel.toggleAttribute(
       'data-inspector-overlay',
-      !inspectorPin?.isPinned() &&
-        untrack(inspection) !== null &&
-        available > 0 &&
-        available < minimum,
+      !inspectorPin && untrack(inspection) !== null && available > 0 && available < minimum,
     )
   }
   const layoutObserver =

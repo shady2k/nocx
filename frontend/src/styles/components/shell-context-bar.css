@@ -43,8 +43,3 @@
   height: var(--icon-size-sm);
   flex: 0 0 auto;
 }
-
-.shell-context-bar .ui-button[data-active='true'] {
-  background: var(--color-tab-active);
-  color: var(--color-accent);
-}

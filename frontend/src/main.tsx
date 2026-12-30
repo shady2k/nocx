@@ -10,7 +10,7 @@ import {
   trustAndDecideIntegrationMethod,
 } from './integration-method-decision'
 import { render } from 'solid-js/web'
-import { batch, Show, createEffect, createSignal, untrack } from 'solid-js'
+import { batch, Show, createEffect, createSignal, onCleanup, untrack } from 'solid-js'
 import App from './App'
 import { log } from './log'
 import { mountSettingsShortcut } from './settings-shortcut'
@@ -116,6 +116,7 @@ import {
   createPortsPanelServices,
   createPortsPauseControl,
   portsHelperGate,
+  POLL_INTERVAL_MS,
 } from './ports'
 import { profileRows } from './quick-connect-assembly'
 import { showToast } from './ui/toast'
@@ -284,10 +285,7 @@ function main(): void {
   const [activeInspectorView, setActiveInspectorView] = createSignal<string | null>(null)
   const [inspectorOpen, setInspectorOpen] = createSignal(false)
   const [contextBarVisible, setContextBarVisible] = createSignal(true)
-  const [activePortsCount, setActivePortsCount] = createSignal<{
-    paneId: string
-    count: number
-  } | null>(null)
+  const [portsCountsByPane, setPortsCountsByPane] = createSignal<Record<string, number>>({})
   let lastSurfaceWasSettings = false
   let refreshCatalogProfiles: () => void = () => {}
   const syncShellState = (): void => {
@@ -999,9 +997,15 @@ function main(): void {
   ) => {
     const st = res.discovery.state
     if (st === 'available' || st === 'available-limited') {
-      setActivePortsCount({ paneId, count: res.discovery.listeners.length })
+      const count = res.discovery.listeners.length
+      setPortsCountsByPane((prev) => ({ ...prev, [paneId]: count }))
     } else {
-      setActivePortsCount((prev) => (prev?.paneId === paneId ? null : prev))
+      setPortsCountsByPane((prev) => {
+        if (!(paneId in prev)) return prev
+        const next = { ...prev }
+        delete next[paneId]
+        return next
+      })
     }
   }
   const portsServices = {
@@ -1456,7 +1460,16 @@ function main(): void {
       open: (sessionId, cwd) => gitServicesTracked.open(sessionId, cwd, 'background'),
       close: (bindingId) => gitServicesTracked.close(bindingId, 'background'),
     })
+  createEffect(() => {
+    const origin = activeOrigin()
+    const visible = contextBarVisible()
+    untrack(() => {
+      gitStore.rescope(origin)
+      gitStore.setVisible(visible)
+    })
+  })
   const gitView = createGitView({
+    shellOwnsStatus: true,
     services: gitServicesTracked,
     store: gitStore,
     activeOrigin,
@@ -1682,6 +1695,38 @@ function main(): void {
   // controller feeds both the header toggle and the panel's status merges,
   // so the two can never disagree about the backend's flag.
   const portsPause = createPortsPauseControl()
+  createEffect(() => {
+    const paneId = portsTargetId()
+    if (
+      paneId === null ||
+      !contextBarVisible() ||
+      (inspectorOpen() && activeInspectorView() === 'ports') ||
+      portsPause.paused() ||
+      portsHelperGate(paneId, activeOrigin()) !== null
+    )
+      return
+
+    let disposed = false
+    let pending = false
+    const sample = async () => {
+      if (pending) return
+      pending = true
+      try {
+        const result = await rawPortsServices.sample(paneId)
+        if (!disposed) recordPortsCount(paneId, result)
+      } catch {
+        // A disconnected helper is retried on the next eligible tick.
+      } finally {
+        pending = false
+      }
+    }
+    void sample()
+    const timer = setInterval(() => void sample(), POLL_INTERVAL_MS)
+    onCleanup(() => {
+      disposed = true
+      clearInterval(timer)
+    })
+  })
   // The filter is a HEADER-LEVEL slot too (nocx-708q.3), for the same
   // reason Pause is: one control shared between the shell's pinned row and
   // the panel, so the field and the rows read one signal. In the body it
@@ -1914,7 +1959,12 @@ function main(): void {
     const origin = activeOrigin()
     const storeOrigin = gitStore.origin()
     if (!origin || !storeOrigin) return null
-    if (origin.sessionId !== storeOrigin.sessionId || origin.kind !== storeOrigin.kind) {
+    if (
+      origin.sessionId !== storeOrigin.sessionId ||
+      origin.kind !== storeOrigin.kind ||
+      origin.cwd !== storeOrigin.cwd ||
+      origin.cwdVerified !== storeOrigin.cwdVerified
+    ) {
       return null
     }
     const st = gitStore.status()
@@ -1931,8 +1981,8 @@ function main(): void {
     gitLabel: gitContextLabel,
     portsCount: () => {
       const pid = portsTargetId()
-      const rec = activePortsCount()
-      return pid !== null && rec?.paneId === pid ? rec.count : null
+      if (pid === null) return null
+      return portsCountsByPane()[pid] ?? null
     },
     onToggleInspector: (viewId) => {
       sidebar?.toggleView(viewId)
@@ -1965,11 +2015,15 @@ function main(): void {
   })
 
   applyActiveTabPanel = () => {
+    const isSettings = tm.activeSurfaceType() === SURFACE_SETTINGS
+    if (lastSurfaceWasSettings && !isSettings) refreshCatalogProfiles()
+    lastSurfaceWasSettings = isSettings
     const panel = tm.activeTabPanel()
     if (panel === null) {
       // View panes have no tab row. Settings collapses the panel; viewers
       // opened from it keep the list the person was using.
-      if (tm.activeSurfaceType() === SURFACE_SETTINGS) sidebar?.showPanel(null)
+      if (isSettings) sidebar?.showPanel(null)
+      syncShellState()
       return
     }
     sidebar?.showPanel(panel)

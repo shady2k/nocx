@@ -157,7 +157,7 @@
 
 :root[data-shell='c4b'] #sidebar {
   flex: 0 1 var(--sidebar-width, 240px);
-  max-width: calc(100vw - 240px);
+  max-width: calc((100vw - 240px) / 2);
   min-width: 0;
 }
 

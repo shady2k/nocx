@@ -33,6 +33,7 @@ const GIT_VIEW_ID = 'git'
 const GIT_VIEW_ORDER = 1
 
 export interface GitViewDeps {
+  shellOwnsStatus?: boolean
   /** The panel's backend surface (createGitPanelServices(dispatcher)). */
   services: GitPanelServices
   /** The diff-tab opener; defaults to the real openGitDiff seam. Tests
@@ -133,6 +134,7 @@ export function createGitView(deps: GitViewDeps): SidebarViewDescriptor {
         urlOpener={deps.urlOpener ?? createUrlOpener(deps.services)}
         activeOrigin={props.activeOrigin}
         visible={props.visible}
+        shellOwnsStatus={deps.shellOwnsStatus}
         onRefreshHelper={deps.onRefreshHelper}
         onHostSettings={deps.onHostSettings}
         activeProfileId={deps.activeProfileId}

@@ -37,7 +37,9 @@ export function CatalogSidebar(props: CatalogSidebarProps) {
 
   let asideRef: HTMLElement | undefined
   createEffect(() => {
-    asideRef?.style.setProperty('--catalog-width', `${props.layout.catalogWidth()}px`)
+    const w = `${props.layout.catalogWidth()}px`
+    asideRef?.style.setProperty('--catalog-width', w)
+    asideRef?.parentElement?.style.setProperty('--catalog-width', w)
   })
 
   const hostCountLabel = () => {

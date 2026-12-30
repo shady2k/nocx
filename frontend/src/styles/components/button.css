@@ -161,9 +161,8 @@
 /* ── Disabled — was dead code as button.kit-scope:disabled (§3.6) ───── */
 
 .ui-button:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-  box-shadow: none;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--color-accent);
 }
 
 .ui-button:disabled {

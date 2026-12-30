@@ -451,6 +451,23 @@ describe('the floating list (nocx-0plm6) — portalled out of the clipping conte
     expect(document.activeElement).toBe(input)
   })
 
+  it('ArrowDown after hovering the first option leaves only the second option aria-selected and Enter commits it', () => {
+    const { onInput } = harness()
+    openList()
+    const options = screen.getAllByRole('option')
+    fireEvent.mouseEnter(options[0])
+    expect(options[0].getAttribute('aria-selected')).toBe('true')
+    expect(options[1].getAttribute('aria-selected')).toBe('false')
+
+    fireEvent.keyDown(combobox(), { key: 'ArrowDown' })
+    expect(options[0].getAttribute('aria-selected')).toBe('false')
+    expect(options[1].getAttribute('aria-selected')).toBe('true')
+    expect(combobox().getAttribute('aria-activedescendant')).toBe(options[1].id)
+
+    fireEvent.keyDown(combobox(), { key: 'Enter' })
+    expect(onInput).toHaveBeenLastCalledWith(options[1].textContent)
+  })
+
   it('unmounting with the list open leaves nothing behind in the portal host', () => {
     const utils = harness()
     openList()

@@ -135,12 +135,27 @@
 @import './styles/surfaces/composer.css';
 @import './styles/surfaces/rail-arranger.css';
 @import './styles/surfaces/server-panel.css';
+@import './styles/components/catalog-sidebar.css';
+@import './styles/components/shell-context-bar.css';
 
 /* ── App body row: strip | panes | sidebar | activity bar ─────────────── */
 
 #body {
   position: relative;
   display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+#center-workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+#center-workspace > #panes {
   flex: 1 1 auto;
   min-height: 0;
 }

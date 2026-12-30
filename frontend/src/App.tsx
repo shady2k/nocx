@@ -39,7 +39,11 @@ const App: Component<AppProps> = (props) => {
           {/* The vertical tab strip lists the panes, so it sits next to them,
               at the window's LEADING edge. */}
           <div id="vertical-tabstrip" />
-          <div id="panes" />
+          <div id="catalog-sidebar" />
+          <div id="center-workspace">
+            <div id="context-bar" />
+            <div id="panes" />
+          </div>
           {/* The panel and its rail are LAST — the window's TRAILING edge — and
               in both tab placements, unconditionally.
 

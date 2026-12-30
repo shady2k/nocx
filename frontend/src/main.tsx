@@ -32,7 +32,10 @@ import {
 import { createClipboardAccess, ClipboardGate } from './clipboard'
 import { AboutClient } from './about-client'
 import { ClipboardBannerImpl } from './banner'
-import { ProfileClient } from './profiles'
+import { ProfileClient, type SSHProfile } from './profiles'
+import { createShellLayoutController } from './shell-layout'
+import { mountCatalogSidebar } from './catalog-sidebar'
+import { mountShellContextBar } from './shell-context-bar'
 import { insertableSecrets, VaultClient } from './vault-client'
 import type { SecretPickerSource } from './ui/secret-picker'
 import { DialogClient } from './dialog-client'
@@ -272,6 +275,20 @@ function main(): void {
   const panes = document.getElementById('panes')!
   const activityBar = document.getElementById('activitybar')!
   const sidebarPanel = document.getElementById('sidebar')!
+  const catalogSidebarHost = document.getElementById('catalog-sidebar')!
+  const contextBarHost = document.getElementById('context-bar')!
+  document.documentElement.dataset.shell = 'c4b'
+  document.documentElement.style.setProperty('--activity-bar-width', '0px')
+  const shellLayout = createShellLayoutController()
+  const [catalogProfiles, setCatalogProfiles] = createSignal<SSHProfile[]>([])
+  const [activeInspectorView, setActiveInspectorView] = createSignal<string | null>(null)
+  const [inspectorOpen, setInspectorOpen] = createSignal(false)
+  const [contextBarVisible, setContextBarVisible] = createSignal(true)
+  const syncShellState = (): void => {
+    setActiveInspectorView(sidebar?.activeViewId() ?? null)
+    setInspectorOpen(sidebar?.isOpen() ?? false)
+    setContextBarVisible(tm?.activeSurfaceType() !== SURFACE_SETTINGS)
+  }
 
   // The platform clipboard, before the controller that offers to write to it
   // (nocx-vh2hr.1.16): one instance for the whole window, shared with Settings.
@@ -743,6 +760,15 @@ function main(): void {
   const [displayRevision, setDisplayRevision] = createSignal(0)
   const notifyDisplayChange = () => setDisplayRevision((revision) => revision + 1)
   const tabStrip = new HorizontalTabStrip() as HorizontalTabStrip | VerticalTabStrip
+  tabStrip.setShellControls({
+    leftOpen: () => shellLayout.catalogOpen(),
+    onToggleLeft: () => shellLayout.toggleCatalog(),
+    rightOpen: () => inspectorOpen(),
+    onToggleRight: () => {
+      sidebar?.toggleCollapsed()
+      syncShellState()
+    },
+  })
 
   // The layout chain, which the backend owns and the renderer renders
   // (nocx-isoph.4). Constructed here, beside every other wire client, and
@@ -1823,6 +1849,56 @@ function main(): void {
   //
   // Restoration owns the complete pair, including an explicitly empty view.
   // Startup seeds only an unchosen panel (ADR-5yepvh9j).
+  mountCatalogSidebar(catalogSidebarHost, {
+    layout: shellLayout,
+    profiles: () => catalogProfiles(),
+    onOpenProfile: (profile) => {
+      void vaultController.ensureBeforeSave(() => {
+        tm.newSSHPane(
+          profile.id,
+          profile.options.host,
+          profile.options.user,
+          profile.options.port,
+          profile.name,
+        )
+        return Promise.resolve()
+      }, 'open this connection')
+    },
+    onManageConnections: () => {
+      openSettingsPane().openPage('connections')
+    },
+  })
+
+  mountShellContextBar(contextBarHost, {
+    visible: () => contextBarVisible(),
+    activeInspectorView: () => activeInspectorView(),
+    onToggleInspector: (viewId) => {
+      sidebar?.toggleView(viewId)
+      syncShellState()
+    },
+    onOpenVault: () => {
+      if (vaultController.status()?.state === 'unsealed') {
+        openSettingsPane().openPage('secrets')
+      } else {
+        vaultController.openUnlock('use its secrets')
+      }
+    },
+    onOpenApi: () => {
+      apiSidebarAction().onActivate()
+    },
+  })
+
+  const refreshCatalogProfiles = (): void => {
+    void profileClient
+      .listProfiles()
+      .then((list) => setCatalogProfiles(list))
+      .catch(() => {
+        // Keep prior list on transient disconnect.
+      })
+  }
+  refreshCatalogProfiles()
+  tm.onPanesChanged(() => syncShellState())
+
   applyActiveTabPanel = () => {
     const panel = tm.activeTabPanel()
     if (panel === null) {
@@ -1832,6 +1908,7 @@ function main(): void {
       return
     }
     sidebar?.showPanel(panel)
+    syncShellState()
   }
   const mountConnectedSidebar = (): void => {
     // The sidebar is connection-scoped: its panel clients must disappear with
@@ -1960,7 +2037,12 @@ function main(): void {
           })
         },
       },
+      {
+        isPinned: () => shellLayout.inspectorPinned(),
+        onTogglePin: () => shellLayout.toggleInspectorPinned(),
+      },
     )
+    syncShellState()
 
     const arrangerHost = document.createElement('div')
     document.body.append(arrangerHost)

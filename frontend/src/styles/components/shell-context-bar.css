@@ -1,0 +1,50 @@
+/* ShellContextBar — C4b compact strip above the terminal stream separating
+   live statuses (Git, Ports) from tool buttons (Files, Vault, API)
+   (nocx-zdme4.3). Uses semantic tokens only. */
+
+.shell-context-bar {
+  --wails-draggable: no-drag;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--terminal-context-height);
+  padding-inline: var(--space-3);
+  background: var(--color-chrome);
+  border-bottom: 1px solid var(--color-divider);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  white-space: nowrap;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.shell-context-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.shell-context-bar__group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: 0 0 auto;
+}
+
+.shell-context-bar__divider {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 16px;
+  background: var(--color-divider);
+}
+
+.shell-context-bar .ui-button svg {
+  width: var(--icon-size-sm);
+  height: var(--icon-size-sm);
+  flex: 0 0 auto;
+}
+
+.shell-context-bar .ui-button[data-active='true'] {
+  background: var(--color-tab-active);
+  color: var(--color-accent);
+}

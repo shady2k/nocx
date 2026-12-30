@@ -63,3 +63,5 @@ export { default as LayoutGridIcon } from './LayoutGridIcon'
 export { iconElement } from './icon-element'
 
 export { default as CheckIcon } from './CheckIcon'
+export { default as PanelLeftIcon } from './PanelLeftIcon'
+export { default as PanelRightIcon } from './PanelRightIcon'

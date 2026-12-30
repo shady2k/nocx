@@ -398,3 +398,11 @@
 .tabstrip-group-heading[data-colour='purple'] {
   --ws-heading-colour: var(--ws-purple);
 }
+
+.tabstrip-trail {
+  --wails-draggable: no-drag;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  padding-inline: var(--space-1) var(--space-2);
+}

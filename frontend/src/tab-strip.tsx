@@ -19,6 +19,8 @@ import {
   CopyIcon,
   KeyIcon,
   LayersIcon,
+  PanelLeftIcon,
+  PanelRightIcon,
   PencilIcon,
   PinIcon,
   PlugIcon,
@@ -252,6 +254,13 @@ type StripItem = StripHeadingItem | StripPaneItem | StripSubagentItem
 const MAX_DRAWN_DEPTH = 6
 
 /** Presentation port for tab chrome. */
+export interface ShellStripControls {
+  readonly leftOpen: () => boolean
+  readonly onToggleLeft: () => void
+  readonly rightOpen: () => boolean
+  readonly onToggleRight: () => void
+}
+
 export interface TabStrip {
   readonly orientation: Orientation
   mount(container: HTMLElement): void
@@ -298,6 +307,7 @@ export interface TabStrip {
    * and into this strip's menu, where it has room for a name.
    */
   onOpenOverview: (() => void) | null
+  setShellControls(controls: ShellStripControls | null): void
   /** The rows a workspace's own menu offers, asked for per heading
    *  (nocx-isoph.7). The strip DECIDES none of them: it is handed the rows by
    *  whoever owns the workspace set, exactly as it is handed a heading rather
@@ -416,6 +426,18 @@ abstract class TabStripBase implements TabStrip {
   onSwitchWorkspace: ((workspaceId: string) => void) | null = null
   onNewWorkspace: (() => void) | null = null
   onOpenOverview: (() => void) | null = null
+  private readonly shellControls: () => ShellStripControls | null
+  private readonly setShellControlsValue: Setter<ShellStripControls | null>
+
+  constructor() {
+    const [get, set] = createSignal<ShellStripControls | null>(null)
+    this.shellControls = get
+    this.setShellControlsValue = set
+  }
+
+  setShellControls(controls: ShellStripControls | null): void {
+    this.setShellControlsValue(controls)
+  }
   workspaceMenuRows: ((workspaceId: string) => WorkspaceMenuRow[]) | null = null
   onCloseWorkspace: ((workspaceId: string) => void) | null = null
   onMoveWorkspace: ((movedId: string, targetId: string, before: boolean) => void) | null = null
@@ -1089,6 +1111,18 @@ abstract class TabStripBase implements TabStrip {
               as what it is: the head of the row of workspaces. */}
           <Show when={this.orientation === 'horizontal'}>
             <div class="tabstrip-lead">
+              <Show when={this.shellControls()}>
+                {(ctrl) => (
+                  <IconButton
+                    selected={ctrl().leftOpen()}
+                    ariaLabel={t('shell.toggleCatalog', 'Toggle catalog sidebar')}
+                    title={t('shell.toggleCatalog', 'Toggle catalog sidebar')}
+                    onClick={() => ctrl().onToggleLeft()}
+                  >
+                    <PanelLeftIcon />
+                  </IconButton>
+                )}
+              </Show>
               <IconButton
                 ariaLabel={t('tabs.showAll.aria', 'Show all workspaces')}
                 title={t('tabs.showAll.aria', 'Show all workspaces')}
@@ -1302,6 +1336,20 @@ abstract class TabStripBase implements TabStrip {
               </IconButton>
             </div>
             <div class="tabbar-spacer" />
+            <Show when={this.shellControls()}>
+              {(ctrl) => (
+                <div class="tabstrip-trail">
+                  <IconButton
+                    selected={ctrl().rightOpen()}
+                    ariaLabel={t('shell.toggleInspector', 'Toggle inspector sidebar')}
+                    title={t('shell.toggleInspector', 'Toggle inspector sidebar')}
+                    onClick={() => ctrl().onToggleRight()}
+                  >
+                    <PanelRightIcon />
+                  </IconButton>
+                </div>
+              )}
+            </Show>
           </Show>
           {/* The strip's trailing edge. Placed absolutely against the strip
               (tab-strip.css) rather than as a flex item, because the strip is

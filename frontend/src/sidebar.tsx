@@ -69,6 +69,8 @@ import { createAppVisibility, type AppVisibility } from './app-visible'
 import { t, tPlural } from './i18n/locale-model'
 import type { StepInspection } from './scrollback/step-inspection'
 import { StepInspector } from './step-inspector'
+import { IconButton } from './ui/icon-button'
+import { CloseIcon, PinIcon } from './ui/icons'
 import { hasOpenOverlays } from './ui/overlay/stack'
 
 // ── Types ──────────────────────────────────────────────────────────────────
@@ -260,8 +262,18 @@ export interface SidebarPersistence {
   save(panel: SidebarPanel): void
 }
 
+/** Optional pin state for the C4b right inspector (nocx-zdme4.3). */
+export interface SidebarInspectorPin {
+  readonly isPinned: () => boolean
+  readonly onTogglePin: () => void
+}
+
 /** Handle returned by mountSidebar. */
 export interface SidebarHandle {
+  toggleView(viewId: string): void
+  toggleCollapsed(): void
+  activeViewId(): string | null
+  isOpen(): boolean
   destroy(): void
   inspectStep(this: void, step: StepInspection): void
   clearInspection(removed?: readonly HTMLElement[]): void
@@ -322,6 +334,8 @@ interface PanelRootProps {
    *  kit ResizeHandle at its LEADING edge, facing the panes, and the drag
    *  resizes #sidebar (nocx-crjft). */
   resize?: SidebarWidthController
+  inspectorPin?: SidebarInspectorPin
+  onClosePanel?: () => void
 }
 
 function PanelRoot(props: PanelRootProps) {
@@ -374,6 +388,8 @@ function PanelRoot(props: PanelRootProps) {
                 collapsed={() => props.state.sidebar.collapsed}
                 getActivePortsPaneId={props.getActivePortsPaneId}
                 getActiveOrigin={props.getActiveOrigin}
+                inspectorPin={props.inspectorPin}
+                onClosePanel={props.onClosePanel}
               />
             )}
           </Show>
@@ -399,6 +415,8 @@ function ActiveView(props: {
   appVisible: () => boolean
   getActivePortsPaneId: () => string | null
   getActiveOrigin: () => ActiveOrigin | null
+  inspectorPin?: SidebarInspectorPin
+  onClosePanel?: () => void
 }) {
   // Only the active view renders. The sidebar is visible only when expanded
   // AND the application window is visible, so every background-work panel
@@ -418,7 +436,46 @@ function ActiveView(props: {
   return (
     <SidebarView
       title={props.desc.title()}
-      actions={props.desc.actions ? <Dynamic component={props.desc.actions} /> : undefined}
+      actions={
+        props.desc.actions || props.inspectorPin || props.onClosePanel ? (
+          <>
+            <Show when={props.desc.actions}>{(actions) => <Dynamic component={actions()} />}</Show>
+            <Show when={props.inspectorPin}>
+              {(pin) => (
+                <IconButton
+                  size="sm"
+                  selected={pin().isPinned()}
+                  ariaLabel={
+                    pin().isPinned()
+                      ? t('sidebar.unpin', 'Unpin inspector')
+                      : t('sidebar.pin', 'Pin inspector')
+                  }
+                  title={
+                    pin().isPinned()
+                      ? t('sidebar.unpin', 'Unpin inspector')
+                      : t('sidebar.pin', 'Pin inspector')
+                  }
+                  onClick={() => pin().onTogglePin()}
+                >
+                  <PinIcon />
+                </IconButton>
+              )}
+            </Show>
+            <Show when={props.onClosePanel}>
+              {(close) => (
+                <IconButton
+                  size="sm"
+                  ariaLabel={t('sidebar.close', 'Close inspector')}
+                  title={t('sidebar.close', 'Close inspector')}
+                  onClick={() => close()()}
+                >
+                  <CloseIcon />
+                </IconButton>
+              )}
+            </Show>
+          </>
+        ) : undefined
+      }
       filter={props.desc.filter ? <Dynamic component={props.desc.filter} /> : undefined}
     >
       <Dynamic
@@ -812,6 +869,7 @@ export function mountSidebar(
   resize?: SidebarWidthController,
   indicator?: SidebarIndicator,
   rail?: SidebarRailArrangement,
+  inspectorPin?: SidebarInspectorPin,
 ): SidebarHandle {
   const activePortsPaneId = getActivePortsPaneId ?? (() => null)
   const activeOrigin = getActiveOrigin ?? (() => null)
@@ -872,7 +930,10 @@ export function mountSidebar(
     const minimum = (resize?.width ?? panel.offsetWidth) + bar.offsetWidth + SIDEBAR_WIDTH_MIN
     panel.toggleAttribute(
       'data-inspector-overlay',
-      untrack(inspection) !== null && available > 0 && available < minimum,
+      !inspectorPin?.isPinned() &&
+        untrack(inspection) !== null &&
+        available > 0 &&
+        available < minimum,
     )
   }
   const layoutObserver =
@@ -940,6 +1001,14 @@ export function mountSidebar(
         resize={resize}
         inspection={inspection}
         closeInspection={() => closeInspection(true)}
+        inspectorPin={inspectorPin}
+        onClosePanel={
+          inspectorPin
+            ? () => {
+                if (!state.sidebar.collapsed) storeActions.toggleSidebar()
+              }
+            : undefined
+        }
       />
     ),
     panel,
@@ -972,6 +1041,9 @@ export function mountSidebar(
    *  arriving, and the persist effect above is for what the person does. */
   const showPanel = (next: SidebarPanel | null): void => {
     closeInspection()
+    if (inspectorPin?.isPinned() && !state.sidebar.collapsed && state.sidebar.activeViewId) {
+      return
+    }
     const panel = applyablePanel(next, views, firstViewId)
     // A tab switch is not a click: whatever a previous icon click asked the
     // keyboard to return to, this collapse must not take the keyboard away
@@ -991,6 +1063,25 @@ export function mountSidebar(
       destroyPanel()
     },
     revealView,
+    toggleView(viewId: string) {
+      if (!views.some((v) => v.id === viewId)) return
+      if (state.sidebar.activeViewId === viewId && !state.sidebar.collapsed) {
+        storeActions.toggleSidebar()
+        return
+      }
+      storeActions.setActiveView(viewId)
+      if (state.sidebar.collapsed) storeActions.toggleSidebar()
+    },
+    toggleCollapsed() {
+      if (!state.sidebar.activeViewId) storeActions.setActiveView(firstViewId)
+      storeActions.toggleSidebar()
+    },
+    activeViewId() {
+      return state.sidebar.collapsed ? null : state.sidebar.activeViewId || null
+    },
+    isOpen() {
+      return !state.sidebar.collapsed && Boolean(state.sidebar.activeViewId)
+    },
     showPanel,
     inspectStep,
     clearInspection,

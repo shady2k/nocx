@@ -74,9 +74,16 @@ import { readStand } from './stand'
 
 const FILES_PANEL = '[data-testid="files-panel"]'
 const TREE_ROW = '.ui-tree-row'
-const OPS_ICON = 'button[data-view="operations"]'
-const BADGE = '[data-view-badge="operations"]'
-const PROGRESS = '[data-view-progress="operations"]'
+const OPS_ICON = 'button[aria-label="Panels"]'
+const PROGRESS = '[data-testid="inspector-progress"]'
+
+async function expectOperationCount(page: import('@playwright/test').Page, label: string) {
+  await page.locator(OPS_ICON).click()
+  await expect(page.getByRole('menu').locator('[data-item-id="operations"]')).toHaveText(label, {
+    timeout: 30_000,
+  })
+  await page.keyboard.press('Escape')
+}
 const OPS_PANEL = '[data-testid="operations-panel"]'
 const OP_ROW = '.ui-operation-row'
 
@@ -140,7 +147,7 @@ test('a running upload is visible and cancellable with the sidebar collapsed', a
     // Not conditional on anything: a fixed position is one a person learns,
     // and there is always somewhere to click to ask "is anything happening".
     await expect(page.locator(OPS_ICON)).toBeVisible()
-    await expect(page.locator(BADGE)).toHaveCount(0)
+    await expectOperationCount(page, 'Operations')
     await expect(page.locator(PROGRESS)).toHaveCount(0)
 
     // ── Hold the body, then drop ────────────────────────────────────────
@@ -153,14 +160,14 @@ test('a running upload is visible and cancellable with the sidebar collapsed', a
 
     // The transfer exists and is live: the badge counts ACTIVE operations,
     // and the aggregate appears only while something runs.
-    await expect(page.locator(BADGE)).toHaveText('1', { timeout: 30_000 })
+    await expectOperationCount(page, 'Operations · 1')
     await expect(page.locator(PROGRESS)).toHaveCount(1)
 
     // ── 1: another sidebar view ─────────────────────────────────────────
     await showSidebarView(page, 'ports')
     await expect(panel).toHaveCount(0)
     await expect(page.locator(OPS_ICON)).toBeVisible()
-    await expect(page.locator(BADGE)).toHaveText('1')
+    await expectOperationCount(page, 'Operations · 1')
 
     // ── 2: the sidebar collapsed altogether ─────────────────────────────
     // The half a view could never have answered on its own — which is why
@@ -168,11 +175,11 @@ test('a running upload is visible and cancellable with the sidebar collapsed', a
     await page.keyboard.press('Control+b')
     await expect(page.locator('#sidebar')).toHaveClass(/collapsed/)
     await expect(page.locator(OPS_ICON)).toBeVisible()
-    await expect(page.locator(BADGE)).toHaveText('1')
+    await expectOperationCount(page, 'Operations · 1')
     await expect(page.locator(PROGRESS)).toHaveCount(1)
 
     // ── 3: the list opens the panel from there ──────────────────────────
-    await page.locator(OPS_ICON).click()
+    await showSidebarView(page, 'operations')
     await expect(page.locator('#sidebar')).not.toHaveClass(/collapsed/)
     await expect(page.locator(OPS_PANEL)).toBeVisible()
     const row = page.locator(`${OPS_PANEL} ${OP_ROW}`)
@@ -227,7 +234,7 @@ test('a running upload is visible and cancellable with the sidebar collapsed', a
     // ── 5: a finished operation leaves the badge and stays in the list ───
     // Success does not shout, and does not vanish without trace either. The
     // second transfer is still running, so the badge counts it and only it.
-    await expect(page.locator(BADGE)).toHaveText('1')
+    await expectOperationCount(page, 'Operations · 1')
     await expect(first).toHaveCount(1)
     await expect(first.locator('.ui-operation-row__title')).toHaveText(firstName)
 

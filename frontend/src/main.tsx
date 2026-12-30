@@ -85,6 +85,7 @@ import { confirmLabels, connectionOverlayLabels } from './i18n/kit-labels'
 import { showConfirm } from './ui/dialog'
 import { IconButton } from './ui/icon-button'
 import { CheckCircleIcon, RefreshIcon } from './ui/icons'
+import * as icons from './ui/icons'
 import { SettingsObserver } from './settings-observer'
 import { mountClientHost } from './client-host'
 import { mountWindowGeometry } from './window-geometry'
@@ -764,26 +765,6 @@ function main(): void {
   const [displayRevision, setDisplayRevision] = createSignal(0)
   const notifyDisplayChange = () => setDisplayRevision((revision) => revision + 1)
   const tabStrip = new HorizontalTabStrip() as HorizontalTabStrip | VerticalTabStrip
-  tabStrip.setShellControls({
-    leftOpen: () => shellLayout.catalogOpen(),
-    onToggleLeft: () => {
-      const next = !shellLayout.catalogOpen()
-      shellLayout.setCatalogOpen(next)
-      if (next) refreshCatalogProfiles()
-    },
-    rightOpen: () => inspectorOpen(),
-    onToggleRight: () => {
-      sidebar?.toggleCollapsed()
-    },
-    onOpenSettings: () => {
-      openSettingsPane()
-    },
-    updateIndicator: {
-      available: () => updateController.state().kind !== 'hidden',
-      title: () => t('app.update.available', 'Update available'),
-      onActivate: () => updateController.showOffer(),
-    },
-  })
 
   // The layout chain, which the backend owns and the renderer renders
   // (nocx-isoph.4). Constructed here, beside every other wire client, and
@@ -1994,6 +1975,7 @@ function main(): void {
         vaultController.openUnlock('use its secrets')
       }
     },
+    onOpenServices: () => openServerModule('services'),
     onOpenApi: () => {
       apiSidebarAction().onActivate()
     },
@@ -2657,6 +2639,65 @@ function main(): void {
   }
   wireQuickConnect(tabStrip)
 
+  tabStrip.setShellControls({
+    leftOpen: () => shellLayout.catalogOpen(),
+    onToggleLeft: () => {
+      const next = !shellLayout.catalogOpen()
+      shellLayout.setCatalogOpen(next)
+      if (next) refreshCatalogProfiles()
+    },
+    panelItems: () => {
+      const global = [NOTIFICATIONS_VIEW, operationsView, notesView]
+      return [
+        ...global,
+        ...(activeOrigin() ? sidebarViews.filter((view) => !global.includes(view)) : []),
+      ]
+        .map((view, index) => {
+          const count = view.status?.()?.count ?? 0
+          const title = view.title()
+          return {
+            id: view.id,
+            icon: icons[view.icon],
+            separatorBefore: index === global.length,
+            label: count > 0 ? `${title} · ${count}` : title,
+            onSelect: () => sidebar?.revealView(view.id),
+          }
+        })
+        .concat(
+          activeOrigin()
+            ? [
+                {
+                  id: 'services',
+                  icon: icons.ActivityIcon,
+                  separatorBefore: false,
+                  label: t('rail.server.module.services.title', 'Services'),
+                  onSelect: () => openServerModule('services'),
+                },
+              ]
+            : [],
+        )
+    },
+    unread: () => feedStore.unreadCount(),
+    operations: () => ({
+      count: operations.activeCount(),
+      progress: operations.progress()?.fraction ?? 0.24,
+      title: operationsView.title(),
+    }),
+    onOpenCommands: () => qc.showPalette(),
+    rightOpen: () => inspectorOpen(),
+    onToggleRight: () => {
+      sidebar?.toggleCollapsed()
+    },
+    onOpenSettings: () => {
+      openSettingsPane()
+    },
+    updateIndicator: {
+      available: () => updateController.state().kind !== 'hidden',
+      title: () => t('app.update.available', 'Update available'),
+      onActivate: () => updateController.showOffer(),
+    },
+  })
+
   // The snippet palette chord (⌥⌘P, snippets/chord.ts) — ONE opener, wired
   // here, reached from terminal input and the editor's arbiter chain; both
   // delegate through the pane's TerminalContent (AD-8). The chord is
@@ -2681,7 +2722,11 @@ function main(): void {
   // with PaneManager (Ctrl+T/W/1-9), the terminal (single keystrokes), or
   // CodeMirror (which does not register this binding in its keymap).
   document.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key === 'P') {
+    if (
+      (e.ctrlKey || e.metaKey) &&
+      !e.altKey &&
+      ((e.shiftKey && e.key === 'P') || (!e.shiftKey && e.key.toLowerCase() === 'k'))
+    ) {
       e.preventDefault()
       qc.showPalette()
     }

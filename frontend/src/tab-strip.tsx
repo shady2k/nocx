@@ -3,7 +3,8 @@ import { Tab } from './tab'
 import { SubagentRow } from './subagent-row'
 import { Button } from './ui/button'
 import { IconButton } from './ui/icon-button'
-import { ContextMenu } from './ui/context-menu'
+import { ProgressBar } from './ui/progress-bar'
+import { ContextMenu, type ContextMenuItem } from './ui/context-menu'
 import { Caption } from './ui/caption'
 import { groupStrip } from './layout/strip-groups'
 import { WORKSPACE_DRAG_TYPE } from './layout/strip-drag'
@@ -27,6 +28,7 @@ import {
   PlugIcon,
   PlusIcon,
   SettingsIcon,
+  SearchIcon,
   StickyNoteIcon,
   TextQuoteIcon,
 } from './ui/icons'
@@ -261,6 +263,10 @@ export interface ShellStripControls {
   readonly onToggleLeft: () => void
   readonly rightOpen: () => boolean
   readonly onToggleRight: () => void
+  readonly onOpenCommands?: () => void
+  readonly panelItems?: () => ContextMenuItem[]
+  readonly unread?: () => number
+  readonly operations?: () => { count: number; progress: number; title: string }
   readonly onOpenSettings?: () => void
   readonly updateIndicator?: {
     readonly available: () => boolean
@@ -529,6 +535,7 @@ abstract class TabStripBase implements TabStrip {
       // menus that can be reached in the same frame, and one signal holding
       // any of them would make "which menu is open" a question with three
       // answers.
+      const [panelAnchor, setPanelAnchor] = createSignal<HTMLElement>()
       const [stripMenu, setStripMenu] = createSignal<{ x: number; y: number } | null>(null)
       // WHICH ROW IS BEING DRAGGED, so every other row can say whether it
       // would take it. The dragged id cannot be read from the DataTransfer
@@ -1347,6 +1354,18 @@ abstract class TabStripBase implements TabStrip {
             <Show when={this.shellControls()}>
               {(ctrl) => (
                 <div class="tabstrip-trail">
+                  <Show when={ctrl().onOpenCommands}>
+                    <Button
+                      variant="ghost"
+                      aria-label={t('shell.commands', 'Commands')}
+                      onClick={() => ctrl().onOpenCommands?.()}
+                    >
+                      <SearchIcon />
+                      <span class="tabstrip-commands-label">
+                        {t('shell.commands.shortcut', 'Commands ⌘K')}
+                      </span>
+                    </Button>
+                  </Show>
                   <Show when={ctrl().updateIndicator?.available()}>
                     <IconButton
                       ariaLabel={
@@ -1373,14 +1392,62 @@ abstract class TabStripBase implements TabStrip {
                       </IconButton>
                     )}
                   </Show>
-                  <IconButton
-                    selected={ctrl().rightOpen()}
-                    ariaLabel={t('shell.toggleInspector', 'Toggle inspector sidebar')}
-                    title={t('shell.toggleInspector', 'Toggle inspector sidebar')}
-                    onClick={() => ctrl().onToggleRight()}
-                  >
-                    <PanelRightIcon />
-                  </IconButton>
+                  <div class="tabstrip-inspector">
+                    <IconButton
+                      selected={ctrl().rightOpen()}
+                      ariaLabel={t('shell.toggleInspector', 'Toggle inspector sidebar')}
+                      title={t('shell.toggleInspector', 'Toggle inspector sidebar')}
+                      onClick={() => ctrl().onToggleRight()}
+                    >
+                      <PanelRightIcon />
+                    </IconButton>
+                    <Show when={(ctrl().unread?.() ?? 0) > 0}>
+                      <span class="tabstrip-inspector__unread" data-testid="inspector-unread">
+                        {ctrl().unread?.()}
+                      </span>
+                    </Show>
+                    <Show when={ctrl().operations?.()}>
+                      {(operations) => (
+                        <Show when={operations().count > 0}>
+                          <div
+                            class="tabstrip-inspector__progress"
+                            data-testid="inspector-progress"
+                          >
+                            <ProgressBar
+                              value={operations().progress}
+                              ariaLabel={operations().title}
+                            />
+                          </div>
+                        </Show>
+                      )}
+                    </Show>
+                  </div>
+                  <Show when={ctrl().panelItems}>
+                    <IconButton
+                      ariaLabel={t('shell.panels', 'Panels')}
+                      aria-haspopup="menu"
+                      aria-expanded={Boolean(panelAnchor())}
+                      onClick={(event: MouseEvent) => {
+                        if (event.currentTarget instanceof HTMLElement)
+                          setPanelAnchor(panelAnchor() ? undefined : event.currentTarget)
+                      }}
+                    >
+                      <ChevronDownIcon />
+                    </IconButton>
+                    <Show when={panelAnchor()}>
+                      {(opener) => (
+                        <ContextMenu
+                          open
+                          anchor={opener()}
+                          align="end"
+                          x={opener().getBoundingClientRect().right}
+                          y={opener().getBoundingClientRect().bottom}
+                          items={ctrl().panelItems?.() ?? []}
+                          onClose={() => setPanelAnchor(undefined)}
+                        />
+                      )}
+                    </Show>
+                  </Show>
                 </div>
               )}
             </Show>

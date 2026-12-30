@@ -113,3 +113,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.ui-context-menu__item[data-separator-before] {
+  border-block-start: 1px solid var(--color-divider);
+}

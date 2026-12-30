@@ -62,23 +62,11 @@ test.beforeEach(async ({ page }) => {
 test.describe('1. Focus matrix', () => {
   test.describe('Button', () => {
     test('shows focus ring on keyboard focus, not on pointer activation', async ({ page }) => {
-      await expect(page.locator('[data-action="settings"]')).toBeAttached()
-
-      // Reach the gear the way a keyboard user does. This used to Tab until the
-      // gear was focused, on the note that "only the gear button has tabindex=0
-      // (no views registered)" — true when it was written, false since Ports
-      // became a view (b26bb62). The bar is ONE Tab stop with a roving
-      // tabindex, so Tab lands on whichever button currently holds it and the
-      // rest are reached with arrows. Tabbing 15 times never arrived, so the
-      // test failed on a focus ring that was never asked for.
-      const gear = page.locator('[data-action="settings"]')
-      await page.locator('[role="toolbar"] button[tabindex="0"]').focus()
-      const inBar = await page.locator('[role="toolbar"] button').count()
-      for (let i = 0; i < inBar; i++) {
-        const isFocused = await gear.evaluate((el) => el === document.activeElement)
-        if (isFocused) break
-        await page.keyboard.press('ArrowDown')
-      }
+      const gear = page.getByRole('button', { name: 'Settings', exact: true })
+      await expect(gear).toBeVisible()
+      await gear.focus()
+      await page.keyboard.press('Shift+Tab')
+      await page.keyboard.press('Tab')
 
       // Assert the ring is present on keyboard focus.
       await expect(gear).toBeFocused()
@@ -725,98 +713,24 @@ test.describe('5. Roving tabindex', () => {
     })
   })
 
-  test.describe('activity bar', () => {
-    test('exactly one button has tabIndex=0', async ({ page }) => {
-      // `[role="button"]` matches only an EXPLICIT attribute, and IconButton renders a
-      // real <button>, whose button role is implicit. Query the element.
-      const buttons = page.locator('[role="toolbar"] button')
-      await expect(buttons.first()).toBeAttached()
-
-      const tabIndexes = await buttons.evaluateAll((els) =>
-        els.map((el) => el.getAttribute('tabindex')),
-      )
-      const zeroCount = tabIndexes.filter((ti) => ti === '0').length
-      expect(zeroCount).toBe(1)
-    })
-
-    // The two tests below used to name the gear as the answer, because the bar
-    // held exactly one button when they were written. Ports became a view
-    // (b26bb62) and the answers moved. They now name POSITIONS — next, first,
-    // last — which is what a roving tabindex actually promises and what stays
-    // true however many views are registered.
-    //
-    // The ArrowDown/ArrowUp one did not even go red: it hunted the gear with
-    // Tab, never found it once Tab started landing on Ports, and took its
-    // `test.skip` branch. A rotted test that skips reports nothing at all,
-    // which is worse than one that fails.
-
-    /** Identity of the focused toolbar button: its view id or its action id. */
-    const focusedId = (page: Page) =>
-      page.evaluate(() => {
-        const el = document.activeElement
-        if (!el || !el.closest('[role="toolbar"]')) return null
-        return el.getAttribute('data-view') ?? el.getAttribute('data-action')
-      })
-
-    /** The bar's buttons in DOM order, by the same identity. */
-    const barIds = (page: Page) =>
-      page
-        .locator('[role="toolbar"] button')
-        .evaluateAll((els) =>
-          els.map((el) => el.getAttribute('data-view') ?? el.getAttribute('data-action')),
-        )
-
-    test('ArrowDown/ArrowUp moves focus in the activity bar', async ({ page }) => {
-      // The bar is one Tab stop: focus goes to whichever button holds
-      // tabindex=0, and arrows move from there.
-      await page.locator('[role="toolbar"] button[tabindex="0"]').focus()
-      const ids = await barIds(page)
-      const start = await focusedId(page)
-      expect(start).not.toBeNull()
-
-      // Down moves to the next button, wrapping at the end.
-      await page.keyboard.press('ArrowDown')
-      const afterDown = await focusedId(page)
-      expect(afterDown).toBe(ids[(ids.indexOf(start) + 1) % ids.length])
-
-      // Up returns. With a single button both are no-ops that must not throw,
-      // and the assertions above still hold because the wrap is to itself.
-      await page.keyboard.press('ArrowUp')
-      expect(await focusedId(page)).toBe(start)
-    })
-
-    test('Home/End work in the activity bar', async ({ page }) => {
-      await page.locator('[role="toolbar"] button[tabindex="0"]').focus()
-      const ids = await barIds(page)
-      expect(ids.length).toBeGreaterThan(0)
-
+  test.describe('Panels menu', () => {
+    test('keyboard navigation wraps and Home and End reach the boundaries', async ({ page }) => {
+      const opener = page.getByRole('button', { name: 'Panels', exact: true })
+      await opener.focus()
+      await page.keyboard.press('Enter')
+      const rows = page.getByRole('menu').getByRole('menuitem')
+      await expect(rows.nth(2)).toBeVisible()
       await page.keyboard.press('Home')
-      expect(await focusedId(page)).toBe(ids[0])
-
+      await expect(rows.first()).toBeFocused()
+      await page.keyboard.press('ArrowUp')
+      await expect(rows.last()).toBeFocused()
+      await page.keyboard.press('ArrowDown')
+      await expect(rows.first()).toBeFocused()
       await page.keyboard.press('End')
-      expect(await focusedId(page)).toBe(ids[ids.length - 1])
-    })
-
-    test('Tab enters and leaves the toolbar as one stop', async ({ page }) => {
-      // Tab into the toolbar
-      await page.keyboard.press('Tab')
-      for (let i = 0; i < 15; i++) {
-        const inToolbar = await page.evaluate(() => {
-          const el = document.activeElement
-          return el?.closest('[role="toolbar"]') !== null
-        })
-        if (inToolbar) break
-        await page.keyboard.press('Tab')
-      }
-
-      // Tab again should leave the toolbar
-      await page.keyboard.press('Tab')
-
-      const stillInToolbar = await page.evaluate(() => {
-        const el = document.activeElement
-        return el?.closest('[role="toolbar"]') !== null
-      })
-      expect(stillInToolbar).toBe(false)
+      await expect(rows.last()).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(rows).toHaveCount(0)
+      await expect(opener).toBeFocused()
     })
   })
 })

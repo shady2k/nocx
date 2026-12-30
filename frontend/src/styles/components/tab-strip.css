@@ -406,3 +406,29 @@
   align-items: center;
   padding-inline: var(--space-1) var(--space-2);
 }
+
+.tabstrip-inspector {
+  position: relative;
+}
+
+.tabstrip-inspector__unread {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  color: var(--color-accent);
+  font-size: var(--font-size-xs);
+  pointer-events: none;
+}
+
+.tabstrip-inspector__progress {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline: 0;
+  pointer-events: none;
+}
+
+@media (max-width: 640px) {
+  .tabstrip-commands-label {
+    display: none;
+  }
+}

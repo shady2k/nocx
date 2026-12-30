@@ -880,6 +880,8 @@ export function mountSidebar(
   createEffect(() => {
     const open = !state.sidebar.collapsed && Boolean(state.sidebar.activeViewId)
     const activeViewId = state.sidebar.collapsed ? null : state.sidebar.activeViewId || null
+    if (activeViewId === null) panel.removeAttribute('data-active-view')
+    else panel.dataset.activeView = activeViewId
     inspectorPin?.onStateChange?.({ open, activeViewId })
   })
 

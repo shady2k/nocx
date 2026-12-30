@@ -197,17 +197,16 @@ export async function openHelperPaneAfterServing(page: Page, profileName: string
  * open. That is what the notes spec did across its `page.reload()`, and it is
  * the single-test version of what `resetStand` handles between tests.
  *
- * `aria-selected` is the button's own account of whether its view is the one
- * on screen (ui/icon-button.tsx), so it answers the question directly rather
- * than by guessing from the panel.
+ * The rendered inspector reports its active view, independent of the opener.
  */
 export async function showSidebarView(page: Page, viewId: string): Promise<void> {
-  const button = page.locator(`.activity-bar button[data-view="${viewId}"]`)
-  await baseExpect(button).toBeVisible({ timeout: 15_000 })
-  if ((await button.getAttribute('aria-selected')) !== 'true') {
-    await button.click()
+  const panel = page.locator('#sidebar')
+  if ((await panel.getAttribute('data-active-view')) !== viewId) {
+    await page.getByRole('button', { name: 'Panels', exact: true }).click()
+    await page.getByRole('menu').locator(`[data-item-id="${viewId}"]`).click()
   }
-  await baseExpect(button).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
+  await baseExpect(panel).toHaveAttribute('data-active-view', viewId)
+  await baseExpect(panel).toBeVisible()
 }
 
 /**

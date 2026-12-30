@@ -62,8 +62,7 @@ import type { Page } from './harness'
 const TAB = '.nocx-tab'
 /** The bell's rail button. Addressed by `data-view`, which is the sidebar's
  *  OWN vocabulary for a view button and what every other view is found by. */
-const BELL = 'button[data-view="notifications"]'
-const BADGE = '.ui-badge'
+const BADGE = '[data-testid="inspector-unread"]'
 const PANE = '.pane.active'
 const INPUT = `${PANE} .nocx-editor-input`
 const LIST = '.notifications-panel__list'
@@ -115,7 +114,7 @@ async function quietBell(page: Page): Promise<void> {
   await showSidebarView(page, 'notifications')
   const markRead = page.getByTestId('notifications-mark-read')
   if (await markRead.isEnabled()) await markRead.click()
-  await expect(page.locator(BELL).locator(BADGE)).toHaveCount(0)
+  await expect(page.locator(BADGE)).toHaveCount(0)
   await expect(page.locator(UNREAD_ROW)).toHaveCount(0)
   await backToTheTerminal(page)
 }
@@ -196,7 +195,7 @@ test('a command that finished is waiting in the notification centre, and a failu
   // quietBell zeroed the unread set a moment ago and only this command has
   // run since.
   await expect(page.locator(UNREAD_ROW)).toHaveCount(1)
-  await expect(page.locator(BELL).locator(BADGE)).toHaveText('1')
+  await expect(page.locator(BADGE)).toHaveText('1')
 
   // It names the command VERBATIM and says how it went, in that order —
   // subject first, because that is what a person scans a row for. Read as raw
@@ -243,12 +242,12 @@ test('a command that finished is waiting in the notification centre, and a failu
   // survivable next to the ninety-nine commands that worked.
   await expect(page.locator(UNREAD_ROW)).toHaveCount(2)
   await expect(okRow).toHaveCount(1)
-  await expect(page.locator(BELL).locator(BADGE)).toHaveText('2')
+  await expect(page.locator(BADGE)).toHaveText('2')
 
   // Marking read is the ONLY thing that clears the count, and the rows STAY:
   // this is an inbox over a journal, not a queue that empties.
   const rowsBefore = await page.locator(ROW).count()
   await page.getByTestId('notifications-mark-read').click()
-  await expect(page.locator(BELL).locator(BADGE)).toHaveCount(0)
+  await expect(page.locator(BADGE)).toHaveCount(0)
   await expect(page.locator(ROW)).toHaveCount(rowsBefore)
 })

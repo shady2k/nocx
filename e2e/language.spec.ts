@@ -88,21 +88,17 @@ test('switching the language to Russian re-renders settings in Russian', async (
   // already Russian, which is the state a person who starts in Russian is in
   // and the state no reload can hide.
 
-  // 1. The activity rail's names. They are build-time descriptors, and the
-  //    sidebar outlives a language switch (it is remounted per connection,
-  //    not per language).
-  await expect(page.locator('button[data-view="files"]')).toHaveAttribute('aria-label', 'Файлы')
-  // The bell's name carries its UNREAD COUNT when it has one — the rail puts
-  // the number in the accessible name so a keyboard user hears it. The stand is
-  // shared and other tests leave notifications behind, so the count is not the
-  // spec's to predict: what is asserted is the Russian title, and, when a count
-  // is there, that the count's own words are Russian too. (Asserting the bare
-  // title is what failed #745 in both browsers: «Уведомления — 37
-  // непрочитанных» against «Уведомления».)
-  await expect(page.locator('button[data-view="notifications"]')).toHaveAttribute(
-    'aria-label',
-    /^Уведомления( — \d+ непрочитанное| — \d+ непрочитанных)?$/,
-  )
+  // Global panel labels follow the locale even in Settings.
+  const panels = page.getByRole('button', { name: 'Панели', exact: true })
+  await panels.click()
+  const menu = page.getByRole('menu')
+  await expect(menu.getByRole('menuitem', { name: /^Уведомления(?: · \d+)?$/ })).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await page.locator('.nocx-tab').first().click()
+  await expect(page.getByRole('button', { name: 'Файлы', exact: true })).toBeVisible()
+  await page.keyboard.press('Meta+,')
+  await expect(search).toBeVisible()
 
   // 2. The notification matrix's headers. They used to be the two halves of
   //    the English cell label, cut on " → "; they are catalogue keys now, so
@@ -118,7 +114,8 @@ test('switching the language to Russian re-renders settings in Russian', async (
 
   // A person can switch back to English without reloading either.
   await switchLanguage(page, 'en')
-  await expect(page.locator('button[data-view="files"]')).toHaveAttribute('aria-label', 'Files')
+  await page.locator('.nocx-tab').first().click()
+  await expect(page.getByRole('button', { name: 'Files', exact: true })).toBeVisible()
 })
 
 test('inline SSH explains the OpenSSH fallback in each language', async ({ page }) => {

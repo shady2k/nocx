@@ -68,8 +68,7 @@ test.afterAll(() => {
 
 // ── Selectors ──────────────────────────────────────────────────────────────
 
-const VIEW_BTN = 'button[data-view]'
-const FILES_BTN = 'button[data-view="files"]'
+const filesButton = (page: Page) => page.getByRole('button', { name: 'Files', exact: true })
 const TAB = '.nocx-tab'
 const TAB_TITLE = '.nocx-tab-title'
 const TREE_ROW = '.ui-tree-row'
@@ -109,18 +108,16 @@ async function openFilesAtFixture(page: Page) {
   await expect(fixtureRow).toHaveAttribute('data-disclosure', 'expanded', { timeout: 20_000 })
   await expect(page.locator('.ui-tree-row__name').filter({ hasText: 'bigdir' })).toBeVisible()
 }
-test('cold start: the Files icon is first in the activity bar, present and enabled; the panel is open on Files', async ({
+test('cold start: the context bar Files button is present and enabled; the panel is open on Files', async ({
   page,
 }) => {
   await page.goto('/')
   await appReadyForInput(page)
 
-  // First view button in the activity bar is Files.
-  await expect(page.locator(VIEW_BTN).first()).toHaveAttribute('data-view', 'files')
   // Present, visible, enabled.
-  await expect(page.locator(FILES_BTN)).toBeAttached()
-  await expect(page.locator(FILES_BTN)).toBeVisible()
-  await expect(page.locator(FILES_BTN)).toBeEnabled()
+  await expect(filesButton(page)).toBeAttached()
+  await expect(filesButton(page)).toBeVisible()
+  await expect(filesButton(page)).toBeEnabled()
   // The product's cold start is the panel OPEN on the first registered
   // view: mountSidebar activates it (sidebar.tsx:376-390, "Fix nocx-rp2j")
   // and createSidebarState is "first view active and panel open" — both
@@ -141,9 +138,9 @@ test('the Files icon toggles the panel; open, the tree shows the revealed fixtur
   // sidebar-model.ts). Express the real toggle: one click closes, a second
   // re-opens on the same view, and the tree is there when it is open.
   await expect(page.locator('#sidebar')).not.toHaveClass(/collapsed/)
-  await page.locator(FILES_BTN).click()
+  await filesButton(page).click()
   await expect(page.locator('#sidebar')).toHaveClass(/collapsed/)
-  await page.locator(FILES_BTN).click()
+  await filesButton(page).click()
   await expect(page.locator('#sidebar')).not.toHaveClass(/collapsed/)
 
   // The tree shows the fixture under the revealed chain from the

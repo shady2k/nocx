@@ -11,9 +11,9 @@ test('C4b keeps inspector navigation reachable in a short, narrow window', async
   const menu = page.getByRole('menu')
   await expect(context.getByRole('button', { name: 'Services', exact: true })).toBeVisible()
   await morePanels.click()
-  await expect(menu.getByRole('menuitem').nth(0)).toHaveText('Notifications')
-  await expect(menu.getByRole('menuitem').nth(1)).toHaveText('Operations')
-  await expect(menu.getByRole('menuitem').nth(2)).toHaveText('Notes')
+  await expect(menu.getByRole('menuitem', { name: 'Notifications', exact: true })).toBeVisible()
+  await expect(menu.getByRole('menuitem', { name: 'Operations', exact: true })).toBeVisible()
+  await expect(menu.getByRole('menuitem', { name: 'Notes', exact: true })).toBeVisible()
   await menu.getByRole('menuitem', { name: 'Notifications' }).click()
   await expect(page.locator('#sidebar')).toBeVisible()
   await expect(

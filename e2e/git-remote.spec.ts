@@ -46,6 +46,7 @@
 // badge appearing, a marker file existing. There is no waitForTimeout in
 // this file.
 import {
+  openContextTool,
   appReadyForInput,
   test,
   expect,
@@ -61,7 +62,6 @@ import { createShortRemoteHome, rpc, startSshd, stopSshd, type SshdFixture } fro
 
 // ── Selectors (read from frontend/src/git/git-panel.tsx — not invented) ──
 
-const VIEW_GIT = 'button[data-view="git"]'
 const PANEL = '[data-testid="git-panel"]'
 const BRANCH = '[data-testid="git-branch"]'
 const COUNT = '[data-testid="git-changed-count"]'
@@ -249,7 +249,7 @@ test('a commit from the panel, on a remote host, through its own pre-commit hook
     // the answer — and the cwd is now verified and inside the repository,
     // so the store's rescope asks git.open for it and the branch badge is
     // the store's own word that it answered.
-    await page.locator(VIEW_GIT).click()
+    await openContextTool(page, /^Git\b/)
     await expect(page.locator(PANEL)).toBeVisible({ timeout: 30_000 })
     await expect(page.locator(BRANCH)).toBeVisible({ timeout: 60_000 })
     await expect(page.locator(BRANCH)).toHaveText('main')

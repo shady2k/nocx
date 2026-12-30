@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 
-import { appReadyForInput, bindEndpoint, type VaultBackend } from './harness'
+import { openContextTool, appReadyForInput, bindEndpoint, type VaultBackend } from './harness'
 
 export const PLAYGROUND = 'Playground'
 export const ZEN = 'Zen'
@@ -16,19 +16,9 @@ export function treeRow(page: Page, workbench: Locator, name: string): Locator {
 }
 
 export async function openApiFromContext(page: Page): Promise<void> {
-  const tools = page.getByRole('toolbar', { name: 'Workspace context and tools' })
-  const api = tools.getByRole('button', { name: 'API', exact: true })
-  await expect(
-    api.or(tools.getByRole('button', { name: 'More', exact: true })).first(),
-  ).toBeVisible()
-  if (await api.isVisible()) await api.click()
-  else {
-    await tools.getByRole('button', { name: 'More', exact: true }).click()
-    await page.getByRole('menuitem', { name: 'API', exact: true }).click()
-  }
+  await openContextTool(page, 'API')
 }
 
-/** Reach the API workbench through its context tools and wait for its seeded tree. */
 export async function openWorkbench(
   page: Page,
   backend: VaultBackend,

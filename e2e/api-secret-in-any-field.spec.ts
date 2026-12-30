@@ -246,6 +246,7 @@ test.describe('vault secrets in Auth and header fields with no environment', () 
     await expect(setup).toBeVisible({ timeout: 10_000 })
     // The sheet's journey is the one owner's (harness.ts) — nocx-17ihs.
     await setUpVaultThroughTheSheet(page, VAULT_PASSPHRASE)
+    await page.locator('.nocx-tab').first().click()
 
     await openApiFromContext(page)
     const workbench = page.locator('.api-workbench')

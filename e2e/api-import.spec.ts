@@ -145,6 +145,7 @@ test.describe('the import ask on a stand with no Wails', () => {
     })
     // The sheet's journey is the one owner's (harness.ts) — nocx-17ihs.
     await setUpVaultThroughTheSheet(page, VAULT_PASSPHRASE)
+    await page.locator('.nocx-tab').first().click()
 
     // The activity-bar entry, which is how a person reaches the workbench.
     await openApiFromContext(page)

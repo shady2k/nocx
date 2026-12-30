@@ -176,7 +176,7 @@ test.describe('the step inspector’s header keeps its close button (nocx-gqsk9)
     // inspector's own surface: its close control, its sections, and the kind
     // badge only this panel places.
     await close.click()
-    await expect(close).toHaveCount(0, { timeout: 10_000 })
+    await expect(heading.filter({ hasText: LONG_NAME })).toHaveCount(0, { timeout: 10_000 })
     await expect(header.locator('.ui-tabs')).toHaveCount(0)
     await expect(page.locator('#sidebar .ui-sidebar-view__leading')).toHaveCount(0)
   })

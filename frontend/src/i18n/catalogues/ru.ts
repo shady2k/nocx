@@ -3365,7 +3365,12 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
 
   'catalog.aria': 'Каталог подключений',
   'catalog.title': 'Каталог',
-  'catalog.hostsCount': '{count} хост.',
+  'catalog.hostsCount': {
+    one: '{count} хост',
+    few: '{count} хоста',
+    many: '{count} хостов',
+    other: '{count} хоста',
+  },
   'catalog.ssh': 'SSH',
   'catalog.sshEmpty': 'Сохранённых SSH-хостов пока нет.',
   'catalog.favorites': 'Избранное',

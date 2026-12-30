@@ -284,6 +284,9 @@ function main(): void {
   const [activeInspectorView, setActiveInspectorView] = createSignal<string | null>(null)
   const [inspectorOpen, setInspectorOpen] = createSignal(false)
   const [contextBarVisible, setContextBarVisible] = createSignal(true)
+  const [activePortsCount, setActivePortsCount] = createSignal<number | null>(null)
+  let lastSurfaceWasSettings = false
+  let refreshCatalogProfiles: () => void = () => {}
   const syncShellState = (): void => {
     setActiveInspectorView(sidebar?.activeViewId() ?? null)
     setInspectorOpen(sidebar?.isOpen() ?? false)
@@ -762,11 +765,17 @@ function main(): void {
   const tabStrip = new HorizontalTabStrip() as HorizontalTabStrip | VerticalTabStrip
   tabStrip.setShellControls({
     leftOpen: () => shellLayout.catalogOpen(),
-    onToggleLeft: () => shellLayout.toggleCatalog(),
+    onToggleLeft: () => {
+      const next = !shellLayout.catalogOpen()
+      shellLayout.setCatalogOpen(next)
+      if (next) refreshCatalogProfiles()
+    },
     rightOpen: () => inspectorOpen(),
     onToggleRight: () => {
       sidebar?.toggleCollapsed()
-      syncShellState()
+    },
+    onOpenSettings: () => {
+      openSettingsPane()
     },
   })
 
@@ -975,7 +984,22 @@ function main(): void {
   // onActivePaneChange, so switching SSH tabs re-scopes the panel, a local
   // tab shows this machine's listeners, and a tab with no ports scope
   // shows the no-connection state (nocx-wzc4.8).
-  const portsServices = createPortsPanelServices(dispatcher)
+  const rawPortsServices = createPortsPanelServices(dispatcher)
+  const portsServices = {
+    ...rawPortsServices,
+    async sample(paneId: string) {
+      const res = await rawPortsServices.sample(paneId)
+      if (paneId === portsTargetId()) {
+        const st = res.discovery.state
+        if (st === 'available' || st === 'available-limited') {
+          setActivePortsCount(res.discovery.listeners.length)
+        } else {
+          setActivePortsCount(null)
+        }
+      }
+      return res
+    },
+  }
   const [portsIsLocal, setPortsIsLocal] = createSignal(
     tm.activeTerminalContent()?.sshOptions() === null,
   )
@@ -1869,12 +1893,33 @@ function main(): void {
     },
   })
 
+  const gitContextLabel = (): string | null => {
+    const st = gitStore.status()
+    if (!st) return null
+    const branch = st.detached ? 'HEAD' : st.branch || 'HEAD'
+    const count = st.staged.length + st.unstaged.length
+    const base = t('contextBar.git', 'Git')
+    return count > 0 ? `${base}: ${branch} · ${count}` : `${base}: ${branch}`
+  }
+
+  const refreshActivePortsCount = (): void => {
+    const pid = portsTargetId()
+    if (pid === null || portsHelperGate(pid, activeOrigin()) !== null) {
+      setActivePortsCount(null)
+      return
+    }
+    void portsServices.sample(pid).catch(() => {
+      setActivePortsCount(null)
+    })
+  }
+
   mountShellContextBar(contextBarHost, {
     visible: () => contextBarVisible(),
     activeInspectorView: () => activeInspectorView(),
+    gitLabel: gitContextLabel,
+    portsCount: () => activePortsCount(),
     onToggleInspector: (viewId) => {
       sidebar?.toggleView(viewId)
-      syncShellState()
     },
     onOpenVault: () => {
       if (vaultController.status()?.state === 'unsealed') {
@@ -1888,7 +1933,7 @@ function main(): void {
     },
   })
 
-  const refreshCatalogProfiles = (): void => {
+  refreshCatalogProfiles = (): void => {
     void profileClient
       .listProfiles()
       .then((list) => setCatalogProfiles(list))
@@ -1897,7 +1942,14 @@ function main(): void {
       })
   }
   refreshCatalogProfiles()
-  tm.onPanesChanged(() => syncShellState())
+  /* eslint-disable-next-line solid/reactivity -- imperative pane change event handler */
+  tm.onPanesChanged(() => {
+    const isSettings = tm.activeSurfaceType() === SURFACE_SETTINGS
+    if (lastSurfaceWasSettings && !isSettings) refreshCatalogProfiles()
+    lastSurfaceWasSettings = isSettings
+    syncShellState()
+    if (!isSettings) refreshActivePortsCount()
+  })
 
   applyActiveTabPanel = () => {
     const panel = tm.activeTabPanel()
@@ -2040,6 +2092,10 @@ function main(): void {
       {
         isPinned: () => shellLayout.inspectorPinned(),
         onTogglePin: () => shellLayout.toggleInspectorPinned(),
+        onStateChange: (next) => {
+          setInspectorOpen(next.open)
+          setActiveInspectorView(next.activeViewId)
+        },
       },
     )
     syncShellState()

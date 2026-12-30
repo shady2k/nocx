@@ -21,7 +21,7 @@ import {
   type ShellLayoutController,
 } from './shell-layout'
 import type { SSHProfile } from './profiles'
-import { t } from './i18n/locale-model'
+import { t, tPlural } from './i18n/locale-model'
 
 export interface CatalogSidebarProps {
   layout: ShellLayoutController
@@ -42,7 +42,7 @@ export function CatalogSidebar(props: CatalogSidebarProps) {
 
   const hostCountLabel = () => {
     const n = props.profiles().length
-    return t('catalog.hostsCount', '{count} hosts').replace('{count}', String(n))
+    return tPlural('catalog.hostsCount', n, n === 1 ? '{count} host' : '{count} hosts')
   }
 
   return (
@@ -50,7 +50,6 @@ export function CatalogSidebar(props: CatalogSidebarProps) {
       ref={(el) => {
         asideRef = el
       }}
-      id="catalog-sidebar"
       class="catalog-sidebar"
       classList={{ collapsed: !props.layout.catalogOpen() }}
       aria-label={t('catalog.aria', 'Connections catalog')}

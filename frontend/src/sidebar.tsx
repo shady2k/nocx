@@ -266,6 +266,7 @@ export interface SidebarPersistence {
 export interface SidebarInspectorPin {
   readonly isPinned: () => boolean
   readonly onTogglePin: () => void
+  readonly onStateChange?: (state: { open: boolean; activeViewId: string | null }) => void
 }
 
 /** Handle returned by mountSidebar. */
@@ -876,6 +877,12 @@ export function mountSidebar(
 
   const [state, storeActions] = createAppStore()
   const [inspection, setInspection] = createSignal<StepInspection | null>(null)
+  createEffect(() => {
+    const open = !state.sidebar.collapsed && Boolean(state.sidebar.activeViewId)
+    const activeViewId = state.sidebar.collapsed ? null : state.sidebar.activeViewId || null
+    inspectorPin?.onStateChange?.({ open, activeViewId })
+  })
+
   const showInspection = (next: StepInspection | null): void => {
     const source = next ?? untrack(inspection)
     const change = (): void => {

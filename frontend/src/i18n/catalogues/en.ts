@@ -3331,7 +3331,10 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
 
   'catalog.aria': 'Connections catalog',
   'catalog.title': 'Catalog',
-  'catalog.hostsCount': '{count} hosts',
+  'catalog.hostsCount': {
+    one: '{count} host',
+    other: '{count} hosts',
+  },
   'catalog.ssh': 'SSH',
   'catalog.sshEmpty': 'No saved SSH hosts yet.',
   'catalog.favorites': 'Favorites',

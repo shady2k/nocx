@@ -25,6 +25,7 @@ import {
   PinIcon,
   PlugIcon,
   PlusIcon,
+  SettingsIcon,
   StickyNoteIcon,
   TextQuoteIcon,
 } from './ui/icons'
@@ -259,6 +260,7 @@ export interface ShellStripControls {
   readonly onToggleLeft: () => void
   readonly rightOpen: () => boolean
   readonly onToggleRight: () => void
+  readonly onOpenSettings?: () => void
 }
 
 export interface TabStrip {
@@ -1339,6 +1341,17 @@ abstract class TabStripBase implements TabStrip {
             <Show when={this.shellControls()}>
               {(ctrl) => (
                 <div class="tabstrip-trail">
+                  <Show when={ctrl().onOpenSettings}>
+                    {(openSettings) => (
+                      <IconButton
+                        ariaLabel={t('app.page.settings', 'Settings')}
+                        title={t('app.page.settings', 'Settings')}
+                        onClick={() => openSettings()()}
+                      >
+                        <SettingsIcon />
+                      </IconButton>
+                    )}
+                  </Show>
                   <IconButton
                     selected={ctrl().rightOpen()}
                     ariaLabel={t('shell.toggleInspector', 'Toggle inspector sidebar')}

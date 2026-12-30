@@ -39,6 +39,8 @@ describe('C4b shell components (nocx-zdme4.3)', () => {
       />
     ))
 
+    expect(view.container.querySelectorAll('#catalog-sidebar')).toHaveLength(0)
+    expect(view.getByText('2 hosts')).toBeTruthy()
     expect(view.getByLabelText('SSH')).toBeTruthy()
     expect(view.getByLabelText('Favorites')).toBeTruthy()
     expect(view.queryByText('Sessions')).toBeNull()

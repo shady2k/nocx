@@ -30,6 +30,10 @@
    after hidden siblings still gets a separator, and filtering away a row
    removes its divider without leaving a gap. */
 
+.ui-stack[data-divided='true'] {
+  container-type: inline-size;
+}
+
 .ui-stack[data-divided='true'] > * {
   padding: var(--space-3) 0;
 }

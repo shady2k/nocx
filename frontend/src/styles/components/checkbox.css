@@ -39,12 +39,17 @@
     border-color 0.12s ease;
 }
 
-.ui-checkbox__control:hover {
+.ui-checkbox__control:hover:not(:disabled) {
   border-color: var(--color-accent);
 }
 
 .ui-checkbox__control:focus {
   border-color: var(--color-accent);
+}
+
+.ui-checkbox__control:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--color-accent);
 }
 
 .ui-checkbox__control:checked {
@@ -64,6 +69,11 @@
   border: solid var(--color-canvas);
   border-width: 0 2px 2px 0;
   transform: rotate(45deg);
+}
+
+.ui-checkbox:has(.ui-checkbox__control:disabled) {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 
 .ui-checkbox__control:disabled {

@@ -8,7 +8,7 @@
   height: var(--control-height-md);
   padding: 0 28px 0 8px;
   background: var(--color-surface-raised)
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23a9b1d6' fill='none' stroke-width='1.5'/%3E%3C/svg%3E")
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23707b8b' fill='none' stroke-width='1.5'/%3E%3C/svg%3E")
     no-repeat right 8px center;
   background-size: 10px 6px;
   color: var(--color-text);
@@ -20,9 +20,18 @@
   min-width: 0;
 }
 
+.ui-select:hover:not(:disabled) {
+  border-color: var(--color-accent);
+}
+
 .ui-select:focus {
   border-color: var(--color-accent);
   outline: none;
+}
+
+.ui-select:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--color-accent);
 }
 
 .ui-select option {

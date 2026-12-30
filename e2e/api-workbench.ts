@@ -15,6 +15,19 @@ export function treeRow(page: Page, workbench: Locator, name: string): Locator {
     .filter({ has: page.locator(`.ui-tree-row__name[title="${name}"]`) })
 }
 
+export async function openApiFromContext(page: Page): Promise<void> {
+  const tools = page.getByRole('toolbar', { name: 'Workspace context and tools' })
+  const api = tools.getByRole('button', { name: 'API', exact: true })
+  await expect(
+    api.or(tools.getByRole('button', { name: 'More', exact: true })).first(),
+  ).toBeVisible()
+  if (await api.isVisible()) await api.click()
+  else {
+    await tools.getByRole('button', { name: 'More', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'API', exact: true }).click()
+  }
+}
+
 /** Reach the API workbench through its context tools and wait for its seeded tree. */
 export async function openWorkbench(
   page: Page,
@@ -27,16 +40,7 @@ export async function openWorkbench(
   await expect(page.locator('.nocx-tab-title').first()).not.toHaveText('', { timeout: 15_000 })
   await appReadyForInput(page)
 
-  const tools = page.getByRole('toolbar', { name: 'Workspace context and tools' })
-  const api = tools.getByRole('button', { name: 'API', exact: true })
-  await expect(
-    api.or(tools.getByRole('button', { name: 'More', exact: true })).first(),
-  ).toBeVisible()
-  if (await api.isVisible()) await api.click()
-  else {
-    await tools.getByRole('button', { name: 'More', exact: true }).click()
-    await page.getByRole('menuitem', { name: 'API', exact: true }).click()
-  }
+  await openApiFromContext(page)
   const workbench = page.locator('.api-workbench')
   await expect(workbench).toBeVisible({ timeout: 15_000 })
   for (const name of expectedRows) {

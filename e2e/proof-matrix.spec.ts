@@ -484,13 +484,7 @@ test.describe('4. Scroll ownership — measured', () => {
     // false" says a stranger scrolls without saying which, and finding the
     // stranger is the entire point of the check.
     //
-    // The activity bar's top zone is the fourth: on a window short enough for
-    // its views plus the server group it scrolls in place, so that
-    // API/Settings/Update keep the floor of the rail where a person can reach
-    // them (nocx-zs789). It is a peer region beside the page — 250px tall is
-    // exactly the window that makes it a scroller — and its own scrollbar is
-    // the platform's overlay, hidden because a 56px rail cannot spend a gutter.
-    const OWNERS = ['ui-page__scroll', 'ui-page__rail', 'ui-sidebar-view__body', 'activity-bar-top']
+    const OWNERS = ['ui-page__scroll', 'ui-page__rail', 'ui-sidebar-view__body']
     const strangers = scrollable.filter((s) => !OWNERS.some((o) => s.cls.includes(o)))
     expect(strangers, `unexpected scroll owners: ${JSON.stringify(strangers)}`).toEqual([])
   })

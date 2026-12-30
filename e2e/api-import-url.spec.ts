@@ -1,3 +1,4 @@
+import { openApiFromContext } from './api-workbench'
 /**
  * e2e: an export arrives BY URL, and the collection keeps the route it
  * arrived through — the epic's happy path, watched (Task 8 of the import-ask
@@ -189,7 +190,7 @@ async function setUpVault(page: Page): Promise<void> {
  * "the listing never came back" rather than as a proposal bug.
  */
 async function openImportAsk(page: Page): Promise<void> {
-  await page.locator('.activity-bar button[data-action="api"]').click()
+  await openApiFromContext(page)
   const workbench = page.locator('.api-workbench')
   await expect(workbench).toBeVisible({ timeout: 15_000 })
   await expect(workbench.locator('.api-tree__row').first()).toBeVisible({ timeout: 15_000 })

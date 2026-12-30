@@ -1,3 +1,4 @@
+import { openApiFromContext } from './api-workbench'
 /**
  * e2e: a run you can watch and stop, and a failure you can read
  * (epic nocx-pgp9c). This is that epic's DONE WHEN, and it is written to
@@ -123,7 +124,7 @@ test.describe('an API run you can watch, stop, and read a failure off', () => {
     // The activity-bar entry, which design §9.2 says opens or focuses the
     // pane. Reaching the pane any other way would prove the pane works and
     // say nothing about whether it can be got to.
-    await page.locator('.activity-bar button[data-action="api"]').click()
+    await openApiFromContext(page)
     const workbench = page.locator('.api-workbench')
     await expect(workbench).toBeVisible({ timeout: 15_000 })
 

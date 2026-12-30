@@ -40,25 +40,16 @@ test.describe('vertical tab placement', () => {
     await switchPlacement(page, 'horizontal')
   })
 
-  test('the activity bar keeps the trailing edge in both placements (nocx-crjft)', async ({
-    page,
-  }) => {
-    // The invariant, asserted where a user could see it broken: whatever the
-    // tab placement, the rail is the last thing across the window and the
-    // panes come before it. Checked in BOTH placements because the whole
-    // point of the move is that the shell does NOT rearrange itself when the
-    // placement changes — an assertion in one placement would pass for a
-    // shell that swaps sides in the other.
-    //
-    // It replaces "the strip sits between the activity bar and the panes",
-    // which pinned the arrangement this bead reverses: the rail had the
-    // leading edge on the argument that it is app-level chrome, and three of
-    // the six panel views render for whatever tab is in front, so the panel
-    // sat upstream of the thing that selects the tab.
+  test('the inspector stays after the terminal in both placements', async ({ page }) => {
     for (const placement of ['vertical', 'horizontal'] as const) {
       await switchPlacement(page, placement)
 
-      const barBox = await page.locator('#activitybar').boundingBox()
+      const files = page
+        .locator('.shell-context-bar')
+        .getByRole('button', { name: 'Files', exact: true })
+      if ((await files.getAttribute('aria-pressed')) !== 'true') await files.click()
+      await expect(page.locator('#sidebar')).toBeVisible()
+      const barBox = await page.locator('#sidebar').boundingBox()
       const panesBox = await page.locator('#panes').boundingBox()
       expect(barBox, placement).not.toBeNull()
       expect(panesBox, placement).not.toBeNull()

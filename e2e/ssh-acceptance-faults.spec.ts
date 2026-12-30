@@ -375,30 +375,9 @@ async function typeIntoLiveTerminal(page: Page, line: string): Promise<void> {
   await page.keyboard.press('Enter')
 }
 
-/**
- * Show the Operations panel and leave it on screen.
- *
- * `showSidebarView` reads the activity bar's `aria-selected`, and that flag is
- * false while the panel is COLLAPSED — a new tab arrives with its own panel
- * state (`sidebar.tsx`'s showPanel), so the view can be the active one and the
- * panel still be shut. The icon click is the product's own "show this view"
- * (handleViewClick expands a collapsed rail), so the wait is on the panel it
- * produces, and a click is repeated only while the panel is absent.
- */
 async function showOperationsPanel(page: Page): Promise<void> {
-  const panel = page.getByTestId('operations-panel')
-  const button = page.locator('.activity-bar button[data-view="operations"]')
-  await expect(button).toBeVisible({ timeout: 15_000 })
-  await expect
-    .poll(
-      async () => {
-        if (await panel.isVisible().catch(() => false)) return true
-        await button.click().catch(() => {})
-        return panel.isVisible().catch(() => false)
-      },
-      { timeout: 20_000, message: 'the Operations panel never opened' },
-    )
-    .toBe(true)
+  await showSidebarView(page, 'operations')
+  await expect(page.getByTestId('operations-panel')).toBeVisible()
 }
 
 /**

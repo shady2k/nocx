@@ -63,6 +63,7 @@ describe('C4b shell components (nocx-zdme4.3)', () => {
     const onToggleInspector = vi.fn()
     const onOpenVault = vi.fn()
     const onOpenApi = vi.fn()
+    const onOpenServices = vi.fn()
 
     const view = render(() => (
       <ShellContextBar
@@ -73,6 +74,7 @@ describe('C4b shell components (nocx-zdme4.3)', () => {
         onToggleInspector={onToggleInspector}
         onOpenVault={onOpenVault}
         onOpenApi={onOpenApi}
+        onOpenServices={onOpenServices}
       />
     ))
 
@@ -87,6 +89,8 @@ describe('C4b shell components (nocx-zdme4.3)', () => {
     expect(toolsGroup?.textContent).toContain('Vault')
     expect(toolsGroup?.textContent).toContain('API')
 
+    fireEvent.click(view.getByRole('button', { name: 'Services' }))
+    expect(onOpenServices).toHaveBeenCalledTimes(1)
     fireEvent.click(view.getByText('Files'))
     expect(onToggleInspector).toHaveBeenCalledWith('files')
     fireEvent.click(view.getByText('Vault'))

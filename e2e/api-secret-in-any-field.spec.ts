@@ -1,3 +1,4 @@
+import { openApiFromContext } from './api-workbench'
 /**
  * e2e: a person creates a vault secret from both the Auth tab and a header
  * field, sends the request, and keeps both values out of the collection file
@@ -246,7 +247,7 @@ test.describe('vault secrets in Auth and header fields with no environment', () 
     // The sheet's journey is the one owner's (harness.ts) — nocx-17ihs.
     await setUpVaultThroughTheSheet(page, VAULT_PASSPHRASE)
 
-    await page.locator('.activity-bar button[data-action="api"]').click()
+    await openApiFromContext(page)
     const workbench = page.locator('.api-workbench')
     await expect(workbench).toBeVisible({ timeout: 15_000 })
     await installSettingsAbsenceGuard(page)

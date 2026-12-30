@@ -1,3 +1,4 @@
+import { openApiFromContext } from './api-workbench'
 /**
  * e2e: the import ask on a stand with no Wails — which is every stand this
  * repository can run (bead nocx-twmaf, Task 7 of the import-ask plan).
@@ -146,7 +147,7 @@ test.describe('the import ask on a stand with no Wails', () => {
     await setUpVaultThroughTheSheet(page, VAULT_PASSPHRASE)
 
     // The activity-bar entry, which is how a person reaches the workbench.
-    await page.locator('.activity-bar button[data-action="api"]').click()
+    await openApiFromContext(page)
     const workbench = page.locator('.api-workbench')
     await expect(workbench).toBeVisible({ timeout: 15_000 })
     // The built-in collection is the first row a fresh stand has, and its

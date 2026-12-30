@@ -144,6 +144,7 @@
   position: relative;
   display: flex;
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -156,9 +157,22 @@
 }
 
 :root[data-shell='c4b'] #sidebar {
-  flex: 0 1 var(--sidebar-width, 240px);
-  max-width: calc((100vw - 240px) / 2);
+  flex: 0 0 var(--sidebar-width, 240px);
+  max-width: min(100%, max(200px, calc((100vw - 240px) / 2)));
   min-width: 0;
+  box-sizing: border-box;
+}
+
+/* At compact widths the inspector gets a usable column rather than clipping
+   its controls. Keep the catalog preference intact when space returns. */
+@media (max-width: 639px) {
+  :root[data-shell='c4b'] #body:has(> #sidebar:not(.collapsed)) > #catalog-sidebar {
+    display: none;
+  }
+
+  :root[data-shell='c4b'] #center-workspace {
+    min-width: 0;
+  }
 }
 
 #center-workspace > #panes {

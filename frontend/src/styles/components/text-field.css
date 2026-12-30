@@ -12,6 +12,7 @@
 .ui-text-field__control {
   position: relative;
   min-width: 0;
+  max-width: 100%;
 }
 
 .ui-text-field__input {
@@ -134,8 +135,18 @@
   gap: 2px;
 }
 
+.ui-text-field__input:hover:not(:disabled):not(:focus) {
+  border-color: var(--color-text-dim);
+}
+
 .ui-text-field__input:focus {
   border-color: var(--color-accent);
+}
+
+.ui-text-field__input:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+  box-shadow: none;
 }
 
 .ui-text-field__input::placeholder {

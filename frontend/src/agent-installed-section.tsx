@@ -265,7 +265,7 @@ export function AgentInstalledSection(props: AgentInstalledSectionProps) {
         'Which agents are installed and ready to answer. Choose role models from each agent’s catalogue; changes apply to new conversations.',
       )}
       actions={
-        <Button disabled={busy()} onClick={() => void read(true)}>
+        <Button variant="default" disabled={busy()} onClick={() => void read(true)}>
           {t('agents.installed.refresh', 'Refresh')}
         </Button>
       }

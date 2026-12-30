@@ -93,7 +93,7 @@
   height: var(--icon-size-lg);
 }
 
-.ui-icon-button:hover {
+.ui-icon-button:hover:not(:disabled) {
   background: var(--color-surface-hover);
   color: var(--color-text-muted);
 }
@@ -109,7 +109,7 @@
 /* The danger register of a Stop (ALX-3374 / nocx-ti30g): the control stays
    calm at rest — a Stop that is always red is a warning where there is only
    a way out — and answers in the danger tone under the pointer. */
-.ui-icon-button[data-tone='danger']:hover {
+.ui-icon-button[data-tone='danger']:hover:not(:disabled) {
   color: var(--color-danger);
   background: var(--color-danger-hover);
 }
@@ -124,9 +124,15 @@
   background: var(--color-accent);
 }
 
+.ui-icon-button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
 .ui-icon-button:disabled {
   opacity: 0.5;
-  cursor: default;
+  cursor: not-allowed;
 }
 
 /* Flush in a strip rather than floating in a toolbar. Declared by style.css on
@@ -147,7 +153,7 @@
   color: var(--color-canvas);
 }
 
-.ui-icon-button[data-appearance='primary']:hover {
+.ui-icon-button[data-appearance='primary']:hover:not(:disabled) {
   background: var(--color-accent-hover);
   color: var(--color-canvas);
 }

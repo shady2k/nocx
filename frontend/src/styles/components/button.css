@@ -47,7 +47,7 @@
   border: 1px solid var(--color-border);
 }
 
-.ui-button[data-variant='default']:hover {
+.ui-button[data-variant='default']:hover:not(:disabled) {
   background: var(--color-surface-hover);
   color: var(--color-text);
   border-color: var(--color-accent);
@@ -63,7 +63,7 @@
   font-weight: 500;
 }
 
-.ui-button[data-variant='primary']:hover {
+.ui-button[data-variant='primary']:hover:not(:disabled) {
   background: var(--color-accent-hover);
 }
 
@@ -76,7 +76,7 @@
   border: 1px solid var(--color-danger);
 }
 
-.ui-button[data-variant='danger']:hover {
+.ui-button[data-variant='danger']:hover:not(:disabled) {
   background: color-mix(in srgb, var(--color-danger), transparent 90%);
 }
 
@@ -159,6 +159,12 @@
 }
 
 /* ── Disabled — was dead code as button.kit-scope:disabled (§3.6) ───── */
+
+.ui-button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+  box-shadow: none;
+}
 
 .ui-button:disabled {
   opacity: 0.5;
@@ -248,7 +254,7 @@
   padding-bottom: var(--space-1);
 }
 
-.ui-button[data-variant='ghost']:hover {
+.ui-button[data-variant='ghost']:hover:not(:disabled) {
   background: var(--color-surface-hover);
   color: var(--color-text);
 }
@@ -269,7 +275,7 @@
   font: inherit;
 }
 
-.ui-button[data-variant='workspace']:hover {
+.ui-button[data-variant='workspace']:hover:not(:disabled) {
   background: color-mix(in srgb, var(--ws-colour) 64%, var(--color-chrome));
   color: var(--color-text);
 }
@@ -294,7 +300,7 @@
   color: var(--color-accent);
 }
 
-.ui-button[data-variant='chip']:hover {
+.ui-button[data-variant='chip']:hover:not(:disabled) {
   background: color-mix(in srgb, var(--color-accent), transparent 78%);
   border-color: var(--color-accent);
 }
@@ -305,7 +311,7 @@
   color: var(--color-danger);
 }
 
-.ui-button[data-variant='chip'][data-tone='danger']:hover {
+.ui-button[data-variant='chip'][data-tone='danger']:hover:not(:disabled) {
   background: var(--color-danger-hover);
   border-color: var(--color-danger);
 }
@@ -349,7 +355,7 @@
   font-weight: 500;
 }
 
-.ui-button:not([data-variant='ghost'])[aria-selected='true']:hover {
+.ui-button:not([data-variant='ghost'])[aria-selected='true']:hover:not(:disabled) {
   background: var(--color-accent-hover);
   color: var(--color-canvas);
 }
@@ -371,7 +377,7 @@
   border-radius: 7px 0 0 7px;
 }
 
-.ui-button[data-variant='workspace'][aria-selected='true']:hover {
+.ui-button[data-variant='workspace'][aria-selected='true']:hover:not(:disabled) {
   background: color-mix(in srgb, var(--ws-colour) 64%, var(--color-chrome));
   color: var(--color-text);
 }
@@ -385,7 +391,7 @@
 
 /* A selected row stays selected under the pointer — the plate holds, like
    the tab strip's (hover is for rows that are not current). */
-.ui-button[data-variant='ghost'][aria-selected='true']:hover {
+.ui-button[data-variant='ghost'][aria-selected='true']:hover:not(:disabled) {
   background: var(--color-tab-active);
   color: var(--color-text);
 }

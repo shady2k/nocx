@@ -37,7 +37,7 @@
      theme that the catalogue contrast gate found failing. #585f6e clears it at
      4.57:1, which is the same margin tokyo-night already had at its own tightest
      pair (nocx-7o42). */
-  --color-text-dim: #585f6e;
+  --color-text-dim: #565d6c;
   --color-border: #737987;
   /* Hairline between regions — rail, tab bar, panel edges. Split from
      --color-border because the two answer different questions: a control

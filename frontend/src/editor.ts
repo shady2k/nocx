@@ -686,9 +686,9 @@ export class CommandEditor {
    *  disabled empty pointer button otherwise changes nothing about the
    *  existing keyboard behaviour for an empty Enter (submit() below still runs
    *  its own empty-doc branch regardless of this button's state; `disabled`
-   *  governs pointer activation only). The outlined submit register is kept in
-   *  every state — the button does not change its clothes, only what it says
-   *  and what it does (the kit's variance, placed not repainted). */
+   *  governs pointer activation only). Inline Send uses the primary
+   *  appearance. The summon composer and the Stop action use the outlined
+   *  submit appearance. */
   private repaintSubmit(): void {
     const hasDraft = this.view.state.doc.toString().trim() !== ''
     this.submitButton.dataset.appearance =

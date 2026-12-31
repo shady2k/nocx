@@ -52,6 +52,83 @@ describe('mergeCandidates', () => {
     expect(first).toHaveLength(1)
     expect(second).toHaveLength(1)
   })
+
+  it('dedups live and static fig candidates by replacement and insertText (fig arrives first)', () => {
+    const fig: Candidate = {
+      ...cand('fig:--all', 'fig', '--all'),
+      replacement: { from: 4, to: 6 },
+      source: 'spec',
+      description: 'Stage all changes',
+      eligibleForGhostText: false,
+    }
+    const live: Candidate = {
+      ...cand('function:--all', 'shell', '--all'),
+      replacement: { from: 4, to: 6 },
+      source: 'function',
+      eligibleForGhostText: true,
+    }
+    const merged = mergeCandidates([fig], [live])
+    expect(merged).toHaveLength(1)
+    expect(merged[0].id).toBe('function:--all')
+    expect(merged[0].providerId).toBe('shell')
+    expect(merged[0].source).toBe('function')
+    expect(merged[0].description).toBe('Stage all changes')
+    expect(merged[0].eligibleForGhostText).toBe(true)
+  })
+
+  it('dedups live and static fig candidates by replacement and insertText (live arrives first)', () => {
+    const live: Candidate = {
+      ...cand('function:--all', 'shell', '--all'),
+      replacement: { from: 4, to: 6 },
+      source: 'function',
+      eligibleForGhostText: true,
+    }
+    const fig: Candidate = {
+      ...cand('fig:--all', 'fig', '--all'),
+      replacement: { from: 4, to: 6 },
+      source: 'spec',
+      description: 'Stage all changes',
+      eligibleForGhostText: false,
+    }
+    const merged = mergeCandidates([live], [fig])
+    expect(merged).toHaveLength(1)
+    expect(merged[0].id).toBe('function:--all')
+    expect(merged[0].providerId).toBe('shell')
+    expect(merged[0].description).toBe('Stage all changes')
+  })
+
+  it('preserves live description when both live and fig have descriptions', () => {
+    const live: Candidate = {
+      ...cand('function:--all', 'shell', '--all'),
+      replacement: { from: 4, to: 6 },
+      source: 'function',
+      description: 'Live description',
+    }
+    const fig: Candidate = {
+      ...cand('fig:--all', 'fig', '--all'),
+      replacement: { from: 4, to: 6 },
+      source: 'spec',
+      description: 'Static description',
+    }
+    expect(mergeCandidates([live], [fig])[0].description).toBe('Live description')
+    expect(mergeCandidates([fig], [live])[0].description).toBe('Live description')
+  })
+
+  it('keeps missing static fig flags alongside live candidates', () => {
+    const live: Candidate = {
+      ...cand('function:--all', 'shell', '--all'),
+      replacement: { from: 4, to: 6 },
+      source: 'function',
+    }
+    const figOnly: Candidate = {
+      ...cand('fig:--amend', 'fig', '--amend'),
+      replacement: { from: 4, to: 6 },
+      source: 'spec',
+      description: 'Amend previous commit',
+    }
+    const merged = mergeCandidates([live], [figOnly])
+    expect(merged.map((c) => c.insertText)).toEqual(['--all', '--amend'])
+  })
 })
 
 describe('preserveSelection', () => {

@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -366,6 +367,7 @@ func TestProfilesEffective_DTOConformsToContract(t *testing.T) {
 		"port":                 field(22, profile.EffectiveSourceDefault),
 		"passwordSecret":       field("", profile.EffectiveSourceDefault),
 		"keySecret":            field("", profile.EffectiveSourceDefault),
+		"keyPath":              field("", profile.EffectiveSourceDefault),
 		"keyPassphraseSecret":  field("", profile.EffectiveSourceDefault),
 		"user":                 field("dev", profile.EffectiveSourceDefault),
 		"auth":                 field("", profile.EffectiveSourceDefault),
@@ -459,5 +461,87 @@ func TestProfilesEffective_OverTheWireConformsToContract(t *testing.T) {
 	}
 	if _, ok := got.Profiles[0].Fields["desiredMode"]; ok {
 		t.Error("the effective profile still carries desiredMode: the method belongs to the host, not to the connection")
+	}
+}
+
+func TestEffectiveDraft_OverTheWireConformsToContract(t *testing.T) {
+	ps := profile.NewJSONStore(filepath.Join(t.TempDir(), "profiles.json"))
+	for _, g := range []profile.ProfileGroup{
+		{ID: "parent", Name: "Parent", Defaults: &profile.ProfileDefaults{SparseSSHOptions: profile.SparseSSHOptions{
+			User: profile.Ptr("deploy"), Auth: profile.Ptr(profile.AuthPublicKey), KeyPath: profile.Ptr("/keys/deploy"),
+		}}},
+		{ID: "child", Name: "Child", ParentGroupID: "parent"},
+	} {
+		if err := ps.CreateGroup(g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logger := log.NewSlogAdapter(nil)
+	ws := NewWSServer(logger, newRegWithStub(logger), WithProfileRepository(ps), WithGroupRepository(ps))
+	ctx := context.Background()
+	if err := ws.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.Stop(ctx) })
+	conn := connectWS(t, ws)
+	t.Cleanup(func() { _ = conn.Close() })
+	schema := loadSchema(t, "profiles.effective.schema.json")
+	for _, tc := range []struct{ group, override, user, keyPath, keyRow string }{
+		{group: "child", override: "override", user: "override", keyPath: "/keys/deploy"},
+		{group: "child", user: "deploy", keyPath: "/keys/deploy"},
+		{group: "child", user: "deploy", keyRow: "secrow:override"},
+		{group: "", user: ""},
+	} {
+		opts := map[string]any{}
+		if tc.override != "" {
+			opts["user"] = tc.override
+		}
+		if tc.keyRow != "" {
+			opts["keySecret"] = tc.keyRow
+		}
+		resp := jsonrpcCall(t, conn, "profiles.effective", map[string]any{
+			"draft": map[string]any{"group": tc.group, "options": opts},
+		})
+		var envelope struct {
+			Result json.RawMessage  `json:"result"`
+			Error  *jsonrpcErrorObj `json:"error"`
+		}
+		if err := json.Unmarshal(resp, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if envelope.Error != nil {
+			t.Fatalf("preview failed: %s", resp)
+		}
+		validateJSON(t, schema, envelope.Result, "effective draft (real socket)")
+		var result effectiveResponse
+		if err := json.Unmarshal(envelope.Result, &result); err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Profiles) != 1 {
+			t.Fatalf("missing draft: %s", resp)
+		}
+		fields := result.Profiles[0].Fields
+		if (tc.group != "" && fields["user"].Value != tc.user) || (tc.group == "" && fields["user"].Source.Kind != profile.EffectiveSourceDefault) || fields["keyPath"].Value != tc.keyPath || fields["keySecret"].Value != tc.keyRow {
+			t.Fatalf("unexpected resolved credentials for %+v: user=%v keyPath=%v keySecret=%v", tc, fields["user"].Value, fields["keyPath"].Value, fields["keySecret"].Value)
+		}
+	}
+	for _, params := range []map[string]any{
+		{"draft": map[string]any{"group": "missing", "options": map[string]any{}}},
+		{"draft": map[string]any{"options": map[string]any{"passwordSecret": "sec:v1:test:00112233445566778899aabbccddeeff"}}},
+		{"ids": []string{"saved"}, "draft": map[string]any{"options": map[string]any{}}},
+	} {
+		resp := jsonrpcCall(t, conn, "profiles.effective", params)
+		var envelope struct {
+			Error *jsonrpcErrorObj `json:"error"`
+		}
+		if err := json.Unmarshal(resp, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if envelope.Error == nil || envelope.Error.Code != -32602 {
+			t.Fatalf("expected invalid draft error: %s", resp)
+		}
+	}
+	if profiles, err := ps.LoadProfiles(); err != nil || len(profiles) != 0 {
+		t.Fatalf("preview wrote to the profile store: %v, %v", profiles, err)
 	}
 }

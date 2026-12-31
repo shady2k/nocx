@@ -10,15 +10,15 @@
 /* Row of actions below the recovery code (copy, download) */
 .ui-vault-action-row {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
   align-items: center;
 }
 
 /* Row of unlock-means buttons (OS key, passphrase, recovery) */
 .ui-vault-means-row {
   display: flex;
-  gap: 8px;
-  margin-bottom: 16px;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
 }
 
 /* Descriptive text inside the unlock dialog body */
@@ -55,7 +55,7 @@
 /* Indented to the name rather than to the dot: the sentence belongs to the
    store, and starting it under the dot would read as a second column. */
 .ui-vault-store__state {
-  margin: var(--space-1) 0 0 calc(8px + var(--space-2));
+  margin: var(--space-1) 0 0 calc(var(--space-2) + var(--space-2));
   max-width: 72ch;
   font-size: var(--font-size-sm);
   color: var(--color-text-dim);

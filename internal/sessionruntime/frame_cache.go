@@ -18,6 +18,7 @@ type frameCache struct {
 	alternate      bool
 	partial        bool
 	damageSequence uint64 // Ghostty sample paired with these rows
+	departed       uint64 // screen departure count at publication
 }
 
 type cachedFrameRow struct {
@@ -123,7 +124,10 @@ func (c *frameCache) hasOverlap(rows []emulator.Row) bool {
 }
 
 func sameFrameRow(a, b emulator.Row) bool {
-	return a.Wrap == b.Wrap && a.Continuation == b.Continuation && slices.Equal(a.Cells, b.Cells)
+	if a.Wrap != b.Wrap || a.Continuation != b.Continuation || len(a.Cells) != len(b.Cells) {
+		return false
+	}
+	return len(a.Cells) == 0 || &a.Cells[0] == &b.Cells[0] || slices.Equal(a.Cells, b.Cells)
 }
 
 // Try the stationary row and the last successful scroll displacement first.

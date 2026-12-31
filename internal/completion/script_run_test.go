@@ -110,3 +110,19 @@ func TestScriptNamesAreLastSegment_BareToken(t *testing.T) {
 		t.Errorf("no candidate named %q; got %v", "repos", by)
 	}
 }
+
+// A token that begins with `./` yields `PWD/./name` from the shell script;
+// the fs provider answers the canonical `PWD/name`. The renderer dedups the
+// two local answers by path id, so a path that keeps `./` appears twice.
+func TestScriptPathIsCanonicalDotSegment(t *testing.T) {
+	root := fixtureTree(t)
+	got := runScript(t, root, "cd ./re", len("cd ./re"))
+	by := candidatesByName(got)
+	c, ok := by["repos"]
+	if !ok {
+		t.Fatalf("no candidate named repos; got %v", by)
+	}
+	if want := filepath.Join(root, "repos"); c.Path != want {
+		t.Errorf("path = %q, want the canonical %q", c.Path, want)
+	}
+}

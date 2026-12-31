@@ -224,6 +224,29 @@ describe('rankCandidates', () => {
     expect(ids(ranked)).toEqual(['host', 'hist'])
   })
 
+  it('argument position: a spec candidate outranks whole-line history, whatever its recency', () => {
+    const ranked = rankCandidates(
+      [
+        base({
+          id: 'hist',
+          providerId: 'history',
+          source: 'history',
+          insertText: 'git commit --all -m msg',
+          freshness: NOW - 1,
+        }),
+        base({
+          id: 'spec',
+          providerId: 'fig',
+          source: 'spec',
+          insertText: '--all',
+          eligibleForGhostText: false,
+        }),
+      ],
+      { query: 'git commit --a', now: NOW, position: 'argument' },
+    )
+    expect(ids(ranked)).toEqual(['spec', 'hist'])
+  })
+
   it('the argument rung applies only in argument position — command position keeps the provider prior', () => {
     const ranked = rankCandidates(
       [

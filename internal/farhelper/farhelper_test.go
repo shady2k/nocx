@@ -346,14 +346,13 @@ type fakeDialer struct {
 	calls        int
 	err          error
 	entered      chan struct{}
-	returned     chan struct{}
 	gate         *gate
 	ignoreCancel bool
 	peers        []*fakePeer
 }
 
 func newFakeDialer() *fakeDialer {
-	return &fakeDialer{entered: make(chan struct{}, 64), returned: make(chan struct{}, 64)}
+	return &fakeDialer{entered: make(chan struct{}, 64)}
 }
 
 func (d *fakeDialer) Dial(ctx context.Context, _ farhelper.Target, _ farhelper.Installed) (*client.Client, error) {
@@ -371,20 +370,12 @@ func (d *fakeDialer) Dial(ctx context.Context, _ farhelper.Target, _ farhelper.I
 		}
 	}
 	if err != nil {
-		select {
-		case d.returned <- struct{}{}:
-		default:
-		}
 		return nil, err
 	}
 	peer := newFakePeer(d.logger())
 	d.mu.Lock()
 	d.peers = append(d.peers, peer)
 	d.mu.Unlock()
-	select {
-	case d.returned <- struct{}{}:
-	default:
-	}
 	return peer.client, nil
 }
 
@@ -1365,13 +1356,20 @@ func TestReviewFailedHelloAfterServingRedials(t *testing.T) {
 	h.dial.mu.Lock()
 	h.dial.err = fmt.Errorf("%w: sentinel", farhelper.ErrExecForbidden)
 	h.dial.mu.Unlock()
+	// Loss is visible before the first retry timer is registered. Advance
+	// consumes that timer, so a new deadline proves the entry has processed
+	// the failed hello before we check for the same helper-lost status again.
+	retryArmed := func() bool {
+		_, armed := h.clock.NextDeadline()
+		return armed
+	}
+	waittest.WaitFor(t, "the first redial to be armed", retryArmed)
 	h.clock.Advance(time.Second)
 	waittest.WaitFor(t, "failed redial", func() bool { return h.dial.count() == 2 })
-	select {
-	case <-h.dial.returned:
-	case <-time.After(5 * time.Second):
-		t.Fatal("failed hello did not return")
-	}
+	waittest.WaitForDetail(t, "the failed hello to arm another redial", func() string {
+		status, _ := h.reg.Axis("failed-hello")
+		return fmt.Sprintf("axis is %+v", status)
+	}, retryArmed)
 	h.want("failed-hello", farhelper.StateUnavailable, farhelper.ReasonHelperLost, farhelper.ActionRefresh)
 }
 

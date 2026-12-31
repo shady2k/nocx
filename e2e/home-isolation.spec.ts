@@ -1,9 +1,13 @@
 import { test, expect } from '@playwright/test'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createHomeIsolation, assertResolvedIsolatedHome } from './home-isolation'
+import {
+  assertResolvedIsolatedHome,
+  createHomeIsolation,
+  createShortWorkerRoot,
+} from './home-isolation'
 
 /**
  * The boundary itself, asserted.
@@ -27,6 +31,22 @@ function disposableRoot(): string {
 }
 
 test.describe('e2e home boundary', () => {
+  test('keeps the Darwin worker socket under the Unix path limit', () => {
+    const root = createShortWorkerRoot()
+    try {
+      const checkout = '/Users/runner/work/nocx/nocx'
+      // Include the temporary bind name and a full-width signed 32-bit PID.
+      const socket = 'Library/Application Support/nocx-dev/run/.tool.sock.2147483647'
+      const checkoutSocket = join(checkout, '.e2e/workers/0/home', socket)
+      const { isolatedHome } = createHomeIsolation({ inheritedEnv: {}, root })
+      expect(Buffer.byteLength(checkoutSocket)).toBeGreaterThanOrEqual(104)
+      expect(isolatedHome).toBe(realpathSync.native(join(root, 'home')))
+      expect(Buffer.byteLength(join(isolatedHome, socket))).toBeLessThan(104)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   test('points HOME at the disposable root, canonicalised', () => {
     const root = disposableRoot()
     const iso = createHomeIsolation({ inheritedEnv: {}, root, realHome: '/real/home' })

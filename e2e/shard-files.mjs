@@ -9,6 +9,7 @@ const root = join(here, '..')
 const manifest = JSON.parse(readFileSync(join(here, 'shard-duration-seconds.json'), 'utf8'))
 
 export const DEFAULT_SHARD_COUNT = 4
+export const MAX_CHANGED_SPEC_REPEATS = 3
 
 export function assertShardCount(shardCount) {
   if (!Number.isInteger(shardCount) || shardCount < 1)
@@ -26,6 +27,7 @@ export function planShards(
   measured,
   caseCounts = {},
   shardCount = DEFAULT_SHARD_COUNT,
+  changedSpecs = [],
 ) {
   if (!['chromium', 'webkit'].includes(project))
     throw new Error(`unknown browser project: ${project}`)
@@ -60,13 +62,30 @@ export function planShards(
       durations[file] = oldSeconds
     }
   }
-  const shards = Array.from({ length: shardCount }, () => ({ files: [], seconds: 0, cases: 0 }))
-  for (const file of [...files].sort((a, b) => durations[b] - durations[a] || a.localeCompare(b))) {
+  // Chromium repeats run after the ordinary shard on the same runner. Plan
+  // against all three repeats while keeping ordinary duration and coverage
+  // separate. The repeat script still applies its measured budget.
+  const repeatedFiles = new Set(project === 'chromium' ? changedSpecs : [])
+  const costs = Object.fromEntries(
+    files.map((file) => [
+      file,
+      durations[file] * (repeatedFiles.has(file) ? 1 + MAX_CHANGED_SPEC_REPEATS : 1),
+    ]),
+  )
+  const shards = Array.from({ length: shardCount }, () => ({
+    files: [],
+    seconds: 0,
+    repeatSeconds: 0,
+    cases: 0,
+  }))
+  const totalSeconds = (shard) => shard.seconds + shard.repeatSeconds
+  for (const file of [...files].sort((a, b) => costs[b] - costs[a] || a.localeCompare(b))) {
     const shard = shards.reduce((lightest, candidate) =>
-      candidate.seconds < lightest.seconds ? candidate : lightest,
+      totalSeconds(candidate) < totalSeconds(lightest) ? candidate : lightest,
     )
     shard.files.push(file)
     shard.seconds += durations[file]
+    shard.repeatSeconds += costs[file] - durations[file]
     shard.cases += caseCounts[file] ?? 0
   }
   return { project, shards, durations, estimates }
@@ -137,7 +156,8 @@ function run(project, shardNumber, planOnly = false, shardCount = DEFAULT_SHARD_
   )
   const projectManifest = manifest.projects[project]
   if (!projectManifest) throw new Error(`no measured timings for ${project}`)
-  const plan = planShards(project, files, projectManifest, counts, shardCount)
+  const changedSpecs = (process.env.NOCX_E2E_CHANGED_SPECS ?? '').split(/\s+/).filter(Boolean)
+  const plan = planShards(project, files, projectManifest, counts, shardCount, changedSpecs)
   const expectedCases = specs.length
   assertCoverage(files, expectedCases, plan.shards)
   const selected = plan.shards[shardNumber - 1]
@@ -145,6 +165,11 @@ function run(project, shardNumber, planOnly = false, shardCount = DEFAULT_SHARD_
   console.log(
     `Duration plan (${sourceRuns}): ${plan.shards.map((shard, index) => `${index + 1}=${shard.cases} tests/${(shard.seconds / 60).toFixed(1)} estimated min`).join(', ')}`,
   )
+  if (project === 'chromium' && changedSpecs.length) {
+    console.log(
+      `Estimated changed-spec repeat work (spec-minutes): ${plan.shards.map((shard, index) => `${index + 1}=${(shard.repeatSeconds / 60).toFixed(1)}`).join(', ')}`,
+    )
+  }
   if (plan.estimates.length) {
     const names = plan.estimates.map(({ file, reason }) => `${file} (${reason})`).join(', ')
     console.log(`Timing estimates for unmeasured or changed files: ${names}`)

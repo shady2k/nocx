@@ -155,6 +155,9 @@ func (s *WSServer) ReadoptHostedSession(ctx context.Context, sid session.ID, rea
 	// adoption produced while nobody was listening. Without it the pane holds
 	// an authenticated domain and renders as a plain terminal, which is
 	// precisely the silent degrade this step exists to end.
+	if hosted.IntegrationShell != "" {
+		s.noteSessionShell(sid, hosted.IntegrationShell)
+	}
 	if hosted.IntegrationStatus != "" && hosted.IntegrationShell != "" {
 		s.RegisterIntegration(sid, hosted.IntegrationShell, hosted.IntegrationStatus, hosted.IntegrationReason, hosted.IntegrationShellVersion)
 	}

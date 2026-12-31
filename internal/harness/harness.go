@@ -194,6 +194,9 @@ type Event struct {
 type ToolCall struct {
 	Name string
 	ID   string
+	// AgentCallKey is the connector's correlation key when its RPC start
+	// carries the same private metadata as the tool endpoint invocation.
+	AgentCallKey string
 }
 
 // Usage is what an agent states about one turn's model calls.

@@ -56,6 +56,7 @@ type LayoutService interface {
 	SetTabPanel(ctx context.Context, id, view string, collapsed bool) (content.Tab, error)
 	ReorderTabs(ctx context.Context, workspaceID string, ids []string) ([]content.Tab, error)
 	DeleteTab(ctx context.Context, id string, next content.Replacement) error
+	CheckDeleteTab(ctx context.Context, id string, next content.Replacement) error
 
 	CreatePane(ctx context.Context, pane content.Pane) (content.Created[content.Pane], error)
 	MovePane(ctx context.Context, id, tabID string) (content.Pane, error)
@@ -180,6 +181,13 @@ func (s *layoutService) DeleteTab(ctx context.Context, id string, next content.R
 		return err
 	}
 	return s.layout.DeleteTab(ctx, id, next)
+}
+
+func (s *layoutService) CheckDeleteTab(ctx context.Context, id string, next content.Replacement) error {
+	if err := s.guard.check(); err != nil {
+		return err
+	}
+	return s.layout.CheckDeleteTab(ctx, id, next)
 }
 
 func (s *layoutService) CreatePane(ctx context.Context, pane content.Pane) (content.Created[content.Pane], error) {

@@ -318,6 +318,8 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
   let geometry: RowGeometry[] = []
   let installed: ScreenSnapshot | null = null
   let lastMetric: RunMetric | null = null
+  let selectionDpr = 0
+  let linkDpr = 0
   let selection: {
     anchor: { row: number; offset: number }
     focus: { row: number; offset: number }
@@ -346,7 +348,7 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
   }
 
   function apply(snapshot: ScreenSnapshot): void {
-    surface.setAttribute('aria-colcount', String(snapshot.geometry.cols))
+    syncAttribute(surface, 'aria-colcount', String(snapshot.geometry.cols))
     // WHO OWNS THE POINTER, from the frame the gesture already reads
     // (nocx-1ebrs.24): the shape the program asked for with OSC 22, else the
     // arrow-or-I-beam the mouse-tracking bit decides. The backend ORs DECSET
@@ -355,19 +357,34 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
     // two consumers. Set on the SURFACE and not on a row, because rows are
     // replaced by the level diff and the pointer's state has to outlive every
     // revision.
-    surface.setAttribute(POINTER_ATTR, pointerFor(snapshot.state))
+    syncAttribute(surface, POINTER_ATTR, pointerFor(snapshot.state))
     // The metric first: reading it is what begins the fit's row context,
     // which its warm() measures against.
     const metric = opts.metric?.() ?? null
     const palette = opts.palette()
     const repaintAll =
       rows.length !== snapshot.rows.length || metricChanged(metric) || palette !== lastPalette
-    const toPaint = repaintAll
-      ? snapshot.rows.map((_, r) => r)
-      : snapshot.rows.flatMap((row, r) => {
-          const prev = installed?.rows[r]
-          return prev === undefined || !geometry[r].complete || !rowEquals(prev, row) ? [r] : []
-        })
+    const toPaint: number[] = []
+    for (let r = 0; r < snapshot.rows.length; r++) {
+      const prev = installed?.rows[r]
+      if (repaintAll || !prev || !geometry[r].complete || !rowEquals(prev, snapshot.rows[r]))
+        toPaint.push(r)
+    }
+    // A cursor update still advances the installed revision and the IME.
+    // Selection and link overlays depend on pixel geometry even on equal rows.
+    if (!repaintAll && toPaint.length === 0 && installed) {
+      const old = installed.geometry
+      const current = snapshot.geometry
+      const resize =
+        old.cols !== current.cols ||
+        old.rows !== current.rows ||
+        old.cellWidthPx !== current.cellWidthPx ||
+        old.cellHeightPx !== current.cellHeightPx ||
+        (selection !== null && selectionDpr !== displayDpr()) ||
+        (linkHighlight !== null && linkDpr !== displayDpr())
+      finishFrame(snapshot, resize)
+      return
+    }
     // Take the candidates before overwriting any slot: a downward scroll
     // consumes earlier rows. A text hit alone says nothing about style,
     // blanks or wide-cell boundaries. Unversioned fits can change in place.
@@ -442,9 +459,14 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
     updateRowAccessibility()
     lastMetric = metric
     lastPalette = palette
+    finishFrame(snapshot, true)
+  }
+
+  function finishFrame(snapshot: ScreenSnapshot, refreshOverlays: boolean): void {
     noteCursorWrite(installed, snapshot)
     installed = snapshot
     placeCursor(snapshot)
+    if (!refreshOverlays) return
     paintSelection(snapshot)
     paintLinkHighlight(snapshot)
   }
@@ -462,6 +484,7 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
     const [start, end] = ordered
     const mapping = createMapping(snapshot)
     const dpr = displayDpr()
+    selectionDpr = dpr
     const cellWidth = devicePxToCssPx(snapshot.geometry.cellWidthPx, dpr)
     const cellHeight = devicePxToCssPx(snapshot.geometry.cellHeightPx, dpr)
     for (let row = start.row; row <= end.row; row++) {
@@ -531,6 +554,7 @@ export function createCellPainter(opts: CellPainterOptions): CellPainter {
     const point = createMapping(snapshot).cellToPixel(columns.from, linkHighlight.row)
     if (point === null) return
     const dpr = displayDpr()
+    linkDpr = dpr
     const node = document.createElement('div')
     node.className = LINK_CLASS
     node.setAttribute('aria-hidden', 'true')

@@ -18,6 +18,7 @@ export function reboundPromptReady(
   frames: readonly RebindFrame[],
   cursor: number,
   paneId: string,
+  renderedSessionId?: string | null,
 ): boolean {
   let opened: SessionIdentity | undefined
   let ready = false
@@ -38,5 +39,5 @@ export function reboundPromptReady(
       ready = true
     }
   }
-  return ready
+  return ready && (renderedSessionId === undefined || renderedSessionId === opened?.sessionId)
 }

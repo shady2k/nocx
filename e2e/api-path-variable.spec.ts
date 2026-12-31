@@ -1,3 +1,4 @@
+import { openApiFromContext } from './api-workbench'
 /**
  * e2e: a Postman request-owned path variable resolves without an environment
  * (pathvar-7731).
@@ -78,7 +79,7 @@ base.describe('a request-owned path variable sends its resolved value', () => {
 
   test('imports, opens, and sends the request without an environment', async ({ page }) => {
     // The activity-bar entry is how a person reaches the API workbench.
-    await page.locator('.activity-bar button[data-action="api"]').click()
+    await openApiFromContext(page)
     const workbench = page.locator('.api-workbench')
     await expect(workbench).toBeVisible({ timeout: 15_000 })
     await expect(workbench.locator('.api-tree__row').first()).toBeVisible({ timeout: 15_000 })

@@ -177,12 +177,32 @@ const offeredAsCommand = async (page: Page, probe: { prefix: string; name: strin
   // A BOUNDED WAIT, not isVisible(). isVisible() answers about this instant,
   // and the instant after Tab is before the panel has rendered — so it
   // reports "not offered" on a tab that offers it, every time, and the poll
-  // can never succeed.
-  const inPanel = await row
-    .waitFor({ state: 'visible', timeout: 2_000 })
-    .then(() => true)
+  // can never succeed. The first Tab can also settle by changing the draft:
+  // a unique completion applies in full, and a shared prefix longer than the
+  // typed text appends just that prefix (the next Tab then opens the list).
+  await expect
+    .poll(
+      async () => {
+        if (await row.isVisible()) return 'panel'
+        if ((await draft(page)) !== probe.prefix) return 'changed'
+        return 'pending'
+      },
+      { timeout: 2_000, intervals: [50] },
+    )
+    .not.toBe('pending')
     .catch(() => false)
-  const applied = (await draft(page)) === probe.name
+  let inPanel = await row.isVisible()
+  let current = await draft(page)
+  if (!inPanel && current !== probe.name && current !== probe.prefix) {
+    // A shared prefix was appended: the second Tab opens the explicit list.
+    await page.keyboard.press('Tab')
+    inPanel = await row
+      .waitFor({ state: 'visible', timeout: 2_000 })
+      .then(() => true)
+      .catch(() => false)
+    current = await draft(page)
+  }
+  const applied = current === probe.name
   // Esc closes exactly the panel and keeps the draft; the draft is then
   // erased to an observed empty. Deliberately not a clear-line binding: what
   // this editor binds to Ctrl-U is a question about the keymap, and getting
@@ -227,15 +247,28 @@ test.describe('tab completion', () => {
     // only a later prompt delivers it (see commandSnapshotReady).
     await commandSnapshotReady(page)
 
-    // `pri` is a prefix of `printf` — a bash BUILTIN, so the session-local
+    // `print` is a prefix of `printf` — a bash BUILTIN, so the session-local
     // half of the OSC 636 snapshot always contains it on this shell. History
-    // may add rows; whatever the ranking, `printf` is in the list.
-    await typeDraft(page, 'pri')
+    // may add rows; whatever the ranking, `printf` is in the list. The first
+    // Tab can apply a unique completion (`printf`) or open the list directly;
+    // if it applied the word, the next Tab opens the explicit list.
+    const dropdown = page.locator(DROPDOWN).first()
+    await typeDraft(page, 'print')
     await page.keyboard.press('Tab')
+    await expect
+      .poll(
+        async () => {
+          if (await dropdown.isVisible()) return 'panel'
+          if ((await draft(page)) === 'printf') return 'applied'
+          return 'pending'
+        },
+        { timeout: 5000, intervals: [50] },
+      )
+      .not.toBe('pending')
+    if (!(await dropdown.isVisible())) await page.keyboard.press('Tab')
 
     // The dropdown opens and the row list includes a command the shell
     // actually has.
-    const dropdown = page.locator(DROPDOWN).first()
     await expect(dropdown).toBeVisible({ timeout: 5000 })
     await expect(dropdown).toContainText('printf', { timeout: 5000 })
 
@@ -254,6 +287,33 @@ test.describe('tab completion', () => {
 
     // Nothing was submitted: the shell is still at its prompt.
     await promptReady(page)
+  })
+
+  test('one candidate: the first Tab inserts the full match without opening the list', async ({
+    page,
+  }) => {
+    const fixture = fixtureDir()
+    try {
+      await page.goto('/')
+      await expect(page.locator('.nocx-tab')).toHaveCount(1)
+      await promptReady(page)
+      await cdInto(page, fixture)
+
+      const run = Date.now().toString(36)
+      const name = `solo-${run}.txt`
+      fs.writeFileSync(path.join(fixture, name), 'x')
+
+      await typeDraft(page, `cat ./solo-${run}`)
+      await page.keyboard.press('Tab')
+      // No panel, no Enter: the one match is applied in full to the line and
+      // the command was not run.
+      await expect.poll(() => draft(page), { timeout: 5000, intervals: [50] }).toBe(`cat ./${name}`)
+      const dropdown = page.locator(DROPDOWN).first()
+      await expect(dropdown).not.toBeVisible()
+      await expect(page.locator(INPUT)).toHaveText(`cat ./${name}`)
+    } finally {
+      fs.rmSync(fixture, { recursive: true, force: true })
+    }
   })
 
   test('ghost text: the top candidate renders inline and Right accepts it', async ({ page }) => {
@@ -328,12 +388,17 @@ test.describe('tab completion', () => {
       await cdInto(page, fixture)
 
       // `cd ./zzz-e2e-cmp-<run>` + Tab: the local path provider asks the
-      // backend (fs.complete) and lists both. The typed prefix carries the
-      // run's own random, so a previous run's recorded history line can
+      // backend (fs.complete). Both names share `./${stem}-`, so the first
+      // Tab appends ONLY that common prefix and opens no list; the second Tab
+      // on the same input opens the list with both. The typed prefix carries
+      // the run's own random, so a previous run's recorded history line can
       // never start with it — no cross-provider pollution.
       await typeDraft(page, `cd ./${stem}`)
       await page.keyboard.press('Tab')
       const dropdown = page.locator(DROPDOWN).first()
+      await expect.poll(() => draft(page), { timeout: 5000, intervals: [50] }).toBe(`cd ./${stem}-`)
+      await expect(dropdown).not.toBeVisible()
+      await page.keyboard.press('Tab')
       await expect(dropdown).toBeVisible({ timeout: 5000 })
       await expect(dropdown).toContainText(probe, { timeout: 5000 })
       await expect(dropdown).toContainText(`${stem}-sibling`, { timeout: 5000 })

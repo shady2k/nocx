@@ -117,6 +117,8 @@ export interface GitPanelProps {
   activeProfileId: () => string | null
   /** True while this view is on screen and the panel is expanded. */
   visible: () => boolean
+  /** The shell owns the live status when it also renders the context row. */
+  shellOwnsStatus?: boolean
 }
 
 /** The wire's letter for the kit row. The kit's vocabulary is the seven
@@ -212,24 +214,17 @@ interface GitRow {
 }
 
 export function GitPanel(props: GitPanelProps) {
-  // Re-scope on origin change: the panel follows the ACTIVE tab, and the
-  // store decides whether the change re-opens (different cwd/repo) or is a
-  // no-op (frozen origin, same scope — design §5.4). The accessor is read
-  // INSIDE the on() source so the read is tracked.
   createEffect(
-    on(
-      () => props.activeOrigin(),
-      (origin) => props.store.rescope(origin),
-    ),
+    on([() => props.shellOwnsStatus, () => props.activeOrigin()], ([shellOwnsStatus, origin]) => {
+      if (!shellOwnsStatus) props.store.rescope(origin)
+    }),
   )
-  // Visibility gates polling (D13). The mount effect runs once with the
-  // current value; the unmount cleanup stops the timer — the store itself
-  // outlives the panel so the commit form survives a view switch.
   createEffect(
-    on(
-      () => props.visible(),
-      (v) => props.store.setVisible(v),
-    ),
+    on([() => props.shellOwnsStatus, () => props.visible()], ([shellOwnsStatus, visible]) => {
+      if (shellOwnsStatus) return
+      props.store.setVisible(visible)
+      onCleanup(() => props.store.setVisible(false))
+    }),
   )
 
   // The outcome of a pressed mutation action is a Toast, raised once at
@@ -250,8 +245,6 @@ export function GitPanel(props: GitPanelProps) {
       },
     ),
   )
-  onCleanup(() => props.store.setVisible(false))
-
   /** Open the diff for the row the user clicked, against the binding as it
    *  is at the moment of the click — never a binding the panel re-bound to
    *  since the row rendered (race 4). The origin rides along FROZEN: a diff

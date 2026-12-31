@@ -749,6 +749,14 @@ func (h *Host) request(reqCtx context.Context, entry *pendingRequest, req proto.
 	// returning — is deciding before the answer exists, and the gap between
 	// those two is exactly the window a session was leaked in.
 	delivery := entry.answerWriting()
+	// A withdrawn spawn never hands its session to the caller. Send a
+	// terminal error so a caller settling cancellation can distinguish it
+	// from a successful handover that won the race.
+	if delivery.Withdrawn && req.Service == proto.ServiceSession &&
+		(req.Op == proto.OpSpawn || req.Op == proto.OpSpawnSSH) {
+		resp.Result = nil
+		resp.Error = &proto.Error{Code: proto.ErrCodeInternal, Message: context.Canceled.Error()}
+	}
 	// THE WRITE ITSELF IS THE LAST WORD (nocx-ouru5.1.9). The arbitration above
 	// decided what the CALLER had done; this decides whether the frame carrying
 	// the answer reached the wire at all. A transport that died between the two

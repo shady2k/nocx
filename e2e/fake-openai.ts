@@ -128,6 +128,7 @@ export interface StreamScript {
 function scriptedCalls(body: string, script: StreamScript): ScriptedToolCall[] {
   const calls =
     typeof script.toolCalls === 'function' ? script.toolCalls(body) : (script.toolCalls ?? [])
+  if (calls.length === 0) return []
   const request = JSON.parse(body) as { tools?: { function: { name: string } }[] }
   return calls.map((call) => {
     const advertised = request.tools?.find(
@@ -364,11 +365,18 @@ export class FakeOpenAI {
       this.requests_.push(record)
       // The connection check (a GET to /models, nocx-q27y) is a real
       // endpoint request too: answer it with a model list so the check has
-      // something to find, and record its headers the same way.
-      if (req.method === 'GET' && (req.url ?? '').endsWith('/models')) {
+      // something to find, and record its headers the same way. Other GET
+      // paths are probes from a provider client (omp asks for service
+      // discovery endpoints) and are not chat completions.
+      if (req.method === 'GET') {
         record.state = 'done'
-        res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ object: 'list', data: [{ id: 'e2e-model' }] }))
+        if ((req.url ?? '').split('?')[0].endsWith('/models')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ object: 'list', data: [{ id: 'e2e-model' }] }))
+        } else {
+          res.writeHead(404, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: { message: 'not found' } }))
+        }
         return
       }
       const script = this.scripts.shift() ?? { chunks: ['ok'] }

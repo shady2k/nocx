@@ -26,7 +26,7 @@ func TestHarnessStatusReadinessCatalogueFailure_OverTheWireConformsToContract(t 
 		t.Run(string(state), func(t *testing.T) {
 			_, logger := logtest.New(t)
 			backend := &unavailableStatusHarness{statusHarness: statusHarness{readiness: agentharness.Readiness{State: state, Message: "Fix the agent installation or credentials"}}, catalogueErr: errors.New("catalogue unavailable")}
-			ws := NewWSServer(logger, newRegWithStub(logger), WithAgentHarness("fixture", backend), WithProfileRepository(profile.NewJSONStore(filepath.Join(t.TempDir(), "profiles.json"))))
+			ws := NewWSServer(logger, newRegWithStub(logger), withSingleAgentHarness("fixture", backend), WithProfileRepository(profile.NewJSONStore(filepath.Join(t.TempDir(), "profiles.json"))))
 			if err := ws.Start(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -80,7 +80,7 @@ func TestHarnessStatusChosenModelReadiness_OverTheWireConformsToContract(t *test
 	}
 	backend := &chosenStatusHarness{statusHarness{readiness: agentharness.Readiness{State: agentharness.NotConfigured, Message: "Default credentials are invalid"}, models: []agentharness.Model{{ID: "chosen"}}}}
 	_, logger := logtest.New(t)
-	ws := NewWSServer(logger, newRegWithStub(logger), WithAgentHarness("fixture", backend), WithProfileRepository(store))
+	ws := NewWSServer(logger, newRegWithStub(logger), withSingleAgentHarness("fixture", backend), WithProfileRepository(store))
 	if err := ws.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}

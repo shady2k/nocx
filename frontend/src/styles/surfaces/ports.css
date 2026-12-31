@@ -156,7 +156,7 @@
 
 .ports-row:hover::before,
 .ports-row:focus-within::before {
-  background: color-mix(in srgb, white, transparent 97%);
+  background: color-mix(in srgb, var(--color-text), transparent 96%);
 }
 
 /* The row's live state is a tone on the row itself — the legibility that

@@ -159,11 +159,6 @@ export interface ActivityRailProps {
   readonly onContextMenu?: (event: MouseEvent) => void
 }
 
-/** The shell places the rail's empty mount point before the connection is ready. */
-export function ActivityRailHost() {
-  return <div id="activitybar" />
-}
-
 export function ActivityRail(props: ActivityRailProps) {
   let rail: HTMLDivElement | undefined
   let topZone: HTMLDivElement | undefined

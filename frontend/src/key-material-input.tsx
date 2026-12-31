@@ -282,6 +282,7 @@ export function KeyMaterialInput(props: KeyMaterialInputProps) {
           error={props.error}
         >
           <Select
+            id={`${props.id}-secret`}
             value={props.secretValue ?? ''}
             onChange={(value) => props.onSecretChange?.(value || undefined)}
             options={secretOptions(props.secrets ?? [], props.secretValue)}

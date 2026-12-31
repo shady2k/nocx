@@ -485,7 +485,7 @@ func openSubsystemStream(pool *pooledConn, subsystem string) (*subsystemEnd, err
 // handler could put a frame on the wire describing something the caller cannot
 // address yet — bytes dropped as orphaned, for the sftp handshake that is a
 // hang, and for a forwarded connection a stream nobody can read.
-func (s *Service) ResponseWritten(_ context.Context, op string, result any, _ host.AnswerDelivery) {
+func (s *Service) ResponseWritten(_ context.Context, op string, result any, delivery host.AnswerDelivery) {
 	switch op {
 	case proto.OpOpen, proto.OpLane:
 		res, ok := result.(proto.OpenChannelResult)
@@ -495,9 +495,24 @@ func (s *Service) ResponseWritten(_ context.Context, op string, result any, _ ho
 		s.mu.Lock()
 		ch := s.channels[res.Channel]
 		s.mu.Unlock()
-		if ch != nil {
-			go ch.pumpToCoordinator(s.log)
+		if ch == nil {
+			return
 		}
+		if delivery.Withdrawn {
+			// The caller withdrew before the answer reached it: the id never
+			// arrived anywhere, so nobody can close this channel and a lane
+			// must not publish the shell-or-exec fact farhelper installs on.
+			// End the remote side and release the pooled reference here.
+			ch.abandon()
+			return
+		}
+		if op == proto.OpLane {
+			// The server accepted the exec request and the caller holds the
+			// channel id: this link now carries a live exec channel, the
+			// shell-or-exec fact C9 and farhelper wait for.
+			ch.pool.lease.SetShellReady(true)
+		}
+		go ch.pumpToCoordinator(s.log)
 	case proto.OpForward:
 		s.forwardResponseWritten(result)
 	}
@@ -621,6 +636,26 @@ func (c *openChannel) finish(cause string, exit *int32) error {
 		}
 	})
 	return c.closeErr
+}
+
+// abandon ends a channel whose open answer reached nobody. The caller never
+// learned its id, so there is no one to address a closed notification to and
+// no later close request to answer: the remote end is closed, the pooled
+// reference released, and the table forgets it at once. A lane's readiness is
+// never published for such a channel (laneEnd.Close clears it if it was set,
+// and ResponseWritten publishes it only for a delivered answer).
+func (c *openChannel) abandon() {
+	c.closeOnce.Do(func() {
+		c.closeErr = c.end.Close()
+		if errors.Is(c.closeErr, io.EOF) {
+			c.closeErr = nil // The peer already ended the stream.
+		}
+		_ = c.pool.Close()
+		if c.owner != nil {
+			c.owner.forget(c.id)
+		}
+		c.service.forgetChannel(c)
+	})
 }
 
 func (s *Service) forgetChannel(c *openChannel) {

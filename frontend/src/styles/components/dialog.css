@@ -145,14 +145,14 @@ dialog.nocx-dialog::backdrop {
 }
 
 .nocx-dialog__title {
-  font-size: var(--font-size-lg, 16px);
+  font-size: var(--font-size-lg);
   font-weight: 600;
   margin: 0 0 var(--space-3, 12px);
   color: var(--color-text);
 }
 
 .nocx-dialog__message {
-  font-size: var(--font-size-md, 14px);
+  font-size: var(--font-size-md);
   line-height: 1.5;
   margin: 0;
   color: var(--color-text-muted);

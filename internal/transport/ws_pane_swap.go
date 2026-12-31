@@ -113,6 +113,9 @@ func (s *WSServer) AdoptSwappedShell(swap PaneShellSwap) error {
 	// reasons: a lane's live domain is published INTO the axis, so a lane
 	// registered before the axis would carry it into nothing and the pane would
 	// read `starting` for ever.
+	if hosted.IntegrationShell != "" {
+		s.noteSessionShell(sid, hosted.IntegrationShell)
+	}
 	if hosted.IntegrationStatus != "" && hosted.IntegrationShell != "" {
 		s.RegisterIntegration(sid, hosted.IntegrationShell, hosted.IntegrationStatus,
 			hosted.IntegrationReason, hosted.IntegrationShellVersion)

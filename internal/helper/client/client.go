@@ -214,19 +214,19 @@ func (c *Client) LostErr() error {
 // wrapping ErrLost; ctx cancellation returns ctx.Err(). out, when non-nil,
 // receives the decoded result.
 func (c *Client) Call(ctx context.Context, service, op string, params, out any) error {
-	return c.call(ctx, service, op, params, out, false)
+	return c.call(ctx, service, op, params, out, nil)
 }
 
 // CallCancellableRead waits for the helper's terminal reply after cancellation.
 // It is for operations whose handlers honor TypeCancel. Other calls keep their
 // existing cancellation behavior.
 func (c *Client) CallCancellableRead(ctx context.Context, service, op string, params, out any) error {
-	return c.call(ctx, service, op, params, out, true)
+	return c.call(ctx, service, op, params, out, c.awaitReadCancellation)
 }
 
 var ErrCancelUnconfirmed = errors.New("helper: cancelled read did not settle")
 
-func (c *Client) call(ctx context.Context, service, op string, params, out any, settleCancellation bool) error {
+func (c *Client) call(ctx context.Context, service, op string, params, out any, settleCancellation func(error, <-chan proto.Response) (proto.Response, error)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -317,10 +317,13 @@ func (c *Client) call(ctx context.Context, service, op string, params, out any, 
 		// honours the cancel is the operation's decision: a mutation
 		// refuses it (D11).
 		c.Cancel(id)
-		if !settleCancellation {
+		if settleCancellation == nil {
 			return ctx.Err()
 		}
-		return c.awaitReadCancellation(ctx.Err(), ch)
+		resp, err = settleCancellation(ctx.Err(), ch)
+		if err != nil {
+			return err
+		}
 	case <-c.done:
 		// A draining helper can close immediately after its last answer.
 		// Prefer the answer the read pump has already delivered.
@@ -342,20 +345,45 @@ func (c *Client) call(ctx context.Context, service, op string, params, out any, 
 	return nil
 }
 
-func (c *Client) awaitReadCancellation(cause error, response <-chan proto.Response) error {
-	timer := time.NewTimer(2 * time.Second)
+const cancelSettlementTimeout = 2 * time.Second
+
+func (c *Client) awaitReadCancellation(cause error, response <-chan proto.Response) (proto.Response, error) {
+	timer := time.NewTimer(cancelSettlementTimeout)
 	defer timer.Stop()
 	select {
 	case reply := <-response:
 		if reply.Error != nil && reply.Error.Code == proto.ErrCodeCancelRefused {
-			return ErrCancelUnconfirmed
+			return proto.Response{}, ErrCancelUnconfirmed
 		}
-		return cause
+		return proto.Response{}, cause
 	case <-c.done:
-		return ErrLost
+		return proto.Response{}, ErrLost
 	case <-timer.C:
-		return ErrCancelUnconfirmed
+		return proto.Response{}, ErrCancelUnconfirmed
 	}
+}
+
+// A spawn reply that beat cancellation transfers a session ID. Keep it so
+// the opener can roll back its candidate using the normal close path.
+func (c *Client) awaitSpawnCancellation(cause error, response <-chan proto.Response) (proto.Response, error) {
+	timer := time.NewTimer(cancelSettlementTimeout)
+	defer timer.Stop()
+	var reply proto.Response
+	select {
+	case reply = <-response:
+	case <-c.done:
+		select {
+		case reply = <-response:
+		default:
+			return proto.Response{}, cause
+		}
+	case <-timer.C:
+		return proto.Response{}, cause
+	}
+	if reply.Error != nil {
+		return proto.Response{}, cause
+	}
+	return reply, nil
 }
 
 // Cancel sends a TypeCancel frame naming the request. Whether the helper

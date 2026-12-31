@@ -26,7 +26,7 @@ func TestAgentUsageRealPiAfterToolCycle(t *testing.T) {
 			}
 			backend, fake := realPrefixPi(t,
 				fakemodel.Response{ToolCalls: []fakemodel.ToolCall{{ID: "usage-tool", Name: "mcp__nocx__session_list", Arguments: `{}`}}, Usage: &fakemodel.Usage{InputTokens: 13, OutputTokens: 5, CacheReadTokens: 7}}, second)
-			h := newAskHarnessWithOpts(t, answerScript("unused"), WithAgentHarness("pi", backend), WithAgentPolicy(autonomousPolicyStore(t)))
+			h := newAskHarnessWithOpts(t, answerScript("unused"), withSingleAgentHarness("pi", backend), WithAgentPolicy(autonomousPolicyStore(t)))
 			seedPaneChain(t, h.db, locatePaneOther, locatePaneThis)
 			sid, openErr := openSessionInPane(t, h.conn, locatePaneOther, 10)
 			if openErr != nil {

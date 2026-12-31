@@ -315,8 +315,9 @@ function findControlFingerprints(source) {
  * A parent may name a kit identity — it has no other way to say where the component
  * goes — but only for placement. That is nocx-zeti's decision, and its discriminator is
  * rule 11's property list, reused verbatim here so the two rules cannot drift into
- * disagreeing about what appearance is. `text-align`, `display`, `flex`, `width`,
- * `margin` and friends are placement and stay silent.
+ * disagreeing about what appearance is. Placement geometry (`display`, `flex`,
+ * `width`) stays allowed; the separate spacing check owns block margins. Existing
+ * hairline and terminal-metric exemptions are unaffected.
  *
  * Two shapes, because the second is not a special case of the first:
  *
@@ -341,7 +342,7 @@ const APPEARANCE_PROPERTIES = [
   /^border/,
   /^color$/,
   /^font/,
-  /^box-shadow$/,
+  /^(?:box-shadow|text-shadow|fill|stroke|opacity|filter)$/,
   /^padding/,
 ]
 
@@ -414,7 +415,8 @@ function findSurfacePaintingKit(ast, kitIdentities) {
 /**
  * Rule: surface-spacing-kit — a surface may not space kit components by hand.
  *
- * This catches margin-top and margin-bottom declared directly on a kit identity
+ * This catches physical and logical block margins (including the shorthand)
+ * declared directly on a kit identity
  * (e.g. `.x > .ui-button { margin-top: 8px }`).
  *
  * `gap` is deliberately NOT in the list. This rule is about vertical rhythm
@@ -435,7 +437,7 @@ function findSurfacePaintingKit(ast, kitIdentities) {
  *
  * Shares the same compound-selector logic as findSurfacePaintingKit.
  */
-const SPACING_PROPERTIES = [/^margin-top$/, /^margin-bottom$/]
+const SPACING_PROPERTIES = [/^margin(?:$|-(?:top|bottom|block(?:-start|-end)?))$/]
 
 const isSpacingProperty = (prop) => SPACING_PROPERTIES.some((re) => re.test(prop))
 
@@ -537,7 +539,7 @@ function findUntokenisedType(ast) {
       const value = css.generate(node.value).trim()
       const at = node.loc?.start.line ?? 0
 
-      if (node.property === 'font-size' && /(^|[^-\w])\d+(\.\d+)?px$/.test(value)) {
+      if (node.property === 'font-size' && /(^|[^-\w])\d+(\.\d+)?px\b/.test(value)) {
         hits.push({ property: 'font-size', value, line: at })
         return
       }

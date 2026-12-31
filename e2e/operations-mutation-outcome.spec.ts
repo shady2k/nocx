@@ -26,6 +26,7 @@ import { chmodSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
+  showSidebarView,
   appReadyForInput,
   bindEndpoint,
   openControlPlane,
@@ -242,7 +243,7 @@ test('cancelling a mutation from its row takes the row with it, and never re-sen
       page.locator('[role="toolbar"]').getByRole('button', { name: '+ New connection' }),
     ).toBeVisible({ timeout: 20_000 })
 
-    await page.locator('button[data-view="operations"]').click()
+    await showSidebarView(page, 'operations')
     await page.getByRole('button', { name: `Test connection to ${name}` }).click()
 
     const row = page.locator('.ui-operation-row').filter({ hasText: 'Checking the connection' })

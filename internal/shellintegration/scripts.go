@@ -386,7 +386,9 @@ var (
 // is no longer unable to stage. A host kept 72 until this token moves, for the
 // reason the entry above states: the generation is version plus agent set, so
 // neither script change could reach a host still answering `already-installed`.
-const version = "73"
+// 74: publish the interrupt-safe zsh prompt writer (nocx-rbuer). An installed
+// v73 would still lose OSC 133 B on an interrupted cwd announcement.
+const version = "74"
 
 // ScriptVersion is the integration script version other packages may read.
 // Command discovery puts it in its cache key (internal/commandnames): the

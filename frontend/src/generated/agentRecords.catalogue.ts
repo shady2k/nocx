@@ -20,5 +20,6 @@ export interface AgentRecordsCatalogueResult {
       id: string
       name: string
     }[]
+    toolBoundary: 'nocx_tools_only' | 'nocx_tools_by_instruction'
   }[]
 }

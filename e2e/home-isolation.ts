@@ -50,9 +50,15 @@
  * it, and `NOCX_NO_SYSTEM_KEYSTORE=1` is how a backend the suite launches says
  * it may not. Adding a variable to the list below cannot substitute for that.
  */
-import { mkdirSync, realpathSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+
+/** Allocate a private worker root under the short, canonical system temp path. */
+export function createShortWorkerRoot(): string {
+  // Darwin's default TMPDIR can be too long once storage adds its socket path.
+  return mkdtempSync(path.join(realpathSync.native('/tmp'), 'ncx-w-'))
+}
 
 /**
  * Variables that decide where "home" is, or that let a shell reach back into

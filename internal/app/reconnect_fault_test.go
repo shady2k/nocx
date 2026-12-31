@@ -402,7 +402,7 @@ type heldCloseAnswer struct {
 
 func (s *heldCloseAnswer) Call(ctx context.Context, op string, params json.RawMessage) (any, error) {
 	result, err := s.Service.Call(ctx, op, params)
-	if op == proto.OpCloseSession && s.calls.Add(1) == 1 {
+	if op == proto.OpCloseSession && s.calls.Add(1) == 1 && s.entered != nil {
 		close(s.entered)
 		<-s.release
 	}
@@ -506,12 +506,29 @@ func (s *faultWSStand) closeLayoutPane(t *testing.T, control *websocket.Conn) {
 }
 
 func TestClosePaneDuringSoftReconnectEndsRemoteCommand(t *testing.T) {
+	closeDuringSoftReconnect(t, (*faultWSStand).closeLayoutPane)
+}
+
+func TestCloseTabDuringSoftReconnectEndsRemoteCommand(t *testing.T) {
+	closeDuringSoftReconnect(t, func(s *faultWSStand, t *testing.T, control *websocket.Conn) {
+		if reply := callAppWS(t, control, "tabs.close", faultTabCloseParams(), 11); reply.Error != nil {
+			t.Fatalf("close tab: %+v", reply.Error)
+		}
+	})
+}
+
+func closeDuringSoftReconnect(t *testing.T, closeLayout func(*faultWSStand, *testing.T, *websocket.Conn)) {
+	t.Helper()
 	gate := make(chan struct{})
+	var calls atomic.Int32
 	stand := newFaultWSStandWithReset(t, "close-during-reset", 10*time.Second, func(ctx context.Context) error {
 		close(gate)
 		<-ctx.Done()
 		return ctx.Err()
-	}, helpersession.NewLocalSpawner(discardLogger(t), helpersession.Shell{Path: "/bin/sh", Args: []string{"-i"}}, ""), false)
+	}, helpersession.NewLocalSpawner(discardLogger(t), helpersession.Shell{Path: "/bin/sh", Args: []string{"-i"}}, ""), false,
+		func(svc *helpersession.Service) host.Service {
+			return &heldCloseAnswer{Service: svc, calls: &calls}
+		})
 	control := dialTraceWSServer(t, stand.ws)
 	defer func() { _ = control.Close() }()
 	before, ok := shellOnHost(t, stand.svc, stand.binding)
@@ -555,7 +572,7 @@ func TestClosePaneDuringSoftReconnectEndsRemoteCommand(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("reset did not start")
 	}
-	stand.closeLayoutPane(t, control)
+	closeLayout(stand, t, control)
 	waittest.WaitFor(t, "remote session and command end", func() bool {
 		_, exists := shellOnHost(t, stand.svc, stand.binding)
 		return !exists && errors.Is(syscall.Kill(before.pid, 0), syscall.ESRCH) && errors.Is(syscall.Kill(commandPID, 0), syscall.ESRCH)
@@ -572,10 +589,23 @@ func TestClosePaneDuringSoftReconnectEndsRemoteCommand(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("no result for close")
 	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("helper received %d close requests, want 1", got)
+	}
 	select {
 	case opened := <-stand.openedCh:
 		t.Fatalf("closed pane reopened: %+v", opened)
 	default:
+	}
+}
+
+func faultTabCloseParams() map[string]any {
+	return map[string]any{
+		"id": "0198f2b0-0000-7000-8000-000000000011",
+		"replacement": map[string]any{
+			"tabId":  "0198f2b0-0000-7000-8000-000000000013",
+			"paneId": "0198f2b0-0000-7000-8000-000000000023", "cwd": "/",
+		},
 	}
 }
 
@@ -615,13 +645,7 @@ func TestCloseTabWhileOriginalHelperIsUnreachable(t *testing.T) {
 
 	control := dialTraceWSServer(t, stand.ws)
 	defer func() { _ = control.Close() }()
-	params := map[string]any{
-		"id": "0198f2b0-0000-7000-8000-000000000011",
-		"replacement": map[string]any{
-			"tabId":  "0198f2b0-0000-7000-8000-000000000013",
-			"paneId": "0198f2b0-0000-7000-8000-000000000023", "cwd": "/",
-		},
-	}
+	params := faultTabCloseParams()
 	reply := callAppWS(t, control, "tabs.close", params, 11)
 	after, exists := shellOnHost(t, stand.svc, stand.binding)
 	pidErr := syscall.Kill(before.pid, 0)
@@ -653,6 +677,298 @@ func TestCloseTabWhileOriginalHelperIsUnreachable(t *testing.T) {
 		_, exists := shellOnHost(t, stand.svc, stand.binding)
 		return !exists && errors.Is(syscall.Kill(before.pid, 0), syscall.ESRCH)
 	})
+}
+
+func TestCloseTabDuringSoftReconnectKeepsTabAddressableWhenServingLaneDrops(t *testing.T) {
+	resetEntered := make(chan struct{})
+	var resetCount atomic.Int32
+	var stand *faultWSStand
+	var carrier *hostedShellCarrier
+	stand = newFaultWSStandWithReset(t, "close-tab-lane-drop-after-admit", 10*time.Second, func(ctx context.Context) error {
+		if resetCount.Add(1) > 1 {
+			return nil
+		}
+		close(resetEntered)
+		<-ctx.Done()
+		// Deterministically drop the serving lane after tabs.close passed
+		// admission and cancelled the readopt attempt, before End runs.
+		stand.proxy.Refuse()
+		stand.proxy.Cut()
+		select {
+		case <-carrier.closeControl.Done():
+		case <-time.After(10 * time.Second):
+			return errors.New("serving channel did not close")
+		}
+		return ctx.Err()
+	}, helpersession.NewLocalSpawner(discardLogger(t), helpersession.Shell{Path: "/bin/sh", Args: []string{"-i"}}, ""), false)
+
+	before, ok := shellOnHost(t, stand.svc, stand.binding)
+	if !ok || before.pid <= 0 {
+		t.Fatalf("original helper has no live PTY: %+v", before)
+	}
+	carrier = stand.reattacher.carrierFor(session.ID(stand.binding))
+	if carrier == nil || carrier.closeControl == nil {
+		t.Fatal("original helper serving channel is missing")
+	}
+
+	stand.requestSoftReconnect(t)
+	select {
+	case <-resetEntered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("soft reconnect did not start")
+	}
+
+	control := dialTraceWSServer(t, stand.ws)
+	defer func() { _ = control.Close() }()
+	params := faultTabCloseParams()
+	reply := callAppWS(t, control, "tabs.close", params, 11)
+	if reply.Error == nil {
+		t.Fatalf("tabs.close succeeded after serving lane dropped: reply=%s", reply.Result)
+	}
+	after, exists := shellOnHost(t, stand.svc, stand.binding)
+	if !exists || after.pid != before.pid || syscall.Kill(before.pid, 0) != nil {
+		t.Fatalf("failed close must leave original PTY alive: before=%+v after=%+v exists=%v", before, after, exists)
+	}
+	layoutReply := callAppWS(t, control, "layout.read", map[string]any{}, 12)
+	if layoutReply.Error != nil {
+		t.Fatalf("layout.read failed: %+v", layoutReply.Error)
+	}
+	var layout struct {
+		Tabs []struct {
+			ID string `json:"id"`
+		} `json:"tabs"`
+	}
+	if err := json.Unmarshal(layoutReply.Result, &layout); err != nil {
+		t.Fatalf("decode layout.read: %v", err)
+	}
+	tabStillPresent := false
+	for _, tab := range layout.Tabs {
+		if tab.ID == params["id"] {
+			tabStillPresent = true
+			break
+		}
+	}
+	if !tabStillPresent {
+		t.Fatalf("tab %v was removed from layout despite failed close: %+v", params["id"], layout.Tabs)
+	}
+
+	// Drain the cancelled first reconnect reply before restoring the link.
+	select {
+	case <-stand.replies:
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancelled soft reconnect did not finish")
+	}
+
+	stand.proxy.Pass()
+	stand.requestSoftReconnect(t)
+	select {
+	case recovered := <-stand.replies:
+		if recovered.Error != nil {
+			t.Fatalf("original shell could not reconnect after link return: %+v", recovered.Error)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no reconnect reply after restoring the network")
+	}
+	after, exists = shellOnHost(t, stand.svc, stand.binding)
+	if !exists || after.pid != before.pid {
+		t.Fatalf("reconnect replaced the original PTY: before=%+v after=%+v", before, after)
+	}
+
+	if retry := callAppWS(t, control, "tabs.close", params, 13); retry.Error != nil {
+		t.Fatalf("retry tabs.close after recovery failed: %+v", retry.Error)
+	}
+	waittest.WaitFor(t, "original PTY process exits after retried tab close", func() bool {
+		_, exists := shellOnHost(t, stand.svc, stand.binding)
+		return !exists && errors.Is(syscall.Kill(before.pid, 0), syscall.ESRCH)
+	})
+}
+
+func TestCloseLastTabWithoutReplacementDuringSoftReconnectLeavesPTYAlive(t *testing.T) {
+	resetEntered := make(chan struct{})
+	var calls atomic.Int32
+	stand := newFaultWSStandWithReset(t, "close-last-tab-no-replacement", 10*time.Second, func(ctx context.Context) error {
+		close(resetEntered)
+		<-ctx.Done()
+		return ctx.Err()
+	}, helpersession.NewLocalSpawner(discardLogger(t), helpersession.Shell{Path: "/bin/sh", Args: []string{"-i"}}, ""), false,
+		func(svc *helpersession.Service) host.Service {
+			return &heldCloseAnswer{Service: svc, calls: &calls}
+		})
+
+	before, ok := shellOnHost(t, stand.svc, stand.binding)
+	if !ok || before.pid <= 0 {
+		t.Fatalf("original helper has no live PTY: %+v", before)
+	}
+
+	stand.requestSoftReconnect(t)
+	select {
+	case <-resetEntered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("soft reconnect did not start")
+	}
+
+	control := dialTraceWSServer(t, stand.ws)
+	defer func() { _ = control.Close() }()
+
+	// Refusing to close the last tab without a replacement must not touch the live PTY.
+	badReply := callAppWS(t, control, "tabs.close", map[string]any{
+		"id": "0198f2b0-0000-7000-8000-000000000011",
+	}, 11)
+	if badReply.Error == nil {
+		t.Fatalf("tabs.close without replacement succeeded on last tab: reply=%s", badReply.Result)
+	}
+	if badReply.Error.Code != -32602 {
+		t.Fatalf("tabs.close without replacement error code = %d, want -32602 (%+v)", badReply.Error.Code, badReply.Error)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("helper received %d close requests after refused tabs.close, want 0", got)
+	}
+	after, exists := shellOnHost(t, stand.svc, stand.binding)
+	if !exists || after.pid != before.pid || syscall.Kill(before.pid, 0) != nil {
+		t.Fatalf("refused tabs.close killed original PTY: before=%+v after=%+v exists=%v", before, after, exists)
+	}
+
+	// Retrying with a valid replacement closes the original PTY exactly once.
+	goodReply := callAppWS(t, control, "tabs.close", faultTabCloseParams(), 12)
+	if goodReply.Error != nil {
+		t.Fatalf("retry tabs.close with replacement failed: %+v", goodReply.Error)
+	}
+	waittest.WaitFor(t, "original PTY exits after valid tabs.close", func() bool {
+		_, exists := shellOnHost(t, stand.svc, stand.binding)
+		return !exists && errors.Is(syscall.Kill(before.pid, 0), syscall.ESRCH)
+	})
+	select {
+	case <-stand.replies:
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancelled soft reconnect did not finish")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("helper received %d close requests, want 1", got)
+	}
+}
+
+func TestCloseTabDuringSoftReconnectSkipsPaneMovedBeforeEnd(t *testing.T) {
+	resetEntered := make(chan struct{})
+	var calls atomic.Int32
+	var stand *faultWSStand
+	var mover *websocket.Conn
+	tab1ID := "0198f2b0-0000-7000-8000-000000000011"
+	tab2ID := "0198f2b0-0000-7000-8000-000000000014"
+	pane2ID := "0198f2b0-0000-7000-8000-000000000024"
+	pane3ID := "0198f2b0-0000-7000-8000-000000000025"
+
+	stand = newFaultWSStandWithReset(t, "close-tab-pane-moved", 10*time.Second, func(ctx context.Context) error {
+		close(resetEntered)
+		<-ctx.Done()
+		// Deterministically move the soft-recovering pane to tab2 after tabs.close
+		// admitted the close and cancelled the readopt attempt, before End runs.
+		moveReply := callAppWS(t, mover, "panes.move", map[string]any{
+			"id":    stand.paneID,
+			"tabId": tab2ID,
+		}, 21)
+		if moveReply.Error != nil {
+			return errors.New("panes.move failed: " + moveReply.Error.Message)
+		}
+		return ctx.Err()
+	}, helpersession.NewLocalSpawner(discardLogger(t), helpersession.Shell{Path: "/bin/sh", Args: []string{"-i"}}, ""), false,
+		func(svc *helpersession.Service) host.Service {
+			return &heldCloseAnswer{Service: svc, calls: &calls}
+		})
+
+	control := dialTraceWSServer(t, stand.ws)
+	defer func() { _ = control.Close() }()
+	mover = dialTraceWSServer(t, stand.ws)
+	defer func() { _ = mover.Close() }()
+
+	// Add a second pane to tab1 (so tab1 stays open when stand.paneID moves out)
+	// and a second tab (destination for panes.move).
+	if reply := callAppWS(t, control, "panes.create", map[string]any{
+		"id": pane2ID, "tabId": tab1ID, "cwd": "/", "kind": "local", "sizeShare": 1,
+	}, 15); reply.Error != nil {
+		t.Fatalf("panes.create: %+v", reply.Error)
+	}
+	if reply := callAppWS(t, control, "tabs.create", map[string]any{
+		"id":          tab2ID,
+		"workspaceId": "0198f2b0-0000-7000-8000-000000000001",
+		"position":    1,
+		"layout":      "row",
+		"firstPane":   map[string]any{"id": pane3ID, "cwd": "/", "kind": "local", "sizeShare": 1},
+	}, 16); reply.Error != nil {
+		t.Fatalf("tabs.create: %+v", reply.Error)
+	}
+
+	before, ok := shellOnHost(t, stand.svc, stand.binding)
+	if !ok || before.pid <= 0 {
+		t.Fatalf("original helper has no live PTY: %+v", before)
+	}
+
+	stand.requestSoftReconnect(t)
+	select {
+	case <-resetEntered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("soft reconnect did not start")
+	}
+
+	reply := callAppWS(t, control, "tabs.close", map[string]any{"id": tab1ID}, 17)
+	if reply.Error != nil {
+		t.Fatalf("tabs.close(tab1) failed: %+v", reply.Error)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("helper received %d close requests for moved pane, want 0", got)
+	}
+	after, exists := shellOnHost(t, stand.svc, stand.binding)
+	if !exists || after.pid != before.pid || syscall.Kill(before.pid, 0) != nil {
+		t.Fatalf("moved pane's PTY was killed by old tab close: before=%+v after=%+v exists=%v", before, after, exists)
+	}
+	layoutReply := callAppWS(t, control, "layout.read", map[string]any{}, 18)
+	if layoutReply.Error != nil {
+		t.Fatalf("layout.read failed: %+v", layoutReply.Error)
+	}
+	var layout struct {
+		Panes []struct {
+			ID    string `json:"id"`
+			TabID string `json:"tabId"`
+		} `json:"panes"`
+	}
+	if err := json.Unmarshal(layoutReply.Result, &layout); err != nil {
+		t.Fatalf("decode layout.read: %v", err)
+	}
+	movedToTab2 := false
+	for _, p := range layout.Panes {
+		if p.ID == stand.paneID && p.TabID == tab2ID {
+			movedToTab2 = true
+		}
+	}
+	if !movedToTab2 {
+		t.Fatalf("pane %s not found in tab %s after close: %+v", stand.paneID, tab2ID, layout.Panes)
+	}
+
+	// Drain the cancelled soft-reconnect reply before closing the pane's new tab.
+	select {
+	case <-stand.replies:
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancelled soft reconnect did not finish")
+	}
+
+	// Closing the destination tab now closes the moved pane's PTY once.
+	closeTab2 := callAppWS(t, control, "tabs.close", map[string]any{
+		"id": tab2ID,
+		"replacement": map[string]any{
+			"tabId":  "0198f2b0-0000-7000-8000-000000000015",
+			"paneId": "0198f2b0-0000-7000-8000-000000000026",
+			"cwd":    "/",
+		},
+	}, 19)
+	if closeTab2.Error != nil {
+		t.Fatalf("tabs.close(tab2) failed: %+v", closeTab2.Error)
+	}
+	waittest.WaitFor(t, "moved pane's PTY exits after closing tab2", func() bool {
+		_, exists := shellOnHost(t, stand.svc, stand.binding)
+		return !exists && errors.Is(syscall.Kill(before.pid, 0), syscall.ESRCH)
+	})
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("helper received %d close requests after closing tab2, want 1", got)
+	}
 }
 
 func TestCloseDuringSoftReconnectDoesNotDialWhenOriginalHelperIsUnreachable(t *testing.T) {

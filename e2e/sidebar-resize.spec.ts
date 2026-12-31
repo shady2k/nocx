@@ -23,6 +23,7 @@ import { mkdtempSync, appendFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
+  showSidebarView,
   standalone as base,
   appReadyForInput,
   VaultBackend,
@@ -32,7 +33,7 @@ import {
   type DisposableRoot,
 } from './harness'
 import { readStand } from './stand'
-import { createRepo, cleanupRepo, type GitRepo } from './git-fixture'
+import { createRepo, cleanupRepo, shellQuote, type GitRepo } from './git-fixture'
 
 /** Lazily, not at module scope: the stand is started by globalSetup, which
  *  runs after Playwright has collected this file. The path was hard-coded to
@@ -44,7 +45,6 @@ const serverBin = () => readStand().server
 
 const SIDEBAR = '#sidebar'
 const HANDLE = '[role="separator"][aria-label="Resize sidebar"]'
-const VIEW_GIT = 'button[data-view="git"]'
 const BRANCH = '[data-testid="git-branch"]'
 const UNSTAGED = '[data-testid="git-unstaged-list"]'
 const ROW = '.ui-collection-row'
@@ -91,10 +91,11 @@ async function dragHandle(page: import('@playwright/test').Page, dx: number): Pr
 /** Park the shell in the repo and open the Git view. */
 async function openGitPanel(page: import('@playwright/test').Page, repo: GitRepo): Promise<void> {
   await promptReady(page)
-  await page.keyboard.type(`cd ${repo.root}`)
+  await page.keyboard.type(`cd ${shellQuote(repo.root)}`)
   await page.keyboard.press('Enter')
   await expect(page.locator(TAB_TITLE).first()).toContainText(repo.basename, { timeout: 20_000 })
-  await page.locator(VIEW_GIT).click()
+  await expect(page.getByRole('button', { name: /^Git: / })).toBeVisible()
+  await showSidebarView(page, 'git')
   await expect(page.locator(BRANCH)).toBeVisible({ timeout: 20_000 })
 }
 
@@ -178,7 +179,12 @@ test.describe('sidebar resize (nocx-qmcu)', () => {
     await dragHandle(page, -400)
     await expect.poll(() => sidebarWidth(page)).toBe(200)
 
-    await dragHandle(page, 1200)
+    await dragHandle(page, 550)
+    // C4b reserves a usable terminal column, so a 1280px window displays
+    // at most 520px of inspector even when the saved width reaches 640px.
+    await expect.poll(() => sidebarWidth(page)).toBe(520)
+    await expect.poll(() => persistedWidth(backend)).toBe(640)
+    await page.setViewportSize({ width: 1600, height: 900 })
     await expect.poll(() => sidebarWidth(page)).toBe(640)
   })
 

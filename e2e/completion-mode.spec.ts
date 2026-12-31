@@ -1,10 +1,20 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+/**
+ * The command-completion preference is gone.
+ *
+ * A profile that still carries the old `terminal.completionMode: "shell"` key
+ * must load without error and launch new shells in the nocx editor, changing
+ * another setting and restarting must not resurrect or migrate that key, and
+ * the emergency native-input chord still hands the keyboard to the shell.
+ */
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import {
   VaultBackend,
+  appReadyForInput,
   bindResolvableEndpoint,
+  documentDir,
   endDaemonsUnder,
   expect,
   openControlPlane,
@@ -15,29 +25,17 @@ import {
 } from './harness'
 import { readStand } from './stand'
 
-const key = 'terminal.completionMode'
 const pane = (page: Page) => page.locator('.pane.active')
 const editor = (page: Page) => pane(page).locator('.nocx-editor-input')
 const grid = (page: Page) => pane(page).getByRole('grid', { name: 'Terminal output' })
 const completion = (page: Page) =>
   page.locator('.ui-floating-panel[data-variant="completion"]').filter({ visible: true })
 const draft = 'cat ~/nocx-completion-'
-const shellPrefix = 'cat ~/nocx-completion-fi'
-const nativePrompt = 'nocx-fixture-prompt>'
+const oldKey = 'terminal.completionMode'
 
-async function terminalSettings(page: Page) {
-  await page.keyboard.press('Meta+,')
-  await settingsReady(page)
+async function openTerminalSettings(page: Page) {
   await page.locator('.ui-grouped-nav__item[data-item="Terminal"]').click()
-  const row = page.locator(`[data-key="${key}"]`)
-  await expect(row).toBeVisible()
-  return row
-}
-
-async function openLocalTab(page: Page) {
-  await page.keyboard.press('Control+Shift+P')
-  await expect(page.locator('.quick-connect__item').first()).toContainText('Local shell')
-  await page.keyboard.press('Enter')
+  await expect(page.locator('.ui-settings-row[data-key="terminal.scrollbackLines"]')).toBeVisible()
 }
 
 async function closeSettings(page: Page) {
@@ -47,30 +45,60 @@ async function closeSettings(page: Page) {
     .click()
 }
 
-async function focusSession(page: Page, sessionId: string) {
-  const tabId = await page
-    .locator(`.pane[data-session-id="${sessionId}"]`)
-    .getAttribute('aria-labelledby')
-  await page.locator(`[id="${tabId}"]`).click()
+async function openLocalTab(page: Page) {
+  await page.keyboard.press('Control+Shift+P')
+  await expect(page.locator('.quick-connect__item').first()).toContainText('Local shell')
+  await page.keyboard.press('Enter')
 }
 
-test('the completion choice applies to new shells and survives a restart', async ({ page }) => {
+async function settledHome(page: Page, home: string) {
+  await expect(pane(page).locator('.nocx-editor-context .ui-prompt-context')).toHaveAttribute(
+    'title',
+    home,
+  )
+}
+
+async function snapshotValues(port: number, token: string) {
+  const wire = await openControlPlane(port, token)
+  try {
+    const snapshot = (await wire.call('settings.getSnapshot', {})) as {
+      values: Record<string, unknown>
+    }
+    return snapshot.values
+  } finally {
+    wire.close()
+  }
+}
+
+function savedValues(home: string): Record<string, unknown> {
+  const doc = JSON.parse(readFileSync(join(documentDir(home), 'settings.json'), 'utf8')) as {
+    values?: Record<string, unknown>
+  }
+  return doc.values ?? {}
+}
+
+test('the removed completion setting is absent, old profiles launch in nocx mode, and the native chord escapes', async ({
+  page,
+}) => {
   test.setTimeout(120_000)
   const root = mkdtempSync(join(tmpdir(), 'nocx-completion-mode-'))
+  const home = join(root, 'home')
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  const settingsDir = documentDir(realpathSync.native(home))
+  mkdirSync(settingsDir, { recursive: true })
+  writeFileSync(
+    join(settingsDir, 'settings.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      values: { [oldKey]: 'shell' },
+      secretRefs: {},
+    }),
+  )
   const backend = new VaultBackend(readStand().server, { root })
   try {
     let endpoint = await backend.start()
-    const home = backend.isolatedHome
-    appendFileSync(join(home, '.bashrc'), `\nPS1='${nativePrompt} '\n`)
-    appendFileSync(join(home, '.zshrc'), `\nPROMPT='${nativePrompt} '\n`)
-    const fishConfig = join(home, '.config', 'fish')
-    mkdirSync(fishConfig, { recursive: true })
-    appendFileSync(
-      join(fishConfig, 'config.fish'),
-      `\nfunction fish_prompt\n  printf '%s ' '${nativePrompt}'\nend\n`,
-    )
-    writeFileSync(join(home, 'nocx-completion-fixture.txt'), 'SHELL_COMPLETION_REACHED_THE_FILE\n')
-    writeFileSync(join(home, 'nocx-completion-other.txt'), '')
+    writeFileSync(join(backend.isolatedHome, 'nocx-completion-fixture.txt'), 'fixture\n')
+    writeFileSync(join(backend.isolatedHome, 'nocx-completion-other.txt'), '')
     await bindResolvableEndpoint(page, async () => ({
       ok: true,
       host: '127.0.0.1',
@@ -79,135 +107,73 @@ test('the completion choice applies to new shells and survives a restart', async
       message: '',
       remedy: '',
     }))
-    let disconnect: (() => Promise<void>) | undefined
-    const reattached = new Set<string>()
-    await page.routeWebSocket('**/session*', (socket) => {
-      const server = socket.connectToServer()
-      disconnect = () => socket.close({ code: 1012, reason: 'test reconnect' })
-      const attaching = new Map<number, string>()
-      socket.onMessage((message) => {
-        if (typeof message === 'string') {
-          const { id, method, params } = JSON.parse(message)
-          if (method === 'attach') attaching.set(id, params.sessionId)
-        }
-        server.send(message)
-      })
-      server.onMessage((message) => {
-        if (typeof message === 'string') {
-          const { id, result } = JSON.parse(message)
-          const sessionId = attaching.get(id)
-          if (sessionId !== undefined) {
-            attaching.delete(id)
-            if (result) reattached.add(sessionId)
-          }
-        }
-        socket.send(message)
-      })
-    })
+
     await page.goto('/')
     await promptReady(page)
-    const firstSession = (await pane(page).getAttribute('data-session-id'))!
+    await settledHome(page, backend.isolatedHome)
+
+    // The stale saved value does not move the new shell off the nocx editor.
+    await expect(editor(page)).toBeVisible()
     await page.keyboard.type(draft)
     await expect(editor(page)).toContainText(draft)
     await page.keyboard.press('Tab')
     await expect(completion(page)).toContainText('nocx-completion-fixture.txt')
     await page.keyboard.press('Escape')
 
-    const row = await terminalSettings(page)
-    await expect(row).toContainText(
-      'Applies to new sessions. In Shell mode, your shell edits the command line and handles Tab.',
-    )
-    const select = row.getByRole('combobox')
-    await expect(select).toHaveValue('nocx')
-    await select.selectOption('shell')
-    const savedMode = async () => {
-      const wire = await openControlPlane(endpoint.port, endpoint.token)
-      try {
-        const snapshot = (await wire.call('settings.getSnapshot', {})) as {
-          values: Record<string, unknown>
-        }
-        return snapshot.values[key]
-      } finally {
-        wire.close()
-      }
-    }
-    await expect.poll(savedMode).toBe('shell')
+    // The emergency chord still latches native input.
+    await page.keyboard.press('ControlOrMeta+Shift+.')
+    await expect(editor(page)).toBeHidden()
+    await expect(pane(page).locator('.ui-terminal-input')).toBeFocused()
+    await page.keyboard.type("printf '%s_%s_%s\\n' NATIVE ESCAPE OK")
+    await expect(grid(page)).not.toContainText('NATIVE_ESCAPE_OK')
+    await page.keyboard.press('Enter')
+    await expect(grid(page)).toContainText('NATIVE_ESCAPE_OK')
+
+    // The setting is gone from Settings in both languages.
+    await page.keyboard.press('Meta+,')
+    await settingsReady(page)
+    await openTerminalSettings(page)
+    await expect(page.locator(`[data-key="${oldKey}"]`)).toHaveCount(0)
     await switchLanguage(page, 'ru')
-    await page.locator('.ui-grouped-nav__item[data-item="Terminal"]').click()
-    await expect(row).toContainText(
-      'Действует в новых сессиях. В режиме „Оболочка“ строку редактирует и Tab обрабатывает сама оболочка.',
-    )
-    await expect(select.locator('option[value="shell"]')).toHaveText('Оболочка')
+    await openTerminalSettings(page)
+    await expect(page.locator(`[data-key="${oldKey}"]`)).toHaveCount(0)
     await switchLanguage(page, 'en')
+
+    // Changing another setting persists without carrying the stale key along.
+    await page.locator('.ui-grouped-nav__item[data-item="Interface"]').click()
+    const theme = page.locator('.ui-settings-row[data-key="ui.theme"] select')
+    await expect(theme).toBeVisible()
+    await theme.selectOption('light')
+    await expect
+      .poll(async () => (await snapshotValues(endpoint.port, endpoint.token))['ui.theme'])
+      .toBe('light')
+    await expect
+      .poll(async () => (await snapshotValues(endpoint.port, endpoint.token))[oldKey])
+      .toBeUndefined()
+    await expect.poll(() => savedValues(backend.isolatedHome)['ui.theme']).toBe('light')
+    await expect.poll(() => savedValues(backend.isolatedHome)[oldKey]).toBeUndefined()
     await closeSettings(page)
-    await promptReady(page)
-    await expect(editor(page)).toContainText(draft)
+    await appReadyForInput(page)
 
-    reattached.delete(firstSession)
-    await disconnect!()
-    await expect.poll(() => reattached.has(firstSession)).toBe(true)
-    await expect(pane(page)).toHaveAttribute('data-session-id', firstSession)
-    await promptReady(page)
-    await expect(editor(page)).toContainText(draft)
-    await page.keyboard.press('Tab')
-    await expect(completion(page)).toContainText('nocx-completion-fixture.txt')
-    await page.keyboard.press('Escape')
-
-    await openLocalTab(page)
-    await expect(page.locator('.nocx-tab')).toHaveCount(2)
-    await expect(pane(page)).not.toHaveAttribute('data-session-id', firstSession)
-    await expect(pane(page)).toHaveAttribute('data-session-id', /\S+/)
-    const shellSession = (await pane(page).getAttribute('data-session-id'))!
-    await expect(pane(page).locator('.ui-terminal-input')).toBeFocused()
-    await expect(editor(page)).toBeHidden()
-    await expect(grid(page)).toContainText(nativePrompt)
-    await page.keyboard.type(shellPrefix)
-    await expect(grid(page)).toContainText(shellPrefix)
-    await page.keyboard.press('Tab')
-    await expect(grid(page)).toContainText('nocx-completion-fixture.txt')
-    await expect(completion(page)).toHaveCount(0)
-    await page.keyboard.press('Enter')
-    await expect(grid(page)).toContainText('SHELL_COMPLETION_REACHED_THE_FILE')
-
-    await page.keyboard.type(
-      `sh -c 'printf "\\033[?1049h\\033[HTUI_%s\\n" READY; read key; printf "\\033[?1049lTUI_KEY_%s\\n" "$key"'`,
-    )
-    await page.keyboard.press('Enter')
-    await expect(grid(page)).toContainText('TUI_READY')
-    await page.keyboard.type('q')
-    await page.keyboard.press('Enter')
-    await expect(grid(page)).toContainText('TUI_KEY_q')
-
+    // Restart: the changed setting survives and a fresh local shell still opens
+    // in the nocx editor rather than the old shell mode.
     endpoint = await backend.restart()
+    const values = await snapshotValues(endpoint.port, endpoint.token)
+    expect(values['ui.theme']).toBe('light')
+    expect(values[oldKey]).toBeUndefined()
+    expect(savedValues(backend.isolatedHome)['ui.theme']).toBe('light')
+    expect(savedValues(backend.isolatedHome)[oldKey]).toBeUndefined()
     await page.reload()
-    await expect(pane(page)).toHaveAttribute('data-session-id', shellSession, { timeout: 30_000 })
-    await expect(pane(page).locator('.ui-terminal-input')).toBeFocused()
-    await expect(editor(page)).toBeHidden()
-    await expect.poll(savedMode).toBe('shell')
-    await focusSession(page, firstSession)
-    await expect(pane(page)).toHaveAttribute('data-session-id', firstSession)
-    await promptReady(page)
-
-    await terminalSettings(page)
-    await select.selectOption('nocx')
-    await expect.poll(savedMode).toBe('nocx')
-    await closeSettings(page)
+    await appReadyForInput(page)
     await openLocalTab(page)
-    await expect(page.locator('.nocx-tab')).toHaveCount(3)
-    await expect(pane(page)).not.toHaveAttribute('data-session-id', firstSession)
-    await expect(pane(page)).not.toHaveAttribute('data-session-id', shellSession)
     await promptReady(page)
-    await expect(pane(page)).toHaveAttribute('data-session-id', /\S+/)
+    await settledHome(page, backend.isolatedHome)
+    await expect(editor(page)).toBeVisible()
     await expect(editor(page)).toBeEmpty()
     await page.keyboard.type(draft)
     await expect(editor(page)).toContainText(draft)
     await page.keyboard.press('Tab')
     await expect(completion(page)).toContainText('nocx-completion-fixture.txt')
-    await page.keyboard.press('Escape')
-    await focusSession(page, shellSession)
-    await expect(pane(page)).toHaveAttribute('data-session-id', shellSession)
-    await expect(pane(page).locator('.ui-terminal-input')).toBeFocused()
-    await expect(editor(page)).toBeHidden()
   } finally {
     backend.stop()
     if (backend.helperLogFile) await endDaemonsUnder(backend.isolatedHome)

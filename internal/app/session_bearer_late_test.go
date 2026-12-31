@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,8 +17,43 @@ import (
 	"github.com/shady2k/nocx/internal/content"
 	"github.com/shady2k/nocx/internal/log"
 	"github.com/shady2k/nocx/internal/log/logtest"
+	"github.com/shady2k/nocx/internal/mcpstdio"
 	"github.com/shady2k/nocx/internal/turnbearer"
 )
+
+// Keep initialize's optional tools.instructions lookup offline. Otherwise it
+// consumes the admission signal before the test even sends tools/call.
+type lateAdmissionDialer struct {
+	ready   chan struct{}
+	written chan struct{}
+	once    sync.Once
+}
+
+func (d *lateAdmissionDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	select {
+	case <-d.ready:
+	default:
+		return nil, net.ErrClosed
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	return &lateAdmissionConn{Conn: conn, dialer: d}, nil
+}
+
+type lateAdmissionConn struct {
+	net.Conn
+	dialer *lateAdmissionDialer
+}
+
+func (c *lateAdmissionConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if n == len(p) && bytes.Contains(p, []byte(`"method":"tools.catalogue"`)) {
+		c.dialer.once.Do(func() { close(c.dialer.written) })
+	}
+	return n, err
+}
 
 // Admission is paused inside the endpoint, after the bearer lookup but before
 // publication. This is not a request paused in the bridge before connecting:
@@ -49,9 +86,21 @@ func TestSessionBearerLateAdmissionCannotPublishUnderNextTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { unblock.Do(func() { close(old.resume) }) })
-	client := newS14MCPClientWithToken(t, stand.endpoint.SocketPath(), envToken(t, bridge.Env))
+	dialer := &lateAdmissionDialer{ready: make(chan struct{}), written: make(chan struct{})}
+	client := newS14MCPClientWithConfig(t, mcpstdio.Config{
+		Socket: stand.endpoint.SocketPath(), TurnToken: envToken(t, bridge.Env), Dialer: dialer, Logger: logtest.Slog(t),
+	})
+	select {
+	case <-old.entered:
+		t.Fatal("initialize consumed the admission signal before alpha.call")
+	default:
+	}
+	close(dialer.ready)
 	delayed := client.startCall(t, "alpha.call", map[string]any{})
 	awaitLateSignal(t, old.entered, "endpoint admission to look up N")
+	// The bearer alone can trigger Admit. Wait for the call's complete
+	// catalogue request too, since the bridge may retry an incomplete frame.
+	awaitLateSignal(t, dialer.written, "alpha.call catalogue request on N's connection")
 	stand.minter.EndTurn("late-N")
 	next := &testTurnTools{ctx: agenttools.RunContext{RunID: "late-N+1", Session: string(stand.sess.ID()), PaneAccess: &turnPaneAccess{run: "late-N+1"}}, grant: content.Grant{}, dispatcher: stand.dispatcher}
 	if err := stand.minter.BeginTurn("late-N", turnbearer.Authority{Tools: next}); err != nil {

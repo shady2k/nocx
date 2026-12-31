@@ -196,6 +196,17 @@ func (s *WSServer) registerIntegration(sid session.ID, shell string, status stri
 		s.integrations = make(map[session.ID]*integrationStatus)
 	}
 	s.integrations[sid] = &integrationStatus{shell: shell, shellVersion: shellVersion, status: status, reason: reason}
+	if s.sessionShells == nil {
+		s.sessionShells = make(map[session.ID]string)
+	}
+	// "auto" is the integration axis saying nocx pinned no shell, not a
+	// shell name: the far side's login shell is detected by the completion
+	// probe itself. Record it only when an open already proved the real
+	// binary (hosted opens call noteSessionShell before this), so a later
+	// registration never replaces a proved shell with the placeholder.
+	if shell != string(ssh.ShellAuto) {
+		s.sessionShells[sid] = shell
+	}
 	s.armStartupBoundLocked(sid, status, bound)
 	s.integrationMu.Unlock()
 	if cause := s.pendingSessionLoss[sid]; cause != "" {
@@ -300,6 +311,9 @@ func (s *WSServer) expireIntegrationStartup(sid session.ID) {
 // right whatever an opener puts in its result, which is also why internal/app
 // keeps its own empty-status cutoff for that carrier.
 func (s *WSServer) registerOpenedIntegration(sess session.Session, cfg session.Config, hosted *HostedSessionOpen) {
+	if hosted != nil && hosted.IntegrationShell != "" {
+		s.noteSessionShell(sess.ID(), hosted.IntegrationShell)
+	}
 	if carrier, ok := sess.(interface{ PlainSSH() bool }); ok && carrier.PlainSSH() {
 		return
 	}
@@ -394,6 +408,30 @@ func remoteShellName(cfg *ssh.ConnectConfig) string {
 	return string(ssh.ShellAuto)
 }
 
+// noteSessionShell records the shell a session's open reported, independent
+// of whether the session entered the integration axis. A session with no
+// integration (conventional by design) still has a shell whose completion
+// must run.
+func (s *WSServer) noteSessionShell(sid session.ID, shell string) {
+	if sid == "" || shell == "" {
+		return
+	}
+	s.integrationMu.Lock()
+	if s.sessionShells == nil {
+		s.sessionShells = make(map[session.ID]string)
+	}
+	s.sessionShells[sid] = shell
+	s.integrationMu.Unlock()
+}
+
+// sessionShell returns the recorded shell for sid, or "" when no launch
+// record has named one.
+func (s *WSServer) sessionShell(sid session.ID) string {
+	s.integrationMu.Lock()
+	defer s.integrationMu.Unlock()
+	return s.sessionShells[sid]
+}
+
 // unregisterIntegration drops a session's axis, called from the same teardown
 // that drops its lanes so the map cannot grow with dead sessions.
 //
@@ -404,6 +442,7 @@ func remoteShellName(cfg *ssh.ConnectConfig) string {
 func (s *WSServer) unregisterIntegration(sid session.ID) {
 	s.integrationMu.Lock()
 	delete(s.integrations, sid)
+	delete(s.sessionShells, sid)
 	// The bound goes with the entry: a timer for a session nobody can reach
 	// would fire into a map it no longer appears in, and the pane it was
 	// armed for is gone.
@@ -430,6 +469,7 @@ func (s *WSServer) unregisterIntegrationFor(sess session.Session) {
 	}
 	sid := sess.ID()
 	delete(s.integrations, sid)
+	delete(s.sessionShells, sid)
 	s.stopStartupBoundLocked(sid)
 	waiters := s.integrationWaiters[sid]
 	delete(s.integrationWaiters, sid)

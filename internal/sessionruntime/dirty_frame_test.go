@@ -113,6 +113,31 @@ func TestFrameTrackerSkippedSampleForcesFreshRead(t *testing.T) {
 	}
 }
 
+func TestScrollReusesOnlyIdenticalPublishedRows(t *testing.T) {
+	s := obsSession(t, harnessGeometry(24, 6))
+	write := func(text string) {
+		t.Helper()
+		if err := s.Ingest([]byte(text)); err != nil {
+			t.Fatal(err)
+		}
+		want, err := EncodeFrame(s.Snapshot())
+		if err != nil || s.latest == nil || !bytes.Equal(want, s.latest.bytes) {
+			t.Fatalf("published frame differs from independent read after %q: %v", text, err)
+		}
+	}
+	write("one\r\ntwo\r\n\x1b[32m界e\u0301\x1b[0m\r\nfour\r\nfive\r\nsix")
+	write("\r")
+	before := s.frameRows.rows
+	// Move two lines, then restyle a moved line without changing its text.
+	write("\nseven\r\neight\x1b[2;1H\x1b[31mfour\x1b[0m")
+	for _, i := range []int{0, 2} {
+		if &s.frameRows.rows[i].row.Cells[0] != &before[i+2].row.Cells[0] {
+			t.Fatalf("unchanged line %d allocated fresh cells after scrolling", i)
+		}
+	}
+	write("\x1b[6;1H\nnine")
+}
+
 func BenchmarkActiveUpdates(b *testing.B) {
 	for _, tc := range []struct {
 		name  string

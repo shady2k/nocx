@@ -15,6 +15,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { cleanup, render, fireEvent } from '@solidjs/testing-library'
 import type { MachineFacts } from './agent-machine'
+import { setActiveLocale } from './i18n/locale-model'
 import { AgentApprovalDialog, HostKeyDialog } from './host-key-dialog'
 
 // The shape the backend actually sends: agent_approval.go composes the path
@@ -281,6 +282,20 @@ describe('HostKeyDialog — host-key-only ask (unchanged by ADR-0069)', () => {
 
 describe('HostKeyDialog — connect-time integration-method ask (ADR-0069)', () => {
   afterEach(cleanup)
+
+  it('names the Russian choices exactly as the consent note and editor do', () => {
+    setActiveLocale('ru')
+    try {
+      const { view } = openHostKeyDialog({ helperAsk: { fingerprint: 'SHA256:trusted' } })
+      const note = view.getByText(/также разрешает/).textContent
+      for (const name of ['Raw', 'Скрипты', 'Хелпер']) {
+        expect(view.getByText(name)).toBeTruthy()
+        expect(note).toContain(name)
+      }
+    } finally {
+      setActiveLocale('en')
+    }
+  })
 
   it('on an already-trusted machine asks about the method alone, with no host-key action', () => {
     const { view, onChooseMethod } = openHostKeyDialog({

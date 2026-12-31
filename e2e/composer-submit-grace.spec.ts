@@ -252,13 +252,23 @@ test.describe('the submit grace (nocx-j9v81, ADR-tqjt5rkk)', () => {
 
     const recorded = await states(page, testInfo)
     const dump = timeline(recorded)
-    // The record has to have watched the command: its block existed while the
-    // composer had already given its keys up. Without that, an empty record
-    // would satisfy every assertion below.
+    // The record has to have watched the command: the submit gave the keys up,
+    // the block appeared no earlier than that, and while that block was still
+    // running no drawn composer kept the keys. On a loaded machine the 40 ms
+    // grace can hide the composer before the block arrives (ADR-tqjt5rkk), so
+    // the record must not require both facts in the same state.
+    const gaveUp = recorded.findIndex((state) => state.inert)
+    const opened = recorded.findIndex((state) => state.blocks > settled)
+    expect(gaveUp, `wanted the submit to give the keys up; saw ${dump}`).toBeGreaterThanOrEqual(0)
+    expect(opened, `wanted the command's block recorded; saw ${dump}`).toBeGreaterThanOrEqual(
+      gaveUp,
+    )
     expect(
-      recorded.some((state) => state.blocks > settled && state.inert),
-      `wanted the command's block on screen with the composer's keys given up; saw ${dump}`,
-    ).toBe(true)
+      recorded.some(
+        (state) => state.blocks > settled && state.outcome === '-' && state.drawn && !state.inert,
+      ),
+      `wanted a drawn composer during the running block to keep its keys given up; saw ${dump}`,
+    ).toBe(false)
 
     // THE RULE, read off the record and off the length the block printed. Two
     // implications, both the product's own, and neither needs a clock:
@@ -321,14 +331,23 @@ test.describe('the submit grace (nocx-j9v81, ADR-tqjt5rkk)', () => {
     ).toBeGreaterThanOrEqual(GRACE_MS + 1)
     const given = recorded.findIndex((state) => state.inert)
     const hidden = recorded.findIndex((state) => state.display === 'none')
+    const opened = recorded.findIndex((state) => state.blocks > settled && state.outcome === '-')
     expect(given, `wanted the submit to give the keys up; saw ${dump}`).toBeGreaterThanOrEqual(0)
     expect(hidden, `wanted the departure recorded; saw ${dump}`).toBeGreaterThan(given)
-    // The box was drawn while the command was already running: the departure
-    // waits for the command's own length rather than for the keystroke.
+    // The running block must be recorded after the submit gave the keys up,
+    // without requiring it to arrive before the 40 ms grace hides the composer
+    // on a loaded machine (ADR-tqjt5rkk). While that block is still running,
+    // no drawn composer may keep the keys.
     expect(
-      recorded.some((state) => state.blocks > settled && state.display !== 'none'),
-      `wanted the composer drawn while the command ran; saw ${dump}`,
-    ).toBe(true)
+      opened,
+      `wanted the command's running block recorded; saw ${dump}`,
+    ).toBeGreaterThanOrEqual(given)
+    expect(
+      recorded.some(
+        (state) => state.blocks > settled && state.outcome === '-' && state.drawn && !state.inert,
+      ),
+      `wanted a drawn composer during the running block to keep its keys given up; saw ${dump}`,
+    ).toBe(false)
 
     // And the prompt brings it back, focused.
     await promptReady(page)

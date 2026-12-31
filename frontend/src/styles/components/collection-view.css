@@ -37,6 +37,7 @@
   min-height: 0;
   overflow-y: auto;
   padding: var(--space-2) 0;
+  container-type: inline-size;
 }
 
 /* Everything below the list, inside the one scroller: the Connections page's
@@ -82,7 +83,7 @@
 }
 
 .ui-collection-row:hover {
-  background: color-mix(in srgb, white, transparent 97%);
+  background: var(--color-surface-hover);
 }
 
 /* A row that does nothing anywhere stays unlit under the pointer: its own
@@ -124,4 +125,17 @@
   gap: var(--space-1);
   flex: 0 0 auto;
   margin-left: auto;
+}
+
+@container (max-width: 480px) {
+  .ui-collection-row {
+    flex-wrap: wrap;
+    row-gap: var(--space-2);
+  }
+
+  .ui-collection-row__actions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+  }
 }

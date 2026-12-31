@@ -46,8 +46,11 @@ import {
   constrainLedgeToViewport,
   deriveTerrain,
   isLedgeUsable,
+  obstacleClipPath,
+  obstacleSpans,
   type Ledge,
   type LedgeCandidate,
+  type ObstacleRect,
   type Span,
 } from './terrain'
 import { onPetsSettingsChanged, petHeight, petPack, petsEnabled } from './setting'
@@ -99,6 +102,22 @@ export const DEFAULT_LEDGES: readonly LedgeSource[] = [
 ]
 
 const ACTIVE_PANE_SELECTOR = '.pane.active'
+const BANNER_SELECTORS = [
+  '.ui-status-card',
+  '.nocx-unreconciled-notice',
+  '.nocx-integration-notice',
+  '.nocx-publish-notice',
+  '.nocx-pane-error',
+  '.nocx-tool-surface-notice',
+] as const
+const BANNER_ELEMENT_SELECTOR = BANNER_SELECTORS.join(', ')
+const PANE_BANNER_SELECTOR = BANNER_SELECTORS.map((s) => `${ACTIVE_PANE_SELECTOR} ${s}`).join(', ')
+
+function wasActivePane(oldValue: string | null): boolean {
+  if (oldValue === null) return false
+  const classes = oldValue.split(/\s+/)
+  return classes.includes('pane') && classes.includes('active')
+}
 
 export function timingFrom(pack: PetPack, loaded: LoadedPack | null = null): PetTiming {
   const clipTiming = (name: string) => {
@@ -413,6 +432,13 @@ export class PetOverlay {
     coveredStale: boolean
   } | null = null
   private _stale = true
+  private _obstacles: ObstacleRect[] = []
+  private _obstaclesStale = true
+  /** Tracked active-pane banners, kept in sync by MutationObserver so follow
+   *  frames measure only known candidates instead of rescanning the tree. */
+  private _obstacleCandidates: Set<Element> | null = null
+  private _resizeObserver: ResizeObserver | null = null
+  private _clipPath = ''
   private _viewport = { width: 0, height: 0 }
   private _disposed = false
   private _running = false
@@ -581,6 +607,7 @@ export class PetOverlay {
   /** The layout moved; re-read it before the next frame. */
   invalidate(): void {
     this._stale = true
+    this._obstaclesStale = true
     if (this._standingOn !== null) this._standingOn.coveredStale = true
   }
 
@@ -592,6 +619,9 @@ export class PetOverlay {
     this._observers.length = 0
     this._nearWatched.clear()
     this._near?.clear()
+    this._obstacleCandidates?.clear()
+    this._obstacleCandidates = null
+    this._resizeObserver = null
   }
 
   // ── geometry ─────────────────────────────────────────────────────────────
@@ -623,6 +653,7 @@ export class PetOverlay {
     if (typeof ResizeObserver !== 'undefined') {
       const ro = new ResizeObserver(mark)
       ro.observe(this._host)
+      this._resizeObserver = ro
       this._observers.push(ro)
     }
     if (typeof IntersectionObserver !== 'undefined') {
@@ -640,8 +671,11 @@ export class PetOverlay {
       this._discover(this._blocks)
     }
     if (typeof MutationObserver !== 'undefined') {
+      this._obstacleCandidates = new Set()
+      this._discoverObstacles(this._blocks)
       const mo = new MutationObserver((records) => {
         this._rediscover(records)
+        this._rediscoverObstacles(records)
         // Keep tracking removals even in a background pane. Its descendants
         // cannot change the default terrain until the pane itself is shown.
         // Pane transitions, shared chrome and custom ledges still invalidate.
@@ -664,15 +698,25 @@ export class PetOverlay {
       // Meta updates mutate existing Text nodes in place, whose ink narrows
       // usable ground even while the scroll position stands still. The
       // attribute filter is what keeps this affordable — the editor rewrites
-      // other attributes on every keystroke.
+      // other attributes on every keystroke. `attributeOldValue` lets banner
+      // discovery spot pane activation edges without rescanning active panes
+      // on unrelated class toggles.
       mo.observe(this._blocks, {
         childList: true,
         subtree: true,
         characterData: true,
         attributes: true,
         attributeFilter: ['class'],
+        attributeOldValue: true,
       })
       this._observers.push(mo)
+    }
+    const fonts = document.fonts
+    if (fonts !== undefined && typeof fonts.addEventListener === 'function') {
+      fonts.addEventListener('loadingdone', mark)
+      this._observers.push({
+        disconnect: () => fonts.removeEventListener('loadingdone', mark),
+      })
     }
     // On the DOCUMENT, in the capture phase. A scroll event does not bubble,
     // and the animal lives over the whole window rather than inside the
@@ -782,10 +826,107 @@ export class PetOverlay {
     return out
   }
 
+  private _trackObstacle(el: Element): void {
+    const candidates = this._obstacleCandidates
+    if (!candidates || candidates.has(el)) return
+    candidates.add(el)
+    this._resizeObserver?.observe(el)
+  }
+
+  private _untrackObstacle(el: Element): void {
+    const candidates = this._obstacleCandidates
+    if (!candidates || !candidates.delete(el)) return
+    this._resizeObserver?.unobserve(el)
+  }
+
+  private _discoverObstacles(root: Element): void {
+    if (!this._obstacleCandidates) return
+    if (root.matches(PANE_BANNER_SELECTOR)) this._trackObstacle(root)
+    if (root.closest(ACTIVE_PANE_SELECTOR) !== null) {
+      for (const el of root.querySelectorAll(BANNER_ELEMENT_SELECTOR)) {
+        this._trackObstacle(el)
+      }
+      return
+    }
+    const pane = root.closest('.pane')
+    if (pane !== null && !pane.matches(ACTIVE_PANE_SELECTOR)) return
+    for (const el of root.querySelectorAll(PANE_BANNER_SELECTOR)) {
+      this._trackObstacle(el)
+    }
+  }
+
+  private _rediscoverObstacles(records: readonly MutationRecord[]): void {
+    const candidates = this._obstacleCandidates
+    if (!candidates) return
+    let prune = false
+    for (const record of records) {
+      if (record.type === 'characterData') continue
+      if (record.type === 'attributes') {
+        if (!(record.target instanceof Element)) continue
+        const target = record.target
+        if (target.matches(ACTIVE_PANE_SELECTOR)) {
+          if (!wasActivePane(record.oldValue)) this._discoverObstacles(target)
+        } else if (wasActivePane(record.oldValue)) {
+          prune = true
+        } else {
+          if (target.matches(PANE_BANNER_SELECTOR)) this._trackObstacle(target)
+          else if (candidates.has(target)) this._untrackObstacle(target)
+        }
+        continue
+      }
+      for (const node of record.addedNodes) {
+        if (node instanceof Element) this._discoverObstacles(node)
+      }
+      if (record.removedNodes.length > 0) prune = true
+    }
+    if (!prune || candidates.size === 0) return
+    for (const el of candidates) {
+      if (!el.isConnected || !el.matches(PANE_BANNER_SELECTOR)) {
+        this._untrackObstacle(el)
+      }
+    }
+  }
+
+  private _refreshObstacles(
+    hostLeft = this._hostLeft,
+    hostTop = this._hostTop,
+    viewport = this._viewport,
+  ): void {
+    const obstacles: ObstacleRect[] = []
+    const collect = (el: Element): void => {
+      if (!(el instanceof HTMLElement)) return
+      if (el.closest('[hidden]') !== null || isInvisible(el)) return
+      const r = el.getBoundingClientRect()
+      if (r.width <= 0 || r.height <= 0) return
+      obstacles.push({
+        left: r.left - hostLeft,
+        right: r.right - hostLeft,
+        top: r.top - hostTop,
+        bottom: r.bottom - hostTop,
+      })
+    }
+    if (this._obstacleCandidates !== null) {
+      for (const el of this._obstacleCandidates) collect(el)
+    } else {
+      if (this._blocks.matches(PANE_BANNER_SELECTOR)) collect(this._blocks)
+      for (const el of this._blocks.querySelectorAll(PANE_BANNER_SELECTOR)) collect(el)
+    }
+    this._obstacles = obstacles
+    this._obstaclesStale = false
+    const clipPath = obstacleClipPath(viewport, obstacles)
+    if (this._clipPath !== clipPath) {
+      this._clipPath = clipPath
+      this._layer.style.clipPath = clipPath
+    }
+  }
+
   private _measure(): void {
     const host = this._host.getBoundingClientRect()
     this._hostLeft = host.left
     this._hostTop = host.top
+    const viewport = { width: host.width, height: host.height }
+    this._viewport = viewport
+    this._refreshObstacles(host.left, host.top, viewport)
     const candidates: LedgeCandidate[] = []
     /** The shelf the animal may fall back to when the sill has no room: the
      *  tab strip, whose own usable span the sweep works out below. */
@@ -828,8 +969,6 @@ export class PetOverlay {
         candidates.push(candidate)
       }
     }
-    const viewport = { width: host.width, height: host.height }
-    this._viewport = viewport
     this._terrain = deriveTerrain(candidates, {
       ...DEFAULT_TERRAIN,
       petHeight: this._height,
@@ -877,7 +1016,10 @@ export class PetOverlay {
     const sillBand = { top: sill.y - this._height, bottom: sill.y }
     // The active transcript is the source of the ink above the composer.
     // Window-level siblings (such as toasts) have their own layout and layer.
-    const covered = inkInside(pane ?? this._blocks, sillBand, origin)
+    const covered = [
+      ...inkInside(pane ?? this._blocks, sillBand, origin),
+      ...obstacleSpans(this._obstacles, sillBand),
+    ]
     const clear = clearSpan(sill, covered, halfBody + DEFAULT_TERRAIN.inset)
     const shelf = this._terrain.find((ledge) => ledge.id === stripId)
     const fallback = shelf ?? this._terrain.filter((ledge) => ledge.y <= sill.y).pop()
@@ -896,11 +1038,16 @@ export class PetOverlay {
   private _coveredFor(el: Element, source: LedgeSource, edge: number): Span[] {
     const band = { top: edge - this._height, bottom: edge }
     const origin = { x: this._hostLeft, y: this._hostTop }
-    return source.edge === 'bottom' ? inkInside(el, band, origin) : inkAbove(el, band, origin)
+    if (source.edge === 'bottom') return inkInside(el, band, origin)
+    return [...inkAbove(el, band, origin), ...obstacleSpans(this._obstacles, band)]
   }
 
   /** Keep the ledge underfoot current without re-deriving the world. */
   private _follow(): void {
+    if (this._obstaclesStale) {
+      this._refreshObstacles()
+      if (this._standingOn !== null) this._standingOn.coveredStale = true
+    }
     const held = this._standingOn
     if (held === null) return
     if (!held.el.isConnected) {

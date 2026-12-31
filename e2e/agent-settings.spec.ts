@@ -111,7 +111,13 @@ test.describe('Settings lists connector readiness and models (nocx-a62cl.14.4)',
             },
             { once: true },
           )
-          scroller.scrollTop += 1
+          // WebKit centres the clicked element and clamps the scroller at its
+          // maximum, so adding one there would be a no-op. Move it either way
+          // there is room: any position change queues the scroll we need.
+          const maxScroll = scroller.scrollHeight - scroller.clientHeight
+          if (maxScroll < 1) throw new Error('Settings scroll container cannot scroll')
+          scroller.scrollTop =
+            scroller.scrollTop >= maxScroll ? scroller.scrollTop - 1 : scroller.scrollTop + 1
         },
         { once: true },
       )

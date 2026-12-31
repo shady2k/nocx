@@ -18,107 +18,20 @@ import {
   selectSavedSSHProfile,
   openHelperPaneAfterServing,
 } from './harness'
-import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readStand } from './stand'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import path, { join } from 'node:path'
-import type { ChildProcess } from 'node:child_process'
-import { rpc } from './sshd-fixture'
+import { createShortRemoteHome, rpc, startSshd, stopSshd, type SshdFixture } from './sshd-fixture'
 
 const TAB = '.nocx-tab'
-const LOCAL_HOME = process.env.NOCX_E2E_HOME_DIR || path.resolve(__dirname, '..', '.e2e', 'home')
-
-interface RemoteFixture {
-  proc: ChildProcess
-  addr: string
-  userKey: string
-  knownHosts: string
-  /** The seeded repository's absolute path on the remote host. */
-  repo: string
-  /** The absolute path the remote pre-commit hook writes its marker to. */
-  marker: string
-  /** The hostile file's name, repo-relative: a space, a quote, a leading
-   *  dash and a newline. */
-  hostile: string
-  _wait: Promise<void>
-}
-
-/** Build (once per run) and spawn the fixture with a seeded repository; read
- *  its handshake. The repo is created by the fixture AT seedRoot — the spec
- *  owns the directory for cleanup, the fixture owns what goes in it. */
-function startRemoteSshd(seedRoot: string): RemoteFixture {
-  const bin = path.resolve(
-    process.env.TMPDIR ?? '/tmp',
-    `nocx-e2e-sshd-${process.pid}-${Date.now()}`,
-  )
-  if (!existsSync(bin)) {
-    execFileSync('go', ['build', '-o', bin, './cmd/e2e-sshd'], {
-      cwd: path.resolve(__dirname, '..'),
-    })
-  }
-  const proc = spawn(bin, ['-repo', seedRoot], { stdio: ['ignore', 'pipe', 'inherit'] })
-  const lines: string[] = []
-  let addr = ''
-  let userKey = ''
-  let knownHosts = ''
-  let repo = ''
-  let marker = ''
-  let hostile = ''
-  const deadline = Date.now() + 15_000
-  const reader = new Promise<void>((resolve, reject) => {
-    proc.stdout?.on('data', (chunk: Buffer) => {
-      for (const line of chunk.toString().split('\n')) {
-        const trimmed = line.trim()
-        if (!trimmed) continue
-        lines.push(trimmed)
-        if (trimmed.startsWith('ADDR=')) addr = trimmed.slice(5)
-        if (trimmed.startsWith('USERKEY=')) userKey = trimmed.slice(8)
-        if (trimmed.startsWith('KNOWNHOSTS=')) knownHosts = trimmed.slice(11)
-        if (trimmed.startsWith('REPO=')) repo = trimmed.slice(5)
-        if (trimmed.startsWith('MARKER=')) marker = trimmed.slice(7)
-        if (trimmed.startsWith('HOSTILE_B64=')) {
-          hostile = Buffer.from(trimmed.slice(12), 'base64').toString('utf8')
-        }
-        if (trimmed === 'READY') resolve()
-      }
-      if (Date.now() > deadline)
-        reject(new Error(`e2e-sshd did not print READY: ${lines.join('|')}`))
-    })
-    proc.on('exit', (code) =>
-      reject(new Error(`e2e-sshd exited early (${code}): ${lines.join('|')}`)),
-    )
-  })
-  return {
-    proc,
-    get addr() {
-      return addr
-    },
-    get userKey() {
-      return userKey
-    },
-    get knownHosts() {
-      return knownHosts
-    },
-    get repo() {
-      return repo
-    },
-    get marker() {
-      return marker
-    },
-    get hostile() {
-      return hostile
-    },
-    _wait: reader,
-  }
-}
 
 /** Seed the isolated home's known_hosts so the backend's ssh client accepts
  *  the fixture's host key. REPLACED, not appended: every fixture spawn mints
  *  fresh keys, and a stale line for a dead key makes the backend refuse. */
-function trustHostKey(fixture: RemoteFixture): void {
-  const sshDir = path.join(LOCAL_HOME, '.ssh')
+function trustHostKey(knownHosts: string): void {
+  const sshDir = path.join(readStand().home, '.ssh')
   mkdirSync(sshDir, { recursive: true, mode: 0o700 })
-  writeFileSync(path.join(sshDir, 'known_hosts'), fixture.knownHosts + '\n')
+  writeFileSync(path.join(sshDir, 'known_hosts'), knownHosts + '\n')
 }
 
 // Both integration methods that give a pane blocks. Helper runs the shell
@@ -129,11 +42,16 @@ function trustHostKey(fixture: RemoteFixture): void {
 for (const method of ['Helper', 'Script'] as const) {
   test(`Stop ends a command running on an ssh host (${method})`, async ({ page }) => {
     test.setTimeout(180_000)
-    const seedRoot = mkdtempSync(join(process.env.NOCX_E2E_HOME_DIR ?? tmpdir(), 'nocx-stop-'))
-    const fixture = startRemoteSshd(seedRoot)
+    const remoteHome = createShortRemoteHome()
+    const seedRoot = mkdtempSync(join(readStand().home, 'nocx-stop-'))
+    let fixture: SshdFixture | null = null
     try {
-      await fixture._wait
-      trustHostKey(fixture)
+      fixture = await startSshd({
+        home: remoteHome,
+        cwd: seedRoot,
+        args: ['-repo', seedRoot],
+      })
+      trustHostKey(fixture.knownHosts)
       await page.goto('/')
       await expect(page.locator(TAB)).toHaveCount(1)
       await appReadyForInput(page)
@@ -143,9 +61,9 @@ for (const method of ['Helper', 'Script'] as const) {
         type: 'ssh',
         name: profileName,
         options: {
-          host: fixture.addr.split(':')[0],
-          port: Number(fixture.addr.split(':')[1]),
-          user: 'e2e',
+          host: fixture.host,
+          port: fixture.port,
+          user: fixture.user,
           keyPath: fixture.userKey,
         },
       })
@@ -185,7 +103,15 @@ for (const method of ['Helper', 'Script'] as const) {
       await expect(running).toHaveCount(0, { timeout: 15_000 })
       await promptReady(page)
     } finally {
-      fixture.proc.kill()
+      if (fixture !== null) {
+        const markerLine = fixture.lines().find((entry) => entry.startsWith('MARKER='))
+        await stopSshd(fixture)
+        if (markerLine) {
+          rmSync(path.dirname(markerLine.slice(7)), { recursive: true, force: true })
+        }
+      }
+      rmSync(seedRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+      rmSync(remoteHome, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     }
   })
 }

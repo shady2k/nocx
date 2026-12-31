@@ -85,10 +85,10 @@ const wailsShim: Plugin = {
   },
 }
 
-export default defineConfig(
+export default defineConfig((env) =>
   // strictPort on purpose: a silent bump to 5174 leaves the tunnel pointing at
   // a port nothing serves, which reads as a broken app rather than a busy port.
-  mergeConfig(base, {
+  mergeConfig(base(env), {
     plugins: [wailsShim],
     server: { port: webPort, strictPort: true },
   }),

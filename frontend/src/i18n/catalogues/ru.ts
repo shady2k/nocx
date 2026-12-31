@@ -122,11 +122,6 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'settings.terminal.scrollbackLines.label': 'Прокручивать назад, не более',
   'settings.terminal.scrollbackLines.description':
     'Сколько строк вывода терминал хранит над текущим экраном. Чистка идёт страницами (~400 КБ), поэтому хранится чуть больше — на десятки строк. Богато размеченный вывод хранится хуже: раньше срабатывает потолок памяти эмулятора. Уменьшение чистит прокрутку сразу. 0 — прокрутки нет, вывод доступен постоянному захвату.',
-  'settings.terminal.completionMode.label': 'Автодополнение команд',
-  'settings.terminal.completionMode.description':
-    'Действует в новых сессиях. В режиме „Оболочка“ строку редактирует и Tab обрабатывает сама оболочка.',
-  'settings.terminal.completionMode.option.nocx': 'nocx',
-  'settings.terminal.completionMode.option.shell': 'Оболочка',
   'settings.terminal.fontFamily.label': 'Гарнитура шрифта',
   'settings.terminal.fontFamily.description':
     'Моноширинный шрифт для вывода терминала и редактора команд. Nordwand Mono и OpenMono поставляются вместе с nocx и работают без сети. Вариант «Системный» использует шрифты темы.',
@@ -227,6 +222,34 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'ui.completion.source.host': 'хост',
   'ui.completion.source.snippet': 'сниппет',
   'ui.completion.source.function': 'функция',
+  'ui.completion.source.spec': 'справка',
+  'ui.completion.kind.directory': 'Папка',
+  'ui.completion.kind.file': 'Файл',
+  'ui.completion.group.history': 'История',
+  'ui.completion.hint.insert': '↵ вставить',
+  'ui.completion.hint.cycle': 'tab ↹ переключать',
+  'ui.completion.hint.navigate': '↑ ↓ навигация',
+  'ui.completion.hint.acceptContinue': '→ принять и продолжить',
+  'ui.completion.hint.dismiss': 'esc закрыть',
+  'ui.completion.empty.noMatches': 'Совпадений нет',
+  'ui.completion.empty.noSubdirsHere': 'В этой папке нет подпапок',
+  'ui.completion.empty.noSubdirsIn': 'В {dir} нет подпапок',
+  'ui.completion.empty.folderEmpty': 'Эта папка пуста',
+  'ui.completion.empty.dirEmpty': '{dir} пуста',
+  'ui.completion.empty.shellUnavailable': 'Автодополнение оболочки недоступно: {reason}',
+  'ui.completion.empty.sshConfig': 'Конфигурация SSH: {reason}',
+  'ui.completion.empty.sshConfigDetail': 'Конфигурация SSH: {reason} — {detail}',
+  'ui.completion.empty.commandNames.ready': 'Нет подходящих имён команд',
+  'ui.completion.empty.commandNames.stale':
+    'Список команд может быть устаревшим — последнее сканирование {age} назад',
+  'ui.completion.empty.commandNames.timedOut':
+    'Превышено время ожидания списка команд — сканирование на этом хосте не завершилось вовремя',
+  'ui.completion.empty.commandNames.failed': 'Не удалось получить список команд на этом хосте',
+  'ui.completion.empty.commandNames.failedReason': 'Не удалось получить список команд — {reason}',
+  'ui.completion.empty.commandNames.running': 'Список команд ещё загружается',
+  'ui.completion.age.seconds': '{count} с',
+  'ui.completion.age.minutes': '{count} мин',
+  'ui.completion.age.hours': '{count} ч',
   'ui.watch.polling': 'Опрос',
   'ui.rowList.remove': 'Удалить',
   'ui.dialog.closeAria': 'Закрыть диалог',
@@ -605,9 +628,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'hostKey.agent.saving': 'Сохранение…',
   'hostKey.agent.allowed.aria': 'Что будет разрешено',
   'hostKey.method.aria': 'Способ интеграции',
-  'hostKey.method.raw.label': 'Без интеграции',
-  'hostKey.method.script.label': 'Скрипт',
-  'hostKey.method.helper.label': 'Помощник',
+  'hostKey.method.raw.label': 'Raw',
+  'hostKey.method.script.label': 'Скрипты',
+  'hostKey.method.helper.label': 'Хелпер',
   'hostKey.fingerprint.label': 'Отпечаток',
   'hostKey.fingerprint.offered': 'Предложенный отпечаток',
   'tabs.menu.rename': 'Переименовать…',
@@ -618,6 +641,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'tabs.menu.newNote': 'Новая заметка',
   'tabs.menu.newWorkspace': 'Новое рабочее пространство…',
   'tabs.newTab.aria': 'Новая вкладка',
+  'shell.commands': 'Команды',
+  'shell.commands.shortcut': 'Команды ⌘K',
+  'shell.panels': 'Панели',
   'tabs.more.aria': 'Ещё',
   'tabs.showAll.aria': 'Показать все рабочие пространства',
   'tabs.filter.placeholder': 'Фильтровать вкладки…',
@@ -689,7 +715,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'hostKey.firstTime.body':
     'nocx впервые видит этот хост. Если вы доверяете этой машине, примите её ключ — он будет сохранён в ~/.ssh/known_hosts.',
   'hostKey.method.helper.title':
-    'Развернуть помощник nocx — панель Git и всё, что требует больше, чем оболочка.',
+    'Установить хелпер nocx для работы с Git, файлами и портами на этой машине.',
   'hostKey.method.raw.title': 'Без интеграции — простой терминал, на хост ничего не записывается.',
   'hostKey.method.script.title':
     'Скрипты оболочки, которые поставляет nocx: блоки команд, автодополнение, без скомпилированного файла.',
@@ -931,9 +957,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connections.toasts.saved': 'Сохранено:',
   'connections.toasts.saveFailedHead': 'Не удалось сохранить подключение:',
   'connections.helperAsk.lead':
-    'Выберите, как nocx интегрируется с этой машиной. Метод сохраняется для машины — так открываются все вкладки к ней, из любого сохранённого подключения и из набранного ssh, — и разрешение на развёртывание хелпера nocx здесь запоминается вместе с ним, поэтому вопрос задаётся один раз.',
+    'Выберите способ интеграции для этой машины. nocx запомнит выбор для всех новых вкладок, открытых через сохранённые подключения или команду ssh.',
   'connections.helperAsk.consent':
-    'Выбор «Хелпер» также разрешает nocx развернуть здесь свой бинарный файл; Raw и «Скрипты» этого не делают.',
+    'Выбор «Хелпер» также разрешает nocx установить здесь свой бинарный файл. Raw открывает обычный терминал, а «Скрипты» добавляют блоки команд без установки хелпера.',
   'connections.helperAsk.changeLater': 'Передумать можно позже в настройках подключения.',
   'connections.helperAsk.changeLaterTyped':
     'Чтобы изменить это позже, сохраните подключение к этой машине и откройте его настройки.',
@@ -1096,6 +1122,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connections.group.fieldReadyTimeout': 'Тайм-аут готовности (мс)',
   'connections.group.fieldAgentForward': 'Проброс агента',
   'connections.group.fieldPortDiscovery': 'Определение порта',
+  'connections.group.impactUnavailable':
+    'Не удалось проверить затронутые подключения. Повторите попытку.',
   'connections.group.notSetInherit': '— Не задано (наследуется) —',
   'connections.group.inheritedHint':
     'Наследуется всеми подключениями этой группы и её подгруппами, если подключение не переопределяет значение.',
@@ -1219,9 +1247,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'Пробросов нет — добавьте один, чтобы открывать его автоматически при подключении.',
   'connections.forward.removeHead': 'Удалить проброс',
   'connections.mode.hostAuto': 'Авто — nocx выбирает при подключении',
-  'connections.mode.desiredScript': 'Скрипты — только скрипты, никогда хелпер',
+  'connections.mode.desiredScript': 'Скрипты — блоки команд без хелпера',
   'connections.mode.desiredRaw': 'Raw — без интеграции',
-  'connections.mode.desiredHelper': 'Хелпер — развернуть бинарный файл nocx',
+  'connections.mode.desiredHelper': 'Хелпер — установка с разрешения',
   // ── Connections auth editor + password prompt ───────────────────────────
   // (frontend/src/authentication-editor.tsx, frontend/src/connection-password-prompt.tsx)
   'connections.auth.inherit': 'Унаследовать',
@@ -1232,6 +1260,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'connections.auth.password': 'Пароль',
   'connections.auth.passwordSavesOnConnection':
     'Новый пароль сохраняется в подключении — здесь показана только привязка.',
+  'connections.auth.useGroup': 'Использовать данные группы',
+  'connections.auth.previewFailed':
+    'Не удалось загрузить настройки SSH. Выберите группу заново или снова откройте подключение.',
   'connections.auth.notSetInherit': '— Не задано (наследуется) —',
   'connections.auth.yourUsername': '— Имя пользователя этой машины —',
   'connections.auth.none': '— Нет —',
@@ -2110,7 +2141,9 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'agents.installed.notInstalled': 'Не установлен',
   'agents.installed.installed': 'Установлен',
   'agents.installed.notConfigured': 'Не настроен',
-  'agents.installed.hint.notInstalled': 'Установите pi, чтобы использовать этого агента.',
+  'agents.installed.hint.notInstalled': 'Установите {agent}, чтобы использовать этого агента.',
+  'agents.installed.activeAnswering': 'Отвечает',
+  'agents.installed.useForAnswering': 'Использовать для ответов',
   'agents.installed.models': 'Модели, доступные этому агенту:',
   'agents.installed.modelsAvailable': {
     one: 'Доступна {count} модель',
@@ -2124,6 +2157,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'agents.installed.notReady': 'Не готов',
   'agents.installed.invalid': 'Непригоден',
   'agents.installed.unknown': 'Не удалось определить',
+  'agents.installed.toolBoundary.byInstruction':
+    'Правилам подтверждения nocx следуют только инструменты, полученные через мост nocx; встроенные инструменты этого агента и его собственные MCP-серверы им не подчиняются.',
   'agents.calibrate.title': 'Калибровка агента',
   'agents.cal.desc':
     'nocx просит привести агента в одно названное состояние за раз и подписывает экран состоянием, которое запрашивала. Именно эта подписанная проверка потом сверяет правило обнаружения — правило, сверенное с записью, которую никто не делал нарочно, ничего не доказывает.',
@@ -2642,6 +2677,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'rail.server.saveFailed':
     'Не удалось сохранить раскладку панели — после перезапуска она не восстановится',
   'serverPanel.terminal': 'К терминалу',
+  'serverPanel.retired':
+    'Соединение SSH завершено. Вернитесь в терминал и снова откройте «{module}» в меню «Сервер».',
   'machine.this': 'Эта машина',
   'serverPanel.status.marker': 'Состояние панели',
   'serverPanel.status.connecting': 'Подключение…',
@@ -3328,4 +3365,32 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'vault.passphrase.means': 'Чем вы подтвердите, что это вы',
   'secrets.kindPublicKey': 'Публичный ключ',
   'secrets.kindOtpSeed': 'Семя OTP',
+
+  'catalog.aria': 'Каталог подключений',
+  'catalog.title': 'Каталог',
+  'catalog.hostsCount': {
+    one: '{count} хост',
+    few: '{count} хоста',
+    many: '{count} хостов',
+    other: '{count} хоста',
+  },
+  'catalog.ssh': 'SSH',
+  'catalog.sshEmpty': 'Сохранённых SSH-хостов пока нет.',
+  'catalog.favorites': 'Избранное',
+  'catalog.favoritesEmpty': 'Закрепите SSH-хост, чтобы он был здесь.',
+  'catalog.addConnection': 'Управление подключениями',
+  'catalog.favorite': 'Добавить в избранное',
+  'catalog.unfavorite': 'Убрать из избранного',
+  'catalog.resize': 'Изменить ширину каталога',
+  'contextBar.aria': 'Контекст и инструменты рабочей области',
+  'contextBar.git': 'Git',
+  'contextBar.ports': 'Порты',
+  'contextBar.files': 'Файлы',
+  'contextBar.vault': 'Vault',
+  'contextBar.api': 'API',
+  'shell.toggleCatalog': 'Показать или скрыть каталог',
+  'shell.toggleInspector': 'Показать или скрыть инспектор',
+  'sidebar.pin': 'Закрепить инспектор',
+  'sidebar.unpin': 'Открепить инспектор',
+  'sidebar.close': 'Закрыть инспектор',
 }

@@ -84,16 +84,72 @@ func TestAChangedHostKeyCarriesWhatItChangedFrom(t *testing.T) {
 	}
 }
 
-// TestARefusedChannelIsTheCoordinatorsOwnRefusal: the file and install paths
-// already have a sentence for "this host will not serve that channel", and a
-// migration that reported it as a helper failure would have two vocabularies
-// for one fact.
+// TestARefusedChannelIsTheCoordinatorsOwnRefusal pins nocx-xzi2t: only an SFTP
+// channel whose subsystem request itself failed wraps ssh.ErrFSSubsystemRefused.
+// Exec lanes, forwards, and generic channel-open refusals (such as MaxSessions
+// returning "open failed") keep the helper's ErrCodeChannelRefused without
+// claiming SFTP was refused.
 func TestARefusedChannelIsTheCoordinatorsOwnRefusal(t *testing.T) {
 	h := &sshOverHelper{}
-	err := h.translate("host.example.com", refusalWith(proto.ErrCodeChannelRefused, nil))
-	if !errors.Is(err, ssh.ErrFSSubsystemRefused) {
-		t.Fatalf("translate = %v, want a refusal wrapping ErrFSSubsystemRefused", err)
-	}
+
+	t.Run("sftp subsystem failure wraps ErrFSSubsystemRefused", func(t *testing.T) {
+		err := h.translateChannel(proto.ChannelSFTP, "host.example.com", &helperclient.RefusalError{
+			Code:    proto.ErrCodeChannelRefused,
+			Message: "ssh: subsystem request failed",
+		})
+		if !errors.Is(err, ssh.ErrFSSubsystemRefused) {
+			t.Fatalf("translateChannel = %v, want a refusal wrapping ErrFSSubsystemRefused", err)
+		}
+	})
+
+	t.Run("sftp open failed does not claim subsystem refused", func(t *testing.T) {
+		err := h.translateChannel(proto.ChannelSFTP, "host.example.com", &helperclient.RefusalError{
+			Code:    proto.ErrCodeChannelRefused,
+			Message: `ssh: rejected: connect failed ("open failed")`,
+		})
+		if errors.Is(err, ssh.ErrFSSubsystemRefused) {
+			t.Fatalf("translateChannel = %v, must not wrap ErrFSSubsystemRefused for open failed", err)
+		}
+		var refusal *helperclient.RefusalError
+		if !errors.As(err, &refusal) || refusal.Code != proto.ErrCodeChannelRefused {
+			t.Fatalf("translateChannel = %v, want wrapped *RefusalError with code %q", err, proto.ErrCodeChannelRefused)
+		}
+		if !strings.Contains(err.Error(), "open failed") {
+			t.Fatalf("translateChannel = %q, want open failed preserved", err.Error())
+		}
+	})
+
+	t.Run("non-sftp channel refused does not claim subsystem refused", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{name: "lane open failed", err: &helperclient.RefusalError{Code: proto.ErrCodeChannelRefused, Message: `ssh: rejected: connect failed ("open failed")`}},
+			{name: "direct-tcpip subsystem text", err: &helperclient.RefusalError{Code: proto.ErrCodeChannelRefused, Message: "ssh: subsystem request failed"}},
+			{name: "generic refusal", err: refusalWith(proto.ErrCodeChannelRefused, nil)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				err := h.translate("host.example.com", tc.err)
+				if errors.Is(err, ssh.ErrFSSubsystemRefused) {
+					t.Fatalf("translate = %v, must not wrap ErrFSSubsystemRefused", err)
+				}
+				var refusal *helperclient.RefusalError
+				if !errors.As(err, &refusal) || refusal.Code != proto.ErrCodeChannelRefused {
+					t.Fatalf("translate = %v, want wrapped *RefusalError with code %q", err, proto.ErrCodeChannelRefused)
+				}
+			})
+		}
+	})
+
+	t.Run("direct-tcpip does not claim sftp subsystem refused", func(t *testing.T) {
+		err := h.translateChannel(proto.ChannelDirectTCPIP, "host.example.com", &helperclient.RefusalError{
+			Code:    proto.ErrCodeChannelRefused,
+			Message: "ssh: subsystem request failed",
+		})
+		if errors.Is(err, ssh.ErrFSSubsystemRefused) {
+			t.Fatalf("translateChannel = %v, must not wrap ErrFSSubsystemRefused for direct-tcpip", err)
+		}
+	})
 }
 
 // TestAnUnreachableHostKeepsItsOwnSentence: the class a person acts on is in

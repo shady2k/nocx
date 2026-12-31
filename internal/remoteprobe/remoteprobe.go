@@ -56,8 +56,9 @@ import (
 // answer is deliberately small because a carrier is payload-free.
 //
 // A probe is the other question. It is a fixed script from this repository plus
-// typed arguments, and the largest of them is the completion script — measured
-// 6,100 bytes of shell before a single argument is quoted into it. Bounding it
+// typed arguments, and the largest of them is the completion dispatcher (bash,
+// zsh and fish tiers in one script) — the whole quoted command is measured by
+// TestEveryProbeCommandFitsTheBound (18,724 bytes at writing). Bounding it
 // at the carrier's number is not a stricter version of the same rule; it is a
 // different rule, and applying it silently is how the completion probe stopped
 // being able to run at all: the command was composed, handed to the transport

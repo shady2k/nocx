@@ -225,6 +225,36 @@ export function changedTestNames(baseSource, headSource) {
     .sort()
 }
 
+// A colocated fixture can be shared by multiple specs. Resolve its direct
+// importers from the head tree, using the same flat e2e spec scope as the diff.
+function fixtureConsumers(changes, head, root, git) {
+  const fixtures = new Set(
+    changes
+      .flatMap(({ path, from }) => [path, from])
+      .filter((file) => file && /^e2e\/[^/]+\.fixture\.ts$/.test(file)),
+  )
+  if (!fixtures.size) return []
+  const patterns = [...fixtures].flatMap((file) => {
+    const name = './' + posix.basename(file)
+    return [name, name.slice(0, -3)].flatMap((specifier) =>
+      ["'", '"'].flatMap((quote) =>
+        ['from ', 'import '].flatMap((keyword) => ['-e', keyword + quote + specifier + quote]),
+      ),
+    )
+  })
+  try {
+    const matches = git(['grep', '-l', '-z', '-F', ...patterns, head, '--', 'e2e/*.spec.ts'], root)
+    return matches
+      .split('\0')
+      .map((record) => record.slice(head.length + 1))
+      .filter(isE2eSpecPath)
+  } catch (error) {
+    // Git grep uses exit status 1 for an unused fixture.
+    if (error.status === 1) return []
+    throw error
+  }
+}
+
 /**
  * The plan: changed spec files, and changed test functions by package.
  *
@@ -237,7 +267,7 @@ export function listChangedTests({ base, head, root = process.cwd(), git = runGi
   const changes = parseNameStatus(
     git(['diff', '--name-status', '-M', '-z', `${base}...${head}`], root),
   )
-  const specs = new Set()
+  const specs = new Set(fixtureConsumers(changes, head, root, git))
   const byPackage = new Map()
   for (const change of changes) {
     if (change.status === 'D') continue

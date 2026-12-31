@@ -65,8 +65,7 @@ const TAB = '.nocx-tab'
  *  main, where `SidebarViewDescriptor` grew `status` and dropped the parallel
  *  test hook. Two ways to name one button is the defect, whichever one a
  *  reader happens to find first. */
-const BELL = 'button[data-view="notifications"]'
-const BADGE = '.ui-badge'
+const BADGE = '[data-testid="inspector-unread"]'
 const INPUT = '.pane.active .nocx-editor-input'
 const LIST = '.notifications-panel__list'
 /** The panel's OWN rows. A run member is a RecordRow too and sits INSIDE its
@@ -281,7 +280,7 @@ test('a run collapses into one row that opens, and narrowing the feed leaves the
     await promptReady(page)
     await showSidebarView(page, 'notifications')
     await expect(page.getByText('Nothing to catch up on')).toBeVisible()
-    await expect(page.locator(BELL).locator(BADGE)).toHaveCount(0)
+    await expect(page.locator(BADGE)).toHaveCount(0)
     await backToTheTerminal(page)
 
     // One ordinary command first, and wait until the feed carries its ENDING.
@@ -301,7 +300,7 @@ test('a run collapses into one row that opens, and narrowing the feed leaves the
     await expect(page.locator(UNREAD_ROW).filter({ hasText: localSettling })).toHaveCount(1, {
       timeout: 30_000,
     })
-    const badge = page.locator(BELL).locator(BADGE)
+    const badge = page.locator(BADGE)
     await expect(badge).toHaveText(/^\d+$/)
     const waitingBefore = Number(await badge.textContent())
 

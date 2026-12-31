@@ -338,6 +338,33 @@ func TestTheSessionOutlivesTheConnectionWhenTheConnectionIsASocket(t *testing.T)
 	}
 }
 
+func TestLastLocalSessionCloseAllowsNewSpawnWhileSSHIsActive(t *testing.T) {
+	d := startDaemon(t, session.Shell{Path: "/bin/sh", Args: []string{"-c", "exit 0"}})
+	c := connect(t, d)
+	var first proto.SpawnResult
+	c.request(proto.OpSpawn, proto.SpawnParams{Cols: 80, Rows: 24}, &first)
+
+	release, err := d.svc.AdmitSSH()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	c.request(proto.OpCloseSession, proto.CloseSessionParams{Session: first.Entry.Session}, &proto.CloseSessionResult{})
+
+	var next proto.SpawnResult
+	c.request(proto.OpSpawn, proto.SpawnParams{Cols: 80, Rows: 24}, &next)
+	if next.Entry.Session == first.Entry.Session {
+		t.Fatal("new local open reused the closed session")
+	}
+	release()
+	c.request(proto.OpCloseSession, proto.CloseSessionParams{Session: next.Entry.Session}, &proto.CloseSessionResult{})
+	select {
+	case <-d.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("daemon did not retire after both owners released")
+	}
+}
+
 func TestLastSessionCloseDrainsAndUnlinksTheEndpointAfterProcessExit(t *testing.T) {
 	d := startDaemon(t, session.Shell{Path: "/bin/sh", Args: []string{"-c", "exit 0"}})
 	c := connect(t, d)

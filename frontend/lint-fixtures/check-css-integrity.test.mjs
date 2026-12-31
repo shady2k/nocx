@@ -53,3 +53,15 @@ describe('font-family token ownership', () => {
     expect(hits[0].detail).toContain('(1×)')
   })
 })
+
+it('rejects new kit spacing and paint overrides and absolute type fallbacks', () => {
+  const hits = checkCSSIntegrity({
+    entry: resolve(fixture, 'entry.css'),
+    stylesDir: resolve(fixture, 'styles'),
+    uiDir: resolve(fixture, 'ui'),
+  })
+  expect(hits.filter((v) => v.detail.includes('.fixture-widget:hover')).map((v) => v.rule)).toEqual(
+    ['surface-paints-kit', 'surface-spacing-kit'],
+  )
+  expect(hits.some((v) => v.rule === 'untokenised-type' && v.detail.includes('14px'))).toBe(true)
+})

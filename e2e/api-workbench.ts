@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 
-import { appReadyForInput, bindEndpoint, type VaultBackend } from './harness'
+import { openContextTool, appReadyForInput, bindEndpoint, type VaultBackend } from './harness'
 
 export const PLAYGROUND = 'Playground'
 export const ZEN = 'Zen'
@@ -15,7 +15,10 @@ export function treeRow(page: Page, workbench: Locator, name: string): Locator {
     .filter({ has: page.locator(`.ui-tree-row__name[title="${name}"]`) })
 }
 
-/** Reach the API workbench through its activity-bar entry and wait for its seeded tree. */
+export async function openApiFromContext(page: Page): Promise<void> {
+  await openContextTool(page, 'API')
+}
+
 export async function openWorkbench(
   page: Page,
   backend: VaultBackend,
@@ -27,7 +30,7 @@ export async function openWorkbench(
   await expect(page.locator('.nocx-tab-title').first()).not.toHaveText('', { timeout: 15_000 })
   await appReadyForInput(page)
 
-  await page.locator('.activity-bar button[data-action="api"]').click()
+  await openApiFromContext(page)
   const workbench = page.locator('.api-workbench')
   await expect(workbench).toBeVisible({ timeout: 15_000 })
   for (const name of expectedRows) {

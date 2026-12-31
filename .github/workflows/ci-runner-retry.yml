@@ -1,0 +1,47 @@
+# A CI job GitHub cancelled before its first step is retried once (ALX-5044,
+# nocx-cl16d; ADR-nwttwtpr).
+#
+# Measured on 2026-12-09 and 2026-12-23: `ci-mac` (and nightly's macOS jobs)
+# ended `cancelled` with `steps: []` after ~15 minutes and GitHub's annotation
+# "The job was not acquired by Runner of type hosted even after multiple
+# attempts", while every other job of the run passed. GitHub refuses a job
+# rerun while the run is still active, so this companion workflow triggers on
+# the completed CI run, checks it is still current for a pull request, reads
+# the run's own jobs and annotations, and re-runs only one job cancelled before
+# its first step for a missing runner (several such jobs are left for a person).
+#
+# It deliberately does not rerun a failed job, a job cancelled after a step
+# ran, a person's Cancel, or a run triggered by `workflow_call`. The trusted
+# script comes from the default branch, never from the triggering commit.
+name: CI runner retry
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+jobs:
+  retry-cancelled-before-start:
+    if: ${{ github.event.workflow_run.event != 'workflow_call' && github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.conclusion != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write # re-run the cancelled job and read this run's own jobs
+      checks: read # the annotation that says WHY a job was cancelled
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Retry a job GitHub cancelled before assigning a hosted runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: node scripts/ci-runner-retry.mjs apply

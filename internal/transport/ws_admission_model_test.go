@@ -11,7 +11,7 @@ func TestConversationModelPinsFirstCancelledDefault(t *testing.T) {
 	backend := newModelPinHarness(t, "fake-default", "changed-role")
 	agent := newScriptedAgent(t, protocol.Script{Steps: []protocol.Step{{Kind: protocol.StepAnswer, Text: "partial"}, {Kind: protocol.StepHang}}})
 	backend.Harness = agent.harness
-	h := newAskHarnessWithOpts(t, answerScript("unused"), WithAgentHarness("test", backend))
+	h := newAskHarnessWithOpts(t, answerScript("unused"), withSingleAgentHarness("test", backend))
 	sid := openLocalSession(t, h.conn)
 	res, rpcErr := askOverWire(t, h.conn, map[string]any{"askId": "cancel-pin-first", "sessionId": sid, "question": "why?", "cwd": "/repo", "attachedContent": []any{}}, 1)
 	if rpcErr != nil {

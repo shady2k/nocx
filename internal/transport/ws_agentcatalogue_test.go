@@ -22,7 +22,7 @@ func (s *catalogueStub) Catalogue(_ context.Context, refresh bool) ([]agentharne
 }
 
 func TestAgentRecordsCatalogue_OverTheWireConformsToContract(t *testing.T) {
-	stub := &catalogueStub{rows: []agentharness.AgentCatalogue{{ID: "fixture", Readiness: agentharness.Readiness{State: agentharness.Ready, Message: "Ready"}, Models: []agentharness.Model{{ID: "fake/model", Name: "Fixture model"}}}}}
+	stub := &catalogueStub{rows: []agentharness.AgentCatalogue{{ID: "fixture", Readiness: agentharness.Readiness{State: agentharness.Ready, Message: "Ready"}, Models: []agentharness.Model{{ID: "fake/model", Name: "Fixture model"}}, ToolBoundary: agentharness.NocxToolsOnly}}}
 	_, logger := logtest.New(t)
 	ws := NewWSServer(logger, newRegWithStub(logger), WithAgentCatalogue(stub))
 	if err := ws.Start(context.Background()); err != nil {
@@ -44,11 +44,11 @@ func TestAgentRecordsCatalogue_OverTheWireConformsToContract(t *testing.T) {
 	if err := json.Unmarshal(envelope.Result, &result); err != nil {
 		t.Fatal(err)
 	}
-	if !stub.refresh || len(result.Agents) != 1 || result.Agents[0].Readiness.State != agentharness.Ready || len(result.Agents[0].Models) != 1 || result.Agents[0].Models[0].ID != "fake/model" {
+	if !stub.refresh || len(result.Agents) != 1 || result.Agents[0].Readiness.State != agentharness.Ready || len(result.Agents[0].Models) != 1 || result.Agents[0].Models[0].ID != "fake/model" || result.Agents[0].ToolBoundary != agentharness.NocxToolsOnly {
 		t.Fatalf("refresh=%v result=%+v", stub.refresh, result)
 	}
 	for _, rows := range [][]agentharness.AgentCatalogue{
-		{{ID: "fixture", Readiness: agentharness.Readiness{State: agentharness.NotConfigured, Message: "Configure agent"}}},
+		{{ID: "fixture", Readiness: agentharness.Readiness{State: agentharness.NotConfigured, Message: "Configure agent"}, ToolBoundary: agentharness.NocxToolsOnly}},
 		nil,
 	} {
 		stub.rows = rows
@@ -66,7 +66,7 @@ func TestAgentRecordsCatalogue_OverTheWireConformsToContract(t *testing.T) {
 		if stub.refresh || len(result.Agents) != len(rows) {
 			t.Fatalf("default refresh or empty agents: %s", raw)
 		}
-		if len(rows) > 0 && (result.Agents[0].Readiness.State != agentharness.NotConfigured || len(result.Agents[0].Models) != 0) {
+		if len(rows) > 0 && (result.Agents[0].Readiness.State != agentharness.NotConfigured || len(result.Agents[0].Models) != 0 || result.Agents[0].ToolBoundary != agentharness.NocxToolsOnly) {
 			t.Fatalf("unready result: %s", raw)
 		}
 	}
@@ -82,7 +82,7 @@ func TestAgentRecordsCatalogue_OverTheWireConformsToContract(t *testing.T) {
 
 func TestAgentRecordsCatalogue_DTOConformsToContract(t *testing.T) {
 	for _, state := range []agentharness.ReadinessState{agentharness.Ready, agentharness.NotConfigured, agentharness.NotInstalled} {
-		raw, err := json.Marshal(agentRecordsCatalogueResult{Agents: []agentCatalogueRow{{ID: "fixture", Readiness: agentReadinessDTO{State: state, Message: "Check agent settings"}, Models: []agentModelDTO{}}}})
+		raw, err := json.Marshal(agentRecordsCatalogueResult{Agents: []agentCatalogueRow{{ID: "fixture", Readiness: agentReadinessDTO{State: state, Message: "Check agent settings"}, Models: []agentModelDTO{}, ToolBoundary: agentharness.NocxToolsOnly}}})
 		if err != nil {
 			t.Fatal(err)
 		}

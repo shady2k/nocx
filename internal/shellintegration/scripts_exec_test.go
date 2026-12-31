@@ -1987,6 +1987,9 @@ func TestZshSnapshotArrivesBeforeFirstPrompt(t *testing.T) {
 		"NOCX_SHELL_INTEGRATION=1",
 		"NOCX_PROMPT_MODE=marker-only",
 		"NOCX_SESSION_ID=ptytest",
+		// This is the first shell, even when go test runs inside nocx.
+		// An inherited owner deliberately disables the marker-only hook.
+		"__nocx_owned_session=",
 		// An ORDER is under test, not a speed: the shipped 250 ms is how long
 		// a human's prompt may be held, and a loaded runner outlasts it, at
 		// which point the product correctly defers and the order stops

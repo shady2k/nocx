@@ -88,6 +88,7 @@ type ConfigService interface {
 	// role is a visible null row, never an absent one.
 	ListRoleAssignments() ([]profile.RoleAssignment, error)
 	AssignRole(a profile.RoleAssignment) error
+	AnsweringAgent() (string, error)
 	ResolveRole(role profile.ModelRole, agentID string, models []harness.Model) (string, error)
 }
 
@@ -345,6 +346,18 @@ func (s *configService) AssignRole(a profile.RoleAssignment) error {
 		return errors.New("role store not wired")
 	}
 	return s.roles.AssignRole(a)
+}
+
+// AnsweringAgent returns the persisted answering connector ID, or empty when
+// the default connector should be used.
+func (s *configService) AnsweringAgent() (string, error) {
+	if err := s.guard.check(); err != nil {
+		return "", err
+	}
+	if s.roles == nil {
+		return "", errors.New("role store not wired")
+	}
+	return s.roles.LoadAnsweringAgent()
 }
 
 // ResolveRole reads current choices through the one pure resolver.

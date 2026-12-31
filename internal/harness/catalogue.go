@@ -14,9 +14,10 @@ const cataloguePassTimeout = 30 * time.Second
 
 // AgentCatalogue is the connector's readiness and, when ready, its models.
 type AgentCatalogue struct {
-	ID        string
-	Readiness Readiness
-	Models    []Model
+	ID           string
+	Readiness    Readiness
+	Models       []Model
+	ToolBoundary ToolBoundary
 }
 
 // CatalogueService caches connector facts until somebody asks again.
@@ -109,7 +110,7 @@ func (c *CatalogueService) catalogue(ctx context.Context, refresh bool) ([]Agent
 				invalidator.InvalidateCatalogue()
 			}
 		}
-		row := AgentCatalogue{ID: id}
+		row := AgentCatalogue{ID: id, ToolBoundary: connector.Facts().ToolBoundary}
 		// A connector that can read readiness and models together is asked
 		// ONCE: two questions about one state are two runs of the agent, and the
 		// second one's failure is not a different answer, it is the same answer

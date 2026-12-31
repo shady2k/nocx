@@ -3,7 +3,8 @@ import { Tab } from './tab'
 import { SubagentRow } from './subagent-row'
 import { Button } from './ui/button'
 import { IconButton } from './ui/icon-button'
-import { ContextMenu } from './ui/context-menu'
+import { ProgressBar } from './ui/progress-bar'
+import { ContextMenu, type ContextMenuItem } from './ui/context-menu'
 import { Caption } from './ui/caption'
 import { groupStrip } from './layout/strip-groups'
 import { WORKSPACE_DRAG_TYPE } from './layout/strip-drag'
@@ -14,15 +15,20 @@ import { ResizeHandle } from './ui/resize-handle'
 import { WorkspaceChip } from './workspace-chip'
 import type { WorkspaceMenuRow } from './workspace-menu'
 import {
+  ArrowDownIcon,
   ChevronDownIcon,
   CloseIcon,
   CopyIcon,
   KeyIcon,
   LayersIcon,
+  PanelLeftIcon,
+  PanelRightIcon,
   PencilIcon,
   PinIcon,
   PlugIcon,
   PlusIcon,
+  SettingsIcon,
+  SearchIcon,
   StickyNoteIcon,
   TextQuoteIcon,
 } from './ui/icons'
@@ -252,6 +258,23 @@ type StripItem = StripHeadingItem | StripPaneItem | StripSubagentItem
 const MAX_DRAWN_DEPTH = 6
 
 /** Presentation port for tab chrome. */
+export interface ShellStripControls {
+  readonly leftOpen: () => boolean
+  readonly onToggleLeft: () => void
+  readonly rightOpen: () => boolean
+  readonly onToggleRight: () => void
+  readonly onOpenCommands?: () => void
+  readonly panelItems?: () => ContextMenuItem[]
+  readonly unread?: () => number
+  readonly operations?: () => { count: number; progress: number; title: string }
+  readonly onOpenSettings?: () => void
+  readonly updateIndicator?: {
+    readonly available: () => boolean
+    readonly title: () => string
+    readonly onActivate: () => void
+  }
+}
+
 export interface TabStrip {
   readonly orientation: Orientation
   mount(container: HTMLElement): void
@@ -298,6 +321,7 @@ export interface TabStrip {
    * and into this strip's menu, where it has room for a name.
    */
   onOpenOverview: (() => void) | null
+  setShellControls(controls: ShellStripControls | null): void
   /** The rows a workspace's own menu offers, asked for per heading
    *  (nocx-isoph.7). The strip DECIDES none of them: it is handed the rows by
    *  whoever owns the workspace set, exactly as it is handed a heading rather
@@ -416,6 +440,18 @@ abstract class TabStripBase implements TabStrip {
   onSwitchWorkspace: ((workspaceId: string) => void) | null = null
   onNewWorkspace: (() => void) | null = null
   onOpenOverview: (() => void) | null = null
+  private readonly shellControls: () => ShellStripControls | null
+  private readonly setShellControlsValue: Setter<ShellStripControls | null>
+
+  constructor() {
+    const [get, set] = createSignal<ShellStripControls | null>(null)
+    this.shellControls = get
+    this.setShellControlsValue = set
+  }
+
+  setShellControls(controls: ShellStripControls | null): void {
+    this.setShellControlsValue(controls)
+  }
   workspaceMenuRows: ((workspaceId: string) => WorkspaceMenuRow[]) | null = null
   onCloseWorkspace: ((workspaceId: string) => void) | null = null
   onMoveWorkspace: ((movedId: string, targetId: string, before: boolean) => void) | null = null
@@ -499,6 +535,10 @@ abstract class TabStripBase implements TabStrip {
       // menus that can be reached in the same frame, and one signal holding
       // any of them would make "which menu is open" a question with three
       // answers.
+      const [panelMenu, setPanelMenu] = createSignal<{
+        anchor: HTMLElement
+        items: ContextMenuItem[]
+      }>()
       const [stripMenu, setStripMenu] = createSignal<{ x: number; y: number } | null>(null)
       // WHICH ROW IS BEING DRAGGED, so every other row can say whether it
       // would take it. The dragged id cannot be read from the DataTransfer
@@ -1089,6 +1129,18 @@ abstract class TabStripBase implements TabStrip {
               as what it is: the head of the row of workspaces. */}
           <Show when={this.orientation === 'horizontal'}>
             <div class="tabstrip-lead">
+              <Show when={this.shellControls()}>
+                {(ctrl) => (
+                  <IconButton
+                    selected={ctrl().leftOpen()}
+                    ariaLabel={t('shell.toggleCatalog', 'Toggle catalog sidebar')}
+                    title={t('shell.toggleCatalog', 'Toggle catalog sidebar')}
+                    onClick={() => ctrl().onToggleLeft()}
+                  >
+                    <PanelLeftIcon />
+                  </IconButton>
+                )}
+              </Show>
               <IconButton
                 ariaLabel={t('tabs.showAll.aria', 'Show all workspaces')}
                 title={t('tabs.showAll.aria', 'Show all workspaces')}
@@ -1302,6 +1354,115 @@ abstract class TabStripBase implements TabStrip {
               </IconButton>
             </div>
             <div class="tabbar-spacer" />
+            <Show when={this.shellControls()}>
+              {(ctrl) => (
+                <div class="tabstrip-trail">
+                  <Show when={ctrl().onOpenCommands}>
+                    <Button
+                      variant="ghost"
+                      aria-label={t('shell.commands', 'Commands')}
+                      onClick={() => ctrl().onOpenCommands?.()}
+                    >
+                      <SearchIcon />
+                      <span class="tabstrip-commands-label">
+                        {t('shell.commands.shortcut', 'Commands ⌘K')}
+                      </span>
+                    </Button>
+                  </Show>
+                  <Show when={ctrl().updateIndicator?.available()}>
+                    <IconButton
+                      ariaLabel={
+                        ctrl().updateIndicator?.title() ??
+                        t('app.update.available', 'Update available')
+                      }
+                      title={
+                        ctrl().updateIndicator?.title() ??
+                        t('app.update.available', 'Update available')
+                      }
+                      onClick={() => ctrl().updateIndicator?.onActivate()}
+                    >
+                      <ArrowDownIcon />
+                    </IconButton>
+                  </Show>
+                  <Show when={ctrl().onOpenSettings}>
+                    {(openSettings) => (
+                      <IconButton
+                        ariaLabel={t('app.page.settings', 'Settings')}
+                        title={t('app.page.settings', 'Settings')}
+                        onClick={() => openSettings()()}
+                      >
+                        <SettingsIcon />
+                      </IconButton>
+                    )}
+                  </Show>
+                  <div class="tabstrip-inspector">
+                    <IconButton
+                      selected={ctrl().rightOpen()}
+                      ariaLabel={t('shell.toggleInspector', 'Toggle inspector sidebar')}
+                      title={t('shell.toggleInspector', 'Toggle inspector sidebar')}
+                      onClick={() => ctrl().onToggleRight()}
+                    >
+                      <PanelRightIcon />
+                    </IconButton>
+                    <Show when={(ctrl().unread?.() ?? 0) > 0}>
+                      <span class="tabstrip-inspector__unread" data-testid="inspector-unread">
+                        {ctrl().unread?.()}
+                      </span>
+                    </Show>
+                    <Show when={ctrl().operations?.()}>
+                      {(operations) => (
+                        <Show when={operations().count > 0}>
+                          <div
+                            class="tabstrip-inspector__progress"
+                            data-testid="inspector-progress"
+                          >
+                            <ProgressBar
+                              value={operations().progress}
+                              ariaLabel={operations().title}
+                            />
+                          </div>
+                        </Show>
+                      )}
+                    </Show>
+                  </div>
+                  <Show when={ctrl().panelItems}>
+                    <IconButton
+                      ariaLabel={t('shell.panels', 'Panels')}
+                      aria-haspopup="menu"
+                      aria-expanded={Boolean(panelMenu())}
+                      onClick={(event: MouseEvent) => {
+                        if (event.currentTarget instanceof HTMLElement)
+                          setPanelMenu(
+                            panelMenu()
+                              ? undefined
+                              : {
+                                  anchor: event.currentTarget,
+                                  // Snapshot labels for this opening so asynchronous status
+                                  // updates do not replace the menu row holding focus.
+                                  items: ctrl().panelItems?.() ?? [],
+                                },
+                          )
+                      }}
+                    >
+                      <ChevronDownIcon />
+                    </IconButton>
+                    <Show when={panelMenu()}>
+                      {(opener) => (
+                        <ContextMenu
+                          open
+                          anchor={opener().anchor}
+                          align="end"
+                          x={opener().anchor.getBoundingClientRect().right}
+                          y={opener().anchor.getBoundingClientRect().bottom}
+                          items={opener().items}
+                          onClose={() => setPanelMenu(undefined)}
+                        />
+                      )}
+                    </Show>
+                  </Show>
+                </div>
+              )}
+            </Show>
           </Show>
           {/* The strip's trailing edge. Placed absolutely against the strip
               (tab-strip.css) rather than as a flex item, because the strip is

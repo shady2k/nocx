@@ -28,6 +28,7 @@ export interface ContextMenuItem {
   /** Stable identity for the item — keying and data-testid. */
   id: string
   label: string
+  separatorBefore?: boolean
   /**
    * The action's mark, from the kit's icon set. Optional, and a menu may mix
    * rows with and without one: the icon column is reserved either way, so the
@@ -250,6 +251,7 @@ export function ContextMenu(props: ContextMenuProps) {
                   class="ui-context-menu__item"
                   role="menuitem"
                   data-item-id={item.id}
+                  data-separator-before={item.separatorBefore ? '' : undefined}
                   disabled={busy() === item.id || item.disabled === true}
                   data-busy={busy() === item.id ? '' : undefined}
                   data-disabled={item.disabled === true ? '' : undefined}

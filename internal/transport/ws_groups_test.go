@@ -1308,6 +1308,13 @@ func TestGroupSecretDefaults_Seam(t *testing.T) {
 		t.Errorf("groups.list leaks the backend reference: %s", listResp)
 	}
 
+	preview := jsonrpcCall(t, conn, "profiles.effective", map[string]any{
+		"draft": map[string]any{"group": "g1", "options": map[string]any{}},
+	})
+	if !bytes.Contains(preview, []byte(rowA)) || bytes.Contains(preview, []byte("sec:v1:")) {
+		t.Errorf("draft preview must expose only the Vault row: %s", preview)
+	}
+
 	// groups.apply: a different row resolves to its ref and is persisted.
 	refB := credential.SecretID("sec:v1:test:ffffffffffffffffffffffffffffffff")
 	rowB := vault.RowFor(refB)

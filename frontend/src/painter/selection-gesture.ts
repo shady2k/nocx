@@ -51,6 +51,10 @@ export interface LiveSelectionGesture {
    *  A drag still under the pointer is not settled and is left alone: its text
    *  is copied at the release, so ending it early copies nothing. */
   dismiss(): void
+  /** Whether the press's pointer left the drag slop before release. The pane
+   *  reads this at the release to keep a selection press from reporting a
+   *  focus change to the program (nocx-wia4w). */
+  draggedSincePress(): boolean
   /** THE COPY CHORD (nocx-1ebrs.19.1). With a settled selection on screen,
    *  copy exactly what it paints — through the same sink copy-on-select writes
    *  at the release — and clear it; report false and change nothing when
@@ -106,6 +110,10 @@ export function installLiveSelectionGesture(
   let pinnedMapping = opts.painter.mapping()
   let anchor: Endpoint | null = null
   let selection: LiveSelection | null = null
+  /** Set once a press's pointer leaves the drag slop, and kept until the
+   *  next press: the release may land back on the pressed cell without
+   *  making the gesture a click (nocx-wia4w). */
+  let dragged = false
   // The press's own pixels — the origin of the slop box below. Set in
   // `down`, read by `move` and `up`, and meaningless without an anchor.
   let pressX = 0
@@ -266,6 +274,7 @@ export function installLiveSelectionGesture(
     anchor = point
     pressX = event.clientX
     pressY = event.clientY
+    dragged = false
     selection = null
     opts.painter.setSelection(null)
     window.addEventListener('pointermove', move)
@@ -373,6 +382,7 @@ export function installLiveSelectionGesture(
     // mapping, so resolve a live endpoint there instead of losing the gesture.
     const point = endpoint(event) ?? (anchor.kind === 'card' ? livePosition(event) : null)
     if (!point) return
+    dragged = true
     if (anchor.kind === 'card' && point.kind === 'live') opts.focusInput?.()
     drawLive(point)
   }
@@ -527,6 +537,10 @@ export function installLiveSelectionGesture(
       if (selection !== null) clear()
     },
 
+    draggedSincePress() {
+      return dragged
+    },
+
     copyChord() {
       if (dragging() || selection === null) return false
       const text = selection.copy()
@@ -543,6 +557,7 @@ export function installLiveSelectionGesture(
       window.removeEventListener('pointerup', up)
       anchor = null
       selection = null
+      dragged = false
     },
   }
 }

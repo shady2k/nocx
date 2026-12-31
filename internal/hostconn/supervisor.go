@@ -145,8 +145,9 @@ type Facts struct {
 	// PlainShells is how many shells would end if this connection closed: its
 	// own and those on every connection dialled through it.
 	PlainShells int
-	// ShellReady reports whether this link has an accepted interactive shell
-	// channel. Unlike PlainShells, it excludes pending opens and jump riders.
+	// ShellReady reports whether this link has an accepted, still-open shell
+	// or exec channel. Unlike PlainShells, it excludes pending opens and jump
+	// riders.
 	ShellReady bool
 	// HostKeyFingerprint is the SHA256 fingerprint of the host key the CURRENT
 	// link was verified against, empty while there is no link.
@@ -1690,13 +1691,14 @@ type Lease struct {
 }
 
 // SetShellReady records whether the server has accepted this lease's shell
-// or exec request and the channel remains open. The protection against
-// losing a plain shell begins at acquire and is not changed by readiness.
+// or exec request and the channel remains open. Any lease can carry such a
+// channel — a lane's exec session as much as a pane's plain shell — and the
+// protection against losing a plain shell still begins at acquire, not here.
 func (l *Lease) SetShellReady(ready bool) {
 	s := l.sup
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !l.released && l.holds&HoldsPlainShell != 0 && (!ready || !l.held.closing.Load()) {
+	if !l.released && (!ready || !l.held.closing.Load()) {
 		s.setShellReadyLocked(l, ready)
 	}
 }

@@ -44,7 +44,7 @@ func callsText(dir string) string {
 // sessionEnv reads, and a test that left it set would shape every later one.
 func withPortsToolsDir(t *testing.T, mode string) string {
 	t.Helper()
-	dir, err := installPortsTools(mode)
+	dir, err := installPortsTools(mode, "")
 	if err != nil {
 		t.Fatalf("installPortsTools(%q): %v", mode, err)
 	}
@@ -200,10 +200,34 @@ func TestPortsTools_OffLeavesTheSessionEnvironmentAlone(t *testing.T) {
 // A typo is a startup failure, not a run that quietly changes nothing.
 func TestPortsTools_AnUnknownModeIsRefusedByName(t *testing.T) {
 	for _, mode := range []string{"fak", "absent ", "Fake"} {
-		if _, err := installPortsTools(mode); err == nil {
+		if _, err := installPortsTools(mode, ""); err == nil {
 			t.Errorf("installPortsTools(%q) accepted a mode that is not in the set", mode)
 		} else if !strings.Contains(err.Error(), "-ports-tools") {
 			t.Errorf("error %q does not name the switch", err)
 		}
+	}
+}
+
+// A caller-owned root keeps the fixture directory under a path the parent can
+// remove even if the process dies before printing PORTSTOOLS=.
+func TestPortsTools_CustomRootOwnsTheCreatedDirectory(t *testing.T) {
+	root := t.TempDir()
+	dir, err := installPortsTools("fake", root)
+	if err != nil {
+		t.Fatalf("installPortsTools(fake, %q): %v", root, err)
+	}
+	if filepath.Dir(dir) != root {
+		t.Fatalf("created dir = %q, want parent %q", dir, root)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ss")); err != nil {
+		t.Fatalf("expected ss inside %q: %v", dir, err)
+	}
+
+	blocker := filepath.Join(root, "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+	if _, err := installPortsTools("fake", blocker); err == nil {
+		t.Fatal("installPortsTools accepted a file as root")
 	}
 }

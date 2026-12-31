@@ -687,7 +687,7 @@
 .api-timing__key {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 /* The total is a fact about the whole bar, not a span on it, so it carries no

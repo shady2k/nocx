@@ -136,6 +136,7 @@ async function mountPanel(
   bootstrap: () => Promise<ServerpanelBootstrap>,
   install?: InstallFn,
   closeFrame?: (url: string) => void,
+  lifetime?: AbortSignal,
 ): Promise<{ root: HTMLElement; host: ReturnType<typeof fakeHost>; dispose: () => void }> {
   const target = document.createElement('div')
   document.body.append(target)
@@ -150,6 +151,9 @@ async function mountPanel(
     bootstrap,
     install,
     closeFrame,
+    undefined,
+    undefined,
+    lifetime,
   )
   const host = fakeHost()
   await panel.mount(target, host, new AbortController().signal)
@@ -197,6 +201,32 @@ function clickButton(root: HTMLElement, label: string): void {
 }
 
 describe('server panel frame', () => {
+  it('never requests a bootstrap if the SSH bind ended before mount', async () => {
+    const bootstrap = vi.fn(() => Promise.resolve({ url: NONCE_URL, sandbox: SANDBOX }))
+    const { root } = await mountPanel(bootstrap, undefined, undefined, AbortSignal.abort())
+    await vi.waitFor(() => expect(root.textContent).toContain('Unavailable'))
+    expect(bootstrap).not.toHaveBeenCalled()
+  })
+
+  it('closes a bootstrap that arrives after SSH retirement without loading it', async () => {
+    const lifetime = new AbortController()
+    const close = vi.fn()
+    let finish!: (answer: ServerpanelBootstrap) => void
+    const { root, host } = await mountPanel(
+      () => new Promise((resolve) => (finish = resolve)),
+      undefined,
+      close,
+      lifetime.signal,
+    )
+    lifetime.abort()
+    finish({ url: NONCE_URL, sandbox: SANDBOX })
+    await vi.waitFor(() => expect(close).toHaveBeenCalledWith(NONCE_URL))
+    expect(frameOf(root)).toBeNull()
+    expect(root.textContent).toContain('Unavailable')
+    clickButton(root, 'To terminal')
+    expect(host.closed).toBe(1)
+  })
+
   it('frames the URL the bootstrap hands out, with the sandbox that answer carries', async () => {
     const root = showPanel(() => Promise.resolve({ url: NONCE_URL, sandbox: SANDBOX }))
 

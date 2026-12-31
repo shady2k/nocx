@@ -12,44 +12,44 @@
 :root,
 :root[data-theme='graphite'] {
   /* ── UI colour tokens (§2.1) ─────────────────────────────────────── */
-  --color-canvas: #111316;
+  --color-canvas: #101215;
 
-  --color-chrome: #17191d;
+  --color-chrome: #17191e;
   --color-chrome-rail: #1b1e23;
 
   --color-terminal-chrome: #1a1d22;
   /* A filled control resting ON the terminal-chrome card — the composer's
      Run segment and submit button: one step from the card toward the text,
      so it reads as a control in every theme, dark or light. */
-  --color-control-fill: #23272e;
+  --color-control-fill: #292f38;
   --color-surface-sunken: #181b20;
   --color-tab-active: #252a35;
   --color-surface: #1a1d22;
   --color-surface-hover: #23272e;
-  --color-surface-raised: #30353e;
-  --color-text: #d8dce5;
-  --color-text-muted: #aeb5c1;
-  --color-text-dim: #9ba4b3;
-  --color-border: #626d82;
+  --color-surface-raised: #252b34;
+  --color-text: #e1e5ed;
+  --color-text-muted: #b2bccb;
+  --color-text-dim: #98a4b7;
+  --color-border: #707b8b;
   /* Hairline between regions — rail, tab bar, panel edges. Split from
      --color-border because the two answer different questions: a control
      outline has to be findable (WCAG 1.4.11, 3:1 against the canvas), a
      divider only has to be a seam. Raising border to meet 3:1 dragged every
      divider up with it and the shell looked wireframed. */
-  --color-divider: #292f39;
-  --color-accent: #7aa2f7;
+  --color-divider: #303640;
+  --color-accent: #83afff;
 
   /* ── Additional semantic colours (§2.2) ──────────────────────────── */
-  --color-success: #9ece6a;
-  --color-warning: #e0af68;
-  --color-danger: #f7768e;
+  --color-success: #98ce76;
+  --color-warning: #e7b260;
+  --color-danger: #ff8995;
   /* The failed row's ground (spec 2026-09-14 §3.3). A solid per-theme value,
      never a color-mix of danger into the ground — ADR-0013 §3.1 measured those.
      Chosen as the smallest step from --terminal-background that a person can see
      (ΔL* ≥ 2) while text and the danger status word keep 4.5:1 on it; the test
      in theme-catalogue.test.ts holds every theme to the same numbers. */
   --color-danger-surface: #231f2a;
-  --color-accent-secondary: #9d7cd8;
+  --color-accent-secondary: #b094e8;
   --color-error: #ff6b6b;
 
   /* ── Font families (§2.4) — ADR §2.4 mandates these per theme file ──

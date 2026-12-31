@@ -79,12 +79,13 @@ func shellIntegrateResultFromPlan(plan shellintegration.InBandPlan) shellIntegra
 // The handler holds the operation factory, the Responder and its seams —
 // never the *WSServer.
 type sessionShellHandlers struct {
-	ops    *capability.SessionOperations // session gate; nil → session store not wired
-	r      Responder
-	local  completion.Completer // shell.complete for KindLocal sessions
-	remote RemoteCompleter      // shell.complete for KindRemote sessions
-	inBand InBandBootstrapper   // shell.integrate plan builder
-	names  CommandNamesResolver // shell.commandNames shared scan
+	ops      *capability.SessionOperations // session gate; nil → session store not wired
+	r        Responder
+	local    completion.Completer // shell.complete for KindLocal sessions
+	remote   RemoteCompleter      // shell.complete for KindRemote sessions
+	inBand   InBandBootstrapper   // shell.integrate plan builder
+	names    CommandNamesResolver // shell.commandNames shared scan
+	shellFor func(session.ID) string
 }
 
 // handleIntegrate serves the shell.integrate method.
@@ -152,7 +153,7 @@ func (s *WSServer) shellSpecs(sessionGate control.Admission) []methodSpec {
 	shellSub := s.work
 	return []methodSpec{
 		regResponder(shellSub, catalog.OpShellComplete, params(validateShellCompleteRaw), func(r Responder) handlerFunc {
-			h := sessionShellHandlers{ops: sessionOps, r: r, local: s.localCompleter, remote: s.sshCompleter}
+			h := sessionShellHandlers{ops: sessionOps, r: r, local: s.localCompleter, remote: s.sshCompleter, shellFor: s.sessionShell}
 			return func(ctx context.Context, req jsonrpcRequest) { h.handleComplete(ctx, req) }
 		}),
 		// shell.commandNames rides the same staged session-target operation

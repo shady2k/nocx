@@ -99,8 +99,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 
-import { BASE_URL } from './base-url'
 import {
+  openContextTool,
   standalone as base,
   bindEndpoint,
   clickIntoEditor,
@@ -122,14 +122,12 @@ import { recordPaneConnections } from './pane-connections'
 const test = base
 
 const TAB = '.nocx-tab'
-const VIEW_GIT = 'button[data-view="git"]'
 const GIT_PANEL = '[data-testid="git-panel"]'
 
 /** The bell's rail button and the panel's rows, in the panel's own vocabulary
  *  — the same two notification-centre.spec.ts uses, and for the same reason:
  *  the kit takes no test hooks, and inventing one here would be a second name
  *  for one button. */
-const BELL = 'button[data-view="notifications"]'
 const ROW = '.notifications-panel__list .ui-collection-row'
 
 const MARKER_PREFIX = 'NOCXREMOTE'
@@ -187,7 +185,7 @@ async function freshClient(
 ): Promise<Page> {
   // baseURL explicitly: a context made by hand inherits nothing from the
   // config's `use`, so `goto('/')` would have no origin to resolve against.
-  const context = await browser.newContext({ baseURL: BASE_URL })
+  const context = await browser.newContext({ baseURL: readStand().baseURL })
   const page = await context.newPage()
   if (onServerFrame) {
     page.on('websocket', (socket) => {
@@ -432,7 +430,7 @@ async function installHelperThroughProduct(
       timeout: 30_000,
     },
   )
-  await page.locator(VIEW_GIT).click()
+  await openContextTool(page, /^Git\b/)
   await expect(page.locator(GIT_PANEL)).toBeVisible({ timeout: 30_000 })
   await expect(page.locator('[data-testid="git-branch"]')).toBeVisible({ timeout: 60_000 })
   return profileName
@@ -887,7 +885,7 @@ test('a remote helper build survives a fresh coordinator, names what it lost, an
     // that was discarded reaches this surface as "was interrupted" with no
     // body at all, so the number below is the whole discrimination.
     await showSidebarView(returned, 'notifications')
-    await expect(returned.locator(BELL)).toBeVisible()
+    await expect(returned.getByRole('button', { name: 'Panels', exact: true })).toBeVisible()
     const endedRow = returned.locator(ROW).filter({ hasText: `exit status ${EXIT_CODE}` })
     await expect(endedRow).toHaveCount(1, { timeout: 60_000 })
     await expect(endedRow).toContainText(/ended/)

@@ -28,6 +28,115 @@ export interface Span {
   readonly x1: number
 }
 
+/** A rectangle in host coordinates that the pet may never paint over. */
+export interface ObstacleRect {
+  readonly left: number
+  readonly right: number
+  readonly top: number
+  readonly bottom: number
+}
+
+/** Horizontal spans blocked by obstacles intersecting the vertical band. */
+export function obstacleSpans(
+  obstacles: readonly ObstacleRect[],
+  band: { readonly top: number; readonly bottom: number },
+): Span[] {
+  const spans: Span[] = []
+  for (const o of obstacles) {
+    if (o.right <= o.left) continue
+    if (o.bottom <= band.top || o.top >= band.bottom) continue
+    spans.push({ x0: o.left, x1: o.right })
+  }
+  return spans
+}
+
+/** Split arbitrary obstacles into interior-disjoint rectangles clipped to the viewport.
+ *  Merging overlaps prevents `evenodd` polygons from flipping a doubly-covered
+ *  region back to visible. */
+function disjointObstacles(
+  obstacles: readonly ObstacleRect[],
+  viewport: { readonly width: number; readonly height: number },
+): ObstacleRect[] {
+  if (viewport.width <= 0 || viewport.height <= 0 || obstacles.length === 0) return []
+  const clamped: ObstacleRect[] = []
+  const ys = new Set<number>()
+  for (const o of obstacles) {
+    const left = Math.max(0, o.left)
+    const right = Math.min(viewport.width, o.right)
+    const top = Math.max(0, o.top)
+    const bottom = Math.min(viewport.height, o.bottom)
+    if (right <= left || bottom <= top) continue
+    clamped.push({ left, right, top, bottom })
+    ys.add(top)
+    ys.add(bottom)
+  }
+  if (clamped.length === 0) return []
+  const sortedY = [...ys].sort((a, b) => a - b)
+  const out: ObstacleRect[] = []
+  for (let i = 0; i < sortedY.length - 1; i++) {
+    const top = sortedY[i]
+    const bottom = sortedY[i + 1]
+    if (bottom <= top) continue
+    const intervals: Span[] = []
+    for (const o of clamped) {
+      if (o.top <= top && o.bottom >= bottom) intervals.push({ x0: o.left, x1: o.right })
+    }
+    if (intervals.length === 0) continue
+    intervals.sort((a, b) => a.x0 - b.x0)
+    const merged: Span[] = [intervals[0]]
+    for (let j = 1; j < intervals.length; j++) {
+      const prev = merged[merged.length - 1]
+      const cur = intervals[j]
+      if (cur.x0 <= prev.x1) {
+        merged[merged.length - 1] = {
+          x0: prev.x0,
+          x1: Math.max(prev.x1, cur.x1),
+        }
+      } else {
+        merged.push(cur)
+      }
+    }
+    for (const span of merged) {
+      const prev = out[out.length - 1]
+      if (
+        prev !== undefined &&
+        prev.bottom === top &&
+        prev.left === span.x0 &&
+        prev.right === span.x1
+      ) {
+        out[out.length - 1] = { ...prev, bottom }
+      } else {
+        out.push({ left: span.x0, right: span.x1, top, bottom })
+      }
+    }
+  }
+  return out
+}
+
+/** A CSS `clip-path` that keeps the viewport painted while punching out every
+ *  visible obstacle rectangle so falling or jumping pets pass behind banners. */
+export function obstacleClipPath(
+  viewport: { readonly width: number; readonly height: number },
+  obstacles: readonly ObstacleRect[],
+): string {
+  const holes = disjointObstacles(obstacles, viewport)
+  if (holes.length === 0) return ''
+  const w = viewport.width
+  const h = viewport.height
+  const points = ['0px 0px', `${w}px 0px`, `${w}px ${h}px`, `0px ${h}px`, '0px 0px']
+  for (const r of holes) {
+    points.push(
+      `${r.left}px ${r.top}px`,
+      `${r.left}px ${r.bottom}px`,
+      `${r.right}px ${r.bottom}px`,
+      `${r.right}px ${r.top}px`,
+      `${r.left}px ${r.top}px`,
+      '0px 0px',
+    )
+  }
+  return `polygon(evenodd, ${points.join(', ')})`
+}
+
 /** A rectangle offered as possible ground, in viewport coordinates. */
 export interface LedgeCandidate {
   /** Stable identity of the element this came from. The pet holds an id, not

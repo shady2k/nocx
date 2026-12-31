@@ -33,7 +33,7 @@
 /* ── Search field in rail ──────────────────────────────────────────── */
 
 .ui-settings-search {
-  margin-bottom: 14px;
+  margin-bottom: var(--space-3);
 }
 
 /* ── Modified-only filter in rail ──────────────────────────────────── */
@@ -44,7 +44,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin-bottom: 14px;
+  margin-bottom: var(--space-3);
   /* The rail's gutter. The section rows below are ghost Buttons carrying their
      own horizontal padding, so their count badges sit 10px in from the rail's
      edge; this row had none and its badge sat flush against it, leaving the two
@@ -112,18 +112,10 @@
    own top padding — 8 + 16 + 12 left the heading floating well clear of the control
    it names. The flex gap alone owns it now. */
 .ui-settings .ui-page-section {
-  gap: var(--space-2);
-}
+  /* Preserve the intro-to-controls spacing despite the tighter section gap. */
+  --page-section-description-offset: var(--space-4);
 
-/* ...and the section's description has to make that gap back. The kit pulls
-   the description UP to its heading with a negative margin sized against the
-   kit's own gap (16px), so under this surface's halved one the pull cancels
-   the gap exactly: the sentence rendered flush against the heading's rule,
-   with no air at all, while the same sentence under a collapsible Section a
-   few rows down had 24px. Placement, not paint — and the surface that halved
-   the gap is the one that owes the correction. */
-.ui-settings .ui-page-section__desc {
-  margin-block-start: var(--space-4);
+  gap: var(--space-2);
 }
 
 .ui-settings section {
@@ -271,7 +263,7 @@
 /* ── Status states (loading, failed, empty, no-match) ──────────────── */
 
 .ui-settings-status {
-  padding: 24px;
+  padding: var(--space-6);
   text-align: center;
   color: var(--color-text-muted);
   font-size: var(--font-size-sm);
@@ -286,7 +278,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   color: var(--color-danger);
 }
 

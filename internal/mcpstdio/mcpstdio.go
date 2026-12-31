@@ -701,7 +701,8 @@ func (s *Server) handleCall(ctx context.Context, writer *lineWriter, state *sess
 		// told the call is still running, which is what keeps a wait longer
 		// than its own request timeout from being cut off (nocx-a62cl.4.2).
 		Meta struct {
-			ProgressToken json.RawMessage `json:"progressToken"`
+			ProgressToken   json.RawMessage `json:"progressToken"`
+			ClaudeToolUseID string          `json:"claudecode/toolUseId"`
 		} `json:"_meta"`
 	}
 	if err := json.Unmarshal(params, &call); err != nil || call.Name == "" {
@@ -728,6 +729,12 @@ func (s *Server) handleCall(ctx context.Context, writer *lineWriter, state *sess
 			return err
 		}
 		call.Arguments = encoded
+	}
+	// Claude Code carries its native tool_use.id in MCP _meta instead of in
+	// the model's arguments; use the same value the connector reports as the
+	// tool call id so the ordered start and this endpoint call share a key.
+	if agentCallKey == "" && call.Meta.ClaudeToolUseID != "" && link.bearer.kind == turnBearer {
+		agentCallKey = call.Meta.ClaudeToolUseID
 	}
 	if !state.hasTool(call.Name) {
 		token := state.catalogueToken()

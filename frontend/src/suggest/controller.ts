@@ -54,6 +54,7 @@ import type { SuggestionProvider, SuggestContext, SuggestBatch, EmptyReason } fr
 import type { CommandNamesState } from '../command-snapshot'
 import type { CompletionDropdown } from '../ui/completion-dropdown'
 import { logDecision, isDecisionTracing } from '../log'
+import { t } from '../i18n/locale-model'
 
 /** How long the dropdown waits for a first result before giving up on
  *  opening for that query (a slow provider is never waited for). */
@@ -64,6 +65,84 @@ export const LATENCY_BUDGET_MS = 250
  *  250 ms first-result latency budget, so a person typing at human speed gets
  *  one refresh per pause without waiting an unfamiliar extra interval. */
 export const QUERY_DEBOUNCE_MS = 150
+
+/** One explicit Tab waiting on the current document/caret/context revision.
+ *  A late answer for another revision is not this Tab's answer. */
+interface TabIntent {
+  readonly doc: string
+  readonly from: number
+  readonly to: number
+  readonly isLocal: boolean
+  readonly cwd: string
+  readonly host: string
+}
+
+/** The longest common prefix of the candidates' insertions, by Unicode code
+ *  point so a prefix can never split a surrogate pair. */
+function commonPrefixOf(values: readonly string[]): string {
+  if (values.length === 0) return ''
+  let prefix = Array.from(values[0])
+  for (let i = 1; i < values.length; i++) {
+    const next = Array.from(values[i])
+    let n = 0
+    while (n < prefix.length && n < next.length && prefix[n] === next[n]) n++
+    prefix = prefix.slice(0, n)
+    if (prefix.length === 0) break
+  }
+  return prefix.join('')
+}
+
+/** Whether the shell is inside an open quote or an unfinished escape before
+ *  `offset`. A partial insertion there would be swallowed by that state, so
+ *  Tab falls back to the explicit list. */
+function quoteStateBefore(doc: string, offset: number): 'plain' | 'quoted' {
+  let quote: "'" | '"' | '`' | null = null
+  let escaped = false
+  for (let i = 0; i < offset; i++) {
+    const ch = doc[i]
+    if (escaped) {
+      escaped = false
+      continue
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null
+      continue
+    }
+    if (ch === '\\') {
+      escaped = true
+      continue
+    }
+    if (quote === null) {
+      if (ch === "'" || ch === '"' || ch === '`') quote = ch
+    } else if (ch === quote) {
+      quote = null
+    }
+  }
+  return quote === null && !escaped ? 'plain' : 'quoted'
+}
+
+/** A common prefix is only a safe continuation of what is typed: no open
+ *  quote/escape, no added quote or shell syntax to reinterpret, no control
+ *  characters or lone surrogates, and no whitespace formatting (a trailing
+ *  space belongs to accepting a completed word, not to a partial prefix). */
+function safePartialPrefix(
+  doc: string,
+  range: { from: number; to: number },
+  typed: string,
+  prefix: string,
+): boolean {
+  if (prefix.length <= typed.length || !prefix.startsWith(typed)) return false
+  const tail = prefix.slice(typed.length)
+  if (tail === '') return false
+  if (quoteStateBefore(doc, range.from) === 'quoted') return false
+  if (/[\s'"`\\|&;()<>$!*?#[\]{}]/.test(tail)) return false
+  if (/\s/.test(prefix)) return false
+  for (const ch of prefix) {
+    const cp = ch.codePointAt(0)!
+    if (cp < 0x20 || cp === 0x7f || (cp >= 0xd800 && cp <= 0xdfff)) return false
+  }
+  return true
+}
 
 /** The minimal editor surface the controller drives. CommandEditor
  *  satisfies it; tests substitute a fake. */
@@ -333,29 +412,43 @@ function commandNamesMessage(reason: {
 }): string {
   switch (reason.state) {
     case 'ready':
-      return 'No command names match'
+      return t('ui.completion.empty.commandNames.ready', 'No command names match')
     case 'stale':
-      return `Command names may be out of date — last scanned ${formatAge(reason.ageMs)} ago`
+      return t(
+        'ui.completion.empty.commandNames.stale',
+        'Command names may be out of date — last scanned {age} ago',
+        { age: formatAge(reason.ageMs) },
+      )
     case 'timed-out':
-      return 'Command names timed out — the scan on this host did not finish in time'
+      return t(
+        'ui.completion.empty.commandNames.timedOut',
+        'Command names timed out — the scan on this host did not finish in time',
+      )
     case 'failed':
       return reason.reason === ''
-        ? 'Command names could not be listed on this host'
-        : `Command names could not be listed — ${reason.reason}`
+        ? t(
+            'ui.completion.empty.commandNames.failed',
+            'Command names could not be listed on this host',
+          )
+        : t(
+            'ui.completion.empty.commandNames.failedReason',
+            'Command names could not be listed — {reason}',
+            { reason: reason.reason },
+          )
     case 'running':
     default:
-      return 'Command names are still loading'
+      return t('ui.completion.empty.commandNames.running', 'Command names are still loading')
   }
 }
 
 /** Whole units, because a stale age is read, not measured. */
 function formatAge(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000))
-  if (seconds < 60) return `${seconds}s`
+  if (seconds < 60) return t('ui.completion.age.seconds', '{count}s', { count: seconds })
   const minutes = Math.round(seconds / 60)
-  if (minutes < 60) return `${minutes} min`
+  if (minutes < 60) return t('ui.completion.age.minutes', '{count} min', { count: minutes })
   const hours = Math.round(minutes / 60)
-  return `${hours} h`
+  return t('ui.completion.age.hours', '{count} h', { count: hours })
 }
 
 export class CompletionController {
@@ -381,6 +474,15 @@ export class CompletionController {
    *  more (a whole-line history row) is a different action, and the two are
    *  counted separately when deciding whether the completion is unique. */
   private queryTokenRange: { from: number; to: number } | null = null
+  /** Whether any delivered token-completion batch for the current query
+   *  reported a truncated capture. A partial candidate list may hide the real
+   *  answer, so Tab must not auto-apply from it — the explicit list is shown
+   *  instead. History rows are whole-line and never auto-applied; their cap
+   *  must not disable token completion. */
+  private queryTruncated = false
+  /** The one explicit Tab waiting for the current revision's complete answer.
+   *  Reset by Escape, typing, caret movement and context loss. */
+  private tabIntent: TabIntent | null = null
   /** Whether the query in flight may open the dropdown (Tab) or is a typing
    *  query that may only re-anchor the ghost. */
   private openIntent = false
@@ -407,6 +509,16 @@ export class CompletionController {
     const queryDoc = () => this.queryDoc
     return [
       EditorView.updateListener.of((u) => {
+        if (this.tabIntent !== null) {
+          if (u.docChanged) {
+            this.dismiss()
+            return
+          }
+          if (u.selectionSet && !this.snapshotHolds(this.tabIntent)) {
+            this.dismiss()
+            return
+          }
+        }
         if (!u.docChanged) return
         const editor = this.editor
         if (!editor) return
@@ -463,6 +575,14 @@ export class CompletionController {
    *  query yields nothing within the budget). */
   open(): void {
     this.clearQueryTimer()
+    if (this.tabIntent !== null && this.snapshotHolds(this.tabIntent)) {
+      // One Tab is already waiting on this exact revision: a second press
+      // while the answer is in flight neither starts another query nor acts
+      // on the incomplete set. Once it settles the intent is cleared and the
+      // next Tab opens or cycles normally.
+      return
+    }
+    this.tabIntent = this.readSnapshot()
     this.runQuery(true)
   }
 
@@ -478,6 +598,7 @@ export class CompletionController {
    *  the draw and the accept path. Typing never OPENS the dropdown; only
    *  Tab does. */
   onDocChanged(): void {
+    this.tabIntent = null
     this.generation++
     this.abort?.abort()
     this.abort = null
@@ -559,6 +680,12 @@ export class CompletionController {
     }
     const s = this.state
     if (s.name === 'closed') {
+      if (e.key === 'Escape' && this.tabIntent !== null) {
+        // The Tab's answer is still in flight: Escape withdraws the intent
+        // and its late response is dropped, leaving the draft untouched.
+        this.dismiss()
+        return this.consume(e)
+      }
       // No dropdown: the only key completion owns is Right/End ghost
       // acceptance — the ghost is the typing surface, and it accepts
       // without a dropdown being up (design §8.7).
@@ -629,6 +756,8 @@ export class CompletionController {
   /** Close the dropdown and drop the ghost (Esc, or the recall overlay
    *  taking the surface). The draft is untouched. */
   dismiss(): void {
+    this.tabIntent = null
+    this.openIntent = false
     this.generation++
     this.clearQueryTimer()
     this.abort?.abort()
@@ -657,6 +786,38 @@ export class CompletionController {
   private clearQueryTimer(): void {
     clearTimeout(this.queryTimer)
     this.queryTimer = undefined
+  }
+
+  private readSnapshot(): TabIntent | null {
+    const editor = this.editor
+    if (!editor) return null
+    try {
+      const sel = editor.getSelection()
+      const env = this.options.env()
+      return {
+        doc: editor.getDoc(),
+        from: sel.from,
+        to: sel.to,
+        isLocal: env.isLocal,
+        cwd: env.cwd,
+        host: env.host,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  private snapshotHolds(intent: TabIntent): boolean {
+    const now = this.readSnapshot()
+    return (
+      now !== null &&
+      now.doc === intent.doc &&
+      now.from === intent.from &&
+      now.to === intent.to &&
+      now.isLocal === intent.isLocal &&
+      now.cwd === intent.cwd &&
+      now.host === intent.host
+    )
   }
 
   private runQuery(openIntent: boolean): void {
@@ -692,10 +853,12 @@ export class CompletionController {
       this.seedId = ghosted.id
     }
     this.gaveUp = false
+    this.queryTruncated = false
     // Only a Tab (open()) may OPEN the dropdown; a keystroke (onDocChanged)
     // re-anchors the ghost and — if the dropdown is already open — keeps it
     // live, but never opens it.
     this.openIntent = openIntent
+    if (!openIntent) this.tabIntent = null
     this.clearGhost()
 
     const doc = this.queryDoc
@@ -754,17 +917,39 @@ export class CompletionController {
     }
     for (const provider of applicable) {
       Promise.resolve(provider.suggest(ctx, ac.signal))
-        .then((batch) => this.onBatch(gen, batch, position))
+        .then((batch) => this.onBatch(gen, batch, position, provider.id))
         .catch(() => {
           // One provider's error does not kill the others; an errored
           // provider counts as delivered and contributes no reason.
-          this.onBatch(gen, { candidates: [] }, position)
+          this.onBatch(gen, { candidates: [] }, position, provider.id)
         })
     }
   }
 
-  private onBatch(gen: number, batch: SuggestBatch, position: 'command' | 'argument'): void {
+  private onBatch(
+    gen: number,
+    batch: SuggestBatch,
+    position: 'command' | 'argument',
+    providerId: string,
+  ): void {
     if (gen !== this.generation) return // a provider may not deliver after abort
+    if (this.tabIntent !== null && !this.snapshotHolds(this.tabIntent)) {
+      // The document, caret or session context moved under the pending Tab:
+      // the late answer is not for this revision, and the intent is gone.
+      this.dismiss()
+      return
+    }
+    if (this.options.recallIsOpen?.()) {
+      this.dismiss()
+      return
+    }
+    // Only providers whose candidates can COMPLETE THE TOKEN may veto an auto
+    // action by reporting truncation. Whole-line history rows and snippet
+    // titles are never auto-applied; their caps must not turn off completion
+    // for the command, path or remote-shell providers.
+    if (batch.truncated && providerId !== 'history' && providerId !== 'snippet') {
+      this.queryTruncated = true
+    }
     // A typing query that outran its budget has already settled as "no panel",
     // and nothing here may reopen one under the fingers. That is the whole of
     // what the budget decides: the GHOST is not a panel. It is the quiet
@@ -836,15 +1021,23 @@ export class CompletionController {
         this.state = { name: 'closed' }
         this.options.dropdown.hide()
       }
-      if (this.applyUniqueCompletion()) return
+    } else {
+      // An empty batch: remember why it was empty, then settle once every
+      // applicable provider has answered — zero candidates is a state the
+      // product shows, never silence.
+      this.trackEmptyReason(batch.emptyReason)
+    }
+
+    // A Tab's auto action depends on the COMPLETE set: an empty last batch
+    // must still let a unique completion or a common prefix apply, after
+    // which the settled intent is cleared so the next Tab opens/cycles.
+    if (this.queryCandidates.length > 0 && this.applyTabCompletion()) return
+
+    if (ordered.length > 0) {
       this.render()
       return
     }
 
-    // An empty batch: remember why it was empty, then settle once every
-    // applicable provider has answered — zero candidates is a state the
-    // product shows, never silence.
-    this.trackEmptyReason(batch.emptyReason)
     this.settleIfDone()
     this.render()
   }
@@ -871,7 +1064,7 @@ export class CompletionController {
    * the fingers.
    */
   private applyUniqueCompletion(): boolean {
-    if (!this.openIntent) return false
+    if (!this.openIntent || this.queryTruncated) return false
     if (this.delivered < this.applicableCount) return false
     const range = this.queryTokenRange
     if (!range) return false
@@ -881,16 +1074,24 @@ export class CompletionController {
     // completion — and a regression test caught it doing exactly that on
     // `cd`. The range is still checked, because a completion that does not
     // replace the token is not one whatever it calls itself.
-    const completions = this.queryCandidates.filter(
+    const wordCandidates = this.queryCandidates.filter(
+      (c) => c.source !== 'history' && c.source !== 'snippet',
+    )
+    // Incompatible replacement ranges are a choice the list must show, never
+    // a unique completion: applying one because the others replace a different
+    // span would silently pick between surfaces.
+    if (
+      wordCandidates.some((c) => c.replacement.from !== range.from || c.replacement.to !== range.to)
+    ) {
+      return false
+    }
+    const completions = wordCandidates.filter(
       (c) =>
-        c.source !== 'history' &&
         // A snippet row is not a completion of the word either: it stands
         // for a whole saved phrase behind a title, and applying one because
         // it happened to be the only row would fire a command the person
         // never chose (design §10.2).
-        c.source !== 'snippet' &&
-        c.replacement.from === range.from &&
-        c.replacement.to === range.to,
+        c.replacement.from === range.from && c.replacement.to === range.to,
     )
     // Whole-line history rows deliberately do NOT count here. In the report
     // that produced this rule the list held `test.txt` and the history line
@@ -904,7 +1105,53 @@ export class CompletionController {
     if (!this.revisionHolds(only)) return false
     // Tab WALKS: the key means "show me what there is", so finishing the one
     // match and stopping at a directory would answer half the question.
+    this.tabIntent = null
     this.apply(only, true)
+    return true
+  }
+
+  /** Tab's automatic actions run only on a complete, untruncated set for an
+   *  explicit Tab intent: one candidate applies in full, several candidates
+   *  insert only their shared safe continuation. Otherwise the list opens on
+   *  the next Tab and the intent is spent. */
+  private applyTabCompletion(): boolean {
+    if (!this.openIntent || this.delivered < this.applicableCount) return false
+    if (this.applyUniqueCompletion()) return true
+    if (this.applyCommonPrefix()) return true
+    if (this.tabIntent !== null) this.tabIntent = null
+    return false
+  }
+
+  /** Several candidates with one replacement range and a strict continuation
+   *  of the typed token may insert ONLY the common prefix — not full
+   *  formatting such as a trailing space, not across an open quote/escape,
+   *  and never for snippets (whose title is not the phrase). */
+  private applyCommonPrefix(): boolean {
+    if (!this.openIntent || this.queryTruncated) return false
+    if (this.delivered < this.applicableCount) return false
+    if (this.tabIntent === null || !this.snapshotHolds(this.tabIntent)) return false
+    const range = this.queryTokenRange
+    if (!range) return false
+    const editor = this.editor
+    if (!editor) return false
+    if (this.queryDoc !== editor.getDoc()) return false
+    const sel = editor.getSelection()
+    if (sel.from !== sel.to || sel.from !== range.to) return false
+    // Whole-line history rows replace a different span and are never part of
+    // a token completion; only snippets still veto a partial insertion by
+    // design (their title is not the phrase).
+    const tokenCandidates = this.queryCandidates.filter((c) => c.source !== 'history')
+    if (tokenCandidates.length < 2) return false
+    for (const c of tokenCandidates) {
+      if (c.source === 'snippet') return false
+      if (c.replacement.from !== range.from || c.replacement.to !== range.to) return false
+    }
+    const typed = this.queryDoc.slice(range.from, range.to)
+    const prefix = commonPrefixOf(tokenCandidates.map((c) => c.insertText)).replace(/\s+$/u, '')
+    if (!safePartialPrefix(this.queryDoc, range, typed, prefix)) return false
+    this.tabIntent = null
+    this.dismiss()
+    editor.applyReplacement(range.from, range.to, prefix)
     return true
   }
 
@@ -919,6 +1166,7 @@ export class CompletionController {
   private settleIfDone(): void {
     if (this.queryCandidates.length > 0) return
     if (this.delivered < this.applicableCount && !this.gaveUp) return
+    this.tabIntent = null
     if (this.queryDoc.trim() === '') {
       this.dismiss()
       return
@@ -953,25 +1201,34 @@ export class CompletionController {
     switch (this.bestReason?.kind) {
       case 'dirs-only-empty':
         return this.bestReason.dir === ''
-          ? 'No subdirectories in this folder'
-          : `No subdirectories in ${this.bestReason.dir}`
+          ? t('ui.completion.empty.noSubdirsHere', 'No subdirectories in this folder')
+          : t('ui.completion.empty.noSubdirsIn', 'No subdirectories in {dir}', {
+              dir: this.bestReason.dir,
+            })
       case 'empty-dir':
         return this.bestReason.dir === ''
-          ? 'This folder is empty'
-          : `${this.bestReason.dir} is empty`
+          ? t('ui.completion.empty.folderEmpty', 'This folder is empty')
+          : t('ui.completion.empty.dirEmpty', '{dir} is empty', { dir: this.bestReason.dir })
       case 'command-names':
         return commandNamesMessage(this.bestReason)
       case 'completion-unavailable':
-        return `Shell completion unavailable: ${this.bestReason.reason}`
+        return t('ui.completion.empty.shellUnavailable', 'Shell completion unavailable: {reason}', {
+          reason: this.bestReason.reason,
+        })
       case 'hosts-unavailable':
         // The quick-connect vocabulary for the degraded `ssh -G` resolver —
         // the condition, never silence. The detail names the failure the
         // reason code abbreviates.
         return this.bestReason.detail === ''
-          ? `SSH config: ${this.bestReason.reason}`
-          : `SSH config: ${this.bestReason.reason} — ${this.bestReason.detail}`
+          ? t('ui.completion.empty.sshConfig', 'SSH config: {reason}', {
+              reason: this.bestReason.reason,
+            })
+          : t('ui.completion.empty.sshConfigDetail', 'SSH config: {reason} — {detail}', {
+              reason: this.bestReason.reason,
+              detail: this.bestReason.detail,
+            })
       default:
-        return 'No matches'
+        return t('ui.completion.empty.noMatches', 'No matches')
     }
   }
 
@@ -1002,6 +1259,7 @@ export class CompletionController {
           matchRanges: c.matchRanges,
           source: c.source,
           kind: c.kind,
+          description: c.description,
         })),
         s.selectedIndex,
         this.caretAnchor(),

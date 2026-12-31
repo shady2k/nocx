@@ -205,6 +205,13 @@ export class ScrollbackController {
   private _filledPane = false
   /** Most recent exact-row capture used to decide whether the shell echo still occupies the live grid. */
   private _lastLiveHeightPx: number | null = null
+  /** High-water mark of the running block's measured content during one
+   *  command. A program clearing its lower rows before redrawing (CSI J in an
+   *  inline TUI) drops the painted height for a frame; holding the box at the
+   *  largest height seen keeps the transcript from jumping up and back. Reset
+   *  only at a command boundary (new block, freeze, idle, fullscreen) or a
+   *  column reflow, where rows legitimately change. */
+  private _runningMaxContentPx = 0
   /** True while the end of the live output is visible. The intent lives in
    *  `tail-follow.ts`, which owns the same concept for the summoned answer
    *  list — one predicate, one memory, two scrollers. */
@@ -520,6 +527,7 @@ export class ScrollbackController {
       return
     }
     this._idleRequested = false
+    this._runningMaxContentPx = 0
     this._mode = 'idle'
     this._structured = true
     this._hiddenScreenRows = 0
@@ -552,6 +560,7 @@ export class ScrollbackController {
     this._idleRequested = false
     if (this._mode === 'fullscreen') return
     const entering = this._mode !== 'running'
+    if (entering) this._runningMaxContentPx = 0
     this._mode = 'running'
     this._structured = true
     if (entering) {
@@ -802,9 +811,10 @@ export class ScrollbackController {
     if (painted) {
       echoShift = this._echoShiftPx()
       this._paintedEchoShiftPx = echoShift
-    } else if (this._lastLiveHeightPx === null) {
-      // Nothing has been painted yet: the mode-entry passes have no rows to
-      // protect, and the anchor is the only answer there is.
+    } else if (this._lastLiveHeightPx === null || this._blockManager.runningBlock === null) {
+      // Nothing has been painted yet, or the block just froze (its echo shift
+      // is zero with no running block): the mode-entry and freeze passes have
+      // no rows to protect, and the anchor is the only answer there is.
       echoShift = this._echoShiftPx()
     } else {
       echoShift = this._paintedEchoShiftPx
@@ -833,23 +843,36 @@ export class ScrollbackController {
     // so the flow box must not reserve it. The padding: the block body has
     // it, this region is that body while the command runs, and the cap is a
     // ceiling on the whole box rather than on the rows inside it.
-    const content = Math.min(Math.max(0, height - echoShift), Math.max(0, max - pad))
+    const actualContent = Math.max(0, height - echoShift)
+    const heldContent = Math.min(
+      Math.max(actualContent, this._runningMaxContentPx),
+      Math.max(0, max - pad),
+    )
+    // Only a PAINTED frame with a usable anchor describes this command's own
+    // rows. Before the start anchor qualifies (or the first output anchor
+    // arrives), a freshly painted frame still shows the previous command's
+    // full screen: seeding the mark from it held a 612px box across the next
+    // command's redraw. And a non-painted pass mixes the last painted height
+    // with a shift the grid has not drawn, so it can seed a false height too.
+    const rec = this._blockManager.runningBlock
+    const anchored =
+      rec != null && (rec.outputAnchorOffset !== undefined || rec.startOffset !== undefined)
+    if (painted && anchored) {
+      this._runningMaxContentPx = Math.max(this._runningMaxContentPx, actualContent)
+    }
     // ONE ARITHMETIC FOR THE BOX AND THE GRID (owner, 2026-11-08: "a row never
     // moves down by a line when the live box grows by one"). The grid is
-    // translated by exactly what the box does NOT show — `px - content` —
-    // never by the anchor's own offset. The two agree while the box is
-    // growing with its rows; they part company the moment the CAP clamps,
-    // which is where the echo shift's release used to land: a frame measured
-    // in an ssh session carried the shift from 68px to 0 (four rows) while
-    // the box grew by only three, and every visible row moved DOWN a line.
-    // Derived this way a row's place is `bottom + row·cell - px`: a function
-    // of the painted content alone, so releasing the shift cannot move it.
-    const shift = height - content
+    // translated by what the box does NOT show — `height - heldContent` —
+    // never by the anchor's own offset, and never below the echo shift: a
+    // mid-redraw frame can measure shorter than the held box, and a negative
+    // shift would push the top output row down under the header instead of
+    // pinning it there.
+    const shift = Math.max(echoShift, height - heldContent)
     this._applyShift(shift)
     const cell = this._cellMetrics()?.cellHeight ?? 0
     this._hiddenScreenRows = cell > 0 ? gridRows(shift, cell) : 0
-    const box = `${content + pad}px`
-    const inner = `${content}px`
+    const box = `${heldContent + pad}px`
+    const inner = `${heldContent}px`
     // Keep the block's bottom at the bottom of the view — but only on the
     // frames where the box actually CHANGED SIZE. This runs on every chunk of
     // output, and a program that repaints in place changes nothing about the
@@ -999,6 +1022,13 @@ export class ScrollbackController {
     this._pane.style.setProperty('--term-cell-height', `${metric.cellHeight}px`)
   }
 
+  /** The screen reflowed to a new column count: rows re-wrap, so the running
+   *  block's height high-water mark describes the previous width and must not
+   *  hold the box tall for the new one. */
+  reflowed(): void {
+    this._runningMaxContentPx = 0
+  }
+
   /**
    * Draw the pane's recorded blocks, and land the view where a terminal always lands.
    *
@@ -1047,6 +1077,7 @@ export class ScrollbackController {
    * (ADR-3kqrem7v), preserving the actual header node and its controls. */
   enterFullscreen(): void {
     this._idleRequested = false
+    this._runningMaxContentPx = 0
     this._mode = 'fullscreen'
     this._hiddenScreenRows = 0
     this.terminalLiveViewport.style.height = ''
@@ -1152,6 +1183,7 @@ export class ScrollbackController {
 
   /** Exit alt-screen: restore normal layout. */
   exitFullscreen(): void {
+    this._runningMaxContentPx = 0
     this._mode = 'idle'
     this._hiddenScreenRows = 0
     this.terminalLiveContainer.style.height = ''
@@ -1193,6 +1225,7 @@ export class ScrollbackController {
     startAnchor?: BlockScreenAnchor,
   ): void {
     const cmd = command || '(empty)'
+    this._runningMaxContentPx = 0
     this.settleAtTail(() => {
       this._blockManager.startBlock(cmd, cwd, startLine, author, startAnchor)
       // The pet learned only about endings before this, so during the minute a
@@ -1795,6 +1828,11 @@ export class ScrollbackController {
     // command actually in flight had nobody watching it.
     const stillRunning = this._blockManager.runningBlock
     if (stillRunning) windowPet()?.attendTo(stillRunning.author)
+    // The command is frozen: with no command left running the live box must
+    // take the frozen block's real height again, not the running high-water
+    // mark. A freeze can land after the next command started, and that
+    // command still owns its own mark.
+    if (!stillRunning) this._runningMaxContentPx = 0
     // The echo shift belonged to the block that just froze; with the
     // running slot empty it computes to zero, and this is the moment it is
     // released. Inside the mutate: the transform is part of the frame the

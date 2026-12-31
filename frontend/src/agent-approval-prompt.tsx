@@ -137,6 +137,7 @@ import {
   type FileReadoutOutcome,
 } from './ui'
 import { EFFECT_LABEL } from './effect-labels'
+import { describeTarget, targetTierBadgeTone } from './ui/target-label'
 import { t } from './i18n/locale-model'
 import { codeBlockCopyWords } from './i18n/kit-labels'
 import { fileReadoutLabels } from './i18n/kit-labels'
@@ -828,6 +829,14 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
     return { rows, blocks }
   }
 
+  const targetLabel = () => {
+    const pane = where()
+    if (pane !== null) return describeTarget(pane.machine)
+    const panelHost = ask().panelHost
+    if (panelHost) return describeTarget(panelHost)
+    return null
+  }
+
   /**
    * The facts of this call, each its own row (nocx-0mvpy.2): where it lands
    * — the pane's machine, tab and directory — then every parsed argument
@@ -1225,6 +1234,13 @@ export function AgentApprovalPrompt(props: AgentApprovalPromptProps) {
               </>
             )}
           </Show>
+        </Show>
+        <Show when={targetLabel()}>
+          {(target) => (
+            <div data-approval-target="" data-target-tier={target().tier}>
+              <Badge tone={targetTierBadgeTone(target().tier)}>{target().text}</Badge>
+            </div>
+          )}
         </Show>
         <FactList
           facts={facts()}

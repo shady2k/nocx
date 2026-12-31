@@ -192,6 +192,7 @@ export class ServerPanelContent extends SolidPaneContent {
       signal: AbortSignal,
     ) => Promise<PanelDownloadOutcome>,
     private readonly snippets?: Pick<SnippetsClient, 'list' | 'update'>,
+    private readonly lifetime?: AbortSignal,
   ) {
     super()
   }
@@ -275,7 +276,8 @@ export class ServerPanelContent extends SolidPaneContent {
   }
 
   renderContent(root: HTMLElement): () => void {
-    return render(() => {
+    const title = () => serverModuleById(this.moduleId)?.title() ?? this.moduleId
+    const LivePanel = () => {
       let disposed = false
       let frameURL: string | undefined
 
@@ -344,12 +346,6 @@ export class ServerPanelContent extends SolidPaneContent {
         tellFrame(el, url, scheme())
       })
 
-      // THE TAB IS NAMED IN THE LOCALE OF THE MOMENT. The strip carries a
-      // plain record of the title, so a name computed once at open would keep
-      // saying «This machine» after a switch to Russian (ALX-3291). Reading
-      // the locale inside the effect tracks it; `setTitle` reaches the strip
-      // through `onDisplayChange`.
-      createEffect(() => this.paneHost?.setTitle(this.tabTitle()))
       const [result, { refetch }] = createResource(async () => {
         const frame = await this.bootstrap().catch(() => null)
         if (frame?.url) {
@@ -359,7 +355,6 @@ export class ServerPanelContent extends SolidPaneContent {
         return frame
       })
       const [installState, setInstallState] = createSignal<InstallState>({ kind: 'offer' })
-      const title = () => serverModuleById(this.moduleId)?.title() ?? this.moduleId
 
       // One controller per attempt, so "Cancel" aborts the request that is
       // actually in flight rather than a later one: the install's own context
@@ -892,6 +887,49 @@ export class ServerPanelContent extends SolidPaneContent {
             </Show>
           </div>
         </Page>
+      )
+    }
+
+    return render(() => {
+      // The tab still follows the locale after its frame retires (ALX-3291).
+      createEffect(() => this.paneHost?.setTitle(this.tabTitle()))
+      const [retired, setRetired] = createSignal(this.lifetime?.aborted ?? false)
+      const retire = () => setRetired(true)
+      this.lifetime?.addEventListener('abort', retire)
+      onCleanup(() => this.lifetime?.removeEventListener('abort', retire))
+      // Unmount the entire live subtree, including its message handlers and
+      // pending bootstrap. Returning releases the singleton even if SSH took
+      // back the same shell and kept its session id.
+      return (
+        <Show when={retired()} fallback={<LivePanel />}>
+          <Page title={title()} titleHidden scrollMode="contained">
+            <div class="server-panel__body" data-server-panel data-session-id={this.sessionId}>
+              <div class="server-panel__state" data-server-state="retired">
+                <StatusCard
+                  tone="warning"
+                  title={t('serverPanel.status.unavailable', 'Unavailable')}
+                  description={t(
+                    'serverPanel.retired',
+                    'The SSH connection ended. Return to the terminal and reopen {module} from Server.',
+                    { module: title() },
+                  )}
+                  action={
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => {
+                        this.returnToTerminal()
+                        this.paneHost?.requestClose()
+                      }}
+                    >
+                      {t('serverPanel.terminal', 'To terminal')}
+                    </Button>
+                  }
+                />
+              </div>
+            </div>
+          </Page>
+        </Show>
       )
     }, root)
   }

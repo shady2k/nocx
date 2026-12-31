@@ -135,12 +135,47 @@
 @import './styles/surfaces/composer.css';
 @import './styles/surfaces/rail-arranger.css';
 @import './styles/surfaces/server-panel.css';
+@import './styles/components/catalog-sidebar.css';
+@import './styles/components/shell-context-bar.css';
 
 /* ── App body row: strip | panes | sidebar | activity bar ─────────────── */
 
 #body {
   position: relative;
   display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+#center-workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 240px;
+  min-height: 0;
+}
+
+#sidebar {
+  flex: 0 0 var(--sidebar-width, 240px);
+  max-width: min(100%, max(200px, calc((100vw - 240px) / 2)));
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+/* At compact widths the inspector gets a usable column rather than clipping
+   its controls. Keep the catalog preference intact when space returns. */
+@media (max-width: 639px) {
+  #body:has(> #sidebar:not(.collapsed)) > #catalog-sidebar {
+    display: none;
+  }
+
+  #center-workspace {
+    min-width: 0;
+  }
+}
+
+#center-workspace > #panes {
   flex: 1 1 auto;
   min-height: 0;
 }

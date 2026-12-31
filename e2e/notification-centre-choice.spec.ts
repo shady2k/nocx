@@ -24,8 +24,7 @@ import type { Page } from './harness'
  */
 
 const TAB = '.nocx-tab'
-const BELL = 'button[data-view="notifications"]'
-const BADGE = '.ui-badge'
+const BADGE = '[data-testid="inspector-unread"]'
 const INPUT = '.pane.active .nocx-editor-input'
 const MENU_ITEM = '.ui-context-menu__item'
 const LIST = '.notifications-panel__list'
@@ -112,7 +111,7 @@ async function quietBell(page: Page): Promise<void> {
   await showSidebarView(page, 'notifications')
   const markRead = page.getByTestId('notifications-mark-read')
   if (await markRead.isEnabled()) await markRead.click()
-  await expect(page.locator(BELL).locator(BADGE)).toHaveCount(0)
+  await expect(page.locator(BADGE)).toHaveCount(0)
   await expect(page.locator(`${ROW}[data-selected="true"]`)).toHaveCount(0)
   await backToTheTerminal(page)
 }
@@ -227,7 +226,7 @@ test('a person can choose visible notification kinds without losing rows or read
     fs.writeFileSync(gateA, '')
     await commandFinished(page, titleA)
     await showSidebarView(page, 'notifications')
-    const badge = page.locator(BELL).locator(BADGE)
+    const badge = page.locator(BADGE)
     // One wait on every fact, and it carries them.
     //
     // A raised tab produces TWO events on two different paths: the BEL is a

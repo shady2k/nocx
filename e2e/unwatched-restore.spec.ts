@@ -39,7 +39,6 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { BASE_URL } from './base-url'
 import {
   standalone as base,
   VaultBackend,
@@ -98,7 +97,7 @@ async function endUnattachedShell(ep: BackendEndpoint): Promise<void> {
 }
 
 async function freshClient(browser: Browser, ep: BackendEndpoint): Promise<Page> {
-  const context = await browser.newContext({ baseURL: BASE_URL })
+  const context = await browser.newContext({ baseURL: readStand().baseURL })
   const page = await context.newPage()
   await page.setViewportSize({ width: 1280, height: 900 })
   await bindEndpoint(page, ep)

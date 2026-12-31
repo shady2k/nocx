@@ -147,6 +147,70 @@ func TestCloseResultDTOConformsToContract(t *testing.T) {
 	validateJSON(t, loadSchema(t, "close.schema.json"), mustMarshal(closeResult{}), "close result")
 }
 
+func TestCloseJoinsOrdinarySessionLayoutClose(t *testing.T) {
+	ctx, logger := logtest.New(t)
+	reg := newRegWithStub(logger)
+	ch := &gatedNaturalEndChannel{newExitEndableChannel(), make(chan struct{}), make(chan struct{})}
+	ws := NewWSServer(logger, reg, WithHelperSessionOpener(hostedCloseOpener{reg: reg, ch: ch}))
+	if err := ws.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.Stop(ctx) })
+	owner := connectWS(t, ws)
+	t.Cleanup(func() { _ = owner.Close() })
+	other := connectWS(t, ws)
+	t.Cleanup(func() { _ = other.Close() })
+
+	opened := jsonrpcCall(t, owner, "open", map[string]any{"cols": 80, "rows": 24, "paneId": helperOpenPane})
+	var result struct {
+		SessionID session.ID `json:"sessionId"`
+	}
+	decodeJSONRPCResult(t, opened, &result)
+	awaitSubscriber(t, ws, result.SessionID)
+	layoutDone := make(chan error, 1)
+	go func() { layoutDone <- ws.closeLayoutPane(helperOpenPane) }()
+	release := sync.OnceFunc(func() { close(ch.release) })
+	t.Cleanup(release)
+	select {
+	case <-ch.started:
+	case <-time.After(wantWithin):
+		t.Fatal("layout close did not enter session teardown")
+	}
+
+	ws.ringsMu.Lock()
+	pending := ws.closing[result.SessionID]
+	ws.ringsMu.Unlock()
+	if pending == nil || pending.hosted {
+		t.Fatal("expected an ordinary session with a pending layout close")
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if found, err := ws.closeOwnedSession(cancelled, pending.owner, result.SessionID, nil); !found || !errors.Is(err, context.Canceled) {
+		t.Errorf("owner close during teardown = (%v, %v), want a cancellable wait", found, err)
+	}
+
+	release()
+	select {
+	case err := <-layoutDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(wantWithin):
+		t.Fatal("layout close did not finish")
+	}
+	params := map[string]any{"sessionId": result.SessionID}
+	response := jsonrpcCall(t, owner, "close", params)
+	var answer jsonrpcResponse
+	if err := json.Unmarshal(response, &answer); err != nil || answer.Error != nil {
+		t.Fatalf("owner close after layout retirement: %s (%v)", response, err)
+	}
+	response = jsonrpcCall(t, other, "close", params)
+	answer = jsonrpcResponse{}
+	if err := json.Unmarshal(response, &answer); err != nil || answer.Error == nil || answer.Error.Code != -32602 {
+		t.Fatalf("other connection must be refused: %s (%v)", response, err)
+	}
+}
+
 type closeReceiptSession struct {
 	session.Session
 	id session.ID

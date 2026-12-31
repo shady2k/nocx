@@ -55,6 +55,9 @@ type storeData struct {
 	Groups   []ProfileGroup `json:"groups,omitempty"`
 	// Roles holds independent choices for each agent.
 	Roles []RoleAssignment `json:"roles,omitempty"`
+	// AnsweringAgent is the connector ID chosen to answer questions; empty
+	// defers to the composition root's default harness.
+	AnsweringAgent string `json:"answeringAgent,omitempty"`
 	// ImportBatch is the last credential batch published with the profiles.
 	// Only a later Vault import may supersede it after recovery has settled it.
 	ImportBatch string `json:"importBatch,omitempty"`
@@ -426,7 +429,19 @@ func (s *JSONStore) LoadRoleAssignments() ([]RoleAssignment, error) {
 	return d.Roles, nil
 }
 
+// LoadAnsweringAgent returns the selected answering agent ID, or empty when
+// no choice has been recorded yet.
+func (s *JSONStore) LoadAnsweringAgent() (string, error) {
+	d, err := s.load()
+	if err != nil {
+		return "", err
+	}
+	return d.AnsweringAgent, nil
+}
+
 // AssignRole replaces or clears one agent's choice without touching another.
+// Assigning the answering role also selects that agent as the active answering
+// connector, preserving it when clearing the model back to the agent default.
 func (s *JSONStore) AssignRole(a RoleAssignment) error {
 	if err := ValidateRoleAssignment(a); err != nil {
 		return err
@@ -436,6 +451,11 @@ func (s *JSONStore) AssignRole(a RoleAssignment) error {
 	d, err := s.load()
 	if err != nil {
 		return err
+	}
+	selectChanged := false
+	if a.Role == RoleAnswering && d.AnsweringAgent != a.AgentID {
+		d.AnsweringAgent = a.AgentID
+		selectChanged = true
 	}
 	for i, existing := range d.Roles {
 		if existing.Role == a.Role && existing.AgentID == a.AgentID {
@@ -448,6 +468,9 @@ func (s *JSONStore) AssignRole(a RoleAssignment) error {
 		}
 	}
 	if a.Model == "" {
+		if selectChanged {
+			return s.writeLocked(d)
+		}
 		return nil
 	}
 	d.Roles = append(d.Roles, a)

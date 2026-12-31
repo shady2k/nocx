@@ -7,6 +7,8 @@ import {
   ledgeAbove,
   ledgeById,
   ledgeCrossed,
+  obstacleClipPath,
+  obstacleSpans,
   type Ledge,
   type LedgeCandidate,
   type TerrainOpts,
@@ -218,5 +220,61 @@ describe('ledgeAbove', () => {
     // Under the clearance it is not a place to jump to, it is where you are.
     const close = deriveTerrain([block('a', 300), block('b', 295)], OPTS)
     expect(ledgeAbove(close, 400, 300, 500)).toBeNull()
+  })
+})
+
+describe('top banner obstacles', () => {
+  it('blocks the full width of obstacles intersecting the body band', () => {
+    const obstacles = [
+      { left: 0, right: 600, top: 40, bottom: 120 },
+      { left: 100, right: 500, top: 200, bottom: 240 },
+    ]
+    // Strictly above (e.g. tabbar shelf ending at 40) is clear.
+    expect(obstacleSpans(obstacles, { top: 6, bottom: 40 })).toEqual([])
+    // Standing right below the banner (band 86..120) or straddling it (106..140) is blocked.
+    expect(obstacleSpans(obstacles, { top: 86, bottom: 120 })).toEqual([{ x0: 0, x1: 600 }])
+    expect(obstacleSpans(obstacles, { top: 106, bottom: 140 })).toEqual([{ x0: 0, x1: 600 }])
+    // Between the two obstacles is clear.
+    expect(obstacleSpans(obstacles, { top: 120, bottom: 200 })).toEqual([])
+  })
+
+  it('ignores empty obstacles', () => {
+    expect(
+      obstacleSpans([{ left: 100, right: 100, top: 40, bottom: 120 }], {
+        top: 0,
+        bottom: 200,
+      }),
+    ).toEqual([])
+    expect(
+      obstacleClipPath({ width: 600, height: 400 }, [{ left: 0, right: 600, top: 40, bottom: 40 }]),
+    ).toBe('')
+  })
+
+  it('builds a clip-path polygon that merges stacked and overlapping banners', () => {
+    expect(obstacleClipPath({ width: 600, height: 400 }, [])).toBe('')
+    // Stacked full-width banners and a nested card collapse into a single hole.
+    expect(
+      obstacleClipPath({ width: 600, height: 400 }, [
+        { left: 0, right: 600, top: 40, bottom: 120 },
+        { left: 0, right: 600, top: 40, bottom: 120 },
+        { left: 0, right: 600, top: 120, bottom: 160 },
+      ]),
+    ).toBe(
+      'polygon(evenodd, 0px 0px, 600px 0px, 600px 400px, 0px 400px, 0px 0px, 0px 40px, 0px 160px, 600px 160px, 600px 40px, 0px 40px, 0px 0px)',
+    )
+    // Partially overlapping rects split into interior-disjoint slabs.
+    expect(
+      obstacleClipPath({ width: 600, height: 400 }, [
+        { left: 0, right: 400, top: 40, bottom: 120 },
+        { left: 300, right: 600, top: 80, bottom: 160 },
+      ]),
+    ).toBe(
+      [
+        'polygon(evenodd, 0px 0px, 600px 0px, 600px 400px, 0px 400px, 0px 0px',
+        '0px 40px, 0px 80px, 400px 80px, 400px 40px, 0px 40px, 0px 0px',
+        '0px 80px, 0px 120px, 600px 120px, 600px 80px, 0px 80px, 0px 0px',
+        '300px 120px, 300px 160px, 600px 160px, 600px 120px, 300px 120px, 0px 0px)',
+      ].join(', '),
+    )
   })
 })

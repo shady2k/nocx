@@ -63,3 +63,32 @@ func TestAssignRoleRejectsUnknownRoleAndMissingAgent(t *testing.T) {
 		}
 	}
 }
+
+func TestAnsweringAgentTracksRoleSelectionAndSurvivesReload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profiles.json")
+	s := NewJSONStore(path)
+	got, err := s.LoadAnsweringAgent()
+	if err != nil || got != "" {
+		t.Fatalf("initial answering agent = %q, %v", got, err)
+	}
+	if err = s.AssignRole(RoleAssignment{Role: RoleAnswering, AgentID: "omp", Model: "omp/model"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = NewJSONStore(path).LoadAnsweringAgent(); err != nil || got != "omp" {
+		t.Fatalf("after omp model assign = %q, %v", got, err)
+	}
+	// Clearing the model keeps the selected agent (default model mode).
+	if err = s.AssignRole(RoleAssignment{Role: RoleAnswering, AgentID: "omp"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = NewJSONStore(path).LoadAnsweringAgent(); err != nil || got != "omp" {
+		t.Fatalf("after omp default clear = %q, %v", got, err)
+	}
+	// Choosing pi's default switches the active agent even when pi has no role entry.
+	if err = s.AssignRole(RoleAssignment{Role: RoleAnswering, AgentID: "pi"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = NewJSONStore(path).LoadAnsweringAgent(); err != nil || got != "pi" {
+		t.Fatalf("after pi default select = %q, %v", got, err)
+	}
+}

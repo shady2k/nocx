@@ -897,15 +897,17 @@ func validatePaneMoveRaw(raw json.RawMessage) string {
 // lifecycle through this one verb alone — never the registry, a lane or a
 // ring directly. WSServer implements it.
 type layoutSessionCloser interface {
-	checkTabClose(paneIDs map[string]struct{}) error
+	checkTabClose(paneIDs map[string]struct{}) ([]string, error)
+	closeTabSoftRecoveries(ctx context.Context, paneIDs []string, admit func(context.Context, string) error) error
 	closeSessionsForPanes(paneIDs map[string]struct{}) error
 }
 
 type layoutHandlers struct {
-	op       capability.LayoutOperation
-	wired    bool
-	r        Responder
-	sessions layoutSessionCloser
+	op          capability.LayoutOperation
+	wired       bool
+	r           Responder
+	sessions    layoutSessionCloser
+	teardownSub control.Submission
 }
 
 func (h layoutHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
@@ -922,6 +924,8 @@ func (h layoutHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 	// gates at all (AD-8, one owner per behaviour).
 	var closedPanes map[string]struct{}
 	var closedTabID string
+	var deferredTabClose *layoutCloseParams
+	var deferredSoftPanes []string
 	err := h.op.Run(ctx, func(ctx context.Context, svc capability.LayoutService) error {
 		switch req.Method {
 		case "layout.read":
@@ -1064,8 +1068,19 @@ func (h layoutHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 				return nil
 			}
 			if h.sessions != nil {
-				if err := h.sessions.checkTabClose(affected); err != nil {
+				softPanes, err := h.sessions.checkTabClose(affected)
+				if err != nil {
 					h.answer(req, err, nil)
+					return nil
+				}
+				if len(softPanes) > 0 {
+					if err := svc.CheckDeleteTab(ctx, p.ID, p.replacement()); err != nil {
+						h.answer(req, err, nil)
+						return nil
+					}
+					paramsCopy := p
+					deferredTabClose = &paramsCopy
+					deferredSoftPanes = softPanes
 					return nil
 				}
 			}
@@ -1114,18 +1129,119 @@ func (h layoutHandlers) handleMethod(ctx context.Context, req jsonrpcRequest) {
 		answerOperationRefusal(h.r, req, err)
 		return
 	}
+	submitTeardown := func(fn func(context.Context)) {
+		if h.teardownSub != nil {
+			// Derive from the connection context rather than the layout-ops
+			// task's context (which is cancelled as soon as handleMethod
+			// returns), preserving the ordering request and any deadline while
+			// keeping disconnect cancellation and inflight shutdown tracking.
+			base, ok := connectionContext(ctx)
+			if !ok {
+				base = ctx
+			}
+			if order, ok := control.OrderFrom(ctx); ok {
+				base = control.WithOrder(base, order)
+			}
+			deadline, hasDeadline := ctx.Deadline()
+			if rej := h.teardownSub.TrySubmit(base, control.Task{
+				Run: func(runCtx context.Context) {
+					if hasDeadline {
+						var cancel context.CancelFunc
+						runCtx, cancel = context.WithDeadline(runCtx, deadline)
+						defer cancel()
+					}
+					fn(runCtx)
+				},
+			}); rej == nil {
+				return
+			}
+		}
+		fn(ctx)
+	}
+	if deferredTabClose != nil {
+		// Soft-recovery teardown cancels readoption and may wait for remote
+		// helper close claims or concurrent layout mutations (such as
+		// panes.move) before DeleteTab runs. Offload the continuation off the
+		// layout-ops FIFO so subsequent layout requests never deadlock behind it.
+		submitTeardown(func(runCtx context.Context) {
+			admitPane := func(admitCtx context.Context, paneID string) error {
+				var admitErr error
+				runErr := h.op.Run(admitCtx, func(opCtx context.Context, svc capability.LayoutService) error {
+					if err := svc.CheckDeleteTab(opCtx, deferredTabClose.ID, deferredTabClose.replacement()); err != nil {
+						admitErr = err
+						return nil
+					}
+					affected, snapErr := panesOfTab(opCtx, svc, deferredTabClose.ID)
+					if snapErr != nil {
+						admitErr = snapErr
+						return nil
+					}
+					if _, ok := affected[paneID]; !ok {
+						admitErr = errPaneNoLongerInTab
+					}
+					return nil
+				})
+				if runErr != nil {
+					return runErr
+				}
+				return admitErr
+			}
+			if err := h.sessions.closeTabSoftRecoveries(runCtx, deferredSoftPanes, admitPane); err != nil {
+				if capability.IsRefused(err) {
+					answerOperationRefusal(h.r, req, err)
+				} else {
+					h.answer(req, err, nil)
+				}
+				return
+			}
+			var deferredClosedPanes map[string]struct{}
+			var deferredClosedTabID string
+			err := h.op.Run(runCtx, func(opCtx context.Context, svc capability.LayoutService) error {
+				affected, snapErr := panesOfTab(opCtx, svc, deferredTabClose.ID)
+				if snapErr != nil {
+					h.answer(req, snapErr, nil)
+					return nil
+				}
+				if err := svc.DeleteTab(opCtx, deferredTabClose.ID, deferredTabClose.replacement()); err != nil {
+					h.answer(req, err, nil)
+					return nil
+				}
+				deferredClosedPanes, deferredClosedTabID = affected, deferredTabClose.ID
+				return nil
+			})
+			if err != nil {
+				answerOperationRefusal(h.r, req, err)
+				return
+			}
+			if deferredClosedTabID == "" {
+				return
+			}
+			var closeErr error
+			if len(deferredClosedPanes) > 0 && h.sessions != nil {
+				closeErr = h.sessions.closeSessionsForPanes(deferredClosedPanes)
+			}
+			h.answer(req, closeErr, func() any { return closedResponse{ID: deferredClosedTabID} })
+		})
+		return
+	}
 	// Closer 1 of nocx-isjh4: a pane that just left the layout for good can
 	// never be reattached to again (its row survives for entries.pane_id, but
 	// nothing addresses it as open), so its session, if it still has one,
-	// ends here. Outside the content gate on purpose — see the comment on
-	// closedPanes above.
-	var closeErr error
-	if h.sessions != nil {
-		closeErr = h.sessions.closeSessionsForPanes(closedPanes)
+	// ends here. Outside the content gate AND outside the layout-ops FIFO on
+	// purpose: remote helper round-trips must never stall subsequent layout
+	// operations while every SQLite layout mutation stays wire-ordered.
+	if len(closedPanes) == 0 || h.sessions == nil {
+		if closedTabID != "" {
+			h.answer(req, nil, func() any { return closedResponse{ID: closedTabID} })
+		}
+		return
 	}
-	if closedTabID != "" {
-		h.answer(req, closeErr, func() any { return closedResponse{ID: closedTabID} })
-	}
+	submitTeardown(func(context.Context) {
+		closeErr := h.sessions.closeSessionsForPanes(closedPanes)
+		if closedTabID != "" {
+			h.answer(req, closeErr, func() any { return closedResponse{ID: closedTabID} })
+		}
+	})
 }
 
 // panesOfTab reads the open panes a tab currently holds, for a caller that
@@ -1232,14 +1348,28 @@ func (s *WSServer) layoutReader() paneWorkspaces {
 // layout chain is three tables in content's schema v1, so it shares the
 // content domain's gate and queue with the ledger and history.*.
 func (s *WSServer) layoutSpecs(contentSub control.Submission, contentGate control.Admission) []methodSpec {
+	return s.layoutSpecsWith(contentSub, contentGate, s)
+}
+
+func (s *WSServer) layoutSpecsWith(contentSub control.Submission, contentGate control.Admission, sessions layoutSessionCloser) []methodSpec {
 	var op capability.LayoutOperation
 	if s.contentDB != nil {
 		op = capability.NewLayoutOperation(contentGate, s.contentDB)
 	}
 	wired := s.contentDB != nil
 	build := func(r Responder) handlerFunc {
-		h := layoutHandlers{op: op, wired: wired, r: r, sessions: s}
+		h := layoutHandlers{op: op, wired: wired, r: r, sessions: sessions, teardownSub: contentSub}
 		return func(ctx context.Context, req jsonrpcRequest) { h.handleMethod(ctx, req) }
+	}
+	// Preserve WebSocket arrival order for every layout operation (nocx-e6kmg.26):
+	// two back-to-back tabs.create frames where the second names the first as
+	// afterTabId, or a create followed by a close of the same anchor/pane, must
+	// enter the content store in wire order rather than racing across
+	// submissions. Post-delete session teardown is offloaded onto contentSub
+	// after h.op.Run returns so remote helper round-trips never stall this FIFO.
+	ordered := &inflightSubmission{
+		inflight: &s.inflight,
+		inner:    control.NewKeyedOrderedSubmission("layout-ops"),
 	}
 	specs := []struct {
 		op catalog.Method
@@ -1278,7 +1408,7 @@ func (s *WSServer) layoutSpecs(contentSub control.Submission, contentGate contro
 		if spec.validate != nil {
 			validator = params(spec.validate)
 		}
-		out = append(out, regResponder(contentSub, spec.op, validator, build))
+		out = append(out, regResponder(ordered, spec.op, validator, build))
 	}
 	return out
 }

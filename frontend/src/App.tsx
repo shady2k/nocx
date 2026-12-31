@@ -1,5 +1,4 @@
 import type { Component } from 'solid-js'
-import { ActivityRailHost } from './ui/activity-rail'
 import { ToastHost } from './ui/toast'
 import { toastHostLabels } from './i18n/kit-labels'
 
@@ -11,12 +10,11 @@ import { toastHostLabels } from './i18n/kit-labels'
  *   #vertical-tabstrip  — TabStripBase mounts here (vertical)
  *   #panes              — PaneManager appends tab panes here (Solid MUST never
  *                         render children beneath, key, or remount this element)
- *   #sidebar            — sidebar panel, managed by SidebarSolid
- *   #activitybar        — mountSidebar renders SidebarSolid here
+ *   #sidebar            — inspector sidebar panel, managed by mountSidebar
  *
  * #tabbar stays present in both placements as the Wails drag region.
  * #body is a flex row and lists those four in that order, leading edge to
- * trailing edge — see the comment on #sidebar below for why the rail is last.
+ * trailing edge.
  *
  * Per-tab surfaces (settings, connections, export) keep their own Solid roots
  * mounted into panes by the PaneContent seam — converting those is not this
@@ -39,7 +37,11 @@ const App: Component<AppProps> = (props) => {
           {/* The vertical tab strip lists the panes, so it sits next to them,
               at the window's LEADING edge. */}
           <div id="vertical-tabstrip" />
-          <div id="panes" />
+          <div id="catalog-sidebar" />
+          <div id="center-workspace">
+            <div id="context-bar" />
+            <div id="panes" />
+          </div>
           {/* The panel and its rail are LAST — the window's TRAILING edge — and
               in both tab placements, unconditionally.
 
@@ -67,7 +69,6 @@ const App: Component<AppProps> = (props) => {
               worse defect. See
               .internal/specs/2026-08-29-activity-bar-right-edge-design.md §5. */}
           <div id="sidebar" />
-          <ActivityRailHost />
         </div>
       </div>
       {/* The notification area. Mounted here, once, because a toast raised by a

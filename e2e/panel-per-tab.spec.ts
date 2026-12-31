@@ -18,7 +18,7 @@
  * not through a value it kept in memory.
  */
 import { expect } from '@playwright/test'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -26,7 +26,7 @@ import {
   appReadyForInput,
   VaultBackend,
   bindEndpoint,
-  documentDir,
+  persistedActiveTab,
   openControlPlane,
   promptReady,
   type DisposableRoot,
@@ -40,7 +40,7 @@ const serverBin = () => readStand().server
 const TAB = '.nocx-tab'
 const NEW_TAB = '[aria-label="New tab"]'
 const SIDEBAR = '#sidebar'
-const PORTS_BTN = '.activity-bar button[data-view="ports"]'
+const PORTS_BTN = '.shell-context-bar button:has-text("Ports")'
 const PANEL_TITLE = '.ui-sidebar-view__header h2'
 
 const test = base
@@ -135,13 +135,15 @@ test.describe('each tab remembers its own right-hand panel (nocx-ouru5.1.18)', (
     await expect(page.locator(SIDEBAR)).toHaveClass(/collapsed/)
     const activeWire = await openControlPlane(ep1.port, ep1.token)
     try {
+      // uistate.get reads the in-memory mirror. The restart fixture can
+      // terminate the server before its debounced write reaches disk.
       await expect
         .poll(async () => {
           const layout = (await activeWire.call('layout.read', {})) as {
             panes: Array<{ id: string }>
           }
-          const state = (await activeWire.call('uistate.get', {})) as { activeTab: string }
-          return state.activeTab === layout.panes[0]?.id
+          const firstPaneId = layout.panes[0]?.id
+          return firstPaneId !== undefined && persistedActiveTab(backend) === firstPaneId
         })
         .toBe(true)
     } finally {
@@ -189,7 +191,6 @@ test.describe('each tab remembers its own right-hand panel (nocx-ouru5.1.18)', (
       const paneId = await secondPane.getAttribute('data-pane-wire-id')
       // uistate.get reads the in-memory mirror. The restart fixture can
       // terminate the server before its debounced write reaches disk.
-      const uiStatePath = join(documentDir(backend.isolatedHome), 'uistate.json')
       await expect
         .poll(async () => {
           const layout = (await wire.call('layout.read', {})) as {
@@ -197,14 +198,8 @@ test.describe('each tab remembers its own right-hand panel (nocx-ouru5.1.18)', (
             panes: Array<{ id: string; tabId: string }>
           }
           const active = layout.panes.find((pane) => pane.id === paneId)
-          let saved: { activeTab?: string }
-          try {
-            saved = JSON.parse(readFileSync(uiStatePath, 'utf8'))
-          } catch {
-            return false
-          }
           return (
-            saved.activeTab === paneId &&
+            persistedActiveTab(backend) === paneId &&
             layout.tabs.length === 2 &&
             layout.tabs.some(
               (tab) => tab.id === active?.tabId && tab.panelView === '' && tab.panelCollapsed,

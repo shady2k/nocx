@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
@@ -8,6 +8,7 @@ import type { SessionsInventoryResult } from '../frontend/src/generated/sessions
 import type { SshdFixture } from './sshd-fixture'
 import { FakeOpenAI } from './fake-openai'
 import {
+  standalone as test,
   bindEndpoint,
   openControlPlane,
   promptReady,

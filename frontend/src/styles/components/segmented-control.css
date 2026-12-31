@@ -14,6 +14,7 @@
      column of Radios. min-width: 0 lets the segments share what there is
      instead of pushing the panel wider. */
   min-width: 0;
+  max-width: 100%;
 }
 
 /* A segment is a column: glyph over label. The label WRAPS rather than
@@ -90,6 +91,11 @@
   background: var(--color-accent);
   color: var(--color-canvas);
   font-weight: 500;
+}
+
+.ui-segmented-control__option:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--color-accent);
 }
 
 .ui-segmented-control__option:disabled {

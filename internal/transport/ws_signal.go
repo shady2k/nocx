@@ -703,6 +703,24 @@ type stopState struct {
 	// dropped marks a record its session took with it, so a fact waiting on
 	// it stops waiting.
 	dropped bool
+	// finalVerdict locks the terminal completion verdict once decided for a
+	// non-open attempt (from settled deliveries or when SignalGrace expires),
+	// so ledger, notifications, live lifecycle.changed, and ReplayLane all
+	// observe the exact same verdict even if a late acknowledgement arrives
+	// afterwards (nocx-6vgu1). Guarded by stopStateMu.
+	finalVerdict string
+}
+
+// lockFinalVerdict latches the terminal completion verdict once and wakes any
+// goroutine waiting on this record. The caller holds stopStateMu.
+func (rec *stopState) lockFinalVerdict(verdict string) string {
+	if rec.finalVerdict != "" {
+		return rec.finalVerdict
+	}
+	rec.finalVerdict = verdict
+	close(rec.changed)
+	rec.changed = make(chan struct{})
+	return verdict
 }
 
 // whileOpen is what the record says about an attempt that is still open:
@@ -761,16 +779,22 @@ func (s *WSServer) settleStopDelivery(attempt lifecycle.AttemptID, delivered boo
 	if rec.inflight > 0 {
 		rec.inflight--
 	}
-	if delivered {
-		rec.delivered = true
-	} else {
+	locked := rec.finalVerdict != ""
+	switch {
+	case !locked:
+		if delivered {
+			rec.delivered = true
+		} else {
+			rec.undelivered = true
+		}
+	case !delivered && rec.finalVerdict == signalDeliveryUndelivered:
 		rec.undelivered = true
 	}
 	close(rec.changed)
 	rec.changed = make(chan struct{})
 	after := rec.whileOpen()
 	s.stopStateMu.Unlock()
-	if after != before {
+	if !locked && after != before {
 		s.republishOpenAttempt(attempt)
 	}
 }

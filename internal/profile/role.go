@@ -96,10 +96,12 @@ func AssignedModel(role ModelRole, agentID string, assignments []RoleAssignment)
 	return ""
 }
 
-// RoleRepository persists choices keyed by agent and role.
+// RoleRepository persists choices keyed by agent and role, plus the active
+// answering agent ID. An empty answering agent means the server's default.
 type RoleRepository interface {
 	LoadRoleAssignments() ([]RoleAssignment, error)
 	AssignRole(a RoleAssignment) error
+	LoadAnsweringAgent() (string, error)
 }
 
 // RoleDTO lists every product role; null Model means the agent's default.

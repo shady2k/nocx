@@ -136,7 +136,10 @@ body {
 
 button:focus-visible,
 input:focus-visible,
-select:focus-visible {
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+[role='button']:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--color-accent);
 }

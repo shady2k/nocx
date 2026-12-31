@@ -110,15 +110,26 @@ test("a finished block reads the pane's real branch, and the path is never absol
 
 test('Stop is a visible, keyboard-reachable button on the running row', async ({ page }) => {
   // nocx-9bpeq.12: the running row's always-visible Stop button (spec §4).
-  // The control is live from the submit on — the block manager draws it before
-  // the lifecycle kernel is told the attempt is open — and a press inside that
-  // window has to go through rather than vanish (nocx-zas0d).
+  // Under nocx-qwbyz/nocx-k5pc7, a held Stop pressed before an attempt-bound
+  // target exists sends no signal or terminal byte and settles as
+  // target-unavailable ("Stop failed"); that window is covered deterministically
+  // by internal/transport/ws_signal_held_test.go and the frontend
+  // session.signalUndelivered tests (src/session-signal-undelivered.test.ts and
+  // src/terminal-content.test.ts). This e2e checks Stop visibility, focus,
+  // keyboard activation, and cancelling an already-started command.
   test.setTimeout(60_000)
 
-  await page.locator(INPUT).fill('sleep 30')
+  const token = Date.now().toString(36)
+  const marker = `STOP-${token}`
+  // Split the marker in the command text so only stdout from echo matches the
+  // live-grid wait below (same guard as local-session-reattach.spec.ts).
+  await page.locator(INPUT).fill(`echo STOP""-${token}; sleep 30`)
   await page.keyboard.press('Enter')
-  const block = page.locator('.pane.active .cmd-block').filter({ hasText: 'sleep 30' }).last()
+  const block = page.locator('.pane.active .cmd-block').filter({ hasText: token }).last()
   await expect(block).toHaveClass(/cmd-block-running/, { timeout: 15_000 })
+  await expect(page.locator('.pane.active .terminal-live-grid')).toContainText(marker, {
+    timeout: 15_000,
+  })
 
   const stop = block.getByRole('button', { name: 'Stop' })
   await expect(stop).toBeVisible()

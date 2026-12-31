@@ -171,8 +171,8 @@ fi
 # surface's own class — must stay silent, because placement is the one thing a parent
 # has no other way to express and a rule that reported it would be turned off.
 integrity_kit_hits=$(echo "$integrity_check" | grep -c '"rule":"surface-paints-kit"' || true)
-if [ "$integrity_kit_hits" -ne 3 ]; then
-  echo "CSS INTEGRITY GATE FAILED — expected exactly 3 surface-paints-kit hits (tier A + tier B + a vanilla-emitted identity), got ${integrity_kit_hits}"
+if [ "$integrity_kit_hits" -ne 4 ]; then
+  echo "CSS INTEGRITY GATE FAILED — expected exactly 4 surface-paints-kit hits (tier A + tier B + a vanilla-emitted identity + hover repaint), got ${integrity_kit_hits}"
   exit 1
 fi
 
@@ -201,8 +201,8 @@ fi
 # spacing on the component. The .fixture-own-group with gap+margin on a surface class
 # (not a kit identity) must stay silent.
 integrity_spacing_hits=$(echo "$integrity_check" | grep -c '"rule":"surface-spacing-kit"' || true)
-if [ "$integrity_spacing_hits" -ne 1 ]; then
-  echo "CSS INTEGRITY GATE FAILED — expected exactly 1 surface-spacing-kit hit (gap + margin-bottom on .fixture-widget), got ${integrity_spacing_hits}"
+if [ "$integrity_spacing_hits" -ne 2 ]; then
+  echo "CSS INTEGRITY GATE FAILED — expected exactly 2 surface-spacing-kit hits (fixture margin + hover logical margin), got ${integrity_spacing_hits}"
   exit 1
 fi
 
@@ -448,5 +448,51 @@ if [ -z "$ts_reactivity" ]; then
   exit 1
 fi
 
-echo "OK — all 10 lint rules fired; kit identities verified; CSS colour + integrity + row-grammar + error-vocabulary + menu-icons + glyph-icons + page-root verified (11 integrity rules)"
+# ── Stop-outcome owner fixture check (nocx-6vgu1) ───────────────────────────
+stop_outcome_bad="${fixture_dir}/__gate_stop_outcome_bad.ts"
+stop_outcome_ok="${fixture_dir}/__gate_stop_outcome_ok.ts"
+cleanup_stop_outcome_fixtures() { rm -f "$stop_outcome_bad" "$stop_outcome_ok"; }
+trap cleanup_stop_outcome_fixtures EXIT INT TERM
+cat > "$stop_outcome_bad" <<'FIXTURE'
+interface BlockRecord { stopRequested: boolean }
+class GateStopCheck {
+  private _completedStatus(attempt: unknown, localFlag: boolean) {
+    return { attempt, localFlag }
+  }
+  private signalActiveCommand(): void {
+    const targetBlock = { status: 'running' }
+    this.markStopped(targetBlock)
+  }
+  private markStopped(block: { status: string }): void {
+    block.status = 'cancelled'
+  }
+}
+void GateStopCheck
+FIXTURE
+cat > "$stop_outcome_ok" <<'FIXTURE'
+class GateStopClean {
+  private _completedStatus(attempt: { exitCode?: number; signalDelivery?: string }) {
+    return attempt.exitCode === 0 ? 'success' : attempt.signalDelivery === 'delivered' ? 'cancelled' : 'failure'
+  }
+}
+void GateStopClean
+FIXTURE
+stop_outcome_check=$(node "${fixture_dir}/check-stop-outcome-owner.mjs" "$stop_outcome_bad" 2>/dev/null || true)
+stop_outcome_ok_rc=0
+node "${fixture_dir}/check-stop-outcome-owner.mjs" "$stop_outcome_ok" >/dev/null 2>&1 || stop_outcome_ok_rc=$?
+cleanup_stop_outcome_fixtures
+trap - EXIT INT TERM
+
+for rule in stop-requested-flag local-stop-block-outcome block-status-outside-owner completed-status-local-arg; do
+  if ! echo "$stop_outcome_check" | grep -q "\"rule\":\"${rule}\""; then
+    echo "STOP-OUTCOME OWNER GATE FAILED — rule '${rule}' did not fire on the fixture"
+    exit 1
+  fi
+done
+if [ "$stop_outcome_ok_rc" -ne 0 ]; then
+  echo "STOP-OUTCOME OWNER GATE FAILED — clean fixture was rejected"
+  exit 1
+fi
+
+echo "OK — all 10 lint rules fired; kit identities verified; CSS colour + integrity + row-grammar + error-vocabulary + menu-icons + glyph-icons + page-root + stop-outcome-owner verified (11 integrity rules)"
 exit 0

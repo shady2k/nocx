@@ -41,6 +41,7 @@ import { createButton } from './ui/button-element'
 import { createIconButton } from './ui/icon-button-element'
 import { ArrowRightIcon, ChevronDownIcon, SquareIcon, iconElement } from './ui/icons'
 import { createComposerFrame, type ComposerFrameHandle } from './ui/composer-frame'
+import { describeTarget } from './ui/target-label'
 import { markShellCommand } from './ui/shell-command'
 import {
   createPromptContext,
@@ -912,6 +913,7 @@ export class CommandEditor {
       tone: this._focused ? 'normal' : 'dim',
       presentation: 'composer',
     })
+    this.frame.setTargetLabel(describeTarget(this._location))
     this.contextEl.title = this._cwd
   }
 

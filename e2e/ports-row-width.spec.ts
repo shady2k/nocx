@@ -38,7 +38,14 @@
 // profile carries a single forward, and a second replay of it would fail
 // its bind rather than mint a second running record.
 //
-import { appReadyForInput, test, expect, promptReady, resolveBackend } from './harness'
+import {
+  openContextTool,
+  appReadyForInput,
+  test,
+  expect,
+  promptReady,
+  resolveBackend,
+} from './harness'
 import { readStand } from './stand'
 import { hostKeyFingerprint, recordHostMethod, rpc } from './sshd-fixture'
 import { spawn, execFileSync } from 'node:child_process'
@@ -48,7 +55,6 @@ import path from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import type { Locator, Page } from '@playwright/test'
 
-const VIEW_PORTS = 'button[data-view="ports"]'
 const DETECTED_ROW = '[data-testid="detected-row"]'
 const ACTIONS = '.ports-row__actions'
 const ADDR = '.ports-row__addr'
@@ -233,7 +239,7 @@ test('a plain detected row keeps its address readable at the default rail width,
 
   // Open the Ports view and wait for the row that owns the listener. From here
   // a timeout IS the product's fault, which is the only reason to wait at all.
-  await page.locator(VIEW_PORTS).click()
+  await openContextTool(page, /^(?:\d+ )?Ports$/)
   const row = page.locator(DETECTED_ROW, { hasText: String(port) })
   await expect(row).toBeVisible({ timeout: 30_000 })
   await expectDefaultRail(page)
@@ -335,7 +341,7 @@ test('a forwarded row keeps its destination readable at the default rail width, 
     // it (this container has no probe tool, so discovery says unavailable),
     // and renders as a forwarded row in Orphaned forwards — the same
     // three-action row the fix is about.
-    await page.locator(VIEW_PORTS).click()
+    await openContextTool(page, /^(?:\d+ )?Ports$/)
     // The RUNNING forwarded row, by state: a locator that can match two
     // rows is a spec that fails for reasons unrelated to what it asserts —
     // that is exactly the webkit strict-mode failure this spec was sent

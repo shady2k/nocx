@@ -192,7 +192,7 @@ describe('Button — ghost selected', () => {
     }
 
     const selected = backgroundToken(".ui-button[data-variant='ghost'][aria-selected='true']")
-    const hover = backgroundToken(".ui-button[data-variant='ghost']:hover")
+    const hover = backgroundToken(".ui-button[data-variant='ghost']:hover:not(:disabled)")
 
     // The whole difficulty: selected and hover sit adjacent in the rail, so
     // a shared plate token would make them indistinguishable. The selected

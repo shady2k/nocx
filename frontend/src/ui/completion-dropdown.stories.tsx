@@ -42,6 +42,15 @@ function CompletionPreview(props: {
       labels: {
         listbox: 'Command completions',
         source: (source) => (source === 'history' ? 'History' : 'Path'),
+        kind: (kind) => (kind === 'directory' ? 'Directory' : kind === 'file' ? 'File' : undefined),
+        groupHistory: 'History',
+        footerHints: [
+          '↵ to insert',
+          'tab ↹ to cycle',
+          '↑ ↓ to navigate',
+          '→ to accept and continue',
+          'esc to dismiss',
+        ],
       },
       onHover: setSelected,
       onPick: (index) => setPicked(rows()[index].displayText),

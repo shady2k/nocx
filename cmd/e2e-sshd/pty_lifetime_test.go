@@ -113,12 +113,49 @@ func foregroundJobExited(t *testing.T, pid int) bool {
 	}
 	// An exited job may still have a PID if the runner doesn't reap orphans.
 	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if errors.Is(err, os.ErrNotExist) {
-		return true
-	}
+	exited, err := foregroundStatExited(stat, err)
 	if err != nil {
 		t.Fatalf("reading the state of remote job %d: %v", pid, err)
 	}
+	return exited
+}
+
+func foregroundStatExited(stat []byte, err error) (bool, error) {
+	// Linux reports ENOENT if the job was reaped before open and can
+	// report ESRCH if it was reaped between open and read.
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
 	text := string(stat)
-	return strings.HasPrefix(text[strings.LastIndexByte(text, ')')+1:], " Z ")
+	return strings.HasPrefix(text[strings.LastIndexByte(text, ')')+1:], " Z "), nil
+}
+
+func TestForegroundStatExited(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stat    string
+		readErr error
+		exited  bool
+		wantErr error
+	}{
+		{"running", "42 (job) R 1", nil, false, nil},
+		{"zombie", "42 (job) Z 1", nil, true, nil},
+		{"reaped before open", "", syscall.ENOENT, true, nil},
+		{"reaped during read", "", syscall.ESRCH, true, nil},
+		{"permission denied", "", syscall.EACCES, false, syscall.EACCES},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			if tc.readErr != nil {
+				err = &os.PathError{Op: "read", Path: "/proc/42/stat", Err: tc.readErr}
+			}
+			got, err := foregroundStatExited([]byte(tc.stat), err)
+			if got != tc.exited || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("exited=%v err=%v; want %v, %v", got, err, tc.exited, tc.wantErr)
+			}
+		})
+	}
 }

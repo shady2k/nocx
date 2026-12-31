@@ -37,7 +37,7 @@
     border-color 0.12s ease;
 }
 
-.ui-radio__control:hover {
+.ui-radio__control:hover:not(:disabled) {
   border-color: var(--color-accent);
 }
 
@@ -61,6 +61,11 @@
 }
 
 /* Disabled state — matches the other primitives. */
+.ui-radio:has(.ui-radio__control:disabled) {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
 .ui-radio__control:disabled {
   opacity: 0.5;
   cursor: not-allowed;
@@ -71,4 +76,9 @@
    :focus-visible ring in base.css adds the outline around it. */
 .ui-radio__control:focus {
   border-color: var(--color-accent);
+}
+
+.ui-radio__control:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--color-accent);
 }

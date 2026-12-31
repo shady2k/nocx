@@ -148,7 +148,7 @@ func TestAgentAskRealPiPrefixAcrossPaneHostAndNarrowGrant(t *testing.T) {
 	policy := autonomousPolicyStore(t)
 	const remote = "0123456789abcdef0123456789abcdee"
 	opener := &prefixRemoteOpener{helperOpenTestOpener: helperOpenTestOpener{id: session.ID(remote)}}
-	h := newAskHarnessWithOpts(t, answerScript("unused"), WithAgentHarness("pi", backend), WithAgentPolicy(policy), WithHelperSessionOpener(opener))
+	h := newAskHarnessWithOpts(t, answerScript("unused"), withSingleAgentHarness("pi", backend), WithAgentPolicy(policy), WithHelperSessionOpener(opener))
 	var ok bool
 	opener.reg, ok = h.ws.registry.(*session.Reg)
 	if !ok {

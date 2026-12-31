@@ -7,7 +7,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"path"
 	"strings"
+	"time"
 
 	"github.com/shady2k/nocx/internal/probeoutcome"
 	"github.com/shady2k/nocx/internal/remoteprobe"
@@ -55,22 +57,42 @@ type ProbeConnProvider func(ctx context.Context, host string) (ProbeConn, error)
 // SSHCompleter runs completion on a remote host through a second shell — the
 // probe lane of ADR-0020. The user's line is never touched; no keystroke is
 // ever forwarded (ADR-0004 §2).
+const (
+	// remoteCompletionDeadline bounds one completion probe including the
+	// helper lease wait on the far side; the helper's own context cancellation
+	// closes the SSH channel when the renderer withdraws first.
+	remoteCompletionDeadline = 4 * time.Second
+	// maxConcurrentProbes keeps concurrent completions from starving the
+	// session transport; a superseded request is cancelled rather than queued
+	// behind unbounded work.
+	maxConcurrentProbes = 2
+)
+
 type SSHCompleter struct {
 	provider     ProbeConnProvider
 	generateRand func() (string, error) // nonce generator; crypto/rand by default
+	deadline     time.Duration
+	slots        chan struct{}
 }
 
 func NewSSH(provider ProbeConnProvider) *SSHCompleter {
 	return &SSHCompleter{
 		provider:     provider,
 		generateRand: defaultGenerateRand,
+		deadline:     remoteCompletionDeadline,
+		slots:        make(chan struct{}, maxConcurrentProbes),
 	}
 }
 
 // NewSSHWithRand is for tests: it pins the nonce generator so the response
 // framing is deterministic.
 func NewSSHWithRand(provider ProbeConnProvider, randFn func() (string, error)) *SSHCompleter {
-	return &SSHCompleter{provider: provider, generateRand: randFn}
+	return &SSHCompleter{
+		provider:     provider,
+		generateRand: randFn,
+		deadline:     remoteCompletionDeadline,
+		slots:        make(chan struct{}, maxConcurrentProbes),
+	}
 }
 
 func defaultGenerateRand() (string, error) {
@@ -91,11 +113,34 @@ func defaultGenerateRand() (string, error) {
 // becomes a completion candidate.
 func (c *SSHCompleter) Complete(ctx context.Context, req Request) (*Response, error) {
 	if err := ctx.Err(); err != nil {
-		return emptyResponse("cancelled"), nil
+		return classifyProbeError(err), nil
 	}
 
-	conn, err := c.provider(ctx, req.Host)
+	if c.slots != nil {
+		select {
+		case c.slots <- struct{}{}:
+			defer func() { <-c.slots }()
+		case <-ctx.Done():
+			return classifyProbeError(ctx.Err()), nil
+		}
+	}
+
+	deadline := c.deadline
+	if deadline <= 0 {
+		deadline = remoteCompletionDeadline
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, deadline)
+	defer cancel()
+
+	conn, err := c.provider(probeCtx, req.Host)
 	if err != nil {
+		if probeCtx.Err() != nil {
+			return classifyProbeError(probeCtx.Err()), nil
+		}
+		var probeErr *probeoutcome.Error
+		if errors.As(err, &probeErr) {
+			return classifyProbeError(err), nil
+		}
 		return nil, err
 	}
 	defer func() { _ = conn.Close() }()
@@ -112,7 +157,7 @@ func (c *SSHCompleter) Complete(ctx context.Context, req Request) (*Response, er
 		limit = 200
 	}
 
-	result, err := conn.Complete(ctx, CompletionProbe{
+	result, err := conn.Complete(probeCtx, CompletionProbe{
 		Cwd:   req.Cwd,
 		Line:  req.Line,
 		Pos:   req.Pos,
@@ -120,9 +165,14 @@ func (c *SSHCompleter) Complete(ctx context.Context, req Request) (*Response, er
 		Nonce: nonce,
 	})
 	if err != nil {
+		if probeCtx.Err() != nil {
+			return classifyProbeError(probeCtx.Err()), nil
+		}
 		return classifyProbeError(err), nil
 	}
-
+	if result == nil {
+		return emptyResponse("completion unavailable"), nil
+	}
 	return parseCompletionOutput(result.Stdout, nonce, limit), nil
 }
 
@@ -134,6 +184,7 @@ func parseCompletionOutput(stdout []byte, nonce string, limit int) *Response {
 	endMarker := remoteprobe.CompletionEnd(nonce)
 
 	scanner := bufio.NewScanner(bytes.NewReader(stdout))
+	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	inPayload := false
 	seenEnd := false
 	var candidates []Candidate
@@ -160,9 +211,18 @@ func parseCompletionOutput(stdout []byte, nonce string, limit int) *Response {
 		}
 		source := parts[0]
 		name := parts[1]
+		if name == "" || (source != "path" && source != "command" && source != "function") {
+			continue
+		}
 		c := Candidate{Name: name, Source: source}
 		if source == "path" && len(parts) >= 4 {
 			c.Path = parts[2]
+			if c.Path != "" {
+				// POSIX hosts on both tiers: canonicalize `PWD/./name`
+				// so it matches the fs provider's path and the renderer
+				// dedups the two local answers into one row.
+				c.Path = path.Clean(c.Path)
+			}
 			c.IsDir = parts[3] == "1"
 		}
 		candidates = append(candidates, c)

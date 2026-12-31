@@ -34,7 +34,6 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { BASE_URL } from './base-url'
 import {
   standalone as base,
   VaultBackend,
@@ -108,7 +107,7 @@ function recoveryStatus(ep: BackendEndpoint, live: LiveSession): Promise<Recover
 }
 
 async function openWindow(browser: Browser, ep: BackendEndpoint): Promise<Page> {
-  const context = await browser.newContext({ baseURL: BASE_URL })
+  const context = await browser.newContext({ baseURL: readStand().baseURL })
   const page = await context.newPage()
   await bindEndpoint(page, ep)
   await page.goto('/')

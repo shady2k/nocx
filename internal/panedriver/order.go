@@ -217,7 +217,6 @@ type Order struct {
 	pause    time.Duration
 	lifetime context.Context
 	publish  func(Attempt)
-	fixed    bool
 
 	signInOnce sync.Once
 	signIn     chan struct{}
@@ -271,7 +270,7 @@ func (o *Order) SignIn() {
 // fallback was plain, a goroutine keeps watching it and either swaps quietly or
 // publishes that it is ready, which is design §5.2's whole delayed half. That
 // goroutine ends with the pane's lifetime or with the candidate.
-func (o *Order) Run(ctx context.Context) (Shown, error) {
+func (o *Order) Run(ctx context.Context) (_ Shown, runErr error) {
 	select {
 	case <-o.signIn:
 	case <-ctx.Done():
@@ -292,13 +291,18 @@ func (o *Order) Run(ctx context.Context) (Shown, error) {
 	// extend the time before the person has a shell. The pause starts with
 	// sign-in and runs whether or not channel 1 has answered by its end.
 	opened := make(chan integrationOpen, 1)
-	candidateCtx := ctx
-	cancelCandidate := func() {}
-	if o.fixed {
-		candidateCtx, cancelCandidate = context.WithCancel(ctx)
-		defer cancelCandidate()
-	}
+	// Keep the open's values (including its durable spawn claim), but give
+	// its pending candidate the pane's lifetime once a shell is returned.
+	candidateCtx, cancelCandidate := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(o.lifetime, cancelCandidate)
+	defer func() {
+		if runErr != nil {
+			cancelCandidate()
+		}
+	}()
 	go func() {
+		defer stop()
+		defer cancelCandidate()
 		candidate, err := o.carrier.Integrated(candidateCtx)
 		opened <- integrationOpen{candidate: candidate, err: err}
 	}()
@@ -318,12 +322,12 @@ func (o *Order) Run(ctx context.Context) (Shown, error) {
 				return Shown{}, ErrPaneGone
 			case first := <-opened:
 				if first.err != nil {
-					return o.plainInstead(ctx, first.err, nil)
+					return o.plainInstead(ctx, first.err)
 				}
 				integrated = first.candidate
 				continue
 			case <-pause:
-				return o.expired(ctx, cancelCandidate, opened, nil)
+				return o.fallback(ctx, opened, nil)
 			}
 		}
 		select {
@@ -334,18 +338,11 @@ func (o *Order) Run(ctx context.Context) (Shown, error) {
 			o.close(integrated)
 			return Shown{}, ErrPaneGone
 		case <-integrated.Ready():
-			if o.fixed {
-				select {
-				case <-pause:
-					return o.expired(ctx, cancelCandidate, opened, integrated)
-				default:
-				}
-			}
 			// Q10: a healthy host paints no raw screen and opens one channel.
 			// Nothing else is asked of the carrier and nothing else is opened.
 			if err := o.carrier.Show(integrated); err != nil {
 				o.close(integrated)
-				return o.plainInstead(ctx, err, nil)
+				return o.plainInstead(ctx, err)
 			}
 			o.attempt(Attempt{Shown: ShownIntegrated, Candidate: CandidateNone})
 			return Shown{Channel: ShownIntegrated, Shell: integrated}, nil
@@ -356,26 +353,11 @@ func (o *Order) Run(ctx context.Context) (Shown, error) {
 			// The failed channel — which may be a living shell whose integration
 			// never proved itself — does not outlive the race.
 			o.close(integrated)
-			return o.plainInstead(ctx, err, nil)
+			return o.plainInstead(ctx, err)
 		case <-pause:
-			return o.expired(ctx, cancelCandidate, opened, integrated)
+			return o.fallback(ctx, opened, integrated)
 		}
 	}
-}
-
-func (o *Order) expired(ctx context.Context, cancel context.CancelFunc, opened <-chan integrationOpen, integrated Candidate) (Shown, error) {
-	if !o.fixed {
-		return o.fallback(ctx, opened, integrated)
-	}
-	cancel()
-	released := make(chan error, 1)
-	go func() {
-		if integrated == nil {
-			integrated = (<-opened).candidate
-		}
-		released <- o.closeCandidate(integrated)
-	}()
-	return o.plainInstead(ctx, errors.New("the helper shell did not become ready"), released)
 }
 
 // integrationOpen is channel 1's answer, sent once.
@@ -388,21 +370,15 @@ type integrationOpen struct {
 // adopted before the pause ran out. The attempt says what became of channel 1,
 // which is the one line the person is told (design §5.2, "attempt fails → raw
 // stays, reason in one line").
-func (o *Order) plainInstead(ctx context.Context, cause error, released <-chan error) (Shown, error) {
+func (o *Order) plainInstead(ctx context.Context, cause error) (Shown, error) {
 	if fatal, ok := fatalOf(cause); ok {
 		o.attempt(Attempt{Shown: ShownNone, Candidate: CandidateFailed, Reason: fatal})
 		return Shown{}, cause
 	}
 	reason := oneLine(cause)
-	out, err := o.openPlain(ctx, nil, nil, released)
+	out, err := o.openPlain(ctx, nil, nil)
 	if err != nil {
 		return Shown{}, o.noChannel(err, cause)
-	}
-	if o.fixed {
-		if err := o.carrier.Show(out.plain); err != nil {
-			o.close(out.plain)
-			return Shown{}, o.noChannel(err, cause)
-		}
 	}
 	o.attempt(Attempt{Shown: ShownPlain, Candidate: CandidateFailed, Reason: reason})
 	return Shown{Channel: ShownPlain, Shell: out.plain}, nil
@@ -420,7 +396,7 @@ func (o *Order) fallback(ctx context.Context, opened <-chan integrationOpen, int
 	//   - openPlain closed it because the far side would not grant a second
 	//     session (MaxSessions) — there is no candidate left, and the attempt
 	//     says none.
-	out, err := o.openPlain(ctx, opened, integrated, nil)
+	out, err := o.openPlain(ctx, opened, integrated)
 	if err != nil {
 		switch {
 		case out.candidate != nil:
@@ -519,7 +495,7 @@ type plainOpen struct {
 // channel cannot become a login shell, so the slot has to be given back, and
 // the answer is the channel's own end rather than a delay. The carrier states
 // how it knows; this function only orders the two acts.
-func (o *Order) openPlain(ctx context.Context, opened <-chan integrationOpen, integrated Candidate, released <-chan error) (plainOpen, error) {
+func (o *Order) openPlain(ctx context.Context, opened <-chan integrationOpen, integrated Candidate) (plainOpen, error) {
 	out := plainOpen{candidate: integrated}
 	plain, err := o.carrier.Plain(ctx)
 	if err == nil {
@@ -534,19 +510,6 @@ func (o *Order) openPlain(ctx context.Context, opened <-chan integrationOpen, in
 	// neither a held candidate nor a spawn still in flight. The switch then
 	// falls straight through to the one more ask.
 	switch {
-	case released != nil:
-		// The fixed order already discarded its expired candidate. Only a
-		// refused plain open waits for that candidate's channel to close.
-		select {
-		case releaseErr := <-released:
-			if releaseErr != nil {
-				return out, fmt.Errorf("close the expired integrated candidate: %w", releaseErr)
-			}
-		case <-ctx.Done():
-			return out, ctx.Err()
-		case <-o.lifetime.Done():
-			return out, ErrPaneGone
-		}
 	case integrated != nil:
 		if readyNow(integrated) {
 			// A candidate that proved itself while the plain channel was being

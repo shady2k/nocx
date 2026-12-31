@@ -65,6 +65,7 @@ type groupImpactResponse struct {
 var dangerousFields = map[string]bool{
 	"passwordSecret":      true,
 	"keySecret":           true,
+	"keyPath":             true,
 	"keyPassphraseSecret": true,
 	"user":                true,
 	"auth":                true,
@@ -330,6 +331,7 @@ func diffResolvedOptions(oldEff, newEff profile.EffectiveProfile, oldErr, newErr
 
 	addDiff("passwordSecret", secretRefToRow(oldOpts.PasswordSecret), secretRefToRow(newOpts.PasswordSecret))
 	addDiff("keySecret", secretRefToRow(oldOpts.KeySecret), secretRefToRow(newOpts.KeySecret))
+	addDiff("keyPath", oldOpts.KeyPath, newOpts.KeyPath)
 	addDiff("keyPassphraseSecret", secretRefToRow(oldOpts.KeyPassphraseSecret), secretRefToRow(newOpts.KeyPassphraseSecret))
 	addDiff("port", oldOpts.Port, newOpts.Port)
 	addDiff("user", oldOpts.User, newOpts.User)

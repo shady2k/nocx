@@ -12,14 +12,79 @@
 //     drops deliveries by generation, not by trusting the provider.
 import type { Candidate } from './candidate'
 
+function replacementKey(c: Candidate): string {
+  return `${c.replacement.from}:${c.replacement.to}\u0000${c.insertText}`
+}
+
+function isStaticSpec(c: Candidate): boolean {
+  return c.providerId === 'fig' || c.source === 'spec'
+}
+
+/**
+ * Merge a static spec candidate with a live candidate covering the same
+ * replacement range and insertion text: the live candidate is authoritative
+ * and keeps its identity/metadata; the static spec only fills a missing
+ * description.
+ */
+function mergeLiveWithStatic(live: Candidate, spec: Candidate): Candidate {
+  if (live.description || !spec.description) return live
+  return { ...live, description: spec.description }
+}
+
 /**
  * Merge an incoming provider batch into the accumulated list. Candidates are
  * keyed by id; a later arrival replaces an earlier one with the same id.
+ * Static spec candidates (`fig`) also deduplicate against any candidate with
+ * the same replacement range and insertion text: the live answer wins
+ * regardless of arrival order, and the static entry only fills a missing
+ * description.
  */
 export function mergeCandidates(existing: Candidate[], incoming: Candidate[]): Candidate[] {
   const byId = new Map<string, Candidate>()
-  for (const c of existing) byId.set(c.id, c)
-  for (const c of incoming) byId.set(c.id, c)
+  const idByReplacement = new Map<string, string>()
+
+  const put = (c: Candidate): void => {
+    const rkey = replacementKey(c)
+    const prevSameId = byId.get(c.id)
+    if (prevSameId !== undefined) {
+      if (isStaticSpec(prevSameId) && !isStaticSpec(c)) {
+        byId.set(c.id, mergeLiveWithStatic(c, prevSameId))
+      } else if (!isStaticSpec(prevSameId) && isStaticSpec(c)) {
+        byId.set(c.id, mergeLiveWithStatic(prevSameId, c))
+      } else {
+        byId.set(c.id, c)
+      }
+      idByReplacement.set(rkey, c.id)
+      return
+    }
+
+    const otherId = idByReplacement.get(rkey)
+    if (otherId !== undefined) {
+      const other = byId.get(otherId)!
+      if (isStaticSpec(other) && !isStaticSpec(c)) {
+        byId.delete(otherId)
+        byId.set(c.id, mergeLiveWithStatic(c, other))
+        idByReplacement.set(rkey, c.id)
+        return
+      }
+      if (!isStaticSpec(other) && isStaticSpec(c)) {
+        byId.set(otherId, mergeLiveWithStatic(other, c))
+        return
+      }
+      if (isStaticSpec(other) && isStaticSpec(c)) {
+        byId.set(otherId, other.description ? other : c)
+        return
+      }
+    }
+
+    byId.set(c.id, c)
+    if (!idByReplacement.has(rkey) || !isStaticSpec(c)) {
+      idByReplacement.set(rkey, c.id)
+    }
+  }
+
+  for (const c of existing) put(c)
+  for (const c of incoming) put(c)
   return [...byId.values()]
 }
 

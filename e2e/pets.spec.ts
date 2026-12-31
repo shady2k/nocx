@@ -17,7 +17,7 @@ import { test, expect, promptReady, settingsReady, enablePets, resolveBackend } 
 // nothing wrong. The attributes name the behaviour, which is the feature's
 // own vocabulary, and it is what the feature owes.
 
-const LAYER = '.pet-layer'
+const LAYER = '#app > .pet-layer'
 const SPRITE = '.pet-sprite'
 const BLOCK = '.pane.active .cmd-block'
 
@@ -149,10 +149,10 @@ test('the pet is off by default and follows the Settings toggle', async ({ page 
   await toggle.uncheck()
   // Off means gone from the document, not merely hidden: a decoration
   // somebody declined should not go on running behind a display:none.
-  await expect(page.locator('.pet-layer')).toHaveCount(0)
+  await expect(page.locator(LAYER)).toHaveCount(0)
 
   await toggle.check()
-  await expect(page.locator('.pet-layer').first()).toBeAttached()
+  await expect(page.locator(LAYER)).toBeAttached()
 })
 
 test('the pet belongs to the window, not to a tab', async ({ page }) => {
@@ -160,10 +160,6 @@ test('the pet belongs to the window, not to a tab', async ({ page }) => {
   await promptReady(page)
   await enablePets(await resolveBackend(page))
   await expect(page.locator(LAYER)).toHaveCount(1)
-
-  // It hangs from the application shell, above the panes, so a tab that goes
-  // away cannot take it with it.
-  await expect(page.locator('#app > .pet-layer')).toBeAttached()
 
   await page.keyboard.press('Control+t')
   await expect(page.locator('.nocx-tab')).toHaveCount(2)

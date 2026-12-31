@@ -9,11 +9,13 @@ test('C4b keeps inspector navigation reachable in a short, narrow window', async
   const toggle = page.getByRole('button', { name: 'Toggle inspector sidebar' })
   const context = page.getByRole('toolbar', { name: 'Workspace context and tools' })
   const menu = page.getByRole('menu')
+  await expect(page.locator('#activitybar')).toHaveCount(0)
   await expect(context.getByRole('button', { name: 'Services', exact: true })).toBeVisible()
   await morePanels.click()
   await expect(menu.getByRole('menuitem', { name: /^Notifications(?: · \d+)?$/ })).toBeVisible()
   await expect(menu.getByRole('menuitem', { name: /^Operations(?: · \d+)?$/ })).toBeVisible()
   await expect(menu.getByRole('menuitem', { name: 'Notes', exact: true })).toBeVisible()
+  await expect(menu.getByRole('menuitem', { name: 'Customize rail…', exact: true })).toBeVisible()
   await menu.getByRole('menuitem', { name: 'Notifications' }).click()
   await expect(page.locator('#sidebar')).toBeVisible()
   await expect(

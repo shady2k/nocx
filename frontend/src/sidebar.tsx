@@ -40,6 +40,7 @@ import { render, Dynamic } from 'solid-js/web'
 import {
   createEffect,
   createMemo,
+  createRoot,
   createSignal,
   mapArray,
   on,
@@ -832,7 +833,9 @@ function SidebarSolid(props: SidebarSolidProps) {
  *   1) Activity bar (toolbar with zones) inside `bar`.
  *   2) Panel content inside `panel` (#sidebar host).
  *
- * @param bar                #activitybar element — Solid mounts the activity bar here
+ * @param bar                optional #activitybar element — when null (C4b shell),
+ *                           no legacy activity bar is mounted and panel
+ *                           lifecycle effects run headless.
  * @param panel              #sidebar element — Solid mounts the panel content here
  * @param views              view descriptors (top zone)
  * @param actions            action descriptors (bottom zone)
@@ -860,7 +863,7 @@ function SidebarSolid(props: SidebarSolidProps) {
  *                           is a build with no server group at all.
  */
 export function mountSidebar(
-  bar: HTMLElement,
+  bar: HTMLElement | null,
   panel: HTMLElement,
   views: readonly SidebarViewDescriptor[],
   actions: readonly SidebarAction[],
@@ -936,7 +939,8 @@ export function mountSidebar(
 
   const updateInspectorLayout = (): void => {
     const available = panel.parentElement?.clientWidth ?? 0
-    const minimum = (resize?.width ?? panel.offsetWidth) + bar.offsetWidth + SIDEBAR_WIDTH_MIN
+    const minimum =
+      (resize?.width ?? panel.offsetWidth) + (bar?.offsetWidth ?? 0) + SIDEBAR_WIDTH_MIN
     panel.toggleAttribute(
       'data-inspector-overlay',
       !inspectorPin && untrack(inspection) !== null && available > 0 && available < minimum,
@@ -975,27 +979,103 @@ export function mountSidebar(
 
   const appVisibility = createAppVisibility()
 
-  // ── Render the activity bar (toolbar) into `bar` ─────────────────────
-  const destroyBar = render(
-    () => (
-      <SidebarSolid
-        bar={bar}
-        panel={panel}
-        views={views}
-        actions={actions}
-        indicator={indicator}
-        rail={rail}
-        persistence={persistence ?? null}
-        state={state}
-        storeActions={storeActions}
-        panelState={panelState}
-        focusReturn={focusReturn}
-        inspection={inspection}
-        closeInspection={closeInspection}
-      />
-    ),
-    bar,
-  )
+  // ── Render the activity bar (toolbar) into `bar`, or headless effects ──
+  const destroyBar = bar
+    ? render(
+        () => (
+          <SidebarSolid
+            bar={bar}
+            panel={panel}
+            views={views}
+            actions={actions}
+            indicator={indicator}
+            rail={rail}
+            persistence={persistence ?? null}
+            state={state}
+            storeActions={storeActions}
+            panelState={panelState}
+            focusReturn={focusReturn}
+            inspection={inspection}
+            closeInspection={closeInspection}
+          />
+        ),
+        bar,
+      )
+    : createRoot((dispose) => {
+        const topZoneIds = createMemo(() => {
+          if (!rail) return views.map((v) => v.id)
+          const visible = new Set(rail.visibleIds())
+          return views.map((v) => v.id).filter((id) => visible.has(id))
+        })
+        const railDrawsNothing = createMemo(() => topZoneIds().length === 0)
+        const activeDesc = createMemo(
+          () => views.find((v) => v.id === state.sidebar.activeViewId) ?? null,
+        )
+        const effectivelyCollapsed = createMemo(
+          () => !inspection() && (railDrawsNothing() || state.sidebar.collapsed || !activeDesc()),
+        )
+        const togglePanel = (): void => {
+          if (!state.sidebar.collapsed) {
+            storeActions.toggleSidebar()
+            return
+          }
+          const remembered = state.sidebar.activeViewId ?? ''
+          const view = views.some((v) => v.id === remembered)
+            ? remembered
+            : (topZoneIds().find((id) => views.some((v) => v.id === id)) ?? '')
+          storeActions.setPanel(view, false)
+        }
+        createEffect(() => {
+          const handler = (e: KeyboardEvent) => {
+            if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === 'b') {
+              e.preventDefault()
+              if (!closeInspection(true)) togglePanel()
+            }
+          }
+          const escapeInspector = (e: KeyboardEvent): void => {
+            const step = inspection()
+            if (
+              e.key !== 'Escape' ||
+              e.defaultPrevented ||
+              e.isComposing ||
+              !step ||
+              !(e.target instanceof Node)
+            )
+              return
+            if (!panel.contains(e.target) && !step.trigger.contains(e.target)) return
+            if (hasOpenOverlays() || document.querySelector('dialog[open], .ui-context-menu'))
+              return
+            e.preventDefault()
+            closeInspection(true)
+          }
+          document.addEventListener('keydown', handler)
+          document.addEventListener('keydown', escapeInspector, true)
+          onCleanup(() => {
+            document.removeEventListener('keydown', handler)
+            document.removeEventListener('keydown', escapeInspector, true)
+          })
+        })
+        createEffect(() => {
+          const current: SidebarPanel = {
+            view: state.sidebar.activeViewId ?? '',
+            collapsed: state.sidebar.collapsed,
+          }
+          const applied = panelState.applied
+          if (
+            applied !== null &&
+            applied.view === current.view &&
+            applied.collapsed === current.collapsed
+          ) {
+            return
+          }
+          panelState.applied = current
+          persistence?.save(current)
+        })
+        createEffect(() => {
+          panel.classList.toggle('collapsed', effectivelyCollapsed())
+        })
+        return dispose
+      })
   const destroyPanel = render(
     () => (
       <PanelRoot
@@ -1032,7 +1112,7 @@ export function mountSidebar(
     }
     const { collapsed, activeViewId } = state.sidebar
     if (activeViewId === viewId && !collapsed) {
-      const btn = bar.querySelector<HTMLElement>(`button[data-view="${viewId}"]`)
+      const btn = bar?.querySelector<HTMLElement>(`button[data-view="${viewId}"]`)
       btn?.focus()
       return
     }

@@ -223,7 +223,7 @@ function main(): void {
   log.info('nocx: main() called')
 
   // Single Solid root owns the shell. App renders the skeleton with empty
-  // hosts (#tabbar, #activitybar, #sidebar, #panes) that imperative code
+  // hosts (#tabbar, #sidebar, #panes) that imperative code
   // mounts into. Everything below is the composition root — no more DOM
   // construction, no hand-wired layout.
   // Bootstrap the theme before any render. Applies data-theme, validates
@@ -275,12 +275,9 @@ function main(): void {
   const bar = document.getElementById('tabbar')!
   const verticalStripHost = document.getElementById('vertical-tabstrip')!
   const panes = document.getElementById('panes')!
-  const activityBar = document.getElementById('activitybar')!
   const sidebarPanel = document.getElementById('sidebar')!
   const catalogSidebarHost = document.getElementById('catalog-sidebar')!
   const contextBarHost = document.getElementById('context-bar')!
-  document.documentElement.dataset.shell = 'c4b'
-  document.documentElement.style.setProperty('--activity-bar-width', '0px')
   const shellLayout = createShellLayoutController()
   const [catalogProfiles, setCatalogProfiles] = createSignal<SSHProfile[]>([])
   const [activeInspectorView, setActiveInspectorView] = createSignal<string | null>(null)
@@ -2045,7 +2042,7 @@ function main(): void {
       )
 
     sidebar = mountSidebar(
-      activityBar,
+      null,
       sidebarPanel,
       sidebarViews,
       /* actions */ [
@@ -2676,6 +2673,17 @@ function main(): void {
               ]
             : [],
         )
+        .concat([
+          {
+            id: 'rail-customize',
+            icon: icons.SlidersHorizontalIcon,
+            separatorBefore: true,
+            label: t('rail.customize', 'Customize rail…'),
+            onSelect: () => {
+              setRailDialogOpen(true)
+            },
+          },
+        ])
     },
     unread: () => feedStore.unreadCount(),
     operations: () => ({

@@ -5,14 +5,14 @@
 .st-calibration__picker {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: var(--space-2);
 }
 
 .st-calibration__stored,
 .st-calibration__ask {
   display: flex;
   align-items: baseline;
-  gap: 0.75rem;
+  gap: var(--space-3);
 }
 
 /* The instruction is what the whole page is for, so it is allowed to be the
@@ -26,7 +26,7 @@
 .st-calibration__actions {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: var(--space-2);
   flex-wrap: wrap;
 }
 
@@ -34,7 +34,7 @@
 .st-calibration__row {
   display: flex;
   align-items: baseline;
-  gap: 0.75rem;
+  gap: var(--space-3);
 }
 
 .st-calibration__name {

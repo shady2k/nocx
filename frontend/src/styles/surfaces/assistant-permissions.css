@@ -21,10 +21,10 @@
    content of the explanation, so it is an <ol> and the numbers stay. */
 .st-permissions__trace {
   margin: 0;
-  padding-inline-start: 1.5rem;
+  padding-inline-start: var(--space-6);
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: var(--space-1);
 }
 
 .st-permissions__step {

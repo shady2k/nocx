@@ -11,7 +11,7 @@
 .cm-tip {
   font-size: var(--font-size-sm);
   color: var(--color-text-muted);
-  margin-bottom: 8px;
+  margin-bottom: var(--space-2);
 }
 
 /* Explanatory line under a dialog's controls. Was only ever styled inside the
@@ -30,7 +30,7 @@
 }
 
 .cm-credential-card {
-  padding: 8px;
+  padding: var(--space-2);
   background: var(--color-surface-raised);
   border-radius: var(--control-radius-md);
 }
@@ -101,7 +101,7 @@
 .cm-search {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   flex: 1 1 260px;
   min-width: 180px;
   max-width: 420px;
@@ -124,7 +124,7 @@
 .cm-body {
   flex: 1 1 auto;
   overflow-y: auto;
-  padding: 8px 0;
+  padding: var(--space-2) 0;
 }
 
 /* ── Connection row ─────────────────────────────────────────────────────── */
@@ -155,26 +155,26 @@
 }
 
 .cm-form-section {
-  margin: 8px 0;
+  margin: var(--space-2) 0;
 }
 
 .cm-radio-group {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .cm-check-group {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin: 8px 0;
+  gap: var(--space-1);
+  margin: var(--space-2) 0;
 }
 
 .cm-form-actions {
   display: flex;
-  gap: 8px;
-  margin-top: 12px;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
 }
 
 /* ── Provenance display ──────────────────────────────────────────────────
@@ -184,7 +184,7 @@
 .cm-field-row {
   display: flex;
   align-items: flex-start;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .cm-field-row > :first-child {
@@ -194,9 +194,9 @@
 .cm-provenance {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   flex-shrink: 0;
-  padding-top: 4px;
+  padding-top: var(--space-1);
 }
 
 .cm-provenance-label {

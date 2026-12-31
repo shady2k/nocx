@@ -177,9 +177,3 @@
 .activity-bar .ui-icon-button {
   position: relative;
 }
-
-/* C4b shell (nocx-zdme4.3): no 13-icon right rail — panel access lives in
-   the top bar and context bar. */
-:root[data-shell='c4b'] #activitybar {
-  display: none;
-}

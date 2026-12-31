@@ -247,6 +247,13 @@
   opacity: 1;
 }
 
+/* C4b assistant answer rail (nocx-zdme4.4): a quiet leading accent line on
+   top-level assistant blocks separates model prose from command output without
+   wrapping every block in a heavy bordered card. */
+.scrollback-inner > .cmd-block[data-block-kind='ask'] {
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
+
 /* A TURN'S STOP IS NOT A HOVER DISCOVERY (nocx-hf6ll). The header's icon
    buttons come out on hover, because the ⋮ and a frozen block's controls are
    things a person goes looking for. The Stop of a turn being answered is not:

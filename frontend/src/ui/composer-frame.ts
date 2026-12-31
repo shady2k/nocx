@@ -1,3 +1,6 @@
+import { createBadge } from './badge-element'
+import { targetTierBadgeTone, type TargetLabel } from './target-label'
+
 // Passive kit card: context, open input row and keyboard hints.
 // CommandEditor owns document state, focus and submission.
 export interface ComposerFrameHandle {
@@ -31,6 +34,9 @@ export interface ComposerFrameHandle {
   setSwitchHint(keys: readonly string[], label: string): void
   /** Repaint the newline hint's word (the language changed). */
   setNewlineHint(label: string): void
+  /** Show or clear the explicit target label (`LOCAL` / `STAGE` / `PROD` / `SSH` + host)
+   *  beside the Run/Ask switch in the input row (C4b / nocx-zdme4.4). */
+  setTargetLabel(label: TargetLabel | null): void
   /** Remove the frame from its parent. CommandEditor's own `dispose()`
    *  still owns the CM6 view, the chrome row and every listener it
    *  installed; this is only the frame's own DOM teardown. */
@@ -59,6 +65,7 @@ export function createComposerFrame(
   submit.className = 'ui-composer-frame__submit'
 
   field.append(editor, submit)
+  let targetEl: HTMLSpanElement | null = null
   const hint = document.createElement('div')
   hint.className = 'ui-composer-frame__hint'
   const submitHint = document.createElement('span')
@@ -90,6 +97,32 @@ export function createComposerFrame(
     setSwitchHint(keys: readonly string[], label: string): void {
       paintHint(switchHint, keys, label)
       switchHint.hidden = keys.length === 0
+    },
+    setTargetLabel(label: TargetLabel | null): void {
+      if (label === null) {
+        if (targetEl) {
+          targetEl.remove()
+          targetEl = null
+        }
+        return
+      }
+      const tone = targetTierBadgeTone(label.tier)
+      if (!targetEl) {
+        targetEl = createBadge({
+          text: label.text,
+          tone,
+          truncate: true,
+          title: label.text,
+        })
+        targetEl.classList.add('ui-composer-frame__target')
+        targetEl.dataset.composerTarget = ''
+        field.insertBefore(targetEl, submit)
+      } else {
+        targetEl.dataset.tone = tone
+        targetEl.textContent = label.text
+        targetEl.title = label.text
+      }
+      targetEl.dataset.targetTier = label.tier
     },
     dispose(): void {
       root.remove()

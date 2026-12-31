@@ -8,6 +8,7 @@
 // that integration).
 import { describe, expect, it } from 'vitest'
 import { createComposerFrame } from './composer-frame'
+import { describeTarget } from './target-label'
 
 const HINTS = { submit: 'run', newline: 'newline' }
 
@@ -65,5 +66,26 @@ describe('createComposerFrame', () => {
     frame.dispose()
     expect(parent.contains(frame.root)).toBe(false)
     expect(parent.contains(chrome)).toBe(false)
+  })
+
+  it('setTargetLabel shows explicit tier + host text beside submit and clears on null', () => {
+    const frame = createComposerFrame(document.createElement('div'), HINTS)
+    expect(frame.field.querySelector('[data-composer-target]')).toBeNull()
+
+    frame.setTargetLabel(describeTarget('prod-eu-1'))
+    const target = frame.field.querySelector<HTMLElement>('[data-composer-target]')
+    expect(target?.classList.contains('ui-badge')).toBe(true)
+    expect(target?.dataset.tone).toBe('warning')
+    expect(target?.dataset.targetTier).toBe('prod')
+    expect(target?.textContent).toBe('PROD · prod-eu-1')
+    expect(target?.nextElementSibling).toBe(frame.submit)
+
+    frame.setTargetLabel(describeTarget(''))
+    expect(target?.dataset.tone).toBe('neutral')
+    expect(target?.dataset.targetTier).toBe('local')
+    expect(target?.textContent).toBe('LOCAL')
+
+    frame.setTargetLabel(null)
+    expect(frame.field.querySelector('[data-composer-target]')).toBeNull()
   })
 })

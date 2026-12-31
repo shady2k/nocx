@@ -71,6 +71,14 @@
   align-items: start;
   min-height: var(--terminal-composer-control-size);
 }
+.ui-composer-frame__field:has(> .ui-composer-frame__target) {
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+}
+.ui-composer-frame__target {
+  align-self: center;
+  min-width: 0;
+  max-width: 24ch;
+}
 .ui-composer-frame__editor {
   min-width: 0;
   align-self: center;
@@ -126,12 +134,19 @@
    124px pane the three columns and their gaps left the editor zero pixels and
    pushed the submit button outside the card. */
 @container (max-width: 240px) {
-  .ui-composer-frame__field {
+  .ui-composer-frame__field,
+  .ui-composer-frame__field:has(> .ui-composer-frame__target) {
     grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--space-1);
   }
   .ui-composer-frame__submit {
     display: none;
+  }
+  .ui-composer-frame__target {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    max-width: 100%;
+    justify-self: start;
   }
   .ui-composer-frame__field > .ui-mode-indicator[data-variant='field'] {
     min-width: 0;

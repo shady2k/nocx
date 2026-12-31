@@ -301,7 +301,7 @@ done
     }
     await setTheme(page, 'graphite')
     if (!(await page.locator('#sidebar').evaluate((el) => el.classList.contains('collapsed')))) {
-      await page.locator('button[data-view][aria-selected="true"]').click()
+      await page.getByRole('button', { name: 'Toggle inspector sidebar', exact: true }).click()
     }
     await expect(page.locator('#sidebar')).toHaveClass(/collapsed/)
     await expect(page.locator(SETTLED)).toHaveCount(0)
@@ -340,7 +340,7 @@ done
     await page.goto('/')
     await promptReady(page)
     if (!(await page.locator('#sidebar').evaluate((el) => el.classList.contains('collapsed')))) {
-      await page.locator('button[data-view][aria-selected="true"]').click()
+      await page.getByRole('button', { name: 'Toggle inspector sidebar', exact: true }).click()
     }
     await expect(page.locator('#sidebar')).toHaveClass(/collapsed/)
     // The owner's own screenshot: a fresh pane, nothing run yet — the
@@ -354,7 +354,7 @@ done
     await page.goto('/')
     await promptReady(page)
     if (!(await page.locator('#sidebar').evaluate((el) => el.classList.contains('collapsed')))) {
-      await page.locator('button[data-view][aria-selected="true"]').click()
+      await page.getByRole('button', { name: 'Toggle inspector sidebar', exact: true }).click()
     }
     await expect(page.locator('#sidebar')).toHaveClass(/collapsed/)
     await setTheme(page, 'light')
@@ -371,7 +371,7 @@ done
     await page.goto('/')
     await promptReady(page)
     if (!(await page.locator('#sidebar').evaluate((el) => el.classList.contains('collapsed')))) {
-      await page.locator('button[data-view][aria-selected="true"]').click()
+      await page.getByRole('button', { name: 'Toggle inspector sidebar', exact: true }).click()
     }
     await expect(page.locator('#sidebar')).toHaveClass(/collapsed/)
     await clickIntoEditor(page)

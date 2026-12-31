@@ -123,6 +123,7 @@ test.describe('a secret in the path: the value crosses to the server and never t
     })
     // The sheet's journey is the one owner's (harness.ts) — nocx-17ihs.
     await setUpVaultThroughTheSheet(page, VAULT_PASSPHRASE)
+    await page.locator('.nocx-tab').first().click()
 
     // ── The workbench, and the export imported through it ─────────────────
     await openApiFromContext(page)

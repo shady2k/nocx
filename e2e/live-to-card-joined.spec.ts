@@ -177,11 +177,17 @@ test('a drag from a historical card to live output copies the pinned text and ke
   await expect(grid.locator('[aria-current="true"]')).toBeFocused()
   await expect(card).toHaveAttribute('role', 'group')
   await expect(card).toHaveAttribute('tabindex', '0')
-  // Tab traversal from the adjacent toolbar reaches a command block group
-  // without a pointer; the block remains a reading stop, not an activation.
-  await page.getByRole('button', { name: 'More', exact: true }).focus()
-  await page.keyboard.press('Tab')
-  await expect(page.locator('.cmd-block:focus')).toHaveAttribute('role', 'group')
+  // Tab from the shell controls through the workspace to a command block.
+  // C4b may put tool buttons and catalog links before the first card.
+  const panels = page.getByRole('button', { name: 'Panels', exact: true })
+  await panels.focus()
+  const focusedBlock = page.locator('.cmd-block:focus')
+  for (let i = 0; i < 40; i++) {
+    await page.keyboard.press('Tab')
+    if ((await focusedBlock.count()) > 0) break
+    if (await panels.evaluate((el) => el === document.activeElement)) break
+  }
+  await expect(focusedBlock).toHaveAttribute('role', 'group')
 
   // Once released, the newest screen remains visible. Stop the deliberately
   // interactive test process after observing its latest output.

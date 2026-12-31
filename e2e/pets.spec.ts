@@ -140,7 +140,7 @@ test('switching pets off in Settings takes the animal away, and back on returns 
   await promptReady(page)
   await expect(page.locator(LAYER)).toBeAttached()
 
-  await page.locator('button[data-action="settings"]').click()
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await settingsReady(page)
   // The rail renders one section at a time, so the row does not exist until
   // its section is chosen.

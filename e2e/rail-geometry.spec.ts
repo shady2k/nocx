@@ -1,18 +1,18 @@
 import { expect } from '@playwright/test'
-import { appReadyForInput, test } from './harness'
+import { promptReady, test } from './harness'
 
 test('C4b keeps inspector navigation reachable in a short, narrow window', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
-  await appReadyForInput(page)
+  await promptReady(page)
   const morePanels = page.getByRole('button', { name: 'Panels', exact: true })
   const toggle = page.getByRole('button', { name: 'Toggle inspector sidebar' })
   const context = page.getByRole('toolbar', { name: 'Workspace context and tools' })
   const menu = page.getByRole('menu')
   await expect(context.getByRole('button', { name: 'Services', exact: true })).toBeVisible()
   await morePanels.click()
-  await expect(menu.getByRole('menuitem', { name: 'Notifications', exact: true })).toBeVisible()
-  await expect(menu.getByRole('menuitem', { name: 'Operations', exact: true })).toBeVisible()
+  await expect(menu.getByRole('menuitem', { name: /^Notifications(?: · \d+)?$/ })).toBeVisible()
+  await expect(menu.getByRole('menuitem', { name: /^Operations(?: · \d+)?$/ })).toBeVisible()
   await expect(menu.getByRole('menuitem', { name: 'Notes', exact: true })).toBeVisible()
   await menu.getByRole('menuitem', { name: 'Notifications' }).click()
   await expect(page.locator('#sidebar')).toBeVisible()

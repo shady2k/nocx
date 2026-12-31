@@ -6,7 +6,6 @@
 #activitybar {
   --wails-draggable: no-drag;
   flex: 0 0 auto;
-  --activity-bar-width: 56px;
   width: var(--activity-bar-width);
   background: var(--color-canvas);
   /* The divider is an INSET shadow, not a border: with border-box the rail's

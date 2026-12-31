@@ -1708,6 +1708,16 @@ test('assertPanelChannelCompatible accepts matching or newer panel-latest and re
   assert.throws(
     () =>
       assertPanelChannelCompatible({
+        channelVersion: '1.16.2-panel.10',
+        channelProtocol: 'davish-panel-v8 ',
+        minimumComponent: '1.16.2-panel.10',
+        componentProtocol: 'davish-panel-v8',
+      }),
+    /does not match required davish-panel-v8/,
+  )
+  assert.throws(
+    () =>
+      assertPanelChannelCompatible({
         channelVersion: '',
         channelProtocol: 'davish-panel-v8',
         minimumComponent: '1.16.2-panel.9',
@@ -1840,4 +1850,35 @@ test('nightly workflow checks panel-latest compatibility before publishing live 
     2,
     'both prepare and publish must check panel-latest compatibility before updating live nightly',
   )
+})
+
+test('publish passes the candidate sha to checkPanelChannel', async (t) => {
+  const { input } = fixture(t)
+  let seenSha = null
+  await publish(
+    {
+      ...input,
+      checkPanelChannel: async ({ sha } = {}) => {
+        seenSha = sha
+        return {
+          compatible: true,
+          minimumComponent: '1.16.2-panel.10',
+          channelVersion: '1.16.2-panel.10',
+          componentProtocol: 'davish-panel-v8',
+        }
+      },
+    },
+    (args) => {
+      if (args[0] === 'api') return JSON.stringify([])
+      return ''
+    },
+  )
+  assert.equal(seenSha, input.sha)
+})
+
+test('readMinimumComponent and readComponentProtocol read from the requested git commit sha', () => {
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+  assert.equal(readMinimumComponent(sha), readMinimumComponent())
+  assert.equal(readComponentProtocol(sha), readComponentProtocol())
+  assert.throws(() => readMinimumComponent('0'.repeat(40)))
 })

@@ -72,11 +72,13 @@ export const PANEL_LATEST_MANIFEST_URL =
  * Read `serverpanel.MinimumComponent` from Go source so the release gate and
  * the runtime cache share one floor (ALX-4081).
  */
-export function readMinimumComponent() {
-  const source = readFileSync(
-    new URL('../internal/serverpanel/component.go', import.meta.url),
-    'utf8',
-  )
+function readSourceFile(relPath, sha) {
+  if (sha) return execFileSync('git', ['show', `${sha}:${relPath}`], { encoding: 'utf8' })
+  return readFileSync(new URL(`../${relPath}`, import.meta.url), 'utf8')
+}
+
+export function readMinimumComponent(sha = null) {
+  const source = readSourceFile('internal/serverpanel/component.go', sha)
   const match = source.match(/^const MinimumComponent = "([^"]*)"$/m)
   if (!match) fail('could not read MinimumComponent from internal/serverpanel/component.go')
   return match[1]
@@ -86,11 +88,8 @@ export function readMinimumComponent() {
  * Read `bridgeVersion` from `internal/serverpanel/bridge.go` so the release
  * gate checks the exact panel protocol this build authenticates (ALX-4081).
  */
-export function readComponentProtocol() {
-  const source = readFileSync(
-    new URL('../internal/serverpanel/bridge.go', import.meta.url),
-    'utf8',
-  )
+export function readComponentProtocol(sha = null) {
+  const source = readSourceFile('internal/serverpanel/bridge.go', sha)
   const match = source.match(/^\tbridgeVersion\s*=\s*"([^"]+)"$/m)
   if (!match) fail('could not read bridgeVersion from internal/serverpanel/bridge.go')
   return match[1]
@@ -149,7 +148,7 @@ export function assertPanelChannelCompatible({
       `panel-latest serves ${version}, which is older than MinimumComponent ${minimumComponent}; refusing to update live nightly tag`,
     )
   if (componentProtocol) {
-    const protocol = typeof channelProtocol === 'string' ? channelProtocol.trim() : ''
+    const protocol = typeof channelProtocol === 'string' ? channelProtocol : ''
     if (protocol !== componentProtocol)
       fail(
         `panel-latest serves protocol ${JSON.stringify(protocol || null)}, which does not match required ${componentProtocol}; refusing to update live nightly tag`,
@@ -164,8 +163,9 @@ export function assertPanelChannelCompatible({
 }
 
 export async function checkPanelChannel({
-  minimumComponent = readMinimumComponent(),
-  componentProtocol = readComponentProtocol(),
+  sha = null,
+  minimumComponent = readMinimumComponent(sha),
+  componentProtocol = readComponentProtocol(sha),
   channelUrl = PANEL_LATEST_MANIFEST_URL,
   fetchImpl = fetch,
 } = {}) {
@@ -906,7 +906,7 @@ export async function publish(
     // Check panel-latest (version AND componentProtocol) immediately before
     // deleting or replacing the live `nightly` release, outside the restore
     // catch so an incompatible channel leaves the live alias untouched.
-    await (input.checkPanelChannel ?? checkPanelChannel)()
+    await (input.checkPanelChannel ?? checkPanelChannel)({ sha: input.sha })
     try {
       if (prior) await run(['release', 'delete', 'nightly', '--yes'])
       await pointAlias(run, input.sha)

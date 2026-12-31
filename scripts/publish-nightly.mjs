@@ -95,7 +95,8 @@ export function verifyFile(dir, name, keys) {
   if (!valid) fail(`${name} signature does not verify against the declared keyring`)
   return JSON.parse(body)
 }
-export function authorize({ ref, dryRun, linuxOnly, rebuildSameSha = false }) {
+export function authorize({ ref, dryRun, linuxOnly, rebuildSameSha = false, proofOnly = false }) {
+  if (rebuildSameSha && proofOnly) fail('rebuild-same-sha cannot be combined with proof-only')
   if (rebuildSameSha && ref !== 'refs/heads/main') fail('rebuild-same-sha requires main')
   if (rebuildSameSha && dryRun) fail('rebuild-same-sha cannot be combined with dry-run')
   if (rebuildSameSha && linuxOnly) fail('rebuild-same-sha requires both platforms')
@@ -489,6 +490,8 @@ export function prepare({
           `nightly version ${error.version} is lower than the last published nightly ${previousVersion}: a nightly cannot move the channel backwards`,
         )
     }
+    if (rebuildSameSha)
+      fail(`rebuild-same-sha requested, but no release can be built: ${error.message}`)
     return {
       moved: false,
       sha,
@@ -528,14 +531,19 @@ export function prepare({
   // No tag here: the tag numbers the build's own signed instant
   // (buildNumberOf), and that instant is chosen by the build job, so naming it
   // before the build would be a second, guessed answer to the same question.
+  const moved =
+    (previous === sha && rebuildSameSha) ||
+    (previous !== sha &&
+      (!previous ||
+        touchesProduct(files) ||
+        (previousVersion !== null && compareVersions(version, previousVersion) > 0) ||
+        files.includes(notes)))
+  if (rebuildSameSha && !moved)
+    fail(
+      `rebuild-same-sha requested, but main (${sha.slice(0, 7)}) has moved past the last published nightly (${previous.slice(0, 7)}) with only non-product changes; nothing was rebuilt — wait for a product change or version release notes on main`,
+    )
   return {
-    moved:
-      (previous === sha && rebuildSameSha) ||
-      (previous !== sha &&
-        (!previous ||
-          touchesProduct(files) ||
-          (previousVersion !== null && compareVersions(version, previousVersion) > 0) ||
-          files.includes(notes))),
+    moved,
     sha,
     version,
     previous: previous ?? null,

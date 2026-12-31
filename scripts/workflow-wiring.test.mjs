@@ -554,9 +554,25 @@ test('a Nightly lost to a missing hosted runner re-dispatches instead of publish
   assert.match(text, /rebuild-same-sha:\n {8}description:.*\n {8}type: boolean\n {8}default: false/)
   assert.match(
     nightly.prepare,
+    /if: \$\{\{ !\(github\.event_name == 'workflow_dispatch' && inputs\.proof-only && !inputs\['rebuild-same-sha'\]\) \}\}/,
+  )
+  assert.match(
+    nightly.prepare,
+    /PROOF_ONLY: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.proof-only \}\}/,
+  )
+  assert.match(
+    nightly.prepare,
     /REBUILD_SAME_SHA: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\['rebuild-same-sha'\] \}\}/,
   )
+  assert.match(nightly.prepare, /proofOnly: process\.env\.PROOF_ONLY === 'true'/)
   assert.match(nightly.prepare, /rebuildSameSha/)
+  for (const leg of ['prove-linux', 'prove-macos']) {
+    assert.match(
+      nightly[leg],
+      /github\.event_name == 'workflow_dispatch' && inputs\.proof-only && !inputs\['rebuild-same-sha'\]/,
+      `${leg} must not run on proof-only when rebuild-same-sha is also set`,
+    )
+  }
   assert.match(retry, /RETRY_DEPTH: \$\{\{ inputs\['retry-depth'\] \}\}/)
 })
 

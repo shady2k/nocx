@@ -50,7 +50,9 @@ jobs:
       pull-requests: read
     # `proof-only` reads no plan: it proves what is published now, and a plan
     # that decided nothing moved would otherwise skip the proof with it.
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.proof-only) }}
+    # Combining `proof-only` with `rebuild-same-sha` still enters `prepare` so
+    # `authorize()` rejects the contradictory inputs before any proof runs.
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.proof-only && !inputs['rebuild-same-sha']) }}
     runs-on: ubuntu-latest
     outputs:
       moved: ${{ steps.plan.outputs.moved }}
@@ -78,6 +80,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
           LINUX_ONLY: ${{ inputs.linux-only }}
+          PROOF_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.proof-only }}
           INIT_DARWIN_HELPER_STORE: ${{ inputs.initialize-darwin-helper-store }}
           REBUILD_SAME_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs['rebuild-same-sha'] }}
         run: |
@@ -87,7 +90,7 @@ jobs:
           import { appendFileSync, readFileSync } from 'node:fs';
           import { prepare, authorize, releaseKeys, verifyFile, nightlyCommit } from './scripts/publish-nightly.mjs';
           const rebuildSameSha = process.env.REBUILD_SAME_SHA === 'true';
-          authorize({ ref: process.env.GITHUB_REF, dryRun: process.env.DRY_RUN === 'true', linuxOnly: process.env.LINUX_ONLY === 'true', rebuildSameSha });
+          authorize({ ref: process.env.GITHUB_REF, dryRun: process.env.DRY_RUN === 'true', linuxOnly: process.env.LINUX_ONLY === 'true', proofOnly: process.env.PROOF_ONLY === 'true', rebuildSameSha });
           if (process.env.INIT_DARWIN_HELPER_STORE === 'true' &&
               (process.env.GITHUB_REF !== 'refs/heads/main' || process.env.LINUX_ONLY === 'true'))
             throw Error('Darwin helper storage initialization requires the full main Nightly');
@@ -282,7 +285,7 @@ jobs:
     # failed or rehearsed (`dry-run`) publish proves nothing, so it runs neither.
     if: >-
       always() && (
-        (github.event_name == 'workflow_dispatch' && inputs.proof-only) ||
+        (github.event_name == 'workflow_dispatch' && inputs.proof-only && !inputs['rebuild-same-sha']) ||
         (needs.publish.result == 'success' && (github.event_name == 'schedule' || !inputs.dry-run))
       )
     # x86_64 only: the artifact is linux/amd64. 24.04, NEWER than the 22.04 the
@@ -465,7 +468,7 @@ jobs:
     # skipped, failed or rehearsed (`dry-run`) publish proves nothing.
     if: >-
       always() && (
-        (github.event_name == 'workflow_dispatch' && inputs.proof-only) ||
+        (github.event_name == 'workflow_dispatch' && inputs.proof-only && !inputs['rebuild-same-sha']) ||
         (needs.publish.result == 'success' && (github.event_name == 'schedule' || !inputs.dry-run))
       )
     # macos-15 is the runner build-macos uses: Apple silicon, the platform the
@@ -669,5 +672,5 @@ jobs:
       - name: Fail when publish succeeded but a proof lost its hosted runner
         if: steps.plan.outputs.unpromotable == 'true'
         run: |
-          echo "::error::This Nightly published a dated tag, but a proof job was cancelled because GitHub assigned no hosted runner. release.yml refuses to promote it because promotion requires the original run id, run attempt and conclusion success. Recover with a fresh full build on the same SHA (in a later UTC minute): gh workflow run nightly.yml --ref main -f dry-run=false -f linux-only=false -f rebuild-same-sha=true"
+          echo "::error::This Nightly published a dated tag, but a proof job was cancelled because GitHub assigned no hosted runner. release.yml refuses to promote it because promotion requires the original run id, run attempt and conclusion success. While main is still at that published SHA (in a later UTC minute), recover with: gh workflow run nightly.yml --ref main -f dry-run=false -f linux-only=false -f rebuild-same-sha=true (if main has already moved with only non-product changes, that dispatch fails loudly; wait for a product change or version release notes instead)."
           exit 1

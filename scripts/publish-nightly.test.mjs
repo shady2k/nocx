@@ -1086,10 +1086,11 @@ test('prepare distinguishes moved, unchanged, and supporting-only commits', () =
     prepare({ ...base, previous: base.sha, files: [], rebuildSameSha: true }).moved,
     true,
   )
-  // rebuild-same-sha does not override the product predicate when main moved
-  assert.equal(
-    prepare({ ...base, files: ['docs/a.md', '.beads/issues.jsonl'], rebuildSameSha: true }).moved,
-    false,
+  // rebuild-same-sha does not override the product predicate when main moved,
+  // and fails loudly instead of exiting green as a no-op
+  assert.throws(
+    () => prepare({ ...base, files: ['docs/a.md', '.beads/issues.jsonl'], rebuildSameSha: true }),
+    /rebuild-same-sha requested, but main .* has moved past the last published nightly .* with only non-product changes/,
   )
   // rebuild-same-sha still enforces the backwards version floor
   assert.throws(
@@ -1103,16 +1104,17 @@ test('prepare distinguishes moved, unchanged, and supporting-only commits', () =
       }),
     /cannot move the channel backwards/,
   )
-  // rebuild-same-sha still respects NoReleaseToBuild (no open milestone)
-  assert.equal(
-    prepare({
-      ...base,
-      previous: base.sha,
-      milestone: undefined,
-      files: [],
-      rebuildSameSha: true,
-    }).moved,
-    false,
+  // rebuild-same-sha still respects NoReleaseToBuild (no open milestone) and fails loudly
+  assert.throws(
+    () =>
+      prepare({
+        ...base,
+        previous: base.sha,
+        milestone: undefined,
+        files: [],
+        rebuildSameSha: true,
+      }),
+    /rebuild-same-sha requested, but no release can be built/,
   )
   assert.equal(prepare({ ...base, files: ['docs/a.md', '.beads/issues.jsonl'] }).moved, false)
   assert.equal(prepare({ ...base, previous: null, files: [] }).moved, true)
@@ -1635,6 +1637,17 @@ test('branch publication is refused while branch Linux dry run is allowed', () =
         rebuildSameSha: true,
       }),
     /rebuild-same-sha requires both platforms/,
+  )
+  assert.throws(
+    () =>
+      authorize({
+        ref: 'refs/heads/main',
+        dryRun: false,
+        linuxOnly: false,
+        proofOnly: true,
+        rebuildSameSha: true,
+      }),
+    /rebuild-same-sha cannot be combined with proof-only/,
   )
 })
 

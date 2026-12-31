@@ -1,19 +1,22 @@
 /**
  * C4b end-to-end happy-path (nocx-zdme4.4.1, docs/milestones/v0-12.md).
  *
- * In both `graphite` and `light` themes:
+ * In both `graphite` and `light` themes (switched through Settings):
  *   1. Explicitly toggle the left catalog (`#catalog-sidebar`) at 1280px and verify the
  *      top tab strip (`#tabbar`) does not shift horizontally.
  *   2. Open an SSH tab from the left catalog.
  *   3. Verify the explicit text target label in the unified `Run / Ask` composer.
- *   4. Open and pin the right inspector (`#sidebar`), verify the pin state toggles and
- *      the inspector stays docked without overlapping the terminal pane (`#panes`).
+ *   4. In a narrow viewport where an unpinned inspector can enter overlay mode, open and
+ *      pin the right inspector (`#sidebar`), verify the pin state toggles, `#tabbar` does
+ *      not shift, `data-inspector-overlay` is completely absent, and `#sidebar` does not
+ *      overlap the terminal pane (`#panes`).
  *   5. Submit a command through `Run / Ask` and verify header and output separately
  *      (the expected output string does not appear verbatim in the command text).
  */
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { test, expect, promptReady, resolveBackend } from './harness'
+import type { Page } from './harness'
 import { readStand } from './stand'
 import {
   createShortRemoteHome,
@@ -26,6 +29,20 @@ import {
 import type { SshdFixture } from './sshd-fixture'
 
 const THEMES = ['graphite', 'light'] as const
+const THEME_SELECT = '.ui-settings-row[data-key="ui.theme"] select'
+
+async function setTheme(page: Page, id: string): Promise<void> {
+  if ((await page.evaluate(() => document.documentElement.getAttribute('data-theme'))) === id)
+    return
+  await page.keyboard.press('Meta+,')
+  await page.locator('.ui-grouped-nav__item[data-item="Interface"] button').click()
+  await expect(page.locator(THEME_SELECT)).toBeVisible()
+  await page.selectOption(THEME_SELECT, id)
+  await page.waitForFunction((t) => document.documentElement.getAttribute('data-theme') === t, id)
+  await page.keyboard.press('Meta+w')
+  await expect(page.locator('.nocx-tab-title').first()).not.toHaveText('')
+  await page.mouse.move(1, 1)
+}
 
 for (const theme of THEMES) {
   test(`C4b happy-path in ${theme} theme`, async ({ page }) => {
@@ -43,8 +60,8 @@ for (const theme of THEMES) {
 
       await page.setViewportSize({ width: 1280, height: 800 })
       await page.goto('/')
-      await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
       await promptReady(page)
+      await setTheme(page, theme)
 
       wsInfo = await resolveBackend(page)
       const profileName = `c4b-happy-${theme}-${Date.now()}`
@@ -63,8 +80,8 @@ for (const theme of THEMES) {
 
       // Reload so the catalog sidebar picks up the newly created profile cleanly.
       await page.reload()
-      await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
       await promptReady(page)
+      await setTheme(page, theme)
 
       // 1. Explicitly toggle the left catalog at 1280px and verify #tabbar does not shift.
       const tabbar = page.locator('#tabbar')
@@ -101,7 +118,8 @@ for (const theme of THEMES) {
       await expect(target).toContainText(fixture.host)
       await expect(target).toContainText(/\b(SSH|STAGE|PROD)\b/)
 
-      // 4. Open and explicitly pin the right inspector, asserting state toggle + geometry.
+      // 4. Open and pin the right inspector in a narrow window where unpinned can overlay.
+      await page.setViewportSize({ width: 720, height: 800 })
       const contextBar = page.locator('[aria-label="Workspace context and tools"]')
       await expect(contextBar).toBeVisible({ timeout: 10_000 })
       await contextBar.getByRole('button', { name: /ports/i }).click()
@@ -110,18 +128,28 @@ for (const theme of THEMES) {
       await expect(sidebar).toBeVisible({ timeout: 10_000 })
       const unpinButton = sidebar.getByRole('button', { name: /unpin inspector/i })
       const pinButton = sidebar.getByRole('button', { name: /^pin inspector$/i })
-      const paneBoxBefore = await activePane.boundingBox()
-      expect(paneBoxBefore).not.toBeNull()
 
       if (await unpinButton.isVisible()) {
         // Start from unpinned so pinning is always exercised deterministically.
         await unpinButton.click()
         await expect(pinButton).toBeVisible({ timeout: 5_000 })
       }
+      const tabbarBeforePin = await tabbar.boundingBox()
+      expect(tabbarBeforePin).not.toBeNull()
       await expect(pinButton).toBeVisible({ timeout: 5_000 })
       await pinButton.click()
       await expect(unpinButton).toBeVisible({ timeout: 5_000 })
-      await expect(sidebar).not.toHaveAttribute('data-inspector-overlay', 'true')
+
+      // After pinning, data-inspector-overlay must be completely absent (not just != 'true').
+      await expect
+        .poll(() => sidebar.evaluate((el) => el.getAttribute('data-inspector-overlay')), {
+          timeout: 5_000,
+        })
+        .toBeNull()
+
+      const tabbarAfterPin = await tabbar.boundingBox()
+      expect(tabbarAfterPin).not.toBeNull()
+      expect(Math.abs(tabbarAfterPin!.x - tabbarBeforePin!.x)).toBeLessThanOrEqual(1)
 
       const paneBoxAfter = await activePane.boundingBox()
       const sidebarBoxAfter = await sidebar.boundingBox()
@@ -130,6 +158,7 @@ for (const theme of THEMES) {
       expect(sidebarBoxAfter!.x).toBeGreaterThanOrEqual(paneBoxAfter!.x + paneBoxAfter!.width - 1)
 
       // 5. Submit a command whose rendered output does NOT appear verbatim in the command text.
+      await page.setViewportSize({ width: 1280, height: 800 })
       const tokenA = `C4B_${theme.toUpperCase()}`
       const tokenB = `${Date.now()}`
       const command = `printf '%s-%s\\n' ${tokenA} ${tokenB}`

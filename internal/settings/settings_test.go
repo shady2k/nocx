@@ -572,6 +572,7 @@ func TestNew_IgnoresRemovedSettingInPersistedDocument(t *testing.T) {
 			"schemaVersion": 1,
 			"values": {
 				"assistant.carrier": "program",
+				"tab.placement": "vertical",
 				"history.enabled": false
 			},
 			"secretRefs": {}
@@ -585,6 +586,9 @@ func TestNew_IgnoresRemovedSettingInPersistedDocument(t *testing.T) {
 	}
 	if _, ok := snap.Values["assistant.carrier"]; ok {
 		t.Fatal("removed assistant.carrier setting was loaded")
+	}
+	if _, ok := snap.Values["tab.placement"]; ok {
+		t.Fatal("removed tab.placement setting was loaded")
 	}
 	if got := snap.Values["history.enabled"]; got != false {
 		t.Fatalf("declared setting failed to load after stale setting: got %v", got)
@@ -877,7 +881,7 @@ func TestApplyValues_RestoresSnapshot(t *testing.T) {
 	if err := src.SetNumber(settings.HistoryRetentionDays, 90); err != nil {
 		t.Fatalf("SetNumber: %v", err)
 	}
-	if err := src.SetSelect(settings.TabPlacement, "vertical"); err != nil {
+	if err := src.SetSelect(settings.UITheme, "light"); err != nil {
 		t.Fatalf("SetSelect: %v", err)
 	}
 

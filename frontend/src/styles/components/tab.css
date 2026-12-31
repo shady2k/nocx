@@ -479,184 +479,6 @@
   align-self: center;
 }
 
-/* ── Vertical tab strip overrides ────────────────────────────────────── */
-
-/* A seam between rows, and it has to be its own colour rather than the divider
-   token. Every row was the same flat fill butted against the next with nothing
-   between them, so three tabs read as one slab of colour with text on it —
-   `border-bottom` was already here and already `transparent`.
-
-   `--color-divider` does not work at this job: #2a2b3d against a row fill of
-   #24283b is six, three and two steps out of 255. The token is tuned to be a
-   seam on `--color-chrome`, which is nearly black, and on the row's own fill it
-   is a line that exists and cannot be seen.
-
-   A white overlay instead, which is how a seam is drawn ON a filled dark
-   surface rather than between a surface and the chrome behind it. It is
-   relative to whatever the row is filled with, so it stays visible in both
-   themes and does not have to be re-picked if the fill changes. */
-.tabstrip-vertical .nocx-tab {
-  flex: 0 0 auto;
-  width: 100%;
-  /* THE HORIZONTAL BOUNDS ARE RELEASED HERE. `.nocx-tab`'s 150–220px range
-     is the rule for a row where width follows content and carries meaning;
-     in a column it is the STRIP that decides the width and every row is as
-     wide as the strip. The ceiling survived unnoticed only because the strip
-     was a fixed 240px, which is 220px of row plus its padding — the two
-     numbers agreed by accident. The moment the strip could be dragged, the
-     rows stopped at 220 while the headings above them went full width. */
-  min-width: 0;
-  max-width: none;
-  height: 52px;
-  border-right: none;
-  border-bottom: 1px solid color-mix(in srgb, white, transparent 90%);
-  border-radius: 0;
-}
-
-/* Measured, which is the only reason this changed: an inactive row is
-   `--color-surface-sunken` (#24283b) and the selected row was
-   `--color-tab-active` (#1f2235) — five, six and six steps out of 255 apart, and
-   in the DARKER direction. Two rows differing by two percent of luminance are
-   not two states, and the strip read as one undifferentiated column.
-
-   Darker-when-active is the horizontal strip's metaphor: the selected tab drops
-   out of the strip and merges into the terminal below it, and the shared edge is
-   what sells it. A vertical row has no such edge to share — the pane is off to
-   the side, not underneath — so the metaphor buys nothing and the cost is the
-   only cue being spent on it.
-
-   An accent tint instead — but mixed with the ROW's own fill, not with
-   transparency. `color-mix(accent, transparent 88%)` is the technique the
-   connections row's hover used to copy from (the row was CollectionRow's
-   `.ui-collection-row` even then); copying it here inverted the very problem
-   it was meant to fix: a translucent fill composites over whatever is behind
-   the element, and behind a tab row is the strip at `--color-chrome`
-   (#0e0f15), far darker than the row's own #24283b. The connections list
-   gets away with it because it sits on a light surface. Mixing against
-   `--color-surface-sunken` asks the question that was actually meant — take
-   this row and push it toward the accent — and cannot be changed by what
-   happens to sit underneath.
-
-   Lighter, because that is what a raised thing is. The inset top highlight and
-   the drop shadow are the rest of the same statement: the selected row sits
-   above the column, the others are in it (nocx-u81j). */
-.tabstrip-vertical .nocx-tab[aria-selected='true'] {
-  --tab-bg: var(--color-surface);
-  background: color-mix(in srgb, var(--color-accent) 16%, var(--color-surface-sunken));
-  color: var(--color-text);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, white, transparent 88%),
-    0 2px 6px color-mix(in srgb, black, transparent 60%);
-}
-
-/* Inactive rows recede. `--color-text-muted` sat close enough to `--color-text`
-   that the background was carrying the whole distinction on its own; with the
-   selected row now tinted, the text can help rather than hedge. */
-.tabstrip-vertical .nocx-tab:not([aria-selected='true']) {
-  color: var(--color-text-dim);
-}
-
-.tabstrip-vertical .nocx-tab-label {
-  flex: auto;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  min-width: 0;
-  /* LEFT: derived from the pill's geometry, and the row's own padding is already
-     in it: `.nocx-tab` has `padding: 0 10px`, so the label's margin starts at the
-     same x the pill does. The pill is 22px wide, so 22 + 10 puts the text exactly
-     10px clear of it — the same 10px that separates the pill from the row's edge.
-     Counting the pill's `left: 10px` again here made the right-hand gap 20px
-     against the left's 10, which is what the owner saw.
-
-     RIGHT: nothing, which leaves the row's own 10px padding as the gap — the same
-     10px again. It held 26px for the close button, and the horizontal rule above
-     says why that is wrong: the button is `position: absolute; right: 4px;
-     opacity: 0` (`.nocx-tab > .ui-icon-button`), out of flow and invisible until
-     the row is hovered, so the reservation was 26px + 10px taken from EVERY label
-     in the strip, permanently, for something that is never in the flow. A title
-     ellipsed with 36px of empty row beside it (nocx-lfsw4). On hover the button
-     comes back over the text with `.nocx-tab::after`'s gradient behind it, which
-     is the same trade the horizontal strip has been making since it dropped its
-     own reservation — and the row keeps its native tooltip, so the full text is
-     one hover away either way. */
-  margin: 0 0 0 calc(22px + 10px);
-  gap: 1px;
-  padding: 4px 0;
-}
-
-.tabstrip-vertical /* The title and the agent-status dot share one line, so the vertical row's label
-   column holds exactly two children — the line and the subtitle — and centres
-   the pair rather than a phantom three. */
-.nocx-tab-line {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.nocx-tab-title {
-  align-self: flex-start;
-}
-
-/* Indicator — left-edge bar instead of top bar. */
-.tabstrip-vertical .nocx-tab-indicator {
-  top: 0;
-  bottom: 0;
-  left: 0;
-  right: auto;
-  width: 2px;
-  height: auto;
-}
-
-/* The geometry is repeated here, and it has to be: the horizontal rule above is
-   `.nocx-tab[aria-selected='true'] .nocx-tab-indicator` — two classes and an
-   attribute — while the vertical base rule is only `.tabstrip-vertical
-   .nocx-tab-indicator`, so it loses on specificity and the selected row kept the
-   `top: 0; height: 2px` of a horizontal underline while claiming to be a
-   left-edge bar. Selecting on the same state is what makes the override apply. */
-.tabstrip-vertical .nocx-tab[aria-selected='true'] .nocx-tab-indicator {
-  display: block;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  right: auto;
-  width: 2px;
-  height: auto;
-  background: var(--color-accent);
-}
-
-/* A left-edge bar, like the selection indicator beside it and unlike the
-   horizontal strip's underline. A row in a vertical strip has no meaningful
-   bottom edge — the next row starts there — so an underline read as a divider
-   between two tabs rather than as a mark on one of them.
-
-   The same slot AND the same height as the selection bar, deliberately. The two
-   never appear together — activation hides this one — so nothing has to tell
-   them apart by shape, and colour does the whole job. A first attempt inset this
-   one 10px top and bottom to differentiate it, which only made two bars of
-   different lengths in the same column read as a rendering fault rather than as
-   two states.
-
-   `bottom` and `height` are spelled out even though the vertical base rule
-   already sets them: the horizontal `[data-activity='true']` rule above is one
-   class plus an attribute and this is one class, one class and an attribute, so
-   it wins — but only for what it declares. Leaving `height` out let the
-   horizontal rule's `2px` through and the bar became a 2x2 dot (nocx-lyns). */
-.tabstrip-vertical .nocx-tab-indicator[data-activity='true'] {
-  top: 0;
-  bottom: 0;
-  left: 0;
-  right: auto;
-  width: 2px;
-  height: auto;
-}
-
-.tabstrip-vertical .nocx-tab-index {
-  left: 10px;
-}
-
 /* ── Decoration the backend stores (nocx-isoph.4, design §4.5) ────────── */
 
 /* The tab's colour is a KEY, never a hex (layout/tab-colours.ts): a tab
@@ -753,44 +575,6 @@
   color: var(--color-text);
 }
 
-/* ── Lineage depth (nocx-isoph.5) ─────────────────────────────────────────
-
-   A tab spawned by another is drawn UNDER it in the vertical strip, indented
-   one step per generation (layout/strip-tree.ts). The indent is added to the
-   row's own 10px padding, so a top-level row is exactly where it always was
-   and `data-depth` is absent on it — an indent nobody asked for is not
-   something a strip full of unrelated tabs should pay for.
-
-   Enumerated rather than computed from the number: a surface may not set an
-   inline style (nocx/no-inline-markup), and the strip clamps what it draws at
-   six generations, so six rules is the whole of it. Deeper rows share the
-   sixth indent — a 240px column cannot indent forever, and a label squeezed
-   to nothing is worse than a generation drawn beside its parent's. */
-
-.tabstrip-vertical .nocx-tab[data-depth='1'] {
-  padding-left: calc(10px + 1 * var(--space-3));
-}
-
-.tabstrip-vertical .nocx-tab[data-depth='2'] {
-  padding-left: calc(10px + 2 * var(--space-3));
-}
-
-.tabstrip-vertical .nocx-tab[data-depth='3'] {
-  padding-left: calc(10px + 3 * var(--space-3));
-}
-
-.tabstrip-vertical .nocx-tab[data-depth='4'] {
-  padding-left: calc(10px + 4 * var(--space-3));
-}
-
-.tabstrip-vertical .nocx-tab[data-depth='5'] {
-  padding-left: calc(10px + 5 * var(--space-3));
-}
-
-.tabstrip-vertical .nocx-tab[data-depth='6'] {
-  padding-left: calc(10px + 6 * var(--space-3));
-}
-
 /* ── The run a tab belongs to (workspaces UX rework) ──────────────────────
 
    A workspace is drawn as a RUN OF TABS with its pill attached in front, the
@@ -872,40 +656,6 @@
    puts the gap on its own leading edge, which is where a region's opening
    boundary belongs. */
 
-/* The vertical strip draws every workspace under its own heading, in a column
-   where the heading sits directly above its rows — the region is already
-   built out of position. A wash there would be a second, noisier answer to a
-   question the column has answered.
-
-   THE SPINE IS NOT THE WASH. What the column had no answer for is which
-   workspace a row belongs to when the heading has scrolled off the top, and
-   — the reason the owner asked — what colour this workspace even is: the
-   pill carries that in the other orientation and there is no pill here. A
-   2px edge down the run says it in the same colour the pill would, and costs
-   the row neither its background nor its legibility.
-
-   ON THE TRAILING EDGE, AND THAT IS THE WHOLE POINT. The leading edge of a
-   vertical row is already spoken for twice — the selection bar and the
-   unread-activity bar are both 2px on the left — so a third 2px mark there
-   would mean identity on an inactive row, be covered by the accent on the
-   selected one, and be indistinguishable from unread output either way. One
-   edge, one question: the left says what this row's STATE is, the right says
-   which workspace it BELONGS to. */
-.tabstrip-vertical .nocx-tab[data-group-colour] {
-  background: var(--color-surface-sunken);
-  box-shadow: inset -2px 0 var(--tab-group-colour);
-}
-
-.tabstrip-vertical .nocx-tab[data-group-colour]:hover {
-  background: var(--color-surface-hover);
-  box-shadow: inset -2px 0 var(--tab-group-colour);
-}
-
-.tabstrip-vertical .nocx-tab[data-group-colour][aria-selected='true'] {
-  background: var(--color-tab-active);
-  box-shadow: inset -2px 0 var(--tab-group-colour);
-}
-
 /* ── Where a dragged tab will land ────────────────────────────────────────
 
    A 3px accent line on the edge the drop inserts at, plus a soft glow that
@@ -936,82 +686,38 @@
     4px 0 10px -4px var(--color-accent);
 }
 
-/* In a column the run goes downward, so the edges are horizontal. */
-.tabstrip-vertical .nocx-tab[data-drop-edge='before'] {
-  box-shadow:
-    inset 0 3px var(--color-accent),
-    0 -4px 10px -4px var(--color-accent);
-}
-
-.tabstrip-vertical .nocx-tab[data-drop-edge='after'] {
-  box-shadow:
-    inset 0 -3px var(--color-accent),
-    0 4px 10px -4px var(--color-accent);
-}
-
 /* The row being carried is faded, so the strip shows what is moving as well
    as where it will go. */
 .nocx-tab.dragging {
   opacity: 0.4;
 }
 
-/* ── The children a pane's agent spawned (nocx-o1v0h) ─────────────────────
-
-   A pane whose agent has spawned child agents draws them as rows of its own
-   under it (subagent-row.css). This row carries two things about them and
-   nothing else: the control that folds them away, and — only while they are
-   folded — the count of what was folded.
-
-   The disclosure's shape is the kit's, to the declaration: TreeRow, RecordRow
-   and Section all draw a chevron that turns when `data-disclosure` says
-   collapsed, and the rotation lives on the icon wrapper rather than on the
-   button so the hit area and the hover stay square. One gesture across the
-   product, not one per component. A row with no children is `leaf` and draws
-   no control at all, so a strip of ordinary panes is unchanged. */
-
-/* The control itself is the kit's IconButton and this row only PLACES it:
-   where it sits in the line and how tight it is against the title. Nothing
-   here touches its ground, its border or its text — a surface may place a kit
-   component and may never repaint one. */
-
-.nocx-tab-line > .ui-icon-button {
-  flex: none;
-  margin-left: -4px;
+.tabbar .nocx-tab {
+  block-size: 34px;
+  border: 0;
+  border-radius: var(--control-radius-sm);
 }
 
-.nocx-tab-disclosure-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 0.85em;
-  height: 0.85em;
-  transition: transform 0.12s ease;
+.tabbar .nocx-tab-subtitle {
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.nocx-tab-disclosure-icon svg {
-  width: 100%;
-  height: 100%;
+.tabbar .nocx-tab[aria-selected='true'] .nocx-tab-index,
+.tabbar .nocx-tab[aria-selected='true'] .nocx-tab-indicator {
+  display: none;
 }
 
-.nocx-tab[data-disclosure='collapsed'] .nocx-tab-disclosure-icon {
-  transform: rotate(-90deg);
+.tabbar .nocx-tab[aria-selected='true'] .nocx-tab-label {
+  margin-inline-start: 0;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .nocx-tab-disclosure-icon {
-    transition: none;
-  }
-}
-
-/* WHAT WAS FOLDED AWAY, and it is deliberately quiet. It is not a Badge: a
-   badge is a status about the row, and this is a count of rows that would be
-   on screen if the person had not just folded them — the same register as the
-   workspace pill's own count, which is why it is drawn like it. */
-
-.nocx-tab-childcount {
-  flex: none;
-  margin-left: var(--space-1);
-  color: var(--color-text-dim);
-  font-size: var(--font-size-xs);
-  font-variant-numeric: tabular-nums;
+.tabbar .nocx-tab[aria-selected='true']:not([data-agent-status]) .nocx-tab-status {
+  flex: 0 0 auto;
+  width: var(--space-2);
+  height: var(--space-2);
+  margin-inline-end: var(--space-2);
+  border-radius: var(--control-radius-full);
+  background: var(--color-success);
 }

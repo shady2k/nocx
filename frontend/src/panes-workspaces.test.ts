@@ -2,7 +2,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import type { NameColourDraft } from './name-colour-dialog'
 import { resetSessionCounter, mountPaneManager } from './test-support/panes-fixtures'
-import { HorizontalTabStrip, VerticalTabStrip } from './tab-strip'
 
 // A window is a VIEWPORT, not a container (tabs/panes design §10): it shows
 // one workspace at a time, and the chip is that sentence in the UI. These
@@ -212,121 +211,6 @@ describe('the window shows one workspace at a time (nocx-isoph.5)', () => {
     await manager.closeWorkspaceById(manager.currentWorkspaceId())
 
     expect(showConfirmMock).not.toHaveBeenCalled()
-  })
-
-  it('draws every workspace in the vertical strip, and heads only the named ones', async () => {
-    // The vertical strip is the surface you look at coming back from lunch:
-    // all workspaces at once. The default's rows are top-level rows with no
-    // header — with one workspace beside it, exactly as without.
-    const { manager, bar } = await twoWorkspaces()
-    manager.replaceStrip(new VerticalTabStrip())
-
-    await vi.waitFor(() => expect(visibleTabs(bar)).toHaveLength(2))
-    const headings = [...bar.querySelectorAll('.tabstrip-group-heading')].map(
-      (el) => el.querySelector('.ui-button')?.textContent,
-    )
-    expect(headings).toEqual(['refactor-auth'])
-  })
-
-  // ── nocx-isoph.7: the vertical strip is not a second-class placement ──
-
-  it('lets a user in VERTICAL placement create a workspace', async () => {
-    // THE BUG THIS CLOSES. The chip is horizontal-only by design — the
-    // vertical strip already shows every workspace, so a chip there would be
-    // a second answer to one question — and the consequence was that after
-    // changing one real setting a whole feature vanished with no explanation.
-    // Driven IN vertical placement, never in horizontal with a note that
-    // vertical is similar.
-    const { manager, bar, backend } = await mountPaneManager()
-    manager.replaceStrip(new VerticalTabStrip())
-    await vi.waitFor(() => expect(visibleTabs(bar)).toHaveLength(1))
-    expect(chip(bar)).toBeNull()
-
-    const before = backend.rows().workspaces.length
-    // FIVE GLYPHS BECAME THREE, in both placements: creating a workspace is a
-    // named row in the strip's own menu, where the horizontal row has always
-    // had it, rather than a second unlabelled mark beside the layers one.
-    bar.querySelector<HTMLElement>('[aria-label="More"]')!.click()
-    const create = [...document.querySelectorAll<HTMLElement>('.ui-context-menu__item')].find(
-      (el) => el.textContent?.includes('New workspace'),
-    )!
-    create.click()
-
-    await vi.waitFor(() => {
-      expect(backend.rows().workspaces.length).toBe(before + 1)
-    })
-    const made = backend.rows().workspaces.find((w) => w.name === 'refactor-auth')!
-    // Creation is always creation-with-content, in either placement.
-    expect(backend.rows().tabs.some((t) => t.workspaceId === made.id)).toBe(true)
-  })
-
-  it('offers a named workspace its own actions from the heading it heads', async () => {
-    // ONE MECHANISM PLACED TWICE: these are the rows the chip shows for the
-    // workspace in front of it, opened here from the heading instead.
-    const { manager, bar } = await twoWorkspaces()
-    manager.replaceStrip(new VerticalTabStrip())
-    await vi.waitFor(() => expect(visibleTabs(bar)).toHaveLength(2))
-
-    const heading = bar.querySelector<HTMLElement>('.tabstrip-group-heading')!
-    // The heading carries its own close mark now, so its NAME is the control
-    // rather than the whole row's text.
-    expect(heading.querySelector('.ui-button')!.textContent).toBe('refactor-auth')
-    // The control is the kit's Button, so it is focusable and keyboard
-    // operable without this file re-deriving either — which is what
-    // nocx/no-role-impersonation exists to enforce.
-    const control = heading.querySelector<HTMLElement>('.ui-button')!
-    expect(control).not.toBeNull()
-    control.click()
-
-    const rows = [...document.querySelectorAll<HTMLElement>('.ui-context-menu__item')].map(
-      (el) => el.textContent,
-    )
-    expect(rows).toContain('Rename workspace…')
-    expect(rows).toContain('Close workspace')
-  })
-
-  it("renames a workspace from the strip, and the new name is the backend's", async () => {
-    const { manager, bar, backend } = await twoWorkspaces()
-    manager.replaceStrip(new VerticalTabStrip())
-    await vi.waitFor(() => expect(visibleTabs(bar)).toHaveLength(2))
-    // Renaming and recolouring are one form now (nocx-2mipw.2): the row opens
-    // the edit dialog, and what it answers is what the backend is asked for.
-    workspaceEditMock.mockResolvedValue({ name: 'deploy', colour: 'green' })
-
-    bar.querySelector<HTMLElement>('.tabstrip-group-heading .ui-button')!.click()
-    ;[...document.querySelectorAll<HTMLElement>('.ui-context-menu__item')]
-      .find((el) => el.textContent === 'Rename workspace…')!
-      .click()
-
-    await vi.waitFor(() => {
-      expect(backend.rows().workspaces.map((w) => w.name)).toContain('deploy')
-    })
-    // The heading redraws from the store's answer, not from what was typed.
-    await vi.waitFor(() => {
-      expect(bar.querySelector('.tabstrip-group-heading .ui-button')?.textContent).toBe('deploy')
-    })
-  })
-
-  it('never offers the default workspace a heading, or anything to do to it', async () => {
-    // The rule §4.2 fixes, restated at the new surface: the default has no
-    // heading, so it has nowhere to hang an action — and asking for its rows
-    // directly answers with none either.
-    const { manager, bar } = await twoWorkspaces()
-    manager.replaceStrip(new VerticalTabStrip())
-    await vi.waitFor(() => expect(visibleTabs(bar)).toHaveLength(2))
-
-    const headings = [...bar.querySelectorAll('.tabstrip-group-heading')].map(
-      (el) => el.querySelector('.ui-button')?.textContent,
-    )
-    expect(headings).toEqual(['refactor-auth'])
-
-    manager.switchWorkspace(DEFAULT_WS)
-    manager.replaceStrip(new HorizontalTabStrip())
-    // And in the other placement the same rule holds by ABSENCE: the one pill
-    // in the row belongs to the named workspace, so there is no surface from
-    // which the default could be renamed, recoloured or closed.
-    await vi.waitFor(() => expect([...bar.querySelectorAll(CHIP)]).toHaveLength(1))
-    expect(chip(bar)!.textContent).toContain('refactor-auth')
   })
 
   it('opens a new tab in the workspace the window is showing', async () => {

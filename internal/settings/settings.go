@@ -1004,22 +1004,6 @@ var LinuxGPU = MustRegisterBool(BoolSpec{
 	Default:     false,
 })
 
-// TabPlacement controls whether tabs render as a horizontal bar at the top
-// of the window or as a vertical list on the side. Horizontal is the default;
-// vertical matches the layout of the nocx-d3q epic.
-var TabPlacement = MustRegisterSelect(SelectSpec{
-	Key:         "tab.placement",
-	Section:     "Interface",
-	Label:       "Tab placement",
-	Description: "Horizontal displays tabs across the top of the window, as in a traditional terminal. Vertical lists tabs on the side, as in an IDE.",
-	DataClass:   PublicConfig,
-	Default:     "horizontal",
-	Options: []SelectOption{
-		{Value: "horizontal", Label: "Horizontal"},
-		{Value: "vertical", Label: "Vertical"},
-	},
-})
-
 // SSHReconnect decides what a pane does when its SSH connection is LOST — not
 // when the WebSocket drops (AD-9 replays that underneath a session that never
 // died) and not when the host merely stops answering, which is a state the
@@ -1342,7 +1326,7 @@ var PetsEnabled = MustRegisterBool(BoolSpec{
 	Label:       "Keep a pet",
 	Description: "A small animal lives on the top edges of your finished command blocks and reacts to how each command turned out. It cannot be clicked, never takes focus, and covers nothing you can interact with.",
 	DataClass:   PublicConfig,
-	Default:     true,
+	Default:     false,
 })
 
 // PetsSize is how tall the animal is drawn, in CSS pixels.

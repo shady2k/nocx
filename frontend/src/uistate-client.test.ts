@@ -55,7 +55,7 @@ describe('UIStateClient', () => {
 
     const loaded = await client.load()
 
-    expect(loaded.sidebar.width).toBe(240)
+    expect(loaded.sidebar.width).toBe(304)
     expect(loaded.activeTab).toBe('')
   })
 
@@ -140,23 +140,23 @@ describe('UIStateClient', () => {
     await Promise.resolve()
     expect(calls).toHaveLength(1)
     expect(calls[0]?.params).toEqual({
-      sidebar: { width: 240 },
+      sidebar: { width: 304 },
       activeTab: 'pane-1',
       rail: { items: [] },
     })
 
-    resolveFirst({ sidebar: { width: 240 }, activeTab: 'pane-1', rail: { items: [] } })
+    resolveFirst({ sidebar: { width: 304 }, activeTab: 'pane-1', rail: { items: [] } })
     await first
     // Let the queued second write dispatch.
     await Promise.resolve()
     expect(calls).toHaveLength(2)
     expect(calls[1]?.params).toEqual({
-      sidebar: { width: 240 },
+      sidebar: { width: 304 },
       activeTab: 'pane-2',
       rail: { items: [] },
     })
 
-    resolveSecond({ sidebar: { width: 240 }, activeTab: 'pane-2', rail: { items: [] } })
+    resolveSecond({ sidebar: { width: 304 }, activeTab: 'pane-2', rail: { items: [] } })
     await second
     expect(client.state.activeTab).toBe('pane-2')
   })

@@ -1052,6 +1052,10 @@ func parseAndValidate(contents string, settings SettingsSnapshotStore) (Document
 			return Document{}, RestoreOmissions{}, fmt.Errorf("%w: profile %q references unknown group %q", ErrInvalidDocument, p.ID, p.Group)
 		}
 	}
+	// Older backups stored a tab strip placement. C4b always puts tabs
+	// in the top bar, so this retired preference has no value to restore.
+	delete(doc.Settings.Overrides, "tab.placement")
+
 	// Validate setting keys against the registry to keep Preview and Restore consistent (ADR-0027).
 	if settings != nil {
 		for key, val := range doc.Settings.Overrides {

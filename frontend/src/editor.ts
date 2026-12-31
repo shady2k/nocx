@@ -39,7 +39,7 @@ import { ModelPicker, type ModelPickerOptions } from './model-picker'
 import { cwdLabel } from './cwd-label'
 import { createButton } from './ui/button-element'
 import { createIconButton } from './ui/icon-button-element'
-import { ArrowRightIcon, ChevronDownIcon, SquareIcon, iconElement } from './ui/icons'
+import { ArrowUpIcon, ChevronDownIcon, SquareIcon, iconElement } from './ui/icons'
 import { createComposerFrame, type ComposerFrameHandle } from './ui/composer-frame'
 import { describeTarget } from './ui/target-label'
 import { markShellCommand } from './ui/shell-command'
@@ -624,7 +624,7 @@ export class CommandEditor {
     // in submit()/commit() below are the ONLY path a click can reach.
     this.submitButton = createIconButton({
       ariaLabel: t('editor.runCommand.aria', 'Run command'),
-      icon: () => iconElement(ArrowRightIcon),
+      icon: () => iconElement(ArrowUpIcon),
       size: 'sm',
       onClick: () => this.activateSubmit(),
     })
@@ -691,7 +691,8 @@ export class CommandEditor {
    *  and what it does (the kit's variance, placed not repainted). */
   private repaintSubmit(): void {
     const hasDraft = this.view.state.doc.toString().trim() !== ''
-    this.submitButton.dataset.appearance = 'submit'
+    this.submitButton.dataset.appearance =
+      this.frame.root.dataset.surface === 'inline' && !this.stoppingTurn() ? 'primary' : 'submit'
     if (this.stoppingTurn()) {
       this.submitButton.disabled = false
       this.submitButton.dataset.submit = 'stop'
@@ -712,7 +713,7 @@ export class CommandEditor {
       : t('editor.sendQuestion.aria', 'Send question')
     this.submitButton.setAttribute('aria-label', label)
     this.submitButton.title = label
-    this.submitButton.replaceChildren(iconElement(ArrowRightIcon))
+    this.submitButton.replaceChildren(iconElement(ArrowUpIcon))
   }
 
   /** Whether a turn is being answered in this pane — the host's word, from

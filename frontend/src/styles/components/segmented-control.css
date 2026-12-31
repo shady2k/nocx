@@ -102,3 +102,20 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+.ui-segmented-control[data-variant='compact'] {
+  gap: var(--space-1);
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.ui-segmented-control[data-variant='compact'] .ui-segmented-control__option {
+  padding: var(--space-2);
+  white-space: nowrap;
+}
+
+.ui-segmented-control[data-variant='compact'] .ui-segmented-control__option[aria-checked='true'] {
+  background: var(--color-control-fill);
+  color: var(--color-text);
+}

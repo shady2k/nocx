@@ -230,26 +230,13 @@ test("the composer's card contains an open input row", async ({ page }) => {
   expect(blurred.width).toBe(0)
 })
 
-test('the mode indicator opens a target menu; choosing Ask switches it; Escape closes it', async ({
-  page,
-}) => {
-  // nocx-9bpeq.15 makes ModeIndicator's click open the kit ContextMenu
-  // instead of toggling directly (spec §6). Landed — this passes.
-
+test('Run and Ask are both visible and choosing Ask changes the target', async ({ page }) => {
   const indicator = page.locator('.pane.active .ui-mode-indicator:visible')
-  await expect(indicator).toHaveText('Run')
-
-  await indicator.click()
-  const menu = page.getByRole('menu')
-  await expect(menu).toBeVisible()
-  await expect(menu.getByRole('menuitem', { name: 'Run', exact: true })).toBeVisible()
-  const ask = menu.getByRole('menuitem', { name: 'Ask', exact: true })
+  const run = indicator.getByRole('radio', { name: 'Run', exact: true })
+  const ask = indicator.getByRole('radio', { name: 'Ask', exact: true })
+  await expect(run).toBeChecked()
   await expect(ask).toBeVisible()
   await ask.click()
-  await expect(indicator).toHaveText('Ask')
-
-  await indicator.click()
-  await expect(page.getByRole('menu')).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('menu')).toHaveCount(0)
+  await expect(ask).toBeChecked()
+  await expect(run).not.toBeChecked()
 })

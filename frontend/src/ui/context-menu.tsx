@@ -67,6 +67,7 @@ export interface ContextMenuItem {
 }
 
 export interface ContextMenuProps {
+  variant?: 'panels'
   /**
    * One non-interactive line at the top, naming what the menu is ABOUT.
    *
@@ -207,6 +208,7 @@ export function ContextMenu(props: ContextMenuProps) {
       <Portal>
         <div
           class="ui-context-menu"
+          data-variant={props.variant}
           role="menu"
           data-testid={props['data-testid']}
           ref={(el) => {

@@ -15,7 +15,7 @@ export const SHELL_LAYOUT_STORAGE_KEY = 'nocx.shellLayout.v1'
 export const CATALOG_WIDTH_MIN = 180
 export const CATALOG_WIDTH_MAX = 420
 export const CATALOG_WIDTH_STEP = 8
-export const CATALOG_WIDTH_DEFAULT = 220
+export const CATALOG_WIDTH_DEFAULT = 216
 
 const NARROW_SHELL_BREAKPOINT = 900
 

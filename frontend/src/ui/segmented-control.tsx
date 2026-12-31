@@ -53,6 +53,7 @@ export interface SegmentedOption {
 }
 
 export interface SegmentedControlProps {
+  variant?: 'compact'
   options: SegmentedOption[]
   value: string
   onChange: (value: string) => void
@@ -100,6 +101,7 @@ export function SegmentedControl(props: SegmentedControlProps) {
   return (
     <div
       class="ui-segmented-control"
+      data-variant={props.variant}
       role="radiogroup"
       aria-label={props.ariaLabel ?? undefined}
       onKeyDown={onKeyDown}

@@ -16198,7 +16198,7 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       // anything is submitted. The registry's label ('Shell') is untouched
       // — the indicator maps the target to what the person does.
       expect(activeLabel(content)).toBe('Shell')
-      expect(indicatorOf(ed)?.textContent).toBe('Run')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Run')
       expect(indicatorOf(ed)?.dataset.target).toBe('shell')
 
       const inputIntentCount = () =>
@@ -16226,7 +16226,7 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       // The editor is re-shown (the next prompt, as the lifecycle would);
       // the indicator still renders what the registry reports.
       ed.show()
-      expect(indicatorOf(ed)?.textContent).toBe('Run')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Run')
       const sentAfterShell = inputIntentCount()
       typeAndAsk(ed, content, 'what does docs mean?')
       await vi.waitFor(() => {
@@ -16256,7 +16256,7 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       // nothing but the person moves it back; the indicator says so.
       expect(ed.isVisible).toBe(true)
       expect(activeLabel(content)).toBe('Agent')
-      expect(indicatorOf(ed)?.textContent).toBe('Ask')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Ask')
     } finally {
       teardown()
     }
@@ -17076,13 +17076,13 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       expect(view.contentDOM.textContent).toBe('ls -la')
       expect(view.state.selection.main.head).toBe('ls -la'.length)
       // Still there while typing, and still outside the text.
-      expect(indicatorOf(ed)?.textContent).toBe('Run')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Run')
       expect(view.contentDOM.querySelector('.ui-mode-indicator')).toBeNull()
 
       // A real selection in the draft does not hide it: a person selecting
       // part of their command still wants to know where Enter goes.
       view.dispatch({ selection: { anchor: 0, head: 2 } })
-      expect(indicatorOf(ed)?.textContent).toBe('Run')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Run')
     } finally {
       teardown()
     }
@@ -17134,20 +17134,20 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       content.setVisible(true)
       _resetThemeState()
       ed.show()
-      expect(indicatorOf(ed)?.textContent).toBe('Run')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Run')
 
       // The explicit switch: the registry's active target is the agent —
       // its label is still the registry's 'Agent', while the indicator
       // says what the person does: Ask.
       submitKey(ed, { metaKey: true })
       expect(activeLabel(content)).toBe('Agent')
-      expect(indicatorOf(ed)?.textContent).toBe('Ask')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Ask')
       expect(indicatorOf(ed)?.dataset.target).toBe('agent')
 
       // And back: the switch is a toggle, and the word follows it.
       submitKey(ed, { metaKey: true })
       expect(activeLabel(content)).toBe('Shell')
-      expect(indicatorOf(ed)?.textContent).toBe('Run')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Run')
     } finally {
       teardown()
     }
@@ -17177,7 +17177,7 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       submitKey(ed, { metaKey: true })
       expect(activeLabel(content)).toBe('Agent')
       expect(ed.getDoc()).toBe('')
-      expect(indicatorOf(ed)?.textContent).toBe('Ask')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Ask')
       expect(indicatorOf(ed)?.dataset.tone).toBe('info')
       expect(indicatorOf(ed)?.classList.contains('ui-mode-indicator')).toBe(true)
 
@@ -17191,7 +17191,7 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       expect(ed.getDoc()).toBe('git status --short')
       expect(ed.getSelection()).toEqual({ from: 4, to: 8 })
       expect(ed.getScrollTop()).toBe(7)
-      expect(indicatorOf(ed)?.textContent).toBe('Run')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Run')
       expect(indicatorOf(ed)?.dataset.tone).toBe('neutral')
 
       // And the agent's own draft survives the round trip in the other
@@ -20155,13 +20155,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
    *  row is NOT the active one — the toggle these tests rely on, since Run
    *  and Ask are the only two registered targets. */
   const switchToAsk = (content: TerminalContent): void => {
-    const el = editorOf(content).root.querySelector<HTMLButtonElement>('.ui-mode-indicator')
-    if (!el) throw new Error('no mode indicator to switch with')
-    el.click()
-    const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
-    const inactive = items.find((i) => i.querySelector('.ui-context-menu__icon svg') === null)
-    if (!inactive) throw new Error('no inactive mode-indicator row to pick')
-    inactive.click()
+    const next = editorOf(content).root.querySelector<HTMLButtonElement>(
+      '.ui-mode-indicator [role="radio"][aria-checked="false"]',
+    )
+    if (!next) throw new Error('no inactive composer target to pick')
+    next.click()
   }
 
   it('shows no model chip while Enter goes to the shell', async () => {

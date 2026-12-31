@@ -15,7 +15,8 @@
   --color-canvas: #101215;
 
   --color-chrome: #17191e;
-  --color-chrome-rail: #1b1e23;
+  --color-chrome-rail: #17191e;
+  --color-panels-menu: #191d23;
 
   --color-terminal-chrome: #1a1d22;
   /* A filled control resting ON the terminal-chrome card — the composer's

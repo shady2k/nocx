@@ -1,17 +1,12 @@
 import { For, Show, createEffect, createSignal, onCleanup } from 'solid-js'
 import { Tab } from './tab'
-import { SubagentRow } from './subagent-row'
 import { Button } from './ui/button'
 import { IconButton } from './ui/icon-button'
 import { ProgressBar } from './ui/progress-bar'
 import { ContextMenu, type ContextMenuItem } from './ui/context-menu'
-import { Caption } from './ui/caption'
 import { groupStrip } from './layout/strip-groups'
-import { WORKSPACE_DRAG_TYPE } from './layout/strip-drag'
 import { isWorkspaceColour, type WorkspaceColour } from './layout/workspace-colours'
 import { groupAttention } from './layout/workspace-colour'
-import { SearchField } from './ui/search-field'
-import { ResizeHandle } from './ui/resize-handle'
 import { WorkspaceChip } from './workspace-chip'
 import type { WorkspaceMenuRow } from './workspace-menu'
 import {
@@ -27,7 +22,6 @@ import {
   PinIcon,
   PlugIcon,
   PlusIcon,
-  SettingsIcon,
   SearchIcon,
   StickyNoteIcon,
   TextQuoteIcon,
@@ -35,27 +29,8 @@ import {
 import type { JSX, Setter } from 'solid-js'
 import { createStore } from 'solid-js/store'
 import { render } from 'solid-js/web'
-import type { PaneActivity, PaneActivitySource, PaneChild } from './pane-observation'
+import type { PaneActivity, PaneActivitySource } from './pane-observation'
 import { t } from './i18n/locale-model'
-
-/**
- * The vertical strip's width bounds, in CSS pixels.
- *
- * MIN 160. A row spends its width on the tab's index, its title and — for a
- * grouped row — its indent; below this the title is an ellipsis and the
- * column has stopped answering "which tab is this".
- *
- * MAX 480. The strip sits beside the panes and its job is to name them, not
- * to compete with them: 480 is half of the narrowest window the app is built
- * for once the activity bar is accounted for.
- *
- * DEFAULT 240 — the fixed width it had before it could be dragged, so a user
- * who never touches the edge sees no change.
- */
-const TABSTRIP_WIDTH_MIN = 160
-const TABSTRIP_WIDTH_MAX = 480
-const TABSTRIP_WIDTH_STEP = 8
-const TABSTRIP_WIDTH_DEFAULT = 240
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TabStrip — presentation port for tab chrome
@@ -78,7 +53,6 @@ export interface PaneView {
    *  named them (nocx-o1v0h). Drawn as rows under this one, one generation
    *  deep and no further, because the screen names no more than that. Empty
    *  for almost every pane. */
-  readonly agentChildren?: readonly PaneChild[]
   readonly tooltip: string
   /** The tab's location for the strip's second line, or '' when the title already
    *  says it — see Tab.subtitle. */
@@ -126,7 +100,6 @@ export interface PaneView {
   /** How far in the row is drawn: 0 for a top-level row, +1 per lineage
    *  generation (layout/strip-tree.ts). The horizontal strip is flat — the
    *  tree stays in the vertical one (§4.3). */
-  readonly depth?: number
   onDisplayChange: (() => void) | null
 }
 
@@ -149,11 +122,9 @@ interface PaneDisplayRecord {
   hasActivity: boolean
   agentStatus: PaneActivity | null
   agentSource: PaneActivitySource | null
-  agentChildren: readonly PaneChild[]
   colour: string | null
   pinned: boolean
   groupKey: string
-  depth: number
   onAdopt: (() => void) | null
 }
 
@@ -171,11 +142,9 @@ function paneDisplayRecord(tab: PaneView): PaneDisplayRecord {
     hasActivity: tab.hasActivity,
     agentStatus: tab.agentStatus,
     agentSource: tab.agentSource,
-    agentChildren: tab.agentChildren ?? [],
     colour: tab.colour ?? null,
     pinned: tab.pinned === true,
     groupKey: tab.groupKey ?? '',
-    depth: tab.depth ?? 0,
     onAdopt: tab.onAdopt ?? null,
   }
 }
@@ -208,37 +177,12 @@ interface StripHeadingItem {
   readonly heading: string
 }
 
-/**
- * A CHILD AGENT'S ROW in the strip's flat list (nocx-o1v0h).
- *
- * It stands for something that has no pane: a child the pane's agent spawned,
- * read off the parent's own screen. So it carries its parent rather than an id
- * of its own — activating it activates the PARENT, because there is nothing
- * else to go to — and it is drawn one generation in, never deeper, because the
- * screen names no deeper.
- *
- * An object with a stable identity for the same reason a heading is one: `For`
- * reconciles by REFERENCE, and rows rebuilt every tick would take the DOM,
- * the focus and any drag in flight with them.
- */
-interface StripSubagentItem {
-  readonly parentId: number
-  readonly parentPaneId: string
-  readonly name: string
-  readonly task: string
-  readonly depth: number
-}
-
 function isHeading(item: StripItem): item is StripHeadingItem {
   return 'heading' in item
 }
 
-function isSubagent(item: StripItem): item is StripSubagentItem {
-  return 'parentId' in item
-}
-
 /**
- * Stable lightweight key for a pane inside TabStripBase.
+ * Stable lightweight key for a pane inside HorizontalTabStrip.
  * Keeping only `(id, paneId)` in the `<For>` signal prevents SolidJS's
  * mapArray disposer closures from retaining closed `PaneView` (`Pane`) instances
  * when the strip shrinks from a transient peak.
@@ -249,13 +193,12 @@ interface StripPaneItem {
 }
 
 /** The three things the strip draws, in one list. */
-type StripItem = StripHeadingItem | StripPaneItem | StripSubagentItem
+type StripItem = StripHeadingItem | StripPaneItem
 
 /** How deep a row is drawn before the indent stops growing. A 240px column
  *  cannot indent forever, and a label squeezed to nothing is worse than a
  *  generation that shares its neighbour's indent. The DEPTH is unbounded; the
  *  drawing of it is not. */
-const MAX_DRAWN_DEPTH = 6
 
 /** Presentation port for tab chrome. */
 export interface ShellStripControls {
@@ -267,7 +210,6 @@ export interface ShellStripControls {
   readonly panelItems?: () => ContextMenuItem[]
   readonly unread?: () => number
   readonly operations?: () => { count: number; progress: number; title: string }
-  readonly onOpenSettings?: () => void
   readonly updateIndicator?: {
     readonly available: () => boolean
     readonly title: () => string
@@ -276,7 +218,6 @@ export interface ShellStripControls {
 }
 
 export interface TabStrip {
-  readonly orientation: Orientation
   mount(container: HTMLElement): void
   /** Release the root `mount` rendered and everything it registered. After
    *  it, the strip is inert: the next `mount` renders a fresh root, and every
@@ -331,12 +272,10 @@ export interface TabStrip {
    *  intent and closes nothing itself — what closing a workspace does to its
    *  panes is PaneManager's, and the menu row of the same name has always
    *  gone the same way. */
-  onCloseWorkspace: ((workspaceId: string) => void) | null
   /** Put `movedId` next to `targetId`, before it or after it — the drag of a
    *  workspace heading. The strip raises the move and computes no order: what
    *  the wire takes is a whole permutation, and that belongs to whoever holds
    *  the set (PaneManager, through workspace-menu.ts's `moveWorkspace`). */
-  onMoveWorkspace: ((movedId: string, targetId: string, before: boolean) => void) | null
   /** The CURRENT workspace was asked to close. The strip names no workspace
    *  in this intent — it shows one at a time, so "the current one" is the
    *  only thing it can mean, and the ask and the close belong to
@@ -382,10 +321,8 @@ export interface TabStrip {
 // Internal types
 // ═══════════════════════════════════════════════════════════════════════════
 
-export type Orientation = 'horizontal' | 'vertical'
-
 // ═══════════════════════════════════════════════════════════════════════════
-// TabStripBase — Solid renders every tab button via <For>, keyed by tab
+// HorizontalTabStrip — Solid renders every tab button via <For>, keyed by tab
 // object identity. Display-state reactivity comes from a local store
 // (createStore) that mirrors onDisplayChange-driven updates; the JSX reads
 // store values inline (never hoisted into local variables), so Solid
@@ -393,7 +330,7 @@ export type Orientation = 'horizontal' | 'vertical'
 // No createEffect or DOM patching is needed.
 // ═══════════════════════════════════════════════════════════════════════════
 
-abstract class TabStripBase implements TabStrip {
+export class HorizontalTabStrip implements TabStrip {
   protected dispose: (() => void) | null = null
   protected container: HTMLElement | null = null
   private mounted = false
@@ -421,8 +358,6 @@ abstract class TabStripBase implements TabStrip {
    *  setting changes, and the order of those two calls is not its business. */
   private pendingHeadings: StripGroupHeading[] = []
   private pendingExpanded: string | null = null
-
-  public abstract readonly orientation: Orientation
 
   // Intent callbacks
   onActivate: ((paneId: number) => void) | null = null
@@ -453,11 +388,12 @@ abstract class TabStripBase implements TabStrip {
     this.setShellControlsValue(controls)
   }
   workspaceMenuRows: ((workspaceId: string) => WorkspaceMenuRow[]) | null = null
-  onCloseWorkspace: ((workspaceId: string) => void) | null = null
-  onMoveWorkspace: ((movedId: string, targetId: string, before: boolean) => void) | null = null
 
   /** Subclasses set up container attributes (class, aria). */
-  protected abstract setupContainer(container: HTMLElement): void
+  private setupContainer(container: HTMLElement): void {
+    container.classList.add('tabbar')
+    container.setAttribute('role', 'tablist')
+  }
 
   /**
    * RELEASE THE SOLID ROOT AND EVERY LISTENER IT REGISTERED.
@@ -511,7 +447,6 @@ abstract class TabStripBase implements TabStrip {
         records: Record<number, PaneDisplayRecord>
         activeId: number
       }>({ records: {}, activeId: -1 })
-      const [searchQuery, setSearchQuery] = createSignal('')
       // The tab menu: which tab it belongs to and where it was opened. One
       // menu for the whole strip rather than one per row — a menu is a
       // singleton on screen, and a component per tab would be N listeners
@@ -545,30 +480,15 @@ abstract class TabStripBase implements TabStrip {
       // during a dragover — the browser withholds the data until the drop —
       // so the strip remembers what its own row told it at dragstart.
       const [dragging, setDragging] = createSignal<number | null>(null)
-      // THE VERTICAL STRIP'S WIDTH. A panel beside the panes is a thing the
-      // user drags, in both placements — the sidebar has answered to a drag
-      // since nocx-qmcu and this one was a fixed 240px, so the same window
-      // behaved two ways depending on where the tabs were.
-      //
-      // NOT PERSISTED YET, and deliberately not through the settings
-      // registry: a width produced by dragging an edge is UI state rather
-      // than a deliberate choice, and registering it would put a second
-      // "width" row on the Settings page — the defect nocx-mqie.3 exists to
-      // remove for the sidebar. It settles into the UI-state document that
-      // epic builds, beside the sidebar's.
-      const [stripWidth, setStripWidth] = createSignal(TABSTRIP_WIDTH_DEFAULT)
-
       this._getPaneViews = paneViews
       this._setPaneViews = setPaneViews
       this._toPaneItem = toPaneItem
       this._deletePaneCache = (paneId: number) => {
         paneItems.delete(paneId)
-        subagentItems.delete(paneId)
       }
       this._clearCaches = () => {
         paneItems.clear()
         headingItems.clear()
-        subagentItems.clear()
       }
       this._setDisplay = setDisplay
       this._setGroupHeadings = setGroupHeadings
@@ -598,28 +518,6 @@ abstract class TabStripBase implements TabStrip {
        * ADR-0012 §1 depends on. The rows here are the same PaneView objects
        * throughout, and a heading keeps its identity through `headingItems`.
        */
-      /**
-       * WHICH PARENTS HAVE THEIR CHILDREN FOLDED AWAY, and it is the
-       * collapsed set rather than the expanded one — so a pane whose agent
-       * has just spawned something shows it without being asked.
-       *
-       * That is the whole reason the default is open: a spawned child is
-       * work in flight, and a disclosure that hides work in flight by default
-       * is a disclosure nobody opens. Collapsing is remembered per pane and
-       * for as long as the strip lives, because a person who folded a row
-       * meant it; it is deliberately NOT persisted, because the children it
-       * was folding are gone by the next run.
-       */
-      const [collapsedParents, setCollapsedParents] = createSignal<ReadonlySet<number>>(new Set())
-      const childrenExpanded = (paneId: number): boolean => !collapsedParents().has(paneId)
-      const toggleChildren = (paneId: number): void => {
-        setCollapsedParents((prev) => {
-          const next = new Set(prev)
-          if (!next.delete(paneId)) next.add(paneId)
-          return next
-        })
-      }
-
       const headingItems = new Map<string, StripHeadingItem>()
       const headingItem = (key: string, heading: string): StripHeadingItem => {
         const cached = headingItems.get(`${key} ${heading}`)
@@ -628,81 +526,6 @@ abstract class TabStripBase implements TabStrip {
         headingItems.set(`${key} ${heading}`, item)
         return item
       }
-      /**
-       * ONE PARENT'S CHILD ROWS, cached by the name the screen gave each so
-       * `For` keeps their DOM across the repaint that follows every
-       * observation. The name is the only identity a child has — it has no id
-       * anywhere in the product — and the parent's own row supplies the rest.
-       *
-       * The cache is REBUILT from the current children on every pass rather
-       * than added to, so a child that has finished takes its entry with it.
-       * A map that only ever grew would hold a row per child a pane ever
-       * spawned for as long as the strip lived, which for the pane this
-       * feature exists for is the pane that spawns the most.
-       */
-      const subagentItems = new Map<number, Map<string, StripSubagentItem>>()
-      const childRows = (
-        view: StripPaneItem,
-        children: readonly PaneChild[],
-      ): StripSubagentItem[] => {
-        const previous = subagentItems.get(view.id)
-        const next = new Map<string, StripSubagentItem>()
-        const depth = Math.min((display.records[view.id]?.depth ?? 0) + 1, MAX_DRAWN_DEPTH)
-        const rows = children.map((child) => {
-          const task = child.task ?? ''
-          const cached = previous?.get(child.name)
-          const item =
-            cached !== undefined && cached.task === task && cached.depth === depth
-              ? cached
-              : {
-                  parentId: view.id,
-                  parentPaneId: view.paneId,
-                  name: child.name,
-                  task,
-                  depth,
-                }
-          next.set(child.name, item)
-          return item
-        })
-        subagentItems.set(view.id, next)
-        return rows
-      }
-
-      /** A pane row followed by its children's rows — the one place the two
-       *  are put in order, so a child cannot end up under a different parent
-       *  by being appended at a second site. */
-      const rowWithChildren = (view: StripPaneItem): StripItem[] => {
-        // ONLY THE VERTICAL STRIP HAS AN UNDER. The horizontal one is a row of
-        // tabs and draws no tree at all — the same rule lineage depth already
-        // follows (tab.css) — so it emits no child rows rather than emitting
-        // them and hiding them. Hidden-not-removed is the strip's doctrine for
-        // a row a person could bring back by clearing a filter or unfolding a
-        // workspace; there is no gesture that would bring these back here, and
-        // a row with no way to be seen is a row a test can pass on.
-        if (this.orientation !== 'vertical') return [view]
-        const children = display.records[view.id]?.agentChildren ?? []
-        if (children.length === 0 || !childrenExpanded(view.id)) {
-          subagentItems.delete(view.id)
-          return [view]
-        }
-        return [view, ...childRows(view, children)]
-      }
-
-      /** Whether a row survives the strip's filter. Rows are HIDDEN rather
-       *  than removed — a filtered row keeps its DOM, its identity and its
-       *  place — so this is also what a heading has to ask before it draws:
-       *  a heading over a group the filter has emptied reads as a broken
-       *  list. */
-      const matchesFilter = (view: StripPaneItem): boolean => {
-        const q = searchQuery().toLowerCase().trim()
-        if (!q) return true
-        const record = display.records[view.id]
-        return (
-          (record?.title ?? '').toLowerCase().includes(q) ||
-          (record?.tooltip ?? '').toLowerCase().includes(q)
-        )
-      }
-
       /**
        * Whether a row is FOLDED AWAY behind its workspace's pill.
        *
@@ -720,7 +543,6 @@ abstract class TabStripBase implements TabStrip {
        * any drag in progress depend on.
        */
       const folded = (view: StripPaneItem): boolean => {
-        if (this.orientation === 'vertical') return false
         const key = display.records[view.id]?.groupKey ?? ''
         if (key === '') return false
         if (groupHeadings().find((g) => g.key === key)?.heading == null) return false
@@ -755,13 +577,13 @@ abstract class TabStripBase implements TabStrip {
         for (const row of rows) {
           const group = groups.find((g) => g.rows.includes(row))
           if (!group || group.heading === null) {
-            out.push(...rowWithChildren(row))
+            out.push(row)
             continue
           }
           if (gathered.has(group.key)) continue
           gathered.add(group.key)
-          if (group.rows.some(matchesFilter)) out.push(headingItem(group.key, group.heading))
-          for (const member of group.rows) out.push(...rowWithChildren(member))
+          out.push(headingItem(group.key, group.heading))
+          out.push(...group.rows)
         }
         return out
       }
@@ -824,165 +646,33 @@ abstract class TabStripBase implements TabStrip {
        *  branch is a plain expression — and so the Tab's props are read once,
        *  per item, exactly as they were before headings existed. */
       const drawItem = (item: StripItem): JSX.Element => {
-        if (isSubagent(item)) {
-          // A CHILD HAS NO PANE OF ITS OWN, so activating its row activates
-          // the parent's — there is nowhere else to go, and a row that looks
-          // clickable and goes nowhere is worse than a row that is not. It
-          // follows the parent's filter and fold for the same reason: a child
-          // drawn under a hidden parent is a row with no parent.
-          const parent = paneViews().find((v) => v.id === item.parentId)
-          return (
-            <SubagentRow
-              name={item.name}
-              task={item.task}
-              depth={item.depth}
-              parentPaneId={item.parentPaneId}
-              hidden={parent === undefined || !matchesFilter(parent) || folded(parent)}
-              onActivate={() => this.onActivate?.(item.parentId)}
-            />
-          )
-        }
         if (isHeading(item)) {
-          // THE HORIZONTAL STRIP DRAWS A WORKSPACE AS A PILL IN THE ROW, and
-          // the vertical one as a heading over a column. Same object, same
-          // menu, two orientations — which is why this is a branch inside one
-          // drawItem rather than two components that would drift.
-          if (this.orientation === 'horizontal') {
-            const members = () => groupMembers(item.key)
-            return (
-              <WorkspaceChip
-                name={item.heading}
-                colour={groupColourOf(item.key) ?? null}
-                count={members().length}
-                attention={groupAttention(
-                  members().map((v) => ({
-                    hasActivity: display.records[v.id]?.hasActivity === true,
-                    agentStatus: display.records[v.id]?.agentStatus ?? null,
-                    warning: display.records[v.id]?.warning === true,
-                  })),
-                )}
-                expanded={item.key === expandedGroup()}
-                // ONE CLICK IS THE WHOLE OF SWITCHING NOW. The strip raises
-                // the intent and picks nothing: which of the workspace's tabs
-                // ends up in front is an MRU question, and the MRU belongs to
-                // PaneManager. A strip that chose "the first row" would be a
-                // second answer to a question that already has an owner.
-                onActivate={() => this.onSwitchWorkspace?.(item.key)}
-                onMenu={(x, y) => {
-                  const rows = this.workspaceMenuRows?.(item.key) ?? []
-                  if (rows.length === 0) return
-                  setWorkspaceMenu({ rows, x, y })
-                }}
-              />
-            )
-          }
-          // THE HEADING IS THE HANDLE (nocx-isoph.7). A vertical strip shows
-          // every workspace at once, so the thing standing above a group is
-          // where that workspace's own actions belong — the chip is the same
-          // mechanism placed on the other orientation, and both take their
-          // rows from workspace-menu.ts so they cannot come to disagree about
-          // what a workspace may do.
-          //
-          // It stays a heading and does not become a button: the element, its
-          // class and its Caption are unchanged, and the click is added to
-          // them. A row that turned into a control when a second workspace
-          // existed would be chrome appearing on a counter, which is the rule
-          // §4.2 withdrew.
-          // THE CONTROL IS THE KIT'S, and the heading places it — the same
-          // shape the chip uses, for the same reason. A hand-rolled
-          // role="button" was the first attempt and eslint's
-          // nocx/no-role-impersonation refused it: a button that opens a menu
-          // is a kit primitive, not a behavioural unit outside the kit's
-          // vocabulary, so the rule's answer is to use the component rather
-          // than to declare a composite contract. That is also what gets the
-          // focus ring and the keyboard for free instead of re-deriving them.
-          //
-          // The div stays as the row's LAYOUT and paints nothing: a surface
-          // may place a kit component and may never repaint one, and the
-          // Caption inside keeps the typography a heading has always had.
-          //
-          // Every heading that is drawn has rows to open — the default draws
-          // none at all (§4.2) — so there is no heading in the product that
-          // is a control leading nowhere.
+          const members = () => groupMembers(item.key)
           return (
-            // THE HEADING CARRIES THE WORKSPACE'S COLOUR, because in this
-            // orientation nothing else can. The colour is IDENTITY — the one
-            // thing about a workspace a person reads without looking at it —
-            // and the horizontal strip puts it on the pill. The column had no
-            // pill and no wash (tab.css suppresses it here on purpose: the
-            // heading above the rows already says where a run begins), so the
-            // colour was simply absent and every workspace looked alike.
-            <div
-              class="tabstrip-group-heading"
-              data-colour={groupColourOf(item.key)}
-              // A WORKSPACE IS DRAGGED BY ITS HEADING, which is the thing that
-              // stands for it — the same object the menu's Move up / Move down
-              // act on, and the same rows this drag replaces for anyone who
-              // would rather point than count. The payload is its own MIME
-              // type: a tab and a workspace are both being dragged around the
-              // same rail, and a heading that accepted a tab's plain text
-              // would take a drop it cannot honour.
-              draggable={true}
-              onDragStart={(e: DragEvent) => {
-                e.dataTransfer?.setData(WORKSPACE_DRAG_TYPE, item.key)
-                e.dataTransfer?.setData('text/plain', item.heading)
+            <WorkspaceChip
+              name={item.heading}
+              colour={groupColourOf(item.key) ?? null}
+              count={members().length}
+              attention={groupAttention(
+                members().map((v) => ({
+                  hasActivity: display.records[v.id]?.hasActivity === true,
+                  agentStatus: display.records[v.id]?.agentStatus ?? null,
+                  warning: display.records[v.id]?.warning === true,
+                })),
+              )}
+              expanded={item.key === expandedGroup()}
+              // ONE CLICK IS THE WHOLE OF SWITCHING NOW. The strip raises
+              // the intent and picks nothing: which of the workspace's tabs
+              // ends up in front is an MRU question, and the MRU belongs to
+              // PaneManager. A strip that chose "the first row" would be a
+              // second answer to a question that already has an owner.
+              onActivate={() => this.onSwitchWorkspace?.(item.key)}
+              onMenu={(x, y) => {
+                const rows = this.workspaceMenuRows?.(item.key) ?? []
+                if (rows.length === 0) return
+                setWorkspaceMenu({ rows, x, y })
               }}
-              onDragOver={(e: DragEvent) => {
-                if (!e.dataTransfer?.types.includes(WORKSPACE_DRAG_TYPE)) return
-                e.preventDefault()
-                const row = e.currentTarget
-                if (!(row instanceof HTMLElement)) return
-                const rect = row.getBoundingClientRect()
-                row.dataset.dropEdge = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
-              }}
-              onDragLeave={(e: DragEvent) => {
-                if (e.currentTarget instanceof HTMLElement) delete e.currentTarget.dataset.dropEdge
-              }}
-              onDrop={(e: DragEvent) => {
-                const row = e.currentTarget
-                const edge = row instanceof HTMLElement ? row.dataset.dropEdge : undefined
-                if (row instanceof HTMLElement) delete row.dataset.dropEdge
-                const moved = e.dataTransfer?.getData(WORKSPACE_DRAG_TYPE)
-                if (!moved || moved === item.key) return
-                e.preventDefault()
-                this.onMoveWorkspace?.(moved, item.key, edge !== 'after')
-              }}
-            >
-              <Button
-                variant="ghost"
-                size="sm"
-                title={t('tabs.workspace.title', 'Workspace: {name}', { name: item.heading })}
-                onClick={(e: MouseEvent) => {
-                  const anchor = e.currentTarget
-                  if (!(anchor instanceof HTMLElement)) return
-                  const rows = this.workspaceMenuRows?.(item.key) ?? []
-                  if (rows.length === 0) return
-                  const rect = anchor.getBoundingClientRect()
-                  setWorkspaceMenu({ rows, x: rect.left, y: rect.bottom })
-                }}
-              >
-                <Caption size="context">{item.heading}</Caption>
-              </Button>
-              {/* CLOSING THE WHOLE RUN, from the row that stands for it. The
-                  action already existed as a menu row and stays there — this
-                  is the same intent given the place a person reaches for it,
-                  exactly as a tab's own close mark sits on the tab rather
-                  than only in its menu. It is the kit's IconButton, and the
-                  heading only places it. */}
-              <IconButton
-                size="sm"
-                ariaLabel={t('tabs.closeWorkspace.named', 'Close workspace {name}', {
-                  name: item.heading,
-                })}
-                title={t('tabs.closeWorkspace.aria', 'Close workspace')}
-                onClick={(e: MouseEvent) => {
-                  e.stopPropagation()
-                  this.onCloseWorkspace?.(item.key)
-                }}
-              >
-                <CloseIcon />
-              </IconButton>
-            </div>
+            />
           )
         }
         return (
@@ -991,7 +681,6 @@ abstract class TabStripBase implements TabStrip {
             paneId={item.id}
             controlledPaneId={item.paneId}
             index={paneViews().indexOf(item)}
-            depth={Math.min(display.records[item.id]?.depth ?? 0, MAX_DRAWN_DEPTH)}
             active={display.activeId === item.id}
             agentStatus={display.records[item.id]?.agentStatus ?? null}
             agentSource={display.records[item.id]?.agentSource ?? null}
@@ -1003,11 +692,9 @@ abstract class TabStripBase implements TabStrip {
             title={display.records[item.id]?.title ?? ''}
             tooltip={display.records[item.id]?.tooltip ?? ''}
             subtitle={display.records[item.id]?.subtitle ?? ''}
-            preview={display.records[item.id]?.preview ?? ''}
             hasActivity={display.records[item.id]?.hasActivity === true}
             tabIndex={display.activeId === item.id ? 0 : -1}
-            orientation={this.orientation}
-            hidden={!matchesFilter(item) || folded(item)}
+            hidden={folded(item)}
             colour={display.records[item.id]?.colour ?? undefined}
             // WHICH RUN OF TABS THIS ONE BELONGS TO, so the unfolded group
             // reads as a segment rather than as tabs that happen to sit next
@@ -1031,90 +718,12 @@ abstract class TabStripBase implements TabStrip {
                 (display.records[item.id]?.groupKey ?? '')
             }
             onMenu={(paneId, x, y) => setMenu({ paneId, x, y })}
-            // THE DISCLOSURE FOR THE ROWS UNDERNEATH, and it appears only on
-            // a row that has any. `childCount` is what the `+N` says when
-            // they are folded away: a count is the smallest honest thing a
-            // collapsed row can say, and saying nothing is how a person stops
-            // noticing that a pane has children at all.
-            childCount={(display.records[item.id]?.agentChildren ?? []).length}
-            childrenExpanded={childrenExpanded(item.id)}
-            onToggleChildren={() => toggleChildren(item.id)}
           />
         )
       }
 
       return (
         <>
-          <Show when={this.orientation === 'vertical'}>
-            <div class="tabstrip-header">
-              {/* THE HEAD OF THE RAIL, and it is the head of the row in the
-                  other placement for the same reason: the overview is where a
-                  workspace is looked at whole, so it stands before the list of
-                  them rather than among the actions at the far end. */}
-              <div class="tabstrip-lead">
-                <IconButton
-                  ariaLabel={t('tabs.showAll.aria', 'Show all workspaces')}
-                  title={t('tabs.showAll.aria', 'Show all workspaces')}
-                  onClick={() => this.onOpenOverview?.()}
-                >
-                  <LayersIcon />
-                </IconButton>
-              </div>
-              <div class="tabstrip-search">
-                <SearchField
-                  value={searchQuery()}
-                  onInput={(v) => setSearchQuery(v)}
-                  placeholder={t('tabs.filter.placeholder', 'Filter tabs…')}
-                  ariaLabel={t('tabs.filter.aria', 'Filter tabs')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape' && searchQuery() !== '') {
-                      e.stopPropagation()
-                    }
-                  }}
-                />
-              </div>
-              {/* ONE VOCABULARY, BOTH PLACEMENTS. This header carried the
-                  five same-weight glyphs the horizontal strip shed — new tab,
-                  new workspace, quick connect, insert a secret, snippets — and
-                  the layers glyph among them meant NEW WORKSPACE while the
-                  identical glyph at the head of the horizontal row meant SHOW
-                  ALL WORKSPACES. One mark with two meanings is not a
-                  difference in layout, it is a person learning a control twice
-                  and being wrong once; which of the two they get depended on a
-                  placement setting.
-
-                  So the row is the horizontal one's: the layers mark opens the
-                  overview, `+` opens a tab, and the caret opens everything
-                  else. Nothing was removed — quick connect, the secret picker
-                  and snippets are rows in that menu, where they have their
-                  names, and creating a workspace is a row there too (it cannot
-                  live on a heading: the default draws none, so a create
-                  offered only there would be unreachable for exactly the
-                  person who has never made a workspace — nocx-isoph.7). */}
-              <div class="tabstrip-actions">
-                <IconButton
-                  ariaLabel={t('tabs.newTab.aria', 'New tab')}
-                  square
-                  onClick={() => this.onNewPane?.()}
-                >
-                  <PlusIcon />
-                </IconButton>
-                <IconButton
-                  ariaLabel={t('tabs.more.aria', 'More')}
-                  title={t('tabs.more.aria', 'More')}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={(e: MouseEvent) => {
-                    const anchor = e.currentTarget
-                    if (!(anchor instanceof HTMLElement)) return
-                    const rect = anchor.getBoundingClientRect()
-                    setStripMenu({ x: rect.left, y: rect.bottom })
-                  }}
-                >
-                  <ChevronDownIcon />
-                </IconButton>
-              </div>
-            </div>
-          </Show>
           {/* The chip that used to stand here is gone, and with it the
               dropdown that was the only way between workspaces. Every
               workspace is IN the row now — see drawItem's horizontal branch.
@@ -1127,29 +736,27 @@ abstract class TabStripBase implements TabStrip {
               is exactly when a person has more tabs than fit that they reach
               for the picture of all of them. Here it is pinned, and it reads
               as what it is: the head of the row of workspaces. */}
-          <Show when={this.orientation === 'horizontal'}>
-            <div class="tabstrip-lead">
-              <Show when={this.shellControls()}>
-                {(ctrl) => (
-                  <IconButton
-                    selected={ctrl().leftOpen()}
-                    ariaLabel={t('shell.toggleCatalog', 'Toggle catalog sidebar')}
-                    title={t('shell.toggleCatalog', 'Toggle catalog sidebar')}
-                    onClick={() => ctrl().onToggleLeft()}
-                  >
-                    <PanelLeftIcon />
-                  </IconButton>
-                )}
-              </Show>
-              <IconButton
-                ariaLabel={t('tabs.showAll.aria', 'Show all workspaces')}
-                title={t('tabs.showAll.aria', 'Show all workspaces')}
-                onClick={() => this.onOpenOverview?.()}
-              >
-                <LayersIcon />
-              </IconButton>
-            </div>
-          </Show>
+          <div class="tabstrip-lead">
+            <Show when={this.shellControls()}>
+              {(ctrl) => (
+                <IconButton
+                  selected={ctrl().leftOpen()}
+                  ariaLabel={t('shell.toggleCatalog', 'Toggle catalog sidebar')}
+                  title={t('shell.toggleCatalog', 'Toggle catalog sidebar')}
+                  onClick={() => ctrl().onToggleLeft()}
+                >
+                  <PanelLeftIcon />
+                </IconButton>
+              )}
+            </Show>
+            <IconButton
+              ariaLabel={t('tabs.showAll.aria', 'Show all workspaces')}
+              title={t('tabs.showAll.aria', 'Show all workspaces')}
+              onClick={() => this.onOpenOverview?.()}
+            >
+              <LayersIcon />
+            </IconButton>
+          </div>
           <div
             class="tabs-container"
             // THREE SOURCES, BECAUSE OVERFLOW CHANGES THREE WAYS. The
@@ -1305,13 +912,12 @@ abstract class TabStripBase implements TabStrip {
               />
             )}
           </Show>
-          <Show when={this.orientation === 'horizontal'}>
-            {/* The strip's actions, as one group. They were two loose siblings of
+          {/* The strip's actions, as one group. They were two loose siblings of
                 the tab list, which the vertical strip then spread down the whole
                 column — the list is `flex: 1 1 auto`, so it pushed them apart and
                 left the caret alone in the bottom corner. As a group they can be
                 placed once, per orientation, by the strip's own CSS. */}
-            {/* FIVE ICONS BECAME TWO, and the two that stayed are the ones a
+          {/* FIVE ICONS BECAME TWO, and the two that stayed are the ones a
                 person reaches for without looking. `+` opens a tab, which is
                 the strip's whole purpose; the caret opens everything else.
 
@@ -1327,104 +933,89 @@ abstract class TabStripBase implements TabStrip {
                 where they have room for their names — and a name is a better
                 affordance than a key glyph for an action performed twice an
                 hour. */}
-            <div
-              class="tabstrip-actions"
-              onPointerEnter={() => this.freezeTabWidths()}
-              onPointerLeave={() => this.releaseTabWidths()}
-              onPointerDown={() => this.freezeTabWidths()}
+          <div
+            class="tabstrip-actions"
+            onPointerEnter={() => this.freezeTabWidths()}
+            onPointerLeave={() => this.releaseTabWidths()}
+            onPointerDown={() => this.freezeTabWidths()}
+          >
+            <IconButton
+              ariaLabel={t('tabs.newTab.aria', 'New tab')}
+              onClick={() => this.onNewPane?.()}
             >
-              <IconButton
-                ariaLabel={t('tabs.newTab.aria', 'New tab')}
-                onClick={() => this.onNewPane?.()}
-              >
-                <PlusIcon />
-              </IconButton>
-              <IconButton
-                ariaLabel={t('tabs.more.aria', 'More')}
-                title={t('tabs.more.aria', 'More')}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={(e: MouseEvent) => {
-                  const anchor = e.currentTarget
-                  if (!(anchor instanceof HTMLElement)) return
-                  const rect = anchor.getBoundingClientRect()
-                  setStripMenu({ x: rect.right, y: rect.bottom })
-                }}
-              >
-                <ChevronDownIcon />
-              </IconButton>
-            </div>
-            <div class="tabbar-spacer" />
-            <Show when={this.shellControls()}>
-              {(ctrl) => (
-                <div class="tabstrip-trail">
-                  <Show when={ctrl().onOpenCommands}>
-                    <Button
-                      variant="ghost"
-                      aria-label={t('shell.commands', 'Commands')}
-                      onClick={() => ctrl().onOpenCommands?.()}
-                    >
-                      <SearchIcon />
-                      <span class="tabstrip-commands-label">
-                        {t('shell.commands.shortcut', 'Commands ⌘K')}
-                      </span>
-                    </Button>
+              <PlusIcon />
+            </IconButton>
+            <IconButton
+              ariaLabel={t('tabs.more.aria', 'More')}
+              title={t('tabs.more.aria', 'More')}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(e: MouseEvent) => {
+                const anchor = e.currentTarget
+                if (!(anchor instanceof HTMLElement)) return
+                const rect = anchor.getBoundingClientRect()
+                setStripMenu({ x: rect.right, y: rect.bottom })
+              }}
+            >
+              <ChevronDownIcon />
+            </IconButton>
+          </div>
+          <div class="tabbar-spacer" />
+          <Show when={this.shellControls()}>
+            {(ctrl) => (
+              <div class="tabstrip-trail">
+                <Show when={ctrl().onOpenCommands}>
+                  <Button
+                    variant="ghost"
+                    aria-label={t('shell.commands', 'Commands')}
+                    onClick={() => ctrl().onOpenCommands?.()}
+                  >
+                    <SearchIcon />
+                    <span class="tabstrip-commands-label">
+                      {t('shell.commands.shortcut', 'Commands ⌘K')}
+                    </span>
+                  </Button>
+                </Show>
+                <Show when={ctrl().updateIndicator?.available()}>
+                  <IconButton
+                    ariaLabel={
+                      ctrl().updateIndicator?.title() ??
+                      t('app.update.available', 'Update available')
+                    }
+                    title={
+                      ctrl().updateIndicator?.title() ??
+                      t('app.update.available', 'Update available')
+                    }
+                    onClick={() => ctrl().updateIndicator?.onActivate()}
+                  >
+                    <ArrowDownIcon />
+                  </IconButton>
+                </Show>
+                <div class="tabstrip-inspector">
+                  <IconButton
+                    selected={ctrl().rightOpen()}
+                    ariaLabel={t('shell.toggleInspector', 'Toggle inspector sidebar')}
+                    title={t('shell.toggleInspector', 'Toggle inspector sidebar')}
+                    onClick={() => ctrl().onToggleRight()}
+                  >
+                    <PanelRightIcon />
+                  </IconButton>
+                  <Show when={(ctrl().unread?.() ?? 0) > 0}>
+                    <span class="tabstrip-inspector__unread" data-testid="inspector-unread">
+                      {ctrl().unread?.()}
+                    </span>
                   </Show>
-                  <Show when={ctrl().updateIndicator?.available()}>
-                    <IconButton
-                      ariaLabel={
-                        ctrl().updateIndicator?.title() ??
-                        t('app.update.available', 'Update available')
-                      }
-                      title={
-                        ctrl().updateIndicator?.title() ??
-                        t('app.update.available', 'Update available')
-                      }
-                      onClick={() => ctrl().updateIndicator?.onActivate()}
-                    >
-                      <ArrowDownIcon />
-                    </IconButton>
-                  </Show>
-                  <Show when={ctrl().onOpenSettings}>
-                    {(openSettings) => (
-                      <IconButton
-                        ariaLabel={t('app.page.settings', 'Settings')}
-                        title={t('app.page.settings', 'Settings')}
-                        onClick={() => openSettings()()}
-                      >
-                        <SettingsIcon />
-                      </IconButton>
+                  <Show when={ctrl().operations?.()}>
+                    {(operations) => (
+                      <Show when={operations().count > 0}>
+                        <div class="tabstrip-inspector__progress" data-testid="inspector-progress">
+                          <ProgressBar
+                            value={operations().progress}
+                            ariaLabel={operations().title}
+                          />
+                        </div>
+                      </Show>
                     )}
                   </Show>
-                  <div class="tabstrip-inspector">
-                    <IconButton
-                      selected={ctrl().rightOpen()}
-                      ariaLabel={t('shell.toggleInspector', 'Toggle inspector sidebar')}
-                      title={t('shell.toggleInspector', 'Toggle inspector sidebar')}
-                      onClick={() => ctrl().onToggleRight()}
-                    >
-                      <PanelRightIcon />
-                    </IconButton>
-                    <Show when={(ctrl().unread?.() ?? 0) > 0}>
-                      <span class="tabstrip-inspector__unread" data-testid="inspector-unread">
-                        {ctrl().unread?.()}
-                      </span>
-                    </Show>
-                    <Show when={ctrl().operations?.()}>
-                      {(operations) => (
-                        <Show when={operations().count > 0}>
-                          <div
-                            class="tabstrip-inspector__progress"
-                            data-testid="inspector-progress"
-                          >
-                            <ProgressBar
-                              value={operations().progress}
-                              ariaLabel={operations().title}
-                            />
-                          </div>
-                        </Show>
-                      )}
-                    </Show>
-                  </div>
                   <Show when={ctrl().panelItems}>
                     <IconButton
                       ariaLabel={t('shell.panels', 'Panels')}
@@ -1450,10 +1041,15 @@ abstract class TabStripBase implements TabStrip {
                       {(opener) => (
                         <ContextMenu
                           open
+                          variant="panels"
+                          header={t('shell.panels', 'Panels')}
                           anchor={opener().anchor}
                           align="end"
                           x={opener().anchor.getBoundingClientRect().right}
-                          y={opener().anchor.getBoundingClientRect().bottom}
+                          y={
+                            opener().anchor.closest('.tabbar')?.getBoundingClientRect().bottom ??
+                            opener().anchor.getBoundingClientRect().bottom
+                          }
                           items={opener().items}
                           onClose={() => setPanelMenu(undefined)}
                         />
@@ -1461,30 +1057,8 @@ abstract class TabStripBase implements TabStrip {
                     </Show>
                   </Show>
                 </div>
-              )}
-            </Show>
-          </Show>
-          {/* The strip's trailing edge. Placed absolutely against the strip
-              (tab-strip.css) rather than as a flex item, because the strip is
-              a COLUMN — the sidebar's handle is the trailing slot of a row and
-              this one has no row to be a slot in. Placement only: the control,
-              its keyboard and its bounds are the kit's. */}
-          <Show when={this.orientation === 'vertical'}>
-            <ResizeHandle
-              ariaLabel={t('tabs.resizeStrip.aria', 'Resize the tab strip')}
-              value={stripWidth()}
-              min={TABSTRIP_WIDTH_MIN}
-              max={TABSTRIP_WIDTH_MAX}
-              step={TABSTRIP_WIDTH_STEP}
-              onChange={(w) => {
-                setStripWidth(w)
-                container.style.setProperty('--tabstrip-width', `${w}px`)
-              }}
-              onCommit={(w) => {
-                setStripWidth(w)
-                container.style.setProperty('--tabstrip-width', `${w}px`)
-              }}
-            />
+              </div>
+            )}
           </Show>
         </>
       )
@@ -1508,7 +1082,7 @@ abstract class TabStripBase implements TabStrip {
    * does not move.
    */
   private readonly freezeTabWidths = (): void => {
-    if (this.orientation !== 'horizontal' || this.frozenTabs !== null) return
+    if (this.frozenTabs !== null) return
     const tabs = this.container?.querySelectorAll<HTMLElement>('.nocx-tab')
     if (tabs === undefined || tabs.length === 0) return
     this.frozenTabs = Array.from(tabs, (el) => {
@@ -1631,7 +1205,6 @@ abstract class TabStripBase implements TabStrip {
    * flickers on at rest.
    */
   private updateOverflow(): void {
-    if (this.orientation !== 'horizontal') return
     const box = this.container?.querySelector('.tabs-container')
     if (!(box instanceof HTMLElement)) return
     const max = box.scrollWidth - box.clientWidth
@@ -1673,10 +1246,7 @@ abstract class TabStripBase implements TabStrip {
   // ── Keyboard (roving tabindex) ───────────────────────────────────────
 
   private readonly onTablistKeydown = (e: KeyboardEvent): void => {
-    const keys =
-      this.orientation === 'vertical'
-        ? ['ArrowUp', 'ArrowDown', 'Home', 'End']
-        : ['ArrowLeft', 'ArrowRight', 'Home', 'End']
+    const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End']
     if (!keys.includes(e.key)) return
 
     const button = (e.target as HTMLElement).closest('[role="tab"]')
@@ -1718,31 +1288,5 @@ abstract class TabStripBase implements TabStrip {
       const nextBtn = document.getElementById(`tab-btn-${nextPane.id}`)
       nextBtn?.focus()
     }
-  }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// HorizontalTabStrip
-// ═══════════════════════════════════════════════════════════════════════════
-
-export class HorizontalTabStrip extends TabStripBase {
-  public readonly orientation: Orientation = 'horizontal'
-
-  protected setupContainer(container: HTMLElement): void {
-    container.classList.add('tabbar')
-    container.setAttribute('role', 'tablist')
-  }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// VerticalTabStrip
-// ═══════════════════════════════════════════════════════════════════════════
-
-export class VerticalTabStrip extends TabStripBase {
-  public readonly orientation: Orientation = 'vertical'
-
-  protected setupContainer(container: HTMLElement): void {
-    container.classList.add('tabstrip-vertical')
-    container.setAttribute('role', 'tablist')
   }
 }

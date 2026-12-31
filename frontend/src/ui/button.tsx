@@ -44,7 +44,7 @@ export type ButtonSize = 'sm' | 'md'
 /** The chip's semantic register: the accent's quiet fact by default, danger
  *  for a fact that went wrong. Only `chip` reads it today; `button.css` owns
  *  both paints. */
-export type ButtonTone = 'accent' | 'danger'
+export type ButtonTone = 'accent' | 'danger' | 'neutral'
 
 export interface ButtonProps {
   /**
@@ -100,6 +100,8 @@ export interface ButtonProps {
    * the whole value in `title` and the accessible name.
    */
   truncate?: boolean
+  /** Keeps a leading icon and ellipsising label aligned in a list row. */
+  leadingIcon?: boolean
   /**
    * The label WRAPS to a second line instead of being cut at the row's edge,
    * and the row grows to hold it (nocx-r9adx). The counterpart of `truncate`:
@@ -155,6 +157,7 @@ export function Button(props: ButtonAttrs) {
     'selected',
     'tabIndex',
     'truncate',
+    'leadingIcon',
     'wrap',
     'mono',
   ] as const
@@ -167,6 +170,7 @@ export function Button(props: ButtonAttrs) {
       data-secondary={local.secondary !== undefined ? 'true' : undefined}
       {...(local.size && local.size !== 'md' ? { 'data-size': local.size } : {})}
       data-truncate={local.truncate === true ? 'true' : undefined}
+      data-leading-icon={local.leadingIcon === true ? 'true' : undefined}
       data-wrap={local.wrap === true ? 'true' : undefined}
       data-mono={local.mono === true ? 'true' : undefined}
       type={local.type ?? 'button'}

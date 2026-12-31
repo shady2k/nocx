@@ -5,6 +5,9 @@
 
 import { type Extension } from '@codemirror/state'
 import { ViewPlugin } from '@codemirror/view'
+import { createComponent, createSignal } from 'solid-js'
+import { render } from 'solid-js/web'
+import { SegmentedControl } from './ui/segmented-control'
 import type { BadgeTone } from './ui/badge'
 import { createModeIndicator, type ModeIndicatorMenuItem } from './ui/mode-indicator'
 import { blockKindRules, type BlockKind } from './scrollback/blocks'
@@ -202,9 +205,15 @@ export class TargetIndicator {
    *  after it detaches). Repainting with no host is a no-op: there is
    *  nowhere yet (or any more) to put the button. */
   private host: HTMLElement | null = null
-  private button: HTMLButtonElement | null = null
+  private button: HTMLElement | null = null
+  private segmentsDispose: (() => void) | null = null
+  private readonly selectedTarget: () => string
+  private readonly setSelectedTarget: (targetId: string) => void
 
   constructor(toggle: () => void) {
+    const [selectedTarget, setSelectedTarget] = createSignal('shell')
+    this.selectedTarget = selectedTarget
+    this.setSelectedTarget = setSelectedTarget
     this.toggle = toggle
   }
 
@@ -226,6 +235,8 @@ export class TargetIndicator {
    *  whose lifetime it was mounted for (a torn-down editor leaves no
    *  orphaned control behind in the field it no longer owns). */
   unmount(): void {
+    this.segmentsDispose?.()
+    this.segmentsDispose = null
     this.button?.remove()
     this.button = null
     this.host = null
@@ -242,6 +253,7 @@ export class TargetIndicator {
     this.word = p.word
     this.tone = p.tone
     this.targetId = targetId
+    this.setSelectedTarget(targetId)
     this.repaint()
   }
 
@@ -251,6 +263,37 @@ export class TargetIndicator {
    *  target switches are a rare, explicit user action, not a hot path. */
   private repaint(): void {
     if (!this.host) return
+    if (this.host.closest('[data-surface="inline"]')) {
+      if (!this.button) {
+        const group = document.createElement('div')
+        group.className = 'ui-mode-indicator ui-mode-indicator--segments'
+        const submit = this.host.querySelector('.ui-composer-frame__submit')
+        this.host.insertBefore(group, submit)
+        const selectedTarget = this.selectedTarget
+        const select = (targetId: string) => {
+          if (targetId !== this.targetId) this.toggle()
+        }
+        this.segmentsDispose = render(
+          () =>
+            createComponent(SegmentedControl, {
+              variant: 'compact',
+              options: targetMenuItems().map(({ targetId, word }) => ({
+                value: targetId,
+                label: word,
+              })),
+              get value() {
+                return selectedTarget()
+              },
+              onChange: select,
+            }),
+          group,
+        )
+        this.button = group
+      }
+      this.button.dataset.target = this.targetId
+      this.button.dataset.tone = this.tone
+      return
+    }
     const button = createModeIndicator({
       word: this.word,
       ariaLabel: t('composer.target.aria', 'Enter goes to {word}. Click to choose.', {

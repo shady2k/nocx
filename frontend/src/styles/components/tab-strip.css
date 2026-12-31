@@ -111,45 +111,6 @@
   flex: 1 1 0%;
 }
 
-/* ── Vertical tab strip ──────────────────────────────────────────────── */
-
-.tabstrip-vertical {
-  flex: 0 0 auto;
-  display: flex;
-  flex-direction: column;
-  /* Dragged, not fixed — the strip's own handle writes this variable
-     (tab-strip.tsx). The fallback is the width it had before it could be
-     dragged, so a strip nothing has resized looks exactly as it did. */
-  width: var(--tabstrip-width, 240px);
-  /* The positioning context for that handle. */
-  position: relative;
-  background: var(--color-chrome);
-  border-right: 1px solid var(--color-divider);
-  font-family: var(--font-family-ui);
-  font-size: var(--font-size-2xs);
-  line-height: 1;
-  -webkit-user-select: none;
-  user-select: none;
-  overflow: hidden;
-}
-
-/* The handle spans the strip's trailing edge, full height. A column has no
-   trailing slot to put it in, so the surface PLACES it — position only; the
-   paint, the hit area and the keyboard are the kit component's own. */
-.tabstrip-vertical > .ui-resize-handle {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-}
-
-.tabstrip-vertical .tabs-container {
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  overflow-y: auto;
-  min-height: 0;
-}
 /* ── The head of the row ──────────────────────────────────────────────────
 
    "New workspace" sits before the tabs rather than among the actions at the
@@ -164,12 +125,6 @@
 .tabstrip-lead {
   flex: none;
   display: flex;
-}
-
-/* Both placements keep the lead beside what it leads: the head of the row in
-   one, the head of the rail's filter line in the other. */
-.tabstrip-header .tabstrip-lead {
-  align-items: center;
 }
 
 .tabbar .tabstrip-lead > .ui-icon-button {
@@ -213,192 +168,6 @@
 /* Square corners are `square` on IconButton now, not a shape this surface imposes
    from outside (T20, nocx-etu2). */
 
-/* ── Vertical header: search field + actions on one row ───────────────── */
-
-.tabstrip-header {
-  display: flex;
-  align-items: center;
-  flex: none;
-  padding: var(--space-1) var(--space-2);
-  border-bottom: 1px solid var(--color-divider);
-  gap: var(--space-1);
-}
-
-/* The search field takes the remaining width; the actions sit at the right. */
-.tabstrip-header .tabstrip-search {
-  flex: auto;
-  padding: 0;
-  border-bottom: none;
-}
-
-.tabstrip-header .tabstrip-search > .ui-search-field {
-  max-width: 100%;
-}
-
-.tabstrip-header .tabstrip-search > .ui-search-field > .ui-search-field__input {
-  min-width: 0;
-}
-
-.tabstrip-header .tabstrip-actions {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 0;
-  border-bottom: none;
-  justify-content: flex-end;
-}
-
-.tabstrip-header .tabstrip-actions > .ui-icon-button {
-  width: 24px;
-  height: 24px;
-}
-
-/* ── Group headings (nocx-isoph.5) ────────────────────────────────────────
-
-   The vertical strip cuts its rows into groups and writes a heading over each
-   one that has a name (tab-strip.tsx). What the heading IS belongs to the kit
-   — it is the Caption, the one owner of the group-caption register — and this
-   rule only positions it in the column: the padding a caption needs inside
-   its rail is the caller's wrapper, never the caption itself.
-
-   A group with NO heading draws no element at all, so there is nothing here
-   for the default workspace to match: its tabs are top-level rows (§4.2), and
-   the absence is in the markup rather than in a rule that hides something. */
-
-/* The band is symmetrical and the SEPARATION IS A MARGIN. The padding used to
-   carry both jobs — space above to part this group from the one before it,
-   less below to bind the heading to its own rows — which was invisible while
-   the heading painted nothing and became a visible defect the moment it had
-   a ground: the name and the close mark sat above the middle of their own
-   band. A margin separates the groups and the padding centres the contents,
-   which is the same rhythm with the two jobs given to the two properties
-   that mean them. */
-.tabstrip-group-heading {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  margin-top: var(--space-1);
-  padding: var(--space-1) 10px;
-}
-
-/* Where a dragged workspace will land — the same marks a tab's row wears
-   (tab.css), because it is the same gesture on the same rail and a second
-   vocabulary for it would be one to learn twice. */
-.tabstrip-group-heading[data-drop-edge='before'] {
-  box-shadow:
-    inset 0 3px var(--color-accent),
-    0 -4px 10px -4px var(--color-accent);
-}
-
-.tabstrip-group-heading[data-drop-edge='after'] {
-  box-shadow:
-    inset 0 -3px var(--color-accent),
-    0 4px 10px -4px var(--color-accent);
-}
-
-/* The name hugs its own text. `flex: 1 1 auto` was the first version and it
-   made the heading's hover reach across the whole rail — a control's
-   highlight has to describe the control, and a wash the width of the strip
-   says "all of this is one button", which is a claim about a target the
-   pointer does not actually have. */
-.tabstrip-group-heading > .ui-button {
-  flex: 0 1 auto;
-  min-width: 0;
-  justify-content: flex-start;
-}
-
-/* The close mark sits at the end of the row rather than beside the name: it
-   is the row's action, and an action that moves with the length of a name is
-   one a person has to look for every time. */
-.tabstrip-group-heading > .ui-icon-button {
-  margin-left: auto;
-}
-
-/* Shown on approach, like a tab's own close mark: a column of six workspaces
-   would otherwise carry six standing invitations to close one, and the mark
-   that destroys the most in one click would be the most permanent thing on
-   the rail. Focus counts as approach, or the control would exist for the
-   mouse only. */
-.tabstrip-group-heading > .ui-icon-button {
-  flex: none;
-  opacity: 0;
-  transition: opacity 0.15s;
-}
-
-.tabstrip-group-heading:hover > .ui-icon-button,
-.tabstrip-group-heading > .ui-icon-button:focus-visible {
-  opacity: 1;
-}
-
-/* ── The workspace's colour, in the orientation that has no pill ─────────
-
-   Identity, not grouping. Which run a row belongs to is already answered by
-   the heading standing above it, and tab.css suppresses the wash here for
-   exactly that reason — but "which workspace is this" is a different
-   question, and the horizontal strip answers it with the pill's colour. The
-   column answered it with nothing: six workspaces, six identical grey
-   captions.
-
-   THE BAND, NOT A DOT. A dot was the first version and it put the colour
-   beside the name as one more small mark in a column that already carries
-   several — an index, a status dot, an unread bar — so the eye had to find
-   it before it could use it. Colouring the heading's own ground instead
-   makes the workspace's colour the widest thing on the row: a run of tabs
-   now begins with a band you cannot miss at arm's length, which is what
-   identity is for.
-
-   The ground, never the type: the caption inside is the kit's
-   group-caption register, and a surface may place a kit component and never
-   repaint one. This rule paints only the wrapper it owns.
-
-   The mix is heavy on the strip's own chrome, for the reason the tab wash is:
-   at full strength the band would compete with the tabs it introduces, and
-   the question it answers ("which workspace") needs recognition, not shouting.
-
-   An uncoloured workspace gets no band at all — a workspace nobody coloured
-   has no colour, and inventing one is what the pill refuses to do too. */
-.tabstrip-group-heading[data-colour] {
-  background: color-mix(in srgb, var(--ws-heading-colour), var(--color-chrome) 76%);
-}
-
-.tabstrip-group-heading[data-colour='grey'] {
-  --ws-heading-colour: var(--ws-grey);
-}
-
-.tabstrip-group-heading[data-colour='blue'] {
-  --ws-heading-colour: var(--ws-blue);
-}
-
-.tabstrip-group-heading[data-colour='cyan'] {
-  --ws-heading-colour: var(--ws-cyan);
-}
-
-.tabstrip-group-heading[data-colour='green'] {
-  --ws-heading-colour: var(--ws-green);
-}
-
-.tabstrip-group-heading[data-colour='yellow'] {
-  --ws-heading-colour: var(--ws-yellow);
-}
-
-.tabstrip-group-heading[data-colour='orange'] {
-  --ws-heading-colour: var(--ws-orange);
-}
-
-.tabstrip-group-heading[data-colour='red'] {
-  --ws-heading-colour: var(--ws-red);
-}
-
-.tabstrip-group-heading[data-colour='pink'] {
-  --ws-heading-colour: var(--ws-pink);
-}
-
-.tabstrip-group-heading[data-colour='purple'] {
-  --ws-heading-colour: var(--ws-purple);
-}
-
 .tabstrip-trail {
   --wails-draggable: no-drag;
   flex: 0 0 auto;
@@ -431,4 +200,34 @@
   .tabstrip-commands-label {
     display: none;
   }
+}
+
+.tabbar .tabs-container {
+  align-items: center;
+}
+
+.tabstrip-inspector {
+  display: flex;
+  align-items: stretch;
+  inline-size: 62px;
+  block-size: 34px;
+  background: var(--color-control-fill);
+  border-radius: var(--control-radius-md);
+}
+
+.tabstrip-inspector > :first-child {
+  flex: 1 1 auto;
+}
+
+.tabstrip-inspector > [aria-haspopup='menu'] {
+  border-inline-start: 1px solid var(--color-divider);
+}
+
+.tabstrip-inspector__unread {
+  inset-block-start: calc(-1 * var(--space-1));
+  inset-inline-end: var(--space-4);
+  border-radius: var(--control-radius-full);
+  background: var(--color-accent);
+  color: var(--color-canvas);
+  padding-inline: var(--space-1);
 }

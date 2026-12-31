@@ -11,10 +11,10 @@
 import { Show, createSignal, onCleanup, onMount } from 'solid-js'
 import { ContextMenu } from './ui/context-menu'
 import { IconButton } from './ui/icon-button'
-import { MoreIcon, ActivityIcon } from './ui/icons'
+import { MoreIcon, ServerIcon } from './ui/icons'
 import { render } from 'solid-js/web'
 import { Button } from './ui/button'
-import { GitBranchIcon, PlugIcon, FolderIcon, LockIcon, GlobeIcon } from './ui/icons'
+import { GitBranchIcon, PlugIcon, FolderIcon, KeyIcon, CodeIcon } from './ui/icons'
 import { t } from './i18n/locale-model'
 
 export interface ShellContextBarProps {
@@ -37,7 +37,7 @@ export function ShellContextBar(props: ShellContextBarProps) {
       ? [
           {
             id: 'services',
-            icon: ActivityIcon,
+            icon: ServerIcon,
             label: t('rail.server.module.services.title', 'Services'),
             onSelect: () => props.onOpenServices(),
           },
@@ -47,7 +47,7 @@ export function ShellContextBar(props: ShellContextBarProps) {
       ? [
           {
             id: 'api',
-            icon: GlobeIcon,
+            icon: CodeIcon,
             label: t('contextBar.api', 'API'),
             onSelect: () => props.onOpenApi(),
           },
@@ -57,7 +57,7 @@ export function ShellContextBar(props: ShellContextBarProps) {
       ? [
           {
             id: 'vault',
-            icon: LockIcon,
+            icon: KeyIcon,
             label: t('contextBar.vault', 'Vault'),
             onSelect: () => props.onOpenVault(),
           },
@@ -100,7 +100,8 @@ export function ShellContextBar(props: ShellContextBarProps) {
       <div class="shell-context-bar__group" data-group="status">
         <Button
           variant="chip"
-          size="sm"
+          tone="neutral"
+          size="md"
           selected={isGitActive()}
           aria-pressed={isGitActive()}
           onClick={() => props.onToggleInspector('git')}
@@ -110,7 +111,8 @@ export function ShellContextBar(props: ShellContextBarProps) {
         </Button>
         <Button
           variant="chip"
-          size="sm"
+          tone="neutral"
+          size="md"
           selected={isPortsActive()}
           aria-pressed={isPortsActive()}
           onClick={() => props.onToggleInspector('ports')}
@@ -124,14 +126,14 @@ export function ShellContextBar(props: ShellContextBarProps) {
 
       <div class="shell-context-bar__group" data-group="tools">
         <Show when={width() >= 600}>
-          <Button variant="ghost" size="sm" onClick={() => props.onOpenServices()}>
-            <ActivityIcon />
+          <Button variant="ghost" size="md" onClick={() => props.onOpenServices()}>
+            <ServerIcon />
             <span>{t('rail.server.module.services.title', 'Services')}</span>
           </Button>
         </Show>
         <Button
           variant="ghost"
-          size="sm"
+          size="md"
           selected={isFilesActive()}
           aria-pressed={isFilesActive()}
           onClick={() => props.onToggleInspector('files')}
@@ -140,14 +142,14 @@ export function ShellContextBar(props: ShellContextBarProps) {
           <span>{t('contextBar.files', 'Files')}</span>
         </Button>
         <Show when={width() >= 410}>
-          <Button variant="ghost" size="sm" onClick={() => props.onOpenVault()}>
-            <LockIcon />
+          <Button variant="ghost" size="md" onClick={() => props.onOpenVault()}>
+            <KeyIcon />
             <span>{t('contextBar.vault', 'Vault')}</span>
           </Button>
         </Show>
         <Show when={width() >= 500}>
-          <Button variant="ghost" size="sm" onClick={() => props.onOpenApi()}>
-            <GlobeIcon />
+          <Button variant="ghost" size="md" onClick={() => props.onOpenApi()}>
+            <CodeIcon />
             <span>{t('contextBar.api', 'API')}</span>
           </Button>
         </Show>

@@ -74,11 +74,14 @@ describe('createComposerFrame', () => {
 
     frame.setTargetLabel(describeTarget('prod-eu-1'))
     const target = frame.field.querySelector<HTMLElement>('[data-composer-target]')
+    expect(target?.classList.contains('ui-badge')).toBe(true)
+    expect(target?.dataset.tone).toBe('warning')
     expect(target?.dataset.targetTier).toBe('prod')
     expect(target?.textContent).toBe('PROD · prod-eu-1')
     expect(target?.nextElementSibling).toBe(frame.submit)
 
     frame.setTargetLabel(describeTarget(''))
+    expect(target?.dataset.tone).toBe('neutral')
     expect(target?.dataset.targetTier).toBe('local')
     expect(target?.textContent).toBe('LOCAL')
 

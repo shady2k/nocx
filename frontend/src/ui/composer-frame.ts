@@ -1,4 +1,5 @@
-import type { TargetLabel } from './target-label'
+import { createBadge } from './badge-element'
+import { targetTierBadgeTone, type TargetLabel } from './target-label'
 
 // Passive kit card: context, open input row and keyboard hints.
 // CommandEditor owns document state, focus and submission.
@@ -105,29 +106,23 @@ export function createComposerFrame(
         }
         return
       }
+      const tone = targetTierBadgeTone(label.tier)
       if (!targetEl) {
-        targetEl = document.createElement('span')
-        targetEl.className = 'ui-composer-frame__target'
+        targetEl = createBadge({
+          text: label.text,
+          tone,
+          truncate: true,
+          title: label.text,
+        })
+        targetEl.classList.add('ui-composer-frame__target')
         targetEl.dataset.composerTarget = ''
         field.insertBefore(targetEl, submit)
+      } else {
+        targetEl.dataset.tone = tone
+        targetEl.textContent = label.text
+        targetEl.title = label.text
       }
       targetEl.dataset.targetTier = label.tier
-      const badge = document.createElement('span')
-      badge.className = 'ui-composer-frame__target-tier'
-      badge.textContent = label.badge
-      if (label.host) {
-        const sep = document.createElement('span')
-        sep.className = 'ui-composer-frame__target-sep'
-        sep.setAttribute('aria-hidden', 'true')
-        sep.textContent = ' · '
-        const host = document.createElement('span')
-        host.className = 'ui-composer-frame__target-host'
-        host.textContent = label.host
-        targetEl.replaceChildren(badge, sep, host)
-      } else {
-        targetEl.replaceChildren(badge)
-      }
-      targetEl.title = label.text
     },
     dispose(): void {
       root.remove()
